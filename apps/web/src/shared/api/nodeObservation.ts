@@ -82,6 +82,28 @@ export function countConnectedNodes(
   return { connected: nodes.filter(hasFreshHeartbeat).length, total: nodes.length };
 }
 
+/** Why the server gives a Node no work, in words. A listed reason does not mean the Node is disconnected. */
+const UNAVAILABLE_REASONS: Record<string, string> = {
+  unregistered: '실행 서버에 등록된 기기가 아님',
+  withdrawn: '클러스터에서 제외된 기기',
+  offline: '서버가 오프라인으로 판정함',
+  draining: '작업을 비우는 중',
+  quarantined: '격리됨',
+  'channel-disabled': '연결 통로가 꺼졌거나 인증서가 만료됨',
+  'epoch-changed': '복구 뒤 기기를 다시 확인해야 함',
+  'observation-required': '현재 인증서로 보낸 상태 보고를 기다리는 중',
+  'transition-pending': '인증서 교체 작업이 진행 중',
+  'confirmation-required': '인증서가 바뀐 뒤 확인이 끝나지 않음',
+  'operator-confirmation': '업무 목록과 연결하려면 운영자 확인이 필요함',
+  'heartbeat-stale': '최근 15초 안에 받은 상태 보고가 없음',
+  'project-disabled': '이 프로젝트에서 쓰도록 허용되지 않음',
+  'ledger-unavailable': '기기 변경 기록을 읽지 못해 판정할 수 없음',
+  'invalid-measurement': '보고한 측정값이 맞지 않음',
+};
+
+export const unavailableReasonText = (reason: string): string =>
+  Object.hasOwn(UNAVAILABLE_REASONS, reason) ? UNAVAILABLE_REASONS[reason]! : `알 수 없는 이유 (${reason})`;
+
 /** `current` is false when the list this Node came from no longer describes the present. */
 export function nodeReportText(node: NodeItem, current: boolean): string {
   const at = Number.isFinite(Date.parse(node.heartbeatAt)) ? new Date(node.heartbeatAt).toLocaleString('ko-KR') : '없음';

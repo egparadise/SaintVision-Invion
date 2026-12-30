@@ -15,11 +15,13 @@ import pytest
 
 from inv.containment import ContainmentReconciler
 from inv.leases import Allocation
+from saintvision.ids import new_id as business_id
 from test_approval_browser import ROOT, browser_page
 from test_approvals import approval  # noqa: F401
 from test_configured_server import running_server
 from test_containment import change, operators
 from test_control_api import api  # noqa: F401
+from test_node_catalogue_integration import observe
 from test_quarantine_clear import fresh_observation
 from test_server_container import business_login  # noqa: F401
 from test_studio_browser import studio_business, synthetic_idp  # noqa: F401
@@ -245,6 +247,30 @@ def answered_heartbeat(a):
                      (a.e.tenant, a.e.node))
 
 
+def connected_without_work(a, page, node):
+    """A replaced certificate awaits confirmation: the Node reports, but the server gives it no work."""
+    from playwright.sync_api import expect
+    reason = '인증서가 바뀐 뒤 확인이 끝나지 않음'
+    pool = business_id('pool')
+    with psycopg.connect(a.e.owner) as conn:
+        user = conn.execute('SELECT user_id FROM inv.business_subjects WHERE tenant_id=%s AND subject_id=%s',
+                            (a.e.tenant, a.jwt.subject('bob'))).fetchone()[0]
+        conn.execute('INSERT INTO public.resource_pools(tenant_id,pool_id,project_id,name,created_by_user_id)'
+                     ' VALUES(%s,%s,%s,%s,%s)', (a.e.tenant, pool, a.e.project, 'browser', user))
+        conn.execute('INSERT INTO public.resource_pool_members(tenant_id,pool_id,node_id,added_by_user_id)'
+                     ' VALUES(%s,%s,%s,%s)', (a.e.tenant, pool, a.e.node, user))
+    page.get_by_role('button', name='Web Desktop').click()
+    observe(a.e, node)
+    with page.expect_response(lambda r: r.url.endswith('/v1/nodes/' + a.e.node)) as detail:
+        page.get_by_role('tab', name='노드 상세').click()
+    assert detail.value.json()['node']['status'] == 'lost'
+    expect(page.get_by_test_id('node-detail-connection')).to_contain_text('연결됨 · 마지막 인증된', timeout=12_000)
+    expect(page.get_by_test_id('node-detail-availability')).to_have_text('작업 배정: 지금은 안 됨 — ' + reason)
+    page.get_by_role('tab', name='자원 풀').click()
+    page.locator('input[value="pool-default"]').fill(pool)
+    expect(page.get_by_test_id('pool-excluded-nodes-notice')).to_contain_text(reason)
+
+
 def test_people_quarantine_a_node_and_release_it(studio_business, tmp_path):  # noqa: F811
     from playwright.sync_api import expect
     from inv.node_channels import node_uri, provision_channel
@@ -260,7 +286,7 @@ def test_people_quarantine_a_node_and_release_it(studio_business, tmp_path):  # 
         requester, alice, bob = (sign_in(name) for name in ('requester', 'alice', 'bob'))
         # A fresh report under the pinned channel counts as a connection; nothing before it did.
         expect(requester.get_by_text('클러스터: 0/1 Node 가동 중')).to_be_visible(timeout=15_000)
-        answered_heartbeat(a)
+        assert observe(a.e, node)['status'] == 'online'  # The first report also links the business record.
         expect(requester.get_by_text('클러스터: 1/1 Node 가동 중')).to_be_visible(timeout=12_000)
         requester.get_by_role('button', name='Web Desktop').click()
         answered_heartbeat(a)
@@ -314,6 +340,7 @@ def test_people_quarantine_a_node_and_release_it(studio_business, tmp_path):  # 
                          ' WHERE tenant_id=%s AND node_id=%s', (a.e.tenant, a.e.node))
         execute(requester, '/resume', 200)
         assert node_status(a) == 'online'
+        connected_without_work(a, bob, node)
 
 
 def test_installer_authority_in_portal(studio_business, tmp_path):  # noqa: F811

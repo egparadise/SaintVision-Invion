@@ -157,6 +157,7 @@ import {
   getDiscoveryCandidates,
   declineDiscoveryCandidate,
 } from './fabricControlApi';
+import { countConnectedNodes, nodeReportText, unavailableReasonText } from '@/shared/api/nodeObservation';
 import { fetchStorageObservation } from '@/shared/api/storageObservation';
 import type { StorageObservationView } from '@/contracts/types';
 
@@ -275,6 +276,9 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   // ---------------------------------------------------------------------------
   const [nodeDetail, setNodeDetail] = useState<NodeDetailResponse | null>(initialNodeDetail || null);
   const [isLoadingNodeDetail, setIsLoadingNodeDetail] = useState(false);
+  const detailNode = nodes.find((n) => n.id === nodeDetail?.node.nodeId);
+  const detailReason = nodeDetail?.node.labels?.availabilityReason;
+  const nodesCurrent = countConnectedNodes(nodes, { failed: nodesState === 'error', at: lastFetchedAt ?? null }) !== null;
   const [nodeDetailError, setNodeDetailError] = useState<string | null>(initialNodeDetailError || null);
   const [nodeResourceUsage, setNodeResourceUsage] = useState<ObservedNodeResourceUsage | null>(null);
   const [nodeResourceUsageState, setNodeResourceUsageState] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
@@ -2035,6 +2039,17 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                   </div>
                 )}
 
+                {Object.keys(poolCapacity.excludedNodes ?? {}).length > 0 && (
+                  <div role="status" data-testid="pool-excluded-nodes-notice">
+                    용량 계산에서 빠진 기기:
+                    <ul>
+                      {Object.entries(poolCapacity.excludedNodes ?? {}).map(([id, reason]) => (
+                        <li key={id}>{nodes.find((n) => n.id === id)?.hostname ?? id} — {unavailableReasonText(reason)}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
                 {Array.isArray(poolCapacity.nodes) && poolCapacity.nodes.length > 0 && (
                   <div style={{ overflowX: 'auto', maxWidth: '100%' }}>
                     <table
@@ -2421,8 +2436,12 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px', fontSize: '0.75rem', marginBottom: '14px' }}>
                 <div>호스트: <strong>{nodeDetail.node.hostname}</strong></div>
                 <div>OS: <strong>{nodeDetail.node.osType}</strong></div>
-                <div>하트비트 시퀀스: <strong>#{nodeDetail.node.heartbeatSequence}</strong></div>
-                <div>상태: <strong style={{ color: 'var(--color-status-online)' }}>{nodeDetail.node.status}</strong></div>
+                <div data-testid="node-detail-connection">연결: <strong>{detailNode ? nodeReportText(detailNode, nodesCurrent) : '기기 목록에 없어 확인할 수 없음'}</strong></div>
+                <div data-testid="node-detail-availability">
+                  {detailReason === undefined
+                    ? <>등록 상태: <strong>{nodeDetail.node.status}</strong></>
+                    : <>작업 배정: <strong>{detailReason === 'ready' ? '가능' : `지금은 안 됨 — ${unavailableReasonText(detailReason)}`}</strong></>}
+                </div>
                 <div data-testid="node-detail-last-heartbeat">
                   마지막 하트비트: <strong style={{ color: 'var(--color-brand-primary)' }}>{nodeDetail.node.lastHeartbeatAt ? new Date(nodeDetail.node.lastHeartbeatAt).toLocaleTimeString('ko-KR', { timeZone: 'Asia/Seoul' }) : '미관측 (Heartbeat Absent)'}</strong>
                 </div>
