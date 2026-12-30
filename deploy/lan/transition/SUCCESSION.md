@@ -207,3 +207,16 @@ Field rollout remains blocked pending the five-device replacement rehearsal.
 두 번의 대조 결과가 일치해야 한다. 완료 기록에는 새 nonce로 관찰한 서명 바닥도 필요하다.
 프로세스가 죽어 임시 파일이 남으면 기동을 거절한다. 현장에서는 정지 상태와 기존 기동 의도,
 승인, 저널을 보존하고 점검한다. 임시 파일을 수동으로 지우거나 이름을 바꿔 완료 처리하지 않는다.
+
+| Host read at a restart boundary | Evidence required before continuing |
+| --- | --- |
+| Initial created-container handover | Signed container and mount identity, approved public files, preserved job journal or an approved empty new journal. After start, compare the journal again and obtain a fresh signed floor. |
+| Install or finalize | Compare the fixed credentials, stop the bound container, read the prior durable floor, start once and check publication of the exact active policy. |
+| Resume a stopped publication | Compare stopped identity, credentials and durable floor against the frozen tuples before start. Check the exact published floor before observing the service. |
+| Running resume, settlement and attestation | Validate two independently challenged observations, including the node signature, process, credentials and mount. Use the second signed observation for the caller. |
+
+The publication deadline is two seconds. Each accepted observation requires two matching
+complete reads. An exact prior floor during replacement, or a missing first floor in a
+signed, previously empty journal, can precede publication. A Docker or observer error,
+invalid signature, changed job record or unknown file ends the operation. Preserve the
+intent and the journal for inspection if the node exits with its staging file present.

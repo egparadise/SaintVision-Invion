@@ -24,9 +24,10 @@ def test_signed_observation_compares_runtime_twice(tmp_path,monkeypatch):
 
     phase=ModuleType("peer_policy_phase")
     phase.strict=json.loads
+    nonces = []
     def verify(proof,cert,scope,*,nonce):
         assert cert == b"synthetic certificate" and scope["nodeId"] == "synthetic"
-        assert nonce == "e"*64
+        nonces.append(nonce)
     phase.verify_floor=verify
     monkeypatch.setitem(sys.modules,"peer_policy_phase",phase)
     cert=tmp_path/"node-cert.pem"
@@ -45,8 +46,9 @@ def test_signed_observation_compares_runtime_twice(tmp_path,monkeypatch):
         assert args[args.index("--tls-key")+1]=="/config/node-key.pem"
         return subprocess.CompletedProcess(args,0,json.dumps(proof).encode())
     monkeypatch.setattr(host.subprocess,"run",exec_node)
-    views.extend([(binding,running)]*2)
+    views.extend([(binding,running)]*4)
     assert host.observe(tmp_path,"e"*64) == proof
+    assert len(nonces) == 2 and nonces[0] != nonces[1] and nonces[1] == "e"*64
     views.extend([(binding,running),(binding,dict(running,started="other"))])
     with pytest.raises(ValueError,match="changed during observation"):
         host.observe(tmp_path,"e"*64)
@@ -57,16 +59,17 @@ def test_signed_observation_compares_runtime_twice(tmp_path,monkeypatch):
 
 
 @pytest.mark.parametrize("observations, expected_error", [
-    ([b"old", b"new"], None), ([b"other"], "unexpected journal floor"),
+    ([b"old", b"new", b"new"], None), ([b"other"], "unexpected journal floor"),
     ([b"old", b"old"], "did not publish expected floor"),
 ])
 def test_restart_waits_only_for_exact_floor_publication(monkeypatch, observations, expected_error):
     import node_fixed_runtime as runtime
     values = iter(observations)
-    clock = iter([0.0, 0.1, 2.1])
+    from node_fixed_files import time
+    clock = iter([0, 0.1, 0.2, 0.3] if expected_error is None else [0.0, 0.1, 2.1])
     monkeypatch.setattr(runtime, "journal_floor", lambda binding: next(values))
-    monkeypatch.setattr(runtime.time, "monotonic", lambda: next(clock))
-    monkeypatch.setattr(runtime.time, "sleep", lambda duration: None)
+    monkeypatch.setattr(time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(time, "sleep", lambda duration: None)
     if expected_error is None:
         runtime.wait_for_published_floor({}, b"old", b"new")
     else:

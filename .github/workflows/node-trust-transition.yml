@@ -54,11 +54,17 @@ jobs:
         env:
           TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/postgres
           TRANSITION_FIXTURE_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-      - run: psql -c 'CREATE DATABASE serving_fixture'
-        env:
-          PGHOST: localhost
-          PGUSER: postgres
-          PGPASSWORD: fixture
+      - name: Start an isolated PostgreSQL server for the serving installation
+        run: |
+          cid=$(docker run -d -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=fixture -e POSTGRES_DB=serving_fixture -e "POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256 --auth-host=scram-sha-256" postgres:16)
+          port=$(docker port "$cid" 5432/tcp | cut -d: -f2)
+          for i in {1..30}; do
+            if PGPASSWORD=fixture psql -h localhost -p "$port" -U postgres -d serving_fixture -Atc 'select 1' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          PGPASSWORD=fixture psql -h localhost -p "$port" -U postgres -d serving_fixture -Atc 'select 1'
+          echo "SERVING_FIXTURE_DSN=postgresql://postgres:fixture@localhost:$port/serving_fixture" >> "$GITHUB_ENV"
+          echo "SERVING_CONTAINER=$cid" >> "$GITHUB_ENV"
       - uses: actions/setup-go@v5
         with:
           go-version-file: services/node-agent/go.mod
@@ -74,7 +80,7 @@ jobs:
         run: python tests/run_required_transition.py tests/normal_renewal_package.py tests/five_fleet_image_layout_contract.py tests/five_fleet_runner_contract.py tests/five_fleet_tls_evidence.py tests/five_fleet_bootstrap_contract.py
         env:
           TRANSITION_OPERATING_CHECKOUT: previous-node
-          TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/serving_fixture
+          TRANSITION_FIXTURE_DSN: ${{ env.SERVING_FIXTURE_DSN }}
       - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/previous-inv-node" ./cmd/inv-node
         working-directory: previous-node/services/node-agent
       - run: |
@@ -83,9 +89,9 @@ jobs:
           sudo install -d -m 0700 "$root"
           sudo --preserve-env=PATH,TRANSITION_OLD_BINARY,TRANSITION_FIXTURE_DSN,TRANSITION_FIXTURE_BINARY,TRANSITION_FIXTURE_POSTGRES_CONTAINER,GITHUB_ACTIONS unshare --mount --propagation private "$(command -v python)" tests/run_required_transition.py tests/pg_transition_serving.py --basetemp="$root/pytest"
         env:
-          TRANSITION_FIXTURE_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          TRANSITION_FIXTURE_POSTGRES_CONTAINER: ${{ env.SERVING_CONTAINER }}
           TRANSITION_OLD_BINARY: ${{ runner.temp }}/previous-inv-node
-          TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/serving_fixture
+          TRANSITION_FIXTURE_DSN: ${{ env.SERVING_FIXTURE_DSN }}
           TRANSITION_FIXTURE_BINARY: ${{ runner.temp }}/inv-node
 
   transition-interruption:

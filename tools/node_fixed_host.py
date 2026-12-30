@@ -2,6 +2,7 @@
 from pathlib import Path
 import os
 import stat
+import secrets
 import subprocess
 
 from node_fixed_backup import signed_document
@@ -47,7 +48,7 @@ def inspect_target(root, trust=TRUST):
     return binding, entry
 
 
-def observe(root, nonce, trust=TRUST):
+def _observe_once(root, nonce, trust):
     import peer_policy_phase as phase
 
     require(isinstance(nonce,str) and HEX.fullmatch(nonce), "fresh floor nonce required")
@@ -62,9 +63,18 @@ def observe(root, nonce, trust=TRUST):
             "--peer-policy","/state/peer-policy.json","--tls-cert","/config/node-cert.pem",
             "--tls-key","/config/node-key.pem","--peer-floor-nonce",nonce]
     result = subprocess.run(["/usr/bin/docker","--host","unix:///var/run/docker.sock",*args],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             timeout=15, env={"PATH":"/usr/bin:/bin","HOME":"/nonexistent"})
-    require(result.returncode == 0 and 0 < len(result.stdout) <= 65536, "fixed floor observation failed")
+    if result.returncode != 0:
+        # Only enumerated categories leave custody. Unknown errors remain terminal.
+        error = (result.stderr or b"").strip()
+        category = "docker" if result.returncode in (125, 126, 127) else "unknown"
+        if error.startswith(b"NODE-0041:"):
+            category = "floor"
+        elif error.startswith(b"NODE-0005:"):
+            category = "arguments"
+        raise ValueError("fixed floor observation failed (" + category + ")")
+    require(0 < len(result.stdout) <= 65536, "fixed floor observation failed (response)")
     proof = phase.strict(result.stdout)
     scope = {"tenantId":binding["tenant"],"nodeId":binding["node"],"epoch":binding["epoch"]}
     phase.verify_floor(proof,cert,scope,nonce=nonce)
@@ -72,7 +82,15 @@ def observe(root, nonce, trust=TRUST):
             and proof["servingExecutableSHA256"] == binding["executable"], "fixed process evidence differs")
     require((binding,entry) == inspect_target(root,trust) and cert == secure(cert_path).read_bytes(),
             "fixed process or custody changed during observation")
-    return proof
+    stable = {k:v for k,v in proof.items() if k not in {"nonce", "observedAt", "nodeSignature"}}
+    return (binding, entry, stable), proof
+
+
+def observe(root, nonce, trust=TRUST):
+    from node_fixed_files import stable_read
+    require(isinstance(nonce,str) and HEX.fullmatch(nonce), "fresh floor nonce required")
+    challenges = iter((secrets.token_hex(32), nonce))
+    return stable_read(lambda: _observe_once(root, next(challenges), trust), timeout=30)
 
 
 def missing_recovery_floor(root):

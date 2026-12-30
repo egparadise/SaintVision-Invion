@@ -12,7 +12,7 @@ from node_fixed_backup import signed_document
 from node_fixed_files import read
 from node_fixed_host import inspect_target, observe
 from node_fixed_relocation import preserved_after_start, snapshot
-from node_fixed_runtime import docker_action
+from node_fixed_runtime import docker_action, expected_floor, journal_floor, wait_for_published_floor
 from node_signed_layout import inspect_projection
 from node_transition_approval import HEX, TRUST, digest, require, secure
 
@@ -87,8 +87,8 @@ def start(root, approval, signature):
                 require(set(journal) == {"original", "preserved"}, "missing predecessor journal")
                 if target["running"] and target["status"] == "running":
                     policy = read(binding, "peer-policy.json")
-                    floor = json.dumps({"Version": json.loads(policy)["version"], "Hash": digest(policy)},
-                                       separators=(",", ":")).encode()
+                    floor = expected_floor(policy)
+                    require(digest(policy) == grant["material"]["peer-policy.json"], "replacement policy differs")
                     preserved_after_start(state, journal["preserved"], floor)
                 else:
                     require(snapshot(state, startup=True) == journal["preserved"],
@@ -110,7 +110,11 @@ def start(root, approval, signature):
         grant,target=measure()
         require(not os.path.lexists(root/"leaf-rotation.json"), "rotation journal owns subsequent starts")
         if target["status"] in ("created", "exited") and target["running"] is False:
+            binding, _ = inspect_target(root)
+            previous = None if grant["journal"] == {"new": True} and target["status"] == "created" else journal_floor(binding)
+            policy = read(binding, "peer-policy.json")
             docker_action("start",grant["container"])
+            wait_for_published_floor(binding, previous, expected_floor(policy))
         _,target=measure()
         require(target["status"]=="running" and target["running"] is True,"replacement start not confirmed")
         proof = observe(root, secrets.token_hex(32))
