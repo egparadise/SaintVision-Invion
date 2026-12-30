@@ -1,7 +1,7 @@
 name: Restore transition role binding
 on:
   push:
-    branches: [agent/claude/final-release]
+    branches: [agent/codex/restore-role-trial-3]
   workflow_dispatch:
   pull_request:
     paths:
