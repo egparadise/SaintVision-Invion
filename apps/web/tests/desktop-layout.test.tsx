@@ -51,7 +51,7 @@ it('renders mounted approval center, terminal, and settings windows when open', 
   );
   expect(markup).toContain('거버넌스 승인 센터');
   expect(markup).toContain('Web Terminal PTY');
-  expect(markup).toContain('Docker Socket 노출 여부');
+  expect(markup).toContain('data-testid="containment-approval-panel"');
 });
 
 it('renders fabric control plane tab in Header navigation', () => {

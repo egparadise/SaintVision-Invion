@@ -255,7 +255,8 @@ describe('운영 조작 2인 승인', () => {
     expect(at('containment-progress')?.dataset.state).toBe('done');
   });
 
-  it('비우기 접수(202)를 오류로 표시하지 않고 접수로 표시한다', async () => {
+  it('비우기 접수(202)를 오류로 표시하지 않고 접수로 표시하며, 끝나면 목록도 완료로 바뀐다', async () => {
+    vi.useFakeTimers();
     routes[`POST /v1/nodes/${NODE}/drain`] = { status: 202, body: {
       requestId: REQUEST, operation: 'drain', approvalId: APPROVAL,
       control: nodeView({ version: 8, nodeStatus: 'draining', activeLeases: 1, settled: false }),
@@ -267,6 +268,10 @@ describe('운영 조작 2인 승인', () => {
     expect(at('admin-drain-error-banner')).toBeNull();
     expect(at('containment-progress')?.dataset.state).toBe('accepted');
     expect(text(`node-control-state-${NODE}`)).toBe('비우는 중 (남은 작업 있음)');
+    routes[`GET /v1/nodes/${NODE}/control`] = { status: 200, body: nodeView({ version: 8, nodeStatus: 'draining' }) };
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(at('containment-progress')?.dataset.state).toBe('done');
+    expect(text(`node-control-state-${NODE}`)).toBe('비우기 완료 (남은 작업 없음)');
   });
 
   it('직접 넣은 승인 번호가 이 화면에서 읽은 승인과 다른 조작이면 보내지 않는다', async () => {
