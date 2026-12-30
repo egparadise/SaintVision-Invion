@@ -26,11 +26,13 @@ def registration() -> dict:
         "registeredAt": "2026-01-01T00:00:00Z",
         "window": {"start": at(0), "end": at(600)},
         "arrivalDeadline": at(660),
+        "judgedMetrics": list(collector.METRIC_NAMES),
         "routes": ["/v1/runs/cancel", "/v1/evidence", "/v1/runs", "/v1/nodes"],
         "tenantIds": ["tenant-a"],
         "deviceIds": ["pc1", "pc2", "pc3", "pc4", "pc5"],
         "loadDeviceIds": ["pc1", "pc2", "pc3", "pc4"],
         "excludedDeviceIds": ["pc5"],
+        "excludedDeviceReasons": {"pc5": "control-plane-colocated"},
         "source": {"sourceId": "registration-source", "collectorId": "registrar",
                    "sourceFile": "registration-source.json"},
         "priorWindows": {"requestIds": [], "eventIds": [], "traceIds": [], "evidenceIds": []},
@@ -117,9 +119,11 @@ def observations() -> dict:
         "commit": registered["commit"], "dataClass": registered["dataClass"],
         "registeredAt": registered["registeredAt"], "window": deepcopy(registered["window"]),
         "arrivalDeadline": registered["arrivalDeadline"], "routes": deepcopy(registered["routes"]),
+        "judgedMetrics": deepcopy(registered["judgedMetrics"]),
         "tenantIds": deepcopy(registered["tenantIds"]), "deviceIds": deepcopy(registered["deviceIds"]),
         "loadDeviceIds": deepcopy(registered["loadDeviceIds"]),
         "excludedDeviceIds": deepcopy(registered["excludedDeviceIds"]),
+        "excludedDeviceReasons": deepcopy(registered["excludedDeviceReasons"]),
         "ingestedAt": at(650), "finalizedAt": at(651), "revision": 1, "revisionChain": [],
         "ledgers": {
             "occurrence": ledger("occurrence", occurrence_rows(registered)),
@@ -465,6 +469,7 @@ def test_single_process_fixture_is_not_called_a_five_node_load_test() -> None:
     registered["deviceIds"] = observed["deviceIds"] = []
     registered["loadDeviceIds"] = observed["loadDeviceIds"] = []
     registered["excludedDeviceIds"] = observed["excludedDeviceIds"] = []
+    registered["excludedDeviceReasons"] = observed["excludedDeviceReasons"] = {}
     for value in observed["ledgers"].values():
         for row in value["records"]:
             row.pop("deviceId", None)
@@ -707,3 +712,112 @@ def test_trace_completeness_98_of_100_is_below_target() -> None:
     assert metric["status"] == "BELOW_TARGET"
     assert metric["counts"]["completed"] == 98
     assert metric["completeRunRate"] == 0.98
+
+
+def test_one_load_device_and_four_exclusions_cannot_claim_five_node_load() -> None:
+    registered = registration()
+    observed = observations()
+    excluded = ["pc2", "pc3", "pc4", "pc5"]
+    registered["loadDeviceIds"] = observed["loadDeviceIds"] = ["pc1"]
+    registered["excludedDeviceIds"] = observed["excludedDeviceIds"] = excluded
+    registered["excludedDeviceReasons"] = observed["excludedDeviceReasons"] = {
+        device_id: "attempted exclusion" for device_id in excluded
+    }
+    for name in ("occurrence", "cancellation", "evidence", "trace"):
+        for row in observed["ledgers"][name]["records"]:
+            row["deviceId"] = "pc1"
+    result = collector.collect(registered, observed)
+    assert result["status"] == "UNMEASURED"
+    assert result["measurement"]["loadTest"]["fiveNodeLoadTest"] is False
+    assert result["measurement"]["loadTest"]["loadDeviceSampleCounts"] == {"pc1": 7}
+
+
+def test_excluded_device_ids_must_match_registered_ids_exactly() -> None:
+    registered = registration()
+    registered["excludedDeviceIds"] = ["PC5"]
+    registered["excludedDeviceReasons"] = {"PC5": "control-plane-colocated"}
+    with pytest.raises(collector.InputError, match="exactly equal"):
+        collector.collect(registered, observations())
+
+
+def test_every_excluded_device_requires_a_reason() -> None:
+    registered = registration()
+    registered["excludedDeviceReasons"] = {}
+    with pytest.raises(collector.InputError, match="requires exactly one registered reason"):
+        collector.collect(registered, observations())
+
+
+def split_window(kind: str) -> dict:
+    registered = registration()
+    observed = observations()
+    other = "cancellation" if kind == "evidence" else "evidence"
+    target_key = {"cancellation": "cancellations", "evidence": "evidenceEvents"}[other]
+    registered["judgedMetrics"] = observed["judgedMetrics"] = [kind, "trace"]
+    registered["targets"][target_key] = []
+    observed["ledgers"]["occurrence"]["records"] = occurrence_rows(registered)
+    del observed["ledgers"][other]
+    primary = observed["ledgers"][kind]["records"]
+    for row, device_id in zip(primary, ("pc1", "pc2")):
+        row["deviceId"] = device_id
+    for row, device_id in zip(observed["ledgers"]["trace"]["records"], ("pc3", "pc4", "pc1")):
+        row["deviceId"] = device_id
+    return collector.collect(registered, observed)
+
+
+def test_split_windows_do_not_require_unjudged_targets_or_ledgers() -> None:
+    for kind in ("evidence", "cancellation"):
+        result = split_window(kind)
+        other = "cancellation" if kind == "evidence" else "evidence"
+        assert result["status"] == "MEETS_TARGET"
+        assert result["releaseAcceptanceStatus"] == "NOT_JUDGED"
+        assert result["metrics"][other]["status"] == "NOT_JUDGED"
+        assert result["metrics"][other]["meetsTarget"] is None
+        assert not any(other in item for item in result["missingInputs"])
+
+
+def test_judged_metrics_cannot_change_after_observation() -> None:
+    observed = observations()
+    observed["judgedMetrics"] = ["evidence", "trace"]
+    with pytest.raises(collector.InputError, match="observations scope differs: judgedMetrics"):
+        collector.collect(registration(), observed)
+
+
+def combined_windows() -> dict:
+    evidence = split_window("evidence")
+    cancellation = split_window("cancellation")
+    cancellation["scope"]["window"] = {
+        "start": at(600), "end": at(1200), "ownership": "start-inclusive,end-exclusive",
+    }
+    return collector.combine_window_results([evidence, cancellation])
+
+
+def test_two_complete_windows_are_required_for_release_acceptance() -> None:
+    result = combined_windows()
+    assert result["status"] == "MEETS_TARGET"
+    assert result["releaseAcceptanceStatus"] == "MEETS_TARGET"
+    assert result["judgedMetrics"] == list(collector.METRIC_NAMES)
+    assert result["operationalAcceptanceEligible"] is False
+
+
+def test_window_combination_preserves_below_target() -> None:
+    evidence = split_window("evidence")
+    cancellation = split_window("cancellation")
+    cancellation["scope"]["window"] = {
+        "start": at(600), "end": at(1200), "ownership": "start-inclusive,end-exclusive",
+    }
+    cancellation["status"] = cancellation["metrics"]["cancellation"]["status"] = "BELOW_TARGET"
+    result = collector.combine_window_results([evidence, cancellation])
+    assert result["status"] == "BELOW_TARGET"
+
+
+def test_overlapping_or_duplicate_judged_windows_are_rejected() -> None:
+    evidence = split_window("evidence")
+    cancellation = split_window("cancellation")
+    with pytest.raises(collector.InputError, match="windows overlap"):
+        collector.combine_window_results([evidence, cancellation])
+    cancellation["scope"]["window"] = {
+        "start": at(600), "end": at(1200), "ownership": "start-inclusive,end-exclusive",
+    }
+    cancellation["scope"]["judgedMetrics"] = ["evidence", "trace"]
+    with pytest.raises(collector.InputError, match="cancellation must be judged"):
+        collector.combine_window_results([evidence, cancellation])

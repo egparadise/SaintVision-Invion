@@ -32,6 +32,7 @@ TIMESTAMP = re.compile(
     r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})\Z"
 )
 LEDGER_NAMES = ("occurrence", "device", "cancellation", "evidence", "trace")
+METRIC_NAMES = ("cancellation", "evidence", "trace")
 
 
 class InputError(ValueError):
@@ -174,6 +175,9 @@ def _validate_registration(registration: dict[str, Any]) -> dict[str, Any]:
     _require(start.value < end.value, "measurement window must not be empty")
     _require(registered_at.value <= start.value, "scope and denominators must be registered before the window")
     _require(deadline.value >= end.value, "arrival deadline must not precede the window end")
+    judged_metrics = _strings(registration.get("judgedMetrics"), "judgedMetrics")
+    _require(judged_metrics and set(judged_metrics) <= set(METRIC_NAMES),
+             "judgedMetrics must contain cancellation, evidence or trace")
     routes = _strings(registration.get("routes"), "routes")
     _require(routes and all(route.startswith("/") and "://" not in route for route in routes),
              "routes must be nonempty request paths")
@@ -185,9 +189,13 @@ def _validate_registration(registration: dict[str, Any]) -> dict[str, Any]:
     _require(not {item.casefold() for item in load_device_ids}.intersection(
         item.casefold() for item in excluded_device_ids
     ), "loadDeviceIds and excludedDeviceIds overlap")
-    _require({item.casefold() for item in load_device_ids + excluded_device_ids}
-             == {item.casefold() for item in device_ids},
-             "loadDeviceIds plus excludedDeviceIds must equal deviceIds")
+    _require(set(load_device_ids + excluded_device_ids) == set(device_ids),
+             "loadDeviceIds plus excludedDeviceIds must exactly equal deviceIds")
+    excluded_reasons = _object(registration.get("excludedDeviceReasons"), "excludedDeviceReasons")
+    _require(set(excluded_reasons) == set(excluded_device_ids),
+             "every excluded device requires exactly one registered reason")
+    for device_id, reason in excluded_reasons.items():
+        _text(reason, f"excludedDeviceReasons.{device_id}")
     source = _source(registration.get("source"), "source")
 
     prior = _object(registration.get("priorWindows"), "priorWindows")
@@ -246,8 +254,10 @@ def _validate_registration(registration: dict[str, Any]) -> dict[str, Any]:
     return {
         "registrationId": registration_id, "commit": commit, "dataClass": data_class,
         "registeredAt": registered_at, "start": start, "end": end, "deadline": deadline,
+        "judgedMetrics": judged_metrics,
         "routes": routes, "tenantIds": tenants, "deviceIds": device_ids,
         "loadDeviceIds": load_device_ids, "excludedDeviceIds": excluded_device_ids,
+        "excludedDeviceReasons": excluded_reasons,
         "source": source, "priorEvidenceIds": prior_ids["evidenceIds"],
         "rawTargets": raw_targets,
         "cancellations": cancellations, "evidenceEvents": evidence_events, "traces": traces,
@@ -258,10 +268,12 @@ def _validate_observations(observations: dict[str, Any], registered: dict[str, A
     _require(observations.get("schemaVersion") == OBSERVATIONS_SCHEMA, "observations schema differs")
     _require(observations.get("registrationId") == registered["registrationId"],
              "observations scope differs: registrationId")
-    for key in ("commit", "routes", "tenantIds"):
+    for key in ("commit", "routes", "tenantIds", "judgedMetrics"):
         _require(observations.get(key) == registered[key], f"observations scope differs: {key}")
     for key in ("deviceIds", "loadDeviceIds", "excludedDeviceIds"):
         _require(observations.get(key, []) == registered[key], f"observations scope differs: {key}")
+    _require(observations.get("excludedDeviceReasons") == registered["excludedDeviceReasons"],
+             "observations scope differs: excludedDeviceReasons")
     _require(_same_window(observations.get("window"), registered), "observations scope differs: window")
     _require(_timestamp(observations.get("registeredAt"), "observations registeredAt").value
              == registered["registeredAt"].value, "observations scope differs: registeredAt")
@@ -389,7 +401,7 @@ def _observed_devices(ledgers: dict[str, Any], registered: dict[str, Any]) -> se
 
 def _load_device_counts(ledgers: dict[str, Any], registered: dict[str, Any]) -> dict[str, int]:
     counts = {device_id: 0 for device_id in registered["loadDeviceIds"]}
-    for name in ("cancellation", "evidence", "trace"):
+    for name in registered["judgedMetrics"]:
         ledger = ledgers[name]
         if ledger is None:
             continue
@@ -659,17 +671,27 @@ def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[
     _validate_independent_sources(registered, ledgers)
     _validate_occurrences(registered, ledgers["occurrence"])
 
-    cancellation = _cancellation_metric(
-        registered["cancellations"],
-        ledgers["cancellation"]["records"] if ledgers["cancellation"] else None, registered,
-    )
-    evidence = _evidence_metric(
-        registered["evidenceEvents"], ledgers["evidence"]["records"] if ledgers["evidence"] else None, registered,
-    )
-    trace = _trace_metric(
-        registered["traces"], ledgers["trace"]["records"] if ledgers["trace"] else None, registered,
-    )
-    metrics = {"cancellation": cancellation, "evidence": evidence, "trace": trace}
+    metrics = {}
+    metric_functions = {
+        "cancellation": _cancellation_metric, "evidence": _evidence_metric, "trace": _trace_metric,
+    }
+    metric_targets = {
+        "cancellation": registered["cancellations"], "evidence": registered["evidenceEvents"],
+        "trace": registered["traces"],
+    }
+    for name in METRIC_NAMES:
+        records = ledgers[name]["records"] if ledgers[name] else None
+        if name in registered["judgedMetrics"]:
+            metrics[name] = metric_functions[name](metric_targets[name], records, registered)
+        else:
+            metrics[name] = {
+                "status": "NOT_JUDGED", "ledgerPresent": records is not None,
+                "counts": _counts(len(metric_targets[name])), "meetsTarget": None,
+            }
+            if name == "trace":
+                metrics[name]["requiredSegmentCount"] = sum(
+                    len(target["requiredSegments"]) for target in registered["traces"]
+                )
     observed_devices = _observed_devices(ledgers, registered)
     synthetic = registered["dataClass"] == "synthetic"
     registered_devices = set(registered["deviceIds"])
@@ -679,9 +701,10 @@ def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[
     )
     five_node_load_test = (
         synthetic and ledgers["device"] is not None and len(registered_devices) == 5
+        and len(registered["loadDeviceIds"]) == 4 and len(registered["excludedDeviceIds"]) == 1
         and observed_devices == registered_devices and every_load_device_observed
     )
-    statuses = [metric["status"] for metric in metrics.values()]
+    statuses = [metrics[name]["status"] for name in registered["judgedMetrics"]]
     if "UNMEASURED" in statuses or ledgers["occurrence"] is None or (synthetic and not five_node_load_test):
         verdict = "UNMEASURED"
     elif "BELOW_TARGET" in statuses:
@@ -690,7 +713,8 @@ def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[
         verdict = "MEETS_TARGET"
 
     missing_inputs = []
-    for name, metric in metrics.items():
+    for name in registered["judgedMetrics"]:
+        metric = metrics[name]
         if metric["counts"]["denominator"] == 0:
             missing_inputs.append(f"{name} preregistered targets")
         if not metric["ledgerPresent"]:
@@ -707,7 +731,7 @@ def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[
     sample_counts = {
         "cancellationRequests": len(registered["cancellations"]),
         "evidenceEvents": len(registered["evidenceEvents"]), "traces": len(registered["traces"]),
-        "requiredTraceSegments": trace["requiredSegmentCount"],
+        "requiredTraceSegments": metrics["trace"]["requiredSegmentCount"],
     }
     period = {"start": _iso(registered["start"]), "end": _iso(registered["end"])}
     load_test = None
@@ -722,6 +746,7 @@ def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[
             "observedDeviceIds": sorted(observed_devices),
             "loadDeviceSampleCounts": load_device_counts,
             "excludedDeviceIds": registered["excludedDeviceIds"],
+            "excludedDeviceReasons": registered["excludedDeviceReasons"],
             "period": period, "sampleCounts": deepcopy(sample_counts),
         }
         if five_node_load_test:
@@ -732,9 +757,11 @@ def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[
         for metric in output_metrics.values():
             metric.pop("status", None)
             metric.pop("meetsTarget", None)
+    complete_coverage = set(registered["judgedMetrics"]) == set(METRIC_NAMES)
     return {
         "schemaVersion": RESULT_SCHEMA,
         "status": verdict if synthetic else "OPERATIONAL_OBSERVED_UNVERIFIED",
+        "releaseAcceptanceStatus": (verdict if complete_coverage else "NOT_JUDGED") if synthetic else "NOT_JUDGED",
         "dataClass": registered["dataClass"],
         "resultScope": "SYNTHETIC_ONLY" if synthetic else "OPERATIONAL_OBSERVATION_ONLY",
         "operationalAcceptanceEligible": False,
@@ -762,12 +789,14 @@ def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[
         "scope": {
             "registrationId": registered["registrationId"], "commit": registered["commit"],
             "registeredAt": _iso(registered["registeredAt"]),
+            "judgedMetrics": registered["judgedMetrics"],
             "window": {"start": _iso(registered["start"]), "end": _iso(registered["end"]),
                        "ownership": "start-inclusive,end-exclusive"},
             "arrivalDeadline": _iso(registered["deadline"]), "routes": registered["routes"],
             "tenantIds": registered["tenantIds"], "deviceIds": registered["deviceIds"],
             "loadDeviceIds": registered["loadDeviceIds"],
             "excludedDeviceIds": registered["excludedDeviceIds"],
+            "excludedDeviceReasons": registered["excludedDeviceReasons"],
             "denominatorSelection": "all-eligible",
         },
         "sampleCounts": sample_counts,
@@ -779,6 +808,73 @@ def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[
                         "durable evidence-ID ledger", "required trace-segment ledger"],
             "permission": "read-only queries limited to the registered commit, window, routes and tenants",
             "samplePolicy": "use every preregistered eligible target; no successful-only sampling or minimum-count substitute",
+        },
+    }
+
+
+def combine_window_results(results: list[dict[str, Any]]) -> dict[str, Any]:
+    _require(isinstance(results, list) and len(results) == 2,
+             "exactly two preregistered measurement windows are required")
+    scopes = []
+    for index, result in enumerate(results):
+        result = _object(result, f"window result {index}")
+        _require(result.get("schemaVersion") == RESULT_SCHEMA and result.get("dataClass") == "synthetic",
+                 "window results must be synthetic collector outputs")
+        scope = _object(result.get("scope"), f"window result {index} scope")
+        judged = _strings(scope.get("judgedMetrics"), f"window result {index} judgedMetrics")
+        _require(judged and set(judged) <= set(METRIC_NAMES), "window judgedMetrics differ")
+        _object(result.get("metrics"), f"window result {index} metrics")
+        scopes.append(scope)
+    identity_keys = (
+        "commit", "routes", "tenantIds", "deviceIds", "loadDeviceIds", "excludedDeviceIds",
+        "excludedDeviceReasons", "denominatorSelection",
+    )
+    for key in identity_keys:
+        _require(scopes[0].get(key) == scopes[1].get(key), f"window scope differs: {key}")
+    windows = []
+    for scope in scopes:
+        window = _object(scope.get("window"), "result window")
+        windows.append((_timestamp(window.get("start"), "window.start"),
+                        _timestamp(window.get("end"), "window.end")))
+    _require(windows[0][0].value < windows[0][1].value and windows[1][0].value < windows[1][1].value,
+             "result windows must not be empty")
+    _require(windows[0][1].value <= windows[1][0].value or windows[1][1].value <= windows[0][0].value,
+             "evidence and cancellation windows overlap")
+    judged_lists = [scope["judgedMetrics"] for scope in scopes]
+    for name in ("cancellation", "evidence"):
+        _require(sum(name in judged for judged in judged_lists) == 1,
+                 f"{name} must be judged in exactly one window")
+    _require(all("trace" in judged for judged in judged_lists), "trace must be judged in both windows")
+    judged_statuses = [
+        result["metrics"][name]["status"]
+        for result, judged in zip(results, judged_lists) for name in judged
+    ]
+    five_node = all(
+        result.get("measurement", {}).get("loadTest", {}).get("fiveNodeLoadTest") is True
+        for result in results
+    )
+    if not five_node or "UNMEASURED" in judged_statuses or any(
+        result.get("status") == "UNMEASURED" for result in results
+    ):
+        verdict = "UNMEASURED"
+    elif "BELOW_TARGET" in judged_statuses:
+        verdict = "BELOW_TARGET"
+    else:
+        verdict = "MEETS_TARGET"
+    return {
+        "schemaVersion": "release-slo-window-combination:1", "status": verdict,
+        "releaseAcceptanceStatus": verdict, "dataClass": "synthetic",
+        "operationalAcceptanceEligible": False, "longTermPerformance": "NOT_INFERRED",
+        "fiveNodeLoadTest": five_node,
+        "judgedMetrics": list(METRIC_NAMES),
+        "windowResults": [canonical_sha256(result) for result in results],
+        "metricStatuses": {
+            name: [result["metrics"][name]["status"] for result in results if name in result["metrics"]]
+            for name in METRIC_NAMES
+        },
+        "sourceVerification": {
+            "status": "UNVERIFIED", "preRegistrationPinned": False,
+            "limitation": "Window combination does not verify external sources or operational acceptance.",
         },
     }
 
