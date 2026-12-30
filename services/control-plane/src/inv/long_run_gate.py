@@ -18,6 +18,8 @@ from time import monotonic, sleep
 import psycopg
 from psycopg.rows import dict_row
 
+from .containment import operator
+from .contracts import validate_contract
 from .db import Database
 from .errors import DomainError
 
@@ -66,21 +68,30 @@ class LongRunGate:
             "SELECT long_run_closed,long_run_version,long_run_confirmed FROM inv.tenant_controls"
         ).fetchone()
         total = conn.execute(
-            f"""SELECT count(*) AS n,max(s.total_not_after) AS latest,
+            f"""SELECT clock_timestamp() AS now,count(*) AS n,max(s.total_not_after) AS latest,
             count(*) FILTER (WHERE s.last_not_after<=clock_timestamp()) AS lost {ACTIVE}"""
         ).fetchone()
         nodes = conn.execute(
             f"SELECT s.node_id,count(*) AS n {ACTIVE} GROUP BY s.node_id ORDER BY s.node_id"
         ).fetchall()
-        return {
+        view = {
             "closed": gate["long_run_closed"],
             "version": gate["long_run_version"],
             "confirmed": gate["long_run_confirmed"],
             "active": total["n"],
             "lostContact": total["lost"],
             "latestTotalNotAfter": total["latest"].isoformat() if total["latest"] else None,
-            "nodes": {row["node_id"]: row["n"] for row in nodes},
+            "nodes": [{"nodeId": row["node_id"], "active": row["n"]} for row in nodes],
+            "observedAt": total["now"].isoformat(),
         }
+        validate_contract("LongRunGateView", view)
+        return view
+
+    def get(self, principal):
+        """For a screen of a current operator.  There is deliberately no HTTP way to change it."""
+        with self.db.transaction(principal.tenant_id) as conn:
+            operator(conn, principal)
+            return self._view(conn)
 
     def status(self, tenant):
         with self.db.transaction(tenant) as conn:

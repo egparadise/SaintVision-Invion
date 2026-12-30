@@ -88,7 +88,7 @@ class ResultView:
     def _long_run(conn, row):
         """Contact with a renewable execution.  Lost contact is neither a stop nor a result."""
         found = row and conn.execute(
-            """SELECT *,last_not_after>clock_timestamp() AS renewed,greatest(acked_at,observed_at) AS confirmed
+            """SELECT *,clock_timestamp() AS now,greatest(acked_at,observed_at) AS confirmed
             FROM inv.execution_sessions WHERE command_id=%s""",
             (row["command_id"],),
         ).fetchone()
@@ -104,11 +104,12 @@ class ResultView:
                     else "starting"
                     if not found["acked_sequence"] and not found["ended_reason"]
                     else "connected"
-                    if found["renewed"]
+                    if found["last_not_after"] > found["now"]
                     else "lost"
                 ),
                 "lastConfirmedAt": _time(found["confirmed"]),
                 "totalNotAfter": _time(found["total_not_after"]),
+                "observedAt": _time(found["now"]),
                 "stopCause": found["stop_cause"] if stopped else None,
             }
         }

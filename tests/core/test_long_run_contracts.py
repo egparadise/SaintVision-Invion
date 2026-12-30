@@ -160,3 +160,45 @@ def test_key_id_names_the_public_key_and_payload_is_canonical():
     assert data["renewalKeyId"] == r.key_id(v.RENEW.public_key())
     raw = base64.b64decode(data["startCases"][0]["envelope"]["payload"])
     assert raw == r.canonical(json.loads(raw)) and b"\\ud559" in raw
+
+
+def stop_report(cause="unknown", **changes):
+    """A stop after a start that Docker never confirmed; ``changes`` alter its receipt."""
+    start = next(case for case in fixture()["startCases"] if case["valid"])
+    permit = json.loads(base64.b64decode(start["envelope"]["payload"]))
+    claim = permit["claim"]
+    receipt = {name: claim[name] for name in (
+        "claimId", "commandId", "tenantId", "projectId", "runId", "nodeId", "recoveryEpoch",
+        "planDigest")}
+    receipt |= {
+        "receiptId": "00000000-0000-4000-8000-000000000001", "containerId": "", "stopped": True,
+        "processStarted": False, "exitCode": -1, "reason": "recovered",
+        "finishedAt": "2026-01-01T00:00:00Z", "allocations": permit["allocations"]}
+    return {"receipt": receipt | changes, "instanceId": permit["instanceId"], "stopCause": cause}
+
+
+def test_only_protocol_two_reports_an_unconfirmed_start():
+    report = stop_report()
+    validate_contract("NodeStopReportV2", report)
+    with pytest.raises(DomainError):
+        validate_contract("NodeExecutionResult", {
+            "receipt": report["receipt"], "duplicate": False, "cleanupPending": False})
+    for cause, changes in (("unknown", {"containerId": "c" * 64}), ("not_started", {"reason": "not_started"})):
+        report = stop_report(cause, **changes)
+        validate_contract("NodeStopReportV2", report)
+        validate_contract("NodeExecutionResult", {
+            "receipt": report["receipt"], "duplicate": False, "cleanupPending": False})
+
+
+@pytest.mark.parametrize("cause,changes", [
+    *((cause, {}) for cause in (
+        "exited", "total_limit", "renewal_expired", "cancelled", "peer_revoked", "recovered", "not_started")),
+    ("unknown", {"processStarted": True}),
+    ("unknown", {"exitCode": 0}),
+    ("unknown", {"reason": "exited"}),
+    ("unknown", {"reason": "cancelled"}),
+    ("unknown", {"output": {"data": "YQ==", "sha256": "a" * 64, "sizeBytes": 1}}),
+])
+def test_an_unconfirmed_start_has_exactly_one_form(cause, changes):
+    with pytest.raises(DomainError):
+        validate_contract("NodeStopReportV2", stop_report(cause, **changes))

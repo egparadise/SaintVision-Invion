@@ -2930,11 +2930,37 @@
             }
           },
           "else": {
-            "properties": {
-              "containerId": {
-                "pattern": "^[0-9a-f]{64}$"
+            "anyOf": [
+              {
+                "properties": {
+                  "containerId": {
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              },
+              {
+                "description": "Start never confirmed; only NodeStopReportV2 with stopCause unknown may carry it.",
+                "properties": {
+                  "reason": {
+                    "const": "recovered"
+                  },
+                  "containerId": {
+                    "const": ""
+                  },
+                  "processStarted": {
+                    "const": false
+                  },
+                  "exitCode": {
+                    "const": -1
+                  }
+                },
+                "not": {
+                  "required": [
+                    "output"
+                  ]
+                }
               }
-            }
+            ]
           }
         }
       ]
@@ -2958,7 +2984,21 @@
         "receipt",
         "cleanupPending"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "not": {
+        "properties": {
+          "receipt": {
+            "properties": {
+              "reason": {
+                "const": "recovered"
+              },
+              "containerId": {
+                "const": ""
+              }
+            }
+          }
+        }
+      }
     },
     "NodePeerPolicy": {
       "type": "object",
@@ -4960,6 +5000,147 @@
         }
       }
     },
+    "LongRunGateNode": {
+      "description": "Running renewable executions on one Node.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "active": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "nodeId",
+        "active"
+      ]
+    },
+    "LongRunGateView": {
+      "description": "Read-only redeploy gate (ADR-101). Only inv-long-run-gate changes it.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "closed": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "confirmed": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How many executions an operator accepted may end; null when nobody did."
+        },
+        "active": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "lostContact": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "Active executions whose last renewal ended without a stop receipt."
+        },
+        "latestTotalNotAfter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LongRunGateNode"
+          }
+        },
+        "observedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "closed",
+        "version",
+        "confirmed",
+        "active",
+        "lostContact",
+        "latestTotalNotAfter",
+        "nodes",
+        "observedAt"
+      ]
+    },
+    "ExecutionNodeLimits": {
+      "description": "What the approval of a workload on this Node may ask for.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "maxTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 93600,
+          "description": "Ceiling of WorkloadSpec.timeoutSeconds. A larger value is refused, never shortened."
+        },
+        "renewable": {
+          "type": "boolean",
+          "description": "The execution is renewed while it runs. The operator profile decides it, not the request."
+        }
+      },
+      "required": [
+        "nodeId",
+        "maxTimeoutSeconds",
+        "renewable"
+      ]
+    },
+    "ExecutionLimitsView": {
+      "description": "Operator-fixed limits of the Nodes this project may target.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "longRunsClosed": {
+          "type": "boolean",
+          "description": "New renewable executions wait for a redeploy."
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExecutionNodeLimits"
+          }
+        },
+        "observedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "projectId",
+        "longRunsClosed",
+        "nodes",
+        "observedAt"
+      ]
+    },
     "RunLongExecution": {
       "description": "Contact with a renewable execution (ADR-101). Absent for every other execution.",
       "type": "object",
@@ -4999,6 +5180,10 @@
             }
           ]
         },
+        "observedAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "Database time of this reading. Subtract it, not the browser clock, from totalNotAfter."
+        },
         "stopCause": {
           "anyOf": [
             {
@@ -5025,7 +5210,8 @@
         "connectionState",
         "lastConfirmedAt",
         "totalNotAfter",
-        "stopCause"
+        "stopCause",
+        "observedAt"
       ],
       "additionalProperties": false
     },
@@ -8015,7 +8201,28 @@
         "instanceId",
         "stopCause"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "receipt": {
+            "properties": {
+              "reason": {
+                "const": "recovered"
+              },
+              "containerId": {
+                "const": ""
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "stopCause": {
+            "const": "unknown"
+          }
+        }
+      }
     },
     "NodeExecutionLimitsV2": {
       "description": "Operator-fixed local ceilings.",

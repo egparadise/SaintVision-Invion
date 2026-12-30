@@ -1107,11 +1107,41 @@ type ResultStopReceipt struct {
     FinishedAt Timestamp `json:"finishedAt"`
 }
 
+type LongRunGateNode struct {
+    NodeId NodeId `json:"nodeId"`
+    Active int64 `json:"active"`
+}
+
+type LongRunGateView struct {
+    Closed bool `json:"closed"`
+    Version int64 `json:"version"`
+    Confirmed *int64 `json:"confirmed"`
+    Active int64 `json:"active"`
+    LostContact int64 `json:"lostContact"`
+    LatestTotalNotAfter *Timestamp `json:"latestTotalNotAfter"`
+    Nodes []LongRunGateNode `json:"nodes"`
+    ObservedAt Timestamp `json:"observedAt"`
+}
+
+type ExecutionNodeLimits struct {
+    NodeId NodeId `json:"nodeId"`
+    MaxTimeoutSeconds int64 `json:"maxTimeoutSeconds"`
+    Renewable bool `json:"renewable"`
+}
+
+type ExecutionLimitsView struct {
+    ProjectId ProjectId `json:"projectId"`
+    LongRunsClosed bool `json:"longRunsClosed"`
+    Nodes []ExecutionNodeLimits `json:"nodes"`
+    ObservedAt Timestamp `json:"observedAt"`
+}
+
 type RunLongExecution struct {
     InstanceId string `json:"instanceId"`
     ConnectionState string `json:"connectionState"`
     LastConfirmedAt *Timestamp `json:"lastConfirmedAt"`
     TotalNotAfter *Timestamp `json:"totalNotAfter"`
+    ObservedAt Timestamp `json:"observedAt"`
     StopCause *string `json:"stopCause"`
 }
 

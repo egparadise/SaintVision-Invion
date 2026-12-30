@@ -1,11 +1,11 @@
 ---
 doc_id: "ADR-101"
 title: "ADR-101 갱신되는 실행 권한과 비동기 Node 실행"
-version: "1.1.0"
+version: "1.2.0"
 status: "accepted"
 author: "Claude"
 reviewer: "Codex"
-updated: "2026-12-30T23:40:00+09:00"
+updated: "2026-12-31T00:10:00+09:00"
 timezone: "Asia/Seoul"
 source_of_truth: "Git"
 tags: ["ADR", "node-runtime", "execution-lease", "renewal", "supervisor"]
@@ -27,6 +27,7 @@ tags: ["ADR", "node-runtime", "execution-lease", "renewal", "supervisor"]
    권한 철회는 DB에 기록된 결정으로만 판단한다(긴급 차단, 권한, 취소, 노드 상태, 모델 등록부의 회수 등). 갱신 키, 정책과 프로필 버전의 허용 목록, 모델 사용 정책은 작업자마다 따로 가진 설정이라 철회의 기록이 아니다. 설정이 맞지 않는 작업자는 그 실행을 시작하지도 끝내지도 않고 다른 작업자에게 남긴다. 맞는 작업자가 하나도 없으면 갱신이 끊겨 60초 안에 멈추고, 사유는 통신 중단과 같은 `renewal-expired`로 남는다. 특정 실행을 멈추고 기록을 남기려면 설정을 지우지 말고 취소하거나 권한을 회수한다.
 6. **관찰은 작업을 멈추지 않는다.** 시작, 갱신, 상태, 취소, 영수증 요청을 나눈다. Node는 운영자가 고정한 한도 안에서 여러 건을 실행한다. 기본 한도는 1건, CPU 1개, 512 MiB, 30초이고 전체 시간의 천장은 26시간이다.
 7. **다시 실행하지 않는다.** 제어 서버나 Node가 재시작하면 같은 실행을 찾아 이어서 관찰한다. 찾지 못하거나 원인을 증명하지 못하면 성공으로 기록하지 않는다. 자원은 물리 정지 영수증이 있어야 반환한다.
+   Docker가 컨테이너 생성 요청에 답하지 않은 채 재시작하면 Node는 시작 여부를 알 수 없다. 이때 Node는 스스로 끝내지 않고, 운영자가 그 요청을 받은 Docker 프로세스가 끝났고 해당 컨테이너가 없음을 확인한 뒤 해제한다. 해제한 실행은 `stopCause=unknown`, `reason=recovered`, 빈 `containerId`, `processStarted=false`, `exitCode=-1`, 출력 없음으로만 보고한다. 여기서 `processStarted=false`는 시작이 확인되지 않았다는 뜻이며 시작하지 않았다는 증명이 아니다(그 증명은 `not_started`다). 제어 서버는 이를 `stop-cause-unknown` 실패로 닫고 자원을 반환하며 다시 실행하지 않는다. v1 보고이거나, 제어 서버가 이미 그 컨테이너와의 접촉을 기록했으면 거부한다.
 
 v1 메시지와 동작은 바꾸지 않는다. Node가 `/v2/capabilities`에 404로 답하면 v1만 쓰고, 긴 작업은 줄여서 실행하지 않고 배정을 거부한다.
 

@@ -31,10 +31,12 @@ from inv.ids import new_id
 from inv.leases import Allocation
 from inv.long_run_gate import LongRunGate, release
 from inv.long_runs import RenewalWorker
+from inv.node_execution import NodeReceiptStore
 from inv.node_transport import NodeDelivery
 from inv.result_view import ResultView
 from inv.sessions import RenewalAuthority
 from inv.tooling import ToolGateway
+from inv.workspace_api import WorkspaceAPI
 from test_approvals import approval, challenge, count, decide, dispatch, request  # noqa: F401
 from test_dispatch_queue import cancel, queued
 from test_long_run_sessions_real_pg import forget_sessions
@@ -142,7 +144,7 @@ class Node:
 
     def stop(self, command, cause, *, reason="exited", code=0, finished=None):
         r = self.runs[command]
-        started = reason != "not_started"
+        started = reason not in {"not_started", "recovered"}
         receipt = {name: r["claim"][name] for name in (
             "claimId", "commandId", "tenantId", "projectId", "runId", "nodeId", "recoveryEpoch", "planDigest")}
         receipt |= {
@@ -540,6 +542,45 @@ def test_a_refused_start_fails_at_once_and_still_needs_its_tombstone(long):
     assert session(a)["stop_cause"] == "not_started"
 
 
+def lost_creation(a):
+    """The Node has the start on record but its Docker never said whether it took it."""
+    queued(a)
+    a.fake.confirm = False
+    assert a.worker.once(a.e.tenant) == "progress"
+    a.fake.stop(a.command["commandId"], "unknown", reason="recovered", code=-1)
+
+
+def test_an_unconfirmed_start_ends_as_unknown_and_is_never_repeated(long):
+    a = long
+    lost_creation(a)
+    assert poll(a) == "stopped"
+    ended = session(a)
+    assert ended["node_state"] == "stopped" and ended["stop_cause"] == "unknown"
+    assert ended["container_id"] is None and state(a) == "failed"
+    assert evidence(a)["envelope"]["action"] == "during-execution.stop-cause-unknown"
+    assert fetch(a, "SELECT count(*) AS n FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL",
+                 (a.run["runId"],))["n"] == 0
+    assert len(a.fake.starts) == 1 and count(a, "execution_attempts") == 1
+    assert poll(a) == "idle" and len(a.fake.starts) == 1
+
+
+def test_an_unconfirmed_start_after_observed_contact_is_refused(long):
+    a = running(long)
+    assert session(a)["container_id"] == CONTAINER
+    a.fake.stop(a.command["commandId"], "unknown", reason="recovered", code=-1)
+    assert poll(a) != "stopped" and delivery(a)["last_error_code"] == "NODE-0035"
+    assert count(a, "node_stop_receipts") == 0 and state(a) == "running"
+
+
+def test_protocol_one_cannot_report_an_unconfirmed_start(long):
+    a = long
+    lost_creation(a)
+    receipt = a.fake.runs[a.command["commandId"]]["report"]["receipt"]
+    with pytest.raises(DomainError, match="NODE-0035"):
+        NodeReceiptStore(a.e.db).record(a.node, receipt)
+    assert count(a, "node_stop_receipts") == 0
+
+
 def test_another_worker_only_observes_and_never_starts_again(long):
     a = long
     queued(a)
@@ -592,6 +633,39 @@ def test_the_redeploy_gate_holds_starts_keeps_renewals_and_checks_the_count(long
             conn.execute("DELETE FROM inv.long_run_gate_audit")
 
 
+def test_the_gate_is_read_by_a_current_operator_only(long):
+    a, gate = running(long), LongRunGate(long.e.db)
+    with pytest.raises(DomainError, match="AUTH-0062"):
+        gate.get(a.people["requester"])
+    own(a, "INSERT INTO inv.operator_grants(tenant_id,subject_id,person_id,can_contain) VALUES(%s,%s,%s,true)",
+        (a.e.tenant, a.people["requester"].subject_id, uuid4()))
+    view = gate.get(a.people["requester"])
+    assert (view["closed"], view["active"], view["confirmed"], view["lostContact"]) == (False, 1, None, 0)
+    assert view["nodes"] == [{"nodeId": a.e.node, "active": 1}]
+    assert view["observedAt"] < view["latestTotalNotAfter"]
+
+
+def test_the_limits_are_the_ones_a_claim_applies(long):
+    a = long
+    own(a, "INSERT INTO inv.project_nodes(tenant_id,project_id,node_id,enabled) VALUES(%s,%s,%s,true) "
+           "ON CONFLICT DO NOTHING", (a.e.tenant, a.e.project, a.e.node))
+    runtime = SimpleNamespace(node=SimpleNamespace(node_id=a.e.node, tenant_id=a.e.tenant),
+                              profile=a.profile, destinations={})
+    api = WorkspaceAPI(a.e.db, None, runtime)
+    view = api.execution_limits(a.people["requester"], a.e.project)
+    assert view["nodes"] == [{"nodeId": a.e.node, "maxTimeoutSeconds": 90, "renewable": True}]
+    assert view["longRunsClosed"] is False
+    LongRunGate(a.e.db).close(a.e.tenant, "operator")
+    assert api.execution_limits(a.people["requester"], a.e.project)["longRunsClosed"] is True
+    own(a, "UPDATE inv.node_execution_limits SET protocol_max=1,max_concurrent=1")
+    assert api.execution_limits(a.people["requester"], a.e.project)["nodes"] == []
+    runtime.profile = replace(a.profile, renewable=False, max_timeout_seconds=30)
+    assert api.execution_limits(a.people["requester"], a.e.project)["nodes"] == [
+        {"nodeId": a.e.node, "maxTimeoutSeconds": 30, "renewable": False}]
+    with pytest.raises(DomainError, match="AUTH-0030"):
+        api.execution_limits(a.people["alice"], a.e.project)
+
+
 def test_a_release_check_sees_every_tenant_or_refuses(long):
     a, gate = running(long), LongRunGate(long.e.db)
 
@@ -617,6 +691,7 @@ def test_the_result_view_tells_lost_contact_from_an_end(long):
     assert poll(a) == "progress"
     first = view()["longRun"]
     assert (first["connectionState"], first["stopCause"]) == ("connected", None)
+    assert first["lastConfirmedAt"] < first["observedAt"] < first["totalNotAfter"]
     assert first["instanceId"] == str(session(a)["instance_id"]) and first["lastConfirmedAt"]
     age(a, 51)
     lost = view()

@@ -6,6 +6,7 @@ import psycopg
 from psycopg import errors
 import pytest
 
+from inv.long_run_gate import LongRunGate
 from db_integrity import suspended_triggers
 from test_approvals import approval  # noqa: F401 -- fixture
 from test_dispatch_queue import queued
@@ -22,9 +23,10 @@ ACK = "acked_sequence=1,acked_at=clock_timestamp(),node_state='running'"
 
 
 def forget_sessions(env):
-    """0075 refuses to downgrade over any session, and later tests downgrade this shared database."""
+    """0075 refuses to downgrade over any session or gate audit, and later tests downgrade this shared database."""
     with psycopg.connect(env.owner) as conn, suspended_triggers(conn, "inv.execution_sessions", "session_guard"):
         conn.execute("DELETE FROM inv.execution_sessions WHERE tenant_id=%s", (env.tenant,))
+        conn.execute("DELETE FROM inv.long_run_gate_audit WHERE tenant_id=%s", (env.tenant,))
         conn.execute("DELETE FROM inv.node_execution_limits WHERE tenant_id=%s", (env.tenant,))
 
 
@@ -175,6 +177,13 @@ def test_downgrade_removes_only_empty_structures_and_refuses_over_a_session(sess
     assert structure(a.e) == whole
     with a.e.db.transaction(a.e.tenant) as conn:
         assert conn.execute("SELECT count(*) AS n FROM inv.execution_sessions").fetchone()["n"] == 1
+    forget_sessions(a.e)
+    LongRunGate(a.e.db).close(a.e.tenant, "operator")
+    with pytest.raises(AssertionError, match="Alembic failed"):
+        alembic(a.e, "downgrade", "0074_device_withdrawal")
+    assert structure(a.e) == whole
+    with a.e.db.transaction(a.e.tenant) as conn:
+        assert conn.execute("SELECT count(*) AS n FROM inv.long_run_gate_audit").fetchone()["n"] == 1
     forget_sessions(a.e)
     try:
         alembic(a.e, "downgrade", "0074_device_withdrawal")
