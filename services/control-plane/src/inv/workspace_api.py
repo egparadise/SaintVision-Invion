@@ -104,12 +104,15 @@ class RestrictedWorkspaceRuntime:
 
     def observe(self):
         # A resource sample occupies the shared control slot for at least 150 ms.
-        # One budget across fresh challenges, including TLS and all backoff.
+        # Bound backoff and TLS across challenges. SQL keeps its own timeouts;
+        # never use a late commit to authorize this admission.
         deadline = monotonic() + 3.0
         busy = iter((0.05, 0.10, 0.20, 0.40))
         superseded = iter((0.01, 0.02))
         observer = NodeObservation(self.db, self.client)
         while True:
+            if monotonic() >= deadline:
+                raise DomainError("NODE-0030", "Observation deadline exceeded", 503)
             try:
                 observation = observer.poll(self.node, deadline=deadline)
                 break
@@ -127,13 +130,15 @@ class RestrictedWorkspaceRuntime:
                     if error.status == 503:
                         raise DomainError(
                             error.code,
-                            "Node busy. Retry the same request shortly.",
+                            "Node observation capacity reached. Retry the same request shortly.",
                             503,
                             retryable=True,
                         ) from None
                     raise
                 # begin/accept own their transactions. No lock spans this wait.
                 sleep(delay)
+        if monotonic() >= deadline:
+            raise DomainError("NODE-0030", "Observation deadline exceeded", 503)
         if observation["profileVersion"] != self.profile.version:
             raise DomainError("SANDBOX-0001", "Observed Node profile differs", 403)
         return RuntimeCapabilities(

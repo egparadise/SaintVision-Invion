@@ -79,3 +79,35 @@ def test_transport_and_validation_errors_are_final(admission, code, status):
     with pytest.raises(DomainError, match=code):
         admission.observe()
     assert len(admission.calls) == 1 and not admission.waits
+
+
+def test_late_database_accept_cannot_authorize_admission(admission, monkeypatch):
+    def probe():
+        admission.now += 2.9
+        return {"profileVersion": "profile"}
+
+    def accept(self, *args):
+        admission.now += 0.3
+        return args[-1]
+
+    admission.respond = probe
+    monkeypatch.setattr(observation.NodeObservation, "accept", accept)
+    with pytest.raises(DomainError, match="NODE-0030"):
+        admission.observe()
+    assert len(admission.calls) == 1
+
+
+def test_late_wakeup_does_not_issue_another_challenge(admission, monkeypatch):
+    admission.respond = busy
+    monkeypatch.setattr(workspace_api, "sleep", lambda _: setattr(admission, "now", 3.0))
+    begin = observation.NodeObservation.begin
+    issued = []
+
+    def record(self, node):
+        issued.append(node)
+        return begin(self, node)
+
+    monkeypatch.setattr(observation.NodeObservation, "begin", record)
+    with pytest.raises(DomainError, match="NODE-0030"):
+        admission.observe()
+    assert len(issued) == 1
