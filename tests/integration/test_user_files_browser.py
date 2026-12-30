@@ -332,7 +332,7 @@ def test_dataset_and_stored_commitment_in_browser(studio_business, tmp_path):  #
     engine = create_engine("postgresql+psycopg://", creator=lambda: psycopg.connect(a.e.owner))
     try:
         with engine.begin() as connection:
-            seed_execution(connection, tenant, project, run)
+            seed_execution(connection, UUID(str(tenant)), project, run)
     finally:
         engine.dispose()
     rows(a, """INSERT INTO public.models(model_id,tenant_id,project_id,name,created_at)
@@ -384,11 +384,10 @@ def test_dataset_and_stored_commitment_in_browser(studio_business, tmp_path):  #
         button, suffix = "btn-commit-stored-model", "/storage-commitment"
         submit(page, button, suffix, 409)
         expect(field("storage-commitment-error")).to_contain_text("측정 기록이 없거나")
-        root = page.url.split("/studio")[0] + f"/v1/projects/{project}/models/{model}/versions/1.0.0"
-        measured = page.request.post(root + "/storage-measurement", headers=a.headers("alice", "measure"),
-                                     data={"fileUri": uri})
-        assert measured.status == 201
-        mid = str(UUID(measured.json()["measurementId"]))
+        field("input-measurement-uri").fill(uri)
+        measured = submit(page, "btn-measure-stored-model", "/storage-measurement", 201)
+        mid = str(UUID(measured["measurementId"]))
+        expect(field("stored-measurement-id")).to_have_text(mid)
         keys = []
 
         def lose_once(route):

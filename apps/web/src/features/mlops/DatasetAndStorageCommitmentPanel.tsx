@@ -4,6 +4,7 @@ import {
   createDataset,
   registerDatasetVersion,
   commitStoredModel,
+  measureStoredModel,
   createMutationIdempotencyKey,
   formatDatasetCommitmentError,
   type DatasetSensitivity,
@@ -283,6 +284,37 @@ const ProjectForm: React.FC<DatasetAndStorageCommitmentPanelProps> = ({
     }
   };
 
+  const [fileUri, setFileUri] = useState('');
+  const [measurement, setMeasurement] = useState('');
+  const [measuring, setMeasuring] = useState(false);
+  const [measureError, setMeasureError] = useState<FormattedDatasetCommitmentError | null>(null);
+  const measureKey = useRef<{ signature: string; key: string } | null>(null);
+  const resetMeasurement = () => {
+    setMeasurement('');
+    setMeasureError(null);
+    setCommitError(null);
+    setCommitResult(null);
+  };
+  const handleMeasure = async () => {
+    if (measuring || commitLoading || !effectiveCanApprove) return;
+    resetMeasurement();
+    setMeasuring(true);
+    const signature = JSON.stringify([projectId, commitModelId.trim(), commitVersion.trim(), fileUri.trim()]);
+    try {
+      if (measureKey.current?.signature !== signature) {
+        measureKey.current = { signature, key: createMutationIdempotencyKey('scm') };
+      }
+      setMeasurement(await measureStoredModel(projectId, commitModelId, commitVersion, fileUri.trim(), measureKey.current.key));
+      measureKey.current = null;
+    } catch (err) {
+      const formatted = formatDatasetCommitmentError(err, 'storage_commitment');
+      setMeasureError(formatted);
+      if (!formatted.preserveIdempotencyKey) measureKey.current = null;
+    } finally {
+      setMeasuring(false);
+    }
+  };
+
   const handleCommitStoredModel = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!effectiveCanApprove) {
@@ -555,7 +587,7 @@ const ProjectForm: React.FC<DatasetAndStorageCommitmentPanelProps> = ({
               data-testid="input-dataset-version-uri"
               value={verUri}
               onChange={(e) => setVerUri(e.target.value)}
-              placeholder="예: inv://files/<tenant-uuid>/<upload-uuid> 또는 s3://bucket/path"
+              placeholder="예: inv://files/<파일 번호>/<판본 번호> 또는 s3://bucket/path"
               style={INPUT_STYLE}
             />
           </label>
@@ -682,7 +714,8 @@ const ProjectForm: React.FC<DatasetAndStorageCommitmentPanelProps> = ({
               type="text"
               data-testid="input-commitment-model-id"
               value={commitModelId}
-              onChange={(e) => setCommitModelId(e.target.value)}
+              disabled={measuring || commitLoading}
+              onChange={(e) => { resetMeasurement(); setCommitModelId(e.target.value); }}
               placeholder="mdl_..."
               style={INPUT_STYLE}
             />
@@ -693,11 +726,29 @@ const ProjectForm: React.FC<DatasetAndStorageCommitmentPanelProps> = ({
               type="text"
               data-testid="input-commitment-version"
               value={commitVersion}
-              onChange={(e) => setCommitVersion(e.target.value)}
+              disabled={measuring || commitLoading}
+              onChange={(e) => { resetMeasurement(); setCommitVersion(e.target.value); }}
               placeholder="예: 1.0.0"
               style={INPUT_STYLE}
             />
           </label>
+          <label style={LABEL_STYLE}>
+            모델 파일 URI
+            <input data-testid="input-measurement-uri" value={fileUri} style={INPUT_STYLE}
+              disabled={measuring || commitLoading}
+              onChange={(e) => { resetMeasurement(); setFileUri(e.target.value); }}
+              placeholder="inv://files/<파일 번호>/<판본 번호>" />
+          </label>
+          <div style={{ gridColumn: '1 / -1' }}>
+            <p>파일 화면에서 모델 파일의 URI를 복사하세요. 서버가 파일을 읽고 등록된 크기와 해시를 확인합니다.</p>
+            <Button type="button" size="sm" data-testid="btn-measure-stored-model" onClick={handleMeasure}
+              disabled={!effectiveCanApprove || measuring || commitLoading || !projectId.trim() ||
+                !commitModelId.trim() || !commitVersion.trim() || !fileUri.trim()}>
+              {measuring ? '측정 중…' : '저장 파일 측정'}
+            </Button>
+            {measurement && <p role="status">측정 완료 <code data-testid="stored-measurement-id">{measurement}</code></p>}
+            {measureError && renderErrorBox(measureError, 'storage-measurement-error')}
+          </div>
           <label style={LABEL_STYLE}>
             라이선스 정책 (licensePolicy)
             <input
@@ -729,7 +780,7 @@ const ProjectForm: React.FC<DatasetAndStorageCommitmentPanelProps> = ({
               variant="primary"
               data-testid="btn-commit-stored-model"
               disabled={
-                commitLoading ||
+                measuring || commitLoading ||
                 !effectiveCanApprove ||
                 !projectId.trim() ||
                 !commitModelId.trim() ||
@@ -737,7 +788,7 @@ const ProjectForm: React.FC<DatasetAndStorageCommitmentPanelProps> = ({
                 !commitLicensePolicy.trim()
               }
               aria-disabled={
-                commitLoading ||
+                measuring || commitLoading ||
                 !effectiveCanApprove ||
                 !projectId.trim() ||
                 !commitModelId.trim() ||
