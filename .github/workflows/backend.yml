@@ -256,6 +256,10 @@ jobs:
               # Windows csc.exe shim.
               'PowerShell and csc.exe shim require Windows': 13,
               'PowerShell parser requires Windows': 2,
+              # Intranet HTTPS CA CRLs: real Schannel handshakes (8 revocation scenarios, 3 name
+              # constraints) and one Windows file-sharing case. The OpenSSL cases run here.
+              'needs Windows Schannel': 11,
+              'Windows file sharing rules': 1,
               # Helper-grammar and strict-gate cases driven directly: tunnel target, argv
               # tokenizer, argv return contract, shortcut ownership marker, SSH key path
               # option syntax, key path after resolution, positional owned forward, owned

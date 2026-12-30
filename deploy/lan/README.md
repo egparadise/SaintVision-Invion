@@ -63,7 +63,9 @@ The HTTPS and Node mTLS hierarchies are deliberately separate. Web PKI uses an
 ECDSA P-256 root, intermediate, and service leaf so browsers, Windows, and the
 Python Web PKI verifier accept the chain. The root passphrase must be outside
 the online CA directory; when root material is still on the operator host its
-metadata says `rootOffline: false`, never a paper claim of offline custody. The
+metadata says `rootOffline: false`, never a paper claim of offline custody.
+New HTTPS CAs are created only by the offline-root ceremony in
+`docs/vault/30_Development/사내_HTTPS_CA_오프라인_루트_운영절차_Claude.md`. The
 Node channel may retain its dedicated Ed25519 hierarchy. An intranet Node
 issuing intermediate replaces the seven-day self-signed pilot CA by supplying
 all of `--ca-key`, `--ca-key-password-file`, and `--ca-chain` to the first
@@ -286,8 +288,15 @@ same public leaf so the intermediate CRL records the serial. Stopping only the
 container, or writing only the CRL, is not complete Node revocation.
 
 For the separate HTTPS hierarchy, `tools/intranet_pki.py refresh-crl` re-signs
-the CRL and advances `nextUpdate`. The application does not yet publish or
-enforce that CRL, so `distributionEnforced` remains false. Emergency Web PKI
+the CRL and advances `nextUpdate`. Certificates from an offline-root CA carry two
+CRL addresses, so Windows clients reject them when the published CRL expires or
+cannot be fetched; run `check-expiry --published` daily. `refresh-crl` and `revoke`
+sign only while both CRL hosts serve exactly the files last made by the CA; there is
+no option to skip this, and a refused daily run leaves an alert. The owner's exception
+is `refresh-crl-manual` or `revoke-manual` with the independently recorded number and
+SHA-256 of the last CRL. The earlier
+`saintvision-intranet-https-pki:2` CA has no such address, and for it
+`distributionEnforced` remains false. Emergency Web PKI
 withdrawal therefore requires replacing the service leaf and deployed trust
 bundle in addition to updating the operator CRL; a local CRL file alone is not
 an acceptance result. Node mTLS revocation continues to use the pinned channel

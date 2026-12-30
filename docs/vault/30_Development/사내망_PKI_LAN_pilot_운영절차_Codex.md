@@ -1,10 +1,10 @@
 ---
 doc_id: "OPS-INTRANET-PKI-LAN-001"
 title: "사내망 PKI와 LAN pilot 운영 절차"
-version: "1.1.3"
+version: "1.2.0"
 status: "review"
 author: "Codex"
-updated: "2026-09-30T09:23:57+09:00"
+updated: "2026-12-30T09:45:00+09:00"
 source_of_truth: "Git"
 ---
 
@@ -46,20 +46,10 @@ passphrase는 online CA directory 밖의 operator-private 파일이어야 한다
 Evidence의 `rootOffline`은 거짓이다. 물리 offline 보관을 수행하기 전에는
 offline root라고 부르지 않는다.
 
-```powershell
-python tools/intranet_pki.py `
-  --ca-dir D:\Project\SaintVisionI-Invion\.work\intranet\https-ca `
-  init `
-  --root-password-file D:\Project\SaintVisionI-Invion\.work\intranet\offline-secrets\https-root-key.pass
-python tools/intranet_pki.py `
-  --ca-dir D:\Project\SaintVisionI-Invion\.work\intranet\https-ca `
-  issue-server --hostname cp.sv.lan --address <cp-lan-ip> `
-  --output D:\Project\SaintVisionI-Invion\.work\intranet\https-cp
-python tools/intranet_pki.py `
-  --ca-dir D:\Project\SaintVisionI-Invion\.work\intranet\https-ca `
-  issue-server --hostname idp.sv.lan --address <idp-node-lan-ip> `
-  --output D:\Project\SaintVisionI-Invion\.work\intranet\https-idp
-```
+새 HTTPS CA의 생성·발급·게시·폐기 명령은
+[[사내_HTTPS_CA_오프라인_루트_운영절차_Claude]]를 따른다. 이 절의 나머지는 2026-09-30에
+만든 CA의 기록이다. 당시 사용한 `init`은 root key를 온라인에 두므로 제거했고, 이 CA로는
+새 leaf를 발급할 수 없다. `revoke`와 `refresh-crl`은 계속 동작한다.
 
 2026-09-30 실측에서 두 leaf 모두 `cryptography.x509.verification`의 server
 verifier를 통과했다. 이는 파일 수준 검증이며 TLS 종단 배포나 live issuer

@@ -1,6 +1,7 @@
 """PG-free checks for the private root/intermediate certificate boundary."""
 
 import hashlib
+import ipaddress
 import json
 import re
 import subprocess
@@ -17,27 +18,29 @@ from cryptography.x509.verification import PolicyBuilder, Store
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import intranet_pki
-
+from test_intranet_pki_crl import URLS, make_ca
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture(autouse=True)
+def example_network(monkeypatch):
+    """Let the tool accept documentation addresses (RFC 5737) instead of the real LAN."""
+    network = ipaddress.ip_network("192.0.2.0/24")
+    monkeypatch.setattr(intranet_pki, "ADDRESS_CONSTRAINT", network)
+    monkeypatch.setattr(intranet_pki, "CRL_NETWORKS", (network,))
+
+
 def initialize(tmp_path: Path) -> tuple[Path, Path]:
-    ca_dir = tmp_path / "ca"
-    root_password = tmp_path / "offline-secret" / "root-key.pass"
-    intranet_pki.initialize(ca_dir, root_password_file=root_password)
-    return ca_dir, root_password
+    ca = make_ca(tmp_path)
+    return ca.online, ca.online_pass
 
 
-def test_initializes_browser_compatible_chain_with_separated_root_passphrase(tmp_path: Path):
-    ca_dir = tmp_path / "ca"
-    root_password = tmp_path / "offline-secret" / "root-key.pass"
-
-    metadata = intranet_pki.initialize(ca_dir, root_password_file=root_password)
-
-    paths = intranet_pki._paths(ca_dir)
+def test_initializes_browser_compatible_chain_with_separated_passphrases(tmp_path: Path):
+    ca = make_ca(tmp_path)
+    paths = intranet_pki._authority(ca.online)
     root = x509.load_pem_x509_certificate(paths["root_certificate"].read_bytes())
-    intermediate = x509.load_pem_x509_certificate(paths["intermediate_certificate"].read_bytes())
+    intermediate = x509.load_pem_x509_certificate(paths["certificate"].read_bytes())
     root.public_key().verify(
         intermediate.signature,
         intermediate.tbs_certificate_bytes,
@@ -51,49 +54,49 @@ def test_initializes_browser_compatible_chain_with_separated_root_passphrase(tmp
         intermediate.extensions.get_extension_for_class(x509.BasicConstraints).value.path_length
         == 0
     )
-    with pytest.raises(TypeError):
-        serialization.load_pem_private_key(paths["root_key"].read_bytes(), password=None)
-    with pytest.raises(TypeError):
-        serialization.load_pem_private_key(paths["intermediate_key"].read_bytes(), password=None)
     assert isinstance(root.public_key(), ec.EllipticCurvePublicKey)
     assert isinstance(root.public_key().curve, ec.SECP256R1)
     assert isinstance(intermediate.public_key().curve, ec.SECP256R1)
-    assert metadata["root"]["offline"] is False
-    assert metadata["root"]["operatorIsolated"] is True
-    assert metadata["root"]["passphraseSeparated"] is True
-    assert root_password.is_file()
-    assert ca_dir.resolve() not in root_password.resolve().parents
     assert json.loads(paths["revocations"].read_text(encoding="utf-8")) == []
 
-    with pytest.raises(ValueError, match="already exists"):
-        intranet_pki.initialize(ca_dir, root_password_file=tmp_path / "another.pass")
-
-    with pytest.raises(ValueError, match="outside the online CA"):
-        intranet_pki.initialize(
-            tmp_path / "other-ca",
-            root_password_file=tmp_path / "other-ca" / "root.pass",
+    with pytest.raises(ValueError, match="new or empty"):
+        intranet_pki.initialize_issuing(ca.online, password_file=tmp_path / "another.pass")
+    with pytest.raises(ValueError, match="new or empty"):
+        intranet_pki.initialize_root(
+            ca.root, password_file=tmp_path / "another.pass", crl_urls=URLS
         )
 
     source = (REPO_ROOT / "tools" / "intranet_pki.py").read_text(encoding="utf-8")
     assert "private_file(root_password_file)" in source
+    assert "private_file(password_file)" in source
     assert "private_directory(root_password_file.parent)" not in source
+    assert "private_directory(password_file.parent)" not in source
+
+
+def test_https_cannot_be_created_with_an_online_root(tmp_path: Path):
+    with pytest.raises(ValueError, match="offline root"):
+        intranet_pki.initialize(
+            tmp_path / "ca", root_password_file=tmp_path / "root.pass", profile="https"
+        )
+    assert not (tmp_path / "ca").exists()
 
 
 def test_issues_exact_cp_dns_and_private_ip_without_printing_key(tmp_path: Path):
-    ca_dir, _ = initialize(tmp_path)
+    ca_dir, password_file = initialize(tmp_path)
     output = tmp_path / "cp"
 
     result = intranet_pki.issue_server(
         ca_dir,
         output,
         hostname="cp.sv.lan",
-        address="192.168.45.74",
+        address="192.0.2.10",
+        password_file=password_file,
     )
 
     certificate = x509.load_pem_x509_certificate((output / "server-cert.pem").read_bytes())
     san = certificate.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     assert san.get_values_for_type(x509.DNSName) == ["cp.sv.lan"]
-    assert [str(value) for value in san.get_values_for_type(x509.IPAddress)] == ["192.168.45.74"]
+    assert [str(value) for value in san.get_values_for_type(x509.IPAddress)] == ["192.0.2.10"]
     assert list(certificate.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value) == [
         ExtendedKeyUsageOID.SERVER_AUTH
     ]
@@ -101,7 +104,7 @@ def test_issues_exact_cp_dns_and_private_ip_without_printing_key(tmp_path: Path)
     assert result["publicKeyAlgorithm"] == "ECDSA-P256"
     assert "PRIVATE" not in json.dumps(result)
     intermediate = x509.load_pem_x509_certificate(
-        intranet_pki._paths(ca_dir)["intermediate_certificate"].read_bytes()
+        intranet_pki._authority(ca_dir)["certificate"].read_bytes()
     )
     intermediate.public_key().verify(
         certificate.signature,
@@ -109,7 +112,7 @@ def test_issues_exact_cp_dns_and_private_ip_without_printing_key(tmp_path: Path)
         ec.ECDSA(certificate.signature_hash_algorithm),
     )
     root = x509.load_pem_x509_certificate(
-        intranet_pki._paths(ca_dir)["root_certificate"].read_bytes()
+        intranet_pki._authority(ca_dir)["root_certificate"].read_bytes()
     )
     verifier = PolicyBuilder().store(Store([root])).build_server_verifier(x509.DNSName("cp.sv.lan"))
     verified = verifier.verify(certificate, [intermediate])
@@ -120,18 +123,24 @@ def test_issues_exact_cp_dns_and_private_ip_without_printing_key(tmp_path: Path)
             ca_dir,
             tmp_path / "wrong",
             hostname="cp.example.com",
-            address="192.168.45.74",
+            address="192.0.2.10",
         )
 
 
-def test_revocation_registry_and_crl_bind_the_issued_certificate(tmp_path: Path):
-    ca_dir, _ = initialize(tmp_path)
+def test_revocation_registry_and_crl_bind_the_issued_certificate(tmp_path: Path, monkeypatch):
+    ca_dir, password_file = initialize(tmp_path)
+    # Both CRL hosts are up to date. The example addresses are never contacted.
+    published = intranet_pki._authority(ca_dir)["publish"]
+    monkeypatch.setattr(
+        intranet_pki, "_fetch", lambda url: (published / url.rsplit("/", 1)[1]).read_bytes()
+    )
     output = tmp_path / "cp"
     intranet_pki.issue_server(
         ca_dir,
         output,
         hostname="cp.sv.lan",
-        address="192.168.45.74",
+        address="192.0.2.10",
+        password_file=password_file,
     )
     certificate_path = output / "server-cert.pem"
     certificate = x509.load_pem_x509_certificate(certificate_path.read_bytes())
@@ -140,11 +149,12 @@ def test_revocation_registry_and_crl_bind_the_issued_certificate(tmp_path: Path)
         ca_dir,
         certificate_path,
         reason="superseded",
+        password_file=password_file,
         now=datetime.now(timezone.utc),
     )
 
-    paths = intranet_pki._paths(ca_dir)
-    crl = x509.load_pem_x509_crl(paths["crl"].read_bytes())
+    paths = intranet_pki._authority(ca_dir)
+    crl = x509.load_der_x509_crl((paths["publish"] / intranet_pki.ISSUING_CRL_FILE).read_bytes())
     assert crl.get_revoked_certificate_by_serial_number(certificate.serial_number) is not None
     entries = json.loads(paths["revocations"].read_text(encoding="utf-8"))
     assert entries[0]["certificateSHA256"] == result["revokedCertificateSHA256"]
@@ -152,10 +162,11 @@ def test_revocation_registry_and_crl_bind_the_issued_certificate(tmp_path: Path)
 
     refreshed = intranet_pki.refresh_crl(
         ca_dir,
+        password_file=password_file,
         now=datetime.now(timezone.utc),
     )
     assert refreshed["revocationCount"] == 1
-    assert refreshed["distributionEnforced"] is False
+    assert refreshed["crlNumber"] == result["crlNumber"] + 1
     assert refreshed["nextUpdate"]
 
 
@@ -187,9 +198,9 @@ PILOT_EVIDENCE = "docs/vault/30_Development/Evidence/card150-intranet-pki-lan-pi
 def test_public_pilot_preserves_the_corrected_historical_observation():
     # This correction identifies the uncommitted observation tools first captured in d3d8d927.
     correction = "1125536392cd42ba45ba81ac13b7c9e4aeb167ef"
-    original = json.loads(subprocess.check_output(
-        ["git", "show", f"{correction}:{PILOT_EVIDENCE}"], cwd=REPO_ROOT
-    ))
+    original = json.loads(
+        subprocess.check_output(["git", "show", f"{correction}:{PILOT_EVIDENCE}"], cwd=REPO_ROOT)
+    )
     current = json.loads((REPO_ROOT / PILOT_EVIDENCE).read_text(encoding="utf-8"))
     # Only the current-tool hashes evolve. Keep every tool in each map and compare
     # its current bytes below; the pilot, workers, image recipe and source commits stay historical.
@@ -254,7 +265,7 @@ def test_cli_accepts_root_password_after_init_subcommand(tmp_path: Path, monkeyp
             "intranet_pki.py",
             "--ca-dir",
             str(ca_dir),
-            "init",
+            "init-node-mtls",
             "--root-password-file",
             str(root_password),
         ],
@@ -262,5 +273,5 @@ def test_cli_accepts_root_password_after_init_subcommand(tmp_path: Path, monkeyp
 
     assert intranet_pki.main() == 0
     output = json.loads(capsys.readouterr().out)
-    assert output["publicKeyAlgorithm"] == "ECDSA-P256"
+    assert output["publicKeyAlgorithm"] == "Ed25519"
     assert root_password.is_file()
