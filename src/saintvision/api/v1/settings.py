@@ -342,6 +342,11 @@ def set_workspace_status(
         lock_timeout_ms=settings.business_lock_timeout_ms,
     ) as (replay, finish):
         if replay is not None:
+            settings_service.lock_project(session, principal.tenant_id, workspace_for_access.project_id)
+            settings_service.require_administrator(
+                session, tenant_id=principal.tenant_id, project_id=workspace_for_access.project_id,
+                user_id=principal.user_id,
+            )
             return replay
         workspace = settings_service.set_workspace_status(
             session,
@@ -351,6 +356,9 @@ def set_workspace_status(
             acting_user_id=principal.user_id,
             now=now,
         )
+        if getattr(request.app.state, "integrated", False) and payload.status == "ready":
+            from ..workspace_prepare import prepare
+            prepare(getattr(request.app.state, "working", None), workspace_id)
         _audit(session, request, principal, "workspace.status_set", request_body, now)
         body = {
             "workspaceId": workspace.workspace_id,

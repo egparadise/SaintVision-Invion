@@ -157,6 +157,10 @@
     {
       "revision": "0078_renewal_stop_proof",
       "expected": "PRESERVED"
+    },
+    {
+      "revision": "0082_project_kernel_link",
+      "expected": "PRESERVED"
     }
   ]
 }

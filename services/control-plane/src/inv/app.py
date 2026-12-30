@@ -1,4 +1,4 @@
-﻿"""Authenticated browser API factory; explicit deployment configuration required."""
+"""Authenticated browser API factory; explicit deployment configuration required."""
 
 import asyncio
 import json
@@ -1393,6 +1393,7 @@ def create_configured_app():
                 from .workspace_git import WorkspaceGit
 
                 business.state.model_git_source = WorkspaceGit(workspace).model_source
+            business.state.working = workspace.working if workspace is not None else None
             denial_engine = getattr(business.state, "denial_engine", None)
         model_retry = None
         if "modelVerifier" in settings:
