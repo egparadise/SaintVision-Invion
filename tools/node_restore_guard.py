@@ -205,7 +205,9 @@ def _sample_tables(conn, inventory, generation, key, check_fence):
     rels = conn.execute("""
         SELECT n.nspname,c.relname,c.oid,c.relkind,c.relpersistence,
                CASE WHEN c.relkind='S' THEN has_sequence_privilege(c.oid,'UPDATE,USAGE')
-                 ELSE has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE') END
+                 ELSE has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE') END,
+               CASE WHEN c.relkind='S' THEN has_sequence_privilege(c.oid,'SELECT')
+                 ELSE has_table_privilege(c.oid,'SELECT') END
         FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
         WHERE c.relkind IN ('r','p','S','m','f')
           AND NOT (n.nspname IN ('pg_catalog','information_schema') AND c.oid<16384)
@@ -216,8 +218,10 @@ def _sample_tables(conn, inventory, generation, key, check_fence):
     require(all("." not in ns and "." not in name for ns,name,*_ in rels), "RELATION_NAME")
     require({ns+"."+name for ns,name,*_ in rels} == set(inventory), "RELATION_INVENTORY")
     tables = {}
-    for ns, name, oid, kind, persistence, writable in rels:
+    for ns, name, oid, kind, persistence, writable, readable in rels:
         require(not writable, "READER_HAS_WRITE_PRIVILEGE")
+        # A partition parent is never scanned here, but pg_dump needs SELECT to lock it.
+        require(readable, "INCOMPLETE_DATABASE_READ")
         require(persistence == "p" and kind != "f", "UNSUPPORTED_STORAGE")
         relation = sql.Identifier(ns, name)
         if kind == "S":

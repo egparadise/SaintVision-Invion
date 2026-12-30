@@ -30,7 +30,9 @@ differs between them (digest, owner or non-owner EXECUTE grantees) fails as
 
 Restore and landing checks use ``audit_declared``: the caller declares the profile ("base" before
 the transition, "transition" after it) and the database must be in exactly that state, observed
-before and after the audit. Nothing is inferred from the database, so an undeclared or mixed
+before and after the audit. On an installed ledger the audit also fails while the backup reader
+lacks a schema, table or sequence, or the default privilege that covers later tables; run it on
+the source periodically and immediately before every backup. Nothing is inferred from the database, so an undeclared or mixed
 state can never select the wider transition allowlist; it fails as
 ``definer_profile_state_mismatch``.
 
@@ -143,6 +145,34 @@ SELECT r.rolname, r.rolcanlogin, r.rolsuper, r.rolinherit, r.rolcreaterole, r.ro
            ) writes ORDER BY w
        ) AS writes
 FROM pg_catalog.pg_roles r WHERE r.rolname=%(role)s
+"""
+
+# What the installer gives the backup reader and the reader lacks: USAGE on every application
+# schema, SELECT on every relation and sequence in them, and the default privilege with which a
+# later table created by the installation owner receives the same SELECT. Direct grants only, so
+# neither PUBLIC nor a membership can hide a gap.
+READER = "sv_cutover_read_"
+READER_QUERY = """
+WITH reader AS (SELECT oid FROM pg_catalog.pg_roles WHERE rolname=%s),
+spaces AS (SELECT oid, nspname, nspacl FROM pg_catalog.pg_namespace
+           WHERE nspname NOT IN ('pg_catalog','information_schema') AND nspname !~ '^pg_')
+SELECT 'SCHEMA' AS kind, s.nspname::text AS schema, ''::text AS object FROM spaces s
+WHERE NOT EXISTS (SELECT FROM pg_catalog.aclexplode(s.nspacl) a JOIN reader r ON r.oid=a.grantee
+                  WHERE a.privilege_type='USAGE')
+UNION ALL
+SELECT CASE c.relkind WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END, s.nspname::text, c.relname::text
+FROM pg_catalog.pg_class c JOIN spaces s ON s.oid=c.relnamespace
+WHERE c.relkind IN ('r','p','v','m','f','S')
+  AND NOT EXISTS (SELECT FROM pg_catalog.aclexplode(c.relacl) a JOIN reader r ON r.oid=a.grantee
+                  WHERE a.privilege_type='SELECT')
+UNION ALL
+SELECT 'DEFAULT', s.nspname::text, k.kind
+FROM spaces s CROSS JOIN (VALUES ('r'),('S')) k(kind)
+WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_default_acl d
+                  CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) a JOIN reader r ON r.oid=a.grantee
+                  WHERE d.defaclnamespace=s.oid AND d.defaclobjtype=k.kind::"char" AND a.privilege_type='SELECT'
+                    AND d.defaclrole=(SELECT nspowner FROM pg_catalog.pg_namespace WHERE nspname='sv_transition'))
+ORDER BY 1,2,3
 """
 
 
@@ -418,7 +448,30 @@ def evaluate(full: list[dict], seen: dict, profile: dict, operator: str | None =
 def audit(dsn: str, profile: dict | None = None, operator: str | None = None) -> list[dict]:
     profile = profile or load_profile()
     full = full_audit.audit(dsn)
-    return evaluate(full, observe(dsn, profile), profile, operator)
+    seen = observe(dsn, profile)
+    findings = evaluate(full, seen, profile, operator)
+    if seen["state"]["schema_present"] and seen["state"]["marker_present"]:
+        findings.append(reader_finding(dsn))
+    return findings
+
+
+def reader_finding(dsn: str) -> dict:
+    """The backup reader can read everything a backup must contain, now and for later tables.
+
+    A table without this grant leaves a backup that the reader cannot take and a restore cannot
+    rebind, so the periodic check and the check before a backup fail on it.
+    """
+    with full_audit.catalog_cursor(dsn) as conn:
+        role = READER + str(conn.execute(DATABASE_QUERY).fetchone()["oid"])
+        known = conn.execute("SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=%s", (role,)).fetchone()
+        rows = conn.execute(READER_QUERY, (role,)).fetchall() if known else []
+    missing = [f"{r['kind']} {r['schema']}{'.' if r['object'] else ''}{r['object']}" for r in rows]
+    return {
+        "function": "<transition backup reader>",
+        "problems": (["transition_reader_role_missing"] if not known
+                     else ["transition_reader_access_missing"] if missing else []),
+        "missing": missing,
+    }
 
 
 def transition_state(dsn: str, profile: dict) -> tuple[bool, bool]:
@@ -475,6 +528,8 @@ def main() -> int:
         print(status)
         for finding in findings:
             print(f"  {finding['function']}: {', '.join(finding['problems']) or 'matches policy'}")
+            for name in finding.get("missing", ()):
+                print(f"    missing: {name}")
     return 1 if unsafe else 0
 
 

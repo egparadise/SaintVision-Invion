@@ -184,6 +184,7 @@ def test_4_restored_copy_keeps_the_source_database_named_roles(cluster):
         "<transition function owner overlapFence>": ["transition_owner_role_missing"],
         "<transition function owner overlapFleet>": ["transition_owner_role_missing"],
         "<transition access role overlapOperator>": ["transition_owner_role_missing"],
+        "<transition backup reader>": ["transition_reader_role_missing"],
     }
     assert scalar(restored, "SELECT pg_get_userbyid(proowner) FROM pg_proc "
                             "WHERE oid='sv_transition.approved_kill(uuid,uuid)'::regprocedure") == cluster["kill_role"]
@@ -194,6 +195,6 @@ def test_4_restored_copy_keeps_the_source_database_named_roles(cluster):
         "sv_transition.overlap_now()", "sv_transition.overlap_lock_fleet(uuid, uuid)",
         "sv_transition.overlap_attempt_fence()", "<transition function owner overlapClock>",
         "<transition function owner overlapFence>", "<transition function owner overlapFleet>",
-        "<transition access role overlapOperator>"}
+        "<transition access role overlapOperator>", "<transition backup reader>"}
     assert detail(restored, "base")["<definer profile base>"] == [MISMATCH]
     assert _definer_verdict(restored)["status"] == "requires_review"

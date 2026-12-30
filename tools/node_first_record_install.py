@@ -63,7 +63,55 @@ def grant_cutover_access(conn, names):
         conn.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(sql.Identifier(ns),sql.Identifier(reader)))
         conn.execute(sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO {}").format(sql.Identifier(ns),sql.Identifier(reader)))
         conn.execute(sql.SQL("GRANT SELECT ON ALL SEQUENCES IN SCHEMA {} TO {}").format(sql.Identifier(ns),sql.Identifier(reader)))
+        for objects in ("r","S"):
+            grant_later_objects(conn, ns, objects, reader)
     for function in ("pg_control_system","pg_control_checkpoint"):
         conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION pg_catalog.{}() TO {}").format(
             sql.Identifier(function),sql.Identifier(reader)))
     conn.execute(sql.SQL("GRANT SELECT(subdbid,subenabled) ON pg_catalog.pg_subscription TO {}").format(sql.Identifier(reader)))
+
+
+def grant_later_objects(conn, schema, objects, reader):
+    """Tables, partitions and sequences the installation owner creates here later are readable too."""
+    owner=conn.execute("SELECT pg_catalog.pg_get_userbyid(nspowner) FROM pg_catalog.pg_namespace "
+                       "WHERE nspname='sv_transition'").fetchone()[0]
+    conn.execute(sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {} GRANT SELECT ON {} TO {}").format(
+        sql.Identifier(owner),sql.Identifier(schema),sql.SQL({"r":"TABLES","S":"SEQUENCES"}[objects]),
+        sql.Identifier(reader)))
+
+
+def missing_reader_access(conn, reader):
+    import check_transition_definer_profile as profile_audit  # the installer package runs without it
+    return conn.execute(profile_audit.READER_QUERY,(reader,)).fetchall()
+
+
+def sync_reader_access(conn, operator):
+    """Give this database's backup reader exactly the SELECT rights it lacks; return their names.
+
+    For an installation made before the default privileges existed, and for a table created by
+    another owner or in a new schema. It adds nothing but the installer's own read rule.
+    """
+    with conn.transaction():
+        conn.execute("SET LOCAL search_path=pg_catalog")
+        conn.execute("SET LOCAL lock_timeout='5s'")
+        require(conn.execute("SELECT current_user=session_user AND r.rolsuper AND n.nspowner=r.oid "
+                             "FROM pg_roles r JOIN pg_namespace n ON n.nspname='sv_transition' "
+                             "WHERE r.rolname=current_user").fetchone()==(True,),"TRUSTED_INSTALLER")
+        require(conn.execute("SELECT ledger_operator FROM sv_transition.installation_authority WHERE singleton")
+                .fetchall()==[(operator,)],"INSTALLATION_OPERATOR")
+        reader=roles(conn)[1]
+        require(conn.execute("SELECT rolbypassrls AND NOT (rolcanlogin OR rolsuper OR rolinherit OR rolcreaterole "
+                             "OR rolcreatedb OR rolreplication) FROM pg_roles WHERE rolname=%s",(reader,)).fetchone()
+                ==(True,),"READER_ROLE")
+        missing=missing_reader_access(conn,reader)
+        for kind,schema,name in missing:
+            if kind=="DEFAULT":
+                grant_later_objects(conn,schema,name,reader)
+            elif kind=="SCHEMA":
+                conn.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(
+                    sql.Identifier(schema),sql.Identifier(reader)))
+            else:
+                conn.execute(sql.SQL("GRANT SELECT ON {} {} TO {}").format(
+                    sql.SQL(kind),sql.Identifier(schema,name),sql.Identifier(reader)))
+        require(not missing_reader_access(conn,reader),"READER_ACCESS")
+    return [f"{kind} {schema}{'.' if name else ''}{name}" for kind,schema,name in missing]

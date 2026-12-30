@@ -13,8 +13,11 @@ resumption. The report explicitly retains those limitations.
 Use only a trusted archive and an isolated rehearsal cluster with pre-provisioned
 roles: restoring a dump executes SQL with the restoring administrator's rights.
 Prefer INV_RECOVERY_SOURCE_DSN / INV_RECOVERY_ADMIN_DSN over command-line secrets.
-The tool creates a unique inv_drill_* database and cleans up only that database.
---keep preserves it for inspection. No scheduling gate or Node state is changed.
+The tool creates a unique inv_drill_* database and cleans up only that database and,
+with the transition profile, the per-database roles this run created for it, whether the
+rehearsal passed or failed. Per-database roles left by anything else are listed in
+leftoverRoles and never removed. --keep preserves the database and its roles for
+inspection. No scheduling gate or Node state is changed.
 
 Usage: python tools/recovery_drill.py --json [--docker CONTAINER]
 Exit 0: database rehearsal passed; 1: rejected; 2: observation unavailable.
@@ -921,6 +924,11 @@ def rehearse(args) -> dict[str, Any]:
             pg, args, report, backup_bytes, backup_taken_at, source_fencing, target_db
         )
 
+    declared, operator = _declared_profile(args)
+    if declared == "transition":
+        # Includes the backup reader's rights: an incomplete reader is found before the
+        # dump is taken, not when somebody needs to restore it.
+        _require_source_profile(args.source, declared, operator)
     dump_dsn = args.container_dsn or args.source
     # Conservative lower bound for this dump's snapshot, never dump completion.
     backup_taken_at = dt.datetime.now(dt.timezone.utc)
@@ -945,6 +953,18 @@ def rehearse(args) -> dict[str, Any]:
     )
 
 
+def _declared_profile(args):
+    return (
+        getattr(args, "definer_profile", None) or os.environ.get("INV_DEFINER_PROFILE") or "base",
+        getattr(args, "transition_operator", None) or os.environ.get("INV_TRANSITION_OPERATOR"),
+    )
+
+
+def _require_source_profile(dsn, declared, operator):
+    if _definer_verdict(dsn, declared, operator).get("status") != "matches_reviewed_policy":
+        raise ValueError("source transition profile differs")
+
+
 def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_fencing, target_db):
     """Restore into a database this tool created, then check what came back.
 
@@ -957,24 +977,32 @@ def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_
     restore_started = time.monotonic()
     recovery_started_at = dt.datetime.now(dt.timezone.utc)
     report["recoveryStartedAt"] = recovery_started_at.isoformat()
-    declared = getattr(args, "definer_profile", None) or os.environ.get("INV_DEFINER_PROFILE") or "base"
-    operator = getattr(args, "transition_operator", None) or os.environ.get("INV_TRANSITION_OPERATOR")
+    declared, operator = _declared_profile(args)
+    known_roles, target_oid = {}, None
     with _conn(args.admin) as conn:
+        if declared == "transition":
+            from node_restore_rebind import scoped_roles
+
+            known_roles = scoped_roles(conn)
         statement = "CREATE DATABASE {} CONNECTION LIMIT 0" if declared == "transition" else "CREATE DATABASE {}"
         conn.execute(sql.SQL(statement).format(sql.Identifier(target_db)))
+        if declared == "transition":
+            target_oid = conn.execute(
+                "SELECT oid FROM pg_catalog.pg_database WHERE datname=%s", (target_db,)
+            ).fetchone()[0]
 
     target_dsn = make_conninfo(args.admin, dbname=target_db)
     try:
         if declared == "transition":
             from node_restore_rebind import prepare_archive_roles
-            if _definer_verdict(args.source, declared, operator).get("status") != "matches_reviewed_policy":
-                raise ValueError("source transition profile differs")
+            _require_source_profile(args.source, declared, operator)
             with _conn(args.source) as source:
-                source_oid, overlap = source.execute(
-                    "SELECT oid,to_regclass('sv_transition.overlap_attempts') IS NOT NULL "
-                    "FROM pg_database WHERE datname=current_database()").fetchone()
+                source_oid = source.execute(
+                    "SELECT oid FROM pg_database WHERE datname=current_database()").fetchone()[0]
             with _conn(target_dsn) as target:
-                prepare_archive_roles(target, source_oid, overlap=overlap)
+                # A rehearsal removes only its own roles, so it never replaces placeholders
+                # that an earlier restore left behind.
+                prepare_archive_roles(target, source_oid, reuse_abandoned=False)
         # RTO is measured from the moment the restore begins to the moment the
         # restored database is verified — not to the moment pg_restore returns,
         # which is before anybody knows whether it worked.
@@ -1111,6 +1139,11 @@ def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_
                 conn.execute(
                     sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(target_db))
                 )
+                if target_oid is not None:
+                    from node_restore_rebind import drop_rehearsal_roles, leftover_roles
+
+                    report["rehearsalRolesRemoved"] = drop_rehearsal_roles(conn, target_oid, known_roles)
+                    report["leftoverRoles"] = leftover_roles(conn)
         else:
             report["keptDatabase"] = target_db
 
@@ -1435,6 +1468,9 @@ def main() -> int:
         f" vs {report['sourcePrivileges']['tableGrantCount']}/"
         f"{report['sourcePrivileges']['columnGrantCount']} at source)"
     )
+    for role in report.get("leftoverRoles", ()):
+        bypass = ", bypasses RLS" if role["bypassRLS"] else ""
+        print(f"leftover role {role['role']}{bypass} (not removed; its database no longer exists)")
     for table in report["tablesWithDifferentCounts"]:
         print(f"                count differs: {table}")
     for table in report["tablesWithDifferentContent"]:

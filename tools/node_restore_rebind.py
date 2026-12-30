@@ -1,5 +1,7 @@
 """Rebind per-database role names in a closed, restored PostgreSQL database."""
 
+import json
+from pathlib import Path
 import re
 
 from psycopg import sql
@@ -7,13 +9,31 @@ from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 
 import check_transition_definer_profile as profile_audit
-from install_transition_guards import grant_kill_reader, require
+from install_transition_guards import (
+    OVERLAP_OPERATOR,
+    OVERLAP_OWNERS,
+    grant_kill_reader,
+    grant_rights,
+    require,
+)
 from node_first_record_install import create_cutover_roles, grant_cutover_access
 
 
 PREFIXES = ("sv_cutover_login_", "sv_cutover_read_", "sv_cutover_first_", "sv_kill_proof_")
 OVERLAP = "sv_overlap_operator_"
+OVERLAP_PREFIXES = (OVERLAP, *(f"sv_overlap_{name}_" for name, _, _ in OVERLAP_OWNERS))
+ALL_PREFIXES = PREFIXES + OVERLAP_PREFIXES
 KILL = "sv_transition.approved_kill(uuid, uuid)"
+# Routine signature -> prefix of the per-database role that owns it.
+KILL_OWNER = {KILL: "sv_kill_proof_"}
+OVERLAP_FUNCTION_OWNERS = {
+    "sv_transition." + signature.replace(",", ", "): f"sv_overlap_{name}_"
+    for name, signature, _ in OVERLAP_OWNERS
+}
+# Relations that existed when the transition guards were installed. A missing reader grant on
+# one of them was removed, not forgotten, and is never filled.
+READER_BASELINE = Path(__file__).with_name("transition-reader-baseline.json")
+PLACEHOLDER = "sv_restore placeholder role {role} for source {source} target {target}"
 ACL_QUERY = """
 WITH objects(kind, schema, object, field, grants) AS (
  SELECT 'SCHEMA', NULL, nspname, NULL, nspacl FROM pg_namespace
@@ -23,11 +43,16 @@ WITH objects(kind, schema, object, field, grants) AS (
    JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
  UNION ALL SELECT 'FUNCTION',n.nspname,p.proname,oidvectortypes(p.proargtypes),p.proacl
    FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+ UNION ALL SELECT 'DEFAULT',n.nspname,d.defaclobjtype::text,pg_get_userbyid(d.defaclrole),d.defaclacl
+   FROM pg_default_acl d LEFT JOIN pg_namespace n ON n.oid=d.defaclnamespace
 )
 SELECT kind,schema,object,field,a.privilege_type,a.is_grantable,pg_get_userbyid(a.grantor)
 FROM objects CROSS JOIN LATERAL aclexplode(grants) a
 WHERE a.grantee=(SELECT oid FROM pg_roles WHERE rolname=%s)
-  AND (kind<>'FUNCTION' OR (schema, object)<>('sv_transition','approved_kill'))
+  -- An owner's own entry follows ALTER FUNCTION OWNER; the pinned profile checks it.
+  AND NOT (kind='FUNCTION' AND EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+           WHERE n.nspname=schema AND p.proname=object AND oidvectortypes(p.proargtypes)=field
+             AND p.proowner=a.grantee))
 """
 SYSTEM_ACLS = {
     ("FUNCTION", "pg_catalog", "pg_control_system", ""),
@@ -49,6 +74,19 @@ def revoke(conn, role, row):
         "unexpected restore privilege",
     )
     right = sql.SQL(privilege)
+    if kind == "DEFAULT":
+        require(
+            schema and name in ("r", "S") and privilege == "SELECT", "unexpected default privilege"
+        )
+        conn.execute(
+            sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA {} REVOKE SELECT ON {} FROM {}").format(
+                sql.Identifier(field),
+                sql.Identifier(schema),
+                sql.SQL({"r": "TABLES", "S": "SEQUENCES"}[name]),
+                sql.Identifier(role),
+            )
+        )
+        return
     if kind == "COLUMN":
         right = sql.SQL("{} ({})").format(right, sql.Identifier(field))
         kind = "TABLE"
@@ -72,31 +110,21 @@ def revoke(conn, role, row):
     )
 
 
-def overlap_access(conn, role):
-    for rights in (
-        "USAGE ON SCHEMA inv,sv_transition",
-        "SELECT ON sv_transition.membership_withdrawals,sv_transition.closed_node_steps,sv_transition.operations,sv_transition.overlap_withdrawal_closures",
-        "SELECT,INSERT,UPDATE(archive_sha,superseded_by) ON sv_transition.overlap_attempts",
-        "EXECUTE ON FUNCTION sv_transition.overlap_now(),sv_transition.overlap_lock_fleet(uuid,uuid)",
-    ):
-        conn.execute(sql.SQL("GRANT {} TO {}").format(sql.SQL(rights), sql.Identifier(role)))
-
-
 def access(conn, names):
     grant_cutover_access(conn, names[:3])
     grant_kill_reader(conn, sql.Identifier(names[3]))
-    if len(names) == 5:
-        overlap_access(conn, names[4])
+    if len(names) > 4:
+        grant_rights(conn, names[4], OVERLAP_OPERATOR)
+        for role, (_, _, rights) in zip(names[5:], OVERLAP_OWNERS):
+            grant_rights(conn, role, ("USAGE ON SCHEMA sv_transition", *rights))
 
 
 def create_roles(conn, names):
     create_cutover_roles(conn, names[:3])
-    conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT").format(sql.Identifier(names[3])))
-    if len(names) == 5:
+    for name in names[3:]:
         # Authentication provisioning is a separate DBA step after verification.
-        conn.execute(
-            sql.SQL("CREATE ROLE {} LOGIN NOINHERIT PASSWORD NULL").format(sql.Identifier(names[4]))
-        )
+        options = "LOGIN NOINHERIT PASSWORD NULL" if name.startswith(OVERLAP) else "NOLOGIN NOINHERIT"
+        conn.execute(sql.SQL("CREATE ROLE {} {}").format(sql.Identifier(name), sql.SQL(options)))
 
 
 def closed_target(conn):
@@ -156,10 +184,29 @@ def validate_roles(conn, names):
     )
 
 
-def prepare_archive_roles(conn, source_oid, *, overlap=False):
-    """Create inert grantees for pg_restore on a separately provisioned cluster."""
+def role_names(source_oid, prefixes=ALL_PREFIXES):
+    return [prefix + str(source_oid) for prefix in prefixes]
+
+
+def existing_roles(conn, names):
+    return [
+        name
+        for (name,) in conn.execute(
+            "SELECT rolname::text FROM pg_roles WHERE rolname=ANY(%s) ORDER BY 1", (names,)
+        )
+    ]
+
+
+def prepare_archive_roles(conn, source_oid, *, overlap=None, reuse_abandoned=True):
+    """Create inert grantees for pg_restore on a separately provisioned cluster.
+
+    Every name the installer can produce is prepared; rebind removes the ones an archive did
+    not use, so ``overlap`` no longer changes anything. When an earlier target of the same
+    source failed and was dropped, its placeholders remain in the cluster. They are replaced
+    only if each one carries this tool's own superuser-written record of the dropped target.
+    """
     require(type(source_oid) is int and 0 < source_oid <= 4294967295, "invalid source database OID")
-    names = [prefix + str(source_oid) for prefix in PREFIXES + ((OVERLAP,) if overlap else ())]
+    names = role_names(source_oid)
     with conn.transaction():
         conn.execute("SET LOCAL search_path=pg_catalog")
         conn.execute("SET LOCAL lock_timeout='5s'")
@@ -174,27 +221,75 @@ def prepare_archive_roles(conn, source_oid, *, overlap=False):
             ).fetchall(),
             "archive roles require a newly created empty restore database",
         )
-        existing = conn.execute(
-            "SELECT rolname FROM pg_roles WHERE rolname=ANY(%s)", (names,)
-        ).fetchall()
+        existing = existing_roles(conn, names)
         marker = archive_marker(conn, current)
-        if existing:
-            if marker is None:
-                validate_roles(conn, names)
-            else:
-                require(
-                    marker == role_oids(conn, names) and inert_archive_roles(conn, names, current),
-                    "archive role provenance differs",
-                )
+        if existing and marker is not None:
+            require(
+                marker == role_oids(conn, names) and inert_archive_roles(conn, existing, current),
+                "archive role provenance differs",
+            )
             return
         require(marker is None, "archive roles missing after preparation")
+        if existing and not placeholder_targets(conn, existing, source_oid):
+            # The source's own roles: the restore is on the source cluster.
+            validate_roles(conn, installed_names(existing, source_oid))
+            return
+        if existing:
+            require(reuse_abandoned, "placeholders of an earlier restore remain")
+            drop_abandoned_placeholders(conn, existing, source_oid)
         for name in names:
             conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT").format(sql.Identifier(name)))
+            oid = conn.execute("SELECT oid FROM pg_roles WHERE rolname=%s", (name,)).fetchone()[0]
+            record = PLACEHOLDER.format(role=oid, source=source_oid, target=current)
+            conn.execute(
+                sql.SQL("COMMENT ON ROLE {} IS {}").format(sql.Identifier(name), sql.Literal(record))
+            )
         conn.execute(
             sql.SQL("ALTER DATABASE {} SET sv_restore.archive_roles TO {}").format(
                 sql.Identifier(conn.info.dbname), sql.Literal(role_oids(conn, names))
             )
         )
+
+
+def installed_names(existing, source_oid):
+    """The complete role set of an installation with or without the overlap roles."""
+    overlap = any(name in role_names(source_oid, OVERLAP_PREFIXES) for name in existing)
+    return role_names(source_oid, ALL_PREFIXES if overlap else PREFIXES)
+
+
+def placeholder_targets(conn, names, source_oid):
+    """Restore target OIDs recorded on placeholders. Refuse a mixture or a record of another role.
+
+    COMMENT ON ROLE needs ADMIN on the role or a superuser. A placeholder has no members, so
+    only a superuser can have written it, and it names the role's own OID.
+    """
+    targets, unknown = set(), []
+    for name, oid, comment in conn.execute(
+        "SELECT rolname,oid,shobj_description(oid,'pg_authid') FROM pg_authid WHERE rolname=ANY(%s)",
+        (names,),
+    ).fetchall():
+        match = re.fullmatch(
+            PLACEHOLDER.format(role=oid, source=source_oid, target="([1-9][0-9]{0,9})"), comment or ""
+        )
+        if match:
+            targets.add(int(match[1]))
+        else:
+            unknown.append(name)
+    require(not (targets and unknown), "archive roles of unknown origin remain")
+    return targets
+
+
+def drop_abandoned_placeholders(conn, names, source_oid):
+    targets = placeholder_targets(conn, names, source_oid)
+    require(len(targets) == 1, "placeholders belong to several restores")
+    require(
+        not conn.execute("SELECT FROM pg_database WHERE oid=ANY(%s)", (list(targets),)).fetchall(),
+        "the earlier restore target still exists",
+    )
+    # current=0: no dependency in any database, including this one.
+    require(inert_archive_roles(conn, names, 0), "abandoned archive roles are no longer inert")
+    for name in names:
+        conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(name)))
 
 
 def role_oids(conn, names):
@@ -249,7 +344,52 @@ def assert_access(conn, names):
         )
 
 
+class ReaderAccessMissing(ValueError):
+    """The archive predates the reader's rights on newer tables and differs in nothing else."""
+
+    def __init__(self, missing):
+        self.missing = missing
+        super().__init__("backup reader lacks SELECT on newer tables")
+
+
+def fillable(conn, missing, wanted):
+    """Names of missing reader rights that the approved read rule covers and time explains.
+
+    Only SELECT, only tables and sequences of the application schemas that the installer did not
+    yet know, and the default privileges when the installation predates them altogether.
+    """
+    baseline = json.loads(READER_BASELINE.read_text(encoding="utf-8"))
+    defaults = {row for row in missing if row[0] == "DEFAULT"}
+    if defaults and defaults != {row for row in wanted if row[0] == "DEFAULT"}:
+        return None
+    for kind, schema, name, _, privilege, grantable, _ in missing - defaults:
+        if (
+            kind not in ("TABLE", "SEQUENCE")
+            or privilege != "SELECT"
+            or grantable
+            or schema not in baseline["schemas"]
+            or f"{schema}.{name}" in baseline["relations"]
+        ):
+            return None
+    return sorted(
+        f"{kind} {schema}.{name}" for kind, schema, name, *_ in missing
+    )
+
+
 def rebind(conn, operator):
+    return _rebind(conn, operator, False)[0]
+
+
+def rebind_filling_new_tables(conn, operator):
+    """Rebind an archive taken while the reader lacked SELECT on tables newer than the installation.
+
+    Returns the database OID and the filled names, and records them on the new reader role.
+    Any other difference is refused exactly as in ``rebind``.
+    """
+    return _rebind(conn, operator, True)
+
+
+def _rebind(conn, operator, fill):
     require(conn.info.transaction_status == TransactionStatus.IDLE, "fresh DBA connection required")
     with conn.transaction():
         conn.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
@@ -258,7 +398,7 @@ def rebind(conn, operator):
         # Serialize all DB-local ownership and role/ACL changes against other installers.
         conn.execute(
             "LOCK TABLE pg_authid, pg_auth_members, pg_database, pg_proc, pg_namespace, pg_class, "
-            "pg_attribute, pg_event_trigger IN SHARE ROW EXCLUSIVE MODE"
+            "pg_attribute, pg_event_trigger, pg_default_acl IN SHARE ROW EXCLUSIVE MODE"
         )
         current = closed_target(conn)
         require(
@@ -274,21 +414,7 @@ def rebind(conn, operator):
             procs = cur.execute(
                 profile_audit.FUNCTION_QUERY, profile["installationMarker"]
             ).fetchall()
-        rows = [r for r in procs if r["signature"] == KILL]
-        require(len(rows) == 1, "missing or ambiguous kill proof")
-        match = re.fullmatch(r"sv_kill_proof_([1-9][0-9]{0,9})", rows[0]["owner"])
-        require(match and int(match[1]) <= 4294967295, "unexpected restored function owner")
-        old = int(match[1])
-        schema_owner = conn.execute(
-            "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname='sv_transition'"
-        ).fetchone()[0]
-        require(
-            not profile_audit._compare(
-                profile["functions"][KILL], rows[0], rows[0]["owner"], schema_owner, True, operator
-            ),
-            "restored function or EXECUTE ACL differs",
-        )
-        prefixes = PREFIXES
+        owners, prefixes = dict(KILL_OWNER), PREFIXES
         if conn.execute(
             "SELECT to_regclass('sv_transition.overlap_attempts') IS NOT NULL"
         ).fetchone()[0]:
@@ -296,31 +422,54 @@ def rebind(conn, operator):
                 "node_overlap_attempts.sql" in profile["source"]["sqlSHA256"],
                 "restored overlap installation needs its pinned transition profile",
             )
-            prefixes += (OVERLAP,)
-        before = [p + str(old) for p in prefixes]
-        after = [p + str(current) for p in prefixes]
+            owners.update(OVERLAP_FUNCTION_OWNERS)
+            prefixes = ALL_PREFIXES
+        found = {r["signature"]: r for r in procs if r["signature"] in owners}
+        require(set(found) == set(owners), "missing protected routine")
+        match = re.fullmatch(r"sv_kill_proof_([1-9][0-9]{0,9})", found[KILL]["owner"])
+        require(match and int(match[1]) <= 4294967295, "unexpected restored function owner")
+        old = int(match[1])
+        schema_owner = conn.execute(
+            "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname='sv_transition'"
+        ).fetchone()[0]
+        named = profile_audit.access_names(profile, old)
+        for signature, prefix in owners.items():
+            require(
+                not profile_audit._compare(
+                    profile["functions"][signature], found[signature], prefix + str(old),
+                    schema_owner, True, operator, named,
+                ),
+                "restored function or EXECUTE ACL differs",
+            )
+        before = role_names(old, prefixes)
+        after = role_names(current, prefixes)
         marker = archive_marker(conn, current)
+        placeholders = []
         if marker is None:
             validate_roles(conn, before)
         else:
+            placeholders = existing_roles(conn, role_names(old))
             require(
-                marker == role_oids(conn, before) and inert_archive_roles(conn, before, current),
+                set(before) <= set(placeholders)
+                and marker == role_oids(conn, placeholders)
+                and inert_archive_roles(conn, placeholders, current),
                 "archive role provenance differs",
             )
             if old == current:
-                renamed = []
-                for name in before:
+                renamed = {}
+                for name in placeholders:
                     oid = conn.execute(
                         "SELECT oid FROM pg_roles WHERE rolname=%s", (name,)
                     ).fetchone()[0]
-                    temporary = "sv_restore_inert_" + str(oid)
+                    renamed[name] = "sv_restore_inert_" + str(oid)
                     conn.execute(
                         sql.SQL("ALTER ROLE {} RENAME TO {}").format(
-                            sql.Identifier(name), sql.Identifier(temporary)
+                            sql.Identifier(name), sql.Identifier(renamed[name])
                         )
                     )
-                    renamed.append(temporary)
-                before = renamed
+                before = [renamed[name] for name in before]
+                placeholders = list(renamed.values())
+        filled = []
         if old != current or marker is not None:
             require(
                 not conn.execute(
@@ -333,17 +482,34 @@ def rebind(conn, operator):
             for source, target in zip(before, after):
                 prior, wanted = acl(conn, source), acl(conn, target)
                 # pg_dump omits the explicitly installed ACLs on system routines and columns.
+                missing = {r for r in wanted - prior if r[:4] not in SYSTEM_ACLS}
+                if missing and target == after[1]:
+                    filled = fillable(conn, missing, wanted)
+                    missing = set() if filled else missing
                 require(
-                    prior <= wanted and all(r[:4] in SYSTEM_ACLS for r in wanted - prior),
+                    prior <= wanted and not missing,
                     "restored database grants differ from installer",
                 )
                 for row in prior:
                     revoke(conn, source, row)
-            conn.execute(
-                sql.SQL("ALTER FUNCTION sv_transition.approved_kill(uuid,uuid) OWNER TO {}").format(
-                    sql.Identifier(after[3])
+            if filled:
+                # Raised only after every role compared equal otherwise.
+                if not fill:
+                    raise ReaderAccessMissing(filled)
+                conn.execute(
+                    sql.SQL("COMMENT ON ROLE {} IS {}").format(
+                        sql.Identifier(after[1]),
+                        sql.Literal(
+                            f"sv_restore filled reader rights from source {old}: " + json.dumps(filled)
+                        ),
+                    )
                 )
-            )
+            for signature, prefix in owners.items():
+                conn.execute(
+                    sql.SQL("ALTER FUNCTION {} OWNER TO {}").format(
+                        sql.SQL(signature), sql.Identifier(prefix + str(current))
+                    )
+                )
             require(
                 not conn.execute(
                     """SELECT 1 FROM pg_shdepend d JOIN pg_roles r ON r.oid=d.refobjid
@@ -353,7 +519,7 @@ def rebind(conn, operator):
                 "old database role dependencies remain",
             )
         if marker is not None:
-            for name in before:
+            for name in placeholders:
                 conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(name)))
             conn.execute(
                 sql.SQL("ALTER DATABASE {} RESET sv_restore.archive_roles").format(
@@ -365,4 +531,64 @@ def rebind(conn, operator):
         findings = profile_audit.audit_declared(conn, "transition", operator=operator)
         require(not any(f["problems"] for f in findings), "restored transition profile differs")
         closed_target(conn)
-    return current
+    return current, filled
+
+
+def scoped_roles(conn):
+    """Every role this tool or the installer names after a database: name -> (OID, named database OID)."""
+    pattern = "^(" + "|".join(ALL_PREFIXES) + ")([1-9][0-9]{0,9})$"
+    return {
+        name: (oid, int(database))
+        for name, oid, database in conn.execute(
+            "SELECT rolname::text,oid,(regexp_match(rolname,%s))[2] FROM pg_catalog.pg_roles "
+            "WHERE rolname ~ %s",
+            (pattern, pattern),
+        ).fetchall()
+    }
+
+
+def leftover_roles(conn):
+    """Report, never remove, per-database roles whose database no longer exists."""
+    databases = {oid for (oid,) in conn.execute("SELECT oid FROM pg_catalog.pg_database")}
+    details = {
+        name: (login, bypass, comment)
+        for name, login, bypass, comment in conn.execute(
+            "SELECT rolname::text,rolcanlogin,rolbypassrls,pg_catalog.shobj_description(oid,'pg_authid') "
+            "FROM pg_catalog.pg_roles WHERE rolname LIKE 'sv\\_%'"
+        ).fetchall()
+    }
+    return [
+        {
+            "role": name,
+            "canLogin": details[name][0],
+            "bypassRLS": details[name][1],
+            "restorePlaceholder": (details[name][2] or "").startswith("sv_restore placeholder "),
+        }
+        for name, (_, database) in sorted(scoped_roles(conn).items())
+        if database not in databases
+    ]
+
+
+def drop_rehearsal_roles(conn, target_oid, known):
+    """Remove the roles one finished rehearsal created. Call after its database is dropped.
+
+    ``known`` is ``scoped_roles`` from before the rehearsal; a role in it is never touched. The
+    rest qualify only by naming the rehearsal's own database, or by the placeholder record of it.
+    """
+    with conn.transaction():
+        conn.execute("LOCK TABLE pg_catalog.pg_authid IN SHARE ROW EXCLUSIVE MODE")
+        require(
+            not conn.execute("SELECT FROM pg_catalog.pg_database WHERE oid=%s", (target_oid,)).fetchall(),
+            "rehearsal database still exists",
+        )
+        old = {oid for oid, _ in known.values()}
+        removed = []
+        for name, (oid, database) in sorted(scoped_roles(conn).items()):
+            comment = conn.execute(
+                "SELECT pg_catalog.shobj_description(%s,'pg_authid')", (oid,)
+            ).fetchone()[0]
+            placeholder = PLACEHOLDER.format(role=oid, source=database, target=target_oid)
+            if oid not in old and (database == target_oid or comment == placeholder):
+                conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(name)))
+                removed.append(name)
+    return removed
