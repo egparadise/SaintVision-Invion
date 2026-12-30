@@ -352,15 +352,17 @@ class Harness:
             (state / "initial-node.der").write_bytes(cert.public_bytes(serialization.Encoding.DER))
 
     def launch_script(self, slot: str, generation: str) -> str:
-        return "\n".join((
-            "#!/bin/sh",
-            f"exec /opt/{generation}/inv-node --serve --tenant {self.tenant} --node {self.node_ids[slot]} --epoch {self.epoch}",
-            "--state /state/journal --peer-policy /state/peer-policy.json",
-            "--tls-cert /config/node-cert.pem --tls-key /config/node-key.pem --client-ca /config/ca.pem",
-            "--public-key /config/signer.pub --profile lan-observe-v1 --image sha256:" + "a" * 64,
-            "--executable /fixture --socket /var/run/docker.sock --listen 0.0.0.0:8443",
-            "",
-        ))
+        arguments = (
+            f"/opt/{generation}/inv-node", "--serve", "--tenant", self.tenant,
+            "--node", self.node_ids[slot], "--epoch", self.epoch,
+            "--state", "/state/journal", "--peer-policy", "/state/peer-policy.json",
+            "--tls-cert", "/config/node-cert.pem", "--tls-key", "/config/node-key.pem",
+            "--client-ca", "/config/ca.pem", "--public-key", "/config/signer.pub",
+            "--profile", "lan-observe-v1", "--image", "sha256:" + "a" * 64,
+            "--executable", "/fixture", "--socket", "/var/run/docker.sock",
+            "--listen", "0.0.0.0:8443",
+        )
+        return "#!/bin/sh\nexec " + " ".join(arguments) + "\n"
 
     def setup_postgres(self) -> None:
         import psycopg

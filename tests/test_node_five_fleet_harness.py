@@ -242,3 +242,13 @@ def test_synthetic_certificate_uses_short_cn_and_full_san_identity(tmp_path: Pat
     san = cert.extensions.get_extension_for_oid(ExtensionOID.SUBJECT_ALTERNATIVE_NAME).value
     uris = san.get_values_for_type(x509.UniformResourceIdentifier)
     assert uris == [f"spiffe://saintvision.ai/tenant/{value.tenant}/node/{value.node_ids['node2']}/epoch/{value.epoch}"]
+
+
+def test_launch_script_executes_one_complete_node_command(tmp_path: Path) -> None:
+    value = make_harness(tmp_path)
+    lines = value.launch_script("node2", "old").splitlines()
+    assert len(lines) == 2 and lines[0] == "#!/bin/sh"
+    assert lines[1].startswith("exec /opt/old/inv-node --serve")
+    for flag in ("--state", "--peer-policy", "--tls-cert", "--tls-key", "--client-ca",
+                 "--public-key", "--socket", "--listen"):
+        assert flag in lines[1]
