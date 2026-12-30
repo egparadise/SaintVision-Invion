@@ -4,14 +4,15 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from threading import Event
 from uuid import uuid4
-from inv.ids import new_id
 import sys
+from unittest.mock import patch
 
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from inv.app import create_app
 from inv.dispatch import DeliveryWorker
+from inv.ids import new_id
 from inv.workspace_api import RestrictedWorkspaceRuntime, WorkspaceAPI
 from inv.workspace_files import decode_snapshot
 from jwt_support import jwt_fixture
@@ -58,7 +59,6 @@ def workspace_http(remote, storage, tmp_path):
         client=a.client,
     )
     a.service = WorkspaceAPI(a.e.db, a.working, a.runtime)
-    a.service.recovery = a.recovery
     a.http = TestClient(
         create_app(a.e.db, a.jwt.auth, workspace=a.service), raise_server_exceptions=False
     )
@@ -90,7 +90,7 @@ def prepare(a):
     return a.prepared
 
 
-def test_editor_revision_cas_and_frozen_step_use_same_bytes(workspace_http):
+def test_editor_revision_cas_and_frozen_step_use_same_bytes(workspace_http, tmp_path):
     """The actual Node reads the edited frozen input and returns restorable output."""
     import base64
 
@@ -125,6 +125,7 @@ def test_editor_revision_cas_and_frozen_step_use_same_bytes(workspace_http):
         a.http.post(url, json=edit, headers=a.headers(key="edit-after-freeze")).status_code == 409
     )
     review = f"/v1/projects/{a.e.project}/approvals/{prepared['approval']['approvalId']}/changes"
+    a.service.recovery = a.recovery
     response = a.http.get(review, headers=a.headers("alice"))
     assert response.status_code == 200, response.text
     assert response.headers["Cache-Control"] == "no-store"
@@ -140,7 +141,13 @@ def test_editor_revision_cas_and_frozen_step_use_same_bytes(workspace_http):
     assert "+print('edited before approval')" in change["textDiff"]
     assert a.http.get(review, headers=a.headers()).status_code == 404
     assert a.http.get(review.replace(a.e.project, new_id("prj")), headers=a.headers("alice")).status_code == 404
-    from unittest.mock import patch
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    other = jwt_fixture(foreign, str(uuid4()))
+    with TestClient(create_app(a.e.db, other.auth, workspace=a.service)) as client:
+        headers = {"Authorization": "Bearer " + other.token("alice")}
+        hidden = client.get(review, headers=headers)
+        assert hidden.status_code == 404 and "src/main.py" not in hidden.text
     for options, reason in [({"side_effect": OSError()}, "source_unavailable"),
                             ({"return_value": b"other"}, "source_mismatch")]:
         with patch.object(a.storage, "restore", **options):
@@ -156,6 +163,7 @@ def test_editor_revision_cas_and_frozen_step_use_same_bytes(workspace_http):
     assert worker.once(a.e.tenant) == "stopped"
     current = a.http.get(a.url, headers=a.headers()).json()
     assert current["state"] == "succeeded" and current["attempt"] == 2
+    assert a.http.get(review, headers=a.headers("alice")).status_code in (403, 409)
     raw = a.storage.restore(a.e.tenant, a.e.project, current["runId"], 2, "public-step")
     assert decode_snapshot(raw, a.workspace_id)[1]["src/main.py"] == b"print('resumed')\n"
     assert count(a, "result_completions") == 1 and active(a) == 0 and container(a) is None
@@ -298,7 +306,6 @@ def enqueue(a):
 
 
 def test_current_resumption_scope_and_attempts(workspace_http):
-
     a = workspace_http
     url = a.url + "/resumptions/current"
 
@@ -481,6 +488,24 @@ def test_unapproved_enqueue_is_not_dispatched(workspace_http):
     assert response.status_code == 403, response.text
     assert active(a) == 0 and count(a, "execution_deliveries") == 1
     assert count(a, "approval_dispatches") == 1
+
+    a.service.recovery = a.recovery
+    review = f"/v1/projects/{a.e.project}/approvals/{a.prepared['approval']['approvalId']}/changes"
+    restore = a.storage.restore
+
+    def withdraw_after_read(*args):
+        raw = restore(*args)
+        with psycopg.connect(a.e.owner) as conn:
+            conn.execute(
+                "UPDATE inv.project_grants SET enabled=false WHERE tenant_id=%s AND subject_id=%s",
+                (a.e.tenant, a.jwt.subject("alice")),
+            )
+        return raw
+
+    with patch.object(a.storage, "restore", side_effect=withdraw_after_read) as reader:
+        hidden = a.http.get(review, headers=a.headers("alice"))
+        reader.assert_called_once()
+        assert hidden.status_code == 404 and "src/main.py" not in hidden.text
 
 
 def test_denied_profile_does_not_strand_a_frozen_attempt(workspace_http):

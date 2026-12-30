@@ -198,7 +198,7 @@ def test_two_published_checkpoints_restart_and_fresh_approval(operated, tmp_path
     assert binding["approval"]["approvalId"] != source["approval"]["approvalId"]
     approval_url = f"{a.base}/approvals/{binding['approval']['approvalId']}"
     comparison = call(a, "GET", approval_url + "/changes", actor="alice", status=200).json()
-    assert comparison["comparable"] and comparison["files"] == []
+    assert comparison["comparable"] and comparison["files"] == comparison["directories"] == []
     assert comparison["source"] == dict(attempt=1, stepId=point["stepId"], sha256=point["sha256"])
     assert comparison["actionDigest"] == binding["approval"]["actionDigest"]
     assert comparison["inputSha256"] == point["sha256"]
