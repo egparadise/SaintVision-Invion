@@ -41,11 +41,37 @@ CREATE TABLE sv_transition.membership_additions (
     after_nodes text[] NOT NULL,
     added_node text NOT NULL,
     leaf_digest text NOT NULL CHECK (leaf_digest ~ '^[0-9a-f]{64}$'),
-    phase text NOT NULL CHECK (phase IN ('claimed','enrolled','handed-over')),
-    UNIQUE (tenant, epoch, generation),
+    phase text NOT NULL CHECK (phase IN ('claimed','enrolled','handed-over','cancelled')),
+    attempt integer NOT NULL DEFAULT 1 CHECK (attempt > 0),
+    UNIQUE (tenant, epoch, generation, attempt),
     UNIQUE (tenant, epoch, previous_archive),
     UNIQUE (tenant, epoch, added_node)
 );
+
+-- Cancelled credentials and their custody trail survive subsequent attempts.
+CREATE TABLE sv_transition.membership_cancellations (
+    grant_id uuid PRIMARY KEY REFERENCES sv_transition.membership_additions,
+    authorization uuid NOT NULL UNIQUE,
+    operation uuid NOT NULL,
+    slot text NOT NULL,
+    csr_spki text NOT NULL CHECK (csr_spki ~ '^[0-9a-f]{64}$'),
+    signed_grant bytea NOT NULL,
+    votes jsonb NOT NULL,
+    FOREIGN KEY (operation,slot) REFERENCES sv_transition.reservations(operation,slot)
+);
+
+CREATE FUNCTION sv_transition.keep_cancelled_attempt() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+    RAISE EXCEPTION 'cancelled admission evidence is immutable';
+END
+$$;
+CREATE TRIGGER immutable_cancellation BEFORE UPDATE OR DELETE OR TRUNCATE
+ON sv_transition.membership_cancellations FOR EACH STATEMENT
+EXECUTE FUNCTION sv_transition.keep_cancelled_attempt();
+CREATE TRIGGER immutable_cancelled_claim BEFORE UPDATE OR DELETE
+ON sv_transition.membership_additions FOR EACH ROW WHEN (OLD.phase='cancelled')
+EXECUTE FUNCTION sv_transition.keep_cancelled_attempt();
 
 CREATE TABLE sv_transition.transition_closures (
     operation uuid PRIMARY KEY REFERENCES sv_transition.operations,

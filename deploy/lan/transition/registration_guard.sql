@@ -5,6 +5,11 @@ DECLARE
     active record;
     owner_id oid;
 BEGIN
+    IF TG_OP IN ('INSERT','UPDATE') AND EXISTS (
+        SELECT FROM sv_transition.membership_cancellations c
+        JOIN sv_transition.membership_additions a USING(grant_id)
+        WHERE a.tenant=NEW.tenant_id AND a.added_node=NEW.node_id
+    ) THEN RAISE EXCEPTION 'cancelled registration identity'; END IF;
     -- Identity stays frozen while heartbeat and protective status changes remain available.
     IF TG_OP = 'UPDATE' AND NEW.heartbeat_at >= OLD.heartbeat_at
        AND (NEW.status = OLD.status OR NEW.status IN ('offline','draining','quarantined') OR (OLD.status='offline' AND NEW.status='online'

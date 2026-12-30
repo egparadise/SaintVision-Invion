@@ -9,6 +9,9 @@ BEGIN
     IF EXISTS (SELECT FROM sv_transition.operations WHERE phase NOT IN ('complete','superseded')) THEN
         RAISE EXCEPTION 'unfinished transition: keep registration guards';
     END IF;
+    IF EXISTS (SELECT FROM sv_transition.membership_cancellations) THEN
+        RAISE EXCEPTION 'retained cancelled identities require the permanent registration guard';
+    END IF;
     IF EXISTS (SELECT FROM sv_transition.membership_additions WHERE phase <> 'handed-over') THEN
         RAISE EXCEPTION 'unfinished membership addition: keep registration guards';
     END IF;
