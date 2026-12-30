@@ -29,6 +29,8 @@ def registration() -> dict:
         "routes": ["/v1/runs/cancel", "/v1/evidence", "/v1/runs", "/v1/nodes"],
         "tenantIds": ["tenant-a"],
         "deviceIds": ["pc1", "pc2", "pc3", "pc4", "pc5"],
+        "loadDeviceIds": ["pc1", "pc2", "pc3", "pc4"],
+        "excludedDeviceIds": ["pc5"],
         "source": {"sourceId": "registration-source", "collectorId": "registrar",
                    "sourceFile": "registration-source.json"},
         "priorWindows": {"requestIds": [], "eventIds": [], "traceIds": [], "evidenceIds": []},
@@ -116,6 +118,8 @@ def observations() -> dict:
         "registeredAt": registered["registeredAt"], "window": deepcopy(registered["window"]),
         "arrivalDeadline": registered["arrivalDeadline"], "routes": deepcopy(registered["routes"]),
         "tenantIds": deepcopy(registered["tenantIds"]), "deviceIds": deepcopy(registered["deviceIds"]),
+        "loadDeviceIds": deepcopy(registered["loadDeviceIds"]),
+        "excludedDeviceIds": deepcopy(registered["excludedDeviceIds"]),
         "ingestedAt": at(650), "finalizedAt": at(651), "revision": 1, "revisionChain": [],
         "ledgers": {
             "occurrence": ledger("occurrence", occurrence_rows(registered)),
@@ -459,6 +463,8 @@ def test_single_process_fixture_is_not_called_a_five_node_load_test() -> None:
     registered = registration()
     observed = observations()
     registered["deviceIds"] = observed["deviceIds"] = []
+    registered["loadDeviceIds"] = observed["loadDeviceIds"] = []
+    registered["excludedDeviceIds"] = observed["excludedDeviceIds"] = []
     for value in observed["ledgers"].values():
         for row in value["records"]:
             row.pop("deviceId", None)
@@ -482,6 +488,83 @@ def test_four_observed_devices_do_not_claim_a_five_node_load_test() -> None:
     assert result["measurement"]["loadTest"]["observedDeviceCount"] == 4
     assert result["measurement"]["loadTest"]["fiveNodeLoadTest"] is False
     assert "nodeCount" not in result["measurement"]["loadTest"]
+
+
+def test_missing_device_ledger_cannot_use_load_rows_for_five_node_claim() -> None:
+    observed = observations()
+    del observed["ledgers"]["device"]
+    result = collector.collect(registration(), observed)
+    assert result["status"] == "UNMEASURED"
+    assert result["measurement"]["loadTest"]["observedDeviceCount"] == 0
+    assert "independent device observation ledger" in result["missingInputs"]
+
+
+def test_empty_device_ledger_is_not_five_observed_devices() -> None:
+    observed = observations()
+    observed["ledgers"]["device"]["records"] = []
+    result = collector.collect(registration(), observed)
+    assert result["status"] == "UNMEASURED"
+    assert result["measurement"]["loadTest"]["fiveNodeLoadTest"] is False
+
+
+def test_non_independent_device_ledger_is_not_five_observed_devices() -> None:
+    observed = observations()
+    observed["ledgers"]["device"]["independent"] = False
+    result = collector.collect(registration(), observed)
+    assert result["status"] == "UNMEASURED"
+    assert "independent device observation ledger" in result["missingInputs"]
+
+
+def test_occurrence_row_cannot_replace_the_device_ledger() -> None:
+    observed = observations()
+    del observed["ledgers"]["device"]
+    observed["ledgers"]["occurrence"]["records"][0]["deviceId"] = "pc5"
+    result = collector.collect(registration(), observed)
+    assert result["status"] == "UNMEASURED"
+    assert result["measurement"]["loadTest"]["observedDeviceCount"] == 0
+
+
+def test_every_load_device_needs_actual_load_rows() -> None:
+    observed = observations()
+    for name in ("cancellation", "evidence", "trace"):
+        for row in observed["ledgers"][name]["records"]:
+            row["deviceId"] = "pc1"
+    result = collector.collect(registration(), observed)
+    counts = result["measurement"]["loadTest"]["loadDeviceSampleCounts"]
+    assert result["status"] == "UNMEASURED"
+    assert counts == {"pc1": 7, "pc2": 0, "pc3": 0, "pc4": 0}
+    assert "actual load record for every registered loadDeviceIds entry" in result["missingInputs"]
+
+
+def test_excluded_control_device_cannot_carry_load_rows() -> None:
+    observed = observations()
+    observed["ledgers"]["evidence"]["records"][0]["deviceId"] = "pc5"
+    with pytest.raises(collector.InputError, match="observation record scope differs"):
+        collector.collect(registration(), observed)
+
+
+def test_duplicate_device_observation_is_rejected() -> None:
+    observed = observations()
+    observed["ledgers"]["device"]["records"].append(
+        deepcopy(observed["ledgers"]["device"]["records"][0])
+    )
+    with pytest.raises(collector.InputError, match="duplicate device observation"):
+        collector.collect(registration(), observed)
+
+
+@pytest.mark.parametrize("ids,message", [
+    (["n1", "N1", "n2", "n3", "n4"], "case-insensitive duplicates"),
+    (["pc1 ", "pc2", "pc3", "pc4", "pc5"], "ASCII"),
+    (["pc1\u200b", "pc2", "pc3", "pc4", "pc5"], "ASCII"),
+    (["p\u04411", "pc2", "pc3", "pc4", "pc5"], "ASCII"),
+])
+def test_device_ids_are_ascii_and_case_insensitively_unique(ids: list[str], message: str) -> None:
+    registered = registration()
+    registered["deviceIds"] = ids
+    registered["loadDeviceIds"] = ids[:4]
+    registered["excludedDeviceIds"] = ids[4:]
+    with pytest.raises(collector.InputError, match=message):
+        collector.collect(registered, observations())
 
 
 def test_window_end_is_excluded_so_adjacent_windows_do_not_double_count() -> None:

@@ -27,6 +27,7 @@ TRACE_TARGET_NUMERATOR = 99
 TRACE_TARGET_DENOMINATOR = 100
 COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+DEVICE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 TIMESTAMP = re.compile(
     r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})\Z"
 )
@@ -115,6 +116,15 @@ def _strings(value: Any, name: str) -> list[str]:
     return result
 
 
+def _device_ids(value: Any, name: str) -> list[str]:
+    result = _strings(value, name)
+    _require(all(DEVICE_ID.fullmatch(item) for item in result),
+             f"{name} must contain ASCII letters, digits, underscore or hyphen only")
+    folded = [item.casefold() for item in result]
+    _require(len(set(folded)) == len(folded), f"{name} contains case-insensitive duplicates")
+    return result
+
+
 def _source(value: Any, name: str) -> dict[str, str]:
     source = _object(value, name)
     return {key: _text(source.get(key), f"{name}.{key}")
@@ -169,7 +179,15 @@ def _validate_registration(registration: dict[str, Any]) -> dict[str, Any]:
              "routes must be nonempty request paths")
     tenants = _strings(registration.get("tenantIds"), "tenantIds")
     _require(bool(tenants), "tenant scope must not be empty")
-    device_ids = _strings(registration.get("deviceIds", []), "deviceIds")
+    device_ids = _device_ids(registration.get("deviceIds", []), "deviceIds")
+    load_device_ids = _device_ids(registration.get("loadDeviceIds", []), "loadDeviceIds")
+    excluded_device_ids = _device_ids(registration.get("excludedDeviceIds", []), "excludedDeviceIds")
+    _require(not {item.casefold() for item in load_device_ids}.intersection(
+        item.casefold() for item in excluded_device_ids
+    ), "loadDeviceIds and excludedDeviceIds overlap")
+    _require({item.casefold() for item in load_device_ids + excluded_device_ids}
+             == {item.casefold() for item in device_ids},
+             "loadDeviceIds plus excludedDeviceIds must equal deviceIds")
     source = _source(registration.get("source"), "source")
 
     prior = _object(registration.get("priorWindows"), "priorWindows")
@@ -229,6 +247,7 @@ def _validate_registration(registration: dict[str, Any]) -> dict[str, Any]:
         "registrationId": registration_id, "commit": commit, "dataClass": data_class,
         "registeredAt": registered_at, "start": start, "end": end, "deadline": deadline,
         "routes": routes, "tenantIds": tenants, "deviceIds": device_ids,
+        "loadDeviceIds": load_device_ids, "excludedDeviceIds": excluded_device_ids,
         "source": source, "priorEvidenceIds": prior_ids["evidenceIds"],
         "rawTargets": raw_targets,
         "cancellations": cancellations, "evidenceEvents": evidence_events, "traces": traces,
@@ -241,8 +260,8 @@ def _validate_observations(observations: dict[str, Any], registered: dict[str, A
              "observations scope differs: registrationId")
     for key in ("commit", "routes", "tenantIds"):
         _require(observations.get(key) == registered[key], f"observations scope differs: {key}")
-    _require(observations.get("deviceIds", []) == registered["deviceIds"],
-             "observations scope differs: deviceIds")
+    for key in ("deviceIds", "loadDeviceIds", "excludedDeviceIds"):
+        _require(observations.get(key, []) == registered[key], f"observations scope differs: {key}")
     _require(_same_window(observations.get("window"), registered), "observations scope differs: window")
     _require(_timestamp(observations.get("registeredAt"), "observations registeredAt").value
              == registered["registeredAt"].value, "observations scope differs: registeredAt")
@@ -339,34 +358,46 @@ def _bind_record(record: dict[str, Any], target: dict[str, Any], registered: dic
         and record.get("route") == target["route"]
         and _same_window(record.get("window"), registered)
         and _row_device_bound(record, registered)
+        and record.get("deviceId") not in registered["excludedDeviceIds"]
     )
     _require(valid, "observation record scope differs from its registered target")
 
 
 def _observed_devices(ledgers: dict[str, Any], registered: dict[str, Any]) -> set[str]:
     device_ledger = ledgers["device"]
-    if device_ledger is not None:
-        for record in device_ledger["records"]:
-            _require(record.get("status") == "observed", "device observation status differs")
-            _require(_row_device_bound(record, registered), "device observation dataClass or device differs")
-            _require(record.get("commit") == registered["commit"]
-                     and record.get("tenantId") in registered["tenantIds"]
-                     and record.get("route") in registered["routes"]
-                     and _same_window(record.get("window"), registered),
-                     "device observation scope differs")
-            observed_at = _timestamp(record.get("observedAt"), "device observedAt")
-            _require(registered["start"].value <= observed_at.value <= registered["deadline"].value,
-                     "device observation time differs")
+    if device_ledger is None:
+        return set()
     observed = set()
-    for name in LEDGER_NAMES:
+    folded = set()
+    for record in device_ledger["records"]:
+        _require(record.get("status") == "observed", "device observation status differs")
+        _require(_row_device_bound(record, registered), "device observation dataClass or device differs")
+        _require(record.get("commit") == registered["commit"]
+                 and record.get("tenantId") in registered["tenantIds"]
+                 and record.get("route") in registered["routes"]
+                 and _same_window(record.get("window"), registered),
+                 "device observation scope differs")
+        observed_at = _timestamp(record.get("observedAt"), "device observedAt")
+        _require(registered["start"].value <= observed_at.value <= registered["deadline"].value,
+                 "device observation time differs")
+        device_id = record["deviceId"]
+        _require(device_id.casefold() not in folded, "duplicate device observation")
+        folded.add(device_id.casefold())
+        observed.add(device_id)
+    return observed
+
+
+def _load_device_counts(ledgers: dict[str, Any], registered: dict[str, Any]) -> dict[str, int]:
+    counts = {device_id: 0 for device_id in registered["loadDeviceIds"]}
+    for name in ("cancellation", "evidence", "trace"):
         ledger = ledgers[name]
         if ledger is None:
             continue
         for record in ledger["records"]:
             device_id = record.get("deviceId")
-            if device_id in registered["deviceIds"] and record.get("dataClass") == registered["dataClass"]:
-                observed.add(device_id)
-    return observed
+            if device_id in counts:
+                counts[device_id] += 1
+    return counts
 
 
 def _cancellation_metric(targets: list[dict[str, Any]], records: list[dict[str, Any]] | None,
@@ -642,7 +673,14 @@ def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[
     observed_devices = _observed_devices(ledgers, registered)
     synthetic = registered["dataClass"] == "synthetic"
     registered_devices = set(registered["deviceIds"])
-    five_node_load_test = synthetic and len(registered_devices) == 5 and observed_devices == registered_devices
+    load_device_counts = _load_device_counts(ledgers, registered)
+    every_load_device_observed = bool(load_device_counts) and all(
+        count > 0 for count in load_device_counts.values()
+    )
+    five_node_load_test = (
+        synthetic and ledgers["device"] is not None and len(registered_devices) == 5
+        and observed_devices == registered_devices and every_load_device_observed
+    )
     statuses = [metric["status"] for metric in metrics.values()]
     if "UNMEASURED" in statuses or ledgers["occurrence"] is None or (synthetic and not five_node_load_test):
         verdict = "UNMEASURED"
@@ -659,8 +697,12 @@ def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[
             missing_inputs.append(f"{name} independent read-only ledger")
     if ledgers["occurrence"] is None:
         missing_inputs.append("actual occurrence independent read-only ledger")
-    if synthetic and not five_node_load_test:
-        missing_inputs.append("five registered devices with independent observation records")
+    if ledgers["device"] is None:
+        missing_inputs.append("independent device observation ledger")
+    if synthetic and observed_devices != registered_devices:
+        missing_inputs.append("five registered devices in the independent device ledger")
+    if synthetic and not every_load_device_observed:
+        missing_inputs.append("actual load record for every registered loadDeviceIds entry")
 
     sample_counts = {
         "cancellationRequests": len(registered["cancellations"]),
@@ -674,9 +716,12 @@ def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[
             "kind": ("FIVE_NODE_LOAD_TEST" if five_node_load_test else
                      "SYNTHETIC_LOAD_TEST" if registered_devices else "SYNTHETIC_FIXTURE"),
             "fiveNodeLoadTest": five_node_load_test,
+            "deviceIdentityBasis": "DECLARED_IDS_ONLY",
             "registeredDeviceCount": len(registered_devices),
             "observedDeviceCount": len(observed_devices),
             "observedDeviceIds": sorted(observed_devices),
+            "loadDeviceSampleCounts": load_device_counts,
+            "excludedDeviceIds": registered["excludedDeviceIds"],
             "period": period, "sampleCounts": deepcopy(sample_counts),
         }
         if five_node_load_test:
@@ -703,6 +748,7 @@ def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[
                 "sampleCounts": deepcopy(sample_counts),
                 "registeredDeviceCount": len(registered_devices),
                 "observedDeviceCount": len(observed_devices),
+                "loadDeviceSampleCounts": load_device_counts,
             }),
         },
         "sourceVerification": {
@@ -720,6 +766,8 @@ def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[
                        "ownership": "start-inclusive,end-exclusive"},
             "arrivalDeadline": _iso(registered["deadline"]), "routes": registered["routes"],
             "tenantIds": registered["tenantIds"], "deviceIds": registered["deviceIds"],
+            "loadDeviceIds": registered["loadDeviceIds"],
+            "excludedDeviceIds": registered["excludedDeviceIds"],
             "denominatorSelection": "all-eligible",
         },
         "sampleCounts": sample_counts,
