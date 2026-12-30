@@ -5,13 +5,15 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
     owner_id oid;
     reserved uuid;
+    intended_scope text;
 BEGIN
-    SELECT r.operation INTO reserved FROM sv_transition.reservations AS r
-    WHERE r.scope = NEW.tenant_id::text || '/' || NEW.recovery_epoch::text
+    SELECT r.operation,r.scope INTO reserved,intended_scope FROM sv_transition.reservations AS r
+    WHERE split_part(r.scope,'/',1) = NEW.tenant_id::text
       AND r.node_id = NEW.node_id;
     IF FOUND THEN
         SELECT nspowner INTO STRICT owner_id FROM pg_namespace WHERE nspname='sv_transition';
-        IF NOT pg_has_role(session_user,owner_id,'MEMBER') OR
+        IF intended_scope IS DISTINCT FROM NEW.tenant_id::text || '/' || NEW.recovery_epoch::text OR
+           NOT pg_has_role(session_user,owner_id,'MEMBER') OR
            current_setting('sv.transition_operation',true) IS DISTINCT FROM reserved::text THEN
             RAISE EXCEPTION 'reserved enrollment requires the matching transition';
         END IF;

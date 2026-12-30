@@ -205,6 +205,13 @@ def execute(args):
                 reserve(conn,doc)
                 conn.execute("INSERT INTO sv_transition.preimages VALUES(%s,%s)",(doc["operation"],Jsonb(previous)))
                 return
+            if args.action in ("stage","commit"):
+                for identity,(_,_,material) in bundles.items():
+                    for suffix,name in (("-policy","peer-policy-final.json"),("-leaf","node-cert.pem")):
+                        current=files[identity+suffix].read_bytes()
+                        old=base64.b64decode(previous[identity+suffix])
+                        require(current==old or (args.action=="commit" and current==material[name]),
+                                "local credential changed after preparation")
             shared = dict(state=args.state,bundle=bundle,_transition_lock=partial(transition_lock,operation_id=doc["operation"]))
             if args.action=="prepare":
                 require(phase=="prepared","preparation phase closed")
