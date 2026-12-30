@@ -1,6 +1,6 @@
 # Authenticated business inventory
 
-0087 follows 0084 until 0085 lands, and then 0085. There is no 0086. When the parent
+0087 follows 0085 until 0086 lands, and then 0086. When the parent
 changes, refresh the combined policy, census and pins on
 that exact graph and rerun both the node transition and five-device suites.
 

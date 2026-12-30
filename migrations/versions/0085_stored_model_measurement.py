@@ -10,7 +10,7 @@ SIG = "public.bind_stored_model(uuid,text,text,uuid,uuid,text,bigint)"
 SCOPE = "tenant_id=nullif(current_setting('inv.tenant_id',true),'')::uuid"
 RIGHTS = (
     "USAGE ON SCHEMA public, inv",
-    "SELECT(tenant_id,project_id,object_id,version_id,content_hash,size_bytes,state) ON inv.user_uploads",
+    "SELECT(tenant_id,project_id,upload_id,object_id,version_id,content_hash,size_bytes,state) ON inv.user_uploads",
     "SELECT(tenant_id,model_id,project_id), UPDATE(stored_model_lock) ON public.models",
     "SELECT(tenant_id,model_id,model_version_id,stage,content_sha256,byte_size,verified_at,stored_measurement_id), UPDATE(stored_measurement_id) ON public.model_versions",
 )

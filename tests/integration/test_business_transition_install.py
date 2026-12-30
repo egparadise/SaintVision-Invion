@@ -13,7 +13,7 @@ from pg_full_schema import upgrade
 pytestmark = pytest.mark.postgres
 
 
-@pytest.mark.parametrize("first", ["0084_user_file_uploads", "0087_business_node_links"])
+@pytest.mark.parametrize("first", ["0085_stored_model_measurement", "0087_business_node_links"])
 def test_actual_optional_install(first):
     admin = os.environ.get("INV_TEST_ADMIN_DSN")
     if not admin:
@@ -29,7 +29,7 @@ def test_actual_optional_install(first):
             upgrade(dsn, first)
             with psycopg.connect(dsn, autocommit=True) as c:
                 install(c,owner)
-                if first.startswith("0084"):
+                if first.startswith("0085"):
                     assert c.execute("SELECT to_regprocedure('public.link_observed_node(uuid,text)')").fetchone() == (None,)
                     upgrade(dsn,"0087_business_node_links")
                 before = c.execute("SELECT oid FROM pg_namespace WHERE nspname='sv_transition'").fetchone()

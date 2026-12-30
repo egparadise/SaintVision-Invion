@@ -183,13 +183,13 @@ def test_object_store_locator_revision_is_irreversible_and_the_chain_has_one_hea
     assert withdrawal.down_revision == "0073_failure_evidence"
     assert head.down_revision == revisions[-2].revision
     assert head.revision == "0088_account_only"
-    assert [r.revision for r in revisions[-12:]] == [
+    assert [r.revision for r in revisions[-13:]] == [
         "0075_long_running_executions", "0076_node_renewal_fence", "0077_operator_quarantine",
         "0078_renewal_stop_proof", "0079_fixed_function_search_path",
         "0080_business_start_records", "0081_storage_part_intents", "0082_project_kernel_link",
-        "0083_model_deployment_approval", "0084_user_file_uploads", "0087_business_node_links", "0088_account_only"]
-    assert [r.down_revision for r in revisions[-12:]] == [
-        "0074_device_withdrawal", *(r.revision for r in revisions[-12:-1])]
+        "0083_model_deployment_approval", "0084_user_file_uploads", "0085_stored_model_measurement", "0087_business_node_links", "0088_account_only"]
+    assert [r.down_revision for r in revisions[-13:]] == [
+        "0074_device_withdrawal", *(r.revision for r in revisions[-13:-1])]
 
 
 def test_definer_policy_tracks_object_store_locator_head_without_catalog_drift():

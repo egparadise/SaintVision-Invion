@@ -150,6 +150,13 @@
       "definitionSHA256": "2aa7e6be27ffc9e78fa5a71c78b4a72668a416879ddeda630b83f52369625124",
       "executeRoles": [],
       "kind": "tenant-bound"
+    },
+    "public.bind_stored_model(uuid, text, text, uuid, uuid, text, bigint)": {
+      "definitionSHA256": "25acf29948e67afbd062f30d98fcff46a046339f91c204dc3a2e6ad8170420c1",
+      "executeRoles": [
+        "inv_kernel"
+      ],
+      "kind": "tenant-bound"
     }
   }
 }

@@ -107,10 +107,10 @@ PIN_RE = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?==([^\s;]+)$")
 
 DEFINER_FILES = [
     {"path": "tools/check_definer_functions.py", "blob": "195fb8a80e342670ca0a7057f169ae492ddbabaa"},
-    {"path": "tools/definer-policy.json", "blob": "ed9a9643f649cbcd741cc234319591cf6508b558"},
+    {"path": "tools/definer-policy.json", "blob": "b293638e320d7615591706022f4b0eaac1f0c441"},
 ]
 RLS_FILES = [
-    {"path": "tools/collect_rls_evidence.py", "blob": "e2ab73b75598ad1628082811c8eaa140c8e0c810"},
+    {"path": "tools/collect_rls_evidence.py", "blob": "fa9eadc76f754f50488d27cffa916fafffc515c2"},
     {"path": "tools/rls-boundary-baseline.json", "blob": "a6b86004a90c5f2f919e7a75862c3d019eaf4c5d"},
 ]
 
@@ -697,7 +697,7 @@ RLS_REQUIRED_ROLES = frozenset({
     "inv_app", "inv_kernel", "inv_runtime_dev", "inv_discovery_issuer",
     "inv_discovery_issuer_guard", "inv_audit_writer", "inv_audit_reader",
     "inv_cancel_bridge_owner", "inv_slo_reader", "inv_business_start_owner", "inv_project_link_owner",
-    "inv_business_fleet_owner", "inv_deployment_guard_owner",
+    "inv_business_fleet_owner", "inv_deployment_guard_owner", "inv_stored_measurement_owner",
 })
 #: The one measured role that may be reported absent, and why: ``inv_runtime_dev`` is a
 #: developer login no migration creates (measured on the hosted producer's disposable database,
@@ -741,7 +741,7 @@ RLS_REPORT_KEYS = frozenset({
 #: that adds or removes a table in ``inv``/``public`` makes this stale: regenerate with
 #: ``tools/collect_rls_evidence.py --disposable`` and repin the blob in the same reviewed change.
 RLS_CENSUS_REPO_PATH = "tools/rls-table-census.json"
-RLS_CENSUS_BLOB = "9219269fc53537ef7adeab26e00e28c181dd3733"
+RLS_CENSUS_BLOB = "62f4786dfd0e7e4669d58fe4f51969cb288ba3f2"
 #: Tables that must appear in the measured set, derived from the pinned readable-key scope (the
 #: reviewed allowlist's own tables are anchored separately, because ``baselineAccepted`` has to
 #: match it exactly and every table it names has to be measured).  An independent anchor against
