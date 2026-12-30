@@ -31,7 +31,7 @@ export const LongRunTimeoutField: React.FC<{
     />
     <p id={`${id}-help`} role={limits ? undefined : 'status'} style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', margin: '4px 0 0' }}>
       {limits
-        ? `비우면 기존 승인 작업 시간을 유지합니다. 입력할 때 운영자 허용 최대값은 ${limits.maxTimeoutSeconds}초입니다.`
+        ? `비우면 서버가 공개한 승인 시간 ${limits.maxTimeoutSeconds}초를 사용합니다. 직접 입력할 때도 이 최대값을 초과할 수 없습니다.`
         : '서버에서 최대 실행 시간 한도를 받지 못해 시간은 변경할 수 없습니다.'}
     </p>
   </div>

@@ -56,13 +56,13 @@ describe('long run accessible panels', () => {
     expect(container.querySelector('[role="status"]')?.textContent).toContain('최대 실행 시간 한도');
   });
 
-  it('shows the operator maximum without inventing a default', () => {
+  it('shows the server-approved maximum without inventing a default', () => {
     act(() => {
       root.render(<LongRunTimeoutField id="timeout" value="" onChange={() => undefined}
         limits={{ maxTimeoutSeconds: 600, renewable: true }} />);
     });
     expect(container.querySelector('input')!.max).toBe('600');
-    expect(container.textContent).toContain('운영자 허용 최대값은 600초');
+    expect(container.textContent).toContain('서버가 공개한 승인 시간 600초');
     expect(container.textContent).not.toContain('서버 기본값');
   });
 
