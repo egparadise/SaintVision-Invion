@@ -674,6 +674,13 @@ class PoolRequest(Strict):
 
 
 class PoolResourceAmounts(Strict):
+    @model_validator(mode="before")
+    @classmethod
+    def from_resource_kinds(cls, value):
+        if isinstance(value, dict) and set(value) == {"cpu", "ram", "gpu", "disk"}:
+            return {"cpuMillicores": value["cpu"], "ramBytes": value["ram"], "gpuDevices": value["gpu"]}
+        return value
+
     cpu_millicores: float = Field(ge=0, alias="cpuMillicores")
     ram_bytes: float = Field(ge=0, alias="ramBytes")
     gpu_devices: float = Field(ge=0, alias="gpuDevices")
