@@ -782,7 +782,7 @@ def main() -> int:
                 },
                 oidc_priv_pem,
                 algorithm="RS256",
-                headers={"kid": kid},
+                headers={"kid": kid, "typ": "at+jwt"},
             )
             sess_status, sess_body = http_get("http://127.0.0.1:8080/v1/session", {"Authorization": f"Bearer {token}"})
             assert sess_status == 200, f"Expected 200 /v1/session, got {sess_status}: {sess_body}"
@@ -790,7 +790,7 @@ def main() -> int:
             proj_status, proj_body = http_get("http://127.0.0.1:8080/v1/projects", {"Authorization": f"Bearer {token}"})
             assert proj_status == 200, f"Expected 200 /v1/projects, got {proj_status}: {proj_body}"
             proj_json = json.loads(proj_body)
-            ids = [p["projectId"] for p in proj_json.get("projects", proj_json.get("items", []))]
+            ids = [p.get("projectId") or p.get("id") for p in proj_json.get("projects", proj_json.get("items", []))]
             assert project_id in ids, f"Seeded project {project_id} missing from {proj_json}"
             return {"anonymousStatus": anon_status, "sessionStatus": sess_status, "subjectId": sess_json.get("subjectId"), "projectCount": len(ids)}
         timed("10_real_token_login_and_api_check", step10_real_token_login)
