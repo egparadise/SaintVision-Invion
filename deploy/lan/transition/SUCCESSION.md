@@ -657,3 +657,62 @@ status. Never clear a fence simply because its deadline passed.
 | Forced interruption | Renewal restarted a busy node. One cancelled receipt, exit 137 or 143 and no duplicate start were required. | A separate disposable Docker restart injects the failure. The same receipt, exit and single-start checks remain, including receipt equality after renewal. |
 | Regular renewal | Idle was checked before preparation. | Hold admission, check DB sessions and adoption again, observe the job terminate before any stop, and compare its success receipt and terminal run before and after restart. |
 | Wait expires | Busy preparation was refused. | Keep that refusal and also require abandonment without stop or cancellation of the active lease. |
+
+### Whole-fleet checks for fixed workers
+
+Keep assignment closed and every member powered throughout the overlap.
+Do this for both the authorized bridge and ordinary renewal. Finish any
+separately approved enrollment before gathering observations. Use the normal
+package on the control plane and workers. Run with umask 077, root-owned
+private directories and fresh filenames. Stop on any command failure.
+Transfer proofs and grants over the existing trusted operator channel.
+Never put their contents in a log.
+
+1. Generate one fresh challenge on the control plane with
+   `n=$(openssl rand -hex 32)`. On each active worker run
+   `python "$NORMAL/deploy/lan/worker_leaf_rotation.py" inspect-source --worker-root "$ROOT" --nonce "$n" > "$OUT/$NODE.json"`.
+   Gather exactly these files in a new directory and pass it with
+   `--peer-floor-observations "$SOURCES" --peer-floor-nonce "$n"` to the
+   existing batch preparation command. The service must respond over its
+   current channel, be idle in the journal and database, and retain a valid
+   certificate throughout overlap. Check free space of at least 64 MiB on
+   each worker root, configuration and state filesystem and CP state.
+   Allow at most two seconds of clock spread including probe round trips.
+2. Stage the proposed files privately without installing them. Generate a
+   different shared challenge `m=$(openssl rand -hex 32)` and collect
+   `python "$NORMAL/deploy/lan/worker_leaf_rotation.py" inspect-install --worker-root "$ROOT" --bundle "$BATCH/nodes/$NODE" --nonce "$m" > "$OUT/$NODE.json"`
+   in a new proofs directory. The worker checks the actual proposal files,
+   hashes and policies against its live floor. Run on the control plane
+   `python "$NORMAL/tools/node_fleet_preflight.py" --state "$STATE" --bundle "$BATCH" --proofs "$PROOFS" --nonce "$m" > "$PRIVATE/checked.json"`.
+   This check must succeed for all members before the first installation.
+3. Immediately before each installation, run
+   `python "$NORMAL/tools/node_fleet_preflight.py" --state "$STATE" --bundle "$BATCH" --checked "$PRIVATE/checked.json" --node "$NODE" > "$PRIVATE/$NODE.permit"`.
+   Add `--fleet-check "$PERMIT"` to the existing worker install command
+   with that node's signed permit. Keep all stop and idle checks. The permit
+   lasts 60 seconds. Repeat step 2 with fresh evidence after 600 seconds,
+   using the same batch and including staged members on their new channels.
+
+Keep the production default of 14,400 seconds. The maximum of 21,600
+seconds would extend simultaneous trust in both credentials. At preparation
+and collective inspection require strictly more than 600 seconds of policy
+life plus 30 seconds of skew allowance, 15 seconds of preparation and
+45 seconds per remaining host (20 for stop and 25 for other work).
+Only the original three-host offline closure uses 15 seconds per host.
+For five hosts require more than 870 seconds initially, then more than
+855, 810, 765, 720 and 675 immediately before successive installations.
+These are admission margins, not guarantees against an outage. If the
+remaining time is insufficient, stop before the next host. Never force
+an expired partial batch through commit, replacement, adoption or a full
+restore. Keep dispatch closed and escalate for a separately reviewed recovery.
+
+In disposable run 52830918964 the five serial install/stage intervals
+were 23.43, 21.97, 21.98, 22.00 and 3.43 seconds. The first four took
+89.38 seconds after 3.25 seconds of preparation. The fifth started with
+867.37 seconds remaining, 237.37 above the 630-second policy boundary.
+The 45-second regular slot reserves 21.57 seconds beyond the slowest
+observed interval. The replacement fixture alone uses 960 seconds,
+90 above the 870-second collective threshold. This sample measured time
+only and did not pass the later withdrawal step. The overlap includes
+serial staging. Waiting for real expiration plus 3,600 seconds of isolation
+leaves 1,140 seconds in the 5,700-second child and 2,040 seconds in the
+110-minute job for everything else. Never shorten isolation for acceptance.
