@@ -182,7 +182,7 @@ def test_the_graph_has_one_head_and_it_is_this_revision():
     )
     assert head.returncode == 0, head.stderr
     # Later release-acceptance revisions sit above it without forking the graph.
-    assert head.stdout.strip() == "0082_project_kernel_link"
+    assert head.stdout.strip() == "0087_business_node_links"
 
 
 # ---------------------------------------------------------------- the kernel's SQL and the reader
@@ -259,7 +259,7 @@ def test_the_definer_policy_pins_exactly_this_revisions_reader():
     assert entry["definitionSHA256"] == M.reader_definition_sha256() == hashlib.sha256(M.reader_definition().encode()).hexdigest()
     assert entry["executeRoles"] == ["inv_app"] and entry["kind"] == "tenant-bound"
     # The policy revision follows the graph head; 0058 preserves the older reader.
-    assert policy["revision"] == "0082_project_kernel_link"
+    assert policy["revision"] == "0087_business_node_links"
 
 
 def test_the_rendered_definition_follows_the_shape_postgresql_uses_for_0044():

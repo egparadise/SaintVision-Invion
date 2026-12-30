@@ -263,6 +263,17 @@ def install(conn, owner):
         conn.execute(sql.SQL("GRANT SELECT ON sv_transition.overlap_withdrawal_closures TO {}").format(sql.Identifier(owner)))
         db_oid = conn.execute("SELECT oid FROM pg_database WHERE datname=current_database()").fetchone()[0]
         install_overlap_owners(conn, db_oid)
+        # 0087 may precede the optional transition installation.
+        if conn.execute("SELECT to_regprocedure('public.link_observed_node(uuid,text)')").fetchone()[0]:
+            for grant in (
+                "USAGE ON SCHEMA sv_transition",
+                "SELECT(operation,scope,phase) ON sv_transition.operations",
+                "SELECT(operation,node_id,certificate_sha256,channel_version) ON sv_transition.closed_node_steps",
+                "SELECT(tenant,epoch,removed_node,authorization_id) ON sv_transition.membership_withdrawals",
+                "SELECT(withdrawal_id,grant_id,node_id,certificate) ON sv_transition.replacement_enrollments",
+                "SELECT(grant_id,authenticated_at,floor_sha) ON sv_transition.replacement_readiness",
+            ):
+                conn.execute(grant + " TO inv_business_fleet_owner")
         # These eight objects did not exist when the cutover reader was provisioned.
         # Its existing backup contract includes every user table and sequence.
         reader = sql.Identifier("sv_cutover_read_" + str(db_oid))

@@ -245,7 +245,12 @@ def list_contributions(
         default_limit=settings.page_limit_default,
         max_limit=settings.page_limit_max,
     )
-    return page.to_dict(_contribution_body)
+    result = page.to_dict(_contribution_body)
+    if session.info.get("integrated"):
+        from ...services.authenticated_nodes import state
+        for item in result["items"]:
+            item["availabilityReason"] = state(session, principal.tenant_id, item["nodeId"])["reason"]
+    return result
 
 
 @router.get("/storage/locations", response_model=schemas.DataLocationPageResponse)

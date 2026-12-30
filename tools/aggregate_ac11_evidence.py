@@ -99,10 +99,10 @@ PIN_RE = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?==([^\s;]+)$")
 
 DEFINER_FILES = [
     {"path": "tools/check_definer_functions.py", "blob": "f90ae085fdbcd8b177ad44730293f3359f69442f"},
-    {"path": "tools/definer-policy.json", "blob": "6447783dd20cfd9d22d45a9c4edcf1d17be5987f"},
+    {"path": "tools/definer-policy.json", "blob": "9d148934661a250b7663fdc4fff5e26eabb9e152"},
 ]
 RLS_FILES = [
-    {"path": "tools/collect_rls_evidence.py", "blob": "e2575d58479a2634a0da570a51f74129c749f776"},
+    {"path": "tools/collect_rls_evidence.py", "blob": "ec26e630e4c5c886b89235a0f42e8f77a6ff0469"},
     {"path": "tools/rls-boundary-baseline.json", "blob": "a6b86004a90c5f2f919e7a75862c3d019eaf4c5d"},
 ]
 
@@ -675,7 +675,7 @@ def validate_allowlist(allowlist: Any) -> None:
 RLS_REQUIRED_ROLES = frozenset({
     "inv_app", "inv_kernel", "inv_runtime_dev", "inv_discovery_issuer",
     "inv_discovery_issuer_guard", "inv_audit_writer", "inv_audit_reader",
-    "inv_cancel_bridge_owner", "inv_slo_reader",
+    "inv_cancel_bridge_owner", "inv_slo_reader", "inv_business_fleet_owner",
 })
 #: The one measured role that may be reported absent, and why: ``inv_runtime_dev`` is a
 #: developer login no migration creates (measured on the hosted producer's disposable database,
@@ -719,7 +719,7 @@ RLS_REPORT_KEYS = frozenset({
 #: that adds or removes a table in ``inv``/``public`` makes this stale: regenerate with
 #: ``tools/collect_rls_evidence.py --disposable`` and repin the blob in the same reviewed change.
 RLS_CENSUS_REPO_PATH = "tools/rls-table-census.json"
-RLS_CENSUS_BLOB = "7fa9708f86f26220cd06acca4fab630e4c2bb67c"
+RLS_CENSUS_BLOB = "67411233df91764249c8522686694316ffc3aa0e"
 #: Tables that must appear in the measured set, derived from the pinned readable-key scope (the
 #: reviewed allowlist's own tables are anchored separately, because ``baselineAccepted`` has to
 #: match it exactly and every table it names has to be measured).  An independent anchor against

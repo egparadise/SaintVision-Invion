@@ -23,7 +23,7 @@ from deploy.lan.peer_policy_phase import INSTANCE_DOMAIN as DOMAIN, floor_canoni
 pytestmark = pytest.mark.postgres
 
 
-def scope(e, node=None):
+def scope(e, node=None, *, prior_version=0):
     n = NodePrincipal(e.tenant, node or e.node)
     key = Ed25519PrivateKey.generate()
     now = datetime.now(timezone.utc)
@@ -63,12 +63,12 @@ def scope(e, node=None):
             epoch=e.epoch,
             endpoint="https://192.0.2.1",
             certificate_der=cert.public_bytes(serialization.Encoding.DER),
-            expected_version=0,
+            expected_version=prior_version,
         )
         c.execute(
             """INSERT INTO inv.node_renewal_scopes VALUES
             (%s,%s,%s,%s,%s,'finalize',3,%s,%s,%s,%s::regrole::oid,repeat('1',64),repeat('2',64))""",
-            (attempt, e.tenant, n.node_id, e.epoch, "a" * 64, digest, "b" * 64, 1, e.runtime_role),
+            (attempt, e.tenant, n.node_id, e.epoch, "a" * 64, digest, "b" * 64, prior_version + 1, e.runtime_role),
         )
 
     def floor(nonce,prior=False):

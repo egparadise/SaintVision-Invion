@@ -20,7 +20,7 @@ API_SOURCE = "96afd799d49717fd40e4ddabd538d82accbe1958"
 # inv.tenant_controls; the queries name their columns.
 # 0076 adds three renewal tables without changing the preflight projections.
 # 0077 retains the columns read by preflight and adds operator quarantine.
-SCHEMA = "0082_project_kernel_link"
+SCHEMA = "0087_business_node_links"
 
 
 class Hold(ValueError):

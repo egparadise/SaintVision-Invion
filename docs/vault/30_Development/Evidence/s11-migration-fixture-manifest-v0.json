@@ -161,6 +161,10 @@
     {
       "revision": "0082_project_kernel_link",
       "expected": "PRESERVED"
+    },
+    {
+      "revision": "0087_business_node_links",
+      "expected": "PRESERVED"
     }
   ]
 }

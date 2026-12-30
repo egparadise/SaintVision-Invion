@@ -10,6 +10,10 @@ import psycopg
 import pytest
 
 from test_storage_catalog_api import catalogue, business_login
+from test_approvals import approval
+from test_node_runtime import node_runtime
+from test_node_delivery import remote
+from inv.observation import NodeObservation
 from saintvision.storage.pathsafe import UnsafePath, resolve_within
 
 pytestmark = pytest.mark.postgres
@@ -46,8 +50,23 @@ def test_selected_operations(catalogue):
                 assert pair in EXCLUDED or pair in operations, pair
 
 
-def test_managed_storage(catalogue):
+@pytest.fixture
+def live_catalogue(catalogue, remote):
     c = catalogue
+    item = c.records[0]
+    observer = NodeObservation(remote.e.db, remote.client)
+    observer.poll_resources(remote.node)
+    c.refresh = lambda: observer.poll_resources(remote.node)
+    item["node"] = remote.node.node_id
+    observation = c.client.get("/v1/nodes/"+item["node"], headers=c.headers)
+    assert observation.status_code == 200, observation.text
+    assert observation.json()["node"]["status"] == "active"
+    assert {cap["kind"] for cap in observation.json()["capabilities"]} == {"cpu","ram"}
+    return c
+
+
+def test_managed_storage(live_catalogue):
+    c = live_catalogue
     item, other, foreign = c.records
     assert register(c, item["node"]).status_code == 403
     manager(c)
@@ -62,11 +81,11 @@ def test_managed_storage(catalogue):
     with psycopg.connect(c.owner) as db:
         with pytest.raises(psycopg.errors.CheckViolation), db.transaction():
             db.execute("UPDATE public.storage_contributions SET declared_path='/other' WHERE contribution_id=%s", (key,))
-        db.execute("UPDATE public.nodes SET status='lost' WHERE node_id=%s", (item["node"],))
+        db.execute("UPDATE inv.nodes SET status='draining' WHERE node_id=%s", (item["node"],))
     assert register(c, item["node"], "/srv/next").status_code == 404
     assert c.client.post(url, headers=c.headers, json={}).status_code == 404
     with psycopg.connect(c.owner) as db:
-        db.execute("UPDATE public.nodes SET status='active' WHERE node_id=%s", (item["node"],))
+        db.execute("UPDATE inv.nodes SET status='online' WHERE node_id=%s", (item["node"],))
     assert c.client.post(url, headers=c.headers, json={}).json()["contribution"]["status"] == "active"
     assert c.client.delete(BASE+"/"+foreign["contribution"], headers=c.headers).status_code == 404
     assert c.client.delete(BASE+"/"+other["contribution"], headers=c.headers).status_code == 200
@@ -201,8 +220,8 @@ def test_interactive_discovery_requires_manager(catalogue):
     assert c.client.get("/v1/discovery/candidates", headers=headers).status_code == 200
 
 
-def test_integrated_administration_and_storage(catalogue):
-    c = catalogue
+def test_integrated_administration_and_storage(live_catalogue):
+    c = live_catalogue
     item, colleague, _ = c.records
     manager(c)
     with psycopg.connect(c.owner) as db:
@@ -227,7 +246,10 @@ def test_integrated_administration_and_storage(catalogue):
     write("PUT","workspaces/"+workspace+"/tool",toolName=None)
     write("PUT","workspaces/"+workspace+"/status",status="deleting")
     write("POST",base+"/runs")
-    write("POST",base+"/storage/locations",contributionId=item["contribution"],
+    c.refresh()
+    contribution = register(c, item["node"]).json()["contribution"]["contributionId"]
+    assert c.client.post(f"{BASE}/{contribution}/activation",headers=c.headers,json={}).is_success
+    write("POST",base+"/storage/locations",contributionId=contribution,
           kind="dataset",relativePath="api/blob",byteSize=2,name="team-data",version="1")
     pool = write("POST","pools",projectId=project,name="local")["poolId"]
     membership = "pools/"+pool+"/members/"+item["node"]
@@ -251,7 +273,7 @@ def test_integrated_discovery_lifecycle(catalogue):
     assert declined.is_success, declined.text
 
 
-def test_integrated_plan_and_seal(catalogue):
+def test_integrated_plan_and_seal(live_catalogue):
     from sqlalchemy import create_engine, text
     from inv.business_surface import BusinessDispatch
     from saintvision.db.session import make_session_factory, tenant_scope
@@ -260,7 +282,7 @@ def test_integrated_plan_and_seal(catalogue):
     from test_run_record_real_pg import _seed_project
     from uuid import UUID
 
-    c = catalogue
+    c = live_catalogue
     item = c.records[0]
     tenant = UUID(str(item["tenant"]))
     engine = create_engine("postgresql+psycopg://", creator=lambda: psycopg.connect(c.owner))
@@ -272,13 +294,9 @@ def test_integrated_plan_and_seal(catalogue):
                        dict(subject=c.identity.subject("planner"),u=seed["user_id"]))
             db.execute(text("UPDATE project_members SET role_code='owner' WHERE user_id=:u"),
                        dict(u=seed["user_id"]))
-            params = dict(t=tenant,n=item["node"],c=new_id("capability"),s=new_id("snapshot"),o=new_id("offer"))
-            db.execute(text("INSERT INTO node_capabilities(tenant_id,node_id,capability_id,kind,total_quantity,unit,divisible) "
-                            "VALUES(:t,:n,:c,'cpu',2000,'millicores',true)"), params)
-            db.execute(text("INSERT INTO resource_offers(tenant_id,offer_id,capability_id,offered_quantity,version) "
-                            "VALUES(:t,:o,:c,1000,1)"), params)
-            db.execute(text("INSERT INTO resource_snapshots(tenant_id,node_id,snapshot_id,capability_id,observed_at,used_quantity,detail) "
-                            "VALUES(:t,:n,:s,:c,now(),10,'{}')"), params)
+            params = dict(t=tenant,n=item["node"],p=seed["project_id"])
+            db.execute(text("INSERT INTO inv.projects(tenant_id,project_id) VALUES(:t,:p)"),params)
+            db.execute(text("INSERT INTO inv.project_nodes(tenant_id,project_id,node_id) VALUES(:t,:p,:n)"),params)
     finally:
         engine.dispose()
     factory = make_session_factory(business.state.engine)
@@ -291,8 +309,11 @@ def test_integrated_plan_and_seal(catalogue):
     assert pool.status_code == 201, pool.text
     base = "/v1/pools/"+pool.json()["poolId"]
     assert c.client.put(base+"/members/"+item["node"],headers=headers,json={}).is_success
+    c.refresh()
+    preview = c.client.get(base+"/capacity",headers=headers)
+    assert preview.is_success and preview.json()["activeMemberCount"] == 1, preview.text
     planned = c.client.post(base+"/plans",headers=headers,json={
-        "strategy":"single_node","runId":run_id,"shardCpuMillicores":200})
+        "strategy":"single_node","runId":run_id,"shardCpuMillicores":1})
     assert planned.status_code == 201, planned.text
     assert planned.json()["placements"][0]["nodeId"] == item["node"]
     with factory.begin() as session, tenant_scope(session, tenant):
