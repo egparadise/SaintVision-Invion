@@ -250,6 +250,122 @@ The 22-second uninterrupted-job acceptance is pending long-job support. Run the
 distinct workflow dispatch with `run_fleet`, `long_cpu_acceptance` and the
 repository command manifest to collect its own result.
 
+## Restoring database-scoped transition roles
+
+The backup reader holds SELECT on every application table and sequence. The installation
+also sets a default privilege, so a table, monthly partition or sequence that the installation
+DBA creates later gives this reader SELECT and nothing else. Migrations need no grant for it.
+A table created by another owner, or in a new schema, is not covered. Neither is an
+installation made before this rule existed.
+
+Run the profile check on the source periodically and immediately before every backup. It fails
+and names what the reader lacks. Do not take the backup until it passes. `sync-reader` adds
+exactly the missing rights and prints them:
+
+```sh
+INV_AUDIT_DSN="$SOURCE_DSN" INV_TRANSITION_OPERATOR="$OPERATOR" python tools/check_transition_definer_profile.py --expect transition
+python tools/install_transition_guards.py sync-reader --ledger-owner "$OPERATOR"
+```
+
+On the live source `sync-reader` applies the installer's own rule, SELECT on every table, view
+and sequence of `inv`, `public` and `sv_transition`, because `pg_dump` reads all of them. It is
+wider than the fill for an existing archive described below, which never accepts a view.
+
+Use a trusted custom-format archive and an isolated PostgreSQL 16 primary.
+Provision the independently reviewed application roles, memberships, ledger
+operator and shared function owners before restoration. Create a fresh target
+database owned by the installation DBA with `CONNECTION LIMIT 0`. Keep
+applications and dispatch stopped and other DBA sessions out of this database.
+Keep the original database and its role memberships intact.
+
+Point libpq at the new target. On another cluster, prepare archive grantees
+before running `pg_restore --exit-on-error`. Use the database OID from the
+verified source inventory and the operator from the installation record:
+
+```sh
+python tools/install_transition_guards.py rebind --ledger-owner "$OPERATOR" --prepare-source-oid "$SOURCE_OID"
+pg_restore --exit-on-error --dbname "$TARGET_SERVICE" "$VERIFIED_ARCHIVE"
+python tools/install_transition_guards.py rebind --ledger-owner "$OPERATOR"
+```
+
+Preparation on an empty target creates inaccessible old-name roles for every role an
+installation can have, including the overlap roles. `--archive-has-overlap` is still accepted
+and changes nothing. Each placeholder carries a comment naming itself, the source and this
+target. A DBA-owned database setting records their OIDs in the same transaction.
+Rebinding checks the pinned function body, owner, execute ACL,
+installed ledger operator and expected role grants, then transfers ownership
+of the kill proof and the three overlap routines, and all grants, within the restored database. It removes only the inert placeholders
+recorded for this target and checks the transition definer profile in the
+same transaction. Repeat the rebind command to verify the resulting state.
+
+An archive taken while the reader lacked SELECT on newer tables is refused, and the refusal
+prints `readerMissing`. Such an archive takes two separate steps. The first runs every check,
+rolls all of it back and prints the list that would be filled with its SHA-256:
+
+```sh
+python tools/install_transition_guards.py rebind --ledger-owner "$OPERATOR" --list-new-table-select
+```
+
+An archive that lacks the right on a newer view, materialized view or foreign table is refused.
+Review each name. Every entry must be a table, partition or sequence added after the
+installation, or a `DEFAULT` entry, which stands for the default privilege that older
+installations lack. A monthly partition that already existed at installation cannot be told
+from a later one by the tool, so compare partition names with the installation record. Then
+confirm exactly that list by its hash:
+
+```sh
+python tools/install_transition_guards.py rebind --ledger-owner "$OPERATOR" --fill-new-table-select "$CONFIRMED_SHA256"
+```
+
+The hash covers the list and the source database OID. If the list has changed, the command is
+refused and nothing changes. It fills SELECT for the reader only, prints `readerFilled` and
+stores the list and its hash as a comment on the new reader role. Keep both outputs with the
+restore evidence. A table that existed at installation, a table outside `inv` and `public`, or
+any other difference is refused in both steps.
+
+A failed restore or rebind keeps the target closed. Retain the archive and
+refusal evidence. A DBA can correct an independently verified provisioning
+error and retry on a fresh target. Drop the failed target first. The next preparation for the
+same source then replaces the placeholders that target left behind, provided each one carries
+this tool's record of it and is still unused. A placeholder without that record, one that has
+gained any right, or one whose target still exists stops the preparation. Inspect such roles
+by hand. Keep partial archive restores closed.
+
+The rehearsal removes the per-database roles it created, whether it passed or failed. It
+records their names and OIDs in the transactions that create them. If one was replaced or
+renamed, is used by another database or shares a membership with another role, it removes none
+of them, reports why and does not pass. `sync-reader` likewise refuses a backup reader with any
+membership besides its own inspection login. The rehearsal lists
+other roles whose database no longer exists and never removes them, because one of them can
+bypass row security. The same list is available at any time:
+
+```sh
+python tools/install_transition_guards.py list-leftover-roles
+```
+
+A rehearsal that is killed, for example by a power loss, cannot remove anything. Its closed
+`inv_drill_` database and its roles stay, including one that can bypass row security. Neither
+that role nor its only member can log in. The database and each role carry a record that names
+their own OID, the rehearsal and whether it ran with `--keep`. Only these records identify a
+rehearsal; a similar name or a closed database does not. `list-leftover-roles` shows such rehearsals
+under `abandonedRehearsals`; a running one is not listed. Remove one by its number:
+
+```sh
+python tools/install_transition_guards.py reclaim-rehearsal --target-oid 12345
+```
+
+A rehearsal kept with `--keep` is listed under `keptRehearsals` instead and is refused unless
+`--kept` is added after its inspection. Placeholders of a real restore are never removed here;
+the next preparation for the same source replaces them. A rehearsal killed before its first
+record leaves only an empty closed database, which is not listed and has to be dropped by hand.
+
+The command refuses a running rehearsal and anything without a record, and follows
+the same rules for roles as the rehearsal itself. After a problem is resolved it can be repeated.
+
+The database rehearsal checks content, grants, the role rebind and the reviewed
+definer profile before running its transactional service probes. Operational
+assignment and service startup still require the separate recovery procedure.
+
 ### Interrupted post-overlap publication
 
 A freshly signed floor from the serving device is required before resuming the

@@ -44,4 +44,3 @@ jobs:
           python -m pytest -q -o faulthandler_timeout=45
           tests/integration/test_regular_renewal_fence.py
           tests/integration/test_dispatch_queue.py
-

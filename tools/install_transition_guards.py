@@ -1,6 +1,7 @@
 """Install the reviewed transition guards once, in a single PostgreSQL transaction."""
 import argparse
 import hashlib
+import json
 import re
 import sys
 from pathlib import Path
@@ -121,6 +122,14 @@ def install_kill_reader(conn, operator):
     oid, = conn.execute("SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database()").fetchone()
     reader = sql.Identifier(f"sv_kill_proof_{oid}")
     conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS").format(reader))
+    grant_kill_reader(conn, reader)
+    conn.execute(source("approved_kill.sql"))
+    conn.execute(sql.SQL("ALTER FUNCTION sv_transition.approved_kill(uuid,uuid) OWNER TO {}").format(reader))
+    conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sv_transition.approved_kill(uuid,uuid) TO {}").format(
+        sql.Identifier(operator)))
+
+
+def grant_kill_reader(conn, reader):
     conn.execute(sql.SQL("GRANT USAGE ON SCHEMA inv,sv_transition TO {}").format(reader))
     for table, columns in {
         "tenant_controls": "tenant_id,version,kill_switch",
@@ -133,10 +142,6 @@ def install_kill_reader(conn, operator):
     # PostgreSQL requires one UPDATE column for FOR SHARE. Only the non-login
     # function owner receives this privilege. Its pinned body never writes.
     conn.execute(sql.SQL("GRANT UPDATE(updated_at) ON inv.tenant_controls TO {}").format(reader))
-    conn.execute(source("approved_kill.sql"))
-    conn.execute(sql.SQL("ALTER FUNCTION sv_transition.approved_kill(uuid,uuid) OWNER TO {}").format(reader))
-    conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sv_transition.approved_kill(uuid,uuid) TO {}").format(
-        sql.Identifier(operator)))
 
 
 def install_withdrawal(conn, operator):
@@ -175,34 +180,50 @@ def install_withdrawal(conn, operator):
     conn.execute(sql.SQL("GRANT SELECT, INSERT ON sv_transition.membership_withdrawals, sv_transition.withdrawal_releases, sv_transition.replacement_enrollments, sv_transition.replacement_readiness TO {}").format(login))
 
 
+# Private owner, routine and the exact rights its pinned body needs.
+OVERLAP_OWNERS = (
+    ("clock", "overlap_now()", (
+        "SELECT,UPDATE ON SEQUENCE sv_transition.overlap_clock_us",)),
+    ("fence", "overlap_attempt_fence()", (
+        "USAGE ON SCHEMA inv",
+        "EXECUTE ON FUNCTION sv_transition.overlap_now()",
+        "SELECT(tenant,removed_node) ON sv_transition.membership_withdrawals",
+        "SELECT,UPDATE(attempt_id) ON sv_transition.overlap_attempts",
+        "SELECT,INSERT ON sv_transition.overlap_withdrawal_closures",
+        "SELECT(tenant_id,kill_switch) ON inv.tenant_controls",
+        "SELECT(tenant_id,node_id,status) ON inv.nodes",
+        "SELECT(tenant_id,node_id,enabled,recovery_epoch,version,certificate_sha256),UPDATE(lock_sentinel) ON inv.node_channels")),
+    ("fleet", "overlap_lock_fleet(uuid,uuid)", (
+        "USAGE ON SCHEMA inv",
+        # FOR SHARE requires UPDATE on at least one column of each relation.
+        "SELECT(singleton,epoch),UPDATE(singleton) ON inv.control_epoch",
+        "SELECT(tenant_id),UPDATE(tenant_id) ON inv.tenant_controls",
+        "SELECT(tenant_id,node_id,recovery_epoch,enabled,version,certificate_sha256,certificate_not_after),"
+        "UPDATE(lock_sentinel) ON inv.node_channels")),
+)
+OVERLAP_OPERATOR = (
+    "USAGE ON SCHEMA inv, sv_transition",
+    "SELECT ON sv_transition.membership_withdrawals, sv_transition.closed_node_steps, sv_transition.operations",
+    "SELECT ON sv_transition.overlap_withdrawal_closures",
+    "SELECT,INSERT,UPDATE(archive_sha,superseded_by) ON sv_transition.overlap_attempts",
+    "EXECUTE ON FUNCTION sv_transition.overlap_now(),sv_transition.overlap_lock_fleet(uuid,uuid)",
+)
+
+
+def grant_rights(conn, role, rights):
+    for right in rights:
+        conn.execute(sql.SQL("GRANT {} TO {}").format(sql.SQL(right), sql.Identifier(role)))
+
+
 def install_overlap_owners(conn, db_oid):
     """Fresh per-database roles. Existing role names abort the whole installation."""
-    for name, signature, grants in (
-        ("clock", "overlap_now()", (
-            "SELECT,UPDATE ON SEQUENCE sv_transition.overlap_clock_us",)),
-        ("fence", "overlap_attempt_fence()", (
-            "USAGE ON SCHEMA inv",
-            "EXECUTE ON FUNCTION sv_transition.overlap_now()",
-            "SELECT(tenant,removed_node) ON sv_transition.membership_withdrawals",
-            "SELECT,UPDATE(attempt_id) ON sv_transition.overlap_attempts",
-            "SELECT,INSERT ON sv_transition.overlap_withdrawal_closures",
-            "SELECT(tenant_id,kill_switch) ON inv.tenant_controls",
-            "SELECT(tenant_id,node_id,status) ON inv.nodes",
-            "SELECT(tenant_id,node_id,enabled,recovery_epoch,version,certificate_sha256),UPDATE(lock_sentinel) ON inv.node_channels")),
-        ("fleet", "overlap_lock_fleet(uuid,uuid)", (
-            "USAGE ON SCHEMA inv",
-            # FOR SHARE requires UPDATE on at least one column of each relation.
-            "SELECT(singleton,epoch),UPDATE(singleton) ON inv.control_epoch",
-            "SELECT(tenant_id),UPDATE(tenant_id) ON inv.tenant_controls",
-            "SELECT(tenant_id,node_id,recovery_epoch,enabled,version,certificate_sha256,certificate_not_after),"
-            "UPDATE(lock_sentinel) ON inv.node_channels")),
-    ):
-        role = sql.Identifier(f"sv_overlap_{name}_{db_oid}")
+    for name, signature, grants in OVERLAP_OWNERS:
+        role = f"sv_overlap_{name}_{db_oid}"
         conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "
-                             "NOREPLICATION NOBYPASSRLS").format(role))
-        for rights in ("USAGE ON SCHEMA sv_transition", *grants):
-            conn.execute(sql.SQL("GRANT {} TO {}").format(sql.SQL(rights),role))
-        conn.execute(sql.SQL("ALTER FUNCTION sv_transition.{} OWNER TO {}").format(sql.SQL(signature),role))
+                             "NOREPLICATION NOBYPASSRLS").format(sql.Identifier(role)))
+        grant_rights(conn, role, ("USAGE ON SCHEMA sv_transition", *grants))
+        conn.execute(sql.SQL("ALTER FUNCTION sv_transition.{} OWNER TO {}").format(
+            sql.SQL(signature), sql.Identifier(role)))
 
 
 def install(conn, owner):
@@ -235,12 +256,14 @@ def install(conn, owner):
         from node_first_record_install import install as install_first_record
         install_kill_reader(conn, owner)
         install_withdrawal(conn, owner)
+        # Its read role inventories every application relation installed so far. The
+        # overlap block below needs that role and grants it the later relations itself.
         install_first_record(conn, owner)
         conn.execute(source("node_overlap_attempts.sql"))
         conn.execute(sql.SQL("GRANT SELECT ON sv_transition.overlap_withdrawal_closures TO {}").format(sql.Identifier(owner)))
         db_oid = conn.execute("SELECT oid FROM pg_database WHERE datname=current_database()").fetchone()[0]
         install_overlap_owners(conn, db_oid)
-        # These six objects did not exist when the cutover reader was provisioned.
+        # These eight objects did not exist when the cutover reader was provisioned.
         # Its existing backup contract includes every user table and sequence.
         reader = sql.Identifier("sv_cutover_read_" + str(db_oid))
         conn.execute(sql.SQL("GRANT SELECT ON sv_transition.membership_withdrawals,sv_transition.withdrawal_releases,"
@@ -251,12 +274,7 @@ def install(conn, owner):
         recovery = sql.Identifier("sv_overlap_operator_" + str(db_oid))
         conn.execute(sql.SQL("CREATE ROLE {} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "
                              "NOREPLICATION NOBYPASSRLS").format(recovery))
-        for rights in ("USAGE ON SCHEMA inv, sv_transition",
-                       "SELECT ON sv_transition.membership_withdrawals, sv_transition.closed_node_steps, sv_transition.operations",
-                       "SELECT ON sv_transition.overlap_withdrawal_closures",
-                       "SELECT,INSERT,UPDATE(archive_sha,superseded_by) ON sv_transition.overlap_attempts",
-                       "EXECUTE ON FUNCTION sv_transition.overlap_now(),sv_transition.overlap_lock_fleet(uuid,uuid)"):
-            conn.execute(sql.SQL("GRANT {} TO {}").format(sql.SQL(rights),recovery))
+        grant_rights(conn, "sv_overlap_operator_" + str(db_oid), OVERLAP_OPERATOR)
         database = conn.execute("SELECT pg_catalog.current_database()").fetchone()[0]
         conn.execute(sql.SQL("REVOKE CREATE ON DATABASE {} FROM {}").format(
             sql.Identifier(database), sql.Identifier(owner)))
@@ -269,11 +287,69 @@ def install(conn, owner):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--ledger-owner", required=True)
+    parser.add_argument("action", nargs="?", default="install",
+                        choices=("install","rebind","sync-reader","list-leftover-roles","reclaim-rehearsal"))
+    parser.add_argument("--ledger-owner")
+    parser.add_argument("--prepare-source-oid", type=int, help="prepare inert archive grantees before pg_restore")
+    parser.add_argument("--archive-has-overlap", action="store_true",
+                        help="accepted for existing procedures; preparation always covers the overlap roles")
+    parser.add_argument("--list-new-table-select", action="store_true",
+                        help="change nothing; print the backup reader rights an existing archive lacks on newer "
+                             "tables, and the hash that confirms the list")
+    parser.add_argument("--fill-new-table-select", metavar="SHA256",
+                        help="rebind such an archive and fill exactly the list with this confirmed hash")
+    parser.add_argument("--target-oid", type=int,
+                        help="the killed rehearsal to remove, as printed by list-leftover-roles")
+    parser.add_argument("--kept", action="store_true",
+                        help="remove a rehearsal that ran with --keep, after its inspection")
     args = parser.parse_args()
+    if args.kept and args.action != "reclaim-rehearsal":
+        parser.error("--kept applies to reclaim-rehearsal only")
+    if (args.target_oid is not None) != (args.action == "reclaim-rehearsal"):
+        parser.error("reclaim-rehearsal and --target-oid belong together")
+    if (args.prepare_source_oid is not None and args.action != "rebind"
+            or args.archive_has_overlap and args.prepare_source_oid is None):
+        parser.error("archive preparation requires rebind --prepare-source-oid")
+    if sum((args.prepare_source_oid is not None, args.list_new_table_select,
+            args.fill_new_table_select is not None)) > 1:
+        parser.error("prepare, list and fill are separate steps")
+    if (args.list_new_table_select or args.fill_new_table_select is not None) and args.action != "rebind":
+        parser.error("--list-new-table-select and --fill-new-table-select apply to rebind only")
+    if args.action not in ("list-leftover-roles", "reclaim-rehearsal") and not args.ledger_owner:
+        parser.error("--ledger-owner is required")
     try:
         with psycopg.connect("", autocommit=True) as conn:
-            install(conn,args.ledger_owner)
+            if args.action == "install":
+                install(conn,args.ledger_owner)
+            elif args.action == "sync-reader":
+                from node_first_record_install import sync_reader_access
+                print(json.dumps({"readerGranted": sync_reader_access(conn,args.ledger_owner)}, indent=2))
+            else:
+                import node_restore_rebind as restore
+                if args.action == "list-leftover-roles":
+                    print(json.dumps({"leftoverRoles": restore.leftover_roles(conn),
+                                      "abandonedRehearsals": restore.list_rehearsals(conn,kept=False),
+                                      "keptRehearsals": restore.list_rehearsals(conn,kept=True)}, indent=2))
+                elif args.action == "reclaim-rehearsal":
+                    removed, problems = restore.reclaim_rehearsal(conn,args.target_oid,kept=args.kept)
+                    print(json.dumps({"rolesRemoved": removed, "problems": problems}, indent=2))
+                    return 1 if problems else 0
+                elif args.prepare_source_oid is not None:
+                    restore.prepare_archive_roles(conn,args.prepare_source_oid)
+                elif args.list_new_table_select:
+                    names, digest = restore.list_new_table_rights(conn,args.ledger_owner)
+                    print(json.dumps({"readerWouldBeFilled": names, "sha256": digest}, indent=2))
+                elif args.fill_new_table_select is not None:
+                    oid, filled = restore.rebind_filling_new_tables(
+                        conn,args.ledger_owner,args.fill_new_table_select)
+                    print(json.dumps({"databaseOid": oid, "readerFilled": filled}, indent=2))
+                else:
+                    try:
+                        restore.rebind(conn,args.ledger_owner)
+                    except restore.ReaderAccessMissing as exc:
+                        # Object names only. The operator continues with --list-new-table-select.
+                        print(json.dumps({"readerMissing": exc.missing}, indent=2), file=sys.stderr)
+                        raise
     except (OSError, ValueError, psycopg.Error) as exc:
         reason = (exc.sqlstate or "database") if isinstance(exc, psycopg.Error) else type(exc).__name__
         print(f"Transition installation refused ({reason}).", file=sys.stderr)
