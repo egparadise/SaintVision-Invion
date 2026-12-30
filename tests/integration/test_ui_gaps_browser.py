@@ -673,7 +673,7 @@ def test_three_account_model_deployment_approval_and_idempotent_record_in_postgr
         )
         conn.execute(
             "UPDATE inv.project_grants SET can_approve=true "
-            "WHERE tenant_id=%s AND project_id=%s AND subject=%s",
+            "WHERE tenant_id=%s AND project_id=%s AND subject_id=%s",
             (a.e.tenant, a.e.project, req_subject),
         )
 
@@ -876,7 +876,7 @@ def test_three_account_model_deployment_approval_and_idempotent_record_in_postgr
             )
             conn.execute(
                 "UPDATE inv.project_grants SET can_approve=false "
-                "WHERE tenant_id=%s AND project_id=%s AND subject=%s",
+                "WHERE tenant_id=%s AND project_id=%s AND subject_id=%s",
                 (a.e.tenant, a.e.project, req_subject),
             )
 
