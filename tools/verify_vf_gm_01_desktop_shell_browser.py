@@ -5,9 +5,9 @@ Starts a local Vite dev server and drives headless Chromium via Playwright acros
 
 1. Isolated mock-contract DesktopShell harness (apps/web/tests/browser/vf-gm-01-desktop.html):
    - 5 responsive breakpoints: 1440x900, 1280x800, 1024x768, 768x1024, 390x844
-     (header, dock, normal & maximized window, Start Menu inside viewport)
+     (header, dock, normal & maximized window, Start Menu, Notification drawer inside viewport)
    - Real browser keyboard & WAI-ARIA checks (landmarks, Start Menu Arrow/End/Tab trap + Escape,
-     no notification button, Space shortcut activation, Alt+Tab)
+     overlay mutual exclusion, Notification trap + Escape, Space shortcut activation, Alt+Tab)
    - Dark & Light theme computed WCAG 2.2 AA contrast probes via window.getComputedStyle
    - Layout persistence across page.reload() and portal mode round trip
 2. Product entry point (index.html -> src/main.tsx -> App.tsx via /callback with synthetic
@@ -700,6 +700,17 @@ def run_verification(output_path: Path | None = None) -> dict[str, Any]:
                 )
                 page.keyboard.press("Escape")
 
+                # Open Notification Center and measure bounds
+                page.click('#desktop-notification-trigger')
+                page.wait_for_selector('#desktop-notification-drawer', timeout=5000)
+                notif_rect = page.evaluate(
+                    """() => {
+                        const r = document.querySelector('#desktop-notification-drawer').getBoundingClientRect();
+                        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+                    }"""
+                )
+                page.keyboard.press("Escape")
+
                 # Maximize window and measure bounds, then restore
                 page.click('button[aria-label="최대화: 내 컴퓨터 (Resource Explorer)"]')
                 page.wait_for_timeout(100)
@@ -718,6 +729,7 @@ def run_verification(output_path: Path | None = None) -> dict[str, Any]:
                     "windowInsideViewport": _rect_inside_viewport(rects["window"], w, h),
                     "maximizedWindowInsideViewport": _rect_inside_viewport(max_rect, w, h),
                     "startMenuInsideViewport": _rect_inside_viewport(start_rect, w, h),
+                    "notificationDrawerInsideViewport": _rect_inside_viewport(notif_rect, w, h),
                     "mainNoHorizontalOverflow": rects["mainScrollWidth"] <= rects["mainClientWidth"],
                 }
                 viewport_results.append(
@@ -779,8 +791,19 @@ def run_verification(output_path: Path | None = None) -> dict[str, Any]:
             )
             keyboard_checks["startMenuEscapeRestoresFocus"] = start_restored_id == "desktop-start-menu-trigger"
 
-            # The server has no notifications, so the desktop must not offer a button for them.
-            keyboard_checks["noNotificationButton"] = page.locator('[aria-label*="알림"]').count() == 0
+            # Mutual exclusion: Start -> Notification -> Escape restores to Notification trigger
+            page.click("#desktop-start-menu-trigger")
+            page.wait_for_selector("#desktop-start-menu-dropdown", timeout=5000)
+            page.click("#desktop-notification-trigger")
+            page.wait_for_selector("#desktop-notification-drawer", timeout=5000)
+            start_closed_on_notif = page.locator("#desktop-start-menu-dropdown").count() == 0
+            page.keyboard.press("Tab")
+            notif_trapped = page.evaluate("document.activeElement?.getAttribute('aria-label') === '알림 센터 닫기'")
+            page.keyboard.press("Escape")
+            notif_restored_id = page.evaluate("document.activeElement?.id || ''")
+            keyboard_checks["overlayMutualExclusion"] = bool(start_closed_on_notif)
+            keyboard_checks["notificationFocusTrap"] = bool(notif_trapped)
+            keyboard_checks["notificationEscapeRestoresFocus"] = notif_restored_id == "desktop-notification-trigger"
 
             # Desktop shortcut activation via Space opens window & focuses window title
             shortcut_focused = page.evaluate(

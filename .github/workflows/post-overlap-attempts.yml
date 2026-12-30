@@ -1,7 +1,7 @@
 name: Post-overlap device recovery ledger
 on:
   push:
-    branches: [agent/claude/definer-search-path, agent/codex/overlap-idle-0078, agent/codex/node-overlap-0074, agent/codex/node-survivor-permit, agent/claude/final-candidate-dec31]
+    branches: [agent/claude/final-release, agent/claude/definer-search-path, agent/codex/overlap-idle-0078, agent/codex/node-overlap-0074, agent/codex/node-survivor-permit, agent/claude/final-candidate-dec31]
 permissions:
   contents: read
 jobs:
@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [ledger, isolated-replacement]
+        scenario: [ledger, isolated-replacement, clear-succession]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:
@@ -23,6 +23,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Prepare the signed withdrawal fixture
         env:
+          PG_CASE: ${{ matrix.scenario == 'clear-succession' && 'tests/pg_clear_succession.py' || 'tests/pg_device_withdrawal.py' }}
           OVERLAP_ISOLATION_ONLY: ${{ matrix.scenario == 'isolated-replacement' && '1' || '0' }}
         run: |
           set -eu
@@ -30,9 +31,9 @@ jobs:
           sudo apt-get install -y age
           python3 -m venv "$RUNNER_TEMP/env"
           "$RUNNER_TEMP/env/bin/pip" install -e services/control-plane sqlalchemy alembic pytest
-          sudo env OVERLAP_ISOLATION_ONLY="$OVERLAP_ISOLATION_ONLY" OVERLAP_LOGIN_FILE="$RUNNER_TEMP/overlap-login" WITHDRAWAL_FLEET_SIZE=5 WITHDRAWAL_PG_CONTAINER=${{ job.services.postgres.id }} WITHDRAWAL_DISPOSABLE=1 TRANSITION_FIXTURE_DSN=postgresql://postgres:fixture@127.0.0.1/postgres PYTHONPATH="$GITHUB_WORKSPACE/tools:$GITHUB_WORKSPACE/deploy/lan" "$RUNNER_TEMP/env/bin/python" -B -m pytest -q tests/pg_device_withdrawal.py --junitxml="$RUNNER_TEMP/withdraw.xml"
+          sudo env OVERLAP_ISOLATION_ONLY="$OVERLAP_ISOLATION_ONLY" OVERLAP_LOGIN_FILE="$RUNNER_TEMP/overlap-login" WITHDRAWAL_FLEET_SIZE=5 WITHDRAWAL_PG_CONTAINER=${{ job.services.postgres.id }} WITHDRAWAL_DISPOSABLE=1 TRANSITION_FIXTURE_DSN=postgresql://postgres:fixture@127.0.0.1/postgres PYTHONPATH="$GITHUB_WORKSPACE/tools:$GITHUB_WORKSPACE/deploy/lan" "$RUNNER_TEMP/env/bin/python" -B -m pytest -q -rfEp "$PG_CASE" --junitxml="$RUNNER_TEMP/withdraw.xml"
       - name: Require the isolated withdrawal transaction test
-        if: matrix.scenario == 'isolated-replacement'
+        if: matrix.scenario != 'ledger'
         run: |
           python3 - "$RUNNER_TEMP/withdraw.xml" <<'PY'
           import sys, xml.etree.ElementTree as ET
@@ -43,7 +44,7 @@ jobs:
         if: matrix.scenario == 'ledger'
         run: |
           set -eu
-          sudo env OVERLAP_LOGIN_FILE="$RUNNER_TEMP/overlap-login" WITHDRAWAL_FLEET_SIZE=5 WITHDRAWAL_PG_CONTAINER=${{ job.services.postgres.id }} WITHDRAWAL_DISPOSABLE=1 TRANSITION_FIXTURE_DSN=postgresql://postgres:fixture@127.0.0.1/postgres PYTHONPATH="$GITHUB_WORKSPACE/tools:$GITHUB_WORKSPACE/deploy/lan" "$RUNNER_TEMP/env/bin/python" -B -m pytest -q tests/pg_overlap_attempts.py tests/overlap_host_authority.py tests/test_node_overlap_recovery.py --junitxml="$RUNNER_TEMP/overlap.xml"
+          sudo env OVERLAP_LOGIN_FILE="$RUNNER_TEMP/overlap-login" WITHDRAWAL_FLEET_SIZE=5 WITHDRAWAL_PG_CONTAINER=${{ job.services.postgres.id }} WITHDRAWAL_DISPOSABLE=1 TRANSITION_FIXTURE_DSN=postgresql://postgres:fixture@127.0.0.1/postgres PYTHONPATH="$GITHUB_WORKSPACE/tools:$GITHUB_WORKSPACE/deploy/lan" "$RUNNER_TEMP/env/bin/python" -B -m pytest -q -rfEp tests/pg_overlap_attempts.py tests/overlap_host_authority.py tests/test_node_overlap_recovery.py --junitxml="$RUNNER_TEMP/overlap.xml"
           python3 - "$RUNNER_TEMP" <<'PY'
           from pathlib import Path
           import sys

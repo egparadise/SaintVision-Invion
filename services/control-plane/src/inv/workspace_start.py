@@ -160,6 +160,8 @@ class WorkspaceStart:
 
     def _check_profile(self, conn, workload):
         profile = self.runtime.profile
+        if "terminal" in workload and not (profile.allow_terminal and profile.renewable):
+            raise DomainError("SANDBOX-0002", "A renewable terminal profile is required", 403)
         limit = start_timeout(profile)
         if profile.max_timeout_seconds > limit or workload["timeoutSeconds"] > limit:
             raise DomainError("SANDBOX-0002", f"Workspace start exceeds profile limit of {limit}s", 403)
@@ -358,6 +360,13 @@ class WorkspaceStart:
                 "maxMemoryBytes": profile.max_memory_bytes,
                 "maxTimeoutSeconds": start_timeout(profile),
                 "renewable": profile.renewable,
+                "terminalAvailable": profile.allow_terminal and profile.renewable,
+                "terminalBlockedBy": [
+                    reason for reason, blocked_terminal in (
+                        ("terminal_disabled", not profile.allow_terminal),
+                        ("renewable_required", not profile.renewable),
+                    ) if blocked_terminal
+                ],
                 "maxSnapshotBytes": MAX_RESUME_BYTES,
                 "maxContentBytes": MAX_RESUME_CONTENT,
             },

@@ -30,10 +30,12 @@ class DeploymentDecisions(ApprovalStore):
             if permission(conn, project, subject, grade, linked=True)["userId"] != user:
                 raise DomainError("AUTH-0030", "Account mapping differs", 403)
             payload = [project, model, version, version_id, content, environment, approval, expected]
+            prior = None
             if key:
                 prior = self._ledger(conn, principal, project, operation, key, payload)
                 if prior is not None:
-                    return prior
+                    # Re-observe the same decision. Never replay a stale clock or voter count.
+                    approval = prior["approvalId"]
             snap = conn.execute(
                 "SELECT * FROM public.model_registry_snapshot(%s,%s,%s)",
                 (tenant, project, version_id),
@@ -69,7 +71,7 @@ class DeploymentDecisions(ApprovalStore):
                 "SELECT voter FROM public.deployment_votes WHERE tenant_id=%s AND approval_id=%s",
                 (tenant, row["approval_id"]),
             )}
-            if expected:
+            if expected and prior is None:
                 if subject == row["requester"]:
                     raise DomainError("AUTH-0030", "Requester cannot vote", 403)
                 if not key or expected != fingerprint or subject in voters or len(voters) >= 2:
@@ -82,10 +84,13 @@ class DeploymentDecisions(ApprovalStore):
                     (tenant, approval, subject),
                 )
                 voters.add(subject)
-            if conn.execute("SELECT clock_timestamp() >= %s AS expired",
-                            (row["expires_at"],)).fetchone()["expired"]:
+            observed = conn.execute("SELECT clock_timestamp() AS at").fetchone()["at"]
+            if observed >= row["expires_at"]:
                 _refuse()
-            result = dict(**scope, approvalDigest=fingerprint, voteCount=len(voters))
-            if key:
+            result = dict(**scope, approvalDigest=fingerprint, voteCount=len(voters),
+                          isRequester=subject == row["requester"], hasVoted=subject in voters,
+                          serverTime=observed.astimezone(timezone.utc).isoformat(),
+                          remainingMs=int((row["expires_at"] - observed).total_seconds() * 1000))
+            if key and prior is None:
                 self._save(conn, project, operation, key, result)
             return result

@@ -254,16 +254,13 @@ def test_current_owner_change_and_other_tenant_cannot_read(view):
         StorageObservationView(a.e.db).result(
             Principal(a.e.other, a.principal.subject_id), a.e.project, a.run, a.request
         )
-    with psycopg.connect(a.e.owner) as c:
-        other = new_id("usr")
-        c.execute(
-            "INSERT INTO public.users(tenant_id,user_id,external_subject,display_name) VALUES(%s,%s,%s,'other')",
-            (a.e.tenant, other, "other:" + uuid4().hex),
-        )
-        c.execute(
-            "UPDATE public.storage_contributions SET registered_by_user_id=%s WHERE contribution_id=%s",
-            (other, a.contribution),
-        )
+    from test_storage_commit import reassign_requester
+    original = a.headers
+    reassign_requester(a)
+    assert get(a).status_code == 404  # A different subject cannot discover this request.
+    a.headers = original
+    with psycopg.connect(a.e.owner) as conn:
+        conn.execute("UPDATE inv.business_subjects SET enabled=false WHERE user_id=%s", (a.user,))
     assert get(a).status_code == 403
 
 

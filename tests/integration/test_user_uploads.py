@@ -366,7 +366,7 @@ def test_result_readiness_accounts_for_upload_and_cleanup(env, api):
 
     runtime = RestrictedWorkspaceRuntime(
         env.db, profile=SandboxProfile("restricted:start:1", frozenset({"sha256:" + "a" * 64}),
-                                        frozenset({"/usr/local/bin/python3"})),
+                                        frozenset({"/usr/local/bin/python3"}), max_timeout_seconds=15),
         node=SimpleNamespace(node_id=env.node, tenant_id=env.tenant),
         resources={"cpu": env.resource, "memory": new_id("res")}, signing_key=None,
         policy_version="start:1", client=None)

@@ -83,7 +83,7 @@ async def read_run_record(
     run_id: str,
     request: Request,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ) -> schemas.RunRecordResponse:
     # Live membership first, so a non-member learns nothing from how the body is
     # judged; then the shared bounded reader refuses a body (bounded, so an
@@ -135,7 +135,7 @@ async def read_run_record_artifacts(
     run_id: str,
     request: Request,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ) -> schemas.RunRecordArtifactPageResponse:
     """R2: one bounded page of the artifacts pinned into the record.
 
@@ -178,7 +178,7 @@ async def verify_run_record_artifact(
     artifact_id: str,
     request: Request,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ) -> schemas.ArtifactPinVerificationResponse:
     """R2: whether the artifact still matches the digest the record pinned.
 

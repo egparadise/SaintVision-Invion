@@ -218,3 +218,73 @@ def test_renewal_refusal_redacts_untrusted_fields(tmp_path, capsys):
         "renewal-refused observe-floor ValueError unknown",
         "child-stage four-renew ValueError",
     ]
+
+
+
+@pytest.mark.parametrize("case", ["approved", "lower", "higher", "wrong-hash", "second", "old-content", "ctime", "length"])
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux descriptor and atomic rename semantics")
+def test_exact_journal_publication(tmp_path, monkeypatch, case, capsys):
+    import os
+    import node_fixed_runtime as runtime
+    import node_fixed_files as files
+    from contextlib import contextmanager
+
+    # Use real descriptors and rename while the prior file is still open.
+    # Only map the disposable runner's uid to the packaged service uid.
+    class Local:
+        def __getattr__(self, name):
+            return getattr(os, name)
+
+        def mapped(self, info):
+            fields = {k: getattr(info, k) for k in ("st_mode", "st_dev", "st_ino", "st_nlink", "st_ctime_ns", "st_size")}
+            return SimpleNamespace(st_uid=1000, **fields)
+
+        def fstat(self, fd):
+            return self.mapped(os.fstat(fd))
+
+        def stat(self, name, **kw):
+            nonlocal reads
+            if name == ".peer-policy":
+                reads += 1
+                if reads == 1 and case == "ctime":
+                    os.utime(floor, ns=(1, 1))
+                elif reads == 1 and case == "length":
+                    floor.write_bytes(b"x")
+                elif reads == 1 or case == "second":
+                    replacement = floor.with_name("next")
+                    replacement.write_bytes(new)
+                    replacement.chmod(0o600)
+                    os.replace(replacement, floor)
+            return self.mapped(os.stat(name, **kw))
+
+    @contextmanager
+    def directory(binding, role):
+        fd = os.open(tmp_path, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            yield fd
+        finally:
+            os.close(fd)
+
+    old = runtime.expected_floor(b'{"version":2}')
+    expected = runtime.expected_floor(b'{"version":3}')
+    new = {"lower": runtime.expected_floor(b'{"version":1}'),
+           "higher": runtime.expected_floor(b'{"version":4}'),
+           "wrong-hash": runtime.expected_floor(b'{"version":3 }')}.get(case, expected)
+    floor = tmp_path / "journal" / ".peer-policy"
+    floor.parent.mkdir(mode=0o700)
+    floor.write_bytes(b"other" if case == "old-content" else old)
+    floor.chmod(0o600)
+    reads = 0
+    local = Local()
+    monkeypatch.setattr(files, "os", local)
+    monkeypatch.setattr(runtime, "os", local)
+    monkeypatch.setattr(runtime, "directory", directory)
+    if case == "approved":
+        runtime.wait_for_published_floor({}, old, expected)
+        assert reads == 3
+    else:
+        with pytest.raises(ValueError):
+            runtime.wait_for_published_floor({}, old, expected)
+        assert reads <= 2
+    reason = case if case in {"ctime", "length"} else "identity"
+    assert set(capsys.readouterr().err.splitlines()) == {"worker-observer floor-" + reason}

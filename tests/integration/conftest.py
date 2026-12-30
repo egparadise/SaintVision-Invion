@@ -40,7 +40,7 @@ def pytest_runtest_makereport(item, call):
 
 
 @pytest.fixture(scope="session")
-def postgres():
+def postgres(request):
     admin = os.getenv("INV_TEST_ADMIN_DSN")
     if not admin:
         if os.getenv("CI"):
@@ -96,7 +96,7 @@ def postgres():
             "INV_DATABASE_URL": url.render_as_string(hide_password=False),
         }
         result = subprocess.run(
-            [sys.executable, "-m", "alembic", "upgrade", "head"],
+            [sys.executable, "-m", "alembic", "upgrade", getattr(request, "param", "head")],
             cwd=ROOT, env=env, capture_output=True, text=True,
         )
         # Migration errors can contain credentials: never include subprocess output.

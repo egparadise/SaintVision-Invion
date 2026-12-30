@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "contentSha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Contentsha256",
+      "type": "string"
+    },
+    "evidenceKind": {
+      "const": "stored-object-v1",
+      "title": "Evidencekind",
+      "type": "string"
+    },
+    "executionVerified": {
+      "const": false,
+      "title": "Executionverified",
+      "type": "boolean"
+    },
+    "manifestHash": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Manifesthash",
+      "type": "string"
+    },
+    "modelId": {
+      "title": "Modelid",
+      "type": "string"
+    },
+    "modelVersionId": {
+      "title": "Modelversionid",
+      "type": "string"
+    },
+    "provesNodeReadiness": {
+      "const": false,
+      "title": "Provesnodereadiness",
+      "type": "boolean"
+    },
+    "stage": {
+      "const": "released",
+      "title": "Stage",
+      "type": "string"
+    },
+    "version": {
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "modelVersionId",
+    "modelId",
+    "version",
+    "stage",
+    "contentSha256",
+    "evidenceKind",
+    "provesNodeReadiness",
+    "executionVerified",
+    "manifestHash"
+  ],
+  "title": "StoredReleaseResponse",
+  "type": "object"
+}

@@ -214,6 +214,20 @@ starting. Delayed approval never extends certificate validity.
 
 ## Individually preserved registrations
 
+For the integrated release, upgrade through 0088 before inspection. Use the
+current inspector and packaged verifier together. On the original seven-column
+schema the v2 grant is unchanged. From 0087 the initial grant also signs the
+exact ten-column `columns` map returned by `--inspect`. Include it verbatim.
+The channel-less row must retain NULL observed_version, NULL
+observed_certificate and true link_guard at every inventory check. A live
+device retains its previous observation until a successful authenticated
+heartbeat writes the channel version and certificate together. A staged
+rotation alone is insufficient. The lock guard stays true.
+
+An existing seven-column approval on an upgraded DB needs the signed
+predecessor-bound rebind below. Do not drop fields, edit an old approval or
+ignore schema drift. Stop on any unrecognized initial column or type.
+
 Before migration, reconcile every registration against a device and its independently documented origin. If an unlinked registration cannot be identified, stop. A stale heartbeat alone does not identify its origin. Keep the original source documents and measurements in the private approval directory.
 
 For each confirmed offline registration that must be preserved, prepare one JSON grant using the fields in `tools/node_preserved_registration.py`. Verify that the revision ledger and permanent guards were created by the reviewed installer. A previously installed v1 ledger requires its separately reviewed upgrade. Run `python tools/node_preserved_registration.py --state STATE --inspect NODE` on the backup host to measure the row in a read-only snapshot. Finish any active handover for that scope before admission. Record the reason and hash the private identity evidence. Two distinct approvers, each different from the requester, independently verify the source and sign the purpose string, one NUL byte, and the exact grant bytes. Install their public keys and SPKI pins independently in the verifier's protected trust directory. Store detached signatures as a JSON map from approver identifiers to hexadecimal signatures. Never include these operating documents in a public commit.
@@ -375,6 +389,16 @@ The installation needs migration 0075, because the idle proof of a post-overlap 
 installation made on 0074 by an earlier release holds the earlier overlap functions. No command
 replaces them yet, so the profile check and a rebind refuse such a database. A rebind also refuses
 any restored schema older than 0075, before it changes an owner, a right or a role.
+
+For a fresh deployment, migrate to the approved head before installing the guards.
+Before upgrading an existing installation across 0087, finish any transition and
+check the installed transition profile against the target package. Stop if the
+registration guard or its reader grants differ. An older guard cannot record
+authenticated channel changes during a transition. A migration does not replace
+that guard. Keep the original backup and require a reviewed guard upgrade before
+proceeding. On 0075 through 0086 the current guard accepts the original heartbeat
+columns. From 0087 it also checks the active channel and the probe consumed in
+the heartbeat transaction. The registration reader cannot read probe nonces.
 
 ### Functions that keep a superuser owner
 

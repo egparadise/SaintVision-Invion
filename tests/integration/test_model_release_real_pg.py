@@ -784,7 +784,7 @@ def test_113_F1_a_lost_response_replays_while_the_kernel_is_unavailable_and_a_co
     assert len(_ledger(owner_engine, tenant_a)) == 1
 
 
-@pytest.mark.parametrize("case", ["failed", "cancelled", "quorum", "other-project", "external"])
+@pytest.mark.parametrize("case", ["failed", "cancelled", "quorum", "other-project", "external", "epoch", "unconfirmed"])
 def test_release_execution_lineage(owner_engine, app_engine, two_tenants, frozen_now, case):
     tenant, _ = two_tenants
     with owner_engine.begin() as c:
@@ -792,10 +792,18 @@ def test_release_execution_lineage(owner_engine, app_engine, two_tenants, frozen
         if case == "other-project":
             producer = _seed(c, tenant_id=tenant, now=frozen_now, project_code="source")["run_id"]
         execution = {"state": case} if case in ("failed", "cancelled") else {}
+        if case == "epoch":
+            from uuid import uuid4
+            execution["claim_epoch"] = uuid4()
         if case == "quorum":
             execution["voters"] = 1
         data = _seed(c, tenant_id=tenant, now=frozen_now, project_code="target",
                      execution=execution, producer=producer)
+        if case == "unconfirmed":
+            from db_integrity import suspended_triggers
+            with suspended_triggers(c.connection.driver_connection, "inv.result_completions"):
+                assert c.execute(text("DELETE FROM inv.result_completions WHERE run_id=:r"),
+                                 {"r": data["run_id"]}).rowcount == 1
         assert not c.scalar(text("SELECT has_table_privilege('inv_app','inv.approval_requests','SELECT')"))
     with _client(app_engine, tenant_id=tenant, user_id=data["user_id"], now=frozen_now,
                  observation=_observation(data["project_id"], data["model_id"], "1.0.0")) as client:
@@ -803,3 +811,42 @@ def test_release_execution_lineage(owner_engine, app_engine, two_tenants, frozen
         assert response.status_code == 409, response.text
         assert "consumed execution approval" in response.json()["detail"]
     assert _stage(owner_engine, data["version_id"]) == "draft"
+
+
+def test_completed_execution_across_recovery(owner_engine, app_engine, two_tenants, frozen_now):
+    from uuid import uuid4
+
+    tenant, _ = two_tenants
+    epoch = uuid4()
+    with owner_engine.begin() as c:
+        c.execute(text("INSERT INTO inv.control_epoch VALUES(true,:epoch) ON CONFLICT(singleton) "
+                       "DO UPDATE SET epoch=:epoch"), {"epoch": epoch})
+        data = _seed(c, tenant_id=tenant, now=frozen_now, project_code="history", execution={"epoch": epoch})
+    with owner_engine.begin() as c:
+        assert c.execute(text("UPDATE inv.control_epoch SET epoch=:new WHERE epoch=:old"),
+                         {"old": epoch, "new": uuid4()}).rowcount == 1
+        for name in ("business_runs", "runs", "approval_requests", "approval_votes", "approval_dispatches",
+                     "tool_claims", "execution_attempts", "result_commitments", "result_completions"):
+            assert not c.scalar(text("""SELECT has_any_column_privilege('inv_app',:table,'SELECT,INSERT,UPDATE')
+                OR has_table_privilege('inv_app',:table,'DELETE,TRUNCATE')"""), {"table": "inv." + name}), name
+    with _client(app_engine, tenant_id=tenant, user_id=data["user_id"], now=frozen_now,
+                 observation=_observation(data["project_id"], data["model_id"], "1.0.0")) as client:
+        response = client.post(_path(data), json=DECLARATION, headers=_headers())
+        assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize("mismatch", ["command", "attempt"])
+def test_execution_result_identity(owner_engine, two_tenants, frozen_now, mismatch):
+    from db_integrity import suspended_triggers
+    tenant, _ = two_tenants
+    with owner_engine.connect() as c, c.begin() as tx:
+        data = _seed(c, tenant_id=tenant, now=frozen_now, project_code="identity")
+        c.execute(text("SELECT set_config('inv.tenant_id',:t,true)"), {"t": str(tenant)})
+        check = text("SELECT public.model_execution_confirmed(:version_id)")
+        assert c.scalar(check, data)
+        with suspended_triggers(c.connection.driver_connection, "inv.result_completions", "ALL"):
+            change = "command_id=gen_random_uuid()" if mismatch == "command" else "attempt=attempt+1"
+            assert c.execute(text("UPDATE inv.result_completions SET " + change + " WHERE run_id=:run_id"),
+                             data).rowcount == 1
+        assert not c.scalar(check, data)
+        tx.rollback()

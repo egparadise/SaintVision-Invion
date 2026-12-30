@@ -5297,6 +5297,21 @@
           "minimum": 1,
           "maximum": 9007199254740991
         },
+        "terminalAvailable": {
+          "type": "boolean"
+        },
+        "terminalBlockedBy": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "terminal_disabled",
+              "renewable_required"
+            ]
+          },
+          "maxItems": 2,
+          "uniqueItems": true
+        },
         "renewable": {
           "type": "boolean",
           "description": "The execution is renewed while it runs."
@@ -5322,6 +5337,8 @@
         "maxCpuMillis",
         "maxMemoryBytes",
         "maxTimeoutSeconds",
+        "terminalAvailable",
+        "terminalBlockedBy",
         "renewable",
         "maxSnapshotBytes",
         "maxContentBytes"
