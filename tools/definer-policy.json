@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "revision": "0088_account_only",
+  "revision": "0089_project_authority",
   "referenceSource": "1e8baf045c5a554209aaef601ae4883b64da50a7",
   "scope": "Exact catalogue definitions and execute grants; runtime authorization tests remain required",
   "functions": {
@@ -156,6 +156,11 @@
       "executeRoles": [
         "inv_kernel"
       ],
+      "kind": "tenant-bound"
+    },
+    "public.reduce_project_authority()": {
+      "definitionSHA256": "963a1bd4655fc4781a54406b3d4a46987e18c8926b742eee236911f0ea6dbb11",
+      "executeRoles": [],
       "kind": "tenant-bound"
     },
     "public.model_execution_confirmed(text)": {
