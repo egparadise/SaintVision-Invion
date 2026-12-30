@@ -9,6 +9,12 @@ from five_fleet_measurements import continuity
 from node_preserved_registration import check_inventory, effective_members
 
 
+def require_enrolled_members(registered, preserved, expected_preserved, active):
+    if (preserved != [expected_preserved] or expected_preserved in active or
+            effective_members(registered, preserved) != active):
+        raise ValueError("signed enrollment and preserved inventory differ")
+
+
 def check_committed_phase(request, state, grant_path, phase, bundle):
     continuity(request, state)
     raw = Path(grant_path).read_bytes()
@@ -25,15 +31,13 @@ def check_committed_phase(request, state, grant_path, phase, bundle):
         members = [v[0] for v in conn.execute("SELECT node_id FROM inv.nodes WHERE tenant_id=%s ORDER BY node_id",
                                                (grant["tenant"],))]
         preserved = check_inventory(conn, grant["tenant"], grant["epoch"], lock=False)
-        if preserved != [request["preservedNode"]] or set(preserved).intersection(grant["after"]):
-            raise ValueError("signed enrollment and preserved inventory differ")
-        members = effective_members(members, preserved)
+        require_enrolled_members(members, preserved, request["preservedNode"], grant["after"])
         channel = conn.execute("SELECT version,certificate_sha256,recovery_epoch::text,enabled "
                                "FROM inv.node_channels WHERE tenant_id=%s AND node_id=%s",
                                (grant["tenant"],grant["added"])).fetchone()
         handover = conn.execute("SELECT phase,grant_digest,candidate_digest FROM sv_transition.successor_batches "
                                 "WHERE authority_id=%s AND kind='membership'", (grant["id"],)).fetchone()
-    if receipt != (phase,digest) or members != grant["after"] or channel != (1,grant["certificate"],grant["epoch"],True):
+    if receipt != (phase,digest) or channel != (1,grant["certificate"],grant["epoch"],True):
         raise ValueError("persisted enrollment does not match its signed handover")
     if phase == "enrolled":
         if handover is not None:

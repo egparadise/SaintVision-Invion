@@ -93,6 +93,17 @@ def test_one_preserved_registration_across_fleet_generations(database, grant):
             keep = preservation.check_inventory(conn,tenant,epoch,trust=trust)
             assert keep == [node]
             assert preservation.effective_members(members(conn),keep) == active
+            from five_fleet_enrollment import require_enrolled_members
+            require_enrolled_members(members(conn),keep,node,active)
+            with conn.transaction(force_rollback=True):
+                assert conn.execute("DELETE FROM inv.nodes WHERE tenant_id=%s AND node_id=%s",
+                                    (tenant,active[0])).rowcount == 1
+                with pytest.raises(ValueError, match="inventory differ"):
+                    require_enrolled_members(members(conn),keep,node,active)
+            with conn.transaction(force_rollback=True):
+                register(conn,"nod_"+"F"*26)
+                with pytest.raises(ValueError, match="inventory differ"):
+                    require_enrolled_members(members(conn),keep,node,active)
         with pytest.raises(psycopg.errors.RaiseException,match="cannot be changed"):
             with conn.transaction():
                 conn.execute("UPDATE inv.nodes SET status='online' WHERE node_id=%s",(node,))
