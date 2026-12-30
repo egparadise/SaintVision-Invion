@@ -294,6 +294,41 @@ describe('브라우저 alert() 18개소 전소 및 3분류(오류·성공·미�
     expect(notice?.textContent).toContain('두 사람의 승인 후 재개 상태에서 실행하세요');
   });
 
+  it('DeveloperStudio: 복구 Step 준비는 recovering 실행에서만 쓸 수 있고 그 밖에는 미지원 안내를 보인다', async () => {
+    const create = vi.spyOn(resumeModule, 'createWorkspaceResumeOperation').mockRejectedValue(new Error('not expected'));
+    const show = async (key: string, runs: RunItem[], initialRunId?: string) => {
+      await act(async () => root.render(
+        <DeveloperStudio key={key} project={mockProject} initialStep={3} initialRunId={initialRunId} runs={runs} nodes={[]} />,
+      ));
+      // Opening a Run shows its result step; the button is on the step before it.
+      await act(async () => { container.querySelector<HTMLElement>('[data-testid="studio-stepper-step-3"]')!.click(); });
+    };
+    const button = () => container.querySelector<HTMLButtonElement>('[data-testid="studio-resume-prepare"]')!;
+    const notice = () => container.querySelector('[data-testid="studio-resume-unsupported"]');
+    const runIn = (state: RunItem['state']): RunItem => ({
+      id: 'run_state', projectId: 'prj_live', state, version: 4, attempt: 1, objective: 'State', createdAt: '2026-09-22T00:00:00Z',
+    });
+
+    await show('none', []);
+    expect(button().disabled).toBe(true);
+    expect(notice()?.textContent).toContain('실행 재개를 지원하지 않습니다');
+
+    for (const state of ['running', 'awaiting_approval', 'succeeded', 'failed', 'cancelled'] as const) {
+      await show(state, [runIn(state)], 'run_state');
+      expect(button().disabled, state).toBe(true);
+      expect(button().getAttribute('aria-describedby'), state).toBe(notice()!.id);
+      await act(async () => { button().click(); });
+    }
+    expect(create).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain('취소된 작업의 재개를 준비합니다');
+
+    await show('recovering', [runIn('recovering')], 'run_state');
+    expect(button().disabled).toBe(false);
+    expect(notice()).toBeNull();
+    await act(async () => { button().click(); });
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
   it('App: 로그인 세션 주입 후 전역 승인 반려 실패 시 alert() 대신 role="alert" 인라인 배너가 표출된다', async () => {
     vi.spyOn(sessionModule, 'hasLoginCallback').mockReturnValue(true);
     vi.spyOn(sessionModule, 'completeLogin').mockResolvedValue({
