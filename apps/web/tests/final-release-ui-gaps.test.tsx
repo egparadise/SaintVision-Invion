@@ -623,7 +623,8 @@ describe('Final Release UI Gaps (Deliverables 1, 2, 3)', () => {
         await Promise.resolve();
       });
 
-      // Open W2 Deploy tab & fill required fields -> submit button MUST be enabled via App's /v1/projects canApprove!
+      // Open Deploy tab & fill required fields -> load button MUST be enabled via App's /v1/projects canApprove!
+      // And record button MUST stay disabled until a 2-vote approval is loaded from server!
       const deployTab = container.querySelector<HTMLButtonElement>('[data-testid="tab-deploy"]')!;
       await act(async () => {
         deployTab.click();
@@ -636,8 +637,10 @@ describe('Final Release UI Gaps (Deliverables 1, 2, 3)', () => {
         setInputValue(versionInput, '1.0.0');
         setInputValue(approvalInput, 'apv_01TEST000000000000000000');
       });
+      const loadBtnApprover = container.querySelector<HTMLButtonElement>('[data-testid="btn-load-deployment-approval"]')!;
+      expect(loadBtnApprover.disabled).toBe(false);
       const deployBtnApprover = container.querySelector<HTMLButtonElement>('[data-testid="btn-record-deployment"]')!;
-      expect(deployBtnApprover.disabled).toBe(false);
+      expect(deployBtnApprover.disabled).toBe(true);
 
       // Open W1 Register tab & fill required fields -> register button MUST also be enabled!
       const registerTab = container.querySelector<HTMLButtonElement>('[data-testid="tab-register"]')!;
@@ -665,18 +668,25 @@ describe('Final Release UI Gaps (Deliverables 1, 2, 3)', () => {
       await act(async () => {
         container.querySelector<HTMLButtonElement>('[data-testid="tab-deploy"]')!.click();
       });
+      const loadBtnViewer = container.querySelector<HTMLButtonElement>('[data-testid="btn-load-deployment-approval"]')!;
+      expect(loadBtnViewer.disabled).toBe(true);
       const deployBtnViewer = container.querySelector<HTMLButtonElement>('[data-testid="btn-record-deployment"]')!;
       expect(deployBtnViewer.disabled).toBe(true);
     });
   });
 
   // =========================================================================
-  // Deliverable 3 (Live Route): Real Model Deployment Record (POST /deployments)
+  // 0083 2-Person Model Deployment Approval & Record Workflow
   // =========================================================================
-  describe('Live Model Deployment Record (POST /deployments)', () => {
-    it('ModelLineageView W2 deploy tab sends strict 2-field POST /deployments with Idempotency-Key and handles 409 GRAPH-0002', async () => {
+  describe('0083 Model Deployment 2-Person Approval & Record (POST /deployment-approvals -> /votes -> /deployments)', () => {
+    it('completes request -> hide self-vote -> load -> 2 votes -> lost-response idempotent record -> Korean expiry/denial', async () => {
       const requests: Array<{ url: string; method: string; body: unknown; key: string | null }> = [];
-      let failDeployOnce = true;
+      const digest = 'a'.repeat(64);
+      const approvalDigest = 'b'.repeat(64);
+      const approvalId = 'apv_01JDEPLOY000000000000000';
+      const futureExpiry = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+      let voteCount = 0;
+      let failRecordOnce = true;
 
       globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
@@ -685,13 +695,39 @@ describe('Final Release UI Gaps (Deliverables 1, 2, 3)', () => {
         const key = new Headers(init?.headers).get('Idempotency-Key');
         requests.push({ url, method, body, key });
 
+        const makeApproval = () => ({
+          purpose: 'model-deployment-v1',
+          tenantId: '00000000-0000-0000-0000-000000000001',
+          projectId: 'prj_01',
+          modelId: 'mdl_01JMODEL0000000000000000',
+          modelVersionId: 'mdv_01JNEW000000000000000000',
+          version: '1.0.0',
+          contentSha256: digest,
+          environment: 'pilot',
+          approvalId,
+          recoveryEpoch: '00000000-0000-0000-0000-000000000099',
+          expiresAt: futureExpiry,
+          approvalDigest,
+          voteCount,
+        });
+
+        if (url.endsWith('/deployment-approvals') && method === 'POST') {
+          return jsonResponse(makeApproval(), 201);
+        }
+        if (url.endsWith(`/deployment-approvals/${approvalId}`) && method === 'GET') {
+          return jsonResponse(makeApproval(), 200);
+        }
+        if (url.endsWith(`/deployment-approvals/apv_expired`) && method === 'GET') {
+          return jsonResponse(makeProblem('GRAPH-0002', 409, 'Decision unavailable or stale.'), 409);
+        }
+        if (url.endsWith(`/deployment-approvals/${approvalId}/votes`) && method === 'POST') {
+          voteCount += 1;
+          return jsonResponse(makeApproval(), 201);
+        }
         if (url.endsWith('/deployments') && method === 'POST') {
-          if (failDeployOnce) {
-            failDeployOnce = false;
-            return jsonResponse(
-              makeProblem('GRAPH-0002', 409, 'approval is not approved or belongs to another resource'),
-              409
-            );
+          if (failRecordOnce) {
+            failRecordOnce = false;
+            return new Response('Simulated 502 response loss', { status: 502, headers: { 'Content-Type': 'text/plain' } });
           }
           return jsonResponse(
             {
@@ -699,7 +735,7 @@ describe('Final Release UI Gaps (Deliverables 1, 2, 3)', () => {
               modelVersionId: 'mdv_01JNEW000000000000000000',
               environment: body.environment,
               status: 'active',
-              deployedDigest: 'a'.repeat(64),
+              deployedDigest: digest,
               approvalId: body.approvalId,
               imageId: null,
               deployedAt: '2026-12-30T14:05:00Z',
@@ -711,12 +747,15 @@ describe('Final Release UI Gaps (Deliverables 1, 2, 3)', () => {
         return jsonResponse({ items: [], nextCursor: null });
       }) as unknown as typeof globalThis.fetch;
 
+      // 1. Requester submits deployment approval request -> NO approve button shown to requester!
       await act(async () => {
         root.render(
           <ModelLineageView
             projectId="prj_01"
             initialModelId="mdl_01JMODEL0000000000000000"
             initialVersion="1.0.0"
+            currentUser={{ id: 'oidc:' + '1'.repeat(64) }}
+            canRequest={true}
             canApprove={true}
             allowDevSimulation={false}
           />
@@ -724,38 +763,134 @@ describe('Final Release UI Gaps (Deliverables 1, 2, 3)', () => {
         await Promise.resolve();
       });
 
-      const deployTab = container.querySelector<HTMLButtonElement>('[data-testid="tab-deploy"]')!;
       await act(async () => {
-        deployTab.click();
+        container.querySelector<HTMLButtonElement>('[data-testid="tab-deploy"]')!.click();
       });
+      // Record-only notice MUST sit next to record button
+      expect(container.querySelector('[data-testid="deploy-record-only-notice"]')?.textContent).toContain(
+        '기록만 남기며 실제 장비에 모델을 설치하거나 실행 허가를 발행하지 않습니다.'
+      );
 
       const envSelect = container.querySelector<HTMLSelectElement>('[data-testid="select-deploy-environment"]')!;
-      const approvalInput = container.querySelector<HTMLInputElement>('[data-testid="input-deploy-approval-id"]')!;
-      const deployBtn = container.querySelector<HTMLButtonElement>('[data-testid="btn-record-deployment"]')!;
-      const deployForm = deployBtn.closest('form')!;
-
+      const shaInput = container.querySelector<HTMLInputElement>('[data-testid="input-deploy-content-sha256"]')!;
+      const reqForm = container.querySelector<HTMLFormElement>('[data-testid="deploy-step1-request-form"]')!;
       await act(async () => {
         setInputValue(envSelect, 'pilot');
-        setInputValue(approvalInput, 'apv_01JBADAPPROVAL000000000');
-        deployForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        setInputValue(shaInput, digest);
+      });
+      await act(async () => {
+        reqForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        await Promise.resolve();
         await Promise.resolve();
       });
-      expect(container.querySelector('[data-testid="registry-problem-alert"]')?.textContent).toContain('GRAPH-0002');
+
+      expect(container.querySelector('[data-testid="deploy-approval-vote-count"]')?.textContent).toContain('0 / 2');
+      expect(container.querySelector('[data-testid="deploy-approval-remaining-time"]')?.textContent).toContain('유효 5분');
+      expect(container.querySelector('[data-testid="deploy-approval-requester-self-notice"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="btn-vote-deployment-approval"]')).toBeNull();
+
+      // 2. Approver 1 opens by ID and votes (0/2 -> 1/2), record button stays disabled at 1/2
+      await act(async () => {
+        root.render(
+          <ModelLineageView
+            projectId="prj_01"
+            initialModelId="mdl_01JMODEL0000000000000000"
+            initialVersion="1.0.0"
+            currentUser={{ id: 'oidc:' + '2'.repeat(64) }}
+            canRequest={true}
+            canApprove={true}
+            allowDevSimulation={false}
+          />
+        );
+        await Promise.resolve();
+      });
+      const aidInput1 = container.querySelector<HTMLInputElement>('[data-testid="input-deploy-approval-id"]')!;
+      const loadForm1 = container.querySelector<HTMLFormElement>('[data-testid="deploy-step2-load-form"]')!;
+      await act(async () => {
+        setInputValue(aidInput1, approvalId);
+      });
+      await act(async () => {
+        loadForm1.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const voteBtn1 = container.querySelector<HTMLButtonElement>('[data-testid="btn-vote-deployment-approval"]')!;
+      expect(voteBtn1).not.toBeNull();
+      await act(async () => {
+        voteBtn1.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(container.querySelector('[data-testid="deploy-approval-vote-count"]')?.textContent).toContain('1 / 2');
+      expect(container.querySelector<HTMLButtonElement>('[data-testid="btn-record-deployment"]')!.disabled).toBe(true);
+
+      // 3. Approver 2 opens by ID, votes (1/2 -> 2/2), then records with 502 response loss + identical-key retry
+      await act(async () => {
+        root.render(
+          <ModelLineageView
+            projectId="prj_01"
+            initialModelId="mdl_01JMODEL0000000000000000"
+            initialVersion="1.0.0"
+            currentUser={{ id: 'oidc:' + '3'.repeat(64) }}
+            canRequest={true}
+            canApprove={true}
+            allowDevSimulation={false}
+          />
+        );
+        await Promise.resolve();
+      });
+      const aidInput2 = container.querySelector<HTMLInputElement>('[data-testid="input-deploy-approval-id"]')!;
+      const loadForm2 = container.querySelector<HTMLFormElement>('[data-testid="deploy-step2-load-form"]')!;
+      await act(async () => {
+        setInputValue(aidInput2, approvalId);
+      });
+      await act(async () => {
+        loadForm2.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const voteBtn2 = container.querySelector<HTMLButtonElement>('[data-testid="btn-vote-deployment-approval"]')!;
+      await act(async () => {
+        voteBtn2.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(container.querySelector('[data-testid="deploy-approval-vote-count"]')?.textContent).toContain('2 / 2');
+
+      const recordForm = container.querySelector<HTMLFormElement>('[data-testid="deploy-step4-record-form"]')!;
+      await act(async () => {
+        recordForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      // First attempt hits 502 -> Korean retry explanation shown, same Idempotency-Key preserved!
+      expect(container.querySelector('[data-testid="deploy-approval-error"]')?.textContent).toContain('Idempotency-Key');
 
       await act(async () => {
-        setInputValue(approvalInput, 'apv_01JGOODAPPROVAL00000000');
-        deployForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        recordForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        await Promise.resolve();
         await Promise.resolve();
       });
-
       const postDeploys = requests.filter((r) => r.method === 'POST' && r.url.endsWith('/deployments'));
       expect(postDeploys).toHaveLength(2);
-      expect(postDeploys[1].key).toBeTruthy();
+      expect(postDeploys[0].key).toBeTruthy();
+      expect(postDeploys[0].key).toBe(postDeploys[1].key);
       expect(postDeploys[1].body).toEqual({
         environment: 'pilot',
-        approvalId: 'apv_01JGOODAPPROVAL00000000',
+        approvalId,
       });
       expect(container.querySelector('[data-testid="registry-deploy-success"]')?.textContent).toContain('dpl_01JDEPLOY000000000000000');
+
+      // 4. Expired approval returns 409 GRAPH-0002 -> Korean expiry reason shown!
+      await act(async () => {
+        setInputValue(aidInput2, 'apv_expired');
+      });
+      await act(async () => {
+        loadForm2.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(container.querySelector('[data-testid="deploy-approval-error"]')?.textContent).toContain('만료');
     });
   });
 });

@@ -1,4 +1,4 @@
-import { apiClient } from './client';
+import { ApiError, apiClient } from './client';
 import type {
   ModelVersionRegisterRequest,
 } from '@/contracts/model-version-register-request';
@@ -50,6 +50,28 @@ export interface ModelDeploymentRecordResponse {
   imageId: string | null;
   deployedAt: string;
   supersededAt: string | null;
+}
+
+export interface ModelDeploymentApprovalRequestInput {
+  environment: ModelDeploymentEnvironment;
+  contentSha256: string;
+}
+
+export interface ModelDeploymentApprovalResponse {
+  purpose: 'model-deployment-v1';
+  tenantId: string;
+  projectId: string;
+  modelId: string;
+  modelVersionId: string;
+  version: string;
+  contentSha256: string;
+  environment: ModelDeploymentEnvironment;
+  approvalId: string;
+  recoveryEpoch: string;
+  expiresAt: string;
+  approvalDigest: string;
+  voteCount: number;
+  requester?: string;
 }
 
 import { isValidIsoDateTime } from '@/shared/utils/dateTime';
@@ -728,6 +750,220 @@ export async function recordModelDeployment(
   return result;
 }
 
+const MODEL_DEPLOYMENT_APPROVAL_KEYS = new Set([
+  'purpose',
+  'tenantId',
+  'projectId',
+  'modelId',
+  'modelVersionId',
+  'version',
+  'contentSha256',
+  'environment',
+  'approvalId',
+  'recoveryEpoch',
+  'expiresAt',
+  'approvalDigest',
+  'voteCount',
+  'requester',
+]);
+
+export function isModelDeploymentApprovalResponse(
+  data: unknown
+): data is ModelDeploymentApprovalResponse {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+  const r = data as Record<string, unknown>;
+  const keys = Object.keys(r);
+  if (!keys.every((k) => MODEL_DEPLOYMENT_APPROVAL_KEYS.has(k))) return false;
+  const validEnvs: ModelDeploymentEnvironment[] = ['lab', 'pilot', 'staging'];
+  if (
+    r.purpose !== 'model-deployment-v1' ||
+    typeof r.tenantId !== 'string' ||
+    r.tenantId.length === 0 ||
+    typeof r.projectId !== 'string' ||
+    r.projectId.length === 0 ||
+    typeof r.modelId !== 'string' ||
+    r.modelId.length === 0 ||
+    typeof r.modelVersionId !== 'string' ||
+    r.modelVersionId.length === 0 ||
+    typeof r.version !== 'string' ||
+    r.version.length === 0 ||
+    typeof r.contentSha256 !== 'string' ||
+    !HEX_64_REGEX.test(r.contentSha256) ||
+    typeof r.environment !== 'string' ||
+    !validEnvs.includes(r.environment as ModelDeploymentEnvironment) ||
+    typeof r.approvalId !== 'string' ||
+    r.approvalId.length === 0 ||
+    typeof r.recoveryEpoch !== 'string' ||
+    r.recoveryEpoch.length === 0 ||
+    !isValidIsoDateTime(r.expiresAt) ||
+    typeof r.approvalDigest !== 'string' ||
+    !HEX_64_REGEX.test(r.approvalDigest) ||
+    typeof r.voteCount !== 'number' ||
+    !Number.isInteger(r.voteCount) ||
+    r.voteCount < 0 ||
+    r.voteCount > 2
+  ) {
+    return false;
+  }
+  if (r.requester !== undefined && typeof r.requester !== 'string') return false;
+  return true;
+}
+
+export async function requestModelDeploymentApproval(
+  projectId: string,
+  modelId: string,
+  version: string,
+  payload: ModelDeploymentApprovalRequestInput,
+  options?: { idempotencyKey?: string; signal?: AbortSignal }
+): Promise<ModelDeploymentApprovalResponse> {
+  if (!projectId.trim() || !modelId.trim() || !version.trim()) {
+    throw new Error('프로젝트 ID, 모델 ID, 버전을 모두 확인하세요.');
+  }
+  if (!(['lab', 'pilot', 'staging'] as const).includes(payload.environment)) {
+    throw new Error('배포 환경(environment)은 lab, staging, pilot 중 하나여야 합니다.');
+  }
+  const contentSha256 = (payload.contentSha256 || '').trim().toLowerCase();
+  if (!HEX_64_REGEX.test(contentSha256)) {
+    throw new Error('모델 내용 다이제스트(contentSha256)는 64자리 소문자 16진수 SHA-256이어야 합니다.');
+  }
+
+  const key = options?.idempotencyKey || generateIdempotencyKey('dpa');
+  const path = [projectId.trim(), modelId.trim(), version.trim()].map(encodeURIComponent);
+  const result = await apiClient<ModelDeploymentApprovalResponse>(
+    `/v1/projects/${path[0]}/models/${path[1]}/versions/${path[2]}/deployment-approvals`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        environment: payload.environment,
+        contentSha256,
+      }),
+      idempotencyKey: key,
+      signal: options?.signal,
+    }
+  );
+  if (!isModelDeploymentApprovalResponse(result)) {
+    throw new Error('ModelDeploymentApprovalResponse 응답 계약 불일치');
+  }
+  return result;
+}
+
+export async function fetchModelDeploymentApproval(
+  projectId: string,
+  modelId: string,
+  version: string,
+  approvalId: string,
+  options?: { signal?: AbortSignal }
+): Promise<ModelDeploymentApprovalResponse> {
+  if (!projectId.trim() || !modelId.trim() || !version.trim()) {
+    throw new Error('프로젝트 ID, 모델 ID, 버전을 모두 확인하세요.');
+  }
+  const trimmedApprovalId = approvalId.trim();
+  if (trimmedApprovalId.length < 1 || trimmedApprovalId.length > 30) {
+    throw new Error('승인 번호(approvalId)는 1~30자여야 합니다.');
+  }
+
+  const path = [projectId.trim(), modelId.trim(), version.trim(), trimmedApprovalId].map(encodeURIComponent);
+  const result = await apiClient<ModelDeploymentApprovalResponse>(
+    `/v1/projects/${path[0]}/models/${path[1]}/versions/${path[2]}/deployment-approvals/${path[3]}`,
+    {
+      method: 'GET',
+      signal: options?.signal,
+    }
+  );
+  if (!isModelDeploymentApprovalResponse(result)) {
+    throw new Error('ModelDeploymentApprovalResponse 응답 계약 불일치');
+  }
+  return result;
+}
+
+export async function voteModelDeploymentApproval(
+  projectId: string,
+  modelId: string,
+  version: string,
+  approvalId: string,
+  approvalDigest: string,
+  options?: { idempotencyKey?: string; signal?: AbortSignal }
+): Promise<ModelDeploymentApprovalResponse> {
+  if (!projectId.trim() || !modelId.trim() || !version.trim()) {
+    throw new Error('프로젝트 ID, 모델 ID, 버전을 모두 확인하세요.');
+  }
+  const trimmedApprovalId = approvalId.trim();
+  if (trimmedApprovalId.length < 1 || trimmedApprovalId.length > 30) {
+    throw new Error('승인 번호(approvalId)는 1~30자여야 합니다.');
+  }
+  const digest = approvalDigest.trim().toLowerCase();
+  if (!HEX_64_REGEX.test(digest)) {
+    throw new Error('승인 다이제스트(approvalDigest)가 유효하지 않습니다. 먼저 요청을 열어 검토하세요.');
+  }
+
+  const key = options?.idempotencyKey || generateIdempotencyKey('dpv');
+  const path = [projectId.trim(), modelId.trim(), version.trim(), trimmedApprovalId].map(encodeURIComponent);
+  const result = await apiClient<ModelDeploymentApprovalResponse>(
+    `/v1/projects/${path[0]}/models/${path[1]}/versions/${path[2]}/deployment-approvals/${path[3]}/votes`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ approvalDigest: digest }),
+      idempotencyKey: key,
+      signal: options?.signal,
+    }
+  );
+  if (!isModelDeploymentApprovalResponse(result)) {
+    throw new Error('ModelDeploymentApprovalResponse 응답 계약 불일치');
+  }
+  return result;
+}
+
+export function formatDeploymentApprovalError(
+  err: unknown,
+  phase: 'request' | 'load' | 'vote' | 'record'
+): string {
+  if (err instanceof ApiError) {
+    const { code, status, detail } = err.problem;
+    const lowerDetail = (detail || '').toLowerCase();
+    if (status === 403 || code === 'AUTH-0030' || code === 'AUTH-PROJECT-SCOPE') {
+      if (phase === 'request') {
+        return `[${code}] 배포 승인 요청 권한(canRequest)이 없거나 계정이 정지되었습니다. (${detail || '권한 거절'})`;
+      }
+      if (phase === 'vote') {
+        return `[${code}] 승인 투표가 거절되었습니다. 승인 권한(canApprove)이 없거나, 본인이 요청한 배포 승인에는 직접 투표할 수 없습니다.`;
+      }
+      if (phase === 'load') {
+        return `[${code}] 승인 요청을 조회할 프로젝트 승인 권한(canApprove)이 없습니다.`;
+      }
+      return `[${code}] 모델 배포 기록 권한(canApprove)이 없거나 권한이 회수되었습니다.`;
+    }
+    if (status === 404 || code === 'RES-0004') {
+      return `[${code}] 지정한 프로젝트·모델·버전 또는 승인 대상을 찾을 수 없습니다.`;
+    }
+    if (status === 409 || code === 'GRAPH-0002') {
+      if (lowerDetail.includes('digest differs')) {
+        return `[${code}] 입력한 모델 다이제스트(SHA-256)가 서버에 등록된 모델 버전의 해시와 일치하지 않습니다.`;
+      }
+      if (phase === 'request') {
+        return `[${code}] 배포 승인 요청이 거절되었습니다. 폐기(retired)된 버전이거나 커널 승인 기능이 비활성화되었습니다. (${detail})`;
+      }
+      if (phase === 'load') {
+        return `[${code}] 승인 요청을 열 수 없습니다. 유효 시간(5분)이 만료되었거나, 승인 번호·모델·버전·세대가 일치하지 않습니다. 만료된 경우 새 승인을 요청하세요.`;
+      }
+      if (phase === 'vote') {
+        return `[${code}] 승인 투표가 거절되었습니다. 유효 시간(5분)이 만료되었거나, 이미 투표했거나(중복 투표 불가), 2표가 이미 모였거나, 승인 다이제스트가 일치하지 않습니다.`;
+      }
+      return `[${code}] 배포 기록이 거절되었습니다. 서로 다른 2인의 승인이 모이지 않았거나, 유효 시간(5분)이 만료되었거나, 이미 사용된 승인 번호이거나, 환경·버전(released)·권한이 일치하지 않습니다.`;
+    }
+    if (status === 422 || code === 'VAL-0003' || code === 'VAL-SCHEMA') {
+      return `[${code}] 입력 형식이 올바르지 않습니다. (${detail})`;
+    }
+    if (status >= 500 || code.startsWith('NET-') || code === 'SYS-0001') {
+      return `[${code}] 서버 응답을 받지 못했거나 일시 오류가 발생했습니다. 입력을 바꾸지 않고 다시 누르면 동일한 멱등성 키(Idempotency-Key)로 재전송되어 중복 기록되지 않습니다.`;
+    }
+    return `[${code}] ${detail || '요청이 거절되었습니다.'}`;
+  }
+  if (err instanceof Error && err.message) {
+    return err.message;
+  }
+  return '모델 배포 승인 처리 중 알 수 없는 오류가 발생했습니다.';
+}
+
 export const modelRegistryObservation = {
   fetchModelLineage,
   registerModelVersion,
@@ -736,6 +972,10 @@ export const modelRegistryObservation = {
   verifyModelVersion,
   startEvalRun,
   recordModelDeployment,
+  requestModelDeploymentApproval,
+  fetchModelDeploymentApproval,
+  voteModelDeploymentApproval,
+  formatDeploymentApprovalError,
   isModelLineageTraceResponse,
   isModelVersionResponse,
   isRetentionPinResponse,
@@ -743,6 +983,7 @@ export const modelRegistryObservation = {
   isModelVerifyResponse,
   isEvalRunResponse,
   isModelDeploymentRecordResponse,
+  isModelDeploymentApprovalResponse,
   isValidIsoDateTime,
   generateIdempotencyKey,
 };

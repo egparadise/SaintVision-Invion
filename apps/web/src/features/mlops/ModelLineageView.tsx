@@ -12,12 +12,12 @@ import { fetchConformanceStatus, fetchAdapterConformance, type ConformanceStatus
 import {
   modelRegistryObservation,
   isValidIsoDateTime,
-  type ModelDeploymentEnvironment,
   type ModelDeploymentRecordResponse,
 } from '@/shared/api/modelRegistryObservation';
 import { ApiError } from '@/shared/api/client';
 import { isDevSimulationEnabled } from '@/shared/config/simulationMode';
 import { MlopsManager } from './mlopsEngine';
+import { ModelDeploymentApprovalPanel } from './ModelDeploymentApprovalPanel';
 
 /** Per-check tally across the recorded adapters, from the server's outcomes only. */
 function outcomeSummary(
@@ -50,11 +50,12 @@ export interface ModelLineageViewProps {
   initialLineages?: ModelLineage[];
   currentProjectId?: string;
   projectId?: string;
-  currentUser?: { canApprove?: boolean; role?: string; permissions?: string[] };
+  currentUser?: { id?: string; canRequest?: boolean; canApprove?: boolean; role?: string; permissions?: string[] };
   initialModelId?: string;
   initialVersion?: string;
   modelId?: string;
   version?: string;
+  canRequest?: boolean;
   canApprove?: boolean;
   allowDevSimulation?: boolean;
 }
@@ -68,6 +69,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   initialVersion = '',
   modelId: propModelId,
   version: propVersion,
+  canRequest: propCanRequest,
   canApprove: propCanApprove,
   allowDevSimulation,
 }) => {
@@ -79,11 +81,14 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     propCanApprove !== undefined
       ? propCanApprove === true
       : (currentUser as { canApprove?: boolean } | null | undefined)?.canApprove === true;
+  const effectiveCanRequest =
+    propCanRequest !== undefined
+      ? propCanRequest === true
+      : (currentUser as { canRequest?: boolean } | null | undefined)?.canRequest === true || effectiveCanApprove;
   const [mlopsManager] = useState<MlopsManager>(() => new MlopsManager(initialLineages));
-  const [lineages, setLineages] = useState<ModelLineage[]>(mlopsManager.getLineages());
+  const [lineages] = useState<ModelLineage[]>(mlopsManager.getLineages());
   const [selectedModelId, setSelectedModelId] = useState<string>(lineages[0]?.modelId || '');
   const [searchQuery, setSearchQuery] = useState('');
-  const [approvalInput, setApprovalInput] = useState('');
   const [actionNotice, setActionNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Adapter conformance observation state (G-03 stage one NOT_OBSERVED / stage two RECORDED)
@@ -293,33 +298,6 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     }
   };
 
-  const handleDeploy = (targetModelId: string) => {
-    if (!approvalInput.trim()) {
-      setActionNotice({
-        type: 'error',
-        text: '🛑 배포 게이트 차단: 승인 식별자(approvalId)가 입력되지 않았습니다. (위조 번호 승인 게이트 통과 방지)',
-      });
-      return;
-    }
-    const res = mlopsManager.deployModel({
-      modelId: targetModelId,
-      approvalId: approvalInput.trim(),
-    });
-
-    if (!res.success) {
-      setActionNotice({
-        type: 'error',
-        text: `🛑 배포 게이트 차단: ${res.error}`,
-      });
-    } else {
-      setLineages(mlopsManager.getLineages());
-      setActionNotice({
-        type: 'success',
-        text: `✔ [모의 시뮬레이션] [${res.deployedModel?.modelName}] 로컬 배포 게이트 시뮬레이션 완료 (백엔드 서빙 배포 API 미노출 상태로 실제 인프라 미반영 · 백엔드 digest 고정과 무관 · Digest: ${res.deployedModel?.deploymentDigest.slice(0, 24)}...)`,
-      });
-    }
-  };
-
   // --- Real HTTP API / Business Lanes State (Card 94) ---
   const [projectId, setProjectId] = useState<string>(effectiveProjectId);
   const [modelId, setModelId] = useState<string>(effectiveInitialModelId);
@@ -362,17 +340,9 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   const [regLoading, setRegLoading] = useState(false);
   const [regResult, setRegResult] = useState<ModelVersionResponse | null>(null);
 
-  // Real Model Deployment Record state (POST .../deployments)
-  const [deployEnv, setDeployEnv] = useState<ModelDeploymentEnvironment>('lab');
-  const [deployApprovalId, setDeployApprovalId] = useState('');
-  const [deployLoading, setDeployLoading] = useState(false);
+  // Real Model Deployment Record result (0083 2-person approval flow -> POST .../deployments)
   const [deployResult, setDeployResult] = useState<ModelDeploymentRecordResponse | null>(null);
   const [deployTarget, setDeployTarget] = useState<{ projectId: string; modelId: string; version: string } | null>(null);
-  const [deployIdempotencyKey, setDeployIdempotencyKey] = useState<string>(() =>
-    modelRegistryObservation.generateIdempotencyKey('dpl')
-  );
-  const deployAbortControllerRef = useRef<AbortController | null>(null);
-  const deployGenerationRef = useRef(0);
 
   // W4 Retention Pin form state
   const [pinUntil, setPinUntil] = useState('');
@@ -426,19 +396,15 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
       pinAbortControllerRef.current = null;
       relAbortControllerRef.current?.abort();
       relAbortControllerRef.current = null;
-      deployAbortControllerRef.current?.abort();
-      deployAbortControllerRef.current = null;
       verifyGenerationRef.current++;
       evalGenerationRef.current++;
       regGenerationRef.current++;
       pinGenerationRef.current++;
       relGenerationRef.current++;
-      deployGenerationRef.current++;
       setVerifyLoading(false);
       setEvalLoading(false);
       setRegLoading(false);
       setPinLoading(false);
-      setDeployLoading(false);
       setVerifyResult(null);
       setVerifyTarget(null);
       setEvalResult(null);
@@ -449,7 +415,6 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
       setEvalIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('w5'));
       setRegIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('w2'));
       setPinIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('pin'));
-      setDeployIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('dpl'));
     }
   }, [effectiveProjectId]);
 
@@ -461,7 +426,6 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
       relAbortControllerRef.current?.abort();
       verifyAbortControllerRef.current?.abort();
       evalAbortControllerRef.current?.abort();
-      deployAbortControllerRef.current?.abort();
     };
   }, []);
 
@@ -505,26 +469,21 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     pinAbortControllerRef.current = null;
     relAbortControllerRef.current?.abort();
     relAbortControllerRef.current = null;
-    deployAbortControllerRef.current?.abort();
-    deployAbortControllerRef.current = null;
     regGenerationRef.current++;
     pinGenerationRef.current++;
     relGenerationRef.current++;
     verifyGenerationRef.current++;
     evalGenerationRef.current++;
-    deployGenerationRef.current++;
     setVerifyLoading(false);
     setEvalLoading(false);
     setRegLoading(false);
     setPinLoading(false);
     setRelLoading(false);
-    setDeployLoading(false);
     setRegIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('w2'));
     setPinIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('pin'));
     setRelIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('rel'));
     setVerifyIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('w3'));
     setEvalIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('w5'));
-    setDeployIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('dpl'));
   };
 
   const handleModelIdChange = (val: string) => {
@@ -541,23 +500,18 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     pinAbortControllerRef.current = null;
     relAbortControllerRef.current?.abort();
     relAbortControllerRef.current = null;
-    deployAbortControllerRef.current?.abort();
-    deployAbortControllerRef.current = null;
     regGenerationRef.current++;
     pinGenerationRef.current++;
     relGenerationRef.current++;
     verifyGenerationRef.current++;
-    deployGenerationRef.current++;
     setVerifyLoading(false);
     setRegLoading(false);
     setPinLoading(false);
     setRelLoading(false);
-    setDeployLoading(false);
     setRegIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('w2'));
     setPinIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('pin'));
     setRelIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('rel'));
     setVerifyIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('w3'));
-    setDeployIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('dpl'));
   };
 
   const handleVersionChange = (val: string) => {
@@ -574,23 +528,18 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     pinAbortControllerRef.current = null;
     relAbortControllerRef.current?.abort();
     relAbortControllerRef.current = null;
-    deployAbortControllerRef.current?.abort();
-    deployAbortControllerRef.current = null;
     regGenerationRef.current++;
     pinGenerationRef.current++;
     relGenerationRef.current++;
     verifyGenerationRef.current++;
-    deployGenerationRef.current++;
     setVerifyLoading(false);
     setRegLoading(false);
     setPinLoading(false);
     setRelLoading(false);
-    setDeployLoading(false);
     setRegIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('w2'));
     setPinIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('pin'));
     setRelIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('rel'));
     setVerifyIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('w3'));
-    setDeployIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('dpl'));
   };
 
 
@@ -619,28 +568,6 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     regGenerationRef.current++;
     setRegLoading(false);
     setRegIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('w2'));
-  };
-
-  const handleDeployEnvChange = (val: ModelDeploymentEnvironment) => {
-    setDeployEnv(val);
-    setDeployResult(null);
-    setDeployTarget(null);
-    deployAbortControllerRef.current?.abort();
-    deployAbortControllerRef.current = null;
-    deployGenerationRef.current++;
-    setDeployLoading(false);
-    setDeployIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('dpl'));
-  };
-
-  const handleDeployApprovalIdChange = (val: string) => {
-    setDeployApprovalId(val);
-    setDeployResult(null);
-    setDeployTarget(null);
-    deployAbortControllerRef.current?.abort();
-    deployAbortControllerRef.current = null;
-    deployGenerationRef.current++;
-    setDeployLoading(false);
-    setDeployIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('dpl'));
   };
 
   const handlePinUntilChange = (val: string) => {
@@ -833,59 +760,6 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     } finally {
       if (regAbortControllerRef.current === ctrl || regGenerationRef.current === currentGen) {
         setRegLoading(false);
-      }
-    }
-  };
-
-  const handleRecordDeployment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    clearErrors();
-    if (!canApprove) {
-      setGeneralError('승인 권한(canApprove)이 없는 계정은 모델 배포를 기록할 수 없습니다.');
-      return;
-    }
-    const targetProject = projectId.trim();
-    const targetModel = modelId.trim();
-    const targetVersion = version.trim();
-    const trimmedApproval = deployApprovalId.trim();
-    if (!targetProject || !targetModel || !targetVersion) {
-      setGeneralError('프로젝트 ID, 모델 ID, 버전을 모두 입력해야 배포 기록이 가능합니다.');
-      return;
-    }
-    if (trimmedApproval.length < 1 || trimmedApproval.length > 30) {
-      setGeneralError('승인 ID(approvalId)는 1~30자여야 합니다.');
-      return;
-    }
-
-    deployAbortControllerRef.current?.abort();
-    const ctrl = new AbortController();
-    deployAbortControllerRef.current = ctrl;
-    const currentGen = ++deployGenerationRef.current;
-
-    setDeployLoading(true);
-    setLiveAnnouncement(`모델 [${targetModel}:${targetVersion}] ${deployEnv} 배포 기록 요청 중...`);
-    try {
-      const res = await modelRegistryObservation.recordModelDeployment(
-        targetProject,
-        targetModel,
-        targetVersion,
-        {
-          environment: deployEnv,
-          approvalId: trimmedApproval,
-        },
-        { signal: ctrl.signal, idempotencyKey: deployIdempotencyKey }
-      );
-      if (deployGenerationRef.current !== currentGen || ctrl.signal.aborted) return;
-      setDeployResult(res);
-      setDeployTarget({ projectId: targetProject, modelId: targetModel, version: targetVersion });
-      setDeployIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('dpl'));
-      setLiveAnnouncement(`배포 기록 완료: [${res.deploymentId}] (${res.environment} / ${res.status})`);
-    } catch (err: unknown) {
-      if (deployGenerationRef.current !== currentGen || ctrl.signal.aborted) return;
-      handleApiError(err, '모델 배포 기록 실패');
-    } finally {
-      if (deployAbortControllerRef.current === ctrl || deployGenerationRef.current === currentGen) {
-        setDeployLoading(false);
       }
     }
   };
@@ -1843,82 +1717,28 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
             </div>
           </form>
         )}
-        {/* Tab Content: 7. Real Model Deployment Record (POST .../deployments) */}
+        {/* Tab Content: 7. Real Model Deployment 2-Person Approval & Record (0083) */}
         {activeTab === 'deploy' && (
-          <form noValidate onSubmit={handleRecordDeployment} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div style={{ fontSize: '12px', color: 'var(--color-text-muted)' }}>
-              ℹ️ 실서버 모델 배포 기록(<code>POST /v1/projects/.../models/.../versions/.../deployments</code>): 서버가 해당 모델 버전의 고정 다이제스트와 승인 기록(<code>approvalId</code>)의 프로젝트·승인 상태·만료·다이제스트 일치를 검증한 뒤 배포 기록을 저장합니다.
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
-              <div>
-                <label htmlFor="select-deploy-environment" style={{ display: 'block', fontSize: '11px', color: 'var(--color-text-muted)', marginBottom: '4px' }}>
-                  배포 환경 (environment) *
-                </label>
-                <select
-                  id="select-deploy-environment"
-                  data-testid="select-deploy-environment"
-                  value={deployEnv}
-                  onChange={(e) => handleDeployEnvChange(e.target.value as ModelDeploymentEnvironment)}
-                  style={{
-                    width: '100%',
-                    padding: '6px 10px',
-                    backgroundColor: 'var(--color-bg-subtle)',
-                    border: '1px solid var(--color-border-subtle)',
-                    borderRadius: '4px',
-                    color: 'var(--color-text-secondary)',
-                    fontSize: '12px',
-                    boxSizing: 'border-box',
-                  }}
-                >
-                  <option value="lab">lab</option>
-                  <option value="staging">staging</option>
-                  <option value="pilot">pilot</option>
-                </select>
-              </div>
-              <div>
-                <label htmlFor="input-deploy-approval-id" style={{ display: 'block', fontSize: '11px', color: 'var(--color-text-muted)', marginBottom: '4px' }}>
-                  승인 식별자 (approvalId, 1~30자) *
-                </label>
-                <input
-                  id="input-deploy-approval-id"
-                  data-testid="input-deploy-approval-id"
-                  type="text"
-                  maxLength={30}
-                  placeholder="apv_..."
-                  value={deployApprovalId}
-                  onChange={(e) => handleDeployApprovalIdChange(e.target.value)}
-                  style={{
-                    width: '100%',
-                    padding: '6px 10px',
-                    backgroundColor: 'var(--color-bg-subtle)',
-                    border: '1px solid var(--color-border-subtle)',
-                    borderRadius: '4px',
-                    color: 'var(--color-text-secondary)',
-                    fontSize: '12px',
-                    fontFamily: 'var(--font-mono, monospace)',
-                    boxSizing: 'border-box',
-                  }}
-                />
-              </div>
-            </div>
-            <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-              <Button
-                size="sm"
-                variant="primary"
-                type="submit"
-                data-testid="btn-record-deployment"
-                disabled={deployLoading || !canApprove || !projectId.trim() || !modelId.trim() || !version.trim() || !deployApprovalId.trim()}
-                aria-disabled={deployLoading || !canApprove || !projectId.trim() || !modelId.trim() || !version.trim() || !deployApprovalId.trim()}
-              >
-                {deployLoading ? '기록 중...' : '모델 배포 기록 (POST /deployments)'}
-              </Button>
-              {!canApprove && (
-                <span style={{ fontSize: '11px', color: 'var(--color-status-degraded)' }}>
-                  ⚠️ 승인 권한(canApprove)이 필요한 작업입니다.
-                </span>
-              )}
-            </div>
-          </form>
+          <ModelDeploymentApprovalPanel
+            projectId={projectId}
+            modelId={modelId}
+            version={version}
+            currentUserId={currentUser?.id}
+            canRequest={effectiveCanRequest}
+            canApprove={canApprove}
+            suggestedContentSha256={
+              realTrace && realTrace.version === version.trim() ? realTrace.contentSha256 : undefined
+            }
+            onRecorded={(res) => {
+              setDeployResult(res);
+              setDeployTarget({
+                projectId: projectId.trim(),
+                modelId: modelId.trim(),
+                version: version.trim(),
+              });
+            }}
+            onAnnounce={(msg) => setLiveAnnouncement(msg)}
+          />
         )}
       </div>
       {/* RFC 9457 Problem Details Error Alert */}
@@ -2616,48 +2436,6 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
                     Model ID: <code>{selectedModel.modelId}</code> • Status: <strong>{selectedModel.status.toUpperCase()}</strong>
                   </span>
                 </div>
-                {selectedModel.status === 'staging' && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <input
-                      type="text"
-                      data-testid="approval-input"
-                      value={approvalInput}
-                      onChange={(e) => setApprovalInput(e.target.value)}
-                      placeholder="승인 식별자 입력 (apr_...)"
-                      style={{
-                        padding: '6px 10px',
-                        backgroundColor: 'var(--color-bg-subtle)',
-                        border: '1px solid var(--color-border-subtle)',
-                        borderRadius: '4px',
-                        color: 'var(--color-text-secondary)',
-                        fontSize: '12px',
-                        fontFamily: 'var(--font-mono, monospace)',
-                      }}
-                    />
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      data-testid="lineage-deploy-btn"
-                      disabled={!approvalInput.trim()}
-                      aria-disabled={!approvalInput.trim()}
-                      aria-describedby={!approvalInput.trim() ? 'approval-input-user-action-notice' : undefined}
-                      title={!approvalInput.trim() ? '승인 번호(approvalId)를 입력해야 배포할 수 있습니다 (사용자 조치 필요).' : '게이트 배포 시도'}
-                      onClick={() => handleDeploy(selectedModel.modelId)}
-                    >
-                      게이트 배포 시도
-                    </Button>
-                    {!approvalInput.trim() && (
-                      <span
-                        id="approval-input-user-action-notice"
-                        role="alert"
-                        data-testid="approval-input-user-action-notice"
-                        style={{ fontSize: '11px', color: 'var(--color-status-degraded)', marginLeft: '4px' }}
-                      >
-                        👉 <strong>[사용자 조치 필요]</strong>: 승인 번호(apr_...)를 입력해야 배포 시도가 활성화됩니다.
-                      </span>
-                    )}
-                  </div>
-                )}
               </div>
               {/* Horizontal Lineage Pipeline Nodes */}
               <div

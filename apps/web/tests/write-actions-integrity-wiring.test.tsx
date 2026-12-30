@@ -364,39 +364,16 @@ describe('화면 결함 5대 부류 치유 트랙 5차: 고위험 쓰기 동작 
   // =========================================================================
   // 4. ModelLineageView: 모델 배포 성공 시 허위 완료 축하 소거 및 모의 정직화
   // =========================================================================
-  describe('Priority 10: ModelLineageView 배포 모의 시뮬레이션 정직 고지', () => {
-    it('승인 입력 후 배포 실행 시 허위 프로덕션 완료 대신 [모의 시뮬레이션] 배너가 표출된다', async () => {
-      await act(async () => {
-        root.render(<ModelLineageView initialLineages={dummyLineages} />);
-      });
-
-      // 승인 ID 입력
-      const approvalInput = container.querySelector('[data-testid="approval-input"]') as HTMLInputElement;
-      expect(approvalInput).not.toBeNull();
-
-      await act(async () => {
-        const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-        nativeSetter?.call(approvalInput, 'apr_legal_gate_001');
-        approvalInput.dispatchEvent(new Event('input', { bubbles: true }));
-      });
-
-      // 배포 버튼 클릭
-      const deployBtn = container.querySelector('[data-testid="lineage-deploy-btn"]') as HTMLButtonElement;
-      expect(deployBtn).not.toBeNull();
-
-      await act(async () => {
-        deployBtn.click();
-      });
-
-      // 성공 알림 배너 확인
-      const successBanner = container.querySelector('[data-testid="lineage-action-success-banner"]');
-      expect(successBanner).not.toBeNull();
-      expect(successBanner?.getAttribute('role')).toBe('status');
-      // 허위 축하 문구 대신 정직한 모의 고지 확인
-      expect(successBanner?.textContent).toContain('✔ [모의 시뮬레이션] [Qwen-2.5-7B-Instruct] 로컬 배포 게이트 시뮬레이션 완료');
-      expect(successBanner?.textContent).toContain('백엔드 서빙 배포 API 미노출 상태로 실제 인프라 미반영');
-      expect(successBanner?.textContent).not.toContain('검증 완료');
-      expect(successBanner?.textContent).not.toContain('🚀 [Qwen-2.5-7B-Instruct] 프로덕션 배포 완료!');
+  describe('Priority 10: ModelLineageView 모의 게이트 배포 버튼 전면 제거 (0083)', () => {
+    it('운영과 개발 빌드 모두에서 apr_ 문자열만 확인하는 모의 게이트 배포 버튼이 제거되었다', async () => {
+      for (const allowDevSimulation of [false, true]) {
+        await act(async () => {
+          root.render(<ModelLineageView initialLineages={dummyLineages} allowDevSimulation={allowDevSimulation} />);
+        });
+        expect(container.querySelector('[data-testid="approval-input"]')).toBeNull();
+        expect(container.querySelector('[data-testid="lineage-deploy-btn"]')).toBeNull();
+        expect(container.textContent).not.toContain('게이트 배포 시도');
+      }
     });
   });
 

@@ -64,14 +64,11 @@ describe('S10-FE: Model Lineage, Multi-Provider Conformance & Gated Deployment (
   });
 
   describe('Zero-Synthesis Invariant: Default Unexposed State when Backend API is Absent', () => {
-    it('initializes MlopsManager with empty lineages by default without synthesizing fake evaluation scores', () => {
+    it('initializes MlopsManager with empty lineages by default without synthesizing fake evaluation scores or mock deployModel', () => {
       const mlops = new MlopsManager();
       expect(mlops.getLineages()).toEqual([]);
       expect(mlops.queryLineage('anything')).toBeUndefined();
-
-      const deployResult = mlops.deployModel({ modelId: 'any', approvalId: 'apr_123' });
-      expect(deployResult.success).toBe(false);
-      expect(deployResult.error).toContain('Model not found');
+      expect('deployModel' in mlops).toBe(false);
     });
   });
 
@@ -123,37 +120,10 @@ describe('S10-FE: Model Lineage, Multi-Provider Conformance & Gated Deployment (
     });
   });
 
-  describe('Gated Model Deployment (AC-10 - Test Fixtures)', () => {
-    it('blocks deployment if accuracy is below 85% threshold or approval is missing', () => {
+  describe('Removed Client-Only Mock Deploy Gate (0083)', () => {
+    it('does not expose client-side deployModel simulation on MlopsManager', () => {
       const mlops = new MlopsManager(TEST_FIXTURE_LINEAGES);
-      const targetModelId = 'mod_experimental_vit_v3'; // Acc: 81.2% (< 85%)
-
-      // 1. Missing approval ID -> blocked
-      const attempt1 = mlops.deployModel({
-        modelId: targetModelId,
-        approvalId: '',
-      });
-      expect(attempt1.success).toBe(false);
-      expect(attempt1.error).toContain('Two-Person Rule approval ID is required');
-
-      // 2. Below accuracy threshold -> blocked
-      const attempt2 = mlops.deployModel({
-        modelId: targetModelId,
-        approvalId: 'apr_01JXYZ999999',
-      });
-      expect(attempt2.success).toBe(false);
-      expect(attempt2.error).toContain('below mandatory threshold (85.0%)');
-
-      // 3. Qualified model with Acc >= 85% and approval ID -> deployed with digest
-      const qualifiedModel = mlops.getLineages().find((m) => m.evalAccuracy >= 0.85)!;
-      const attempt3 = mlops.deployModel({
-        modelId: qualifiedModel.modelId,
-        approvalId: 'apr_01JXYZ777777',
-      });
-      expect(attempt3.success).toBe(true);
-      expect(attempt3.isSimulated).toBe(true);
-      expect(attempt3.deployedModel?.deploymentDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
-      expect(attempt3.deployedModel?.status).toBe('deployed');
+      expect((mlops as unknown as Record<string, unknown>).deployModel).toBeUndefined();
     });
   });
 
@@ -198,8 +168,7 @@ describe('S10-FE: Model Lineage, Multi-Provider Conformance & Gated Deployment (
       expect(container.textContent).not.toContain('94.8%');
     });
 
-    it('proves approvalInput defaults to empty string and gates deploy button when staging model is present', async () => {
-      // Provide a fixture with a staging model to inspect the approval input and deploy button
+    it('eliminates client-only mock gate deploy button and apr_ input in both dev and prod modes', async () => {
       const stagingModel = TEST_FIXTURE_LINEAGES.find((m) => m.status === 'staging') || {
         modelId: 'mod_stage_01',
         modelName: 'Staging Test Model',
@@ -213,29 +182,19 @@ describe('S10-FE: Model Lineage, Multi-Provider Conformance & Gated Deployment (
         createdAt: new Date().toISOString(),
       };
 
-      await act(async () => {
-        root.render(React.createElement(ModelLineageView, { initialLineages: [stagingModel] }));
-      });
-
-      const input = container.querySelector<HTMLInputElement>('[data-testid="approval-input"]');
-      expect(input).not.toBeNull();
-      // Crucial invariant: Must default to empty string, NOT 'apr_01JXYZ889900'
-      expect(input?.value).toBe('');
-
-      const deployBtn = container.querySelector<HTMLButtonElement>('[data-testid="lineage-deploy-btn"]');
-      expect(deployBtn).not.toBeNull();
-      // Deploy button MUST be disabled when approval ID is empty
-      expect(deployBtn?.disabled).toBe(true);
-
-      // Typing an approval ID enables the deploy button
-      await act(async () => {
-        input!.value = 'apr_01JXYZ123456';
-        input!.dispatchEvent(new Event('input', { bubbles: true }));
-        // Also trigger change event for React controlled input
-        const nativeInputValueSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-        nativeInputValueSetter?.call(input, 'apr_01JXYZ123456');
-        input!.dispatchEvent(new Event('change', { bubbles: true }));
-      });
+      for (const allowDevSimulation of [false, true]) {
+        await act(async () => {
+          root.render(
+            React.createElement(ModelLineageView, {
+              initialLineages: [stagingModel],
+              allowDevSimulation,
+            })
+          );
+        });
+        expect(container.querySelector('[data-testid="approval-input"]')).toBeNull();
+        expect(container.querySelector('[data-testid="lineage-deploy-btn"]')).toBeNull();
+        expect(container.textContent).not.toContain('게이트 배포 시도');
+      }
     });
 
     it('verifies Adapter Conformance displays unmeasured "미측정 (미조회)" and NEVER "100% CONFORMING" or fake PASS counts', async () => {
