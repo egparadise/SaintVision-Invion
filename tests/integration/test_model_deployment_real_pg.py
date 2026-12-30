@@ -449,7 +449,7 @@ def kernel_dsn(migrated, owner_engine, database_url):
 
 
 @pytest.fixture
-def deployable(owner_engine, two_tenants, app_engine, kernel_dsn):
+def deployable(owner_engine, two_tenants, app_engine, kernel_dsn, request):
     """A released, verified, pinned version with an approval over its own digest."""
     tenant, _ = two_tenants
     with owner_engine.begin() as connection:
@@ -457,6 +457,26 @@ def deployable(owner_engine, two_tenants, app_engine, kernel_dsn):
         digest = _release(connection, seeded["version_id"])
         _approve(connection, seeded["subjects"]["approval"], digest=digest)
         import uuid
+        if getattr(request, "param", None) == "previous":
+            spec = importlib.util.spec_from_file_location(
+                "m0083", MIGRATION.with_name("0083_model_deployment_approval.py"))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            with Operations.context(MigrationContext.configure(connection)):
+                module.downgrade()
+                previous = new_id("deployment")
+                connection.execute(text("""
+                    INSERT INTO public.deployments(deployment_id,tenant_id,model_version_id,
+                      environment,status,deployed_digest,approval_id,deployed_by_user_id,deployed_at)
+                    VALUES(:id,:t,:v,'lab','active',:d,:a,:u,:n)
+                """), dict(id=previous,t=tenant,v=seeded["version_id"],d=digest,
+                           a=seeded["subjects"]["approval"],u=seeded["user_id"],n=NOW-dt.timedelta(days=1)))
+                snapshot = text("SELECT to_jsonb(d) FROM public.deployments d WHERE deployment_id=:id")
+                before = connection.scalar(snapshot, {"id": previous})
+                module.upgrade()
+                assert before == connection.scalar(snapshot, {"id": previous})
+                assert connection.scalar(text("SELECT count(*) FROM inv.deployment_uses")) == 0
+                seeded["previous"] = before
         epoch = str(uuid.uuid4())
         actors = _quorum(connection, tenant, seeded, epoch)
     from inv.deployment_approval import DeploymentDecisions
@@ -753,3 +773,43 @@ def test_consume_waits_for_last_grant_and_rechecks(deployable, owner_engine, rea
     with owner_engine.begin() as c:
         assert c.scalar(text("SELECT count(*) FROM inv.deployment_uses WHERE approval_id=:a"), {"a": aid}) == 0
     assert _deployments(owner_engine, d["tenant"]) == []
+
+
+
+@pytest.mark.parametrize("deployable", ["previous"], indirect=True)
+def test_deployment_state_transition_on_upgrade(owner_engine, deployable):
+    d = deployable
+    response = _deploy(d["clients"][1], d, approval_id=d["decision"]["approvalId"])
+    assert response.status_code == 201, response.text
+    with owner_engine.connect() as c:
+        rows = c.scalars(text("SELECT to_jsonb(d) FROM public.deployments d ORDER BY deployed_at")).all()
+        assert len(rows) == 2
+        assert rows[0] == {**d["previous"], "status": "superseded", "superseded_at": rows[1]["deployed_at"]}
+        assert rows[1]["status"] == "active" and rows[1]["superseded_at"] is None
+        assert c.scalar(text("SELECT deployment_id FROM inv.deployment_uses")) == rows[1]["deployment_id"]
+
+
+def test_deployment_state_transitions_at_database(app_engine, deployable):
+    from sqlalchemy.exc import IntegrityError
+    d = deployable
+    response = _deploy(d["clients"][1], d, approval_id=d["decision"]["approvalId"])
+    assert response.status_code == 201
+    with app_engine.begin() as c:
+        c.execute(text("SELECT set_config('inv.tenant_id',:t,true)"), {"t": str(d["tenant"])})
+        def update(status, when):
+            return c.execute(text("UPDATE public.deployments SET status=:s, superseded_at=:at"),
+                             {"s": status, "at": when}).rowcount
+        for status in ("active", "failed", "pending", "rolled_back", "superseded"):
+            for when in (None, NOW):
+                if (status, when) == ("superseded", NOW):
+                    continue
+                with pytest.raises(IntegrityError) as failure, c.begin_nested():
+                    update(status, when)
+                assert failure.value.orig.sqlstate == "23514"
+        with pytest.raises(IntegrityError), c.begin_nested():
+            c.execute(text("UPDATE public.deployments SET superseded_at=clock_timestamp()"))
+        assert update("superseded", NOW) == 1
+        for status in ("active", "failed", "pending", "rolled_back", "superseded"):
+            with pytest.raises(IntegrityError), c.begin_nested():
+                update(status, None if status == "active" else NOW+dt.timedelta(seconds=1))
+        assert c.scalar(text("SELECT superseded_at FROM public.deployments")) == NOW

@@ -88,6 +88,22 @@ def upgrade():
     for table in READ:
         op.execute(f"CREATE POLICY deployment_guard ON public.{table} FOR ALL TO {OWNER} USING ({TENANT}) WITH CHECK ({TENANT})")
     op.execute(f"""
+    CREATE FUNCTION public.guard_deployment_state() RETURNS trigger
+    LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $state$
+    BEGIN
+      IF TG_OP='INSERT' THEN
+        IF NEW.status='active' AND NEW.superseded_at IS NULL THEN RETURN NEW; END IF;
+      ELSIF OLD.status='active' AND OLD.superseded_at IS NULL
+        AND NEW.status='superseded' AND NEW.superseded_at IS NOT NULL
+        AND isfinite(NEW.superseded_at) AND NEW.superseded_at>=OLD.deployed_at THEN
+        RETURN NEW;
+      END IF;
+      RAISE EXCEPTION 'invalid deployment state transition' USING ERRCODE='23514';
+    END $state$;
+    REVOKE ALL ON FUNCTION public.guard_deployment_state() FROM PUBLIC;
+    CREATE TRIGGER guard_deployment_state BEFORE INSERT OR UPDATE ON public.deployments
+      FOR EACH ROW EXECUTE FUNCTION public.guard_deployment_state();
+
     CREATE FUNCTION public.consume_deployment_approval() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
     DECLARE
@@ -165,6 +181,8 @@ def downgrade():
       IF row_security_active('public.deployment_approvals') OR EXISTS (SELECT FROM public.deployment_approvals)
       THEN RAISE EXCEPTION 'deployment approval history must be retained'; END IF;
     END $$;
+    DROP TRIGGER guard_deployment_state ON public.deployments;
+    DROP FUNCTION public.guard_deployment_state();
     DROP TRIGGER consume_deployment_approval ON public.deployments;
     DROP FUNCTION public.consume_deployment_approval();
     DROP TABLE inv.deployment_uses,public.deployment_votes,public.deployment_approvals;
