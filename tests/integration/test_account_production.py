@@ -32,26 +32,22 @@ def test_account_project_and_kernel_use_same_identity_and_current_membership(env
         business=configured_business(env.db,jwt.auth)
         with TestClient(create_app(env.db,jwt.auth,business=business),raise_server_exceptions=False) as client:
             headers={'Authorization':'Bearer '+jwt.token('owner'),'Idempotency-Key':uuid4().hex}
-            project_input={'code':'account-'+uuid4().hex[:8],'displayName':'Test'}
-            assert client.post('/v1/projects',json=project_input,headers=headers).status_code==403
-            # Account registration is an operator prerequisite. No project, membership,
-            # workspace, grant, or kernel link is inserted by the test.
-            with psycopg.connect(env.owner) as c:
-                assert not c.execute("SELECT FROM public.projects WHERE tenant_id=%s",(env.tenant,)).fetchall()
-                c.execute("INSERT INTO inv.business_subjects(tenant_id,user_id,subject_id) VALUES(%s,%s,%s)",
-                          (env.tenant,user,jwt.subject('owner')))
-            response=client.post('/v1/projects',json=project_input,headers=headers)
+            response=client.post('/v1/projects',json={'code':'account-'+uuid4().hex[:8],'displayName':'Test'},headers=headers)
             assert response.status_code==201, response.text
-            assert response.json()['kernelLinked'] and response.json()['kernelEnabled']
-            replay=client.post('/v1/projects',json=project_input,headers=headers)
-            assert replay.status_code==201 and replay.json()==response.json()
             project=response.json()['projectId']
+            assert response.json()['kernelLinked'] is False
             path='/v1/projects/'+project+'/runs'
-            changed=client.post('/v1/projects',json={**project_input,'displayName':'Other'},headers=headers)
-            assert changed.status_code==409
-            with psycopg.connect(env.owner) as c:
-                assert c.execute("SELECT can_request,can_approve FROM inv.project_grants "
-                                 "WHERE tenant_id=%s AND project_id=%s",(env.tenant,project)).fetchall()==[(True,False)]
+            assert client.post(path,json={},headers=headers).status_code==403
+            # Exercise the operator tool with the same verified synthetic JWT identity.
+            import sys
+            from pathlib import Path
+            sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
+            import provision_account
+            with psycopg.connect(env.owner, autocommit=True) as c:
+                prepared = provision_account.apply(c, reason='synthetic JWT integration',
+                    tenant=str(env.tenant), project=project, user=user,
+                    subject=jwt.subject('owner'), grant='request')
+            assert prepared['linked'] and not prepared['executionReady']
             assert client.get('/v1/projects/'+project,headers=headers).json()['kernelLinked'] is True
             response=client.post(path,json={},headers=headers)
             assert response.status_code==201, response.text
@@ -68,28 +64,8 @@ def test_account_project_and_kernel_use_same_identity_and_current_membership(env
             assert readiness.status_code==200, readiness.text
             checks={c['check']:c for c in readiness.json()['checks']}
             assert checks['kernel_request_permission']['satisfied'] and not readiness.json()['executable']
-            # Exercise the operator tool with the same verified synthetic JWT identity.
-            import sys
-            from pathlib import Path
-            sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
-            import provision_account
-            with psycopg.connect(env.owner, autocommit=True) as c:
-                prepared = provision_account.apply(c, reason='synthetic JWT integration',
-                    tenant=str(env.tenant), project=project, user=user,
-                    subject=jwt.subject('owner'), grant='request')
-            assert prepared['linked'] and not prepared['executionReady']
-            assert response.json()['status']=='provisioning'
-            status_path='/v1/workspaces/'+workspace+'/status'
-            blocked=client.put(status_path,json={'status':'ready'},headers=headers)
-            assert blocked.status_code==503, blocked.text
-            status_headers=dict(headers, **{'Idempotency-Key':uuid4().hex})
-            deleting=client.put(status_path,json={'status':'deleting'},headers=status_headers)
-            assert deleting.status_code==200, deleting.text
-            invalid=client.put(status_path,json={'status':'ready'},headers=headers)
-            assert invalid.status_code==422, invalid.text
             with psycopg.connect(env.owner) as c:
                 c.execute("UPDATE public.project_members SET role_code='viewer' WHERE tenant_id=%s AND project_id=%s",(env.tenant,project))
-            assert client.put(status_path,json={'status':'deleting'},headers=status_headers).status_code==403
             headers['Idempotency-Key']=uuid4().hex
             assert client.post(path,json={},headers=headers).status_code==403
             assert client.get('/v1/projects',headers=headers).json()['projects'][0]['canRequest'] is False

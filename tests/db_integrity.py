@@ -114,9 +114,7 @@ SELECT c.conname, c.conrelid::regclass::text, c.confrelid::regclass::text,
        ARRAY(SELECT a.attname FROM unnest(c.confkey) WITH ORDINALITY k(attnum, ord)
              JOIN pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = k.attnum ORDER BY k.ord)
 FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
--- Parent FK queries cover all partitions. The generated subconstraints
--- reference a single partition and would demand a copy in every sibling.
-WHERE c.contype = 'f' AND c.conparentid = 0 AND c.convalidated AND n.nspname = ANY(%s)
+WHERE c.contype = 'f' AND c.convalidated AND n.nspname = ANY(%s)
 ORDER BY 2, 1
 """
 _CHECKS = """

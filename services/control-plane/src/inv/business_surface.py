@@ -16,23 +16,9 @@ class BusinessDispatch:
         # Run result paths belong to the execution kernel, including first Runs
         # which have no public.runs row. Only workspace readiness is business CRUD.
         self.routes += [r for r in readiness.router.routes if r.path.startswith("/v1/workspaces/")]
-        from saintvision.api.v1 import nodes, pools, storage_project, release_manifests, release_acceptance
-        # New handlers need an explicit review. Device registration, status and
-        # bootstrap credentials remain on the authenticated kernel path.
-        expose = {
-            nodes: {"list_nodes", "get_node"},
-            pools: {"announce", "list_candidates", "decline", "list_pools", "create_pool",
-                    "add_member", "remove_member", "pool_capacity", "placement_preview", "create_plan"},
-            storage: {"list_contributions", "list_locations", "resolve_uri", "replica_status",
-                      "register_contribution", "activate_contribution", "revoke_contribution"},
-            storage_project: {"catalogue_project_location", "list_project_locations", "resolve_project_location",
-                              "project_replica_status", "project_replica_repair_plan"},
-            release_manifests: {"list_release_manifests", "read_release_manifest"},
-            release_acceptance: {"discover_acceptance_evidence", "decide", "list_pending", "read_pending",
-                                 "confirm", "withdraw"},
-        }
-        self.routes += [r for module, names in expose.items() for r in module.router.routes
-                        if r.endpoint.__name__ in names]
+        # Explicit read-only catalogue exposure. Registration/activation/revoke
+        # require their own reviewed mutation authorization boundary.
+        self.routes += [r for r in storage.router.routes if r.methods == {"GET"}]
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http" and any(r.matches(scope)[0] == Match.FULL for r in self.routes):
@@ -90,9 +76,11 @@ def configured_business(database, tokens):
         # development helper Settings.from_env() is configured. PORT is the same
         # value the server binds, so the self URL is read rather than guessed;
         # INV_KERNEL_BASE_URL overrides it for a split deployment.
-        kernel_base_url = f"http://127.0.0.1:{os.environ.get('PORT', '8080')}"
+        kernel_base_url = os.environ.get("INV_KERNEL_BASE_URL") or (
+            f"http://127.0.0.1:{os.environ.get('PORT', '8080')}"
+        )
         business = create_app(engine=engine,
-            settings=Settings.integrated(kernel_default=kernel_base_url),
+            settings=Settings(database_url="configured", kernel_base_url=kernel_base_url),
             verifier=OidcPrincipalVerifier(tokens, make_session_factory(engine)))
         business.router.add_event_handler("shutdown", engine.dispose)
         # Card 266: the kernel's own handlers write no audit row, and the shared
@@ -101,7 +89,6 @@ def configured_business(database, tokens):
         # that role, so a kernel denial is recorded through it rather than through
         # a second connection of its own. Exposed on the app's state so the return
         # type -- and every existing caller -- stays as it was.
-        business.state.integrated = True
         business.state.denial_engine = engine
         return business
     except Exception:

@@ -75,7 +75,7 @@ CREATE TABLE sv_transition.membership_cancellations (
 );
 
 CREATE FUNCTION sv_transition.keep_cancelled_attempt() RETURNS trigger
-LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog,pg_temp AS $$
 BEGIN
     RAISE EXCEPTION 'cancelled admission evidence is immutable';
 END

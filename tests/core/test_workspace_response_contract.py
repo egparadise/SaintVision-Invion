@@ -202,7 +202,6 @@ def test_create_response_rejects_shape_drift(mutate):
 
 
 def _create_app(monkeypatch, service_return):
-    monkeypatch.setattr(projects.project_service, "require_project_access", lambda *_a, **_k: {"canRequest": True})
     monkeypatch.setattr(
         projects.project_service, "create_workspace", lambda *_a, **_k: service_return
     )
@@ -216,9 +215,7 @@ def _create_app(monkeypatch, service_return):
     app.include_router(projects.router)
     app.dependency_overrides[get_principal] = lambda: principal
     app.dependency_overrides[get_session] = lambda: object()
-    app.dependency_overrides[get_settings] = lambda: SimpleNamespace(
-        idempotency_ttl_seconds=600, business_lock_timeout_ms=5000)
-    app.dependency_overrides[get_write_session] = lambda: SimpleNamespace(execute=lambda *_a: None)
+    app.dependency_overrides[get_write_session] = lambda: object()
     app.dependency_overrides[get_now] = lambda: dt.datetime(
         2026, 9, 21, 12, 0, 0, tzinfo=dt.timezone.utc
     )

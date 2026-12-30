@@ -30,7 +30,7 @@ from test_postgres import planned, release
 
 
 @pytest.fixture
-def offers(env, tmp_path, monkeypatch, record_property):
+def offers(env, tmp_path, monkeypatch):
     jwt = jwt_fixture(tmp_path, env.tenant)
     user, cap, extra = new_id("user"), new_id("capability"), new_id("run").replace("run_", "res_")
     role = "inv_offer_test_" + uuid4().hex[:20]
@@ -86,8 +86,6 @@ def offers(env, tmp_path, monkeypatch, record_property):
         with TestClient(
             create_app(env.db, jwt.auth, business=business), raise_server_exceptions=False
         ) as client:
-            from integrated_writes import observe_writes
-            observe_writes(client, record_property)
             yield SimpleNamespace(
                 e=env,
                 user=user,

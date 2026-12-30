@@ -1,7 +1,6 @@
 """Opt-in disposable Docker + systemd + NodeTLSClient + PostgreSQL acceptance."""
 import base64
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
 import json
 import os
 import socket
@@ -14,7 +13,6 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from inv.dispatch import DeliveryWorker
-from inv.long_runs import RenewalWorker
 from inv.node_channels import node_uri, provision_channel
 from inv.node_transport import NodeTLSClient, NodeDelivery
 from inv.sessions import RenewalAuthority
@@ -61,11 +59,11 @@ def launch_service(a, ca, client_cert, renewal_key, concurrent=1):
         sock.bind(("127.0.0.1", 0))
         address = sock.getsockname()
     listen = f"127.0.0.1:{address[1]}"
-    a.ca, a.endpoint = ca, "https://" + listen
-    a.service_args = [*a.args, "--serve", "--listen", listen,
-                      "--tls-cert", files["certificate_file"], "--tls-key", files["key_file"],
-                      "--client-ca", files["ca_file"], "--peer-policy", a.peer_policy, "--limits", limits]
-    start_transient(a)
+    a.unit = f"inv-ci-{uuid4().hex}.service"
+    command("sudo", "systemd-run", "--unit="+a.unit, "--uid="+str(os.getuid()),
+            "--property=SupplementaryGroups=docker", *a.args, "--serve", "--listen", listen,
+            "--tls-cert", files["certificate_file"], "--tls-key", files["key_file"],
+            "--client-ca", files["ca_file"], "--peer-policy", a.peer_policy, "--limits", limits)
 
     def ready():
         with socket.socket() as s:
@@ -79,13 +77,6 @@ def launch_service(a, ca, client_cert, renewal_key, concurrent=1):
                           certificate_der=server.der, expected_version=0)
     own(a, """INSERT INTO inv.node_execution_limits(tenant_id,node_id,protocol_max,max_concurrent,changed_by)
         VALUES(%s,%s,2,%s,'operator')""", (a.e.tenant, a.e.node, concurrent))
-
-
-def start_transient(a):
-    # A stopped transient unit may already have been garbage-collected.
-    a.unit = f"inv-ci-{uuid4().hex}.service"
-    command("sudo", "systemd-run", "--unit="+a.unit, "--uid="+str(os.getuid()),
-            "--property=SupplementaryGroups=docker", *a.service_args)
 
 
 def stop_service(a):
@@ -244,91 +235,6 @@ def engine_barrier(node_runtime):
                 b.release.set()
                 server.shutdown()
                 thread.join()
-
-
-def test_authenticated_adoption(live, storage):
-    import select
-    import tempfile
-    from time import time_ns
-
-    a = live
-    since = time_ns()
-    a.workload.update(command=["/probe", "renewal-continuity"], timeoutSeconds=90)
-    prepare_queue(a)
-    assert a.worker.once(a.e.tenant) == "progress"
-
-    def running():
-        poll(a)
-        row = session(a)
-        return row["node_state"] == "running" and row["acked_sequence"] == 1
-
-    wait_until(running)
-    before = identity(a)
-    command("sudo", "systemctl", "stop", a.unit)
-    root = a.path / "state"
-
-    def records():
-        return {p.relative_to(root): (p.stat().st_mtime_ns, p.read_bytes())
-                for p in root.rglob("*") if p.is_file()}
-
-    baseline = records()
-    assert any(p.suffix == ".intent" for p in baseline)
-
-    def rejected(code):
-        # Only rejected starts use a listening canary. Even a connect followed
-        # immediately by process exit remains in the kernel accept queue.
-        with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as probe:
-            path = tmp + "/engine.sock"
-            probe.bind(path)
-            probe.listen()
-            result = subprocess.run([*a.service_args, "--socket", path], capture_output=True, timeout=5)
-            assert not select.select([probe], [], [], 0)[0]
-        assert result.returncode == 1 and code in result.stderr and not result.stdout
-        assert identity(a) == before
-        assert records() == baseline
-
-    peer = issue(a.ca, f"spiffe://saintvision.ai/tenant/{a.e.tenant}/control-plane/epoch/{a.e.epoch}")
-    policy(a, 2, [peer.fingerprint], expiry=datetime.now(timezone.utc) - timedelta(minutes=1))
-    rejected(b"NODE-0041")
-    policy(a, 2, [peer.fingerprint])
-    credentials(a.path, a.ca, issue(a.ca, node_uri(a.node, a.e.epoch), server=True, expired=True),
-                prefix="server")
-    rejected(b"NODE-0042")
-    server = issue(a.ca, node_uri(a.node, a.e.epoch), server=True)
-    credentials(a.path, a.ca, server, prefix="server")
-    policy(a, 1, [peer.fingerprint])
-    rejected(b"NODE-0041")
-    policy(a, 2, [peer.fingerprint])
-    with psycopg.connect(a.e.owner) as conn:
-        assert provision_channel(conn, a.node, epoch=a.e.epoch, endpoint=a.endpoint,
-                                 certificate_der=server.der, expected_version=1) == 2
-    a.client = NodeTLSClient(**credentials(a.path, a.ca, peer, prefix="replacement"))
-    a.delivery = NodeDelivery(a.e.db, a.client, authority=a.authority)
-    a.worker = DeliveryWorker(a.e.db, a.delivery, output_provider=storage.provider)
-    start_transient(a)
-    wait_until(a.ready)
-    wait_until(running)
-    assert identity(a) == before
-    renewer = RenewalWorker(a.e.db, a.client, a.delivery.channels, a.authority)
-    try:
-        own(a, "UPDATE inv.nodes SET heartbeat_at=clock_timestamp()")
-        own(a, "UPDATE inv.execution_sessions SET next_renew_at=clock_timestamp()")
-        assert sum(f.result(timeout=5) for f in renewer.sweep(a.e.tenant)) == 1
-        assert session(a)["acked_sequence"] == 2 and identity(a) == before
-    finally:
-        renewer.close()
-    wait_until(lambda: poll(a) == "stopped", 35)
-    assert state(a) == "succeeded" and active(a) == 0 and container(a) is None
-    def timestamp(ns):
-        return f"{ns // 10**9}.{ns % 10**9:09d}"
-
-    events = command("docker", "events", "--since", timestamp(since), "--until", timestamp(time_ns()),
-                     "--filter", "type=container", "--filter", "container=" + before[0],
-                     "--format", "{{.Action}}").splitlines()
-    assert events.count("create") == events.count("start") == 1
-    assert a.worker.once(a.e.tenant) == "idle"
-    for table in ("execution_attempts", "node_stop_receipts", "result_completions"):
-        assert count(a, table) == 1
 
 
 @pytest.mark.parametrize("boundary", ["before", "after", "late", "reject"])

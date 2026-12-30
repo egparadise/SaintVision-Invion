@@ -9,8 +9,11 @@ membership revoked a moment ago is gone — neither of which a set fixed at
 sign-in can express. It is also the same row the execution kernel reads, so the
 screen and the kernel cannot disagree about who may do what.
 
-Integrated creation records a request-only grant. Assignment still requires
-separate node authorization.
+**A project that cannot execute yet says so, in words.** Creating a project
+deliberately does not grant the right to run code on somebody's machine; an
+operator links it to the execution kernel separately. Reporting that as a state
+is the difference between "waiting for an operator" and an authorisation error
+at the moment someone presses run.
 """
 
 from __future__ import annotations
@@ -99,8 +102,6 @@ def create_project(
     principal: Principal = Depends(get_principal),
     session: Session = Depends(get_write_session),
     now: dt.datetime = Depends(get_now),
-    settings: Settings = Depends(get_settings),
-    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> dict:
     """Create a project. The creator becomes its owner in the same transaction.
 
@@ -108,38 +109,25 @@ def create_project(
     just made it — and that failure shows up a request later, looking like an
     authorisation bug rather than a missing step here.
     """
-    with optional_idempotent_write(
-        session, principal=principal, endpoint="POST /v1/projects", idempotency_key=idempotency_key,
-        payload={"actor": principal.user_id, "request": payload.model_dump(by_alias=True)},
-        now=now, ttl_seconds=settings.idempotency_ttl_seconds,
-        lock_timeout_ms=settings.business_lock_timeout_ms,
-    ) as (replay, finish):
-        if replay is not None:
-            project_service.require_project_access(
-                session, tenant_id=principal.tenant_id, project_id=replay["projectId"], user_id=principal.user_id
-            )
-            body = replay
-        else:
-            body = project_service.create_project(
-                session,
-                tenant_id=principal.tenant_id,
-                code=payload.code,
-                display_name=payload.display_name,
-                created_by_user_id=principal.user_id,
-                now=now,
-            )
-            record_event(
-                session,
-                now=now,
-                actor_type="user",
-                actor_id=principal.user_id,
-                action="project.created",
-                outcome="allow",
-                tenant_id=principal.tenant_id,
-                trace_id=getattr(request.state, "trace_id", None),
-                detail={"projectId": body["projectId"], "code": payload.code},
-            )
-            finish(body, 201)
+    body = project_service.create_project(
+        session,
+        tenant_id=principal.tenant_id,
+        code=payload.code,
+        display_name=payload.display_name,
+        created_by_user_id=principal.user_id,
+        now=now,
+    )
+    record_event(
+        session,
+        now=now,
+        actor_type="user",
+        actor_id=principal.user_id,
+        action="project.created",
+        outcome="allow",
+        tenant_id=principal.tenant_id,
+        trace_id=getattr(request.state, "trace_id", None),
+        detail={"projectId": body["projectId"], "code": payload.code},
+    )
     response.headers["Location"] = f"/v1/projects/{body['projectId']}"
     return body
 
@@ -192,50 +180,32 @@ def create_workspace(
     principal: Principal = Depends(get_principal),
     session: Session = Depends(get_write_session),
     now: dt.datetime = Depends(get_now),
-    settings: Settings = Depends(get_settings),
-    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> dict:
-    """Report readiness only after verifying the configured checkout storage."""
-    permission = project_service.require_project_access(
-        session, tenant_id=principal.tenant_id, project_id=project_id, user_id=principal.user_id
+    """Create a workspace. It starts ``provisioning``, never ``ready``.
+
+    Nothing has prepared storage for it yet, and a workspace that claims to be
+    ready before anything provisioned it fails at the moment someone puts files
+    in it.
+    """
+    body = project_service.create_workspace(
+        session,
+        tenant_id=principal.tenant_id,
+        project_id=project_id,
+        name=payload.name,
+        created_by_user_id=principal.user_id,
+        now=now,
     )
-    if not permission["canRequest"]:
-        raise InvError(AUTH_PROJECT_SCOPE, "workspace creation requires request permission", status=403)
-    with optional_idempotent_write(
-        session, principal=principal, endpoint="POST /v1/projects/{project_id}/workspaces", idempotency_key=idempotency_key,
-        payload=dict(actor=principal.user_id, projectId=project_id, name=payload.name), now=now, ttl_seconds=settings.idempotency_ttl_seconds,
-        lock_timeout_ms=settings.business_lock_timeout_ms,
-    ) as (replay, finish):
-        if replay is not None:
-            body = replay
-        else:
-            body = project_service.create_workspace(
-                session,
-                tenant_id=principal.tenant_id,
-                project_id=project_id,
-                name=payload.name,
-                created_by_user_id=principal.user_id,
-                now=now,
-            )
-            if getattr(request.app.state, "working", None) is not None:
-                from ..workspace_prepare import prepare
-                row = session.get(Workspace, body["workspaceId"])
-                prepare(request.app.state.working, row.workspace_id)
-                row.status = "ready"
-                session.flush()
-                body = project_service.workspace_body(row)
-            record_event(
-                session,
-                now=now,
-                actor_type="user",
-                actor_id=principal.user_id,
-                action="workspace.created",
-                outcome="allow",
-                tenant_id=principal.tenant_id,
-                trace_id=getattr(request.state, "trace_id", None),
-                detail={"projectId": project_id, "workspaceId": body["workspaceId"]},
-            )
-            finish(body, 201)
+    record_event(
+        session,
+        now=now,
+        actor_type="user",
+        actor_id=principal.user_id,
+        action="workspace.created",
+        outcome="allow",
+        tenant_id=principal.tenant_id,
+        trace_id=getattr(request.state, "trace_id", None),
+        detail={"projectId": project_id, "workspaceId": body["workspaceId"]},
+    )
     response.headers["Location"] = f"/v1/workspaces/{body['workspaceId']}"
     return body
 

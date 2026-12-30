@@ -9,7 +9,7 @@ from sqlalchemy.engine import URL
 from fastapi.testclient import TestClient
 import pytest
 
-from saintvision.server import create_app as create_configured_app
+from inv.app import create_configured_app
 from jwt_support import jwt_fixture
 from saintvision.ids import new_id
 from test_server_container import business_login
@@ -18,7 +18,7 @@ pytestmark = pytest.mark.postgres
 
 
 @pytest.fixture
-def catalogue(env, tmp_path, monkeypatch, business_login, record_property):
+def catalogue(env, tmp_path, monkeypatch, business_login):
     identity = jwt_fixture(tmp_path, env.tenant)
     other_tenant = str(uuid4())
     records = []
@@ -62,9 +62,7 @@ def catalogue(env, tmp_path, monkeypatch, business_login, record_property):
     monkeypatch.setenv('INV_RECOVERY_EPOCH', env.epoch)
     monkeypatch.setenv('INV_BUSINESS_DSN', business_dsn.render_as_string(hide_password=False))
     api = create_configured_app()
-    with TestClient(api, client=("127.0.0.1", 51811)) as client:
-        from integrated_writes import observe_writes
-        observe_writes(client, record_property)
+    with TestClient(api) as client:
         yield SimpleNamespace(client=client, api=api, owner=env.owner, records=records,
                               headers={'Authorization': 'Bearer ' + identity.token()}, identity=identity)
 
@@ -126,19 +124,19 @@ def test_user_suspension_revokes_existing_valid_token(catalogue):
     assert c.client.get('/v1/storage/locations', headers=c.headers).status_code == 401
 
 
-def test_unprivileged_actor_cannot_manage_storage_or_revoke_another_owner(catalogue):
+def test_read_routes_do_not_forward_storage_mutations(catalogue):
     c = catalogue
     with psycopg.connect(c.owner) as conn:
         before = conn.execute('SELECT count(*) FROM public.storage_contributions').fetchone()[0]
     calls = [('POST', '/v1/storage/contributions'),
              ('POST', '/v1/storage/contributions/' + c.records[0]['contribution'] + '/activation'),
-             ('DELETE', '/v1/storage/contributions/' + c.records[1]['contribution']),
+             ('DELETE', '/v1/storage/contributions/' + c.records[0]['contribution']),
              ('POST', '/v1/storage/resolve')]
     for method, path in calls:
         response = c.client.request(method, path, headers=c.headers, json={
             'nodeId': c.records[0]['node'], 'declaredPath': '/srv/forbidden-registration',
         })
-        assert response.status_code in ((404,405) if path.endswith("/resolve") else (403,404))
+        assert response.status_code in (404, 405)
     with psycopg.connect(c.owner) as conn:
         assert conn.execute('SELECT count(*) FROM public.storage_contributions').fetchone()[0] == before
         assert conn.execute("SELECT status FROM public.storage_contributions WHERE contribution_id=%s",

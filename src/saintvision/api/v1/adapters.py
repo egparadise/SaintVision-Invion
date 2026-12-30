@@ -34,10 +34,6 @@ from ..problem import RES_NOT_FOUND, CanonicalProblem
 router = APIRouter(prefix="/v1", tags=["adapters"])
 
 
-def _public_status(row):
-    return {key: value for key, value in row.items() if key != "path"}
-
-
 @router.get("/adapters")
 def list_adapters(principal: Principal = Depends(get_principal)) -> dict:
     """Install and login state for every agent CLI this platform knows about.
@@ -46,7 +42,7 @@ def list_adapters(principal: Principal = Depends(get_principal)) -> dict:
     failing is reported as that tool's state rather than failing the request —
     a screen showing three answers and a problem beats a screen showing nothing.
     """
-    rows = [_public_status(row) for row in agents.readiness()]
+    rows = agents.readiness()
     return {
         "adapters": rows,
         "measurementScope": "control-plane-host",
@@ -67,7 +63,7 @@ def list_adapters(principal: Principal = Depends(get_principal)) -> dict:
     }
 
 
-@router.get("/adapters/{name}", response_model=schemas.AdapterReadinessResponse, response_model_exclude={"path"})
+@router.get("/adapters/{name}", response_model=schemas.AdapterReadinessResponse)
 def read_adapter(name: str, principal: Principal = Depends(get_principal)) -> dict:
     """One tool's state, or the canonical refusal.
 
@@ -88,7 +84,7 @@ def read_adapter(name: str, principal: Principal = Depends(get_principal)) -> di
         raise CanonicalProblem(RES_NOT_FOUND, 404, "No such adapter.") from None
     probe = adapter.probe()
     return {
-        **_public_status(adapter.readiness()),
+        **adapter.readiness(),
         "reachable": probe.reachable,
         "latencyMs": probe.latency_ms,
     }

@@ -76,6 +76,7 @@ export interface NodeItem {
   storageTotalBytes: number;
   storageUsedBytes: number;
   heartbeatAt: string;
+  heartbeatAuthenticated?: boolean;
   observationOnly?: boolean;
   schedulable?: boolean;
   isDraining?: boolean;
@@ -310,7 +311,7 @@ export interface PlacementExplainResult {
   decidedAt: string;
 }
 
-export type EditorLanguage = 'typescript' | 'javascript' | 'json' | 'markdown' | 'yaml' | 'python';
+export type EditorLanguage = 'typescript' | 'javascript' | 'json' | 'markdown' | 'yaml' | 'python' | 'plaintext';
 
 export interface EditorFile {
   path: string;

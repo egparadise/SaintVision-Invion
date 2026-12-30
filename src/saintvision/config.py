@@ -44,16 +44,15 @@ def _get(name: str, default: str | None = None) -> str:
 
 
 def _get_bool(name: str, default: bool) -> bool:
-    """Reject ambiguous operator flags during startup."""
+    """An operator flag. Only the four spellings below are true; anything else is false.
+
+    Fail closed rather than truthy: ``INV_..._ENABLED=maybe`` is a typo, and reading it
+    as "enabled" would turn a mistake into a security decision.
+    """
     raw = os.environ.get(name)
     if raw is None:
         return default
-    value = raw.strip().lower()
-    if value in {"1", "true", "yes", "on"}:
-        return True
-    if value in {"0", "false", "no", "off"}:
-        return False
-    raise ValueError(f"{name} must be a boolean")
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _get_int(name: str, default: int) -> int:
@@ -187,6 +186,15 @@ class Settings:
     def from_env(cls) -> "Settings":
         return cls(
             database_url=_get("INV_DATABASE_URL"),
+            partition_lead_months=_get_int("INV_PARTITION_LEAD_MONTHS", 3),
+            partition_minimum_months=_get_int("INV_PARTITION_MINIMUM_MONTHS", 1),
+            heartbeat_timeout_seconds=_get_int("INV_HEARTBEAT_TIMEOUT_SECONDS", 60),
+            bootstrap_token_ttl_seconds=_get_int("INV_BOOTSTRAP_TOKEN_TTL_SECONDS", 900),
+            page_limit_default=_get_int("INV_PAGE_LIMIT_DEFAULT", 50),
+            page_limit_max=_get_int("INV_PAGE_LIMIT_MAX", 200),
+            idempotency_ttl_seconds=_get_int("INV_IDEMPOTENCY_TTL_SECONDS", 86_400),
+            business_lock_timeout_ms=_get_int("INV_BUSINESS_LOCK_TIMEOUT_MS", 5_000),
+            model_measurement_max_age_seconds=_get_int("INV_MODEL_MEASUREMENT_MAX_AGE_SECONDS", 86_400),
             tenant_id=os.environ.get("INV_TENANT_ID"),
             oidc_issuer=os.environ.get("INV_OIDC_ISSUER"),
             oidc_audience=os.environ.get("INV_OIDC_AUDIENCE"),
@@ -196,48 +204,12 @@ class Settings:
                 if value.strip()
             ),
             oidc_jwks_file=os.environ.get("INV_OIDC_JWKS_FILE"),
-            **_operating_settings(),
+            release_acceptance_write_enabled=_get_bool(
+                "INV_RELEASE_ACCEPTANCE_WRITE_ENABLED", False
+            ),
+            kernel_base_url=os.environ.get("INV_KERNEL_BASE_URL"),
+            control_plane_host_id=_host_id_from_env(),
         )
-
-    @classmethod
-    def integrated(cls, *, kernel_default: str) -> "Settings":
-        # The integrated factory supplies its own verified OIDC and DB identity.
-        options = _operating_settings()
-        if options["kernel_base_url"] is None:
-            options["kernel_base_url"] = kernel_default
-        return cls(database_url="configured", **options)
-
-
-def _operating_settings() -> dict:
-    options = dict(
-        partition_lead_months=_get_int("INV_PARTITION_LEAD_MONTHS", 3),
-        partition_minimum_months=_get_int("INV_PARTITION_MINIMUM_MONTHS", 1),
-        heartbeat_timeout_seconds=_get_int("INV_HEARTBEAT_TIMEOUT_SECONDS", 60),
-        bootstrap_token_ttl_seconds=_get_int("INV_BOOTSTRAP_TOKEN_TTL_SECONDS", 900),
-        page_limit_default=_get_int("INV_PAGE_LIMIT_DEFAULT", 50),
-        page_limit_max=_get_int("INV_PAGE_LIMIT_MAX", 200),
-        idempotency_ttl_seconds=_get_int("INV_IDEMPOTENCY_TTL_SECONDS", 86_400),
-        business_lock_timeout_ms=_get_int("INV_BUSINESS_LOCK_TIMEOUT_MS", 5_000),
-        model_measurement_max_age_seconds=_get_int("INV_MODEL_MEASUREMENT_MAX_AGE_SECONDS", 86_400),
-        release_acceptance_write_enabled=_get_bool(
-            "INV_RELEASE_ACCEPTANCE_WRITE_ENABLED", False
-        ),
-        kernel_base_url=os.environ.get("INV_KERNEL_BASE_URL"),
-        control_plane_host_id=_host_id_from_env(),
-    )
-    for key, value in options.items():
-        if type(value) is int and value <= 0:
-            raise ValueError(f"{key} must be positive")
-    if options["page_limit_default"] > options["page_limit_max"]:
-        raise ValueError("default page size exceeds maximum")
-    if options["kernel_base_url"] is not None:
-        from urllib.parse import urlsplit
-        parsed = urlsplit(options["kernel_base_url"])
-        if (parsed.scheme not in ("http", "https") or not parsed.hostname
-                or parsed.username is not None or parsed.password is not None
-                or parsed.query or parsed.fragment or parsed.port == 0):
-            raise ValueError("invalid kernel URL")
-    return options
 
 
 def _host_id_from_env() -> uuid.UUID | None:

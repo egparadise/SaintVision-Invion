@@ -1271,6 +1271,16 @@ def create_app(
             key(request),
         )
 
+    @api.get("/v1/projects/{project}/start-readiness")
+    def first_workspace_readiness(
+        project: str, workspaceId: str, identity=Depends(authenticated)
+    ):
+        return first_workspace_service().readiness(identity.principal, project, workspaceId)
+
+    @api.get("/v1/projects/{project}/runs/{run_id}/start")
+    def first_workspace_input(project: str, run_id: str, identity=Depends(authenticated)):
+        return first_workspace_service().get(identity.principal, project, run_id)
+
     @api.get("/v1/projects/{project}/runs/{run_id}/starts/{start_id}")
     def first_workspace_status(
         project: str, run_id: str, start_id: str, identity=Depends(authenticated)
@@ -1294,6 +1304,10 @@ def create_app(
         return await run_in_threadpool(
             workspace_service().enqueue, identity.principal, project, run_id, data, key(request)
         )
+
+    @api.get("/v1/projects/{project}/runs/{run_id}/resumptions/current")
+    def current_resumption(project: str, run_id: str, identity=Depends(authenticated)):
+        return workspace_service().current_resumption(identity.principal, project, run_id)
 
     @api.get("/v1/projects/{project}/runs/{run_id}/resumptions/{resume_id}")
     def workspace_status(
@@ -1389,7 +1403,6 @@ def create_configured_app():
             from .business_surface import configured_business
 
             business = configured_business(database, identity)
-            business.state.working = workspace.working if workspace is not None else None
             denial_engine = getattr(business.state, "denial_engine", None)
         model_retry = None
         if "modelVerifier" in settings:

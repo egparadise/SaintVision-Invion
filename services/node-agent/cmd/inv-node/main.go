@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/tls"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -146,39 +145,11 @@ func run() error {
 		}
 		return checkErr
 	}
-	// Stage the exact validated floor. A failed policy or TLS check must not
-	// create a journal or advance a previous installation's durable floor.
-	var journal *node.Journal
-	var authority *transport.Authority
-	var tlsConfig *tls.Config
-	var version int64
-	var digest string
-	if serve {
-		authority, err = transport.NewAuthority(config, clientCA, peerPolicy, func(v int64, h string) error {
-			if journal != nil {
-				return journal.PinPeerPolicy(v, h)
-			}
-			version, digest = v, h
-			return nil
-		})
-		if err != nil {
-			return err
-		}
-		tlsConfig, err = authority.TLS(tlsCert, tlsKey)
-		if err != nil {
-			return err
-		}
-	}
-	journal, err = node.OpenJournal(state, config)
+	journal, err := node.OpenJournal(state, config)
 	if err != nil {
 		return err
 	}
 	defer journal.Close()
-	if serve {
-		if err := journal.PinPeerPolicy(version, digest); err != nil {
-			return err
-		}
-	}
 	engine, err := node.NewDocker(socket)
 	if err != nil {
 		return err
@@ -194,6 +165,9 @@ func run() error {
 		return runner.ResolveCreate(ctx, id, limits, resolve != "")
 	}
 	if serve {
+		if err := runner.EnableLong(ctx, limits); err != nil {
+			return err
+		}
 		var objects *transfer.Source
 		if objectRoot != "" {
 			objects, err = transfer.Open(objectRoot)
@@ -201,6 +175,14 @@ func run() error {
 				return fmt.Errorf("NODE-0043: object directory unavailable")
 			}
 			defer objects.Close()
+		}
+		authority, err := transport.NewAuthority(config, clientCA, peerPolicy, journal.PinPeerPolicy)
+		if err != nil {
+			return err
+		}
+		tlsConfig, err := authority.TLS(tlsCert, tlsKey)
+		if err != nil {
+			return err
 		}
 		var sampler transport.StorageSampler
 		var storageInstallation *node.StoragePolicyPin
@@ -219,9 +201,6 @@ func run() error {
 			return fmt.Errorf("NODE-0042: Node listen failed")
 		}
 		defer listener.Close()
-		if err := runner.EnableLong(ctx, limits); err != nil {
-			return err
-		}
 		// Fixed-format local startup record contains no credential or request data.
 		startup := map[string]any{"listening": listener.Addr().String()}
 		if storageInstallation != nil {

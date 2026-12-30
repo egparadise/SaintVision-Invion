@@ -678,26 +678,18 @@ describe('VF-GM-02: My Computer / Resource Explorer Fabric & Topology Harness', 
     expect(container.querySelector('[data-testid="storage-action-success"]')).toBeNull();
   });
 
-  it('proves Defect Pattern 1 & 3 guard: cluster sweep failure renders honest role="alert" error banner on overview', async () => {
-    vi.spyOn(fabricApi, 'triggerLivenessSweep').mockRejectedValue(new Error('504 Gateway Timeout: Cluster sweep unreachable'));
-
+  it('uses authenticated heartbeat observations without browser heartbeat or sweep writes', async () => {
+    const sweep = vi.spyOn(fabricApi, 'triggerLivenessSweep');
+    const heartbeat = vi.spyOn(fabricApi, 'postNodeHeartbeat');
     await act(async () => {
       root.render(<ResourceExplorer nodes={cluster5Nodes} initialTab="overview" />);
     });
-
-    const sweepBtn = container.querySelector<HTMLButtonElement>('[data-testid="liveness-sweep-btn"]');
-    expect(sweepBtn).not.toBeNull();
-
-    await act(async () => {
-      sweepBtn!.click();
-      await Promise.resolve();
-    });
-
-    const livenessError = container.querySelector('[data-testid="liveness-action-error"]');
-    expect(livenessError).not.toBeNull();
-    expect(livenessError?.getAttribute('role')).toBe('alert');
-    expect(livenessError?.textContent).toContain('504 Gateway Timeout: Cluster sweep unreachable');
-    expect(container.querySelector('[data-testid="liveness-action-success"]')).toBeNull();
+    expect(container.querySelector('[data-testid="liveness-sweep-btn"]')).toBeNull();
+    expect(container.querySelector('[data-testid="send-heartbeat-btn"]')).toBeNull();
+    expect(container.querySelector('[data-testid="authenticated-heartbeat-readonly"]')?.textContent)
+      .toContain('인증서로 확인된 하트비트만 사용합니다');
+    expect(sweep).not.toHaveBeenCalled();
+    expect(heartbeat).not.toHaveBeenCalled();
   });
 
   it('proves Defect Pattern 3 guard: node detail error suppresses hardware capabilities and allows retry', async () => {

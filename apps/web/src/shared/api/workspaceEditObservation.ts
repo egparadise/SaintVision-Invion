@@ -78,6 +78,7 @@ export async function saveWorkspaceEditView(
     `/v1/projects/${path[0]}/runs/${path[1]}/checkouts/${path[2]}/files`,
     {
       method: 'POST',
+      idempotencyKey: crypto.randomUUID(),
       body: JSON.stringify(payload),
       signal,
     }

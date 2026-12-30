@@ -1,6 +1,6 @@
 -- Install as the restricted operations owner, after installing the fleet schema.
 CREATE FUNCTION sv_transition.guard_registration() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog,pg_temp AS $$
 DECLARE
     active record;
     owner_id oid;
@@ -73,7 +73,7 @@ REVOKE ALL ON FUNCTION sv_transition.guard_registration() FROM PUBLIC;
 CREATE TRIGGER transition_guard_registration BEFORE INSERT OR UPDATE OR DELETE ON inv.nodes
 FOR EACH ROW EXECUTE FUNCTION sv_transition.guard_registration();
 CREATE FUNCTION sv_transition.guard_truncate() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog,pg_temp AS $$
 BEGIN
     IF EXISTS (SELECT FROM sv_transition.operations WHERE phase NOT IN ('complete','superseded')) THEN
         RAISE EXCEPTION 'reserved registration scope cannot be truncated';

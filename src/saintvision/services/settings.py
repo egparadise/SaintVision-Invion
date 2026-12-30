@@ -643,15 +643,6 @@ def node_offers(
     session: Session, *, tenant_id: uuid.UUID, node_id: str, now: dt.datetime
 ) -> list[dict[str, Any]]:
     """Everything one machine currently offers, beside what it actually has."""
-    if session.info.get("integrated"):
-        from .authenticated_nodes import observed_capabilities, state
-        result = state(session, tenant_id, node_id)
-        caps = observed_capabilities(session, tenant_id, node_id, result)
-        return [dict(capabilityId=cap.capability_id,kind=cap.kind,deviceIndex=None,
-                     vendor=None,model=None,unit=cap.unit,totalQuantity=cap.total_quantity,
-                     offeredQuantity=sum(r["offered"] for r in result.get("offers") or []
-                                         if r["kind"] == ("memory" if cap.kind=="ram" else "cpu")),
-                     divisible=True) for cap in caps]
     capabilities = session.scalars(
         select(NodeCapability)
         .where(NodeCapability.tenant_id == tenant_id, NodeCapability.node_id == node_id)

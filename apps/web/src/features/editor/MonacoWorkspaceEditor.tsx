@@ -1,40 +1,29 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { EditorFile, GitCommitRecord, FileDiffResult, WorkspaceEditView, TerminalSessionState } from '@/contracts/types';
+import { EditorFile, FileDiffResult, WorkspaceEditView, TerminalSessionState } from '@/contracts/types';
 import { Button } from '@/shared/ui/Button';
-import { apiClient } from '@/shared/api/client';
-import { saveWorkspaceEditView } from '@/shared/api/workspaceEditObservation';
+import {
+  fetchWorkspaceEditView,
+  mapWorkspaceFilesToInvItems,
+  saveWorkspaceEditView,
+} from '@/shared/api/workspaceEditObservation';
 import { computeSha256, computeDiff } from './diffEngine';
 import { SessionRecoveryManager, CommandLogEntry } from './sessionRecovery';
 import { DiffViewer } from './DiffViewer';
 import { ConflictResolutionModal } from './ConflictResolutionModal';
 import { GitCommitModal } from './GitCommitModal';
+import { proposeWorkspaceGit } from '@/shared/api/workspaceGit';
+import type { RemoteGitView } from '../../../../../packages/contracts-ts/src';
 
-const INITIAL_FILES: EditorFile[] = [
-  {
-    path: 'src/server.ts',
-    name: 'server.ts',
-    language: 'typescript',
-    content: `import express from 'express';\nimport { traceparentMiddleware } from './middleware';\n\nconst app = express();\nconst PORT = process.env.PORT || 8080;\n\napp.use(traceparentMiddleware);\n\napp.get('/health', (req, res) => {\n  res.json({ status: 'healthy', timestamp: new Date().toISOString() });\n});\n\napp.listen(PORT, () => {\n  console.log(\`Server listening on port \${PORT}\`);\n});\n`,
-    etag: computeSha256(`import express from 'express';\nimport { traceparentMiddleware } from './middleware';\n\nconst app = express();\nconst PORT = process.env.PORT || 8080;\n\napp.use(traceparentMiddleware);\n\napp.get('/health', (req, res) => {\n  res.json({ status: 'healthy', timestamp: new Date().toISOString() });\n});\n\napp.listen(PORT, () => {\n  console.log(\`Server listening on port \${PORT}\`);\n});\n`),
-    isDirty: false,
-  },
-  {
-    path: 'contracts/governance.yaml',
-    name: 'governance.yaml',
-    language: 'yaml',
-    content: `version: "1.0.0"\npolicy:\n  name: "Two-Person Rule"\n  maxAllowedBudgetKrw: 500000\n  requireDiffForHighRisk: true\n  blastRadiusIsolation: "workspace_isolated"\n`,
-    etag: computeSha256(`version: "1.0.0"\npolicy:\n  name: "Two-Person Rule"\n  maxAllowedBudgetKrw: 500000\n  requireDiffForHighRisk: true\n  blastRadiusIsolation: "workspace_isolated"\n`),
-    isDirty: false,
-  },
-  {
-    path: 'README.md',
-    name: 'README.md',
-    language: 'markdown',
-    content: `# SaintVision Workspace (AC-06)\n\nDual-mode Monaco Editor, Myers Diff, xterm.js PTY, and Control Plane session recovery.\n`,
-    etag: computeSha256(`# SaintVision Workspace (AC-06)\n\nDual-mode Monaco Editor, Myers Diff, xterm.js PTY, and Control Plane session recovery.\n`),
-    isDirty: false,
-  },
-];
+const EMPTY_FILE: EditorFile = {
+  path: '', name: '', language: 'plaintext', content: '', etag: '', isDirty: false,
+};
+
+function editorLanguage(path: string): EditorFile['language'] {
+  const extension = path.split('.').pop()?.toLowerCase();
+  return ({ ts: 'typescript', tsx: 'typescript', js: 'javascript', jsx: 'javascript', json: 'json',
+    md: 'markdown', yaml: 'yaml', yml: 'yaml', py: 'python' } as Record<string, EditorFile['language']>)[extension || '']
+    || 'plaintext';
+}
 
 export type WorkspaceTerminalStatus = TerminalSessionState['status'];
 
@@ -96,6 +85,8 @@ export interface MonacoWorkspaceEditorProps {
   checkoutId?: string;
   currentRevision?: number;
   currentSha256?: string;
+  initialView?: WorkspaceEditView;
+  onProposed?: (operation: RemoteGitView) => void;
   onSaveSuccess?: (result: WorkspaceEditView) => void;
 }
 
@@ -106,25 +97,17 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
   checkoutId = '',
   currentRevision = 0,
   currentSha256 = '',
-  onSaveSuccess,
+  initialView, onProposed, onSaveSuccess,
 }) => {
-  const [files, setFiles] = useState<EditorFile[]>(INITIAL_FILES);
-  const [activeFilePath, setActiveFilePath] = useState<string>('src/server.ts');
-  const [baseContents, setBaseContents] = useState<Record<string, string>>(() => {
-    const map: Record<string, string> = {};
-    INITIAL_FILES.forEach((f) => {
-      map[f.path] = f.content;
-    });
-    return map;
-  });
+  const [files, setFiles] = useState<EditorFile[]>([]);
+  const [activeFilePath, setActiveFilePath] = useState('');
+  const [baseContents, setBaseContents] = useState<Record<string, string>>({});
 
   // Editor states
   const [viewMode, setViewMode] = useState<'editor' | 'diff' | 'frozen'>('editor');
   const [showConflictModal, setShowConflictModal] = useState(false);
-  const [conflictDiff, setConflictDiff] = useState<FileDiffResult | null>(null);
-  const [simulateConflictOnSave, setSimulateConflictOnSave] = useState(false);
+  const [conflictDiff] = useState<FileDiffResult | null>(null);
 
-  // ADR-044 Frozen Input Snapshot state
   const [frozenSnapshot] = useState<{
     boundRunVersion: number;
     attempt: number;
@@ -132,30 +115,17 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
     inputHash: string;
     files: Record<string, string>;
   }>({
-    boundRunVersion: 2,
-    attempt: 1,
-    maxAttempts: 3,
-    inputHash: 'sha256:72f9a95f9eb3460f0c51f1d8c2f0fbc58369e1ceb1e73a5ba45d769887b7570f',
-    files: {
-      'src/server.ts': INITIAL_FILES[0].content,
-      'contracts/governance.yaml': INITIAL_FILES[1].content,
-      'README.md': INITIAL_FILES[2].content,
-    },
+    boundRunVersion: 0,
+    attempt: 0,
+    maxAttempts: 0,
+    inputHash: '',
+    files: {},
   });
 
   // Git states
   const [showCommitModal, setShowCommitModal] = useState(false);
-  const [commits, setCommits] = useState<GitCommitRecord[]>([
-    {
-      commitId: '3a8d9f1e4b6c2a0e8d7f5a1b3c4d5e6f7a8b9c0d',
-      parentCommitId: null,
-      author: 'Codex System <codex@saintvision.internal>',
-      message: 'chore(init): initial workspace scaffold',
-      timestamp: new Date(Date.now() - 3600000).toISOString(),
-      stagedFiles: ['src/server.ts', 'contracts/governance.yaml', 'README.md'],
-      treeHash: 'e9b2c1d3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9',
-    },
-  ]);
+  const source = useRef<WorkspaceEditView | undefined>(undefined);
+  const [gitNotice, setGitNotice] = useState<string | null>(null);
 
   // Terminal & Session Recovery states
   const [sessionManager] = useState<SessionRecoveryManager>(() => new SessionRecoveryManager(workspaceId));
@@ -171,7 +141,7 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
     duplicateExecutions: number;
   } | null>(null);
 
-  const activeFile = files.find((f) => f.path === activeFilePath) || files[0];
+  const activeFile = files.find((f) => f.path === activeFilePath) || files[0] || EMPTY_FILE;
   const terminalBottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -183,6 +153,50 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [revision, setRevision] = useState<number>(currentRevision);
   const [serverSha256, setServerSha256] = useState<string>(currentSha256);
+  const [fileLoadError, setFileLoadError] = useState<string | null>(null);
+  const [isLoadingFiles, setIsLoadingFiles] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setFiles([]);
+    setActiveFilePath('');
+    setBaseContents({});
+    setFileLoadError(null);
+    if (!projectId || !runId || !checkoutId) {
+      setIsLoadingFiles(false);
+      return () => { active = false; };
+    }
+    setIsLoadingFiles(true);
+    (initialView ? Promise.resolve(initialView) : fetchWorkspaceEditView(projectId, runId, checkoutId)).then((view) => {
+      if (!active) return;
+      if (workspaceId && view.snapshot.workspaceId !== workspaceId) throw new Error('작업공간이 일치하지 않습니다.');
+      source.current = view;
+      const items = mapWorkspaceFilesToInvItems(view);
+      const decodeFailure = items.find((item) => item.decodeError);
+      if (decodeFailure) throw new Error(decodeFailure.decodeError || '파일을 텍스트로 읽지 못했습니다.');
+      if (items.some((item) => typeof item.content !== 'string')) {
+        throw new Error('텍스트로 확인되지 않은 파일은 편집기에 표시하지 않습니다.');
+      }
+      const loaded = items.map((item) => ({
+        path: item.relativePath,
+        name: item.name,
+        language: editorLanguage(item.relativePath),
+        content: typeof item.content === 'string' ? item.content : '',
+        etag: item.contentHash,
+        isDirty: false,
+      }));
+      setFiles(loaded);
+      setActiveFilePath(loaded[0]?.path || '');
+      setBaseContents(Object.fromEntries(loaded.map((file) => [file.path, file.content])));
+      setRevision(view.revision);
+      setServerSha256(view.sha256);
+    }).catch((error) => {
+      if (active) setFileLoadError(error?.message || '실제 작업공간 파일을 불러오지 못했습니다.');
+    }).finally(() => {
+      if (active) setIsLoadingFiles(false);
+    });
+    return () => { active = false; };
+  }, [projectId, runId, checkoutId]);
 
   // Handle File Content Change
   const handleContentChange = (newContent: string) => {
@@ -199,48 +213,40 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
 
   // Handle File Save with ETag / Concurrency check & Backend wiring
   const handleSaveFile = async () => {
+    if (!activeFile.path) return;
     setSaveError(null);
     setSaveNotice(null);
-    const baseContent = baseContents[activeFile.path];
     const currentContent = activeFile.content;
-
-    if (simulateConflictOnSave) {
-      // Simulate remote modification by another agent (triggering 412 Precondition Failed)
-      const remoteModifiedContent = baseContent + '\n// [Remote Conflict]: Modified by Codex background task\n';
-      const conflict = computeDiff(activeFile.path, remoteModifiedContent, currentContent);
-      setConflictDiff(conflict);
-      setShowConflictModal(true);
-      return;
-    }
 
     // 1. If real backend scope (projectId, runId, checkoutId) is provided, wire to kernel API
     if (projectId && runId && checkoutId) {
       setIsSaving(true);
       try {
-        const expectedSha = baseContent ? computeSha256(baseContent) : null;
-        const b64Data =
-          typeof globalThis.btoa === 'function'
-            ? globalThis.btoa(currentContent)
-            : Buffer.from(currentContent).toString('base64');
+        const original = source.current?.snapshot.files.find(file => file.path === activeFile.path);
+        if (!original) throw new Error('저장된 파일을 다시 확인하세요.');
+        const expectedSha = original.sha256;
+        const b64Data = btoa(Array.from(new TextEncoder().encode(currentContent), b => String.fromCharCode(b)).join(''));
 
         const editResult = await saveWorkspaceEditView(projectId, runId, checkoutId, {
           expectedRevision: revision,
-          expectedSha256: serverSha256 || computeSha256(currentContent),
+          expectedSha256: serverSha256,
           changes: [
             {
               path: activeFile.path,
               expectedSha256: expectedSha,
               dataBase64: b64Data,
-              executable: false,
+              executable: original.executable,
             },
           ],
         });
 
-        const newEtag = computeSha256(currentContent);
+        const newEtag = editResult.snapshot.files.find(file => file.path === activeFile.path)?.sha256;
+        if (!newEtag || editResult.snapshot.workspaceId !== source.current?.snapshot.workspaceId) throw new Error('저장 결과가 일치하지 않습니다.');
+        source.current = editResult;
         setBaseContents((prev) => ({ ...prev, [activeFile.path]: currentContent }));
         setFiles((prev) =>
           prev.map((f) =>
-            f.path === activeFile.path ? { ...f, etag: newEtag, isDirty: false } : f
+            f.path === activeFile.path ? { ...f, etag: newEtag, isDirty: f.content !== currentContent } : f
           )
         );
         setRevision(editResult.revision);
@@ -263,7 +269,7 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
     setBaseContents((prev) => ({ ...prev, [activeFile.path]: currentContent }));
     setFiles((prev) =>
       prev.map((f) =>
-        f.path === activeFile.path ? { ...f, etag: newEtag, isDirty: false } : f
+        f.path === activeFile.path ? { ...f, etag: newEtag, isDirty: f.content !== currentContent } : f
       )
     );
     setSaveNotice({
@@ -282,7 +288,6 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       )
     );
     setShowConflictModal(false);
-    setSimulateConflictOnSave(false);
   };
 
   const handleAcceptRemote = () => {
@@ -298,7 +303,6 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       )
     );
     setShowConflictModal(false);
-    setSimulateConflictOnSave(false);
   };
 
   const handleMerge = () => {
@@ -314,7 +318,6 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       )
     );
     setShowConflictModal(false);
-    setSimulateConflictOnSave(false);
   };
 
   // Terminal Execution
@@ -341,13 +344,6 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
     setSessionState(sessionManager.getState());
   };
 
-  // Simulate CP Restart & Resume
-  const handleSimulateRestart = () => {
-    sessionManager.simulateCpRestart();
-    setSessionState(sessionManager.getState());
-    setResumeReport(null);
-  };
-
   const handleResumeSession = () => {
     const result = sessionManager.resumeSession(sessionState.reconnectToken, sessionState.lastSeq);
     setSessionState(sessionManager.getState());
@@ -357,6 +353,22 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       checkpointHash: result.checkpointHash,
       duplicateExecutions: sessionManager.getState().duplicateExecutions,
     });
+  };
+
+  const handleProposeGit = async (commit: string, alias: string) => {
+    if (!projectId || !runId || !checkoutId || revision < 0 || !serverSha256) {
+      throw new Error('서버 checkout의 project·Run·checkout·revision·SHA-256을 확인하지 못했습니다.');
+    }
+    if (files.some((file) => file.isDirty)) {
+      throw new Error('모든 변경을 서버 checkout에 저장한 뒤 Git 제안을 등록해 주세요.');
+    }
+    const operation = await proposeWorkspaceGit({
+      projectId, runId, checkoutId, alias, commit,
+      expectedRevision: revision, expectedSha256: serverSha256,
+    });
+    onProposed?.(operation);
+    setGitNotice(`Git 제안 ${operation.operationId}이 등록됐습니다. 두 사람의 승인 전에는 원격에 적용되지 않습니다.`);
+    setShowCommitModal(false);
   };
 
   const activeDiff = computeDiff(activeFile.path, baseContents[activeFile.path] || '', activeFile.content);
@@ -498,20 +510,11 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--color-text-muted)', cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={simulateConflictOnSave}
-              onChange={(e) => setSimulateConflictOnSave(e.target.checked)}
-            />
-            Simulate 412 Conflict on Save
-          </label>
-
           <Button
             size="sm"
             variant="secondary"
             onClick={handleSaveFile}
-            disabled={(!activeFile.isDirty && !simulateConflictOnSave) || isSaving}
+            disabled={!activeFile.path || !activeFile.isDirty || isSaving}
             title={
               projectId && runId && checkoutId
                 ? '커널 체크아웃 파일 저장 API(POST /v1/projects/.../files)로 전송합니다'
@@ -526,8 +529,8 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
               : 'Save File (Local Sandbox)'}
           </Button>
 
-          <Button size="sm" variant="primary" onClick={() => setShowCommitModal(true)}>
-            Git Commit ({files.filter((f) => f.isDirty).length})
+          <Button size="sm" variant="primary" disabled={!activeFile.path || isSaving} data-testid="git-propose" onClick={() => setShowCommitModal(true)}>
+            Git 게시 제안
           </Button>
         </div>
       </div>
@@ -548,6 +551,15 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
             EXPLORER
           </div>
           <div style={{ flex: 1, overflowY: 'auto', padding: '6px' }}>
+            {isLoadingFiles && <p role="status">실제 작업공간 파일을 불러오는 중입니다.</p>}
+            {fileLoadError && <p role="alert" data-testid="editor-file-load-error">{fileLoadError}</p>}
+            {!isLoadingFiles && !fileLoadError && files.length === 0 && (
+              <p role="status" data-testid="editor-no-files">
+                {projectId && runId && checkoutId
+                  ? '서버 체크아웃에 파일이 없습니다.'
+                  : '실제 Run과 checkout을 연결해야 작업공간 파일을 표시합니다. 예시 파일은 제공하지 않습니다.'}
+              </p>
+            )}
             {files.map((file) => (
               <div
                 key={file.path}
@@ -574,12 +586,12 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
 
           {/* Git Log Summary */}
           <div style={{ padding: '10px 14px', borderTop: '1px solid var(--color-border-subtle)', fontSize: '11px', color: 'var(--color-text-muted)' }}>
-            <div style={{ fontWeight: 600, marginBottom: '4px' }}>LATEST GIT COMMIT</div>
+            <div style={{ fontWeight: 600, marginBottom: '4px' }}>CHECKOUT</div>
             <div style={{ fontFamily: 'var(--font-mono, monospace)', color: 'var(--color-brand-hover)' }}>
-              {commits[0]?.commitId.slice(0, 7)}
+              {checkoutId}
             </div>
             <div style={{ color: 'var(--color-text-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {commits[0]?.message}
+              {serverSha256}
             </div>
           </div>
         </div>
@@ -835,11 +847,6 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
                 <Button size="sm" variant="secondary" onClick={() => handleResize(10, 2)}>
                   Resize PTY (+10x+2)
                 </Button>
-                {sessionState.status === 'connected' && (
-                  <Button size="sm" variant="secondary" onClick={handleSimulateRestart}>
-                    Simulate CP Restart
-                  </Button>
-                )}
                 {sessionState.status === 'disconnected' && (
                   <Button size="sm" variant="primary" onClick={handleResumeSession}>
                     Resume Session (AC-06)
@@ -918,6 +925,8 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
         </div>
       </div>
 
+      {gitNotice && <p role="status">{gitNotice}</p>}
+
       {/* Concurrency Conflict Modal (412 Precondition Failed) */}
       {showConflictModal && conflictDiff && (
         <ConflictResolutionModal
@@ -934,31 +943,8 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       {showCommitModal && (
         <GitCommitModal
           files={files}
-          parentCommit={commits[0] || null}
-          onCommit={async (newCommit) => {
-            setCommits([newCommit, ...commits]);
-            // Clear dirty flags for committed files
-            setFiles((prev) =>
-              prev.map((f) =>
-                newCommit.stagedFiles.includes(f.path) ? { ...f, isDirty: false } : f
-              )
-            );
-            if (projectId && projectId.trim()) {
-              try {
-                await apiClient(`/v1/projects/${projectId.trim()}/runs`, {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    objective: `Git Commit [${newCommit.commitId.slice(0, 7)}]: ${newCommit.message}`,
-                    stagedFiles: newCommit.stagedFiles,
-                    treeHash: newCommit.treeHash,
-                  }),
-                });
-              } catch (err) {
-                console.warn('Backend run trigger fallback on Git commit:', err);
-              }
-            }
-            setShowCommitModal(false);
-          }}
+          snapshotSha256={serverSha256}
+          onCommit={handleProposeGit}
           onCancel={() => setShowCommitModal(false)}
         />
       )}

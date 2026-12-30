@@ -64,8 +64,6 @@ CASES = [
 
 
 class ContractSession:
-    info = {}
-
     def begin_nested(self):
         return nullcontext()
 
@@ -228,7 +226,6 @@ def _client(monkeypatch, kind: str, service_result: dict) -> tuple[TestClient, s
         if service_result.get("_invalid_nested_contribution"):
             contribution_data = {**contribution_data, "unexpected": "must be rejected"}
         contribution = SimpleNamespace(
-            registered_by_user_id=principal.user_id,
             contribution_id=contribution_data["contributionId"],
             node_id=contribution_data["nodeId"],
             declared_path=contribution_data["declaredPath"],
@@ -243,7 +240,6 @@ def _client(monkeypatch, kind: str, service_result: dict) -> tuple[TestClient, s
         )
         monkeypatch.setattr(storage_routes, "_contribution_body", lambda _value: contribution_data)
         app.include_router(storage_routes.router)
-        monkeypatch.setattr(storage_routes, "record_event", lambda *_a, **_k: None)
         if kind == "contribution-registration":
             replay = service_result.get("_replay")
             if replay is None and "unexpected" in service_result:

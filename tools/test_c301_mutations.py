@@ -14,7 +14,7 @@ TEST = "tests/test_lan_leaf_rotation_standalone_runtime.py"
 MUTANTS = (
     (
         "M1-missing-worker-config",
-        '    "worker_config.py": "9c7f5cea76fba2a5ef7ee6634f59a4c0a64e4dbaa63436e2ee546ab4edeb600f",\n',
+        '    "worker_config.py": "bb2b750ac294a2558f0214f8822c02da2f015486767f361b385ccc58e3c18992",\n',
         "",
     ),
     (

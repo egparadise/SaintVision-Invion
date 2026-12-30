@@ -155,8 +155,6 @@ import {
   removePoolMember,
   getNodeDetail,
   getNodeResourceUsage,
-  postNodeHeartbeat,
-  triggerLivenessSweep,
   getDiscoveryCandidates,
   broadcastAnnouncement,
   admitDiscoveryCandidate,
@@ -285,8 +283,6 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   const [nodeResourceUsage, setNodeResourceUsage] = useState<ObservedNodeResourceUsage | null>(null);
   const [nodeResourceUsageState, setNodeResourceUsageState] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
   const [nodeResourceUsageError, setNodeResourceUsageError] = useState<string | null>(null);
-  const [heartbeatSeq, setHeartbeatSeq] = useState(1);
-  const [livenessMessage, setLivenessMessage] = useState<string | null>(null);
 
   // ---------------------------------------------------------------------------
   // 4. Discovery State (Truthful zero-mock initialization: empty array by default)
@@ -679,35 +675,6 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
     }
   };
 
-  const handleSendHeartbeat = async () => {
-    if (!selectedNodeId) return;
-    try {
-      const nextSeq = heartbeatSeq + 1;
-      const res = await postNodeHeartbeat(selectedNodeId, {
-        sequence: nextSeq,
-        observations: [
-          { capabilityId: 'cap_cpu', usedQuantity: 4, unit: 'cores' },
-          { capabilityId: 'cap_ram', usedQuantity: 16 * 1024 ** 3, unit: 'bytes' },
-        ],
-      });
-      setHeartbeatSeq(res.heartbeatSequence || nextSeq);
-      setLivenessMessage(`✔ 하트비트 시퀀스 #${res.heartbeatSequence || nextSeq} 반영 완료`);
-    } catch (err: any) {
-      const msg = err?.problem?.detail || err?.detail || err?.message || '하트비트 전송 실패';
-      setLivenessMessage(`❌ 하트비트 전송 실패: ${msg}`);
-    }
-  };
-
-  const handleLivenessSweep = async () => {
-    try {
-      const res = await triggerLivenessSweep();
-      setLivenessMessage(`✔ 라이브니스 스윕 완료 (만료 노드: ${res.markedLost}대, 타임아웃: ${res.timeoutSeconds}s)`);
-    } catch (err: any) {
-      const msg = err?.problem?.detail || err?.detail || err?.message || '라이브니스 스윕 실패';
-      setLivenessMessage(`❌ 라이브니스 스윕 실패: ${msg}`);
-    }
-  };
-
   const handleBroadcastAnnouncement = async () => {
     if (!tenantId || !tenantId.trim()) {
       setDiscoveryMessage('⚠️ [테넌트 격리 차단]: 인증된 세션 테넌트 식별자(tenantId)가 없어 안내 방송을 전송할 수 없습니다. (위조 테넌트 합성 및 후보 한도 소진 방지)');
@@ -837,23 +804,12 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
             {lastFetchedAt && <span> · 화면 확인: {lastFetchedAt.toLocaleTimeString('ko-KR')}</span>}
           </div>
 
-          <button
-            type="button"
-            data-testid="liveness-sweep-btn"
-            onClick={handleLivenessSweep}
-            style={{
-              padding: '6px 12px',
-              fontSize: '0.75rem',
-              fontWeight: 600,
-              borderRadius: '6px',
-              backgroundColor: 'var(--color-bg-subtle)',
-              color: 'var(--color-status-offline)',
-              border: '1px solid var(--color-status-offline)',
-              cursor: 'pointer',
-            }}
+          <span
+            data-testid="authenticated-heartbeat-readonly"
+            style={{ padding: '6px 12px', fontSize: '0.75rem', borderRadius: '6px', backgroundColor: 'var(--color-bg-subtle)', color: 'var(--color-status-online)', border: '1px solid var(--color-status-online)' }}
           >
-            ⚡ 라이브니스 스윕 실행
-          </button>
+            기기 상태는 인증서로 확인된 하트비트만 사용합니다. 화면에서 전송하거나 스윕하지 않습니다.
+          </span>
           <span
             style={{
               fontSize: '0.75rem',
@@ -1021,22 +977,6 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
           }}
         >
           {poolMessage}
-        </div>
-      )}
-      {livenessMessage && (activeTab === 'nodes' || activeTab === 'overview') && (
-        <div
-          role={livenessMessage.startsWith('❌') ? 'alert' : 'status'}
-          data-testid={livenessMessage.startsWith('❌') ? 'liveness-action-error' : 'liveness-action-success'}
-          style={{
-            padding: '8px 12px',
-            borderRadius: '6px',
-            backgroundColor: 'var(--color-bg-subtle)',
-            color: livenessMessage.startsWith('❌') ? 'var(--color-status-offline)' : 'var(--color-status-degraded)',
-            border: livenessMessage.startsWith('❌') ? '1px solid var(--color-status-offline)' : '1px solid var(--color-status-degraded)',
-            fontSize: '0.75rem',
-          }}
-        >
-          {livenessMessage}
         </div>
       )}
       {discoveryMessage && activeTab === 'discovery' && (
@@ -2486,14 +2426,12 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
             </div>
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', minWidth: 0, maxWidth: '100%' }}>
-              <button
-                type="button"
-                data-testid="send-heartbeat-btn"
-                onClick={handleSendHeartbeat}
-                style={{ padding: '6px 12px', fontSize: '0.75rem', backgroundColor: 'var(--color-bg-subtle)', color: 'var(--color-status-online)', border: '1px solid var(--color-status-online)', borderRadius: '6px', cursor: 'pointer', fontWeight: 600, minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere', wordBreak: 'break-word', textAlign: 'left' }}
-              >
-                💓 하트비트 시퀀스 전송 (POST /v1/nodes/{selectedNodeId}/heartbeats)
-              </button>
+              <div data-testid="selected-node-authenticated-heartbeat" style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
+                {(nodeDetail ? ('heartbeatAuthenticated' in nodeDetail.node && nodeDetail.node.heartbeatAuthenticated === true)
+                  : selectedNode?.heartbeatAuthenticated === true) ? '마지막 인증 하트비트' : '마지막 하트비트 (인증 미확인)'}: {nodeDetail?.node.lastHeartbeatAt || selectedNode?.heartbeatAt
+                  ? new Date((nodeDetail?.node.lastHeartbeatAt || selectedNode?.heartbeatAt)!).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })
+                  : '미관측'}
+              </div>
             </div>
           </div>
 

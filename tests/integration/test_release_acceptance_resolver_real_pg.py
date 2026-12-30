@@ -42,7 +42,7 @@ def test_0058_downgrade_forward_and_partition_column_propagation(
 
     with owner_engine.begin() as connection:
         assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-            "0088_account_only"
+            "0080_business_start_records"
         )
         columns = connection.execute(
             text(
@@ -61,10 +61,7 @@ def test_0058_downgrade_forward_and_partition_column_propagation(
 
 @pytest.fixture
 def resolved_rows(owner_engine, app_sessionmaker, clean_tables):
-    return seed_resolved_release(owner_engine, app_sessionmaker, uuid.uuid4())
-
-
-def seed_resolved_release(owner_engine, app_sessionmaker, tenant, at=NOW):
+    tenant = uuid.uuid4()
     other_tenant = uuid.uuid4()
     user = new_id("user")
     project = new_id("project")
@@ -77,7 +74,7 @@ def seed_resolved_release(owner_engine, app_sessionmaker, tenant, at=NOW):
         connection.execute(
             text(
                 "INSERT INTO tenants(tenant_id,slug,display_name,created_at,version) "
-                "VALUES(:t,:s,'Resolver',now(),1),(:o,:os,'Other',now(),1) ON CONFLICT(tenant_id) DO NOTHING"
+                "VALUES(:t,:s,'Resolver',now(),1),(:o,:os,'Other',now(),1)"
             ),
             {
                 "t": tenant,
@@ -167,12 +164,12 @@ def seed_resolved_release(owner_engine, app_sessionmaker, tenant, at=NOW):
                 input_schema="ReleaseAcceptanceMeasurement@1",
                 input_payload={"releaseId": release},
                 result="succeeded",
-                now=at,
+                now=NOW,
                 telemetry={"b": 2, "a": 1},
                 component_versions={"control-plane": "card-194"},
             )
             forged_evidence_id = new_id("evidence")
-            forged_at = at + dt.timedelta(microseconds=1)
+            forged_at = NOW + dt.timedelta(microseconds=1)
             forged_digest = "f" * 64
             session.execute(
                 text(
@@ -204,7 +201,7 @@ def seed_resolved_release(owner_engine, app_sessionmaker, tenant, at=NOW):
                 "SELECT envelope_sha256, public.evidence_envelope_digest_v1(e) "
                 "FROM evidence_envelopes e WHERE evidence_id=:e AND recorded_at=:at"
             ),
-            {"e": evidence_id, "at": at},
+            {"e": evidence_id, "at": NOW},
         ).one()
         assert digest[0] == digest[1]
         assert digest[0] != evidence_service.canonical_sha256({"releaseId": release})
@@ -221,8 +218,8 @@ def seed_resolved_release(owner_engine, app_sessionmaker, tenant, at=NOW):
                 tenant_id=tenant,
                 release_id=release,
                 evidence_id=evidence_id,
-                observed_at=at,
-                now=at,
+                observed_at=NOW,
+                now=NOW,
             )
     return {
         "tenant": tenant,

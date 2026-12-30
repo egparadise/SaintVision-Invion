@@ -5,6 +5,8 @@
  */
 
 const SENSITIVE_PATTERNS = [
+  /\bauthorization\s*:\s*token\s+[A-Za-z0-9._~+\/=-]+/gi,
+  /\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9._~+\/=-]{16,}/gi,
   /Bearer\s+[A-Za-z0-9._~+\/=-]+/gi,
   /(?:password|secret|token|apiKey|api_key|access_key)[\s:=]+["']?([^\s"']+)["']?/gi,
   /X-Amz-Signature=[0-9a-fA-F]+/gi,
@@ -20,7 +22,7 @@ export function redactSensitiveText(text: string): string {
       if (/^bearer\s/i.test(match)) {
         return 'Bearer ***REDACTED***';
       }
-      return match.slice(0, Math.min(10, match.length)) + '...***REDACTED***';
+      return '***REDACTED***';
     });
   }
 

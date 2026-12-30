@@ -43,6 +43,13 @@ def test_approved_publication(workspace_http, tmp_path, monkeypatch, business_lo
             assert file["path"] == "src/main.py" and not file["executable"]
             assert base64.b64decode(file["dataBase64"], validate=True) == (
                 b"print('checkpoint')\n" if not attempt_no else b"print('synthetic')\n")
+            if attempt_no:
+                from live_workspace_browser import publish_in_browser
+                commit = publish_in_browser(a,seed,provider)
+                assert re.fullmatch("[0-9a-f]{40}",commit) and commit != seed
+                Path(os.environ["INV_SYNTHETIC_OUT"]).write_text(commit,encoding="ascii")
+                assert provider.head() == commit
+                return
             proposal = http.post(checkout+"/git", headers=a.headers(key=f"proposal-{attempt_no}"),
                                  json=dict(alias="sample", mode="push", commit=seed,
                                            expectedRevision=view["revision"], expectedSha256=view["sha256"]))
@@ -61,12 +68,3 @@ def test_approved_publication(workspace_http, tmp_path, monkeypatch, business_lo
                 assert http.post(url+"/apply", headers=a.headers(), json={}).status_code == 409
                 assert provider.head() == seed
                 continue
-            result = http.post(url+"/apply", headers=a.headers(), json={})
-            assert result.status_code == 200
-            if result.json()["phase"] == "dispatched":
-                result = http.post(url+"/reconcile", headers=a.headers(), json={})
-            assert result.json()["phase"] == "completed"
-            commit = result.json()["result"]["commit"]
-            assert re.fullmatch("[0-9a-f]{40}",commit) and commit != seed
-            Path(os.environ["INV_SYNTHETIC_OUT"]).write_text(commit, encoding="ascii")
-            assert provider.head() == commit

@@ -5,11 +5,11 @@ on:
 permissions:
   contents: read
 jobs:
-  publication:
+  recover:
     permissions:
-      contents: write
+      contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:16
@@ -47,6 +47,87 @@ jobs:
           echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-node-test:$GITHUB_SHA")" >> "$GITHUB_ENV"
           echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node" >> "$GITHUB_ENV"
           echo "INV_RUN_NODE_TESTS=1" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Compile the production browser entry
+        working-directory: apps/web
+        run: |
+          npm ci
+          node scripts/node-certificate-validator.mjs --write
+          node scripts/compile-schema-validators.mjs --write
+          npx --no-install vite build --config tests/browser/workspace.config.ts
+      - run: |
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+      - name: Build pinned Python workload image for kernel integration
+        run: |
+          docker pull python:3.12-slim
+          python_base=$(docker image inspect --format '{{index .RepoDigests 0}}' python:3.12-slim)
+          docker build --pull=false --build-arg "PYTHON_IMAGE=$python_base" -f deploy/testing/Dockerfile.python-node -t "inv-python-node:$GITHUB_SHA" .work/node-image
+          echo "INV_PYTHON_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-python-node:$GITHUB_SHA")" >> "$GITHUB_ENV"
+      - name: Two distinct checkpoint recoveries
+        env:
+          INV_LIVE_WORKSPACE_BROWSER: '1'
+        run: |
+          python -m pytest -s -q --tb=short --junitxml=dist/resume.xml tests/integration/test_live_workspace_browser.py
+          python -c "import xml.etree.ElementTree as E; t=E.parse('dist/resume.xml').find('testsuite'); assert t.get('tests')=='1' and t.get('skipped')=='0'"
+  publication:
+    needs: recover
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: inv_test_only
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 4s --health-retries 10
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:inv_test_only@127.0.0.1:5432/postgres
+      PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+          cache: false
+      - run: python -m pip install -r requirements-test.txt
+      - run: mkdir -p dist
+      - name: Build Node and isolated synthetic workload image
+        working-directory: services/node-agent
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.work/node-image"
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/dist/inv-node" ./cmd/inv-node
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/dist/inv-discover" ./cmd/inv-discover
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/.work/node-image/probe" ./tests/probe
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/.work/node-image/inv-supervisor" ./cmd/inv-supervisor
+          cp tests/probe/Dockerfile "$GITHUB_WORKSPACE/.work/node-image/Dockerfile"
+          python "$GITHUB_WORKSPACE/tools/prepare_git_probe.py" "$GITHUB_WORKSPACE/.work/node-image"
+          docker build --network=none --pull=false -t "inv-node-test:$GITHUB_SHA" "$GITHUB_WORKSPACE/.work/node-image"
+          echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-node-test:$GITHUB_SHA")" >> "$GITHUB_ENV"
+          echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node" >> "$GITHUB_ENV"
+          echo "INV_RUN_NODE_TESTS=1" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Compile the production browser entry
+        working-directory: apps/web
+        run: |
+          npm ci
+          node scripts/node-certificate-validator.mjs --write
+          node scripts/compile-schema-validators.mjs --write
+          npx --no-install vite build --config tests/browser/workspace.config.ts
+      - run: |
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
       - name: Publish only on this run's disposable branch
         env:
           RUN_TOKEN: ${{ github.token }}

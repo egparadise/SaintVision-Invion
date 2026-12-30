@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import {
   computeSha256,
   computeDiff,
-  createGitCommit,
 } from '../src/features/editor/diffEngine';
 import { SessionRecoveryManager } from '../src/features/editor/sessionRecovery';
 
@@ -44,46 +43,6 @@ describe('S06-FE: Development Workspace, Monaco Diff & Session Recovery (AC-06)'
       expect(diff.deletionsCount).toBe(0);
       expect(diff.lines.every((l) => l.type === 'unchanged')).toBe(true);
       expect(diff.originalEtag).toBe(diff.modifiedEtag);
-    });
-  });
-
-  describe('Git Commit Creation & Chaining (AC-06)', () => {
-    it('generates 40-char SHA commit records and chains parents correctly', () => {
-      const files = {
-        'src/main.ts': 'console.log("hello")',
-        'contracts/spec.json': '{"version": "1.0.0"}',
-      };
-
-      // Root commit
-      const rootCommit = createGitCommit({
-        author: 'Alice <alice@saintvision.internal>',
-        message: 'chore: initial commit',
-        parentCommitId: null,
-        stagedFiles: ['src/main.ts', 'contracts/spec.json'],
-        fileContents: files,
-      });
-
-      expect(rootCommit.commitId).toMatch(/^[0-9a-f]{40}$/);
-      expect(rootCommit.parentCommitId).toBeNull();
-      expect(rootCommit.treeHash).toMatch(/^[0-9a-f]{40}$/);
-
-      // Child commit
-      const updatedFiles = {
-        ...files,
-        'src/main.ts': 'console.log("hello world v2")',
-      };
-
-      const childCommit = createGitCommit({
-        author: 'Bob <bob@saintvision.internal>',
-        message: 'feat: update greeting',
-        parentCommitId: rootCommit.commitId,
-        stagedFiles: ['src/main.ts'],
-        fileContents: updatedFiles,
-      });
-
-      expect(childCommit.commitId).toMatch(/^[0-9a-f]{40}$/);
-      expect(childCommit.parentCommitId).toBe(rootCommit.commitId);
-      expect(childCommit.treeHash).not.toBe(rootCommit.treeHash);
     });
   });
 

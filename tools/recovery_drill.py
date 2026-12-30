@@ -13,11 +13,8 @@ resumption. The report explicitly retains those limitations.
 Use only a trusted archive and an isolated rehearsal cluster with pre-provisioned
 roles: restoring a dump executes SQL with the restoring administrator's rights.
 Prefer INV_RECOVERY_SOURCE_DSN / INV_RECOVERY_ADMIN_DSN over command-line secrets.
-The tool creates a unique inv_drill_* database and cleans up only that database and,
-with the transition profile, the per-database roles this run created for it, whether the
-rehearsal passed or failed. Per-database roles left by anything else are listed in
-leftoverRoles and never removed. --keep preserves the database and its roles for
-inspection. No scheduling gate or Node state is changed.
+The tool creates a unique inv_drill_* database and cleans up only that database.
+--keep preserves it for inspection. No scheduling gate or Node state is changed.
 
 Usage: python tools/recovery_drill.py --json [--docker CONTAINER]
 Exit 0: database rehearsal passed; 1: rejected; 2: observation unavailable.
@@ -924,11 +921,6 @@ def rehearse(args) -> dict[str, Any]:
             pg, args, report, backup_bytes, backup_taken_at, source_fencing, target_db
         )
 
-    declared, operator = _declared_profile(args)
-    if declared == "transition":
-        # Includes the backup reader's rights: an incomplete reader is found before the
-        # dump is taken, not when somebody needs to restore it.
-        _require_source_profile(args.source, declared, operator)
     dump_dsn = args.container_dsn or args.source
     # Conservative lower bound for this dump's snapshot, never dump completion.
     backup_taken_at = dt.datetime.now(dt.timezone.utc)
@@ -953,18 +945,6 @@ def rehearse(args) -> dict[str, Any]:
     )
 
 
-def _declared_profile(args):
-    return (
-        getattr(args, "definer_profile", None) or os.environ.get("INV_DEFINER_PROFILE") or "base",
-        getattr(args, "transition_operator", None) or os.environ.get("INV_TRANSITION_OPERATOR"),
-    )
-
-
-def _require_source_profile(dsn, declared, operator):
-    if _definer_verdict(dsn, declared, operator).get("status") != "matches_reviewed_policy":
-        raise ValueError("source transition profile differs")
-
-
 def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_fencing, target_db):
     """Restore into a database this tool created, then check what came back.
 
@@ -977,34 +957,11 @@ def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_
     restore_started = time.monotonic()
     recovery_started_at = dt.datetime.now(dt.timezone.utc)
     report["recoveryStartedAt"] = recovery_started_at.isoformat()
-    declared, operator = _declared_profile(args)
-    created_roles, target_oid, running = {}, None, None
     with _conn(args.admin) as conn:
-        statement = "CREATE DATABASE {} CONNECTION LIMIT 0" if declared == "transition" else "CREATE DATABASE {}"
-        conn.execute(sql.SQL(statement).format(sql.Identifier(target_db)))
-        if declared == "transition":
-            target_oid = conn.execute(
-                "SELECT oid FROM pg_catalog.pg_database WHERE datname=%s", (target_db,)
-            ).fetchone()[0]
-            from node_restore_rebind import mark_rehearsal
-
-            # Ends with this process, so a killed rehearsal can be told from a running one.
-            running = _conn(args.admin)
-            mark_rehearsal(running, target_oid, target_db, kept=args.keep)
+        conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(target_db)))
 
     target_dsn = make_conninfo(args.admin, dbname=target_db)
     try:
-        if declared == "transition":
-            from node_restore_rebind import prepare_archive_roles
-            _require_source_profile(args.source, declared, operator)
-            with _conn(args.source) as source:
-                source_oid = source.execute(
-                    "SELECT oid FROM pg_database WHERE datname=current_database()").fetchone()[0]
-            with _conn(target_dsn) as target:
-                # A rehearsal removes only its own roles, so it never replaces placeholders
-                # that an earlier restore left behind.
-                prepare_archive_roles(
-                    target, source_oid, reuse_abandoned=False, created=created_roles, kept=args.keep)
         # RTO is measured from the moment the restore begins to the moment the
         # restored database is verified — not to the moment pg_restore returns,
         # which is before anybody knows whether it worked.
@@ -1078,26 +1035,15 @@ def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_
 
         # The restored definitions of every SECURITY DEFINER function, which
         # bypass RLS and are therefore part of the boundary being restored.
-        rebind_ok = declared != "transition"
-        if declared == "transition" and restored.returncode == 0 and privileges_match and not authorisation_moved and not (missing or unreadable or differing):
-            from node_restore_rebind import rebind
-            import psycopg
-            try:
-                with _conn(target_dsn) as conn:
-                    rebind(conn, operator, created=created_roles, kept=args.keep)
-                rebind_ok = True
-            except (ValueError, psycopg.Error) as exc:
-                report["transitionRebindError"] = type(exc).__name__
-        if declared == "transition":
-            report["transitionRebound"] = rebind_ok
-        definer = _definer_verdict(target_dsn, declared, operator)
+        definer = _definer_verdict(target_dsn, getattr(args, "definer_profile", None),
+                                   getattr(args, "transition_operator", None))
         report["definerFunctions"] = definer
         report["definerFunctionsSafe"] = definer.get("status") == "matches_reviewed_policy"
 
         # Restored is not the same claim as back in service.
         resumption = (
             _service_resumption(target_dsn, args.app_role, args.kernel_role)
-            if restored.returncode == 0 and rebind_ok and report["definerFunctionsSafe"]
+            if restored.returncode == 0 and report["definerFunctionsSafe"]
             else {"resumed": False, "error": "restore_or_definer_verification_failed"}
         )
         report["serviceResumption"] = resumption
@@ -1141,21 +1087,8 @@ def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_
                 conn.execute(
                     sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(target_db))
                 )
-                if target_oid is not None:
-                    from node_restore_rebind import (
-                        drop_rehearsal_roles, leftover_roles, list_rehearsals)
-
-                    removed, problems = drop_rehearsal_roles(conn, target_oid, created_roles)
-                    report["rehearsalRolesRemoved"] = removed
-                    # Roles that cannot be proven to be this run's own stay, and the run fails.
-                    report["rehearsalCleanupProblems"] = problems
-                    report["leftoverRoles"] = leftover_roles(conn)
-                    report["abandonedRehearsals"] = [
-                        row for row in list_rehearsals(conn, kept=False) if row["targetOid"] != target_oid]
         else:
             report["keptDatabase"] = target_db
-        if running is not None:
-            running.close()
 
 
 def _recovery_point_age(backup_time, recovery_time) -> float | None:
@@ -1322,7 +1255,6 @@ def _passed(report: dict[str, Any]) -> bool:
         and type(report.get("restoreExitCode")) is int
         and report.get("integrityVerified") is True
         and report.get("fencingVerified") is True
-        and not report.get("rehearsalCleanupProblems")
         and all(type(v) in (int, float) and math.isfinite(v) and v >= 0 for v in values)
     )
 
@@ -1479,13 +1411,6 @@ def main() -> int:
         f" vs {report['sourcePrivileges']['tableGrantCount']}/"
         f"{report['sourcePrivileges']['columnGrantCount']} at source)"
     )
-    for problem in report.get("rehearsalCleanupProblems", ()):
-        print(f"cleanup       REFUSED: {problem}")
-    for role in report.get("leftoverRoles", ()):
-        bypass = ", bypasses RLS" if role["bypassRLS"] else ""
-        print(f"leftover role {role['role']}{bypass} (not removed; its database no longer exists)")
-    for row in report.get("abandonedRehearsals", ()):
-        print(f"killed drill  target {row['targetOid']} (not removed; see reclaim-rehearsal)")
     for table in report["tablesWithDifferentCounts"]:
         print(f"                count differs: {table}")
     for table in report["tablesWithDifferentContent"]:
