@@ -27,9 +27,10 @@ from rehearse_lan_upgrade import read_snapshot, read_backup_file, digest_db, ass
 from saintvision.storage.readroot import ReadRoot
 from recovery_drill import Postgres, _definer_verdict
 from migration_graph import chain
+from restore_roles import UnknownRoles, inspect_schema, policy, prepare
 
 ROOT = Path(__file__).resolve().parents[1]
-BOOTSTRAP_ROLES = ('inv_app', 'inv_kernel', 'inv_lan_runtime')
+
 
 
 class RehearsalFailure(Exception):
@@ -123,11 +124,11 @@ def rehearse(directory, expected_hash, image):
                   pythonVersion=sys.version.split()[0],
                   scope='independent-disposable-cluster-retained-backup-restore',
                   archiveSha256=expected_hash, archiveBytes=len(archive),
-                  postgresImage=resolved_image, bootstrapRoles=list(BOOTSTRAP_ROLES),
+                  postgresImage=resolved_image, bootstrapRoles=[],
                   operationalAcceptanceAssessed=False, sourceDatabaseContacted=False,
                   originalCredentialsReused=False, offDeviceBackup=False, pointInTimeRecovery=False)
     inputs = [Path(__file__).resolve(), *[ROOT / 'tools' / path for path in (
-        'rehearse_lan_upgrade.py', 'migration_graph.py', 'recovery_drill.py',
+        'rehearse_lan_upgrade.py', 'restore_roles.py', 'migration_graph.py', 'recovery_drill.py',
         'check_definer_functions.py', 'definer-policy.json',
         'check_transition_definer_profile.py', 'definer-policy-transition.json')],
         *sorted((ROOT / 'migrations').rglob('*.py')),
@@ -156,10 +157,18 @@ def rehearse(directory, expected_hash, image):
                 time.sleep(.1)
         else:
             raise RuntimeError('Owned restore database unavailable')
+        stage = 'inspect-archive-roles'
+        client = Postgres(name)
+        required, original_security = inspect_schema(client, archive)
+        try:
+            roles = policy(manifest['sourceHeads'], required)
+        except UnknownRoles as error:
+            report['unknownRoles'] = error.names
+            raise
+        report['bootstrapRoles'] = list(roles)
         stage = 'bootstrap-no-login-roles'
         with psycopg.connect(owner) as conn:
-            for role in BOOTSTRAP_ROLES:
-                conn.execute(sql.SQL('CREATE ROLE {} NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION').format(sql.Identifier(role)))
+            prepare(conn, roles)
             conn.execute(sql.SQL('CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION').format(sql.Identifier(login), sql.Literal(login_password)))
             conn.execute(sql.SQL('GRANT inv_kernel TO {}').format(sql.Identifier(login)))
             # As migration 0079 did on the source: pg_dump does not carry this revocation.
@@ -171,6 +180,14 @@ def rehearse(directory, expected_hash, image):
             # Role names are not inferred from arbitrary SQL or credentials.
             # Unknown source-role dependencies require explicit reconciliation.
             raise RuntimeError('Independent archive restore failed; reconcile declared role dependencies')
+        stage = 'compare-restored-security'
+        with psycopg.connect(owner) as conn:
+            if conn.execute('SELECT version_num FROM public.alembic_version').fetchall() != [(manifest['sourceHeads'][0],)]:
+                raise ValueError('Restored revision differs from the manifest')
+        schema = client.run('pg_dump', ['--dbname', inside, '--schema-only', '--format=custom'])
+        if schema.returncode or inspect_schema(client, schema.stdout) != (required, original_security):
+            raise ValueError('Restored ownership, ACL, RLS or definer definitions differ')
+        report['securitySchemaMatched'] = True
         stage = 'compare-restored-inventory'
         columns, before = digest_db(owner)
         if columns != manifest['columns'] or before != manifest['sourceInventory']:
@@ -199,7 +216,7 @@ def rehearse(directory, expected_hash, image):
         assert_preserved(before, projection, upgraded=True)
         with psycopg.connect(owner) as conn:
             heads = [row[0] for row in conn.execute('SELECT version_num FROM public.alembic_version')]
-            unsafe = conn.execute('SELECT count(*) FROM pg_roles WHERE rolname=ANY(%s) AND (rolcanlogin OR rolsuper OR rolbypassrls OR rolcreatedb OR rolcreaterole OR rolreplication)', (list(BOOTSTRAP_ROLES),)).fetchone()[0]
+            unsafe = conn.execute('SELECT count(*) FROM pg_roles WHERE rolname=ANY(%s) AND (rolcanlogin OR rolsuper OR rolbypassrls OR rolcreatedb OR rolcreaterole OR rolreplication)', (list(roles),)).fetchone()[0]
         if heads != [chain()[-1].revision] or unsafe:
             raise ValueError('Restored schema or permission groups differ')
         stage = 'privileged-function-and-runtime-verification'
@@ -248,9 +265,13 @@ def main():
         with args.output.open('x', encoding='utf-8') as stream:
             json.dump(error.report, stream, indent=2)
             stream.write('\n')
+        if error.report.get('unknownRoles'):
+            print('Unlisted archive roles: ' + json.dumps(error.report['unknownRoles']), file=sys.stderr)
         print('Independent restore failed; sanitized stage and cleanup evidence recorded.', file=sys.stderr)
         return 2
     except Exception:
+        if error.report.get('unknownRoles'):
+            print('Unlisted archive roles: ' + json.dumps(error.report['unknownRoles']), file=sys.stderr)
         print('Independent restore failed; operating database was not contacted.', file=sys.stderr)
         return 2
     with args.output.open('x', encoding='utf-8') as stream:
