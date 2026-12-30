@@ -328,13 +328,6 @@ def test_dataset_and_stored_commitment_in_browser(studio_business, tmp_path):  #
          workload, tenant, project, sha256(b"{}").hexdigest(), user)
     rows(a, """INSERT INTO public.runs(run_id,tenant_id,workload_id,workspace_id,requested_by_user_id,created_at)
                VALUES(%s,%s,%s,%s,%s,now())""", run, tenant, workload, workspace, user)
-    # 0086 requires a completed source run. Only the lineage is fixture data.
-    engine = create_engine("postgresql+psycopg://", creator=lambda: psycopg.connect(a.e.owner))
-    try:
-        with engine.begin() as connection:
-            seed_execution(connection, tenant, project, run)
-    finally:
-        engine.dispose()
     rows(a, """INSERT INTO public.models(model_id,tenant_id,project_id,name,created_at)
                VALUES(%s,%s,%s,'sample',now())""", model, tenant, project)
     rows(a, """INSERT INTO public.model_versions(model_version_id,tenant_id,model_id,version,stage,content_sha256,
@@ -357,10 +350,12 @@ def test_dataset_and_stored_commitment_in_browser(studio_business, tmp_path):  #
         page = open_files("requester")
         page.get_by_test_id("user-file-input").set_input_files(path)
         expect(page.get_by_test_id("user-upload")).to_have_attribute("data-phase", "ready", timeout=60000)
-        obj, ver = rows(a, "SELECT object_id,version_id FROM inv.user_uploads WHERE tenant_id=%s", tenant)[0]
-        uri = f"inv://files/{obj}/{ver}"
+        listed = page.get_by_test_id("user-files-list")
+        expect(listed).to_contain_text(path.name)
+        uri = re.search(r"inv://files/[0-9a-f-]{36}/[0-9a-f-]{36}", listed.inner_text())[0]
         field = panel(page)
         expect(field("btn-commit-stored-model")).to_be_disabled()
+        expect(field("btn-measure-stored-model")).to_be_disabled()
         field("input-dataset-name").fill("training")
         dataset = submit(page, "btn-create-dataset", "/datasets", 201)
         expect(field("created-dataset-id")).to_have_text(dataset["datasetId"])
@@ -375,6 +370,13 @@ def test_dataset_and_stored_commitment_in_browser(studio_business, tmp_path):  #
         expect(field("dataset-version-result")).to_have_count(0)
         page.close()
 
+        # 0086 requires a completed source run. Only the lineage is fixture data.
+        engine = create_engine("postgresql+psycopg://", creator=lambda: psycopg.connect(a.e.owner))
+        try:
+            with engine.begin() as connection:
+                seed_execution(connection, UUID(str(tenant)), project, run)
+        finally:
+            engine.dispose()
         page = open_files("alice")
         field = panel(page)
         expect(field("btn-create-dataset")).to_be_disabled()
@@ -384,11 +386,10 @@ def test_dataset_and_stored_commitment_in_browser(studio_business, tmp_path):  #
         button, suffix = "btn-commit-stored-model", "/storage-commitment"
         submit(page, button, suffix, 409)
         expect(field("storage-commitment-error")).to_contain_text("측정 기록이 없거나")
-        root = page.url.split("/studio")[0] + f"/v1/projects/{project}/models/{model}/versions/1.0.0"
-        measured = page.request.post(root + "/storage-measurement", headers=a.headers("alice", "measure"),
-                                     data={"fileUri": uri})
-        assert measured.status == 201
-        mid = str(UUID(measured.json()["measurementId"]))
+        field("input-measurement-uri").fill(uri)
+        measured = submit(page, "btn-measure-stored-model", "/storage-measurement", 201)
+        mid = str(UUID(measured["measurementId"]))
+        expect(field("stored-measurement-id")).to_have_text(mid)
         keys = []
 
         def lose_once(route):
