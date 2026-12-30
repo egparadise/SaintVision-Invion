@@ -443,7 +443,11 @@ def create_app(
 
     @api.get("/v1/operations/configuration-readiness")
     def configuration_readiness(identity=Depends(authenticated)):
-        """Name unresolved operator inputs without exposing their values."""
+        """Name unresolved operator inputs without exposing their values.
+
+        ``ready`` means each input is present and well formed. No connection to the
+        object store or to a Node is made, so it does not mean that either works.
+        """
         from .containment import operator
 
         with database.transaction(identity.principal.tenant_id) as conn:
@@ -456,6 +460,16 @@ def create_app(
             "unresolvedSettings": unresolved,
         }
         validate_contract("ConfigurationReadinessView", response)
+        return response
+
+    @api.get("/v1/operations/execution-queue")
+    def execution_queue(identity=Depends(authenticated)):
+        """Waiting work of this tenant; it does not say that a worker is alive."""
+        from .execution_queue import observe
+
+        with database.transaction(identity.principal.tenant_id) as conn:
+            response = observe(conn, identity.principal)
+        validate_contract("ExecutionQueueView", response)
         return response
 
     @api.get("/v1/projects")

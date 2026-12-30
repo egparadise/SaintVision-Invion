@@ -696,6 +696,14 @@ export interface ConfigurationReadinessView {
   unresolvedSettings: Array<"INV_NODE_MTLS_CA_BUNDLE" | "INV_OBJECT_STORE_BUCKET" | "INV_OBJECT_STORE_CREDENTIAL_FILE" | "INV_OBJECT_STORE_ENDPOINT">;
 }
 
+export interface ExecutionQueueView {
+  observedAt: Timestamp;
+  assessment: "no_basis" | "work_waiting";
+  waitingCount: number;
+  oldestWaitingSeconds: (number | null);
+  lastProcessedAt: (Timestamp | null);
+}
+
 export interface NodeResourceSnapshot {
   nonce: string;
   tenantId: TenantId;

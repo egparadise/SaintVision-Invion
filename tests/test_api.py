@@ -797,3 +797,17 @@ def test_readiness_reports_partition_lead(client):
     assert body["status"] == "ok"
     assert {p["table"] for p in body["partitions"]} == set(PARTITIONED_TABLES)
     assert all(p["monthsAhead"] >= 1 for p in body["partitions"])
+
+
+def test_readiness_is_not_a_success_when_partitions_run_out(client, monkeypatch):
+    from saintvision.api import app as app_module
+    from saintvision.db.partitions import PartitionExhausted
+
+    def exhausted(*_, **__):
+        raise PartitionExhausted("partition lead below minimum 1 month(s): audit_events=0mo")
+
+    monkeypatch.setattr(app_module, "assert_partitions_available", exhausted)
+    response = client.get("/v1/readiness")
+    assert response.status_code == 503
+    assert response.json() == {
+        "status": "degraded", "reason": "partition lead below minimum 1 month(s): audit_events=0mo"}

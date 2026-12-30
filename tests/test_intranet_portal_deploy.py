@@ -1537,6 +1537,39 @@ exit 0
     shutil.rmtree(temp_dir, ignore_errors=True)
 
 
+@pytest.mark.parametrize(
+    ("answer", "exit_code", "reachable"),
+    [("200", 0, True), ("302", 0, False), ("502", 0, False), ("000", 7, False)],
+)
+def test_behavioral_launch_says_whether_the_control_plane_answered(
+    tmp_path, answer, exit_code, reachable
+):
+    """Nginx answers /healthz by itself, so the success text must not imply a Control Plane."""
+    bin_dir, calls_log = tmp_path / "bin", tmp_path / "calls.log"
+    bin_dir.mkdir()
+    stub = f"""#!/usr/bin/env bash
+echo "docker $*" >> "{to_posix_path(calls_log)}"
+case "$*" in
+    *gateway-healthz*) printf '%s' {answer}; exit {exit_code} ;;
+    *RestartCount*) echo 0 ;;
+    *ai.saintvision.service*) echo portal ;;
+    *ai.saintvision.workload*) echo intranet-portal ;;
+    *ai.saintvision.node*) echo node2 ;;
+    *ai.saintvision.instance*) echo main ;;
+    inspect*) echo true ;;
+esac
+exit 0
+"""
+    (bin_dir / "docker").write_text(stub, encoding="utf-8", newline="\n")
+    os.chmod(bin_dir / "docker", 0o755)
+    res, calls = _run_swap_rollback_harness(bin_dir, calls_log, get_git_bash(), tmp_path)
+    assert res.returncode == 0, res.stderr
+    assert "gateway-healthz" in calls
+    (line,) = [row for row in res.stdout.splitlines() if "Control Plane:" in row]
+    assert ("NOT CONFIRMED" in line) is not reachable
+    assert ("answers through the portal" in line) is reachable
+
+
 def test_behavioral_fake_docker_swap_index_probe_failure_triggers_rollback():
     """(Mutation R4) Verify that when /index.html HTTPS probe fails in production (/healthz passing), rollback is triggered and backup restored."""
     bash_path = get_git_bash()

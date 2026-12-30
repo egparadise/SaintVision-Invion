@@ -144,6 +144,7 @@ def test_operational_configuration_readiness_route_is_registered_separately_from
     ).read_text("utf-8")
     routes = served_routes(source)
     assert "/v1/operations/configuration-readiness" in routes
+    assert "/v1/operations/execution-queue" in routes
     assert "/readyz" in routes  # operational input observation does not replace process readiness
 
 

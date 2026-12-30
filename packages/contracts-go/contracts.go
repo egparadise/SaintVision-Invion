@@ -698,6 +698,14 @@ type ConfigurationReadinessView struct {
     UnresolvedSettings []string `json:"unresolvedSettings"`
 }
 
+type ExecutionQueueView struct {
+    ObservedAt Timestamp `json:"observedAt"`
+    Assessment string `json:"assessment"`
+    WaitingCount int64 `json:"waitingCount"`
+    OldestWaitingSeconds *int64 `json:"oldestWaitingSeconds"`
+    LastProcessedAt *Timestamp `json:"lastProcessedAt"`
+}
+
 type NodeResourceSnapshot struct {
     Nonce string `json:"nonce"`
     TenantId TenantId `json:"tenantId"`

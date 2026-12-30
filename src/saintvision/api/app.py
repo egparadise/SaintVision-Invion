@@ -180,8 +180,13 @@ def create_app(
             "unresolvedSettings": unresolved_s01_settings(),
         }
 
-    @app.get("/v1/readiness")
-    def readiness() -> dict[str, Any]:
+    @app.get("/v1/readiness", response_model=None)
+    def readiness() -> dict[str, Any] | JSONResponse:
+        """Whether each partitioned table has its monthly partitions, by name, without a gap.
+
+        Counted from this month for ``partition_minimum_months``; nothing else is checked.
+        Degraded answers 503, so a probe that reads only the status sees it.
+        """
         with engine.connect() as connection:
             try:
                 statuses = assert_partitions_available(
@@ -190,7 +195,7 @@ def create_app(
                     minimum_months=settings.partition_minimum_months,
                 )
             except PartitionExhausted as exc:
-                return {"status": "degraded", "reason": str(exc)}
+                return JSONResponse({"status": "degraded", "reason": str(exc)}, status_code=503)
         return {
             "status": "ok",
             "partitions": [{"table": s.table, "monthsAhead": s.months_ahead} for s in statuses],

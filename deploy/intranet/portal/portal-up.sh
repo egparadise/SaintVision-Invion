@@ -718,6 +718,18 @@ swap_and_launch_production() {
     # Disarm swap rollback trap upon successful production launch and verification
     trap - INT TERM
 
+    # /healthz above is a fixed answer from Nginx and says nothing about the Control Plane.
+    # Report what the portal reaches; the portal may be started first, so this does not fail it.
+    local control_plane="NOT CONFIRMED (no 200 answer through the portal)" gateway_status
+    gateway_status="$(docker exec "$CONTAINER_NAME" curl -sS --max-time 10 \
+            -o /dev/null -w '%{http_code}' \
+            --cacert /etc/nginx/certs/ca-bundle.crt \
+            --resolve portal.sv.lan:443:127.0.0.1 \
+            https://portal.sv.lan/gateway-healthz 2>/dev/null)" || gateway_status=""
+    if [[ "$gateway_status" == "200" ]]; then
+        control_plane="answers through the portal (its database and worker are not checked here)"
+    fi
+
     # Only remove preserved backup container after all production probes succeed! (R4-M1)
     if [[ -n "$backup_name" ]] && docker inspect "$backup_name" >/dev/null 2>&1; then
         echo "Removing preserved backup container '$backup_name' after verified deployment..."
@@ -731,6 +743,7 @@ swap_and_launch_production() {
     echo "  HTTP Port:    $HTTP_PORT -> 80 (HTTPS redirect)"
     echo "  HTTPS Port:   $HTTPS_PORT -> 443"
     echo "  Upstream:     ${UPSTREAM_CP_HOST}"
+    echo "  Control Plane: $control_plane"
     echo "  RestartCount: $restart_count_after (clean start)"
     return 0
 }
