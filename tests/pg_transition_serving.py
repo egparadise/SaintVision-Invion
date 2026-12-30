@@ -224,7 +224,7 @@ def test_serving_transition(tmp_path,monkeypatch,request):
         # external assertions use the disposable service administrator.
         with psycopg.connect(dsn,autocommit=True) as conn:
             conn.execute("GRANT USAGE ON SCHEMA inv TO transition_owner")
-            conn.execute("GRANT pg_read_all_stats TO transition_owner")
+            conn.execute("GRANT pg_read_all_stats TO transition_owner WITH INHERIT TRUE, SET FALSE")
             for table, columns in {
                 "resources": "tenant_id,resource_id,node_id",
                 "resource_leases": "tenant_id,resource_id,released_at",
@@ -235,6 +235,8 @@ def test_serving_transition(tmp_path,monkeypatch,request):
             }.items():
                 conn.execute(f"GRANT SELECT ({columns}) ON inv.{table} TO transition_owner")
             conn.execute("GRANT SELECT,INSERT,UPDATE ON inv.nodes,inv.node_channels TO transition_owner")
+            # Same two insertion columns used by the installed containment_seed trigger.
+            conn.execute("GRANT INSERT(tenant_id,node_id) ON inv.node_controls TO transition_owner")
             conn.execute("GRANT SELECT,UPDATE(singleton) ON inv.control_epoch TO transition_owner")
             conn.execute("GRANT INSERT ON inv.node_channel_audit TO transition_owner")
             conn.execute("GRANT USAGE ON ALL SEQUENCES IN SCHEMA inv TO transition_owner")
@@ -281,6 +283,8 @@ def test_serving_transition(tmp_path,monkeypatch,request):
             assert not reader.execute(
                 "SELECT has_any_column_privilege(current_user,'inv.tenant_controls','UPDATE')"
             ).fetchone()[0]
+            assert reader.execute("SELECT pg_has_role(current_user,'pg_read_all_stats','USAGE'), "
+                                  "pg_has_role(current_user,'pg_read_all_stats','SET')").fetchone() == (True,False)
             assert approved_kill(reader, tenant, epoch)[0] > 0
             with pytest.raises(psycopg.errors.LockNotAvailable):
                 independent.execute("SELECT 1 FROM inv.tenant_controls WHERE tenant_id=%s FOR UPDATE NOWAIT", (tenant,))
@@ -329,7 +333,7 @@ def test_serving_transition(tmp_path,monkeypatch,request):
     login_certificate.write_bytes(independent_login)
     # Both a separate administrator and a second connection by the maintenance
     # login must block admission even though neither is a listed writer.
-    for connection in {dsn,state["adminDSN"]}:
+    for connection in (dsn,state["adminDSN"]):
         with psycopg.connect(connection):
             with pytest.raises(ValueError, match="database session exists"):
                 run("begin")
