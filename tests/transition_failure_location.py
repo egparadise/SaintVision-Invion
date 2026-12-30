@@ -86,6 +86,8 @@ def child_location(command, path, root):
 
 
 def locations(stream, root):
+    sys.path.insert(0, str(root / "tools"))
+    from fleet_cpu_events import PUBLIC
     sources = {p.name for parent in ("tools", "tests") for p in (root / parent).glob("*.py")}
     frame = re.compile(r'^ *File "([^"]+)", line ([0-9]{1,6}), in ')
     error = re.compile(r"^(?:[A-Za-z_]+[.])*(ValueError|AssertionError|KeyError|"
@@ -101,7 +103,7 @@ def locations(stream, root):
             print(line.rstrip())
         if child and child[2] in CHILD_ERRORS:
             print(child[0])
-        if WAL_LINE.fullmatch(line.rstrip()) or re.fullmatch(r"first-record attempt=[123] outcome=(?:RECORDED|REFUSED_(?:baseline|seal|insert)_[A-Z_]{1,50}) seconds=[0-9]+\.[0-9]{2}", line.rstrip()):
+        if PUBLIC.fullmatch(line.rstrip()) or WAL_LINE.fullmatch(line.rstrip()) or re.fullmatch(r"first-record attempt=[123] outcome=(?:RECORDED|REFUSED_(?:baseline|seal|insert)_[A-Z_]{1,50}) seconds=[0-9]+\.[0-9]{2}", line.rstrip()):
             print(line.rstrip())
         match = frame.match(line)
         if match and Path(match[1]).name in sources:

@@ -663,3 +663,41 @@ def test_independent_public_proof_requires_its_own_completion(scenario):
     summary, _, cpu = public.export(proof, "a"*40)
     assert summary["scenario"] == cpu["scenario"] == scenario
     assert cpu["longCpuAcceptance"] == ("PASS" if scenario == "cpu-continuity" else "INCOMPLETE")
+
+
+
+@pytest.mark.parametrize("change", ["complete", "suffix", "missing", "duplicate", "foreign", "gap"])
+def test_cpu_live_evidence(change, tmp_path, monkeypatch):
+    from tools.fleet_cpu_events import compare, PUBLIC
+
+    log = tmp_path / "diagnostic"
+    monkeypatch.setenv("TRANSITION_ADMISSION_LOG", str(log))
+    ledger = dict(job="private-job", cid="private-cid", node="private-node")
+    live = [("volume", "create", "marker", 1, None),
+            ("container", "create", ledger["cid"], 2, ledger["job"]),
+            ("container", "start", ledger["cid"], 3, ledger["job"]),
+            ("container", "kill", ledger["node"], 4, None),
+            ("container", "die", ledger["cid"], 5, ledger["job"]),
+            ("volume", "destroy", "marker", 6, None)]
+    if change == "missing":
+        live.pop(2)
+    if change == "duplicate":
+        live.insert(2, live[2])
+    if change == "foreign":
+        live[2] = ("container", "start", "wrong", 3, ledger["job"])
+    history = live[3:] if change == "suffix" else live.copy()
+    if change == "gap":
+        history.pop(2)
+    if change in ("complete", "suffix"):
+        assert len(compare(live, history, ledger)) == 4
+    else:
+        with pytest.raises(ValueError):
+            compare(live, history, ledger)
+    lines = log.read_text().splitlines()
+    assert all(PUBLIC.fullmatch(line) and "private" not in line for line in lines)
+    if change in ("missing", "duplicate", "foreign"):
+        assert any(f"{change}=1" in line and " start " in line for line in lines)
+    if change == "gap":
+        assert "cpu-events unmeasured" in lines
+    if change == "suffix":
+        assert any("history=suffix" in line for line in lines)
