@@ -177,15 +177,15 @@
      ]
     }
    ],
-   "ciVerifiedNote": "Run 41811861496 explicitly dispatched .github/workflows/s12-acceptance-evidence.yml at exact landed head 59f0a3c2ff41ba1ae99a38515a2cdc65b2144067 on refs/heads/integration/all-agents-unified. The unprivileged producer ran tools/collect_s12_acceptance_evidence.py and tools/check_s12_acceptance_shape.py to derive and shape-check the S12 bundle; its dispatch-only OIDC job created and signed the authoritative receipt through GitHub artifact attestation. Codex root downloaded the receipt and bundle and independently verified signature, repository, workflow, branch, head SHA and exact receipt bytes with tools/verify_vf_cl_ci_attestation.py, returning VERIFIED/exit0. Claude independently downloaded both fresh artifacts, matched their ZIP digests to the API and receipt, verified with the exact landed-source verifier, and confirmed that old head fd1530d9, wrong ref/workflow/repository and an appended receipt byte were all refused with exit2. Claude's receipt, bundle and verification bytes match root's copies. The artifact expiry in ciVerifiedAttestation bounds this CI claim. This proves hosted CI derivation only and does not grant operational acceptance or change the 48-task score.",
+   "ciVerifiedNote": "Run 49489620860 explicitly dispatched .github/workflows/s12-acceptance-evidence.yml at exact landed head c94a968c14f3779f87d7c164f582cc1b5b1f367c on refs/heads/integration/all-agents-unified. Its unprivileged producer ran tools/collect_s12_acceptance_evidence.py and shape-checked the S12 evidence bundle, then the dispatch-only OIDC job created the authoritative VF-CL-04 receipt, signed it through GitHub artifact attestation, and verified the Sigstore identity, workflow, branch, head SHA, and exact receipt bytes. Kimi independently downloaded the receipt and bundle and re-ran tools/verify_vf_cl_ci_attestation.py with the same exact expectations; it returned VERIFIED with receiptSha256 046e9d4ba3c2017abd95e42b8aa8e37558b91d55a176b0d1414c5b94141c92e2. A negative expected-head probe using fd1530d9b46e6b90a708daa59b4394599684309a was refused with exit 2. This proves the card's hosted CI derivation only. It does not grant operational acceptance or change the 48-task score.",
    "ciVerifiedAttestation": {
-    "runId": "41811861496",
-    "headSha": "59f0a3c2ff41ba1ae99a38515a2cdc65b2144067",
+    "runId": "49489620860",
+    "headSha": "c94a968c14f3779f87d7c164f582cc1b5b1f367c",
     "headRef": "refs/heads/integration/all-agents-unified",
     "evidenceArtifact": {
-     "id": "13312408285",
-     "digest": "sha256:e4959ab8bfe5c67b51513da1836f9f35adec96c9dc4279d9346fe49458c82fcd",
-     "expiresAt": "2026-12-04T10:06:19Z"
+     "id": "16855371196",
+     "digest": "sha256:1d57f776b7beee0976c9446c6598c2785eafca0664fe843f26cc3f2dc458f5c8",
+     "expiresAt": "2027-01-14T07:38:00Z"
     },
     "receipt": "docs/vf-cl-ci-receipts/VF-CL-04.json",
     "bundle": "docs/vf-cl-ci-attestations/VF-CL-04.bundle.json"
