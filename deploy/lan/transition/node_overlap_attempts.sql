@@ -26,7 +26,11 @@ REVOKE ALL ON sv_transition.overlap_attempts FROM PUBLIC;
 CREATE TABLE sv_transition.overlap_withdrawal_closures (
     attempt_id uuid PRIMARY KEY REFERENCES sv_transition.overlap_attempts,
     withdrawal_id uuid UNIQUE NOT NULL REFERENCES sv_transition.membership_withdrawals DEFERRABLE INITIALLY DEFERRED,
-    grant_sha text NOT NULL
+    grant_sha text NOT NULL,
+    withdrawal_xid xid8 NOT NULL DEFAULT pg_current_xact_id(),
+    channel_before bigint NOT NULL,
+    channel_after bigint NOT NULL CHECK(channel_after=channel_before+1),
+    channel_certificate text NOT NULL
 );
 REVOKE ALL ON sv_transition.overlap_withdrawal_closures FROM PUBLIC;
 
@@ -65,6 +69,18 @@ BEGIN
             RAISE EXCEPTION 'membership writer busy' USING ERRCODE='55P03';
         END IF;
         doc := convert_from(NEW.approval,'UTF8')::jsonb;
+        IF TG_WHEN='AFTER' THEN
+            -- Deferred to commit. The BEFORE trigger locked and measured the
+            -- disabled channel, so only this transaction could have advanced it.
+            IF doc->>'purpose'='saintvision/device-permanent-failure/v3' AND NOT EXISTS (
+                SELECT FROM sv_transition.overlap_withdrawal_closures c
+                JOIN inv.node_channels ch ON ch.tenant_id=NEW.tenant AND ch.node_id=NEW.removed_node
+                WHERE c.withdrawal_id=NEW.authorization_id AND c.withdrawal_xid=pg_current_xact_id()
+                  AND NOT ch.enabled AND ch.recovery_epoch=NEW.epoch
+                  AND ch.version=c.channel_after AND ch.certificate_sha256=c.channel_certificate
+            ) THEN RAISE EXCEPTION 'interrupted withdrawal channel was not fenced in this transaction'; END IF;
+            RETURN NEW;
+        END IF;
         stop := doc->'overlapTermination';
         FOR pending IN SELECT a.* FROM sv_transition.overlap_attempts a
             WHERE a.tenant=NEW.tenant AND a.epoch=NEW.epoch AND a.archive_sha IS NULL AND a.superseded_by IS NULL
@@ -80,7 +96,13 @@ BEGIN
                    JOIN inv.node_channels ch USING(tenant_id,node_id) WHERE t.tenant_id=NEW.tenant AND t.kill_switch
                    AND n.node_id=NEW.removed_node AND n.status='quarantined' AND NOT ch.enabled AND ch.recovery_epoch=NEW.epoch)
             THEN RAISE EXCEPTION 'unsettled final publication'; END IF;
-            INSERT INTO sv_transition.overlap_withdrawal_closures VALUES (pending.attempt_id,NEW.authorization_id,pending.grant_sha);
+            INSERT INTO sv_transition.overlap_withdrawal_closures
+                (attempt_id,withdrawal_id,grant_sha,channel_before,channel_after,channel_certificate)
+            SELECT pending.attempt_id,NEW.authorization_id,pending.grant_sha,ch.version,ch.version+1,ch.certificate_sha256
+              FROM inv.node_channels ch WHERE ch.tenant_id=NEW.tenant AND ch.node_id=NEW.removed_node
+               AND NOT ch.enabled AND ch.recovery_epoch=NEW.epoch AND ch.version=(doc->>'channelVersion')::bigint
+               AND ch.certificate_sha256=doc->>'certificate' FOR UPDATE;
+            IF NOT FOUND THEN RAISE EXCEPTION 'interrupted withdrawal channel differs'; END IF;
         END LOOP;
         IF doc->>'purpose'='saintvision/device-permanent-failure/v3' AND NOT EXISTS (
             SELECT FROM sv_transition.overlap_withdrawal_closures WHERE withdrawal_id=NEW.authorization_id) THEN
@@ -117,6 +139,9 @@ CREATE TRIGGER overlap_attempt_history BEFORE INSERT OR UPDATE OR DELETE ON sv_t
 FOR EACH ROW EXECUTE FUNCTION sv_transition.overlap_attempt_fence();
 CREATE TRIGGER unresolved_overlap BEFORE INSERT ON sv_transition.membership_withdrawals
 FOR EACH ROW EXECUTE FUNCTION sv_transition.overlap_attempt_fence();
+
+CREATE CONSTRAINT TRIGGER interrupted_channel_fenced AFTER INSERT ON sv_transition.membership_withdrawals
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION sv_transition.overlap_attempt_fence();
 
 -- Hold the original epoch, tenant and channel tuple stable for the CP decision.
 -- A recovery login gets this locking operation without UPDATE on live channels.

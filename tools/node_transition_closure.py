@@ -107,6 +107,20 @@ def verify_device_finalization(conn,state,value,manifest,files):
     return worker_leaf_rotation.verify_finalized_attestation(value,manifest,files)
 
 
+def verify_retirement_channels(removed, approval, audit, channels, versions, bundles):
+    before, cert = approval["channelVersion"], approval["certificate"]
+    require(before == versions[removed]+1 and cert == bundles[removed][1]["nextNodeCertificateSHA256"]
+            and audit == (before,before+1,cert), "withdrawal channel audit differs")
+    require(len(channels)==len(versions) and {r[0] for r in channels}==set(versions), "missing channel")
+    for device,status,enabled,version,pin in channels:
+        if device == removed:
+            require((status,enabled,version,pin)==("quarantined",False,before+1,cert),
+                    "withdrawn device isolation or revoked credential differs")
+        else:
+            require(status!="quarantined" and enabled and version==versions[device]
+                    and pin==bundles[device][1]["nextNodeCertificateSHA256"], "surviving channel differs")
+
+
 def verify_interrupted_retirement(conn, state, batch_raw, bundles, commits, finalizations):
     """Verify the complete five-device disposition under the membership writer lock."""
     from node_departure_receipt import INTERRUPTED_PURPOSE
@@ -122,7 +136,8 @@ def verify_interrupted_retirement(conn, state, batch_raw, bundles, commits, fina
             "four signed finalizations must cover every surviving device")
     removed, = set(bundles) - set(remaining)
     row = conn.execute("""
-        SELECT w.approval, w.receipt, c.attempt_id::text, c.grant_sha, a.grant_bytes
+        SELECT w.approval, w.receipt, c.attempt_id::text, c.grant_sha, a.grant_bytes,
+               c.channel_before,c.channel_after,c.channel_certificate
         FROM sv_transition.membership_withdrawals w
         JOIN sv_transition.overlap_withdrawal_closures c ON c.withdrawal_id=w.authorization_id
         JOIN sv_transition.overlap_attempts a ON a.attempt_id=c.attempt_id
@@ -139,14 +154,13 @@ def verify_interrupted_retirement(conn, state, batch_raw, bundles, commits, fina
             and receipt["approvalSha256"] == digest(bytes(row[0])) and stop
             and (stop["attemptId"], stop["grantSha256"]) == (attempt, grant)
             and digest(bytes(row[4])) == grant, "interrupted withdrawal evidence differs")
-    isolated = conn.execute("""
-        SELECT n.status, c.enabled, c.version, c.certificate_sha256
+    channels = conn.execute("""
+        SELECT n.node_id, n.status, c.enabled, c.version, c.certificate_sha256
         FROM inv.nodes n JOIN inv.node_channels c USING (tenant_id, node_id)
-        WHERE n.tenant_id=%s AND n.node_id=%s AND n.recovery_epoch=%s AND c.recovery_epoch=n.recovery_epoch
-        FOR SHARE OF n,c
-        """, (tenant, removed, epoch)).fetchone()
-    require(isolated == ("quarantined",False,approval["channelVersion"],approval["certificate"]),
-            "withdrawn device isolation or revoked credential differs")
+        WHERE n.tenant_id=%s AND n.node_id=ANY(%s) AND n.recovery_epoch=%s AND c.recovery_epoch=n.recovery_epoch
+        ORDER BY n.node_id FOR SHARE OF n,c
+        """, (tenant, sorted(versions), epoch)).fetchall()
+    verify_retirement_channels(removed, approval, row[5:], channels, versions, bundles)
     for node, archive in finalizations.items():
         verify_device_finalization(conn, state, json.loads(archive, object_pairs_hook=unique),
                                    bundles[node][0], bundles[node][2])

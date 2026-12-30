@@ -96,6 +96,12 @@ def check_isolated_replacement(operator, admin_dsn, document, raw, signatures, a
         operator.rollback()
         recovery.rollback()
         assert operator.execute("SELECT count(*) FROM sv_transition.overlap_withdrawal_closures").fetchone()==(0,)
+        # Force the deferred check immediately at INSERT, before the channel
+        # update. A later unrelated increment must not be usable as evidence.
+        operator.execute("SET CONSTRAINTS sv_transition.interrupted_channel_fenced IMMEDIATE")
+        with pytest.raises(psycopg.errors.RaiseException,match="not fenced in this transaction"):
+            withdraw(stop)
+        operator.rollback()
         withdraw(stop)
         with pytest.raises(psycopg.errors.LockNotAvailable):
             succeed()
@@ -104,6 +110,9 @@ def check_isolated_replacement(operator, admin_dsn, document, raw, signatures, a
         assert recovery.execute("SELECT attempt_id::text,withdrawal_id::text,grant_sha FROM "
                                 "sv_transition.overlap_withdrawal_closures").fetchall()==[
                                     (parent["attemptId"],document["authorization"],digest(grant))]
+        assert recovery.execute("SELECT channel_before,channel_after,channel_certificate FROM "
+                                "sv_transition.overlap_withdrawal_closures").fetchall()==[
+                                    (members[node],members[node]+1,document["certificate"])]
         assert snapshot()[2] == before[2]
         with pytest.raises(ValueError,match="unfinished"):
             resume_live(recovery,parent,grant,sig)
