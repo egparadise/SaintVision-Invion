@@ -322,7 +322,8 @@ def test_operator_resolution(engine_barrier, live):
                 return False
 
         try:
-            command("sudo", "systemd-run", "--unit="+unit, "/usr/bin/dockerd",
+            command("sudo", "systemd-run", "--unit="+unit, "--property=PrivateNetwork=yes",
+                    "/usr/bin/dockerd",
                     "--host=unix://"+endpoint, "--group=docker", "--data-root="+root+"/data",
                     "--exec-root="+root+"/exec", "--pidfile="+root+"/pid", "--bridge=none",
                     "--iptables=false", "--ip6tables=false", "--storage-driver=vfs")

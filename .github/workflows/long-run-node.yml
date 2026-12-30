@@ -62,10 +62,6 @@ jobs:
           echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' inv-live:ci)" >> "$GITHUB_ENV"
       - name: Check short execution and live renewal across service restarts
         run: python -m pytest -v -s tests/integration/test_live_renewal.py tests/integration/test_dispatch_node.py::test_queued_execution_commits_one_physical_receipt_and_closes_once
-      - name: Measure 13 renewals and 50 cancellations with four mTLS daemons
-        if: ${{ !cancelled() && env.INV_NODE_BINARY != '' }}
-        run: python -m pytest -v -s tests/integration/test_live_renewal_load.py
-
       - name: Verify the packaged read-only preflight and post-start identity
         if: ${{ !cancelled() && env.INV_NODE_BINARY != '' }}
         run: |
@@ -76,3 +72,6 @@ jobs:
           export INV_STORAGE_AGENT_IMAGE=$(docker image inspect --format '{{.Id}}' lan-check:ci)
           export INV_STORAGE_SOURCE_ROOT="$RUNNER_TEMP/lan-data"
           python -m pytest -q tests/integration/test_lan_storage_install.py::test_real_bundle_mounts_readonly_copies_policy_and_matches_go_receipt
+      - name: Measure 13 renewals and 50 cancellations with four mTLS daemons
+        if: ${{ !cancelled() && env.INV_NODE_BINARY != '' }}
+        run: python -m pytest -v -s tests/integration/test_live_renewal_load.py
