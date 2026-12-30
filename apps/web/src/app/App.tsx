@@ -1365,6 +1365,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
           <ModelLineageView
             projectId={projectId}
             currentUser={currentUser}
+            canRequest={projects.find((p) => p.id === projectId)?.canRequest === true}
             canApprove={projects.find((p) => p.id === projectId)?.canApprove === true}
             allowDevSimulation={allowSimulation}
           />
