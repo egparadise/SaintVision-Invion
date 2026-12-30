@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -69,7 +70,23 @@ func (d *Docker) control(ctx context.Context, id string, item *contracts.SignedE
 	}
 	return answer, nil
 }
+
+// One bounded, best-effort sink. Never wait on stderr while holding the execution lock.
+var supervisorLogs = sync.OnceValue(func() chan string {
+	queue := make(chan string, 16)
+	go func() {
+		for stage := range queue {
+			_, _ = os.Stderr.WriteString("supervisor125:" + stage + "\n")
+		}
+	}()
+	return queue
+})
+
 func (d *Docker) exitFrame(ctx context.Context, s State, ref contracts.ExecutionRef, minSeq int64) (string, int) {
+	return d.exitFrameWithLog(ctx, s, ref, minSeq, supervisorLogs)
+}
+
+func (d *Docker) exitFrameWithLog(ctx context.Context, s State, ref contracts.ExecutionRef, minSeq int64, logs func() chan string) (string, int) {
 	version, err := d.apiVersion(ctx)
 	if err != nil {
 		return "unknown", s.ExitCode
@@ -86,7 +103,10 @@ func (d *Docker) exitFrame(ctx context.Context, s State, ref contracts.Execution
 	raw, err := readStream(response.Body, 2, 1024)
 	if response.StatusCode == 200 && err == nil && s.ExitCode == 125 {
 		if stage := supervisorStage(raw); stage != "" {
-			_, _ = os.Stderr.WriteString("supervisor125:" + stage + "\n")
+			select {
+			case logs() <- stage:
+			default:
+			}
 		}
 	}
 	var f contracts.SupervisorExitV2
