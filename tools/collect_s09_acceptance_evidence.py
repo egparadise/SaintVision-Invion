@@ -221,6 +221,7 @@ AC09_CLAUSES: dict[str, dict[str, Any]] = {
             _RS + "test_epoch_change_rejects_old_prepared_result",
             _RS + "test_gc_and_result_prepare_serialize_without_dangling_pin",
             _RS + "test_real_mtls_stop_then_verifier_evidence_completion",
+            _RS + "test_a_success_names_the_trace_of_its_run_and_never_a_decision",
         ],
     },
 }
