@@ -336,6 +336,21 @@ def request_cancel(a, run_id):
                             (run_id, "inv.run.cancel_requested")).fetchone()[0]
 
 
+BYPASSED = []
+
+
+@pytest.fixture(autouse=True)
+def remove_bypassed_rows(env):
+    """another_execution() skips foreign keys, so its rows must not outlive the test."""
+    yield
+    while BYPASSED:
+        owner, command = BYPASSED.pop()
+        with psycopg.connect(owner) as conn:
+            conn.execute("SET LOCAL session_replication_role = replica")
+            conn.execute("DELETE FROM inv.node_stop_receipts WHERE command_id=%s", (command,))
+            assert conn.execute("DELETE FROM inv.tool_claims WHERE command_id=%s", (command,)).rowcount == 1
+
+
 def another_execution(a, node, *, finished, recorded, skew=0, measured=True):
     """A second admitted execution of the same Run, with exactly this stop record.
 
@@ -349,6 +364,7 @@ def another_execution(a, node, *, finished, recorded, skew=0, measured=True):
             "INSERT INTO inv.tool_claims SELECT (jsonb_populate_record(c, %s)).* "
             "FROM inv.tool_claims c WHERE c.command_id=%s",
             (Jsonb({"command_id": command, "claim_id": claimed, "node_id": node}), a.command["commandId"]))
+        BYPASSED.append((a.e.owner, command))
         if recorded is not None:
             conn.execute(
                 "INSERT INTO inv.node_stop_receipts(tenant_id,command_id,claim_id,receipt_id,content_hash,"
