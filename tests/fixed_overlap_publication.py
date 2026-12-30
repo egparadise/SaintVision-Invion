@@ -38,12 +38,12 @@ def voters():
     return person,signers
 
 
-def signed_attempt(s, issuer, person, signers, origin, commits, *, ttl=180, previous=None):
+def signed_attempt(s, issuer, person, signers, origin, commits, *, ttl=180, previous=None, recorded_floor=None):
     grant_id = str(uuid4())
     raw_m = (s.bundle/"rotation.json").read_bytes()
     m = phase.strict(raw_m)
     journal = phase.strict((s.root/"leaf-rotation.json").read_bytes())
-    floor = s.floor()
+    floor = s.floor() if recorded_floor is None else recorded_floor
     observed = host_state_sha256(journal,floor)
     now = datetime.now(timezone.utc)
     predecessor = None
@@ -114,6 +114,16 @@ def run(request):
         assert s.floor()["peerPolicyVersion"]==m["finalPeerPolicyVersion"]
         s.verify_preserved()
 
+        from five_fleet_measurements import measure, NodeTLSClient
+        channels,_ = measure(request)
+        heartbeat = NodeTLSClient(ca_file=cycle.state/"ca.pem", certificate_file=cycle.state/"control-cert.pem",
+                                  key_file=s.work/"control/current/key.pem",timeout=5)
+        def probe():
+            challenge = secrets.token_hex(32)
+            reply = heartbeat.probe(channels["node2"],{"nonce":challenge})
+            assert (reply["nonce"],reply["nodeId"])==(challenge,s.identity)
+        probe()
+
         def assignment_state(device):
             with psycopg.connect(device.dsn) as conn:
                 conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (device.tenant,))
@@ -129,7 +139,7 @@ def run(request):
             target = Scenario(request,slot,cycle.bundle,cycle.output)
             jobs = assignment_state(target)
             reference = s.floor()
-            old = signed_attempt(target,issuer,person,signers,origin,commits)
+            old = signed_attempt(target,issuer,person,signers,origin,commits,ttl=30)
             call(target,old,"--fence-only")
             old_head = target.root/"overlap-recovery"/"active.json"
             before_head = old_head.read_bytes()
@@ -145,6 +155,12 @@ def run(request):
             target.worker_call("observe-floor","--nonce",secrets.token_hex(32),reject=True)
             call(target,old,*flags,reject=True)
             target.worker_call("resume-publication","--commit-receipt",commits/(target.identity+".json"),*flags,reject=True)
+            expiry = datetime.fromisoformat(phase.strict(old[0].read_bytes())["expiresAt"])
+            time.sleep(max(0,(expiry-datetime.now(timezone.utc)).total_seconds())+0.2)
+            stale = signed_attempt(target,issuer,person,signers,origin,commits,previous=old,
+                                   recorded_floor=phase.strict(old[0].read_bytes())["approvalFloor"])
+            call(target,stale,"--fence-only",reject=True)
+            probe()
             assert old_head.read_bytes() == before_head
             assert (policy.read_bytes(),journal_path.read_bytes()) == disk
             assert assignment_state(target) == jobs

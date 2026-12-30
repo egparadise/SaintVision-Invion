@@ -223,3 +223,17 @@ def verify_clear(db, dsn, runtime_dsn, tenant, epoch, origin, withdrawal, expect
     assert db.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s",(tenant,)).fetchone()==(True,)
     assert db.execute("SELECT used_by::text FROM sv_transition.withdrawal_releases WHERE digest=%s",
                       (release,)).fetchone()==(approval,)
+    # The failed clear rolled its approval consumption back. Add an unrecognized
+    # channel and require the distinct roster check to refuse that same quorum.
+    with psycopg.connect(dsn) as setup:
+        setup.execute("SELECT set_config('inv.tenant_id',%s,true)", (tenant,))
+        extra = "nod_" + "Z"*26
+        setup.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch) VALUES(%s,%s,'offline',%s)",
+                      (tenant,extra,epoch))
+        principal = NodePrincipal(tenant,extra)
+        leaf = issue(*ca_pair(), Ed25519PrivateKey.generate().public_key(), node_uri(principal,epoch), address="127.0.0.1")
+        provision_channel(setup, principal, epoch=epoch, endpoint="https://fixture.invalid",
+                          certificate_der=leaf.public_bytes(serialization.Encoding.DER), expected_version=0)
+    with pytest.raises(psycopg.errors.RaiseException,match="unrecognized active channel"):
+        Containment(runtime).change(owner,"clear",dict(new_args,approvalId=new_approval),str(uuid4()))
+    assert db.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s",(tenant,)).fetchone()==(True,)
