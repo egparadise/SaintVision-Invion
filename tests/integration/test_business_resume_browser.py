@@ -12,9 +12,11 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import psycopg
 import pytest
 
 from business_start_support import linked_project, own
+from db_integrity import suspended_triggers
 from inv.object_store import LocalObjectStore, ObjectStoreRegistry
 from inv.workspace_api import WorkspaceAPI
 from inv.workspace_files import RestoreGenerations
@@ -253,14 +255,10 @@ def test_a_stopped_business_run_continues_from_its_last_savepoint(portal, tmp_pa
 def without_automatic_release(a):
     """The database releases the lock itself, in the transaction that settles the Run. Only without
     those two triggers is a lock left for a person, so this is the one way to meet the button."""
-    triggers = (("inv.runs", "business_run_settlement"), ("inv.resource_leases", "business_lease_settlement"))
-    for table, trigger in triggers:
-        own(a, f"ALTER TABLE {table} DISABLE TRIGGER {trigger}")
-    try:
+    with psycopg.connect(a.e.owner, autocommit=True) as conn, \
+         suspended_triggers(conn, "inv.runs", "business_run_settlement"), \
+         suspended_triggers(conn, "inv.resource_leases", "business_lease_settlement"):
         yield
-    finally:
-        for table, trigger in triggers:
-            own(a, f"ALTER TABLE {table} ENABLE TRIGGER {trigger}")
 
 
 @pytest.mark.parametrize("env", ["empty_resources"], indirect=True)
