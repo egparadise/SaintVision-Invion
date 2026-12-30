@@ -95,7 +95,7 @@ def verify_survivors(db, dsn, operator_dsn, runtime_dsn, tenant, epoch, origin, 
         restored_login = make_conninfo(runtime_dsn, dbname=restored_db)
         with psycopg.connect(restored_login) as app:
             app.execute("SELECT set_config('inv.tenant_id',%s,false)", (tenant,))
-            assert app.execute("SELECT has_table_privilege(current_user,'sv_transition.membership_withdrawals','DELETE')").fetchone() == (False,)
+            assert app.execute("SELECT has_table_privilege(current_user,c.oid,'DELETE') FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='sv_transition' AND c.relname='membership_withdrawals'").fetchone() == (False,)
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 with app.transaction():
                     app.execute("DELETE FROM sv_transition.membership_withdrawals WHERE tenant=%s", (tenant,))
@@ -109,7 +109,15 @@ def verify_survivors(db, dsn, operator_dsn, runtime_dsn, tenant, epoch, origin, 
                                 (tenant, withdrawal["removedNodeId"]))
             assert app.execute("SELECT enabled FROM inv.node_channels WHERE node_id=%s",
                                (withdrawal["removedNodeId"],)).fetchone() == (False,)
-    reason = "two survivors" if len(fleet) == 2 else "verified restore required"
+        verify_clear(db, dsn, runtime_dsn, tenant, epoch, origin, withdrawal, expected, directory,
+                     identity, {name:digest((directory/name).read_bytes()) for name in assets})
+
+
+def verify_clear(db, dsn, runtime_dsn, tenant, epoch, origin, withdrawal, expected, directory, identity, inventory):
+    from datetime import datetime, timedelta, timezone
+    from node_transition_approval import TRUST
+    from node_withdrawal_release import BACKUP, RESTORE, record_verified_restore
+    reason = "two survivors" if len(expected) == 2 else "verified restore required"
     from inv.approvals import Principal
     from inv.containment import Containment
     from inv.containment_approvals import ControlApprovals
@@ -131,3 +139,57 @@ def verify_survivors(db, dsn, operator_dsn, runtime_dsn, tenant, epoch, origin, 
     assert db.execute("SELECT status FROM inv.containment_approvals WHERE approval_id=%s",
                       (approval,)).fetchone() == ("approved",)
     assert db.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s", (tenant,)).fetchone() == (True,)
+
+    if len(expected) == 2:
+        return
+    expires = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+    members = []
+    operation = str(uuid4())
+    # Fixture inputs from the already completed per-node closure stage. No
+    # grant or vote is inserted by the fixture. The real clear path owns both.
+    with psycopg.connect(dsn) as fixtures:
+        fixtures.execute("INSERT INTO sv_transition.operations(operation,scope,batch,plan_digest,digest,phase) VALUES(%s,%s,%s,'fixture',%s,'complete')",
+                         (operation,tenant+'/'+epoch,'a'*64,'b'*64))
+        for node, channel, certificate in expected:
+            evidence = digest(canonical([operation,node,channel,certificate]))
+            fixtures.execute("INSERT INTO sv_transition.closed_node_steps VALUES(%s,%s,%s,%s,%s)",
+                             (operation,node,certificate,channel,evidence))
+            fixtures.execute("UPDATE inv.nodes SET heartbeat_at=clock_timestamp(),clock_skew_seconds=0 WHERE tenant_id=%s AND node_id=%s",
+                             (tenant,node))
+            fixtures.execute("INSERT INTO inv.node_resource_snapshots VALUES(%s,%s,%s,%s,clock_timestamp(),'{}')",
+                             (tenant,node,epoch,channel))
+            members.append(dict(nodeId=node,channelVersion=channel,certificate=certificate,
+                                operation=operation,closeEvidence=evidence))
+    def signing_key(name):
+        key = Ed25519PrivateKey.generate()
+        folder = TRUST / name
+        folder.mkdir()
+        pub = key.public_key()
+        (folder/"operator.pub").write_bytes(pub.public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo))
+        (folder/"operator.spki-sha256").write_text(digest(pub.public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)))
+        return key
+    bk, rk = signing_key("withdrawal-backup"), signing_key("withdrawal-restore")
+    backup = dict(purpose=BACKUP, expires=expires, members=members, backups=inventory,
+                  tenant=tenant,epoch=epoch,receiptSha256=withdrawal["receiptSha256"],
+                  originalCommitSha256=origin,gateVersion=version)
+    def record(document):
+        b = canonical(document)
+        r = canonical(dict(purpose=RESTORE, expires=expires, backupSha256=digest(b),
+                           restored=inventory, receiptSha256=withdrawal["receiptSha256"]))
+        return record_verified_restore(db, tenant=tenant,epoch=epoch,original_commit_sha256=origin,
+                 directory=directory,recovery_identity=identity,backup_raw=b,
+                 backup_signature=bk.sign(BACKUP.encode()+bytes(1)+b),restore_raw=r,
+                 restore_signature=rk.sign(RESTORE.encode()+bytes(1)+r))
+    with pytest.raises(ValueError,match="expired"):
+        record(dict(backup,expires="2000-01-01T00:00:00+00:00"))
+    with pytest.raises(ValueError,match="scope differs"):
+        record(dict(backup,gateVersion=version+1))
+    release = record(backup)
+    db.commit()
+    Containment(runtime).change(owner, "clear", dict(args, approvalId=approval), str(uuid4()))
+    assert db.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s",(tenant,)).fetchone() == (False,)
+    assert db.execute("SELECT used_by::text FROM sv_transition.withdrawal_releases WHERE digest=%s",
+                      (release,)).fetchone() == (approval,)
+    from inv.errors import DomainError
+    with pytest.raises(DomainError):
+        Containment(runtime).change(owner,"clear",dict(args,approvalId=approval),str(uuid4()))
