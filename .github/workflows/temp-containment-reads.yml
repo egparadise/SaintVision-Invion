@@ -1,0 +1,78 @@
+name: TEMP containment reads
+on:
+  push:
+    branches: [agent/claude/containment-reads-2-ci]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services: &pg
+      postgres:
+        image: postgres:16
+        env: {POSTGRES_PASSWORD: fixture}
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      INV_BROWSER_TEST: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - uses: actions/setup-node@v4
+        with: {node-version: 22, cache: npm, cache-dependency-path: apps/web/package-lock.json}
+      - run: python -m pip install -q -r requirements-backend.txt playwright==1.62.0
+      - run: python -m playwright install --with-deps chromium
+      - run: npm ci --ignore-scripts
+        working-directory: apps/web
+      - run: python -m pytest -q -ra --strict-markers -o faulthandler_timeout=300 tests/integration/test_admin_containment_browser.py
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services: *pg
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: services/node-agent/go.mod, cache: false}
+      - run: python -m pip install -q -r requirements-backend.txt -r requirements-test.txt
+      - name: Contracts have no drift
+        run: |
+          python tools/generate_contracts.py
+          git diff --exit-code -- services/control-plane/src/inv/generated packages/contracts-ts packages/contracts-go services/node-agent/internal/wire/core.schema.json
+      - name: Build Node and workload image as core.yml does
+        working-directory: services/node-agent
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/.work/node-image"
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/dist/inv-node" ./cmd/inv-node
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/dist/inv-discover" ./cmd/inv-discover
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/.work/node-image/probe" ./tests/probe
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/.work/node-image/inv-supervisor" ./cmd/inv-supervisor
+          cp tests/probe/Dockerfile "$GITHUB_WORKSPACE/.work/node-image/Dockerfile"
+          python "$GITHUB_WORKSPACE/tools/prepare_git_probe.py" "$GITHUB_WORKSPACE/.work/node-image"
+          docker build --network=none --pull=false -t "inv-node-test:$GITHUB_SHA" "$GITHUB_WORKSPACE/.work/node-image"
+          echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-node-test:$GITHUB_SHA")" >> "$GITHUB_ENV"
+          echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node" >> "$GITHUB_ENV"
+          echo "INV_RUN_NODE_TESTS=1" >> "$GITHUB_ENV"
+      - run: python -m pytest -q -ra --strict-markers tests/integration/test_operator_quarantine.py tests/integration/test_quarantine_clear.py tests/integration/test_containment.py
+  go:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: services/node-agent/go.mod, cache: false}
+      - run: python -m pip install -q -r requirements-backend.txt -r requirements-test.txt
+      - run: go test -race ./...
+        working-directory: services/node-agent
+      - run: go test -v -run '^TestFixedFloor' ./cmd/inv-node
+        working-directory: services/node-agent
