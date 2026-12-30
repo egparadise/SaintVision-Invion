@@ -8,7 +8,7 @@
     "sqlSHA256": {
       "ledger.sql": "af318d5a95233e7df34bc7a37a99e09382feab909980277d698fcaf262addc1d",
       "registration_guard.sql": "77899b50c234b2ccadb657f09af9ab2fd12ad850d35550998b91633f4352ea06",
-      "device_resume_binding.sql": "a34d7d02f151dca4a79987caff12ec1e94209e0a49704b63e07596ffccd4bf0e",
+      "device_resume_binding.sql": "cd25a877c3e3b592d45a435c1d69e72f35dc1e04b93b3ce9f8076784972d08d8",
       "preserve_registration.sql": "790fcbfdd8f9ec15c0ea09eb89ee420af93aa78d66f2a65b705b8efd13245f75",
       "resume_guard_privileges.sql": "c25ab0caea759f23414279fc8d34bfc78f72da52d6c83f6e94076add14079c5a"
     }
@@ -55,23 +55,6 @@
         }
       ],
       "definerReason": "Kept as definer (node owner decision). The closed_node_steps INSERT path reads the operation scope from sv_transition.operations, and the node_channels path takes the device lock through resume_device_lock. Channel writers get no ledger read and no EXECUTE on the lock routine; one lock formula serves both paths."
-    },
-    "sv_transition.current_resume_close(uuid, text, uuid)": {
-      "kind": "function",
-      "group": null,
-      "definitionSHA256": null,
-      "config": [
-        "search_path=pg_catalog"
-      ],
-      "acl": [
-        {
-          "grantee": "@owner",
-          "grantor": "@owner",
-          "privilege": "EXECUTE",
-          "grantable": false
-        }
-      ],
-      "definerReason": "Called only from bind_resume_request and verify_resume_vote, which are definers owned by the same role, so it already runs as that role. Proposed to the node owner: make it SECURITY INVOKER."
     },
     "sv_transition.bind_resume_request()": {
       "kind": "trigger",
@@ -181,7 +164,24 @@
           "grantable": false
         }
       ],
-      "reason": "Executed with the definer owner's rights from lock_close_publication and current_resume_close."
+      "reason": "Executed with the definer owner's rights from lock_close_publication and from current_resume_close inside the definer triggers."
+    },
+    "sv_transition.current_resume_close(uuid, text, uuid)": {
+      "kind": "invoker-callee",
+      "owner": "@owner",
+      "definitionSHA256": null,
+      "config": [
+        "search_path=pg_catalog"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "reason": "SECURITY INVOKER since 650068dc. Called only from bind_resume_request and verify_resume_vote, definers owned by the same role, so it runs with that role's rights; only the owner may EXECUTE it."
     }
   },
   "retirableGroups": {

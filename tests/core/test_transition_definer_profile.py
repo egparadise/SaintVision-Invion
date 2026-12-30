@@ -65,7 +65,7 @@ def test_profile_binds_the_installer_pins_and_the_committed_bytes():
 def test_profile_lists_exactly_the_declared_definers_with_their_search_path():
     declared = declared_functions()
     definers = {sig for sig, spec in declared.items() if spec["definer"]}
-    assert definers == set(PROFILE["functions"]) and len(definers) == 7
+    assert definers == set(PROFILE["functions"]) and len(definers) == 6
     for signature, spec in PROFILE["functions"].items():
         assert spec["config"] == declared[signature]["config"] == ["search_path=pg_catalog"], signature
         assert spec["definerReason"].strip()
@@ -76,13 +76,14 @@ def test_profile_lists_exactly_the_declared_definers_with_their_search_path():
 
 def test_profile_owner_and_grants_match_the_privilege_sql():
     text = " ".join(sql_text("resume_guard_privileges.sql").split())
-    for signature in PROFILE["functions"]:
+    owned = [*PROFILE["functions"], *(s for s, c in PROFILE["callees"].items() if c["owner"] == "@owner")]
+    for signature in owned:
         name, args = signature[:-1].split("(")
         compact = args.replace(" ", "")
         assert f"ALTER FUNCTION {name}({compact}) OWNER TO {READER};" in text, signature
     revoked = " ".join(sql_text(n) for n in pinned_files())
     revoked = " ".join(revoked.split()).replace(", ", ",")
-    for signature in PROFILE["functions"]:
+    for signature in owned:
         name = signature.split("(")[0]
         assert re.search(r"REVOKE ALL ON FUNCTION [^;]*" + re.escape(name) + r"\(", revoked), signature
         assert not re.search(r"GRANT EXECUTE ON FUNCTION [^;]*" + re.escape(name) + r"\(", revoked), signature
@@ -151,9 +152,10 @@ def world(pinned=True):
         if pinned:
             spec["definitionSHA256"] = tool._digest(row)
     for signature, spec in profile["callees"].items():
-        row = {"signature": signature, "definer": False, "owner": DBA, "config": list(spec["config"]),
+        owner = tool._owner_name(spec["owner"], READER, DBA)
+        row = {"signature": signature, "definer": False, "owner": owner, "config": list(spec["config"]),
                "definition": "CREATE OR REPLACE FUNCTION " + signature + " -- invoker\n",
-               "acl": acl_rows(spec, DBA)}
+               "acl": acl_rows(spec, owner)}
         rows[signature] = row
         if pinned:
             spec["definitionSHA256"] = tool._digest(row)
@@ -240,7 +242,7 @@ def test_other_full_audit_problems_are_not_rewritten():
 )
 def test_each_pinned_property_fails_alone(change, expected):
     full, seen, profile = world()
-    target = "sv_transition.current_resume_close(uuid, text, uuid)"
+    target = "sv_transition.preserve_unlinked()"
     change(seen["functions"][target])
     row = seen["functions"][target]
     finding = next(f for f in full if f["function"] == target)
@@ -395,3 +397,18 @@ def test_trigger_type_condition_and_columns_are_pinned(field, value):
 )
 def test_trigger_type_words(tgtype, words):
     assert tool.trigger_type(tgtype) == words
+
+
+def test_current_resume_close_is_a_pinned_invoker_callee():
+    full, seen, profile = world()
+    target = "sv_transition.current_resume_close(uuid, text, uuid)"
+    assert target in PROFILE["callees"] and target not in PROFILE["functions"]
+    seen["functions"][target]["acl"].append(
+        {"grantee": "inv_kernel", "grantor": READER, "privilege": "EXECUTE", "grantable": False})
+    assert problems(full, seen, profile)[target] == ["execute_grants_differ_from_policy"]
+    full, seen, profile = world()
+    seen["functions"][target]["definer"] = True
+    full.append({"function": target, "owner": READER, "definitionSHA256": tool._digest(seen["functions"][target]),
+                 "executeGrants": [], "policyKind": None, "problems": [tool.UNRECOGNIZED]})
+    found = [f["problems"] for f in tool.evaluate(full, seen, profile) if f["function"] == target]
+    assert sorted(found) == [["transition_security_mode_differs"], [tool.UNRECOGNIZED]]
