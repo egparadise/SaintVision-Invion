@@ -299,17 +299,51 @@ def test_policy_signing_key_matches_every_node_public_key(tmp_path: Path) -> Non
             assert key_info.st_mode & 0o077 == 0
 
 
-def test_node_arguments_use_container_config_and_inv_node(tmp_path: Path) -> None:
+def test_node_arguments_use_container_config_and_cpu_execution(tmp_path: Path) -> None:
     value = make_harness(tmp_path)
+    value.cpu_image_id = "sha256:" + "b" * 64
     arguments = value.node_arguments("node2")
     for flag, expected in (
         ("--client-ca", "/config/client-ca.pem"),
         ("--public-key", "/config/launch-signer.pub"),
-        ("--executable", "/inv-node"),
+        ("--profile", "lan-test-v1"),
+        ("--image", value.cpu_image_id),
+        ("--executable", "/probe"),
         ("--state", "/state/journal"),
         ("--peer-policy", "/state/peer-policy.json"),
     ):
         assert arguments[arguments.index(flag) + 1] == expected
+
+
+def test_setup_uses_product_dockerfiles_and_real_cpu_image_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    value = make_harness(tmp_path)
+    for name in ("old", "new"):
+        (tmp_path / name).write_bytes(b"synthetic-binary")
+    dockerfiles = tmp_path / "deploy/lan"
+    dockerfiles.mkdir(parents=True)
+    (dockerfiles / "Dockerfile.node").write_text("FROM scratch\nCOPY inv-node /inv-node\n")
+    (dockerfiles / "Dockerfile.probe").write_text("FROM scratch\nCOPY probe /probe\nCOPY inv-supervisor /inv-supervisor\n")
+    monkeypatch.setattr(harness, "require_protected_tree", lambda path: None)
+    monkeypatch.setattr(harness.shutil, "which", lambda name: "/usr/bin/go")
+    monkeypatch.setattr(harness.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0))
+    for name in ("setup_pki", "setup_postgres", "setup_nodes"):
+        monkeypatch.setattr(value, name, lambda: None)
+    monkeypatch.setattr(value, "capture_identities", lambda: {})
+    monkeypatch.setattr(value, "initial_node_contract", lambda: {})
+    image_id = "sha256:" + "c" * 64
+
+    def fake_docker(*args: str, check: bool = True) -> str:
+        if args[:2] == ("image", "inspect"):
+            return image_id
+        return ""
+
+    monkeypatch.setattr(value, "docker", fake_docker)
+    value.setup()
+    assert (value.work / "bin/current/Dockerfile").read_bytes() == (dockerfiles / "Dockerfile.node").read_bytes()
+    assert (value.work / "bin/cpu/Dockerfile").read_bytes() == (dockerfiles / "Dockerfile.probe").read_bytes()
+    assert value.cpu_image_id == image_id
 
 
 def test_product_node_address_validation_still_rejects_duplicates(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -323,6 +357,7 @@ def test_product_node_address_validation_still_rejects_duplicates(monkeypatch: p
 def test_cpu_start_contract_is_nested_before_renewal_restart(tmp_path: Path) -> None:
     value = make_harness(tmp_path)
     value.work.mkdir()
+    value.cpu_image_id = "sha256:" + "b" * 64
     value.policy_signing_key = value.work / "policy-signing/cpu-policy-key.pem"
     value.commands["cpu-start"] = ["python", "stage.py", "{input}", "{output}"]
     contract = value.cpu_start_contract()
@@ -331,12 +366,15 @@ def test_cpu_start_contract_is_nested_before_renewal_restart(tmp_path: Path) -> 
     assert contract["argv"] == value.commands["cpu-start"]
     start_input = json.loads(Path(contract["inputPath"]).read_text(encoding="utf-8"))
     assert set(start_input) == {
-        "schemaVersion", "command", "runId", "nodeSlot", "nodeId", "container", "proofPath",
-        "policySigningKeyPath", "preflightCompleted", "renewalStage",
+        "schemaVersion", "command", "runId", "nodeSlot", "nodeId", "container", "profileVersion",
+        "imageDigest", "executable", "proofPath", "policySigningKeyPath", "preflightCompleted", "renewalStage",
     }
     assert start_input["schemaVersion"] == harness.SCHEMA_CPU_INPUT
     assert start_input["command"] == "cpu-start"
     assert start_input["policySigningKeyPath"] == str(value.policy_signing_key)
+    assert start_input["profileVersion"] == "lan-test-v1"
+    assert start_input["imageDigest"] == value.cpu_image_id
+    assert start_input["executable"] == "/probe"
     assert start_input["preflightCompleted"] is True
     assert start_input["renewalStage"] == "five-rerenew"
     assert Path(contract["outputPath"]).parent.name == "cpu"

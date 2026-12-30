@@ -215,7 +215,9 @@ class Harness:
         self.network = "bridge"
         self.old_image = self.prefix + "-old"
         self.current_image = self.prefix + "-current"
-        self.images = {"old": self.old_image, "current": self.current_image}
+        self.cpu_image = self.prefix + "-cpu"
+        self.cpu_image_id: str | None = None
+        self.images = {"old": self.old_image, "current": self.current_image, "cpu": self.cpu_image}
         self.container_replacements: dict[str, str] = {}
         self.pg = self.prefix + "-pg"
         self.pg_volume = self.prefix + "-pgdata"
@@ -270,11 +272,27 @@ class Harness:
             target.parent.mkdir(parents=True)
             shutil.copyfile(self.old_binary_source if name == "old" else self.node_binary_source, target)
             target.chmod(0o755)
-            (target.parent / "Dockerfile").write_text(
-                "FROM alpine:3.21\nCOPY inv-node /inv-node\nRUN chmod 0755 /inv-node\nENTRYPOINT [\"/inv-node\"]\n",
-                encoding="utf-8",
-            )
+            if name == "current":
+                shutil.copyfile(self.root / "deploy/lan/Dockerfile.node", target.parent / "Dockerfile")
+            else:
+                (target.parent / "Dockerfile").write_text(
+                    "FROM alpine:3.21\nCOPY inv-node /inv-node\nRUN chmod 0755 /inv-node\nENTRYPOINT [\"/inv-node\"]\n",
+                    encoding="utf-8",
+                )
             self.docker("build", "-q", "-t", self.images[name], str(target.parent))
+        require(shutil.which("go") is not None, "Go is required to build the synthetic CPU image")
+        probe_build = self.work / "bin/cpu"
+        probe_build.mkdir(parents=True)
+        go_env = os.environ.copy() | {"GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "0"}
+        for output, package in (("probe", "./tests/probe"), ("inv-supervisor", "./cmd/inv-supervisor")):
+            result = subprocess.run(["go", "build", "-trimpath", "-o", str(probe_build / output), package],
+                                    cwd=self.root / "services/node-agent", env=go_env,
+                                    text=True, capture_output=True, timeout=180)
+            require(result.returncode == 0, f"synthetic CPU Go build failed: {output}")
+        shutil.copyfile(self.root / "deploy/lan/Dockerfile.probe", probe_build / "Dockerfile")
+        self.docker("build", "--pull=false", "--network=none", "-q", "-t", self.cpu_image, str(probe_build))
+        self.cpu_image_id = self.docker("image", "inspect", "-f", "{{.Id}}", self.cpu_image)
+        require(re.fullmatch(r"sha256:[0-9a-f]{64}", self.cpu_image_id), "synthetic CPU image ID is invalid")
         self.setup_pki()
         self.setup_postgres()
         self.setup_nodes()
@@ -389,13 +407,14 @@ class Harness:
             (state / "initial-node.der").write_bytes(cert.public_bytes(serialization.Encoding.DER))
 
     def node_arguments(self, slot: str) -> list[str]:
+        require(self.cpu_image_id is not None, "synthetic CPU image must be built before node startup")
         return [
             "--serve", "--tenant", self.tenant, "--node", self.node_ids[slot], "--epoch", self.epoch,
             "--state", "/state/journal", "--peer-policy", "/state/peer-policy.json",
             "--tls-cert", "/config/node-cert.pem", "--tls-key", "/config/node-key.pem",
             "--client-ca", "/config/client-ca.pem", "--public-key", "/config/launch-signer.pub",
-            "--profile", "lan-observe-v1", "--image", "sha256:" + "a" * 64,
-            "--executable", "/inv-node", "--socket", "/var/run/docker.sock",
+            "--profile", "lan-test-v1", "--image", self.cpu_image_id,
+            "--executable", "/probe", "--socket", "/var/run/docker.sock",
             "--listen", "0.0.0.0:8443",
         ]
 
@@ -457,6 +476,10 @@ class Harness:
         from cryptography import x509
 
         host_socket_gid = Path("/var/run/docker.sock").stat().st_gid
+        self.transition_approval = self.work / "node-transition-approval"
+        self.transition_approval.mkdir(mode=0o755)
+        self.transition_approval.chmod(0o755)
+        require_protected_tree(self.transition_approval)
         self.expired_logs = {}
         for slot in SLOTS:
             config = self.work / "nodes" / slot / "config"
@@ -471,6 +494,7 @@ class Harness:
                     "--security-opt", "no-new-privileges", "--group-add", str(requested_group),
                     "--mount", f"type=bind,src={config},dst=/config,readonly",
                     "--mount", f"type=bind,src={state},dst=/state",
+                    "--mount", f"type=bind,src={self.transition_approval},dst=/etc/saintvision/node-transition-approval,readonly",
                     "--mount", "type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock",
                     "-p", f"{address}:{self.node_ports[slot]}:8443", self.old_image,
                     *self.node_arguments(slot)]
@@ -578,6 +602,7 @@ class Harness:
                     for row in json.loads(self.docker("inspect", "-f", "{{json .Mounts}}", container))
                 }
                 require(mounts["/config"]["RW"] is False and mounts["/state"]["RW"] is True
+                        and mounts["/etc/saintvision/node-transition-approval"]["RW"] is False
                         and mounts["/var/run/docker.sock"]["RW"] is True, f"container mount policy differs: {slot}")
                 require(self.docker("inspect", "-f", "{{.State.Running}}", container) != "true",
                         f"initial container unexpectedly running: {slot}")
@@ -616,10 +641,12 @@ class Harness:
             "oldImageNodes": expired_nodes,
             "standbyNodes": standby_nodes,
             "nodeAddresses": self.node_addresses,
+            "execution": {"profileVersion": "lan-test-v1", "imageDigest": self.cpu_image_id, "executable": "/probe"},
             "heartbeatAccepted": False,
             "socketGroups": groups,
             "configReadOnly": True,
             "stateWritable": True,
+            "transitionApprovalReadOnly": True,
             "identitiesStable": True,
             "twoTierCa": True,
             "productMigrationCount": self.migration_count,
@@ -774,6 +801,11 @@ class Harness:
             "database": {"dsn": self.dsn},
             "binaries": {"old": str(self.work / "bin/old/inv-node"), "current": str(self.work / "bin/current/inv-node")},
             "images": self.images,
+            "execution": {"profileVersion": "lan-test-v1", "imageDigest": self.cpu_image_id, "executable": "/probe"},
+            "transitionApproval": {
+                "hostPath": str(self.transition_approval),
+                "containerPath": "/etc/saintvision/node-transition-approval",
+            },
             "network": self.network,
             "commandForms": {
                 "transition": "tools/node_transition.py ACTION --state DIR --bundle DIR --approval FILE --signature FILE",
@@ -905,6 +937,9 @@ class Harness:
             "nodeSlot": "node2",
             "nodeId": self.node_ids["node2"],
             "container": self.containers["node2"],
+            "profileVersion": "lan-test-v1",
+            "imageDigest": self.cpu_image_id,
+            "executable": "/probe",
             "proofPath": str(proof),
             "policySigningKeyPath": str(self.policy_signing_key),
             "preflightCompleted": True,
