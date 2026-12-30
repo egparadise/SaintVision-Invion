@@ -83,6 +83,7 @@ def install(request, slot, approval, *, enrollment=False):
         for filename in ("approval.json","approval.sig"):
             shutil.copyfile(approval/filename,proposal/filename)
             (proposal/filename).chmod(0o444)
+        proposal.chmod(0o555)
         docker("run","--rm","--network","none",*isolation,*binds,image,*common,
                "--transition-role",slot,"--verify-transition","/config/transition-payload")
         sources = tuple(proposal/name for name in ("ca.pem","node-cert.pem","peer-policy-final.json"))
