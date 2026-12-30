@@ -1269,6 +1269,8 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
         ...obsNode,
         observationOnly: false,
         status: 'online',
+        heartbeatAuthenticated: true,
+        heartbeatAgeSeconds: 5,
         cpuUsagePercent: 35,
         memoryUsedBytes: 12 * 1024 ** 3,
         memoryTotalBytes: 32 * 1024 ** 3,
@@ -6664,8 +6666,9 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
 
       // 1f. Status badges in DOM for all wire contract statuses
       const badgeOnline = container.querySelector('[data-testid="node-status-badge-nod_001"]') as HTMLElement;
-      expect(badgeOnline.textContent).toBe('● ONLINE');
-      expect(badgeOnline.style.color).toBe('var(--color-status-online)');
+      // This render follows a failed read, so the Node the server last called online is no longer known to be.
+      expect(badgeOnline.textContent).toBe('● UNKNOWN (미확인)');
+      expect(badgeOnline.style.color).toBe('var(--color-status-unknown)');
       expect(badgeOnline.style.opacity, 'Node status badge opacity must not be degraded').toBe('');
 
       const badgeActive = container.querySelector('[data-testid="node-status-badge-nod_002"]') as HTMLElement;
@@ -7160,6 +7163,8 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
           id: 'nod-online',
           hostname: 'node-online-worker',
           status: 'online',
+          heartbeatAuthenticated: true,
+          heartbeatAgeSeconds: 5,
           os: 'linux',
           cpuCores: 16,
           cpuUsagePercent: 20,

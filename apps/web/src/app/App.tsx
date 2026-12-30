@@ -49,6 +49,7 @@ import {
 } from '@/shared/config/simulationMode';
 import { fetchObservedRuns, fetchObservedApprovals } from '@/shared/api/runApprovalObservation';
 import { countConnectedNodes, observedNode } from '@/shared/api/nodeObservation';
+import { setSessionOwner } from '@/shared/api/sessionOwner';
 import { assertDashboardIdentities, joinDashboardResources } from '@/shared/api/dashboardResources';
 import type { DashboardNodeResourceObservation } from '@/contracts/dashboard-resources';
 import { deriveEffectiveClusterTrust, fetchProjectNodeCertificates, isCurrentNodeCertificateObservation, nextNodeCertificateTransition } from '@/shared/api/nodeCertificateObservation';
@@ -116,6 +117,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
   const [actionError, setActionError] = useState<string | null>(null);
   const [nodeSimState, setNodeSimState] = useState<'normal' | 'loading' | 'empty' | 'error' | 'forbidden'>('normal');
   const [currentUser, setCurrentUser] = useState<{ id: string; name: string; role: string; tenantId?: string } | null>(null);
+  React.useLayoutEffect(() => setSessionOwner(currentUser), [currentUser]);
   const editorOwner = React.useRef<string | null>(null);
   React.useEffect(() => {
     if (!currentUser) return;
@@ -1106,6 +1108,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
             {selectedNode ? (
               <NodeDetail
                 node={selectedNode}
+                nodesCurrent={connection !== null}
                 resourceUsage={nodeResourceUsage ?? undefined}
                 resourceUsageState={nodeResourceUsageState}
                 resourceUsageError={nodeResourceUsageError}
@@ -1165,6 +1168,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
                 )}
 
                 <NodeList
+                  nodesCurrent={connection !== null}
                   nodes={(!allowSimulation || nodeSimState === 'normal') ? nodes : []}
                   isLoading={(allowSimulation && nodeSimState === 'loading') || nodesState === 'loading'}
                   isForbidden={allowSimulation && nodeSimState === 'forbidden'}
@@ -1367,6 +1371,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
         {activeTab === 'mlops' && (
           <ModelLineageView
             projectId={projectId}
+            runs={runs}
             currentUser={currentUser}
             canRequest={projects.find((p) => p.id === projectId)?.canRequest === true}
             canApprove={projects.find((p) => p.id === projectId)?.canApprove === true}

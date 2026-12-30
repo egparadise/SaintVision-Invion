@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { ModelLineage, ModelCommitObservation, ProblemDetails } from '@/contracts/types';
+import { ModelLineage, ModelCommitObservation, ProblemDetails, RunItem } from '@/contracts/types';
 import type { ModelVersionResponse } from '@/contracts/model-version-response';
 import type { RetentionPinResponse } from '@/contracts/retention-pin-response';
 import type { ModelReleaseResponse } from '@/contracts/model-release-response';
@@ -60,6 +60,8 @@ export interface ModelLineageViewProps {
   canRequest?: boolean;
   canApprove?: boolean;
   allowDevSimulation?: boolean;
+  /** The Runs the server shows this user in the current project. */
+  runs?: RunItem[];
 }
 
 export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
@@ -74,6 +76,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   canRequest: propCanRequest,
   canApprove: propCanApprove,
   allowDevSimulation,
+  runs = [],
 }) => {
   const showSimulation = isDevSimulationEnabled(allowDevSimulation);
   const effectiveProjectId = propProjectId || currentProjectId || '';
@@ -339,6 +342,11 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   const [regVersion, setRegVersion] = useState('');
   const [regSha256, setRegSha256] = useState('');
   const [regByteSize, setRegByteSize] = useState('0');
+  const [regRunId, setRegRunId] = useState('');
+  const [regDatasetVersionId, setRegDatasetVersionId] = useState('');
+  const producerRuns = runs.filter((run) => run.projectId === projectId.trim() && run.state === 'succeeded');
+  // A Run that left the list (another project or account) is never sent.
+  const producedByRunId = producerRuns.some((run) => run.id === regRunId) ? regRunId : '';
   const [regLoading, setRegLoading] = useState(false);
   const [regResult, setRegResult] = useState<ModelVersionResponse | null>(null);
 
@@ -455,6 +463,8 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   // G2 & G3 & Card 138 & H2: Invalidate in-flight responses, reset results, and rotate idempotency keys when form inputs change
   const handleProjectIdChange = (val: string) => {
     setProjectId(val);
+    setRegRunId('');
+    setRegDatasetVersionId('');
     setVerifyResult(null);
     setVerifyTarget(null);
     setEvalResult(null);
@@ -565,6 +575,15 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
 
   const handleRegByteSizeChange = (val: string) => {
     setRegByteSize(val);
+    regAbortControllerRef.current?.abort();
+    regAbortControllerRef.current = null;
+    regGenerationRef.current++;
+    setRegLoading(false);
+    setRegIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('w2'));
+  };
+
+  const handleRegSourceChange = (set: (val: string) => void, val: string) => {
+    set(val);
     regAbortControllerRef.current?.abort();
     regAbortControllerRef.current = null;
     regGenerationRef.current++;
@@ -749,6 +768,10 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
           version: regVersion.trim(),
           contentSha256: regSha256.trim(),
           byteSize: byteSizeNum,
+          ...(producedByRunId ? { producedByRunId } : {}),
+          ...(regDatasetVersionId.trim()
+            ? { lineage: [{ kind: 'dataset_version' as const, subjectId: regDatasetVersionId.trim() }] }
+            : {}),
         },
         { signal: ctrl.signal, idempotencyKey: regIdempotencyKey }
       );
@@ -1417,6 +1440,34 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
                   }}
                 />
               </div>
+            </div>
+            <div>
+              <label htmlFor="select-register-run">
+                이 버전을 만든 실행 (이 프로젝트에서 성공한 실행만)
+              </label>
+              <select
+                id="select-register-run"
+                data-testid="select-register-run"
+                value={producedByRunId}
+                onChange={(e) => handleRegSourceChange(setRegRunId, e.target.value)}
+                aria-describedby="register-run-note"
+              >
+                <option value="">실행 없이 등록</option>
+                {producerRuns.map((run) => <option key={run.id} value={run.id}>{run.id}</option>)}
+              </select>
+              <p id="register-run-note" data-testid="register-run-note">
+                {producedByRunId
+                  ? '저장 확정에는 이 실행의 승인과 확정된 결과가 있어야 합니다. 서버가 저장을 확정할 때 확인합니다.'
+                  : `실행 없이 등록하면 저장 모델 확정과 배포를 할 수 없습니다.${producerRuns.length ? '' : ' 지금 이 프로젝트에서 고를 수 있는 성공한 실행이 없습니다.'}`}
+              </p>
+              <label htmlFor="input-register-dataset-version">학습에 쓴 데이터 버전 번호 (선택 · 데이터 탭에서 등록한 뒤 표시되는 번호)</label>
+              <input
+                id="input-register-dataset-version"
+                data-testid="input-register-dataset-version"
+                type="text"
+                value={regDatasetVersionId}
+                onChange={(e) => handleRegSourceChange(setRegDatasetVersionId, e.target.value)}
+              />
             </div>
             <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
               <Button

@@ -2,6 +2,7 @@ import React from 'react';
 import type { NodeItem, NodeStatus, RunItem } from '@/contracts/types';
 import { Button } from '@/shared/ui/Button';
 import { CanonicalClusterResources } from './CanonicalClusterResources';
+import { countConnectedNodes, shownNodeStatus } from '@/shared/api/nodeObservation';
 
 export const NODE_STATUS_CONFIG = {
   active: {
@@ -286,7 +287,8 @@ export const ClusterOverview: React.FC<ClusterOverviewProps> = ({
     nodes.reduce((acc, n) => acc + n.storageUsedBytes, 0) / (1024 ** 4)
   ).toFixed(1);
 
-  const onlineNodes = nodes.filter((n) => n.status === 'online').length;
+  const nodesCurrent = countConnectedNodes(nodes, { failed: nodesState === 'error', at: lastFetchedAt }) !== null;
+  const onlineNodes = nodes.filter((n) => shownNodeStatus(n, nodesCurrent) === 'online').length;
   const runningRuns = runs.filter((r) => r.state === 'running').length;
 
   return (
@@ -362,7 +364,7 @@ export const ClusterOverview: React.FC<ClusterOverviewProps> = ({
             )}
           </div>
           <p style={{ fontSize: '0.875rem', color: 'var(--color-text-muted)', margin: 0 }}>
-            관측된 노드 (온라인 {onlineNodes}/{nodes.length}대, 활성 실행 {runningRuns}건)
+            관측된 노드 (온라인 {nodesCurrent ? onlineNodes : '확인 불가 '}/{nodes.length}대, 활성 실행 {runningRuns}건)
           </p>
         </div>
 
@@ -562,7 +564,7 @@ export const ClusterOverview: React.FC<ClusterOverviewProps> = ({
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             {nodes.map((node) => {
-              const statusCfg = getClusterNodeStatusConfig(node.status);
+              const statusCfg = getClusterNodeStatusConfig(shownNodeStatus(node, nodesCurrent));
               return (
                 <div
                   key={node.id}

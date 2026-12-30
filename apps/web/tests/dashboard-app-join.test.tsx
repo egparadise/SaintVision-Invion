@@ -14,7 +14,10 @@ import * as storage from '../src/shared/api/storageObservation';
 const input = (file: string) => JSON.parse(readFileSync(new URL('../../../docs/vault/30_Development/Evidence/fleet5-dashboard-canonical-resource-health-r1-20261108-codex/root-inputs/actual-canonical-API-inputs/' + file, import.meta.url), 'utf8'));
 const project = input('capacity.json').projectId;
 const otherProject = 'prj_01ARZ3NDEKTSV4RRFFQ69G5FAW';
-const page = input('nodes.json');
+const recorded = input('nodes.json');
+// The recorded page predates the server clock and the authentication flag that the current server always sends.
+const page = { ...recorded, observedAt: '2026-11-08T00:00:05Z',
+  items: recorded.items.map((row: any) => ({ ...row, lastHeartbeatAt: '2026-11-08T00:00:00Z', heartbeatAuthenticated: true })) };
 const usage = (id: string) => input(`resource-usage-${id}.json`);
 let root: Root, host: HTMLDivElement;
 let mode: 'good' | 'pending' | 'fail';

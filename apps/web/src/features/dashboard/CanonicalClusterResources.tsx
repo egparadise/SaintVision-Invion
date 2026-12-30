@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { NodeItem, RunItem } from '@/contracts/types';
+import { countConnectedNodes, shownNodeStatus } from '@/shared/api/nodeObservation';
 import { currentResourceRows, resourceClockCurrent } from '@/shared/api/dashboardResources';
 
 export function sharedQuantity(value: number, kind: string): string {
@@ -25,10 +26,11 @@ export function CanonicalClusterResources({ nodes, runs, nodesState, nodeError, 
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
   const rowsFor = (node: NodeItem, kind: string, unit: string) => nodesState === 'error' ? []
     : currentResourceRows(node.resourceObservation, kind, unit, now);
+  const nodesCurrent = countConnectedNodes(nodes, { failed: nodesState === 'error', at: lastFetchedAt ?? null }, now) !== null;
   return <section data-testid="canonical-cluster-resources">
     {nodesState === 'error' && <div role="alert" data-testid="cluster-stale-warning">⚠️ [동기화 실패] {nodeError} · 이전 노드 스냅샷</div>}
     <h1>분산 Node 클러스터 개요</h1>
-    <p>관측된 노드 (온라인 {nodes.filter(node => node.status === 'online').length}/{nodes.length}대, 활성 실행 {runs.filter(run => run.state === 'running').length}건)</p>
+    <p>관측된 노드 (온라인 {nodesCurrent ? nodes.filter(node => shownNodeStatus(node, true) === 'online').length : '확인 불가 '}/{nodes.length}대, 활성 실행 {runs.filter(run => run.state === 'running').length}건)</p>
     <div style={{ display: 'flex', gap: 12, marginBottom: 16 }}>
       <span data-testid="cluster-freshness-indicator">자동 갱신 (5초 주기) · 화면 확인: {lastFetchedAt ? lastFetchedAt.toLocaleTimeString('ko-KR') : '확인 중'}</span>
       {onRefresh && <button data-testid="cluster-refresh-btn" onClick={onRefresh}>새로고침</button>}
@@ -52,7 +54,7 @@ export function CanonicalClusterResources({ nodes, runs, nodesState, nodeError, 
     <div style={{ display: 'grid', gap: 16, marginTop: 20 }}>
       {nodes.map(node => {
         const observation = node.resourceObservation;
-        const status = statusConfig(node.status);
+        const status = statusConfig(shownNodeStatus(node, nodesCurrent));
         const stale = nodesState === 'error' || !!observation?.error || !resourceClockCurrent(observation?.usage?.stateAsOf ?? null, now);
         return <article key={node.id} style={panel} data-testid={`node-item-${node.id}`}>
           <div style={{ display: 'flex', justifyContent: 'space-between' }}>
