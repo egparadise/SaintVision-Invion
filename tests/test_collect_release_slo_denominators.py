@@ -830,3 +830,34 @@ def test_overlapping_or_duplicate_judged_windows_are_rejected() -> None:
     cancellation["scope"]["judgedMetrics"] = ["evidence", "trace"]
     with pytest.raises(collector.InputError, match="cancellation must be judged"):
         collector.combine_window_results([evidence, cancellation])
+
+
+def test_unreserved_cancellations_do_not_hide_executing_p95() -> None:
+    observed = observations()
+    executing, unreserved = observed["ledgers"]["cancellation"]["records"]
+    executing.update(cancelStage="executing", actualStopAt=at(30), resourcesReleasedAt=at(31),
+                     clockObservedAt=at(31))
+    unreserved.update(cancelStage="unreserved", actualStopAt=at(20), resourcesReleasedAt=at(20),
+                      clockObservedAt=at(20))
+    metric = collector.collect(registration(), observed)["metrics"]["cancellation"]
+    assert metric["cancelStageCounts"] == {"executing": 1, "reserved": 0, "unreserved": 1, "unknown": 0}
+    assert metric["p95Seconds"] == "21"
+    assert metric["executingP95Seconds"] == "21"
+    assert metric["executingSampleCount"] == 1
+
+
+def test_successful_execution_evidence_rate_is_reference_only() -> None:
+    observed = observations()
+    successful, cancelled = observed["ledgers"]["evidence"]["records"]
+    successful["runState"] = "succeeded"
+    cancelled["runState"] = "cancelled"
+    cancelled["status"] = "failed"
+    del cancelled["evidenceId"]
+    del cancelled["storedAt"]
+    metric = collector.collect(registration(), observed)["metrics"]["evidence"]
+    assert metric["recordedRate"] == 0.5
+    assert metric["status"] == "BELOW_TARGET"
+    assert metric["successfulExecutionReference"] == {
+        "recordedRate": 1, "recordedRatio": {"numerator": 1, "denominator": 1},
+        "basis": "KNOWN_RUN_STATE_ONLY", "usedForVerdict": False,
+    }

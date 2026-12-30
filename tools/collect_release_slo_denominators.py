@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import calendar
+from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -416,10 +417,18 @@ def _cancellation_metric(targets: list[dict[str, Any]], records: list[dict[str, 
                          registered: dict[str, Any]) -> dict[str, Any]:
     counts = _counts(len(targets))
     duration_entries: list[Decimal | None] = []
+    executing_entries: list[Decimal | None] = []
+    stage_counts = {name: 0 for name in ("executing", "reserved", "unreserved", "unknown")}
     finite_durations = []
     clock_errors = []
     within_target = 0
     unconfirmed = 0
+
+    def append_duration(value: Decimal | None, stage: str) -> None:
+        duration_entries.append(value)
+        if stage == "executing":
+            executing_entries.append(value)
+
     if records is not None:
         grouped = _group(records, "requestId", "cancellation")
         by_id = {target["requestId"]: target for target in targets}
@@ -427,41 +436,46 @@ def _cancellation_metric(targets: list[dict[str, Any]], records: list[dict[str, 
         for target in targets:
             matches = grouped.get(target["requestId"], [])
             if not matches:
+                stage_counts["unknown"] += 1
                 counts["missing"] += 1
                 unconfirmed += 1
-                duration_entries.append(None)
+                append_duration(None, "unknown")
                 continue
             if len(matches) > 1:
+                stage_counts["unknown"] += 1
                 counts["duplicates"] += 1
                 unconfirmed += 1
-                duration_entries.append(None)
+                append_duration(None, "unknown")
                 continue
             record = matches[0]
             _bind_record(record, target, registered)
+            stage = record.get("cancelStage", "unknown")
+            _require(stage in stage_counts, "invalid cancellation stage")
+            stage_counts[stage] += 1
             status = record.get("status")
             _require(status in {"completed", "failed", "timeout"}, "invalid cancellation status")
             if status == "failed":
                 counts["failures"] += 1
                 unconfirmed += 1
-                duration_entries.append(None)
+                append_duration(None, stage)
                 continue
             if status == "timeout":
                 counts["timeouts"] += 1
                 unconfirmed += 1
-                duration_entries.append(None)
+                append_duration(None, stage)
                 continue
             stopped = _optional_time(record, "actualStopAt", "cancellation")
             released = _optional_time(record, "resourcesReleasedAt", "cancellation")
             if stopped is None or released is None:
                 counts["missing"] += 1
                 unconfirmed += 1
-                duration_entries.append(None)
+                append_duration(None, stage)
                 continue
             accepted = target["acceptedAt"]
             if stopped.value < accepted.value or released.value < stopped.value:
                 counts["clockSkew"] += 1
                 unconfirmed += 1
-                duration_entries.append(None)
+                append_duration(None, stage)
                 continue
             try:
                 _strings(record.get("clockSources"), "cancellation clockSources")
@@ -470,35 +484,44 @@ def _cancellation_metric(targets: list[dict[str, Any]], records: list[dict[str, 
             except InputError:
                 counts["clockSkew"] += 1
                 unconfirmed += 1
-                duration_entries.append(None)
+                append_duration(None, stage)
                 continue
             if sampled.value < stopped.value or sampled.value > registered["deadline"].value:
                 counts["clockSkew"] += 1
                 unconfirmed += 1
-                duration_entries.append(None)
+                append_duration(None, stage)
                 continue
             if stopped.value > registered["deadline"].value or released.value > registered["deadline"].value:
                 counts["timeouts"] += 1
                 unconfirmed += 1
-                duration_entries.append(None)
+                append_duration(None, stage)
                 continue
             duration = max(stopped.value, released.value) - accepted.value
             finite_durations.append(duration)
             clock_errors.append(error)
             counts["completed"] += 1
             if duration > CANCEL_LIMIT_SECONDS + error:
-                duration_entries.append(duration)
+                append_duration(duration, stage)
             elif duration + error <= CANCEL_LIMIT_SECONDS:
                 within_target += 1
-                duration_entries.append(duration)
+                append_duration(duration, stage)
             else:
                 counts["clockSkew"] += 1
                 unconfirmed += 1
-                duration_entries.append(None)
+                append_duration(None, stage)
+    else:
+        stage_counts["unknown"] = len(targets)
     denominator = counts["denominator"]
     rank = (95 * denominator + 99) // 100 if denominator else 0
     finite = sorted(value for value in duration_entries if value is not None)
     p95 = finite[rank - 1] if rank and rank <= len(finite) else None
+    executing_denominator = stage_counts["executing"]
+    executing_rank = (95 * executing_denominator + 99) // 100 if executing_denominator else 0
+    executing_finite = sorted(value for value in executing_entries if value is not None)
+    executing_p95 = (
+        executing_finite[executing_rank - 1]
+        if executing_rank and executing_rank <= len(executing_finite) else None
+    )
     confirmed_over = sum(value is not None and value > CANCEL_LIMIT_SECONDS for value in duration_entries)
     over_target = sum(value is None or value > CANCEL_LIMIT_SECONDS for value in duration_entries)
     measured = records is not None and denominator > 0
@@ -508,6 +531,13 @@ def _cancellation_metric(targets: list[dict[str, Any]], records: list[dict[str, 
         "ledgerPresent": records is not None,
         "target": {"p95Seconds": 10, "rankMethod": "nearest-rank"},
         "counts": counts, "sampleCount": denominator, "nearestRank": rank,
+        "cancelStageCounts": stage_counts,
+        "executingSampleCount": executing_denominator,
+        "executingNearestRank": executing_rank,
+        "executingP95Seconds": (
+            _decimal_text(executing_p95) if executing_p95 is not None
+            else "INFINITY" if executing_denominator else None
+        ),
         "withinTarget": within_target,
         "confirmedOverTenSecondCount": confirmed_over,
         "overTenSecondOrUnconfirmedCount": over_target,
@@ -530,6 +560,8 @@ def _cancellation_metric(targets: list[dict[str, Any]], records: list[dict[str, 
 def _evidence_metric(targets: list[dict[str, Any]], records: list[dict[str, Any]] | None,
                      registered: dict[str, Any]) -> dict[str, Any]:
     counts = _counts(len(targets))
+    successful_denominator = 0
+    successful_completed = 0
     if records is not None:
         grouped = _group(records, "eventId", "evidence")
         by_id = {target["eventId"]: target for target in targets}
@@ -554,6 +586,8 @@ def _evidence_metric(targets: list[dict[str, Any]], records: list[dict[str, Any]
             _bind_record(record, target, registered)
             status = record.get("status")
             _require(status in {"stored", "failed", "timeout"}, "invalid evidence status")
+            successful = record.get("runState") == "succeeded"
+            successful_denominator += int(successful)
             if status == "failed":
                 counts["failures"] += 1
                 continue
@@ -572,8 +606,10 @@ def _evidence_metric(targets: list[dict[str, Any]], records: list[dict[str, Any]
                 counts["timeouts"] += 1
                 continue
             counts["completed"] += 1
+            successful_completed += int(successful)
     denominator = counts["denominator"]
     rate = counts["completed"] / denominator if denominator and records is not None else None
+    successful_rate = successful_completed / successful_denominator if successful_denominator else None
     measured = records is not None and denominator > 0
     meets = measured and counts["completed"] * EVIDENCE_TARGET_DENOMINATOR >= denominator * EVIDENCE_TARGET_NUMERATOR
     return {
@@ -581,6 +617,11 @@ def _evidence_metric(targets: list[dict[str, Any]], records: list[dict[str, Any]
         "ledgerPresent": records is not None, "target": {"recordedRate": EVIDENCE_TARGET},
         "counts": counts, "recordedRate": rate,
         "recordedRatio": {"numerator": counts["completed"], "denominator": denominator},
+        "successfulExecutionReference": {
+            "recordedRate": successful_rate,
+            "recordedRatio": {"numerator": successful_completed, "denominator": successful_denominator},
+            "basis": "KNOWN_RUN_STATE_ONLY", "usedForVerdict": False,
+        },
         "comparison": "integer-cross-multiplication", "meetsTarget": meets,
     }
 
@@ -687,6 +728,11 @@ def collect(registration: dict[str, Any], observations: dict[str, Any]) -> dict[
             metrics[name] = {
                 "status": "NOT_JUDGED", "ledgerPresent": records is not None,
                 "counts": _counts(len(metric_targets[name])), "meetsTarget": None,
+                "recordCount": len(records or []),
+                "runStateCounts": dict(Counter(
+                    record.get("runState") if isinstance(record.get("runState"), str) else "unknown"
+                    for record in records or []
+                )),
             }
             if name == "trace":
                 metrics[name]["requiredSegmentCount"] = sum(
