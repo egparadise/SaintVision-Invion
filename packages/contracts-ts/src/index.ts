@@ -1134,6 +1134,31 @@ export interface ExecutionLimitsView {
   observedAt: Timestamp;
 }
 
+export interface WorkspaceStartProfile {
+  name: string;
+  nodeId: NodeId;
+  imageDigests: Array<string>;
+  commands: Array<string>;
+  maxCpuMillis: number;
+  maxMemoryBytes: number;
+  maxTimeoutSeconds: number;
+  renewable: boolean;
+  maxSnapshotBytes: number;
+  maxContentBytes: number;
+}
+
+export interface WorkspaceStartReadiness {
+  projectId: ProjectId;
+  workspaceId: WorkspaceId;
+  canPrepare: boolean;
+  scope: "prepare-request-only-not-execution-approval";
+  blockedBy: Array<"execution_stopped" | "workspace_not_ready" | "node_not_in_project" | "node_unavailable" | "node_draining" | "long_runs_unsupported" | "long_runs_closed">;
+  requiredApprovals: 2;
+  objectiveRequired: boolean;
+  profile: WorkspaceStartProfile;
+  observedAt: Timestamp;
+}
+
 export interface RunLongExecution {
   instanceId: string;
   connectionState: "starting" | "connected" | "lost" | "ended";
