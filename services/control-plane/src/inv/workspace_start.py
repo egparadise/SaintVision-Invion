@@ -21,6 +21,7 @@ from .leases import lock_run
 from .policy import action_digest
 from .runs import public, event
 from .snapshots import identity
+from .workspace_api import start_timeout
 from .workspace_files import decode_snapshot
 from .workspace_resume import (
     MAX_RESUME_BYTES,
@@ -157,6 +158,16 @@ class WorkspaceStart:
         except psycopg.errors.CheckViolation:
             raise DomainError("GRAPH-0003", "First execution requires current draft Run") from None
 
+    def _check_profile(self, conn, workload):
+        profile = self.runtime.profile
+        limit = start_timeout(profile)
+        if profile.max_timeout_seconds > limit or workload["timeoutSeconds"] > limit:
+            raise DomainError("SANDBOX-0002", f"Workspace start exceeds profile limit of {limit}s", 403)
+        if profile.renewable:
+            from .sessions import require_long_run
+
+            require_long_run(conn, self.runtime.node.node_id)
+
     def prepare(self, principal, project, run_id, data, key):
         validate_contract("RunId", run_id)
         validate_contract("WorkspaceStartPrepareInput", data)
@@ -187,6 +198,7 @@ class WorkspaceStart:
             if prior is None:
                 lock_run(conn, run_id, project)
                 self.control.grant(conn, principal, project, "can_request")
+                self._check_profile(conn, workload)
                 self._business_records(
                     conn, principal, project, run_id, data["workload"], data.get("objective")
                 )
@@ -324,6 +336,7 @@ class WorkspaceStart:
             "result_storage_unavailable": not row["storage"],
             # A project without a ceiling is not limited here; one without room is refused at enqueue.
             "resource_ceiling_reached": row["ceiling"],
+            "short_profile_timeout_exceeded": profile.max_timeout_seconds > start_timeout(profile),
             "long_runs_unsupported": profile.renewable and (row["protocol_max"] or 1) < 2,
             "long_runs_closed": profile.renewable and row["long_run_closed"] is not False,
         }
@@ -343,7 +356,7 @@ class WorkspaceStart:
                 "commands": sorted(profile.executables),
                 "maxCpuMillis": profile.max_cpu_millis,
                 "maxMemoryBytes": profile.max_memory_bytes,
-                "maxTimeoutSeconds": profile.max_timeout_seconds,
+                "maxTimeoutSeconds": start_timeout(profile),
                 "renewable": profile.renewable,
                 "maxSnapshotBytes": MAX_RESUME_BYTES,
                 "maxContentBytes": MAX_RESUME_CONTENT,
@@ -412,6 +425,8 @@ class WorkspaceStart:
             raise DomainError(
                 "AUTH-0044", "Approved Node, resources or runtime version changed", 403
             )
+        if prior is None:
+            self._check_profile(conn, row["workload"])
         return prior, row, run, linked
 
     def enqueue(self, principal, project, run_id, data, key):

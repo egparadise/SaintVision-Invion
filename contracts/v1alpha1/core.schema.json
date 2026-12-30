@@ -5359,7 +5359,8 @@
               "result_storage_unavailable",
               "resource_ceiling_reached",
               "long_runs_unsupported",
-              "long_runs_closed"
+              "long_runs_closed",
+              "short_profile_timeout_exceeded"
             ]
           }
         },

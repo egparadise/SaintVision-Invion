@@ -1603,6 +1603,7 @@ class BlockedByEnum(StrEnum):
     resource_ceiling_reached = 'resource_ceiling_reached'
     long_runs_unsupported = 'long_runs_unsupported'
     long_runs_closed = 'long_runs_closed'
+    short_profile_timeout_exceeded = 'short_profile_timeout_exceeded'
 
 
 class WorkspaceStartReadiness(BaseModel):
