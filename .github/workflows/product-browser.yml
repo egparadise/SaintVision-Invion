@@ -6,7 +6,6 @@ on:
   push:
     branches:
       - agent/claude/final-release
-      - egparadise/admin-console-controls
   pull_request:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -33,19 +32,6 @@ jobs:
           test_people_quarantine_a_node_and_release_it
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          ref: 4669d50740a56c3d169cf91e5051d97548af0e81
-          path: .borrowed
-      - name: Put this branch's console on the pinned server
-        run: |
-          rm -rf .borrowed/apps/web .borrowed/.git
-          cp -R apps/web .borrowed/apps/web
-          cp tests/integration/test_admin_containment_browser.py .borrowed/tests/integration/
-          mkdir -p .borrowed/tools/browser_checks
-          cp tools/browser_checks/require_journeys.py .borrowed/tools/browser_checks/
-          find . -mindepth 1 -maxdepth 1 ! -name .borrowed ! -name .git -exec rm -rf {} +
-          cp -R .borrowed/. . && rm -rf .borrowed
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -100,19 +86,6 @@ jobs:
           test_cancel_and_lost_permission_end_an_unfinished_upload
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          ref: 4669d50740a56c3d169cf91e5051d97548af0e81
-          path: .borrowed
-      - name: Put this branch's console on the pinned server
-        run: |
-          rm -rf .borrowed/apps/web .borrowed/.git
-          cp -R apps/web .borrowed/apps/web
-          cp tests/integration/test_user_files_browser.py .borrowed/tests/integration/
-          mkdir -p .borrowed/tools/browser_checks
-          cp tools/browser_checks/require_journeys.py .borrowed/tools/browser_checks/
-          find . -mindepth 1 -maxdepth 1 ! -name .borrowed ! -name .git -exec rm -rf {} +
-          cp -R .borrowed/. . && rm -rf .borrowed
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -233,7 +206,6 @@ jobs:
           retention-days: 14
 
   production-bundle-browser:
-    if: false  # These screens are on another branch.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
