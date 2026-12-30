@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
+import traceback
 from urllib.parse import quote, urlsplit
 
 IMAGE = "docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629"
@@ -102,5 +103,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
-        raise SystemExit("No cleanup proof issued. Check the dedicated MinIO configuration.") from None
+    except Exception as exc:
+        lines = [str(frame.lineno) for frame in traceback.extract_tb(exc.__traceback__)
+                 if frame.filename == __file__]
+        raise SystemExit("No cleanup proof issued. Audit lines " + ",".join(lines)) from None

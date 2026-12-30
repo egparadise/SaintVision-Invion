@@ -90,6 +90,29 @@ def test_winner_is_immutable_during_slow_put(env, upload):
     assert not bucket.data
 
 
+def test_unavailable_authority_preserves_error_and_retry(env, upload, monkeypatch):
+    store, args, bucket = upload
+    bucket.mode = "partial"
+    def unavailable(_):
+        raise RuntimeError("audit not ready")
+    monkeypatch.setattr(part_authority, "require_exclusive_writer", unavailable)
+    with pytest.raises(DomainError) as error:
+        store.put_part(*args, 0, b"abc")
+    assert error.value.code == "VERIFY-0010"
+    assert len(bucket.data) == 1
+    assert part_publication.pending(store, env.tenant, retry=True) == {"failed": 1}
+    assert part_publication.pending(store, env.other, retry=True) == {}
+    with env.db.transaction(env.tenant) as conn:
+        assert conn.execute("""SELECT relrowsecurity AND relforcerowsecurity AS forced
+                              FROM pg_class WHERE oid='inv.storage_part_intents'::regclass""").fetchone()["forced"]
+        assert not conn.execute("""SELECT has_column_privilege(current_user,
+            'inv.storage_part_intents','locator','UPDATE') OR has_table_privilege(
+            current_user,'inv.storage_part_intents','DELETE') AS unsafe""").fetchone()["unsafe"]
+    monkeypatch.setattr(part_authority, "require_exclusive_writer", lambda _: None)
+    assert part_publication.pending(store, env.tenant, retry=True) == {"recheck": 1}
+    assert not bucket.data
+
+
 @pytest.mark.parametrize("mode", ["foreign", "partial", "timeout"])
 def test_cleanup_rechecks_and_never_deletes_foreign(env, upload, mode):
     store, args, bucket = upload
