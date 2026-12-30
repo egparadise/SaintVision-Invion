@@ -854,6 +854,17 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    @api.get("/v1/projects/{project}/approvals/{approval_id}/changes")
+    def resume_changes(project: str, approval_id: str, identity=Depends(authenticated)):
+        from fastapi.responses import JSONResponse
+        from .resume_changes import review_changes
+
+        snapshots = getattr(getattr(workspace, "recovery", None), "snapshots", None)
+        return JSONResponse(
+            review_changes(control.approvals, identity.principal, project, approval_id, snapshots),
+            headers={"Cache-Control": "no-store"},
+        )
+
     def build_preparation_service():
         if build_preparations is None:
             raise DomainError("RES-0006", "Build preparation authority is unavailable", 503, True)

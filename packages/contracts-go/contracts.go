@@ -886,7 +886,18 @@ type WorkspacePrepareResult struct {
     Run ControlRunView `json:"run"`
 }
 
+type WorkspaceLiveCheckpoint struct {
+    Sequence int64 `json:"sequence"`
+    StepId string `json:"stepId"`
+    Sha256 string `json:"sha256"`
+    UncollectedExcluded bool `json:"uncollectedExcluded"`
+}
+
 type WorkspaceResumptionView struct {
+    ResumeUnavailable *string `json:"resumeUnavailable,omitempty"`
+    BusinessRun *bool `json:"businessRun,omitempty"`
+    LiveCheckpoint *WorkspaceLiveCheckpoint `json:"liveCheckpoint,omitempty"`
+    BindingId *string `json:"bindingId,omitempty"`
     ResumeId string `json:"resumeId"`
     Workload WorkloadSpec `json:"workload"`
     Run ControlRunView `json:"run"`
@@ -1114,6 +1125,9 @@ type WorkspaceStartPrepareResult struct {
 }
 
 type WorkspaceStartView struct {
+    ResumeUnavailable *string `json:"resumeUnavailable,omitempty"`
+    BusinessRun *bool `json:"businessRun,omitempty"`
+    LiveCheckpoint *WorkspaceLiveCheckpoint `json:"liveCheckpoint,omitempty"`
     Workload WorkloadSpec `json:"workload"`
     Run ControlRunView `json:"run"`
     Approval *ApprovalView `json:"approval"`
@@ -1750,6 +1764,33 @@ type ExecutionRef struct {
     InstanceId string `json:"instanceId"`
 }
 
+type NodeCheckpointSupportRequestV2 struct {
+    ImageDigest string `json:"imageDigest"`
+}
+
+type NodeCheckpointSupportResultV2 struct {
+    ImageDigest string `json:"imageDigest"`
+    Supported bool `json:"supported"`
+}
+
+type NodeCheckpointRequestV2 struct {
+    CommandId CommandId `json:"commandId"`
+    ClaimId ClaimId `json:"claimId"`
+    InstanceId string `json:"instanceId"`
+    Sequence int64 `json:"sequence"`
+}
+
+type NodeCheckpointResultV2 struct {
+    CommandId CommandId `json:"commandId"`
+    ClaimId ClaimId `json:"claimId"`
+    InstanceId string `json:"instanceId"`
+    Sequence int64 `json:"sequence"`
+    InputSha256 string `json:"inputSha256"`
+    Sha256 string `json:"sha256"`
+    SizeBytes int64 `json:"sizeBytes"`
+    DataBase64 string `json:"dataBase64"`
+}
+
 type NodeStartRequestV2 struct {
     Permit SignedNodeStartPermitV2 `json:"permit"`
     Renewal SignedExecutionRenewal `json:"renewal"`
@@ -1863,4 +1904,46 @@ type SupervisorExitV2 struct {
     NotAfter *Timestamp `json:"notAfter"`
     Cause string `json:"cause"`
     ChildExitCode *int64 `json:"childExitCode"`
+}
+
+type ResumeChangeFile struct {
+    Sha256 string `json:"sha256"`
+    SizeBytes int64 `json:"sizeBytes"`
+    Executable bool `json:"executable"`
+    Binary bool `json:"binary"`
+    Truncated bool `json:"truncated"`
+    DataBase64 *string `json:"dataBase64,omitempty"`
+}
+
+type ResumeFileChange struct {
+    Path string `json:"path"`
+    Change string `json:"change"`
+    Before *ResumeChangeFile `json:"before"`
+    After *ResumeChangeFile `json:"after"`
+    Truncated bool `json:"truncated"`
+    TextDiff *string `json:"textDiff,omitempty"`
+}
+
+type ResumeChangeSource struct {
+    Attempt int64 `json:"attempt"`
+    StepId string `json:"stepId"`
+    Sha256 string `json:"sha256"`
+}
+
+type ResumeDirectoryChange struct {
+    Path string `json:"path"`
+    Change string `json:"change"`
+}
+
+type ResumeApprovalChanges struct {
+    ApprovalId ApprovalId `json:"approvalId"`
+    ActionDigest string `json:"actionDigest"`
+    ResumeId string `json:"resumeId"`
+    InputSha256 string `json:"inputSha256"`
+    InputSizeBytes int64 `json:"inputSizeBytes"`
+    Comparable bool `json:"comparable"`
+    Source *ResumeChangeSource `json:"source,omitempty"`
+    Files *[]ResumeFileChange `json:"files,omitempty"`
+    Reason *string `json:"reason,omitempty"`
+    Directories *[]ResumeDirectoryChange `json:"directories,omitempty"`
 }

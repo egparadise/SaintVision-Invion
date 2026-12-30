@@ -20,7 +20,7 @@ import (
 func main() {
 	if len(os.Args) == 2 {
 		switch os.Args[1] {
-		case "--renew", "--control-status":
+		case "--renew", "--control-status", "--checkpoint":
 			os.Exit(controlClient(os.Args[1]))
 		case "--renewable":
 			os.Exit(runRenewable())

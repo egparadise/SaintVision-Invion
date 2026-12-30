@@ -884,7 +884,18 @@ export interface WorkspacePrepareResult {
   run: ControlRunView;
 }
 
+export interface WorkspaceLiveCheckpoint {
+  sequence: number;
+  stepId: string;
+  sha256: string;
+  uncollectedExcluded: true;
+}
+
 export interface WorkspaceResumptionView {
+  resumeUnavailable?: "no_checkpoint" | "checkpoint_unusable" | "unknown";
+  businessRun?: boolean;
+  liveCheckpoint?: WorkspaceLiveCheckpoint;
+  bindingId?: string;
   resumeId: string;
   workload: WorkloadSpec;
   run: ControlRunView;
@@ -1112,6 +1123,9 @@ export interface WorkspaceStartPrepareResult {
 }
 
 export interface WorkspaceStartView {
+  resumeUnavailable?: "no_checkpoint" | "checkpoint_unusable" | "unknown";
+  businessRun?: boolean;
+  liveCheckpoint?: WorkspaceLiveCheckpoint;
   workload: WorkloadSpec;
   run: ControlRunView;
   approval: (ApprovalView | null);
@@ -1748,6 +1762,33 @@ export interface ExecutionRef {
   instanceId: string;
 }
 
+export interface NodeCheckpointSupportRequestV2 {
+  imageDigest: string;
+}
+
+export interface NodeCheckpointSupportResultV2 {
+  imageDigest: string;
+  supported: boolean;
+}
+
+export interface NodeCheckpointRequestV2 {
+  commandId: CommandId;
+  claimId: ClaimId;
+  instanceId: string;
+  sequence: number;
+}
+
+export interface NodeCheckpointResultV2 {
+  commandId: CommandId;
+  claimId: ClaimId;
+  instanceId: string;
+  sequence: number;
+  inputSha256: string;
+  sha256: string;
+  sizeBytes: number;
+  dataBase64: string;
+}
+
 export interface NodeStartRequestV2 {
   permit: SignedNodeStartPermitV2;
   renewal: SignedExecutionRenewal;
@@ -1861,4 +1902,46 @@ export interface SupervisorExitV2 {
   notAfter: (Timestamp | null);
   cause: "exited" | "total_limit" | "renewal_expired" | "cancelled" | "supervisor_error";
   childExitCode: (number | null);
+}
+
+export interface ResumeChangeFile {
+  sha256: string;
+  sizeBytes: number;
+  executable: boolean;
+  binary: boolean;
+  truncated: boolean;
+  dataBase64?: string;
+}
+
+export interface ResumeFileChange {
+  path: string;
+  change: "added" | "modified" | "removed";
+  before: (ResumeChangeFile | null);
+  after: (ResumeChangeFile | null);
+  truncated: boolean;
+  textDiff?: string;
+}
+
+export interface ResumeChangeSource {
+  attempt: number;
+  stepId: string;
+  sha256: string;
+}
+
+export interface ResumeDirectoryChange {
+  path: string;
+  change: "added" | "removed";
+}
+
+export interface ResumeApprovalChanges {
+  approvalId: ApprovalId;
+  actionDigest: string;
+  resumeId: string;
+  inputSha256: string;
+  inputSizeBytes: number;
+  comparable: boolean;
+  source?: ResumeChangeSource;
+  files?: Array<ResumeFileChange>;
+  reason?: "source_unavailable" | "source_mismatch";
+  directories?: Array<ResumeDirectoryChange>;
 }

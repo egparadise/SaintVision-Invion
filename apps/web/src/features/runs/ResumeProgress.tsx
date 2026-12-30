@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
 import { currentResumption, enqueueWorkspaceResume, fetchWorkspaceResume } from '@/shared/api/workspaceResume';
+import { enqueueBinding, fetchBinding, releaseBinding } from '@/shared/api/businessResume';
 import { workspaceProblem } from '@/shared/api/workspaceProblem';
-import type { WorkspaceResumptionView } from '../../../../../packages/contracts-ts/src';
+import type { BusinessBindingView, WorkspaceResumptionView } from '../../../../../packages/contracts-ts/src';
 
-export function ResumeProgress({projectId, runId, resumeId, refresh}: {
-  projectId: string; runId: string; resumeId?: string; refresh?: () => void;
+export function ResumeProgress({projectId, runId, version, refresh}: {
+  projectId: string; runId: string; version?: number; refresh?: () => void;
 }) {
   const [view, setView] = useState<WorkspaceResumptionView>();
+  const [binding, setBinding] = useState<BusinessBindingView | null>(null);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   const [counter, setCounter] = useState(0);
@@ -15,19 +17,21 @@ export function ResumeProgress({projectId, runId, resumeId, refresh}: {
     let timer: ReturnType<typeof setTimeout>;
     async function update() {
       try {
-        let id = resumeId;
-        if (!id) {
-          const cursor = await currentResumption(projectId,runId);
-          if (cursor.runId !== runId) throw new Error('실행 번호가 일치하지 않습니다.');
-          id = cursor.preparedResumeId || cursor.sourceResumeId || undefined;
-        }
-        if (!alive || !id) return;
+        // The server says which resume exists: a request made on this screen may have been refused or lost.
+        const cursor = await currentResumption(projectId,runId);
+        if (cursor.runId !== runId) throw new Error('실행 번호가 일치하지 않습니다.');
+        const id = cursor.preparedResumeId || cursor.sourceResumeId;
+        if (!alive) return;
+        if (!id) { setError(''); return; }
         const value = await fetchWorkspaceResume(projectId, runId, id);
         if (value.resumeId !== id || value.run.runId !== runId || value.workload.projectId !== projectId) {
           throw new Error('재개 기록이 현재 프로젝트와 일치하지 않습니다.');
         }
+        const bound = value.bindingId ? await fetchBinding(projectId, runId, value.bindingId) : null;
+        if (bound && bound.resumeId !== id) throw new Error('업무 연결이 이 재개와 다릅니다.');
         if (!alive) return;
         setView(value);
+        setBinding(bound);
         setError('');
         if (!['succeeded','failed','cancelled'].includes(value.run.state)) timer = setTimeout(update, 3000);
       } catch (reason) {
@@ -36,15 +40,25 @@ export function ResumeProgress({projectId, runId, resumeId, refresh}: {
     }
     void update();
     return () => { alive = false; clearTimeout(timer); };
-  }, [projectId, runId, resumeId, counter]);
+  }, [projectId, runId, version, counter]);
   const enqueue = async () => {
     if (pending || !view) return;
     setPending(true);
     try {
-      await enqueueWorkspaceResume(projectId, runId, view);
+      if (view.bindingId) await enqueueBinding(projectId, runId, view.bindingId);
+      else await enqueueWorkspaceResume(projectId, runId, view);
       setCounter(n => n+1);
       refresh?.();
     } catch (reason) { setError(workspaceProblem(reason, '재개 요청 결과를 확인하지 못했습니다. 상태를 다시 조회하세요.')); }
+    finally { setPending(false); }
+  };
+  const release = async () => {
+    if (pending || !binding) return;
+    setPending(true);
+    try {
+      setBinding(await releaseBinding(projectId, runId, binding.bindingId));
+      setError('');
+    } catch (reason) { setError(workspaceProblem(reason, '편집 잠금을 풀었는지 확인하지 못했습니다. 상태를 다시 조회하세요.')); }
     finally { setPending(false); }
   };
   if (!view && !error) return null;
@@ -52,6 +66,12 @@ export function ResumeProgress({projectId, runId, resumeId, refresh}: {
     {view && <><p>재개 {view.resumeId} · 실행 {view.run.attempt}차 · {view.run.state}</p>
       <p>승인 {view.approval?.approvalId} · {view.approval?.status}</p>
       {view.approval?.status === 'approved' && <button disabled={pending} data-testid="resume-enqueue" onClick={enqueue}>승인된 재개 실행</button>}
+      {binding && !binding.releasedAt && <p data-testid="resume-edit-lock">
+        이 재개의 입력으로 고정되어 작업공간 편집이 잠겨 있습니다.{' '}
+        {binding.releaseAllowed
+          ? <button disabled={pending} data-testid="resume-release-lock" onClick={release}>편집 잠금 풀기</button>
+          : '실행이 멈추고 자원이 반납되면 풀 수 있습니다.'}
+      </p>}
     </>}
     {error && <p role="alert">{error}</p>}
     <button onClick={() => setCounter(n => n+1)}>재개 상태 다시 확인</button>

@@ -1,4 +1,6 @@
 import { ResumeProgress } from '@/features/runs/ResumeProgress';
+import { ResumeSource } from '@/features/runs/ResumeSource';
+import { workspaceProblem } from '@/shared/api/workspaceProblem';
 import React, { useState, useEffect, useRef } from 'react';
 import { RunItem, RunState, ShardExecutionItem, NodeStopReceiptView, RunResultView, RunLogView, RunArtifactList, RunAttemptList, ShardObservation, ModelRetryPrepareResult } from '@/contracts/types';
 import { Button } from '@/shared/ui/Button';
@@ -18,6 +20,7 @@ import { endedByTimeLimit, evaluateLongRunReconnect, isLongRunObservationComplet
 import {
   createWorkspaceResumeOperation,
   submitWorkspaceResume,
+  isSameResume,
   type WorkspaceResumeOperation,
 } from '@/shared/api/workspaceResume';
 
@@ -190,9 +193,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         projectId: run.projectId, runId: run.id,
         runVersion: run.version!, sourceAttempt: run.attempt!,
       };
-      if (resumeOperationRef.current?.runVersion !== input.runVersion ||
-          resumeOperationRef.current?.sourceAttempt !== input.sourceAttempt ||
-          resumeOperationRef.current?.runId !== input.runId) {
+      if (!isSameResume(resumeOperationRef.current, input)) {
         resumeOperationRef.current = await createWorkspaceResumeOperation(input);
       }
       const prepared = await submitWorkspaceResume(resumeOperationRef.current);
@@ -202,7 +203,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       onRefreshRun?.();
     } catch (err: any) {
       const msg = err?.problem?.detail || err?.detail || err?.message || '재개 준비 요청 실패';
-      setResumeNotice(`❌ 재개 준비 실패: ${msg}`);
+      setResumeNotice(`❌ 재개 준비 실패: ${workspaceProblem(err, msg)}`);
     } finally {
       setIsPreparingResume(false);
     }
@@ -1104,20 +1105,24 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         </div>
       )}
 
-      {run.state === 'succeeded' && onOpenEditor && (
+      {(run.state === 'succeeded' || run.state === 'recovering') && onOpenEditor && (
         <p>
           <Button variant="secondary" size="sm" data-testid="run-open-editor" onClick={() => onOpenEditor(run.id)}>
             편집기에서 열기
           </Button>{' '}
-          결과 파일의 복사본을 고쳐 Git 게시를 제안합니다. 이 실행의 결과는 바뀌지 않습니다.
+          {run.state === 'recovering'
+            ? '파일을 고쳐 저장한 뒤 여기로 돌아와 재개를 준비하면 고친 파일로 이어서 실행합니다.'
+            : '결과 파일의 복사본을 고쳐 Git 게시를 제안합니다. 이 실행의 결과는 바뀌지 않습니다.'}
         </p>
       )}
 
       {/* Resume Notice Banner */}
       {run.projectId && run?.id && (run.attempt ?? 0)>0 && (
-        <ResumeProgress key={run.projectId+run.id+(resumeOperationRef.current?.resumeId || '')}
-          projectId={run.projectId} runId={run.id} refresh={onRefreshRun}
-          resumeId={resumeOperationRef.current?.runId===run.id ? resumeOperationRef.current.resumeId : undefined} />
+        <ResumeSource projectId={run.projectId} runId={run.id} state={run.state} attempt={run.attempt} version={run.version} />
+      )}
+      {run.projectId && run?.id && (run.attempt ?? 0)>0 && (
+        <ResumeProgress key={run.projectId+run.id}
+          projectId={run.projectId} runId={run.id} version={run.version} refresh={onRefreshRun} />
       )}
       {resumeNotice && (
         <div

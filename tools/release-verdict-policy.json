@@ -667,7 +667,7 @@
     },
     {
      "name": "start-button-browser",
-     "minimumPassed": 8
+     "minimumPassed": 10
     }
    ],
    "junit": [
@@ -693,7 +693,7 @@
     },
     {
      "file": "start-button-browser\\.xml",
-     "minimumPassed": 8
+     "minimumPassed": 10
     }
    ]
   },

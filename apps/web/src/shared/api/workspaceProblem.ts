@@ -3,6 +3,10 @@ import { ApiError } from './client';
 /** A resume of this attempt is already frozen, so its files can no longer be edited here. */
 export class ResumeAlreadyPreparedError extends Error {}
 
+/** The previous execution has not stopped and settled, so its edit lock must stay. */
+export class BindingNotReleasableError extends Error {}
+
+const NOT_RELEASABLE = '앞선 실행이 아직 정리되지 않아 편집 잠금을 풀 수 없습니다. 기기의 정지 확인 뒤 다시 시도하세요.';
 const ALREADY_PREPARED = '이미 준비된 재개가 있어 이 차수의 파일을 새로 열 수 없습니다. 실행 화면의 재개 상태에서 승인과 실행을 이어서 진행하세요.';
 
 const BY_CODE: Record<string, string> = {
@@ -18,9 +22,11 @@ const BY_CODE: Record<string, string> = {
 /** What the server refused, in words the person can act on. The code stays visible for support. */
 export function workspaceProblem(error: unknown, otherwise: string): string {
   if (error instanceof ResumeAlreadyPreparedError) return ALREADY_PREPARED;
+  if (error instanceof BindingNotReleasableError) return NOT_RELEASABLE;
   if (!(error instanceof ApiError)) return otherwise;
   const { status, code } = error.problem;
   const text = status === 401 ? '로그인이 만료되었습니다. 다시 로그인하세요.'
+    : code === 'AUTH-0045' ? '이 실행의 업무 연결이나 권한이 요청과 맞지 않습니다. 잠금을 건 요청자 계정인지, 작업 내용이 바뀌지 않았는지 확인하세요.'
     : status === 403 ? '이 프로젝트의 작업을 볼 권한이나 바꿀 권한이 없습니다.'
       : (code && BY_CODE[code]) || otherwise;
   return `${text} (${code || `HTTP ${status}`})`;

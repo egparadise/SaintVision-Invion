@@ -28,10 +28,10 @@ def test_two_resume_attempts(first, tmp_path, monkeypatch, business_login, recor
     root.mkdir(mode=0o700)
     recovery = WorkspaceRecovery(a.storage, RestoreGenerations(root))
     # First and second executions fail, each with its own fenced checkpoint.
-    # The third runs the corrected file from the second checkpoint.
+    # A person corrects the second one in the editor and the third execution runs exactly that file.
     a.prepare_input["workload"]["command"] = [
         "/usr/local/bin/python3", "-B", "-c",
-        "from pathlib import Path;raise SystemExit(0 if Path('src/ready').exists() else 7)"]
+        "from pathlib import Path;p=Path('src/input');raise SystemExit(0 if p.exists() and p.read_text()=='corrected' else 7)"]
     with configured(a,tmp_path,monkeypatch,business_login,record_property):
         prepare(a)
         approve(a)
@@ -53,7 +53,7 @@ def test_two_resume_attempts(first, tmp_path, monkeypatch, business_login, recor
                     leases = conn.execute(
                         "SELECT * FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL",
                         (a.run["runId"],)).fetchall()
-                file = source / "src" / ("ready" if number==2 else "pending")
+                file = source / "src" / "input"
                 file.write_text("synthetic")
                 file.chmod(0o600)
                 recovery.checkpoint(a.e.tenant,a.e.project,a.run["runId"],a.workspace_id,
@@ -65,6 +65,21 @@ def test_two_resume_attempts(first, tmp_path, monkeypatch, business_login, recor
                 current = run(a)
                 assert current["attempt"] == number and current["state"] == "running"
                 a.e.runs.transition(a.e.tenant,a.run["runId"],"recovering",expected_version=current["version"])
+                checkout = None
+                if number == 2:
+                    editor = page_for(editor=True)
+                    with editor.expect_response(lambda r:r.url.endswith("/files")) as opened:
+                        editor.get_by_role("button",name="현재 차수의 파일 열기").click()
+                    checkout = opened.value.json()["checkoutId"]
+                    editor.get_by_text("input",exact=True).first.click()
+                    buffer = editor.get_by_test_id("workspace-buffer")
+                    expect(buffer).to_have_value("synthetic")
+                    buffer.fill("corrected")
+                    with editor.expect_response(
+                        lambda r:r.url.endswith(f"/checkouts/{checkout}/files") and r.request.method == "POST") as saved:
+                        editor.get_by_test_id("editor-save-btn").click()
+                    assert saved.value.status == 200
+                    editor.close()
                 page = page_for()
                 with page.expect_response(lambda r:r.url.endswith("/resume/prepare")) as prepared:
                     page.get_by_test_id("resume-prepare").click()
@@ -72,6 +87,7 @@ def test_two_resume_attempts(first, tmp_path, monkeypatch, business_login, recor
                 a.prepared = prepared.value.json()
                 ref = a.prepared["workload"]["workspaceResume"]
                 assert ref["stepId"] != step and ref["checkpointAttempt"] == number
+                assert checkout in (None, ref["checkoutId"])
                 step = ref["stepId"]
                 # Two other people find the resume request in their own list and approve it on screen.
                 approval_id = a.prepared["approval"]["approvalId"]

@@ -126,7 +126,15 @@ class OutputIngestion:
             ).fetchone()
             if job["finished"] or not job["due"]:
                 return "idle"
-            if (
+            recovery = None
+            diagnosis = {}
+            if candidate["stop_cause"] == "renewal_expired" and self.provider is not None and job["attempts"] < 3:
+                from .checkpoint_recovery import candidate as recovery_candidate
+                try:
+                    recovery = recovery_candidate(conn, run, command, self.db.recovery_epoch, diagnosis=diagnosis)
+                except DomainError:
+                    recovery = None
+            if recovery is None and (
                 not receipt["processStarted"]
                 or receipt["exitCode"] != 0
                 or receipt["reason"] != "exited"
@@ -143,8 +151,8 @@ class OutputIngestion:
                     LOST_CAUSES.get(candidate["stop_cause"], "verify-process-output"),
                 )
                 conn.execute(
-                    "UPDATE inv.output_ingestions SET finished=true,token=NULL WHERE command_id=%s",
-                    (command,),
+                    "UPDATE inv.output_ingestions SET finished=true,token=NULL,last_error=coalesce(%s,last_error) WHERE command_id=%s",
+                    (diagnosis.get("reason"), command),
                 )
                 return "failed"
             if self.provider is None:
@@ -167,6 +175,10 @@ class OutputIngestion:
                 if delivery
                 else {}
             )
+        if recovery is not None:
+            from .checkpoint_recovery import settle
+
+            return settle(self.db, self.provider, tenant, run, command, token, recovery)
         error = None
         try:
             data = output_bytes(receipt)

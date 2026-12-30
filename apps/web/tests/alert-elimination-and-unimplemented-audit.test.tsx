@@ -294,7 +294,7 @@ describe('브라우저 alert() 18개소 전소 및 3분류(오류·성공·미�
     expect(notice?.textContent).toContain('두 사람의 승인 후 재개 상태에서 실행하세요');
   });
 
-  it('DeveloperStudio: 복구 Step 준비는 recovering 실행에서만 쓸 수 있고 그 밖에는 미지원 안내를 보인다', async () => {
+  it('DeveloperStudio: 복구 Step 준비는 recovering 실행에서만 쓸 수 있고 그 밖에는 이유를 보인다', async () => {
     const create = vi.spyOn(resumeModule, 'createWorkspaceResumeOperation').mockRejectedValue(new Error('not expected'));
     const show = async (key: string, runs: RunItem[], initialRunId?: string) => {
       await act(async () => root.render(
@@ -311,7 +311,7 @@ describe('브라우저 alert() 18개소 전소 및 3분류(오류·성공·미�
 
     await show('none', []);
     expect(button().disabled).toBe(true);
-    expect(notice()?.textContent).toContain('실행 재개를 지원하지 않습니다');
+    expect(notice()?.textContent).toContain('복구 대기 중(recovering)인 실행만');
 
     for (const state of ['running', 'awaiting_approval', 'succeeded', 'failed', 'cancelled'] as const) {
       await show(state, [runIn(state)], 'run_state');

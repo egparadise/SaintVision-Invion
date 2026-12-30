@@ -1263,6 +1263,22 @@ class WorkspaceFrozenFile(BaseModel):
     sha256: ActionDigest
 
 
+class WorkspaceLiveCheckpoint(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    sequence: conint(ge=1, le=16)
+    stepId: constr(min_length=1, max_length=200)
+    sha256: constr(pattern=r'^[0-9a-f]{64}$')
+    uncollectedExcluded: Literal[True]
+
+
+class ResumeUnavailable(StrEnum):
+    no_checkpoint = 'no_checkpoint'
+    checkpoint_unusable = 'checkpoint_unusable'
+    unknown = 'unknown'
+
+
 class WorkspaceEnqueueResult(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -2477,6 +2493,45 @@ class ExecutionRef(BaseModel):
     instanceId: UUID
 
 
+class NodeCheckpointSupportRequestV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    imageDigest: constr(pattern=r'^sha256:[0-9a-f]{64}$')
+
+
+class NodeCheckpointSupportResultV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    imageDigest: constr(pattern=r'^sha256:[0-9a-f]{64}$')
+    supported: bool
+
+
+class NodeCheckpointRequestV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    commandId: CommandId
+    claimId: ClaimId
+    instanceId: UUID
+    sequence: conint(ge=1, le=16)
+
+
+class NodeCheckpointResultV2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    commandId: CommandId
+    claimId: ClaimId
+    instanceId: UUID
+    sequence: conint(ge=1, le=16)
+    inputSha256: constr(pattern=r'^[0-9a-f]{64}$')
+    sha256: constr(pattern=r'^[0-9a-f]{64}$')
+    sizeBytes: conint(ge=1, le=65536)
+    dataBase64: constr(min_length=4, max_length=87384)
+
+
 class NodeStartRequestV2(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -2688,6 +2743,79 @@ class SupervisorExitV2(BaseModel):
     childExitCode: conint(ge=0, le=255) | None
 
 
+class ResumeChangeFile(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    sha256: constr(pattern=r'^[0-9a-f]{64}$')
+    sizeBytes: conint(ge=0)
+    executable: bool
+    binary: bool
+    truncated: bool
+    dataBase64: constr(max_length=10924) | None = None
+
+
+class Change(StrEnum):
+    added = 'added'
+    modified = 'modified'
+    removed = 'removed'
+
+
+class ResumeFileChange(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    path: constr(min_length=1)
+    change: Change
+    before: ResumeChangeFile | None
+    after: ResumeChangeFile | None
+    truncated: bool
+    textDiff: constr(max_length=16384) | None = None
+
+
+class ResumeChangeSource(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    attempt: conint(ge=1)
+    stepId: constr(min_length=1, max_length=200)
+    sha256: constr(pattern=r'^[0-9a-f]{64}$')
+
+
+class Change1(StrEnum):
+    added = 'added'
+    removed = 'removed'
+
+
+class ResumeDirectoryChange(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    path: constr(min_length=1)
+    change: Change1
+
+
+class Reason1(StrEnum):
+    source_unavailable = 'source_unavailable'
+    source_mismatch = 'source_mismatch'
+
+
+class ResumeApprovalChanges(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    approvalId: ApprovalId
+    actionDigest: constr(pattern=r'^[0-9a-f]{64}$')
+    resumeId: UUID
+    inputSha256: constr(pattern=r'^[0-9a-f]{64}$')
+    inputSizeBytes: conint(ge=1, le=65536)
+    comparable: bool
+    source: ResumeChangeSource | None = None
+    files: list[ResumeFileChange] | None = None
+    reason: Reason1 | None = None
+    directories: list[ResumeDirectoryChange] | None = None
+
+
 class WorkloadSpec(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -2854,6 +2982,10 @@ class WorkspaceResumptionView(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
+    resumeUnavailable: ResumeUnavailable | None = None
+    businessRun: bool | None = None
+    liveCheckpoint: WorkspaceLiveCheckpoint | None = None
+    bindingId: UUID | None = None
     resumeId: UUID
     workload: WorkloadSpec
     run: ControlRunView
@@ -3002,6 +3134,9 @@ class WorkspaceStartView(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
+    resumeUnavailable: ResumeUnavailable | None = None
+    businessRun: bool | None = None
+    liveCheckpoint: WorkspaceLiveCheckpoint | None = None
     workload: WorkloadSpec
     run: ControlRunView
     approval: ApprovalView | None

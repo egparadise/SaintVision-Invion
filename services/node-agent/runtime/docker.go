@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	contracts "github.com/egparadise/SaintVision-Invion/packages/contracts-go"
+	"github.com/egparadise/SaintVision-Invion/services/node-agent/workspace"
 	"io"
 	"net"
 	"net/http"
@@ -229,6 +230,9 @@ func (d *Docker) create(ctx context.Context, r Record, p contracts.SandboxLaunch
 		"RestartPolicy": map[string]any{"Name": "no"}, "LogConfig": map[string]any{"Type": "json-file", "Config": map[string]string{"max-size": "512k", "max-file": "1"}}}
 	command := append([]string{"--not-after", string(r.Claim.NotAfter), "--timeout", strconv.FormatInt(p.TimeoutSeconds, 10), "--"}, p.Argv...)
 	if r.V2 != nil {
+		if workspace.CheckpointEnabled(p) && image.Config.Labels["ai.saintvision.checkpoint"] != "workspace-v1" {
+			return "", errors.New("unsupported checkpoint image")
+		}
 		if len(r.Bootstrap) == 0 || len(r.Bootstrap) > 120000 {
 			return "", errors.New("invalid supervisor bootstrap")
 		}
