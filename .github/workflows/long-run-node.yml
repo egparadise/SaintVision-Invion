@@ -31,7 +31,7 @@ jobs:
         env:
           POSTGRES_PASSWORD: fixture
         ports: ['5432:5432']
-        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+        options: --health-cmd "pg_isready -U postgres" --health-interval 3s --health-timeout 3s --health-retries 20
     env:
       INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
       INV_RUN_NODE_TESTS: '1'
@@ -63,4 +63,5 @@ jobs:
       - name: Check short execution and live renewal across service restarts
         run: python -m pytest -v -s tests/integration/test_live_renewal.py tests/integration/test_dispatch_node.py::test_queued_execution_commits_one_physical_receipt_and_closes_once
       - name: Measure 13 renewals and 50 cancellations with four mTLS daemons
+        if: ${{ !cancelled() && env.INV_NODE_BINARY != '' }}
         run: python -m pytest -v -s tests/integration/test_live_renewal_load.py

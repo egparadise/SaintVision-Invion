@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from inv.control import Control
+from inv.errors import DomainError
 from inv.dispatch import DeliveryWorker
 from inv.ids import new_id
 from inv.leases import Allocation
@@ -135,6 +136,7 @@ def measure_thirteen(a, jobs):
     before = database_metrics(a)
     committed_rounds, confirmed_rounds, confirmed_counts, samples = [], [], [], []
     previous_acceptance = {}
+    previous_sequence = {j.command["commandId"]: session(j)["acked_sequence"] for j in jobs}
     epoch = monotonic()
     for turn in range(3):
         sleep(max(0, epoch + turn*10 - monotonic()))
@@ -145,11 +147,16 @@ def measure_thirteen(a, jobs):
         committed_rounds.append(monotonic() - began)
         confirmed_counts.append(sum(s.result(timeout=30) for s in sends))
         confirmed_rounds.append(monotonic() - began)
+        assert len(a.client.observations) == turn + 1
         observation = a.client.observations[-1]
         for ack in observation["items"]:
+            # Kimi's aggregator counts rounds from 1. Check actual wire
+            # sequence separately, including the pre-measurement setup sweeps.
+            assert ack["sequence"] == previous_sequence[ack["commandId"]] + 1
+            previous_sequence[ack["commandId"]] = ack["sequence"]
             accepted_at = observation["ended"] if ack["result"] == "accepted" else None
             samples.append({
-                "commandId": ack["commandId"], "sequence": ack["sequence"],
+                "commandId": ack["commandId"], "sequence": turn + 1,
                 "runningAt": previous_acceptance.get(ack["commandId"], observation["began"]),
                 "startedAt": observation["began"], "acceptedAt": accepted_at, "result": ack["result"],
             })
@@ -168,6 +175,7 @@ def measure_thirteen(a, jobs):
         "missingSampleCount": measured["missingSampleCount"],
         "databaseBefore": before, "databaseAfter": after,
     }, "renewal-13")
+    assert measured["status"] == "MEASURED"
     assert confirmed_counts == [13, 13, 13] and len(jobs) == 13
 
 
@@ -184,15 +192,25 @@ def measure_cancel(a, jobs, lanes):
     check_running(jobs)
     stop, accepted = Event(), {}
 
+    def retry(operation):
+        limit = monotonic() + 10
+        while True:
+            try:
+                return operation()
+            except DomainError as exc:
+                if exc.code != "RES-0007" or not exc.retryable or monotonic() >= limit:
+                    raise
+                sleep(.05)
+
     def consume():
         while not stop.is_set():
-            outcome = a.worker.once(a.e.tenant, control_only=True)
+            outcome = retry(lambda: a.worker.once(a.e.tenant, control_only=True))
             stop.wait(0.1 if outcome in {"stopped", "progress"} else 1.0)
 
     def cancel(job):
         version = a.e.runs.get(a.e.tenant, job.run["runId"])["version"]
-        Control(a.e.db).cancel(a.people["requester"], a.e.project, job.run["runId"], version,
-                               "load-cancel-" + job.run["runId"])
+        retry(lambda: Control(a.e.db).cancel(a.people["requester"], a.e.project, job.run["runId"], version,
+                               "load-cancel-" + job.run["runId"]))
         with a.e.db.transaction(a.e.tenant) as conn:
             accepted[job.run["runId"]] = conn.execute(
                 "SELECT created_at FROM inv.outbox WHERE event_type='inv.run.cancel_requested' AND run_id=%s",
