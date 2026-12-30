@@ -71,11 +71,35 @@ def traced(case, marker, program, args):
     runpy.run_path(str(program), run_name="__main__")
 
 
-def command(program, args, *, case=None, output=None, reject=False):
+def trace_refusal(program,args):
+    # Observe only product frame locations, never exception text or arguments.
+    def trace(frame,event,value):
+        if event=="exception" and frame.f_code.co_name=="main":
+            tracebacks=value[2]
+            names=[]
+            while tracebacks:
+                source=Path(tracebacks.tb_frame.f_code.co_filename)
+                if source.parent==program.parent and re.fullmatch(r"[a-z_]+[.]py",source.name):
+                    names.append(f"{source.name}:{tracebacks.tb_lineno}")
+                tracebacks=tracebacks.tb_next
+            if names:
+                with Path("/var/tmp/sv-survivor-checkpoints").open("a",encoding="ascii") as stream:
+                    print("worker-coordinate",*names,file=stream)
+        return trace
+    sys.argv=[str(program),*args]
+    sys.path.insert(0,str(program.parent))
+    sys.settrace(trace)
+    runpy.run_path(str(program),run_name="__main__")
+
+
+def command(program, args, *, case=None, output=None, reject=False, coordinates=False):
     argv = [sys.executable, "-B", str(program), *map(str, args)]
     if case is not None:
         marker = output / (case + "-" + secrets.token_hex(8))
         argv = [sys.executable, "-B", str(Path(__file__).resolve()), "_kill", case, str(marker), *argv[2:]]
+    if coordinates:
+        assert case is None and not reject and args[0]=="recover-final-publication"
+        argv=[sys.executable,"-B",str(Path(__file__).resolve()),"_locations",*argv[2:]]
     result = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, timeout=180)
     if case is not None:
         if result.returncode != -signal.SIGKILL or not marker.is_file() or marker.read_bytes() != case.encode():
@@ -222,3 +246,6 @@ class Scenario:
 
 if __name__ == "__main__" and sys.argv[1:2] == ["_kill"]:
     traced(sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4]).resolve(), sys.argv[5:])
+
+if __name__ == "__main__" and sys.argv[1:2] == ["_locations"]:
+    trace_refusal(Path(sys.argv[2]).resolve(),sys.argv[3:])
