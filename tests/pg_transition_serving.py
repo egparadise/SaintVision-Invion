@@ -93,7 +93,8 @@ def test_serving_transition(tmp_path,monkeypatch,request):
     cpkey=new_key()
     prefix=f"spiffe://saintvision.ai/tenant/{tenant}/"
     def leaf(ca,key,role,ip=None,when=now):
-        return pilot.issue(*ca,key.public_key(),prefix+role+"/epoch/"+epoch,address=ip,now=when)
+        return pilot.issue(*ca,key.public_key(),prefix+role+"/epoch/"+epoch,address=ip,now=when,
+                           valid_for=timedelta(hours=72,minutes=-5) if ca is issuer else None)
     oldtime=old[1].not_valid_before_utc+timedelta(hours=1)
     oldcp=leaf(old,cpkey,"control-plane",when=oldtime)
     newcp=leaf(issuer,cpkey,"control-plane")

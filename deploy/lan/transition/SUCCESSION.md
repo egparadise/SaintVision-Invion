@@ -91,3 +91,13 @@ The offline issuance grant precedes signing a leaf. The later serving grant
 binds the resulting exact leaf bytes, installation window and executable.
 Issue near the planned maintenance window and recheck remaining time before
 starting. Delayed approval never extends certificate validity.
+
+## Individually preserved registrations
+
+Before migration, reconcile every registration against a device and its independently documented origin. If an unlinked registration cannot be identified, stop. A stale heartbeat alone does not identify its origin. Keep the original source documents and measurements in the private approval directory.
+
+For each confirmed offline registration that must be preserved, prepare one JSON grant using the fields in `tools/node_preserved_registration.py`. Measure the complete row with `measure` in the target database. Record the reason and hash the private identity evidence. Two distinct approvers, each different from the requester, independently verify the source and sign the purpose string, one NUL byte, and the exact grant bytes. Install their public keys and SPKI pins independently in the verifier's protected trust directory. Store detached signatures as a JSON map from approver identifiers to hexadecimal signatures. Never include these operating documents in a public commit.
+
+After review, install the ledger and permanent guards from `preserve_registration.sql` as the schema owner. Invoke `python tools/node_preserved_registration.py --state STATE --approval GRANT --signatures SIGNATURES --identity-evidence EVIDENCE` from the reviewed tools directory. A successful transaction records both signatures and the exact row digest. If any check fails, roll back the whole transaction and reconcile the inventory again.
+
+Every membership addition and regular batch rechecks the preserved registration in the same tenant and epoch. An unchanged preservation survives subsequent generations and the admission grant's expiry. No new signatures are needed for the four- and five-device stages in that scope. A changed row, new association, or changed epoch requires investigation before proceeding. Retain the audit and protection triggers through rollback. Keep the preserved row out of scheduling, resume, identity reuse and the count of active devices.

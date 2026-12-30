@@ -90,7 +90,7 @@ def install(request, slot, approval, *, enrollment=False):
         publish_public(dest,source.read_bytes())
     docker("rename",name,name+"-previous")
     docker("create","--name",name,"--hostname",current["Config"]["Hostname"],"--network","bridge",*isolation,
-           "--group-add",str(node["socketGroup"]),*binds,"--mount","type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock",
+           "--memory","128m","--cpus","0.5","--pids-limit","64","--group-add",str(node["socketGroup"]),*binds,"--mount","type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock",
            "-p",f"{node['address']}:{node['hostPort']}:8443",request["images"]["current"],*cmd)
     # Keep the deployment reference for audit and pin the object actually
     # selected by Docker before any new serving process can run.

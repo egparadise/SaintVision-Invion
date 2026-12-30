@@ -187,7 +187,11 @@ def enroll_claimed(conn, args, doc, issuer, state):
     require(row and row[0]==digest(raw) and row[1] in ("claimed","enrolled"),
             "matching claimed membership receipt required")
     conn.execute("LOCK TABLE inv.nodes IN SHARE ROW EXCLUSIVE MODE")
-    actual = sorted(r[0] for r in conn.execute("SELECT node_id FROM inv.nodes WHERE tenant_id=%s",(doc["tenant"],)))
+    from node_preserved_registration import check_inventory, effective_members
+    registered = [r[0] for r in conn.execute("SELECT node_id FROM inv.nodes WHERE tenant_id=%s",(doc["tenant"],))]
+    preserved = check_inventory(conn, doc["tenant"], doc["epoch"])
+    require(set(grant["after"]).isdisjoint(preserved), "preserved identity cannot enter the fleet")
+    actual = effective_members(registered, preserved)
     require(actual == grant["before" if row[1]=="claimed" else "after"], "membership differs before enrollment")
     leaf = enroll_reserved(conn, args, doc, issuer, state)
     if row[1] == "claimed":
