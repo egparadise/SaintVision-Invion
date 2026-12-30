@@ -6,8 +6,8 @@ from sqlalchemy import text
 from inv.ids import new_id
 
 
-def seed_execution(c, tenant, project, run, *, state="succeeded", voters=2):
-    args = dict(t=tenant, p=project, r=run, a=new_id("apr"), h="a"*64, epoch=uuid4(),
+def seed_execution(c, tenant, project, run, *, state="succeeded", voters=2, epoch=None, claim_epoch=None):
+    args = dict(t=tenant, p=project, r=run, a=new_id("apr"), h="a"*64, epoch=epoch or uuid4(),
                 cmd=uuid4(), obj=uuid4(), node="nod_"+uuid4().hex[:26].upper(),
                 ev="evd_"+uuid4().hex[:26].upper())
 
@@ -39,7 +39,8 @@ def seed_execution(c, tenant, project, run, *, state="succeeded", voters=2):
                 phase=phase)
     run_sql("""INSERT INTO inv.tool_claims(tenant_id,project_id,run_id,command_id,claim_id,node_id,request_hash,
         action_digest,plan_digest,policy_version,profile_version,policy_decision_id,recovery_epoch,not_after)
-        VALUES(:t,:p,:r,:cmd,gen_random_uuid(),:node,:h,:h,:h,'v1','v1','fixture',:epoch,clock_timestamp()+interval '1 minute')""")
+        VALUES(:t,:p,:r,:cmd,gen_random_uuid(),:node,:h,:h,:h,'v1','v1','fixture',:epoch,clock_timestamp()+interval '1 minute')""",
+            epoch=claim_epoch or args["epoch"])
     run_sql("INSERT INTO inv.run_attempts(tenant_id,run_id,attempt) VALUES(:t,:r,1) ON CONFLICT DO NOTHING")
     run_sql("INSERT INTO inv.execution_attempts VALUES(:t,:p,:r,:node,:cmd,1,'{}')")
     run_sql("INSERT INTO inv.storage_budgets VALUES(:t,:p,2147483648) ON CONFLICT DO NOTHING")
