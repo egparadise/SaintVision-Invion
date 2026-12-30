@@ -44,7 +44,7 @@ jobs:
           python -m pip install -r requirements-backend.txt playwright==1.62.0
           python -m playwright install --with-deps chromium
       - name: Run Portal Login Journey Harness test suite
-        run: python -m pytest -v --strict-markers --junitxml=.work/harness-tests.xml tests/test_portal_login_journey_harness.py
+        run: python -m pytest -v --strict-markers --junitxml=.work/harness-tests.xml tests/test_portal_login_journey_harness.py tests/test_verify_portal_login_acceptance.py
       - name: Assert 0 skipped tests and 100% pass rate
         run: |
           python - <<'PY'
@@ -52,6 +52,13 @@ jobs:
           root = ET.parse('.work/harness-tests.xml').getroot()
           testcases = root.findall('.//testcase')
           assert testcases, 'No harness test cases found in junit XML'
+          classnames = {tc.attrib.get('classname', '') for tc in testcases}
+          assert any(c.startswith('tests.test_portal_login_journey_harness') for c in classnames), (
+              'Missing tests.test_portal_login_journey_harness cases in junit XML'
+          )
+          assert any(c.startswith('tests.test_verify_portal_login_acceptance') for c in classnames), (
+              'Missing tests.test_verify_portal_login_acceptance cases in junit XML'
+          )
           assert not any(root.findall('.//' + tag) for tag in ('failure', 'error')), 'All harness tests must pass'
           skips = root.findall('.//skipped')
           assert len(skips) == 0, f'Zero tests may be skipped: found {len(skips)} skipped tests'
