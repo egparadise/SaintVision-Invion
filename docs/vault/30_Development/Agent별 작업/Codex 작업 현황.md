@@ -1,15 +1,17 @@
 ---
 doc_id: "WORKBOARD-CODEX-001"
 title: "Codex 작업 현황"
-version: "1.0.353"
+version: "1.0.354"
 status: "review"
 author: "Codex"
-updated: "2026-12-31T05:23:54+09:00"
+updated: "2026-12-31T05:43:41+09:00"
 source_of_truth: "Git"
 active_card: "SUPERVISION-20261104 overall delivery supervision"
 active_card_status: "Train79 pre/post exact lanes passed; independent PG16 tool repair accepted with207 tests; next candidate hosted verification and bounded operations continue"
 active_card_next: "Validate candidate migration and Docs at exact head, land with a normal fast-forward and verify all lanes; finish reviewed attended renewal context while preserving OS/physical blockers"
 ---
+
+2026-12-31 **운영 권한 등록** · 설치 운영자 명령과 회수 뒤 실행 거절을 확인했다. 최종 결합 담당이 Core와 Backend의 브라우저 전용 건수를 맞춘다. [[2026-12-31_05-43-41_KST_운영_권한_등록_Codex]]
 
 2026-12-31 **저장 모델 측정과 재개 조회** · 화면 측정과 재개 조회를 실서버로 검증했다. 화면 담당이 최종 결합 후 브라우저 시험을 다시 확인한다. [[2026-12-31_05-23-54_KST_저장_모델_측정과_재개_조회_Codex]]
 
