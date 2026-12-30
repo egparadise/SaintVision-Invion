@@ -151,7 +151,9 @@ def test_an_objective_is_required_by_a_linked_project_and_refused_elsewhere(link
     own(a, "INSERT INTO inv.project_nodes(tenant_id,project_id,node_id) VALUES(%s,%s,%s)",
         (a.e.tenant, kernel, a.e.node))
     a.project, a.base = kernel, "/v1/projects/" + kernel
-    assert readiness(a)["objectiveRequired"] is False and readiness(a)["canPrepare"] is True
+    # This older project was never given room for results; nothing else stands in the way.
+    assert readiness(a)["objectiveRequired"] is False
+    assert readiness(a)["blockedBy"] == ["result_storage_unavailable"]
     run, body = new_request(a)
     assert prepare(a, run, body).status_code == 422
     body.pop("objective")
