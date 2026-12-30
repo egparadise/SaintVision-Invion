@@ -6,6 +6,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+import time
 
 import psycopg
 from psycopg import sql
@@ -20,6 +21,27 @@ from node_transition_approval import digest
 CATEGORIES = {"inv.runs": "work", "inv.resource_leases": "lease", "inv.node_stop_receipts": "result",
               "inv.containment_approvals": "approval", "inv.node_resource_snapshots": "evidence",
               "inv.node_channel_audit": "audit", "inv.nodes": "registration", "inv.node_channels": "certificate"}
+
+
+def wait_for_fixture_quiet(admin):
+    """Wait before taking the baseline. Never retry a refused admission."""
+    deadline = time.monotonic() + 120
+    quiet_since = time.monotonic()
+    query = "SELECT pg_current_wal_insert_lsn()"
+    previous = admin.execute(query).fetchone()
+    changes = 0
+    while time.monotonic() < deadline:
+        time.sleep(1)
+        current = admin.execute(query).fetchone()
+        now = time.monotonic()
+        if current != previous:
+            previous = current
+            quiet_since = now
+            changes += 1
+        elif now - quiet_since >= 35:
+            print(f"Fixture WAL preflight ready, quiet for 35 seconds, changed samples={changes}", flush=True)
+            return
+    raise ValueError(f"Fixture WAL preflight timed out before admission, changed samples={changes}")
 
 
 def admit(request, initial):
@@ -84,6 +106,9 @@ def admit(request, initial):
         with psycopg.connect(request["database"]["dsn"], autocommit=True) as admin:
             admin.execute("VACUUM (FREEZE)")
             admin.execute("CHECKPOINT")
+            if details["dbname"].startswith("fixture_"):
+                wait_for_fixture_quiet(admin)
+        print("First-record admission starting, one attempt", flush=True)
         execute("baseline", "--output", state/"before")
         recovery_set(request, create=True, inspection=(login, reader, password))
         execute("seal", "--before", state/"before", "--output", state/"sealed", "--recovery", home/"recovery")
