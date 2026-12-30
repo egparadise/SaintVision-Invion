@@ -1,147 +1,46 @@
 """A linked project's first start, from the operator's account link to an approved request.
 
-Nothing here writes a business Workload, Run or mapping with SQL: the project, members and
-Workspace come from the product API and the links from tools/provision_account.py.  The Node
-is a row that reports; its execution is covered by tests/integration/test_workspace_start.py.
+business_start_support makes the project without writing any business Run record.  The Node
+is a row that reports; its real execution is in test_business_start_node.py.
 """
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-import json
-from pathlib import Path
-import sys
 from types import SimpleNamespace
 from uuid import uuid4
 
-from fastapi.testclient import TestClient
 import psycopg
 from psycopg import sql
-from psycopg.conninfo import conninfo_to_dict
 from psycopg.types.json import Jsonb
 import pytest
-from sqlalchemy.engine import URL
 
-from inv.app import create_app
+from business_start_support import (
+    OBJECTIVE, PEOPLE, approve, call, linked_project, new_request, own, prepare, readiness)
 from inv.approvals import digest
-from inv.business_surface import configured_business
 from inv.ids import new_id
 from inv.sandbox import SandboxProfile
 from inv.workspace_api import RestrictedWorkspaceRuntime, WorkspaceAPI
-from inv.workspace_files import canonical
 from jwt_support import jwt_fixture
-from saintvision.ids import new_id as business_id
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-import provision_account  # noqa: E402
 
 pytestmark = pytest.mark.postgres
 IMAGE, PROGRAM = "sha256:" + "a" * 64, "/usr/local/bin/python3"
 OWNER = "inv_business_start_owner"
-OBJECTIVE = "첫 학습 결과를 확인합니다"
 CALL = "SELECT inv.record_business_start(%s,%s,%s,%s,%s,%s)"
-PEOPLE = {"requester": "request", "alice": "approve", "bob": "approve"}
-
-
-def own(a, query, params=()):
-    with psycopg.connect(a.e.owner) as conn:
-        cursor = conn.execute(query, params)
-        return cursor.fetchall() if cursor.description else None
 
 
 @pytest.fixture
 def linked(env, tmp_path, monkeypatch):
-    a = SimpleNamespace(e=env, jwt=jwt_fixture(tmp_path, env.tenant))
-    a.users = {name: business_id("user") for name in PEOPLE}
-    role, password = "inv_start_test_" + uuid4().hex[:20], uuid4().hex
-    with psycopg.connect(env.owner) as conn:
-        conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOBYPASSRLS").format(
-            sql.Identifier(role), sql.Literal(password)))
-        conn.execute(sql.SQL("GRANT inv_app TO {}").format(sql.Identifier(role)))
-        # Accounts exist before anyone signs in; projects and members do not.
-        conn.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,%s,'start test')",
-                     (env.tenant, uuid4().hex))
-        for name, user in a.users.items():
-            conn.execute("INSERT INTO public.users(tenant_id,user_id,external_subject,display_name)"
-                         " VALUES(%s,%s,%s,%s)", (env.tenant, user, a.jwt.subject(name), name))
-        conn.execute("UPDATE inv.nodes SET heartbeat_at=clock_timestamp() WHERE node_id=%s", (env.node,))
-        conn.execute("INSERT INTO inv.tenant_controls(tenant_id) VALUES(%s) ON CONFLICT DO NOTHING", (env.tenant,))
-    info = conninfo_to_dict(env.runtime)
-    monkeypatch.setenv("INV_BUSINESS_DSN", URL.create(
-        "postgresql+psycopg", username=role, password=password, host=info["host"],
-        port=int(info["port"]), database=info["dbname"]).render_as_string(hide_password=False))
-    a.profile = SandboxProfile("restricted:start:1", frozenset({IMAGE}), frozenset({PROGRAM}))
-    a.runtime = RestrictedWorkspaceRuntime(
-        env.db, profile=a.profile, node=SimpleNamespace(node_id=env.node, tenant_id=env.tenant),
+    own(SimpleNamespace(e=env), "UPDATE inv.nodes SET heartbeat_at=clock_timestamp() WHERE node_id=%s", (env.node,))
+    profile = SandboxProfile("restricted:start:1", frozenset({IMAGE}), frozenset({PROGRAM}))
+    runtime = RestrictedWorkspaceRuntime(
+        env.db, profile=profile, node=SimpleNamespace(node_id=env.node, tenant_id=env.tenant),
         resources={"cpu": env.resource, "memory": new_id("res")}, signing_key=None,
         policy_version="start:1", client=None)
-    business = configured_business(env.db, a.jwt.auth)
-    a.http = TestClient(
-        create_app(env.db, a.jwt.auth, business=business, workspace=WorkspaceAPI(env.db, None, a.runtime)),
-        raise_server_exceptions=False)
-    try:
-        with a.http:
-            provision(a)
-            yield a
-    finally:
-        business.state.engine.dispose()
-        with psycopg.connect(env.owner) as conn:
-            conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
-
-
-def call(a, method, path, body=None, actor="requester", key=None, status=None):
-    response = a.http.request(method, path, content=None if body is None else json.dumps(body), headers={
-        "Authorization": "Bearer " + a.jwt.token(actor), "Idempotency-Key": key or uuid4().hex,
-        "Content-Type": "application/json"})
-    if status is not None:
-        assert response.status_code == status, response.text
-    return response
-
-
-def provision(a):
-    """What the product and its operator do before a person can ask for work."""
-    a.project = call(a, "POST", "/v1/projects", {"code": "start-" + uuid4().hex[:8], "displayName": "Start"},
-                     status=201).json()["projectId"]
-    a.base = "/v1/projects/" + a.project
-    for name in ("alice", "bob"):
-        call(a, "PUT", f"{a.base}/members/{a.users[name]}", {"roleCode": "approver"}, status=200)
-    with psycopg.connect(a.e.owner, autocommit=True) as conn:
-        for name, grant in PEOPLE.items():
-            assert provision_account.apply(
-                conn, reason="synthetic start test", tenant=str(a.e.tenant), project=a.project,
-                user=a.users[name], subject=a.jwt.subject(name), grant=grant)["linked"]
-    own(a, "INSERT INTO inv.project_nodes(tenant_id,project_id,node_id) VALUES(%s,%s,%s)",
-        (a.e.tenant, a.project, a.e.node))
-    a.workspace = call(a, "POST", a.base + "/workspaces", {"name": "work"}, status=201).json()["workspaceId"]
-    assert readiness(a)["blockedBy"] == ["workspace_not_ready"]
-    call(a, "PUT", f"/v1/workspaces/{a.workspace}/status", {"status": "ready"}, status=200)
-
-
-def readiness(a, actor="requester", workspace=None, status=200):
-    return call(a, "GET", f"{a.base}/start-readiness?workspaceId={workspace or a.workspace}",
-                actor=actor, status=status).json()
-
-
-def new_request(a, **changes):
-    """Everything the screen can fill in, using only values the server showed it."""
-    shown = readiness(a)["profile"]
-    run = call(a, "POST", a.base + "/runs", {}, status=201).json()
-    raw = canonical({"format": "workspace-snapshot:1", "workspaceId": a.workspace, "directories": [], "files": []})
-    body = {
-        "startId": str(uuid4()), "stepId": "first", "expectedVersion": run["version"],
-        "targetNodeId": shown["nodeId"], "snapshotBase64": base64.b64encode(raw).decode(), "objective": OBJECTIVE,
-        "workload": {
-            "apiVersion": "inv.saintvision.ai/v1alpha1", "kind": "Workload", "workloadId": new_id("wld"),
-            "tenantId": str(a.e.tenant), "projectId": a.project, "workspaceId": a.workspace,
-            "resources": {"cpuMillis": 1, "memoryBytes": 1, "gpuCount": 0, "minVramBytes": 0},
-            "imageDigest": shown["imageDigests"][0], "command": [shown["commands"][0], "app.py"],
-            "timeoutSeconds": shown["maxTimeoutSeconds"]}}
-    body.update(changes)
-    return run["runId"], {k: v for k, v in body.items() if v is not None}
-
-
-def prepare(a, run, body, **kwargs):
-    return call(a, "POST", f"{a.base}/runs/{run}/start/prepare", body, **kwargs)
+    with linked_project(env, jwt_fixture(tmp_path, env.tenant), monkeypatch,
+                        WorkspaceAPI(env.db, None, runtime)) as a:
+        a.profile, a.runtime = profile, runtime
+        yield a
 
 
 def records(a):
@@ -180,12 +79,7 @@ def test_a_person_requests_and_two_others_approve_without_prepared_rows(linked):
                "expectedVersion": prepared["run"]["version"]}
     a.runtime.observe = lambda: None  # The Node would answer; the missing votes must refuse.
     assert call(a, "POST", f"{a.base}/runs/{run}/start/enqueue", enqueue).status_code == 403
-    for actor in ("alice", "bob"):
-        url = f"{a.base}/approvals/{row['approvalId']}"
-        nonce = call(a, "POST", url + "/challenge", {}, actor, status=200).json()["nonce"]
-        decided = call(a, "POST", url + "/decision", {
-            "decision": "approve", "nonce": nonce, "actionDigest": row["actionDigest"]}, actor, status=200)
-    assert decided.json()["status"] == "approved"
+    approve(a, row)
 
 
 def test_one_request_repeated_or_racing_makes_one_set(linked):
@@ -193,7 +87,8 @@ def test_one_request_repeated_or_racing_makes_one_set(linked):
     run, body = new_request(a)
     with ThreadPoolExecutor(4) as pool:
         answers = list(pool.map(lambda _: prepare(a, run, body, key="same"), range(4)))
-    assert {r.status_code for r in answers} == {201} and len({r.text for r in answers}) == 1
+    assert {r.status_code for r in answers} == {201}
+    assert all(r.json() == answers[0].json() for r in answers)
     assert records(a) == ONE
     # Another key, another start or another objective never re-links the Run.
     for changes in ({}, {"startId": str(uuid4()), "objective": "다른 목적"}):
