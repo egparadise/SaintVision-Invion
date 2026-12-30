@@ -294,8 +294,8 @@ def test_a_node_that_only_reports_is_never_started(linked):
     run, body = new_request(a)
     assert prepare(a, run, body, status=403).json()["code"] == "AUTH-0030"
     assert records(a) == NOTHING
-    assert own(a, "SELECT count(*) FROM inv.approval_requests r JOIN inv.runs USING(tenant_id,run_id)"
-                  " WHERE project_id=%s", (a.project,)) == [(0,)]
+    assert own(a, "SELECT count(*) FROM inv.approval_requests r JOIN inv.runs u USING(tenant_id,run_id)"
+                  " WHERE u.project_id=%s", (a.project,)) == [(0,)]
 
 
 def test_short_start_limit_before_approval(linked):

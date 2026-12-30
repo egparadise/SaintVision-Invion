@@ -74,16 +74,20 @@ def watched(runtime):
 
 
 @pytest.fixture
-def screen(first, monkeypatch):  # noqa: F811
+def screen(first, monkeypatch, tmp_path):  # noqa: F811
     f = first
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     origin = f"http://127.0.0.1:{port}"
+    from jwt_support import jwt_fixture
+    realm = tmp_path / "start-browser"
+    realm.mkdir()
+    jwt = jwt_fixture(realm, f.e.tenant, issuer=f"https://synthetic-idp.invalid/{f.e.tenant}")
     who = SimpleNamespace(name="requester")
-    identity = SimpleNamespace(token=lambda *_args, **_more: f.jwt.token(who.name))
+    identity = SimpleNamespace(token=lambda *_args, **_more: jwt.token(who.name))
     with watched(f.runtime), linked_project(
-        f.e, f.jwt, monkeypatch, WorkspaceAPI(f.e.db, f.working, f.runtime), allowed_origins=[origin],
+        f.e, jwt, monkeypatch, WorkspaceAPI(f.e.db, f.working, f.runtime), allowed_origins=[origin],
         object_stores=ObjectStoreRegistry([LocalObjectStore(f.storage.provider)]),
     ) as a, synthetic_idp(identity, origin) as (config, _), served(a.app) as api, \
             browser_page(api, port, entry="/studio", config=config) as page:
