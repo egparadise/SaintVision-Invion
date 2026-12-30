@@ -105,7 +105,8 @@ def main():
         fleet.setup()
         fleet.verify_bootstrap()
         fleet.run_stage(STAGES[0])
-        result = fleet.run_external("three-renew")
+        # This case waits for the real 720s overlap and the 180s successor to expire.
+        result = fleet.run_external("three-renew", timeout=1500 if args.case=="overlap-publication" else 900)
         if result != {"case": args.case, "result": "PASS"}:
             raise AssertionError("missing interruption proof")
         print(f"{args.case} passed on real PostgreSQL and Docker")

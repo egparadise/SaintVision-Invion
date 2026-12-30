@@ -6,6 +6,11 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      overlap_only:
+        description: Run the post-overlap package interruption case only
+        type: boolean
+        required: false
+        default: false
       correlation_id:
         description: Optional post-landing verification correlation ID
         required: false
@@ -15,6 +20,7 @@ permissions:
   contents: read
 jobs:
   transition-ledger:
+    if: ${{ !inputs.overlap_only }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -79,6 +85,7 @@ jobs:
           TRANSITION_FIXTURE_BINARY: ${{ runner.temp }}/inv-node
 
   transition-interruption:
+    if: ${{ !inputs.overlap_only }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -123,11 +130,13 @@ jobs:
           done
 
   transition-container:
+    if: ${{ !inputs.overlap_only }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: python3 tests/transition_container.py
   reviewed-node-image:
+    if: ${{ !inputs.overlap_only }}
     runs-on: ubuntu-latest
     env:
       SOURCE_REVISION: ${{ github.sha }}
@@ -175,6 +184,7 @@ jobs:
           retention-days: 14
 
   image-approval-trust:
+    if: ${{ !inputs.overlap_only }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -194,7 +204,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        boundary: ${{ fromJSON(github.ref == 'refs/heads/agent/codex/node-overlap-0074' && '["overlap-publication"]' || '["write-before","write-after","stopped","started","db-before","db-after","response-lost","issuer-two-hosts","overlap-publication"]') }}
+        boundary: ${{ fromJSON((inputs.overlap_only || github.ref == 'refs/heads/agent/codex/node-overlap-0074') && '["overlap-publication"]' || '["write-before","write-after","stopped","started","db-before","db-after","response-lost","issuer-two-hosts","overlap-publication"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
