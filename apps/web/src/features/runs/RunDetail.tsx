@@ -16,6 +16,7 @@ import { prepareModelRetry, formatModelRetryProblem } from '@/shared/api/modelRe
 import { SealRecordPanel } from './SealRecordPanel';
 import { LongRunStatusPanel } from './LongRunStatusPanel';
 import { TimeLimitNotice } from './TimeLimitNotice';
+import { receiptOfResult, stopReceiptText } from './stopReceipt';
 import { endedByTimeLimit, evaluateLongRunReconnect, isLongRunObservationComplete, LongRunNotice } from './longRunObservation';
 import {
   createWorkspaceResumeOperation,
@@ -511,7 +512,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         try {
           const resultRes = await apiClient<RunResultView>(`/v1/projects/${prjId}/runs/${run.id}/result`);
           if (resultRes?.stopReceipt) {
-            receipt = resultRes.stopReceipt as unknown as NodeStopReceiptView;
+            receipt = receiptOfResult(resultRes);
           }
         } catch {
           // Result not yet available or receipt not present in ResultView
@@ -860,6 +861,14 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       {runResult && !runResult.longRun && endedByTimeLimit(runResult) && (
         <TimeLimitNotice testId="run-time-limit-notice" />
       )}
+      {runResult?.runId === run.id && ['succeeded', 'failed', 'cancelled'].includes(runResult.state) && (
+        <p data-testid="run-stop-receipt">
+          {runResult.stopReceipt
+            ? `종료 코드 ${runResult.stopReceipt.exitCode} · ${stopReceiptText(runResult.stopReceipt, !!runResult.longRun)}`
+            : '종료 코드 미확인 · 정지 영수증 없음'}
+          {!runResult.output && ' · 결과 파일 없음'}
+        </p>
+      )}
       {runResult?.longRun && (
         <LongRunStatusPanel result={runResult} reconnectNotice={reconnectNotice} cancellationRequested={cancelRequested} />
       )}
@@ -1000,11 +1009,13 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               <div style={{ fontWeight: 600, color: selectedReceipt.verified ? 'var(--color-status-online)' : 'var(--color-status-offline)', marginBottom: '4px' }}>
                 {selectedReceipt.verified
                   ? '✓ 물리 정지 영수증 수신 및 비즈니스 결과 검증(verified) 동시 합격'
-                  : '⚠️ 물리 정지(exitCode 0) 확인됨 / 그러나 애플리케이션 결과 검증(verified) 미합격'}
+                  : `⚠️ 물리 정지(exitCode ${selectedReceipt.exitCode}) 확인됨 / 그러나 애플리케이션 결과 검증(verified) 미합격`}
               </div>
               <div style={{ color: 'var(--color-text-secondary)', lineHeight: 1.4 }}>
                 {selectedReceipt.verified
                   ? '컨테이너 프로세스가 정상 종료(exit 0)되었고, 검증기가 생성된 아티팩트의 스키마 및 체크섬을 승인하였습니다.'
+                  : selectedReceipt.exitCode !== 0
+                  ? `종료 코드 ${selectedReceipt.exitCode}: 프로세스가 정상으로 끝나지 않았거나 시작되지 않았습니다. 이 영수증은 멈췄다는 사실만 확인하며, 결과 합격의 증거가 아닙니다.`
                   : 'ADR-028/ADR-041 핵심 규칙: exitCode 0은 컨테이너가 물리적으로 정상 중단되었다는 영수증일 뿐이며, 비즈니스 결과 합격의 증거가 될 수 없습니다.'}
               </div>
             </div>
@@ -1678,7 +1689,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
           >
             <span style={{ fontSize: '1.25rem' }}>⚠️</span>
             <div>
-              <strong>ADR-028 / ADR-041 정지 영수증 대조 원칙:</strong> exitCode 0은 컨테이너 물리 정지 영수증(NodeStopReceipt)일 뿐이며, 비즈니스 애플리케이션 결과 검증(verified) 합격을 뜻하지 않습니다. 물리 정지와 결과 검증은 분리 대조됩니다.
+              <strong>ADR-028 / ADR-041 정지 영수증 대조 원칙:</strong> 정지 영수증(NodeStopReceipt)과 종료 코드는 프로세스가 멈췄다는 기록일 뿐이며, 비즈니스 애플리케이션 결과 검증(verified) 합격을 뜻하지 않습니다. 물리 정지와 결과 검증은 분리 대조됩니다.
             </div>
           </div>
 

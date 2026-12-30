@@ -5,6 +5,7 @@ browser context. The kernel requires two approvers besides the requester, so thr
 The Node is a database record: no device is contacted.
 """
 from contextlib import contextmanager
+import re
 import json
 import os
 import socket
@@ -341,6 +342,22 @@ def test_people_quarantine_a_node_and_release_it(studio_business, tmp_path):  # 
         execute(requester, '/resume', 200)
         assert node_status(a) == 'online'
         connected_without_work(a, bob, node)
+
+        # The badge follows the same report age as the header, also before the server marks the silence.
+        observe(a.e, node)
+        alice.get_by_test_id('header-tab-nodes').click()
+        badge = alice.get_by_test_id(f'node-status-badge-{a.e.node}')
+        expect(badge).to_have_text('ONLINE', timeout=12_000)
+        # No agent runs here, so the reports simply stop. Fifteen seconds later the Node is not connected.
+        expect(badge).to_have_text('OFFLINE', timeout=30_000)
+        expect(alice.locator('header')).to_contain_text('0/1')
+        assert node_status(a) == 'online'
+        # The drain tab judges the same silence, and the emergency stop says when it was read.
+        alice.get_by_test_id('header-tab-admin').click()
+        alice.get_by_role('button', name='노드 Drain 통제 (ADR-054)', exact=True).click()
+        expect(alice.get_by_test_id(f'node-control-state-{a.e.node}')).to_have_text('오프라인', timeout=15_000)
+        expect(alice.get_by_test_id('backend-kill-switch-status')).to_contain_text('INACTIVE')
+        expect(alice.get_by_test_id('backend-kill-switch-status')).to_contain_text(re.compile(r'읽은 시각: .*\d'))
 
 
 def test_installer_authority_in_portal(studio_business, tmp_path):  # noqa: F811

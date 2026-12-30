@@ -449,10 +449,10 @@ def test_failed_parent_recovery_can_run_both_shards_on_replacement_node(pair, st
     assert len(list((b.path / "state").glob("*.receipt"))) == 2 and active(a) == 0
 
 
-@pytest.mark.parametrize("supersessions", [1, 3])
+@pytest.mark.parametrize("persistent", [False, True])
 @pytest.mark.parametrize("rejection", ["superseded", "capacity"])
 def test_node_observation_retries_with_fresh_nonces_and_a_hard_bound(
-    pair, monkeypatch, supersessions, rejection
+    pair, monkeypatch, persistent, rejection
 ):
     a, _ = pair
     target = a.recovery.targets[a.e.node]
@@ -460,23 +460,27 @@ def test_node_observation_retries_with_fresh_nonces_and_a_hard_bound(
     independent = NodeObservation(a.e.db, NodeTLSClient(**a.client_files))
     nonces = []
 
-    def overtake(proof, request):
+    limit = 5 if rejection == "capacity" else 3
+    supersessions = limit if persistent else 1
+
+    def overtake(proof, request, *, timeout):
+        assert 0 < timeout <= 3
         nonces.append(request["nonce"])
         if rejection == "capacity" and len(nonces) <= supersessions:
             raise DomainError("NODE-0050", "Node observation capacity reached", 503, retryable=True)
-        response = probe(proof, request)
+        response = probe(proof, request, timeout=timeout)
         if len(nonces) <= supersessions:
             independent.poll(a.node)  # Commit a genuinely newer authenticated probe.
         return response
 
     monkeypatch.setattr(a.client, "probe", overtake)
-    if supersessions == 3:
+    if persistent:
         with pytest.raises(DomainError, match="NODE-0050") as failure:
             target.observe()
         assert failure.value.retryable and failure.value.status == (
             409 if rejection == "superseded" else 503
         )
-        assert len(nonces) == 3
+        assert len(nonces) == limit
     else:
         assert target.observe().node_id == a.e.node
         assert len(nonces) == 2
@@ -488,9 +492,9 @@ def test_probe_scope_failure_is_not_retried(pair, monkeypatch):
     probe = a.client.probe
     calls = []
 
-    def wrong_epoch(proof, request):
+    def wrong_epoch(proof, request, *, timeout):
         calls.append(request["nonce"])
-        response = probe(proof, request)
+        response = probe(proof, request, timeout=timeout)
         response["recoveryEpoch"] = str(uuid4())
         return response
 

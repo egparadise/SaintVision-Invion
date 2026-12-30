@@ -648,6 +648,9 @@ describe('Final Release UI Gaps (Deliverables 1, 2, 3)', () => {
         setInputValue(regVer, '1.0.1');
         setInputValue(regSha, 'a'.repeat(64));
       });
+      await act(async () => {
+        container.querySelector<HTMLInputElement>('[data-testid="register-without-run"]')!.click();
+      });
       const registerBtnApprover = container.querySelector<HTMLButtonElement>('[data-testid="btn-register-version"]')!;
       expect(registerBtnApprover.disabled).toBe(false);
 

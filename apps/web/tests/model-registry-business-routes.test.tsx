@@ -19,6 +19,12 @@ import type { ModelVersionResponse } from '../src/contracts/model-version-respon
 import type { RetentionPinResponse } from '../src/contracts/retention-pin-response';
 import type { ModelReleaseResponse } from '../src/contracts/model-release-response';
 
+/** A version without a Run is sent only after the user accepted it for this file. */
+async function acceptNoRun(container: HTMLElement) {
+  const box = container.querySelector('[data-testid="register-without-run"]') as HTMLInputElement;
+  if (!box.checked) await act(async () => { box.click(); });
+}
+
 describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -249,6 +255,7 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
       setInputValue(shaInput, '11112222333344445555666677778888aaaabbbbccccddddeeeeffff00001111');
       setInputValue(byteInput, '1048576');
     });
+    await acceptNoRun(container);
 
     const submitBtn = container.querySelector('[data-testid="btn-register-version"]') as HTMLButtonElement;
     expect(submitBtn.disabled).toBe(false);
@@ -511,6 +518,7 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
       setInputValue(versionInput, '2.0.0');
       setInputValue(shaInput, '00001111222233334444555566667777aaaabbbbccccddddeeeeffff01234567');
     });
+    await acceptNoRun(container);
 
     const submitBtn = container.querySelector('[data-testid="btn-register-version"]') as HTMLButtonElement;
     await act(async () => {
@@ -883,6 +891,7 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
       setInputValue(versionInput, '3.0.0');
       setInputValue(shaInput, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
     });
+    await acceptNoRun(container);
 
     const submitBtn = container.querySelector('[data-testid="btn-register-version"]') as HTMLButtonElement;
 
@@ -926,6 +935,7 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
     await act(async () => {
       setInputValue(modelInput, 'mdl_NEWMODEL00000000000000001');
     });
+    await acceptNoRun(container);
 
     await act(async () => {
       submitBtn.click();
@@ -985,6 +995,7 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
       setInputValue(shaInput, '11112222333344445555666677778888aaaabbbbccccddddeeeeffff00001111');
       setInputValue(byteInput, '1024.5');
     });
+    await acceptNoRun(container);
 
     expect(submitBtn.disabled).toBe(false);
 
@@ -1149,6 +1160,7 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
       setInputValue(versionInput, '4.0.0');
       setInputValue(shaInput, '2222333344445555666677778888aaaabbbbccccddddeeeeffff000011112222');
     });
+    await acceptNoRun(container);
 
     const submitBtn = container.querySelector('[data-testid="btn-register-version"]') as HTMLButtonElement;
     act(() => {
@@ -1341,6 +1353,7 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
       setInputValue(versionInput, '2.0.0-rc1');
       setInputValue(shaInput, '00001111222233334444555566667777aaaabbbbccccddddeeeeffff01234567');
     });
+    await acceptNoRun(container);
 
     const regBtn = container.querySelector('[data-testid="btn-register-version"]') as HTMLButtonElement;
     act(() => {
@@ -1832,6 +1845,7 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
       setInputValue(vInput, '1.0.1');
       setInputValue(sInput, 'a'.repeat(64));
     });
+    await acceptNoRun(container);
 
     await act(async () => {
       regBtn.click();
@@ -2185,6 +2199,7 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
       setInputValue(regShaInput, 'b'.repeat(64));
       setInputValue(regBytesInput, '2048');
     });
+    await acceptNoRun(container);
 
     // Start first request (will hang on resolveFirstFetch)
     await act(async () => {

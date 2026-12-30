@@ -38,12 +38,24 @@ are the 이탈 alarm's business, not this one's.
 "no alarms" while silently omitting every latency and error rate would read as
 "the system is healthy" when it means "the four things I can see are fine".
 
+**Zero rows is not evidence of zero problems.** Every table below has row level
+security, so an ordinary account reads none of its rows -- without an error --
+unless the tenant is set and a policy applies to that account. Before a count is
+believed, ``row_access`` establishes that this account can see the rows. If it
+cannot, the alarm is ``unknown``, never ``ok``. The same holds when nothing was
+recorded: no backup record is not a successful backup.
+
+An account that bypasses row security sees every tenant. Any other account needs
+``--tenant``, and then the report covers that tenant only.
+
 Read-only.
 
 Usage:
     python tools/alarm_check.py --dsn DSN [--tenant UUID] [--json]
 
-Exit: 1 if anything is firing (or --json with firing), else 0.
+Exit: 1 if anything is firing; otherwise 2 if anything could not be determined,
+or the database could not be read at all; 0 only when every alarm evaluated here
+was determined and is quiet.
 """
 
 from __future__ import annotations
@@ -52,6 +64,7 @@ import argparse
 import datetime as dt
 import json
 import sys
+import uuid
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -135,8 +148,42 @@ def count_alarm(name: str, severity: str, responder: str, count: int, detail: st
         "severity": severity,
         "firstResponder": responder,
         "firing": count > 0,
+        "status": "firing" if count > 0 else "ok",
         "detail": detail,
     }
+
+
+def unknown_alarm(name: str, severity: str, responder: str, why: str) -> dict[str, Any]:
+    """Not firing and not ok: the condition could not be determined."""
+    return {**count_alarm(name, severity, responder, 0, why), "status": "unknown"}
+
+
+def checksum_alarm(mismatches: int, unchecked: int) -> dict[str, Any]:
+    """A mismatch fires. Without one, an active folder nobody checked is unknown."""
+    name = ("체크섬 불일치", "P1", "Storage 운영")
+    detail = f"{mismatches} mismatch(es) in folder checks over the last 7 days"
+    if unchecked:
+        detail += f"; {unchecked} active folder(s) not checked in that time"
+        if not mismatches:
+            return unknown_alarm(*name, detail)
+    return count_alarm(*name, mismatches, detail)
+
+
+def backup_alarm(backups: int, unverified: int, drills: int, failed_drills: int) -> dict[str, Any]:
+    """A recorded failure fires. Without one, a missing record is unknown, not ok."""
+    name = ("백업 실패 또는 복원 스모크 실패", "P2", "DB 운영")
+    detail = (
+        f"{unverified} unverified of {backups} backup record(s), "
+        f"{failed_drills} non-passed of {drills} drill record(s)"
+    )
+    missing = [what for what, count in (("backup", backups), ("restore drill", drills)) if not count]
+    if missing and not unverified + failed_drills:
+        return unknown_alarm(*name, f"{detail}; no {' and no '.join(missing)} was ever recorded")
+    return count_alarm(*name, unverified + failed_drills, detail)
+
+
+def exit_code(report: dict[str, Any]) -> int:
+    return 1 if report["firing"] else 2 if report["unknown"] else 0
 
 
 def partition_alarm(table: str, latest_bound: dt.datetime | None, now: dt.datetime) -> dict[str, Any]:
@@ -175,6 +222,60 @@ def coverage_summary(evaluated: int, not_evaluable: int, gated: int) -> str:
 
 # --- Thin database layer: measure, then hand each measurement to the deciders ---
 
+#: The only policy condition under which "no rows" means "this tenant has none".
+#: Any other condition could hide rows this tool would then report as absent.
+TENANT_POLICY = "(tenant_id = (NULLIF(current_setting('inv.tenant_id'::text, true), ''::text))::uuid)"
+
+
+def row_access(connection: Any, table: str, tenant: str | None) -> str | None:
+    """Why this account cannot be trusted to see ``table``'s rows; None if it can."""
+    from sqlalchemy import text
+
+    found = connection.execute(
+        text(
+            "SELECT c.oid, has_schema_privilege(c.relnamespace, 'USAGE') "
+            "AND has_table_privilege(c.oid, 'SELECT') AS readable "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname || '.' || c.relname = :table"
+        ),
+        {"table": table},
+    ).one_or_none()
+    if found is None:
+        return f"{table} does not exist"
+    if not found.readable:
+        return f"this account may not read {table}"
+    if not connection.execute(text("SELECT row_security_active(:oid)"), {"oid": found.oid}).scalar_one():
+        return None
+    if not tenant:
+        return f"row security hides {table} from this account; name a --tenant"
+    policies = connection.execute(
+        text(
+            "SELECT polpermissive AS permissive, pg_get_expr(polqual, polrelid) AS condition "
+            "FROM pg_policy WHERE polrelid = :oid AND polcmd IN ('r', '*') AND EXISTS ("
+            "SELECT 1 FROM unnest(polroles) AS role "
+            "WHERE role = 0 OR pg_has_role(current_user, role, 'USAGE'))"
+        ),
+        {"oid": found.oid},
+    ).all()
+    if not all(p.permissive for p in policies) or not any(p.condition == TENANT_POLICY for p in policies):
+        return f"no row security policy lets this account see all of the tenant's rows in {table}"
+    return None
+
+
+def tenant_problem(connection: Any, tenant: str | None) -> str | None:
+    """A mistyped tenant has no rows either, so the tenant itself must be found."""
+    from sqlalchemy import text
+
+    if not tenant:
+        return None
+    problem = row_access(connection, "inv.tenants", tenant)
+    if problem:
+        return f"the tenant cannot be confirmed: {problem}"
+    known = connection.execute(
+        text("SELECT EXISTS (SELECT 1 FROM inv.tenants WHERE tenant_id = :tenant)"), {"tenant": tenant}
+    ).scalar_one()
+    return None if known else "the named tenant does not exist"
+
 def evaluate(dsn: str, tenant: str | None, now: dt.datetime) -> dict[str, Any]:
     from sqlalchemy import create_engine, text
 
@@ -190,66 +291,100 @@ def evaluate(dsn: str, tenant: str | None, now: dt.datetime) -> dict[str, Any]:
             for status in partition_status(connection, now=now):
                 alarms.append(partition_alarm(status.table, status.latest_bound, now))
 
+            # Row security reads this setting; it lasts for this transaction only.
+            connection.execute(
+                text("SELECT set_config('inv.tenant_id', :tenant, true)"), {"tenant": tenant or ""}
+            )
+            no_tenant = tenant_problem(connection, tenant)
+
+            def blocked(*tables: str) -> str | None:
+                return no_tenant or next(
+                    filter(None, (row_access(connection, table, tenant) for table in tables)), None
+                )
+
             scope = "AND tenant_id = :tenant" if tenant else ""
             params: dict[str, Any] = {"tenant": tenant} if tenant else {}
+            recent = {**params, "since": now - dt.timedelta(days=7)}
 
-            mismatches = connection.execute(
-                text(
-                    "SELECT coalesce(sum(mismatch_count),0) FROM public.storage_checks "
-                    f"WHERE checked_at >= :since {scope}"
-                ),
-                {**params, "since": now - dt.timedelta(days=7)},
-            ).scalar_one()
-            alarms.append(
-                count_alarm(
-                    "체크섬 불일치", "P1", "Storage 운영", int(mismatches),
-                    f"{mismatches} mismatch(es) in folder checks over the last 7 days",
-                )
-            )
+            why = blocked("public.storage_checks", "public.storage_contributions")
+            if why:
+                alarms.append(unknown_alarm("체크섬 불일치", "P1", "Storage 운영", why))
+            else:
+                mismatches = connection.execute(
+                    text(
+                        "SELECT coalesce(sum(mismatch_count),0) FROM public.storage_checks "
+                        f"WHERE checked_at >= :since {scope}"
+                    ),
+                    recent,
+                ).scalar_one()
+                unchecked = connection.execute(
+                    text(
+                        "SELECT count(*) FROM public.storage_contributions f WHERE status = 'active' "
+                        f"{scope} AND NOT EXISTS (SELECT 1 FROM public.storage_checks k "
+                        "WHERE k.tenant_id = f.tenant_id AND k.contribution_id = f.contribution_id "
+                        "AND k.checked_at >= :since)"
+                    ),
+                    recent,
+                ).scalar_one()
+                alarms.append(checksum_alarm(int(mismatches), int(unchecked)))
 
-            unverified = connection.execute(
-                text(f"SELECT count(*) FROM public.backup_records WHERE NOT verified {scope}"),
-                params,
-            ).scalar_one()
-            # 0036 constrains a drill to met_targets only when outcome='passed';
-            # anything not 'passed' (failed, aborted) is a failed restore smoke.
-            failed_drills = connection.execute(
-                text(f"SELECT count(*) FROM public.recovery_drills WHERE outcome <> 'passed' {scope}"),
-                params,
-            ).scalar_one()
-            alarms.append(
-                count_alarm(
-                    "백업 실패 또는 복원 스모크 실패", "P2", "DB 운영",
-                    int(unverified) + int(failed_drills),
-                    f"{unverified} unverified backup(s), {failed_drills} non-passed drill(s)",
-                )
-            )
+            why = blocked("public.backup_records", "public.recovery_drills")
+            if why:
+                alarms.append(unknown_alarm("백업 실패 또는 복원 스모크 실패", "P2", "DB 운영", why))
+            else:
+                backups = connection.execute(
+                    text(
+                        "SELECT count(*), count(*) FILTER (WHERE NOT verified) "
+                        f"FROM public.backup_records WHERE true {scope}"
+                    ),
+                    params,
+                ).one()
+                # 0036 constrains a drill to met_targets only when outcome='passed';
+                # anything not 'passed' (failed, aborted) is a failed restore smoke.
+                drills = connection.execute(
+                    text(
+                        "SELECT count(*), count(*) FILTER (WHERE outcome <> 'passed') "
+                        f"FROM public.recovery_drills WHERE true {scope}"
+                    ),
+                    params,
+                ).one()
+                alarms.append(backup_alarm(*backups, *drills))
 
-            # Kernel node table: status 'online', heartbeat_at (not last_heartbeat_at).
-            stale = connection.execute(
-                text(
-                    "SELECT count(*) FROM inv.nodes WHERE status = 'online' "
-                    "AND heartbeat_at < clock_timestamp() - interval '60 seconds'"
+            why = blocked("inv.nodes")
+            if why:
+                alarms.append(unknown_alarm("Node 이탈 감지 지연", "P2", "인프라", why))
+                alarms.append(unknown_alarm("Node 시각 스큐 한도 초과", "P2", "인프라", why))
+            else:
+                # Kernel node table: status 'online', heartbeat_at (not last_heartbeat_at).
+                stale = connection.execute(
+                    text(
+                        "SELECT count(*) FROM inv.nodes WHERE status = 'online' "
+                        f"AND heartbeat_at < clock_timestamp() - interval '60 seconds' {scope}"
+                    ),
+                    params,
+                ).scalar_one()
+                alarms.append(
+                    count_alarm(
+                        "Node 이탈 감지 지연", "P2", "인프라", int(stale),
+                        f"{stale} node(s) still marked online with no heartbeat for over 60s",
+                    )
                 )
-            ).scalar_one()
-            alarms.append(
-                count_alarm(
-                    "Node 이탈 감지 지연", "P2", "인프라", int(stale),
-                    f"{stale} node(s) still marked online with no heartbeat for over 60s",
-                )
-            )
 
-            # Measure, then decide in Python: the SQL only selects online nodes;
-            # NULL/non-finite/abs>5 is decided by skew_outside_limit. That is the
-            # alarm's single boundary -- the kernel has its own copies, which a
-            # test pins to the same value; this tool cannot make them agree by itself.
-            online_nodes = [
-                (row[0], row[1])
-                for row in connection.execute(
-                    text("SELECT node_id, clock_skew_seconds FROM inv.nodes WHERE status = 'online' ORDER BY node_id")
-                ).all()
-            ]
-            alarms.append(clock_skew_alarm(online_nodes))
+                # Measure, then decide in Python: the SQL only selects online nodes;
+                # NULL/non-finite/abs>5 is decided by skew_outside_limit. That is the
+                # alarm's single boundary -- the kernel has its own copies, which a
+                # test pins to the same value; this tool cannot make them agree by itself.
+                online_nodes = [
+                    (row[0], row[1])
+                    for row in connection.execute(
+                        text(
+                            "SELECT node_id, clock_skew_seconds FROM inv.nodes "
+                            f"WHERE status = 'online' {scope} ORDER BY node_id"
+                        ),
+                        params,
+                    ).all()
+                ]
+                alarms.append(clock_skew_alarm(online_nodes))
     finally:
         engine.dispose()
 
@@ -258,6 +393,8 @@ def evaluate(dsn: str, tenant: str | None, now: dt.datetime) -> dict[str, Any]:
         "evaluatedAt": now,
         "alarms": alarms,
         "firing": firing,
+        "unknown": [a for a in alarms if a["status"] == "unknown"],
+        "tenant": tenant,
         "notEvaluable": [
             {"alarm": name, "severity": severity, "reason": reason}
             for name, severity, reason in NOT_EVALUABLE
@@ -276,22 +413,34 @@ def evaluate(dsn: str, tenant: str | None, now: dt.datetime) -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Evaluate GOV-ALERT-001 alarms a database can answer.")
     parser.add_argument("--dsn", required=True)
-    parser.add_argument("--tenant", help="limit tenant-scoped alarms to one tenant")
+    parser.add_argument(
+        "--tenant", type=lambda value: str(uuid.UUID(value)),
+        help="limit the report to one tenant; required for an account under row security",
+    )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
-    report = evaluate(args.dsn, args.tenant, dt.datetime.now(dt.timezone.utc))
+    try:
+        report = evaluate(args.dsn, args.tenant, dt.datetime.now(dt.timezone.utc))
+    except Exception as error:  # the message can carry the DSN, so only the type is shown
+        print(f"UNKNOWN: the database could not be read ({type(error).__name__}).", file=sys.stderr)
+        return 2
 
     if args.json:
         print(json.dumps(report, indent=2, default=str))
-        return 1 if report["firing"] else 0
+        return exit_code(report)
 
     for alarm in report["alarms"]:
-        mark = f"{alarm['severity']:5} FIRING" if alarm["firing"] else "      ok    "
+        mark = {
+            "firing": f"{alarm['severity']:5} FIRING", "unknown": f"{alarm['severity']:5} UNKNOWN", "ok": "      ok    ",
+        }[alarm["status"]]
         print(f"  {mark}  {alarm['alarm']}: {alarm['detail']}")
         if alarm["firing"]:
             print(f"                first responder: {alarm['firstResponder']}")
 
+    if report["unknown"]:
+        print(f"\n{len(report['unknown'])} alarm(s) could not be determined. That is not an ok.")
+    print(f"\nScope: {'tenant ' + args.tenant if args.tenant else 'every tenant'}.")
     print(f"\n{report['coverage']}. Not evaluated here:")
     for entry in report["notEvaluable"]:
         print(f"  {entry['severity']:5} {entry['alarm']} — {entry['reason']}")
@@ -305,7 +454,7 @@ def main() -> int:
         "No channel is implemented. GOV-ALERT-001 leaves the channel and the "
         "people as unknown, and routing a P1 to a guess is worse than printing it."
     )
-    return 1 if report["firing"] else 0
+    return exit_code(report)
 
 
 if __name__ == "__main__":
