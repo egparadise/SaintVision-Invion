@@ -56,7 +56,7 @@ def test_real_roles_domains_and_member_set():
 
 
 @pytest.mark.parametrize('field,value,code',[
-    ('priorPolicyExpiresAt',int(time.time())+3600,'RECOVERY_POLICY_NOT_EXPIRED'),
+    pytest.param('priorPolicyExpiresAt',int(time.time())+3600,'RECOVERY_POLICY_NOT_EXPIRED',id='priorPolicyExpiresAt-later'),
     ('targetP',1,'RECOVERY_GENERATIONS'),('targetC',1,'RECOVERY_GENERATIONS'),
     ('ip','127.0.0.1','RECOVERY_CERTIFICATE_PIN'),('nodeFingerprint','0'*64,'RECOVERY_CERTIFICATE_PIN')])
 def test_member_guards(field,value,code):

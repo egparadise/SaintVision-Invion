@@ -43,7 +43,7 @@ def test_restored_source_requires_exact_signed_checkpoint(rebind):
 
 @pytest.mark.parametrize("field,value,error", [
     ("generation", 1, "generation"), ("previous", "0"*64, "predecessor"),
-    ("node", "nod_" + "C"*26, "identity"), ("epoch", str(uuid4()), "identity"),
+    ("node", "nod_" + "C"*26, "identity"), pytest.param("epoch", str(uuid4()), "identity", id="epoch-other"),
     ("expires", "2020-01-01T00:00:00Z", "expired")])
 def test_refuse_changed_relocation(rebind, field, value, error):
     doc, _, verify = rebind

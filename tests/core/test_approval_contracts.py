@@ -31,9 +31,9 @@ def test_decision_payload_cannot_forge_identity_or_bypass_nonce(change):
     "tenant,subject",
     [
         ("not-a-uuid", "alice"),
-        (str(uuid4()), ""),
-        (str(uuid4()), "a" * 201),
-        (str(uuid4()), None),
+        pytest.param(str(uuid4()), "", id="empty-subject"),
+        pytest.param(str(uuid4()), "a" * 201, id="long-subject"),
+        pytest.param(str(uuid4()), None, id="no-subject"),
     ],
 )
 def test_trusted_principal_requires_valid_identity(tenant, subject):

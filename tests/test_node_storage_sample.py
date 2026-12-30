@@ -152,9 +152,9 @@ def test_sample_does_not_turn_unverified_bytes_into_health(sample, change):
 @pytest.mark.parametrize(
     "field,value",
     [
-        ("run_id", new_id("run")),
-        ("project_id", new_id("prj")),
-        ("contribution_id", new_id("stc")),
+        pytest.param("run_id", new_id("run"), id="run_id-other"),
+        pytest.param("project_id", new_id("prj"), id="project_id-other"),
+        pytest.param("contribution_id", new_id("stc"), id="contribution_id-other"),
         ("root_version", 3),
         ("nonce", "ab" * 32),
         ("catalogued", 8),
@@ -172,9 +172,9 @@ def test_other_challenge_cannot_reuse_signature(sample, field, value):
 @pytest.mark.parametrize(
     "field,value",
     [
-        ("tenant_id", str(uuid4())),
-        ("node_id", new_id("nod")),
-        ("recovery_epoch", str(uuid4())),
+        pytest.param("tenant_id", str(uuid4()), id="tenant_id-other"),
+        pytest.param("node_id", new_id("nod"), id="node_id-other"),
+        pytest.param("recovery_epoch", str(uuid4()), id="recovery_epoch-other"),
         ("version", 2),
         ("endpoint", "https://elsewhere.invalid"),
         ("certificate_sha256", "00" * 32),
@@ -202,7 +202,7 @@ def test_channel_scope_change_refused_before_read_and_on_verification(
         ("version", 2),
         ("byte_size", 11),
         ("checksum_sha256", "00" * 32),
-        ("location_id", new_id("dtl")),
+        pytest.param("location_id", new_id("dtl"), id="location_id-other"),
     ],
 )
 def test_catalog_mutation_cannot_reuse_signature(sample, field, value):
@@ -415,7 +415,7 @@ def test_wire_corruption_and_signature_domain_rejected(sample, change):
         verify(worker, challenge, envelope)
 
 
-@pytest.mark.parametrize("field,value", [("root_version", 3), ("contribution_id", new_id("stc"))])
+@pytest.mark.parametrize("field,value", [("root_version", 3), pytest.param("contribution_id", new_id("stc"), id="contribution_id-other")])
 def test_root_configuration_mismatch_rejected_before_read(sample, monkeypatch, field, value):
     worker, challenge = sample
     reads = []

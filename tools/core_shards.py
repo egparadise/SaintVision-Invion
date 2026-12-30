@@ -3,8 +3,10 @@
 """
 from collections import Counter
 import json
+import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
@@ -12,6 +14,7 @@ import pytest
 from _pytest.junitxml import bin_xml_escape, mangle_test_address
 
 COUNT = 4
+SECOND = "CORE_SECOND_COLLECTION"
 
 
 def assign(ids):
@@ -31,12 +34,37 @@ def pytest_addoption(parser):
     parser.addoption("--core-shard", type=int, choices=range(COUNT), required=True)
 
 
+def collect_again(config):
+    """The names another process gives the same tests. Random parameters without a fixed id differ."""
+    target = Path("dist/second-collection.json")
+    target.unlink(missing_ok=True)
+    arguments = [a for a in config.invocation_params.args if not str(a).startswith("--junitxml")]
+    done = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", *arguments],
+                          env={**os.environ, SECOND: str(target), "PYTHONHASHSEED": "1"}, capture_output=True, text=True)
+    if not target.is_file():
+        raise pytest.UsageError(f"the second collection failed: {done.stdout[-800:]}{done.stderr[-800:]}")
+    names = json.loads(target.read_text(encoding="utf8"))
+    target.unlink()
+    return names
+
+
+def require_fixed_names(ids, again):
+    if ids != again:
+        changed = sorted(set(ids) - set(again)) or ["the order"]
+        raise pytest.UsageError(f"{len(changed)} test names differ between two collections; give the parameter a fixed id: "
+                                + ", ".join(changed[:30]))
+
+
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_collection_modifyitems(config, items):
     # After pytest has applied all ordinary marker, ignore and deselect rules.
     result = yield
     index = config.getoption("--core-shard")
     ids = [item.nodeid for item in items]
+    if second := os.environ.get(SECOND):
+        Path(second).write_text(json.dumps(ids), encoding="utf8")
+        return result
+    require_fixed_names(ids, collect_again(config))
     plan = assign(ids)
     Path("dist/collection.json").write_text(json.dumps(ids), encoding="utf8")
     items[:] = [item for item, owner in zip(items, plan, strict=True) if owner == index]
