@@ -64,18 +64,28 @@ claim replay is safe following a process loss.
 
 ## Delayed enrollment
 
-Commit completes the trust switch for nodes 2, 3 and 4. Complete additionally
-requires live proof from nodes 1 and 5. The present release deliberately
-retains that latter requirement. For a future independent onboarding batch,
-persist the three measured live identities in a terminal rotation record,
-transfer both reservations into a separate enrollment scope under a new signed
-approval, and allow normal renewals for the three existing channels. Admit the
-new identities against their own current CSR pins and expiry. Closing this
-five-node approval while either reserved identity is unverified would certify
-a false fleet state, so that shortcut is not supported. If either device cannot
-participate within the remaining leaf lifetime, hold before beginning, or
-obtain independent recovery review if already switched. This release does not
-provide a six-day-expired mixed-fleet recovery.
+Commit switches nodes 2, 3 and 4. Enroll node 1 when ready. Keep servicing
+and renewing the registered identities while the fifth machine awaits installation.
+A deferred slot reserves its unique node ID and network endpoint in the database;
+both signed CSR and leaf digests are null. It can neither register nor take another
+slot's identity. A four-node system remains incomplete.
+
+Once a deferred device has an independently verified CSR and initial certificate,
+create a successor with the original ID and endpoint and both digests. Run
+checkpoint, sign the measured predecessor and run supersede. The transaction
+transfers the original reservation and binds the digests once. A previously
+bound credential is immutable. An unbound slot needs no installed-device mount:
+the checkpoint explicitly requires both registration and channel to be absent.
+All installed roles use their individually signed paths.
+
+After the switch, retain the committed batch digest. Succession rechecks the
+new installed chain and current control credential, key-role separation and the
+signed versions, pins, endpoints and live nonce responses of registered devices.
+This supports a normally renewed fleet: capture its current evidence in the
+new approval. If its state changes after signing, stop and obtain a fresh
+checkpoint. Enroll only the outstanding slot. Complete requires all five
+registrations and five fresh authenticated responses. An expired or unreachable
+registered device requires separate recovery before approving this handover.
 
 The offline issuance grant precedes signing a leaf. The later serving grant
 binds the resulting exact leaf bytes, installation window and executable.
