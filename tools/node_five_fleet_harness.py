@@ -270,6 +270,7 @@ def probe_retired(endpoint, server_pin, current, archived):
 class Harness:
     def __init__(self, args: argparse.Namespace):
         self.args = args
+        self.preserved_node = "nod_" + "Z" * 26
         self.post_open_jobs = []
         self.root = Path(args.root)
         self.work = Path(args.work).resolve()
@@ -594,6 +595,10 @@ class Harness:
                     *self.node_arguments(slot)]
             self.docker(*argv)
         with psycopg.connect(self.dsn, autocommit=True) as conn:
+            require(self.preserved_node not in self.node_ids.values(), "fixture identity collision")
+            conn.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch,heartbeat_at) "
+                         "VALUES(%s,%s,'offline',%s,now()-interval '30 days')",
+                         (self.tenant,self.preserved_node,self.epoch))
             for slot in sorted(INITIAL_ACTIVE):
                 self.docker("start", self.containers[slot])
                 time.sleep(0.3)
@@ -835,7 +840,11 @@ class Harness:
         with psycopg.connect(self.dsn) as conn:
             registered = {row[0] for row in conn.execute("SELECT node_id FROM inv.nodes WHERE tenant_id=%s", (self.tenant,))}
             expected_ids = {self.node_ids[slot] for slot in expected_active}
-            require(registered == expected_ids, "registered node set differs")
+            require(registered == expected_ids | {self.preserved_node}, "registered node set differs")
+            kept = conn.execute("SELECT n.status,n.recovery_epoch::text,c.node_id FROM inv.nodes n "
+                                "LEFT JOIN inv.node_channels c USING(tenant_id,node_id) "
+                                "WHERE n.tenant_id=%s AND n.node_id=%s",(self.tenant,self.preserved_node)).fetchone()
+            require(kept == ("offline",self.epoch,None), "preserved fixture identity changed")
             for slot in SLOTS:
                 row = nodes[slot]
                 if not row["active"]:
@@ -924,6 +933,7 @@ class Harness:
         value = {
             "schemaVersion": SCHEMA_INPUT,
             "scenario": getattr(self.args, "scenario", "rollout"),
+            "preservedNode": self.preserved_node,
             "command": key,
             "stageIndex": next((index + 1 for index, stage in enumerate(STAGES) if stage.name == key), None),
             "runId": self.run_id,
