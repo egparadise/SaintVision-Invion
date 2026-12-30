@@ -373,7 +373,7 @@ def test_the_primitive_is_owned_by_the_writer_and_executable_only_by_the_app(
         ).mappings().one()
     assert row["owner"] == WRITER_ROLE
     assert row["prosecdef"] is True
-    assert "search_path=pg_catalog" in row["config"]
+    assert row["config"] == '{"search_path=pg_catalog, pg_temp"}'
     assert list(row["grants"]) == [APP_ROLE]
 
 

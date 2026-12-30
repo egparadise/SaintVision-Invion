@@ -72,11 +72,13 @@ def test_profile_lists_exactly_the_declared_definers_with_their_search_path():
     assert definers == set(PROFILE["functions"]) and len(definers) == 14
     for signature, spec in PROFILE["functions"].items():
         assert spec["config"] == declared[signature]["config"], signature
-        assert spec["config"][0] in {"search_path=pg_catalog", "search_path=pg_catalog, pg_temp"}, signature
+        assert spec["config"] == ["search_path=pg_catalog, pg_temp"], signature
         assert spec["definerReason"].strip()
     for signature, spec in PROFILE["callees"].items():
         assert declared[signature]["definer"] is False
-        assert spec["config"] == declared[signature]["config"]
+        assert spec["config"] == declared[signature]["config"] == ["search_path=pg_catalog, pg_temp"]
+    # Helpers outside the profile run inside the definers as well.
+    assert {s: d["config"] for s, d in declared.items() if d["config"] != ["search_path=pg_catalog, pg_temp"]} == {}
 
 
 def owned_by(key):
@@ -162,15 +164,17 @@ def test_overlap_owners_match_the_installer():
                   ["SELECT,UPDATE ON SEQUENCE sv_transition.overlap_clock_us"]),
         "Fence": ("sv_transition.overlap_attempt_fence()",
                   ["sv_transition.overlap_attempts(attempt_id):UPDATE",
-                   "sv_transition.overlap_withdrawal_closures:INSERT"],
+                   "sv_transition.overlap_withdrawal_closures:INSERT",
+                   "inv.node_channels(lock_sentinel):UPDATE"],
                   ["SELECT,UPDATE(attempt_id) ON sv_transition.overlap_attempts",
-                   "SELECT,INSERT ON sv_transition.overlap_withdrawal_closures"]),
+                   "SELECT,INSERT ON sv_transition.overlap_withdrawal_closures",
+                   "certificate_sha256),UPDATE(lock_sentinel) ON inv.node_channels"]),
         "Fleet": ("sv_transition.overlap_lock_fleet(uuid, uuid)",
                   ["inv.control_epoch(singleton):UPDATE", "inv.tenant_controls(tenant_id):UPDATE",
-                   "inv.node_channels(node_id):UPDATE"],
+                   "inv.node_channels(lock_sentinel):UPDATE"],
                   ["SELECT(singleton,epoch),UPDATE(singleton) ON inv.control_epoch",
                    "SELECT(tenant_id),UPDATE(tenant_id) ON inv.tenant_controls",
-                   "UPDATE(node_id) ON inv.node_channels"]),
+                   "UPDATE(lock_sentinel) ON inv.node_channels"]),
     }
     for name, (function, writes, grants) in expected.items():
         owner = PROFILE["functionOwners"]["overlap" + name]
@@ -181,7 +185,7 @@ def test_overlap_owners_match_the_installer():
         for grant in grants:
             assert grant in block, grant
     # Every write grant in the installer block is one of those listed above.
-    assert len(re.findall(r"\b(?:INSERT|UPDATE|DELETE|TRUNCATE|REFERENCES|TRIGGER|ALL)(?=\(|,| ON )", block)) == 6
+    assert len(re.findall(r"\b(?:INSERT|UPDATE|DELETE|TRUNCATE|REFERENCES|TRIGGER|ALL)(?=\(|,| ON )", block)) == 7
 
 
 def test_the_recovery_role_is_checked_like_an_owner():
@@ -211,8 +215,8 @@ def test_trigger_bindings_match_the_sql():
     for name in pinned_files():
         text = " ".join(sql_text(name).split())
         for trigger, timing, events, columns, relation, level, function in re.findall(
-            r"CREATE (?:OR REPLACE )?TRIGGER (\w+) (BEFORE|AFTER) ([A-Z ]+?)(?: OF ([\w, ]+?))? ON ([\w.]+) "
-            r"FOR EACH (ROW|STATEMENT) EXECUTE FUNCTION ([\w.]+)\(\)", text
+            r"CREATE (?:OR REPLACE |CONSTRAINT )?TRIGGER (\w+) (BEFORE|AFTER) ([A-Z ]+?)(?: OF ([\w, ]+?))? ON ([\w.]+) "
+            r"(?:DEFERRABLE INITIALLY DEFERRED )?FOR EACH (ROW|STATEMENT) EXECUTE FUNCTION ([\w.]+)\(\)", text
         ):
             expected.add((relation, trigger, function + "()", f"{timing} {events} FOR EACH {level}",
                           ",".join(c.strip() for c in columns.split(",")) if columns else ""))
@@ -225,7 +229,7 @@ def test_trigger_bindings_match_the_sql():
     expected = {b for b in expected if b[2] in PROFILE["functions"]}
     observed = {(b["relation"], b["trigger"], b["function"], b["type"], ",".join(b.get("columns", [])))
                 for b in PROFILE["triggerBindings"]}
-    assert observed == expected and len(observed) == 31
+    assert observed == expected and len(observed) == 32
     # withdrawal_unlink is not in the installer's clash list (it is on a ledger table the same
     # transaction creates), so only this profile pins that binding.
     assert ("sv_transition.membership_withdrawals", "withdrawal_unlink", "sv_transition.withdrawal_guard()",

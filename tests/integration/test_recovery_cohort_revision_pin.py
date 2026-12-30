@@ -76,7 +76,7 @@ def set_revision(env,rows):
 
 def test_fixture_database_is_the_pinned_unified_head(reader):
     _,_,revision=reader
-    assert SCHEMA=="0077_operator_quarantine"
+    assert SCHEMA=="0079_fixed_function_search_path"
     assert revision==[(SCHEMA,)]
 
 

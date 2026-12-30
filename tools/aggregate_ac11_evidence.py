@@ -42,15 +42,19 @@ DEFAULT_ALLOWLIST = (
 TARGET_REGISTRY_PATH = "docs/vault/30_Development/Evidence/s11-ac11-target-registry-v0.json"
 TARGET_REGISTRY_BLOB = "d53b11f8b0e32e70911f30c6c73c24d7ed4e104c"
 V1_ALLOWLIST_BLOB = "273a1a876880e928a5a9fd3761e1805378fe3ece"
-ALLOWLIST_BLOB = "cad3a525d22739c1c78fc6321d2c494071e0799e"
-ALLOWLIST_CANONICAL_SHA256 = "fa173acda71624f14ab4c098f8c59d6c9d39b4ca9160734d958819b545ed908b"
+ALLOWLIST_BLOB = "ee8da957469ab278ee9bbb827669b5fba39c33d3"
+ALLOWLIST_CANONICAL_SHA256 = "bd9464045e19919918aeabe214c8bbff5dfc85327a822039e70c191b8327a5f3"
 # Each source policy pins exactly one Desktop Browser workflow. Keep historical
 # policies independently reproducible when a release includes older receipts.
 REVIEWED_POLICY_DIGESTS = {
     ALLOWLIST_BLOB: ALLOWLIST_CANONICAL_SHA256,
     V1_ALLOWLIST_BLOB: "dcea5226c7a3057c93666a3b54b7eacf702121735244c8c5405b7570888ab888",
     "f55d49e3d95a3e60252297edc79dc9744ab2bbe9": "35e89ed2df22cc237bccfe0a9312d626f21694ff76b4e30290718602826226f5",
+    "cad3a525d22739c1c78fc6321d2c494071e0799e": "fa173acda71624f14ab4c098f8c59d6c9d39b4ca9160734d958819b545ed908b",
 }
+# 0077 added one reviewed privileged function; every earlier policy lists exactly 15.
+DEFINER_SIGNATURES = 16
+HISTORICAL_DEFINER_SIGNATURES = 15
 SCAN_ALLOWLIST_REPO_PATH = (
     "docs/vault/30_Development/Evidence/s11-security-dependency-sast-allowlist-v1.json"
 )
@@ -98,8 +102,8 @@ SCAN_FRESHNESS = timedelta(days=30)
 PIN_RE = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?==([^\s;]+)$")
 
 DEFINER_FILES = [
-    {"path": "tools/check_definer_functions.py", "blob": "5831f8d8806900146add2e5e7b51b934dced3952"},
-    {"path": "tools/definer-policy.json", "blob": "cd56a468daafa1497ca99127b847688a51ea8c12"},
+    {"path": "tools/check_definer_functions.py", "blob": "ec30ceacc21d5dfbd537b6e584a2744939f78115"},
+    {"path": "tools/definer-policy.json", "blob": "87a356f253784a878fdff4778a59300452635307"},
 ]
 RLS_FILES = [
     {"path": "tools/collect_rls_evidence.py", "blob": "e2575d58479a2634a0da570a51f74129c749f776"},
@@ -128,6 +132,7 @@ DEFINER_HIGH = {
     "definition_differs_from_policy",
     "execute_grants_differ_from_policy",
     "expected_privileged_function_missing",
+    "search_path_not_fixed",
 }
 DEFINER_INVALID = {"migration_revision_mismatch"}
 DEFINER_UNOBSERVED = {"runtime_role_missing"}
@@ -543,7 +548,7 @@ def evaluate_definer(report: dict[str, Any], allowlist: dict[str, Any]) -> Verdi
     if exit_code not in (0, 1) or not isinstance(findings, list):
         return Verdict.INVALID_RUN
     expected = set(allowlist.get("definerPolicySignatures", []))
-    if len(expected) != 15:
+    if len(expected) != _signature_count(allowlist):
         return Verdict.INVALID_RUN
     seen: set[str] = set()
     problems: list[str] = []
@@ -606,6 +611,11 @@ def _policy_digest(allowlist: Any) -> str:
     return hashlib.sha256(canonical).hexdigest()
 
 
+def _signature_count(allowlist: dict[str, Any]) -> int:
+    historical = set(REVIEWED_POLICY_DIGESTS.values()) - {ALLOWLIST_CANONICAL_SHA256}
+    return HISTORICAL_DEFINER_SIGNATURES if _policy_digest(allowlist) in historical else DEFINER_SIGNATURES
+
+
 def validate_allowlist(allowlist: Any) -> None:
     if _policy_digest(allowlist) not in REVIEWED_POLICY_DIGESTS.values():
         raise ValueError("security allowlist does not match the reviewed content")
@@ -621,11 +631,11 @@ def validate_allowlist(allowlist: Any) -> None:
     signatures = allowlist["definerPolicySignatures"]
     if (
         not isinstance(signatures, list)
-        or len(signatures) != 15
+        or len(signatures) != _signature_count(allowlist)
         or len(set(signatures)) != len(signatures)
         or any(not isinstance(item, str) or not item for item in signatures)
     ):
-        raise ValueError("definerPolicySignatures must contain 15 unique signatures")
+        raise ValueError("definerPolicySignatures must contain the reviewed number of unique signatures")
     vf = allowlist["secVf001"]
     vf_keys = {
         "runner", "workflow", "nodeDependencyResolver", "testFiles", "requiredNodeIds",

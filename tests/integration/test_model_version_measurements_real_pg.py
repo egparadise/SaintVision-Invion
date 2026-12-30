@@ -38,7 +38,7 @@ from test_model_version_digest_scope_real_pg import _insert, _project_with_model
 
 pytestmark = pytest.mark.postgres
 
-CURRENT_HEAD = "0077_operator_quarantine"
+CURRENT_HEAD = "0079_fixed_function_search_path"
 
 MIGRATION = Path(__file__).resolve().parents[2] / "migrations/versions/0054_model_version_measurements.py"
 MEASUREMENTS = "inv.model_version_measurements"
@@ -85,6 +85,10 @@ def _row(owner_engine, version_id):
         ).one()
 
 
+# 0079 changes only the reader's search_path line; everything else is still 0054's.
+HEAD_READER = M.reader_definition().replace("SET search_path TO 'pg_catalog'\n", "SET search_path TO 'pg_catalog', 'pg_temp'\n")
+
+
 def _assert_catalogue_is_whole(owner_engine):
     with owner_engine.begin() as connection:
         assert connection.exec_driver_sql(M.MEASUREMENTS_PRESENT).fetchall()
@@ -95,7 +99,7 @@ def _assert_catalogue_is_whole(owner_engine):
         check = connection.exec_driver_sql(M.CHECK_SHAPE).fetchall()
     for part, expected in M.EXPECTED_KERNEL_SHAPE.items():
         assert shape[part] == expected, part
-    assert [r[0] for r in reader] == [M.reader_definition()]
+    assert [r[0] for r in reader] == [HEAD_READER]
     assert [tuple(column[0])] == [M.EXPECTED_COLUMN]
     r = fk[0]
     assert (r[0], r[1], list(r[2]), list(r[3]), r[4], r[5], r[6], bool(r[7]), bool(r[8]), bool(r[9])) == M.EXPECTED_FK
@@ -129,7 +133,7 @@ def test_the_reader_is_the_pinned_definition_executable_by_the_application_only(
         public = connection.execute(text("SELECT has_function_privilege(0, 'public.model_version_measurement(text)'::regprocedure, 'EXECUTE')")).scalar_one()
     policy = json.loads((Path(__file__).resolve().parents[2] / "tools/definer-policy.json").read_text(encoding="utf-8"))
     assert hashlib.sha256(definition.encode()).hexdigest() == policy["functions"]["public.model_version_measurement(text)"]["definitionSHA256"]
-    assert definition == M.reader_definition()
+    assert definition == HEAD_READER
     assert app is True and kernel is False and public is False
 
 
