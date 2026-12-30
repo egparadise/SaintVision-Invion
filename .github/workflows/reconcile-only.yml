@@ -1,0 +1,30 @@
+name: Reconcile protected first record
+on:
+  push:
+    branches: [ci/codex/first-record-reconcile]
+permissions:
+  contents: read
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install . ./services/control-plane pytest
+      - name: Read the pinned operator files from the installed Linux paths
+        run: |
+          sudo "$(command -v python)" tests/reconcile_linux_only.py
+      - run: python -m pytest -q -rs tests/pg_first_record.py tests/test_node_first_release_cli.py tests/test_db_integrity_static.py
+        env:
+          TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/postgres
