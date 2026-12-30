@@ -417,23 +417,29 @@ def test_project_terminal_lifecycle(terminal):
     assert cancelled.status_code == 200, cancelled.text
 
 
-def test_membership_during_renewal(terminal):
+def test_membership_during_renewal(terminal, monkeypatch):
+    from threading import Event
+    from inv import dispatch
     from test_studio_browser import link_studio_members
     a = terminal
     users = link_studio_members(a)
-    a.cleanup_actor = "alice"
+    entered, proceed = Event(), Event()
+    current = dispatch.current_authority
+
+    def synchronized(*args, **kw):
+        if not kw["starting"]:
+            entered.set()
+            assert proceed.wait(6)
+        return current(*args, **kw)
+
+    monkeypatch.setattr(dispatch, "current_authority", synchronized)
     with psycopg.connect(a.e.owner, autocommit=True) as db:
-        due = db.execute("SELECT extract(epoch from (next_renew_at-clock_timestamp())) FROM inv.execution_sessions WHERE command_id=%s", (a.command["commandId"],)).fetchone()[0]
-        time.sleep(max(0, float(due)-1.5))
-        with db.transaction():
+        try:
+            assert entered.wait(35)
             db.execute("DELETE FROM public.project_members WHERE user_id=%s", (users["requester"],))
-            deadline = time.monotonic()+4
-            while time.monotonic()<deadline:
-                if db.execute("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))").fetchone()[0]:
-                    break
-                time.sleep(.015)
-            else:
-                pytest.fail("Renewal did not overlap")
+            a.cleanup_actor = "alice"
+        finally:
+            proceed.set()
         deadline = time.monotonic()+8
         while time.monotonic()<deadline:
             reason=db.execute("SELECT ended_reason FROM inv.execution_sessions WHERE command_id=%s", (a.command["commandId"],)).fetchone()[0]
