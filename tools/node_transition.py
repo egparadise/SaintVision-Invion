@@ -51,21 +51,12 @@ def register_offline_pilot_node(conn, state):
                  "VALUES(%s,%s,'offline',%s) ON CONFLICT DO NOTHING",
                  (state["tenantId"],state["nodeId"],state["epoch"]))
 
-from node_transition_approval import TRUST, digest, read_approval, require
+from node_transition_approval import TRUST, digest, read_approval, require, secure
 from node_transition_ledger import operation, reserve
 from node_transition_succession import checkpoint, transfer
 from inv.node_channels import ChannelProof
 from node_transition_material import check_material, installed_issuer, _leaf
 from datetime import datetime, timezone
-
-
-def secure(path):
-    require(os.name == "posix" and path.is_absolute(), "installed Linux operator files required")
-    for parent in (path,*path.parents):
-        info = parent.lstat()
-        require(info.st_uid == 0 and not stat.S_ISLNK(info.st_mode) and not info.st_mode & 0o022,
-                "operator files require a root-owned protected path")
-    return path
 
 
 @contextmanager

@@ -28,3 +28,21 @@ CREATE TABLE sv_transition.preimages (
     operation uuid PRIMARY KEY REFERENCES sv_transition.operations,
     public_files jsonb NOT NULL
 );
+
+-- One signed addition per generation, with immutable grant and predecessor.
+CREATE TABLE sv_transition.membership_additions (
+    grant_id uuid PRIMARY KEY,
+    tenant uuid NOT NULL,
+    epoch uuid NOT NULL,
+    generation bigint NOT NULL CHECK (generation > 0),
+    grant_digest text NOT NULL CHECK (grant_digest ~ '^[0-9a-f]{64}$'),
+    previous_archive text NOT NULL CHECK (previous_archive ~ '^[0-9a-f]{64}$'),
+    before_nodes text[] NOT NULL,
+    after_nodes text[] NOT NULL,
+    added_node text NOT NULL,
+    leaf_digest text NOT NULL CHECK (leaf_digest ~ '^[0-9a-f]{64}$'),
+    phase text NOT NULL CHECK (phase IN ('claimed','enrolled','handed-over')),
+    UNIQUE (tenant, epoch, generation),
+    UNIQUE (tenant, epoch, previous_archive),
+    UNIQUE (tenant, epoch, added_node)
+);

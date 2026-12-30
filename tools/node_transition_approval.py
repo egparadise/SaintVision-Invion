@@ -1,5 +1,7 @@
 """Private, detached operator authorization for a bounded node trust transition."""
 import hashlib
+import os
+import stat
 import json
 import re
 from urllib.parse import urlsplit
@@ -27,6 +29,15 @@ def digest(raw):
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def secure(path):
+    require(os.name == "posix" and path.is_absolute(), "installed Linux operator files required")
+    for parent in (path,*path.parents):
+        info = parent.lstat()
+        require(info.st_uid == 0 and not stat.S_ISLNK(info.st_mode) and not info.st_mode & 0o022,
+                "operator files require a root-owned protected path")
+    return path
 
 
 def unique(pairs):
