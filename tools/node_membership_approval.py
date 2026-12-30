@@ -12,6 +12,7 @@ from node_transition_approval import HEX, NODE, digest, require, unique
 
 PURPOSE = "saintvision/node-membership-addition/v1"
 DOMAIN = PURPOSE.encode("ascii") + b"\0"
+SUCCESSION = "saintvision/node-membership-addition-succession/v1"
 FIELDS = {"purpose", "id", "tenant", "epoch", "expires", "generation",
           "previousArchive", "before", "after", "added", "certificate"}
 
@@ -24,12 +25,22 @@ def verify(raw, signature, trust, *, now=None):
     pin = (trust/"operator.spki-sha256").read_text("ascii").strip()
     der = key.public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)
     require(HEX.fullmatch(pin) and digest(der) == pin, "installed approval key mismatch")
+    doc = json.loads(raw, object_pairs_hook=unique)
+    require(isinstance(doc, dict) and doc.get("purpose") in (PURPOSE, SUCCESSION),
+            "membership approval purpose or fields differ")
+    successor = doc["purpose"] == SUCCESSION
     try:
-        key.verify(signature, DOMAIN + raw)
+        key.verify(signature, doc["purpose"].encode("ascii") + b"\0" + raw)
     except InvalidSignature as exc:
         raise ValueError("membership approval signature differs") from exc
-    doc = json.loads(raw,object_pairs_hook=unique)
-    require(set(doc) == FIELDS and doc["purpose"] == PURPOSE, "membership approval purpose or fields differ")
+    require(set(doc) == (FIELDS | {"predecessor", "phase", "candidate", "receipt"} if successor else FIELDS),
+            "membership approval purpose or fields differ")
+    if successor:
+        require(HEX.fullmatch(doc["predecessor"]) and doc["phase"] in ("claimed", "enrolled")
+                and (doc["candidate"] is None or HEX.fullmatch(doc["candidate"]))
+                and (doc["receipt"] is None or HEX.fullmatch(doc["receipt"]))
+                and (doc["candidate"] is None) == (doc["receipt"] is None),
+                "membership succession checkpoint differs")
     for field in ("id","tenant","epoch"):
         require(str(UUID(doc[field])) == doc[field], "invalid membership approval identifier")
     require(UUID(doc["id"]).version == 4, "membership receipt requires a fresh identifier")
@@ -66,6 +77,7 @@ def claim(conn, doc, raw, *, resume):
     if resume:
         require(row and row[0]==digest(raw) and row[1]!="handed-over","no matching incomplete membership handover")
         return row[1]
+    require(doc["purpose"] == PURPOSE, "successor requires an incomplete predecessor")
     require(not row,"membership authorization already consumed")
     prior=conn.execute("SELECT generation,phase FROM sv_transition.membership_additions "
                        "WHERE tenant=%s AND epoch=%s ORDER BY generation DESC LIMIT 1 FOR UPDATE",args).fetchone()

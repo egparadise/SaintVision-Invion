@@ -72,6 +72,60 @@ def claim_finalized_addition(pilot, conn, path, raw, signature, trust, *, resume
     verify(raw, signature, trust)
     return claim(conn, grant, raw, resume=resume)
 
+def replace_membership(conn, raw, signature, trust):
+    """Replace exactly one incomplete authority while its enrollment and bridge receipts are locked."""
+    from node_membership_approval import SUCCESSION
+
+    grant = verify(raw, signature, trust)
+    require(grant["purpose"] == SUCCESSION, "separate signed membership succession required")
+    scope = grant["tenant"] + "/" + grant["epoch"]
+    require(conn.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0))", (scope,)).fetchone()[0],
+            "another membership writer is active")
+    conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (grant["tenant"],))
+    conn.execute("LOCK TABLE inv.nodes, inv.node_channels IN SHARE ROW EXCLUSIVE MODE")
+    row = conn.execute(
+        "SELECT tenant::text,epoch::text,generation,previous_archive,before_nodes,after_nodes,added_node,"
+        "leaf_digest,grant_digest,phase FROM sv_transition.membership_additions WHERE grant_id=%s FOR UPDATE",
+        (grant["id"],)).fetchone()
+    bound = ("tenant","epoch","generation","previousArchive","before","after","added","certificate","predecessor","phase")
+    require(row == tuple(grant[field] for field in bound), "membership predecessor or scope changed")
+    bridge = conn.execute(
+        "SELECT phase,grant_digest,candidate_digest,node_evidence FROM sv_transition.successor_batches "
+        "WHERE kind='membership' AND authority_id=%s FOR UPDATE", (grant["id"],)).fetchone()
+    if bridge:
+        require(bridge[:3] == ("prepared",grant["predecessor"],grant["candidate"]) and bridge[3]
+                and digest(bytes(bridge[3])) == grant["receipt"], "prepared handover differs")
+    else:
+        require(grant["candidate"] is None and grant["receipt"] is None, "prepared handover missing")
+    excluded = check_inventory(conn, grant["tenant"], grant["epoch"])
+    registered = [r[0] for r in conn.execute(
+        "SELECT node_id FROM inv.nodes WHERE tenant_id=%s ORDER BY node_id", (grant["tenant"],))]
+    enrolled = grant["phase"] == "enrolled"
+    require(effective_members(registered, excluded) == grant["after" if enrolled else "before"]
+            and set(excluded).isdisjoint(grant["after"]), "membership differs at succession")
+    channel = conn.execute("SELECT recovery_epoch::text,version,certificate_sha256,enabled FROM inv.node_channels "
+                           "WHERE tenant_id=%s AND node_id=%s", (grant["tenant"],grant["added"])).fetchone()
+    require(channel == ((grant["epoch"],1,grant["certificate"],True) if enrolled else None),
+            "membership channel differs at succession")
+    reserved = conn.execute("SELECT r.slot,r.leaf_digest FROM sv_transition.reservations r "
+                            "JOIN sv_transition.operations o USING(operation,scope) WHERE r.scope=%s AND r.node_id=%s "
+                            "AND o.phase='switched' FOR UPDATE OF r,o", (scope,grant["added"])).fetchone()
+    require(reserved == ({3:"node1",4:"node5"}[len(grant["before"])],grant["certificate"]),
+            "membership reservation differs at succession")
+    verify(raw, signature, trust)
+    replacement = digest(raw)
+    conn.execute("INSERT INTO sv_transition.membership_succession(grant_id,predecessor,successor,signed_grant,"
+                 "signature,phase) VALUES(%s,%s,%s,%s,%s,%s)",
+                 (grant["id"],grant["predecessor"],replacement,raw,signature,grant["phase"]))
+    conn.execute("UPDATE sv_transition.membership_additions SET grant_digest=%s WHERE grant_id=%s",
+                 (replacement,grant["id"]))
+    if bridge:
+        # Preserve the original admission floor and its operator evidence byte for byte.
+        conn.execute("UPDATE sv_transition.successor_batches SET grant_digest=%s "
+                     "WHERE kind='membership' AND authority_id=%s",(replacement,grant["id"]))
+    return grant["phase"]
+
+
 def main(argv=None):
     import argparse
     import sys
@@ -83,7 +137,9 @@ def main(argv=None):
     parser.add_argument("--state", required=True, type=Path)
     parser.add_argument("--approval", required=True, type=Path)
     parser.add_argument("--signature", required=True, type=Path)
-    parser.add_argument("--resume", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--resume", action="store_true")
+    mode.add_argument("--replace-approval", action="store_true")
     args = parser.parse_args(argv)
     # This sidecar is installed beside the deterministic successor built from the reviewed normal pilot.
     # The transition adapter's older copy cannot validate finalized archives.
@@ -105,8 +161,11 @@ def main(argv=None):
             scope = grant["tenant"] + "/" + grant["epoch"]
             require(conn.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0))",
                                  (scope,)).fetchone()[0], "another membership writer is active")
-            phase = claim_finalized_addition(pilot, conn, state_path, raw, signature, TRUST,
-                                             resume=args.resume)
+            require((state["tenantId"], state["epoch"]) == (grant["tenant"],grant["epoch"]), "scope differs")
+            if args.replace_approval:
+                phase = replace_membership(conn,raw,signature,TRUST)
+            else:
+                phase = claim_finalized_addition(pilot, conn, state_path, raw, signature, TRUST, resume=args.resume)
     print(phase, file=sys.stdout)
 
 

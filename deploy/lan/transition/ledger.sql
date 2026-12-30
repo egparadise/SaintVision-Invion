@@ -89,3 +89,14 @@ CREATE TABLE sv_transition.preserved_registrations (
     UNIQUE(tenant, node_id)
 );
 REVOKE ALL ON sv_transition.preserved_registrations FROM PUBLIC;
+
+CREATE TABLE sv_transition.membership_succession (
+    grant_id uuid NOT NULL REFERENCES sv_transition.membership_additions(grant_id),
+    predecessor text PRIMARY KEY CHECK (predecessor ~ '^[0-9a-f]{64}$'),
+    successor text UNIQUE NOT NULL CHECK (successor ~ '^[0-9a-f]{64}$' AND successor <> predecessor),
+    signed_grant bytea NOT NULL,
+    signature bytea NOT NULL,
+    phase text NOT NULL CHECK (phase IN ('claimed','enrolled')),
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+REVOKE ALL ON sv_transition.membership_succession FROM PUBLIC;

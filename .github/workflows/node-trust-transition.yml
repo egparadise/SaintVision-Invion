@@ -30,7 +30,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install ./services/control-plane pytest
-      - run: python tests/run_required_transition.py tests/pg_transition_postgres.py tests/pg_transition_membership.py tests/pg_preserved_registration.py tests/test_node_preserved_registration.py tests/test_node_membership_approval.py tests/test_node_signed_layout.py tests/test_node_workspace_profile_digest.py tests/test_transition_approval.py tests/test_transition_profiles.py tests/test_offline_issuance_commands.py
+      - run: python tests/run_required_transition.py tests/pg_transition_postgres.py tests/pg_transition_membership.py tests/pg_preserved_registration.py tests/pg_membership_succession.py tests/test_node_preserved_registration.py tests/test_node_membership_approval.py tests/test_node_signed_layout.py tests/test_node_workspace_profile_digest.py tests/test_transition_approval.py tests/test_transition_profiles.py tests/test_offline_issuance_commands.py
         env:
           DISPOSABLE_ISSUANCE_RUNNER: "1"
           TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/postgres
