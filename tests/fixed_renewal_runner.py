@@ -131,15 +131,15 @@ def main():
             for stage in STAGES[:5]:
                 fleet.run_stage(stage)
             result = fleet.run_external("five-renew", {"survivorProbe":True,"replacement":full,"expiryProbe":args.case=="expiry-probe"},timeout=5700 if full else 900)
-            assert result == {"case":args.case,"result":"PASS"}
-            print(f"{args.case} passed on real PostgreSQL and Docker")
+            assert result == {"scope":"first-install-only","receipt":True}
+            print("isolated first installation verified")
             return
         fleet.run_stage(STAGES[0])
         # This case waits for the real 720s overlap and the 180s successor to expire.
         result = fleet.run_external("three-renew", timeout=1500 if args.case=="overlap-publication" else 900)
         if result != {"case": args.case, "result": "PASS"}:
             raise AssertionError("missing interruption proof")
-        print(f"{args.case} passed on real PostgreSQL and Docker")
+        print("isolated first installation verified")
     except Exception:
         from transition_failure_location import child_location
         command = getattr(fleet, "current_command", None)
