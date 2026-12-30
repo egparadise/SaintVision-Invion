@@ -40,3 +40,8 @@ describe('Client-side Secret Redaction Utility', () => {
     expect(redactSensitiveText(safe)).toBe(safe);
   });
 });
+
+it('redacts the complete bearer alphabet including padding and long values', () => {
+  const value = 'a'.repeat(4087) + '._~+/-b==';
+  expect(redactSensitiveText('Bearer\t' + value)).toBe('Bearer ***REDACTED***');
+});

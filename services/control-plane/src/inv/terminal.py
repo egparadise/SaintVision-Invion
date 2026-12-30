@@ -389,7 +389,7 @@ class TerminalText:
                 out.append("[redacted]\n")
                 continue
             if re.search(
-                r"(?i)(authorization\s*:|bearer\s+|(?:token|secret|password)\s*[=:]|(?:sk|pk|rk)-[A-Za-z0-9._-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|(?:x-amz-signature|signature|sig)=)",
+                r"(?i)(authorization\s*:|bearer\s+|(?:token|secret|password)\s*[=:]|(?:sk|pk|rk)-[A-Za-z0-9._-]{16,}|gh[pousr]_[A-Za-z0-9._~+/=-]{16,}|(?:x-amz-signature|signature|sig)=)",
                 line,
             ):
                 line = "[redacted]"
