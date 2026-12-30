@@ -13,7 +13,7 @@ def test_second_signal(installation, tmp_path):
     policy = folder / "peer-policy.json"
     previous = signal.getsignal(signal.SIGIO)
     actual = {}
-    for rev in ("0336032f", "6647dac7", "277366d2", "73e899ee"):
+    for rev in ("0336032f", "6647dac7", "277366d2", "e01c6f1d"):
         opened = threading.Event()
         signal.signal(signal.SIGIO, lambda *_: opened.set())
         try:
@@ -47,4 +47,4 @@ def test_second_signal(installation, tmp_path):
                         proc.wait()
         finally:
             signal.signal(signal.SIGIO, previous)
-    assert actual["73e899ee"] == (2,-signal.SIGTERM)
+    assert actual["e01c6f1d"] == (2,-signal.SIGTERM)

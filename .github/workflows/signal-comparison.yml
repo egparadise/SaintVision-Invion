@@ -26,15 +26,15 @@ jobs:
           export PYTHONPATH=".:src:tools:services/control-plane/src:tests:tests/integration:deploy/lan"
           mkdir -p .work/lan .work/storage
           export INV_STORAGE_SOURCE_ROOT="$GITHUB_WORKSPACE/.work/storage"
-          for rev in 0336032f 6647dac7 277366d2 73e899ee; do
+          for rev in 0336032f 6647dac7 277366d2 e01c6f1d; do
             mkdir "$RUNNER_TEMP/$rev"
             git archive "$rev" | tar -x -C "$RUNNER_TEMP/$rev"
             (cd "$RUNNER_TEMP/$rev/services/node-agent" && CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/.work/$rev" ./cmd/inv-node)
           done
-          cp .work/73e899ee .work/lan/inv-node
+          cp .work/e01c6f1d .work/lan/inv-node
           cp deploy/lan/Dockerfile.node .work/lan/Dockerfile
           docker build --network=none --pull=false -t "lan-test:$GITHUB_SHA" .work/lan
           export INV_STORAGE_AGENT_IMAGE="$(docker image inspect --format '{{.Id}}' "lan-test:$GITHUB_SHA")"
           export INV_NODE_BINARY="$GITHUB_WORKSPACE/.work/lan/inv-node"
           python -m pytest -q -s tests/integration/probe_two_signals.py
-          python -m pytest -q tests/integration/test_lan_storage_install.py -k 'test_stop_during_authentication or test_real_replacement_preflight'
+          python -m pytest -q -s tests/integration/test_lan_storage_install.py -k 'test_stop_during_authentication or test_real_replacement_preflight'

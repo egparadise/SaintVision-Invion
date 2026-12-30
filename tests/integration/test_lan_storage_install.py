@@ -97,7 +97,7 @@ def installation(tmp_path):
     for file in ["start-node.sh", "repair-node.sh", "worker_config.py", "worker_storage.py"]:
         shutil.copyfile(Path(__file__).resolve().parents[2] / "deploy/lan" / file, folder / file)
     try:
-        yield dict(folder=folder, source=source, name=name, node=node, originals=originals)
+        yield dict(folder=folder, source=source, name=name, node=node, originals=originals, control=control)
     finally:
         # Only disposable containers bearing this fixture's unique Node ownership.
         for identifier in (
@@ -300,15 +300,22 @@ def test_stop_during_authentication_watch_disarmed_before_shutdown(installation,
                 before = snapshot()
                 assert before and (journal / ".peer-policy").is_file()
             assert snapshot() == before
-            # Hold an accepted connection at ClientHello until both signals arrive.
-            with socket.create_connection(address, timeout=2) as client:
-                outgoing = ssl.MemoryBIO()
-                context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-                tls = context.wrap_bio(ssl.MemoryBIO(), outgoing, server_hostname="localhost")
-                with pytest.raises(ssl.SSLWantReadError):
-                    tls.do_handshake()
-                client.sendall(outgoing.read())
-                assert client.recv(1) == bytes([22])
+            # A pending handshake is cancelled by BaseContext. Wait for the
+            # authenticated handler itself to request the body instead.
+            cert, key = tmp_path / "cp.pem", tmp_path / "cp.key"
+            cert.write_bytes(installation["control"].pem)
+            key.write_bytes(installation["control"].private)
+            key.chmod(0o600)
+            context = ssl.create_default_context(cafile=str(folder / "ca.pem"))
+            context.load_cert_chain(cert, key)
+            with context.wrap_socket(socket.create_connection(address, timeout=2), server_hostname=host) as client:
+                client.sendall(b"POST /v1/heartbeats HTTP/1.1\r\nHost: localhost\r\n"
+                               b"Content-Type: application/json\r\nContent-Length: 2\r\n"
+                               b"Expect: 100-continue\r\nConnection: close\r\n\r\n")
+                response = client.makefile("rb")
+                assert response.readline() == b"HTTP/1.1 100 Continue\r\n"
+                assert response.readline() == b"\r\n"
+                client.sendall(b"{")
                 proc.terminate()
                 deadline = time.monotonic() + 2
                 while True:
@@ -318,9 +325,13 @@ def test_stop_during_authentication_watch_disarmed_before_shutdown(installation,
                         break
                     assert time.monotonic() < deadline
                     time.sleep(.01)
+                assert proc.poll() is None, proc.returncode
                 proc.terminate()
                 with pytest.raises(subprocess.TimeoutExpired):
                     proc.wait(timeout=.2)
+                client.sendall(b"}")
+                assert response.readline().startswith(b"HTTP/1.1 400 ")
+                response.close()
             assert proc.wait(timeout=10) == 0
             assert snapshot() == before
         finally:
