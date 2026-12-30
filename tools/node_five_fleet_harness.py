@@ -218,6 +218,7 @@ class Harness:
         self.epoch = str(uuid4())
         self.node_ids = {slot: "nod_" + "23456"[index] * 26 for index, slot in enumerate(SLOTS)}
         self.containers = {slot: self.prefix + "-" + slot for slot in SLOTS}
+        self.node_ports: dict[str, int] = {}
         self.socket_gids = self.parse_socket_gids(args.socket_gids)
         self.identities: dict[str, Any] = {}
         self.previous_nodes: dict[str, dict[str, Any]] = {}
@@ -401,6 +402,9 @@ class Harness:
         for slot in SLOTS:
             config = self.work / "nodes" / slot / "config"
             state = self.work / "nodes" / slot / "state"
+            with socket.socket() as reservation:
+                reservation.bind(("127.0.0.1", 0))
+                self.node_ports[slot] = reservation.getsockname()[1]
             groups = sorted({host_socket_gid, self.socket_gids.get(slot, host_socket_gid)})
             argv = ["create", "--name", self.containers[slot], "--hostname", "synthetic-" + slot,
                     "--network", self.network, "--user", "1000:1000", "--read-only", "--cap-drop", "ALL",
@@ -413,13 +417,16 @@ class Harness:
                 "--mount", f"type=bind,src={self.work / 'bin/old'},dst=/opt/old,readonly",
                 "--mount", f"type=bind,src={self.work / 'bin/current'},dst=/opt/current,readonly",
                 "--mount", "type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock",
-                "-p", "127.0.0.1::8443", "alpine:3.21", "/bin/sh", "/state/launch.sh",
+                "-p", f"127.0.0.1:{self.node_ports[slot]}:8443", "alpine:3.21", "/bin/sh", "/state/launch.sh",
             ]
             self.docker(*argv)
         with psycopg.connect(self.dsn, autocommit=True) as conn:
             for slot in sorted(INITIAL_ACTIVE):
                 self.docker("start", self.containers[slot])
-                endpoint = f"https://127.0.0.1:{self.host_port(self.containers[slot], '8443/tcp')}"
+                if self.docker("inspect", "-f", "{{.State.Running}}", self.containers[slot]) != "true":
+                    logs = self.docker("logs", "--tail", "40", self.containers[slot], check=False)
+                    raise HarnessError(f"initial node exited: {slot}: {logs[-1000:]}")
+                endpoint = f"https://127.0.0.1:{self.node_ports[slot]}"
                 node_id = self.node_ids[slot]
                 cert_der = (self.work / "nodes" / slot / "state/initial-node.der").read_bytes()
                 cert = x509.load_der_x509_certificate(cert_der)
@@ -545,7 +552,9 @@ class Harness:
                                       (self.tenant, self.node_ids[slot])).fetchone()
                 require(actual and actual[0] == row["channelVersion"] and actual[1] == row["certificateSha256"]
                         and actual[3] is True and actual[4] == self.epoch, f"channel evidence differs: {slot}")
-                port = self.host_port(self.containers[slot], "8443/tcp")
+                port = self.node_ports[slot]
+                require(self.host_port(self.containers[slot], "8443/tcp") == port,
+                        f"published port changed for {slot}")
                 require(actual[2] == f"https://127.0.0.1:{port}", f"endpoint does not select the same container: {slot}")
                 proof = ChannelProof(self.tenant, self.node_ids[slot], self.epoch, row["channelVersion"], actual[2],
                                      row["certificateSha256"])
@@ -555,9 +564,10 @@ class Harness:
                     try:
                         reply = self.client(control["path"]).probe(proof, {"nonce": nonce})
                         break
-                    except Exception:
+                    except Exception as error:
                         if time.monotonic() >= deadline:
-                            raise
+                            logs = self.docker("logs", "--tail", "40", self.containers[slot], check=False)
+                            raise HarnessError(f"heartbeat failed for {slot}: {logs[-1000:]}") from error
                         time.sleep(0.25)
                 require((reply.get("tenantId"), reply.get("nodeId"), reply.get("recoveryEpoch"), reply.get("nonce"))
                         == (self.tenant, self.node_ids[slot], self.epoch, nonce), f"authenticated heartbeat differs: {slot}")
@@ -619,6 +629,8 @@ class Harness:
                     "nodeId": self.node_ids[slot], "container": self.containers[slot],
                     "config": str(self.work / "nodes" / slot / "config"),
                     "state": str(self.work / "nodes" / slot / "state"),
+                    "hostPort": self.node_ports[slot],
+                    "endpoint": f"https://127.0.0.1:{self.node_ports[slot]}",
                     "socketGroup": self.socket_gids.get(slot, Path("/var/run/docker.sock").stat().st_gid),
                     "active": self.previous_nodes[slot]["active"],
                 } for slot in SLOTS
