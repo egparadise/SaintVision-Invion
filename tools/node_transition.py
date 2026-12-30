@@ -152,10 +152,10 @@ def enroll_reserved(conn, args, doc, issuer, state):
     require(digest(csr)==row["csr"],"unapproved enrollment CSR")
     key = pilot.csr_public_key(csr,row["id"])
     spki = key.public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)
-    require(not conn.execute("SELECT FROM sv_transition.membership_cancellations c "
+    require(conn.execute("SELECT 1 FROM sv_transition.membership_cancellations c "
                              "JOIN sv_transition.membership_additions a USING(grant_id) WHERE a.tenant=%s "
                              "AND (a.added_node=%s OR a.leaf_digest=%s OR c.csr_spki=%s) LIMIT 1",
-                             (doc["tenant"],row["id"],row["leaf"],digest(spki))).fetchone(),
+                             (doc["tenant"],row["id"],row["leaf"],digest(spki))).fetchone() is None,
             "cancelled identity, certificate or public key cannot enroll")
     endpoint = urlsplit(row["endpoint"])
     cert = _leaf(args.leaf.read_bytes(),intermediate=issuer,

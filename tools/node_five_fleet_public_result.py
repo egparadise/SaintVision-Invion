@@ -103,7 +103,12 @@ def failure_location(raw, work, product):
     issuer = [{"side": side, "source": "tools/" + name, "line": int(line)}
               for side, name, line in re.findall(r"(?m)^IssuerCoordinate (control|custodian) (node_[a-z_]+\.py) ([0-9]{1,5})$", text)
               if "tools/" + name in tracked]
-    return {"command": command, "frames": frames[-6:], "issuerFrames": issuer[-12:], "admissionRefusal": admission_code,
+    worker_names = {Path(path).name for path in tracked if path.startswith(("tools/", "deploy/lan/"))}
+    worker_names.update("fixed_" + name for name in ("worker_leaf_rotation.py", "worker_plain_rotation.py"))
+    worker = [{"source": name, "line": int(line)} for name, line in
+              re.findall(r"(?m)^worker-frame ([a-z_][a-z_0-9]*\.py):([0-9]{1,5})$", text)
+              if name in worker_names]
+    return {"command": command, "frames": frames[-6:], "issuerFrames": issuer[-12:], "workerFrames": worker[-12:], "admissionRefusal": admission_code,
             "stageOutputPresent": (logs[-1].parent / "output.json").is_file(),
             "milestones": [marker for marker in markers if (work / marker).exists()],
             "stderrPresent": bool(text.strip()),
