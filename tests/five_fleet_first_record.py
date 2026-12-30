@@ -123,6 +123,10 @@ def admit(request, initial):
     common = ["--guard-key", str(state/"key"), "--inventory", str(state/"relations.json"), "--generation", "1"]
     cli = [sys.executable, str(Path(__file__).with_name("first_record_wal_diagnostics.py"))]
     def execute(action, *args):
+        if action == "baseline":
+            with psycopg.connect(request["database"]["dsn"], autocommit=True) as admin:
+                admin.execute("VACUUM (FREEZE)")
+                admin.execute("CHECKPOINT")
         result = subprocess.run([*cli, action, *common, *map(str, args)], env=env, capture_output=True)
         if result.returncode:
             safe = result.stdout.strip().decode("ascii", "replace")
@@ -138,9 +142,6 @@ def admit(request, initial):
                     print("WAL classification unavailable", file=sys.stderr)
             raise FixtureGuardRefusal(action, match[1])
     try:
-        with psycopg.connect(request["database"]["dsn"], autocommit=True) as admin:
-            admin.execute("VACUUM (FREEZE)")
-            admin.execute("CHECKPOINT")
         from node_transition_approval import TRUST
         capture_attempts(state, home, initial, TRUST, execute,
                          lambda: recovery_set(request, create=True, inspection=(login, reader, password)),

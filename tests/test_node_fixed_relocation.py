@@ -73,7 +73,7 @@ def test_backup_authorization_cannot_rebind_inode(rebind):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="uses Linux descriptor-relative journal checks")
-@pytest.mark.parametrize("case", ["rename", "killed", "changed", "removed", "unrelated", "bad-bytes", "two-files"])
+@pytest.mark.parametrize("case", ["rename", "rename-before-open", "killed", "changed", "removed", "unrelated", "bad-bytes", "two-files"])
 def test_created_journal_publication_boundary(tmp_path, monkeypatch, case):
     import multiprocessing
     import os
@@ -121,6 +121,14 @@ def test_created_journal_publication_boundary(tmp_path, monkeypatch, case):
             write(journal / "unexpected", b"")
         elif case == "two-files":
             write(journal / ".peer-policy-456", incoming)
+        if case == "rename-before-open":
+            real_open = os.open
+            def pause_before_open(path, *args, **kwargs):
+                if path == staging.name and not release.is_set():
+                    release.set()
+                    assert after.wait(5)
+                return real_open(path, *args, **kwargs)
+            monkeypatch.setattr(relocation.os, "open", pause_before_open)
         real_snapshot = relocation.snapshot
         scans = []
         def scan(*args, **kwargs):
@@ -132,9 +140,9 @@ def test_created_journal_publication_boundary(tmp_path, monkeypatch, case):
                 assert after.wait(5)
             return result
         monkeypatch.setattr(relocation, "snapshot", scan)
-        if case == "rename":
+        if case in {"rename", "rename-before-open"}:
             relocation.preserved_after_start(tmp_path, expected, incoming, owner=owner)
-            assert scans == [True, False, False]
+            assert scans == ([True, False, False] if case == "rename" else [False, False])
             assert floor.read_bytes() == incoming and job.read_bytes() == b"job"
         else:
             with pytest.raises(ValueError):
