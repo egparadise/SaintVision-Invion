@@ -2,6 +2,8 @@
 from datetime import datetime,timedelta,timezone
 import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -98,7 +100,8 @@ def test_serving_transition(tmp_path,monkeypatch,request):
     (trust/"operator.spki-sha256").write_text(spki(operator.public_key()))
     (trust/"login-ca.pem").write_bytes(pilot.pem(authority("other-role",90)[1]))
     roles=["cp"]+["node"+str(i) for i in range(1,6)]
-    for role in roles: (trust/"executables"/role).write_text("fixture image "+role)
+    binary=Path(os.environ["TRANSITION_FIXTURE_BINARY"]).resolve()
+    for role in roles: shutil.copyfile(binary,trust/"executables"/role)
     doc=dict(purpose=PURPOSE,operation=op,tenant=tenant,epoch=epoch,expires=utc(now+timedelta(hours=1)),
              oldChain=digest(old_chain),newChain=digest(chain),oldControl=pilot.fingerprint(oldcp),
              newControl=pilot.fingerprint(newcp),policySigner=spki(signer),nodes={},enrollments={},
@@ -134,7 +137,7 @@ def test_serving_transition(tmp_path,monkeypatch,request):
                 leaffile=tmp_path/(role+".pem")
                 leaffile.write_bytes(pilot.pem(newleaf))
                 enrollments[role]=dict(slot=role,csr=csrfile,leaf=leaffile,output=tmp_path/(role+".delivery"))
-                doc["enrollments"][role]=dict(id=nid,csr=digest(csr),leaf=after,endpoint=f"https://{address(i)}:{port}")
+                doc["enrollments"][role]=dict(id=nid,before=None,version=0,nextVersion=1,csr=digest(csr),leaf=after,endpoint=f"https://{address(i)}:{port}")
                 continue
             node=pilot.node_by_id(state,nid)
             oldleaf=leaf(old,key,"node/"+nid,address(i),oldtime)
@@ -163,11 +166,11 @@ def test_serving_transition(tmp_path,monkeypatch,request):
             (path/"rotation.json").write_bytes(raw)
             batch["nodes"].append(dict(nodeId=nid,bundlePath="nodes/"+nid,proposalDigest=digest(raw),
                                        currentChannelVersion=1,targetChannelVersion=2,nextNodeCertificateSHA256=after))
-            body=dict(schemaVersion=pilot.ROTATION_SCHEMA,rotationId=rotation,proposalDigest=digest(raw),
-                      targetChannelVersion=2,nodeId=nid,installedNodeCertificateSHA256=after,
-                      installedAt=utc(now),restartObserved=True)
-            receipts[role]=tmp_path/(role+".receipt")
-            receipts[role].write_bytes(rawjson(dict(body,nodeSignature=key.sign(rawjson(body)).hex())))
+            active=tmp_path/("active-"+role)
+            active.mkdir()
+            for name,payload in (("ca.pem",old_chain),("node-cert.pem",pilot.pem(oldleaf)),
+                                 ("peer-policy.json",rawjson(policy)),("node-key.pem",pilot.private_pem(key))):
+                (active/name).write_bytes(payload)
     pilot.save(state_path,state)
     data=rawjson(batch)
     (bundle/"batch.json").write_bytes(data)
@@ -175,6 +178,26 @@ def test_serving_transition(tmp_path,monkeypatch,request):
     approval=tmp_path/"approval"
     signature=tmp_path/"signature"
     approval.write_bytes(rawjson(doc)); signature.write_bytes(operator.sign(DOMAIN+approval.read_bytes()))
+    for role,row in doc["nodes"].items():
+        active=tmp_path/("active-"+role)
+        deployment=bundle/"nodes"/row["id"]
+        (deployment/"approval.json").write_bytes(approval.read_bytes())
+        (deployment/"approval.sig").write_bytes(signature.read_bytes())
+        journal=tmp_path/("journal-"+role)
+        journal.mkdir()
+        command=["docker","run","--rm","--network","none","--user",f"{os.getuid()}:{os.getgid()}",
+                 "-v",str(binary)+":/inv-node:ro","-v",str(trust)+":/etc/saintvision/node-transition-approval:ro",
+                 "-v",str(active)+":/config:ro","-v",str(deployment)+":/proposal:ro","-v",str(journal)+":/journal",
+                 "alpine:3.21","/inv-node","--transition-role",role,"--node",row["id"],"--tenant",tenant,
+                 "--epoch",epoch,"--state","/journal","--client-ca","/config/ca.pem","--tls-cert","/config/node-cert.pem",
+                 "--tls-key","/config/node-key.pem","--peer-policy","/config/peer-policy.json"]
+        subprocess.run(command+["--verify-transition","/proposal"],check=True)
+        assert subprocess.run(command+["--verify-transition","/proposal"],capture_output=True).returncode!=0
+        for dest,src in (("ca.pem","ca.pem"),("node-cert.pem","node-cert.pem"),("peer-policy.json","peer-policy-final.json")):
+            shutil.copyfile(deployment/src,active/dest)
+        receipt=tmp_path/(role+".receipt")
+        receipt.write_bytes(subprocess.check_output(command+["--transition-receipt","/proposal"]))
+        receipts[role]=receipt
     # Only filesystem ownership is injected. Signature, material, CAS, receipts and DB access are real.
     monkeypatch.setattr(adapter,"secure",lambda path:path)
     monkeypatch.setattr(adapter,"TRUST",trust)

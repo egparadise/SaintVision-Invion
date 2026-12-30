@@ -22,12 +22,13 @@ const transitionTrust = "/etc/saintvision/node-transition-approval"
 const transitionPurpose = "saintvision/node-trust-transition/v1"
 
 type transitionNode struct {
-	ID         string
-	Before     string
-	After      string
-	Floor      int
-	NextPolicy int
-	Policy     string
+	ID          string
+	Before      string
+	After       string
+	Floor       int
+	NextPolicy  int
+	NextVersion int
+	Policy      string
 }
 type transitionIntent struct {
 	Purpose, Operation, Tenant, Epoch, OldChain, NewChain, NewControl string
@@ -144,4 +145,89 @@ func verifyNodeTransition(root, role, id, tenant, epoch, journal, oldCA, oldLeaf
 	}
 	defer dir.Close()
 	return dir.Sync()
+}
+
+// Emit a product stage receipt after recreation, from the approved executable and
+// its installed files. The control adapter independently challenges the live peer.
+func reportNodeTransition(root, role, id, tenant, epoch, journal, ca, leaf, policy, keyPath string) error {
+	paths := []string{filepath.Join(root, "approval.json"), filepath.Join(root, "approval.sig"),
+		filepath.Join(transitionTrust, "operator.pub"), filepath.Join(transitionTrust, "operator.spki-sha256"),
+		ca, leaf, policy, filepath.Join(root, "rotation.json")}
+	values := make([][]byte, len(paths))
+	for i, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil || len(data) > 65536 {
+			return errors.New("unavailable transition receipt input")
+		}
+		values[i] = data
+	}
+	exe, err := fileDigest("/proc/self/exe")
+	if err != nil {
+		return err
+	}
+	intent, err := approveNode(values[0], values[1], values[2], values[3], role, id, tenant, epoch, exe, time.Now())
+	if err != nil {
+		return err
+	}
+	if len(intent.Operation) != 36 || strings.ContainsAny(intent.Operation, "/\\.") {
+		return errors.New("invalid operation")
+	}
+	claim, err := os.ReadFile(filepath.Join(journal, "transition-"+intent.Operation))
+	if err != nil || string(claim) != hashBytes(values[0])+"\n" {
+		return errors.New("unclaimed transition")
+	}
+	row := intent.Nodes[role]
+	certBlock, _ := pem.Decode(values[5])
+	if hashBytes(values[4]) != intent.NewChain || hashBytes(values[6]) != row.Policy || certBlock == nil || hashBytes(certBlock.Bytes) != row.After {
+		return errors.New("running configuration differs")
+	}
+	var proposal struct {
+		SchemaVersion, RotationID, NodeID, TenantID, RecoveryEpoch, NextNodeCertificateSHA256 string
+		TargetChannelVersion                                                                  int
+	}
+	if err = json.Unmarshal(values[7], &proposal); err != nil {
+		return err
+	}
+	if proposal.NodeID != id || proposal.TenantID != tenant || proposal.RecoveryEpoch != epoch ||
+		proposal.NextNodeCertificateSHA256 != row.After || proposal.TargetChannelVersion != row.NextVersion {
+		return errors.New("proposal differs from installed identity")
+	}
+	keyBytes, err := os.ReadFile(keyPath)
+	if err != nil {
+		return err
+	}
+	keyBlock, _ := pem.Decode(keyBytes)
+	if keyBlock == nil {
+		return errors.New("invalid TLS key")
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(keyBlock.Bytes)
+	key, ok := parsed.(ed25519.PrivateKey)
+	if err != nil || !ok {
+		return errors.New("invalid node signing key")
+	}
+	cert, err := x509.ParseCertificate(certBlock.Bytes)
+	if err != nil || !key.Public().(ed25519.PublicKey).Equal(cert.PublicKey) {
+		return errors.New("installed key differs")
+	}
+	body := map[string]any{"schemaVersion": proposal.SchemaVersion, "rotationId": proposal.RotationID,
+		"proposalDigest": hashBytes(values[7]), "targetChannelVersion": row.NextVersion,
+		"nodeId": id, "installedNodeCertificateSHA256": row.After, "restartObserved": true,
+		"installedAt": time.Now().UTC().Format(time.RFC3339Nano)}
+	canonical, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	body["nodeSignature"] = hex.EncodeToString(ed25519.Sign(key, append(canonical, '\n')))
+	receipt, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	binding := map[string]string{"purpose": transitionPurpose + "/installation", "operation": intent.Operation,
+		"approval": hashBytes(values[0]), "executable": exe, "receipt": hashBytes(append(receipt, '\n'))}
+	proof, err := json.Marshal(binding)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(map[string]any{"receipt": body, "binding": binding,
+		"signature": hex.EncodeToString(ed25519.Sign(key, append(proof, '\n')))})
 }

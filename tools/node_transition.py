@@ -69,6 +69,9 @@ def verify_baseline(conn, doc, state, files, bundles):
                 (row["version"],row["before"],True,f'https://{node["nodeIP"]}:{node["nodePort"]}')
                 and current[2] <= now, "live channel differs")
         cert = x509.load_pem_x509_certificate(files[identity+"-leaf"].read_bytes())
+        next_cert=x509.load_pem_x509_certificate(bundles[identity][2]["node-cert.pem"])
+        require(cert.public_key().public_bytes_raw()==next_cert.public_key().public_bytes_raw(),
+                "node key continuity differs")
         policy = json.loads(files[identity+"-policy"].read_bytes())
         require(pilot.fingerprint(cert)==row["before"] and policy["version"]==row["floor"]
                 and (policy["tenantId"],policy["nodeId"],policy["recoveryEpoch"]) ==
@@ -100,10 +103,29 @@ def enroll_reserved(conn, args, doc, issuer, state):
                                 endpoint=row["endpoint"],certificate_der=cert.public_bytes(serialization.Encoding.DER),
                                 expected_version=0)
     data = cert.public_bytes(serialization.Encoding.PEM) + issuer.public_bytes(serialization.Encoding.PEM)
-    if args.output.exists():
-        require(args.output.read_bytes()==data,"initial delivery differs")
-    else:
-        pilot.atomic_write(args.output,data)
+    return data
+
+
+def publish_reserved(args,doc,data):
+    row=doc["enrollments"][args.slot]
+    endpoint=urlsplit(row["endpoint"])
+    with pilot.exclusive_file(args.state/"leaf-rotation.lock"):
+        state=pilot.load(args.state)
+        matching=[n for n in state["nodes"] if n["nodeId"]==row["id"]]
+        if matching:
+            node=matching[0]
+            require((node["nodeIP"],node["nodePort"])==(endpoint.hostname,endpoint.port)
+                    and not node.get("disabled") and not node.get("credentialRevoked"),"reserved node state differs")
+        else:
+            node=dict(nodeId=row["id"],nodeIP=endpoint.hostname,nodePort=endpoint.port,provisioned=True)
+            state["nodes"].append(node)
+        pilot.normalized_state(state)
+        for target in (pilot.node_certificate_path(args.state,state,node),args.output):
+            if target.exists():
+                require(target.read_bytes()==data,"initial delivery differs")
+            else:
+                pilot.atomic_write(target,data)
+        pilot.save(args.state,state)
 
 
 def verify_peer(client, doc, node_id, version, endpoint, pin):
@@ -168,7 +190,16 @@ def execute(args):
                 return
             if args.action=="stage":
                 require(phase in ("prepared","staged") and args.node_receipt, "stage requires a node receipt")
-                node_id=json.loads(args.node_receipt.read_bytes())["nodeId"]
+                envelope=json.loads(args.node_receipt.read_bytes())
+                receipt=pilot._canonical_json(envelope["receipt"])
+                node_id=envelope["receipt"]["nodeId"]
+                role=next(k for k,v in doc["nodes"].items() if v["id"]==node_id)
+                expected_binding=dict(purpose=doc["purpose"]+"/installation",operation=doc["operation"],
+                                      approval=digest(raw),executable=doc["executables"][role],receipt=digest(receipt))
+                require(envelope["binding"]==expected_binding,"installation proof differs")
+                leaf=x509.load_pem_x509_certificate(bundles[node_id][2]["node-cert.pem"])
+                leaf.public_key().verify(bytes.fromhex(envelope["signature"]),pilot._canonical_json(expected_binding))
+                receipt_path=args.state/"transition-receipts"/doc["operation"]/(digest(receipt)+".json")
                 _,proposal,_=bundles[node_id]
                 node=pilot.node_by_id(state,node_id)
                 source=bundle/"nodes"/node_id
@@ -179,7 +210,8 @@ def execute(args):
                                               key_file=args.state/"control-key.pem",timeout=5)
                 verify_peer(candidate,doc,node_id,proposal["targetChannelVersion"],
                             f'https://{node["nodeIP"]}:{node["nodePort"]}',proposal["nextNodeCertificateSHA256"])
-                pilot.stage_leaf_rotation_batch(SimpleNamespace(**shared,node_receipt=args.node_receipt))
+                pilot.atomic_write(receipt_path,receipt)
+                pilot.stage_leaf_rotation_batch(SimpleNamespace(**shared,node_receipt=receipt_path))
                 if pilot._load_batch_journal(args.state)["phase"]=="staged":
                     phase="staged"
             elif args.action=="commit":
@@ -193,11 +225,12 @@ def execute(args):
             elif args.action=="enroll":
                 require(phase=="switched" and args.slot and args.csr and args.leaf and args.output,
                         "initial enrollment requires switched trust, CSR, leaf and delivery path")
-                enroll_reserved(conn,args,doc,issuer,state)
+                delivery=enroll_reserved(conn,args,doc,issuer,state)
             elif args.action=="complete":
                 require(phase=="switched" and digest(files["ca"].read_bytes())==doc["newChain"],"trust switch incomplete")
                 expected = {r["id"]:(r["nextVersion"],r["after"]) for r in doc["nodes"].values()}
                 expected.update({r["id"]:(1,r["leaf"]) for r in doc["enrollments"].values()})
+                require({n["nodeId"] for n in pilot.active_configured_nodes(state)}==set(expected),"local enrollment publication incomplete")
                 client = pilot.NodeTLSClient(**pilot.tls(args.state))
                 for node_id,(version,pin) in expected.items():
                     result = conn.execute("SELECT endpoint,version,certificate_sha256,recovery_epoch,enabled "
@@ -208,6 +241,10 @@ def execute(args):
                     verify_peer(client,doc,node_id,version,result[0],pin)
                 phase="complete"
             conn.execute("UPDATE sv_transition.operations SET phase=%s WHERE operation=%s",(phase,doc["operation"]))
+
+
+    if args.action=="enroll":
+        publish_reserved(args,doc,delivery)
 
 
 def main():

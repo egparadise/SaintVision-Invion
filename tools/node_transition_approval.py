@@ -73,10 +73,12 @@ def read_approval(raw, signature, *, trust=TRUST, now=None):
     require(set(doc["enrollments"]) == {"node1","node5"}, "enrollment scope")
     reservations = set()
     for row in doc["enrollments"].values():
-        require(set(row)=={"id","csr","leaf","endpoint"} and NODE.fullmatch(row["id"]) and row["id"] not in ids, "reservation")
+        require(set(row)=={"id","csr","leaf","endpoint","before","version","nextVersion"} and NODE.fullmatch(row["id"]) and row["id"] not in ids, "reservation")
         require(HEX.fullmatch(row["csr"]) and HEX.fullmatch(row["leaf"]) and row["leaf"] not in pins, "initial identity")
         ids.add(row["id"])
         pins.add(row["leaf"])
+        require(row["before"] is None and type(row["version"]) is int and row["version"]==0
+                and type(row["nextVersion"]) is int and row["nextVersion"]==1, "initial channel versions")
         endpoint = urlsplit(row["endpoint"])
         host = str(IPv4Address(endpoint.hostname))
         require(endpoint.port and row["endpoint"] == f"https://{host}:{endpoint.port}", "invalid enrollment origin")

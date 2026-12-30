@@ -352,9 +352,16 @@ jobs:
           PGHOST: localhost
           PGUSER: postgres
           PGPASSWORD: fixture
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+          cache-dependency-path: services/node-agent/go.sum
+      - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/inv-node" ./cmd/inv-node
+        working-directory: services/node-agent
       - run: python -m pytest --noconftest -q tests/pg_transition_serving.py
         env:
           TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/serving_fixture
+          TRANSITION_FIXTURE_BINARY: ${{ runner.temp }}/inv-node
 
   transition-container:
     runs-on: ubuntu-latest

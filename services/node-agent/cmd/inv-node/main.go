@@ -49,10 +49,17 @@ func run() error {
 	flag.StringVar(&peerPolicy, "peer-policy", "", "versioned local Control Plane allowlist JSON")
 	flag.StringVar(&objectRoot, "objects", "", "optional private read-only content directory; SHA256 filenames")
 	flag.StringVar(&storagePolicy, "storage-policy", "", "optional private approved storage sample configuration")
-	var transition, role string
+	var transition, role, receipt string
+	flag.StringVar(&receipt, "transition-receipt", "", "emit the recreated node installation receipt")
 	flag.StringVar(&transition, "verify-transition", "", "verify and consume a staged operator approval")
 	flag.StringVar(&role, "transition-role", "", "installed deployment role")
 	flag.Parse()
+	if receipt != "" {
+		if transition != "" || serve || permit != "" || recoverOnly || state == "" {
+			return fmt.Errorf("receipt requires exclusive mode and durable state")
+		}
+		return reportNodeTransition(receipt, role, config.NodeID, config.TenantID, config.Epoch, state, clientCA, tlsCert, peerPolicy, tlsKey)
+	}
 	if transition != "" {
 		if serve || permit != "" || recoverOnly || state == "" {
 			return fmt.Errorf("choose one execution mode and durable state")

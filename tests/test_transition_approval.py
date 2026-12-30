@@ -25,7 +25,7 @@ def sample():
                 batch=h("batch"),policySigner=h("policy"),
                 executables={"node"+str(i):h(i) for i in range(1,6)}|{"cp":h("cp")},
                 nodes={"node"+str(i):dict(id=node(i),before=h(10+i),after=h(20+i),version=1,nextVersion=2,floor=1,nextPolicy=2,policy=h(50+i)) for i in (2,3,4)},
-                enrollments={"node"+str(i):dict(id=node(i),csr=h(30+i),leaf=h(40+i),endpoint=f"https://192.0.2.{i}:8443") for i in (1,5)})
+                enrollments={"node"+str(i):dict(id=node(i),before=None,version=0,nextVersion=1,csr=h(30+i),leaf=h(40+i),endpoint=f"https://192.0.2.{i}:8443") for i in (1,5)})
 
 
 @pytest.mark.parametrize("case",["valid","self","missing","different","expired","tampered","wrong-purpose","wrong-pin"])
