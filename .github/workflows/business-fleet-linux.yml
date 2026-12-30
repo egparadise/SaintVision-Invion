@@ -5,7 +5,9 @@ on:
 permissions:
   contents: read
 jobs:
-  live:
+  publication:
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -45,17 +47,59 @@ jobs:
           echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-node-test:$GITHUB_SHA")" >> "$GITHUB_ENV"
           echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node" >> "$GITHUB_ENV"
           echo "INV_RUN_NODE_TESTS=1" >> "$GITHUB_ENV"
-      - name: Python workload image
+      - name: Publish only on this run's disposable branch
+        env:
+          RUN_TOKEN: ${{ github.token }}
         run: |
-          docker pull python:3.12-slim
-          python_base=$(docker image inspect --format '{{index .RepoDigests 0}}' python:3.12-slim)
-          docker build --pull=false --build-arg "PYTHON_IMAGE=$python_base" -f deploy/testing/Dockerfile.python-node -t "inv-python-node:$GITHUB_SHA" .work/node-image
-          echo "INV_PYTHON_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-python-node:$GITHUB_SHA")" >> "$GITHUB_ENV"
-      - name: Require configured checkout and terminal
-        run: |
-          python -m pytest -q --tb=short --junitxml=dist/live.xml tests/integration/test_configured_workspace_writes.py
-          python - <<'PY'
-          import xml.etree.ElementTree as et
-          root=et.parse("dist/live.xml")
-          assert len(root.findall(".//testcase"))==2 and not root.findall(".//skipped")
-          PY
+          set -euo pipefail
+          umask 077
+          [[ "$GITHUB_REPOSITORY" == egparadise/SaintVision-Invion ]]
+          [[ "$GITHUB_REF" == refs/heads/agent/codex/business-fleet-linux-0087 ]]
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          ref="refs/heads/synthetic-workspace-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          tmp=$(mktemp -d)
+          export INV_SYNTHETIC_OUT="$tmp/commit" INV_SYNTHETIC_TOKEN_FILE="$tmp/token"
+          printf '%s' "$RUN_TOKEN" > "$tmp/token"
+          unset RUN_TOKEN
+          export INV_SYNTHETIC_PUBLICATION=1
+          url="https://github.com/$GITHUB_REPOSITORY.git"
+          g() {
+            local header
+            header=$(printf 'x-access-token:%s' "$(cat "$tmp/token")" | base64 -w0)
+            GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $header" git -C "$tmp/git" "$@"
+          }
+          git init -q "$tmp/git"
+          test -z "$(g ls-remote --refs "$url" "$ref")"
+          mkdir "$tmp/git/src"
+          printf "print('initial')\n" > "$tmp/git/src/main.py"
+          g add src/main.py
+          g -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm 'Synthetic workspace'
+          INV_SYNTHETIC_SEED=$(g rev-parse HEAD)
+          export INV_SYNTHETIC_SEED
+          g push --quiet --force-with-lease="$ref:" "$url" "HEAD:$ref"
+          cleanup() {
+            local expected="$INV_SYNTHETIC_SEED"
+            if test -f "$tmp/commit"; then expected=$(cat "$tmp/commit"); fi
+            [[ "$expected" =~ ^[0-9a-f]{40}$ ]] || exit 1
+            current=$(g ls-remote --refs "$url" "$ref") || exit 1
+            if [[ "$current" != "$expected"$'\t'"$ref" ]]; then echo SYNTHETIC_HASH_MISMATCH; exit 1; fi
+            g push --quiet --force-with-lease="$ref:$expected" "$url" ":$ref" || exit 1
+            current=$(g ls-remote --refs "$url" "$ref") || exit 1
+            [[ -z "$current" ]] || exit 1
+            echo SYNTHETIC_CLEANED
+          }
+          trap cleanup EXIT
+          python -m pytest -q --tb=short --junitxml=dist/publication.xml tests/integration/test_configured_git_publication.py
+          published=$(cat "$tmp/commit")
+          g fetch -q --no-tags "$url" "$ref"
+          [[ "$(g rev-parse FETCH_HEAD)" == "$published" ]]
+          [[ "$(g rev-parse FETCH_HEAD^)" == "$INV_SYNTHETIC_SEED" ]]
+          [[ "$(g ls-tree -r --name-only FETCH_HEAD)" == src/main.py ]]
+          printf "print('synthetic')\n" | cmp - <(g show FETCH_HEAD:src/main.py)
+          for fmt in '%an <%ae>' '%cn <%ce>'; do
+            who=$(g show -s --format="$fmt" FETCH_HEAD)
+            case "$who" in
+              'github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>'|'GitHub <noreply@github.com>') echo SYNTHETIC_BOT_VERIFIED ;;
+              *) echo SYNTHETIC_UNRECOGNIZED_AUTHOR; exit 1 ;;
+            esac
+          done
