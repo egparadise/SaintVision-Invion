@@ -48,15 +48,12 @@ def linked_project(env, jwt, monkeypatch, workspace, **app):
         conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOBYPASSRLS").format(
             sql.Identifier(role), sql.Literal(password)))
         conn.execute(sql.SQL("GRANT inv_app TO {}").format(sql.Identifier(role)))
-        # Accounts exist before anyone signs in; projects and members do not.
-        conn.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,%s,'start test')",
-                     (env.tenant, uuid4().hex))
+    # The operator links each person's first account; projects and members do not exist yet.
+    with psycopg.connect(env.owner, autocommit=True) as conn:
         for name, user in a.users.items():
-            conn.execute("INSERT INTO public.users(tenant_id,user_id,external_subject,display_name)"
-                         " VALUES(%s,%s,%s,%s)", (env.tenant, user, jwt.subject(name), name))
-        # Since 0082 only a linked account may create a project, and no operator tool links the first one.
-        conn.execute("INSERT INTO inv.business_subjects(tenant_id,subject_id,user_id) VALUES(%s,%s,%s)",
-                     (env.tenant, jwt.subject("requester"), a.users["requester"]))
+            assert provision_account.apply(
+                conn, reason="synthetic start test", tenant=str(env.tenant), project=None,
+                user=user, subject=jwt.subject(name), grant="account-only")["linked"]
     info = conninfo_to_dict(env.runtime)
     monkeypatch.setenv("INV_BUSINESS_DSN", URL.create(
         "postgresql+psycopg", username=role, password=password, host=info["host"],

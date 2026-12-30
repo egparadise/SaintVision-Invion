@@ -221,7 +221,15 @@ def _seed(
 
     deployment_id = None
     if with_deployment:
+        from deployment_support import seed_decisions
+        from sqlalchemy import text
         deployment_id = new_id("deployment")
+        actor, approval = new_id("user"), new_id("approval")
+        connection.execute(text("INSERT INTO users(tenant_id,user_id,external_subject,display_name) "
+                                "VALUES(:t,:u,:subject,'registrar')"), {"t": tenant_id, "u": actor, "subject": str(actor)})
+        seed_decisions(connection, tenant_id, actor, version_id, "lab", [approval])
+        connection.execute(text("SELECT set_config('inv.tenant_id',:t,true),set_config('inv.user_id',:u,true)"),
+                           {"t": str(tenant_id), "u": actor})
         _insert(
             connection,
             "deployments",
@@ -230,11 +238,11 @@ def _seed(
             model_version_id=version_id,
             environment="lab",
             status="active",
-            deployed_digest=_digest(),
+            deployed_digest=content_sha256,
             # Nothing reaches an environment without a recorded approval, by
             # table CHECK.
-            approval_id=new_id("approval"),
-            deployed_by_user_id=user_id,
+            approval_id=approval,
+            deployed_by_user_id=actor,
             deployed_at=now,
         )
 

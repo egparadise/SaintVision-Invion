@@ -221,7 +221,7 @@ def test_preserved_offline_registration_cannot_resume(fleet,grant):
     with psycopg.connect(fleet.owner) as conn:
         conn.execute("INSERT INTO inv.nodes(tenant_id,recovery_epoch,node_id,status,heartbeat_at) "
                      "VALUES(%s,%s,%s,'offline',now()-interval '2 hours')",scope)
-        doc.update(tenant=fleet.tenant,epoch=fleet.epoch,rowDigest=preservation.measure(conn,*scope),
+        doc.update(tenant=fleet.tenant,epoch=fleet.epoch,**preservation.proposal(conn,*scope,trust),
                    identityEvidence=preservation.digest(evidence))
         preservation.preserve(conn,*sign(),trust,fleet.tenant,fleet.epoch,evidence)
     fleet.begin([fleet.peer])
