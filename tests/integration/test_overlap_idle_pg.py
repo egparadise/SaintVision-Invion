@@ -7,7 +7,7 @@ from test_approvals import approval
 from test_tool_admission import gateway
 from test_containment import operators, change
 from test_long_runs_real_pg import long, running, session, poll, state
-from tools.install_transition_guards import install_kill_reader, install_overlap_idle, source
+from tools.install_transition_guards import OVERLAP_OWNERS, grant_rights, install_kill_reader, source
 
 pytestmark = pytest.mark.postgres
 
@@ -38,11 +38,12 @@ def check(a,error=None):
                 db.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT").format(name))
                 db.execute(sql.SQL("GRANT USAGE ON SCHEMA inv,sv_transition TO {}").format(name))
             fleet=f"sv_overlap_fleet_{oid}"
-            db.execute(sql.SQL("GRANT SELECT(singleton,epoch),UPDATE(singleton) ON inv.control_epoch TO {}").format(sql.Identifier(fleet)))
             install_kill_reader(db,fleet)
             ddl=source("node_overlap_attempts.sql")
             db.execute(ddl[ddl.index("CREATE FUNCTION sv_transition.overlap_require_idle"):])
-            install_overlap_idle(db,oid)
+            # The rights and the owner the installer gives this function, from the installer's own list.
+            grant_rights(db,fleet,next(rights for name,_,rights in OVERLAP_OWNERS if name=="fleet"))
+            db.execute(sql.SQL("ALTER FUNCTION sv_transition.overlap_require_idle(uuid,uuid,text) OWNER TO {}").format(sql.Identifier(fleet)))
             db.execute(sql.SQL("GRANT EXECUTE ON FUNCTION sv_transition.overlap_require_idle(uuid,uuid,text) TO {}").format(sql.Identifier(f"sv_overlap_operator_{oid}")))
             def role(kind):
                 db.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(f"sv_overlap_{kind}_{oid}")))
