@@ -191,6 +191,10 @@ def test_committed_chain_and_unknown_work():
         tool.apply(db,raw,signatures,**args)
         db.rollback()
         assert db.execute("SELECT count(*) FROM sv_transition.membership_withdrawals").fetchone()==(0,)
+        if os.environ.get("OVERLAP_ISOLATION_ONLY") == "1":
+            from pg_overlap_isolation import check_isolated_replacement
+            check_isolated_replacement(db, dsn, doc, raw, signatures, args, versions)
+            return
         row=tool.apply(db,raw,signatures,**args)
         db.commit()
         assert tool.apply(db,raw,signatures,**args)==row
