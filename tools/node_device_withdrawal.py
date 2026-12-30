@@ -6,11 +6,34 @@ The state projection is regenerated only after this transaction commits.
 """
 from datetime import timedelta
 import json
+from pathlib import Path
+import time
 from uuid import UUID, uuid5
 
 from psycopg.types.json import Jsonb
 from node_withdrawal_membership import verify_recovery_binding
 from node_departure_receipt import canonical, digest, read_chain, receipt_for, require, stamp, unique
+
+
+def clock_anchor(conn):
+    """Capture before collecting the three signatures on this CP host."""
+    boot_id = Path("/proc/sys/kernel/random/boot_id").read_text("ascii").strip()
+    boot_ns = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+    wall = conn.execute("SELECT sv_transition.withdrawal_now()").fetchone()[0]
+    return dict(bootId=boot_id, bootNs=boot_ns, utc=wall.isoformat())
+
+
+def check_clock(conn, doc):
+    current = clock_anchor(conn)
+    original = doc["clockAnchor"]
+    require(current["bootId"] == original["bootId"] and current["bootNs"] >= original["bootNs"],
+            "withdrawal requires a fresh request after CP reboot")
+    elapsed_us = (current["bootNs"] - original["bootNs"]) // 1000
+    lower = stamp(original["utc"]) + timedelta(microseconds=elapsed_us)
+    wall = stamp(current["utc"])
+    require(wall >= stamp(original["utc"]) and max(wall, lower) < stamp(doc["expires"]),
+            "withdrawal expired on database or elapsed clock")
+    return wall
 
 
 def snapshot(conn, tenant, node):
@@ -108,6 +131,11 @@ def apply(conn,raw,signatures,*,tenant,epoch,original_commit_sha256,original_mem
     """The caller owns the transaction. Never perform filesystem writes inside it."""
     require(not conn.autocommit, "transaction required")
     conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(str(tenant),))
+    with conn.transaction():
+        return _apply(conn, raw, signatures, tenant, epoch, original_commit_sha256, original_members, records)
+
+
+def _apply(conn, raw, signatures, tenant, epoch, original_commit_sha256, original_members, records):
     chain=read_chain(conn,tenant=tenant,epoch=epoch,original_commit_sha256=original_commit_sha256)
     for old in chain:
         if old["approvalSha256"]==digest(raw):
@@ -121,8 +149,9 @@ def apply(conn,raw,signatures,*,tenant,epoch,original_commit_sha256,original_mem
     control=conn.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s FOR UPDATE NOWAIT",
                          (tenant,)).fetchone()
     require(control==(True,), "closed assignment required")
-    now=conn.execute("SELECT clock_timestamp()").fetchone()[0]
+    now=conn.execute("SELECT sv_transition.withdrawal_now()").fetchone()[0]
     doc,row=receipt_for(raw,signatures,now)
+    check_clock(conn, doc)
     require(row["originalCommitSha256"]==original_commit_sha256 and doc["original"]==original_members
             and row["tenant"]==str(tenant) and row["epoch"]==str(epoch), "trusted CP checkpoint differs")
     require(row["previousReceiptSha256"]==(chain[-1]["receiptSha256"] if chain else None)
@@ -156,4 +185,5 @@ def apply(conn,raw,signatures,*,tenant,epoch,original_commit_sha256,original_mem
         WHERE tenant_id=%s AND node_id=%s""",(tenant,node))
     conn.execute("""UPDATE inv.tenant_controls SET version=version+1,updated_at=clock_timestamp()
         WHERE tenant_id=%s AND kill_switch""",(tenant,))
+    check_clock(conn, doc)
     return row

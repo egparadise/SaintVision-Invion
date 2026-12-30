@@ -1,4 +1,23 @@
 -- Install through the reviewed package as the DBA, in one transaction.
+-- Sequence advancements survive rollback, including a rejection for an expired document.
+CREATE SEQUENCE sv_transition.withdrawal_clock_us AS bigint MINVALUE 1 CACHE 1;
+REVOKE ALL ON SEQUENCE sv_transition.withdrawal_clock_us FROM PUBLIC;
+CREATE FUNCTION sv_transition.withdrawal_now() RETURNS timestamptz
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE measured timestamptz; micros bigint; high bigint;
+BEGIN
+    IF NOT pg_try_advisory_xact_lock(hashtextextended('sv_transition.withdrawal_clock_us',0)) THEN
+        RAISE EXCEPTION 'withdrawal clock busy';
+    END IF;
+    measured := clock_timestamp();
+    micros := (extract(epoch FROM measured)*1000000)::bigint;
+    SELECT last_value INTO high FROM sv_transition.withdrawal_clock_us;
+    IF micros < high THEN RAISE EXCEPTION 'withdrawal database clock moved backwards'; END IF;
+    PERFORM setval('sv_transition.withdrawal_clock_us'::regclass,micros,true);
+    RETURN measured;
+END $$;
+REVOKE ALL ON FUNCTION sv_transition.withdrawal_now() FROM PUBLIC;
+
 CREATE TABLE sv_transition.membership_withdrawals (
     authorization_id uuid PRIMARY KEY,
     tenant uuid NOT NULL,

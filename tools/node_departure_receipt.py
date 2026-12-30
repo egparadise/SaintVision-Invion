@@ -8,9 +8,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from node_transition_approval import HEX, NODE, TRUST, digest, require, secure, unique
 from node_withdrawal_membership import members
+from node_requester_identity import verify_request
 
-PURPOSE = "saintvision/device-permanent-failure/v1"
-FIELDS = {"purpose", "authorization", "tenant", "epoch", "requester", "expires", "receipt",
+PURPOSE = "saintvision/device-permanent-failure/v2"
+FIELDS = {"purpose", "authorization", "tenant", "epoch", "requester", "clockAnchor", "expires", "receipt",
           "certificate", "channelVersion", "workDigest", "onsiteEvidence", "firstProbe",
           "secondProbe", "lastHeartbeat", "isolatedAt", "original", "previouslyRemoved"}
 RECEIPT_FIELDS = {"tenant", "epoch", "generation", "originalCommitSha256", "previousReceiptSha256",
@@ -28,7 +29,9 @@ def stamp(value):
 
 
 def receipt_for(raw, signatures, confirmed, *, trust=None):
-    require(len(raw) <= 32768 and isinstance(signatures, dict) and len(signatures) == 2,
+    require(len(raw) <= 32768 and isinstance(signatures, dict)
+            and set(signatures) == {"requester", "approvals"} and isinstance(signatures["approvals"], dict)
+            and len(signatures["approvals"]) == 2,
             "withdrawal requires two detached approvals")
     doc = json.loads(raw, object_pairs_hook=unique)
     require(set(doc) == FIELDS and doc["purpose"] == PURPOSE, "withdrawal approval fields differ")
@@ -56,10 +59,18 @@ def receipt_for(raw, signatures, confirmed, *, trust=None):
     for row,slot in zip(r["remaining"], sorted(left)):
         require(set(row) == {"nodeId","slot","channelVersion"} and row["slot"] == slot and row["nodeId"] == left[slot]
                 and type(row["channelVersion"]) is int and row["channelVersion"] > 0, "invalid survivor")
-    seen = set()
-    for person, encoded in signatures.items():
+    require(raw == canonical(doc), "canonical withdrawal bytes required")
+    anchor = doc["clockAnchor"]
+    require(isinstance(anchor, dict) and set(anchor) == {"bootId", "bootNs", "utc"}
+            and str(UUID(anchor["bootId"])) == anchor["bootId"]
+            and type(anchor["bootNs"]) is int and anchor["bootNs"] >= 0
+            and stamp(anchor["utc"]) <= confirmed, "invalid withdrawal clock anchor")
+    root = TRUST if trust is None else trust
+    requester_pin = verify_request(root, PURPOSE, raw, doc["requester"], signatures["requester"])
+    seen = {requester_pin}
+    for person, encoded in signatures["approvals"].items():
         require(str(UUID(person)) == person and person != doc["requester"], "independent approver required")
-        folder = (TRUST if trust is None else trust) / "withdrawal-approvers" / person
+        folder = root / "withdrawal-approvers" / person
         key = serialization.load_pem_public_key(secure(folder/"approver.pub").read_bytes())
         require(isinstance(key, Ed25519PublicKey), "unexpected approval key")
         pin = digest(key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo))
