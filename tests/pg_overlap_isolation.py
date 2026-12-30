@@ -118,7 +118,12 @@ def check_isolated_replacement(operator, admin_dsn, document, raw, signatures, a
         assert recovery.execute("SELECT channel_before,channel_after,channel_certificate FROM "
                                 "sv_transition.overlap_withdrawal_closures").fetchall()==[
                                     (members[node],members[node]+1,document["certificate"])]
+        # TRUNCATE needs ACCESS EXCLUSIVE before its statement trigger runs.
+        # Release the verifier's ACCESS SHARE, and fail on a lock timeout
+        # instead of mistaking contention for an immutable-audit refusal.
+        recovery.commit()
         with psycopg.connect(admin_dsn,autocommit=True) as owner:
+            owner.execute("SET lock_timeout = '3s'")
             for action in ("UPDATE sv_transition.overlap_withdrawal_closures SET channel_after=channel_after+1",
                            "UPDATE sv_transition.overlap_withdrawal_closures SET channel_certificate=repeat('b',64)",
                            "DELETE FROM sv_transition.overlap_withdrawal_closures",
