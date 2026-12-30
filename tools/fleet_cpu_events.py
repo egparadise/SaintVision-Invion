@@ -12,7 +12,8 @@ from threading import Event, Thread
 
 
 PUBLIC = re.compile(
-    r"cpu-events (?:unmeasured|markers-ok|history=(?:suffix|complete|different) live=[0-9]{1,6} retained=[0-9]{1,6}"
+    r"cpu-events (?:receipt cid=[01] exit=-?[0-9]{1,3} stdout=[01]:[0-9]{1,8}:[0-9a-f]{64} "
+    r"stderr=[01]:[0-9]{1,8}:[0-9a-f]{64}|unmeasured|markers-ok|history=(?:suffix|complete|different) live=[0-9]{1,6} retained=[0-9]{1,6}"
     r"|(?:create|start|die) live=[0-9]{1,6} history=[0-9]{1,6} foreign=[0-9]{1,6} missing=[01] duplicate=[01])"
 )
 
@@ -130,3 +131,24 @@ def capture(docker, directory):
         if created:
             docker("volume", "rm", marker, check=False)
         engine.close()
+
+def check_continuity(outcome, cid):
+    import base64
+    import hashlib
+    from inv.output_ingestion import output_bytes
+
+    receipt = outcome["receipt"]
+    code = receipt["exitCode"]
+    if type(code) is not int or not -1 <= code <= 255:
+        raise ValueError("invalid CPU exit code")
+    artifact = json.loads(output_bytes(receipt)) if "output" in receipt else {}
+    matched = receipt["containerId"] == cid
+    fields = [f"receipt cid={int(matched)} exit={code}"]
+    # The probe calls fmt.Println once and exits normally.
+    for key, expected in (("stdout", b"renewal-continuity-complete"+bytes([10])), ("stderr", b"")):
+        data = base64.b64decode(artifact.get(key, ""), validate=True)
+        fields.append(f"{key}={int(data==expected)}:{len(data)}:{hashlib.sha256(data).hexdigest()}")
+        matched &= data == expected
+    report(" ".join(fields))
+    if not matched or code != 0:
+        raise ValueError("CPU result lost, interrupted or changed during ordinary rotation")

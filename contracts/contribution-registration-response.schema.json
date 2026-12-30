@@ -3,6 +3,18 @@
     "ContributionResponse": {
       "additionalProperties": false,
       "properties": {
+        "availabilityReason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Availabilityreason"
+        },
         "availableBytes": {
           "anyOf": [
             {

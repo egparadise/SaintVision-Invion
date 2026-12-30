@@ -50,6 +50,19 @@
       "title": "Contentsha256",
       "type": "string"
     },
+    "gitOperationId": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Gitoperationid"
+    },
     "lineage": {
       "anyOf": [
         {

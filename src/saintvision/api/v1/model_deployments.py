@@ -154,6 +154,8 @@ def record_model_deployment(
     """
     key = _require_idempotency_key(idempotency_key)
     body = payload.model_dump(by_alias=True, mode="json")
+    from .stored_models import inspect_file
+    measured = inspect_file(request, principal, project_id, model_id, version)
     # The ledger compares a canonical body, so the path's identity goes into it:
     # without this, the same key on a different version would replay the stored
     # answer for the first one.
@@ -220,6 +222,7 @@ def record_model_deployment(
         deployment = apply_deployment(
             session,
             authority=authority,
+            stored_evidence=measured["measurementId"] if measured else None,
             deployed_by_user_id=principal.user_id,
             now=now,
         )

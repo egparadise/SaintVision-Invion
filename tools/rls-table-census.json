@@ -3,15 +3,15 @@
   "note": "The tenant/inv tables the pinned collector observed in the live catalogue of a migrated database, recorded so the AC-11 evaluator can bind a report to a reviewed population instead of to the population the report itself chose (#322 r2 F-R7). A migration that adds or removes a table in these schemas makes this file stale: regenerate it with tools/collect_rls_evidence.py --disposable and tools/write_rls_table_census.py, and repin RLS_CENSUS_BLOB in tools/aggregate_ac11_evidence.py in the same reviewed change. tests/test_rls_table_census_ratchet.py fails when a migration creates a table this file does not list, so the next one is caught in its own PR (card 234).",
   "measuredFrom": {
     "runId": "local",
-    "sourceHeadSha": "0b742158b4d63bb1fc4ceed4945ef0e357cb5faf",
+    "sourceHeadSha": "e6371593435ef10a8d13a53d0a6ff9a913cc9bce",
     "migrationHead": "0088_account_only"
   },
   "schemas": [
     "inv",
     "public"
   ],
-  "count": 175,
-  "sha256": "be90e2bbacd11cefc9186c91b7f8b4e821574d55bc609b98d5f59b139e44a84d",
+  "count": 176,
+  "sha256": "92f932b84048aeef742c228689bd27393df09cc06bcea4054bdf297a628b7abe",
   "tables": [
     "inv.account_provisioning_events",
     "inv.approval_audit",
@@ -180,6 +180,7 @@
     "public.steps",
     "public.storage_checks",
     "public.storage_contributions",
+    "public.stored_model_measurements",
     "public.tenants",
     "public.upload_sessions",
     "public.user_roles",

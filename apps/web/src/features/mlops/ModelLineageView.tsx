@@ -1157,7 +1157,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
               Model Registry & Lineage Business Control (G-05)
             </h2>
             <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--color-text-muted)' }}>
-              서버 정본 비즈니스 경로(Lineage 조회 · W2 등록 · W4 보존 연장 · 릴리스)와 1:1 결합된 엔터프라이즈 레지스트리
+              서버 실측은 저장소 판본의 해시와 크기만 확인합니다. 노드 복제본 준비 여부와 평가기가 읽은 모델 해시는 확인할 수 없습니다.
             </p>
           </div>
           {/* W3 Seam Badge */}
@@ -2359,6 +2359,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
           {/* Missing & Unresolved */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px' }}>
             <div data-testid="real-lineage-missing">
+              {realTrace.missing.includes('approval') && <p>릴리스 보류 중입니다. 이 프로젝트에서 실행 승인을 사용하고 성공한 작업의 기록이 필요합니다. 출처가 확인되지 않은 외부 모델도 보류됩니다.</p>}
               <h4 style={{ margin: '0 0 6px 0', fontSize: '13px', color: 'var(--color-text-primary)' }}>
                 누락된 주체 (Missing: {realTrace.missing.length}건)
               </h4>

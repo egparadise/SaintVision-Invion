@@ -63,6 +63,8 @@ def linked_project(env, jwt, monkeypatch, workspace, **app):
         port=int(info["port"]), database=info["dbname"]).render_as_string(hide_password=False))
     business = configured_business(env.db, jwt.auth)
     # As the configured server does: a Workspace becomes ready only on real private storage.
+    from inv.deployment_approval import DeploymentDecisions
+    business.state.deployment_decision = DeploymentDecisions(env.db).decide
     business.state.working = workspace.working
     a.app = create_app(env.db, jwt.auth, business=business, workspace=workspace, **app)
     a.http = TestClient(a.app, raise_server_exceptions=False)
@@ -97,7 +99,11 @@ def provision(a):
             assert provision_account.apply(
                 conn, reason="synthetic start test", tenant=str(a.e.tenant), project=a.project,
                 user=a.users[name], subject=a.jwt.subject(name), grant=grant)["linked"]
-    a.workspace = call(a, "POST", a.base + "/workspaces", {"name": "work"}, status=201).json()["workspaceId"]
+    created = call(a, "POST", a.base + "/workspaces", {"name": "work"}, status=201).json()
+    assert created["status"] == "ready"
+    a.workspace = created["workspaceId"]
+    # Exercise the readiness gate explicitly after automatic provisioning.
+    call(a, "PUT", f"/v1/workspaces/{a.workspace}/status", {"status": "suspended"}, status=200)
     view = readiness(a)
     assert view["blockedBy"] == ["workspace_not_ready", "node_not_in_project", "result_storage_unavailable"]
     assert view["operatorCommand"] == "provision_project_execution"

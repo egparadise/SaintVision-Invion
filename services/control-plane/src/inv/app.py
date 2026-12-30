@@ -1471,6 +1471,9 @@ def create_configured_app():
             raise ValueError()
         if enabled:
             from .user_upload_maintenance import check_deployment
+            if business is not None:
+                from .stored_models import StoredModels
+                business.state.measure_stored_model = StoredModels(database, object_stores).measure
 
             try:
                 check_deployment(database, identity.tenant_id, remote_object_store)

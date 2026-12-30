@@ -136,8 +136,12 @@ func checkFixedArgs(raw []byte, c node.Config, cpu map[string]string) error {
 			if args[i] != "/var/run/docker.sock" {
 				return badFixed
 			}
+		case "--limits":
+			if i != len(args)-1 || args[i] != "/config/limits.json" {
+				return badFixed
+			}
 		case "--listen":
-			if args[i] == "" {
+			if args[i] == "" || strings.HasPrefix(args[i], "-") {
 				return badFixed
 			}
 		default:
@@ -158,7 +162,7 @@ func checkFixedArgs(raw []byte, c node.Config, cpu map[string]string) error {
 	return nil
 }
 
-func (v *fixedView) process(proc *os.File, c node.Config, cpu map[string]string) (string, string, error) {
+func (v *fixedView) process(proc, config *os.File, c node.Config, cpu map[string]string) (string, string, error) {
 	// proc is a retained kernel directory for a particular task, not a PID to resolve again.
 	base := fmt.Sprintf("/proc/self/fd/%d", proc.Fd())
 	status, err := os.ReadFile(base + "/status")
@@ -174,6 +178,18 @@ func (v *fixedView) process(proc *os.File, c node.Config, cpu map[string]string)
 	raw, err := os.ReadFile(base + "/cmdline")
 	if !uidOK || err != nil || checkFixedArgs(raw, c, cpu) != nil {
 		return "", "", badFixed
+	}
+	if bytes.HasSuffix(raw, []byte("\x00--limits\x00/config/limits.json\x00")) {
+		// The signed argv identifies the path, not the contents loaded at boot.
+		// Retain the descriptor across signing and reject a writable mount.
+		if _, err := v.read(config, "limits.json", fixedFileRule{0, []uint32{0444, 0644}, false, 65536}); err != nil {
+			return "", "", badFixed
+		}
+		var fs syscall.Statfs_t
+		const stReadonly = 1 // Linux ST_RDONLY
+		if syscall.Fstatfs(int(v.handles[len(v.handles)-1].Fd()), &fs) != nil || fs.Flags&stReadonly == 0 {
+			return "", "", badFixed
+		}
 	}
 	// /proc/<task>/exe is the kernel's executable reference, never an input link.
 	exe, err := os.Open(base + "/exe")
@@ -279,7 +295,7 @@ func (v *fixedView) observe(root, proc *os.File, c node.Config, generation int64
 	if err != nil {
 		return o, err
 	}
-	o.process, o.exe, err = v.process(proc, c, cpu)
+	o.process, o.exe, err = v.process(proc, config, c, cpu)
 	return o, err
 }
 

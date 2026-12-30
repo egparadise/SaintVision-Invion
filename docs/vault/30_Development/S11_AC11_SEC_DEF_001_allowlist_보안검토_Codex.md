@@ -84,6 +84,24 @@ SELECT-only, FORCE RLS, exact policy가 모두 일치해야만 임시 dispositio
 - reviewed source와 collector baseline에서 E3·E4·E5 disposition을 삭제한다. 따라서
   2026-11-30 만료 일정도 사라지고 별도 연장 일정은 없다.
 
+## 0082·0083·0087에서 늘어난 함수 네 개 — Claude 확인, 2026-12-31
+
+PostgreSQL 16.9의 새 DB를 0088까지 올린 뒤 카탈로그에서 정의, 소유자, 권한을 직접 읽었다.
+네 함수의 정의 SHA-256은 `tools/definer-policy.json`과 같다. 네 함수 모두 `search_path`는
+`pg_catalog, pg_temp`로 고정돼 있고 PUBLIC 실행 권한이 없다. 소유자 세 역할은 로그인,
+superuser, BYPASSRLS, 상속, 역할 생성, DB 생성이 모두 꺼져 있고 다른 역할과 소속 관계가 없으며
+표를 소유하지 않는다. 0081, 0084, 0088에는 정의자 함수가 없다.
+
+| 함수 | 소유자 | 실행 | 필요한 이유와 확인한 경계 |
+|---|---|---|---|
+| `public.create_linked_project` | `inv_project_link_owner` | `inv_app` | 업무 프로젝트와 커널 프로젝트를 한 거래에서 만든다. `inv_app`은 커널 표에 쓸 수 없다. 세션의 테넌트와 사용자가 인자와 같고 계정 연결이 살아 있어야 하며 INSERT만 한다. 이미 있는 프로젝트의 소유나 승인 권한은 얻을 수 없다. |
+| `public.consume_deployment_approval` | `inv_deployment_guard_owner` | 없음 (트리거) | 배포 행을 넣을 때 서로 다른 두 사람의 승인과 만료를 다시 보고 승인을 한 번만 쓰게 한다. 쓰기는 `inv.deployment_uses` INSERT 하나이고, 나머지 UPDATE 권한은 행 잠금용 열뿐이다. |
+| `public.business_node_state` | `inv_business_fleet_owner` | `inv_app`, `inv_kernel` | 인증된 노드 관측을 업무 화면이 읽는다. 세션의 테넌트가 아니면 거절한다. 읽기만 하고, 전환 원장을 읽지 못하면 준비됨이 아니라 `ledger-unavailable`이다. |
+| `public.link_observed_node` | `inv_business_fleet_owner` | `inv_kernel` | 위 상태가 `ready`인 노드만 업무 목록에 넣는다. 이미 있는 노드는 덮어쓰지 않고 `enrolling` 상태로만 넣는다. `inv_app`은 실행할 수 없다. |
+
+다른 테넌트의 인자와 빈 테넌트 설정은 SQLSTATE 42501로 거절됐고, 위 표에 없는 역할의 실행도
+42501로 거절됐다. 프로젝트와 사람 단위의 권한은 이 함수들이 아니라 호출하는 서비스가 판단한다.
+
 # 생성·pin 절차
 
 1. reviewer-owned source

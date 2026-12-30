@@ -30,6 +30,8 @@ pytestmark = [pytest.mark.postgres,
 BEFORE, HEAD = "0078_renewal_stop_proof", "0079_fixed_function_search_path"
 # Functions that later revisions add; they are created with the fixed path.
 LATER = {
+    "public.model_execution_confirmed(text)",
+    "public.bind_stored_model(uuid, text, text, uuid, uuid, text, bigint)",
     "inv.guard_part_progress()",
     "inv.guard_user_file()",
     "inv.record_business_start(text, text, text, text, jsonb, text)",

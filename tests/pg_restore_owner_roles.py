@@ -8,6 +8,8 @@ from pg_restore_rebind_repair import (  # noqa: F401
     A, OPERATOR, archive, call, dump, finding, fresh, independent, oid, operator_role, restore, run, source, tool)
 
 OWNERS = {
+    "inv_model_lineage_owner": {"model_execution_confirmed(text)"},
+    "inv_stored_measurement_owner": {"bind_stored_model(uuid,text,text,uuid,uuid,text,bigint)"},
     "inv_business_start_owner": {"inv.record_business_start(text,text,text,text,jsonb,text)"},
     "inv_project_link_owner": {"create_linked_project(uuid,text,text,text,text)"},
     "inv_deployment_guard_owner": {"consume_deployment_approval()"},

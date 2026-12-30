@@ -2,7 +2,7 @@
 from alembic import op
 
 revision = "0087_business_node_links"
-down_revision = "0084_user_file_uploads"  # 0085 goes between when it lands. There is no 0086.
+down_revision = "0086_model_execution_lineage"
 branch_labels = depends_on = None
 OWNER = "inv_business_fleet_owner"
 READ = "public.business_node_state(uuid,text,text,boolean)"

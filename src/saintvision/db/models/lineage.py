@@ -235,7 +235,7 @@ class ModelVersion(Base):
         # A released version is one someone can deploy, so it must be verified
         # and pinned before it can be released.
         CheckConstraint(
-            "stage <> 'released' OR (verified_at IS NOT NULL AND retention_pinned_until IS NOT NULL)",
+            "stage <> 'released' OR ((verified_at IS NOT NULL OR stored_measurement_id IS NOT NULL) AND retention_pinned_until IS NOT NULL)",
             name="release_requires_verification_and_pin",
         ),
         # 0054: verified exactly when a measurement is bound. The foreign key to
@@ -258,6 +258,7 @@ class ModelVersion(Base):
     content_sha256: Mapped[Sha256] = mapped_column()
     byte_size: Mapped[int] = mapped_column(BigInteger, default=0)
     uri: Mapped[str] = mapped_column(Text)
+    stored_measurement_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     verified_at: Mapped[Utc | None] = mapped_column(nullable=True)
     #: The signed node measurement that verified it (0054, design #209 v1.1):
     #: set together with ``verified_at`` and never without it.

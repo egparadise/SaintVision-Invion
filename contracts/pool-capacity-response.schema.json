@@ -72,6 +72,13 @@
       "title": "Activemembercount",
       "type": "integer"
     },
+    "excludedNodes": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Excludednodes",
+      "type": "object"
+    },
     "largestSingleNode": {
       "$ref": "#/$defs/PoolResourceAmounts"
     },
