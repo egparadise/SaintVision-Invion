@@ -142,7 +142,7 @@ def check_continuity(outcome, cid):
     matched = receipt["containerId"] == cid
     fields = [f"receipt cid={int(matched)} exit={code}"]
     # The probe calls fmt.Println once and exits normally.
-    for key, expected in (("stdout", b"renewal-continuity-complete"+bytes([10]), b"")):
+    for key, expected in (("stdout", b"renewal-continuity-complete"+bytes([10])), ("stderr", b"")):
         data = outcome[key].encode("utf-8")
         fields.append(f"{key}={int(data==expected)}:{len(data)}:{hashlib.sha256(data).hexdigest()}")
         matched &= data == expected
