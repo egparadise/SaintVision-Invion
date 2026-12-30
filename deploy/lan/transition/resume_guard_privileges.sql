@@ -38,6 +38,8 @@ ALTER FUNCTION sv_transition.verify_resume_vote() OWNER TO sv_transition_registr
 REVOKE ALL ON FUNCTION sv_transition.current_resume_close(uuid,text,uuid),
     sv_transition.lock_close_publication(), sv_transition.bind_resume_request(),
     sv_transition.verify_resume_vote() FROM PUBLIC;
+REVOKE ALL ON FUNCTION sv_transition.resume_device_lock(uuid,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION sv_transition.resume_device_lock(uuid,text) TO sv_transition_registration_reader;
 -- Fail closed if an existing role, PUBLIC grant or ownership would permit any mutation.
 DO $privileges$
 BEGIN
