@@ -220,7 +220,7 @@ def post_heartbeat(
 def sweep_liveness(
     request: Request,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_write_session),
+    session: Session = Depends(get_write_session, scope="function"),
     settings: Settings = Depends(get_settings),
     now: dt.datetime = Depends(get_now),
 ) -> dict:
@@ -262,7 +262,7 @@ def sweep_liveness(
 @router.get("/nodes", response_model=schemas.NodePageResponse)
 def list_nodes(
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
     settings: Settings = Depends(get_settings),
     limit: int | None = Query(default=None, ge=1),
     cursor: str | None = Query(default=None),
@@ -284,7 +284,7 @@ def list_nodes(
 def get_node(
     node_id: str,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session, scope="function"),
 ) -> dict:
     node = node_service.get_node(session, tenant_id=principal.tenant_id, node_id=node_id)
     capabilities = node_service.list_capabilities(
