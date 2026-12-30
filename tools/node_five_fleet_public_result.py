@@ -25,7 +25,15 @@ def export(raw, revision):
               for i, name in enumerate(STAGES)]
     cpu = raw.get("cpuRestart") or {}
     busy = raw.get("cpuBusyRefusal") or {}
-    return (dict(productRevision=revision, status=status, stages=stages),
+    checks = raw.get("retiredCredentialChecks", [])
+    for check in checks:
+        if (set(check) != {"stage", "archivedAt", "slot", "validAtProbe", "priorPinExcluded", "refusal"}
+                or check["stage"] not in STAGES or check["archivedAt"] not in STAGES
+                or check["slot"] not in {f"node{i}" for i in range(1, 6)}
+                or type(check["validAtProbe"]) is not bool or check["priorPinExcluded"] is not True
+                or check["refusal"] not in {"expired", "revoked", "untrusted-ca", "peer-bad-certificate"}):
+            raise ValueError("invalid public refusal evidence")
+    return (dict(productRevision=revision, status=status, stages=stages, retiredCredentialChecks=checks),
             dict(completedStages=completed, executedStages=len(completed)),
             dict(outcome=cpu["outcome"] if cpu.get("outcome") in {"continued","recovered"} else None,
                  oneCompletedResult=cpu.get("completedResults") == 1,

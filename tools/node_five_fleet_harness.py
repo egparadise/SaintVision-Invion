@@ -233,6 +233,39 @@ def validate_stage_document(value: Any, stage: Stage) -> dict[str, dict[str, Any
     return nodes
 
 
+def probe_retired(endpoint, server_pin, current, archived):
+    import http.client
+    import ssl
+    from urllib.parse import urlsplit
+    from inv.node_transport import NodeTLSClient
+
+    # Credential-load errors, server validation errors and network failures
+    # must propagate. Only a peer certificate alert is affirmative evidence.
+    context = NodeTLSClient(ca_file=current / "ca.pem", certificate_file=archived / "cert.pem",
+                            key_file=archived / "key.pem", timeout=5).context
+    target = urlsplit(endpoint)
+    conn = http.client.HTTPSConnection(target.hostname, target.port, context=context, timeout=5)
+    try:
+        conn.connect()
+        require(digest(conn.sock.getpeercert(binary_form=True)) == server_pin, "negative probe server pin differs")
+        conn.request("POST", "/v1/heartbeats", json.dumps({"nonce": uuid4().hex + uuid4().hex}),
+                     headers={"Content-Type": "application/json"})
+        response = conn.getresponse()
+        # Node authenticates the client during TLS; an HTTP error alone is not a client certificate refusal.
+        raise HarnessError(f"retired client completed TLS and received HTTP {response.status}")
+    except ssl.SSLError as error:
+        reasons = {"TLSV1_ALERT_UNKNOWN_CA": "untrusted-ca",
+                   "SSLV3_ALERT_CERTIFICATE_EXPIRED": "expired", "TLSV1_ALERT_CERTIFICATE_EXPIRED": "expired",
+                   "SSLV3_ALERT_CERTIFICATE_REVOKED": "revoked", "TLSV1_ALERT_CERTIFICATE_REVOKED": "revoked",
+                   "SSLV3_ALERT_BAD_CERTIFICATE": "peer-bad-certificate",
+                   "TLSV1_ALERT_BAD_CERTIFICATE": "peer-bad-certificate"}
+        if isinstance(error, ssl.SSLCertVerificationError) or error.reason not in reasons:
+            raise
+        return reasons[error.reason]
+    finally:
+        conn.close()
+
+
 class Harness:
     def __init__(self, args: argparse.Namespace):
         self.args = args
@@ -262,6 +295,7 @@ class Harness:
         self.socket_gids = self.parse_socket_gids(args.socket_gids)
         self.identities: dict[str, Any] = {}
         self.previous_nodes: dict[str, dict[str, Any]] = {}
+        self.refusals = []
         self.retired_controls: list[dict[str, Any]] = []
         self.completed: list[str] = []
         self.attempted = 0
@@ -733,14 +767,39 @@ class Harness:
         return {"path": path, "fingerprint": digest(cert.public_bytes(serialization.Encoding.DER))}
 
     def snapshot_control(self, stage: str, credentials: dict[str, Any]) -> dict[str, Any]:
-        target = self.work / "control-history" / (
-            f"{len(self.retired_controls) + 1:02d}-{stage}-{credentials['fingerprint']}"
-        )
-        target.mkdir(parents=True)
+        """Capture the complete private fixture identity before the external stage can run."""
+        from cryptography import x509
+        from cryptography.hazmat.primitives import serialization
+
+        target = self.work / "control-history" / stage
+        target.mkdir(parents=True, mode=0o700)
+        checksums = {}
         for name in ("ca.pem", "cert.pem", "key.pem"):
-            shutil.copyfile(credentials["path"] / name, target / name)
-        (target / "key.pem").chmod(0o600)
-        return {"path": target, "fingerprint": credentials["fingerprint"], "retiredAtStage": stage}
+            data = (credentials["path"] / name).read_bytes()
+            with os.fdopen(os.open(target / name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o400), "wb") as stream:
+                stream.write(data)
+            checksums[name] = digest(data)
+        cert = x509.load_pem_x509_certificate((target / "cert.pem").read_bytes())
+        pin = digest(cert.public_bytes(serialization.Encoding.DER))
+        require(pin == credentials["fingerprint"], "control changed while being archived")
+        (target / "leaf.sha256").write_text(pin + "\n", encoding="ascii")
+        if os.name == "posix":
+            (target / "leaf.sha256").chmod(0o400)
+            target.chmod(0o500)
+        return dict(path=target, fingerprint=pin, files=checksums, retiredAtStage=stage)
+
+    def checked_retired(self, archive, current):
+        from cryptography import x509
+        from cryptography.hazmat.primitives import serialization
+
+        folder = archive["path"]
+        for name, expected in archive["files"].items():
+            require(digest((folder / name).read_bytes()) == expected, "archived credential file changed")
+        leaf = x509.load_pem_x509_certificate((folder / "cert.pem").read_bytes())
+        pin = digest(leaf.public_bytes(serialization.Encoding.DER))
+        require(pin == archive["fingerprint"] == (folder / "leaf.sha256").read_text("ascii").strip()
+                and pin != current["fingerprint"], "old and current certificate identity differs from snapshot")
+        return leaf
 
     def client(self, path: Path):
         from inv.node_transport import NodeTLSClient
@@ -812,13 +871,11 @@ class Harness:
                 require((reply.get("tenantId"), reply.get("nodeId"), reply.get("recoveryEpoch"), reply.get("nonce"))
                         == (self.tenant, self.node_ids[slot], self.epoch, nonce), f"authenticated heartbeat differs: {slot}")
 
-    def reject_client(self, credentials: dict[str, Any], nodes: dict[str, dict[str, Any]]) -> None:
+    def reject_client(self, credentials, nodes, stage):
         import psycopg
-        from inv.errors import DomainError
         from inv.node_channels import ChannelProof
 
         current = self.control_credentials()
-        require(current["fingerprint"] != credentials["fingerprint"], "retired credential is still current")
         with psycopg.connect(self.dsn) as conn:
             for slot in SLOTS:
                 row = nodes[slot]
@@ -826,26 +883,28 @@ class Harness:
                     continue
                 endpoint = conn.execute("SELECT endpoint FROM inv.node_channels WHERE tenant_id=%s AND node_id=%s",
                                         (self.tenant, self.node_ids[slot])).fetchone()[0]
+                require(endpoint == self.endpoint(slot), "retirement endpoint differs")
                 proof = ChannelProof(self.tenant, self.node_ids[slot], self.epoch, row["channelVersion"], endpoint,
                                      row["certificateSha256"])
                 nonce = uuid4().hex + uuid4().hex
-                accepted = self.client(current["path"]).probe(proof, {"nonce": nonce})
-                require(accepted.get("nonce") == nonce, f"current credential positive control failed: {slot}")
-                nonce = uuid4().hex + uuid4().hex
-                try:
-                    self.client(credentials["path"]).probe(proof, {"nonce": nonce})
-                except DomainError as error:
-                    require(error.code == "NODE-0030", f"unexpected retired-credential failure: {error.code}")
-                    diagnostic = self.heartbeat_diagnostic(credentials["path"], endpoint, nonce)
-                    expected = (
-                        "SSLCertVerificationError", "CERTIFICATE_VERIFY_FAILED", "certificate verify failed",
-                        "certificate has expired", "TLSV1_ALERT_UNKNOWN_CA", "TLSV1_ALERT_CERTIFICATE_UNKNOWN",
-                        "TLSV1_ALERT_CERTIFICATE_EXPIRED", "TLSV1_ALERT_BAD_CERTIFICATE",
-                    )
-                    require(any(marker in diagnostic for marker in expected),
-                            f"retired credential did not produce a TLS or policy refusal: {slot}")
-                    continue
-                raise HarnessError(f"retired control certificate was accepted by {slot}")
+                reply = self.client(current["path"]).probe(proof, {"nonce": nonce})
+                require((reply.get("tenantId"), reply.get("nodeId"), reply.get("recoveryEpoch"), reply.get("nonce"))
+                        == (self.tenant, self.node_ids[slot], self.epoch, nonce), "current credential probe failed")
+                leaf = self.checked_retired(credentials, current)
+                now = datetime.now(timezone.utc)
+                valid = leaf.not_valid_before_utc <= now < leaf.not_valid_after_utc
+                if stage == credentials["retiredAtStage"] and stage != "three-transition":
+                    require(valid, "ordinary renewal requires an unexpired predecessor")
+                policy = read_json(self.work / "nodes" / slot / "config/state/peer-policy.json")
+                pins = policy["clientFingerprints"]
+                require(isinstance(pins, list) and current["fingerprint"] in pins, "current policy pin missing")
+                excluded = credentials["fingerprint"] not in pins
+                require(excluded, "current policy still permits the prior credential")
+                require(now >= leaf.not_valid_before_utc, "prior credential not yet valid")
+                reason = probe_retired(endpoint, proof.certificate_sha256, current["path"], credentials["path"])
+                require(reason != "expired" or not valid, "peer expiry contradicts certificate validity")
+                self.refusals.append(dict(stage=stage, archivedAt=credentials["retiredAtStage"], slot=slot,
+                                          validAtProbe=valid, priorPinExcluded=excluded, refusal=reason))
 
     def run_external(
         self,
@@ -922,7 +981,7 @@ class Harness:
 
     def run_stage(self, stage: Stage) -> None:
         self.attempted += 1
-        before_control = self.control_credentials()
+        before_control = self.snapshot_control(stage.name, self.control_credentials())
         extra = ({"preflightCompleted": True, "cpuStart": self.cpu_start_contract()}
                  if stage.name == "five-rerenew" else None)
         output = self.run_external(stage.name, extra)
@@ -947,16 +1006,16 @@ class Harness:
         self.verify_nodes(nodes, stage.active)
         after_control = self.control_credentials()
         control_changed = before_control["fingerprint"] != after_control["fingerprint"]
-        if stage.name == "three-transition":
-            require(control_changed, "initial transition must retire the old control certificate")
+        if stage.renew:
+            require(control_changed, "renewal did not replace the prior control credential")
         if control_changed:
-            self.retired_controls.append(self.snapshot_control(stage.name, before_control))
+            self.retired_controls.append(before_control)
         if self.retired_controls:
-            self.reject_client(self.retired_controls[-1], nodes)
+            self.reject_client(self.retired_controls[-1], nodes, stage.name)
         if stage.name == "reject-old-certificates":
             require(self.retired_controls, "no retired control certificates were recorded")
             for retired in self.retired_controls:
-                self.reject_client(retired, nodes)
+                self.reject_client(retired, nodes, stage.name)
         self.previous_nodes = nodes
         self.completed.append(stage.name)
 
@@ -1133,7 +1192,7 @@ class Harness:
                  "executedStages": len(self.completed), "attemptedStages": self.attempted,
                  "completedStages": self.completed, "bootstrap": self.bootstrap_result,
                  "cpuBusyRefusal": self.busy_result, "cpuRestart": self.cpu_result,
-                 "failure": failure}
+                 "failure": failure, "retiredCredentialChecks": self.refusals}
         write_json(self.output, value)
         public = self.work / "public-results"
         write_json(public / "stage-summary.json", {

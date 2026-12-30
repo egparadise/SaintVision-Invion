@@ -469,3 +469,70 @@ def test_public_results_exclude_dsn_and_raw_errors(tmp_path: Path) -> None:
     assert secret not in public
     assert "raw failure" not in public
     assert json.loads((tmp_path / "work/public-results/cpu-result.json").read_text())["restart"] is None
+
+def test_stage_snapshot_survives_replacement_and_refuses_swapped_credentials(tmp_path):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+
+    value = make_harness(tmp_path)
+    value.setup_pki()
+    before = value.control_credentials()
+    archived = value.snapshot_control("three-transition", before)
+    old_bytes = (before["path"] / "cert.pem").read_bytes()
+    different = (value.work / "nodes/node1/config/node-cert.pem").read_bytes()
+    (before["path"] / "cert.pem").write_bytes(different)
+    current = value.control_credentials()
+    assert current["fingerprint"] != before["fingerprint"]
+    assert value.checked_retired(archived, current).public_bytes(serialization.Encoding.DER) == (
+        x509.load_pem_x509_certificate(old_bytes).public_bytes(serialization.Encoding.DER))
+    with pytest.raises(harness.HarnessError, match="old and current"):
+        value.checked_retired(archived, before)
+    with pytest.raises(FileExistsError):
+        value.snapshot_control("three-transition", current)
+    saved = archived["path"] / "cert.pem"
+    saved.chmod(0o600)
+    saved.write_bytes(different)
+    with pytest.raises(harness.HarnessError, match="archived credential file changed"):
+        value.checked_retired(archived, current)
+
+
+@pytest.mark.parametrize("failure, accepted", [
+    ("TLSV1_ALERT_UNKNOWN_CA", "untrusted-ca"),
+    ("SSLV3_ALERT_CERTIFICATE_EXPIRED", "expired"),
+    ("SSLV3_ALERT_CERTIFICATE_REVOKED", "revoked"),
+    ("SSLV3_ALERT_BAD_CERTIFICATE", "peer-bad-certificate"),
+    ("CERTIFICATE_VERIFY_FAILED", None),
+    ("UNEXPECTED_EOF_WHILE_READING", None),
+    ("timeout", None), ("reset", None), ("missing", None),
+])
+def test_only_specific_peer_alerts_count_as_retirement(tmp_path, monkeypatch, failure, accepted):
+    import http.client
+    import ssl
+    from inv import node_transport
+
+    current = tmp_path / "current"
+    old = tmp_path / "archive"
+
+    def client(**kwargs):
+        assert kwargs["ca_file"] == current / "ca.pem"
+        assert kwargs["certificate_file"] == old / "cert.pem" and kwargs["key_file"] == old / "key.pem"
+        if failure == "missing":
+            raise FileNotFoundError()
+        return SimpleNamespace(context=object())
+
+    def connect():
+        if failure == "timeout":
+            raise TimeoutError()
+        if failure == "reset":
+            raise ConnectionResetError()
+        error = ssl.SSLError()
+        error.reason = failure
+        raise error
+
+    monkeypatch.setattr(node_transport, "NodeTLSClient", client)
+    monkeypatch.setattr(http.client, "HTTPSConnection", lambda *a, **k: SimpleNamespace(connect=connect, close=lambda: None))
+    if accepted:
+        assert harness.probe_retired("https://localhost", "0"*64, current, old) == accepted
+    else:
+        with pytest.raises(OSError):
+            harness.probe_retired("https://localhost", "0"*64, current, old)
