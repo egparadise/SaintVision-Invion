@@ -376,6 +376,13 @@ func (d *Docker) Inspect(ctx context.Context, name string, r Record) (State, err
 	if err := owned(actual, r); err != nil {
 		return State{}, err
 	}
+	if r.V2 != nil {
+		var signed contracts.NodeStartPermitV2
+		raw, err := base64.StdEncoding.DecodeString(r.V2.Permit.Payload)
+		if err != nil || json.Unmarshal(raw, &signed) != nil || signed.Launch.ImageDigest != actual.Image {
+			return State{}, ErrEngineUnavailable
+		}
+	}
 	return State{ID: actual.ID, Running: actual.State.Running, Restarting: actual.State.Restarting, PID: actual.State.Pid, ExitCode: actual.State.ExitCode, StartedAt: actual.State.StartedAt, Status: actual.State.Status}, nil
 }
 func (d *Docker) Stop(ctx context.Context, id string) error {

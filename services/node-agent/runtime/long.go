@@ -29,6 +29,7 @@ type longSettings struct {
 	contracts.NodeExecutionLimitsV2
 	Protocols         []int64
 	RenewalPublicKeys []keyEntry
+	AdoptOnlyImages   []string
 }
 type longRuntime struct {
 	mu       sync.Mutex
@@ -102,50 +103,10 @@ func (r *Runner) EnableLong(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	l := &longRuntime{ctx: ctx, keys: make(map[string]keyEntry), entries: make(map[contracts.CommandId]*execution), stops: make(chan struct{}, 8)}
-	l.docker, _ = r.engine.(*Docker)
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if l.docker == nil || wire.StrictJSON(raw) != nil || decoder.Decode(&l.settings) != nil || !reflect.DeepEqual(l.settings.Protocols, []int64{1, 2}) {
-		return errors.New("invalid operator settings")
+	if err = r.loadSettings(ctx, raw, false); err != nil {
+		return err
 	}
-	s := l.settings
-	limits, _ := json.Marshal(s.NodeExecutionLimitsV2)
-	if wire.Validate("NodeExecutionLimitsV2", limits) != nil || s.MaxCpuMillisPerExecution > s.TotalCpuMillis || s.MaxMemoryBytesPerExecution > s.TotalMemoryBytes {
-		return errors.New("invalid execution limits")
-	}
-	var host struct{ NCPU, MemTotal int64 }
-	if l.docker.request(ctx, "GET", "/info", nil, &host) != nil || s.TotalCpuMillis > host.NCPU*1000 || s.TotalMemoryBytes > host.MemTotal {
-		return errors.New("limits exceed engine capacity")
-	}
-	for _, k := range s.RenewalPublicKeys {
-		if len(k.PublicKey) != 32 || bytes.Equal(k.PublicKey, r.config.PublicKey) {
-			return errors.New("invalid renewal key")
-		}
-		der, _ := x509.MarshalPKIXPublicKey(ed25519.PublicKey(k.PublicKey))
-		sum := sha256.Sum256(der)
-		id := hex.EncodeToString(sum[:8])
-		revocation := filepath.Join(r.journal.root, id+".revoked")
-		if k.State == "revoked" {
-			if err = r.journal.createAtomic(revocation, id); err != nil {
-				return err
-			}
-			continue
-		}
-		if _, err = os.Lstat(revocation); !os.IsNotExist(err) || l.keys[id].State != "" || (k.State != "active" && k.State != "retiring") {
-			return errors.New("invalid renewal trust")
-		}
-		l.keys[id] = k
-	}
-	if len(l.keys) > 2 {
-		return errors.New("too many renewal keys")
-	}
-	for id := range l.keys {
-		if _, err = os.Lstat(filepath.Join(r.journal.root, id+".revoked")); !os.IsNotExist(err) {
-			return errors.New("revoked renewal key")
-		}
-	}
-	r.long = l
+	l := r.long
 	for _, f := range files {
 		if filepath.Ext(f.Name()) != ".intent" {
 			continue
@@ -160,8 +121,8 @@ func (r *Runner) EnableLong(ctx context.Context, path string) error {
 			}
 			continue
 		}
-		start, p, err := r.checkLong(record.V2.Permit, receipt != nil)
-		if err != nil || record.Hash != p.Hash || !reflect.DeepEqual(record.Claim, start.Claim) || !reflect.DeepEqual(record.Allocations, start.Allocations) || record.Name != containerName(start.Claim) {
+		start, err := r.checkExisting(record, receipt != nil)
+		if err != nil {
 			return errors.New("invalid v2 intent")
 		}
 		e := newExecution(*record, start)
@@ -303,5 +264,68 @@ func (e *execution) cancel(r *Runner, cause string) error {
 		e.cause = cause
 	}
 	e.status.State = "stopping"
+	return nil
+}
+
+func (r *Runner) loadSettings(ctx context.Context, raw []byte, preview bool) error {
+	var err error
+	l := &longRuntime{ctx: ctx, keys: make(map[string]keyEntry), entries: make(map[contracts.CommandId]*execution), stops: make(chan struct{}, 8)}
+	l.docker, _ = r.engine.(*Docker)
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if l.docker == nil || wire.StrictJSON(raw) != nil || decoder.Decode(&l.settings) != nil || !reflect.DeepEqual(l.settings.Protocols, []int64{1, 2}) {
+		return errors.New("invalid operator settings")
+	}
+	s := l.settings
+	limits, _ := json.Marshal(s.NodeExecutionLimitsV2)
+	if wire.Validate("NodeExecutionLimitsV2", limits) != nil || s.MaxCpuMillisPerExecution > s.TotalCpuMillis || s.MaxMemoryBytesPerExecution > s.TotalMemoryBytes {
+		return errors.New("invalid execution limits")
+	}
+	var host struct{ NCPU, MemTotal int64 }
+	if l.docker.request(ctx, "GET", "/info", nil, &host) != nil || s.TotalCpuMillis > host.NCPU*1000 || s.TotalMemoryBytes > host.MemTotal {
+		return errors.New("limits exceed engine capacity")
+	}
+	seen := map[string]bool{}
+	for _, k := range s.RenewalPublicKeys {
+		if len(k.PublicKey) != 32 || bytes.Equal(k.PublicKey, r.config.PublicKey) {
+			return errors.New("invalid renewal key")
+		}
+		der, _ := x509.MarshalPKIXPublicKey(ed25519.PublicKey(k.PublicKey))
+		sum := sha256.Sum256(der)
+		id := hex.EncodeToString(sum[:8])
+		revocation := filepath.Join(r.journal.root, id+".revoked")
+		if seen[id] {
+			return errors.New("duplicate key")
+		}
+		seen[id] = true
+		if k.State == "revoked" {
+			if preview {
+				continue
+			}
+			if err = r.journal.createAtomic(revocation, id); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err = os.Lstat(revocation); !os.IsNotExist(err) || l.keys[id].State != "" || (k.State != "active" && k.State != "retiring") {
+			return errors.New("invalid renewal trust")
+		}
+		l.keys[id] = k
+	}
+	if len(l.keys) > 2 {
+		return errors.New("too many renewal keys")
+	}
+	for id := range l.keys {
+		if _, err = os.Lstat(filepath.Join(r.journal.root, id+".revoked")); !os.IsNotExist(err) {
+			return errors.New("revoked renewal key")
+		}
+	}
+
+	for _, image := range l.settings.AdoptOnlyImages {
+		if len(image) != 71 || image[:7] != "sha256:" || !hexID.MatchString(image[7:]) || image == r.config.Image {
+			return errors.New("invalid adoption image")
+		}
+	}
+	r.long = l
 	return nil
 }

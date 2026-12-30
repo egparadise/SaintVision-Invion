@@ -146,8 +146,56 @@ def image_id(manifest, image):
     return identifier
 
 
+def adoption(container, directory, initial=False, after=False):
+    """The LAN image is observation-only. Never mount the engine socket in it."""
+    manifest = json.loads(Path("manifest.json").read_text())
+    inspected = json.loads(subprocess.check_output(["docker", "inspect", container], timeout=10))[0]
+    if not after:
+        repair_target(manifest, inspected)
+    args = inspected["Config"]["Cmd"]
+    if inspected["Config"]["Entrypoint"] != ["/inv-node"] or args[0] != "--serve":
+        raise ValueError("Unexpected node entrypoint")
+    expected = {"--node": manifest["nodeId"], "--tenant": manifest["tenantId"],
+                "--epoch": manifest["epoch"], "--state": "/state/journal",
+                "--profile": "lan-observe-v1", "--image": manifest["agentImage"],
+                "--executable": "/inv-node", "--public-key": "/state/signer.pub"}
+    if len(args) % 2 != 1 or len(set(args[1::2])) != len(args[1::2]):
+        raise ValueError("Ambiguous node arguments")
+    flags = dict(zip(args[1::2], args[2::2]))
+    if set(flags) - set(expected) - {"--tls-cert", "--tls-key", "--client-ca", "--peer-policy",
+                                     "--listen", "--storage-policy"} or any(flags.get(k)!=v for k,v in expected.items()):
+        raise ValueError("Incompatible node execution settings")
+    if after:
+        cmd = ["docker","exec",container,"/inv-node","--adoption-check"]
+    else:
+        signer = Path(directory).absolute()/"signer.pub"
+        if not stat.S_ISREG(signer.lstat().st_mode):
+            raise ValueError("Missing public key")
+        expected["--public-key"] = "/candidate.pub"
+        cmd = ["docker","run","--rm","--read-only","--network=none","--cap-drop=ALL",
+               "--security-opt=no-new-privileges","--mount",f"type=volume,source={container}-state,target=/state,readonly",
+               "--mount",f"type=bind,source={signer},target=/candidate.pub,readonly",
+               inspected["Image"],"--adoption-check"]
+        if initial:
+            cmd.append("--initial-journal")
+    for k,v in expected.items():
+        cmd.extend((k,v))
+    check = subprocess.run(cmd,capture_output=True,timeout=30)
+    if check.stdout:
+        print(check.stdout.decode(),file=sys.stderr)
+    check.check_returncode()
+    result = json.loads(check.stdout)
+    hashes = [result[k] for k in ("BinarySHA256","ConfigSHA256","LimitsSHA256")]
+    if result.get("Ready") is not True or not all(re.fullmatch("[a-f0-9]{64}", h) for h in hashes):
+        raise ValueError("Adoption check incomplete")
+    print(inspected["Id"],inspected["Image"],*hashes)
+
+
 if __name__ == '__main__':
     try:
+        if sys.argv[1]=='adoption-check':
+            adoption(sys.argv[2],sys.argv[3],initial=sys.argv[4]=="initial",after=sys.argv[4]=="after")
+            raise SystemExit(0)
         if sys.argv[1]=='install-files':
             install_files(sys.argv[2], sys.argv[3])
             raise SystemExit(0)

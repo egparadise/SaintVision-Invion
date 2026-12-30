@@ -29,6 +29,9 @@ func run() error {
 	var state, socket, key, permit string
 	var recoverOnly, serve bool
 	var listen, tlsCert, tlsKey, clientCA, peerPolicy string
+	var adoption, fresh bool
+	flag.BoolVar(&adoption, "adoption-check", false, "read-only execution compatibility check")
+	flag.BoolVar(&fresh, "initial-journal", false, "allow an absent journal only for new observation-only deployment")
 	var limits string
 	flag.StringVar(&limits, "limits", "", "operator v2 execution limits")
 	var objectRoot string
@@ -65,6 +68,12 @@ func run() error {
 	flag.StringVar(&transition, "verify-transition", "", "verify and consume a staged operator approval")
 	flag.StringVar(&role, "transition-role", "", "installed deployment role")
 	flag.Parse()
+	if fresh && !adoption {
+		return fmt.Errorf("initial journal only allowed in adoption check")
+	}
+	if adoption && (serve || permit != "" || recoverOnly || transition != "" || receipt != "" || observePeerFloor || flag.NArg() != 0) {
+		return fmt.Errorf("exclusive adoption check required")
+	}
 	fixedRequested := false
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == "fixed-layout-generation" {
@@ -121,6 +130,13 @@ func run() error {
 		return fmt.Errorf("NODE-0005: pinned public key unavailable")
 	}
 	config.PublicKey = ed25519.PublicKey(public)
+	if adoption {
+		report, checkErr := node.CheckAdoption(config, state, socket, limits, fresh)
+		if err := json.NewEncoder(os.Stdout).Encode(report); err != nil {
+			return err
+		}
+		return checkErr
+	}
 	journal, err := node.OpenJournal(state, config)
 	if err != nil {
 		return err

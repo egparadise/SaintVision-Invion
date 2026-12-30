@@ -132,6 +132,8 @@ def test_real_adoption(live, signal):
     wait_until(confirmed)
     before = identity(a)
     assert before[2] == 0
+    if signal == "SIGKILL":
+        verify_candidate(a)
     if offline:
         command("sudo", "systemctl", "stop", a.unit)
         wait_until(lambda: not container(a)["State"]["Running"], 60)
@@ -256,3 +258,42 @@ def test_create_interruption(engine_barrier, live, boundary):
     assert container(a) is None and active(a) == 0
     assert session(a)["stop_cause"] == "not_started"
     assert count(a, "node_stop_receipts") == 1
+
+
+def verify_candidate(a):
+    import hashlib
+    import copy
+    limits = a.path / "limits.json"
+    root = a.path / "state"
+
+    def snapshot():
+        return {p.name: (p.stat().st_ino, p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).digest())
+                for p in root.iterdir() if p.is_file()}
+
+    def preview(args, path, accepted):
+        result = subprocess.run([*args, "--limits", path, "--adoption-check"],
+                                timeout=5, capture_output=True)
+        data = json.loads(result.stdout)
+        assert (result.returncode == 0) == data["Ready"] == accepted
+        assert data["LimitsSHA256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+        assert data["BinarySHA256"] == hashlib.sha256(a.path.joinpath(a.binary).read_bytes()).hexdigest()
+        return data
+
+    initial = snapshot()
+    assert preview(a.args, limits, True)["Items"][0]["Decision"] == "adopt"
+    different = list(a.args)
+    different[different.index("--image")+1] = "sha256:" + "1"*64
+    assert preview(different, limits, False)["Items"][0]["Reason"] == "image_not_allowed"
+    for mode in ["retiring", "revoked", "unsupported", "only"]:
+        candidate = copy.deepcopy(json.loads(limits.read_text()))
+        if mode == "unsupported":
+            candidate["protocols"] = [1, 3]
+        elif mode == "only":
+            candidate["adoptOnlyImages"] = [a.args[a.args.index("--image")+1]]
+        else:
+            candidate["renewalPublicKeys"][0]["state"] = mode
+        path = a.path / mode
+        path.write_text(json.dumps(candidate))
+        command("sudo", "chown", "root:root", path)
+        preview(different if mode == "only" else a.args, path, mode in ("retiring", "only"))
+    assert initial == snapshot()
