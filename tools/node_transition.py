@@ -1,0 +1,210 @@
+﻿"""Operator-only, explicitly authorized successor to same-CA leaf recovery.
+
+Install the ledger and registration guard separately. The trust directory, state
+and input bundle must be protected from other writers throughout execution.
+"""
+import argparse
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+import secrets
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+
+import psycopg
+from psycopg.types.json import Jsonb
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+from cryptography.x509.oid import ExtendedKeyUsageOID
+
+import lan_pilot as pilot
+from node_transition_approval import TRUST, digest, read_approval, require
+from node_transition_ledger import operation, reserve
+from inv.node_channels import ChannelProof
+from node_transition_material import check_material, _leaf
+from datetime import datetime, timezone
+
+
+def secure(path):
+    require(os.name == "posix" and path.is_absolute(), "installed Linux operator files required")
+    for parent in (path,*path.parents):
+        info = parent.lstat()
+        require(info.st_uid == 0 and not stat.S_ISLNK(info.st_mode) and not info.st_mode & 0o022,
+                "operator files require a root-owned protected path")
+    return path
+
+
+def inventory(state_dir, state):
+    files = {"ca":state_dir/"ca.pem","cp":state_dir/"control-cert.pem",
+             "journal":pilot._batch_journal_path(state_dir)}
+    for node in pilot.active_configured_nodes(state):
+        identity = node["nodeId"]
+        files[identity+"-leaf"] = pilot.node_certificate_path(state_dir,state,node)
+        files[identity+"-policy"] = pilot.node_policy_path(state_dir,state,node)
+    return files
+
+
+def snapshot(files):
+    return {key:base64.b64encode(path.read_bytes()).decode() if path.exists() else None
+            for key,path in files.items()}
+
+
+def verify_baseline(conn, doc, state, files, bundles):
+    now = datetime.now(timezone.utc)
+    require(state.get("caMode")=="external-intermediate" and state["caBundleSHA256"]==doc["oldChain"],
+            "CA state differs")
+    require(pilot.fingerprint(x509.load_pem_x509_certificate(files["cp"].read_bytes()))==doc["oldControl"],
+            "control preimage differs")
+    require({n["nodeId"] for n in pilot.active_configured_nodes(state)}==set(bundles), "active nodes differ")
+    for row in doc["nodes"].values():
+        identity = row["id"]
+        node = pilot.node_by_id(state,identity)
+        _, proposal, _ = bundles[identity]
+        require(proposal["nodeIP"]==node["nodeIP"],"node origin differs")
+        current = pilot._channel_row(conn,state,node,lock=True)
+        require((current[0],current[1],current[3],current[4]) ==
+                (row["version"],row["before"],True,f'https://{node["nodeIP"]}:{node["nodePort"]}')
+                and current[2] <= now, "live channel differs")
+        cert = x509.load_pem_x509_certificate(files[identity+"-leaf"].read_bytes())
+        policy = json.loads(files[identity+"-policy"].read_bytes())
+        require(pilot.fingerprint(cert)==row["before"] and policy["version"]==row["floor"]
+                and (policy["tenantId"],policy["nodeId"],policy["recoveryEpoch"]) ==
+                    (doc["tenant"],identity,doc["epoch"]), "local preimage differs")
+
+
+def enroll_reserved(conn, args, doc, issuer, state):
+    row = doc["enrollments"][args.slot]
+    csr = args.csr.read_bytes()
+    require(digest(csr)==row["csr"],"unapproved enrollment CSR")
+    key = pilot.csr_public_key(csr,row["id"])
+    endpoint = urlsplit(row["endpoint"])
+    cert = _leaf(args.leaf.read_bytes(),intermediate=issuer,
+                 uri=pilot.node_uri(pilot.NodePrincipal(doc["tenant"],row["id"]),doc["epoch"]),
+                 usage=ExtendedKeyUsageOID.SERVER_AUTH,address=endpoint.hostname,now=datetime.now(timezone.utc))
+    require(pilot.fingerprint(cert)==row["leaf"] and key.public_bytes_raw()==cert.public_key().public_bytes_raw(),
+            "initial leaf or key differs")
+    require((cert.not_valid_after_utc-cert.not_valid_before_utc).total_seconds()<=518400
+            and cert.not_valid_after_utc<=issuer.not_valid_after_utc, "initial leaf exceeds authority")
+    conn.execute("SELECT set_config('sv.transition_operation',%s,true)",(doc["operation"],))
+    existing = conn.execute("SELECT version,certificate_sha256,recovery_epoch,enabled,endpoint FROM inv.node_channels "
+                            "WHERE tenant_id=%s AND node_id=%s FOR UPDATE",(doc["tenant"],row["id"])).fetchone()
+    if existing:
+        require((existing[0],existing[1],str(existing[2]),existing[3],existing[4]) ==
+                (1,row["leaf"],doc["epoch"],True,row["endpoint"]),"initial channel already differs")
+    else:
+        pilot.register_offline_pilot_node(conn,{"tenantId":doc["tenant"],"epoch":doc["epoch"],"nodeId":row["id"]})
+        pilot.provision_channel(conn,pilot.NodePrincipal(doc["tenant"],row["id"]),epoch=doc["epoch"],
+                                endpoint=row["endpoint"],certificate_der=cert.public_bytes(serialization.Encoding.DER),
+                                expected_version=0)
+    data = cert.public_bytes(serialization.Encoding.PEM) + issuer.public_bytes(serialization.Encoding.PEM)
+    if args.output.exists():
+        require(args.output.read_bytes()==data,"initial delivery differs")
+    else:
+        pilot.atomic_write(args.output,data)
+
+
+def execute(args):
+    public = secure(TRUST/"operator.pub")
+    pin = secure(TRUST/"operator.spki-sha256").read_text("ascii").strip()
+    login_ca = secure(TRUST/"login-ca.pem").read_bytes()
+    raw = secure(args.approval).read_bytes()
+    signature = secure(args.signature).read_bytes()
+    doc = read_approval(raw,signature,trust=public.parent)
+    for role, expected in doc["executables"].items():
+        executable = secure(TRUST/"executables"/role)
+        with executable.open("rb") as image:
+            code = hashlib.sha256()
+            for chunk in iter(lambda:image.read(1<<20),b""):
+                code.update(chunk)
+        require(code.hexdigest()==expected,"installed executable differs")
+    state = pilot.load(args.state)
+    require((state["tenantId"],state["epoch"])==(doc["tenant"],doc["epoch"]), "scope differs")
+    bundle = args.bundle.resolve()
+    for item in [bundle,*bundle.rglob("*")]:
+        secure(item)
+    batch_raw,batch,bundles = pilot._batch_material(bundle)
+    files = inventory(args.state,state)
+    with psycopg.connect(state["adminDSN"],autocommit=True) as conn:
+        with operation(conn,doc,raw,resume=args.action!="begin") as phase:
+            conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(doc["tenant"],))
+            require(conn.execute("SELECT count(*) FROM pg_trigger WHERE tgrelid='inv.nodes'::regclass "
+                                 "AND tgname='transition_guard_registration' AND tgenabled IN ('O','A')").fetchone()[0]==1,
+                    "reservation guard unavailable")
+            if args.action=="begin":
+                previous = snapshot(files)
+            else:
+                previous = conn.execute("SELECT public_files FROM sv_transition.preimages WHERE operation=%s",
+                                        (doc["operation"],)).fetchone()[0]
+            issuer = check_material(doc,batch_raw,batch,bundles,base64.b64decode(previous["ca"]),
+                                    (args.state/"signer.pub").read_bytes(),pin,login_ca)
+            if args.action=="begin":
+                verify_baseline(conn,doc,state,files,bundles)
+                reserve(conn,doc)
+                conn.execute("INSERT INTO sv_transition.preimages VALUES(%s,%s)",(doc["operation"],Jsonb(previous)))
+                return
+            shared = dict(state=args.state,bundle=bundle)
+            if args.action=="prepare":
+                require(phase=="prepared","preparation phase closed")
+                with pilot.exclusive_file(args.state/"leaf-rotation.lock"):
+                    journal = pilot._load_batch_journal(args.state)
+                    if journal and journal["batchDigest"]==doc["batch"]:
+                        pilot._assert_batch_journal(journal,manifest_raw=batch_raw,manifest=batch,bundle=bundle)
+                        return
+                    require(snapshot(files)==previous, "old files shifted since claim")
+                    verify_baseline(conn,doc,state,files,bundles)
+                    pilot._write_batch_journal(args.state,manifest_raw=batch_raw,manifest=batch,bundle=bundle,
+                                               phase="prepared",staged=[])
+                return
+            if args.action=="stage":
+                require(phase in ("prepared","staged") and args.node_receipt, "stage requires a node receipt")
+                pilot.stage_leaf_rotation_batch(SimpleNamespace(**shared,node_receipt=args.node_receipt))
+                if pilot._load_batch_journal(args.state)["phase"]=="staged":
+                    phase="staged"
+            elif args.action=="commit":
+                require(phase in ("staged","switched") and args.output, "all nodes must stage first")
+                require(digest(files["ca"].read_bytes()) in (doc["oldChain"],doc["newChain"]), "CA changed")
+                pilot.commit_leaf_rotation_batch(SimpleNamespace(**shared,output=args.output))
+                pilot.atomic_write(files["ca"],next(iter(bundles.values()))[2]["ca.pem"])
+                state["caBundleSHA256"]=doc["newChain"]
+                pilot.save(args.state,state)
+                phase="switched"
+            elif args.action=="enroll":
+                require(phase=="switched" and args.slot and args.csr and args.leaf and args.output,
+                        "initial enrollment requires switched trust, CSR, leaf and delivery path")
+                enroll_reserved(conn,args,doc,issuer,state)
+            elif args.action=="complete":
+                require(phase=="switched" and digest(files["ca"].read_bytes())==doc["newChain"],"trust switch incomplete")
+                expected = {r["id"]:(r["nextVersion"],r["after"]) for r in doc["nodes"].values()}
+                expected.update({r["id"]:(1,r["leaf"]) for r in doc["enrollments"].values()})
+                client = pilot.NodeTLSClient(**pilot.tls(args.state))
+                for node_id,(version,pin) in expected.items():
+                    result = conn.execute("SELECT endpoint,version,certificate_sha256,recovery_epoch,enabled "
+                                          "FROM inv.node_channels WHERE tenant_id=%s AND node_id=%s FOR SHARE",
+                                          (doc["tenant"],node_id)).fetchone()
+                    require(result and (result[1],result[2],str(result[3]),result[4])==
+                            (version,pin,doc["epoch"],True),"channel postimage differs")
+                    channel = ChannelProof(doc["tenant"],node_id,doc["epoch"],version,result[0],pin)
+                    nonce = secrets.token_hex(32)
+                    reply = client.probe(channel,{"nonce":nonce})
+                    require((reply["tenantId"],reply["nodeId"],reply["recoveryEpoch"],reply["nonce"])==
+                            (doc["tenant"],node_id,doc["epoch"],nonce),"live TLS peer differs")
+                phase="complete"
+            conn.execute("UPDATE sv_transition.operations SET phase=%s WHERE operation=%s",(phase,doc["operation"]))
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action",choices=["begin","prepare","stage","commit","enroll","complete"])
+    for name in ("state","bundle","approval","signature"):
+        parser.add_argument("--"+name,type=Path,required=True)
+    for name in ("node-receipt","csr","leaf","output"):
+        parser.add_argument("--"+name,type=Path)
+    parser.add_argument("--slot",choices=["node1","node5"])
+    execute(parser.parse_args())
+
+
+if __name__=="__main__":
+    main()

@@ -910,15 +910,19 @@ def tls(path):
     )
 
 
+def register_offline_pilot_node(conn, state):
+    conn.execute(
+        "INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch) VALUES(%s,%s,'offline',%s) ON CONFLICT DO NOTHING",
+        (state["tenantId"], state["nodeId"], state["epoch"]),
+    )
+
+
 def provision_observation_node(conn, state):
     conn.execute(
         "INSERT INTO inv.tenants VALUES(%s,%s) ON CONFLICT DO NOTHING",
         (state["tenantId"], "two-PC connection pilot"),
     )
-    conn.execute(
-        "INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch) VALUES(%s,%s,'offline',%s) ON CONFLICT DO NOTHING",
-        (state["tenantId"], state["nodeId"], state["epoch"]),
-    )
+    register_offline_pilot_node(conn,state)
     # The tenant insert trigger creates a row with false. Pin the gate before
     # committing the new pilot; never leave its execution authority implicit.
     conn.execute(

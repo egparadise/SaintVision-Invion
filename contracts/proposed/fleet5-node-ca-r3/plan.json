@@ -1,0 +1,60 @@
+{
+  "version": "3.1.0",
+  "docId": "FLEET5-NODE-CA-R3",
+  "state": "HOLD",
+  "activation": "NOT_AUTHORIZED",
+  "review": "PENDING_CLAUDE",
+  "tenant": "00000000-0000-4000-8000-000000000001",
+  "epoch": "00000000-0000-4000-8000-000000000002",
+  "rotation": [
+    {
+      "pc": 2,
+      "ip": "192.0.2.2",
+      "id": "nod_22222222222222222222222222",
+      "version": 1,
+      "pin": "1d62d72e68ec790e305cb9b3c69354eae4216e8b3b9bf5cfc33eaf52addd4e05"
+    },
+    {
+      "pc": 3,
+      "ip": "192.0.2.3",
+      "id": "nod_33333333333333333333333333",
+      "version": 1,
+      "pin": "db4cddd941d9cd46fe5fd7e8925eba543b87823cad8d6b984cdcc1e55be79082"
+    },
+    {
+      "pc": 4,
+      "ip": "192.0.2.4",
+      "id": "nod_44444444444444444444444444",
+      "version": 1,
+      "pin": "48303213846e8e8ef4ca832b10baf584cf54ace1e73f8687b8da15f10b0e1a0c"
+    }
+  ],
+  "enrollment": [
+    {
+      "pc": 1,
+      "ip": "192.0.2.1",
+      "id": null
+    },
+    {
+      "pc": 5,
+      "ip": "192.0.2.5",
+      "id": null
+    }
+  ],
+  "unmappedRow": "nod_99999999999999999999999999",
+  "caDays": 365,
+  "caWarningDays": 45,
+  "successorLeadDays": 30,
+  "leafMaxSeconds": 518400,
+  "renewLeafBeforeHours": 72,
+  "policyHours": 48,
+  "renewPolicyBeforeHours": 24,
+  "custodyOptions": [
+    "offline-encrypted-usb",
+    "offline-encrypted-vault"
+  ],
+  "newAuthorityPin": null,
+  "approvalRef": null,
+  "servingAdapterEvidence": null,
+  "previousControl": "77bb960930d9f9c83c3c714b448998b1b730e8f530429c51ed37fc6b2e8a3561"
+}

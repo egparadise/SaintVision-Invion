@@ -1,0 +1,166 @@
+﻿"""Real product CAS, recovery journal and registration guard in a disposable CI database."""
+from datetime import datetime,timedelta,timezone
+import json
+import os
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/"tools"))
+sys.path.insert(0,str(ROOT/"contracts/proposed/fleet5-node-ca-r3"))
+
+
+@pytest.mark.skipif(not os.getenv("TRANSITION_FIXTURE_DSN"),reason="dedicated synthetic PostgreSQL required")
+def test_serving_transition(tmp_path,monkeypatch):
+    import psycopg
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.x509.oid import NameOID
+    from node_transition_approval import DOMAIN,PURPOSE,digest
+    from node_transition_material import spki
+    import node_transition as adapter
+    from node_transition import pilot
+    from rehearse import authority
+
+    dsn=os.environ["TRANSITION_FIXTURE_DSN"]
+    state_path=tmp_path/"pilot"
+    bundle=tmp_path/"batch"
+    trust=tmp_path/"installed"
+    state_path.mkdir()
+    (trust/"executables").mkdir(parents=True)
+    rawjson=pilot._canonical_json
+    utc=pilot._utc_z
+    now=datetime.now(timezone.utc).replace(microsecond=0)
+    epoch,tenant,op=map(str,(uuid4(),uuid4(),uuid4()))
+    def identity(i): return "nod_"+str(i)*26
+    def address(i): return f"192.0.2.{i}"
+    nodes=[dict(nodeId=identity(i),nodeIP=address(i),nodePort=8443) for i in (2,3,4)]
+    old=authority("old",20,expired=True)
+    root=authority("next-root",320)
+    issuer=authority("next-issuer",300,signer=root)
+    chain=pilot.pem(issuer[1])+pilot.pem(root[1])
+    old_chain=pilot.pem(old[1])
+    (state_path/"ca.pem").write_bytes(old_chain)
+    state=dict(tenantId=tenant,epoch=epoch,adminDSN=dsn,nodes=nodes,
+               caMode="external-intermediate",caBundleSHA256=digest(old_chain))
+    pilot.save(state_path,state)
+    new_key=Ed25519PrivateKey.generate
+    cpkey=new_key()
+    prefix=f"spiffe://saintvision.ai/tenant/{tenant}/"
+    def leaf(ca,key,role,ip=None,when=now):
+        return pilot.issue(*ca,key.public_key(),prefix+role+"/epoch/"+epoch,address=ip,now=when)
+    oldtime=old[1].not_valid_before_utc+timedelta(hours=1)
+    oldcp=leaf(old,cpkey,"control-plane",when=oldtime)
+    newcp=leaf(issuer,cpkey,"control-plane")
+    (state_path/"control-key.pem").write_bytes(pilot.private_pem(cpkey))
+    (state_path/"control-cert.pem").write_bytes(pilot.pem(oldcp))
+    signer=new_key().public_key()
+    (state_path/"signer.pub").write_bytes(signer.public_bytes_raw())
+    operator=new_key()
+    (trust/"operator.pub").write_bytes(operator.public_key().public_bytes(serialization.Encoding.PEM,
+                                                                           serialization.PublicFormat.SubjectPublicKeyInfo))
+    (trust/"operator.spki-sha256").write_text(spki(operator.public_key()))
+    (trust/"login-ca.pem").write_bytes(pilot.pem(authority("other-role",90)[1]))
+    roles=["cp"]+["node"+str(i) for i in range(1,6)]
+    for role in roles: (trust/"executables"/role).write_text("fixture image "+role)
+    doc=dict(purpose=PURPOSE,operation=op,tenant=tenant,epoch=epoch,expires=utc(now+timedelta(hours=1)),
+             oldChain=digest(old_chain),newChain=digest(chain),oldControl=pilot.fingerprint(oldcp),
+             newControl=pilot.fingerprint(newcp),policySigner=spki(signer),nodes={},enrollments={},
+             executables={r:digest((trust/"executables"/r).read_bytes()) for r in roles})
+    rotation=uuid4().hex
+    common=dict(tenantId=tenant,recoveryEpoch=epoch,createdAt=utc(now),overlapExpiresAt=utc(now+timedelta(hours=2)),
+                certificateNotAfter=utc(newcp.not_valid_after_utc),currentControlCertificateSHA256=doc["oldControl"],
+                nextControlCertificateSHA256=doc["newControl"],caBundleSHA256=digest(chain))
+    batch=dict(common,schemaVersion=pilot.BATCH_ROTATION_SCHEMA,batchId=rotation,nodes=[])
+    receipts={}
+    enrollments={}
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        for migration in sorted((ROOT/"services/control-plane/src/inv/migrations").glob("*.sql"))[:5]:
+            conn.execute(migration.read_text(encoding="utf-8-sig"))
+        conn.execute((ROOT/"deploy/lan/transition/registration_guard.sql").read_text(encoding="utf-8-sig"))
+        conn.execute("INSERT INTO inv.tenants VALUES(%s,'fixture')",(tenant,))
+        conn.execute("INSERT INTO inv.control_epoch(epoch) VALUES(%s)",(epoch,))
+        for i in range(1,6):
+            key=new_key()
+            nid=identity(i)
+            role="node"+str(i)
+            newleaf=leaf(issuer,key,"node/"+nid,address(i))
+            after=pilot.fingerprint(newleaf)
+            if i in (1,5):
+                csr=(x509.CertificateSigningRequestBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,nid)]))
+                     .sign(key,None).public_bytes(serialization.Encoding.PEM))
+                csrfile=tmp_path/(role+".csr")
+                csrfile.write_bytes(csr)
+                leaffile=tmp_path/(role+".pem")
+                leaffile.write_bytes(pilot.pem(newleaf))
+                enrollments[role]=dict(slot=role,csr=csrfile,leaf=leaffile,output=tmp_path/(role+".delivery"))
+                doc["enrollments"][role]=dict(id=nid,csr=digest(csr),leaf=after,endpoint=f"https://{address(i)}:8443")
+                continue
+            node=pilot.node_by_id(state,nid)
+            oldleaf=leaf(old,key,"node/"+nid,address(i),oldtime)
+            before=pilot.fingerprint(oldleaf)
+            pilot.register_offline_pilot_node(conn,dict(tenantId=tenant,epoch=epoch,nodeId=nid))
+            conn.execute("INSERT INTO inv.node_channels(tenant_id,node_id,recovery_epoch,version,endpoint,certificate_sha256,"
+                         "certificate_not_after,enabled) VALUES(%s,%s,%s,1,%s,%s,%s,true)",
+                         (tenant,nid,epoch,f"https://{address(i)}:8443",before,oldleaf.not_valid_after_utc))
+            pilot.node_certificate_path(state_path,state,node).write_bytes(pilot.pem(oldleaf))
+            policy=dict(tenantId=tenant,nodeId=nid,recoveryEpoch=epoch,version=1,expiresAt=utc(oldleaf.not_valid_after_utc),
+                        clientFingerprints=[doc["oldControl"]])
+            pilot.node_policy_path(state_path,state,node).write_bytes(rawjson(policy))
+            final=dict(policy,version=2,expiresAt=common["certificateNotAfter"],clientFingerprints=[doc["newControl"]])
+            material={"ca.pem":chain,"node-cert.pem":pilot.pem(newleaf)+pilot.pem(issuer[1]),
+                      "control-cert.pem":pilot.pem(newcp)+pilot.pem(issuer[1]),"peer-policy-final.json":rawjson(final),
+                      "peer-policy-overlap.json":rawjson(dict(final,expiresAt=common["overlapExpiresAt"]))}
+            doc["nodes"][role]=dict(id=nid,before=before,after=after,version=1,nextVersion=2,floor=1,nextPolicy=2,
+                                    policy=digest(material["peer-policy-final.json"]))
+            path=bundle/"nodes"/nid
+            path.mkdir(parents=True)
+            for name,data in material.items(): (path/name).write_bytes(data)
+            proposal=dict(common,schemaVersion=pilot.ROTATION_SCHEMA,rotationId=rotation,nodeId=nid,nodeIP=address(i),
+                          currentChannelVersion=1,targetChannelVersion=2,currentNodeCertificateSHA256=before,
+                          nextNodeCertificateSHA256=after,files={k:digest(v) for k,v in material.items()})
+            raw=rawjson(proposal)
+            (path/"rotation.json").write_bytes(raw)
+            batch["nodes"].append(dict(nodeId=nid,bundlePath="nodes/"+nid,proposalDigest=digest(raw),
+                                       currentChannelVersion=1,targetChannelVersion=2,nextNodeCertificateSHA256=after))
+            body=dict(schemaVersion=pilot.ROTATION_SCHEMA,rotationId=rotation,proposalDigest=digest(raw),
+                      targetChannelVersion=2,nodeId=nid,installedNodeCertificateSHA256=after,
+                      installedAt=utc(now),restartObserved=True)
+            receipts[role]=tmp_path/(role+".receipt")
+            receipts[role].write_bytes(rawjson(dict(body,nodeSignature=key.sign(rawjson(body)).hex())))
+    data=rawjson(batch)
+    (bundle/"batch.json").write_bytes(data)
+    doc["batch"]=digest(data)
+    approval=tmp_path/"approval"
+    signature=tmp_path/"signature"
+    approval.write_bytes(rawjson(doc)); signature.write_bytes(operator.sign(DOMAIN+approval.read_bytes()))
+    # Only filesystem ownership is injected. Signature, material, CAS, receipts and DB access are real.
+    monkeypatch.setattr(adapter,"secure",lambda path:path)
+    monkeypatch.setattr(adapter,"TRUST",trust)
+    def run(action,**options):
+        adapter.execute(SimpleNamespace(state=state_path,bundle=bundle,approval=approval,signature=signature,
+                                        action=action,**options))
+    run("begin")
+    with pytest.raises(ValueError,match="consumed"): run("begin")
+    run("prepare")
+    with psycopg.connect(dsn,autocommit=True) as other:
+        with pytest.raises(psycopg.Error,match="reserved"):
+            pilot.register_offline_pilot_node(other,dict(tenantId=tenant,epoch=epoch,nodeId=identity(1)))
+    with pytest.raises(ValueError,match="stage"): run("commit",output=tmp_path/"output")
+    with monkeypatch.context() as patch:
+        def interrupt(*args,**kwargs): raise RuntimeError("interrupted after CAS")
+        patch.setattr(pilot,"_write_batch_journal",interrupt)
+        with pytest.raises(RuntimeError): run("stage",node_receipt=receipts["node2"])
+    for receipt in receipts.values(): run("stage",node_receipt=receipt)
+    run("commit",output=tmp_path/"output")
+    assert (state_path/"ca.pem").read_bytes()==chain
+    for options in enrollments.values(): run("enroll",**options)
+    with psycopg.connect(dsn,autocommit=True) as conn:
+        assert conn.execute("SELECT count(*) FROM inv.node_channel_audit WHERE tenant_id=%s",(tenant,)).fetchone()==(5,)
+        assert conn.execute("SELECT count(*) FROM inv.node_channels WHERE tenant_id=%s AND version=2",(tenant,)).fetchone()==(3,)
+        assert conn.execute("SELECT public_files->>'ca' FROM sv_transition.preimages WHERE operation=%s",(op,)).fetchone()[0]

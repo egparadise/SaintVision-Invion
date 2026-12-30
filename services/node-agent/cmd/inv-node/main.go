@@ -49,7 +49,16 @@ func run() error {
 	flag.StringVar(&peerPolicy, "peer-policy", "", "versioned local Control Plane allowlist JSON")
 	flag.StringVar(&objectRoot, "objects", "", "optional private read-only content directory; SHA256 filenames")
 	flag.StringVar(&storagePolicy, "storage-policy", "", "optional private approved storage sample configuration")
+	var transition, role string
+	flag.StringVar(&transition, "verify-transition", "", "verify and consume a staged operator approval")
+	flag.StringVar(&role, "transition-role", "", "installed deployment role")
 	flag.Parse()
+	if transition != "" {
+		if serve || permit != "" || recoverOnly || state == "" {
+			return fmt.Errorf("choose one execution mode and durable state")
+		}
+		return verifyNodeTransition(transition, role, config.NodeID, config.TenantID, config.Epoch, state, clientCA, tlsCert, peerPolicy)
+	}
 	if serve && (recoverOnly || permit != "") {
 		return fmt.Errorf("NODE-0005: choose one execution mode")
 	}

@@ -1,4 +1,4 @@
-﻿"""Disposable Linux bind mounts and TLS context across a trust-root change."""
+"""Disposable Linux bind mounts and TLS context across a trust-root change."""
 import hashlib
 import os
 from pathlib import Path
@@ -18,7 +18,7 @@ def issue(path, name):
     root, leaf = path / (name + "-ca"), path / name
     run("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
         "-nodes", "-keyout", str(root) + ".key", "-out", str(root) + ".pem",
-        "-subj", "/CN=" + name, "-days", "1")
+        "-subj", "/CN=" + name, "-days", "1", "-addext", "keyUsage=critical,keyCertSign,cRLSign")
     run("openssl", "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
         "-nodes", "-keyout", str(leaf) + ".key", "-out", str(leaf) + ".csr",
         "-subj", "/CN=localhost")

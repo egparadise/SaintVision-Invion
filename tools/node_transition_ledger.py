@@ -1,4 +1,4 @@
-﻿"""Database-side fencing for an operator transition. Use the control database only."""
+"""Database-side fencing for an operator transition. Use the control database only."""
 from contextlib import contextmanager
 from hashlib import sha256
 
@@ -23,3 +23,17 @@ def operation(connection, doc, raw, *, resume):
             connection.execute("INSERT INTO sv_transition.operations(operation,scope,digest,phase) VALUES(%s,%s,%s,'prepared')",
                                (doc["operation"],scope,checksum))
         yield row[1] if row else "prepared"
+def reserve(connection, doc):
+    """Reserve the complete enrollment set as part of the initial claim transaction."""
+    scope = doc["tenant"] + "/" + doc["epoch"]
+    connection.execute("LOCK TABLE inv.nodes IN SHARE ROW EXCLUSIVE MODE")
+    for slot, identity in doc["enrollments"].items():
+        existing = connection.execute(
+            "SELECT 1 FROM inv.nodes WHERE tenant_id=%s AND node_id=%s FOR SHARE",
+            (doc["tenant"],identity["id"])).fetchone()
+        if existing:
+            raise ValueError("reserved identity already registered")
+        connection.execute(
+            "INSERT INTO sv_transition.reservations(operation,scope,slot,node_id,csr_digest,leaf_digest) "
+            "VALUES(%s,%s,%s,%s,%s,%s)", (doc["operation"],scope,slot,identity["id"],
+                                          identity["csr"],identity["leaf"]))

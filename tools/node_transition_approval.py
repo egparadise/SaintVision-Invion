@@ -1,7 +1,9 @@
-﻿"""Private, detached operator authorization for a bounded node trust transition."""
+"""Private, detached operator authorization for a bounded node trust transition."""
 import hashlib
 import json
 import re
+from urllib.parse import urlsplit
+from ipaddress import IPv4Address
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
@@ -59,19 +61,26 @@ def read_approval(raw, signature, *, trust=TRUST, now=None):
     require(set(doc["nodes"]) == {"node2","node3","node4"}, "rotation scope")
     ids, pins = set(), set()
     for row in doc["nodes"].values():
-        require(set(row) == {"id","before","after","version","nextVersion","floor","nextPolicy"}, "rotation fields")
+        require(set(row) == {"id","before","after","version","nextVersion","floor","nextPolicy","policy"}, "rotation fields")
         require(NODE.fullmatch(row["id"]) and row["id"] not in ids, "duplicate node")
         ids.add(row["id"])
+        require(HEX.fullmatch(row["policy"]), "invalid policy digest")
         for name in ("before","after"):
             require(HEX.fullmatch(row[name]) and row[name] not in pins, "duplicate leaf")
             pins.add(row[name])
         require(all(type(row[k]) is int and row[k]>0 for k in ("version","nextVersion","floor","nextPolicy")), "invalid versions")
         require(row["nextVersion"]==row["version"]+1 and row["nextPolicy"]>row["floor"], "regressive version")
     require(set(doc["enrollments"]) == {"node1","node5"}, "enrollment scope")
+    reservations = set()
     for row in doc["enrollments"].values():
-        require(set(row)=={"id","csr","leaf"} and NODE.fullmatch(row["id"]) and row["id"] not in ids, "reservation")
+        require(set(row)=={"id","csr","leaf","endpoint"} and NODE.fullmatch(row["id"]) and row["id"] not in ids, "reservation")
         require(HEX.fullmatch(row["csr"]) and HEX.fullmatch(row["leaf"]) and row["leaf"] not in pins, "initial identity")
         ids.add(row["id"])
         pins.add(row["leaf"])
+        endpoint = urlsplit(row["endpoint"])
+        host = str(IPv4Address(endpoint.hostname))
+        require(endpoint.port and row["endpoint"] == f"https://{host}:{endpoint.port}", "invalid enrollment origin")
+        require(host not in reservations and row["csr"] not in reservations, "reservation collision")
+        reservations.update((host,row["csr"]))
     require(doc["policySigner"] != pin, "operator key reused as policy signer")
     return doc

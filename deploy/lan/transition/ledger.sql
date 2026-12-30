@@ -20,3 +20,7 @@ CREATE TABLE sv_transition.reservations (
     UNIQUE(scope,csr_digest),
     UNIQUE(scope,leaf_digest)
 );
+CREATE TABLE sv_transition.preimages (
+    operation uuid PRIMARY KEY REFERENCES sv_transition.operations,
+    public_files jsonb NOT NULL
+);
