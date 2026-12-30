@@ -131,3 +131,30 @@ def test_renewal_sequence_gap_is_not_treated_as_complete_rounds() -> None:
     assert result["status"] == "UNMEASURED"
     assert result["missingSampleCount"] == 13
     assert result["roundSampleCounts"]["2"] == 0
+
+
+def test_measurement_rounds_accept_server_sequences_that_started_before_the_wave() -> None:
+    samples = []
+    for index in range(13):
+        first_sequence = index + 4
+        for round_number in (1, 2, 3):
+            sample = renewal(f"command-{index}", first_sequence + round_number - 1,
+                             0.0, round_number * 10.0, round_number * 10.0 + 0.1)
+            sample["round"] = round_number
+            samples.append(sample)
+    result = load.renewal_summary(samples, expected_rounds=3)
+    assert result["status"] == "MEASURED"
+    assert result["missingSampleCount"] == 0 and result["serverSequencesConsecutive"] is True
+
+
+def test_server_sequence_gap_is_rejected_even_when_every_measurement_round_is_full() -> None:
+    samples = []
+    for index in range(13):
+        for round_number, sequence in enumerate((1, 3, 4), start=1):
+            sample = renewal(f"command-{index}", sequence, 0.0,
+                             round_number * 10.0, round_number * 10.0 + 0.1)
+            sample["round"] = round_number
+            samples.append(sample)
+    result = load.renewal_summary(samples, expected_rounds=3)
+    assert result["status"] == "UNMEASURED"
+    assert result["missingSampleCount"] == 0 and result["serverSequencesConsecutive"] is False

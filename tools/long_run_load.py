@@ -48,13 +48,18 @@ def renewal_summary(samples: list[dict[str, Any]], *, expected_per_round: int = 
     accepted_by_command = {}
     failures = 0
     seen = set()
+    seen_rounds = set()
     for index, sample in enumerate(samples):
         _require(isinstance(sample, dict), f"renewal sample {index} must be an object")
         command_id = _identifier(sample.get("commandId"), "renewal commandId")
         sequence = sample.get("sequence")
+        round_number = sample.get("round", sequence)
         _require(type(sequence) is int and sequence >= 1, "renewal sequence must be positive")
+        _require(type(round_number) is int and round_number >= 1, "measurement round must be positive")
         _require((command_id, sequence) not in seen, "duplicate renewal sample")
+        _require((command_id, round_number) not in seen_rounds, "duplicate measurement round")
         seen.add((command_id, sequence))
+        seen_rounds.add((command_id, round_number))
         running_at = _moment(sample.get("runningAt"), "renewal runningAt")
         started_at = _moment(sample.get("startedAt"), "renewal startedAt")
         accepted_at = _moment(sample.get("acceptedAt"), "renewal acceptedAt", optional=True)
@@ -78,24 +83,31 @@ def renewal_summary(samples: list[dict[str, Any]], *, expected_per_round: int = 
             previous = accepted_at
             previous_sequence = sequence
     commands = {sample["commandId"] for sample in samples}
-    rounds = expected_rounds or max(sample["sequence"] for sample in samples)
-    expected_sequences = set(range(1, rounds + 1))
+    rounds = expected_rounds or max(round_number for _, round_number in seen_rounds)
+    expected_round_numbers = set(range(1, rounds + 1))
     round_sample_counts = {
-        str(sequence): sum(sample["sequence"] == sequence for sample in samples)
-        for sequence in range(1, rounds + 1)
+        str(round_number): sum(round_number == actual for _, actual in seen_rounds)
+        for round_number in range(1, rounds + 1)
     }
     missing_samples = max(0, rounds * expected_per_round - len(samples))
+    server_sequences_consecutive = all(
+        (sequences := sorted(sequence for command, sequence in seen if command == command_id))
+        and all(right - left == 1 for left, right in zip(sequences, sequences[1:]))
+        for command_id in commands
+    )
     complete = (
         failures == 0 and missing_samples == 0 and len(commands) == expected_per_round
+        and server_sequences_consecutive
         and all(count == expected_per_round for count in round_sample_counts.values())
-        and all({sequence for command, sequence in seen if command == command_id} == expected_sequences
-                for command_id in commands)
+        and all({round_number for command, round_number in seen_rounds if command == command_id}
+                == expected_round_numbers for command_id in commands)
     )
     return {
         "status": "MEASURED" if complete else "UNMEASURED",
         "expectedPerRound": expected_per_round, "expectedRoundCount": rounds,
         "commandCount": len(commands), "sampleCount": len(samples),
         "missingSampleCount": missing_samples, "roundSampleCounts": round_sample_counts,
+        "serverSequencesConsecutive": server_sequences_consecutive,
         "acceptedCount": len(round_trips), "failureCount": failures,
         "maxRoundTripSeconds": max(round_trips, default=None),
         "p95RoundTripSeconds": nearest_rank(round_trips, 0.95),

@@ -156,7 +156,7 @@ def test_thirteen_concurrent_renewals_on_one_node(long):  # noqa: F811
     before = database_metrics(a)
     committed_rounds, confirmed_rounds, confirmed_counts, samples = [], [], [], []
     previous_acceptance = {}
-    for _ in range(3):
+    for renewal_round in range(1, 4):
         own(a, "UPDATE inv.execution_sessions SET next_renew_at=clock_timestamp()")
         began = monotonic()
         sends = a.renewer.sweep(a.e.tenant)
@@ -167,7 +167,7 @@ def test_thirteen_concurrent_renewals_on_one_node(long):  # noqa: F811
         for ack in observation["items"]:
             accepted_at = observation["ended"] if ack["result"] == "accepted" else None
             samples.append({
-                "commandId": ack["commandId"], "sequence": ack["sequence"],
+                "commandId": ack["commandId"], "sequence": ack["sequence"], "round": renewal_round,
                 "runningAt": previous_acceptance.get(ack["commandId"], observation["began"]),
                 "startedAt": observation["began"], "acceptedAt": accepted_at, "result": ack["result"],
             })
