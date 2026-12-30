@@ -252,17 +252,40 @@ def scan_client(root: Path) -> set[str]:
     return paths
 
 
+def write_report(path: Path):
+    """Only count observed 2xx writes in tests with passing setup, call and teardown."""
+    from xml.etree import ElementTree as xml
+    routes, passed = set(), {}
+    for case in xml.parse(path).iter("testcase"):
+        if any(case.find(status) is not None for status in ("failure", "error", "skipped")):
+            continue
+        for prop in case.findall("./properties/property"):
+            if prop.get("name") == "integrated.inventory":
+                routes.update(json.loads(prop.attrib["value"]))
+            if prop.get("name") == "integrated.write":
+                status, operation = json.loads(prop.attrib["value"])
+                if 200 <= status < 300:
+                    passed.setdefault(operation, set()).add(case.attrib["name"])
+    return {"inventory":sorted(routes), "unproved":sorted(routes - passed.keys()),
+            "passed":{op:sorted(cases) for op,cases in passed.items() if op in routes}}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--served", action="append", type=Path)
     mode.add_argument("--configured-surface", action="store_true",
                       help="Use the validated INV_API_CONFIG factory; never scan demo source")
-    parser.add_argument("--client", required=True, type=Path)
+    mode.add_argument("--write-junit", type=Path, help="Require a successful integrated test for every write")
+    parser.add_argument("--client", type=Path)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
-    if not args.client.is_dir() or any(not root.is_dir() for root in args.served or []):
+    if args.write_junit:
+        report = write_report(args.write_junit)
+        print(json.dumps(report, indent=2))
+        return 2 if not report["inventory"] else int(bool(report["unproved"]))
+    if not args.client or not args.client.is_dir() or any(not root.is_dir() for root in args.served or []):
         parser.error('Client and source inputs must be existing directories')
     if args.configured_surface:
         try:

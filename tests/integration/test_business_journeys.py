@@ -128,7 +128,7 @@ def test_project_owner_has_only_row_lock_privilege(catalogue):
             db.execute("UPDATE inv.business_subjects SET enabled=false")
 
 
-def test_integrated_release_gate_and_distinct_operators(catalogue, monkeypatch):
+def test_integrated_release_gate_and_distinct_operators(catalogue, monkeypatch, record_property):
     from sqlalchemy import create_engine
     from fastapi.testclient import TestClient
     from inv.business_surface import BusinessDispatch
@@ -162,6 +162,8 @@ def test_integrated_release_gate_and_distinct_operators(catalogue, monkeypatch):
     assert disabled.status_code == 503 and "prerequisites" in disabled.text.lower()
     monkeypatch.setenv("INV_RELEASE_ACCEPTANCE_WRITE_ENABLED", "true")
     with TestClient(create_app()) as client:
+        from integrated_writes import observe_writes
+        observe_writes(client, record_property)
         evidence = client.get(root+"/acceptance-evidence", params={"acceptanceIdRef":"AC-12"},
                               headers=headers("requester"))
         assert evidence.status_code == 200, evidence.text
@@ -197,3 +199,112 @@ def test_interactive_discovery_requires_manager(catalogue):
     assert c.client.post("/v1/discovery/announcements", headers=headers, json=announcement).status_code == 403
     manager(c)
     assert c.client.get("/v1/discovery/candidates", headers=headers).status_code == 200
+
+
+def test_integrated_administration_and_storage(catalogue):
+    c = catalogue
+    item, colleague, _ = c.records
+    manager(c)
+    with psycopg.connect(c.owner) as db:
+        db.execute("INSERT INTO inv.business_admin_grants(tenant_id,user_id,permission) VALUES(%s,%s,'users.manage')",
+                   (item["tenant"], item["user"]))
+        db.execute("INSERT INTO inv.business_subjects(tenant_id,user_id,subject_id) VALUES(%s,%s,%s)",
+                   (item["tenant"],item["user"],c.identity.subject("requester")))
+
+    def write(method, path, **data):
+        headers = dict(c.headers, **{"Idempotency-Key":uuid4().hex, "X-Inv-Tenant":str(item["tenant"])})
+        response = c.client.request(method, "/v1/"+path, headers=headers, json=data)
+        assert 200 <= response.status_code < 300, (method,path,response.status_code,response.text[:200])
+        return response.json() if response.content else None
+
+    project = write("POST","projects",code="team-api",displayName="Team")["projectId"]
+    base = "projects/"+project
+    member = base+"/members/"+colleague["user"]
+    write("PUT",member,roleCode="viewer")
+    write("DELETE",member)
+    write("PUT","users/"+colleague["user"]+"/status",status="suspended")
+    workspace = write("POST",base+"/workspaces",name="sandbox")["workspaceId"]
+    write("PUT","workspaces/"+workspace+"/tool",toolName=None)
+    write("PUT","workspaces/"+workspace+"/status",status="deleting")
+    write("POST",base+"/runs")
+    write("POST",base+"/storage/locations",contributionId=item["contribution"],
+          kind="dataset",relativePath="api/blob",byteSize=2,name="team-data",version="1")
+    pool = write("POST","pools",projectId=project,name="local")["poolId"]
+    membership = "pools/"+pool+"/members/"+item["node"]
+    write("PUT",membership)
+    write("DELETE",membership)
+    write("PUT",base+"/status",status="archived")
+
+
+def test_integrated_discovery_lifecycle(catalogue):
+    c = catalogue
+    manager(c)
+    headers = dict(c.headers, **{"X-Inv-Tenant":str(c.records[0]["tenant"])})
+    body = dict(instanceId="synthetic-agent", hostname="example",osType="linux",
+                osVersion="1",agentVersion="1")
+    opened = c.client.post("/v1/discovery/announcements", headers=headers, json=body)
+    assert opened.is_success, opened.text
+    url = "/v1/discovery/candidates"
+    candidates = c.client.get(url, headers=headers).json()["items"]
+    assert len(candidates)==1 and not candidates[0]["verified"]
+    declined = c.client.delete(url+"/"+candidates[0]["announcementId"], headers=headers)
+    assert declined.is_success, declined.text
+
+
+def test_integrated_plan_and_seal(catalogue):
+    from sqlalchemy import create_engine, text
+    from inv.business_surface import BusinessDispatch
+    from saintvision.db.session import make_session_factory, tenant_scope
+    from saintvision.services import runs
+    from saintvision.ids import new_id
+    from test_run_record_real_pg import _seed_project
+    from uuid import UUID
+
+    c = catalogue
+    item = c.records[0]
+    tenant = UUID(str(item["tenant"]))
+    engine = create_engine("postgresql+psycopg://", creator=lambda: psycopg.connect(c.owner))
+    business = next(m.kwargs["business"] for m in c.api.user_middleware if m.cls is BusinessDispatch)
+    try:
+        with engine.begin() as db:
+            seed = _seed_project(db, tenant_id=tenant, code="planning")
+            db.execute(text("UPDATE users SET external_subject=:subject WHERE user_id=:u"),
+                       dict(subject=c.identity.subject("planner"),u=seed["user_id"]))
+            db.execute(text("UPDATE project_members SET role_code='owner' WHERE user_id=:u"),
+                       dict(u=seed["user_id"]))
+            params = dict(t=tenant,n=item["node"],c=new_id("capability"),s=new_id("snapshot"),o=new_id("offer"))
+            db.execute(text("INSERT INTO node_capabilities(tenant_id,node_id,capability_id,kind,total_quantity,unit,divisible) "
+                            "VALUES(:t,:n,:c,'cpu',2000,'millicores',true)"), params)
+            db.execute(text("INSERT INTO resource_offers(tenant_id,offer_id,capability_id,offered_quantity,version) "
+                            "VALUES(:t,:o,:c,1000,1)"), params)
+            db.execute(text("INSERT INTO resource_snapshots(tenant_id,node_id,snapshot_id,capability_id,observed_at,used_quantity,detail) "
+                            "VALUES(:t,:n,:s,:c,now(),10,'{}')"), params)
+    finally:
+        engine.dispose()
+    factory = make_session_factory(business.state.engine)
+    now = dt.datetime.now(dt.UTC)
+    with factory.begin() as session, tenant_scope(session, tenant):
+        run_id = runs.create_run(session,tenant_id=tenant,workload_id=seed["workload_id"],
+                                 workspace_id=seed["workspace_id"], requested_by_user_id=seed["user_id"], now=now).run_id
+    headers = {"Authorization":"Bearer "+c.identity.token("planner"), "Idempotency-Key":uuid4().hex}
+    pool = c.client.post("/v1/pools", headers=headers, json={"name":"planner","projectId":seed["project_id"]})
+    assert pool.status_code == 201, pool.text
+    base = "/v1/pools/"+pool.json()["poolId"]
+    assert c.client.put(base+"/members/"+item["node"],headers=headers,json={}).is_success
+    planned = c.client.post(base+"/plans",headers=headers,json={
+        "strategy":"single_node","runId":run_id,"shardCpuMillicores":200})
+    assert planned.status_code == 201, planned.text
+    assert planned.json()["placements"][0]["nodeId"] == item["node"]
+    with factory.begin() as session, tenant_scope(session, tenant):
+        args = dict(tenant_id=tenant,run_id=run_id,now=now)
+        for target in ("validated","planned","scheduled"):
+            runs.advance(session, target=target, **args)
+        runs.start_attempt(session, **args)
+        runs.advance(session,target="verifying",**args)
+        runs.complete_run(session,actor_type="system",actor_id="control-plane",action="run.complete",
+                          input_schema="RunInput@1",input_payload={"objective":"train"},
+                          output_ref=f"inv://artifacts/{run_id}/art_x", **args)
+    sealed = c.client.post("/v1/projects/"+seed["project_id"]+"/runs/"+run_id+"/record",
+                           headers=headers,json={"roles":{}})
+    assert sealed.status_code == 200, sealed.text
+    assert sealed.json()["finalState"] == "succeeded"
