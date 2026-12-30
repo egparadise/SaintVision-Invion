@@ -6800,6 +6800,7 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
         'lost',
         'offline',
         'online',
+        'quarantined',
         'retired',
         'unknown',
       ]);
@@ -6840,6 +6841,10 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
       const normRetired = getClusterNodeStatusConfig('retired');
       expect(normRetired.color).toBe('var(--color-status-offline)');
       expect(normRetired.label).toBe('RETIRED');
+
+      const normQuarantined = getClusterNodeStatusConfig('quarantined');
+      expect(normQuarantined.color).toBe('var(--color-status-offline)');
+      expect(normQuarantined.label).toBe('QUARANTINED (격리)');
 
       const unknownOut = getClusterNodeStatusConfig('admitted');
       expect(unknownOut.color).toBe('var(--color-status-unknown)');
@@ -7118,7 +7123,7 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
 
     try {
       // 1. Config contract parity & helper fail-closed guard
-      const sampleStatuses: NodeStatus[] = ['active', 'degraded', 'draining', 'enrolling', 'lost', 'offline', 'online', 'retired', 'unknown'];
+      const sampleStatuses: NodeStatus[] = ['active', 'degraded', 'draining', 'enrolling', 'lost', 'offline', 'online', 'quarantined', 'retired', 'unknown'];
       for (const st of sampleStatuses) {
         const cfg = getClusterNodeStatusConfig(st);
         expect(cfg.color, `Status ${st} must resolve to a valid CSS variable`).toMatch(/^var\(--color-status-[a-z]+\)$/);
@@ -9825,11 +9830,11 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
 
     const clusterStats = analyzeFile('features/dashboard/ClusterOverview.tsx');
     expect(clusterStats.violations, `ClusterOverview violations:\n${clusterStats.violations.join('\n')}`).toEqual([]);
-    expect(clusterStats.totalStyleAttrs, 'Total style attributes in ClusterOverview must be exactly 76').toBe(76);
-    expect(clusterStats.checkedObjects, 'Explicit style objects in ClusterOverview must be exactly 15').toBe(15);
-    expect(clusterStats.checkedPairs, 'Evaluated pairs in ClusterOverview must be exactly 38').toBe(38);
+    expect(clusterStats.totalStyleAttrs, 'Total style attributes in ClusterOverview must be exactly 77').toBe(77);
+    expect(clusterStats.checkedObjects, 'Explicit style objects in ClusterOverview must be exactly 16').toBe(16);
+    expect(clusterStats.checkedPairs, 'Evaluated pairs in ClusterOverview must be exactly 39').toBe(39);
     expect(clusterStats.unboundColorObjects, 'Unbound color objects in ClusterOverview must be exactly 23').toBe(23);
-    expect(clusterStats.coveredColorObjects, 'Total covered color objects in ClusterOverview must be exactly 38').toBe(38);
+    expect(clusterStats.coveredColorObjects, 'Total covered color objects in ClusterOverview must be exactly 39').toBe(39);
     expect(clusterStats.checkedBorderObjects, 'Border objects in ClusterOverview must be exactly 16').toBe(16);
     expect(clusterStats.checkedBorderPairs, 'Border pairs in ClusterOverview must be exactly 16').toBe(16);
 

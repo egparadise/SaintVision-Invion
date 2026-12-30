@@ -12,7 +12,7 @@ export function observedNode(value: object, observedAt?: unknown): NodeItem {
   const heartbeat = raw.lastHeartbeatAt ?? raw.heartbeatAt;
   const heartbeatAge = (Date.parse(String(observedAt)) - Date.parse(String(heartbeat))) / 1000;
   const os = raw.osType ?? raw.os;
-  const knownStatuses = ['online', 'degraded', 'offline', 'draining', 'enrolling', 'retired', 'active'];
+  const knownStatuses = ['online', 'degraded', 'offline', 'draining', 'enrolling', 'retired', 'active', 'quarantined'];
   const rawStatus = typeof raw.status === 'string' ? raw.status : '';
   let mappedStatus: NodeStatus;
   if (rawStatus === 'lost') {

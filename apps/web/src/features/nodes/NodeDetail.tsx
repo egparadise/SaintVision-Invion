@@ -460,6 +460,8 @@ export const NodeDetail: React.FC<NodeDetailProps> = ({
                   ? 'Heartbeat LOST (노드 단절)'
                   : node.status === 'unknown'
                   ? 'Heartbeat UNKNOWN (미확인 상태)'
+                  : node.status === 'quarantined'
+                  ? '격리됨 (새 작업 차단)'
                   : `Heartbeat FAILED (${nodeStatusConfig.label})`}
               </span>{' '}
               {hasTelemetry

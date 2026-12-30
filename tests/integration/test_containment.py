@@ -636,6 +636,65 @@ def test_http_two_person_approval_and_consumption_are_required(ops):
         assert str(approved["consumed_request_id"]) == accepted.json()["requestId"]
 
 
+def test_only_approvers_of_the_tenant_read_pending_requests_and_their_progress(ops):
+    a = ops
+    root = "/v1/operations/containment-approvals"
+    asked = a.people["requester"].subject_id
+    row = proposal(a)
+    later = proposal(a, "drain", key="later")
+    assert "requestedBy" not in row and "currentApprovals" not in row  # writes answer as before
+    listed = a.client.get(root, headers=a.headers("alice"))
+    assert listed.status_code == 200, listed.text
+    assert listed.json() == {"truncated": False, "items": [
+        {**item, "requestedBy": asked, "currentApprovals": 0} for item in (row, later)]}
+
+    # The requester may stop work but not approve; bob may only resume. Neither sees the list.
+    for actor in ("requester", "bob"):
+        refused = a.client.get(root, headers=a.headers(actor))
+        assert refused.status_code == 403 and refused.json()["code"] == "AUTH-0062"
+    a.people["stranger"] = Principal(a.e.tenant, "stranger")
+    with pytest.raises(DomainError, match="AUTH-0062"):
+        a.control_approvals.pending(a.people["stranger"])
+
+    # The same subject with the same grant in another tenant sees nothing of this one.
+    with psycopg.connect(a.e.owner) as conn:
+        conn.execute(
+            "INSERT INTO inv.operator_grants(tenant_id,subject_id,person_id,can_approve) VALUES(%s,%s,%s,true)",
+            (a.e.other, a.people["alice"].subject_id, uuid4()),
+        )
+    outsider = Principal(a.e.other, a.people["alice"].subject_id)
+    assert a.control_approvals.pending(outsider) == {"items": [], "truncated": False}
+    with pytest.raises(DomainError, match="RES-0004"):
+        a.control_approvals.get(outsider, row["approvalId"])
+
+    # One approval counts, is visible to the requester, and reading changes nothing.
+    vote = {**a.control_approvals.challenge(a.people["alice"], row["approvalId"]), "decision": "approve"}
+    voted = a.control_approvals.decide(a.people["alice"], row["approvalId"], vote, "vote")
+    assert "currentApprovals" not in voted
+    for actor in ("requester", "carol"):
+        seen = a.client.get(root + "/" + row["approvalId"], headers=a.headers(actor)).json()
+        assert seen == {**row, "requestedBy": asked, "currentApprovals": 1}
+    assert [item["currentApprovals"] for item in a.control_approvals.pending(a.people["carol"])["items"]] == [1, 0]
+    assert count(a, "containment_votes") == 1 and count(a, "containment_approvals") == 2
+
+    # A decided request and an expired one leave the list; a rejection is not an approval.
+    no = {**a.control_approvals.challenge(a.people["carol"], row["approvalId"]), "decision": "reject"}
+    a.control_approvals.decide(a.people["carol"], row["approvalId"], no, "no")
+    assert a.control_approvals.get(a.people["carol"], row["approvalId"])["currentApprovals"] == 1
+    with psycopg.connect(a.e.owner) as conn:
+        conn.execute(
+            """INSERT INTO inv.containment_approvals(tenant_id,approval_id,key,requester_id,requester_person_id,
+                 operation,node_id,expected_version,gate_version,recovery_epoch,reason_code,content_digest,request_hash,
+                 created_at,expires_at)
+               SELECT tenant_id,%s,'expired',requester_id,requester_person_id,operation,node_id,expected_version,
+                 gate_version,recovery_epoch,reason_code,content_digest,request_hash,
+                 statement_timestamp()-interval '5 minutes',statement_timestamp()-interval '1 second'
+               FROM inv.containment_approvals WHERE tenant_id=%s AND approval_id=%s""",
+            (uuid4(), a.e.tenant, later["approvalId"]),
+        )
+    assert [item["approvalId"] for item in a.control_approvals.pending(a.people["carol"])["items"]] == [later["approvalId"]]
+
+
 def test_vote_nonce_content_actor_and_replay_are_bound(ops):
     a = ops
     row = proposal(a)

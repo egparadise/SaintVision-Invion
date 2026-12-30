@@ -23,7 +23,7 @@ export interface InitialRecoveryNode {
 
 /**
  * Explicit NodeStatus -> NodeHealthState evaluation adhering to canonical contracts.
- * Canonical NodeStatus enum: 'online' | 'degraded' | 'offline' | 'draining' | 'enrolling' | 'retired' | 'lost' | 'active' | 'unknown'
+ * Canonical NodeStatus enum: 'online' | 'degraded' | 'offline' | 'draining' | 'enrolling' | 'retired' | 'quarantined' | 'lost' | 'active' | 'unknown'
  */
 export function evaluateInitialHealth(
   status?: string,
@@ -46,8 +46,8 @@ export function evaluateInitialHealth(
     return { health: 'offline', ageSeconds };
   }
 
-  // 2. 'draining' | 'degraded' -> stale
-  if (s === 'draining' || s === 'degraded') {
+  // 2. 'draining' | 'degraded' | 'quarantined' -> stale: none of them takes new work
+  if (s === 'draining' || s === 'degraded' || s === 'quarantined') {
     return { health: 'stale', ageSeconds };
   }
 

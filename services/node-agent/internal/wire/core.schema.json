@@ -4754,6 +4754,61 @@
         "nonce"
       ]
     },
+    "ContainmentApprovalList": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/ContainmentApprovalView"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "items",
+        "truncated"
+      ]
+    },
+    "OperatorQuarantineSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "quarantine-before-revoke",
+            "already-revoked"
+          ]
+        },
+        "certificate": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "channelVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "revokedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "nodeId",
+        "mode",
+        "certificate",
+        "channelVersion"
+      ]
+    },
     "ContainmentApprovalView": {
       "type": "object",
       "additionalProperties": false,
@@ -4823,6 +4878,16 @@
         },
         "quarantine": {
           "$ref": "#/$defs/OperatorQuarantineEvidence"
+        },
+        "requestedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "currentApprovals": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2
         }
       },
       "required": [
