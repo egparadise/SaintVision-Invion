@@ -1,0 +1,31 @@
+name: S11 conditional deletion contract
+on:
+  push:
+    branches: [agent/codex/s11-minio-contract]
+permissions:
+  contents: read
+jobs:
+  minio:
+    timeout-minutes: 6
+    runs-on: ubuntu-latest
+    env:
+      MINIO_IMAGE: docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_EC2_METADATA_DISABLED: "true"
+      PYTHONPATH: services/control-plane/src
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the pinned server with fresh buckets
+        run: |
+          set -eu
+          grep -Fq "MINIO_IMAGE: $MINIO_IMAGE" .github/workflows/s11-storage-failure-hosted.yml
+          export MINIO_ROOT_USER=$(openssl rand -hex 10)
+          export MINIO_ROOT_PASSWORD=$(openssl rand -hex 24)
+          export AWS_ACCESS_KEY_ID="$MINIO_ROOT_USER" AWS_SECRET_ACCESS_KEY="$MINIO_ROOT_PASSWORD"
+          docker run -d --rm --name s11-probe --tmpfs /data:rw,noexec,nosuid,size=128m \
+            --publish 127.0.0.1:9000:9000 -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD \
+            "$MINIO_IMAGE" server /data --address ':9000' >/dev/null
+          trap 'docker stop s11-probe >/dev/null' EXIT
+          docker exec s11-probe minio --version
+          curl --retry-connrefused --retry 10 --retry-delay 1 -fsS http://127.0.0.1:9000/minio/health/live
+          python3 tests/s11_minio_contract.py
