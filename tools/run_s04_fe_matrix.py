@@ -143,7 +143,7 @@ def redact_credentials(text: str) -> str:
     # Redact postgres password in DSNs: postgresql://user:pass@host
     redacted = re.sub(r"://([^:]+):([^@]+)@", r"://\1:[REDACTED]@", str(text))
     # Redact bearer tokens or jwt-like structures
-    redacted = re.sub(r"Bearer\s+[A-Za-z0-9\-_.]+", "Bearer [REDACTED]", redacted)
+    redacted = re.sub(r"(?i)Bearer\s+[A-Za-z0-9._~+/=-]+", "Bearer [REDACTED]", redacted)
     redacted = re.sub(r"ey[A-Za-z0-9-_=]+\.[A-Za-z0-9-_=]+\.?[A-Za-z0-9-_.+/=]*", "[REDACTED_JWT]", redacted)
     return redacted
 
