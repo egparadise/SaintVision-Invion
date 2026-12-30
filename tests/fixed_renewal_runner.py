@@ -111,6 +111,20 @@ def main():
         fleet.setup()
         fleet.verify_bootstrap()
         if args.case=="survivor-release":
+            # The synthetic expired v1 channels were seeded directly, without
+            # their corresponding audit events. Complete this fixture before
+            # taking its first backup. Never repair an operational audit gap.
+            import psycopg
+            with psycopg.connect(fleet.dsn) as conn:
+                conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(fleet.tenant,))
+                assert conn.execute("SELECT count(*) FROM inv.node_channel_audit").fetchone()==(0,)
+                seeded = conn.execute("""INSERT INTO inv.node_channel_audit
+                    (tenant_id,node_id,version,action,certificate_sha256)
+                    SELECT tenant_id,node_id,version,'provision',certificate_sha256
+                    FROM inv.node_channels WHERE tenant_id=%s AND version=1 AND enabled
+                    AND recovery_epoch=%s AND certificate_not_after<clock_timestamp()
+                    RETURNING node_id""",(fleet.tenant,fleet.epoch)).fetchall()
+                assert {r[0] for r in seeded}=={fleet.node_ids[s] for s in ("node2","node3","node4")}
             for stage in STAGES[:5]:
                 fleet.run_stage(stage)
             result = fleet.run_external("five-renew", {"survivorProbe":True})
