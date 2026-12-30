@@ -26,7 +26,9 @@ def database(request):
 
 def verify_queued(key, envelope, command, workload, leases):
     payload = base64.b64decode(envelope["payload"], validate=True)
-    key.public_key().verify(base64.b64decode(envelope["signature"], validate=True), DOMAIN + payload)
+    from inv.renewals import START_DOMAIN
+    domain = START_DOMAIN if workload["command"] == ["/probe", "renewal-continuity"] else DOMAIN
+    key.public_key().verify(base64.b64decode(envelope["signature"], validate=True), domain + payload)
     data = json.loads(payload)
     launch = data["launch"]
     wanted = {item["leaseId"]: item for item in leases}
@@ -47,7 +49,7 @@ def enqueue(request, slot, db, transport, key, mode):
     node = NodePrincipal(tenant, request["nodes"][slot]["nodeId"])
     execution = request["execution"]
     profile = SandboxProfile(execution["profileVersion"], frozenset({execution["imageDigest"]}),
-                             frozenset({execution["executable"]}))
+                             frozenset({execution["executable"]}), renewable=mode == "renewal-continuity")
     runtime = RestrictedWorkspaceRuntime(db, profile=profile, node=node, resources=inventory["resources"][slot],
                                          signing_key=key, policy_version="fixture-cpu:1", client=transport)
     requester = Principal(tenant, "fixture-cpu-requester")
@@ -92,6 +94,20 @@ def observe(request, slot, envelope, transport):
     db = database(request)
     node = NodePrincipal(request["tenant"], request["nodes"][slot]["nodeId"])
     channel = NodeChannels(db).snapshot(node, observation_only=True)
+    payload = json.loads(base64.b64decode(envelope["payload"], validate=True))
+    if payload.get("protocol") == 2:
+        from inv.node_transport import bound_receipt
+        ref = dict(commandId=payload["claim"]["commandId"], claimId=payload["claim"]["claimId"],
+                   instanceId=payload["instanceId"])
+        report = transport.long_receipt(channel, ref)
+        bound_receipt(report["receipt"], envelope)
+        if report["instanceId"] != ref["instanceId"]:
+            raise ValueError("invalid renewable completion")
+        status = transport.long_status(channel, [ref])["items"][0]
+        if status["state"] != "stopped" or any(status[k] != v for k, v in ref.items()):
+            raise ValueError("renewable cleanup not confirmed")
+        return dict(receipt=report["receipt"], cleanupPending=status["state"] != "stopped",
+                    stopCause=report["stopCause"])
     return transport.exchange(channel, envelope, observation_only=True)
 
 

@@ -90,6 +90,24 @@ def install(request, slot, approval, *, enrollment=False):
         sources = tuple(proposal/name for name in ("ca.pem","node-cert.pem","peer-policy-final.json"))
     for dest, source in zip((config/"client-ca.pem",config/"node-cert.pem",state/"peer-policy.json"),sources,strict=True):
         publish_public(dest,source.read_bytes())
+    if slot == "node2" and request.get("scenario") == "cpu-continuity":
+        # Only the upgraded agent supports v2. Never mount the renewal signer.
+        import base64
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        key = Ed25519PrivateKey.generate()
+        with (home / "renewal.key").open("xb") as private:
+            os.fchmod(private.fileno(), 0o600)
+            private.write(key.private_bytes_raw())
+        limits = dict(protocols=[1, 2], maxConcurrent=1, totalCpuMillis=1000,
+                      maxCpuMillisPerExecution=500, totalMemoryBytes=1024**3,
+                      maxMemoryBytesPerExecution=64*1024**2, maxWallSeconds=600,
+                      maxLeaseWindowSeconds=50, renewalPublicKeys=[dict(
+                          state="active", publicKey=base64.b64encode(key.public_key().public_bytes_raw()).decode())])
+        with (config / "limits.json").open("x") as out:
+            json.dump(limits, out)
+            os.fchmod(out.fileno(), 0o444)
+        cmd.extend(["--limits", "/config/limits.json"])
     docker("rename",name,name+"-previous")
     docker("create","--name",name,"--hostname",current["Config"]["Hostname"],"--network","bridge",*isolation,
            "--memory","128m","--cpus","0.5","--pids-limit","64","--group-add",str(node["socketGroup"]),*binds,"--mount","type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock",
