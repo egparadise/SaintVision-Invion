@@ -95,6 +95,13 @@ jobs:
             requirements-test.txt
             requirements-core.txt
       - run: python -m pip install -r requirements-backend.txt -r requirements-docs.txt
+      # tests/integration/test_route_surface.py and the canonical-contract tests parse apps/web with its locked
+      # TypeScript compiler, so this job installs it as Core Build does.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install locked web parser for route coverage
+        run: npm ci --prefix apps/web --ignore-scripts --no-audit --no-fund
 
       - name: Exercise the pinned venvless leaf-rotation runtime
         run: |
