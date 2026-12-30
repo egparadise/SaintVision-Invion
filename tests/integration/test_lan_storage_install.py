@@ -240,6 +240,95 @@ def test_real_replacement_preflight_preserves_state_and_rejects_stale_restart(in
     assert fresh["stateSHA256"] == receipt["stateSHA256"]
 
 
+def _serve_command(folder, journal):
+    manifest = json.loads((folder / "manifest.json").read_bytes())
+    return [
+        os.environ["INV_NODE_BINARY"], "--serve", "--listen", "127.0.0.1:0",
+        "--tenant", manifest["tenantId"], "--node", manifest["nodeId"], "--epoch", manifest["epoch"],
+        "--state", str(journal), "--profile", "lan-observe-v1", "--image", manifest["agentImage"],
+        "--executable", "/inv-node", "--public-key", "signer.pub", "--peer-policy", "peer-policy.json",
+        "--client-ca", "ca.pem", "--tls-cert", "node-cert.pem", "--tls-key", "node-key.pem",
+    ]
+
+
+def test_stop_during_authentication_twice(installation, tmp_path):
+    import fcntl
+    import signal
+    import threading
+
+    folder = installation["folder"]
+    journal = tmp_path / "blocked"
+    opened = threading.Event()
+    previous = signal.signal(signal.SIGIO, lambda *_: opened.set())
+    try:
+        with (folder / "peer-policy.json").open("r+b") as stream:
+            fcntl.fcntl(stream, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+            proc = subprocess.Popen(_serve_command(folder, journal), cwd=folder, stdout=subprocess.PIPE)
+            try:
+                assert opened.wait(5)
+                proc.terminate()
+                with pytest.raises(subprocess.TimeoutExpired):
+                    proc.wait(timeout=1)
+                proc.terminate()
+                assert proc.wait(timeout=5) == -signal.SIGTERM
+                assert not proc.stdout.read() and not journal.exists()
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+    finally:
+        signal.signal(signal.SIGIO, previous)
+
+
+def test_stop_during_authentication_watch_disarmed_before_shutdown(installation, tmp_path):
+    import select
+    import ssl
+
+    folder = installation["folder"]
+    journal = tmp_path / "served"
+
+    def snapshot():
+        return {p.relative_to(journal): p.read_bytes() for p in journal.rglob("*") if p.is_file()}
+
+    for attempt in range(2):
+        proc = subprocess.Popen(_serve_command(folder, journal), cwd=folder, stdout=subprocess.PIPE)
+        try:
+            assert select.select([proc.stdout], [], [], 10)[0]
+            host, port = json.loads(proc.stdout.readline())["listening"].split(":")
+            address = host, int(port)
+            if not attempt:
+                before = snapshot()
+                assert before and (journal / ".peer-policy").is_file()
+            assert snapshot() == before
+            # Hold an accepted connection at ClientHello until both signals arrive.
+            with socket.create_connection(address, timeout=2) as client:
+                outgoing = ssl.MemoryBIO()
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                tls = context.wrap_bio(ssl.MemoryBIO(), outgoing, server_hostname="localhost")
+                with pytest.raises(ssl.SSLWantReadError):
+                    tls.do_handshake()
+                client.sendall(outgoing.read())
+                assert client.recv(1) == bytes([22])
+                proc.terminate()
+                deadline = time.monotonic() + 2
+                while True:
+                    try:
+                        socket.create_connection(address, timeout=.2).close()
+                    except ConnectionRefusedError:
+                        break
+                    assert time.monotonic() < deadline
+                    time.sleep(.01)
+                proc.terminate()
+                with pytest.raises(subprocess.TimeoutExpired):
+                    proc.wait(timeout=.2)
+            assert proc.wait(timeout=10) == 0
+            assert snapshot() == before
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
 @pytest.mark.parametrize("fault,expected", [(None, None), ("policy", b"NODE-0041"), ("tls", b"NODE-0042")])
 def test_stop_during_authentication(installation, tmp_path, fault, expected):
     """Pause the actual binary at policy open, without adding a production test hook."""
@@ -248,7 +337,6 @@ def test_stop_during_authentication(installation, tmp_path, fault, expected):
     import threading
 
     folder = installation["folder"]
-    manifest = json.loads((folder / "manifest.json").read_bytes())
     policy = folder / "peer-policy.json"
     if fault == "policy":
         data = json.loads(policy.read_bytes())
@@ -257,13 +345,7 @@ def test_stop_during_authentication(installation, tmp_path, fault, expected):
     elif fault == "tls":
         (folder / "node-cert.pem").write_bytes(b"invalid")
     journal = tmp_path / "no-journal"
-    cmd = [
-        os.environ["INV_NODE_BINARY"], "--serve", "--listen", "127.0.0.1:0",
-        "--tenant", manifest["tenantId"], "--node", manifest["nodeId"], "--epoch", manifest["epoch"],
-        "--state", str(journal), "--profile", "lan-observe-v1", "--image", manifest["agentImage"],
-        "--executable", "/inv-node", "--public-key", "signer.pub", "--peer-policy", policy.name,
-        "--client-ca", "ca.pem", "--tls-cert", "node-cert.pem", "--tls-key", "node-key.pem",
-    ]
+    cmd = _serve_command(folder, journal)
     opened = threading.Event()
     previous = signal.signal(signal.SIGIO, lambda *_: opened.set())
     try:
