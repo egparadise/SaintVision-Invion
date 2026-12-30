@@ -651,11 +651,15 @@
     },
     {
      "name": "production-bundle-browser",
-     "minimumPassed": 6
+     "minimumPassed": 7
     },
     {
      "name": "workspace-resume-browser",
      "minimumPassed": 1
+    },
+    {
+     "name": "start-button-browser",
+     "minimumPassed": 8
     }
    ],
    "junit": [
@@ -673,11 +677,15 @@
     },
     {
      "file": "production-bundle-browser\\.xml",
-     "minimumPassed": 6
+     "minimumPassed": 7
     },
     {
      "file": "workspace-resume-browser\\.xml",
      "minimumPassed": 1
+    },
+    {
+     "file": "start-button-browser\\.xml",
+     "minimumPassed": 8
     }
    ]
   },
