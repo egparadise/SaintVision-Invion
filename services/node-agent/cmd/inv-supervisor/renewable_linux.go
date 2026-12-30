@@ -214,8 +214,12 @@ func runRenewable() int {
 	return 125
 }
 func controlClient(mode string) int {
+	// This per-exec relay passes the exact bytes through. PID 1 validates
+	// the request schema and signature before mutating its deadline, and
+	// inv-node validates the response schema and nonce before recording an
+	// ACK. Do not compile the entire contract bundle in each short-lived relay.
 	raw, err := readFrame(os.Stdin)
-	if err != nil || wire.Validate("SupervisorControlRequestV2", raw) != nil {
+	if err != nil || wire.StrictJSON(raw) != nil {
 		return 125
 	}
 	var req contracts.SupervisorControlRequestV2
@@ -244,7 +248,7 @@ func controlClient(mode string) int {
 		return 125
 	}
 	response, err := readFrame(sock)
-	if err != nil || wire.Validate("SupervisorControlResultV2", response) != nil {
+	if err != nil || wire.StrictJSON(response) != nil {
 		return 125
 	}
 	var answer contracts.SupervisorControlResultV2

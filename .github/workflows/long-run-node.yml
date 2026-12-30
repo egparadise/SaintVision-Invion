@@ -24,7 +24,7 @@ jobs:
         run: sudo env INV_TEST_EXIT_PIDNS=1 "$RUNNER_TEMP/supervisor.test" -test.v -test.timeout=30s -test.run='^Test(WorkloadSignalExit|ExitWithFullStderrAndDetachedChild)$'
   docker:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:16

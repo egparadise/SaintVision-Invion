@@ -114,7 +114,9 @@ def check_running(jobs):
     assert matched == len(jobs)
 
 
-def test_live_load(fleet):
+@pytest.mark.parametrize("trial", range(1, 5))
+def test_live_load(fleet, trial):
+    print("Live load trial", trial, flush=True)
     a, nodes = fleet
     jobs = []
     for number in range(TOTAL):
@@ -255,7 +257,8 @@ def measure_cancel(a, jobs, lanes):
     } for job in jobs]
     measured = cancellation_summary(samples)
     publish({**SCOPE,
-        "status": measured["status"], "controlLanes": lanes,
+        "status": measured["status"] if confirmed == TOTAL else "INCOMPLETE_RENEWAL",
+        "unconfirmedRenewals": TOTAL - confirmed, "controlLanes": lanes,
         "executions": TOTAL, "nodes": NODES, "renewalCommitSeconds": committed,
         "renewalConfirmedSeconds": renewed, "renewalsConfirmed": confirmed,
         "acceptanceTimestampBasis": "DB_CANCEL_OUTBOX_CREATED_AT",
