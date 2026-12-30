@@ -112,7 +112,21 @@ def main(repo, binary, package):
                 time.sleep(0.1)
             raise RuntimeError("node listener did not start")
         original = start()
-        entry, _ = layout.inspect_projection(original)
+        try:
+            entry, _ = layout.inspect_projection(original)
+        except ValueError as error:
+            # Only this synthetic container may emit the original CLI diagnostic.
+            trace = error.__traceback__
+            while trace is not None:
+                frame = trace.tb_frame
+                if frame.f_code is layout.inspect_projection.__code__ and "process" in frame.f_locals:
+                    failed = frame.f_locals["process"]
+                    diagnostic = subprocess.run(failed.args, capture_output=True, timeout=10,
+                                                env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"})
+                    print("synthetic inspect:", diagnostic.returncode, diagnostic.stderr.decode()[:500], flush=True)
+                    break
+                trace = trace.tb_next
+            raise
         spec = dict(image=entry["Image"], config=entry["Config"], host=entry["HostConfig"],
                     mounts=sorted(entry["Mounts"], key=lambda item: item["Destination"]))
         common = dict(node=node, tenant=tenant, epoch=epoch, generation=1, expires=end,
