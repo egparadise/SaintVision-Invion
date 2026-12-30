@@ -152,6 +152,7 @@ def run(request, cycle, commits):
             flags=["--commit-receipt",commits/(node+".json"),"--recovery-grant",grant,"--recovery-signature",sig]
             raw=grant.read_bytes()
             with psycopg.connect(make_conninfo(s.dsn,user=login,password=password)) as ledger:
+                ledger.execute("SELECT set_config('inv.tenant_id',%s,true)", (s.tenant,))
                 admit(ledger,raw,sig.read_bytes(),TRUST,node=node,tenant=s.tenant,epoch=epoch,origin=origin,
                       tip=None,members=versions,observed_state=json.loads(raw)["approvalStateSha256"])
                 target.worker_call("recover-final-publication",*flags,"--fence-only")
