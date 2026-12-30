@@ -8,6 +8,8 @@ import json
 from pathlib import Path
 import re
 import time
+import sys
+import types
 from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -31,6 +33,22 @@ from tools.verify_five_node_browser_acceptance import (
 )
 
 _CROCKFORD_RES_RE = re.compile(r"^res_[0-9A-HJKMNP-TV-Z]{26}$")
+
+
+@pytest.fixture(autouse=True)
+def _scope_optional_playwright(monkeypatch):
+    try:
+        import playwright.sync_api
+    except ModuleNotFoundError as exc:
+        if exc.name != "playwright":
+            raise
+        # Five-node unit tests patch the factory before exercising the runner.
+        package = types.ModuleType("playwright")
+        sync_api = types.ModuleType("playwright.sync_api")
+        sync_api.sync_playwright = None
+        package.sync_api = sync_api
+        monkeypatch.setitem(sys.modules, "playwright", package)
+        monkeypatch.setitem(sys.modules, "playwright.sync_api", sync_api)
 
 
 def _fresh_iso() -> str:

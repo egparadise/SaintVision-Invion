@@ -369,17 +369,52 @@ export const App: React.FC = () => {
     }
     let identityPublished = false;
     try {
-      let page: NodePageResponse;
+      let basePath = `/v1/projects/${encodeURIComponent(targetPrj)}/nodes`;
+      let firstPage: NodePageResponse;
       try {
-        page = await apiClient<NodePageResponse>(`/v1/projects/${encodeURIComponent(targetPrj)}/nodes`, {
-          signal: controller.signal,
-        });
+        firstPage = await apiClient<NodePageResponse>(basePath, { signal: controller.signal });
       } catch (err: any) {
         if (isRouteNotFoundError(err)) {
-          page = await apiClient<NodePageResponse>('/v1/nodes', { signal: controller.signal });
+          basePath = '/v1/nodes';
+          firstPage = await apiClient<NodePageResponse>(basePath, { signal: controller.signal });
         } else {
           throw err;
         }
+      }
+
+      if (!Array.isArray(firstPage.items)) {
+        throw new Error('노드 목록 응답 형식이 올바르지 않습니다.');
+      }
+
+      const allItems: NodePageResponse['items'] = [...firstPage.items];
+      const seenCursors = new Set<string>();
+      let nextCursor =
+        typeof firstPage.nextCursor === 'string' && firstPage.nextCursor.trim()
+          ? firstPage.nextCursor
+          : null;
+      const MAX_NODE_PAGES = 100;
+      let pagesFetched = 1;
+
+      while (nextCursor) {
+        if (seenCursors.has(nextCursor)) {
+          throw new Error(`노드 목록 페이지네이션 커서 순환 감지 (${nextCursor})`);
+        }
+        if (pagesFetched >= MAX_NODE_PAGES) {
+          throw new Error('노드 목록 페이지네이션 최대 한도를 초과했습니다.');
+        }
+        seenCursors.add(nextCursor);
+        const page = await apiClient<NodePageResponse>(
+          `${basePath}?cursor=${encodeURIComponent(nextCursor)}`, { signal: controller.signal }
+        );
+        if (!Array.isArray(page.items)) {
+          throw new Error('노드 목록 응답 형식이 올바르지 않습니다.');
+        }
+        allItems.push(...page.items);
+        pagesFetched += 1;
+        nextCursor =
+          typeof page.nextCursor === 'string' && page.nextCursor.trim()
+            ? page.nextCursor
+            : null;
       }
 
       let certObs: ProjectNodeCertificateObservationResponse | null = null;
@@ -394,7 +429,7 @@ export const App: React.FC = () => {
 
       if (controller.signal.aborted) throw new Error('Node poll aborted');
       if (getAuthToken() === nodeCredential && sessionRef.current === currentSession && scopeRef.current === currentScope && request > nodeAppliedRef.current) {
-        const identities = page.items.map(observedNode);
+        const identities = allItems.map(observedNode);
         assertDashboardIdentities(identities);
         nodeAppliedRef.current = request;
         dashboardResources.current = new Map(identities.flatMap(node => {
@@ -784,7 +819,8 @@ export const App: React.FC = () => {
       <DesktopShell
         key={`${currentUser.tenantId}:${currentUser.id}:${projectId}`} projectId={projectId}
         tenantId={currentUser.tenantId}
-        nodes={nodes} runs={runs} approvals={approvals} workspaces={workspaces}
+        nodes={nodes} nodesState={nodesState} nodesError={nodeError} lastNodesFetchedAt={lastNodesFetchedAt}
+        runs={runs} approvals={approvals} workspaces={workspaces}
         currentReviewerId={currentUser.id} onRefreshNodes={handleManualRetryNodes}
         onApprove={handleApprove} onReject={handleReject} onChangeUser={() => {}}
         onSwitchToPortalView={() => {
@@ -806,7 +842,7 @@ export const App: React.FC = () => {
         } : undefined}
         currentTheme={theme}
         onToggleTheme={toggleTheme}
-        onlineNodesCount={lastNodesFetchedAt ? nodes.filter((n) => n.status === 'online').length : null}
+        onlineNodesCount={lastNodesFetchedAt ? nodes.filter((n) => n.status === 'online' || n.status === 'active').length : null}
         totalNodesCount={lastNodesFetchedAt ? nodes.length : null}
         activeTab={activeTab}
         onSelectTab={(tab) => {
@@ -1009,6 +1045,8 @@ export const App: React.FC = () => {
             nodesError={nodeError}
             onRetryNodes={handleManualRetryNodes}
             tenantId={currentUser?.tenantId}
+            projectId={projectId}
+            runId={runs[0]?.id}
             lastFetchedAt={lastNodesFetchedAt}
             onSelectNode={(id) => {
               setSelectedNodeId(id);
