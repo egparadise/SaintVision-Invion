@@ -45,3 +45,13 @@ it('redacts the complete bearer alphabet including padding and long values', () 
   const value = 'a'.repeat(4087) + '._~+/-b==';
   expect(redactSensitiveText('Bearer\t' + value)).toBe('Bearer ***REDACTED***');
 });
+
+it('masks Git authorization and provider tokens without changing hashes or ordinary paths', () => {
+  for (const prefix of [...Array.from('pousr', c => 'gh' + c + '_'), 'github_' + 'pat_', 'Authorization: token ']) {
+    const output = redactSensitiveText(prefix + 'z'.repeat(3000) + '._~+/-b==');
+    expect(output).not.toContain('zzzz');
+    expect(output).not.toContain('b==');
+  }
+  const plain = 'src/project/main.py ' + 'b'.repeat(64);
+  expect(redactSensitiveText(plain)).toBe(plain);
+});
