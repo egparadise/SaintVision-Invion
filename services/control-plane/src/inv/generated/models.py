@@ -2935,6 +2935,17 @@ class WorkspaceStartPrepareInput(BaseModel):
     startId: UUID
     snapshotBase64: constr(min_length=4, max_length=87384)
     targetNodeId: NodeId
+    objective: (
+        constr(
+            pattern=r'^[^\s\x00-\x1F\x7F-\x9F](?:[^\x00-\x1F\x7F-\x9F]*[^\s\x00-\x1F\x7F-\x9F])?$',
+            min_length=1,
+            max_length=500,
+        )
+        | None
+    ) = Field(
+        None,
+        description='Why the work is run, on one line. Required exactly when start-readiness says objectiveRequired; stored in the business Workload and never logged.',
+    )
 
 
 class WorkspaceStartPrepareResult(BaseModel):

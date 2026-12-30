@@ -4920,6 +4920,13 @@
         },
         "targetNodeId": {
           "$ref": "#/$defs/NodeId"
+        },
+        "objective": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "pattern": "^[^\\s\\x00-\\x1F\\x7F-\\x9F](?:[^\\x00-\\x1F\\x7F-\\x9F]*[^\\s\\x00-\\x1F\\x7F-\\x9F])?$",
+          "description": "Why the work is run, on one line. Required exactly when start-readiness says objectiveRequired; stored in the business Workload and never logged."
         }
       },
       "required": [

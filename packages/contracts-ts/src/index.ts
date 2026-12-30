@@ -1085,6 +1085,7 @@ export interface WorkspaceStartPrepareInput {
   startId: string;
   snapshotBase64: string;
   targetNodeId: NodeId;
+  objective?: string;
 }
 
 export interface WorkspaceStartPrepareResult {

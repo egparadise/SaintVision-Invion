@@ -1087,6 +1087,7 @@ type WorkspaceStartPrepareInput struct {
     StartId string `json:"startId"`
     SnapshotBase64 string `json:"snapshotBase64"`
     TargetNodeId NodeId `json:"targetNodeId"`
+    Objective *string `json:"objective,omitempty"`
 }
 
 type WorkspaceStartPrepareResult struct {

@@ -103,10 +103,10 @@ PIN_RE = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?==([^\s;]+)$")
 
 DEFINER_FILES = [
     {"path": "tools/check_definer_functions.py", "blob": "ec30ceacc21d5dfbd537b6e584a2744939f78115"},
-    {"path": "tools/definer-policy.json", "blob": "87a356f253784a878fdff4778a59300452635307"},
+    {"path": "tools/definer-policy.json", "blob": "14b4e33b26365a96060b42b52e85965e2768f8d0"},
 ]
 RLS_FILES = [
-    {"path": "tools/collect_rls_evidence.py", "blob": "e2575d58479a2634a0da570a51f74129c749f776"},
+    {"path": "tools/collect_rls_evidence.py", "blob": "83e204c6b9692f06bce0fd0bb1dfa3bdbf249b87"},
     {"path": "tools/rls-boundary-baseline.json", "blob": "a6b86004a90c5f2f919e7a75862c3d019eaf4c5d"},
 ]
 
@@ -685,7 +685,7 @@ def validate_allowlist(allowlist: Any) -> None:
 RLS_REQUIRED_ROLES = frozenset({
     "inv_app", "inv_kernel", "inv_runtime_dev", "inv_discovery_issuer",
     "inv_discovery_issuer_guard", "inv_audit_writer", "inv_audit_reader",
-    "inv_cancel_bridge_owner", "inv_slo_reader",
+    "inv_cancel_bridge_owner", "inv_slo_reader", "inv_business_start_owner",
 })
 #: The one measured role that may be reported absent, and why: ``inv_runtime_dev`` is a
 #: developer login no migration creates (measured on the hosted producer's disposable database,

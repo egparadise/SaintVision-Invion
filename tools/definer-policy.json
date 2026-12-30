@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "revision": "0079_fixed_function_search_path",
+  "revision": "0080_business_start_records",
   "referenceSource": "1e8baf045c5a554209aaef601ae4883b64da50a7",
   "scope": "Exact catalogue definitions and execute grants; runtime authorization tests remain required",
   "functions": {
@@ -10,6 +10,13 @@
         "inv_kernel"
       ],
       "kind": "operator-quarantine-clock"
+    },
+    "inv.record_business_start(text, text, text, text, jsonb, text)": {
+      "definitionSHA256": "2a8ff71f74d43f4dec985914e0eb9f58eceefe9e95c555ede73fbc1243b67f21",
+      "executeRoles": [
+        "inv_kernel"
+      ],
+      "kind": "business-start-record"
     },
     "public.apply_capability_offer(uuid, character, character, bigint)": {
       "definitionSHA256": "bf6bcb0c43971bf1b6cbe050dc3b3d5561e181c9df0c97370e482687c747a67b",

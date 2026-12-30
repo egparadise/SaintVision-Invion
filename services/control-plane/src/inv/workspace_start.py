@@ -9,6 +9,7 @@ import base64
 from copy import deepcopy
 import hashlib
 
+import psycopg
 from psycopg.types.json import Jsonb
 from .approvals import ApprovalStore, digest, view
 from .business_handoff import scope as business_scope
@@ -121,6 +122,41 @@ class WorkspaceStart:
                 raise DomainError("AUTH-0045", "Current business Workspace intent required", 403)
         return run, bool(linked)
 
+    def _business_records(self, conn, principal, project, run_id, workload, objective):
+        """Create the business Workload, Run and mapping of a linked project's first start.
+
+        ``inv_kernel`` cannot write these tables. The one function it may call derives the
+        user and checks the current scope itself, and shares this transaction: a refused or
+        failed preparation leaves no record (ADR-105).
+        """
+        if objective is None:
+            return
+        linked = conn.execute(
+            "SELECT 1 FROM inv.business_projects WHERE project_id=%s", (project,)
+        ).fetchone()
+        if not linked:
+            raise DomainError("VAL-0003", "This project stores no objective", 422)
+        try:
+            conn.execute(
+                "SELECT inv.record_business_start(%s,%s,%s,%s,%s,%s)",
+                (
+                    principal.subject_id,
+                    project,
+                    run_id,
+                    objective,
+                    Jsonb(workload),
+                    digest(workload),
+                ),
+            )
+        except (psycopg.errors.InvalidParameterValue, UnicodeEncodeError):
+            raise DomainError("VAL-0003", "One plain line of objective required", 422) from None
+        except psycopg.errors.InsufficientPrivilege:
+            raise DomainError("AUTH-0045", "Current business Workspace intent required", 403) from None
+        except psycopg.errors.UniqueViolation:
+            raise DomainError("IDEM-0001", "Run or Workload already has its business record") from None
+        except psycopg.errors.CheckViolation:
+            raise DomainError("GRAPH-0003", "First execution requires current draft Run") from None
+
     def prepare(self, principal, project, run_id, data, key):
         validate_contract("RunId", run_id)
         validate_contract("WorkspaceStartPrepareInput", data)
@@ -148,6 +184,12 @@ class WorkspaceStart:
             prior = self.ledger._ledger(
                 conn, principal, project, "workspace.start.prepare", key, payload
             )
+            if prior is None:
+                lock_run(conn, run_id, project)
+                self.control.grant(conn, principal, project, "can_request")
+                self._business_records(
+                    conn, principal, project, run_id, data["workload"], data.get("objective")
+                )
             run, linked = self._scope(conn, principal, project, run_id, workload)
             if prior is not None:
                 validate_contract("WorkspaceStartPrepareResult", prior)
