@@ -342,7 +342,9 @@ class Harness:
             (config / "ca.pem").write_bytes(public(self.ca_value[1]))
             (config / "node-cert.pem").write_bytes(public(cert) + public(self.ca_value[1]))
             (config / "node-key.pem").write_bytes(private(key))
-            (config / "node-key.pem").chmod(0o644)
+            (config / "node-key.pem").chmod(0o600)
+            if os.name == "posix" and os.geteuid() == 0:
+                os.chown(config / "node-key.pem", 1000, 1000)
             (config / "signer.pub").write_bytes(signer.public_key().public_bytes_raw())
             expiry = min(cert.not_valid_after_utc, control.not_valid_after_utc)
             policy = {"tenantId": self.tenant, "nodeId": node_id, "recoveryEpoch": self.epoch,
