@@ -26,6 +26,12 @@ def check_isolated_replacement(operator, admin_dsn, document, raw, signatures, a
     # the DB prerequisite for replacement, not the preceding host transition.
     with psycopg.connect(admin_dsn,autocommit=True) as setup:
         oid = setup.execute("SELECT oid FROM pg_database WHERE datname=current_database()").fetchone()[0]
+        for kind in ("fence","fleet"):
+            owner_role = f"sv_overlap_{kind}_{oid}"
+            assert setup.execute("""SELECT attname FROM pg_attribute
+                WHERE attrelid='inv.node_channels'::regclass AND attnum>0 AND NOT attisdropped
+                  AND has_column_privilege(%s,attrelid,attnum,'UPDATE')""",
+                (owner_role,)).fetchall()==[("lock_sentinel",)]
         login = "sv_overlap_operator_" + str(oid)
         password = uuid4().hex
         setup.execute(sql.SQL("ALTER ROLE {} PASSWORD {}").format(sql.Identifier(login),sql.Literal(password)))

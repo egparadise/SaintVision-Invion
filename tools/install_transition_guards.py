@@ -188,14 +188,14 @@ def install_overlap_owners(conn, db_oid):
             "SELECT,INSERT ON sv_transition.overlap_withdrawal_closures",
             "SELECT(tenant_id,kill_switch) ON inv.tenant_controls",
             "SELECT(tenant_id,node_id,status) ON inv.nodes",
-            "SELECT(tenant_id,node_id,enabled,recovery_epoch,version,certificate_sha256),UPDATE(node_id) ON inv.node_channels")),
+            "SELECT(tenant_id,node_id,enabled,recovery_epoch,version,certificate_sha256),UPDATE(lock_sentinel) ON inv.node_channels")),
         ("fleet", "overlap_lock_fleet(uuid,uuid)", (
             "USAGE ON SCHEMA inv",
             # FOR SHARE requires UPDATE on at least one column of each relation.
             "SELECT(singleton,epoch),UPDATE(singleton) ON inv.control_epoch",
             "SELECT(tenant_id),UPDATE(tenant_id) ON inv.tenant_controls",
             "SELECT(tenant_id,node_id,recovery_epoch,enabled,version,certificate_sha256,certificate_not_after),"
-            "UPDATE(node_id) ON inv.node_channels")),
+            "UPDATE(lock_sentinel) ON inv.node_channels")),
     ):
         role = sql.Identifier(f"sv_overlap_{name}_{db_oid}")
         conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "
