@@ -269,7 +269,7 @@ python tools/verify_portal_acceptance_secrecy.py --dist apps/web/dist --output <
   - `success`: 전체 흐름이 통과해야 한다.
   - `failure`: `/v1/session`이 모든 토큰을 거절한다. 실패로 끝나야 한다.
   - `timeout`: 토큰 응답이 멈춘다. 오류가 `{"name": "timeout", "stage": "login"}`이어야 한다.
-  - `secret-exception`: 도구를 감싼 실행기에서 API 호출이 예외를 던진다. 예외 문구에는 실제 발급된 access token, 잘린 토큰, payload 구간, 주소 인코딩한 값이 들어 있다. 오류는 `internal-error`라는 이름만 나와야 한다.
+  - `secret-exception`: 도구를 감싼 실행기에서 API 호출이 5초 기다린 뒤 예외를 던진다(열린 브라우저 프로필도 검사되도록). 예외 문구에는 실제 발급된 access token, 잘린 토큰, payload 구간, 주소 인코딩한 값이 들어 있다. 오류는 `internal-error`라는 이름만 나와야 한다.
   - `logout-error`: IdP가 end-session에 400으로 답한다. 로그아웃 확인이 실패해야 한다.
   - `logout-stalled`: IdP가 돌아오지 않는 로그아웃 확인 화면을 보인다. 로그아웃 확인이 실패해야 한다.
 - 모의 IdP가 발급한 모든 인가 코드와 토큰(합성 값)을 찾는다.
@@ -277,7 +277,7 @@ python tools/verify_portal_acceptance_secrecy.py --dist apps/web/dist --output <
   - 원래 모양, 표준 base64 모양, 퍼센트 인코딩 모양을 찾는다.
   - 파일과 출력은 ASCII/UTF-8과 UTF-16(두 바이트 순서)으로 찾는다.
 - 찾는 곳:
-  - 실행 중: 모든 프로세스의 명령 인수. 그리고 도구 전용 임시 폴더(`TEMP`/`TMP`를 이 폴더로 바꿔 브라우저 프로필과 Playwright 파일이 여기에 생긴다)와 출력 폴더의 파일. 폴더는 수정 시각과 상관없이 항상 내려가며, 파일만 수정 시각으로 거른다.
+  - 실행 중: 모든 프로세스의 명령 인수(약 2~3초마다). 그리고 0.5초마다 도구 전용 임시 폴더(`TEMP`/`TMP`를 이 폴더로 바꿔 브라우저 프로필과 Playwright 파일이 여기에 생긴다)와 출력 폴더의 파일. 폴더는 수정 시각과 상관없이 항상 내려가며, 파일만 수정 시각으로 거른다.
   - 각 실행 뒤: 도구의 표준 출력과 오류, 결과 파일, 셸 기록 파일, 클립보드(Windows)
   - 모든 실행 뒤: 시스템 임시 폴더 전체에서 첫 실행 이후 수정된 파일
 - 양성 대조가 있다. 검사기가 다음을 찾지 못하면 검사가 눈먼 것으로 보고 실패한다.

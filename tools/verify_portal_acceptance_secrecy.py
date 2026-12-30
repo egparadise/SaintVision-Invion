@@ -7,9 +7,10 @@ lifetime), once per case:
 * ``success``: the whole flow passes;
 * ``failure``: ``/v1/session`` rejects every token; the tool must fail;
 * ``timeout``: the token endpoint stalls and the tool raises a timeout;
-* ``secret-exception``: the tool is started through a wrapper whose API call raises an
-  exception whose message holds the real access token, a truncated copy, its payload segment
-  and a URL-encoded copy; only the fixed error name may come out;
+* ``secret-exception``: the tool is started through a wrapper whose API call waits 5 s (so the
+  open browser profile is sampled) and raises an exception whose message holds the real access
+  token, a truncated copy, its payload segment and a URL-encoded copy; only the fixed error
+  name may come out;
 * ``logout-error``: the IdP answers end-session with 400; the logout check must fail;
 * ``logout-stalled``: the IdP shows a logout confirmation page that never returns; the
   logout check must fail.
@@ -24,9 +25,9 @@ altered signature are therefore found too.
 Where it looks:
 
 * while each case runs, repeatedly: the command line of every process on the
-  machine (CIM ``Win32_Process``; ``/proc`` elsewhere), which covers the tool,
-  the Playwright driver and every browser process; and every file in the tool's
-  own temp folder (``TEMP``/``TMP`` point there, so the browser profile and
+  machine (CIM ``Win32_Process``; ``/proc`` elsewhere, about every 2-3 s), which
+  covers the tool, the Playwright driver and every browser process; and, every
+  0.5 s in a separate thread, every file in the tool's own temp folder (``TEMP``/``TMP`` point there, so the browser profile and
   Playwright artefacts land in it) and in the output folder, read while the
   browser is still open. Folders are always descended; only files are filtered
   by modification time;
@@ -83,10 +84,11 @@ DEBUG_NAMES = {"DEBUG", "NODE_DEBUG", "DEBUG_FILE", "PWDEBUG"}
 
 # Starts the tool with an API call that raises an exception carrying the token in several forms.
 SECRET_EXCEPTION_WRAPPER = r"""
-import sys, urllib.parse
+import sys, time, urllib.parse
 sys.path.insert(0, sys.argv[1])
 from tools import verify_portal_login_acceptance as tool
 def leaky_session(self, token):
+    time.sleep(5)
     raise RuntimeError("upstream refused Authorization: Bearer " + token + " | head " + token[:40]
                        + " | payload " + token.split(".")[1] + " | url " + urllib.parse.quote("?code=" + token))
 tool.Api.session = leaky_session
@@ -163,6 +165,8 @@ class Watcher(threading.Thread):
         self.stop_event = threading.Event()
         self.findings: list[dict] = []
         self.samples = 0
+        self.file_samples = 0
+        self.lock = threading.Lock()
         self.files_read: set[str] = set()
         self.files_unreadable: set[str] = set()
         self.control: SecretIndex | None = None
@@ -172,10 +176,12 @@ class Watcher(threading.Thread):
         return SecretIndex(list(self.secrets_source()))
 
     def _check(self, where: str, data: bytes, index: SecretIndex) -> None:
-        if self.control is not None and self.control.found_in_bytes(data):
+        control = self.control
+        if control is not None and control.found_in_bytes(data):
             self.control_hits["commandLine" if where.startswith("process") else "file"] = True
         if index.found_in_bytes(data):
-            self.findings.append({"where": where})
+            with self.lock:
+                self.findings.append({"where": where})
 
     def _files(self) -> list[Path]:
         out: list[Path] = []
@@ -183,26 +189,45 @@ class Watcher(threading.Thread):
             out += walk_files(root, skip, self.since)
         return out
 
-    def scan_once(self) -> None:
+    def scan_command_lines(self) -> None:
         index = self._index()
         if not index and self.control is None:
             return
         self.samples += 1
         for line in command_lines():
             self._check(f"process command line (sample {self.samples})", line.encode("utf-8", "replace"), index)
+
+    def scan_files(self) -> None:
+        index = self._index()
+        if not index and self.control is None:
+            return
+        self.file_samples += 1
         for path in self._files():
             try:
                 data = path.read_bytes()
             except OSError:
-                self.files_unreadable.add(str(path))
+                with self.lock:
+                    self.files_unreadable.add(str(path))
                 continue
-            self.files_read.add(str(path))
+            with self.lock:
+                self.files_read.add(str(path))
             self._check(f"file {path}", data, index)
 
+    def scan_once(self) -> None:
+        self.scan_command_lines()
+        self.scan_files()
+
     def run(self) -> None:
+        def files_loop() -> None:
+            while not self.stop_event.is_set():
+                self.scan_files()
+                self.stop_event.wait(0.5)
+        files = threading.Thread(target=files_loop, daemon=True)
+        files.start()
         while not self.stop_event.is_set():
-            self.scan_once()
-            self.stop_event.wait(2.0)
+            self.scan_command_lines()
+            self.stop_event.wait(1.0)
+        files.join(timeout=120)
 
 
 def set_back(path: Path, seconds: float = 3600) -> None:
@@ -285,7 +310,8 @@ def run_case(name: str, dist: Path, out_dir: Path, token_ttl: int, issued: list[
             "toolLogoutStep": (tool_result.get("steps") or {}).get("logout"),
             "toolBoundary": tool_result.get("boundary"),
             "secretsIssued": len(secrets),
-            "commandLineAndFileSamples": watcher.samples,
+            "commandLineSamples": watcher.samples,
+            "fileSamples": watcher.file_samples,
             "filesRead": len(watcher.files_read),
             "filesUnreadable": len(watcher.files_unreadable),
             "browserProfileFilesRead": sum(1 for f in watcher.files_read if "playwright" in f.lower()),

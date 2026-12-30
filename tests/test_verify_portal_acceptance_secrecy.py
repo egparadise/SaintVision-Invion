@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import time
+import types
 
 from tools import verify_portal_acceptance_secrecy as harness
 
@@ -74,7 +75,8 @@ def test_positive_controls_need_partial_matching(tmp_path, monkeypatch):
 
 def test_secret_exception_wrapper_puts_the_token_in_the_message():
     # The harness case is only meaningful if the wrapper's exception really carries the secret.
-    namespace = {}
+    slept = []
+    namespace = {"time": types.SimpleNamespace(sleep=slept.append)}
     body = harness.SECRET_EXCEPTION_WRAPPER.split("def leaky_session", 1)[1].split("tool.Api.session", 1)[0]
     exec("import urllib.parse\ndef leaky_session" + body, namespace)  # noqa: S102 - constant test text
     try:
@@ -82,3 +84,4 @@ def test_secret_exception_wrapper_puts_the_token_in_the_message():
     except RuntimeError as exc:
         message = str(exc)
     assert TOKEN in message and TOKEN[:40] in message and TOKEN.split(".")[1] in message
+    assert slept == [5]  # waits so the open browser profile is sampled before the tool fails
