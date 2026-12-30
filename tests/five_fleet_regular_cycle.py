@@ -107,6 +107,7 @@ class RegularCycle:
         self.workers = dict(sorted(worker_roots.items()))
         self.output = Path(output)
         self.bundle = Path(bundle)
+        self.prepared_scopes = {}
 
     def cp(self, command, *args):
         return checked_json(self.pilot, "--state", self.state, command, *args)
@@ -157,7 +158,7 @@ class RegularCycle:
         publish_json(path, doc)
         return path
 
-    def prepare(self, csrs, authority, *, closure=None, cpu_start=None):
+    def prepare(self, csrs, authority, *, closure=None, cpu_start=None, request=None):
         args = self.preparation_args(csrs, authority)
         if cpu_start is not None:
             if closure is not None:
@@ -166,6 +167,9 @@ class RegularCycle:
             publish_json(contract, cpu_start)
             self.cp("prepare-leaf-rotation-batch", *args)
             self.preflight()
+            from five_fleet_stop import provision_scope
+            target = request["nodes"]["node2"]["nodeId"]
+            self.prepared_scopes[target, "install"] = provision_scope(self, request, target, "install")
             # Keep the workload strictly after the last successful fleet-wide
             # idle check and before any per-host hold or restart.
             from five_fleet_cpu_boundary import launch
