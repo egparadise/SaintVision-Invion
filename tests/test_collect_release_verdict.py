@@ -176,7 +176,10 @@ def test_a_file_left_to_another_suite_must_have_run_there(saved):
     saved.policy["runs"][0]["reports"][0]["filesRunIn"] = {"left": "live.yml"}
     report = {"verdict": "PASS", "unmeasured": [], "left": ["tests/live.py"]}
     saved.put(1, "report.json", report)
+    saved.put(1, "suite.xml", '<testsuite><testcase classname="tests.a" name="one"/></testsuite>')
+    saved.log(1, "2 passed in 1.00s\n")
     saved.log(2, "1 passed in 1.00s\n")
+    saved.files = ["tests/a.py"]
     assert saved.problems() == [("test file", "tests/live.py")]
     # A pass in the suite that leaves the file out, or a skip in the other one, does not count.
     saved.put(1, "more.xml", '<testsuite><testcase classname="tests.live" name="two"/></testsuite>')
@@ -430,6 +433,20 @@ def test_both_lines_must_pass(two_lines):
     assert two_lines.judge()["lines"] == {"code": "FAIL", "acceptance": "PASS"}
 
 
+def test_a_second_line_item_that_junit_repeats_is_counted_once(two_lines, monkeypatch):
+    monkeypatch.setattr(verdict, "ACCEPTANCE_TESTS", {("suite.yml", "people::looked"): ("suite.yml / report", "rows[name=person].count")})
+    two_lines.put(1, "people.xml", '<testsuite><testcase classname="people" name="looked"><failure message="nobody"/></testcase></testsuite>')
+    report = {"verdict": "PASS", "unmeasured": [], "rows": [{"name": "person", "count": 1}]}
+    two_lines.put(1, "report.json", report)
+    assert two_lines.judge()["lines"] == {"code": "PASS", "acceptance": "FAIL"}
+    # A report that calls it done while the test failed, or the same failure elsewhere, stays a difference.
+    two_lines.put(1, "report.json", {**report, "rows": [{"name": "person", "count": 0}]})
+    assert two_lines.problems() == [("test", "people::looked")]
+    two_lines.put(1, "report.json", report)
+    two_lines.put(2, "people.xml", '<testsuite><testcase classname="people" name="looked"><failure message="broke"/></testcase></testsuite>')
+    assert two_lines.problems() == [("test", "people::looked")]
+
+
 def test_a_missing_or_foreign_report_meets_neither_line(two_lines):
     row = {"rows": [{"name": "person", "count": 0}]}
     for content in ({"verdict": "PASS", "unmeasured": [], "headSha": "b" * 40, **row}, {"verdict": "PASS", "unmeasured": [], "rows": row["rows"] * 2}):
@@ -449,6 +466,8 @@ def test_the_policy_cannot_move_a_measured_value_to_the_second_line(two_lines):
 
 def test_the_second_line_is_the_reviewed_list():
     assert verdict.ACCEPTANCE == SECOND_LINE
+    assert verdict.ACCEPTANCE_TESTS == {("ac11-accessibility-e2e.yml", "ac11.accessibility::manualAcceptanceMissingCount"): (
+        "ac11-accessibility-e2e.yml / 접근성", "payload.observations[metric=manualAcceptanceMissingCount].value")}
     policy = json.loads(verdict.POLICY.read_text(encoding="utf-8"))
     written = {f"{entry['workflow']} / {report['title']}": report for entry in policy["runs"] for report in entry.get("reports", [])}
     assert {name: {row["field"]: row["needs"] for row in report["acceptance"]}

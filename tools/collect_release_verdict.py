@@ -101,6 +101,11 @@ ACCEPTANCE = {
         "items.known-limitations-recorded.status": PERSON,
         "verdict": DEVICES},
 }
+# The same item written a second time as a JUnit case: (workflow, test) -> (report, field).
+ACCEPTANCE_TESTS = {
+    ("ac11-accessibility-e2e.yml", "ac11.accessibility::manualAcceptanceMissingCount"):
+        ("ac11-accessibility-e2e.yml / 접근성", "payload.observations[metric=manualAcceptanceMissingCount].value"),
+}
 
 
 class Unreadable(RuntimeError):
@@ -486,8 +491,12 @@ def judge(sha: str, folder: Path, policy: dict) -> dict:
     for item in policy["requiredTests"]:
         if not any(re.fullmatch(item["test"], test) for test in outcomes["passed"]):
             differs("required test", item["test"], f"did not pass on this SHA; {item['reason']}", "not passed")
+    unmet = {(row["report"], row["field"]) for row in acceptance if not row["met"]}
     for test, where in sorted(outcomes["failed"].items()):
-        differs("test", test, f"failed in {', '.join(sorted({w for w, _ in where}))}: {where[0][1]}", "failed")
+        # Counted once, in the second line, and only while the report says the same.
+        where = [(workflow, message) for workflow, message in where if ACCEPTANCE_TESTS.get((workflow, test)) not in unmet]
+        if where:
+            differs("test", test, f"failed in {', '.join(sorted({w for w, _ in where}))}: {where[0][1]}", "failed")
     never = []
     for test, where in sorted(outcomes["skipped"].items()):
         if test in outcomes["passed"]:
