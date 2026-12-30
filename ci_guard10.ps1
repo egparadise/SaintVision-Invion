@@ -15,7 +15,7 @@ foreach($k in 'isolation','allow'){$act=if($k -eq 'allow'){'Allow'}else{'Block'}
 $s.target_inventory_probe="$d/current.ps1"
 $s.target_inventory_config="$d/current.json"
 '{}'|Set-Content $s.target_inventory_config
-'param($Config,[switch]$CurrentOnly);@{transaction="demo";currentIngressBlocked=$true;currentLaunchersFenced=$true;currentContainersFenced=$true}|ConvertTo-Json -Compress;exit 0'|Set-Content $s.target_inventory_probe
+'param($Config,[switch]$CurrentOnly);if(Test-Path "$PSScriptRoot/target-unknown"){exit 2};@{transaction="demo";currentIngressBlocked=$true;currentLaunchersFenced=$true;currentContainersFenced=$true}|ConvertTo-Json -Compress;exit 0'|Set-Content $s.target_inventory_probe
 $s.target_inventory_probe_hash=(Get-FileHash $s.target_inventory_probe).Hash
 $s.target_inventory_config_hash=(Get-FileHash $s.target_inventory_config).Hash
 $s.owner_alert_hash=(Get-FileHash $s.owner_alert).Hash
@@ -56,6 +56,12 @@ foreach($history in 'attempting','attempting,opening,failed','published,fencing,
         else{Write-PublicationEvent $s.journal $state demo}
     }
     $prefix=[Convert]::ToBase64String([IO.File]::ReadAllBytes($s.journal))
+    $global:wstate='closed'
+    New-Item "$d/target-unknown"|Out-Null
+    $blocked=$false
+    try{Resume-Publication $s}catch{$blocked=$true}
+    Remove-Item -LiteralPath "$d/target-unknown"
+    if(!$blocked -or (Get-Service $s.gateway).Status -ne 'Stopped'){throw 'Unknown target reopened'}
     $global:wstate='unknown'
     $denied=$false
     try{Resume-Publication $s}catch{$denied=$true}
@@ -66,6 +72,8 @@ foreach($history in 'attempting','attempting,opening,failed','published,fencing,
     $after=[IO.File]::ReadAllBytes($s.journal)
     if([Convert]::ToBase64String($after,0,$before.Length) -ne $prefix -or
        (Get-Service $s.gateway).Status -ne 'Running' -or (Get-Content $s.journal -Tail 1|ConvertFrom-Json).state -ne 'published'){throw 'Incident recovery failed'}
+    $records=@(Read-RecoveryEvent $s -All)
+    if($records[-1].state -ne 'published' -or $records[0].state -ne $history.Split(',')[0]){throw 'Normal-write reader lost the recovered history'}
     Write-Output "R12_RECOVERY $history PASS"
 }
 'TRANSIENT_LONG_LOSS_RESTART_FENCE_AND_AUDITED_REOPEN_PASS'

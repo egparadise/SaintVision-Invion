@@ -102,7 +102,8 @@ function Send-GuardAlert($site,[string]$reason){
     & $site.owner_alert $site.generation $reason | Out-Null
     if($LASTEXITCODE -ne 0){throw 'Owner alert delivery failed'}
 }
-function Read-RecoveryEvent($site) {
+function Read-RecoveryEvent($site,[switch]$All) {
+    $rows=New-Object 'System.Collections.Generic.List[object]'
     $lines=[IO.File]::ReadAllLines($site.journal)
     $last=$null
     for($i=0;$i -lt $lines.Length;$i++){
@@ -118,6 +119,7 @@ function Read-RecoveryEvent($site) {
                 $i++
                 continue
             }
+            if($All){throw 'Torn history requires audited recovery'}
             $raw=[IO.File]::ReadAllBytes($site.journal)
             if($raw[-1] -ne 10){
                 $stream=[IO.File]::Open($site.journal,'Append','Write','Read')
@@ -128,7 +130,9 @@ function Read-RecoveryEvent($site) {
         }
         if(!$row -or $row.generation -cne $site.generation){throw 'Publication generation differs'}
         $last=$row
+        $rows.Add($row)
     }
+    if($All){return $rows.ToArray()}
     return $last
 }
 function Assert-RecoveryFence($site){

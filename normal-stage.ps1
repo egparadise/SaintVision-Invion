@@ -2,7 +2,7 @@
 function Open-NormalWrites($site){
     $lock=[IO.File]::Open($site.lock,'OpenOrCreate','ReadWrite','None')
     try{
-        $rows=@(Get-Content $site.journal | ForEach-Object {$_ | ConvertFrom-Json})
+        $rows=@(Read-RecoveryEvent $site -All)
         if(!$rows.Count -or $rows[-1].state -ne 'published' -or @($rows|Where-Object generation -cne $site.generation).Count){throw 'Published generation required'}
         $t0=[datetimeoffset]::Parse(@($rows|Where-Object state -eq 'published')[0].utc)
         if(([datetimeoffset]::UtcNow-$t0).TotalHours -lt 24 -or (Invoke-Witness $site watch) -ne 'closed'){throw 'Waiting for 24 hours or single writer'}
