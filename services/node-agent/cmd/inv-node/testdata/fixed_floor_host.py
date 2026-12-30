@@ -112,6 +112,21 @@ def main(repo, binary, package):
                 time.sleep(0.1)
             raise RuntimeError("node listener did not start")
         original = start()
+        # Exercise the field ownership layout before observing the same PID via the
+        # signed fixed binding. A legacy observation must refuse before docker exec.
+        from node_plain_floor import observe, serving_pid
+        proc = Path("/proc") / str(serving_pid(original))
+        assert (proc / "exe").stat().st_uid == 0
+        assert (proc / "root/state/journal").stat().st_uid == 1000
+        assert next(row for row in (proc / "status").read_text().splitlines()
+                    if row.startswith("Uid:")).split()[1:] == ["1000"] * 4
+        try:
+            observe(original, tenant, node, epoch, secrets.token_hex(32))
+        except ValueError as exc:
+            assert str(exc) == "legacy plain observer requires matching executable, process and journal owners"
+        else:
+            raise AssertionError("legacy observer accepted incompatible owners")
+
         entry, _ = layout.inspect_projection(original)
         for _ in range(64):
             sample, _ = layout.inspect_projection(original)

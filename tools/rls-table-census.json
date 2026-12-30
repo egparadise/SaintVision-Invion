@@ -2,16 +2,16 @@
   "schemaVersion": "1.0.0",
   "note": "The tenant/inv tables the pinned collector observed in the live catalogue of a migrated database, recorded so the AC-11 evaluator can bind a report to a reviewed population instead of to the population the report itself chose (#322 r2 F-R7). A migration that adds or removes a table in these schemas makes this file stale: regenerate it with tools/collect_rls_evidence.py --disposable and tools/write_rls_table_census.py, and repin RLS_CENSUS_BLOB in tools/aggregate_ac11_evidence.py in the same reviewed change. tests/test_rls_table_census_ratchet.py fails when a migration creates a table this file does not list, so the next one is caught in its own PR (card 234).",
   "measuredFrom": {
-    "runId": "37039236221",
-    "sourceHeadSha": "448ec9e066c7750a67ceae8db1893240460c648f",
-    "migrationHead": "0061_build_preparations"
+    "runId": "local",
+    "sourceHeadSha": "1e8fdf6285414519b0ac668b01ef5f65381dcd69",
+    "migrationHead": "0078_renewal_stop_proof"
   },
   "schemas": [
     "inv",
     "public"
   ],
-  "count": 160,
-  "sha256": "4bb34251a97b1b918104249ab87b9623137829c0806bf82eb1a19dd6b7641077",
+  "count": 167,
+  "sha256": "0179bc67d8956917eb89b249168d63fb511f40d8b067668b35bbd7701b992567",
   "tables": [
     "inv.account_provisioning_events",
     "inv.approval_audit",
@@ -42,9 +42,11 @@
     "inv.evidence",
     "inv.execution_attempts",
     "inv.execution_deliveries",
+    "inv.execution_sessions",
     "inv.git_operations",
     "inv.git_votes",
     "inv.idempotency",
+    "inv.long_run_gate_audit",
     "inv.model_manifests",
     "inv.model_registry_bindings",
     "inv.model_retry_lineage",
@@ -55,7 +57,11 @@
     "inv.node_channel_audit",
     "inv.node_channels",
     "inv.node_controls",
+    "inv.node_execution_limits",
     "inv.node_probes",
+    "inv.node_renewal_checks",
+    "inv.node_renewal_fences",
+    "inv.node_renewal_scopes",
     "inv.node_resource_snapshots",
     "inv.node_stop_receipts",
     "inv.nodes",
@@ -66,6 +72,7 @@
     "inv.project_nodes",
     "inv.project_resource_limits",
     "inv.projects",
+    "inv.renewal_stop_events",
     "inv.reservation_aborts",
     "inv.resource_leases",
     "inv.resources",

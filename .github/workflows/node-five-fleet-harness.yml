@@ -62,7 +62,7 @@ jobs:
       fail-fast: false
       matrix:
         scenario: ${{ fromJSON(inputs.long_cpu_acceptance && '["cpu-continuity"]' || '["rollout","cpu-idle-restart","cpu-short-restart"]') }}
-    if: contains(fromJSON('["refs/heads/agent/codex/node-trust-r3-clean","refs/heads/agent/codex/node-withdrawal-migration","refs/heads/integration/all-agents-unified","refs/heads/main"]'), github.ref) && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.run_fleet))
+    if: contains(fromJSON('["refs/heads/agent/codex/node-trust-r3-clean","refs/heads/agent/codex/node-withdrawal-migration","refs/heads/agent/claude/final-candidate-dec31","refs/heads/integration/all-agents-unified","refs/heads/main"]'), github.ref) && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.run_fleet))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -102,7 +102,7 @@ jobs:
         working-directory: product/services/node-agent
       - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/previous-inv-node" ./cmd/inv-node
         working-directory: previous-node/services/node-agent
-      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends age
+      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age
       - name: Create the root-owned protected harness parent
         run: |
           parent="/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -140,7 +140,13 @@ jobs:
           else
             args+=(--commands "$GITHUB_WORKSPACE/tools/node_five_fleet_commands.json")
           fi
-          sudo --preserve-env=PATH unshare --mount --propagation private env GITHUB_ACTIONS=true "HARNESS_FAILURE_LINES=$RUNNER_TEMP/harness-failure-lines.json" "TRANSITION_OPERATING_CHECKOUT=/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/previous-node" "$PYTHON_BIN" tools/node_five_fleet_diagnostics.py "${args[@]}" > "$RUNNER_TEMP/private-harness-output" 2>&1
+          sudo --preserve-env=PATH unshare --mount --propagation private env GITHUB_ACTIONS=true "TRANSITION_ADMISSION_LOG=$RUNNER_TEMP/first-record-attempts" "HARNESS_FAILURE_LINES=$RUNNER_TEMP/harness-failure-lines.json" "TRANSITION_OPERATING_CHECKOUT=/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/previous-node" "$PYTHON_BIN" tools/node_five_fleet_diagnostics.py "${args[@]}" > "$RUNNER_TEMP/private-harness-output" 2>&1
+      - name: Report first-record attempts and WAL types
+        if: always()
+        run: |
+          if sudo test -f "$RUNNER_TEMP/first-record-attempts"; then
+            sudo "$(command -v python)" tests/transition_failure_location.py "$RUNNER_TEMP/first-record-attempts"
+          fi
       - name: Export public stage outcomes
         if: always()
         run: |

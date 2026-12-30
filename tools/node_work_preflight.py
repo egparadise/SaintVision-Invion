@@ -10,6 +10,10 @@ def check_pending_work(conn, tenant, nodes):
     if not nodes or len(set(nodes)) != len(nodes):
         raise ValueError("exact nonempty renewal cohort required")
     if conn.execute(
+        "SELECT 1 FROM inv.execution_sessions WHERE tenant_id=%s AND node_id=ANY(%s) "
+        "AND node_state<>'stopped' LIMIT 1", (tenant,nodes)).fetchone() is not None:
+        raise PendingWorkError("node has an unsettled execution session; stop renewal")
+    if conn.execute(
         "SELECT 1 FROM inv.resource_leases l JOIN inv.resources r USING(tenant_id,resource_id) "
         "WHERE r.tenant_id=%s AND r.node_id=ANY(%s) AND l.released_at IS NULL LIMIT 1",
         (tenant,nodes)).fetchone():

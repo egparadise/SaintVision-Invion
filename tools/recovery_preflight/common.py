@@ -16,9 +16,12 @@ API_SOURCE = "96afd799d49717fd40e4ddabd538d82accbe1958"
 # can apply to the collecting login.
 # 0073_failure_evidence adds two nullable columns to inv.evidence and re-creates one view.
 # 0074_device_withdrawal changes only the delivery guard, its index and its phase check.
-# 0075_long_running_executions adds two tables no query reads and gate columns on
+# 0075_long_running_executions adds three tables no query reads and gate columns on
 # inv.tenant_controls; the queries name their columns.
-SCHEMA = "0075_long_running_executions"
+# 0076 adds three renewal tables without changing the preflight projections.
+# 0077 to 0079 retain the columns read by preflight: operator quarantine, stop proof, fixed function paths.
+# 0080 adds one insert-only role with its own policies; the reading login must not hold it.
+SCHEMA = "0080_business_start_records"
 
 
 class Hold(ValueError):

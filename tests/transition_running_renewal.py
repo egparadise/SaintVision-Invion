@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
+import stat
 import subprocess
 import time
 import sys
@@ -20,7 +22,7 @@ import pytest
 
 
 def run_cycle(tmp, pilot, old_binary, binary, tenant, epoch, identity, signer, node_key, cp_key, issuer, chain):
-    from inv.node_channels import ChannelProof
+    from inv.node_channels import ChannelProof, NodePrincipal, provision_channel
     from inv.errors import DomainError
     from rehearse import authority
 
@@ -57,9 +59,21 @@ def run_cycle(tmp, pilot, old_binary, binary, tenant, epoch, identity, signer, n
     put(state/"signer.pub",signer.public_bytes_raw())
     put(state/"node-key.pem",pilot.private_pem(node_key))
     put(cp/"control-key.pem",pilot.private_pem(cp_key))
+    executables = tmp/"runtime-executables"
+    executables.mkdir(mode=0o700)
     def launch(exe):
+        # The legacy observer binds UID(journal) == UID(PID 1) == UID(executable).
+        # go build ran in the runner account; stage its exact bytes as the serving UID.
+        owned = executables/exe.name
+        if not owned.exists():
+            with exe.open("rb") as src, owned.open("xb") as dst:
+                shutil.copyfileobj(src,dst)
+            owned.chmod(0o500)
+        info = owned.stat()
+        assert info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o500
+        assert hashlib.sha256(owned.read_bytes()).digest() == hashlib.sha256(exe.read_bytes()).digest()
         docker("run","-d","--name",name,"--user",f"{os.getuid()}:{os.getgid()}","--read-only",
-               "-p","127.0.0.1::8443","-v",str(exe)+":/inv-node:ro","-v",str(state)+":/state",
+               "-p","127.0.0.1::8443","-v",str(owned)+":/inv-node:ro","-v",str(state)+":/state",
                "alpine:3.21","/inv-node","--serve",*role,*paths,"--public-key","/state/signer.pub",
                "--client-ca","/state/ca.pem","--profile","lan-observe-v1","--image","sha256:"+"a"*64,
                "--executable","/fixture","--listen","0.0.0.0:8443")
@@ -78,10 +92,11 @@ def run_cycle(tmp, pilot, old_binary, binary, tenant, epoch, identity, signer, n
         assert (value["nonce"],value["nodeId"],value["recoveryEpoch"])==(nonce,identity,epoch)
     def floor(exe,leaf,version):
         nonce=secrets.token_hex(32)
-        result=json.loads(docker("exec",name,"/inv-node","--observe-peer-policy-floor",*role,*paths,
-                                 "--peer-floor-nonce",nonce))
+        from node_plain_floor import observe
+        cid = docker("inspect", "-f", "{{.Id}}", name)
+        result = json.loads(observe(cid, tenant, identity, epoch, nonce))
         signature=bytes.fromhex(result.pop("nodeSignature"))
-        node_key.public_key().verify(signature,b"saintvision/node-peer-policy-floor/v2\0"+
+        node_key.public_key().verify(signature,(b"saintvision/node-peer-policy-floor/v2\0" if exe==old_binary else b"saintvision/node-peer-policy-floor/v3\0")+
                                      json.dumps(result,sort_keys=True,separators=(",",":")).encode())
         assert (result["nonce"],result["certificateDER_SHA256"],result["peerPolicyVersion"],
                 result["servingExecutableSHA256"])==(nonce,pilot.fingerprint(leaf),version,
@@ -91,7 +106,7 @@ def run_cycle(tmp, pilot, old_binary, binary, tenant, epoch, identity, signer, n
     former=authority("previous-runtime",90)
     try:
         before=credentials(former,pilot.pem(former[1]),1,timedelta(days=5))
-        endpoint=launch(old_binary)
+        previous_endpoint=endpoint=launch(old_binary)
         heartbeat(pilot.NodeTLSClient(**pilot.tls(cp)),channel(endpoint,before,1))
         floor(old_binary,before,1)
         docker("rm","-f",name)
@@ -111,9 +126,11 @@ def run_cycle(tmp, pilot, old_binary, binary, tenant, epoch, identity, signer, n
         with psycopg.connect(dsn) as conn:
             conn.execute("INSERT INTO inv.tenants VALUES (%s,'normal-renewal-fixture')",(tenant,))
             register_offline_pilot_node(conn,dict(tenantId=tenant,epoch=epoch,nodeId=identity))
-            conn.execute("INSERT INTO inv.node_channels(tenant_id,node_id,recovery_epoch,version,endpoint,"
-                         "certificate_sha256,certificate_not_after,enabled) VALUES(%s,%s,%s,2,%s,%s,%s,true)",
-                         (tenant,identity,epoch,endpoint,pilot.fingerprint(switched),switched.not_valid_after_utc))
+            principal = NodePrincipal(tenant, identity)
+            for expected, address, leaf in ((0, previous_endpoint, before), (1, endpoint, switched)):
+                assert provision_channel(conn, principal, epoch=epoch, endpoint=address,
+                                         certificate_der=leaf.public_bytes(serialization.Encoding.DER),
+                                         expected_version=expected) == expected + 1
         (cp/"public").mkdir()
         put(cp/"public/node-cert.pem",(state/"node-cert.pem").read_bytes())
         put(cp/"peer-policy.json",(state/"peer-policy.json").read_bytes())
@@ -127,7 +144,7 @@ def run_cycle(tmp, pilot, old_binary, binary, tenant, epoch, identity, signer, n
             x509.NameAttribute(NameOID.COMMON_NAME,identity)])).sign(node_key,None)
         put(cp/"request",csr.public_bytes(serialization.Encoding.PEM))
         output=tmp/"normal-proposal"
-        operating_pilot=Path(os.environ["GITHUB_WORKSPACE"])/"previous-node/tools/lan_pilot.py"
+        operating_pilot=Path(__file__).resolve().parents[1]/"previous-node/tools/lan_pilot.py"
         subprocess.run([sys.executable,operating_pilot,"--state",cp,"prepare-leaf-rotation","--csr",cp/"request",
                         "--peer-floor-observation",cp/"observation","--peer-floor-nonce",observation["nonce"],
                         "--ca-key",cp/"issuer-key","--ca-key-password-file",cp/"issuer-pass","--ca-chain",cp/"ca.pem",

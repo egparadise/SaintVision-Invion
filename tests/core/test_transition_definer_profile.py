@@ -69,14 +69,16 @@ def test_profile_binds_the_installer_pins_and_the_committed_bytes():
 def test_profile_lists_exactly_the_declared_definers_with_their_search_path():
     declared = declared_functions()
     definers = {sig for sig, spec in declared.items() if spec["definer"]}
-    assert definers == set(PROFILE["functions"]) and len(definers) == 11
+    assert definers == set(PROFILE["functions"]) and len(definers) == 14
     for signature, spec in PROFILE["functions"].items():
         assert spec["config"] == declared[signature]["config"], signature
-        assert spec["config"][0] in {"search_path=pg_catalog", "search_path=pg_catalog, pg_temp"}, signature
+        assert spec["config"] == ["search_path=pg_catalog, pg_temp"], signature
         assert spec["definerReason"].strip()
     for signature, spec in PROFILE["callees"].items():
         assert declared[signature]["definer"] is False
-        assert spec["config"] == declared[signature]["config"]
+        assert spec["config"] == declared[signature]["config"] == ["search_path=pg_catalog, pg_temp"]
+    # Helpers outside the profile run inside the definers as well.
+    assert {s: d["config"] for s, d in declared.items() if d["config"] != ["search_path=pg_catalog, pg_temp"]} == {}
 
 
 def owned_by(key):
@@ -128,13 +130,93 @@ def test_installer_owners_operator_grants_and_owner_writes_match_the_profile():
     assert owners["registrationReader"]["allowedWrites"] == []
 
 
+def test_overlap_routines_and_recovery_role_match_the_installer():
+    role = PROFILE["accessRoles"]["overlapOperator"]
+    assert role["roleTemplate"] == "sv_overlap_operator_{databaseOid}"
+    assert 'sql.Identifier("sv_overlap_operator_" + str(db_oid))' in INSTALLER
+    assert ('"CREATE ROLE {} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE " '
+            '"NOREPLICATION NOBYPASSRLS").format(recovery)') in INSTALLER
+    assert role["attributes"] == {
+        "rolcanlogin": True, "rolsuper": False, "rolinherit": False, "rolcreaterole": False,
+        "rolcreatedb": False, "rolreplication": False, "rolbypassrls": False}
+    block = INSTALLER.split('sql.Identifier("sv_overlap_operator_" + str(db_oid))', 1)[1]
+    block = re.search(r"for rights in \((.*?)\):", block).group(1)
+    writes = [r for r in re.findall(r'"([^"]+)"', block) if re.search("INSERT|UPDATE|DELETE|TRUNCATE|CREATE", r)]
+    assert writes == ["SELECT,INSERT,UPDATE(archive_sha,superseded_by) ON sv_transition.overlap_attempts"]
+    assert role["allowedWrites"] == [
+        "sv_transition.overlap_attempts(archive_sha):UPDATE",
+        "sv_transition.overlap_attempts(superseded_by):UPDATE", "sv_transition.overlap_attempts:INSERT"]
+    uses = {s for s, c in PROFILE["functions"].items()
+            if any(e["grantee"] == "@role:overlapOperator" for e in c["acl"])}
+    assert uses == {"sv_transition.overlap_now()", "sv_transition.overlap_lock_fleet(uuid, uuid)"}
+    assert '"EXECUTE ON FUNCTION sv_transition.overlap_now(),sv_transition.overlap_lock_fleet(uuid,uuid)"' in block
+    # No definer runs as the trusted installer (a superuser) any more.
+    assert not [s for s, c in PROFILE["functions"].items() if c["owner"] == "@schemaOwner"]
+
+
+def test_overlap_owners_match_the_installer():
+    block = INSTALLER.split("def install_overlap_owners(", 1)[1].split("def install(", 1)[0]
+    assert ('"CREATE ROLE {} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "' in block
+            and '"NOREPLICATION NOBYPASSRLS").format(role)' in block)
+    assert 'sql.Identifier(f"sv_overlap_{name}_{db_oid}")' in block
+    expected = {
+        "Clock": ("sv_transition.overlap_now()", ["sv_transition.overlap_clock_us:UPDATE"],
+                  ["SELECT,UPDATE ON SEQUENCE sv_transition.overlap_clock_us"]),
+        "Fence": ("sv_transition.overlap_attempt_fence()",
+                  ["sv_transition.overlap_attempts(attempt_id):UPDATE",
+                   "sv_transition.overlap_withdrawal_closures:INSERT",
+                   "inv.node_channels(lock_sentinel):UPDATE"],
+                  ["SELECT,UPDATE(attempt_id) ON sv_transition.overlap_attempts",
+                   "SELECT,INSERT ON sv_transition.overlap_withdrawal_closures",
+                   "certificate_sha256),UPDATE(lock_sentinel) ON inv.node_channels"]),
+        "Fleet": ("sv_transition.overlap_lock_fleet(uuid, uuid)",
+                  ["inv.control_epoch(singleton):UPDATE", "inv.tenant_controls(tenant_id):UPDATE",
+                   "inv.node_channels(lock_sentinel):UPDATE"],
+                  ["SELECT(singleton,epoch),UPDATE(singleton) ON inv.control_epoch",
+                   "SELECT(tenant_id),UPDATE(tenant_id) ON inv.tenant_controls",
+                   "UPDATE(lock_sentinel) ON inv.node_channels"]),
+    }
+    for name, (function, writes, grants) in expected.items():
+        owner = PROFILE["functionOwners"]["overlap" + name]
+        assert owner["roleTemplate"] == f"sv_overlap_{name.lower()}_{{databaseOid}}"
+        assert not any(owner["attributes"].values()) and len(owner["attributes"]) == 7
+        assert owner["allowedWrites"] == writes
+        assert [s for s, c in PROFILE["functions"].items() if c["owner"] == "overlap" + name] == [function]
+        for grant in grants:
+            assert grant in block, grant
+    # Every write grant in the installer block is one of those listed above.
+    assert len(re.findall(r"\b(?:INSERT|UPDATE|DELETE|TRUNCATE|REFERENCES|TRIGGER|ALL)(?=\(|,| ON )", block)) == 7
+
+
+def test_the_recovery_role_is_checked_like_an_owner():
+    full, seen, profile = world()
+    where = "<transition access role overlapOperator>"
+    seen["owners"]["overlapOperator"]["writes"].append("inv.node_channels:UPDATE")
+    assert problems(full, seen, profile) == {where: ["transition_owner_can_write"]}
+    full, seen, profile = world()
+    seen["owners"]["overlapOperator"]["rolbypassrls"] = True
+    assert problems(full, seen, profile) == {where: ["transition_owner_attributes_differ"]}
+    full, seen, profile = world()
+    seen["owners"]["overlapOperator"] = None
+    assert problems(full, seen, profile) == {where: ["transition_owner_role_missing"]}
+
+
+def test_an_unknown_access_role_is_refused_at_load(tmp_path):
+    value = copy.deepcopy(PROFILE)
+    del value["accessRoles"]
+    path = tmp_path / "profile.json"
+    path.write_text(json.dumps(value), encoding="utf-8")
+    with pytest.raises(ValueError, match="access role is unknown"):
+        tool.load_profile(path)
+
+
 def test_trigger_bindings_match_the_sql():
     expected = set()
     for name in pinned_files():
         text = " ".join(sql_text(name).split())
         for trigger, timing, events, columns, relation, level, function in re.findall(
-            r"CREATE (?:OR REPLACE )?TRIGGER (\w+) (BEFORE|AFTER) ([A-Z ]+?)(?: OF ([\w, ]+?))? ON ([\w.]+) "
-            r"FOR EACH (ROW|STATEMENT) EXECUTE FUNCTION ([\w.]+)\(\)", text
+            r"CREATE (?:OR REPLACE |CONSTRAINT )?TRIGGER (\w+) (BEFORE|AFTER) ([A-Z ]+?)(?: OF ([\w, ]+?))? ON ([\w.]+) "
+            r"(?:DEFERRABLE INITIALLY DEFERRED )?FOR EACH (ROW|STATEMENT) EXECUTE FUNCTION ([\w.]+)\(\)", text
         ):
             expected.add((relation, trigger, function + "()", f"{timing} {events} FOR EACH {level}",
                           ",".join(c.strip() for c in columns.split(",")) if columns else ""))
@@ -147,7 +229,7 @@ def test_trigger_bindings_match_the_sql():
     expected = {b for b in expected if b[2] in PROFILE["functions"]}
     observed = {(b["relation"], b["trigger"], b["function"], b["type"], ",".join(b.get("columns", [])))
                 for b in PROFILE["triggerBindings"]}
-    assert observed == expected and len(observed) == 29
+    assert observed == expected and len(observed) == 32
     # withdrawal_unlink is not in the installer's clash list (it is on a ledger table the same
     # transaction creates), so only this profile pins that binding.
     assert ("sv_transition.membership_withdrawals", "withdrawal_unlink", "sv_transition.withdrawal_guard()",
@@ -180,7 +262,8 @@ def definition(signature):
 def acl_rows(spec, owner, schema_owner=DBA):
     return [
         {"grantee": g, "grantor": r, "privilege": p, "grantable": a}
-        for g, r, p, a in tool._expected_acl(spec, owner, schema_owner, OPERATOR)
+        for g, r, p, a in tool._expected_acl(
+            spec, owner, schema_owner, OPERATOR, tool.access_names(PROFILE, DATABASE_OID))
     ]
 
 
@@ -223,7 +306,7 @@ def world(pinned=True):
         "functions": rows, "triggers": triggers, "database_oid": DATABASE_OID,
         "owners": {key: {**spec["attributes"], "rolname": role_of(profile, key), "no_config": True,
                          "no_membership": True, "writes": list(spec["allowedWrites"])}
-                   for key, spec in profile["functionOwners"].items()},
+                   for key, spec in tool.pinned_roles(profile).items()},
     }
     return full, seen, profile
 

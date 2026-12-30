@@ -63,6 +63,7 @@ class LiveServer:
             raise RuntimeError("uvicorn did not stop")
 
 
+# Python 3.13+ clients verify strictly (VERIFY_X509_STRICT) and refuse a chain without these key identifiers.
 def write_certificate(directory: Path, name: str, hostname: str, ca_cert, ca_key):
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, hostname)])
@@ -73,6 +74,8 @@ def write_certificate(directory: Path, name: str, hostname: str, ca_cert, ca_key
             .add_extension(x509.SubjectAlternativeName([x509.DNSName(hostname)]), critical=False)
             .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
             .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
             .sign(ca_key, hashes.SHA256()))
     (directory / f"{name}.crt").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     (directory / f"{name}.key").write_bytes(key.private_bytes(
@@ -89,6 +92,11 @@ def certificates(directory: Path):
           .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
           .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=2))
           .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+          .add_extension(x509.KeyUsage(
+              digital_signature=False, content_commitment=False, key_encipherment=False,
+              data_encipherment=False, key_agreement=False, key_cert_sign=True, crl_sign=True,
+              encipher_only=False, decipher_only=False), critical=True)
+          .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
           .sign(ca_key, hashes.SHA256()))
     (directory / "ca.crt").write_bytes(ca.public_bytes(serialization.Encoding.PEM))
     write_certificate(directory, "cp", "cp.sv.lan", ca, ca_key)
@@ -198,13 +206,14 @@ def test_role_gateway_real_uvicorn_nginx_signed_tokens_and_release_tools(api, tm
         deadline = time.monotonic() + 20
         while True:
             try:
-                if request(gateway_port, "portal.sv.lan", "/healthz")[0] == 200:
+                last = request(gateway_port, "portal.sv.lan", "/healthz")[0]
+                if last == 200:
                     break
-            except OSError:
-                pass
+            except OSError as error:
+                last = repr(error)
             if time.monotonic() >= deadline:
                 logs = subprocess.run(["docker", "logs", container], capture_output=True, text=True)
-                raise RuntimeError("nginx did not start: " + logs.stdout + logs.stderr)
+                raise RuntimeError(f"nginx did not start; last answer {last}: " + logs.stdout + logs.stderr)
             time.sleep(0.1)
 
         token = a.jwt.token("requester")

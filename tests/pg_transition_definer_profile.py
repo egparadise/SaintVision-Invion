@@ -21,6 +21,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import check_transition_definer_profile as tool  # noqa: E402
+from db_integrity import suspended_triggers  # noqa: E402
 from pg_full_schema import upgrade  # noqa: E402
 
 PROFILE = tool.load_profile()
@@ -45,11 +46,14 @@ def database():
                 sql.Identifier(name), sql.Identifier(ledger_owner)))
             OPERATOR["role"] = ledger_owner
             oid = scalar(admin, "SELECT oid FROM pg_database WHERE datname=%s", (name,))
-            yield {"dsn": dsn, "ledger_owner": ledger_owner, "kill_owner": f"sv_kill_proof_{oid}"}
+            yield {"dsn": dsn, "ledger_owner": ledger_owner, "kill_owner": f"sv_kill_proof_{oid}",
+                   "overlap_role": f"sv_overlap_operator_{oid}", "clock_owner": f"sv_overlap_clock_{oid}"}
         finally:
             provision.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
             provision.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(ledger_owner)))
-            provision.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(f"sv_kill_proof_{oid}")))
+            for role in (f"sv_kill_proof_{oid}", f"sv_overlap_operator_{oid}",
+                         *(f"sv_overlap_{name}_{oid}" for name in ("clock","fence","fleet"))):
+                provision.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role)))
             OPERATOR.clear()
 
 
@@ -105,7 +109,7 @@ def test_1_uninstalled_database_passes_and_rejects_lookalike_functions(database)
     assert problems(dsn, PROFILE) == {}
     execute(dsn, "CREATE SCHEMA sv_transition")
     execute(dsn, "CREATE FUNCTION sv_transition.guard_truncate() RETURNS trigger LANGUAGE plpgsql "
-                 "SECURITY DEFINER SET search_path=pg_catalog AS $$ BEGIN RETURN NULL; END $$")
+                 "SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$ BEGIN RETURN NULL; END $$")
     try:
         found = problems(dsn, PROFILE)
         assert found["<transition installation>"] == ["transition_installation_incomplete"]
@@ -113,7 +117,7 @@ def test_1_uninstalled_database_passes_and_rejects_lookalike_functions(database)
     finally:
         execute(dsn, "DROP SCHEMA sv_transition CASCADE")
     execute(dsn, "CREATE FUNCTION public.guard_truncate() RETURNS trigger LANGUAGE plpgsql "
-                 "SECURITY DEFINER SET search_path=pg_catalog AS $$ BEGIN RETURN NULL; END $$")
+                 "SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$ BEGIN RETURN NULL; END $$")
     try:
         assert problems(dsn, PROFILE)["public.guard_truncate()"] == ["unrecognized_privileged_function"]
     finally:
@@ -131,6 +135,32 @@ def test_2_draft_profile_fails_closed_on_the_installed_ledger(database):
     # Printed for the reviewer who pins the final profile; not read back by any test.
     print(json.dumps({s: v["definitionSHA256"] for s, v in pinned_from(database["dsn"])["functions"].items()},
                      indent=1))
+
+
+def test_2b_overlap_owners_are_limited_even_when_selected_by_the_installer(database):
+    with psycopg.connect(database["dsn"], autocommit=True) as conn:
+        oid = conn.execute("SELECT oid FROM pg_database WHERE datname=current_database()").fetchone()[0]
+        for name, denied in (
+            ("clock", "SELECT * FROM inv.node_channels"),
+            ("fence", "UPDATE sv_transition.overlap_attempts SET archive_sha=NULL WHERE false"),
+            ("fence", "UPDATE inv.node_channels SET enabled=true WHERE false"),
+            ("fence", "UPDATE inv.node_channels SET version=version WHERE false"),
+            ("fleet", "UPDATE inv.tenant_controls SET kill_switch=false WHERE false"),
+            ("fleet", "UPDATE inv.node_channels SET enabled=true WHERE false"),
+            ("fleet", "UPDATE inv.control_epoch SET epoch=NULL WHERE false"),
+            ("fleet", "UPDATE sv_transition.membership_withdrawals SET generation=1 WHERE false"),
+            ("fleet", "SELECT setval('sv_transition.overlap_clock_us',1)"),
+        ):
+            with pytest.raises(psycopg.errors.InsufficientPrivilege), conn.transaction():
+                conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(f"sv_overlap_{name}_{oid}")))
+                conn.execute(denied)
+        with conn.transaction():
+            conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(database["overlap_role"])))
+            assert conn.execute("SELECT sv_transition.overlap_now()").fetchone()[0]
+            tenant,epoch = uuid4(),uuid4()
+            conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(str(tenant),))
+            with pytest.raises(psycopg.errors.RaiseException,match="different control epoch"), conn.transaction():
+                conn.execute("SELECT * FROM sv_transition.overlap_lock_fleet(%s,%s)",(tenant,epoch))
 
 
 def test_3_exact_installation_passes_the_committed_pinned_profile(database):
@@ -153,15 +183,12 @@ def test_3b_operator_grants_need_the_operator(database):
     [
         (f"ALTER FUNCTION {TARGET} OWNER TO CURRENT_USER", f"ALTER FUNCTION {TARGET} OWNER TO {READER}",
          TARGET, "transition_owner_differs"),
-        (f"ALTER FUNCTION {TARGET} SET search_path=public", f"ALTER FUNCTION {TARGET} SET search_path=pg_catalog",
+        (f"ALTER FUNCTION {TARGET} SET search_path=public", f"ALTER FUNCTION {TARGET} SET search_path=pg_catalog,pg_temp",
          TARGET, "transition_search_path_differs"),
         (f"GRANT EXECUTE ON FUNCTION {TARGET} TO PUBLIC", f"REVOKE EXECUTE ON FUNCTION {TARGET} FROM PUBLIC",
          TARGET, "execute_grants_differ_from_policy"),
         (f"ALTER FUNCTION {TARGET} SECURITY INVOKER", f"ALTER FUNCTION {TARGET} SECURITY DEFINER",
          TARGET, "expected_privileged_function_missing"),
-        ("ALTER TABLE inv.nodes DISABLE TRIGGER transition_guard_truncate",
-         "ALTER TABLE inv.nodes ENABLE TRIGGER transition_guard_truncate",
-         "<transition trigger bindings>", "transition_trigger_disabled"),
         ("CREATE TRIGGER fixture_extra BEFORE INSERT ON inv.runs FOR EACH ROW "
          "EXECUTE FUNCTION sv_transition.preserve_unlinked()",
          "DROP TRIGGER fixture_extra ON inv.runs",
@@ -171,7 +198,7 @@ def test_3b_operator_grants_need_the_operator(database):
         (f"GRANT INSERT ON inv.runs TO {READER}", f"REVOKE INSERT ON inv.runs FROM {READER}",
          "<transition function owner registrationReader>", "transition_owner_can_write"),
         ("CREATE FUNCTION sv_transition.fixture_extra() RETURNS void LANGUAGE sql SECURITY DEFINER "
-         "SET search_path=pg_catalog AS 'SELECT'", "DROP FUNCTION sv_transition.fixture_extra()",
+         "SET search_path=pg_catalog,pg_temp AS 'SELECT'", "DROP FUNCTION sv_transition.fixture_extra()",
          "sv_transition.fixture_extra()", "unrecognized_privileged_function"),
         ("ALTER SCHEMA sv_transition OWNER TO {ledger_owner}", "ALTER SCHEMA sv_transition OWNER TO CURRENT_USER",
          "<transition installation>", "transition_schema_owner_untrusted"),
@@ -214,9 +241,6 @@ def test_3b_operator_grants_need_the_operator(database):
         ("ALTER FUNCTION sv_transition.withdrawal_guard() SET search_path=pg_catalog",
          "ALTER FUNCTION sv_transition.withdrawal_guard() SET search_path=pg_catalog,pg_temp",
          "sv_transition.withdrawal_guard()", "transition_search_path_differs"),
-        ("ALTER TABLE sv_transition.membership_withdrawals DISABLE TRIGGER withdrawal_unlink",
-         "ALTER TABLE sv_transition.membership_withdrawals ENABLE TRIGGER withdrawal_unlink",
-         "<transition trigger bindings>", "transition_trigger_disabled"),
         ("DROP TRIGGER withdrawal_clear ON inv.tenant_controls; CREATE TRIGGER withdrawal_clear "
          "BEFORE UPDATE ON inv.tenant_controls FOR EACH ROW EXECUTE FUNCTION sv_transition.withdrawal_guard()",
          "DROP TRIGGER withdrawal_clear ON inv.tenant_controls; CREATE TRIGGER withdrawal_clear "
@@ -227,12 +251,32 @@ def test_3b_operator_grants_need_the_operator(database):
          "CREATE TRIGGER withdrawal_stop BEFORE INSERT ON inv.node_stop_receipts FOR EACH ROW "
          "EXECUTE FUNCTION sv_transition.withdrawn_command_guard()",
          "<transition trigger bindings>", "transition_trigger_bindings_differ"),
+        ("GRANT UPDATE ON inv.node_channels TO {overlap_role}", "REVOKE UPDATE ON inv.node_channels FROM {overlap_role}",
+         "<transition access role overlapOperator>", "transition_owner_can_write"),
+        ("GRANT UPDATE ON SEQUENCE sv_transition.overlap_clock_us TO {overlap_role}",
+         "REVOKE UPDATE ON SEQUENCE sv_transition.overlap_clock_us FROM {overlap_role}",
+         "<transition access role overlapOperator>", "transition_owner_can_write"),
+        ("ALTER ROLE {overlap_role} BYPASSRLS", "ALTER ROLE {overlap_role} NOBYPASSRLS",
+         "<transition access role overlapOperator>", "transition_owner_attributes_differ"),
+        ("GRANT EXECUTE ON FUNCTION sv_transition.overlap_attempt_fence() TO {overlap_role}",
+         "REVOKE EXECUTE ON FUNCTION sv_transition.overlap_attempt_fence() FROM {overlap_role}",
+         "sv_transition.overlap_attempt_fence()", "execute_grants_differ_from_policy"),
+        ("GRANT EXECUTE ON FUNCTION sv_transition.overlap_lock_fleet(uuid,uuid) TO {ledger_owner}",
+         "REVOKE EXECUTE ON FUNCTION sv_transition.overlap_lock_fleet(uuid,uuid) FROM {ledger_owner}",
+         "sv_transition.overlap_lock_fleet(uuid, uuid)", "execute_grants_differ_from_policy"),
+        (f"ALTER FUNCTION sv_transition.overlap_now() OWNER TO {READER}",
+         "ALTER FUNCTION sv_transition.overlap_now() OWNER TO {clock_owner}",
+         "sv_transition.overlap_now()", "transition_owner_differs"),
+        ("DROP TRIGGER unresolved_overlap ON sv_transition.membership_withdrawals",
+         "CREATE TRIGGER unresolved_overlap BEFORE INSERT ON sv_transition.membership_withdrawals FOR EACH ROW "
+         "EXECUTE FUNCTION sv_transition.overlap_attempt_fence()",
+         "<transition trigger bindings>", "transition_trigger_bindings_differ"),
     ],
 )
 def test_4_each_change_fails_and_its_undo_passes(database, change, undo, where, expected):
     dsn = database["dsn"]
     profile = pinned_from(dsn)
-    for name in ("ledger_owner", "kill_owner"):
+    for name in ("ledger_owner", "kill_owner", "overlap_role", "clock_owner"):
         change = change.replace("{" + name + "}", '"' + database[name] + '"')
         if undo is not None:
             undo = undo.replace("{" + name + "}", '"' + database[name] + '"')
@@ -241,6 +285,19 @@ def test_4_each_change_fails_and_its_undo_passes(database, change, undo, where, 
         undo = scalar(dsn, "SELECT pg_get_functiondef(to_regprocedure(%s))", (name,))
     with mutated(database, change, undo, profile):
         assert expected in problems(dsn, profile).get(where, []), problems(dsn, profile)
+
+
+@pytest.mark.parametrize(
+    ("table", "trigger"),
+    [("inv.nodes", "transition_guard_truncate"), ("sv_transition.membership_withdrawals", "withdrawal_unlink")],
+)
+def test_4b_a_disabled_trigger_fails_and_passes_once_enabled(database, table, trigger):
+    dsn = database["dsn"]
+    profile = pinned_from(dsn)
+    assert problems(dsn, profile) == {}
+    with psycopg.connect(dsn, autocommit=True) as conn, suspended_triggers(conn, table, trigger):
+        assert "transition_trigger_disabled" in problems(dsn, profile)["<transition trigger bindings>"]
+    assert problems(dsn, profile) == {}
 
 
 def test_5_body_change_with_the_same_signature_fails(database):

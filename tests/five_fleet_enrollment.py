@@ -1,4 +1,4 @@
-﻿"""Check the database side of both abrupt operator exits before resuming."""
+"""Check the database side of both abrupt operator exits before resuming."""
 import hashlib
 import json
 from pathlib import Path
@@ -56,6 +56,9 @@ def enroll_and_handover(request, commands, slot, approval, grant, cycle, install
     commands.add(slot,approval,grant,"enrolled",resume=True)
     install(slot)
     args = cycle.preparation_args(csrs,authority)
+    import os
+    if slot=="node5" and os.environ.get("SV_REPLACEMENT_SEQUENCE")=="1":
+        args.extend(["--overlap-seconds","720"])
     commands.add(slot,approval,grant,"handed-over",resume=True,renewal=args,interrupt="handover")
     check_committed_phase(request,commands.state,grant / "approval.json","handed-over",cycle.bundle)
     commands.add(slot,approval,grant,"handed-over",resume=True)

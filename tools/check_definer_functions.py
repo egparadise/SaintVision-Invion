@@ -7,6 +7,10 @@ the target database. A match is a bounded catalogue observation, not proof of
 all RLS, caller identity or restore safety. SECURITY DEFINER uses owner rights;
 RLS bypass depends on those rights and FORCE RLS, not the declaration alone.
 
+Every privileged routine, and every other routine that names its own search_path, must
+use exactly ``pg_catalog, pg_temp``: no writable schema is on the path and temporary
+objects come last. That rule holds for unrecognized routines and in every schema.
+
 Usage: INV_AUDIT_DSN=... python tools/check_definer_functions.py --json
 Exit 0: matches policy; 1: review required; 2: observation unavailable.
 """
@@ -21,12 +25,14 @@ from pathlib import Path
 
 POLICY_PATH = Path(__file__).with_name("definer-policy.json")
 RUNTIME_ROLES = ("inv_app", "inv_kernel")
+FIXED_SEARCH_PATH = "search_path=pg_catalog, pg_temp"
+PATH_PROBLEM = "search_path_not_fixed"
 QUERY = """
 SELECT p.oid, n.nspname AS schema, p.proname AS name,
        pg_catalog.oidvectortypes(p.proargtypes) AS argtypes,
        pg_catalog.pg_get_functiondef(p.oid) AS definition,
        pg_catalog.pg_get_userbyid(p.proowner) AS owner,
-       p.proowner AS owner_oid,
+       p.proowner AS owner_oid, p.proconfig AS config,
        (SELECT coalesce(json_agg(json_build_object(
           'role', CASE WHEN a.grantee=0 THEN 'PUBLIC'
                        ELSE pg_catalog.pg_get_userbyid(a.grantee) END,
@@ -40,6 +46,25 @@ WHERE p.prosecdef AND left(n.nspname,3)<>'pg_'
   AND n.nspname<>'information_schema'
 ORDER BY n.nspname,p.proname,p.proargtypes
 """
+# A routine with its own path also runs inside privileged callers (as their trigger or
+# helper). One without a path inherits the caller's, so only a declared path is checked.
+OTHER_PATH_QUERY = """
+SELECT n.nspname||'.'||p.proname||'('||pg_catalog.oidvectortypes(p.proargtypes)||')' AS signature,
+       p.proconfig AS config
+FROM pg_catalog.pg_proc p
+JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+WHERE NOT p.prosecdef AND left(n.nspname,3)<>'pg_' AND n.nspname<>'information_schema'
+  AND EXISTS (SELECT FROM unnest(p.proconfig) c WHERE c LIKE 'search_path=%')
+  AND NOT EXISTS (SELECT FROM pg_catalog.pg_depend d
+                  WHERE d.classid='pg_catalog.pg_proc'::pg_catalog.regclass
+                    AND d.objid=p.oid AND d.deptype='e')
+ORDER BY 1
+"""
+
+
+def path_is_fixed(config: list[str] | None) -> bool:
+    paths = [c for c in config or [] if c.startswith("search_path=")]
+    return paths == [FIXED_SEARCH_PATH]
 
 
 def _policy() -> dict:
@@ -108,6 +133,8 @@ def audit(dsn: str) -> list[dict]:
                     g["grantable"] for g in grants
                 ):
                     problems.append("execute_grants_differ_from_policy")
+            if not path_is_fixed(row["config"]):
+                problems.append(PATH_PROBLEM)
             for role in roles:
                 member = conn.execute(
                     "SELECT pg_catalog.pg_has_role(%s,%s,'MEMBER') AS member",
@@ -126,6 +153,11 @@ def audit(dsn: str) -> list[dict]:
                     "problems": problems,
                 }
             )
+        for row in conn.execute(OTHER_PATH_QUERY).fetchall():
+            if not path_is_fixed(row["config"]):
+                findings.append(
+                    {"function": f"<search path {row['signature']}>", "problems": [PATH_PROBLEM]}
+                )
         for signature in sorted(set(expected) - observed):
             findings.append(
                 {"function": signature, "problems": ["expected_privileged_function_missing"]}

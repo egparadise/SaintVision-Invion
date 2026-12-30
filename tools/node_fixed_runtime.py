@@ -5,9 +5,10 @@ import os
 from pathlib import Path
 import secrets
 import subprocess
+import stat
 
 from node_fixed_backup import signed_document
-from node_fixed_files import NAMES, read, publish, directory
+from node_fixed_files import NAMES, read, publish, directory, PublicationPending, stable_read
 from node_fixed_host import PURPOSE, FIELDS, inspect_target, observe
 from node_signed_layout import PURPOSE as LAYOUT
 from node_transition_approval import TRUST, digest, require, secure, unique
@@ -70,10 +71,39 @@ def stable_context(value):
             {k:v for k,v in layout.items() if k!="expires"})
 
 
+_stop_scope = None
+_challenge = None
+
+def prepare_stop(args,worker):
+    global _stop_scope
+    import peer_policy_phase as phase
+    from node_renewal_stop import binding
+    host,_=inspect_target(args.worker_root)
+    batch_raw=worker._regular(args.renewal_batch)
+    batch=phase.strict(batch_raw)
+    proposal=worker._regular(args.bundle/"rotation.json")
+    rows=[r for r in batch["nodes"] if r["nodeId"]==host["node"]]
+    require(len(rows)==1 and rows[0]["proposalDigest"]==digest(proposal)
+            and batch["batchId"]==phase.strict(proposal)["rotationId"],"stop batch differs")
+    _stop_scope=(phase.strict(proposal),binding(args.renewal_attempt,host["tenant"],host["node"],host["epoch"],
+            digest(batch_raw),args.command,host["container"],digest(proposal)), args.stop_exchange)
+
 def floor(root,manifest,files):
+    global _challenge
     binding,_=inspect_target(root)
     require((binding["node"],binding["tenant"],binding["epoch"]) ==
             (manifest["nodeId"],manifest["tenantId"],manifest["recoveryEpoch"]),"fixed proposal identity differs")
+    if _stop_scope and _challenge is None:
+        from cryptography import x509
+        from node_renewal_stop import Challenge
+        expected,scope,folder=_stop_scope
+        require(manifest==expected,"stop proposal changed")
+        require(scope["container"]==binding["container"],"stop target changed")
+        require_idle_adoption(root)
+        challenge=Challenge(scope,lambda nonce:observe(root,nonce))
+        challenge.exchange(folder,x509.load_pem_x509_certificate(files["control-cert.pem"]).public_key())
+        _challenge=challenge
+        return challenge.request["floor"]
     return observe(root,secrets.token_hex(32))
 
 
@@ -85,20 +115,102 @@ def docker_action(action,cid):
     require(result.returncode==0,"fixed container action uncertain; inspect and resume")
 
 
-def restart(root):
+class MissingJournalFloor(FileNotFoundError):
+    """Only the final file inside an already verified journal was absent."""
+
+
+def journal_floor(binding):
+    from node_fixed_files import checked_file
+    with directory(binding, "state") as state:
+        journal = os.open("journal", os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=state)
+        try:
+            owner = os.fstat(journal)
+            require(owner.st_uid == 1000 and stat.S_IMODE(owner.st_mode) == 0o700, "unsafe serving journal")
+            try:
+                raw, info = checked_file(journal, ".peer-policy")
+            except FileNotFoundError:
+                require(os.path.samestat(owner, os.stat("journal", dir_fd=state, follow_symlinks=False)),
+                        "journal was replaced")
+                raise MissingJournalFloor("journal floor missing") from None
+            require(info.st_uid == 1000 and stat.S_IMODE(info.st_mode) == 0o600, "unsafe serving floor")
+            return raw
+        finally:
+            os.close(journal)
+
+
+def expected_floor(policy):
+    return json.dumps({"Version": json.loads(policy)["version"], "Hash": digest(policy)},
+                      separators=(",", ":")).encode()
+
+
+def wait_for_published_floor(binding, previous, expected):
+    def sample():
+        try:
+            actual = journal_floor(binding)
+        except MissingJournalFloor:
+            if previous is not None:
+                raise
+            raise PublicationPending("initial journal floor not yet published") from None
+        if actual != expected:
+            require(actual == previous, "unexpected journal floor during restart")
+            raise PublicationPending("replacement did not publish expected floor")
+        return actual, actual
+
+    stable_read(sample)
+
+
+def require_idle_adoption(root):
+    """Check the actual signed command and journal, without starting a second server."""
+    binding, entry = inspect_target(root)
+    args = list(entry["Args"])
+    require(entry["running"] and not entry["restarting"] and entry["status"] == "running"
+            and args.count("--serve")==1, "running signed service required")
+    args[args.index("--serve")] = "--adoption-check"
+    proc = subprocess.run(["/usr/bin/docker","--host","unix:///var/run/docker.sock",
+                           "exec",binding["container"],"/inv-node",*args],
+                          stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                          timeout=18,env={"PATH":"/usr/bin:/bin","HOME":"/nonexistent"})
+    require(proc.returncode == 0, "adoption check refused")
+    report = json.loads(proc.stdout,object_pairs_hook=unique)
+    require(set(report)=={"BinarySHA256","LimitsSHA256","ConfigSHA256","Items","Ready"}
+            and report["Ready"] is True and report["BinarySHA256"]==binding["executable"]
+            and isinstance(report["Items"],list)
+            and all(isinstance(row,dict) and row.get("Decision")=="complete"
+                    and row.get("Reason")=="receipt_bound" for row in report["Items"])
+            and (binding,entry)==inspect_target(root), "adoption is not idle or host changed")
+    return report
+
+
+def restart(root, *, check=None):
     binding,entry=inspect_target(root)
     require(entry["running"] and not entry["restarting"],"use resume-publication for a stopped target")
+    if check is not None:
+        check()
+    if check is None and os.path.lexists(root/"first-fixed-finalized.json"):
+        require(_challenge is not None,"regular stop requires a fresh CP response")
+        require_idle_adoption(root)
+        _challenge.before_stop(binding["container"])
     docker_action("stop",binding["container"])
     checked,stopped=inspect_target(root)
     require(checked==binding and stopped["status"]=="exited" and not stopped["running"],
             "fixed target did not stop")
+    previous = journal_floor(binding)
+    policy = read(binding, "peer-policy.json")
+    expected = expected_floor(policy)
+    if check is not None:
+        check()
     docker_action("start",binding["container"])
     checked,running=inspect_target(root)
     require(checked==binding and running["running"] and not running["restarting"],
             "fixed target failed to start")
+    wait_for_published_floor(binding, previous, expected)
 
 
 def stopped_entries(root,expected):
+    return stable_read(lambda: _stopped_sample(root, expected), timeout=15)
+
+
+def _stopped_sample(root,expected):
     import stat
     from node_fixed_files import checked_file
     binding,entry=inspect_target(root)
@@ -117,22 +229,26 @@ def stopped_entries(root,expected):
                 values["journal/"+name]=raw
         finally:
             os.close(journal)
-    return values
+    return (binding, entry, values), values
 
 
 def credential_archive(root):
-    binding,_=inspect_target(root)
-    return None,{name:read(binding,name) for name in NAMES}
+    def sample():
+        binding,entry=inspect_target(root)
+        values = {name:read(binding,name) for name in NAMES}
+        return (binding, entry, values), values
+    return None,stable_read(sample, timeout=15)
 from contextlib import contextmanager
 
 @contextmanager
-def exclusive(path):
+def exclusive(path, *, existing_only=False):
     """Use a crash-released lock without taking over a legacy writer's intent."""
     import fcntl
     import stat
     require(not os.path.lexists(path),"unreconciled predecessor node lock")
     lock=path.with_name(path.name+".v4")
-    fd=os.open(lock,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+    access = os.O_RDONLY if existing_only else os.O_RDWR | os.O_CREAT
+    fd=os.open(lock,access | os.O_NOFOLLOW | os.O_CLOEXEC,0o600)
     try:
         info=os.fstat(fd)
         require(stat.S_ISREG(info.st_mode) and info.st_uid==os.geteuid() and info.st_nlink==1

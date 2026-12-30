@@ -994,13 +994,34 @@ type BusinessBindingView struct {
     Workload WorkloadSpec `json:"workload"`
 }
 
+type OperatorQuarantineReceipt struct {
+    ReceiptId string `json:"receiptId"`
+    RecordedAt string `json:"recordedAt"`
+    ApprovalDigest string `json:"approvalDigest"`
+    PreviousStatus string `json:"previousStatus"`
+    NodeId NodeId `json:"nodeId"`
+    ReasonCode string `json:"reasonCode"`
+    Evidence OperatorQuarantineEvidence `json:"evidence"`
+}
+
+type OperatorQuarantineEvidence struct {
+    Mode string `json:"mode"`
+    Certificate string `json:"certificate"`
+    ChannelVersion int64 `json:"channelVersion"`
+    StoppedInterval string `json:"stoppedInterval"`
+    RevokedAt *string `json:"revokedAt,omitempty"`
+}
+
 type ContainmentInput struct {
     ExpectedVersion int64 `json:"expectedVersion"`
     ReasonCode string `json:"reasonCode"`
     ApprovalId string `json:"approvalId"`
+    Quarantine *OperatorQuarantineEvidence `json:"quarantine,omitempty"`
 }
 
 type ContainmentView struct {
+    ChannelDisabled *bool `json:"channelDisabled,omitempty"`
+    OperatorQuarantineReceipt *OperatorQuarantineReceipt `json:"operatorQuarantineReceipt,omitempty"`
     NodeId *NodeId `json:"nodeId"`
     Version int64 `json:"version"`
     KillSwitchActive bool `json:"killSwitchActive"`
@@ -1016,6 +1037,7 @@ type ContainmentResult struct {
     Operation string `json:"operation"`
     Control ContainmentView `json:"control"`
     ApprovalId string `json:"approvalId"`
+    QuarantineReceipt *OperatorQuarantineReceipt `json:"quarantineReceipt,omitempty"`
 }
 
 type ContainmentProposalInput struct {
@@ -1023,6 +1045,7 @@ type ContainmentProposalInput struct {
     NodeId *NodeId `json:"nodeId"`
     ExpectedVersion int64 `json:"expectedVersion"`
     ReasonCode string `json:"reasonCode"`
+    Quarantine *OperatorQuarantineEvidence `json:"quarantine,omitempty"`
 }
 
 type ContainmentDecisionInput struct {
@@ -1042,6 +1065,7 @@ type ContainmentApprovalView struct {
     Status string `json:"status"`
     ExpiresAt string `json:"expiresAt"`
     RequiredApprovals int64 `json:"requiredApprovals"`
+    Quarantine *OperatorQuarantineEvidence `json:"quarantine,omitempty"`
 }
 
 type WorkspaceStartRef struct {
@@ -1063,6 +1087,7 @@ type WorkspaceStartPrepareInput struct {
     StartId string `json:"startId"`
     SnapshotBase64 string `json:"snapshotBase64"`
     TargetNodeId NodeId `json:"targetNodeId"`
+    Objective *string `json:"objective,omitempty"`
 }
 
 type WorkspaceStartPrepareResult struct {

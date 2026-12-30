@@ -23,6 +23,7 @@ type Executor interface {
 	Observe(context.Context, []byte) (node.Result, error)
 }
 type handler struct {
+	longSlots    chan struct{}
 	authority    *Authority
 	runner       Executor
 	slot         chan struct{}
@@ -41,7 +42,7 @@ func HandlerWithStorage(authority *Authority, runner Executor, objects *transfer
 }
 
 func Handler(authority *Authority, runner Executor, objects ...*transfer.Source) http.Handler {
-	h := &handler{authority: authority, runner: runner, slot: make(chan struct{}, 1), controlSlot: make(chan struct{}, 1), transferSlot: make(chan struct{}, 2), terminalSlot: make(chan struct{}, 1)}
+	h := &handler{longSlots: make(chan struct{}, 8), authority: authority, runner: runner, slot: make(chan struct{}, 1), controlSlot: make(chan struct{}, 1), transferSlot: make(chan struct{}, 2), terminalSlot: make(chan struct{}, 1)}
 	if len(objects) == 1 {
 		h.objects = objects[0]
 	}
@@ -55,6 +56,10 @@ func reject(w http.ResponseWriter, status int) {
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.authority.Authorize(r.TLS) != nil {
 		reject(w, 403)
+		return
+	}
+	if route, ok := longRoutes[r.URL.Path]; ok {
+		h.longRequest(w, r, route)
 		return
 	}
 	probe := r.URL.Path == "/v1/heartbeats"

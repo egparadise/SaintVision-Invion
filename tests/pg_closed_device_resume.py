@@ -239,7 +239,7 @@ def test_function_owner_and_runtime_privileges(cluster):
                           'sv_transition.guard_truncate()'::regprocedure)
         """).fetchall()
         assert len(rows) == 2
-        assert all(row == (READER,True,["search_path=pg_catalog"]) for row in rows)
+        assert all(row == (READER,True,["search_path=pg_catalog, pg_temp"]) for row in rows)
         conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(READER)))
         assert conn.execute("SELECT current_user").fetchone() == (READER,)
         for table, column in (("containment_requests","xmin"),("containment_approvals","xmin"),

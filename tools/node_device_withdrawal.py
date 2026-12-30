@@ -83,7 +83,12 @@ def observations(doc, records, now):
                 "failure evidence scope differs")
         observed.append(stamp(record["utc"]))
         if key=="onsiteEvidence":
-            require(record["physicalOrNetworkIsolationConfirmed"] is True and record["result"]=="hardware-failure"
+            expected = "hardware-failure"
+            if "overlapTermination" in doc:
+                expected = "isolated-interrupted-publication"
+                require(record.get("overlapTermination") == doc["overlapTermination"],
+                        "onsite interruption evidence differs")
+            require(record["physicalOrNetworkIsolationConfirmed"] is True and record["result"]==expected
                     and record["author"]!=doc["requester"], "independent onsite isolation evidence required")
         else:
             require(record["result"]=="no-authenticated-response", "device answered or probe indeterminate")
@@ -187,6 +192,11 @@ def _apply(conn, raw, signatures, tenant, epoch, original_commit_sha256, origina
          confirmed_at,receipt,work_snapshot,evidence_records) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
         (doc["authorization"],tenant,epoch,original_commit_sha256,row["generation"],node,row["removedSlot"],raw,
          Jsonb(signatures),now,Jsonb(row),Jsonb(work),Jsonb({k:v.hex() for k,v in records.items()})))
+    if "overlapTermination" in doc:
+        stop = doc["overlapTermination"]
+        closed = conn.execute("""SELECT attempt_id::text,grant_sha FROM sv_transition.overlap_withdrawal_closures
+            WHERE withdrawal_id=%s""",(doc["authorization"],)).fetchone()
+        require(closed == (stop["attemptId"],stop["grantSha256"]), "withdrawal did not close the signed attempt")
     close_work(conn,doc,work)
     conn.execute("""UPDATE inv.node_channels SET enabled=false,version=version+1
         WHERE tenant_id=%s AND node_id=%s""",(tenant,node))

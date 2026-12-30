@@ -13,7 +13,10 @@ and application schemas (none for the registration reader; the reviewed few for 
 withdrawal guard and the kill proof owners), the trigger bindings with their column lists,
 and the invoker routines the definer bodies call. ACL entries for the transition operator
 (``@operator``, the ledger owner login the installer was given) need ``--operator-role``;
-without it those routines fail as ``transition_operator_unknown``. Any difference fails. On an installed ledger a
+without it those routines fail as ``transition_operator_unknown``. ``accessRoles`` are logins the
+installer itself creates and grants EXECUTE to (``@role:<key>`` in an ACL); their attributes and
+exact write rights are pinned the same way as an owner's. A function owned by ``@schemaOwner`` runs
+with the trusted installer's superuser rights, so its pinned body is its only limit. Any difference fails. On an installed ledger a
 draft profile (unpinned digests) never passes. On a database without the ledger no transition
 routine may exist, so the result is the full audit plus that refusal.
 
@@ -155,7 +158,10 @@ def load_profile(path: Path = PROFILE_PATH) -> dict:
     ):
         raise ValueError("Transition definer profile is unavailable")
     owners = value["functionOwners"]
-    for owner in owners.values():
+    access = value.get("accessRoles", {})
+    if not isinstance(access, dict) or set(access) & set(owners):
+        raise ValueError("Transition definer profile access roles are malformed")
+    for owner in [*owners.values(), *access.values()]:
         if (
             not isinstance(owner.get("role") or owner.get("roleTemplate"), str)
             or not isinstance(owner.get("attributes"), dict)
@@ -164,15 +170,17 @@ def load_profile(path: Path = PROFILE_PATH) -> dict:
         ):
             raise ValueError("Transition definer profile owner is malformed")
     groups = value.get("retirableGroups", {})
-    for spec in value["functions"].values():
-        if spec.get("owner") not in owners:
-            raise ValueError("Transition definer profile owner is unknown")
-    for spec in value.get("callees", {}).values():
+    for spec in [*value["functions"].values(), *value.get("callees", {}).values()]:
         if spec.get("owner") not in owners and spec.get("owner") != "@schemaOwner":
             raise ValueError("Transition definer profile owner is unknown")
-    for spec in [*value["functions"].values(), *value.get("callees", {}).values()]:
         if not isinstance(spec.get("acl"), list) or not isinstance(spec.get("config"), list):
             raise ValueError("Transition definer profile entry is malformed")
+        if spec["config"] != [full_audit.FIXED_SEARCH_PATH]:
+            raise ValueError("Transition definer profile search_path is not fixed")
+        named = {name for entry in spec["acl"] for name in (entry["grantee"], entry["grantor"])
+                 if name.startswith("@role:")}
+        if named - {"@role:" + key for key in (*access, *owners)}:
+            raise ValueError("Transition definer profile access role is unknown")
         if spec.get("group") is not None and spec["group"] not in groups:
             raise ValueError("Transition definer profile group is unknown")
         # A pinned profile pins every digest, including routines a retired group no longer has.
@@ -193,27 +201,39 @@ def trigger_type(tgtype: int) -> str:
     return f"{timing} {' OR '.join(events)} FOR EACH {'ROW' if tgtype & 1 else 'STATEMENT'}"
 
 
-def _owner_name(placeholder: str, owner: str, schema_owner: str | None, operator: str | None = None) -> str:
-    return {"@owner": owner, "@schemaOwner": schema_owner, "@operator": operator}.get(placeholder, placeholder)
+def _owner_name(placeholder: str, owner: str, schema_owner: str | None, operator: str | None = None,
+                access: dict | None = None) -> str:
+    return {"@owner": owner, "@schemaOwner": schema_owner, "@operator": operator,
+            **(access or {})}.get(placeholder, placeholder)
+
+
+def pinned_roles(profile: dict) -> dict:
+    """Function owners and access roles by key; both get the same attribute and write checks."""
+    return {**profile["functionOwners"], **profile.get("accessRoles", {})}
 
 
 def owner_role(profile: dict, key: str, database_oid: int | None) -> str | None:
-    """The concrete role name of a profile owner key (role templates name the database OID)."""
-    spec = profile["functionOwners"][key]
+    """The concrete role name of a pinned role key (role templates name the database OID)."""
+    spec = pinned_roles(profile)[key]
     if "role" in spec:
         return spec["role"]
     return None if database_oid is None else spec["roleTemplate"].format(databaseOid=database_oid)
+
+
+def access_names(profile: dict, database_oid: int | None) -> dict:
+    return {"@role:" + key: owner_role(profile, key, database_oid) for key in pinned_roles(profile)}
 
 
 def _uses_operator(spec: dict) -> bool:
     return any("@operator" in (entry["grantee"], entry["grantor"]) for entry in spec["acl"])
 
 
-def _expected_acl(spec: dict, owner: str, schema_owner: str | None, operator: str | None = None) -> list:
+def _expected_acl(spec: dict, owner: str, schema_owner: str | None, operator: str | None = None,
+                  access: dict | None = None) -> list:
     return sorted(
         (
-            _owner_name(entry["grantee"], owner, schema_owner, operator),
-            _owner_name(entry["grantor"], owner, schema_owner, operator),
+            _owner_name(entry["grantee"], owner, schema_owner, operator, access),
+            _owner_name(entry["grantor"], owner, schema_owner, operator, access),
             entry["privilege"],
             bool(entry["grantable"]),
         )
@@ -230,7 +250,7 @@ def _digest(row: dict) -> str:
 
 
 def _compare(spec: dict, row: dict, owner: str, schema_owner: str | None, definer: bool,
-             operator: str | None = None) -> list[str]:
+             operator: str | None = None, access: dict | None = None) -> list[str]:
     problems = []
     pinned = spec.get("definitionSHA256")
     if not isinstance(pinned, str) or not SHA256_RE.fullmatch(pinned):
@@ -245,7 +265,7 @@ def _compare(spec: dict, row: dict, owner: str, schema_owner: str | None, define
         problems.append("transition_search_path_differs")
     if _uses_operator(spec) and not operator:
         problems.append("transition_operator_unknown")
-    elif _observed_acl(row) != _expected_acl(spec, owner, schema_owner, operator):
+    elif _observed_acl(row) != _expected_acl(spec, owner, schema_owner, operator, access):
         problems.append("execute_grants_differ_from_policy")
     return problems
 
@@ -268,7 +288,7 @@ def observe(dsn: str, profile: dict) -> dict:
                     for t in conn.execute(TRIGGER_QUERY, marker).fetchall()]
         database_oid = conn.execute(DATABASE_QUERY).fetchone()["oid"]
         owners = {}
-        for key, spec in profile["functionOwners"].items():
+        for key, spec in pinned_roles(profile).items():
             owners[key] = conn.execute(OWNER_QUERY, {
                 "role": owner_role(profile, key, database_oid), "write_schemas": spec["noWriteSchemas"],
             }).fetchone()
@@ -287,7 +307,12 @@ def evaluate(full: list[dict], seen: dict, profile: dict, operator: str | None =
     installed = present and state["owner_trusted"] is True
     schema_owner = state["schema_owner"]
     rows = seen["functions"]
+    access = access_names(profile, database_oid)
     findings: list[dict] = []
+
+    def expected_owner(spec: dict) -> str | None:
+        return schema_owner if spec["owner"] == "@schemaOwner" else owner_role(profile, spec["owner"], database_oid)
+
     if state["schema_present"] and not state["marker_present"]:
         findings.append({"function": "<transition installation>",
                          "problems": ["transition_installation_incomplete"]})
@@ -307,14 +332,13 @@ def evaluate(full: list[dict], seen: dict, profile: dict, operator: str | None =
         if not installed:
             problems.append("transition_installation_untrusted" if present
                             else "transition_function_without_installation")
-        elif problems == [UNRECOGNIZED] and signature in expected:
+        elif signature in expected and [p for p in problems if p != full_audit.PATH_PROBLEM] == [UNRECOGNIZED]:
             row = rows.get(signature)
             if row is None:
                 problems.append("transition_observation_changed")
             else:
                 spec = expected[signature]
-                found = _compare(spec, row, owner_role(profile, spec["owner"], database_oid),
-                                 schema_owner, True, operator)
+                found = _compare(spec, row, expected_owner(spec), schema_owner, True, operator, access)
                 grantees = sorted(g["role"] for g in finding.get("executeGrants", []))
                 if (
                     finding.get("definitionSHA256") != _digest(row)
@@ -324,7 +348,8 @@ def evaluate(full: list[dict], seen: dict, profile: dict, operator: str | None =
                     found.append("transition_observation_changed")
                 if not found and profile["status"] != "pinned":
                     found.append("transition_profile_not_pinned")
-                problems = found
+                # The profile cannot excuse the search_path rule of the full audit.
+                problems = found + [p for p in problems if p == full_audit.PATH_PROBLEM]
         findings.append({**finding, "problems": problems,
                          "policyKind": expected.get(signature, {}).get("kind") if not problems
                          else finding.get("policyKind")})
@@ -355,10 +380,8 @@ def evaluate(full: list[dict], seen: dict, profile: dict, operator: str | None =
 
     for signature, spec in profile.get("callees", {}).items():
         row = rows.get(signature)
-        callee_owner = (schema_owner if spec["owner"] == "@schemaOwner"
-                        else owner_role(profile, spec["owner"], database_oid))
         problems = (["transition_callee_missing"] if row is None
-                    else _compare(spec, row, callee_owner, schema_owner, False, operator))
+                    else _compare(spec, row, expected_owner(spec), schema_owner, False, operator, access))
         if row is not None and not problems and profile["status"] != "pinned":
             problems.append("transition_profile_not_pinned")
         findings.append({"function": signature, "policyKind": "transition-callee", "problems": problems})
@@ -381,7 +404,7 @@ def evaluate(full: list[dict], seen: dict, profile: dict, operator: str | None =
         + (["transition_trigger_disabled"] if disabled else []),
     })
 
-    for key, spec in profile["functionOwners"].items():
+    for key, spec in pinned_roles(profile).items():
         role = seen["owners"].get(key)
         owner_problems = []
         if role is None:
@@ -396,7 +419,8 @@ def evaluate(full: list[dict], seen: dict, profile: dict, operator: str | None =
                 owner_problems.append("transition_owner_can_write")
             if allowed - writes:
                 owner_problems.append("transition_owner_writes_missing")
-        findings.append({"function": f"<transition function owner {key}>", "problems": sorted(set(owner_problems))})
+        kind = "function owner" if key in profile["functionOwners"] else "access role"
+        findings.append({"function": f"<transition {kind} {key}>", "problems": sorted(set(owner_problems))})
     return findings
 
 

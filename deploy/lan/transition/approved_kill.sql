@@ -1,6 +1,6 @@
 CREATE FUNCTION sv_transition.approved_kill(p_tenant uuid,p_epoch uuid)
 RETURNS TABLE(gate_version bigint,approval_id uuid)
-LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog AS $body$
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $body$
 SELECT g.version, a.approval_id
           FROM inv.tenant_controls g
           JOIN inv.containment_approvals a ON a.tenant_id=g.tenant_id

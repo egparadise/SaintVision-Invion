@@ -184,8 +184,10 @@ def permit_flags(hosts,cycle,result):
             "--first-release",local(result["permit"]),"--first-release-signature",local(result["signature"])]
 
 
-def issue_for_node(hosts,cycle,slot):
+def issue_for_node(hosts,cycle,slot, *, isolated_receipt=None):
     command=hosts.command(slot)
+    if isolated_receipt is not None:
+        command.extend(["--isolated-receipt", str(isolated_receipt)])
     try:
         result = docker(*command)
     except RuntimeError:

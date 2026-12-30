@@ -125,3 +125,48 @@ def test_cancel_unseen_command_persists_nonexecution_proof_and_releases(remote):
     assert container(a) is None and active(a) == 0 and list((a.path / "state").glob("*.intent"))
     assert result["receipt"]["reason"] == "not_started"
     assert not result["receipt"]["processStarted"]
+
+def test_revocation_blocks_old_and_unprovisioned_same_identity(remote):
+    from inv.node_channels import NodeChannels, node_uri
+    from pki_support import issue
+    import os
+
+    a = remote
+    observer = NodeObservation(a.e.db, a.client)
+    proof, request = observer.begin(a.node)
+    pending = a.client.probe(proof, request)
+    replacement = issue(a.ca, node_uri(a.node, a.e.epoch), server=True)
+    assert replacement.fingerprint != a.server_cert.fingerprint
+
+    def present(cert):
+        for name, value in (("certificate_file", cert.pem), ("key_file", cert.private)):
+            path = a.server_files[name]
+            temporary = path.with_suffix(".new")
+            temporary.write_bytes(value)
+            temporary.chmod(0o600)
+            os.replace(temporary, path)
+
+    # The peer has a CA-signed certificate for the correct tenant, epoch and Node.
+    # Verify its rejection while the original channel still exists.
+    present(replacement)
+    with pytest.raises(DomainError, match="NODE-0032"):
+        observer.poll(a.node)
+    present(a.server_cert)
+    with psycopg.connect(a.e.owner) as conn:
+        prior = conn.execute("SELECT heartbeat_at FROM inv.nodes WHERE tenant_id=%s AND node_id=%s",
+                             (a.e.tenant, a.e.node)).fetchone()
+        revoke_channel(conn, a.node, expected_version=1)
+    for cert in (a.server_cert, replacement):
+        present(cert)
+        with pytest.raises(DomainError, match="NODE-0033"):
+            NodeChannels(a.e.db).snapshot(a.node)
+        with pytest.raises(DomainError, match="NODE-0033"):
+            observer.poll(a.node)
+        with pytest.raises(DomainError, match="NODE-0033"):
+            observer.accept(a.node, proof, request, pending)
+    with psycopg.connect(a.e.owner) as conn:
+        assert conn.execute("SELECT heartbeat_at FROM inv.nodes WHERE tenant_id=%s AND node_id=%s",
+                            (a.e.tenant, a.e.node)).fetchone() == prior
+        assert conn.execute("SELECT version,enabled,certificate_sha256 FROM inv.node_channels "
+                            "WHERE tenant_id=%s AND node_id=%s", (a.e.tenant, a.e.node)).fetchone() == (
+                                2, False, a.server_cert.fingerprint)

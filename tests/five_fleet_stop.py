@@ -1,0 +1,227 @@
+"""One-shot relay for the disposable fleet. Only scope setup uses its installer."""
+
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import sys
+import time
+from uuid import uuid4
+
+import psycopg
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
+from inv.db import Database
+from inv.node_renewal import Renewal
+from inv.node_transport import NodeTLSClient
+from inv.tooling import NodePrincipal
+from tools.node_renewal_stop import issue, publish
+from tools.node_renewal_control import read_message
+
+
+def provision_scope(cycle, request, node, action):
+    if os.getenv("GITHUB_ACTIONS") != "true" or os.getuid() != 0:
+        raise RuntimeError("disposable hosted fixture required")
+    batch = hashlib.sha256((cycle.bundle / "batch.json").read_bytes()).hexdigest()
+    proposal = (cycle.bundle / "nodes" / node / "rotation.json").read_bytes()
+    spec = json.loads(proposal)
+    state = json.loads((cycle.workers[node] / "fixed-host.json").read_bytes())
+    if (spec["nodeId"], spec["tenantId"], spec["recoveryEpoch"]) != (
+        node,
+        request["tenant"],
+        request["epoch"],
+    ):
+        raise ValueError("wrong fixture scope")
+    attempt = uuid4()
+    login = "fixture_renew_" + attempt.hex
+    password = secrets.token_urlsafe(32)
+    prefix = "overlap" if action == "install" else "final"
+    dsn = request["database"]["dsn"]
+    with psycopg.connect(dsn) as conn:
+        role = sql.Identifier(login)
+        conn.execute(
+            sql.SQL("CREATE ROLE {} LOGIN IN ROLE inv_kernel PASSWORD {}").format(
+                role, sql.Literal(password)
+            )
+        )
+        conn.execute(sql.SQL("GRANT inv_renewal_worker TO {} WITH INHERIT FALSE").format(role))
+        conn.execute(
+            """INSERT INTO inv.node_renewal_scopes
+            (attempt_id,tenant_id,node_id,epoch,batch_sha256,publication,policy_version,
+             certificate_sha256,policy_sha256,channel_version,worker_oid,container_id,proposal_sha256)
+            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::regrole::oid,%s,%s)""",
+            (
+                attempt,
+                request["tenant"],
+                node,
+                request["epoch"],
+                batch,
+                action,
+                spec[prefix + "PeerPolicyVersion"],
+                spec["nextNodeCertificateSHA256"],
+                spec[prefix + "PeerPolicySHA256"],
+                spec["targetChannelVersion"],
+                login,
+                state["container"],
+                hashlib.sha256(proposal).hexdigest(),
+            ),
+        )
+    db = Database(
+        make_conninfo(dsn, user=login, password=password), recovery_epoch=request["epoch"]
+    )
+    return Renewal(db, NodePrincipal(request["tenant"], node), attempt, batch, action)
+
+
+def publication(cycle, request, node, action, run, stage):
+    """After the first protected rollout, every restart has its own grant."""
+    root = cycle.workers[node]
+    if not (root / "first-fixed-finalized.json").exists():
+        if request["command"] == "five-rerenew":
+            raise ValueError("regular worker lost its first completion")
+        return stage(run())
+    r = provision_scope(cycle, request, node, action)
+    check = None
+    if (
+        request["command"] == "five-rerenew"
+        and request["scenario"] == "cpu-idle-restart"
+        and node == request["nodes"]["node2"]["nodeId"]
+        and action == "install"
+    ):
+        check = drain_real_work(request, r)
+    if r.publish(lambda *_: None, seconds=90) != "restarting":
+        raise ValueError("busy renewal abandoned")
+    folder = cycle.output / "relay" / str(r.key[0])
+    folder.mkdir(mode=0o700, parents=True)
+    bundle = cycle.bundle / "nodes" / node
+    prior = bundle / ("previous-node-cert.pem" if action == "install" else "node-cert.pem")
+    signer = load_pem_private_key((cycle.state / "control-key.pem").read_bytes(), None)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        task = pool.submit(
+            run,
+            "--renewal-attempt",
+            r.key[0],
+            "--renewal-batch",
+            cycle.bundle / "batch.json",
+            "--stop-exchange",
+            folder,
+        )
+        until = time.monotonic() + 80
+        while not (paths := list(folder.glob("*.request.json"))):
+            if task.done():
+                task.result()
+                raise ValueError("worker omitted stop request")
+            if time.monotonic() >= until:
+                raise TimeoutError("worker request")
+            time.sleep(0.05)
+        (path,) = paths
+        reply = issue(r, read_message(path), prior.read_bytes(), signer)
+        publish(folder / (reply["body"]["nonce"] + ".reply.json"), reply)
+        result = stage(task.result())
+    time.sleep(max(0, reply["body"]["expiresAt"] - time.time() + 0.2))
+    from five_fleet_regular_cycle import checked_json
+
+    def observe(nonce):
+        return checked_json(cycle.worker, "observe-floor", "--worker-root", root, "--nonce", nonce)
+
+    client = NodeTLSClient(
+        ca_file=cycle.state / "ca.pem",
+        certificate_file=cycle.state / "control-cert.pem",
+        key_file=cycle.state / "control-key.pem",
+    )
+    if r.verify(observe, (bundle / "node-cert.pem").read_bytes(), client) != "verified":
+        raise ValueError("missing signed restart proof")
+    if check:
+        check()
+    return result
+
+
+def drain_real_work(request, r):
+    from five_fleet_cpu import client, docker, fixture_signer
+    from five_fleet_workload import database, deliver, enqueue, observe, require_terminal
+    from lan_execution import verify_result
+
+    root = Path(request["workspace"])
+    node = request["nodes"]["node2"]
+    signer = fixture_signer(root / "policy-signing" / "cpu-policy-key.pem", node)
+    job, envelope = enqueue(
+        request, "node2", database(request), client(root), signer, "short-restart"
+    )
+    since = int(time.time()) - 1
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        sent = pool.submit(deliver, request, job, client(root))
+        until = time.monotonic() + 12
+        while time.monotonic() < until:
+            cid = docker(
+                "ps",
+                "--no-trunc",
+                "--filter",
+                "label=ai.saintvision.command=" + job,
+                "--format",
+                "{{.ID}}",
+            )
+            if cid:
+                break
+            time.sleep(0.1)
+        if not cid or len(cid) != 64:
+            raise ValueError("one running job required")
+        if (
+            r.hold(seconds=60) != "waiting"
+            or docker("inspect", "--format", "{{.State.Running}}", cid) != "true"
+        ):
+            raise ValueError("renewal must encounter the active job")
+        from inv.errors import DomainError
+
+        try:
+            r.begin_restart()
+        except DomainError as exc:
+            if exc.code != "LEASE-0003":
+                raise
+        else:
+            raise ValueError("active job did not prevent node stop")
+        if sent.result(timeout=35) != "stopped":
+            raise ValueError("job did not complete")
+
+    def receipt():
+        result = observe(request, "node2", envelope, client(root))
+        checked = verify_result(
+            dict(tenantId=request["tenant"], epoch=request["epoch"], nodeId=node["nodeId"]),
+            envelope,
+            result,
+        )
+        actual = checked["receipt"]
+        if (actual["containerId"], actual["exitCode"], checked["stdout"]) != (
+            cid,
+            0,
+            "short-restart-complete\n",
+        ):
+            raise ValueError("job result differs")
+        require_terminal(request, job, actual, "succeeded")
+        return actual
+
+    before = receipt()
+
+    def after():
+        from five_fleet_cpu import events
+
+        if receipt() != before:
+            raise ValueError("receipt changed across renewal")
+        (ended,) = [
+            e["timeNano"]
+            for e in events(since, "type=container", "container=" + cid)
+            if e["Action"] == "die"
+        ]
+        stops = [
+            e["timeNano"]
+            for e in events(since, "type=container", "container=" + node["container"])
+            if e["Action"] in ("kill", "stop", "die")
+        ]
+        if not stops or min(stops) <= ended:
+            raise ValueError("node stop must follow physical job termination")
+
+    return after

@@ -4,11 +4,36 @@ from pathlib import Path
 import os
 import secrets
 import stat
+import time
 
 from node_transition_approval import require
 
 NAMES = {"signer.pub":("config","launch-signer.pub"),"ca.pem":("config","client-ca.pem"),"node-cert.pem":("config","node-cert.pem"),
          "node-key.pem":("config","node-key.pem"),"peer-policy.json":("state","peer-policy.json")}
+
+
+class PublicationPending(ValueError):
+    """An expected prior floor or an independently identified Go rename is still visible."""
+
+
+def stable_read(sample, *, timeout=2):
+    """Return the second matching read. Only a positively identified transition permits a retry."""
+    deadline = time.monotonic() + timeout
+    prior = None
+    while True:
+        try:
+            key, value = sample()
+        except PublicationPending:
+            if time.monotonic() >= deadline:
+                raise
+            prior = None
+            time.sleep(0.025)
+            continue
+        require(time.monotonic() <= deadline, "stable read deadline exceeded")
+        if prior is not None:
+            require(prior == key, "two consecutive reads differ")
+            return value
+        prior = key
 
 
 @contextmanager
@@ -51,8 +76,11 @@ def checked_file(fd,name):
 
 def read(binding,name):
     role,filename=NAMES[name]
-    with directory(binding,role) as fd:
-        return checked_file(fd,filename)[0]
+    def sample():
+        with directory(binding, role) as fd:
+            raw, info = checked_file(fd, filename)
+        return (info.st_dev, info.st_ino, info.st_ctime_ns, raw), raw
+    return stable_read(sample)
 
 
 def publish(binding,name,raw):

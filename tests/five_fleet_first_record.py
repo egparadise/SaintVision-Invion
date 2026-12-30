@@ -47,12 +47,12 @@ def capture_attempts(state, home, initial, trust, execute, capture, limit):
             execute("baseline", "--output", attempt/"before")
             capture()
             execute("seal", "--before", attempt/"before", "--output", attempt/"sealed", "--recovery", home/"recovery")
-            execute("insert", "--approval", initial/"approval.json", "--signature", initial/"approval.sig",
+            execute("insert",
                     "--attempts", state/"attempts", "--recovery", home/"recovery", "--sealed", attempt/"sealed",
                     "--confirm", CONFIRM)
         except FixtureGuardRefusal as error:
             note_attempt(number, f"REFUSED_{error.action}_{error.code}", start)
-            if (number == limit or error.code not in {"DURING_SCAN_CHANGE", "INTERVENING_WAL"}
+            if (number == limit or error.code != "INTERVENING_WAL"
                     or any((state/"attempts").iterdir())):
                 raise
             if (home/"recovery").exists():
@@ -83,6 +83,7 @@ def admit(request, initial):
             not re.fullmatch(r"postgres|serving_fixture|fixture_(before|database|file)",details["dbname"])):
 
         raise ValueError("dedicated hosted database required")
+    independent_restore(request, initial)
     db = sql.Identifier(details["dbname"])
     password = secrets.token_urlsafe(36)
     with psycopg.connect(request["database"]["dsn"], autocommit=True) as admin:
@@ -121,8 +122,16 @@ def admit(request, initial):
     env = dict(os.environ, PGHOST=details["host"], PGPORT=details.get("port","5432"), PGUSER=login,
                PGDATABASE=details["dbname"], PGPASSWORD=password)
     common = ["--guard-key", str(state/"key"), "--inventory", str(state/"relations.json"), "--generation", "1"]
-    cli = [sys.executable, str(ROOT/"tools/node_first_record_command.py")]
+    proof = home / "independent"
+    common.extend(["--approval", str(initial/"approval.json"), "--signature", str(initial/"approval.sig"),
+                   "--restore-report",str(proof/"verified.json"),"--independent-backup",str(proof/"baseline.dump"),
+                   "--backup-sha256", (proof/"backup.sha256").read_text("ascii")])
+    cli = [sys.executable, str(Path(__file__).with_name("first_record_wal_diagnostics.py"))]
     def execute(action, *args):
+        if action == "baseline":
+            with psycopg.connect(request["database"]["dsn"], autocommit=True) as admin:
+                admin.execute("VACUUM (FREEZE)")
+                admin.execute("CHECKPOINT")
         result = subprocess.run([*cli, action, *common, *map(str, args)], env=env, capture_output=True)
         if result.returncode:
             safe = result.stdout.strip().decode("ascii", "replace")
@@ -130,15 +139,18 @@ def admit(request, initial):
             match = re.fullmatch(r"First-record admission refused \(([A-Za-z_]+)\)\.", safe)
             if not match:
                 raise ValueError("first-record command failed")
+            if match[1] in {"DURING_SCAN_CHANGE", "INTERVENING_WAL"}:
+                from first_record_wal_diagnostics import summarize
+                try:
+                    summarize(request["database"]["dsn"], action, result.stderr)
+                except psycopg.Error:
+                    print("WAL classification unavailable", file=sys.stderr)
             raise FixtureGuardRefusal(action, match[1])
     try:
-        with psycopg.connect(request["database"]["dsn"], autocommit=True) as admin:
-            admin.execute("VACUUM (FREEZE)")
-            admin.execute("CHECKPOINT")
         from node_transition_approval import TRUST
         capture_attempts(state, home, initial, TRUST, execute,
                          lambda: recovery_set(request, create=True, inspection=(login, reader, password)),
-                         3 if details["dbname"].startswith("fixture_") else 1)
+                         3)
     finally:
         with psycopg.connect(request["database"]["dsn"], autocommit=True) as admin:
             admin.execute(sql.SQL("ALTER ROLE {} NOLOGIN PASSWORD NULL").format(ident))
@@ -155,3 +167,51 @@ def admit(request, initial):
     with psycopg.connect(request["database"]["dsn"], autocommit=True) as admin:
         if reconcile(admin, json.loads(raw)["operation"], digest(raw)) != "RECORDED_FULL_RESTORE_CLOSED":
             raise ValueError("first record was not committed")
+
+
+def independent_restore(request, initial):
+    '''Exercise an independent full PG archive in an isolated hosted database.'''
+    from uuid import uuid4
+    from psycopg.conninfo import make_conninfo
+    from node_transition_approval import TRUST
+
+    home = Path(request["workspace"])/"operator/independent"
+    home.mkdir(mode=0o700)
+    dsn = request["database"]["dsn"]
+    info = conninfo_to_dict(dsn)
+    service = os.environ.get("TRANSITION_FIXTURE_POSTGRES_CONTAINER") or ("sv5h-"+request["runId"]+"-pg")
+    target = "restore_" + uuid4().hex
+    cmd = ["docker","exec","-i","-e","PGPASSWORD",service]
+    env = dict(os.environ,PGPASSWORD=info["password"])
+    query = "SELECT tenant_id,node_id,status,recovery_epoch FROM inv.nodes ORDER BY tenant_id,node_id"
+    with psycopg.connect(dsn,autocommit=True) as admin:
+        oid, system = admin.execute("SELECT oid,(pg_control_system()).system_identifier::text FROM pg_database WHERE datname=current_database()").fetchone()
+        rows = admin.execute(query).fetchall()
+        archive=home/"baseline.dump"
+        with os.fdopen(os.open(archive,os.O_RDWR|os.O_CREAT|os.O_EXCL,0o600),"w+b") as stream:
+            subprocess.run([*cmd,"pg_dump","-U","postgres","-Fc",info["dbname"]],stdin=subprocess.DEVNULL,
+                           stdout=stream,env=env,check=True)
+            os.fsync(stream.fileno())
+            stream.seek(0)
+            import hashlib
+            sha=hashlib.file_digest(stream,"sha256").hexdigest()
+            stream.seek(0)
+            admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(target)))
+            try:
+                subprocess.run([*cmd,"pg_restore","-U","postgres","--exit-on-error","-d",target],
+                               stdin=stream,env=env,check=True)
+                with psycopg.connect(make_conninfo(dsn,dbname=target)) as restored:
+                    if not rows or restored.execute(query).fetchall()!=rows:
+                        raise ValueError("independent restore inventory differs")
+                    if restored.execute("SELECT count(*) FROM sv_transition.first_records").fetchone()!=(0,):
+                        raise ValueError("unexpected first record")
+            finally:
+                admin.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(target)))
+    raw=(initial/"approval.json").read_bytes()
+    operation=json.loads(raw)["operation"]
+    body=json.dumps(dict(purpose="pc3-independent-restore/v1",operation=operation,
+                         approvalSHA256=digest(raw),backupSHA256=sha,restoreResult="verified",
+                         databaseOid=oid,systemIdentifier=system),sort_keys=True).encode()
+    private_write(home/"backup.sha256",sha.encode())
+    private_write(home/"verified.json",body)
+    private_write(TRUST/"restore-verifications"/(operation+".sha256"),digest(body).encode())

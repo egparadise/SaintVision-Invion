@@ -29,6 +29,14 @@ func run() error {
 	var state, socket, key, permit string
 	var recoverOnly, serve bool
 	var listen, tlsCert, tlsKey, clientCA, peerPolicy string
+	var witness, resolve string
+	flag.StringVar(&witness, "witness-create", "", "record engine identity for one unresolved create")
+	flag.StringVar(&resolve, "resolve-create", "", "settle a witnessed create after verified local engine restart")
+	var adoption, fresh bool
+	flag.BoolVar(&adoption, "adoption-check", false, "read-only execution compatibility check")
+	flag.BoolVar(&fresh, "initial-journal", false, "allow an absent journal only for new observation-only deployment")
+	var limits string
+	flag.StringVar(&limits, "limits", "", "operator v2 execution limits")
 	var objectRoot string
 	var storagePolicy string
 	var observePeerFloor bool
@@ -63,6 +71,17 @@ func run() error {
 	flag.StringVar(&transition, "verify-transition", "", "verify and consume a staged operator approval")
 	flag.StringVar(&role, "transition-role", "", "installed deployment role")
 	flag.Parse()
+	if witness != "" || resolve != "" {
+		if (witness != "" && resolve != "") || adoption || serve || permit != "" || recoverOnly || transition != "" || receipt != "" || observePeerFloor || flag.NArg() != 0 || limits == "" {
+			return fmt.Errorf("exclusive offline operation required")
+		}
+	}
+	if fresh && !adoption {
+		return fmt.Errorf("initial journal only allowed in adoption check")
+	}
+	if adoption && (serve || permit != "" || recoverOnly || transition != "" || receipt != "" || observePeerFloor || flag.NArg() != 0) {
+		return fmt.Errorf("exclusive adoption check required")
+	}
 	fixedRequested := false
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == "fixed-layout-generation" {
@@ -119,6 +138,13 @@ func run() error {
 		return fmt.Errorf("NODE-0005: pinned public key unavailable")
 	}
 	config.PublicKey = ed25519.PublicKey(public)
+	if adoption {
+		report, checkErr := node.CheckAdoption(config, state, socket, limits, fresh)
+		if err := json.NewEncoder(os.Stdout).Encode(report); err != nil {
+			return err
+		}
+		return checkErr
+	}
 	journal, err := node.OpenJournal(state, config)
 	if err != nil {
 		return err
@@ -131,7 +157,17 @@ func run() error {
 	runner := node.New(config, journal, engine)
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if witness != "" || resolve != "" {
+		id := witness
+		if resolve != "" {
+			id = resolve
+		}
+		return runner.ResolveCreate(ctx, id, limits, resolve != "")
+	}
 	if serve {
+		if err := runner.EnableLong(ctx, limits); err != nil {
+			return err
+		}
 		var objects *transfer.Source
 		if objectRoot != "" {
 			objects, err = transfer.Open(objectRoot)

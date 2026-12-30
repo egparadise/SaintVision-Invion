@@ -31,7 +31,7 @@ func initialize() {
 		return
 	}
 	schemas = make(map[string]*js.Schema)
-	for _, name := range []string{"SignedNodePermit", "NodeExecutionPermit", "NodeStopReceipt", "NodeExecutionResult", "NodePeerPolicy", "NodeProbeInput", "NodeProbeResult", "NodeResourceSnapshot", "NodeChunkInput", "NodeChunkResult", "WorkspaceSnapshot", "CommandId", "TerminalSpec", "TerminalFrameInput", "NodeTerminalInput", "NodeTerminalResult", "NodeStorageChallenge", "NodeStorageSampleInput", "NodeStorageSignedSample", "NodeStorageRootConfig", "ModelExecutionManifestObservation", "BuildQuarantineRequest", "BuildQuarantineReceipt"} {
+	for _, name := range []string{"NodeStartRequestV2", "NodeRenewRequestV2", "NodeStatusRequestV2", "NodeCancelRequestV2", "NodeExecutionStatusV2", "NodeStatusResultV2", "NodeRenewResultV2", "NodeStopReportV2", "NodeCapabilitiesV2", "NodeExecutionLimitsV2", "NodeTerminalInputV2", "ExecutionRef", "SupervisorControlRequestV2", "SupervisorControlResultV2", "SupervisorExitV2", "SignedNodeStartPermitV2", "NodeStartPermitV2", "SignedExecutionRenewal", "ExecutionRenewal", "SignedNodePermit", "NodeExecutionPermit", "NodeStopReceipt", "NodeExecutionResult", "NodePeerPolicy", "NodeProbeInput", "NodeProbeResult", "NodeResourceSnapshot", "NodeChunkInput", "NodeChunkResult", "WorkspaceSnapshot", "CommandId", "TerminalSpec", "TerminalFrameInput", "NodeTerminalInput", "NodeTerminalResult", "NodeStorageChallenge", "NodeStorageSampleInput", "NodeStorageSignedSample", "NodeStorageRootConfig", "ModelExecutionManifestObservation", "BuildQuarantineRequest", "BuildQuarantineReceipt"} {
 		schemas[name], initErr = compiler.Compile(schemaURL + "#/$defs/" + name)
 		if initErr != nil {
 			return

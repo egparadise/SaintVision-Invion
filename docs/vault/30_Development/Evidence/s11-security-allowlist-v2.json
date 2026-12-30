@@ -2,6 +2,7 @@
   "schemaVersion": "1.0.0",
   "verifiedAt": "2026-12-30T10:09:21+09:00",
   "definerPolicySignatures": [
+    "inv.operator_quarantine_now()",
     "public.apply_capability_offer(uuid, character, character, bigint)",
     "public.apply_resource_offer(uuid, character, text, bigint)",
     "public.business_admin_allowed(uuid, text, text)",
