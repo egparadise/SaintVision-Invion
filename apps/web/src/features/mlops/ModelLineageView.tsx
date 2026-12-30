@@ -18,6 +18,7 @@ import { ApiError } from '@/shared/api/client';
 import { isDevSimulationEnabled } from '@/shared/config/simulationMode';
 import { MlopsManager } from './mlopsEngine';
 import { ModelDeploymentApprovalPanel } from './ModelDeploymentApprovalPanel';
+import { DatasetAndStorageCommitmentPanel } from './DatasetAndStorageCommitmentPanel';
 
 /** Per-check tally across the recorded adapters, from the server's outcomes only. */
 function outcomeSummary(
@@ -77,6 +78,10 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   const effectiveProjectId = propProjectId || currentProjectId || '';
   const effectiveInitialModelId = propModelId || initialModelId || '';
   const effectiveInitialVersion = propVersion || initialVersion || '';
+  const effectiveCanRequest =
+    propCanRequest !== undefined
+      ? propCanRequest === true
+      : (currentUser as { canRequest?: boolean } | null | undefined)?.canRequest === true;
   const effectiveCanApprove =
     propCanApprove !== undefined
       ? propCanApprove === true
@@ -303,7 +308,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   const [modelId, setModelId] = useState<string>(effectiveInitialModelId);
   const [version, setVersion] = useState<string>(effectiveInitialVersion);
 
-  const [activeTab, setActiveTab] = useState<'trace' | 'register' | 'pin' | 'release' | 'verify' | 'eval-run' | 'deploy'>('trace');
+  const [activeTab, setActiveTab] = useState<'trace' | 'register' | 'pin' | 'release' | 'verify' | 'eval-run' | 'deploy' | 'dataset-commitment'>('trace');
 
   // W3 Verify form state
   const [verifyMeasurementId, setVerifyMeasurementId] = useState('');
@@ -1296,7 +1301,26 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
           >
             📤 배포 기록 (Deploy)
           </button>
+          <Button
+            type="button"
+            size="sm"
+            variant={activeTab === 'dataset-commitment' ? 'primary' : 'secondary'}
+            data-testid="tab-dataset-commitment"
+            onClick={() => setActiveTab('dataset-commitment')}
+          >
+            🗂️ 데이터셋 · 저장 모델 확정
+          </Button>
         </div>
+        {/* Tab Content: 0. Dataset Registration & Stored Model Commitment */}
+        {activeTab === 'dataset-commitment' && (
+          <DatasetAndStorageCommitmentPanel
+            projectId={projectId}
+            initialModelId={modelId}
+            initialVersion={version}
+            canRequest={effectiveCanRequest}
+            canApprove={canApprove}
+          />
+        )}
         {/* Tab Content: 1. Trace Query */}
         {activeTab === 'trace' && (
           <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
