@@ -70,6 +70,30 @@ def generate_certificates(output_dir: Path) -> tuple[Path, Path]:
             x509.BasicConstraints(ca=True, path_length=None),
             critical=True,
         )
+        # The same key identifiers and usage as intranet_pki.py and lan_pki.py. This
+        # certificate is both the TLS server and its own issuer.
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=True,
+                crl_sign=True,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(private_key.public_key()),
+            critical=False,
+        )
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(private_key.public_key()),
+            critical=False,
+        )
         .sign(private_key, hashes.SHA256())
     )
 
