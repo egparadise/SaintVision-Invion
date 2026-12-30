@@ -35,3 +35,4 @@ jobs:
           tests/integration/test_long_runs_real_pg.py
           tests/integration/test_dispatch_queue.py
           tests/core/test_long_run_contracts.py
+      - run: python -m pytest -q -s -o faulthandler_timeout=150 tests/integration/test_long_run_load_real_pg.py
