@@ -20,7 +20,7 @@ $s.target_inventory_probe_hash=(Get-FileHash $s.target_inventory_probe).Hash
 $s.target_inventory_config_hash=(Get-FileHash $s.target_inventory_config).Hash
 $s.owner_alert_hash=(Get-FileHash $s.owner_alert).Hash
 $s.recovery_probe_hash=(Get-FileHash $s.recovery_probe).Hash
-function ssh.exe{if($args[-1] -eq "reconcile" -and $global:wstate -eq "closed"){$global:LASTEXITCODE=0;"CUTOVER_PHASE published";return};if($global:wstate -eq 'unknown'){$global:LASTEXITCODE=255;return};$global:LASTEXITCODE=0;"CUTOVER_WATCH $global:wstate"}
+function ssh.exe{if($args[-1] -eq "abandon" -and $global:wstate -eq "closed"){$global:LASTEXITCODE=0;"CUTOVER_PHASE publish_failed";return};if($args[-1] -eq "reconcile" -and $global:wstate -eq "closed"){$global:LASTEXITCODE=0;"CUTOVER_PHASE published";return};if($global:wstate -eq 'unknown'){$global:LASTEXITCODE=255;return};$global:LASTEXITCODE=0;"CUTOVER_WATCH $global:wstate"}
 Write-PublicationEvent $s.journal published demo
 $global:wstate='unknown'
 1..6|ForEach-Object {Test-PublicationGuard $s}
@@ -39,6 +39,16 @@ try{Resume-Publication $s;throw 'Bad reopen'}catch{if($_.Exception.Message -eq '
 Remove-Item -LiteralPath "$d\dirty"
 Resume-Publication $s
 if((Get-Service $s.gateway).Status -ne 'Running' -or (Get-Content $s.journal -Tail 1|ConvertFrom-Json).state -ne 'published'){throw 'Failed reopen'}
+$s.journal=Join-Path $d 'abandoned.jsonl'
+Write-PublicationEvent $s.journal attempting demo
+Stop-UnopenedPublication $s
+Stop-UnopenedPublication $s
+if(@(Get-Content $s.journal).Count -ne 2 -or (Get-Service $s.gateway).Status -ne 'Stopped'){throw 'Pre-opening abort failed'}
+Write-PublicationEvent $s.journal opening demo
+$denied=$false
+try{Stop-UnopenedPublication $s}catch{$denied=$true}
+if(!$denied){throw 'Abort accepted exposure'}
+'R12_PREOPEN_ABORT_IDEMPOTENT_PASS'
 foreach($history in 'attempting','attempting,opening,failed','published,fencing,torn'){
     $s.journal=Join-Path $d ('case-'+[guid]::NewGuid())
     foreach($state in $history.Split(',')){

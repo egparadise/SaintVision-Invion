@@ -32,3 +32,4 @@ foreach($case in 'approved','config','port','hash'){
  elseif($LASTEXITCODE -ne 2){throw "Unexpected acceptance $case"}
  Write-Output "R12_CRL $case PASS"
 }
+exit 0
