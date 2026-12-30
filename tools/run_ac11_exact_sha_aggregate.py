@@ -53,7 +53,7 @@ from tools.operational_evidence import assert_no_secrets
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_MAP = ROOT / "docs" / "ac11-axis-sources.json"
-ALLOWLIST = ROOT / "docs" / "vault" / "30_Development" / "Evidence" / "s11-security-allowlist-v0.json"
+ALLOWLIST = canonical.DEFAULT_ALLOWLIST
 SCHEMA_VERSION = "ac11-exact-sha-orchestration:1"
 AGGREGATE_WORKFLOW = ".github/workflows/ac11-aggregate.yml"
 AGGREGATE_ARTIFACT_PREFIX = "s11-ac11-aggregate-"
