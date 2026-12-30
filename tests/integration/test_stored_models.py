@@ -99,3 +99,41 @@ def test_stored_model_lifecycle(owner_engine, app_engine, kernel_dsn, two_tenant
         assert c.scalar(text("SELECT notes->>'evidenceKind' FROM deployments")) == "stored-object-v1"
         assert c.scalar(text("SELECT detail->>'evidenceKind' FROM audit_events "
                              "WHERE action='model_version.release'")) == "stored-object-v1"
+
+
+def test_model_scope_is_fixed(owner_engine, app_engine, two_tenants, frozen_now):
+    from sqlalchemy.exc import ProgrammingError
+    from saintvision.ids import new_id
+
+    tenant, other = two_tenants
+    with owner_engine.begin() as c:
+        first = _seed(c, tenant_id=tenant, now=frozen_now, project_code="fixed-model")
+        project, model = new_id("project"), new_id("model")
+        c.execute(text("INSERT INTO public.projects(tenant_id,project_id,code,display_name,status,created_at,version) "
+                       "VALUES(:t,:p,'other','Other','active',now(),1)"), dict(t=tenant, p=project))
+        c.execute(text("INSERT INTO public.models(tenant_id,project_id,model_id,name) "
+                       "VALUES(:t,:p,:m,'other')"), dict(t=tenant, p=project, m=model))
+    args = dict(t=str(tenant), other=other, p=project, m=model, original=first["model_id"], v=first["version_id"])
+    with app_engine.begin() as editor, app_engine.begin() as concurrent:
+        for conn in (editor, concurrent):
+            conn.execute(text("SELECT set_config('inv.tenant_id',:t,true)"), args)
+            conn.execute(text("SET LOCAL lock_timeout='2s'"))
+        assert editor.execute(text("UPDATE public.models SET name='edited',task='ranking',description='updated' "
+                                   "WHERE model_id=:original"), args).rowcount == 1
+        assert editor.execute(text("SELECT model_id FROM model_versions WHERE model_version_id=:v FOR UPDATE"),
+                              args).scalar_one() == first["model_id"]
+        for statement in (
+            "UPDATE public.models SET project_id=:p WHERE model_id=:original",
+            "UPDATE public.models SET tenant_id=:other WHERE model_id=:original",
+            "UPDATE public.model_versions SET model_id=:m WHERE model_version_id=:v",
+            "UPDATE public.model_versions SET tenant_id=:other WHERE model_version_id=:v",
+        ):
+            with pytest.raises(ProgrammingError) as failure, concurrent.begin_nested():
+                concurrent.execute(text(statement), args)
+            assert failure.value.orig.sqlstate == "42501"
+    with owner_engine.connect() as c:
+        assert c.execute(text("SELECT m.tenant_id,m.project_id,m.name,m.task,m.description,v.model_id "
+                              "FROM public.models m JOIN public.model_versions v USING(tenant_id,model_id) "
+                              "WHERE v.model_version_id=:v"), args).one() == (
+            tenant, first["project_id"], "edited", "ranking", "updated", first["model_id"]
+        )

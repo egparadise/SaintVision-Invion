@@ -34,6 +34,17 @@ def upgrade():
     END $guard$;
     GRANT CREATE ON SCHEMA public TO {OWNER};
     GRANT {OWNER} TO CURRENT_USER;
+    REVOKE UPDATE ON public.models FROM inv_app;
+    GRANT UPDATE(name,task,description) ON public.models TO inv_app;
+    DO $scope$ BEGIN
+      IF has_column_privilege('inv_app','public.models','tenant_id','UPDATE')
+         OR has_column_privilege('inv_app','public.models','project_id','UPDATE')
+         OR has_column_privilege('inv_app','public.models','model_id','UPDATE')
+         OR has_column_privilege('inv_app','public.model_versions','model_id','UPDATE')
+         OR has_column_privilege('inv_app','public.model_versions','tenant_id','UPDATE') THEN
+        RAISE EXCEPTION 'unexpected model scope privileges';
+      END IF;
+    END $scope$;
     ALTER TABLE public.models ADD COLUMN stored_model_lock boolean NOT NULL DEFAULT true CHECK(stored_model_lock);
     CREATE TABLE public.stored_model_measurements(
       tenant_id uuid NOT NULL, project_id text NOT NULL, model_version_id char(30) NOT NULL,
