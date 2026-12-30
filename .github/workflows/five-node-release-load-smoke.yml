@@ -35,7 +35,7 @@ jobs:
       - name: Check out the reviewed synthetic product
         uses: actions/checkout@v4
         with:
-          ref: 32bacee7f6ea4f4d303ae5350f6a569c1ec196b0
+          ref: 7329900c1bc23e7f597a6e0dcb83dde66612c387
           path: product
       - name: Check out this connector
         uses: actions/checkout@v4

@@ -32,7 +32,7 @@ from test_snapshots import published, storage  # noqa: F401
 from test_tool_admission import claim, gateway  # noqa: F401
 
 pytestmark = pytest.mark.postgres
-SOURCE = "32bacee7f6ea4f4d303ae5350f6a569c1ec196b0"
+SOURCE = "7329900c1bc23e7f597a6e0dcb83dde66612c387"
 
 
 class LiveServer:
