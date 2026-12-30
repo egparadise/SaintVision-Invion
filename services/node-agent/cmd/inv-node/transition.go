@@ -109,7 +109,39 @@ func checkSuccession(intent transitionIntent, role, journal string, ca, leaf, po
 	if err := os.MkdirAll(journal, 0700); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(journal, "closed-"+prev.Operation), []byte(intent.Operation), 0600)
+	// Publish a complete, immutable tombstone, including across a process loss.
+	marker, err := os.CreateTemp(journal, ".supersede-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(marker.Name())
+	_, err = marker.WriteString(intent.Operation)
+	if err == nil {
+		err = marker.Sync()
+	}
+	closeErr := marker.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	target := filepath.Join(journal, "closed-"+prev.Operation)
+	if err = os.Link(marker.Name(), target); err != nil {
+		if !os.IsExist(err) {
+			return err
+		}
+		data, readErr := os.ReadFile(target)
+		if readErr != nil || string(data) != intent.Operation {
+			return errors.New("predecessor already replaced")
+		}
+	}
+	directory, err := os.Open(journal)
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	return directory.Sync()
 }
 
 // Verify old and staged public material before the operator recreates a container.

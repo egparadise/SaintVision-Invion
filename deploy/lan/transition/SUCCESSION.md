@@ -41,6 +41,6 @@ ledger needs a separately reviewed migration before use.
 Both scope locks are released by PostgreSQL on process loss. The enrollment
 delivery can be replayed after the database commits. The registration guard
 blocks new registrations, identity rewrites, deletions and truncation during
-the transition. Existing runtime status and heartbeat fields remain available.
+the transition. Normal authenticated heartbeat updates remain available. Protective changes to offline, draining and quarantined status remain available.
 Before uninstalling guards, confirm there are zero unfinished scopes and
 archive the ledger and preimages under the approved retention policy.

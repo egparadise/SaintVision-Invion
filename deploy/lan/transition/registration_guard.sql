@@ -5,8 +5,10 @@ DECLARE
     active record;
     owner_id oid;
 BEGIN
-    -- Inventory identity stays stable while heartbeat and containment state can advance.
-    IF TG_OP = 'UPDATE' AND
+    -- Identity stays frozen while heartbeat and protective status changes remain available.
+    IF TG_OP = 'UPDATE' AND NEW.heartbeat_at >= OLD.heartbeat_at
+       AND (NEW.status = OLD.status OR NEW.status IN ('offline','draining','quarantined') OR (OLD.status='offline' AND NEW.status='online'
+                                        AND NEW.heartbeat_at > OLD.heartbeat_at)) AND
        (to_jsonb(NEW) - ARRAY['status','heartbeat_at','probe_started_at','clock_skew_seconds']) =
        (to_jsonb(OLD) - ARRAY['status','heartbeat_at','probe_started_at','clock_skew_seconds']) THEN
         RETURN NEW;

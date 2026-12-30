@@ -23,6 +23,15 @@ def run_matrix_case(adapter, pilot, run, doc, tmp, state_dir, trust, bundle, rec
     steps += [("complete","complete",{})]
     index = next(i for i,step in enumerate(steps) if step[0]==target)
     role = "node"+target[-1]
+    # One partly installed fleet: one peer still has the old files when the
+    # other two already have their new TLS config. Its replacement claim must
+    # follow the pre-install branch, not the installed-node receipt branch.
+    old_slot = "node4" if target=="prepare" and boundary=="before" else None
+    if old_slot:
+        identity=doc["nodes"][old_slot]["id"]
+        baseline=adapter.inventory(state_dir,pilot.load(state_dir))
+        for name,key in (("ca.pem","ca"),("node-cert.pem",identity+"-leaf"),("peer-policy.json",identity+"-policy")):
+            (tmp/("active-"+old_slot)/name).write_bytes(baseline[key].read_bytes())
     original = approval.read_bytes()
     original_signature = signature.read_bytes()
     for _,action,options in steps[:index]:
@@ -113,7 +122,7 @@ def run_matrix_case(adapter, pilot, run, doc, tmp, state_dir, trust, bundle, rec
             deployment=bundle/"nodes"/row["id"]
             (deployment/"approval.json").write_bytes(approval.read_bytes())
             (deployment/"approval.sig").write_bytes(signature.read_bytes())
-            if not prev:
+            if not prev or slot==old_slot:
                 # Nodes in this fixture already installed the first plan. Start the
                 # new plan with their genuine preimages to exercise verify and receipt.
                 active=tmp/("active-"+slot)
