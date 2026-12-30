@@ -858,7 +858,7 @@ describe('화면 결함 5대 부류 치유 트랙 2차 (Priority 4: 관리자 �
       vi.useRealTimers();
     });
 
-    it('GPU 탭 전환 시 ReferenceError 없이 렌더링되고 GPU 벤치마크 컨트롤이 표시된다', async () => {
+    it('서버에서 읽을 수 없는 값(모의 통계·감사 원장·GPU 성능·백업 시점)과 그 탭을 표시하지 않는다', async () => {
       vi.spyOn(client, 'apiClient').mockResolvedValue({});
 
       await act(async () => {
@@ -870,24 +870,19 @@ describe('화면 결함 5대 부류 치유 트랙 2차 (Priority 4: 관리자 �
         );
       });
 
-      // Find and click the GPU sub-tab button
-      const gpuTabBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('합성 GPU')
-      );
-      expect(gpuTabBtn).toBeDefined();
+      const text = () => container.textContent ?? '';
+      const tabs = () => Array.from(container.querySelectorAll('button')).map((b) => b.textContent ?? '');
+      const invented = ['모의', 'UNMEASURED', '건 차단', 'TFLOPS', 'RPO', 'RTO', 'WAL', '감사 로그', '원장',
+        'usr_malicious_attacker', '000000010000000A0000002F', 'Exit 0'];
+      for (const value of invented) expect(text()).not.toContain(value);
+      for (const tab of ['감사 로그', '격리 검증', '합성 GPU', '재해 복구']) {
+        expect(tabs().some((label) => label.includes(tab)), tab).toBe(false);
+      }
 
-      await act(async () => {
-        gpuTabBtn?.click();
-      });
-
-      // Verify GPU tab content renders without crashing
-      const heading = Array.from(container.querySelectorAll('h3')).find((h) =>
-        h.textContent?.includes('합성 GPU 작업 실행 성능 검증')
-      );
-      expect(heading).toBeDefined();
-
-      const gpuSelect = container.querySelector('[data-testid="gpu-node-select"]');
-      expect(gpuSelect).not.toBeNull();
+      const drainTab = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('노드 Drain 통제'));
+      expect(drainTab).toBeDefined();
+      await act(async () => { drainTab?.click(); });
+      for (const value of invented) expect(text()).not.toContain(value);
     });
 
     it('백엔드 Kill Switch 403 AUTH-0062 실패 시 "조회 실패 [AUTH-0062]"를 표시한다', async () => {
@@ -993,7 +988,7 @@ describe('화면 결함 5대 부류 치유 트랙 2차 (Priority 4: 관리자 �
       expect(statusElActive?.textContent).toContain('🚨 ACTIVE');
     });
 
-    it('상단 보안 KPI 타일 및 재해복구/백업 탭의 모의 및 UNMEASURED 고지를 DOM에서 검증한다', async () => {
+    it('승인 화면을 먼저 보여 주고 ADR-054 탭 버튼과 섹션 헤더를 렌더링한다', async () => {
       vi.spyOn(client, 'apiClient').mockResolvedValue({});
 
       await act(async () => {
@@ -1005,44 +1000,8 @@ describe('화면 결함 5대 부류 치유 트랙 2차 (Priority 4: 관리자 �
         );
       });
 
-      // 1. 상단 KPI 타일 모의/UNMEASURED 표기 검증 (seedInitialAuditLogs로 인해 각 1건 차단 초기값)
-      expect(container.textContent).toContain('1 건 차단 (모의 격리; 물리 컨테이너 UNMEASURED)');
-      expect(container.textContent).toContain('건 차단 (모의 차단; 물리 승인은 UNMEASURED)');
-      expect(container.textContent).toContain('RTX 4090 / A4000 합성 벤치마크 (물리 GPU 미측정)');
-      expect(container.textContent).toContain('분 전 (모의; 물리 S3 오프사이트 UNMEASURED)');
-      expect(container.textContent).toContain('RTO 12분 (모의; 물리 PITR UNMEASURED)');
-
-      // 2. 재해 복구 및 WAL 백업 서브탭으로 이동하여 RPO/RTO 표기 검증
-      const backupTabBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('재해 복구 및 WAL 백업')
-      );
-      expect(backupTabBtn).toBeDefined();
-      await act(async () => {
-        backupTabBtn?.click();
-      });
-
-      expect(container.textContent).toContain('4분 전 기록 (모의 시뮬레이션; 물리 WAL UNMEASURED)');
-      expect(container.textContent).toContain('4.2 분 (모의 PASS; 물리 S3 RPO UNMEASURED)');
-      expect(container.textContent).toContain('RTO 모의 추정치 (Target ≤ 60m; 물리 RTO UNMEASURED)');
-      expect(container.textContent).toContain('12.5 분 (모의 PASS; 물리 PITR 복원 UNMEASURED)');
-      expect(container.textContent).toContain('Epoch 전진 포함 (물리 재해 복구 UNMEASURED)');
-    });
-
-    it('ADR-054 탭 버튼 및 섹션 헤더, 그리고 불변 감사 로그 원장의 모의 고지 제목을 DOM에서 단언한다', async () => {
-      vi.spyOn(client, 'apiClient').mockResolvedValue({});
-
-      await act(async () => {
-        root.render(
-          <AdminSecurityConsole
-            nodes={MOCK_ADMIN_NODES}
-            currentUser={{ id: 'usr_sec_admin', name: 'Sec Admin', role: 'admin' }}
-          />
-        );
-      });
-
-      // 1. 감사 로그 원장 제목 고지 검증
-      const auditHeading = container.querySelector('h3');
-      expect(auditHeading?.textContent).toContain('불변 감사 로그 원장 (로컬 합성 원장; 백엔드 감사 아님)');
+      // 1. 기본 화면은 승인 요청이다
+      expect(container.querySelector('h3')?.textContent).toContain('승인 요청');
 
       // 2. Drain 탭 버튼의 ADR-054 명칭 검증
       const drainTabBtn = Array.from(container.querySelectorAll('button')).find((b) =>

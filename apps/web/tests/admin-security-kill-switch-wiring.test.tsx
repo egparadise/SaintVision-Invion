@@ -1117,7 +1117,7 @@ describe('AdminSecurityConsole Emergency Kill Switch Real Backend Wiring Tests (
       if (url.includes('/drain')) {
         // 위장 응답: 다른 노드의 control 객체 포함
         return {
-          status: 200,
+          status: 202,
           body: {
             requestId: 'c0000000-0000-4000-8000-000000000001',
             operation: 'drain',
@@ -1247,7 +1247,7 @@ describe('AdminSecurityConsole Emergency Kill Switch Real Backend Wiring Tests (
       if (url.includes('/drain')) {
         // 모순 응답: operation은 drain인데 nodeStatus는 online!
         return {
-          status: 200,
+          status: 202,
           body: {
             requestId: 'c0000000-0000-4000-8000-000000000001',
             operation: 'drain',
