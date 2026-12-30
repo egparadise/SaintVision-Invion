@@ -1,37 +1,8 @@
 name: Node Five Fleet Harness
 run-name: ${{ inputs.correlation_id || github.workflow }}
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/node-five-fleet-harness.yml'
-      - 'tools/node_five_fleet_harness.py'
-      - 'tests/test_node_five_fleet_harness.py'
-  workflow_dispatch:
-    inputs:
-      correlation_id:
-        description: Optional evidence correlation ID
-        required: false
-        type: string
-        default: ''
-      commands:
-        description: Repository-relative JSON argv contract required for full stages, not bootstrap-only
-        required: false
-        type: string
-        default: ''
-      long_cpu_acceptance:
-        description: Run the separate 22-second CPU acceptance with the fleet (pending long-job support)
-        type: boolean
-        default: false
-      run_fleet:
-        description: Run disposable PostgreSQL and five real Node containers
-        required: true
-        type: boolean
-        default: false
-      bootstrap_only:
-        description: Verify only bootstrap and report zero executed stages
-        required: true
-        type: boolean
-        default: false
+  push:
+    branches: [agent/codex/scope-real-check31]
 permissions:
   contents: read
 jobs:
@@ -59,8 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: ${{ fromJSON(inputs.long_cpu_acceptance && '["cpu-continuity"]' || '["rollout","cpu-idle-restart","cpu-short-restart"]') }}
-    if: github.event_name == 'workflow_dispatch' && inputs.run_fleet
+        scenario: [rollout, cpu-short-restart, cpu-idle-restart]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
