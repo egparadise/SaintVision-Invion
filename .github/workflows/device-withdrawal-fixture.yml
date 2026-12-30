@@ -1,7 +1,7 @@
 name: Device withdrawal fixture
 on:
   push:
-    branches: [agent/claude/final-candidate-dec31, agent/codex/node-device-withdrawal, agent/codex/node-withdrawal-e888, agent/codex/node-withdrawal-migration]
+    branches: [trial/withdrawal-fixture-554d5516, agent/claude/final-candidate-dec31, agent/codex/node-device-withdrawal, agent/codex/node-withdrawal-e888, agent/codex/node-withdrawal-migration]
 permissions:
   contents: read
 jobs:
