@@ -6,6 +6,7 @@ Regression names carry the independent review control they reproduce (OBS-Cnn, r
 from __future__ import annotations
 
 import copy
+import hashlib
 import ipaddress
 import json
 import os
@@ -289,7 +290,10 @@ def test_a_continuous_24h_window_yields_a_receipt_the_importer_accepts(tmp_path)
     ) == (5, 4, 1)
     assert summary["nonDisruptive"] is True and summary["faultInjection"] is False
     assert summary["acceptanceClaim"] is False
-    assert _import(summary, samples)["verdict"] == "MEASURED_PASS"
+    # The receipt and records are accepted as evidence; the import still refuses a pass because the
+    # report's planned fault cases share this window (prereg §1).
+    with pytest.raises(EvidenceImportError, match="share the 24-hour external observer window"):
+        _import(summary, samples)
 
 
 def test_a_suspended_observer_is_a_telemetry_gap_and_fails_the_criterion(tmp_path):
@@ -1228,6 +1232,8 @@ def test_a_record_within_60_seconds_after_the_boundary_is_on_time(tmp_path, stal
         lambda policy: policy.update(heartbeatDepartureSeconds=600),
         lambda policy: policy.update(heartbeatSourceClockBoundSeconds=30),
         lambda policy: policy.update(failureRunSeconds=600),
+        lambda policy: policy.update(intervalAbnormalSampleLimit=30),
+        lambda policy: policy.update(windowAbnormalSamplePpmLimit=160_000),
         lambda policy: policy["basis"].update(heartbeatFreshSeconds="chosen later"),
         lambda policy: policy.update(extra=1),
     ],
@@ -1260,7 +1266,11 @@ def test_the_header_records_the_thresholds_and_their_basis(tmp_path):
     "stall, edit, message",
     [
         (61, lambda r: r.update(timing="on-time"), "on-time rule"),
-        (0, lambda r: r.update(writtenMonoOffsetNs=661 * NS), "on-time rule"),
+        (0, lambda r: r.update(writtenMonoOffsetNs=661 * NS), "before the next sample"),
+        (0, lambda r: r.update(writtenMonoOffsetNs=605 * NS), "write time does not match"),
+        (0, lambda r: r.update(writtenUtc="2020-01-01T00:00:00.000000Z"), "write time does not match"),
+        (0, lambda r: r.update(writtenUtc="2026-12-30T00:00:00Z"), "write time is malformed"),
+        (0, lambda r: r.update(writtenUtc=None), "write time is malformed"),
         (0, lambda r: r.update(timing="late"), "on-time rule"),
         (0, lambda r: r.update(writtenMonoOffsetNs=r["monoOffsetNs"] - 1), "write offset"),
         (0, lambda r: r["interval"]["devices"]["PC2"].update(verdict="STALE"), "interval summary"),
@@ -1365,7 +1375,9 @@ def _stuck(first_call, last_call, initial_age):
         (lambda now, call: _hb(now, -0.5 if call == 60 else 2), "FUTURE", False,
          "UNHEALTHY", "PC3:heartbeat-future"),
         (_stuck(25, 31, 1), "FRESH", True, "UNHEALTHY", "PC3:heartbeat-departed"),
-        (_stuck(25, 30, 9), "FRESH", False, "HEALTHY", None),
+        # Stuck for 59 s: below the departure limit, but five stale samples exceed three.
+        (_stuck(25, 30, 9), "FRESH", False, "UNHEALTHY", "PC3:abnormal-samples-over-limit"),
+        (_stuck(25, 27, 9), "FRESH", False, "HEALTHY", None),  # two stale samples: recorded
         (lambda now, call: _hb(now, 30 if call == 30 else 2), "FRESH", False,
          "UNHEALTHY", "PC3:heartbeat-regressed"),
         (lambda now, call: _hb(now, 2, authenticated=False), "UNVERIFIED", False,
@@ -1377,7 +1389,8 @@ def _stuck(first_call, last_call, initial_age):
          "UNVERIFIED", "PC3:heartbeat-unverified"),
     ],
     ids=[
-        "fresh-at-15s", "stale-over-15s", "future", "departed-over-60s", "max-59s-control",
+        "fresh-at-15s", "stale-over-15s", "future", "departed-over-60s", "stuck-59s",
+        "stuck-29s-control",
         "regressed",
         "unauthenticated-registration-default", "missing-device", "source-clock-off",
         "malformed",
@@ -1386,7 +1399,8 @@ def _stuck(first_call, last_call, initial_age):
 def test_each_device_heartbeat_is_judged_in_every_ten_minute_record(
     tmp_path, rule, verdict, departed, status, reason
 ):
-    samples, log = _run_with_progress(tmp_path, reader=_reader_with("PC3", rule))
+    # One hour: two stale samples stay within the 1 % window share, so only the interval decides.
+    samples, log = _run_with_progress(tmp_path, duration=3_600, reader=_reader_with("PC3", rule))
     interval = _first_interval(log)
     pc3 = interval["devices"]["PC3"]
     assert set(interval["devices"]) == set(HOSTS)
@@ -1403,8 +1417,8 @@ def test_each_device_heartbeat_is_judged_in_every_ten_minute_record(
         assert pc3["latestHeartbeatAt"] is None and pc3["ageMillis"] is None
     if departed:
         assert pc3["maxAgeMillis"] == 61_000
-    if reason is None:  # 15 s at the record, or the 59 s control below the 60 s departure
-        assert pc3["maxAgeMillis"] in (15_000, 59_000)
+    if reason is None:  # 15 s at the record, or the 29 s control with two stale samples
+        assert pc3["maxAgeMillis"] in (15_000, 29_000)
     result = observer.verify_progress(samples, log)
     assert result["status"] == "OK"  # the record chain is intact either way
     assert result["serviceHealth"]["status"] == ("HEALTHY" if status == "HEALTHY" else status)
@@ -1427,7 +1441,9 @@ def test_tcp_unreachable_targets_are_not_healthy(tmp_path):
     )
     interval = _first_interval(log)
     assert interval["status"] == "UNHEALTHY"
-    assert all(f"{alias}:tcp-unreachable-over-60s" in interval["reasons"] for alias in HOSTS)
+    for alias in HOSTS:
+        assert f"{alias}:abnormal-run-over-limit" in interval["reasons"]
+        assert f"{alias}:abnormal-samples-over-limit" in interval["reasons"]
     result = observer.verify_progress(samples, log)
     assert result["serviceHealth"]["status"] == "UNHEALTHY"
     assert observer.verify_exit_code(result) == 1
@@ -1475,22 +1491,24 @@ def test_dns_and_tls_results_are_recorded_and_failures_are_unhealthy(
 
 def test_reader_errors_are_recorded_and_the_observation_continues(tmp_path):
     samples, log = _run_with_progress(
-        tmp_path, reader=lambda wall: SyntheticReader(wall, fail_on=lambda call: 10 <= call <= 12)
+        tmp_path,
+        duration=3_600,  # three abnormal samples of 360 stay within the 1 % window share
+        reader=lambda wall: SyntheticReader(wall, fail_on=lambda call: 10 <= call <= 12),
     )
     rows = [r["sample"]["heartbeats"]["PC1"] for r in _records(samples)[1:-1]]
     assert [row["error"] for row in rows[9:12]] == ["ConnectionResetError"] * 3
     assert rows[12]["authenticated"] is True and rows[-1]["authenticated"] is True
     pc1 = _first_interval(log)["devices"]["PC1"]
     # A 30 s reader outage is recorded with its times but does not fail the interval.
-    assert pc1["unverifiedSamples"] == 3 and pc1["healthy"] is True
-    assert pc1["failureRuns"] == [
+    assert pc1["unverifiedSamples"] == pc1["abnormalSamples"] == 3 and pc1["healthy"] is True
+    assert pc1["abnormalRuns"] == [
         {
-            "kind": "unverified",
             "startUtc": _sample(samples, 10)["utc"],
             "endUtc": _sample(samples, 13)["utc"],
             "millis": 30_000,
             "open": False,
             "overLimit": False,
+            "kinds": ["unverified"],
         }
     ]
     assert _first_interval(log)["status"] == "HEALTHY"
@@ -1505,10 +1523,10 @@ def test_a_reader_outage_over_60_seconds_is_unverified(tmp_path):
     )
     interval = _first_interval(log)
     assert interval["status"] == "UNVERIFIED"
-    assert interval["reasons"] == ["PC1:heartbeat-unverified-over-60s"] + [
-        f"{alias}:heartbeat-unverified-over-60s" for alias in ("PC2", "PC3", "PC4", "PC5")
-    ]
-    assert interval["devices"]["PC1"]["longestFailureRunMillis"]["unverified"] == 70_000
+    assert interval["reasons"] == sorted(
+        f"{alias}:unverified-{rule}-over-limit" for alias in HOSTS for rule in ("run", "samples")
+    )
+    assert interval["devices"]["PC1"]["longestAbnormalRunMillis"] == 70_000
     result = observer.verify_progress(samples, log)
     assert result["serviceHealth"]["status"] == "UNVERIFIED"
     assert observer.verify_exit_code(result) == 1
@@ -1717,7 +1735,7 @@ def test_the_example_targets_file_loads_with_synthetic_values_only():
     )
 
 
-# --- task_cea019801afb: a device fails an interval only after a 60 s consecutive run -------------
+# --- task_cea019801afb + review of c1bbafa9: one abnormal-sample rule per device ---------------
 
 
 def _sample(samples, seq):
@@ -1727,65 +1745,83 @@ def _sample(samples, seq):
 def _failing_probe(alias, seqs):
     """Fail one target's TCP probe on the given sample numbers (its own call count)."""
     calls = {"n": 0}
+    failing = seqs if callable(seqs) else seqs.__contains__
 
     def probe(host, port, timeout):
         if host == HOSTS[alias]:
             calls["n"] += 1
-            return (False, "timeout") if calls["n"] in seqs else (True, None)
+            return (False, "timeout") if failing(calls["n"]) else (True, None)
         return True, None
 
     return probe
 
 
+
+
 @pytest.mark.parametrize(
-    "seqs, stalls, millis, over",
+    "seqs, stalls, millis, status, reasons",
     [
-        (range(20, 21), None, 10_000, False),  # one lost probe
-        (range(20, 26), None, 60_000, False),  # exactly 60 s: first bad to next good sample
-        (range(20, 26), {26: 0.000000001}, 60_000, True),  # 60 s + 1 ns
-        (range(20, 27), None, 70_000, True),
+        (range(20, 21), None, 10_000, "HEALTHY", []),  # one lost probe: recorded, not failed
+        (range(20, 23), None, 30_000, "HEALTHY", []),  # three samples: at the limit
+        (range(20, 24), None, 40_000, "UNHEALTHY", ["PC2:abnormal-samples-over-limit"]),
+        # three samples whose run lasts 60 s - 1 ns, then exactly 60 s (the next sample is late)
+        (range(20, 23), {23: 29.999999999}, 59_999, "HEALTHY", []),
+        (range(20, 23), {23: 30}, 60_000, "UNHEALTHY", ["PC2:abnormal-run-over-limit"]),
     ],
-    ids=["single", "exactly-60s", "60s-plus-1ns", "70s"],
+    ids=["single", "three-samples", "four-samples", "run-60s-minus-1ns", "run-exactly-60s"],
 )
-def test_tcp_failures_fail_the_interval_only_beyond_60_consecutive_seconds(
-    tmp_path, seqs, stalls, millis, over
+def test_a_device_fails_on_a_60_second_run_or_more_than_three_abnormal_samples(
+    tmp_path, seqs, stalls, millis, status, reasons
 ):
     samples, log = _run_with_progress(
-        tmp_path, probe=_failing_probe("PC2", set(seqs)), stalls=stalls
+        tmp_path, duration=3_600, probe=_failing_probe("PC2", set(seqs)), stalls=stalls
     )
-    pc2 = _first_interval(log)["devices"]["PC2"]
-    assert pc2["tcpUnreachableSamples"] == len(seqs)
-    assert [(r["kind"], r["millis"], r["overLimit"], r["open"]) for r in pc2["failureRuns"]] == [
-        ("tcp", millis, over, False)
+    interval = _first_interval(log)
+    pc2 = interval["devices"]["PC2"]
+    assert pc2["tcpUnreachableSamples"] == pc2["abnormalSamples"] == len(seqs)
+    assert [(r["kinds"], r["millis"], r["open"]) for r in pc2["abnormalRuns"]] == [
+        (["tcp"], millis, False)
     ]
-    assert pc2["failureRuns"][0]["startUtc"] == _sample(samples, seqs[0])["utc"]
-    assert pc2["failureRuns"][0]["endUtc"] == _sample(samples, seqs[-1] + 1)["utc"]
-    assert pc2["healthy"] is (not over)
-    expected = "UNHEALTHY" if over else "HEALTHY"
-    assert _first_interval(log)["status"] == expected
-    assert observer.verify_progress(samples, log)["serviceHealth"]["status"] == expected
-
-
-@pytest.mark.parametrize("first, over", [(58, False), (57, True)])
-def test_a_tcp_run_across_the_boundary_keeps_its_start(tmp_path, first, over):
-    """Failures from sample `first` to 63 straddle the 600 s boundary (record sample 60)."""
-    samples, log = _run_with_progress(tmp_path, probe=_failing_probe("PC4", set(range(first, 64))))
-    one, two = (r["interval"]["devices"]["PC4"] for r in _records(log))
-    # At the first record the run is still open and shorter than 60 s.
-    assert [(r["open"], r["overLimit"]) for r in one["failureRuns"]] == [(True, False)]
-    assert one["failureRuns"][0]["millis"] == (60 - first) * 10_000
-    assert one["healthy"] is True and one["failureRuns"][0]["endUtc"] is None
-    # The second record carries the start from the first interval to the recovery at sample 64.
-    assert [(r["startUtc"], r["endUtc"], r["millis"], r["overLimit"]) for r in two["failureRuns"]] == [
-        (_sample(samples, first)["utc"], _sample(samples, 64)["utc"], (64 - first) * 10_000, over)
-    ]
-    assert two["healthy"] is (not over)
+    assert pc2["abnormalRuns"][0]["overLimit"] is ("PC2:abnormal-run-over-limit" in reasons)
+    assert pc2["abnormalRuns"][0]["startUtc"] == _sample(samples, seqs[0])["utc"]
+    assert pc2["abnormalRuns"][0]["endUtc"] == _sample(samples, seqs[-1] + 1)["utc"]
+    assert interval["status"] == status and interval["reasons"] == reasons
+    assert pc2["healthy"] is (status == "HEALTHY")
     result = observer.verify_progress(samples, log)
-    assert result["status"] == "OK"
-    assert result["serviceHealth"]["status"] == ("UNHEALTHY" if over else "HEALTHY")
-    if over:
+    assert result["serviceHealth"]["status"] == status
+    # Short failures are never hidden: the window totals show them even when healthy.
+    totals = result["serviceHealth"]["devices"]["PC2"]
+    assert totals["abnormalSamples"] == len(seqs) and totals["tcpUnreachableSamples"] == len(seqs)
+    assert totals["sampleCount"] == len(_records(samples)) - 2
+    assert totals["withinWindowLimit"] is (len(seqs) <= 3)
+
+
+@pytest.mark.parametrize("first, status", [(59, "HEALTHY"), (58, "UNHEALTHY")])
+def test_a_run_across_the_boundary_keeps_its_start(tmp_path, first, status):
+    """Failures from sample `first` to 63 straddle the 600 s boundary (record sample 60).
+
+    Each interval holds at most three of them, so only the carried run start can fail the second.
+    """
+    samples, log = _run_with_progress(  # 100 minutes: five abnormal samples stay within 1 %
+        tmp_path, duration=6_000, probe=_failing_probe("PC4", set(range(first, 64)))
+    )
+    one, two = (r["interval"]["devices"]["PC4"] for r in _records(log)[:2])
+    assert [(r["open"], r["overLimit"]) for r in one["abnormalRuns"]] == [(True, False)]
+    assert one["abnormalRuns"][0]["millis"] == (60 - first) * 10_000
+    assert one["healthy"] is True and one["abnormalRuns"][0]["endUtc"] is None
+    assert two["abnormalSamples"] == 3
+    assert [(r["startUtc"], r["endUtc"], r["millis"]) for r in two["abnormalRuns"]] == [
+        (_sample(samples, first)["utc"], _sample(samples, 64)["utc"], (64 - first) * 10_000)
+    ]
+    assert two["healthy"] is (status == "HEALTHY")
+    result = observer.verify_progress(samples, log)
+    assert result["status"] == "OK" and result["serviceHealth"]["status"] == status
+    if status == "UNHEALTHY":
         assert [row["endOffsetSeconds"] for row in result["serviceHealth"]["unhealthyIntervals"]] == [
             1_200
+        ]
+        assert result["serviceHealth"]["unhealthyIntervals"][0]["reasons"] == [
+            "PC4:abnormal-run-over-limit"
         ]
 
 
@@ -1796,18 +1832,21 @@ def _unauthenticated_on(alias, calls):
 
 
 @pytest.mark.parametrize(
-    "calls, status, reasons",
+    "calls, stalls, status, reasons",
     [
-        (range(20, 26), "HEALTHY", []),
-        (range(20, 27), "UNVERIFIED", ["PC5:heartbeat-unverified-over-60s"]),
-        (range(60, 61), "UNVERIFIED", ["PC5:heartbeat-unverified"]),  # the record's own reading
+        (range(20, 23), None, "HEALTHY", []),
+        (range(20, 24), None, "UNVERIFIED", ["PC5:unverified-samples-over-limit"]),
+        (range(20, 23), {23: 30}, "UNVERIFIED", ["PC5:unverified-run-over-limit"]),
+        (range(60, 61), None, "UNVERIFIED", ["PC5:heartbeat-unverified"]),  # at the record
     ],
-    ids=["60s-run", "70s-run", "at-record"],
+    ids=["three", "four", "60s-run", "at-record"],
 )
-def test_unverified_readings_fail_only_beyond_60_seconds_or_at_the_record(
-    tmp_path, calls, status, reasons
+def test_unverified_readings_alone_make_an_interval_unverified_not_unhealthy(
+    tmp_path, calls, stalls, status, reasons
 ):
-    samples, log = _run_with_progress(tmp_path, reader=_unauthenticated_on("PC5", set(calls)))
+    samples, log = _run_with_progress(
+        tmp_path, duration=3_600, reader=_unauthenticated_on("PC5", set(calls)), stalls=stalls
+    )
     interval = _first_interval(log)
     assert interval["status"] == status and interval["reasons"] == reasons
     assert interval["devices"]["PC5"]["unverifiedSamples"] == len(calls)
@@ -1820,8 +1859,8 @@ def test_an_unverified_run_across_the_boundary_fails_both_records_for_their_own_
     samples, log = _run_with_progress(tmp_path, reader=_unauthenticated_on("PC1", set(range(58, 65))))
     one, two = (r["interval"] for r in _records(log))
     assert one["reasons"] == ["PC1:heartbeat-unverified"]  # unverified at its own record
-    assert two["reasons"] == ["PC1:heartbeat-unverified-over-60s"]  # 580 s .. 650 s
-    run = two["devices"]["PC1"]["failureRuns"][0]
+    assert two["reasons"] == ["PC1:unverified-run-over-limit", "PC1:unverified-samples-over-limit"]
+    run = two["devices"]["PC1"]["abnormalRuns"][0]
     assert run["startUtc"] == _sample(samples, 58)["utc"] and run["millis"] == 70_000
 
 
@@ -1838,4 +1877,156 @@ def test_a_single_future_reading_inside_the_interval_is_recorded_not_failed(tmp_
     samples, log = _run_with_progress(tmp_path, reader=reader)
     pc2 = _first_interval(log)["devices"]["PC2"]
     assert pc2["futureSamples"] == 1 and pc2["healthy"] is True
-    assert [(r["kind"], r["millis"]) for r in pc2["failureRuns"]] == [("future", 10_000)]
+    assert [(r["kinds"], r["millis"]) for r in pc2["abnormalRuns"]] == [(["future"], 10_000)]
+
+
+def test_review_2b_alternating_tcp_and_unverified_minutes_are_one_run(tmp_path):
+    """Gemini's reproduction 2b: 60 s of TCP failure, then 60 s unverified, alternating for 30 min.
+
+    Counted per kind this passed as HEALTHY with 59 of 60 samples abnormal; it is one run.
+    """
+    tcp = lambda call: call <= 180 and ((call - 1) // 6) % 2 == 0  # noqa: E731
+    reader = _reader_with(
+        "PC1", lambda now, call: _hb(now, 2, authenticated=not (call <= 180 and not tcp(call)))
+    )
+    samples, log = _observe(
+        tmp_path, duration=1_800, probe=_failing_probe("PC1", tcp), reader=reader
+    )
+    records = _records(log)
+    for record in records:
+        pc1 = record["interval"]["devices"]["PC1"]
+        assert pc1["abnormalSamples"] == 60 and pc1["healthy"] is False
+        assert [r["kinds"] for r in pc1["abnormalRuns"]] == [["tcp", "unverified"]]
+        assert record["interval"]["status"] == "UNHEALTHY"
+        assert "PC1:abnormal-run-over-limit" in record["interval"]["reasons"]
+    result = observer.verify_progress(samples, log)
+    assert result["serviceHealth"]["status"] == "UNHEALTHY"
+    totals = result["serviceHealth"]["devices"]["PC1"]
+    assert totals["tcpUnreachableSamples"] == 90 and totals["unverifiedSamples"] == 90
+    assert totals["abnormalSamples"] == 180 and totals["abnormalRuns"] == 1
+    assert observer.verify_exit_code(result) == 1
+
+
+def test_review_2a_repeated_60_second_outages_over_24h_cannot_pass(tmp_path):
+    """Gemini's reproduction 2a: six failed probes and one success, repeated for 24 hours.
+
+    This imported as MEASURED_PASS with 84 % of the device's samples failed.
+    """
+    samples, log = _observe(tmp_path, probe=_failing_probe("PC1", lambda call: call % 7 != 0))
+    summary = observer.summarize(samples)
+    assert summary["publishable"] and summary["coveragePpm"] == 1_000_000
+    result = observer.verify_progress(samples, log)
+    assert result["status"] == "OK"
+    health = result["serviceHealth"]
+    assert health["status"] == "UNHEALTHY" and health["healthyIntervals"] == 0
+    assert len(health["unhealthyIntervals"]) == 144
+    assert "PC1:abnormal-window-over-limit" in health["windowReasons"]
+    totals = health["devices"]["PC1"]
+    assert totals["abnormalSamples"] == 8_640 - 8_640 // 7
+    assert totals["abnormalPpm"] > 800_000 and totals["withinWindowLimit"] is False
+    assert observer.final_exit_code(summary, result) == 1
+    with pytest.raises(EvidenceImportError, match="serviceHealth=UNHEALTHY"):
+        _import(summary, samples)
+
+
+@pytest.mark.parametrize(
+    "every, status, abnormal",
+    [(30, "UNHEALTHY", 288), (120, "HEALTHY", 72)],
+    ids=["two-per-interval-3.3pct", "one-per-20min-0.83pct"],
+)
+def test_the_24h_abnormal_sample_share_is_limited_to_1_percent(tmp_path, every, status, abnormal):
+    """Every interval stays within three abnormal samples; only the window share decides."""
+    samples, log = _observe(tmp_path, probe=_failing_probe("PC3", lambda call: call % every == 0))
+    result = observer.verify_progress(samples, log)
+    health = result["serviceHealth"]
+    assert health["healthyIntervals"] == 144 and health["unhealthyIntervals"] == []
+    assert health["status"] == status
+    totals = health["devices"]["PC3"]
+    assert totals["abnormalSamples"] == totals["tcpUnreachableSamples"] == abnormal
+    assert totals["abnormalPpm"] == abnormal * 1_000_000 // 8_640
+    assert totals["withinWindowLimit"] is (status == "HEALTHY")
+    assert health["windowReasons"] == ([] if status == "HEALTHY" else ["PC3:abnormal-window-over-limit"])
+    # The short failures are visible in every ten-minute record either way.
+    assert all(r["interval"]["devices"]["PC3"]["abnormalSamples"] <= 3 for r in _records(log))
+    assert sum(r["interval"]["devices"]["PC3"]["abnormalSamples"] for r in _records(log)) == abnormal
+
+
+def test_a_run_after_the_last_ten_minute_boundary_is_judged(tmp_path):
+    """Samples after the last boundary have no record; a 60 s run there still fails the window."""
+    samples, log = _observe(
+        tmp_path, duration=1_290, probe=_failing_probe("PC1", lambda call: call > 120)
+    )
+    assert len(_records(log)) == 2
+    assert all(r["interval"]["status"] == "HEALTHY" for r in _records(log))
+    health = observer.verify_progress(samples, log)["serviceHealth"]
+    assert "PC1:abnormal-tail-run-over-limit" in health["windowReasons"]
+    assert health["devices"]["PC1"]["tailAbnormalRunsOverLimit"] == 1
+    assert health["status"] == "UNHEALTHY"
+
+
+def _late_write_run(tmp_path, monkeypatch, delay):
+    """A real write that took `delay` seconds after the 600 s sample (fsync of sample 60)."""
+    plan = observer.load_plan(_payload(), duration_seconds=1_200, cadence_seconds=10)
+    fake = FakeClock()
+    calls = {"n": 0}
+    real_fsync = observer.os.fsync
+
+    def slow_fsync(fd):
+        calls["n"] += 1
+        if calls["n"] == 61:  # the header is the first write, sample 60 the 61st
+            fake.now += round(delay * NS)
+        real_fsync(fd)
+
+    monkeypatch.setattr(observer.os, "fsync", slow_fsync)
+    path = tmp_path / "late.samples.jsonl"
+    log = _log_for(path)
+    with log.open("x", encoding="utf-8", newline="\n") as handle:
+        observer.Observer(
+            plan,
+            observer.Clock(fake.monotonic_ns, fake.wall, fake.sleep),
+            lambda host, port, timeout: (True, None),
+            SyntheticReader(fake.wall),
+            HEALTHY_SERVICE,
+        ).run(
+            path,
+            progress=lambda record: handle.write(
+                json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
+            ),
+        )
+    return path, log
+
+
+def test_review_condition_2_a_late_record_cannot_be_relabelled_on_time(tmp_path, monkeypatch):
+    """Gemini's condition 2: editing writtenMonoOffsetNs alone turned a late record on time."""
+    samples, log = _late_write_run(tmp_path, monkeypatch, 61)
+    records = _records(log)
+    assert records[0]["timing"] == "late"
+    assert records[0]["writtenMonoOffsetNs"] == 661 * NS
+    assert observer.verify_progress(samples, log)["status"] == "INCOMPLETE"
+    # 1. the write offset alone: its own UTC contradicts it
+    forged = copy.deepcopy(records)
+    forged[0].update(writtenMonoOffsetNs=600 * NS, timing="on-time")
+    _write(log, forged)
+    with pytest.raises(observer.ObserverInputError, match="write time does not match"):
+        observer.verify_progress(samples, log)
+    # 2. offset and UTC together: the next sample, taken right after the write, is 61 s later
+    forged[0]["writtenUtc"] = forged[0]["sampleUtc"]
+    _write(log, forged)
+    result = observer.verify_progress(samples, log)
+    assert result["status"] == "INCOMPLETE" and result["verified"] is False
+    assert [row["endOffsetSeconds"] for row in result["unprovenOnTimeIntervals"]] == [600]
+    assert [row["endOffsetSeconds"] for row in result["missingIntervals"]] == [600]
+    assert observer.verify_exit_code(result) == 3
+
+
+def test_a_prompt_write_is_on_time_and_its_record_hash_is_listed(tmp_path, monkeypatch):
+    samples, log = _late_write_run(tmp_path, monkeypatch, 5)
+    record = _records(log)[0]
+    assert record["timing"] == "on-time" and record["writtenMonoOffsetNs"] == 605 * NS
+    result = observer.verify_progress(samples, log)
+    assert result["status"] == "OK" and result["unprovenOnTimeIntervals"] == []
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert result["recordSha256"] == [
+        {"interval": index + 1, "recordSha256": hashlib.sha256(line.encode()).hexdigest()}
+        for index, line in enumerate(lines)
+    ]

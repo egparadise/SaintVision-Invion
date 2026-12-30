@@ -224,13 +224,32 @@ def _fixture() -> tuple[dict, dict, dict]:
     return report, storage, hosted
 
 
-def test_valid_physical_report_is_accepted_by_the_ac11_aggregator() -> None:
+IN_WINDOW_FAULTS = "planned physical fault cases share the 24-hour external observer window"
+
+
+def _failing_fixture() -> tuple[dict, dict, dict]:
+    """The same report with one registered criterion missed, so it imports as MEASURED_FAIL."""
     report, storage, hosted = _fixture()
+    report["metrics"]["memoryGrowthBytes"] += 268_435_457
+    return report, storage, hosted
+
+
+def test_a_pass_whose_fault_cases_share_the_observer_window_is_refused() -> None:
+    """Prereg §1 keeps planned faults out of the 24-hour observer window; this report has its 14
+    executed physical cases in exactly that window, so it cannot be a pass (owner decision on a
+    separate case window pending)."""
+    report, storage, hosted = _fixture()
+    with pytest.raises(EvidenceImportError, match=IN_WINDOW_FAULTS):
+        import_report(report, storage, hosted, FakeGit())
+
+
+def test_a_failing_physical_report_is_accepted_by_the_ac11_aggregator() -> None:
+    report, storage, hosted = _failing_fixture()
     git = FakeGit()
     envelope = import_report(report, storage, hosted, git)
-    assert envelope["verdict"] == "MEASURED_PASS"
+    assert envelope["verdict"] == "MEASURED_FAIL"
     result = evaluate_axis(envelope, git, {}, datetime(2026, 9, 3, tzinfo=timezone.utc))
-    assert result.verdict is Verdict.MEASURED_PASS
+    assert result.verdict is Verdict.MEASURED_FAIL
 
 
 def test_physical_import_requires_original_observer_samples() -> None:
@@ -248,12 +267,26 @@ def test_physical_import_requires_the_ten_minute_progress_log() -> None:
 
 
 def test_accepted_envelope_reports_record_integrity_and_service_health_separately() -> None:
-    report, storage, hosted = _fixture()
+    report, storage, hosted = _failing_fixture()
     envelope = import_report(report, storage, hosted, FakeGit())
     progress = envelope["externalObserverProgress"]
     assert progress["recordIntegrity"] == "OK" and progress["serviceHealth"] == "HEALTHY"
     assert progress["expectedIntervals"] == 144 == progress["verifiedIntervals"]
     assert progress["healthyIntervals"] == 144
+    assert progress["unhealthyIntervals"] == progress["unverifiedIntervals"] == []
+    assert progress["unprovenOnTimeIntervals"] == [] and progress["windowReasons"] == []
+    # Per device over the window and per device in every interval, failures or not.
+    assert set(progress["deviceTotals"]) == {"PC1", "PC2", "PC3", "PC4", "PC5"}
+    assert all(row["abnormalSamples"] == 0 for row in progress["deviceTotals"].values())
+    assert all(row["sampleCount"] == 8_640 for row in progress["deviceTotals"].values())
+    assert len(progress["intervalAbnormalSamples"]) == 144
+    assert progress["intervalAbnormalSamples"][0]["devices"] == dict.fromkeys(
+        ("PC1", "PC2", "PC3", "PC4", "PC5"), 0
+    )
+    assert [row["interval"] for row in progress["recordSha256"]] == list(range(1, 145))
+    assert progress["progressPolicy"]["failureRunSeconds"] == 60
+    assert progress["progressPolicy"]["intervalAbnormalSampleLimit"] == 3
+    assert progress["progressPolicy"]["windowAbnormalSamplePpmLimit"] == 10_000
     assert progress["progressPolicy"]["onTimeGraceSeconds"] == 60
     assert progress["progressPolicy"]["heartbeatFreshSeconds"] == 15
     assert progress["progressPolicy"]["heartbeatDepartureSeconds"] == 60

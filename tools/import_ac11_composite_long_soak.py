@@ -597,6 +597,15 @@ def import_report(
             "external observer ten-minute records do not support a pass: "
             f"recordIntegrity={integrity}, serviceHealth={health}"
         )
+    if not failed:
+        # The preregistration keeps planned faults (power, switch, NTP, WAN) out of the 24-hour
+        # external observer window, yet this report binds its executed physical fault cases to
+        # that same window. Until the owner registers a separate case window, a report whose
+        # cases and observer window coincide cannot be a pass; a failing one stays MEASURED_FAIL.
+        raise EvidenceImportError(
+            "planned physical fault cases share the 24-hour external observer window; "
+            "a pass needs a separately registered case window (owner decision pending)"
+        )
     return {
         "schemaVersion": SCHEMA_VERSION, "runPurpose": "ac11-axis-evidence", "axis": AXIS,
         "sourceRunId": report["sourceRunId"], "sourceHeadSha": report["sourceHeadSha"],
@@ -616,6 +625,15 @@ def import_report(
             "expectedIntervals": observer_progress["expectedIntervals"],
             "verifiedIntervals": observer_progress["verifiedIntervals"],
             "healthyIntervals": observer_progress["serviceHealth"]["healthyIntervals"],
+            "unhealthyIntervals": observer_progress["serviceHealth"]["unhealthyIntervals"],
+            "unverifiedIntervals": observer_progress["serviceHealth"]["unverifiedIntervals"],
+            "unprovenOnTimeIntervals": observer_progress["unprovenOnTimeIntervals"],
+            "windowReasons": observer_progress["serviceHealth"]["windowReasons"],
+            # Short failures inside the limits stay visible: per device over the window and per
+            # device in every ten-minute interval.
+            "deviceTotals": observer_progress["serviceHealth"]["devices"],
+            "intervalAbnormalSamples": observer_progress["serviceHealth"]["intervalAbnormalSamples"],
+            "recordSha256": observer_progress["recordSha256"],
             "progressPolicy": observer_progress["progressPolicy"],
             "heartbeatReader": observer_progress["heartbeatReader"],
             "limitations": observer_progress["limitations"],
