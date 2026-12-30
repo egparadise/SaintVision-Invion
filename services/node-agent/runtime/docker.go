@@ -251,7 +251,7 @@ func (d *Docker) Create(ctx context.Context, r Record, p contracts.SandboxLaunch
 	// match exactly; duplicates or unexpected Workspace variables are rejected.
 	workspaceEnv := []string{}
 	for _, v := range actual.Config.Env {
-		if strings.HasPrefix(v, "INV_WORKSPACE_") || strings.HasPrefix(v, "INV_TERMINAL_") {
+		if strings.HasPrefix(v, "INV_WORKSPACE_") || strings.HasPrefix(v, "INV_TERMINAL_") || strings.HasPrefix(v, "INV_SUPERVISOR_") {
 			workspaceEnv = append(workspaceEnv, v)
 		}
 	}

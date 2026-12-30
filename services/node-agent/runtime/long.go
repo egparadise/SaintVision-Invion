@@ -172,6 +172,7 @@ func (r *Runner) EnableLong(ctx context.Context, path string) error {
 			e.status.State = "stopped"
 			continue
 		}
+		e.status.State = "unconfirmed" // Require a live PID 1 acknowledgement on adoption.
 		err = readPrivate(e.path(r, "cancel"), &e.cause)
 		if err != nil && !os.IsNotExist(err) {
 			return err

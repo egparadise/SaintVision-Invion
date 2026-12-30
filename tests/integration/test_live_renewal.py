@@ -121,6 +121,10 @@ def test_real_adoption(live, signal):
     def confirmed():
         poll(a)
         row = session(a)
+        if getattr(a, "last_progress", None) != (row["node_state"], row["acked_sequence"]):
+            a.last_progress = (row["node_state"], row["acked_sequence"])
+            info = container(a)
+            print("session", a.last_progress, "docker", (info["State"]["Status"], info["State"]["ExitCode"]) if info else "absent")
         return row["node_state"] == "running" and row["acked_sequence"] == 1
 
     wait_until(confirmed)
