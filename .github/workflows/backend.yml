@@ -343,9 +343,18 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install ./services/control-plane pytest
-      - run: python -m pytest --noconftest -q tests/test_transition_postgres.py tests/test_transition_serving.py tests/test_transition_approval.py tests/test_transition_profiles.py
+      - run: python -m pytest --noconftest -q tests/pg_transition_postgres.py tests/test_transition_approval.py tests/test_transition_profiles.py
         env:
           TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/postgres
+
+      - run: psql -c 'CREATE DATABASE serving_fixture'
+        env:
+          PGHOST: localhost
+          PGUSER: postgres
+          PGPASSWORD: fixture
+      - run: python -m pytest --noconftest -q tests/pg_transition_serving.py
+        env:
+          TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/serving_fixture
 
   transition-container:
     runs-on: ubuntu-latest

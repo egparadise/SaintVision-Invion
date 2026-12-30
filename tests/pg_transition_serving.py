@@ -1,4 +1,4 @@
-﻿"""Real product CAS, recovery journal and registration guard in a disposable CI database."""
+"""Real product CAS, recovery journal and registration guard in a disposable CI database."""
 from datetime import datetime,timedelta,timezone
 import json
 import os
@@ -15,7 +15,7 @@ sys.path.insert(0,str(ROOT/"contracts/proposed/fleet5-node-ca-r3"))
 
 
 @pytest.mark.skipif(not os.getenv("TRANSITION_FIXTURE_DSN"),reason="dedicated synthetic PostgreSQL required")
-def test_serving_transition(tmp_path,monkeypatch):
+def test_serving_transition(tmp_path,monkeypatch,request):
     import psycopg
     from cryptography import x509
     from cryptography.hazmat.primitives import serialization
@@ -37,8 +37,38 @@ def test_serving_transition(tmp_path,monkeypatch):
     utc=pilot._utc_z
     now=datetime.now(timezone.utc).replace(microsecond=0)
     epoch,tenant,op=map(str,(uuid4(),uuid4(),uuid4()))
+    import ssl
+    import threading
+    from http.server import BaseHTTPRequestHandler,HTTPServer
+    listeners={}
+    def listen(i,cert,key):
+        nid=identity(i)
+        class Probe(BaseHTTPRequestHandler):
+            def do_POST(self):
+                assert self.path=="/v1/heartbeats"
+                assert digest(self.connection.getpeercert(binary_form=True))==doc["newControl"]
+                nonce=json.loads(self.rfile.read(int(self.headers["Content-Length"])))["nonce"]
+                body=rawjson(dict(nonce=nonce,tenantId=tenant,nodeId=nid,recoveryEpoch=epoch,
+                                  profileVersion="fixture",observedAt=utc(datetime.now(timezone.utc))))
+                self.send_response(200)
+                self.send_header("Content-Type","application/json")
+                self.end_headers()
+                self.wfile.write(body)
+        server=HTTPServer((address(i),0),Probe)
+        ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        cf=tmp_path/f"fixture-{i}.pem"; kf=tmp_path/f"fixture-{i}.key"
+        cf.write_bytes(pilot.pem(cert)+pilot.pem(issuer[1])); kf.write_bytes(pilot.private_pem(key))
+        ctx.load_cert_chain(cf,kf)
+        ctx.verify_mode=ssl.CERT_REQUIRED
+        ctx.load_verify_locations(cadata=chain.decode())
+        server.socket=ctx.wrap_socket(server.socket,server_side=True)
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        request.addfinalizer(server.server_close)
+        request.addfinalizer(server.shutdown)
+        return server.server_port
+
     def identity(i): return "nod_"+str(i)*26
-    def address(i): return f"192.0.2.{i}"
+    def address(i): return f"127.0.0.{i}"
     nodes=[dict(nodeId=identity(i),nodeIP=address(i),nodePort=8443) for i in (2,3,4)]
     old=authority("old",20,expired=True)
     root=authority("next-root",320)
@@ -58,6 +88,7 @@ def test_serving_transition(tmp_path,monkeypatch):
     oldcp=leaf(old,cpkey,"control-plane",when=oldtime)
     newcp=leaf(issuer,cpkey,"control-plane")
     (state_path/"control-key.pem").write_bytes(pilot.private_pem(cpkey))
+    (state_path/"control-key.pem").chmod(0o600)
     (state_path/"control-cert.pem").write_bytes(pilot.pem(oldcp))
     signer=new_key().public_key()
     (state_path/"signer.pub").write_bytes(signer.public_bytes_raw())
@@ -82,6 +113,7 @@ def test_serving_transition(tmp_path,monkeypatch):
     with psycopg.connect(dsn,autocommit=True) as conn:
         for migration in sorted((ROOT/"services/control-plane/src/inv/migrations").glob("*.sql"))[:5]:
             conn.execute(migration.read_text(encoding="utf-8-sig"))
+        conn.execute((ROOT/"deploy/lan/transition/ledger.sql").read_text(encoding="utf-8-sig"))
         conn.execute((ROOT/"deploy/lan/transition/registration_guard.sql").read_text(encoding="utf-8-sig"))
         conn.execute("INSERT INTO inv.tenants VALUES(%s,'fixture')",(tenant,))
         conn.execute("INSERT INTO inv.control_epoch(epoch) VALUES(%s)",(epoch,))
@@ -90,6 +122,9 @@ def test_serving_transition(tmp_path,monkeypatch):
             nid=identity(i)
             role="node"+str(i)
             newleaf=leaf(issuer,key,"node/"+nid,address(i))
+            port=listen(i,newleaf,key)
+            if i in (2,3,4):
+                nodes[i-2]["nodePort"]=port
             after=pilot.fingerprint(newleaf)
             if i in (1,5):
                 csr=(x509.CertificateSigningRequestBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,nid)]))
@@ -99,7 +134,7 @@ def test_serving_transition(tmp_path,monkeypatch):
                 leaffile=tmp_path/(role+".pem")
                 leaffile.write_bytes(pilot.pem(newleaf))
                 enrollments[role]=dict(slot=role,csr=csrfile,leaf=leaffile,output=tmp_path/(role+".delivery"))
-                doc["enrollments"][role]=dict(id=nid,csr=digest(csr),leaf=after,endpoint=f"https://{address(i)}:8443")
+                doc["enrollments"][role]=dict(id=nid,csr=digest(csr),leaf=after,endpoint=f"https://{address(i)}:{port}")
                 continue
             node=pilot.node_by_id(state,nid)
             oldleaf=leaf(old,key,"node/"+nid,address(i),oldtime)
@@ -107,7 +142,7 @@ def test_serving_transition(tmp_path,monkeypatch):
             pilot.register_offline_pilot_node(conn,dict(tenantId=tenant,epoch=epoch,nodeId=nid))
             conn.execute("INSERT INTO inv.node_channels(tenant_id,node_id,recovery_epoch,version,endpoint,certificate_sha256,"
                          "certificate_not_after,enabled) VALUES(%s,%s,%s,1,%s,%s,%s,true)",
-                         (tenant,nid,epoch,f"https://{address(i)}:8443",before,oldleaf.not_valid_after_utc))
+                         (tenant,nid,epoch,f"https://{address(i)}:{port}",before,oldleaf.not_valid_after_utc))
             pilot.node_certificate_path(state_path,state,node).write_bytes(pilot.pem(oldleaf))
             policy=dict(tenantId=tenant,nodeId=nid,recoveryEpoch=epoch,version=1,expiresAt=utc(oldleaf.not_valid_after_utc),
                         clientFingerprints=[doc["oldControl"]])
@@ -133,6 +168,7 @@ def test_serving_transition(tmp_path,monkeypatch):
                       installedAt=utc(now),restartObserved=True)
             receipts[role]=tmp_path/(role+".receipt")
             receipts[role].write_bytes(rawjson(dict(body,nodeSignature=key.sign(rawjson(body)).hex())))
+    pilot.save(state_path,state)
     data=rawjson(batch)
     (bundle/"batch.json").write_bytes(data)
     doc["batch"]=digest(data)
@@ -160,6 +196,8 @@ def test_serving_transition(tmp_path,monkeypatch):
     run("commit",output=tmp_path/"output")
     assert (state_path/"ca.pem").read_bytes()==chain
     for options in enrollments.values(): run("enroll",**options)
+    run("complete")
+    with pytest.raises(ValueError,match="matching"): run("complete")
     with psycopg.connect(dsn,autocommit=True) as conn:
         assert conn.execute("SELECT count(*) FROM inv.node_channel_audit WHERE tenant_id=%s",(tenant,)).fetchone()==(5,)
         assert conn.execute("SELECT count(*) FROM inv.node_channels WHERE tenant_id=%s AND version=2",(tenant,)).fetchone()==(3,)

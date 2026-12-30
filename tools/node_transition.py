@@ -1,4 +1,4 @@
-﻿"""Operator-only, explicitly authorized successor to same-CA leaf recovery.
+"""Operator-only, explicitly authorized successor to same-CA leaf recovery.
 
 Install the ledger and registration guard separately. The trust directory, state
 and input bundle must be protected from other writers throughout execution.
@@ -106,6 +106,14 @@ def enroll_reserved(conn, args, doc, issuer, state):
         pilot.atomic_write(args.output,data)
 
 
+def verify_peer(client, doc, node_id, version, endpoint, pin):
+    channel = ChannelProof(doc["tenant"],node_id,doc["epoch"],version,endpoint,pin)
+    nonce = secrets.token_hex(32)
+    reply = client.probe(channel,{"nonce":nonce})
+    require((reply["tenantId"],reply["nodeId"],reply["recoveryEpoch"],reply["nonce"])==
+            (doc["tenant"],node_id,doc["epoch"],nonce),"live TLS peer differs")
+
+
 def execute(args):
     public = secure(TRUST/"operator.pub")
     pin = secure(TRUST/"operator.spki-sha256").read_text("ascii").strip()
@@ -160,6 +168,17 @@ def execute(args):
                 return
             if args.action=="stage":
                 require(phase in ("prepared","staged") and args.node_receipt, "stage requires a node receipt")
+                node_id=json.loads(args.node_receipt.read_bytes())["nodeId"]
+                _,proposal,_=bundles[node_id]
+                node=pilot.node_by_id(state,node_id)
+                source=bundle/"nodes"/node_id
+                require(digest(files["ca"].read_bytes())==doc["oldChain"]
+                        and pilot.fingerprint(x509.load_pem_x509_certificate(files["cp"].read_bytes()))==doc["oldControl"],
+                        "shared control baseline changed during staging")
+                candidate=pilot.NodeTLSClient(ca_file=source/"ca.pem",certificate_file=source/"control-cert.pem",
+                                              key_file=args.state/"control-key.pem",timeout=5)
+                verify_peer(candidate,doc,node_id,proposal["targetChannelVersion"],
+                            f'https://{node["nodeIP"]}:{node["nodePort"]}',proposal["nextNodeCertificateSHA256"])
                 pilot.stage_leaf_rotation_batch(SimpleNamespace(**shared,node_receipt=args.node_receipt))
                 if pilot._load_batch_journal(args.state)["phase"]=="staged":
                     phase="staged"
@@ -186,11 +205,7 @@ def execute(args):
                                           (doc["tenant"],node_id)).fetchone()
                     require(result and (result[1],result[2],str(result[3]),result[4])==
                             (version,pin,doc["epoch"],True),"channel postimage differs")
-                    channel = ChannelProof(doc["tenant"],node_id,doc["epoch"],version,result[0],pin)
-                    nonce = secrets.token_hex(32)
-                    reply = client.probe(channel,{"nonce":nonce})
-                    require((reply["tenantId"],reply["nodeId"],reply["recoveryEpoch"],reply["nonce"])==
-                            (doc["tenant"],node_id,doc["epoch"],nonce),"live TLS peer differs")
+                    verify_peer(client,doc,node_id,version,result[0],pin)
                 phase="complete"
             conn.execute("UPDATE sv_transition.operations SET phase=%s WHERE operation=%s",(phase,doc["operation"]))
 

@@ -30,6 +30,8 @@ def authority(label, days, signer=None, expired=False):
             .issuer_name(issuer.subject if issuer else name).public_key(key.public_key())
             .serial_number(x509.random_serial_number()).not_valid_before(start)
             .not_valid_after(start + timedelta(days=days))
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), False)
             .add_extension(x509.BasicConstraints(True, 0 if issuer else 1), critical=True)
             .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, None, None), True)
             .sign(ca_key, None))
