@@ -1,0 +1,251 @@
+--- a/worker_plain_rotation.py
++++ b/worker_plain_rotation.py
+@@ -1,4 +1,4 @@
+-"""Normal :3 plain renewal; actual floors and publication intent are mandatory."""
++"""Fixed :4 plain renewal; actual floors and publication intent are mandatory."""
+ from datetime import datetime, timezone
+ import json
+ from pathlib import Path
+@@ -9,11 +9,12 @@
+ from cryptography.hazmat.primitives import serialization
+ 
+ import peer_policy_phase as phase
++import node_fixed_runtime as fixed
+ 
+ 
+ def _legacy():
+-    import worker_leaf_rotation
+-    return worker_leaf_rotation
++    import fixed_worker_leaf_rotation
++    return fixed_worker_leaf_rotation
+ 
+ 
+ def identity(manifest, raw):
+@@ -38,7 +39,7 @@
+ 
+ def _target(root, record=None):
+     value = _legacy().floor_target_context(root)
+-    if record is not None and value != record["targetContext"]:
++    if record is not None and fixed.stable_context(value) != fixed.stable_context(record["targetContext"]):
+         raise ValueError("Plain renewal container/volume ownership changed; preserve state")
+     return value
+ 
+@@ -51,16 +52,16 @@
+     value = phase.strict(legacy._regular(path))
+     if not isinstance(value, dict) or value.get("phase") not in {"installing", "installed", "restarted", "finalizing", "finalized", "rolled-back"}:
+         raise ValueError("Unknown or ambiguous rotation journal state is blocked")
+-    if 'peerSchemaVersion' in value and (type(value['peerSchemaVersion']) is not int or value['peerSchemaVersion'] != 3):
++    if 'peerSchemaVersion' in value and (type(value['peerSchemaVersion']) is not int or value['peerSchemaVersion'] != 4):
+         raise ValueError('Unknown normal peer schema in journal')
+-    if value.get("peerSchemaVersion") == 3:
++    if value.get("peerSchemaVersion") == 4:
+         base = {"rotationId", "proposalDigest", "targetChannelVersion", "phase", "restartRequired", "peerSchemaVersion", "publicationIntent", "peerPhaseBinding", "prePeerFloor", "targetContext"}
+         optional = {"receipt", "finalPeerFloor"}
+         if (not base <= set(value) <= base | optional or type(value["restartRequired"]) is not bool
+                 or value["publicationIntent"] is not True
+                 or (value["phase"] in {"restarted", "finalizing", "finalized"} and "receipt" not in value)
+                 or (value["phase"] == "finalized" and "finalPeerFloor" not in value)):
+-            raise ValueError("Unknown normal :3 journal state is blocked")
++            raise ValueError("Unknown fixed :4 journal state is blocked")
+     return value
+ 
+ 
+@@ -99,7 +100,7 @@
+     from worker_config import no_migration
+     no_migration(root)
+     if root.is_symlink() or not root.is_dir() or superseded_bundle is not None:
+-        raise ValueError("Normal :3 requires existing owned state; partial/offline supersession is blocked")
++        raise ValueError("Fixed :4 requires existing owned state; partial/offline supersession is blocked")
+     with legacy._exclusive(root / "leaf-rotation.lock"):
+         record = _record(root)
+         raw = legacy._regular(Path(bundle) / "rotation.json")
+@@ -113,8 +114,8 @@
+         validated = legacy.validate_bundle(bundle, root, now=now, installed=None if record else False)
+         manifest, files = validated["manifest"], validated["files"]
+         frozen = identity(manifest, raw)
+-        if record and (record.get("peerSchemaVersion") != 3 or any(record.get(k) != v for k, v in frozen.items())):
+-            raise ValueError("Only the exact normal :3 proposal may resume")
++        if record and (record.get("peerSchemaVersion") != 4 or any(record.get(k) != v for k, v in frozen.items())):
++            raise ValueError("Only the exact fixed :4 proposal may resume")
+         phase.validate_policy(files["peer-policy-overlap.json"], manifest, "overlap", now=now, before_write=True)
+         phase.validate_policy(files["peer-policy-final.json"], manifest, "final", now=now, before_write=True)
+         target = _target(root, record)
+@@ -146,12 +147,12 @@
+             # This conservative durable barrier PRECEDES every host/live policy
+             # exposure. Never infer rollback permission from a later old floor.
+             record = {**frozen, "phase": "installing", "restartRequired": True,
+-                      "peerSchemaVersion": 3, "publicationIntent": True,
++                      "peerSchemaVersion": 4, "publicationIntent": True,
+                       "peerPhaseBinding": phase.binding(manifest),
+                       "prePeerFloor": observed, "targetContext": target}
+             legacy._atomic(root / "leaf-rotation.json", phase.canonical(record))
+             kill("after-publication-intent")
+-        if (record.get("publicationIntent") is not True or record.get("peerSchemaVersion") != 3
++        if (record.get("publicationIntent") is not True or record.get("peerSchemaVersion") != 4
+                 or record.get("peerPhaseBinding") != phase.binding(manifest)):
+             raise ValueError("Frozen publication intent differs; unknown state is blocked")
+         _verify_record(record, manifest, files, raw)
+@@ -159,7 +160,7 @@
+             phase.match_floor(observed, manifest, "overlap")
+             return record["receipt"]
+         if record.get("phase") not in {"installing", "installed"}:
+-            raise ValueError("Unknown normal :3 state is blocked")
++            raise ValueError("Unknown fixed :4 state is blocked")
+         _target(root, record)
+         kill("before-install")
+         legacy._atomic(root / "node-cert.pem", files["node-cert.pem"])
+@@ -182,6 +183,10 @@
+                 "installedNodeCertificateSHA256": manifest["nextNodeCertificateSHA256"],
+                 "installedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"), "restartObserved": True,
+                 **phase.binding(manifest), "prePeerFloor": record["prePeerFloor"], "postPeerFloor": post}
++        installation_context = _target(root, record)
++        fixed.verify_context(installation_context, manifest["nodeId"], manifest["tenantId"],
++                             manifest["recoveryEpoch"], legacy._utc(body["installedAt"]))
++        record = {**record, "targetContext": installation_context}
+         receipt = _sign(root, body)
+         record = {**record, "phase": "restarted", "restartRequired": False, "receipt": receipt}
+         legacy._atomic(root / "leaf-rotation.json", phase.canonical(record))
+@@ -196,8 +201,8 @@
+     no_migration(root)
+     with legacy._exclusive(root / "leaf-rotation.lock"):
+         record = _record(root)
+-        if not record or record.get("peerSchemaVersion") != 3 or record.get("phase") not in {"restarted", "finalizing", "finalized"}:
+-            raise ValueError("Exact normal :3 overlap/final state required")
++        if not record or record.get("peerSchemaVersion") != 4 or record.get("phase") not in {"restarted", "finalizing", "finalized"}:
++            raise ValueError("Exact fixed :4 overlap/final state required")
+         validated = legacy.validate_bundle(bundle, root, now=now, installed=True, finalized=record["phase"] == "finalized")
+         manifest, files = validated["manifest"], validated["files"]
+         raw = legacy._regular(Path(bundle) / "rotation.json")
+@@ -220,6 +225,8 @@
+             raise ValueError("Actual floor is outside exact overlap/final phases")
+         if record["phase"] == "finalized" and actual != final:
+             raise ValueError("Finalized journal disagrees with actual final floor")
++        fixed.verify_context(record["targetContext"], manifest["nodeId"], manifest["tenantId"],
++                             manifest["recoveryEpoch"], legacy._utc(record["receipt"]["installedAt"]))
+         if actual == overlap:
+             phase.validate_policy(files["peer-policy-final.json"], manifest, "final", now=now, before_write=True)
+             record = {**record, "phase": "finalizing", "restartRequired": True}
+@@ -262,7 +269,7 @@
+ 
+ 
+ def rollback(*args, **kwargs):
+-    raise ValueError("Normal :3 publication intent is forward-only; old restoration is not authorized by a failed start, phase flag or old certificate")
++    raise ValueError("Fixed :4 publication intent is forward-only; old restoration is not authorized by a failed start, phase flag or old certificate")
+ 
+ 
+ def _commit(raw, manifest, manifest_raw, files):
+@@ -281,9 +288,9 @@
+     from worker_config import no_migration
+     no_migration(root)
+     record = _record(root)
+-    if (not record or record.get("peerSchemaVersion") != 3 or record.get("phase") != "finalized"
++    if (not record or record.get("peerSchemaVersion") != 4 or record.get("phase") != "finalized"
+             or not isinstance(record.get("rotationId"), str) or not re.fullmatch(r"[0-9a-f]{32}", record["rotationId"])):
+-        raise ValueError("SF1 requires exact settled finalized :3 history")
++        raise ValueError("SF1 requires exact settled finalized :4 history")
+     journal_raw = legacy._history_bytes(root / "leaf-rotation.json")
+     directory = root / "leaf-rotation-finalized"
+     info = directory.lstat()
+@@ -294,7 +301,7 @@
+     archive_raw = legacy._history_bytes(directory / (record["rotationId"] + '.json'), limit=1024*1024)
+     archive = phase.strict(archive_raw)
+     keys = {"schemaVersion", "journal", "journalRaw", "rotationManifest", "files", "commitReceipt"}
+-    if (not isinstance(archive, dict) or set(archive) != keys or archive['schemaVersion'] != 'saintvision-node-finalized-rotation:3'
++    if (not isinstance(archive, dict) or set(archive) != keys or archive['schemaVersion'] != 'saintvision-node-finalized-rotation:4'
+             or archive['journalRaw'].encode() != journal_raw or phase.canonical(archive['journal']) != phase.canonical(record)):
+         raise ValueError("SF1 original immutable history differs")
+     manifest_raw = archive['rotationManifest'].encode()
+@@ -316,7 +323,7 @@
+     if actual['servingExecutableSHA256'] != record['finalPeerFloor']['servingExecutableSHA256']:
+         raise ValueError('SF1 serving executable differs from settled history')
+     phase.validate_policy(files['peer-policy-final.json'],manifest,'final',now=now,before_write=True)
+-    from worker_config import credential_archive
++    from node_fixed_runtime import credential_archive
+     _, credentials = credential_archive(root)
+     if (legacy._history_bytes(root/'leaf-rotation.json') != journal_raw
+             or legacy._history_bytes(directory/(record['rotationId']+'.json'), limit=1024*1024) != archive_raw
+@@ -333,16 +340,15 @@
+     legacy, root = _legacy(), Path(worker_root)
+     now = now or datetime.now(timezone.utc)
+     from worker_config import no_migration
+-    import worker_peer_floor as transport
+     no_migration(root)
+     with legacy._exclusive(root/'leaf-rotation.lock'):
+         record = _record(root)
+-        if not record or record.get('peerSchemaVersion') != 3 or record.get('publicationIntent') is not True:
+-            raise ValueError('RS1 requires original authenticated durable :3 publication intent')
+-        phase_name = {'installing':'overlap','installed':'overlap','finalizing':'final','finalized':'final'}.get(record['phase'])
++        if not record or record.get('peerSchemaVersion') != 4 or record.get('publicationIntent') is not True:
++            raise ValueError('RS1 requires original authenticated durable :4 publication intent')
++        phase_name = {'installing':'overlap','installed':'overlap','restarted':'overlap','finalizing':'final','finalized':'final'}.get(record['phase'])
+         if phase_name is None:
+             raise ValueError('RS1 unknown phase is blocked')
+-        validated = legacy.validate_bundle(bundle, root, now=now, installed=True, finalized=record['phase']=='finalized')
++        validated = legacy.validate_bundle(bundle, root, now=now, installed=None if record['phase']=='installing' else True, finalized=record['phase']=='finalized')
+         manifest, files = validated['manifest'], validated['files']
+         raw = legacy._regular(Path(bundle)/'rotation.json')
+         _verify_record(record, manifest, files, raw)
+@@ -352,10 +358,10 @@
+                 raise ValueError('RS1 final start requires the exact signed CP commitment')
+             _commit(legacy._regular(Path(commit_receipt)), manifest, raw, files)
+         expected = _target(root, record)
+-        _, _, container, _, _, _ = transport.target(root)
++        binding, container = fixed.inspect_target(root)
+         start_attempted = False
+-        if not container['State'].get('Running'):
+-            entries = transport.stopped_entries(root, expected)
++        if not container['running']:
++            entries = fixed.stopped_entries(root, expected)
+             actual_identity = phase.strict(entries['journal/identity.json'])
+             if actual_identity != dict(Tenant=manifest['tenantId'],Node=manifest['nodeId'],Epoch=manifest['recoveryEpoch']):
+                 raise ValueError('RS1 actual durable identity differs')
+@@ -368,22 +374,39 @@
+                 raise ValueError('RS1 actual durable floor is outside the frozen tuples')
+             wanted = {'node-cert.pem':files['node-cert.pem'], 'peer-policy.json':files['peer-policy-'+phase_name+'.json'],
+                       'ca.pem':files['ca.pem'], 'node-key.pem':legacy._regular(root/'node-key.pem'), 'signer.pub':legacy._regular(root/'signer.pub')}
++            # Complete only the pending public writes named by the durable phase. Verify
++            # both inputs, including the unchanged trust and node key, before replacing either.
++            prior = {}
++            if record['phase'] == 'installing':
++                prior = {'node-cert.pem': files['previous-node-cert.pem'],
++                         'peer-policy.json': files['previous-peer-policy.json']}
++            elif record['phase'] == 'finalizing':
++                prior = {'peer-policy.json': files['peer-policy-overlap.json']}
++            for name, body in wanted.items():
++                if entries[name] != body and (name not in prior or entries[name] != prior[name]):
++                    raise ValueError('stopped credentials outside signed publication intent')
++            if fixed.stopped_entries(root, expected) != entries or _target(root, record) != expected:
++                raise ValueError('stopped publication source changed')
++            for name in prior:
++                if entries[name] != wanted[name]:
++                    legacy._atomic(root/name, wanted[name])
++            entries = fixed.stopped_entries(root, expected)
+             if len(wanted['signer.pub']) != 32 or any(entries[name] != body or legacy._regular(root/name) != body for name,body in wanted.items()):
+                 raise ValueError('RS1 actual/host credentials do not equal the frozen active tuple')
+             # Repeat actual reads and ownership immediately before the only action.
+-            if transport.stopped_entries(root, expected) != entries or _target(root, record) != expected:
++            if fixed.stopped_entries(root, expected) != entries or _target(root, record) != expected:
+                 raise ValueError('RS1 stopped state changed before start')
+             before_start = datetime.now(timezone.utc)
+             legacy.validate_bundle(bundle,root,now=before_start,installed=True,finalized=record['phase']=='finalized')
+             phase.validate_policy(files['peer-policy-'+phase_name+'.json'],manifest,phase_name,now=before_start,before_write=True)
+             try:
+                 start_attempted = True
+-                transport.docker('start', expected['containerId'])
++                fixed.docker_action('start', binding['container'])
+             except Exception:
+                 # A lost response is not evidence of failure or rollback authority.
+                 _target(root, record)
+-                _, _, value, _, _, _ = transport.target(root)
+-                if not value['State'].get('Running') or value['State'].get('Restarting'):
++                _, value = fixed.inspect_target(root)
++                if not value['running'] or value['restarting']:
+                     raise ValueError('RS1 uncertain start remains forward-only') from None
+         _target(root, record)
+         actual = _floor(root, manifest, files)
+@@ -391,4 +414,4 @@
+         if actual['servingExecutableSHA256'] != record['prePeerFloor']['servingExecutableSHA256']:
+             raise ValueError('RS1 serving executable changed')
+         return dict(schemaVersion='saintvision-peer-publication-reentry:1', rotationId=manifest['rotationId'],
+-                    phase=phase_name, startAttempted=start_attempted, containerId=expected['containerId'], actualPeerFloor=actual, acceptanceAssessed=False)
++                    phase=phase_name, startAttempted=start_attempted, containerId=binding['container'], actualPeerFloor=actual, acceptanceAssessed=False)

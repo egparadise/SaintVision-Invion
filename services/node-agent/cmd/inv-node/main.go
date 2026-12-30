@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 )
@@ -30,6 +31,11 @@ func run() error {
 	var listen, tlsCert, tlsKey, clientCA, peerPolicy string
 	var objectRoot string
 	var storagePolicy string
+	var observePeerFloor bool
+	var peerFloorNonce string
+	var peerFloorServingPID int
+	var fixedGeneration string
+	flag.StringVar(&fixedGeneration, "fixed-layout-generation", "", "observe only the signed fixed layout at this generation")
 	flag.StringVar(&config.TenantID, "tenant", "", "verified tenant")
 	flag.StringVar(&config.NodeID, "node", "", "registered Node")
 	flag.StringVar(&config.Epoch, "epoch", "", "operator-provisioned epoch")
@@ -49,7 +55,56 @@ func run() error {
 	flag.StringVar(&peerPolicy, "peer-policy", "", "versioned local Control Plane allowlist JSON")
 	flag.StringVar(&objectRoot, "objects", "", "optional private read-only content directory; SHA256 filenames")
 	flag.StringVar(&storagePolicy, "storage-policy", "", "optional private approved storage sample configuration")
+	flag.BoolVar(&observePeerFloor, "observe-peer-policy-floor", false, "read/sign existing durable peer floor without journal mutation")
+	flag.StringVar(&peerFloorNonce, "peer-floor-nonce", "", "fresh operator peer-floor observation nonce")
+	flag.IntVar(&peerFloorServingPID, "peer-floor-serving-pid", 1, "actual serving inv-node PID (container default 1)")
+	var transition, role, receipt string
+	flag.StringVar(&receipt, "transition-receipt", "", "emit the recreated node installation receipt")
+	flag.StringVar(&transition, "verify-transition", "", "verify and consume a staged operator approval")
+	flag.StringVar(&role, "transition-role", "", "installed deployment role")
 	flag.Parse()
+	fixedRequested := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "fixed-layout-generation" {
+			fixedRequested = true
+		}
+	})
+	if fixedRequested && !observePeerFloor {
+		return fmt.Errorf("fixed layout requires peer floor observation")
+	}
+	if observePeerFloor {
+		if !strictPeerFloorArguments(os.Args[1:]) || serve || recoverOnly || permit != "" || storagePolicy != "" || state == "" || config.TenantID == "" || config.NodeID == "" || config.Epoch == "" {
+			return fmt.Errorf("NODE-0005: exclusive explicit peer floor observation required")
+		}
+		if fixedRequested {
+			generation, err := strconv.ParseInt(fixedGeneration, 10, 64)
+			if err != nil || generation <= 0 || strconv.FormatInt(generation, 10) != fixedGeneration {
+				return fmt.Errorf("invalid fixed layout generation")
+			}
+			result, err := observeFixedFloor(config, state, peerPolicy, tlsCert, tlsKey, peerFloorNonce, peerFloorServingPID, generation)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(os.Stdout).Encode(result)
+		}
+		result, err := transport.ObservePeerPolicyFloor(config, state, peerPolicy, tlsCert, tlsKey, peerFloorNonce, peerFloorServingPID)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(result)
+	}
+	if receipt != "" {
+		if transition != "" || serve || permit != "" || recoverOnly || state == "" {
+			return fmt.Errorf("receipt requires exclusive mode and durable state")
+		}
+		return reportNodeTransition(receipt, role, config.NodeID, config.TenantID, config.Epoch, state, clientCA, tlsCert, peerPolicy, tlsKey)
+	}
+	if transition != "" {
+		if serve || permit != "" || recoverOnly || state == "" {
+			return fmt.Errorf("choose one execution mode and durable state")
+		}
+		return verifyNodeTransition(transition, role, config.NodeID, config.TenantID, config.Epoch, state, clientCA, tlsCert, peerPolicy)
+	}
 	if serve && (recoverOnly || permit != "") {
 		return fmt.Errorf("NODE-0005: choose one execution mode")
 	}
@@ -145,4 +200,38 @@ func run() error {
 		return err
 	}
 	return json.NewEncoder(os.Stdout).Encode(result)
+}
+
+// This new observation contract has one spelling and one occurrence per field.
+// Existing execution flag parsing is unchanged; ambiguous observation commands
+// cannot produce an acknowledgement used by a normal renewal.
+func strictPeerFloorArguments(args []string) bool {
+	required := map[string]bool{"--tenant": true, "--node": true, "--epoch": true, "--state": true, "--peer-policy": true, "--tls-cert": true, "--tls-key": true, "--peer-floor-nonce": true}
+	seen := map[string]bool{}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if seen[arg] {
+			return false
+		}
+		seen[arg] = true
+		if arg == "--observe-peer-policy-floor" {
+			continue
+		}
+		if !required[arg] && arg != "--peer-floor-serving-pid" && arg != "--fixed-layout-generation" {
+			return false
+		}
+		i++
+		if i >= len(args) || args[i] == "" {
+			return false
+		}
+	}
+	if !seen["--observe-peer-policy-floor"] {
+		return false
+	}
+	for name := range required {
+		if !seen[name] {
+			return false
+		}
+	}
+	return true
 }

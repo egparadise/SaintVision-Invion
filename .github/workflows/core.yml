@@ -184,6 +184,24 @@ jobs:
         run: |
           mkdir -p "$GITHUB_WORKSPACE/dist"
           go test -race -json ./... > "$GITHUB_WORKSPACE/dist/node-unit.jsonl" || { cat "$GITHUB_WORKSPACE/dist/node-unit.jsonl"; exit 1; }
+          python - "$GITHUB_WORKSPACE/dist/node-unit.jsonl" <<'PY'
+          import json
+          import sys
+          required = {"TestFixedFloorPackagedHost", "TestFixedFloorServingCLI", "TestFixedFloorPythonLayoutAndScope",
+                      "TestFixedFloorStrictSignedFields", "TestFixedFloorAnchoredEntries", "TestFixedFloorExactServingArguments"}
+          passed = set()
+          with open(sys.argv[1], encoding="utf-8") as stream:
+              for line in stream:
+                  event = json.loads(line)
+                  name = event.get("Test", "")
+                  if event["Package"].endswith("/cmd/inv-node") and name.partition("/")[0] in required:
+                      if event["Action"] == "skip":
+                          raise SystemExit(f"Required Linux test skipped: {name}")
+                      if event["Action"] == "pass":
+                          passed.add(name)
+          if required - passed:
+              raise SystemExit(f"Missing Linux test results: {sorted(required - passed)}")
+          PY
       - name: Build Node and isolated synthetic workload image
         working-directory: services/node-agent
         run: |

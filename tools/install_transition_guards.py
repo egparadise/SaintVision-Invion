@@ -1,0 +1,163 @@
+"""Install the reviewed transition guards once, in a single PostgreSQL transaction."""
+import argparse
+import hashlib
+import re
+import sys
+from pathlib import Path
+
+import psycopg
+from psycopg import sql
+
+SQL_DIR = Path(__file__).resolve().parents[1] / "deploy/lan/transition"
+PINS = {
+    "ledger.sql": "af318d5a95233e7df34bc7a37a99e09382feab909980277d698fcaf262addc1d",
+    "registration_guard.sql": "77899b50c234b2ccadb657f09af9ab2fd12ad850d35550998b91633f4352ea06",
+    "device_resume_binding.sql": "cd25a877c3e3b592d45a435c1d69e72f35dc1e04b93b3ce9f8076784972d08d8",
+    "preserve_registration.sql": "790fcbfdd8f9ec15c0ea09eb89ee420af93aa78d66f2a65b705b8efd13245f75",
+    "resume_guard_privileges.sql": "c25ab0caea759f23414279fc8d34bfc78f72da52d6c83f6e94076add14079c5a",
+}
+READER = "sv_transition_registration_reader"
+TABLES = (
+    "installation_authority", "operations", "renewal_layouts", "reservations", "preimages",
+    "membership_additions", "membership_cancellations", "transition_closures",
+    "closed_node_steps", "successor_batches", "preserved_registrations", "membership_succession",
+)
+# Maintenance commands retain only their existing data access after transfer of DDL ownership.
+WRITABLE = {
+    "renewal_layouts": "SELECT, INSERT", "operations": "SELECT, INSERT, UPDATE", "reservations": "SELECT, INSERT, UPDATE",
+    "preimages": "SELECT, INSERT", "membership_additions": "SELECT, INSERT, UPDATE",
+    "membership_cancellations": "SELECT, INSERT", "transition_closures": "SELECT, INSERT, UPDATE",
+    "closed_node_steps": "SELECT, INSERT", "successor_batches": "SELECT, INSERT, UPDATE",
+    "preserved_registrations": "SELECT, INSERT", "membership_succession": "SELECT, INSERT",
+}
+TARGETS = ("inv.nodes", "inv.node_channels", "inv.containment_approvals", "inv.containment_votes",
+           "inv.node_channel_audit", "inv.resources", "inv.tool_claims", "inv.execution_deliveries",
+           "inv.project_nodes", "inv.node_resource_snapshots")
+TRIGGERS = ("preserve_unlinked_row", "preserve_unlinked_nodes_truncate", "transition_guard_registration",
+            "transition_guard_truncate", "bind_channel_close", "bind_resume_request", "verify_r3_resume_vote")
+ROLE_CONTROL = re.compile(r"\b(?:RESET\s+(?:ROLE|ALL|SESSION)|SET\s+(?:(?:LOCAL|SESSION)\s+)?(?:ROLE|SESSION\s+AUTHORIZATION)|COMMIT|ROLLBACK|ABORT|END\s+(?:WORK|TRANSACTION)|PREPARE\s+TRANSACTION)\b", re.I)
+
+
+def source(name):
+    # Execute this exact byte buffer. Never reopen it after comparing its digest.
+    raw = (SQL_DIR / name).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != PINS[name]:
+        raise ValueError("installation source digest mismatch: " + name)
+    text = raw.decode("utf-8-sig")
+    if name == "ledger.sql" and ROLE_CONTROL.search(text):
+        raise ValueError("role or transaction control in limited-owner SQL")
+    if name == "preserve_registration.sql":
+        # The standalone upgrade has a transaction wrapper; the combined installation
+        # owns the transaction. Verify both delimiters before consuming its exact body.
+        require(text.startswith("BEGIN;\n") and text.endswith("COMMIT;\n"), "unexpected upgrade wrapper")
+        text = text[len("BEGIN;\n"):-len("COMMIT;\n")]
+    return text
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def preflight(conn, owner):
+    dba = conn.execute("SELECT current_user WHERE current_user=session_user AND EXISTS "
+                       "(SELECT FROM pg_catalog.pg_roles WHERE rolname=current_user AND rolsuper)").fetchone()
+    require(dba and dba[0] != owner and owner != READER, "independent installation DBA required")
+    conn.execute("LOCK TABLE pg_catalog.pg_event_trigger, pg_catalog.pg_auth_members, "
+                 "pg_catalog.pg_default_acl IN SHARE MODE")
+    require(not conn.execute("SELECT 1 FROM pg_catalog.pg_event_trigger LIMIT 1").fetchone(),
+            "event trigger present; installation refused")
+    role = conn.execute("""
+        SELECT r.oid FROM pg_catalog.pg_roles r WHERE rolname=%s
+        AND NOT (rolsuper OR rolinherit OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)
+        AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid)
+        AND NOT EXISTS (SELECT FROM pg_catalog.pg_default_acl d WHERE d.defaclrole=r.oid)
+        AND pg_catalog.has_database_privilege(r.oid,current_database(),'CREATE')
+        AND NOT pg_catalog.pg_has_role(r.oid,(SELECT datdba FROM pg_catalog.pg_database
+                                              WHERE datname=current_database()),'MEMBER')
+    """, (owner,)).fetchone()
+    require(role, "restricted ledger owner or its privileges differ")
+    require(not conn.execute("SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname='sv_transition'").fetchone(),
+            "installation namespace already exists")
+    reader = conn.execute("""
+        SELECT NOT (r.rolcanlogin OR r.rolsuper OR r.rolinherit OR r.rolcreaterole OR r.rolcreatedb
+                    OR r.rolreplication OR r.rolbypassrls) AND r.rolconfig IS NULL
+           AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid)
+           AND NOT EXISTS (SELECT FROM pg_catalog.pg_shdepend d
+                           WHERE d.refclassid='pg_catalog.pg_authid'::regclass AND d.refobjid=r.oid)
+        FROM pg_catalog.pg_roles r WHERE rolname=%s
+    """, (READER,)).fetchone()
+    require(reader is None or reader == (True,), "existing verification role differs or has dependencies")
+    require(conn.execute("""
+        SELECT pg_catalog.pg_get_userbyid(nspowner)=current_user
+           AND NOT pg_catalog.has_schema_privilege(%s,n.oid,'CREATE')
+        FROM pg_catalog.pg_namespace n WHERE nspname='inv'
+    """, (owner,)).fetchone() == (True,), "untrusted application namespace")
+    for name in TARGETS:
+        target = sql.Identifier(*name.split("."))
+        # Verify catalog identity before taking a relation lock (including its children).
+        check = """SELECT relkind='r' AND NOT relhassubclass AND pg_catalog.pg_get_userbyid(relowner)=current_user
+                   AND NOT pg_catalog.has_table_privilege(%s,c.oid,'TRIGGER')
+                   FROM pg_catalog.pg_class c WHERE c.oid=pg_catalog.to_regclass(%s)"""
+        require(conn.execute(check,(owner,name)).fetchone() == (True,), "untrusted application relation: "+name)
+        conn.execute(sql.SQL("LOCK TABLE ONLY {} IN ACCESS EXCLUSIVE MODE").format(target))
+        require(conn.execute(check,(owner,name)).fetchone() == (True,), "application relation changed")
+        require(not conn.execute("SELECT 1 FROM pg_catalog.pg_trigger WHERE tgrelid=pg_catalog.to_regclass(%s) "
+                                 "AND tgname::text=ANY(%s)", (name,list(TRIGGERS))).fetchone(),
+                "protected trigger already exists")
+    return dba[0]
+
+
+def install(conn, owner):
+    require(conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE,
+            "installation requires a fresh connection")
+    with conn.transaction():
+        conn.execute("SET LOCAL search_path TO pg_catalog")
+        conn.execute("SET LOCAL lock_timeout = '5s'")
+        conn.execute("SET LOCAL statement_timeout = '30s'")
+        dba = preflight(conn, owner)
+        conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(owner)))
+        conn.execute(source("ledger.sql"))
+        conn.execute("RESET ROLE")
+        # The transaction created this fresh namespace and its complete contents from
+        # pinned bytes. No other session can see or alter them before commit.
+        conn.execute(sql.SQL("ALTER SCHEMA sv_transition OWNER TO {}").format(sql.Identifier(dba)))
+        for name in TABLES:
+            conn.execute(sql.SQL("ALTER TABLE {} OWNER TO {}").format(
+                sql.Identifier("sv_transition",name), sql.Identifier(dba)))
+        conn.execute(sql.SQL("ALTER FUNCTION sv_transition.keep_cancelled_attempt() OWNER TO {}").format(
+            sql.Identifier(dba)))
+        conn.execute(sql.SQL("GRANT USAGE ON SCHEMA sv_transition TO {}").format(sql.Identifier(owner)))
+        for name, rights in WRITABLE.items():
+            conn.execute(sql.SQL("GRANT {} ON TABLE {} TO {}").format(
+                sql.SQL(rights), sql.Identifier("sv_transition",name), sql.Identifier(owner)))
+        for name in ("registration_guard.sql","device_resume_binding.sql","preserve_registration.sql","resume_guard_privileges.sql"):
+            conn.execute(source(name))
+        conn.execute(sql.SQL("GRANT SELECT,INSERT ON TABLE sv_transition.preservation_revisions TO {}").format(
+            sql.Identifier(owner)))
+        from node_first_record_install import install as install_first_record
+        install_first_record(conn, owner)
+        database = conn.execute("SELECT pg_catalog.current_database()").fetchone()[0]
+        conn.execute(sql.SQL("REVOKE CREATE ON DATABASE {} FROM {}").format(
+            sql.Identifier(database), sql.Identifier(owner)))
+        require(conn.execute("SELECT NOT pg_catalog.has_database_privilege(%s, current_database(), 'CREATE')",
+                             (owner,)).fetchone() == (True,), "ledger owner retains database CREATE")
+
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--ledger-owner", required=True)
+    args = parser.parse_args()
+    try:
+        with psycopg.connect("", autocommit=True) as conn:
+            install(conn,args.ledger_owner)
+    except (OSError, ValueError, psycopg.Error) as exc:
+        reason = (exc.sqlstate or "database") if isinstance(exc, psycopg.Error) else type(exc).__name__
+        print(f"Transition installation refused ({reason}).", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

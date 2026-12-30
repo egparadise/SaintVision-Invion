@@ -1,0 +1,147 @@
+"""Bind the fixed-layout renewal worker to the installed host and daemon-local paths."""
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+
+from node_fixed_backup import signed_document
+from node_fixed_files import NAMES, read, publish, directory
+from node_fixed_host import PURPOSE, FIELDS, inspect_target, observe
+from node_signed_layout import PURPOSE as LAYOUT
+from node_transition_approval import TRUST, digest, require, secure, unique
+
+_root = None
+
+
+def activate(root):
+    global _root
+    require(_root is None or _root == root, "one fixed target per invocation")
+    inspect_target(root)
+    _root = root
+
+
+def credential(path):
+    return path.parent == _root and path.name in NAMES
+
+
+def read_active(path):
+    binding, _ = inspect_target(_root)
+    return read(binding, path.name)
+
+
+def write_active(path, raw):
+    binding, _ = inspect_target(_root)
+    publish(binding, path.name, raw)
+    require(inspect_target(_root)[0] == binding, "fixed host changed during publication")
+
+
+def context(root):
+    binding, _ = inspect_target(root)
+    location = Path(binding["configSource"]) / "transition-layout"
+    value = {}
+    for label, parent, prefix in (("host",root,"fixed-host"),("layout",location,"layout")):
+        value[label] = secure(parent/(prefix+".json")).read_bytes().decode()
+        value[label+"Signature"] = secure(parent/(prefix+".sig")).read_bytes().hex()
+    require(json.loads(value["host"],object_pairs_hook=unique) == binding, "host binding changed")
+    verify_context(value, binding["node"], binding["tenant"], binding["epoch"], datetime.now(timezone.utc))
+    return value
+
+
+def verify_context(value,node,tenant,epoch,at):
+    require(isinstance(value,dict) and set(value)=={"host","hostSignature","layout","layoutSignature"},
+            "signed fixed context required")
+    host = signed_document(value["host"].encode(),bytes.fromhex(value["hostSignature"]),PURPOSE,TRUST,at=at)
+    layout = signed_document(value["layout"].encode(),bytes.fromhex(value["layoutSignature"]),LAYOUT,TRUST,at=at)
+    require(set(host)==FIELDS and host["layout"]==digest(value["layout"].encode()) and
+            all(doc["node"]==node and doc["tenant"]==tenant and doc["epoch"]==epoch for doc in (host,layout))
+            and all(host[k]==layout[k] for k in ("generation","configSource","stateSource")),
+            "signed fixed host and node binding differ")
+    return host,layout
+
+
+def stable_context(value):
+    # Only for comparing already verified archived and live authorities. A fresh
+    # independent signature may extend the validity of the same device layout.
+    host=json.loads(value["host"],object_pairs_hook=unique)
+    layout=json.loads(value["layout"],object_pairs_hook=unique)
+    return ({k:v for k,v in host.items() if k not in {"expires","layout"}},
+            {k:v for k,v in layout.items() if k!="expires"})
+
+
+def floor(root,manifest,files):
+    binding,_=inspect_target(root)
+    require((binding["node"],binding["tenant"],binding["epoch"]) ==
+            (manifest["nodeId"],manifest["tenantId"],manifest["recoveryEpoch"]),"fixed proposal identity differs")
+    return observe(root,secrets.token_hex(32))
+
+
+def docker_action(action,cid):
+    require(action in ("stop","start"), "invalid fixed container operation")
+    result = subprocess.run(["/usr/bin/docker","--host","unix:///var/run/docker.sock",action,cid],
+                            stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                            env={"PATH":"/usr/bin:/bin","HOME":"/nonexistent"},timeout=75)
+    require(result.returncode==0,"fixed container action uncertain; inspect and resume")
+
+
+def restart(root):
+    binding,entry=inspect_target(root)
+    require(entry["running"] and not entry["restarting"],"use resume-publication for a stopped target")
+    docker_action("stop",binding["container"])
+    checked,stopped=inspect_target(root)
+    require(checked==binding and stopped["status"]=="exited" and not stopped["running"],
+            "fixed target did not stop")
+    docker_action("start",binding["container"])
+    checked,running=inspect_target(root)
+    require(checked==binding and running["running"] and not running["restarting"],
+            "fixed target failed to start")
+
+
+def stopped_entries(root,expected):
+    import stat
+    from node_fixed_files import checked_file
+    binding,entry=inspect_target(root)
+    require(not entry["running"] and entry["status"]=="exited" and not entry["restarting"]
+            and stable_context(context(root))==stable_context(expected),"stopped fixed context differs")
+    values={name:read(binding,name) for name in NAMES}
+    flags=os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_RDONLY
+    with directory(binding,"state") as state:
+        journal=os.open("journal",flags,dir_fd=state)
+        try:
+            info=os.fstat(journal)
+            require(info.st_uid==1000 and stat.S_IMODE(info.st_mode)==0o700,"invalid stopped journal owner")
+            for name in ("identity.json",".peer-policy"):
+                raw,info=checked_file(journal,name)
+                require(info.st_uid==1000 and not info.st_mode & 0o077,"invalid stopped journal file")
+                values["journal/"+name]=raw
+        finally:
+            os.close(journal)
+    return values
+
+
+def credential_archive(root):
+    binding,_=inspect_target(root)
+    return None,{name:read(binding,name) for name in NAMES}
+from contextlib import contextmanager
+
+@contextmanager
+def exclusive(path):
+    """Use a crash-released lock without taking over a legacy writer's intent."""
+    import fcntl
+    import stat
+    require(not os.path.lexists(path),"unreconciled predecessor node lock")
+    lock=path.with_name(path.name+".v4")
+    fd=os.open(lock,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+    try:
+        info=os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid==os.geteuid() and info.st_nlink==1
+                and stat.S_IMODE(info.st_mode)==0o600,"unsafe fixed rotation lock")
+        try:
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("another fixed node writer is active") from None
+        require(os.path.samestat(info,lock.lstat()) and not os.path.lexists(path),"fixed rotation lock changed")
+        yield
+    finally:
+        os.close(fd)

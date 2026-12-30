@@ -1,0 +1,336 @@
+"""Real PostgreSQL integration contract; TRANSITION_FIXTURE_DSN is mandatory."""
+import copy
+from contextlib import contextmanager
+from pathlib import Path
+import os
+import subprocess
+import sys
+import time
+from uuid import uuid4
+
+import psycopg
+from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import node_restore_guard as guard
+
+
+class Cluster:
+    def __init__(self, admin, dsn, db, reader, role):
+        self.admin, self.dsn, self.db, self.reader, self.role = admin, dsn, db, reader, role
+        self.inventory = {"public."+c: c for c in sorted(guard.CATEGORIES - {"other"})}
+        self.inventory["public.receipt_seq"] = "audit"
+        self.key = os.urandom(32)
+
+    def gate(self, allow):
+        self.admin.execute(sql.SQL("ALTER DATABASE {} ALLOW_CONNECTIONS {}").format(
+            sql.Identifier(self.db), sql.Literal(allow)))
+
+    @contextmanager
+    def writer(self):
+        self.gate(True)
+        try:
+            with psycopg.connect(self.dsn, autocommit=True) as writer:
+                yield writer
+        finally:
+            self.gate(False)
+
+
+@contextmanager
+def database():
+    base = os.environ["TRANSITION_FIXTURE_DSN"]
+    db, role, password = ("fixture_"+uuid4().hex for _ in range(3))
+    with psycopg.connect(base, autocommit=True) as admin:
+        admin.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(db)))
+        try:
+            admin.execute(sql.SQL("CREATE ROLE {} LOGIN BYPASSRLS PASSWORD {}").format(sql.Identifier(role),sql.Literal(password)))
+            owner = make_conninfo(base, dbname=db)
+            with psycopg.connect(owner, autocommit=True) as writer:
+                for category in guard.CATEGORIES - {"other"}:
+                    name = sql.Identifier("public", category)
+                    writer.execute(sql.SQL("CREATE TABLE {} (id int PRIMARY KEY,tenant text,payload text)").format(name))
+                    writer.execute(sql.SQL("INSERT INTO {} VALUES (1,'shown','synthetic'),(2,'hidden','private-fixture')").format(name))
+                writer.execute("ALTER TABLE public.work ENABLE ROW LEVEL SECURITY")
+                writer.execute("ALTER TABLE public.work FORCE ROW LEVEL SECURITY")
+                writer.execute("CREATE POLICY restricted ON public.work FOR SELECT USING (tenant='shown')")
+                writer.execute("CREATE SEQUENCE public.receipt_seq CACHE 1")
+                ident = sql.Identifier(role)
+                writer.execute(sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA public TO {}").format(ident))
+                writer.execute(sql.SQL("GRANT SELECT ON SEQUENCE public.receipt_seq TO {}").format(ident))
+                for fn in ("pg_control_system", "pg_control_checkpoint"):
+                    writer.execute(sql.SQL("GRANT EXECUTE ON FUNCTION pg_catalog.{}() TO {}").format(sql.Identifier(fn),ident))
+                # Only non-sensitive subscription metadata is needed for the write fence.
+                writer.execute(sql.SQL("GRANT SELECT(subdbid,subenabled) ON pg_catalog.pg_subscription TO {}").format(ident))
+            with psycopg.connect(make_conninfo(owner, user=role, password=password), autocommit=True) as reader:
+                fixture = Cluster(admin, owner, db, reader, role)
+                fixture.gate(False)
+                yield fixture
+        finally:
+            admin.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(db)))
+            admin.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role)))
+
+
+@pytest.fixture
+def cluster():
+    with database() as fixture:
+        yield fixture
+
+
+def checkpoint(cluster, backup):
+    before = guard.begin(cluster.reader, cluster.inventory, 1, cluster.key)
+    return guard.seal(cluster.reader, cluster.inventory, 1, cluster.key, before, backup)
+
+
+@pytest.fixture
+def backup(tmp_path):
+    path = tmp_path / "synthetic.dump"
+    path.write_bytes(b"private synthetic backup bytes")
+    with path.open("rb") as stream:
+        yield stream
+
+
+def verify(cluster, sealed, stream, callback=lambda fd: fd.read()):
+    return guard.handoff(cluster.reader, cluster.inventory, 1, cluster.key, sealed, stream, callback)
+
+
+def test_exact_backup_and_no_new_connections_at_handoff(cluster, backup):
+    evidence = checkpoint(cluster, backup)
+    assert "private-fixture" not in str(evidence)
+    def take_custody(stream):
+        with pytest.raises(psycopg.OperationalError):
+            psycopg.connect(cluster.dsn)
+        return stream.read()
+    assert verify(cluster, evidence, backup, take_custody) == b"private synthetic backup bytes"
+
+
+@pytest.mark.parametrize("mutation,code,counts", [
+    ("UPDATE work SET payload='new-private-fixture' WHERE tenant='hidden'", "DATA_CHANGED", {"work":{"changed":1}}),
+    ("DELETE FROM lease WHERE id=1", "DATA_CHANGED", {"lease":{"deleted":1}}),
+    ("INSERT INTO result VALUES(5,'hidden','new-private-fixture')", "DATA_CHANGED", {"result":{"added":1}}),
+    ("INSERT INTO result VALUES(9,'shown','new-private-fixture'); DELETE FROM result WHERE id=9",
+     "INTERVENING_WAL", {}),
+    ("SELECT nextval('receipt_seq')", "DATA_CHANGED", {"audit":{"changed":1}}),
+    ("CREATE TABLE information_schema.unanticipated (id int)", "RELATION_INVENTORY", {}),
+    ("CREATE TABLE public.unanticipated (id int)", "RELATION_INVENTORY", {}),
+    ("DROP TABLE public.certificate", "RELATION_INVENTORY", {}),
+    ("ALTER SEQUENCE receipt_seq CACHE 5", "SEQUENCE_CACHE_UNOBSERVABLE", {}),
+])
+def test_changes_refuse_before_handoff(cluster, backup, mutation, code, counts):
+    evidence = checkpoint(cluster, backup)
+    with cluster.writer() as writer:
+        writer.execute(mutation)
+    with pytest.raises(guard.Refused) as exc:
+        verify(cluster, evidence, backup, lambda fd: pytest.fail("restore entered"))
+    assert (exc.value.code, exc.value.counts) == (code, counts)
+    assert "private-fixture" not in str(exc.value)
+
+
+def test_filtered_reader_cannot_miss_other_tenant(cluster):
+    cluster.admin.execute(sql.SQL("ALTER ROLE {} NOBYPASSRLS").format(sql.Identifier(cluster.role)))
+    assert cluster.reader.execute("SELECT count(*) FROM public.work").fetchone() == (1,)
+    with pytest.raises(guard.Refused, match="INCOMPLETE_DATABASE_READ"):
+        guard.begin(cluster.reader, cluster.inventory, 1, cluster.key)
+
+
+def test_open_fence_unfinished_transaction_and_missing_table(cluster, backup):
+    evidence = checkpoint(cluster, backup)
+    cluster.gate(True)
+    with pytest.raises(guard.Refused, match="DATABASE_NOT_FENCED"):
+        verify(cluster, evidence, backup)
+    with psycopg.connect(cluster.dsn) as other:
+        other.execute("UPDATE work SET payload='uncommitted' WHERE id=2")
+        cluster.gate(False)
+        with pytest.raises(guard.Refused, match="DATABASE_NOT_FENCED"):
+            verify(cluster, evidence, backup)
+        other.rollback()
+    partial = dict(cluster.inventory)
+    del partial["public.receipt_seq"]
+    with pytest.raises(guard.Refused, match="RELATION_INVENTORY"):
+        guard.begin(cluster.reader, partial, 1, cluster.key)
+
+
+def test_checkpoint_backup_generation_and_database_binding(cluster, backup, tmp_path):
+    evidence = checkpoint(cluster, backup)
+    modified = copy.deepcopy(evidence)
+    modified["body"]["state"]["wal"] = "0/0"
+    with pytest.raises(guard.Refused, match="CHECKPOINT_AUTH"):
+        verify(cluster, modified, backup)
+    with pytest.raises(guard.Refused, match="GENERATION"):
+        guard.handoff(cluster.reader, cluster.inventory, 2, cluster.key, evidence, backup, lambda fd: pytest.fail())
+    another = tmp_path / "other.dump"
+    another.write_bytes(b"different")
+    with another.open("rb") as stream, pytest.raises(guard.Refused, match="BACKUP_MISMATCH"):
+        verify(cluster, evidence, stream)
+
+
+
+def test_other_database_refused(cluster, backup):
+    evidence = checkpoint(cluster, backup)
+    with database() as other:
+        with pytest.raises(guard.Refused, match="DATABASE_IDENTITY"):
+            guard.handoff(other.reader, other.inventory, 1, cluster.key, evidence, backup,
+                          lambda fd: pytest.fail("restore entered"))
+
+
+def test_real_pg_dump_in_single_slot_and_checkpoint_refusal(cluster, tmp_path):
+    # Make the CONNECT fence persistent before measuring any WAL.
+    dname, login = sql.Identifier(cluster.db), sql.Identifier(cluster.role)
+    cluster.admin.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC").format(dname))
+    cluster.admin.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(dname, login))
+    cluster.admin.execute(sql.SQL("ALTER DATABASE {} CONNECTION LIMIT 1").format(dname))
+    cluster.gate(True)
+    before = guard.begin(cluster.reader, cluster.inventory, 1, cluster.key)
+    dump = tmp_path / "control-db.dump"
+    credentials = conninfo_to_dict(cluster.reader.info.dsn)
+    # libpq deliberately omits the password from connection.info.dsn.
+    credentials["password"] = cluster.reader.info.password
+    env = {**os.environ, **{"PG"+k.upper():v for k,v in credentials.items()
+                            if k in {"host","port","user","password","dbname"} and k != "dbname"},
+           "PGDATABASE":cluster.db}
+    cluster.reader.close()
+    subprocess.run(["pg_dump","--no-password","--format=custom","--file",str(dump)],
+                   env=env, check=True, timeout=45, capture_output=True)
+    with psycopg.connect(make_conninfo(**credentials), autocommit=True) as reader, dump.open("rb") as stream:
+        sealed = guard.seal(reader, cluster.inventory, 1, cluster.key, before, stream)
+        def custody(fd):
+            with pytest.raises(psycopg.OperationalError):
+                psycopg.connect(make_conninfo(**credentials))
+            return fd.read(5)
+        assert guard.handoff(reader, cluster.inventory, 1, cluster.key, sealed, stream, custody) == b"PGDMP"
+        # No fence toggles or catalog writes here. A committed insert/delete
+        # returns identical final rows but still advances WAL.
+        with psycopg.connect(cluster.dsn, autocommit=True) as supervisor:
+            supervisor.execute("INSERT INTO result VALUES(17,'shown','synthetic'); DELETE FROM result WHERE id=17")
+        with pytest.raises(guard.Refused, match="INTERVENING_WAL"):
+            guard.handoff(reader, cluster.inventory, 1, cluster.key, sealed, stream, lambda fd: pytest.fail())
+        # Start a fresh control solely to isolate CHECKPOINT from the ABA.
+        before_checkpoint = guard.begin(reader, cluster.inventory, 1, cluster.key)
+        checkpoint_seal = guard.seal(reader, cluster.inventory, 1, cluster.key, before_checkpoint, stream)
+        cluster.admin.execute("CHECKPOINT")
+        with pytest.raises(guard.Refused, match="INTERVENING_WAL"):
+            guard.handoff(reader, cluster.inventory, 1, cluster.key, checkpoint_seal, stream, lambda fd: pytest.fail())
+
+def test_observed_autovacuum_without_new_application_writes_refuses(cluster, backup):
+    # Queue real vacuum work in an auxiliary fixture relation before sealing.
+    # Release a read-only lock (no assigned XID) after sealing; only poll statistics.
+    name = "vacuum_" + uuid4().hex
+    relation = sql.Identifier(name)
+    admin = cluster.admin
+    assert admin.execute("SHOW autovacuum").fetchone() == ("on",)
+    admin.execute(sql.SQL("CREATE TABLE {} (n int) WITH (autovacuum_vacuum_threshold=0, "
+                          "autovacuum_vacuum_scale_factor=0)").format(relation))
+    try:
+        with psycopg.connect(os.environ["TRANSITION_FIXTURE_DSN"]) as blocker:
+            blocker.execute(sql.SQL("LOCK TABLE {} IN SHARE UPDATE EXCLUSIVE MODE").format(relation))
+            admin.execute(sql.SQL("INSERT INTO {} SELECT generate_series(1,10000)").format(relation))
+            admin.execute(sql.SQL("DELETE FROM {}").format(relation))
+            assert blocker.execute("SELECT pg_current_xact_id_if_assigned()").fetchone() == (None,)
+            admin.execute("SELECT pg_stat_force_next_flush()")
+            query = "SELECT autovacuum_count FROM pg_stat_user_tables WHERE relname=%s"
+            initial = admin.execute(query, (name,)).fetchone()[0]
+            evidence = checkpoint(cluster, backup)
+            blocker.rollback()
+        deadline = time.monotonic() + 190
+        while admin.execute(query, (name,)).fetchone()[0] <= initial:
+            assert time.monotonic() < deadline, "no autovacuum observed on the disposable table"
+            time.sleep(1)
+        with pytest.raises(guard.Refused, match="INTERVENING_WAL"):
+            verify(cluster, evidence, backup, lambda fd: pytest.fail("restore entered"))
+    finally:
+        admin.execute(sql.SQL("DROP TABLE {}").format(relation))
+
+@pytest.mark.parametrize("changed", ["oid", "digest"])
+def test_final_sequence_read_matches_sealed_identity_and_state(cluster, changed):
+    state = guard.sample(cluster.reader, cluster.inventory, 1, cluster.key)
+    guard.recheck_sequences(cluster.reader, state, cluster.key)
+    entry = state["tables"]["public.receipt_seq"]
+    if changed == "oid":
+        entry[1] += 1
+        reason = "SEQUENCE_IDENTITY"
+    else:
+        entry[3]["sequence"][0] = "0" * 64
+        reason = "SEQUENCE_CHANGED"
+    with pytest.raises(guard.Refused, match=reason):
+        guard.recheck_sequences(cluster.reader, state, cluster.key)
+
+def test_final_sequence_sample_compares_the_sealed_values(cluster):
+    original = guard.sample(cluster.reader, cluster.inventory, 1, cluster.key)
+    guard.recheck_sequences(cluster.reader, original, cluster.key, "HANDOFF_CHANGED")
+    with cluster.writer() as writer:
+        writer.execute("SELECT nextval('public.receipt_seq')")
+    with pytest.raises(guard.Refused, match="HANDOFF_CHANGED"):
+        guard.recheck_sequences(cluster.reader, original, cluster.key, "HANDOFF_CHANGED")
+
+
+def test_seal_rejects_changes_since_begin(cluster, backup):
+    before = guard.begin(cluster.reader, cluster.inventory, 1, cluster.key)
+    with cluster.writer() as writer:
+        writer.execute("UPDATE work SET payload='replacement' WHERE id=1")
+    with pytest.raises(guard.Refused) as exc:
+        guard.seal(cluster.reader, cluster.inventory, 1, cluster.key, before, backup)
+    assert (exc.value.code, exc.value.counts) == ("DATA_CHANGED", {"work": {"changed": 1}})
+
+
+@pytest.mark.parametrize("public_connect,limit", [(True, 1), (False, 2)])
+def test_single_slot_requires_both_acl_and_connection_limit(cluster, public_connect, limit):
+    db = sql.Identifier(cluster.db)
+    cluster.admin.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC").format(db))
+    grantee = sql.SQL("PUBLIC") if public_connect else sql.Identifier(cluster.role)
+    cluster.admin.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(db, grantee))
+    cluster.admin.execute(sql.SQL("ALTER DATABASE {} CONNECTION LIMIT {}").format(db, sql.Literal(limit)))
+    cluster.gate(True)
+    with pytest.raises(guard.Refused, match="DATABASE_NOT_FENCED"):
+        guard.begin(cluster.reader, cluster.inventory, 1, cluster.key)
+
+
+@pytest.mark.parametrize("observation", ["sequence", "identity", "wal", "last_fence"])
+def test_handoff_requires_consistent_final_observations(cluster, backup, monkeypatch, observation):
+    sealed = checkpoint(cluster, backup)
+    sample = guard.sample
+    fence = guard.fence
+    sequence_value = guard.sequence_value
+    final_phase = False
+    final_reads = 0
+
+    def sampled(*args):
+        nonlocal final_phase
+        result = sample(*args)
+        final_phase = True
+        return result
+
+    def observed_fence(conn):
+        nonlocal final_reads
+        identity, wal, slot = fence(conn)
+        if final_phase:
+            final_reads += 1
+            if observation == "identity":
+                identity = [*identity, "different instance"]
+            elif observation == "wal":
+                wal = "different WAL position"
+            elif observation == "last_fence" and final_reads == 2:
+                slot = not slot
+        return identity, wal, slot
+
+    def observed_sequence(*args):
+        value = sequence_value(*args)
+        if final_phase and observation == "sequence":
+            return {"sequence": ["different observed value", 1]}
+        return value
+
+    monkeypatch.setattr(guard, "sample", sampled)
+    monkeypatch.setattr(guard, "fence", observed_fence)
+    monkeypatch.setattr(guard, "sequence_value", observed_sequence)
+    with pytest.raises(guard.Refused, match="HANDOFF_CHANGED"):
+        verify(cluster, sealed, backup, lambda _: pytest.fail("unexpected restore handoff"))
+
+def test_first_committed_transition_closes_restore(cluster):
+    with cluster.writer() as writer:
+        writer.execute("CREATE SCHEMA sv_transition")
+        writer.execute("CREATE TABLE sv_transition.first_records(operation uuid PRIMARY KEY)")
+        writer.execute("INSERT INTO sv_transition.first_records VALUES (%s)", (uuid4(),))
+        writer.execute(sql.SQL("GRANT USAGE ON SCHEMA sv_transition TO {}").format(sql.Identifier(cluster.role)))
+        writer.execute(sql.SQL("GRANT SELECT ON sv_transition.first_records TO {}").format(sql.Identifier(cluster.role)))
+    with pytest.raises(guard.Refused, match="FULL_RESTORE_CLOSED"):
+        guard.begin(cluster.reader, cluster.inventory, 1, cluster.key)
