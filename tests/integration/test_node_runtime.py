@@ -202,8 +202,12 @@ def test_real_timeout_stops_before_resource_release(node_runtime):
     a = node_runtime
     a.workload.update(command=["/probe", "sleep"], timeoutSeconds=1)
     started = time.monotonic()
-    result = execute(prepare(a))
-    assert a.workload["timeoutSeconds"] <= time.monotonic() - started < 10
+    args = prepare(a)
+    executing = time.monotonic()
+    result = execute(args)
+    finished = time.monotonic()
+    assert finished - started < 10
+    assert finished - executing >= a.workload["timeoutSeconds"]
     receipt = result["receipt"]
     assert receipt["processStarted"] is True
     # The supervisor watchdog exits 124. Only a deadline-triggered Docker stop
