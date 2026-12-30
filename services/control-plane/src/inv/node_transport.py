@@ -183,13 +183,25 @@ class NodeTLSClient:
             expected_status=status,
             refusals=LONG_RUN_REFUSALS,
         )
-        if "items" in result and len(result["items"]) != len(request["items"]):
+        if result is not None and "items" in result and len(result["items"]) != len(request["items"]):
             raise DomainError("NODE-0035", "Node answered a different batch", 502)
         return result
 
     def capabilities(self, channel, nonce):
         return self._long(
             channel, "capabilities", {"nonce": nonce}, "NodeProbeInput", "NodeCapabilitiesV2"
+        )
+
+    def checkpoint_support(self, channel, image, *, timeout=3):
+        return self._long(
+            channel, "executions/checkpoint-support", {"imageDigest": image},
+            "NodeCheckpointSupportRequestV2", "NodeCheckpointSupportResultV2", timeout=timeout,
+        )
+
+    def long_checkpoint(self, channel, request):
+        return self._long(
+            channel, "executions/checkpoint", request,
+            "NodeCheckpointRequestV2", "NodeCheckpointResultV2", timeout=2,
         )
 
     def long_start(self, channel, request):
@@ -298,6 +310,8 @@ class NodeTLSClient:
                 raise DomainError(
                     "NODE-0050", "Node observation capacity reached", 503, retryable=True
                 )
+            if path == "/v2/executions/checkpoint" and response.status == 404:
+                return None
             if refusals and response.status in refusals:
                 raise DomainError(*refusals[response.status])
             if (
