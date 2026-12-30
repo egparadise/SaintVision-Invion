@@ -2477,6 +2477,8 @@ class DatasetCreateResponse(DatasetCreateRequest):
     dataset_id: str = Field(alias="datasetId")
     project_id: str = Field(alias="projectId")
 
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
 
 class DatasetRegisterRequest(Strict):
     version: str = Field(max_length=64, pattern=r"^[0-9]+[.][0-9]+[.][0-9]+(?:-[A-Za-z0-9.-]+)?$")
@@ -2484,6 +2486,8 @@ class DatasetRegisterRequest(Strict):
     size: StrictInt = Field(alias="byteSize", ge=0, le=9007199254740991)
     records: StrictInt = Field(alias="recordCount", ge=0, le=9007199254740991)
     uri: str = Field(min_length=1, max_length=2048)
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
 
 class DatasetRegisterResponse(DatasetRegisterRequest):
@@ -2495,7 +2499,7 @@ class DatasetRegisterResponse(DatasetRegisterRequest):
 
 
 class StoredCommitmentRequest(ModelReleaseRequest):
-    model_config = ConfigDict(extra="forbid", populate_by_name=False)
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
 
 class StoredCommitmentResponse(Strict):
@@ -2508,6 +2512,8 @@ class StoredCommitmentResponse(Strict):
     kind: Literal["stored-object-v1"] = Field(alias="evidenceKind")
     readiness: Literal[False] = Field(alias="provesNodeReadiness")
     executed: Literal[False] = Field(alias="executionVerified")
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
 
 class StoredReleaseResponse(ModelReleaseResponse):

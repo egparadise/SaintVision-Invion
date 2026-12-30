@@ -505,6 +505,8 @@ def alembic(env, *arguments):
     assert done.returncode == 0, "Alembic failed (credential-bearing diagnostics suppressed)"
 
 
+# The migration round trip needs a fresh database independent of retained evidence.
+@pytest.mark.parametrize("postgres", ["head"], indirect=True, scope="function")
 def test_downgrade_removes_access_keeps_observations_and_reupgrade_adopts_them(env):
     with bound_trace(TRACE):
         traced = env.runs.create(env.tenant, env.project)["runId"]
