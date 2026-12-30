@@ -361,6 +361,23 @@ def test_sync_refuses_a_reader_with_another_membership(archive, grant, undo):
     assert call(dsn, sync_reader_access, OPERATOR) == before
 
 
+@pytest.mark.parametrize("overlap", [True, False], ids=["with overlap", "without overlap"])
+def test_a_restored_installation_older_than_0075_is_refused_unchanged(archive, overlap):
+    target = fresh(A)
+    restore(target, archive)
+    run(target, "DROP TABLE inv.execution_sessions CASCADE")
+    run(target, "UPDATE alembic_version SET version_num='0074_device_withdrawal'")
+    if not overlap:
+        run(target, "DROP TABLE sv_transition.overlap_attempts CASCADE")
+    before = catalog(target), scoped(A)
+    for step in (tool.rebind, tool.list_new_table_rights,
+                 lambda c, operator: tool.rebind_filling_new_tables(c, operator, "0" * 64)):
+        with pytest.raises(ValueError, match="older than 0075"):
+            call(target, step, OPERATOR)
+        assert (catalog(target), scoped(A)) == before
+    run(A, f"DROP DATABASE {name_of(target)} WITH (FORCE)")
+
+
 # ---- the explicit choice for an existing archive -------------------------------------------------
 
 @pytest.fixture(scope="module")

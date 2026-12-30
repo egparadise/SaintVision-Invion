@@ -311,7 +311,8 @@ such a grant; a DBA has to find out why it exists.
 The installation needs migration 0075, because the idle proof of a post-overlap publication reads
 `inv.execution_sessions`. On an older schema it refuses and changes nothing; migrate first. An
 installation made on 0074 by an earlier release holds the earlier overlap functions. No command
-replaces them yet, so the profile check and a rebind refuse such a database.
+replaces them yet, so the profile check and a rebind refuse such a database. A rebind also refuses
+any restored schema older than 0075, before it changes an owner, a right or a role.
 
 ### Functions that keep a superuser owner
 

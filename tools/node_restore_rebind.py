@@ -462,6 +462,11 @@ def _rebind(conn, operator, *, confirmed=None, preview=False, created=None, kept
             == [(operator,)],
             "restored operator differs",
         )
+        # The same minimum as the installer, also for an installation without the overlap block.
+        require(
+            conn.execute("SELECT to_regclass('inv.execution_sessions') IS NOT NULL").fetchone()[0],
+            "restored application schema is older than 0075; this release cannot rebind it",
+        )
         profile = profile_audit.load_profile()
         require(profile["status"] == "pinned", "restore profile must be pinned")
         with conn.cursor(row_factory=dict_row) as cur:
