@@ -1,0 +1,27 @@
+import { ApiError } from './client';
+
+/** A resume of this attempt is already frozen, so its files can no longer be edited here. */
+export class ResumeAlreadyPreparedError extends Error {}
+
+const ALREADY_PREPARED = '이미 준비된 재개가 있어 이 차수의 파일을 새로 열 수 없습니다. 실행 화면의 재개 상태에서 승인과 실행을 이어서 진행하세요.';
+
+const BY_CODE: Record<string, string> = {
+  'IDEM-0001': ALREADY_PREPARED,
+  'GRAPH-0003': '실행이 지금 재개를 준비할 수 있는 상태가 아닙니다. 실행 상태를 다시 확인하세요.',
+  'GRAPH-0005': '이 실행은 더 재개할 수 없습니다. 허용된 재개 횟수를 다 썼거나 나눠서 도는 실행입니다.',
+  'LEASE-0003': '앞선 실행이 쓰던 기기 자원이 아직 풀리지 않았습니다. 잠시 뒤 다시 시도하세요.',
+  'RES-0004': '실행이나 체크포인트를 찾을 수 없습니다. 실행 번호를 확인하세요.',
+  'STORE-0005': '체크포인트 파일을 저장소에서 읽을 수 없습니다. 운영자에게 알려 주세요.',
+  'STORE-0022': '지금 쓸 수 있는 체크아웃이나 재개 기록이 없습니다. 번호를 확인하거나 새 체크아웃을 만드세요.',
+};
+
+/** What the server refused, in words the person can act on. The code stays visible for support. */
+export function workspaceProblem(error: unknown, otherwise: string): string {
+  if (error instanceof ResumeAlreadyPreparedError) return ALREADY_PREPARED;
+  if (!(error instanceof ApiError)) return otherwise;
+  const { status, code } = error.problem;
+  const text = status === 401 ? '로그인이 만료되었습니다. 다시 로그인하세요.'
+    : status === 403 ? '이 프로젝트의 작업을 볼 권한이나 바꿀 권한이 없습니다.'
+      : (code && BY_CODE[code]) || otherwise;
+  return `${text} (${code || `HTTP ${status}`})`;
+}

@@ -1304,10 +1304,10 @@ describe('화면 결함 5대 부류 치유 트랙 2차 (Priority 4: 관리자 �
   });
 
   // =========================================================================
-  // Priority 6: MonacoWorkspaceEditor 인메모리 샌드박스 고지
+  // Priority 6: MonacoWorkspaceEditor 체크아웃 미연결 고지
   // =========================================================================
-  describe('Priority 6: MonacoWorkspaceEditor 인메모리 샌드박스 고지', () => {
-    it('상단에 editor-unexposed-notice(role=status)를 렌더링하고 저장 버튼에 로컬 샌드박스 명칭을 적용한다', () => {
+  describe('Priority 6: MonacoWorkspaceEditor 체크아웃 미연결 고지', () => {
+    it('상단에 editor-unexposed-notice(role=status)를 렌더링하고 서버 체크아웃 없이는 저장할 수 없다', () => {
       act(() => {
         root.render(<MonacoWorkspaceEditor workspaceId="wsp_test_01" projectId="prj_alpha" />);
       });
@@ -1315,13 +1315,12 @@ describe('화면 결함 5대 부류 치유 트랙 2차 (Priority 4: 관리자 �
       const notice = container.querySelector('[data-testid="editor-unexposed-notice"]');
       expect(notice).not.toBeNull();
       expect(notice?.getAttribute('role')).toBe('status');
-      expect(notice?.textContent).toContain('인메모리 워크스페이스 에디터 (체크아웃 컨텍스트 미연결)');
-      expect(notice?.textContent).toContain('WorkspaceEditView 계약');
+      expect(notice?.textContent).toContain('체크아웃이 연결되지 않았습니다');
 
       const saveBtn = container.querySelector('[data-testid="editor-save-btn"]');
       expect(saveBtn).not.toBeNull();
-      expect(saveBtn?.textContent).toContain('Save File (Local Sandbox)');
-      expect(saveBtn?.getAttribute('title')).toContain('체크아웃 컨텍스트 미연결');
+      expect(saveBtn?.textContent).toContain('Save File (Kernel)');
+      expect((saveBtn as HTMLButtonElement).disabled).toBe(true);
     });
   });
 });

@@ -14,7 +14,7 @@ import * as runApprovalObsModule from '../src/shared/api/runApprovalObservation'
 import * as nodeCertObsModule from '../src/shared/api/nodeCertificateObservation';
 import * as fabricApi from '../src/features/desktop/fabricControlApi';
 import * as storageObsApi from '../src/shared/api/storageObservation';
-import type { DesktopNotification, DesktopWindow } from '../src/contracts/virtualFabric';
+import type { DesktopWindow } from '../src/contracts/virtualFabric';
 import type { NodeItem, RunItem, ApprovalItem, WorkspaceItem } from '../src/contracts/types';
 
 const MOCK_NODES: NodeItem[] = [
@@ -71,25 +71,6 @@ const MOCK_WORKSPACES: WorkspaceItem[] = [
   } as WorkspaceItem,
 ];
 
-const MOCK_NOTIFICATIONS: DesktopNotification[] = [
-  {
-    id: 'notif-1',
-    title: 'Fabric Info',
-    message: 'Mock API contract bound.',
-    level: 'info',
-    timestamp: '2026-12-01T05:00:00Z',
-    read: false,
-  },
-  {
-    id: 'notif-2',
-    title: 'Warning Event',
-    message: 'Observation-only node excluded from scheduling.',
-    level: 'warning',
-    timestamp: '2026-12-01T05:01:00Z',
-    read: true,
-  },
-];
-
 function setViewportSize(width: number, height: number) {
   Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: width });
   Object.defineProperty(window, 'innerHeight', { writable: true, configurable: true, value: height });
@@ -133,7 +114,6 @@ describe('VF-GM-01: Web Desktop Shell Responsive Layout & Accessibility Suite', 
     onSwitchToPortalView: vi.fn(),
     currentTheme: 'dark' as const,
     onToggleTheme: vi.fn(),
-    notifications: MOCK_NOTIFICATIONS,
     trust: null,
   });
 
@@ -344,7 +324,7 @@ describe('VF-GM-01: Web Desktop Shell Responsive Layout & Accessibility Suite', 
     expect(container.querySelector('[data-testid="desktop-dock-running-approvals"]')).toBeNull();
   });
 
-  it('renders cleanly in light theme, handles empty mock node state, and displays unread notification indicator', async () => {
+  it('renders cleanly in light theme, handles empty mock node state', async () => {
     const props = { ...baseProps(), currentTheme: 'light' as const, nodes: [] };
     await act(async () => {
       root.render(<DesktopShell {...props} />);
@@ -352,16 +332,6 @@ describe('VF-GM-01: Web Desktop Shell Responsive Layout & Accessibility Suite', 
 
     const themeBtn = container.querySelector('button[aria-label="테마 전환"]') as HTMLButtonElement;
     expect(themeBtn.getAttribute('aria-pressed')).toBe('false');
-    expect(container.querySelector('[data-testid="desktop-unread-notif-dot"]')).not.toBeNull();
-
-    const notifBtn = container.querySelector('button[aria-label="알림 센터"]') as HTMLButtonElement;
-    await act(async () => {
-      notifBtn.click();
-      vi.advanceTimersByTime(50);
-    });
-    const notifDrawer = container.querySelector('#desktop-notification-drawer') as HTMLElement;
-    expect(notifDrawer.style.maxWidth).toBe('calc(100vw - 32px)');
-    expect(container.querySelectorAll('[data-testid="desktop-notification-item"]').length).toBe(2);
   });
 
   it('Product entry point (App): moves focus predictably on Classic Portal <-> Web Desktop switches in both directions (never drops to BODY)', async () => {

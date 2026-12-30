@@ -3,7 +3,7 @@ name: Test collection
 # longer imports is found in minutes and not by the suite that alone runs it.
 on:
   push:
-    branches: [agent/claude/final-release, trial/test-collection]
+    branches: [agent/claude/final-release]
   workflow_dispatch:
 permissions:
   contents: read

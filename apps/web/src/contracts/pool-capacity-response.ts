@@ -16,6 +16,7 @@ export type Unmeasurednodes = string[];
 
 export interface PoolCapacityResponse {
   activeMemberCount: Activemembercount;
+  excludedNodes?: Excludednodes;
   largestSingleNode: PoolResourceAmounts;
   memberCount: Membercount;
   name: Name;
@@ -26,6 +27,9 @@ export interface PoolCapacityResponse {
   totalOffered: PoolResourceAmounts;
   units: Units;
   unmeasuredNodes: Unmeasurednodes;
+}
+export interface Excludednodes {
+  [k: string]: string;
 }
 export interface PoolResourceAmounts {
   cpuMillicores: Cpumillicores;

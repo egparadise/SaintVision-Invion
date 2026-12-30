@@ -2,7 +2,7 @@ name: Lane-only tests
 # These four files have names that no suite collects, and no other lane ran them.
 on:
   push:
-    branches: [agent/claude/final-release, trial/lane-only-tests]
+    branches: [agent/claude/final-release]
   workflow_dispatch:
 permissions:
   contents: read

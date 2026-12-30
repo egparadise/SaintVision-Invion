@@ -9,6 +9,7 @@ import * as path from 'path';
 import { App } from '@/app/App';
 import { NodeList } from '@/features/nodes/NodeList';
 import { DeveloperStudio } from '@/features/studio/DeveloperStudio';
+import * as resumeModule from '../src/shared/api/workspaceResume';
 import * as clientModule from '@/shared/api/client';
 import * as sessionModule from '@/features/auth/session';
 import * as kernelMutationsModule from '@/shared/api/kernelMutations';
@@ -244,16 +245,22 @@ describe('브라우저 alert() 18개소 전소 및 3분류(오류·성공·미�
       id: 'run_rec_02',
       projectId: 'prj_live',
       state: 'recovering',
+      version: 4,
+      attempt: 1,
       objective: 'Recover task',
       createdAt: '2026-09-22T00:00:00Z',
     };
 
     vi.spyOn(clientModule, 'apiClient').mockImplementation(async (path: string) => {
-      if (path.includes('/resume/prepare')) {
-        return { status: 'prepared' };
-      }
-      return {};
+      throw new Error(`unexpected ${path}`);
     });
+    vi.spyOn(resumeModule, 'createWorkspaceResumeOperation').mockResolvedValue({
+      projectId: 'prj_live', runId: 'run_rec_02', runVersion: 4, sourceAttempt: 1, resumeId: 'resume-1',
+    } as never);
+    vi.spyOn(resumeModule, 'submitWorkspaceResume').mockResolvedValue({
+      run: { runId: 'run_rec_02', projectId: 'prj_live', state: 'awaiting_approval', version: 5, attempt: 2 },
+      approval: { approvalId: 'apr_resume_1' }, resumeId: 'resume-1',
+    } as never);
 
     await act(async () => {
       root.render(
@@ -284,7 +291,7 @@ describe('브라우저 alert() 18개소 전소 및 3분류(오류·성공·미�
     const notice = container.querySelector('[data-testid="studio-action-notice"]');
     expect(notice).not.toBeNull();
     expect(notice?.getAttribute('role')).toBe('status');
-    expect(notice?.textContent).toContain('ADR-044 Frozen Input Hash 고정 및 복구 단계가 준비되었습니다');
+    expect(notice?.textContent).toContain('두 사람의 승인 후 재개 상태에서 실행하세요');
   });
 
   it('App: 로그인 세션 주입 후 전역 승인 반려 실패 시 alert() 대신 role="alert" 인라인 배너가 표출된다', async () => {

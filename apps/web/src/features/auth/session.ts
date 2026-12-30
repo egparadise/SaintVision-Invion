@@ -1,5 +1,6 @@
 import { generateCodeVerifier, generateCodeChallenge, generateState, generateNonce } from './pkce';
 import { clearAuthToken, setAuthToken } from '@/shared/api/client';
+import { forgetAllStartIds } from '@/shared/api/startRequestIds';
 import type { FreshAuthenticationStepUpRequest } from '@/contracts/fresh-authentication-step-up-request';
 
 export interface SessionUser {
@@ -476,6 +477,7 @@ export function performLogout(options?: { redirectIdp?: boolean; postLogoutRedir
   clearSessionExpiration();
   clearAuthToken();
   sessionStorage.removeItem(STORAGE_KEY);
+  forgetAllStartIds();
   if (options?.redirectIdp) {
     const logoutUrl = buildLogoutUrl(options.postLogoutRedirectUri);
     if (logoutUrl && typeof window !== 'undefined' && window.location) {

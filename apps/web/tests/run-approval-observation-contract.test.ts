@@ -44,6 +44,23 @@ describe('run and approval observation response contract fixtures', () => {
     expect(api).toHaveBeenCalledWith(`/v1/projects/${projectId}/runs`);
   });
 
+  it.each([
+    ['approvals', 'approval-page-response.json', 'approvalId', fetchObservedApprovals],
+    ['runs', 'control-run-page-response.json', 'runId', fetchObservedRuns],
+  ] as const)('reads every %s page, because the newest entries are on the last one', async (path, file, id, read) => {
+    const first = readFixture(file);
+    const last = readFixture(file);
+    last.items[0][id] = last.items[0][id].slice(0, -1) + 'Z';
+    api.mockResolvedValueOnce({ ...first, nextCursor: first.items[0][id] }).mockResolvedValueOnce(last);
+    const projectId = first.items[0].projectId;
+    expect((await read(projectId)).map((item) => item.id)).toEqual([first.items[0][id], last.items[0][id]]);
+    expect(api.mock.calls[1][0]).toBe(`/v1/projects/${projectId}/${path}?limit=200&after=${first.items[0][id]}`);
+
+    api.mockReset();
+    api.mockResolvedValue({ ...first, nextCursor: first.items[0][id] });
+    await expect(read(projectId)).rejects.toThrow('응답 형식 불일치');
+  });
+
   it('maps the shared approval fixture and uses the project-scoped route', async () => {
     const fixture = readFixture('approval-page-response.json');
     api.mockResolvedValue(fixture);

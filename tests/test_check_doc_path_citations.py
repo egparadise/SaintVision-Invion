@@ -296,3 +296,19 @@ def test_cli_ratchet_requires_a_base_ref(capsys):
     with pytest.raises(SystemExit) as exc:
         tool.main(["--ratchet"])
     assert exc.value.code == 2
+
+
+def test_installed_dependencies_do_not_change_repository_citations(tmp_path):
+    import subprocess
+
+    root, vault = _repo(tmp_path)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "add", "src/pkg/mod.py"], cwd=root, check=True)
+    _doc(vault, "a.md", "`apps/web/node_modules` `apps/web/node_modules/vite/bin/vite.js` `src/pkg/`")
+    before = tool.broken_citations(root, vault)
+    installed = root / "apps/web/node_modules/vite/bin/vite.js"
+    installed.parent.mkdir(parents=True)
+    installed.write_text("installed", encoding="utf-8")
+    assert set(before) == set(tool.broken_citations(root, vault)) == {
+        "a.md || apps/web/node_modules", "a.md || apps/web/node_modules/vite/bin/vite.js"
+    }

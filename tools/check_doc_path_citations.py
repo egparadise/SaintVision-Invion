@@ -57,6 +57,7 @@ Exit codes: 0 pass; 1 ratchet failure; 2 usage.
 from __future__ import annotations
 
 import argparse
+import subprocess
 import re
 import sys
 from pathlib import Path
@@ -168,15 +169,31 @@ def check_citation(root: Path, path: str, start: int | None, end: int | None) ->
     return None
 
 
+def tracked_paths(root: Path) -> set[str] | None:
+    """Include tracked files and their directories, independent of build outputs."""
+    if not (root / ".git").exists():
+        return None  # Unpacked source trees have no index.
+    listed = subprocess.check_output(["git", "ls-files", "--cached", "-z"], cwd=root)
+    paths = set()
+    for name in listed.decode("utf-8", "surrogateescape").split("\0"):
+        while name and name not in paths:
+            paths.add(name)
+            name = name.rpartition("/")[0]
+    return paths
+
+
 def broken_citations(root: Path = ROOT, vault: Path | None = None) -> dict[str, str]:
     """Map ``'<doc> || <citation>'`` -> reason for every broken citation in the vault."""
     vault = vault or (root / "docs" / "vault")
+    tracked = tracked_paths(root)
     broken: dict[str, str] = {}
     for doc in sorted(vault.rglob("*.md")):
         text = doc.read_text(encoding="utf-8-sig")
         rel = doc.relative_to(vault).as_posix()
         for path, start, end, raw in citations_in(text):
             reason = check_citation(root, path, start, end)
+            if not reason and tracked is not None and path.rstrip("/") not in tracked:
+                reason = "path is not tracked"
             if reason:
                 broken[f"{rel} || {raw}"] = reason
     return broken
@@ -196,7 +213,6 @@ def baseline_at_ref(ref: str, root: Path = ROOT, rel: str = "tools/baselines/doc
     make every current entry look like an addition, and a silently accepted
     ref typo would make the floor check pass without a floor.
     """
-    import subprocess
 
     check = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
                            cwd=root, capture_output=True, text=True)

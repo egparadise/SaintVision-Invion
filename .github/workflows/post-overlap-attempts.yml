@@ -1,7 +1,8 @@
 name: Post-overlap device recovery ledger
 on:
   push:
-    branches: [agent/claude/final-release, agent/claude/definer-search-path, agent/codex/overlap-idle-0078, agent/codex/node-overlap-0074, agent/codex/node-survivor-permit, agent/claude/final-candidate-dec31]
+    branches: [agent/claude/final-release]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

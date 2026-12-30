@@ -5,9 +5,9 @@
  */
 
 const SENSITIVE_PATTERNS = [
-  /\bauthorization\s*:\s*token\s+[A-Za-z0-9._~+\/=-]+/gi,
-  /\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9._~+\/=-]{16,}/gi,
-  /Bearer\s+[A-Za-z0-9._~+\/=-]+/gi,
+  /\bauthorization\s*:\s*token\s+[A-Za-z0-9._~+/=-]+/gi,
+  /\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9._~+/=-]{16,}/gi,
+  /Bearer\s+[A-Za-z0-9._~+/=-]+/gi,
   /(?:password|secret|token|apiKey|api_key|access_key)[\s:=]+["']?([^\s"']+)["']?/gi,
   /X-Amz-Signature=[0-9a-fA-F]+/gi,
   /ey[A-Za-z0-9-_=]+\.ey[A-Za-z0-9-_=]+\.[A-Za-z0-9-_.+/=]+/g, // JWT

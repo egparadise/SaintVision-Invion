@@ -131,11 +131,29 @@ describe('산출물 바이트 다운로드 X-Content-SHA256 무결성 검증 및
 
       window.URL.createObjectURL = vi.fn(() => 'blob:mock-url');
       window.URL.revokeObjectURL = vi.fn();
+      const checkoutId = '123e4567-e89b-42d3-a456-426614174001';
 
       vi.spyOn(client, 'apiClient').mockImplementation(async (endpoint: string) => {
+        if (endpoint.endsWith('/start')) return {
+          startId: 'start-existing', frozenFiles: [],
+          workload: { workspaceId: 'wsp_actual', workspaceResume: { checkoutId } },
+          run: sampleRun,
+          approval: { approvalId: 'apr_existing', status: 'consumed', actionDigest: 'b'.repeat(64) },
+        } as any;
+        if (endpoint.endsWith(`/checkouts/${checkoutId}/files`)) return {
+          checkoutId, revision: 1, sha256: 'c'.repeat(64),
+          snapshot: {
+            format: 'workspace-snapshot:1', workspaceId: 'wsp_actual',
+            files: [{
+              path: 'actual.py', executable: false, sha256: 'd'.repeat(64),
+              sizeBytes: sampleContent.length, dataBase64: Buffer.from(sampleContent).toString('base64'),
+            }],
+          },
+        } as any;
         if (endpoint.endsWith('/result')) {
           return sampleResult as any;
         }
+        if (endpoint.endsWith('/artifacts')) return { ...runArtifactListFixture, count: 1, artifacts: runArtifactListFixture.artifacts.slice(0, 1) } as any;
         if (endpoint.includes('/workspaces')) {
           return { projectId: sampleProject.id, workspaces: [] } as any;
         }

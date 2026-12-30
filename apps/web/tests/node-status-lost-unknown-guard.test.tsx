@@ -176,7 +176,8 @@ describe('Node Status: Lost & Unknown Guard (조용한 합류 둔갑 차단)', (
 
       const notice = container.querySelector('[data-testid="node-active-status-notice-nod_active_01"]');
       expect(notice).not.toBeNull();
-      expect(notice?.textContent).toContain('계약 상태: active (정상 가동 노드 · liveness 및 헬스 초록 표기 정책은 사용자 결정 대기 중)');
+      expect(notice?.textContent).toContain('계약 상태: active (liveness 및 헬스 미확인)');
+      expect(notice?.textContent).not.toContain('정상 가동');
     });
 
     it('unknown 노드를 렌더링할 때 합류 중으로 위장하지 않고 [UNKNOWN (미확인)]과 조용한 합류 둔갑 차단 고지를 표출한다', async () => {

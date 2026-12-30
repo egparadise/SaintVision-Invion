@@ -510,6 +510,13 @@ jobs:
               'run only through tools/placement_benchmark.py': 1,
               # 실행 증거는 portal-login-harness job
               'Intranet CA NSS DB live browser test requires Linux, certutil (libnss3-tools), and Playwright': 1,
+              # Real browser journeys: product-browser.yml requires each of these to run and pass.
+              'Explicit browser acceptance lane required': 6,  # admin containment 3, long runs 3
+              'Explicit browser test opt-in required': 14,  # screens over the real server 7, start button 7
+              'Browser lane with a disposable object store required': 4,
+              'dedicated production Chromium lane': 1,
+              # Live renewal on a disposable host runs in long-run-node.yml.
+              'disposable Linux runner only': 13,
           })
           actual_skips = Counter(
               (skipped.get('message') or '').strip()

@@ -3,58 +3,11 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   AppId,
   DesktopWindow as IDesktopWindow,
-  DesktopNotification,
 } from '@/contracts/virtualFabric';
 
-export type NotificationLevelKey = DesktopNotification['level'];
-
-export interface NotificationLevelStyle {
-  color: string;
-  bg: string;
-  border: string;
-  label: string;
-}
-
-export const NOTIFICATION_LEVEL_CONFIG = {
-  info: {
-    color: 'var(--color-brand-hover)',
-    bg: 'var(--color-bg-subtle)',
-    border: 'var(--color-brand-hover)',
-    label: 'INFO',
-  },
-  success: {
-    color: 'var(--color-status-online)',
-    bg: 'var(--color-bg-subtle)',
-    border: 'var(--color-status-online)',
-    label: 'SUCCESS',
-  },
-  warning: {
-    color: 'var(--color-status-degraded)',
-    bg: 'var(--color-bg-subtle)',
-    border: 'var(--color-status-degraded)',
-    label: 'WARNING',
-  },
-  error: {
-    color: 'var(--color-status-offline)',
-    bg: 'var(--color-bg-subtle)',
-    border: 'var(--color-status-offline)',
-    label: 'ERROR',
-  },
-} as const satisfies Record<NotificationLevelKey, NotificationLevelStyle>;
-
-export function getNotificationLevelConfig(level?: string | null): NotificationLevelStyle {
-  if (level && Object.hasOwn(NOTIFICATION_LEVEL_CONFIG, level)) {
-    return NOTIFICATION_LEVEL_CONFIG[level as NotificationLevelKey];
-  }
-  return {
-    color: 'var(--color-status-unknown)',
-    bg: 'var(--color-bg-subtle)',
-    border: 'var(--color-status-unknown)',
-    label: level ? `UNKNOWN (${level})` : 'UNKNOWN',
-  };
-}
 import { NodeItem, RunItem, ApprovalItem, WorkspaceItem, ClusterTrustSummary } from '@/contracts/types';
 import { DesktopWindowComponent } from './DesktopWindow';
+import { countConnectedNodes, HEARTBEAT_FRESH_SECONDS } from '@/shared/api/nodeObservation';
 import { ResourceExplorer } from './ResourceExplorer';
 import { InvFileExplorer } from './InvFileExplorer';
 import { ModelStudioView } from './ModelStudioView';
@@ -82,7 +35,6 @@ export interface DesktopShellProps {
   onSwitchToPortalView: () => void;
   currentTheme: 'light' | 'dark';
   onToggleTheme: () => void;
-  notifications?: DesktopNotification[];
   trust?: ClusterTrustSummary | null;
 }
 
@@ -214,7 +166,6 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
   onSwitchToPortalView,
   currentTheme,
   onToggleTheme,
-  notifications: initialNotifications,
   trust = null,
 }) => {
   const [windows, setWindows] = useState<IDesktopWindow[]>(() => {
@@ -236,21 +187,14 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
     height: typeof window === 'undefined' ? 800 : window.innerHeight,
   }));
   const [currentTime, setCurrentTime] = useState<string>('');
-  const [notifications] = useState<DesktopNotification[]>(initialNotifications || []);
 
-  // Overlays mutual exclusion: only one of 'none', 'start', 'notifications' can be active at a time (F2)
-  type ActiveOverlay = 'none' | 'start' | 'notifications';
+  type ActiveOverlay = 'none' | 'start';
   const [activeOverlay, setActiveOverlay] = useState<ActiveOverlay>('none');
   const isStartMenuOpen = activeOverlay === 'start';
-  const isNotifOpen = activeOverlay === 'notifications';
-
-
 
   // A11y trigger & container refs for focus trapping and trigger focus return (DEF-S11-03, DEF-S11-04, ACC-03, ACC-04)
   const startMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const startMenuContainerRef = useRef<HTMLDivElement>(null);
-  const notifTriggerRef = useRef<HTMLButtonElement>(null);
-  const notifContainerRef = useRef<HTMLDivElement>(null);
 
   // Track reason for dismissing an overlay (DEF-S11-03, ACC-04, Claude D2)
   const dismissReasonRef = useRef<'escape' | 'dismiss' | 'open_app' | null>(null);
@@ -258,8 +202,6 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
   // Restore focus to trigger button post-dismissal:
   // When closing an overlay to 'none', restore focus to the trigger button of the dismissed overlay
   // ONLY if dismissed via Escape, close button, or canvas click (NOT when an app was opened, Claude D2).
-  // When switching directly between overlays ('start' <-> 'notifications'), do NOT restore focus to previous trigger,
-  // allowing the newly active overlay's auto-focus to take effect cleanly (F2).
   const prevActiveOverlayRef = useRef<ActiveOverlay>('none');
   useEffect(() => {
     const prev = prevActiveOverlayRef.current;
@@ -271,8 +213,6 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
         dismissReasonRef.current = null;
         if (prev === 'start') {
           startMenuTriggerRef.current?.focus();
-        } else if (prev === 'notifications') {
-          notifTriggerRef.current?.focus();
         }
       }
     }
@@ -292,19 +232,10 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
     }
   }, [activeWindowId, windows]);
 
-  // Auto-focus first interactive element when Start Menu or Notification drawer opens
+  // Auto-focus first interactive element when the Start Menu opens
   useEffect(() => {
     if (activeOverlay === 'start') {
       const firstBtn = startMenuContainerRef.current?.querySelector<HTMLElement>(
-        'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
-      );
-      firstBtn?.focus();
-    }
-  }, [activeOverlay]);
-
-  useEffect(() => {
-    if (activeOverlay === 'notifications') {
-      const firstBtn = notifContainerRef.current?.querySelector<HTMLElement>(
         'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
       );
       firstBtn?.focus();
@@ -355,7 +286,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
   // Global Keyboard Shortcuts (Alt+Tab window cycling, Escape to close overlays with focus return, Win/Meta to toggle Start menu)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Escape: Close Start Menu or Notifications first (overlays) and restore focus to trigger button
+      // Escape: Close the Start Menu first and restore focus to trigger button
       if (e.key === 'Escape') {
         if (activeOverlay === 'start') {
           e.preventDefault();
@@ -363,14 +294,6 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
           dismissReasonRef.current = 'escape';
           setActiveOverlay('none');
           startMenuTriggerRef.current?.focus();
-          return;
-        }
-        if (activeOverlay === 'notifications') {
-          e.preventDefault();
-          e.stopPropagation();
-          dismissReasonRef.current = 'escape';
-          setActiveOverlay('none');
-          notifTriggerRef.current?.focus();
           return;
         }
       }
@@ -404,32 +327,6 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
       // Tab trapping for Start Menu (WCAG 2.4.3 Focus Trap)
       if (activeOverlay === 'start' && e.key === 'Tab') {
         const container = startMenuContainerRef.current;
-        if (container) {
-          const focusable = container.querySelectorAll<HTMLElement>(
-            'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
-          );
-          if (focusable.length > 0) {
-            const first = focusable[0];
-            const last = focusable[focusable.length - 1];
-            if (e.shiftKey) {
-              if (document.activeElement === first || !container.contains(document.activeElement)) {
-                e.preventDefault();
-                last.focus();
-              }
-            } else {
-              if (document.activeElement === last || !container.contains(document.activeElement)) {
-                e.preventDefault();
-                first.focus();
-              }
-            }
-          }
-        }
-        return;
-      }
-
-      // Tab trapping for Notification Center Drawer (WCAG 2.4.3 Focus Trap)
-      if (activeOverlay === 'notifications' && e.key === 'Tab') {
-        const container = notifContainerRef.current;
         if (container) {
           const focusable = container.querySelectorAll<HTMLElement>(
             'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
@@ -528,6 +425,8 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
   };
 
   const activeWindow = windows.find((w) => w.id === activeWindowId && w.isOpen && !w.isMinimized);
+  // The clock re-renders this every second, so an unanswered read stops being shown as current.
+  const connection = countConnectedNodes(nodes, { failed: nodesState === 'error', at: lastNodesFetchedAt });
   const focusedShortcutZIndex = Math.min(9990, Math.max(...windows.map((w) => w.zIndex), 10) + 10);
 
   return (
@@ -607,22 +506,22 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
           )}
         </div>
 
-        {/* Right: Fabric Status / View Toggle / Notifications / Clock */}
+        {/* Right: Fabric Status / View Toggle / Clock */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
           <span
+            data-testid="desktop-node-connection"
+            title={`최근 ${HEARTBEAT_FRESH_SECONDS}초 안에 인증된 상태 보고를 보낸 기기 수 / 이 프로젝트의 기기 수`}
             style={{
               fontSize: '0.6875rem',
               fontWeight: 600,
-              color: 'var(--color-status-online)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '4px',
+              color: connection?.connected ? 'var(--color-status-online)' : 'var(--color-text-secondary)',
+              whiteSpace: 'nowrap',
             }}
           >
-            ● 5 Nodes (4 Schedulable)
+            {connection
+              ? `기기 ${connection.total}대 중 ${connection.connected}대 연결됨`
+              : !lastNodesFetchedAt && nodesState !== 'error' ? '기기 연결 확인 중' : '기기 연결을 확인할 수 없음'}
           </span>
-
-          <span style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)' }}>RTT: 8ms</span>
 
           {/* Switch to Classic Portal Button */}
           <button
@@ -660,44 +559,6 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
             title="테마 전환"
           >
             {currentTheme === 'dark' ? '🌙' : '☀️'}
-          </button>
-
-          {/* Notifications */}
-          <button
-            ref={notifTriggerRef}
-            type="button"
-            id="desktop-notification-trigger"
-            onClick={() => setActiveOverlay((prev) => (prev === 'notifications' ? 'none' : 'notifications'))}
-            aria-expanded={isNotifOpen}
-            aria-haspopup="dialog"
-            aria-controls="desktop-notification-drawer"
-            aria-label="알림 센터"
-            style={{
-              background: 'none',
-              border: 'none',
-              cursor: 'pointer',
-              fontSize: '0.875rem',
-              position: 'relative',
-              padding: '2px',
-              color: 'var(--color-text-secondary)',
-            }}
-            title="알림 센터"
-          >
-            🔔
-            {notifications.some((n) => !n.read) && (
-              <span
-                data-testid="desktop-unread-notif-dot"
-                style={{
-                  position: 'absolute',
-                  top: '-2px',
-                  right: '-4px',
-                  width: '6px',
-                  height: '6px',
-                  borderRadius: '50%',
-                  backgroundColor: 'var(--color-status-offline)',
-                }}
-              />
-            )}
           </button>
 
           {/* Clock */}
@@ -792,90 +653,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
         </div>
       )}
 
-      {/* 3. Notification Center Drawer */}
-      {isNotifOpen && (
-        <div
-          ref={notifContainerRef}
-          id="desktop-notification-drawer"
-          role="dialog"
-          aria-modal="true"
-          aria-label="알림 센터"
-          aria-labelledby="desktop-notification-trigger"
-          tabIndex={-1}
-          style={{
-            position: 'absolute',
-            top: '40px',
-            right: '16px',
-            width: '320px',
-            maxWidth: 'calc(100vw - 32px)',
-            maxHeight: 'calc(100vh - 120px)',
-            overflowY: 'auto',
-            backgroundColor: 'var(--color-bg-surface)',
-            backdropFilter: 'blur(20px)',
-            border: '1px solid var(--color-border-subtle)',
-            borderRadius: '12px',
-            boxShadow: 'var(--shadow-lg)',
-            padding: '16px',
-            zIndex: 10000,
-            color: 'var(--color-text-primary)',
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-            <span style={{ fontWeight: 700, fontSize: '0.875rem' }}>알림 센터</span>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveOverlay('none');
-                notifTriggerRef.current?.focus();
-              }}
-              aria-label="알림 센터 닫기"
-              style={{ background: 'none', border: 'none', color: 'var(--color-text-muted)', cursor: 'pointer' }}
-            >
-              ×
-            </button>
-          </div>
-          {notifications.map((n) => {
-            const notifCfg = getNotificationLevelConfig(n.level);
-            return (
-              <div
-                key={n.id}
-                data-testid="desktop-notification-item"
-                style={{
-                  padding: '10px',
-                  borderRadius: '8px',
-                  backgroundColor: 'var(--color-bg-subtle)',
-                  border: '1px solid var(--color-border-subtle)',
-                  marginBottom: '8px',
-                  fontSize: '0.75rem',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '4px' }}>
-                  <span style={{ fontWeight: 600, color: 'var(--color-text-primary)' }}>
-                    {n.title}
-                  </span>
-                  <span
-                    data-testid="desktop-notification-badge"
-                    style={{
-                      padding: '1px 6px',
-                      borderRadius: '4px',
-                      fontSize: '10px',
-                      fontWeight: 700,
-                      backgroundColor: notifCfg.bg,
-                      color: notifCfg.color,
-                      border: `1px solid ${notifCfg.border}`,
-                    }}
-                  >
-                    {notifCfg.label}
-                  </span>
-                </div>
-                <div style={{ color: 'var(--color-text-secondary)', marginTop: '2px' }}>{n.message}</div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {/* 4. Desktop Surface Canvas with Shortcuts Grid */}
+      {/* 3. Desktop Surface Canvas with Shortcuts Grid */}
       <main
         style={{
           flex: 1,
@@ -887,9 +665,6 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
           if (activeOverlay === 'start') {
             setActiveOverlay('none');
             startMenuTriggerRef.current?.focus();
-          } else if (activeOverlay === 'notifications') {
-            setActiveOverlay('none');
-            notifTriggerRef.current?.focus();
           }
         }}
       >
@@ -980,7 +755,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
               key={win.id}
               window={fittedWindow}
               isActive={activeWindowId === win.id}
-              isOverlayOpen={isStartMenuOpen || isNotifOpen}
+              isOverlayOpen={isStartMenuOpen}
               onFocus={() => focusWindow(win.id)}
               onClose={() => closeWindow(win.id)}
               onMinimize={() => minimizeWindow(win.id)}
@@ -1006,7 +781,6 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
                   projectId={projectId}
                   runId={runs[0]?.id}
                   checkoutId={checkoutId}
-                  clusterNodes={nodes}
                 />
               )}
 
@@ -1033,7 +807,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
                     defaultNodeId={nodes.find((n) => !n.observationOnly && n.schedulable !== false)?.id}
                     defaultWorkspaceId={workspaces.find((w) => w.status === 'ready')?.id || ''}
                     projectId={projectId}
-                    commandId={runs.find((r) => r.state === 'scheduled' || r.state === 'verifying')?.id || runs[0]?.id || null}
+                    runs={runs}
                   />
                 </div>
               )}
@@ -1042,7 +816,9 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
                 <div style={{ padding: 16, height: '100%', overflow: 'auto' }}>
                   <AdminSecurityConsole
                     nodes={nodes}
+                    nodesCurrent={connection !== null}
                     onRefreshNodes={onRefreshNodes}
+                    currentUser={{ id: currentReviewerId, name: currentReviewerId, role: '', tenantId }}
                   />
                 </div>
               )}

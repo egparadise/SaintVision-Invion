@@ -7,109 +7,6 @@ import * as wsEditApi from '../src/shared/api/workspaceEditObservation';
 import { InvFileItem, InvReplicaLocation } from '../src/contracts/virtualFabric';
 import { NodeItem } from '../src/contracts/types';
 
-const clusterNodesFixture: NodeItem[] = [
-  {
-    id: 'nod_01JABCDEF01',
-    hostname: 'Node-01-WinMain',
-    status: 'online',
-    os: 'windows',
-    cpuCores: 16,
-    cpuUsagePercent: 25,
-    memoryTotalBytes: 64 * 1024 ** 3,
-    memoryUsedBytes: 28 * 1024 ** 3,
-    allocatableCores: 12,
-    allocatableMemoryBytes: 36 * 1024 ** 3,
-    schedulable: true,
-    observationOnly: false,
-    gpuName: 'NVIDIA RTX 4090',
-    gpuCount: 1,
-    gpuVramTotalBytes: 24 * 1024 ** 3,
-    gpuVramUsedBytes: 8 * 1024 ** 3,
-    storageTotalBytes: 2048 * 1024 ** 3,
-    storageUsedBytes: 850 * 1024 ** 3,
-    heartbeatAt: new Date().toISOString(),
-  },
-  {
-    id: 'nod_01JABCDEF02',
-    hostname: 'Node-02-WinWork',
-    status: 'online',
-    os: 'windows',
-    cpuCores: 8,
-    cpuUsagePercent: 50,
-    memoryTotalBytes: 32 * 1024 ** 3,
-    memoryUsedBytes: 16 * 1024 ** 3,
-    allocatableCores: 4,
-    allocatableMemoryBytes: 12 * 1024 ** 3,
-    schedulable: true,
-    observationOnly: false,
-    gpuName: 'NVIDIA RTX 3080',
-    gpuCount: 1,
-    gpuVramTotalBytes: 10 * 1024 ** 3,
-    gpuVramUsedBytes: 6 * 1024 ** 3,
-    storageTotalBytes: 1024 * 1024 ** 3,
-    storageUsedBytes: 400 * 1024 ** 3,
-    heartbeatAt: new Date().toISOString(),
-  },
-  {
-    id: 'nod_01JABCDEF03',
-    hostname: 'Node-03-WinDev',
-    status: 'online',
-    os: 'windows',
-    cpuCores: 8,
-    cpuUsagePercent: 10,
-    memoryTotalBytes: 32 * 1024 ** 3,
-    memoryUsedBytes: 8 * 1024 ** 3,
-    allocatableCores: 6,
-    allocatableMemoryBytes: 20 * 1024 ** 3,
-    schedulable: true,
-    observationOnly: false,
-    gpuCount: 0,
-    storageTotalBytes: 1024 * 1024 ** 3,
-    storageUsedBytes: 300 * 1024 ** 3,
-    heartbeatAt: new Date().toISOString(),
-  },
-  {
-    id: 'nod_01JABCDEF04',
-    hostname: 'Node-04-LinuxBuild',
-    ipAddress: '192.168.45.225',
-    status: 'online',
-    os: 'linux',
-    cpuCores: 16,
-    cpuUsagePercent: 60,
-    memoryTotalBytes: 64 * 1024 ** 3,
-    memoryUsedBytes: 45 * 1024 ** 3,
-    allocatableCores: 0,
-    allocatableMemoryBytes: 0,
-    schedulable: false,
-    observationOnly: true, // Observation only node
-    gpuCount: 0,
-    storageTotalBytes: 4096 * 1024 ** 3,
-    storageUsedBytes: 1800 * 1024 ** 3,
-    heartbeatAt: new Date().toISOString(),
-  },
-  {
-    id: 'nod_01JABCDEF05',
-    hostname: 'Node-05-LinuxTrain',
-    status: 'online',
-    os: 'linux',
-    cpuCores: 12,
-    cpuUsagePercent: 10,
-    memoryTotalBytes: 32 * 1024 ** 3,
-    memoryUsedBytes: 8 * 1024 ** 3,
-    allocatableCores: 10,
-    allocatableMemoryBytes: 24 * 1024 ** 3,
-    schedulable: true,
-    observationOnly: false,
-    gpuName: 'NVIDIA A4000',
-    gpuCount: 1,
-    gpuVramTotalBytes: 16 * 1024 ** 3,
-    gpuVramUsedBytes: 2 * 1024 ** 3,
-    storageTotalBytes: 2048 * 1024 ** 3,
-    storageUsedBytes: 600 * 1024 ** 3,
-    heartbeatAt: new Date().toISOString(),
-  },
-];
-
 const sampleDegradedFile: InvFileItem = {
   uri: 'inv://models/pacs-cxr/2.0.0/weights.safetensors',
   namespace: 'models',
@@ -201,7 +98,6 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
       root.render(
         <InvFileExplorer
           initialFiles={[sampleDegradedFile, sampleDatasetFile]}
-          clusterNodes={clusterNodesFixture}
         />
       );
     });
@@ -248,7 +144,6 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
       root.render(
         <InvFileExplorer
           initialFiles={[sampleDegradedFile]}
-          clusterNodes={clusterNodesFixture}
           onVerifyIntegrity={onVerifyMock}
         />
       );
@@ -294,7 +189,6 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
       root.render(
         <InvFileExplorer
           initialFiles={[sampleDegradedFile]}
-          clusterNodes={clusterNodesFixture}
           onVerifyIntegrity={onVerifyMock}
         />
       );
@@ -329,7 +223,6 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
       root.render(
         <InvFileExplorer
           initialFiles={[fileWithoutChecksum]}
-          clusterNodes={clusterNodesFixture}
           onVerifyIntegrity={onVerifyMock}
         />
       );
@@ -370,7 +263,6 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
       root.render(
         <InvFileExplorer
           initialFiles={[sampleDegradedFile]}
-          clusterNodes={clusterNodesFixture}
           onVerifyIntegrity={onVerifyMock}
         />
       );
@@ -404,14 +296,13 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
   });
 
   // ---------------------------------------------------------------------------
-  // 5. Requirement 4: Honest Replica Degradation & Repair Guard
+  // 5. Requirement 4: Honest Replica Degradation
   // ---------------------------------------------------------------------------
   it('[VF-GM-03-REPLICA-DEGRADED] accurately surfaces replica degradation badge when healthy < required', async () => {
     await act(async () => {
       root.render(
         <InvFileExplorer
           initialFiles={[sampleDegradedFile]}
-          clusterNodes={clusterNodesFixture}
         />
       );
     });
@@ -422,167 +313,8 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
     expect(degradedBadge?.getAttribute('role')).toBe('alert');
     expect(degradedBadge?.textContent).toContain('1/2 Replicas Available (Degraded)');
     expect(container.querySelector('[data-testid="replica-healthy-badge"]')).toBeNull();
-  });
-
-  it('[VF-GM-03-REPAIR-GUARD] disables repair button and displays warning alert when 0 surviving nodes exist', async () => {
-    // Only Node-01 (which already hosts the replica) and Node-04 (observation-only) exist in cluster
-    const clusterWithNoSurvivingNodes: NodeItem[] = [
-      clusterNodesFixture[0], // Node-01: already hosts healthy replica
-      clusterNodesFixture[3], // Node-04: observationOnly: true, schedulable: false
-    ];
-
-    await act(async () => {
-      root.render(
-        <InvFileExplorer
-          initialFiles={[sampleDegradedFile]}
-          clusterNodes={clusterWithNoSurvivingNodes}
-        />
-      );
-    });
-
-    // Zero surviving eligible nodes -> Notice banner MUST be rendered with role="alert"
-    const noSurvivingNotice = container.querySelector('[data-testid="no-surviving-nodes-notice"]');
-    expect(noSurvivingNotice).not.toBeNull();
-    expect(noSurvivingNotice?.getAttribute('role')).toBe('alert');
-    expect(noSurvivingNotice?.textContent).toContain('생존 노드 없음 (복구 불가');
-
-    // Repair button MUST be disabled
-    const repairBtn = container.querySelector<HTMLButtonElement>('[data-testid="repair-replicas-btn"]');
-    expect(repairBtn).toBeNull(); // Replaced by disabled banner or not clickable
-  });
-
-  it('[VF-GM-03-REPAIR-FAIL] surfaces honest error alert when repair request fails (Catches Mutation 4)', async () => {
-    const onRepairMock = vi.fn().mockResolvedValue({
-      success: false,
-      repairedReplicas: sampleDegradedFile.replicas,
-      message: '507 Insufficient Storage on Target Node-02',
-    });
-
-    await act(async () => {
-      root.render(
-        <InvFileExplorer
-          initialFiles={[sampleDegradedFile]}
-          clusterNodes={clusterNodesFixture}
-          onRepairReplicas={onRepairMock}
-        />
-      );
-    });
-
-    const repairBtn = container.querySelector<HTMLButtonElement>('[data-testid="repair-replicas-btn"]');
-    expect(repairBtn).not.toBeNull();
-
-    await act(async () => {
-      repairBtn!.click();
-      await Promise.resolve();
-    });
-
-    expect(onRepairMock).toHaveBeenCalled();
-
-    // Honest error banner with role="alert" must be visible
-    const repairError = container.querySelector('[data-testid="repair-action-error"]');
-    expect(repairError).not.toBeNull();
-    expect(repairError?.getAttribute('role')).toBe('alert');
-    expect(repairError?.textContent).toContain('507 Insufficient Storage on Target Node-02');
-
-    // False success banner MUST NOT exist
-    expect(container.querySelector('[data-testid="repair-action-success"]')).toBeNull();
-    expect(container.textContent).not.toContain('복제본 복구 완료');
-  });
-
-  it('[VF-GM-03-REPAIR-PARTIAL] accurately reports partial restoration warning when replicas are still degraded (Catches Mutation 4b)', async () => {
-    // Repair succeeded partially, but only returned 1 healthy replica (e.g. 1/2, still degraded)
-    const onRepairMock = vi.fn().mockResolvedValue({
-      success: true,
-      repairedReplicas: [
-        {
-          nodeId: 'nod_01JABCDEF01',
-          nodeHostname: 'Node-01-WinMain',
-          status: 'healthy' as const,
-          localPath: 'C:\\Storage\\weights.safetensors',
-          updatedAt: '2026-09-21T00:00:00Z',
-        },
-        {
-          nodeId: 'nod_01JABCDEF02',
-          nodeHostname: 'Node-02-WinWork',
-          status: 'stale' as const, // Still stale / degraded
-          localPath: 'C:\\Storage\\weights.safetensors',
-          updatedAt: '2026-09-21T00:00:00Z',
-        },
-      ],
-      message: 'Partial sync completed',
-    });
-
-    await act(async () => {
-      root.render(
-        <InvFileExplorer
-          initialFiles={[sampleDegradedFile]}
-          clusterNodes={clusterNodesFixture}
-          onRepairReplicas={onRepairMock}
-        />
-      );
-    });
-
-    const repairBtn = container.querySelector<HTMLButtonElement>('[data-testid="repair-replicas-btn"]');
-    await act(async () => {
-      repairBtn!.click();
-      await Promise.resolve();
-    });
-
-    // Warning banner for still degraded state MUST be shown with role="alert"
-    const warning = container.querySelector('[data-testid="repair-action-warning"]');
-    expect(warning).not.toBeNull();
-    expect(warning?.getAttribute('role')).toBe('alert');
-    expect(warning?.textContent).toContain('1/2 복제본 (여전히 저하 상태)');
-
-    // False full success MUST NOT be displayed
-    expect(container.querySelector('[data-testid="repair-action-success"]')).toBeNull();
-  });
-
-  it('[VF-GM-03-REPAIR-SUCCESS] displays success banner and restores healthy badge when all required replicas become healthy', async () => {
-    const onRepairMock = vi.fn().mockResolvedValue({
-      success: true,
-      repairedReplicas: [
-        {
-          nodeId: 'nod_01JABCDEF01',
-          nodeHostname: 'Node-01-WinMain',
-          status: 'healthy' as const,
-          localPath: 'C:\\Storage\\weights.safetensors',
-          updatedAt: '2026-09-21T00:00:00Z',
-        },
-        {
-          nodeId: 'nod_01JABCDEF02',
-          nodeHostname: 'Node-02-WinWork',
-          status: 'healthy' as const, // Successfully restored to healthy!
-          localPath: 'C:\\Storage\\weights.safetensors',
-          updatedAt: '2026-09-21T00:00:00Z',
-        },
-      ],
-    });
-
-    await act(async () => {
-      root.render(
-        <InvFileExplorer
-          initialFiles={[sampleDegradedFile]}
-          clusterNodes={clusterNodesFixture}
-          onRepairReplicas={onRepairMock}
-        />
-      );
-    });
-
-    const repairBtn = container.querySelector<HTMLButtonElement>('[data-testid="repair-replicas-btn"]');
-    await act(async () => {
-      repairBtn!.click();
-      await Promise.resolve();
-    });
-
-    // Success banner MUST appear
-    const successBanner = container.querySelector('[data-testid="repair-action-success"]');
-    expect(successBanner).not.toBeNull();
-    expect(successBanner?.textContent).toContain('복제본 복구 완료 (2/2 정상)');
-
-    // Healthy badge MUST appear and degradation badge MUST be gone
-    expect(container.querySelector('[data-testid="replica-healthy-badge"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="replica-degradation-badge"]')).toBeNull();
+    // The server cannot run a repair, so the screen offers no button for one.
+    expect([...container.querySelectorAll('button')].filter((b) => b.textContent?.includes('복구'))).toEqual([]);
   });
 
   // ---------------------------------------------------------------------------
@@ -594,7 +326,6 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
       root.render(
         <InvFileExplorer
           initialFiles={[sampleDegradedFile]}
-          clusterNodes={clusterNodesFixture}
           // onVerifyIntegrity intentionally omitted
         />
       );
@@ -633,7 +364,6 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
       root.render(
         <InvFileExplorer
           initialFiles={[fileWithContent]}
-          clusterNodes={clusterNodesFixture}
           // onVerifyIntegrity intentionally omitted to force client-side byte hash computation
         />
       );
@@ -668,7 +398,6 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
       root.render(
         <InvFileExplorer
           initialFiles={[demoFile]}
-          clusterNodes={clusterNodesFixture}
         />
       );
     });
@@ -692,35 +421,6 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
 
     const fileSourceBadge = container.querySelector('[data-testid="file-source-badge"]');
     expect(fileSourceBadge?.textContent).toContain('로컬/데모 (실제 저장소 미연결 · 무결성 검증 유보)');
-  });
-
-  it('[VF-GM-03-ABSENT-REPAIR-ADAPTER] displays honest error alert without synthesizing repaired replicas when onRepairReplicas is absent', async () => {
-    await act(async () => {
-      root.render(
-        <InvFileExplorer
-          initialFiles={[sampleDegradedFile]}
-          clusterNodes={clusterNodesFixture}
-          // onRepairReplicas intentionally omitted
-        />
-      );
-    });
-
-    const repairBtn = container.querySelector<HTMLButtonElement>('[data-testid="repair-replicas-btn"]');
-    expect(repairBtn).not.toBeNull();
-
-    await act(async () => {
-      repairBtn!.click();
-      await Promise.resolve();
-    });
-
-    // Invariant: without adapter, must show honest error and NOT synthesize fake healthy replicas
-    const repairError = container.querySelector('[data-testid="repair-action-error"]');
-    expect(repairError).not.toBeNull();
-    expect(repairError?.getAttribute('role')).toBe('alert');
-    expect(repairError?.textContent).toContain('서버에 온디맨드 복구 실행 API가 부재하여 복구를 수행할 수 없습니다. (복구 불가 / 미수행)');
-
-    expect(container.querySelector('[data-testid="repair-action-success"]')).toBeNull();
-    expect(container.querySelector('[data-testid="replica-degradation-badge"]')).not.toBeNull();
   });
 
   it('[VF-GM-03-WEBCRYPTO-ABSENT] throws explicit error when WebCrypto API is unavailable rather than returning 64 zeroes', async () => {
@@ -759,7 +459,6 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
       root.render(
         <InvFileExplorer
           initialFiles={[demoFile]}
-          clusterNodes={clusterNodesFixture}
         />
       );
     });
@@ -794,7 +493,6 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
         <InvFileExplorer
           key="after-genuine"
           initialFiles={[genuineFile]}
-          clusterNodes={clusterNodesFixture}
         />
       );
     });
@@ -840,7 +538,6 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
       root.render(
         <InvFileExplorer
           initialFiles={fixtureFiles}
-          clusterNodes={clusterNodesFixture}
         />
       );
     });
@@ -881,7 +578,6 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
       root.render(
         <InvFileExplorer
           initialFiles={[tamperedFile]}
-          clusterNodes={clusterNodesFixture}
         />
       );
     });
@@ -931,7 +627,6 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
           projectId="prj_0123456789ABCDEFGHJKMNPQRS"
           runId="run_0123456789ABCDEFGHJKMNPQRS"
           checkoutId="55555555-5555-4555-8555-555555555555"
-          clusterNodes={clusterNodesFixture}
           initialNamespace="workspaces"
         />
       );
@@ -987,7 +682,6 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
       root.render(
         <InvFileExplorer
           initialFiles={[brokenFile]}
-          clusterNodes={clusterNodesFixture}
           initialNamespace="workspaces"
         />
       );

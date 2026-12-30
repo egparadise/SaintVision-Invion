@@ -179,6 +179,8 @@ describe('VF-GM-05 Terminal/IDE/PowerShell/Bash Session UX (Reconnect / Expiry /
     expect(ws1.protocols).toEqual(['inv-terminal-v1']);
     expect(JSON.parse(ws1.sentMessages[0])).toEqual({ ticket: TICKET_1 });
 
+    expect(container.querySelector('[data-testid="terminal-ticket-ttl-status"]')?.textContent).toContain('잔여');
+
     // Server emits canonical TerminalBrowserOutput
     await act(async () => {
       ws1.emitServerMessage({
@@ -194,7 +196,8 @@ describe('VF-GM-05 Terminal/IDE/PowerShell/Bash Session UX (Reconnect / Expiry /
     expect(container.querySelector('[data-testid="terminal-pty-telemetry"]')?.textContent).toContain(
       'mode=redacted-complete-lines · cursor=24 · seq=0'
     );
-    expect(container.querySelector('[data-testid="terminal-ticket-ttl-status"]')?.textContent).toContain('잔여');
+    // The ticket is spent once the server answers, so its countdown disappears.
+    expect(container.querySelector('[data-testid="terminal-ticket-ttl-status"]')).toBeNull();
 
     // Submit command -> canonical TerminalFrameInput carrying acknowledged cursor=24
     const cmdInput = container.querySelector<HTMLInputElement>('[data-testid="terminal-command-input"]')!;
@@ -246,11 +249,11 @@ describe('VF-GM-05 Terminal/IDE/PowerShell/Bash Session UX (Reconnect / Expiry /
     expect(container.textContent).not.toContain(TICKET_2);
   });
 
-  it('transitions to expired alert when live ticket TTL elapses and recovers via fresh ticket reconnect', async () => {
+  it('expires a ticket the server never answered, and keeps a connected terminal open past its ticket time', async () => {
     let call = 0;
     globalThis.fetch = vi.fn().mockImplementation(() => {
       call += 1;
-      const ttlMs = call === 1 ? 350 : 30_000;
+      const ttlMs = call === 1 ? 350 : 700;
       const sessionId = call === 1 ? SESSION_ID_1 : SESSION_ID_2;
       const ticket = call === 1 ? TICKET_1 : TICKET_2;
       return Promise.resolve(
@@ -270,16 +273,7 @@ describe('VF-GM-05 Terminal/IDE/PowerShell/Bash Session UX (Reconnect / Expiry /
       root.render(<WebTerminal workspaceId={WORKSPACE_ID} commandId={COMMAND_ID_1} />);
       await new Promise((r) => setTimeout(r, 40));
     });
-    await act(async () => {
-      ControllableWebSocket.instances[0].emitServerMessage({
-        sessionId: SESSION_ID_1,
-        sequence: 0,
-        cursor: 0,
-        text: '',
-        outputMode: 'redacted-complete-lines',
-      });
-    });
-    expect(container.querySelector('[data-testid="terminal-connection-status"]')?.textContent).toBe('(connected)');
+    expect(container.querySelector('[data-testid="terminal-connection-status"]')?.textContent).toBe('(connecting)');
 
     // Wait for short 350ms ticket TTL to expire
     await act(async () => {
@@ -304,6 +298,14 @@ describe('VF-GM-05 Terminal/IDE/PowerShell/Bash Session UX (Reconnect / Expiry /
         text: '',
         outputMode: 'redacted-complete-lines',
       });
+    });
+    expect(call).toBe(2);
+    expect(container.querySelector('[data-testid="terminal-ticket-expired-alert"]')).toBeNull();
+    expect(container.querySelector('[data-testid="terminal-connection-status"]')?.textContent).toBe('(connected)');
+
+    // Past the second ticket's time the open session is still there.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 900));
     });
     expect(call).toBe(2);
     expect(container.querySelector('[data-testid="terminal-ticket-expired-alert"]')).toBeNull();

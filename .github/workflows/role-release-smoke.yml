@@ -5,7 +5,6 @@ on:
   push:
     branches:
       - agent/claude/final-release
-      - agent/kimi/role-release-deploy
 
 permissions:
   contents: read

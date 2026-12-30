@@ -9,9 +9,16 @@ import type { EvalRunResponse } from '@/contracts/eval-run-response';
 import { Button } from '@/shared/ui/Button';
 import { fetchModelCommitment } from '@/shared/api/modelCommitmentObservation';
 import { fetchConformanceStatus, fetchAdapterConformance, type ConformanceStatusUnion, type AdapterConformanceUnion } from '@/shared/api/adapterObservation';
-import { modelRegistryObservation, isValidIsoDateTime } from '@/shared/api/modelRegistryObservation';
+import {
+  modelRegistryObservation,
+  isValidIsoDateTime,
+  type ModelDeploymentRecordResponse,
+} from '@/shared/api/modelRegistryObservation';
 import { ApiError } from '@/shared/api/client';
+import { isDevSimulationEnabled } from '@/shared/config/simulationMode';
 import { MlopsManager } from './mlopsEngine';
+import { ModelDeploymentApprovalPanel } from './ModelDeploymentApprovalPanel';
+import { DatasetAndStorageCommitmentPanel } from './DatasetAndStorageCommitmentPanel';
 
 /** Per-check tally across the recorded adapters, from the server's outcomes only. */
 function outcomeSummary(
@@ -44,12 +51,14 @@ export interface ModelLineageViewProps {
   initialLineages?: ModelLineage[];
   currentProjectId?: string;
   projectId?: string;
-  currentUser?: { canApprove?: boolean; role?: string; permissions?: string[] };
+  currentUser?: { id?: string; canRequest?: boolean; canApprove?: boolean; role?: string; permissions?: string[] };
   initialModelId?: string;
   initialVersion?: string;
   modelId?: string;
   version?: string;
+  canRequest?: boolean;
   canApprove?: boolean;
+  allowDevSimulation?: boolean;
 }
 
 export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
@@ -61,8 +70,11 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   initialVersion = '',
   modelId: propModelId,
   version: propVersion,
+  canRequest: propCanRequest,
   canApprove: propCanApprove,
+  allowDevSimulation,
 }) => {
+  const showSimulation = isDevSimulationEnabled(allowDevSimulation);
   const effectiveProjectId = propProjectId || currentProjectId || '';
   const effectiveInitialModelId = propModelId || initialModelId || '';
   const effectiveInitialVersion = propVersion || initialVersion || '';
@@ -70,11 +82,14 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     propCanApprove !== undefined
       ? propCanApprove === true
       : (currentUser as { canApprove?: boolean } | null | undefined)?.canApprove === true;
+  const effectiveCanRequest =
+    propCanRequest !== undefined
+      ? propCanRequest === true
+      : (currentUser as { canRequest?: boolean } | null | undefined)?.canRequest === true || effectiveCanApprove;
   const [mlopsManager] = useState<MlopsManager>(() => new MlopsManager(initialLineages));
-  const [lineages, setLineages] = useState<ModelLineage[]>(mlopsManager.getLineages());
+  const [lineages] = useState<ModelLineage[]>(mlopsManager.getLineages());
   const [selectedModelId, setSelectedModelId] = useState<string>(lineages[0]?.modelId || '');
   const [searchQuery, setSearchQuery] = useState('');
-  const [approvalInput, setApprovalInput] = useState('');
   const [actionNotice, setActionNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Adapter conformance observation state (G-03 stage one NOT_OBSERVED / stage two RECORDED)
@@ -284,39 +299,12 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     }
   };
 
-  const handleDeploy = (targetModelId: string) => {
-    if (!approvalInput.trim()) {
-      setActionNotice({
-        type: 'error',
-        text: '🛑 배포 게이트 차단: 승인 식별자(approvalId)가 입력되지 않았습니다. (위조 번호 승인 게이트 통과 방지)',
-      });
-      return;
-    }
-    const res = mlopsManager.deployModel({
-      modelId: targetModelId,
-      approvalId: approvalInput.trim(),
-    });
-
-    if (!res.success) {
-      setActionNotice({
-        type: 'error',
-        text: `🛑 배포 게이트 차단: ${res.error}`,
-      });
-    } else {
-      setLineages(mlopsManager.getLineages());
-      setActionNotice({
-        type: 'success',
-        text: `✔ [모의 시뮬레이션] [${res.deployedModel?.modelName}] 로컬 배포 게이트 시뮬레이션 완료 (백엔드 서빙 배포 API 미노출 상태로 실제 인프라 미반영 · 백엔드 digest 고정과 무관 · Digest: ${res.deployedModel?.deploymentDigest.slice(0, 24)}...)`,
-      });
-    }
-  };
-
   // --- Real HTTP API / Business Lanes State (Card 94) ---
   const [projectId, setProjectId] = useState<string>(effectiveProjectId);
   const [modelId, setModelId] = useState<string>(effectiveInitialModelId);
   const [version, setVersion] = useState<string>(effectiveInitialVersion);
 
-  const [activeTab, setActiveTab] = useState<'trace' | 'register' | 'pin' | 'release' | 'verify' | 'eval-run'>('trace');
+  const [activeTab, setActiveTab] = useState<'trace' | 'register' | 'pin' | 'release' | 'verify' | 'eval-run' | 'deploy' | 'dataset-commitment'>('trace');
 
   // W3 Verify form state
   const [verifyMeasurementId, setVerifyMeasurementId] = useState('');
@@ -352,6 +340,10 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   const [regByteSize, setRegByteSize] = useState('0');
   const [regLoading, setRegLoading] = useState(false);
   const [regResult, setRegResult] = useState<ModelVersionResponse | null>(null);
+
+  // Real Model Deployment Record result (0083 2-person approval flow -> POST .../deployments)
+  const [deployResult, setDeployResult] = useState<ModelDeploymentRecordResponse | null>(null);
+  const [deployTarget, setDeployTarget] = useState<{ projectId: string; modelId: string; version: string } | null>(null);
 
   // W4 Retention Pin form state
   const [pinUntil, setPinUntil] = useState('');
@@ -391,8 +383,8 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   const relGenerationRef = useRef(0);
 
   useEffect(() => {
+    setProjectId(effectiveProjectId);
     if (effectiveProjectId) {
-      setProjectId(effectiveProjectId);
       setCommitmentProject(effectiveProjectId);
       setConformanceProjectId(effectiveProjectId);
       verifyAbortControllerRef.current?.abort();
@@ -414,10 +406,12 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
       setEvalLoading(false);
       setRegLoading(false);
       setPinLoading(false);
-        setVerifyResult(null);
+      setVerifyResult(null);
       setVerifyTarget(null);
       setEvalResult(null);
       setEvalTarget(null);
+      setDeployResult(null);
+      setDeployTarget(null);
       setVerifyIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('w3'));
       setEvalIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('w5'));
       setRegIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('w2'));
@@ -464,6 +458,8 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     setVerifyTarget(null);
     setEvalResult(null);
     setEvalTarget(null);
+    setDeployResult(null);
+    setDeployTarget(null);
     verifyAbortControllerRef.current?.abort();
     verifyAbortControllerRef.current = null;
     evalAbortControllerRef.current?.abort();
@@ -495,6 +491,8 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     setModelId(val);
     setVerifyResult(null);
     setVerifyTarget(null);
+    setDeployResult(null);
+    setDeployTarget(null);
     verifyAbortControllerRef.current?.abort();
     verifyAbortControllerRef.current = null;
     regAbortControllerRef.current?.abort();
@@ -521,6 +519,8 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     setVersion(val);
     setVerifyResult(null);
     setVerifyTarget(null);
+    setDeployResult(null);
+    setDeployTarget(null);
     verifyAbortControllerRef.current?.abort();
     verifyAbortControllerRef.current = null;
     regAbortControllerRef.current?.abort();
@@ -1280,7 +1280,44 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
           >
             🧪 W5 평가 실행 (Eval)
           </button>
+          <button
+            type="button"
+            data-testid="tab-deploy"
+            onClick={() => setActiveTab('deploy')}
+            style={{
+              padding: '6px 14px',
+              borderRadius: '6px',
+              border: activeTab === 'deploy' ? '1px solid var(--color-brand-primary)' : '1px solid transparent',
+              backgroundColor: activeTab === 'deploy' ? 'var(--color-bg-subtle)' : 'transparent',
+              color: activeTab === 'deploy' ? 'var(--color-brand-primary)' : 'var(--color-text-muted)',
+              cursor: 'pointer',
+              fontSize: '12px',
+              fontWeight: 600,
+            }}
+          >
+            📤 배포 기록 (Deploy)
+          </button>
+          <Button
+            type="button"
+            size="sm"
+            variant={activeTab === 'dataset-commitment' ? 'primary' : 'secondary'}
+            data-testid="tab-dataset-commitment"
+            onClick={() => setActiveTab('dataset-commitment')}
+          >
+            🗂️ 데이터셋 · 저장 모델 확정
+          </Button>
         </div>
+        {/* Tab Content: 0. Dataset Registration & Stored Model Commitment */}
+        {activeTab === 'dataset-commitment' && (
+          <DatasetAndStorageCommitmentPanel
+            key={JSON.stringify([currentUser?.id, effectiveProjectId])}
+            projectId={projectId}
+            initialModelId={effectiveInitialModelId}
+            initialVersion={effectiveInitialVersion}
+            canRequest={propCanRequest ?? currentUser?.canRequest === true}
+            canApprove={canApprove}
+          />
+        )}
         {/* Tab Content: 1. Trace Query */}
         {activeTab === 'trace' && (
           <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
@@ -1701,6 +1738,29 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
             </div>
           </form>
         )}
+        {/* Tab Content: 7. Real Model Deployment 2-Person Approval & Record (0083) */}
+        {activeTab === 'deploy' && (
+          <ModelDeploymentApprovalPanel
+            projectId={projectId}
+            modelId={modelId}
+            version={version}
+            currentUserId={currentUser?.id}
+            canRequest={effectiveCanRequest}
+            canApprove={canApprove}
+            suggestedContentSha256={
+              realTrace && realTrace.version === version.trim() ? realTrace.contentSha256 : undefined
+            }
+            onRecorded={(res) => {
+              setDeployResult(res);
+              setDeployTarget({
+                projectId: projectId.trim(),
+                modelId: modelId.trim(),
+                version: version.trim(),
+              });
+            }}
+            onAnnounce={(msg) => setLiveAnnouncement(msg)}
+          />
+        )}
       </div>
       {/* RFC 9457 Problem Details Error Alert */}
       {problemDetails && (
@@ -1938,6 +1998,34 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
           </div>
         </div>
       )}
+      {deployResult &&
+        deployTarget &&
+        deployTarget.projectId === projectId.trim() &&
+        deployTarget.modelId === modelId.trim() &&
+        deployTarget.version === version.trim() && (
+        <div
+          role="status"
+          data-testid="registry-deploy-success"
+          style={{
+            padding: '14px 18px',
+            borderRadius: '8px',
+            backgroundColor: 'var(--color-bg-subtle)',
+            border: '1px solid var(--color-status-online)',
+            color: 'var(--color-status-online)',
+            fontSize: '13px',
+          }}
+        >
+          <div style={{ fontWeight: 600 }}>✔ 모델 배포 기록 완료 (201 Created)</div>
+          <div style={{ marginTop: '6px', fontSize: '12px', color: 'var(--color-text-secondary)', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '8px' }}>
+            <div>Deployment ID: <code data-testid="deploy-result-id">{deployResult.deploymentId}</code></div>
+            <div>Model Version ID: <code>{deployResult.modelVersionId}</code></div>
+            <div>Environment: <strong data-testid="deploy-result-env">{deployResult.environment}</strong> (Status: {deployResult.status})</div>
+            <div>Deployed Digest: <code>{deployResult.deployedDigest.slice(0, 16)}...</code></div>
+            <div>Approval ID: <code>{deployResult.approvalId || 'None'}</code></div>
+            <div>Deployed At: {deployResult.deployedAt}</div>
+          </div>
+        </div>
+      )}
       {/* --- REAL LINEAGE TRACE RENDERING SECTION --- */}
       {realTrace ? (
         <div
@@ -2112,7 +2200,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
           {/* Missing & Unresolved */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px' }}>
             <div data-testid="real-lineage-missing">
-              {realTrace.missing.includes('approval') && <p>릴리스 보류 중입니다. 이 프로젝트에서 실행 승인을 사용하고 성공한 작업의 기록이 필요합니다. 출처가 확인되지 않은 외부 모델도 보류됩니다.</p>}
+              {(realTrace.missing as readonly string[]).includes('approval') && <p>릴리스 보류 중입니다. 이 프로젝트에서 실행 승인을 사용하고 성공한 작업의 기록이 필요합니다. 출처가 확인되지 않은 외부 모델도 보류됩니다.</p>}
               <h4 style={{ margin: '0 0 6px 0', fontSize: '13px', color: 'var(--color-text-primary)' }}>
                 누락된 주체 (Missing: {realTrace.missing.length}건)
               </h4>
@@ -2144,7 +2232,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
             </div>
           </div>
         </div>
-      ) : (
+      ) : showSimulation ? (
         <>
                 {/* Honest Notice: Backend Lineage & Evaluation Scores Not Exposed via HTTP */}
       <div
@@ -2370,48 +2458,6 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
                     Model ID: <code>{selectedModel.modelId}</code> • Status: <strong>{selectedModel.status.toUpperCase()}</strong>
                   </span>
                 </div>
-                {selectedModel.status === 'staging' && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <input
-                      type="text"
-                      data-testid="approval-input"
-                      value={approvalInput}
-                      onChange={(e) => setApprovalInput(e.target.value)}
-                      placeholder="승인 식별자 입력 (apr_...)"
-                      style={{
-                        padding: '6px 10px',
-                        backgroundColor: 'var(--color-bg-subtle)',
-                        border: '1px solid var(--color-border-subtle)',
-                        borderRadius: '4px',
-                        color: 'var(--color-text-secondary)',
-                        fontSize: '12px',
-                        fontFamily: 'var(--font-mono, monospace)',
-                      }}
-                    />
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      data-testid="lineage-deploy-btn"
-                      disabled={!approvalInput.trim()}
-                      aria-disabled={!approvalInput.trim()}
-                      aria-describedby={!approvalInput.trim() ? 'approval-input-user-action-notice' : undefined}
-                      title={!approvalInput.trim() ? '승인 번호(approvalId)를 입력해야 배포할 수 있습니다 (사용자 조치 필요).' : '게이트 배포 시도'}
-                      onClick={() => handleDeploy(selectedModel.modelId)}
-                    >
-                      게이트 배포 시도
-                    </Button>
-                    {!approvalInput.trim() && (
-                      <span
-                        id="approval-input-user-action-notice"
-                        role="alert"
-                        data-testid="approval-input-user-action-notice"
-                        style={{ fontSize: '11px', color: 'var(--color-status-degraded)', marginLeft: '4px' }}
-                      >
-                        👉 <strong>[사용자 조치 필요]</strong>: 승인 번호(apr_...)를 입력해야 배포 시도가 활성화됩니다.
-                      </span>
-                    )}
-                  </div>
-                )}
               </div>
               {/* Horizontal Lineage Pipeline Nodes */}
               <div
@@ -2467,23 +2513,13 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
                   </div>
                   <div style={{ fontSize: '11px', color: 'var(--color-text-muted)', marginTop: '4px' }}>Two-Person Rule (모의)</div>
                 </div>
-                {/* Node 6: Deployment Digest (Simulated) */}
-                <div style={{ backgroundColor: 'var(--color-bg-subtle)', border: '1px solid var(--color-border-subtle)', borderRadius: '6px', padding: '12px' }}>
-                  <div style={{ fontSize: '11px', color: 'var(--color-text-muted)', fontWeight: 600 }}>6. DEPLOYMENT DIGEST (모의 시뮬레이션)</div>
-                  <div style={{ fontSize: '12px', color: selectedModel.deploymentDigest ? 'var(--color-brand-primary)' : 'var(--color-text-muted)', fontFamily: 'var(--font-mono, monospace)', marginTop: '6px' }}>
-                    {selectedModel.deploymentDigest ? selectedModel.deploymentDigest.slice(0, 16) + '...' : 'Not deployed'}
-                  </div>
-                  <div style={{ fontSize: '11px', color: selectedModel.deploymentDigest ? 'var(--color-status-degraded)' : 'var(--color-text-muted)', marginTop: '4px' }}>
-                    {selectedModel.deploymentDigest ? '모의 배포 완료 (백엔드 digest 고정과 무관 · 실 환경 미배포)' : 'Pending Gate'}
-                  </div>
-                </div>
               </div>
             </div>
           )}
         </>
       )}
         </>
-      )}
+      ) : null}
 
             {/* Real Multi-LLM Provider Adapter Conformance Panel (G-03 Phase 1: GET /v1/projects/{project_id}/adapters/conformance) */}
       <div

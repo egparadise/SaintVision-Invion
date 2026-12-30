@@ -2,6 +2,7 @@
 
 export type Bytesize = number;
 export type Contentsha256 = string;
+export type Gitoperationid = string | null;
 export type Lineage = ProvableLineageEdge[] | null;
 export type Kind = 'approval' | 'dataset_version' | 'eval_run';
 export type Relation = string;
@@ -47,6 +48,7 @@ export type Version = string;
 export interface ModelVersionRegisterRequest {
   byteSize?: Bytesize;
   contentSha256: Contentsha256;
+  gitOperationId?: Gitoperationid;
   lineage?: Lineage;
   producedByRunId?: Producedbyrunid;
   version: Version;

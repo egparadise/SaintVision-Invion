@@ -1178,10 +1178,16 @@ def run_verification(
             page.locator('[data-testid="verified-version-receipt"]').wait_for(state="visible", timeout=10000)
             assert state["verifyCalls"] == 1
 
-            # Retention Pin
+            # Retention Pin: the screen suggests no date, so an empty one sends nothing
+            assert page.locator('[data-testid="pin-until-input"]').input_value() == ""
+            page.locator('[data-testid="pin-model-btn"]').click()
+            page.locator('[data-testid="registry-workflow-error"]').wait_for(state="visible", timeout=10000)
+            assert state["pinCalls"] == 0
+            page.locator('[data-testid="pin-until-input"]').fill("2027-06-30T23:59:59Z")
             page.locator('[data-testid="pin-model-btn"]').click()
             page.locator('[data-testid="pinned-version-receipt"]').wait_for(state="visible", timeout=10000)
             assert state["pinCalls"] == 1
+            assert "2027-06-30T23:59:59Z" in page.locator('[data-testid="pinned-version-receipt"]').inner_text()
 
             # Release 1: classification mismatch (internal + internal-medical-v1 -> 409 GRAPH-0002)
             page.locator('[data-testid="release-classification-select"]').select_option("internal")

@@ -151,13 +151,50 @@ def insert(conn, inventory, generation, key, sealed, archive, raw, signature, *,
               approval["batch"],generation,digest,inventory_digest,approval["expires"],admission_contract(approval),wal)).rowcount
         guard.require(changed==1,"FIRST_INSERT_FENCE_CHANGED")
 
-def reconcile(conn, operation, expected_digest):
-    """Use the supervisor after window cleanup. This path contains no INSERT."""
+def reconcile(conn, operation, expected_digest, *, source=None):
+    """Read the primary after maintenance cleanup, with a fresh snapshot after the fence."""
+    guard.require(conn.autocommit and conn.info.transaction_status == TransactionStatus.IDLE,
+                  "DEDICATED_READER")
     with conn.transaction():
-        conn.execute("SET TRANSACTION READ ONLY")
-        row=conn.execute("SELECT authority FROM sv_transition.first_records WHERE operation=%s",
-                         (operation,)).fetchone()
-        if row is None:
-            return "ABSENT_REQUIRES_NEW_ATTEMPT"
-        guard.require(row==(expected_digest,), "FIRST_RECORD_CONFLICT")
-        return "RECORDED_FULL_RESTORE_CLOSED"
+        conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ ONLY")
+        conn.execute("SET LOCAL search_path TO pg_catalog")
+        conn.execute("SET LOCAL row_security TO off")
+        conn.execute("SET LOCAL statement_timeout TO '5s'")
+        conn.execute("SET LOCAL lock_timeout TO '2s'")
+        login = roles(conn)[0]
+        if source is not None:
+            identity = conn.execute("""
+                SELECT oid, (pg_control_system()).system_identifier::text
+                FROM pg_database WHERE datname=current_database()
+            """).fetchone()
+            guard.require(identity == source, "RESTORE_SOURCE")
+        conn.execute("LOCK TABLE sv_transition.first_records IN ACCESS SHARE MODE")
+        guard.require(conn.execute("""
+            SELECT NOT pg_is_in_recovery() AND c.relkind='r' AND c.relpersistence='p'
+                AND NOT c.relrowsecurity AND has_schema_privilege(c.relnamespace,'USAGE')
+                AND has_table_privilege(c.oid,'SELECT')
+            FROM pg_class c WHERE c.oid='sv_transition.first_records'::regclass
+        """).fetchone() == (True,), "FIRST_RECORD_VISIBILITY")
+        # Never infer absence from a snapshot taken while COMMIT might still be pending.
+        guard.require(conn.execute("""
+            SELECT NOT rolcanlogin AND NOT EXISTS (
+                SELECT FROM pg_stat_activity WHERE usesysid=r.oid)
+              AND NOT EXISTS (SELECT FROM pg_prepared_xacts WHERE database=current_database())
+              AND NOT EXISTS (SELECT FROM pg_locks WHERE relation='sv_transition.first_records'::regclass
+                              AND pid IS DISTINCT FROM pg_backend_pid() AND mode <> 'AccessShareLock')
+            FROM pg_roles r WHERE rolname=%s
+        """, (login,)).fetchone() == (True,), "FIRST_RECORD_IN_FLIGHT")
+        rows = conn.execute("""
+            SELECT operation=%s AND authority=%s FROM sv_transition.first_records LIMIT 2
+        """, (operation, expected_digest)).fetchall()
+        if rows:
+            guard.require(rows == [(True,)], "FIRST_RECORD_CONFLICT")
+            return "RECORDED_FULL_RESTORE_CLOSED"
+        conn.execute("SELECT pg_stat_clear_snapshot()")
+        guard.require(conn.execute("""
+            SELECT NOT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database()
+                               AND pid<>pg_backend_pid())
+        """).fetchone() == (True,), "FIRST_RECORD_NOT_ISOLATED")
+        guard.require(conn.execute("SELECT NOT EXISTS (SELECT FROM sv_transition.first_records)").fetchone()
+                      == (True,), "FIRST_RECORD_CHANGED")
+        return "ABSENT_REQUIRES_NEW_ATTEMPT"

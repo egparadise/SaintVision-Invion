@@ -177,7 +177,17 @@ def test_repeated_node_loss_and_synthetic_repair_measurement(
         )
         detected_at = None
         heartbeat_sequence = 1
+        # Poll start to start. Charging each transaction on top of the period
+        # drifts past the agreed timeout + one poll even on an idle runner.
+        scheduled = time.monotonic()
+        previous = None
+        gap = peak_gap = 0.0
         while time.monotonic() < deadline:
+            started = time.monotonic()
+            if previous is not None:
+                gap = started - previous
+                peak_gap = max(peak_gap, gap)
+            previous = started
             now = dt.datetime.now(UTC)
             with app_sessionmaker() as session:
                 with session.begin():
@@ -211,7 +221,10 @@ def test_repeated_node_loss_and_synthetic_repair_measurement(
             if status == "lost":
                 detected_at = now
                 break
-            time.sleep(config["pollIntervalSeconds"])
+            finished = time.monotonic()
+            scheduled = max(scheduled + config["pollIntervalSeconds"], finished)
+            if scheduled > finished:
+                time.sleep(scheduled - finished)
         detection_delay = (
             (detected_at - departed_at).total_seconds() if detected_at is not None else None
         )
@@ -277,6 +290,8 @@ def test_repeated_node_loss_and_synthetic_repair_measurement(
                 "round": round_index + 1,
                 "departedNodeId": node_ids[0],
                 "detected": detected_at is not None,
+                "lastPollGapSeconds": round(gap, 6),
+                "maxPollGapSeconds": round(peak_gap, 6),
                 "detectionDelaySeconds": round(detection_delay, 6)
                 if detection_delay is not None
                 else None,

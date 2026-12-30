@@ -1,3 +1,4 @@
+import { ResumeProgress } from '@/features/runs/ResumeProgress';
 import React, { useState, useEffect, useRef } from 'react';
 import { RunItem, RunState, ShardExecutionItem, NodeStopReceiptView, RunResultView, RunLogView, RunArtifactList, RunAttemptList, ShardObservation, ModelRetryPrepareResult } from '@/contracts/types';
 import { Button } from '@/shared/ui/Button';
@@ -10,6 +11,14 @@ import { fetchRunArtifacts, getArtifactDownloadUrl } from '@/shared/api/runArtif
 import { fetchRunAttempts } from '@/shared/api/runAttemptObservation';
 import { prepareModelRetry, formatModelRetryProblem } from '@/shared/api/modelRetry';
 import { SealRecordPanel } from './SealRecordPanel';
+import { LongRunStatusPanel } from './LongRunStatusPanel';
+import { TimeLimitNotice } from './TimeLimitNotice';
+import { endedByTimeLimit, evaluateLongRunReconnect, isLongRunObservationComplete, LongRunNotice } from './longRunObservation';
+import {
+  createWorkspaceResumeOperation,
+  submitWorkspaceResume,
+  type WorkspaceResumeOperation,
+} from '@/shared/api/workspaceResume';
 
 export interface RunDetailProps {
   run: RunItem;
@@ -17,7 +26,7 @@ export interface RunDetailProps {
   onNavigateEvidence?: (runId: string) => void;
   onNavigateApproval?: (runId: string) => void;
   onNavigateRun?: (runId: string) => void;
-  onCancelRun?: (runId: string, reason: string) => Promise<void>;
+  onCancelRun?: (runId: string) => Promise<void>;
   onRefreshRun?: () => void;
   onOpenStudio?: (runId: string) => void;
 }
@@ -45,7 +54,6 @@ export const RunDetail: React.FC<RunDetailProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'timeline' | 'logs' | 'artifacts' | 'explain' | 'shards' | 'attempts' | 'seal'>('timeline');
   const [showCancelModal, setShowCancelModal] = useState(false);
-  const [cancelReason, setCancelReason] = useState('user_requested');
   const [isCancelling, setIsCancelling] = useState(false);
   const [shards, setShards] = useState<ShardExecutionItem[]>([]);
   const [shardObservation, setShardObservation] = useState<ShardObservation | null>(null);
@@ -54,6 +62,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [isBulkCancelling, setIsBulkCancelling] = useState(false);
   const [reclaimNotice, setReclaimNotice] = useState<string | null>(null);
   const [isPreparingResume, setIsPreparingResume] = useState(false);
+  const resumeOperationRef = useRef<WorkspaceResumeOperation | null>(null);
   const [resumeNotice, setResumeNotice] = useState<string | null>(null);
   const [selectedReceipt, setSelectedReceipt] = useState<NodeStopReceiptView | null>(null);
 
@@ -74,6 +83,13 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [isLoadingArtifacts, setIsLoadingArtifacts] = useState(false);
   const [artifactError, setArtifactError] = useState<string | null>(null);
   const [runResult, setRunResult] = useState<RunResultView | null>(null);
+  const [runResultError, setRunResultError] = useState<string | null>(null);
+  const [reconnectNotice, setReconnectNotice] = useState<LongRunNotice | null>(null);
+  const [canRequest, setCanRequest] = useState<boolean | null>(null);
+  const [cancelRequested, setCancelRequested] = useState(false);
+  const runResultRef = useRef<RunResultView | null>(null);
+  const beforeDisconnectRef = useRef<RunResultView | null>(null);
+  const disconnectedAtRef = useRef<number | null>(null);
   const [attemptList, setAttemptList] = useState<RunAttemptList | null>(null);
   const [isLoadingAttempts, setIsLoadingAttempts] = useState(false);
   const [attemptError, setAttemptError] = useState<string | null>(null);
@@ -136,22 +152,26 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   };
 
   const handlePrepareResume = async () => {
-    if (!run.projectId) {
-      setResumeNotice('❌ 재개 준비 실패: 실행에 연결된 프로젝트 식별자가 없습니다. (위조 식별자 합성 방지)');
+    if (!run.projectId || !Number.isSafeInteger(run.version) || !Number.isSafeInteger(run.attempt) || (run.attempt ?? 0) < 1) {
+      setResumeNotice('❌ 재개 준비 실패: 프로젝트·Run version·복원 attempt를 확인하지 못했습니다.');
       return;
     }
     setIsPreparingResume(true);
     try {
-      const prjId = run.projectId;
-      const idempotencyKey = `idmp_resume_prep_${run.id}`;
-      // Canonical kernel endpoint: /v1/projects/{project}/runs/{runId}/resume/prepare
-      await apiClient(`/v1/projects/${prjId}/runs/${run.id}/resume/prepare`, {
-        method: 'POST',
-        idempotencyKey,
-      });
+      const input = {
+        projectId: run.projectId, runId: run.id,
+        runVersion: run.version!, sourceAttempt: run.attempt!,
+      };
+      if (resumeOperationRef.current?.runVersion !== input.runVersion ||
+          resumeOperationRef.current?.sourceAttempt !== input.sourceAttempt ||
+          resumeOperationRef.current?.runId !== input.runId) {
+        resumeOperationRef.current = await createWorkspaceResumeOperation(input);
+      }
+      const prepared = await submitWorkspaceResume(resumeOperationRef.current);
       setResumeNotice(
-        `✓ ADR-044 Workspace 재개 준비 완료: 불변 스냅샷 해시가 고정되었으며 Attempt #${(run.attempt ?? 1) + 1} 승인 요청이 발행되었습니다.`
+        `✓ Workspace 복원·checkout·재개 준비 완료: 승인 ${prepared.approval.approvalId}. 두 사람의 승인 후 재개 상태에서 실행하세요.`
       );
+      onRefreshRun?.();
     } catch (err: any) {
       const msg = err?.problem?.detail || err?.detail || err?.message || '재개 준비 요청 실패';
       setResumeNotice(`❌ 재개 준비 실패: ${msg}`);
@@ -211,17 +231,155 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   }, [activeTab, run.id, run.projectId]);
 
   useEffect(() => {
-    let mounted = true;
+    setRunResult(null);
+    runResultRef.current = null;
+    beforeDisconnectRef.current = null;
+    disconnectedAtRef.current = null;
+    setRunResultError(null);
+    setReconnectNotice(null);
+    setCanRequest(null);
+    setCancelRequested(false);
+    setIsCancelling(false);
+    setLogView(null);
+    setLogError(null);
+    setArtifactList(null);
+    setArtifactError(null);
+    setAttemptList(null);
+    setAttemptError(null);
+    setShards([]);
+    setShardObservation(null);
+    resumeOperationRef.current = null;
+    setResumeNotice(null);
+    setShowCancelModal(false);
+  }, [run.id, run.projectId]);
+
+  useEffect(() => {
     if (!run.projectId) return;
-    apiClient<RunResultView>(`/v1/projects/${encodeURIComponent(run.projectId)}/runs/${encodeURIComponent(run.id)}/result`)
-      .then((res) => {
-        if (mounted && res) setRunResult(res);
-      })
-      .catch(() => {
-        // RunResultView might not exist yet if run is still running or pending
-      });
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let failures = 0;
+    const load = async () => {
+      try {
+        const res = await apiClient<RunResultView>(`/v1/projects/${encodeURIComponent(run.projectId)}/runs/${encodeURIComponent(run.id)}/result`);
+        if (!active) return;
+        failures = 0;
+        runResultRef.current = res;
+        setRunResult(res);
+        setRunResultError(null);
+        if (!isLongRunObservationComplete(res)) timer = setTimeout(load, 2000);
+      } catch (error) {
+        if (!active) return;
+        if (error instanceof ApiError && error.problem.status === 403) {
+          runResultRef.current = null;
+          setRunResult(null);
+          setReconnectNotice(null);
+          setCanRequest(false);
+          setShowCancelModal(false);
+          setLogView(null);
+          setArtifactList(null);
+          setAttemptList(null);
+          setShardObservation(null);
+          setShards([]);
+          setRunResultError('작업 결과를 볼 권한이 없습니다. 이전 작업 내용은 표시하지 않습니다.');
+          return;
+        }
+        const stale = runResultRef.current
+          ? '마지막으로 읽은 값이며 지금은 확인하지 못했습니다.'
+          : '작업 상태를 확인하지 못했습니다.';
+        if (error instanceof ApiError && error.problem.status === 401) {
+          setRunResultError(`${stale} 로그인이 만료되어 반복 조회를 멈췄습니다. 다시 로그인한 뒤 확인하세요.`);
+          return;
+        }
+        const reason = error instanceof ApiError && error.problem.status === 404
+          ? 'Run 결과를 찾지 못했습니다.'
+          : '작업 상태 조회에 실패했습니다.';
+        failures += 1;
+        setRunResultError(`${stale} ${reason} 잠시 후 다시 확인합니다.`);
+        timer = setTimeout(load, Math.min(30_000, 2000 * (2 ** Math.min(failures, 4))));
+      }
+    };
+    void load();
     return () => {
-      mounted = false;
+      active = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [run.id, run.projectId, run.version]);
+
+  useEffect(() => {
+    if (!run.projectId) return;
+    let active = true;
+    apiClient(`/v1/projects/${encodeURIComponent(run.projectId)}/execution-limits`)
+      .then(() => { if (active) setCanRequest(true); })
+      .catch((error) => {
+        if (!active) return;
+        const denied = error instanceof ApiError && error.problem.status === 403;
+        setCanRequest(denied ? false : null);
+        if (denied) setShowCancelModal(false);
+      });
+    return () => { active = false; };
+  }, [run.id, run.projectId]);
+
+  useEffect(() => {
+    runResultRef.current = runResult;
+  }, [runResult]);
+
+  useEffect(() => {
+    if (!run.projectId) return;
+    let active = true;
+    const offline = () => {
+      beforeDisconnectRef.current = runResultRef.current;
+      disconnectedAtRef.current = performance.now();
+      setReconnectNotice({ kind: 'info', text: '사용자 네트워크 연결이 끊겼습니다. 작업을 새로 만들지 않고 기존 상태를 보존합니다.' });
+    };
+    const online = async () => {
+      if (disconnectedAtRef.current === null) return;
+      const disconnectedAt = disconnectedAtRef.current;
+      try {
+        const after = await apiClient<RunResultView>(`/v1/projects/${encodeURIComponent(run.projectId)}/runs/${encodeURIComponent(run.id)}/result`);
+        if (!active) return;
+        runResultRef.current = after;
+        setRunResult(after);
+        setRunResultError(null);
+        setReconnectNotice(evaluateLongRunReconnect(
+          beforeDisconnectRef.current, after, disconnectedAt, performance.now(),
+        ));
+        disconnectedAtRef.current = null;
+      } catch (error) {
+        if (!active) return;
+        if (error instanceof ApiError && error.problem.status === 403) {
+          runResultRef.current = null;
+          setRunResult(null);
+          setReconnectNotice(null);
+          setCanRequest(false);
+          setShowCancelModal(false);
+          setLogView(null);
+          setArtifactList(null);
+          setAttemptList(null);
+          setShardObservation(null);
+          setShards([]);
+          setRunResultError('작업 결과를 볼 권한이 없습니다. 이전 작업 내용은 표시하지 않습니다.');
+          return;
+        }
+        const stale = runResultRef.current
+          ? '마지막으로 읽은 값이며 지금은 확인하지 못했습니다.'
+          : '작업 상태를 확인하지 못했습니다.';
+        if (error instanceof ApiError && error.problem.status === 401) {
+          setRunResultError(`${stale} 로그인이 만료되었습니다. 다시 로그인한 뒤 확인하세요.`);
+        } else {
+          setRunResultError(`${stale} 네트워크 복귀 후 상태 조회에 실패했습니다.`);
+        }
+        setReconnectNotice({
+          kind: 'error',
+          text: '네트워크는 복구됐지만 기존 작업 상태를 확인하지 못했습니다. 새 작업은 만들지 않았습니다.',
+        });
+      }
+    };
+    window.addEventListener('offline', offline);
+    window.addEventListener('online', online);
+    return () => {
+      active = false;
+      window.removeEventListener('offline', offline);
+      window.removeEventListener('online', online);
     };
   }, [run.id, run.projectId]);
 
@@ -344,20 +502,30 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   };
 
   const canCancel =
-    run.state !== 'succeeded' && run.state !== 'failed' && run.state !== 'cancelled';
+    canRequest !== false && !cancelRequested &&
+    !['succeeded', 'failed', 'cancelled'].includes(runResult?.runId === run.id ? runResult.state : run.state);
 
   const handleCancelSubmit = async () => {
     if (!onCancelRun) return;
+    const requestIdentity = `${run.projectId}:${run.id}`;
+    const requestedRunId = run.id;
     setIsCancelling(true);
     setCancelError(null);
     try {
-      await onCancelRun(run.id, cancelReason);
+      await onCancelRun(requestedRunId);
+      if (runIdentity.current !== requestIdentity) return;
+      setCancelRequested(true);
       setShowCancelModal(false);
-      setActionNotice({ type: 'success', message: `✓ Run (${run.id}) 취소 요청이 전달되었습니다.` });
+      setActionNotice({ type: 'success', message: `✓ Run (${requestedRunId}) 취소 요청이 전달되었습니다. 장비 정지는 결과 상태로 확인합니다.` });
     } catch (e: any) {
+      if (runIdentity.current !== requestIdentity) return;
+      if (e instanceof ApiError && e.problem.status === 403) {
+        setCanRequest(false);
+        setShowCancelModal(false);
+      }
       setCancelError(e.message || '취소 실패');
     } finally {
-      setIsCancelling(false);
+      if (runIdentity.current === requestIdentity) setIsCancelling(false);
     }
   };
 
@@ -515,7 +683,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                   color: 'var(--color-brand-hover)',
                 }}
               >
-                Attempt #{run.attempt ?? 1} / {run.maxAttempts ?? 3}
+                Attempt {run.attempt !== undefined ? `#${run.attempt}` : '미관측'} / 최대 {run.maxAttempts !== undefined ? `${run.maxAttempts}회` : '미관측'}
               </span>
               <span
                 data-testid="run-detail-status-badge"
@@ -563,7 +731,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               {run.objective ?? '작업 목적 미관측'}
               {run.frozenInputHash && (
                 <span style={{ marginLeft: '12px', color: 'var(--color-brand-hover)', fontFamily: 'monospace' }}>
-                  🔒 Frozen: {run.frozenInputHash.slice(0, 18)}... ({run.frozenInputSizeBytes ?? 0} B)
+                  🔒 Frozen: {run.frozenInputHash.slice(0, 18)}... ({run.frozenInputSizeBytes !== undefined ? `${run.frozenInputSizeBytes} B` : '크기 미관측'})
                 </span>
               )}
             </p>
@@ -658,6 +826,14 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         </div>
       </div>
 
+      {runResultError && <p role="alert" data-testid="run-result-error">{runResultError}</p>}
+      {runResult && !runResult.longRun && endedByTimeLimit(runResult) && (
+        <TimeLimitNotice testId="run-time-limit-notice" />
+      )}
+      {runResult?.longRun && (
+        <LongRunStatusPanel result={runResult} reconnectNotice={reconnectNotice} cancellationRequested={cancelRequested} />
+      )}
+
       {/* Cancellation Modal (S04-FE / AC-04) */}
       {showCancelModal && (
         <div
@@ -693,32 +869,11 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               Run 실행 취소 확인 (AC-04)
             </h3>
             <p style={{ fontSize: '0.875rem', color: 'var(--color-text-muted)', marginTop: '8px' }}>
-              현재 진행 중인 <code>{run.id}</code> 작업을 즉시 취소하고 할당된 노드 자원을 안전하게 회수합니다.
+              현재 진행 중인 <code>{run.id}</code> 작업의 취소를 요청합니다. 실제 장비 정지와 자원 회수는 실행 결과에서 확인합니다.
             </p>
-
-            <div style={{ marginTop: '16px' }}>
-              <label style={{ display: 'block', fontSize: '0.8125rem', fontWeight: 600, marginBottom: '6px' }}>
-                취소 사유 선택 (ADR-001)
-              </label>
-              <select
-                value={cancelReason}
-                onChange={(e) => setCancelReason(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '8px 12px',
-                  borderRadius: 'var(--radius-md)',
-                  border: '1px solid var(--color-border-strong)',
-                  backgroundColor: 'var(--color-bg-subtle)',
-                  color: 'var(--color-text-primary)',
-                  fontSize: '0.875rem',
-                }}
-              >
-                <option value="user_requested">사용자 직접 취소 요청 (user_requested)</option>
-                <option value="timeout">실행 제한 시간 초과 (timeout)</option>
-                <option value="budget_exceeded">프로젝트 예산 한도 초과 (budget_exceeded)</option>
-                <option value="security_concern">보안 격리 위반 의심 (security_concern)</option>
-              </select>
-            </div>
+            <p style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginTop: '12px' }}>
+              서버는 취소 사유를 받지 않으며 현재 Run version과 멱등 키로 요청을 고정합니다.
+            </p>
 
             {cancelError && (
               <div
@@ -910,17 +1065,22 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               🔄 워크스페이스 장애 복구 대기 (Workspace Recovering - ADR-044 / ADR-045)
             </div>
             <div style={{ fontSize: '0.8125rem', color: 'var(--color-text-secondary)', marginTop: '4px' }}>
-              현재 RunAttempt: <strong>#{run.attempt ?? 1} / 최대 {run.maxAttempts ?? 3}회</strong>.
+              현재 RunAttempt: <strong>{run.attempt !== undefined ? `#${run.attempt}` : '미관측'} / 최대 {run.maxAttempts !== undefined ? `${run.maxAttempts}회` : '미관측'}</strong>.
               작업 공간의 체크포인트 상태를 불변 스냅샷으로 고정하고 새 L2 승인을 발행하여 다음 Step 실행으로 원자 전이할 수 있습니다.
             </div>
           </div>
-          <Button variant="primary" size="sm" onClick={handlePrepareResume} disabled={isPreparingResume}>
+          <Button variant="primary" size="sm" data-testid="resume-prepare" onClick={handlePrepareResume} disabled={isPreparingResume}>
             {isPreparingResume ? '고정 중...' : '다음 Step 승인 준비 (prepare)'}
           </Button>
         </div>
       )}
 
       {/* Resume Notice Banner */}
+      {run.projectId && run?.id && (run.attempt ?? 0)>0 && (
+        <ResumeProgress key={run.projectId+run.id+(resumeOperationRef.current?.resumeId || '')}
+          projectId={run.projectId} runId={run.id} refresh={onRefreshRun}
+          resumeId={resumeOperationRef.current?.runId===run.id ? resumeOperationRef.current.resumeId : undefined} />
+      )}
       {resumeNotice && (
         <div
           style={{
@@ -1310,13 +1470,13 @@ export const RunDetail: React.FC<RunDetailProps> = ({
             )}
           </div>
 
-          {isLoadingArtifacts && !((run as any).artifacts) && (
+          {isLoadingArtifacts && (
             <div data-testid="artifacts-loading" style={{ color: 'var(--color-text-muted)', padding: '16px 0' }}>
               ⏳ 커널 산출물 목록 조회 중...
             </div>
           )}
 
-          {artifactError && !((run as any).artifacts) && (
+          {artifactError && (
             <div role="alert" data-testid="artifacts-error" style={{ color: 'var(--color-status-offline)', padding: '8px 12px', backgroundColor: 'var(--color-bg-subtle)', border: '1px solid var(--color-status-offline)', borderRadius: '4px', marginBottom: '12px' }}>
               ⚠️ 산출물 목록 조회 실패: {artifactError}
             </div>
@@ -1364,59 +1524,10 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               {artifactList.absentReason || '(생성된 산출물이 없습니다.)'}
             </div>
           ) : (
-            /* Fallback for pre-loaded run.artifacts or mock data */
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              {(((run as any).artifacts && (run as any).artifacts.length > 0)
-                ? ((run as any).artifacts as Array<{ name: string; size: string; sha: string }>)
-                : [
-                    { name: 'test-report-summary.json', size: '24.8 KiB', sha: 'a3f91c...89d1' },
-                    { name: 'build-output-manifest.tar.gz', size: '4.2 MiB', sha: '7b2210...fe45' },
-                    { name: 'model-evaluation-metrics.csv', size: '112 KiB', sha: '99e34a...12cc' },
-                  ]
-              ).map((art: { name: string; size: string; sha: string }) => (
-                <div
-                  key={art.name}
-                  data-testid={`artifact-row-${art.name}`}
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    padding: '12px 16px',
-                    backgroundColor: 'var(--color-bg-canvas)',
-                    borderRadius: 'var(--radius-md)',
-                    border: '1px solid var(--color-border-subtle)',
-                  }}
-                >
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: '0.875rem' }}>📄 {art.name}</div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', fontFamily: 'monospace' }}>
-                      크기: {art.size} · SHA-256: {art.sha}
-                    </div>
-                  </div>
-                  <a
-                    href={run.projectId ? getArtifactDownloadUrl(run.projectId, run.id, art.name) : '#'}
-                    download={art.name}
-                    data-testid={`download-artifact-${art.name}`}
-                    style={{ textDecoration: 'none' }}
-                    onClick={(e) => {
-                      if (!run.projectId) {
-                        e.preventDefault();
-                        setActionNotice({
-                          type: 'info',
-                          message: `ℹ️ 프로젝트 ID 부재: 커널 아티팩트 다운로드를 위한 프로젝트 컨텍스트가 필요합니다.`,
-                        });
-                      }
-                    }}
-                  >
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                    >
-                      📥 다운로드
-                    </Button>
-                  </a>
-                </div>
-              ))}
+            <div data-testid="artifacts-unavailable" role="status" style={{ color: 'var(--color-text-muted)', padding: '24px 0', textAlign: 'center' }}>
+              {isLoadingArtifacts
+                ? '서버 산출물 목록을 조회하는 중입니다.'
+                : '서버 산출물 목록을 확인하지 못했습니다. 파일 이름·크기·해시와 다운로드 주소를 생성하지 않습니다.'}
             </div>
           )}
         </div>
@@ -1432,28 +1543,10 @@ export const RunDetail: React.FC<RunDetailProps> = ({
             border: '1px solid var(--color-border-subtle)',
           }}
         >
-          <h3 style={{ fontSize: '1.0625rem', fontWeight: 600, marginBottom: '16px' }}>자원 배치 결정론적 Explain 분석</h3>
-          <div style={{ fontSize: '0.875rem', lineHeight: 1.6, color: 'var(--color-text-secondary)' }}>
-            <p style={{ marginBottom: '12px' }}>
-              <strong>1단계 Hard Filter (필수 요건 검사):</strong>
-            </p>
-            <ul style={{ paddingLeft: '20px', marginBottom: '16px' }}>
-              <li>Node-01-WinMain: 통과 (VRAM 8GiB 이상 요구 충족, VRAM 24GiB 가용)</li>
-              <li>Node-02-WinWork: 통과 (VRAM 10GiB 가용)</li>
-              <li>Node-03-WinDev: 탈락 (GPU 미탑재)</li>
-              <li>Node-04-LinuxBuild: 탈락 (GPU 미탑재)</li>
-              <li>Node-05-LinuxTrain: 통과 (VRAM 16GiB 가용)</li>
-            </ul>
-
-            <p style={{ marginBottom: '12px' }}>
-              <strong>2단계 가중치 채점 (Weighted Scoring):</strong>
-            </p>
-            <div style={{ padding: '12px', backgroundColor: 'var(--color-bg-subtle)', borderRadius: 'var(--radius-md)', fontFamily: 'monospace', fontSize: '0.8125rem' }}>
-              <div>• Node-01-WinMain: 총점 94.2점 (GPU 여유도 0.82 × 40 + 지역성 1.0 × 30 + CPU 가용도 0.76 × 30) - [선정]</div>
-              <div>• Node-05-LinuxTrain: 총점 81.5점</div>
-              <div>• Node-02-WinWork: 총점 73.0점</div>
-            </div>
-          </div>
+          <h3 style={{ fontSize: '1.0625rem', fontWeight: 600, marginBottom: '16px' }}>자원 배치 Explain</h3>
+          <p role="status" data-testid="run-explain-unavailable" style={{ fontSize: '0.875rem', lineHeight: 1.6, color: 'var(--color-text-secondary)' }}>
+            서버가 이 Run의 노드별 필터 결과와 가중치 점수를 제공하지 않았습니다. 확인되지 않은 노드 이름·자원·점수는 표시하지 않습니다.
+          </p>
         </div>
       )}
 
@@ -1831,7 +1924,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                               <span style={{ color: 'var(--color-text-muted)' }}>-</span>
                             )}
                           </td>
-                          <td style={{ padding: '8px' }}>{att.reason ?? '-'}</td>
+                          <td style={{ padding: '8px' }}>{att.reason === 'timeout' && runResult && !runResult.longRun ? '시간 제한 (timeout)' : att.reason ?? '-'}</td>
                           <td style={{ padding: '8px', fontFamily: 'monospace', fontSize: '0.75rem' }}>{att.commandId ?? '-'}</td>
                           <td style={{ padding: '8px', fontFamily: 'monospace', fontSize: '0.75rem' }}>{att.stopReceiptId ?? '-'}</td>
                         </tr>
