@@ -101,3 +101,4 @@ Assert-Disabled
 if((Get-Content $journal -Tail 1 | ConvertFrom-Json).state -ne 'failed'){throw 'missing failure'}
 'WINDOWS_NATIVE_SERVICE_PUBLISH_RESTART_FAILURE_GUARD_PASS'
 
+exit 0

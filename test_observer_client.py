@@ -1,0 +1,46 @@
+import copy
+import unittest
+from observer_client import provision
+
+class Api:
+    def __init__(self):
+        self.client=None
+        self.roles=[]
+        self.bind={}
+        self.writes=[]
+    def __call__(self,method,path,data=None):
+        if method!="GET":
+            self.writes.append((method,path))
+            if path=="clients":
+                self.client=dict(copy.deepcopy(data),id="c")
+            elif path=="clients/c/roles":self.roles=[dict(id="r",composite=False,**data)]
+            elif path in ("users/u/role-mappings/clients/c","clients/c/scope-mappings/clients/c"):self.bind[path]=data
+            else:raise AssertionError("unapproved write")
+            return None
+        if path.startswith("clients?"):return [self.client] if self.client else []
+        if path=="clients/c":return self.client
+        if path=="clients/c/roles":return self.roles
+        if path=="clients/c/service-account-user":return dict(id="u",serviceAccountClientId="fixture")
+        return self.bind[path]
+
+class ObserverTests(unittest.TestCase):
+    def setUp(self):
+        self.api=Api()
+    def apply(self):return provision(self.api,"fixture","allowed","aud")
+    def test_only_new_client_binding(self):
+        self.assertEqual(self.apply(),"clients/c")
+        self.assertEqual(len(self.api.writes),4)
+        self.api.writes.clear()
+        self.apply()
+        self.assertEqual(self.api.writes,[])
+    def test_existing_drift_never_overwritten(self):
+        self.apply()
+        self.api.client["directAccessGrantsEnabled"]=True
+        self.api.writes.clear()
+        with self.assertRaises(ValueError):self.apply()
+        self.assertFalse(self.api.writes)
+    def test_foreign_role_denied(self):
+        self.apply()
+        self.api.bind["users/u/role-mappings/clients/c"]=[{"id":"foreign"}]
+        with self.assertRaises(ValueError):self.apply()
+

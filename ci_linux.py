@@ -93,6 +93,8 @@ reset();assert_run("prepare");shell("systemctl","restart","docker")
 assert shell("docker","inspect","-f","{{.State.Status}}",src)=="exited"
 (root/"fail-candidate").touch();assert_run("grant",False);(root/"fail-candidate").unlink()
 (root/"published").touch();assert_run("return",False);(root/"published").unlink()
+receipt=out/readstate()["stage"]/"backup-receipt.json"
+original=receipt.read_bytes(); receipt.write_text('{"purpose":"aggregate"}');assert_run("grant",False);receipt.write_bytes(original)
 assert_run("grant");(root/"fail-target").touch();assert_run("return",False);(root/"fail-target").unlink()
 def attempt(data):
     return sp.run([sys.executable,str(here/"cutover.py"),"attempt",str(cfg)],input=data,text=True).returncode
@@ -101,7 +103,7 @@ binding=" ".join([tx,tool_digest(),readstate()["cipher"]])
 shell("docker","start",archive["containers"][0]);assert attempt(binding)!=0
 shell("docker","stop",archive["containers"][0]);assert attempt(binding)==0
 assert_run("return",False);assert_run("success");assert_run("watch")
-shell("docker","start",src);assert_run("watch",False)
+shell("docker","start",src);assert_run("watch",False);assert_run("alarm",False);assert (root/"owner-notified").exists();(root/"owner-notified").unlink()
 shell("docker","stop",src)
 reset()
 p=sp.Popen(["unshare","--mount","--propagation","private",sys.executable,str(here/"cutover.py"),"prepare",str(cfg)])

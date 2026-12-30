@@ -141,7 +141,10 @@ def execute(action,c,path):
             check(time_left(c)>0,"abort deadline")
             (stage/"data.gpg.partial").rename(stage/"data.tar.gpg")
             (stage/"plain.sha256.partial").rename(stage/"plain.sha256")
-            record("backed_up",stage=stage.name,purpose="final-cutover",revision=1,tool=tool_digest(),**evidence)
+            (stage/"cipher.sha256").write_text(evidence["cipher"]+"  data.tar.gpg\n")
+            receipt=dict(purpose="final-cutover",revision=1,tool=tool_digest(),transaction=c["transaction"],**evidence)
+            persist(stage/"backup-receipt.json",receipt)
+            record("backed_up",stage=stage.name,**{k:v for k,v in receipt.items() if k!="transaction"})
         except BaseException:
             record("backup_failed")
             raise
@@ -150,6 +153,9 @@ def execute(action,c,path):
         stage=Path(load(c["approval"])["backup_dir"])/state["stage"]
         with (stage/"data.tar.gpg").open("rb") as f:
             check(hashlib.file_digest(f,"sha256").hexdigest()==state["cipher"],"backup digest")
+        receipt=load(stage/"backup-receipt.json")
+        check(receipt=={k:state[k] for k in ("purpose","revision","tool","transaction","plain","cipher")} and
+              state["purpose"]=="final-cutover" and state["tool"]==tool_digest(),"backup purpose, tool or identity")
         # Independent restore, inventory and r8 approval owner supplies this receipt.
         receipt=json.loads(call(c["candidate_probe"]))
         check(receipt=={"transaction":c["transaction"],"cipher":state["cipher"],"verified":True}
@@ -221,7 +227,13 @@ def main():
     check(directory.is_dir() and directory.stat().st_uid==0 and directory.stat().st_mode&0o077==0,"state permissions")
     path=directory/"ownership.json"
     if a.action=="alarm":
-        if path.exists() and load(path)["phase"] not in ("returned","target_granted") and time_left(c)<=c["warning_seconds"]:
+        if path.exists() and load(path)["phase"] in ("attempting","published","publish_failed"):
+            try:host_check(c,CLOSED,target=False)
+            except Exception:
+                persist(directory/"operator-alert.json",{"transaction":c["transaction"],"phase":"source-fence-lost"})
+                call(c["notify_owner"])
+                raise
+        if path.exists() and load(path)["phase"] not in ("returned","published") and time_left(c)<=c["warning_seconds"]:
             persist(directory/"operator-alert.json",{"transaction":c["transaction"],"abort_utc":c["abort_utc"],"phase":load(path)["phase"]})
             print("CUTOVER_ABORT_DEADLINE: inspect both fences; owner action required",flush=True)
             call(c["notify_owner"])
