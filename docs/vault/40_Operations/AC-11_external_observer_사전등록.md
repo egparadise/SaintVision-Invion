@@ -1,7 +1,7 @@
 ---
 doc_id: "PREREG-AC11-EXTERNAL-OBSERVER-V1"
 title: "AC-11 외부 monotonic 관측자 24시간 창 사전 등록 (external-monotonic-v1, 비파괴)"
-version: "1.2.0"
+version: "1.3.0"
 status: "proposed"
 author: "Kimi"
 reviewer: "독립 검토 대기"
@@ -45,9 +45,10 @@ tags: ["ac11", "long-soak", "external-observer", "preregistration", "adr-100"]
 | 하트비트 신선도 | 기록 시점의 최신 인증 하트비트가 **15초 이하**이고 미래가 아니어야 `FRESH` | `Codex ToolGateway 실행 허가와 Sandbox 계약`(heartbeat 15초 이내·미래 아님), `tools/five_node_lab_preflight.py` `FIVE_NODE_FRESHNESS_SECONDS`. 소유자 결정(2026-12-30) |
 | 하트비트 이탈 | 구간 안에서 관측된 가장 긴 경과가 **60초 초과**면 `departed` | AC-07 노드 Heartbeat 이탈 감지 ≤ 60초, `observation.py` offline 전이(60초) |
 | 조회 시계 허용 | 조회 원천의 현재 시각(`sourceNow`)이 표본 UTC보다 5초 이상 이르거나 timeout+5초 이상 늦으면 그 읽기는 `UNVERIFIED` | 같은 계약의 clock skew ±5초, `observation.py` admission ±5초 |
+| 연속 실패 | 같은 장비의 TCP 실패, 미확인 읽기, 미래 시각 읽기가 각각 **60초를 넘게 이어질 때만** 구간 실패다. 이어진 시간은 첫 실패 표본부터 다음 정상 표본까지(아직 이어지면 기록 표본까지)이고 구간 경계를 넘어 이어 센다. 60초 이하의 실패도 횟수와 시작·끝 UTC를 모두 기록한다 | 소유자 결정(2026-12-30). target registry에 Node별 도달성 criterion이 없어 더 엄격한 등록 기준은 없다 |
 | 장비 목록 | header `targets`의 5 alias. 시작 뒤 바꿀 수 없다 | ADR-100 |
 
-위 네 값(제때·신선도·이탈·조회 시계)과 근거 문구는 samples header의 `progressPolicy`에 시작 전에 기록된다. 도구에는 이 값을 바꾸는 옵션이 없고, `summarize`·`verify-progress`·importer는 header 값이 고정값과 하나라도 다르면 거부한다(exit 2).
+위 다섯 값(제때·신선도·이탈·조회 시계·연속 실패)과 근거 문구는 samples header의 `progressPolicy`에 시작 전에 기록된다. 도구에는 이 값을 바꾸는 옵션이 없고, `summarize`·`verify-progress`·importer는 header 값이 고정값과 하나라도 다르면 거부한다(exit 2).
 
 ## 3. 대상과 ADR-100 범위
 
@@ -92,8 +93,8 @@ tags: ["ac11", "long-soak", "external-observer", "preregistration", "adr-100"]
   - 그때까지의 **정확한 samples byte 수·SHA-256·표본 수·표본 monotonic offset·표본 UTC**, 예정 `intervalEndMonoOffsetNs`, 기록을 쓴 시점의 `writtenMonoOffsetNs`, `timing`.
   - 표본 offset과 쓴 시점이 모두 경계 뒤 60초 이내면 `on-time`, 아니면 `late`.
   - 자기 관측 표시(`selfObserved`, `selfObservedTargetAlias`, `independentExternalObservation`)와 `limitations`. PC5가 자신을 관측하면 `self-observed-not-independent`, 조회기가 없으면 `heartbeat-reader-unconfigured`가 들어간다.
-  - `interval`: 구간 표본 수, `TELEMETRY_GAP` 수와 가장 긴 표본 간격, DNS 결과(`ok`, `error`, `addressCount`, 주소는 쓰지 않음), TLS 결과(`ok`, `error`), 5대 각각의 최신 인증 하트비트 시각·경과(ms)·구간 최대 경과·판정(`FRESH`/`STALE`/`FUTURE`/`UNVERIFIED`)·`departed`·미확인·미래·역행·TCP 실패 표본 수, 그리고 구간 판정(`HEALTHY`/`UNHEALTHY`/`UNVERIFIED`)과 이유.
-- 구간 판정: DNS·TLS 실패, `STALE`·`FUTURE`·`departed`, 하트비트 역행, TCP 실패가 하나라도 있으면 `UNHEALTHY`다. 그렇지 않아도 인증되지 않았거나 빠졌거나 조회 시계가 벗어난 읽기가 하나라도 있으면 `UNVERIFIED`다. 등록 시 기본 시각처럼 인증 근거가 없는 값은 하트비트로 쓰지 않고 시각도 남기지 않는다. 5대 모두가 기록 시점에 `FRESH`이고 구간 전체에 문제가 없을 때만 `HEALTHY`다.
+  - `interval`: 구간 표본 수, `TELEMETRY_GAP` 수와 가장 긴 표본 간격, DNS 결과(`ok`, `error`, `addressCount`, 주소는 쓰지 않음), TLS 결과(`ok`, `error`), 5대 각각의 최신 인증 하트비트 시각·경과(ms)·구간 최대 경과·판정(`FRESH`/`STALE`/`FUTURE`/`UNVERIFIED`)·`departed`·미확인·미래·역행·TCP 실패 표본 수, 실패 연속 구간 목록(`failureRuns`: 종류, 시작·끝 UTC, ms, 진행 중 여부, 60초 초과 여부)과 종류별 최장 ms, 그리고 구간 판정(`HEALTHY`/`UNHEALTHY`/`UNVERIFIED`)과 이유.
+- 구간 판정: DNS·TLS 실패, 기록 시점의 `STALE`·`FUTURE`, `departed`, 하트비트 역행(구간 경계를 넘는 역행 포함), 60초를 넘은 TCP 실패나 미래 시각 연속이 하나라도 있으면 `UNHEALTHY`다. 그렇지 않아도 기록 시점의 읽기가 인증되지 않았거나 빠졌거나 조회 시계가 벗어났으면, 또는 그런 미확인 읽기가 60초를 넘게 이어졌으면 `UNVERIFIED`다. 60초 이하의 순간 실패는 기록만 하고 구간을 실패로 만들지 않는다. 등록 시 기본 시각처럼 인증 근거가 없는 값은 하트비트로 쓰지 않고 시각도 남기지 않는다. 5대 모두가 기록 시점에 `FRESH`이고 구간 전체에 문제가 없을 때만 `HEALTHY`다.
 - 관측 실패는 숨기지 않고 표본에 오류 class로 남긴 뒤 관측을 계속한다. 조회기 예외·timeout·이전 조회 미완료(`reader_busy`), DNS·TLS 오류, probe 예외, 10분 기록 쓰기 실패가 해당한다. 기록 쓰기 실패는 stderr에 알리고, 그 구간은 검증에서 누락으로 나온다.
 - 실행 중인 원본의 현재 진행 기록은 `python tools/external_monotonic_observer.py progress --samples <samples.jsonl>`로 계산한다. 이 수동 기록은 `timing=ad-hoc`이므로 예정 구간을 닫는 증거로 사용할 수 없다. S01 운영자는 예정 기록을 창 밖의 보존 영역에 그 시점 기록으로 남긴다.
 - `python tools/external_monotonic_observer.py verify-progress --samples <samples.jsonl> --progress-log <S01-progress.jsonl>`은 samples를 한 번 읽어 모든 기록을 다시 계산한다.

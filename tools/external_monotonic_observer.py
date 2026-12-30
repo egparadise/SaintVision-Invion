@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import copy
 import hashlib
 import ipaddress
 import json
@@ -132,6 +133,7 @@ PROGRESS_POLICY = {
     "heartbeatFreshSeconds": 15,
     "heartbeatDepartureSeconds": 60,
     "heartbeatSourceClockBoundSeconds": 5,
+    "failureRunSeconds": 60,
     "basis": {
         "onTimeGraceSeconds": "owner decision 2026-12-30 (task_f38c085decda); "
         "docs/vault/40_Operations/AC-11_external_observer_사전등록.md §7",
@@ -142,6 +144,9 @@ PROGRESS_POLICY = {
         "services/control-plane/src/inv/observation.py offline 전이 (60 seconds)",
         "heartbeatSourceClockBoundSeconds": "docs/vault/30_Development/Codex ToolGateway 실행 "
         "허가와 Sandbox 계약.md (clock skew ±5초); observation.py admission bounds (5 s)",
+        "failureRunSeconds": "owner decision 2026-12-30 (task_cea019801afb): a TCP, unverified "
+        "or future-heartbeat run of one device fails its interval only beyond 60 s; the "
+        "registry holds no stricter per-node reachability criterion",
     },
 }
 _PROGRESS_KEYS = frozenset(
@@ -746,19 +751,69 @@ def _reading_state(
     return ("FUTURE" if heartbeat > source_now else "OK"), row["heartbeatAt"], age
 
 
+_RUN_KINDS = ("tcp", "unverified", "future")
+
+
+def _new_carry(header: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Per-device state carried across interval windows: open failure runs, last heartbeat."""
+    return {
+        t["alias"]: {"tcp": None, "unverified": None, "future": None, "lastHeartbeat": None}
+        for t in header["targets"]
+    }
+
+
+def _bad_kinds(header: dict[str, Any], sample: dict[str, Any], alias: str) -> tuple[set[str], Any]:
+    state, latest, age = _reading_state(header, sample, sample["heartbeats"][alias])
+    kinds = set()
+    if not sample["probes"][alias]["ok"]:
+        kinds.add("tcp")
+    if state == "UNVERIFIED":
+        kinds.add("unverified")
+    elif state == "FUTURE":
+        kinds.add("future")
+    return kinds, (state, latest, age)
+
+
+def _advance_carry(
+    header: dict[str, Any], carry: dict[str, dict[str, Any]], samples: Iterable[dict[str, Any]]
+) -> None:
+    """Advance the carried state through samples that precede the next window, in order."""
+    for sample in samples:
+        for alias, row in carry.items():
+            kinds, (_, latest, _) = _bad_kinds(header, sample, alias)
+            for kind in _RUN_KINDS:
+                if kind in kinds:
+                    if row[kind] is None:
+                        row[kind] = (sample["monoOffsetNs"], sample["utc"])
+                else:
+                    row[kind] = None
+            if latest is not None:
+                row["lastHeartbeat"] = latest
+
+
 def _interval_summary(
-    header: dict[str, Any], window: list[dict[str, Any]], previous_offset: int
+    header: dict[str, Any],
+    window: list[dict[str, Any]],
+    previous_offset: int,
+    carry: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
     """Pure function of the original samples; the writer and the verifier both call it.
 
     ``window`` holds the samples after ``boundary - interval`` up to and including the record's
     sample (the first sample at or after the boundary); ``previous_offset`` is the last sample at
-    or before ``boundary - interval`` (0 = header).
+    or before ``boundary - interval`` (0 = header); ``carry`` is the per-device state after every
+    sample before the window, so a failure run that started in an earlier interval keeps its start.
+
+    A failure run lasts from its first bad sample to the next good sample, or to the record's
+    sample while it is still open. Every run is recorded; only a run longer than
+    ``failureRunSeconds`` fails the interval. The heartbeat at the record's sample must itself be
+    authenticated and fresh.
     """
 
     policy = header["progressPolicy"]
     fresh_ms = policy["heartbeatFreshSeconds"] * 1000
     departure_ms = policy["heartbeatDepartureSeconds"] * 1000
+    run_limit_ns = policy["failureRunSeconds"] * _NS
     edges = [previous_offset, *(s["monoOffsetNs"] for s in window)]
     steps = [right - left for left, right in zip(edges, edges[1:])]
     record_sample = window[-1]
@@ -775,25 +830,52 @@ def _interval_summary(
     devices = {}
     for target in header["targets"]:
         alias = target["alias"]
-        counts = {"unverified": 0, "future": 0, "regressed": 0, "tcp": 0}
+        open_runs = {kind: carry[alias][kind] for kind in _RUN_KINDS}
+        last_heartbeat = carry[alias]["lastHeartbeat"]
+        counts = {"tcp": 0, "unverified": 0, "future": 0, "regressed": 0}
+        runs: list[dict[str, Any]] = []
         ages: list[int] = []
-        last_heartbeat: datetime | None = None
         state = latest = age = None
+
+        def close(kind: str, end: dict[str, Any] | None) -> None:
+            start_offset, start_utc = open_runs[kind]
+            end_offset = (end or record_sample)["monoOffsetNs"]
+            runs.append(
+                {
+                    "kind": kind,
+                    "startUtc": start_utc,
+                    "endUtc": end["utc"] if end is not None else None,
+                    "millis": (end_offset - start_offset) // 1_000_000,
+                    "open": end is None,
+                    "overLimit": end_offset - start_offset > run_limit_ns,
+                }
+            )
+            open_runs[kind] = None
+
         for sample in window:
-            state, latest, age = _reading_state(header, sample, sample["heartbeats"][alias])
-            if state == "UNVERIFIED":
-                counts["unverified"] += 1
-            elif state == "FUTURE":
-                counts["future"] += 1
-            else:
+            kinds, (state, latest, age) = _bad_kinds(header, sample, alias)
+            for kind in _RUN_KINDS:
+                if kind in kinds:
+                    counts[kind] += 1
+                    if open_runs[kind] is None:
+                        open_runs[kind] = (sample["monoOffsetNs"], sample["utc"])
+                elif open_runs[kind] is not None:
+                    close(kind, sample)
+            if state == "OK":
                 ages.append(age)
             if latest is not None:
-                heartbeat = _parse_utc(latest, "heartbeatAt")
-                if last_heartbeat is not None and heartbeat < last_heartbeat:
+                if last_heartbeat is not None and latest < last_heartbeat:
                     counts["regressed"] += 1
-                last_heartbeat = heartbeat
-            if not sample["probes"][alias]["ok"]:
-                counts["tcp"] += 1
+                last_heartbeat = latest
+        for kind in _RUN_KINDS:
+            if open_runs[kind] is not None:
+                close(kind, None)
+        runs.sort(key=lambda run: (run["startUtc"], run["kind"]))
+        longest = {
+            kind: max((run["millis"] for run in runs if run["kind"] == kind), default=0)
+            for kind in _RUN_KINDS
+        }
+        over = {kind: any(r["overLimit"] for r in runs if r["kind"] == kind) for kind in _RUN_KINDS}
         if state == "OK":
             verdict = "STALE" if age > fresh_ms else "FRESH"
         else:
@@ -805,10 +887,10 @@ def _interval_summary(
             "heartbeat-stale": verdict == "STALE",
             "heartbeat-future": verdict == "FUTURE",
             "heartbeat-departed": departed,
-            "heartbeat-unverified-during-interval": counts["unverified"] and verdict != "UNVERIFIED",
-            "heartbeat-future-during-interval": counts["future"] and verdict != "FUTURE",
             "heartbeat-regressed": counts["regressed"] > 0,
-            "tcp-unreachable": counts["tcp"] > 0,
+            "heartbeat-unverified-over-60s": over["unverified"],
+            "heartbeat-future-over-60s": over["future"],
+            "tcp-unreachable-over-60s": over["tcp"],
         }
         for reason, present in reasons.items():
             if present:
@@ -823,6 +905,8 @@ def _interval_summary(
             "futureSamples": counts["future"],
             "regressedSamples": counts["regressed"],
             "tcpUnreachableSamples": counts["tcp"],
+            "longestFailureRunMillis": longest,
+            "failureRuns": runs,
             "healthy": not any(reasons.values()),
         }
     if unhealthy:
@@ -854,6 +938,7 @@ def _scheduled_record(
     written_ns: int,
     window: list[dict[str, Any]],
     previous_offset: int,
+    carry: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
     grace_ns = header["progressPolicy"]["onTimeGraceSeconds"] * _NS
     on_time = sample["monoOffsetNs"] - boundary <= grace_ns and written_ns - boundary <= grace_ns
@@ -867,7 +952,7 @@ def _scheduled_record(
         "bytes": byte_count,
         "sha256": sha256,
         "sampleCount": sample_count,
-        "interval": _interval_summary(header, window, previous_offset),
+        "interval": _interval_summary(header, window, previous_offset, carry),
     }
 
 
@@ -990,6 +1075,7 @@ class Observer:
                 next_boundary = interval_ns
                 window: list[dict[str, Any]] = []
                 previous_offset = 0
+                carry = _new_carry(header)
                 while True:
                     due = start_ns + tick * cadence_ns
                     if due > end_ns and (utc_reached() or due > end_ns + extension_ns):
@@ -1045,6 +1131,7 @@ class Observer:
                             written_ns=clock.monotonic_ns() - start_ns,
                             window=window,
                             previous_offset=previous_offset,
+                            carry=carry,
                         )
                         if progress is not None:
                             try:
@@ -1060,8 +1147,10 @@ class Observer:
                         next_boundary = (elapsed_ns // interval_ns + 1) * interval_ns
                         keep_from = next_boundary - interval_ns
                         kept = [s for s in window if s["monoOffsetNs"] > keep_from]
-                        if len(kept) < len(window):
-                            previous_offset = window[len(window) - len(kept) - 1]["monoOffsetNs"]
+                        pruned = window[: len(window) - len(kept)]
+                        if pruned:
+                            previous_offset = pruned[-1]["monoOffsetNs"]
+                            _advance_carry(header, carry, pruned)
                         window = kept
                     # Overslept ticks are not replayed: the next due tick is after "now", so a
                     # stall shows as a gap.
@@ -1498,6 +1587,7 @@ def verify_progress(
     except json.JSONDecodeError:
         raise ObserverInputError("progress log has a malformed record") from None
     previous_bytes = previous_offset = previous_count = previous_interval = 0
+    carry, carried = _new_carry(header), 0  # failure runs that start before a record's window
     hasher, hashed = hashlib.sha256(), 0
     seen_intervals: set[int] = set()
     on_time_intervals: set[int] = set()
@@ -1589,6 +1679,10 @@ def verify_progress(
                     "scheduled progress record must follow the first sample after its boundary"
                 )
             first = bisect.bisect_right(offsets, interval_end - interval_ns)
+            if first < carried:
+                raise ObserverInputError("scheduled progress records must not overlap backwards")
+            _advance_carry(header, carry, samples[carried:first])
+            carried = first
             expected = _scheduled_record(
                 header,
                 boundary=interval_end,
@@ -1599,6 +1693,7 @@ def verify_progress(
                 written_ns=written,
                 window=samples[first:count],
                 previous_offset=offsets[first - 1] if first else 0,
+                carry=copy.deepcopy(carry),
             )
             if expected["timing"] != timing:
                 raise ObserverInputError("progress timing label contradicts the 60-second on-time rule")
