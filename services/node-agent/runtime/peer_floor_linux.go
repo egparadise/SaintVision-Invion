@@ -384,3 +384,34 @@ func DecodePeerFloor(firstIdentity, firstFloor, firstPolicy []byte, config Confi
 	}
 	return PeerPolicyFloorObservation{version, hash, digest(firstFloor), digest(firstIdentity), uid}, nil
 }
+
+// ProcessInstanceSHA256 binds a task to this boot and PID namespace.
+// The caller also retains and rechecks the executable and command line.
+func ProcessInstanceSHA256(base string) (string, error) {
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil || len(bytes.TrimSpace(boot)) != 36 {
+		return "", peerFloorUnavailable
+	}
+	ns, err := os.Readlink(base + "/ns/pid")
+	if err != nil || !strings.HasPrefix(ns, "pid:[") {
+		return "", peerFloorUnavailable
+	}
+	stat, err := os.ReadFile(base + "/stat")
+	end := bytes.LastIndexByte(stat, ')')
+	if err != nil || end < 1 {
+		return "", peerFloorUnavailable
+	}
+	fields := strings.Fields(string(stat[end+1:]))
+	if len(fields) < 20 || fields[0] == "Z" || fields[0] == "X" {
+		return "", peerFloorUnavailable
+	}
+	if _, err = strconv.ParseUint(fields[19], 10, 64); err != nil {
+		return "", peerFloorUnavailable
+	}
+	pid, _, ok := strings.Cut(string(stat), " ")
+	if !ok {
+		return "", peerFloorUnavailable
+	}
+	sum := sha256.Sum256([]byte(strings.Join([]string{"saintvision/process-instance/v1", string(bytes.TrimSpace(boot)), ns, pid, fields[19]}, "\x00")))
+	return hex.EncodeToString(sum[:]), nil
+}

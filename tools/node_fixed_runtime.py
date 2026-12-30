@@ -71,10 +71,37 @@ def stable_context(value):
             {k:v for k,v in layout.items() if k!="expires"})
 
 
+_stop_scope = None
+_challenge = None
+
+def prepare_stop(args,worker):
+    global _stop_scope
+    import peer_policy_phase as phase
+    from node_renewal_stop import binding
+    host,_=inspect_target(args.worker_root)
+    batch_raw=worker._regular(args.renewal_batch)
+    batch=phase.strict(batch_raw)
+    proposal=worker._regular(args.bundle/"rotation.json")
+    rows=[r for r in batch["nodes"] if r["nodeId"]==host["node"]]
+    require(len(rows)==1 and rows[0]["proposalDigest"]==digest(proposal)
+            and batch["batchId"]==phase.strict(proposal)["rotationId"],"stop batch differs")
+    _stop_scope=(binding(args.renewal_attempt,host["tenant"],host["node"],host["epoch"],
+            digest(batch_raw),args.command,host["container"],digest(proposal)), args.stop_exchange)
+
 def floor(root,manifest,files):
+    global _challenge
     binding,_=inspect_target(root)
     require((binding["node"],binding["tenant"],binding["epoch"]) ==
             (manifest["nodeId"],manifest["tenantId"],manifest["recoveryEpoch"]),"fixed proposal identity differs")
+    if _stop_scope and _challenge is None:
+        from cryptography import x509
+        from node_renewal_stop import Challenge
+        scope,folder=_stop_scope
+        require(scope["container"]==binding["container"],"stop target changed")
+        challenge=Challenge(scope,lambda nonce:observe(root,nonce))
+        challenge.exchange(folder,x509.load_pem_x509_certificate(files["control-cert.pem"]).public_key())
+        _challenge=challenge
+        return challenge.request["floor"]
     return observe(root,secrets.token_hex(32))
 
 
@@ -135,6 +162,9 @@ def restart(root, *, check=None):
     require(entry["running"] and not entry["restarting"],"use resume-publication for a stopped target")
     if check is not None:
         check()
+    if check is None and os.path.lexists(root/"first-fixed-finalized.json"):
+        require(_challenge is not None,"regular stop requires a fresh CP response")
+        _challenge.before_stop(binding["container"])
     docker_action("stop",binding["container"])
     checked,stopped=inspect_target(root)
     require(checked==binding and stopped["status"]=="exited" and not stopped["running"],

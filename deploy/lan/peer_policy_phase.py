@@ -102,7 +102,16 @@ def binding(manifest):
     return {key: manifest[key] for key in sorted(PEER_FIELDS)} if manifest["schemaVersion"] == SCHEMA else {}
 
 
+def changed_instance(pre,post):
+    return (isinstance(pre,dict) and isinstance(post,dict)
+            and all(f.get("schemaVersion")=="saintvision-node-peer-policy-floor:3"
+                    and isinstance(f.get("servingInstanceSHA256"),str) and HEX.fullmatch(f["servingInstanceSHA256"]) for f in (pre,post))
+            and pre["servingInstanceSHA256"]!=post["servingInstanceSHA256"]
+            and pre["servingExecutableSHA256"]==post["servingExecutableSHA256"])
+
 def signed_shape(value, body, signature):
+    if body.get("restartObserved") is True and "prePeerFloor" in body and not changed_instance(body["prePeerFloor"],body.get("postPeerFloor")):
+        return False
     return (isinstance(value, dict) and set(value) == {*body, signature}
             and canonical({k:v for k,v in value.items() if k != signature}) == canonical(body))
 
@@ -140,8 +149,14 @@ def validate_policy(raw, manifest, phase, *, now=None, before_write=False):
     return value
 
 
+INSTANCE_DOMAIN=b"saintvision/node-peer-policy-floor/v3\0"
+
 def verify_floor(value, certificate_raw, scope, *, nonce=None, now=None, fresh=True):
-    if not isinstance(value, dict) or set(value) != FLOOR_KEYS or value["schemaVersion"] != "saintvision-node-peer-policy-floor:2":
+    modern = isinstance(value,dict) and value.get("schemaVersion")=="saintvision-node-peer-policy-floor:3"
+    expected = FLOOR_KEYS | {"servingInstanceSHA256"} if modern else FLOOR_KEYS
+    if modern and (not isinstance(value.get("servingInstanceSHA256"),str) or not HEX.fullmatch(value["servingInstanceSHA256"])):
+        raise ValueError("missing serving instance")
+    if not isinstance(value,dict) or set(value)!=expected or (not modern and value["schemaVersion"]!="saintvision-node-peer-policy-floor:2"):
         raise ValueError("Actual Node floor observation shape differs")
     version(value["peerPolicyVersion"])
     if type(value["observedAt"]) is not int or type(value["journalUID"]) is not int or not 0 <= value["journalUID"] <= 4294967295:
@@ -172,7 +187,7 @@ def verify_floor(value, certificate_raw, scope, *, nonce=None, now=None, fresh=T
     if not isinstance(signature, str) or not re.fullmatch(r"[0-9a-f]{128}", signature):
         raise ValueError("Actual Node floor signature differs")
     body = {key: item for key, item in value.items() if key != "nodeSignature"}
-    cert.public_key().verify(bytes.fromhex(signature), DOMAIN + floor_canonical(body))
+    cert.public_key().verify(bytes.fromhex(signature), (INSTANCE_DOMAIN if modern else DOMAIN) + floor_canonical(body))
     return value
 
 
