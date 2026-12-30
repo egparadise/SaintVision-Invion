@@ -998,6 +998,10 @@ DISPATCH_ONLY_WORKFLOWS = {
     "ac11-security-scan.yml",
     "ac11-accessibility-e2e.yml",
     "windows-crl.yml",
+    # Long real-Node runs: the release branch or a person starts them (docs/release-workflows.md).
+    "five-node-release-load-smoke.yml",
+    "node-five-fleet-harness.yml",
+    "node-trust-transition.yml",
 }
 
 
