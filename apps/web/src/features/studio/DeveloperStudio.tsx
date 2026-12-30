@@ -2131,7 +2131,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
               </div>
               {!canPrepareResume && (
                 <p id="studio-resume-unsupported" data-testid="studio-resume-unsupported">
-                  이번 판에서는 실행 재개를 지원하지 않습니다. 멈추거나 실패하거나 취소된 작업은 새 실행으로 다시 요청하세요.
+                  복구 대기 중(recovering)인 실행만 이어서 실행할 수 있습니다. 실패하거나 취소된 작업은 새 실행으로 다시 요청하세요.
                 </p>
               )}
             </div>
