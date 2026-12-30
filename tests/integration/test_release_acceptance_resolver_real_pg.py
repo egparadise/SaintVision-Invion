@@ -42,7 +42,7 @@ def test_0058_downgrade_forward_and_partition_column_propagation(
 
     with owner_engine.begin() as connection:
         assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-            "0079_fixed_function_search_path"
+            "0080_business_start_records"
         )
         columns = connection.execute(
             text(

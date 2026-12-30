@@ -1271,6 +1271,16 @@ def create_app(
             key(request),
         )
 
+    @api.get("/v1/projects/{project}/start-readiness")
+    def first_workspace_readiness(
+        project: str, workspaceId: str, identity=Depends(authenticated)
+    ):
+        return first_workspace_service().readiness(identity.principal, project, workspaceId)
+
+    @api.get("/v1/projects/{project}/runs/{run_id}/start")
+    def first_workspace_input(project: str, run_id: str, identity=Depends(authenticated)):
+        return first_workspace_service().get(identity.principal, project, run_id)
+
     @api.get("/v1/projects/{project}/runs/{run_id}/starts/{start_id}")
     def first_workspace_status(
         project: str, run_id: str, start_id: str, identity=Depends(authenticated)

@@ -37,7 +37,7 @@ owner Codex / reviewer Claude 대기. ADR-063은 실행 이력이 없는 새 Run
 
 ## 업무 metadata와 운영 연결
 
-업무 project로 등록되어 있으면 inv와 public의 현재 권한 교집합을 검사한다. public Run/Workspace/workload와 inv.business_runs mapping이 모두 같은 tenant/project/Workspace이며, Workspace ready·작업 spec/hash가 현재 승인 의도와 같아야 한다. mapping이 없으면 독립 kernel Run으로 우회하지 않는다. metadata 생성/mapping은 업무 서비스가 소유한다.
+업무 project로 등록되어 있으면 inv와 public의 현재 권한 교집합을 검사한다. public Run/Workspace/workload와 inv.business_runs mapping이 모두 같은 tenant/project/Workspace이며, Workspace ready·작업 spec/hash가 현재 승인 의도와 같아야 한다. mapping이 없으면 독립 kernel Run으로 우회하지 않는다. 연결된 project의 metadata와 mapping은 start/prepare가 objective를 받아 같은 트랜잭션에서 좁은 DB 함수로 만든다([[ADR-105 첫 실행의 업무 기록을 만드는 좁은 권한]]). 요청 전에 쓸 값과 준비 여부는 start-readiness로 조회한다([[ADR-104 첫 실행 준비 판정과 승인 프로필 조회]]).
 
 처음 제출하는 파일의 사본은 기존 checkout 편집 lock을 만들지 않는다. 이후 로컬 편집은 이미 고정한 입력을 바꾸지 않는다. UI는 제출한 사본의 SHA와 현재 편집본을 구분해야 한다. public.runs.state는 업무 metadata이며 실제 실행 상태는 inv Run에서 조회한다. 기존 resumption binding API와 첫 실행 handle(startId)을 혼용하지 않는다.
 

@@ -9,6 +9,7 @@ import base64
 from copy import deepcopy
 import hashlib
 
+import psycopg
 from psycopg.types.json import Jsonb
 from .approvals import ApprovalStore, digest, view
 from .business_handoff import scope as business_scope
@@ -21,7 +22,13 @@ from .policy import action_digest
 from .runs import public, event
 from .snapshots import identity
 from .workspace_files import decode_snapshot
-from .workspace_resume import WorkspaceResume, bounded_snapshot, independent_run
+from .workspace_resume import (
+    MAX_RESUME_BYTES,
+    MAX_RESUME_CONTENT,
+    WorkspaceResume,
+    bounded_snapshot,
+    independent_run,
+)
 
 
 def frozen_start(conn, project, run_id, start_id):
@@ -115,6 +122,41 @@ class WorkspaceStart:
                 raise DomainError("AUTH-0045", "Current business Workspace intent required", 403)
         return run, bool(linked)
 
+    def _business_records(self, conn, principal, project, run_id, workload, objective):
+        """Create the business Workload, Run and mapping of a linked project's first start.
+
+        ``inv_kernel`` cannot write these tables. The one function it may call derives the
+        user and checks the current scope itself, and shares this transaction: a refused or
+        failed preparation leaves no record (ADR-105).
+        """
+        if objective is None:
+            return
+        linked = conn.execute(
+            "SELECT 1 FROM inv.business_projects WHERE project_id=%s", (project,)
+        ).fetchone()
+        if not linked:
+            raise DomainError("VAL-0003", "This project stores no objective", 422)
+        try:
+            conn.execute(
+                "SELECT inv.record_business_start(%s,%s,%s,%s,%s,%s)",
+                (
+                    principal.subject_id,
+                    project,
+                    run_id,
+                    objective,
+                    Jsonb(workload),
+                    digest(workload),
+                ),
+            )
+        except (psycopg.errors.InvalidParameterValue, UnicodeEncodeError):
+            raise DomainError("VAL-0003", "One plain line of objective required", 422) from None
+        except psycopg.errors.InsufficientPrivilege:
+            raise DomainError("AUTH-0045", "Current business Workspace intent required", 403) from None
+        except psycopg.errors.UniqueViolation:
+            raise DomainError("IDEM-0001", "Run or Workload already has its business record") from None
+        except psycopg.errors.CheckViolation:
+            raise DomainError("GRAPH-0003", "First execution requires current draft Run") from None
+
     def prepare(self, principal, project, run_id, data, key):
         validate_contract("RunId", run_id)
         validate_contract("WorkspaceStartPrepareInput", data)
@@ -142,6 +184,12 @@ class WorkspaceStart:
             prior = self.ledger._ledger(
                 conn, principal, project, "workspace.start.prepare", key, payload
             )
+            if prior is None:
+                lock_run(conn, run_id, project)
+                self.control.grant(conn, principal, project, "can_request")
+                self._business_records(
+                    conn, principal, project, run_id, data["workload"], data.get("objective")
+                )
             run, linked = self._scope(conn, principal, project, run_id, workload)
             if prior is not None:
                 validate_contract("WorkspaceStartPrepareResult", prior)
@@ -221,10 +269,103 @@ class WorkspaceStart:
             )
             return self.ledger._save(conn, project, "workspace.start.prepare", key, result)
 
-    def get(self, principal, project, run_id, start_id):
+    def readiness(self, principal, project, workspace_id):
+        """Whether :meth:`prepare` may be requested now, and the values it will accept.
+
+        A reading for a screen, never an approval: it reserves nothing, and ``prepare``,
+        the two approvals and ``enqueue`` decide again from the same fixed profile.
+        """
+        validate_contract("ProjectId", project)
+        validate_contract("WorkspaceId", workspace_id)
+        profile, node = self.runtime.profile, self.runtime.node
+        with self.db.transaction(principal.tenant_id) as conn:
+            self.control.grant(conn, principal, project, "can_request")
+            linked = conn.execute(
+                "SELECT 1 FROM inv.business_projects WHERE project_id=%s", (project,)
+            ).fetchone()
+            row = conn.execute(
+                """SELECT clock_timestamp() AS now,c.kill_switch,c.long_run_closed,
+                n.status,m.enabled AS member,l.protocol_max,
+                b.quota_bytes>(SELECT coalesce(sum(o.size_bytes),0) FROM inv.storage_objects o
+                  WHERE o.project_id=%(project)s AND o.state<>'deleted') AS storage,
+                coalesce(p.cpu_millis<=u.cpu OR p.memory_bytes<=u.memory,false) AS ceiling,
+                n.recovery_epoch IS NOT DISTINCT FROM %(epoch)s::uuid
+                  AND n.heartbeat_at>=clock_timestamp()-interval '60 seconds' AS current
+                FROM (SELECT 1) one
+                LEFT JOIN inv.tenant_controls c ON true
+                LEFT JOIN inv.nodes n ON n.node_id=%(node)s
+                LEFT JOIN inv.project_nodes m ON m.project_id=%(project)s AND m.node_id=%(node)s
+                LEFT JOIN inv.project_resource_limits p ON p.project_id=%(project)s
+                CROSS JOIN (SELECT coalesce(sum(l.amount) FILTER(WHERE r.kind='cpu'),0) AS cpu,
+                  coalesce(sum(l.amount) FILTER(WHERE r.kind='memory'),0) AS memory
+                  FROM inv.resource_leases l JOIN inv.resources r USING(tenant_id,resource_id)
+                  WHERE l.project_id=%(project)s AND l.released_at IS NULL) u
+                LEFT JOIN inv.storage_budgets b ON b.project_id=%(project)s
+                LEFT JOIN inv.node_execution_limits l ON l.node_id=%(node)s""",
+                {"epoch": self.db.recovery_epoch, "node": node.node_id, "project": project},
+            ).fetchone()
+            workspace = linked and conn.execute(
+                "SELECT status FROM public.workspaces WHERE project_id=%s AND workspace_id=%s",
+                (project, workspace_id),
+            ).fetchone()
+        if linked and not workspace:
+            raise DomainError("RES-0004", "Workspace unavailable", 404)
+        blocked = {
+            # A missing row is not permission: prepare refuses it in the same way.
+            "execution_stopped": row["kill_switch"] is not False,
+            "workspace_not_ready": bool(linked) and workspace["status"] != "ready",
+            "node_not_in_project": not row["member"],
+            "node_draining": row["status"] == "draining",
+            "node_unavailable": row["status"] != "draining"
+            and (row["status"] != "online" or not row["current"]),
+            # Without room for its result, a finished execution still ends as a failure.
+            "result_storage_unavailable": not row["storage"],
+            # A project without a ceiling is not limited here; one without room is refused at enqueue.
+            "resource_ceiling_reached": row["ceiling"],
+            "long_runs_unsupported": profile.renewable and (row["protocol_max"] or 1) < 2,
+            "long_runs_closed": profile.renewable and row["long_run_closed"] is not False,
+        }
+        blocked = [name for name, unmet in blocked.items() if unmet]
+        result = {
+            "projectId": project,
+            "workspaceId": workspace_id,
+            "canPrepare": not blocked,
+            "scope": "prepare-request-only-not-execution-approval",
+            "blockedBy": blocked,
+            "requiredApprovals": 2,
+            "objectiveRequired": bool(linked),
+            "profile": {
+                "name": profile.version,
+                "nodeId": node.node_id,
+                "imageDigests": sorted(profile.images),
+                "commands": sorted(profile.executables),
+                "maxCpuMillis": profile.max_cpu_millis,
+                "maxMemoryBytes": profile.max_memory_bytes,
+                "maxTimeoutSeconds": profile.max_timeout_seconds,
+                "renewable": profile.renewable,
+                "maxSnapshotBytes": MAX_RESUME_BYTES,
+                "maxContentBytes": MAX_RESUME_CONTENT,
+            },
+            "observedAt": row["now"].isoformat(),
+        }
+        if {"node_not_in_project", "result_storage_unavailable", "resource_ceiling_reached"} & set(blocked):
+            result["operatorCommand"] = "provision_project_execution"
+        validate_contract("WorkspaceStartReadiness", result)
+        return result
+
+    def get(self, principal, project, run_id, start_id=None):
+        """The frozen input. A Run has at most one, so a reloaded screen can omit its ID."""
         validate_contract("RunId", run_id)
         with self.db.transaction(principal.tenant_id) as conn:
             self.control.grant(conn, principal, project)
+            if start_id is None:
+                found = conn.execute(
+                    "SELECT start_id FROM inv.workspace_starts WHERE project_id=%s AND run_id=%s",
+                    (project, run_id),
+                ).fetchone()
+                if not found:
+                    raise DomainError("STORE-0022", "First Workspace input unavailable", 404)
+                start_id = str(found["start_id"])
             row = frozen_start(conn, project, run_id, start_id)
             run, _ = self._scope(
                 conn,

@@ -161,6 +161,10 @@
     {
       "revision": "0079_fixed_function_search_path",
       "expected": "PRESERVED"
+    },
+    {
+      "revision": "0080_business_start_records",
+      "expected": "PRESERVED"
     }
   ]
 }
