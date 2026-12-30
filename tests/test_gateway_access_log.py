@@ -393,7 +393,9 @@ def test_real_full_disk_and_missing_sink_leave_requests_unaffected(tmp_path, ups
                    [*sink, "--mount", "type=tmpfs,target=/var/log/saintvision-gateway,tmpfs-size=4096,tmpfs-mode=1777"])
     try:
         assert [full.get("/v1/health")[0] for _ in range(40)] == [200] * 40
-        assert "No space left on device" in docker("logs", full.name).stderr
+        errors = docker("logs", full.name).stderr              # the operator can see the loss
+        assert 'write() to "/var/log/saintvision-gateway/gateway-access.jsonl"' in errors
+        assert "was incomplete" in errors or "No space left on device" in errors
     finally:
         full.close()
     bare = Gateway(tmp_path, upstream.server_address[1], [])    # PORTAL_ACCESS_LOG=off

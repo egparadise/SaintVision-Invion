@@ -57,7 +57,8 @@ COMMIT;
 
 ## 3. 수집기 입력 (`release-slo-observations:2`)
 
-모든 레코드에는 수집기 규칙대로 `commit`, `tenantId`, `route`, `window`가 들어갑니다. 시각은 시간대가 붙은 ISO-8601입니다.
+수집기 `f5fc919e` 기준입니다. 모든 레코드에 `commit`, `tenantId`, `route`, `window`, `dataClass`, `deviceId`가 들어갑니다(`occurrence`는 `dataClass`, `deviceId`만). `deviceId`는 `slo_executions.node_id`입니다. 시각은 시간대가 붙은 ISO-8601입니다.
+읽지 못한 장부는 빼야 `UNMEASURED`가 됩니다. 빈 `records`를 넣으면 전부 누락된 것으로 판정됩니다.
 
 **tenant 정하기.** 게이트웨이 줄의 경로에 있는 `run_…`을 tenant별 읽기 계정의 `inv.slo_runs`에서 찾고, 나온 행의 `tenant_id`를 씁니다. 클라이언트가 보낸 값은 쓰지 않습니다. 찾지 못한 요청은 버리지 말고 "tenant 미확인"으로 건수를 따로 적습니다.
 
@@ -66,6 +67,7 @@ COMMIT;
 | 장부 | 수집기 필드 | 출처 |
 | --- | --- | --- |
 | `occurrence` | `kind`, `target` | 게이트웨이 로그 (취소의 `requestId`, `acceptedAt` = 도착 시각) |
+| `device` | `status`=`observed`, `observedAt` | 장비별 관측. 이 DB에서 얻으려면 `slo_executions.node_id`와 `node_heartbeat_at`. NULL이면 관측하지 못한 장비 |
 | `cancellation` | `requestId` | 게이트웨이 `requestId` |
 | | `actualStopAt` | `last_node_finished_at`을 4절처럼 DB 시계로 바꾼 값. 실행 전에 취소되면(`execution_count = 0`) `aborted_before_execution_at` |
 | | `resourcesReleasedAt` | `resources_released_at` |
@@ -92,6 +94,7 @@ COMMIT;
 1. 등록 문서는 시험 전에 `acceptedAt`까지 적은 대상 목록을 요구하지만, 게이트웨이 도착 시각은 요청 뒤에야 나옵니다. 실제 자료를 쓰려면 "대상 규칙을 먼저 등록하고 목록은 게이트웨이 로그에서 만든다"는 방식이 필요합니다.
 2. 수집기는 장부마다 다른 `sourceId`, `collectorId`, `sourceFile`을 요구합니다. 취소, 증거, 추적 장부는 모두 같은 DB에서 나오므로 파일을 나눠도 서로 독립은 아닙니다. 독립된 것은 게이트웨이 로그와 DB 둘입니다.
 3. 클라이언트가 같은 추적 번호를 여러 요청에 쓸 수 있습니다. 수집기는 중복 `traceId`를 거절하므로 이때는 Run 단위로 나눌 규칙이 필요합니다.
+4. 배치 전에 취소된 Run에는 노드가 없지만 수집기는 `deviceId`를 요구합니다. 이런 취소를 빼면 분모가 줄어들므로 넣는 방법을 정해야 합니다.
 
 ## 4. 시계
 
@@ -111,7 +114,7 @@ bash deploy/intranet/portal/portal-rotate-access-log.sh
 ```
 
 파일 이름을 바꾸고 nginx에 다시 열라고 알린 뒤, 더 늘지 않으면 SHA-256을 붙여 읽기 전용으로 둡니다. 신호가 실패하면 원래 이름으로 돌립니다. 보관본은 스스로 지우지 않으므로 **디스크 사용량을 운영자가 확인**해야 합니다. 한 줄은 약 0.5KB입니다.
-디스크가 가득 차면 그 줄만 빠지고 요청은 정상 처리됩니다. 이때 nginx 오류 로그에 `No space left on device`가 남으며, 그 시간대는 분모가 불완전하므로 판정에 쓰지 않습니다.
+디스크가 가득 차면 요청은 정상 처리되지만 줄이 빠지거나 중간에서 잘립니다. nginx 오류 로그에 `write() … was incomplete` 또는 `No space left on device`가 남습니다. JSON으로 읽히지 않는 줄이 있거나 이 오류가 난 시간대는 분모가 불완전하므로 판정에 쓰지 않습니다.
 
 ## 6. 되돌리기
 
