@@ -21,6 +21,8 @@ def main():
         boundary=custody if point=="age" else record and (
             (point=="record" and target.parent.name=="first-release-history") or
             (point=="first-output" and target.name=="permit.json"))
+        if point=="signed":
+            boundary=module=="node_finalization_release.py" and name=="issue" and event=="return" and value is not None
         if boundary:
             sys.settrace(None)
             marker.write_text(str(os.getpid()))

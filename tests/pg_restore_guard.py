@@ -254,3 +254,73 @@ def test_final_sequence_read_matches_sealed_identity_and_state(cluster, changed)
         reason = "SEQUENCE_CHANGED"
     with pytest.raises(guard.Refused, match=reason):
         guard.recheck_sequences(cluster.reader, state, cluster.key)
+
+def test_final_sequence_sample_compares_the_sealed_values(cluster):
+    original = guard.sample(cluster.reader, cluster.inventory, 1, cluster.key)
+    guard.recheck_sequences(cluster.reader, original, cluster.key, "HANDOFF_CHANGED")
+    with cluster.writer() as writer:
+        writer.execute("SELECT nextval('public.receipt_seq')")
+    with pytest.raises(guard.Refused, match="HANDOFF_CHANGED"):
+        guard.recheck_sequences(cluster.reader, original, cluster.key, "HANDOFF_CHANGED")
+
+
+def test_seal_rejects_changes_since_begin(cluster, backup):
+    before = guard.begin(cluster.reader, cluster.inventory, 1, cluster.key)
+    with cluster.writer() as writer:
+        writer.execute("UPDATE work SET payload='replacement' WHERE id=1")
+    with pytest.raises(guard.Refused) as exc:
+        guard.seal(cluster.reader, cluster.inventory, 1, cluster.key, before, backup)
+    assert (exc.value.code, exc.value.counts) == ("DATA_CHANGED", {"work": {"changed": 1}})
+
+
+@pytest.mark.parametrize("public_connect,limit", [(True, 1), (False, 2)])
+def test_single_slot_requires_both_acl_and_connection_limit(cluster, public_connect, limit):
+    db = sql.Identifier(cluster.db)
+    cluster.admin.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC").format(db))
+    grantee = sql.SQL("PUBLIC") if public_connect else sql.Identifier(cluster.role)
+    cluster.admin.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(db, grantee))
+    cluster.admin.execute(sql.SQL("ALTER DATABASE {} CONNECTION LIMIT {}").format(db, sql.Literal(limit)))
+    cluster.gate(True)
+    with pytest.raises(guard.Refused, match="DATABASE_NOT_FENCED"):
+        guard.begin(cluster.reader, cluster.inventory, 1, cluster.key)
+
+
+@pytest.mark.parametrize("observation", ["sequence", "identity", "wal", "last_fence"])
+def test_handoff_requires_consistent_final_observations(cluster, backup, monkeypatch, observation):
+    sealed = checkpoint(cluster, backup)
+    sample = guard.sample
+    fence = guard.fence
+    sequence_value = guard.sequence_value
+    final_phase = False
+    final_reads = 0
+
+    def sampled(*args):
+        nonlocal final_phase
+        result = sample(*args)
+        final_phase = True
+        return result
+
+    def observed_fence(conn):
+        nonlocal final_reads
+        identity, wal, slot = fence(conn)
+        if final_phase:
+            final_reads += 1
+            if observation == "identity":
+                identity = [*identity, "different instance"]
+            elif observation == "wal":
+                wal = "different WAL position"
+            elif observation == "last_fence" and final_reads == 2:
+                slot = not slot
+        return identity, wal, slot
+
+    def observed_sequence(*args):
+        value = sequence_value(*args)
+        if final_phase and observation == "sequence":
+            return {"sequence": ["different observed value", 1]}
+        return value
+
+    monkeypatch.setattr(guard, "sample", sampled)
+    monkeypatch.setattr(guard, "fence", observed_fence)
+    monkeypatch.setattr(guard, "sequence_value", observed_sequence)
+    with pytest.raises(guard.Refused, match="HANDOFF_CHANGED"):
+        verify(cluster, sealed, backup, lambda _: pytest.fail("unexpected restore handoff"))

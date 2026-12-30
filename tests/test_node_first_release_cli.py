@@ -80,3 +80,91 @@ def test_encrypted_signing_key_stays_encrypted(tmp_path,monkeypatch):
     with pytest.raises(TypeError):
         cli.signing_key(keyfile,None)
     assert keyfile.read_bytes() == blob
+
+
+@pytest.mark.parametrize("change_after_signature", [False, True])
+def test_issue_with_slow_backup_reads(registry, monkeypatch, change_after_signature):
+    """Advance a logical clock by six minutes per full disk pass; exercise the CLI order."""
+    from contextlib import contextmanager, nullcontext
+    import hashlib
+    import os
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    root = registry.parent
+    artifact = root / "large.dump"
+    artifact.write_bytes(b"x" * (16 * 1024 * 1024))
+    operation = str(uuid4())
+    args = SimpleNamespace(confirm=cli.CONFIRM, node="nod_"+"A"*26, operation=operation,
+        batch_digest="a"*64, layout=root/"layout", inventory=root/"inventory",
+        layout_signature=root/"sig", inventory_signature=root/"sig", operator_key_password_file=root/"pw",
+        backup_directory=root, age_identity=root/"identity", output_root=root/"out")
+    layout = dict(node=args.node, tenant=str(uuid4()), epoch=str(uuid4()), generation=1,
+                  expires=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat())
+    for path in (args.layout, args.inventory, args.inventory_signature):
+        path.write_bytes(b"fixture")
+    pins = root/"first-release-inventories"
+    pins.mkdir()
+    (pins/(operation+".sha256")).write_text(cli.digest(b"fixture"))
+    expected = hashlib.sha256(artifact.read_bytes()).digest()
+    elapsed = 0
+    reads = []
+    clock_at_signature = None
+
+    @contextmanager
+    def backups(directory, entries):
+        nonlocal elapsed
+        with artifact.open("rb") as stream:
+            stat_before = os.fstat(stream.fileno())
+            def identity(stat):
+                return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+            def check(*, contents=False):
+                nonlocal elapsed
+                if contents:
+                    stream.seek(0)
+                    assert hashlib.file_digest(stream, "sha256").digest() == expected
+                    elapsed += 360
+                    reads.append(elapsed)
+                if identity(os.fstat(stream.fileno())) != identity(stat_before):
+                    raise ValueError("retained backup changed")
+            check(contents=True)
+            yield check
+
+    def issue(scope, **options):
+        nonlocal clock_at_signature
+        options["before_sign"]()
+        clock_at_signature = elapsed
+        if change_after_signature:
+            with artifact.open("ab") as stream:
+                stream.write(b"changed")
+        return b"permit", b"signature"
+
+    def verify(*args, **kwargs):
+        assert elapsed - clock_at_signature < 300
+        return {"nonce": "test-output"}
+
+    def directory(path):
+        path.mkdir(exist_ok=True)
+        return path
+
+    monkeypatch.setitem(sys.modules, "fcntl", SimpleNamespace(flock=lambda *_: None, LOCK_EX=2))
+    monkeypatch.setattr(cli, "TRUST", root)
+    monkeypatch.setattr(cli, "HISTORY", root/"history")
+    monkeypatch.setattr(cli, "private_dir", directory)
+    monkeypatch.setattr(cli, "signed_document", lambda raw,sig,purpose,trust:
+                        layout if purpose == cli.LAYOUT else {"backups": {artifact.name: expected.hex()}})
+    sample = dict(checkpoint="a"*64, commit="01", certificate="02", expected={}, members=[args.node], previous=None)
+    monkeypatch.setattr(cli, "observer", lambda *args: nullcontext(lambda *args: sample))
+    monkeypatch.setattr(cli, "retained_backups", backups)
+    monkeypatch.setattr(cli.release, "distinct_authorities", lambda _: None)
+    monkeypatch.setattr(cli.release, "issue", issue)
+    monkeypatch.setattr(cli.release, "verify_node", verify)
+    monkeypatch.setattr(cli, "retained", lambda path,raw,sig: (raw,sig))
+    if change_after_signature:
+        with pytest.raises(ValueError, match="retained backup changed"):
+            cli.issue(args)
+        assert not args.output_root.exists()
+    else:
+        cli.issue(args)
+        assert (args.output_root/"test-output"/"permit.json").read_bytes() == b"permit"
+    assert reads == [360, 720] and clock_at_signature == 720

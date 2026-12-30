@@ -251,10 +251,18 @@ def run(request):
         negative=list(cmd)
         negative[negative.index("--age-identity")+1]="/vault/wrong-age"
         docker(*negative,reject=True)  # Actual original ciphertext and independently signed hash still match.
-        for mutation in ("change","delete"):
-            with paused(hosts,cmd,"age") as (child,pid):
+        for point,mutation in (("age","change"),("age","delete"),("signed","change"),("signed","ctime")):
+            with paused(hosts,cmd,point) as (child,pid):
                 if mutation=="change":
                     victim.write_bytes(saved+b"changed")
+                elif mutation=="ctime":
+                    before=victim.stat()
+                    victim.write_bytes(bytes([saved[0]^1])+saved[1:])
+                    os.utime(victim,ns=(before.st_atime_ns,before.st_mtime_ns))
+                    after=victim.stat()
+                    assert (after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns)==(
+                        before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns)
+                    assert after.st_ctime_ns!=before.st_ctime_ns
                 else:
                     victim.unlink()
                 resume_rejected(hosts,child,pid)

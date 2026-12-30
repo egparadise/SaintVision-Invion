@@ -170,7 +170,12 @@ def sample(conn, inventory, generation, key):
         raise Refused("INCOMPLETE_DATABASE_READ") from None
 
 
-def recheck_sequences(conn, state, key):
+def sequence_value(conn, relation, key):
+    row = conn.execute(sql.SQL("SELECT last_value,is_called,log_cnt FROM {}").format(relation)).fetchone()
+    return {"sequence": [tag(key, b"sequence", canon(row)), 1]}
+
+
+def recheck_sequences(conn, state, key, reason="SEQUENCE_CHANGED"):
     """Re-read sequence state after the WAL fence; cached nextval can emit no WAL."""
     for name, (_, oid, kind, expected) in state["tables"].items():
         if kind != "S":
@@ -181,9 +186,7 @@ def recheck_sequences(conn, state, key):
                                 "JOIN pg_catalog.pg_sequence s ON s.seqrelid=c.oid "
                                 "WHERE n.nspname=%s AND c.relname=%s",(namespace,relation)).fetchone()
         require(identity==(oid,1), "SEQUENCE_IDENTITY")
-        query=sql.SQL("SELECT last_value,is_called,log_cnt FROM {}").format(sql.Identifier(namespace,relation))
-        value=conn.execute(query).fetchone()
-        require({"sequence":[tag(key,b"sequence",canon(value)),1]}==expected,"SEQUENCE_CHANGED")
+        require(sequence_value(conn, sql.Identifier(namespace, relation), key) == expected, reason)
 
 
 def _sample_tables(conn, inventory, generation, key, check_fence):
@@ -284,7 +287,7 @@ def handoff(conn, inventory, generation, key, sealed, backup, enter_offline_rest
             identity, wal, slot_open = fence(conn)
             require(identity == body["state"]["db"] and wal == body["state"]["wal"], "HANDOFF_CHANGED")
             require(fence(conn) == (identity, wal, slot_open), "HANDOFF_CHANGED")
-            recheck_sequences(conn,body["state"],key)
+            recheck_sequences(conn,body["state"],key,"HANDOFF_CHANGED")
     except psycopg.Error:
         raise Refused("FENCE_LOST") from None
     return enter_offline_restore(backup)
