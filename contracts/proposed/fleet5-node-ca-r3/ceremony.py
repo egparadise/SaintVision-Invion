@@ -1,4 +1,4 @@
-﻿"""Offline ceremony helpers. Operate only on explicit files; no deployment or registry access."""
+"""Offline ceremony helpers. Operate only on explicit files; no deployment or registry access."""
 import argparse
 import getpass
 import hashlib
@@ -52,6 +52,19 @@ def ca_certificate(subject, public, key, root):
         .sign(key,None))
 
 
+def validate_ca(cert, depth, now):
+    constraints = cert.extensions.get_extension_for_class(x509.BasicConstraints)
+    usage = cert.extensions.get_extension_for_class(x509.KeyUsage)
+    if not (
+        isinstance(cert.public_key(), Ed25519PublicKey)
+        and constraints.critical and constraints.value == x509.BasicConstraints(True, depth)
+        and usage.critical and usage.value.key_cert_sign and usage.value.crl_sign
+        and cert.not_valid_before_utc <= now < cert.not_valid_after_utc
+        and cert.not_valid_after_utc - cert.not_valid_before_utc <= timedelta(days=365)
+    ):
+        raise ValueError("Unexpected CA profile or lifetime")
+
+
 def sign_issuer(root_dir, request_path, approved_request, approved_root, output):
     pem = serialization.Encoding.PEM
     raw = request_path.read_bytes()
@@ -64,8 +77,7 @@ def sign_issuer(root_dir, request_path, approved_request, approved_root, output)
     if req.subject != x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,"SaintVision node issuer")]):
         raise ValueError("Unexpected issuer name")
     root.verify_directly_issued_by(root)
-    if root.extensions.get_extension_for_class(x509.BasicConstraints).value != x509.BasicConstraints(True,1):
-        raise ValueError("Unexpected root profile")
+    validate_ca(root, 1, datetime.now(timezone.utc))
     key = serialization.load_pem_private_key((root_dir/"encrypted.key").read_bytes(),getpass.getpass("Root passphrase: ").encode())
     if key.public_key().public_bytes_raw()!=root.public_key().public_bytes_raw():
         raise ValueError("Root custody mismatch")

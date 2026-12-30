@@ -1,4 +1,4 @@
-﻿"""Test the offline ceremony, custody recovery, approved CSR and warning thresholds in temp storage."""
+"""Test the offline ceremony, custody recovery, approved CSR and warning thresholds in temp storage."""
 import contextlib
 import hashlib
 import io
@@ -33,7 +33,7 @@ def main(d):
             try: serialization.load_pem_private_key(raw,b"incorrect")
             except ValueError: pass
             else: raise AssertionError("Incorrect passphrase accepted")
-        node_id="nod_01M6NC3HEDGYP9ZE6DMPBJM2M8"
+        node_id="nod_11111111111111111111111111"
         nodekey=Ed25519PrivateKey.generate()
         ncsr=x509.CertificateSigningRequestBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,node_id)])).sign(nodekey,None)
         public=d/"node.csr";public.write_bytes(ncsr.public_bytes(serialization.Encoding.PEM))
@@ -42,8 +42,11 @@ def main(d):
         plan["tenant"]="fixture";plan["epoch"]="fixture"
         (d/"plan.json").write_text(json.dumps(plan))
         reservation=d/"reservation.json"
-        reservation.write_text(json.dumps(dict(pc=1,ip="127.0.0.1",nodeId=node_id,tenant="fixture",epoch="fixture",csrSHA256=hashlib.sha256(public.read_bytes()).hexdigest())))
-        args=SimpleNamespace(slot="1",csr=public,chain=chain,issuer_key=issuer/"encrypted.key",output=d/"leaf.pem",
+        row=dict(pc=1,ip="127.0.0.1",nodeId=node_id,tenant="fixture",epoch="fixture",
+                 csrSHA256=hashlib.sha256(public.read_bytes()).hexdigest(),
+                 spkiSHA256=hashlib.sha256(nodekey.public_key().public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)).hexdigest())
+        reservation.write_text(json.dumps([row,dict(row,pc=5,ip=plan["enrollment"][1]["ip"],nodeId="nod_"+"5"*26,csrSHA256="a"*64,spkiSHA256="b"*64)]))
+        args=SimpleNamespace(plan=d/"plan.json",approved_plan_sha256=hashlib.sha256((d/"plan.json").read_bytes()).hexdigest(),slot="1",csr=public,chain=chain,issuer_key=issuer/"encrypted.key",output=d/"leaf.pem",
             approved_chain_sha256=hashlib.sha256(chain.read_bytes()).hexdigest(),reservation=reservation,
             approved_reservation_sha256=hashlib.sha256(reservation.read_bytes()).hexdigest())
         with patch.object(prepare_leaf,"HERE",d),contextlib.redirect_stdout(io.StringIO()):
@@ -56,9 +59,16 @@ def main(d):
         assert (leaf.not_valid_after_utc-leaf.not_valid_before_utc).total_seconds()<=518400
         now=datetime.now(timezone.utc)
         with contextlib.redirect_stdout(io.StringIO()):
-            assert expiry.check(chain,[args.output],now+timedelta(hours=48),now)==0
-            assert expiry.check(chain,[args.output],now+timedelta(hours=24),now)==1
-            assert expiry.check(chain,[args.output],now+timedelta(hours=12),now)==2
+            leaves, inventory = {}, {}
+            issuer_key=serialization.load_pem_private_key((issuer/"encrypted.key").read_bytes(),password.encode())
+            issuer_cert=x509.load_pem_x509_certificates(chain.read_bytes())[0]
+            for role in expiry.ROLES:
+                uri="spiffe://fixture.invalid/"+role
+                cert=prepare_leaf.issue(issuer_key,issuer_cert,Ed25519PrivateKey.generate().public_key(),uri)
+                target=d/("role-"+role+".pem"); target.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+                leaves[role]=target; inventory[role]=dict(uri=uri,pin=prepare_leaf.fingerprint(cert))
+            for horizon,status in [(48,0),(24,1),(12,2)]:
+                assert expiry.check(chain,leaves,inventory,now+timedelta(hours=horizon),now)==status
     print("PASS encrypted custody, issuer chain, approved CSR, wrong slot refusal, lifetime cap, three alert levels")
 
 if __name__=="__main__":

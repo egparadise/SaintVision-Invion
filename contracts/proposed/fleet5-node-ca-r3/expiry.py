@@ -1,39 +1,60 @@
-﻿"""Cron-compatible public-file check. Exit 0 healthy, 1 renewal due, 2 critical/invalid."""
+"""Check the complete installed fleet against the operator-owned public inventory."""
 import argparse
 from datetime import datetime, timezone
 from pathlib import Path
+import json
+
 from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+
+ROLES = {"CP", "1", "2", "3", "4", "5"}
 
 
-def check(ca, leaves, policy, now):
-    checks=[]
-    for c in x509.load_pem_x509_certificates(ca.read_bytes()):
-        checks.append(("CA",c.not_valid_after_utc,45*24,30*24))
-    if not checks:
-        raise ValueError("No CA certificates")
-    for file in leaves:
-        leaf=x509.load_pem_x509_certificates(file.read_bytes())[0]
-        checks.append((file.name,leaf.not_valid_after_utc,72,24))
-    checks.append(("policy",policy,24,12))
-    result=0
-    for name,expiry,warn,critical in checks:
-        if expiry.tzinfo is None:
-            raise ValueError("Timezone required")
-        hours=(expiry-now).total_seconds()/3600
-        level=2 if hours<=critical else 1 if hours<=warn else 0
-        print(name,("OK","WARN","CRITICAL")[level],expiry.isoformat())
-        result=max(result,level)
+def check(chain, leaves, inventory, policy_expiry, now):
+    if set(leaves) != ROLES or set(inventory) != ROLES:
+        raise ValueError("Incomplete fleet")
+    wanted = [inventory[role]["uri"] for role in ROLES]
+    pins = [inventory[role]["pin"] for role in ROLES]
+    if len(set(wanted)) != len(ROLES) or len(set(pins)) != len(ROLES):
+        raise ValueError("Duplicate inventory identity")
+    authorities = x509.load_pem_x509_certificates(chain.read_bytes())
+    if len(authorities) != 2:
+        raise ValueError("Incomplete authority chain")
+    checks = [("CA", cert.not_valid_after_utc, 45*24, 30*24) for cert in authorities]
+    for role, path in leaves.items():
+        cert = x509.load_pem_x509_certificates(path.read_bytes())[0]
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        if (cert.fingerprint(hashes.SHA256()).hex() != inventory[role]["pin"]
+                or san.get_values_for_type(x509.UniformResourceIdentifier) != [inventory[role]["uri"]]):
+            raise ValueError("Fleet identity mismatch")
+        checks.append((role, cert.not_valid_after_utc, 72, 24))
+    checks.append(("policy", policy_expiry, 24, 12))
+    result = 0
+    for label, expiry, warn, critical in checks:
+        hours = (expiry-now).total_seconds()/3600
+        level = 2 if hours <= critical else 1 if hours <= warn else 0
+        print(label, ("OK","WARN","CRITICAL")[level], expiry.isoformat())
+        result = max(result, level)
     return result
 
-if __name__=="__main__":
-    p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--chain",type=Path,required=True)
-    p.add_argument("--leaf",type=Path,action="append",required=True)
-    p.add_argument("--policy-expiry",type=datetime.fromisoformat,required=True)
-    a=p.parse_args()
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--chain", type=Path, required=True)
+    parser.add_argument("--inventory", type=Path, required=True)
+    parser.add_argument("--leaf", nargs=2, action="append", required=True, metavar=("ROLE","PEM"))
+    parser.add_argument("--policy-expiry", type=lambda s: datetime.fromisoformat(s.replace("Z","+00:00")), required=True)
+    args = parser.parse_args()
     try:
-        status=check(a.chain,a.leaf,a.policy_expiry,datetime.now(timezone.utc))
-    except (OSError,ValueError,IndexError):
+        leaves = {role:Path(path) for role, path in args.leaf}
+        if len(leaves) != len(args.leaf):
+            raise ValueError("Duplicate role")
+        return check(args.chain, leaves, json.loads(args.inventory.read_bytes()),
+                     args.policy_expiry, datetime.now(timezone.utc))
+    except (ValueError, TypeError, KeyError, OSError, IndexError, x509.ExtensionNotFound):
         print("CRITICAL missing or invalid public expiry input")
-        status=2
-    raise SystemExit(status)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
