@@ -12,6 +12,7 @@ ROOT=Path(__file__).resolve().parents[1]
 SQL=ROOT/"deploy/lan/transition"
 sys.path.insert(0, str(ROOT/"tools"))
 import install_transition_guards as guarded
+from pg_full_schema import upgrade
 
 
 
@@ -24,6 +25,7 @@ def test_restricted_install_and_restore(tmp_path):
     call("createdb","guard_fixture")
     call("createdb","guard_restored")
     dsn="postgresql://postgres:fixture@localhost/guard_fixture"
+    upgrade(dsn)
     with psycopg.connect(dsn,autocommit=True) as conn:
         conn.execute("CREATE ROLE guard_owner LOGIN NOINHERIT PASSWORD 'fixture' NOSUPERUSER NOCREATEDB NOCREATEROLE")
         conn.execute("CREATE ROLE guard_runtime LOGIN PASSWORD 'fixture' NOSUPERUSER NOCREATEDB NOCREATEROLE")
