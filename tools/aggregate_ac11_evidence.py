@@ -42,8 +42,8 @@ DEFAULT_ALLOWLIST = (
 TARGET_REGISTRY_PATH = "docs/vault/30_Development/Evidence/s11-ac11-target-registry-v0.json"
 TARGET_REGISTRY_BLOB = "d53b11f8b0e32e70911f30c6c73c24d7ed4e104c"
 V1_ALLOWLIST_BLOB = "273a1a876880e928a5a9fd3761e1805378fe3ece"
-ALLOWLIST_BLOB = "ee8da957469ab278ee9bbb827669b5fba39c33d3"
-ALLOWLIST_CANONICAL_SHA256 = "bd9464045e19919918aeabe214c8bbff5dfc85327a822039e70c191b8327a5f3"
+ALLOWLIST_BLOB = "a0701ce8c8bea806bec310b2119f990b7faf2742"
+ALLOWLIST_CANONICAL_SHA256 = "8a86599441da17b9b2f5a47cdd91f47d515cd9684c96ace4d3fe4b34cb79b508"
 # Each source policy pins exactly one Desktop Browser workflow. Keep historical
 # policies independently reproducible when a release includes older receipts.
 REVIEWED_POLICY_DIGESTS = {
@@ -51,9 +51,13 @@ REVIEWED_POLICY_DIGESTS = {
     V1_ALLOWLIST_BLOB: "dcea5226c7a3057c93666a3b54b7eacf702121735244c8c5405b7570888ab888",
     "f55d49e3d95a3e60252297edc79dc9744ab2bbe9": "35e89ed2df22cc237bccfe0a9312d626f21694ff76b4e30290718602826226f5",
     "cad3a525d22739c1c78fc6321d2c494071e0799e": "fa173acda71624f14ab4c098f8c59d6c9d39b4ca9160734d958819b545ed908b",
+    "ee8da957469ab278ee9bbb827669b5fba39c33d3": "bd9464045e19919918aeabe214c8bbff5dfc85327a822039e70c191b8327a5f3",
 }
-# 0077 added one reviewed privileged function; every earlier policy lists exactly 15.
-DEFINER_SIGNATURES = 16
+# 0077 and 0080 each added one reviewed privileged function; every earlier policy lists exactly 15.
+DEFINER_SIGNATURES = {
+    ALLOWLIST_CANONICAL_SHA256: 17,
+    "bd9464045e19919918aeabe214c8bbff5dfc85327a822039e70c191b8327a5f3": 16,
+}
 HISTORICAL_DEFINER_SIGNATURES = 15
 SCAN_ALLOWLIST_REPO_PATH = (
     "docs/vault/30_Development/Evidence/s11-security-dependency-sast-allowlist-v1.json"
@@ -617,8 +621,10 @@ def _policy_digest(allowlist: Any) -> str:
 
 
 def _signature_count(allowlist: dict[str, Any]) -> int:
-    historical = set(REVIEWED_POLICY_DIGESTS.values()) - {ALLOWLIST_CANONICAL_SHA256}
-    return HISTORICAL_DEFINER_SIGNATURES if _policy_digest(allowlist) in historical else DEFINER_SIGNATURES
+    digest = _policy_digest(allowlist)
+    if digest in REVIEWED_POLICY_DIGESTS.values():
+        return DEFINER_SIGNATURES.get(digest, HISTORICAL_DEFINER_SIGNATURES)
+    return DEFINER_SIGNATURES[ALLOWLIST_CANONICAL_SHA256]
 
 
 def validate_allowlist(allowlist: Any) -> None:
@@ -734,7 +740,7 @@ RLS_REPORT_KEYS = frozenset({
 #: that adds or removes a table in ``inv``/``public`` makes this stale: regenerate with
 #: ``tools/collect_rls_evidence.py --disposable`` and repin the blob in the same reviewed change.
 RLS_CENSUS_REPO_PATH = "tools/rls-table-census.json"
-RLS_CENSUS_BLOB = "2812417ada3336213c3c0ea55955b08623765c2c"
+RLS_CENSUS_BLOB = "e2aa4a0fb2a9e9e27e29c47c25b3e35e51e05a36"
 #: Tables that must appear in the measured set, derived from the pinned readable-key scope (the
 #: reviewed allowlist's own tables are anchored separately, because ``baselineAccepted`` has to
 #: match it exactly and every table it names has to be measured).  An independent anchor against
