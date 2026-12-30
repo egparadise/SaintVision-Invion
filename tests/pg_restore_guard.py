@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import time
+from unittest.mock import patch
 from uuid import uuid4
 
 import psycopg
@@ -15,6 +16,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import node_restore_guard as guard
+from first_record_wal_diagnostics import summarize
 
 
 class Cluster:
@@ -70,6 +72,36 @@ def database():
         finally:
             admin.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(db)))
             admin.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role)))
+
+
+def report_window(first, last, action="seal"):
+    try:
+        summarize(os.environ["TRANSITION_FIXTURE_DSN"], action,
+                  f"wal-window {first} {last}".encode("ascii"))
+    except psycopg.Error:
+        print("WAL classification unavailable", file=sys.stderr)
+
+
+@pytest.fixture(autouse=True)
+def report_unstable_scan(monkeypatch):
+    original = guard._sample_tables
+
+    def observe(conn, inventory, generation, key, check_fence):
+        positions = []
+
+        def fence(connection):
+            result = check_fence(connection)
+            positions.append(result[1])
+            return result
+
+        try:
+            return original(conn, inventory, generation, key, fence)
+        except guard.Refused as exc:
+            if exc.code == "DURING_SCAN_CHANGE" and len(positions) == 2:
+                report_window(*positions, action="scan")
+            raise
+
+    monkeypatch.setattr(guard, "_sample_tables", observe)
 
 
 @pytest.fixture
@@ -174,29 +206,67 @@ def test_other_database_refused(cluster, backup):
                           lambda fd: pytest.fail("restore entered"))
 
 
-def test_real_pg_dump_in_single_slot_and_checkpoint_refusal(cluster, tmp_path):
+@contextmanager
+def real_capture(cluster, tmp_path):
+    # Same isolated DBA preparation as the field sequence. Leave autovacuum on.
     # Make the CONNECT fence persistent before measuring any WAL.
     dname, login = sql.Identifier(cluster.db), sql.Identifier(cluster.role)
     cluster.admin.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC").format(dname))
     cluster.admin.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(dname, login))
     cluster.admin.execute(sql.SQL("ALTER DATABASE {} CONNECTION LIMIT 1").format(dname))
     cluster.gate(True)
-    before = guard.begin(cluster.reader, cluster.inventory, 1, cluster.key)
-    dump = tmp_path / "control-db.dump"
+    with psycopg.connect(cluster.dsn, autocommit=True) as preparation:
+        preparation.execute("VACUUM (FREEZE)")
+        preparation.execute("CHECKPOINT")
     credentials = conninfo_to_dict(cluster.reader.info.dsn)
     # libpq deliberately omits the password from connection.info.dsn.
     credentials["password"] = cluster.reader.info.password
     env = {**os.environ, **{"PG"+k.upper():v for k,v in credentials.items()
                             if k in {"host","port","user","password","dbname"} and k != "dbname"},
            "PGDATABASE":cluster.db}
+    dsn = make_conninfo(**credentials)
     cluster.reader.close()
-    subprocess.run(["pg_dump","--no-password","--format=custom","--file",str(dump)],
-                   env=env, check=True, timeout=45, capture_output=True)
-    with psycopg.connect(make_conninfo(**credentials), autocommit=True) as reader, dump.open("rb") as stream:
-        sealed = guard.seal(reader, cluster.inventory, 1, cluster.key, before, stream)
+    for attempt in range(1, 4):
+        start = time.monotonic()
+        dump = tmp_path / f"control-db-{attempt}.dump"
+        with psycopg.connect(dsn, autocommit=True) as reader:
+            before = guard.begin(reader, cluster.inventory, 1, cluster.key)
+        subprocess.run(["pg_dump","--no-password","--format=custom","--file",str(dump)],
+                       env=env, check=True, timeout=45, capture_output=True)
+        with psycopg.connect(dsn, autocommit=True) as reader, dump.open("rb") as stream:
+            # Observe the exact compared positions, never a later sample. Keep
+            # every refused dump. Only a completed equal-data comparison qualifies.
+            with patch.object(guard, "compare", wraps=guard.compare) as comparison:
+                try:
+                    sealed = guard.seal(reader, cluster.inventory, 1, cluster.key, before, stream)
+                except guard.Refused as exc:
+                    if exc.code != "INTERVENING_WAL" or comparison.call_count != 1:
+                        raise
+                    prior, current = comparison.call_args.args
+                    line = (f"restore seal attempt={attempt} refused=INTERVENING_WAL "
+                            f"seconds={time.monotonic()-start:.2f}")
+                    print(line, flush=True)
+                    if path := os.getenv("TRANSITION_ADMISSION_LOG"):
+                        with open(path, "a", encoding="ascii") as log:
+                            print(line, file=log)
+                    report_window(prior["wal"], current["wal"])
+                    if attempt == 3:
+                        raise
+                    continue
+            line = f"restore seal attempt={attempt} accepted discarded={attempt - 1}"
+            print(line, flush=True)
+            if path := os.getenv("TRANSITION_ADMISSION_LOG"):
+                with open(path, "a", encoding="ascii") as log:
+                    print(line, file=log)
+            yield reader, stream, sealed, dsn
+            return
+
+
+def test_real_pg_dump_in_single_slot_and_checkpoint_refusal(cluster, tmp_path):
+    with real_capture(cluster, tmp_path) as (reader, stream, sealed, dsn):
         def custody(fd):
             with pytest.raises(psycopg.OperationalError):
-                psycopg.connect(make_conninfo(**credentials))
+                psycopg.connect(dsn)
             return fd.read(5)
         assert guard.handoff(reader, cluster.inventory, 1, cluster.key, sealed, stream, custody) == b"PGDMP"
         # No fence toggles or catalog writes here. A committed insert/delete
@@ -211,6 +281,47 @@ def test_real_pg_dump_in_single_slot_and_checkpoint_refusal(cluster, tmp_path):
         cluster.admin.execute("CHECKPOINT")
         with pytest.raises(guard.Refused, match="INTERVENING_WAL"):
             guard.handoff(reader, cluster.inventory, 1, cluster.key, checkpoint_seal, stream, lambda fd: pytest.fail())
+
+
+@pytest.mark.parametrize("change,reason,attempts", [
+    ("CHECKPOINT", "INTERVENING_WAL", 3),
+    ("UPDATE public.work SET payload='changed'", "DATA_CHANGED", 1),
+])
+def test_real_capture_stops_before_custody(cluster, tmp_path, monkeypatch, change, reason, attempts):
+    dump = subprocess.run
+
+    def after_dump(*args, **kwargs):
+        result = dump(*args, **kwargs)
+        with psycopg.connect(cluster.dsn, autocommit=True) as writer:
+            writer.execute(change)
+        return result
+
+    monkeypatch.setattr(subprocess, "run", after_dump)
+    with pytest.raises(guard.Refused, match=reason):
+        with real_capture(cluster, tmp_path):
+            pytest.fail("refused backup reached custody")
+    dumps = list(tmp_path.glob("control-db-*.dump"))
+    assert len(dumps) == attempts
+    assert all(path.read_bytes().startswith(b"PGDMP") for path in dumps)
+
+
+def test_scan_change_never_recaptures(cluster, tmp_path, monkeypatch):
+    rows = guard.rows
+    changed = False
+
+    def during_scan(*args):
+        nonlocal changed
+        if not changed:
+            changed = True
+            cluster.admin.execute("CHECKPOINT")
+        return rows(*args)
+
+    monkeypatch.setattr(guard, "rows", during_scan)
+    with pytest.raises(guard.Refused, match="DURING_SCAN_CHANGE"):
+        with real_capture(cluster, tmp_path):
+            pytest.fail("unstable scan reached custody")
+    assert changed and not list(tmp_path.glob("control-db-*.dump"))
+
 
 def test_observed_autovacuum_without_new_application_writes_refuses(cluster, backup):
     # Queue real vacuum work in an auxiliary fixture relation before sealing.
