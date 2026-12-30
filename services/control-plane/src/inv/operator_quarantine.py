@@ -1,5 +1,7 @@
 """Operator quarantine evidence read under the node and tenant gate locks."""
 from datetime import timezone
+from .containment import operator
+from .contracts import validate_contract
 from .errors import DomainError
 from .quarantine_order import ChannelEvent, verify_channel_history
 
@@ -8,13 +10,13 @@ def refused():
     return DomainError("AUTH-0063", "Quarantine evidence differs from the current channel", 409)
 
 
-def evidence(conn, tenant, node, supplied, expected_epoch):
+def _current(conn, tenant, node, expected_epoch):
+    """The channel's last audit record, once the whole history agrees with the channel."""
     channel = conn.execute(
         """SELECT recovery_epoch, version, enabled, certificate_sha256
            FROM inv.node_channels WHERE tenant_id=%s AND node_id=%s""", (tenant, node)
     ).fetchone()
-    if (not channel or str(channel["recovery_epoch"]) != str(expected_epoch)
-            or supplied["certificate"] != channel["certificate_sha256"]):
+    if not channel or str(channel["recovery_epoch"]) != str(expected_epoch):
         raise refused()
     rows = conn.execute(
         """SELECT tenant_id, node_id, version, action, certificate_sha256, recorded_at
@@ -33,14 +35,35 @@ def evidence(conn, tenant, node, supplied, expected_epoch):
         last = verify_channel_history(current, events)
     except ValueError:
         raise refused() from None
-    expected = {"mode": "quarantine-before-revoke" if channel["enabled"] else "already-revoked",
-                "certificate": last.fingerprint, "channelVersion": last.version,
-                "stoppedInterval": supplied["stoppedInterval"]}
+    facts = {"mode": "quarantine-before-revoke" if channel["enabled"] else "already-revoked",
+             "certificate": last.fingerprint, "channelVersion": last.version}
     if not channel["enabled"]:
-        expected["revokedAt"] = last.at.isoformat()
-    if expected != supplied:
+        facts["revokedAt"] = last.at.isoformat()
+    return last, facts
+
+
+def evidence(conn, tenant, node, supplied, expected_epoch):
+    last, facts = _current(conn, tenant, node, expected_epoch)
+    if {**facts, "stoppedInterval": supplied["stoppedInterval"]} != supplied:
         raise refused()
     return last
+
+
+def source(db, principal, node):
+    """The values a quarantine request must carry, for the operators who may request one.
+
+    Reading them grants nothing: ``evidence`` compares them again under the node lock.
+    """
+    validate_contract("NodeId", node)
+    with db.transaction(principal.tenant_id) as conn:
+        operator(conn, principal, "can_contain")
+        if not conn.execute("SELECT 1 FROM inv.node_channels WHERE tenant_id=%s AND node_id=%s",
+                            (principal.tenant_id, node)).fetchone():
+            raise DomainError("RES-0004", "Node channel unavailable", 404)
+        _, facts = _current(conn, principal.tenant_id, node, db.recovery_epoch)
+    result = {"nodeId": node, **facts}
+    validate_contract("OperatorQuarantineSource", result)
+    return result
 
 
 def receipt(conn, node, approval, data, request, previous):

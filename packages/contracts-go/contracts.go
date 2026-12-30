@@ -1054,6 +1054,19 @@ type ContainmentDecisionInput struct {
     Nonce string `json:"nonce"`
 }
 
+type ContainmentApprovalList struct {
+    Items []ContainmentApprovalView `json:"items"`
+    Truncated bool `json:"truncated"`
+}
+
+type OperatorQuarantineSource struct {
+    NodeId NodeId `json:"nodeId"`
+    Mode string `json:"mode"`
+    Certificate string `json:"certificate"`
+    ChannelVersion int64 `json:"channelVersion"`
+    RevokedAt *string `json:"revokedAt,omitempty"`
+}
+
 type ContainmentApprovalView struct {
     ApprovalId string `json:"approvalId"`
     Operation string `json:"operation"`
@@ -1066,6 +1079,8 @@ type ContainmentApprovalView struct {
     ExpiresAt string `json:"expiresAt"`
     RequiredApprovals int64 `json:"requiredApprovals"`
     Quarantine *OperatorQuarantineEvidence `json:"quarantine,omitempty"`
+    RequestedBy *string `json:"requestedBy,omitempty"`
+    CurrentApprovals *int64 `json:"currentApprovals,omitempty"`
 }
 
 type WorkspaceStartRef struct {

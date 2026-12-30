@@ -233,6 +233,8 @@ export const NodeList: React.FC<NodeListProps> = ({
                   ? '🔴 노드와의 통신이 두절되어 상태가 유실(Lost)되었습니다. 제어 평면 연결이 끊어졌으므로 즉시 인프라 점검이 필요합니다.'
                   : node.status === 'unknown'
                   ? '⚠️ 서버에서 관측된 노드 상태를 화면에서 해석할 수 없습니다 (미확인 상태 · 조용한 합류 둔갑 차단).'
+                  : node.status === 'quarantined'
+                  ? '운영자가 격리한 기기입니다. 새 작업을 배정하지 않습니다.'
                   : node.status === 'active'
                   ? 'ℹ️ 계약 상태: active (liveness 및 헬스 미확인).'
                   : '자원 정보 미관측 · 실행 대상에서 제외'}

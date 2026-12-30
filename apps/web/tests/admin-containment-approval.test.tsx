@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AdminSecurityConsole } from '../src/features/admin/AdminSecurityConsole';
 import { isContainmentApproval, isValidContainmentResult, isValidContainmentView } from '../src/shared/api/containment';
+import { observedNode } from '../src/shared/api/nodeObservation';
 import type { NodeItem } from '../src/contracts/types';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -14,7 +15,10 @@ const REQUEST = 'c0000000-0000-4000-8000-000000000001';
 const DIGEST = 'd'.repeat(64);
 const NONCE = 'e'.repeat(64);
 const CERTIFICATE = 'a'.repeat(64);
-const PATH = `/v1/operations/containment-approvals/${APPROVAL}`;
+const LIST = '/v1/operations/containment-approvals';
+const PATH = `${LIST}/${APPROVAL}`;
+const SOURCE = `GET /v1/nodes/${NODE}/quarantine-source`;
+const ASKER = `oidc:${'7'.repeat(64)}`;
 const nodes = [{
   id: NODE, hostname: 'worker-1', os: 'linux', status: 'online', cpuCores: 1, cpuUsagePercent: 0,
   memoryTotalBytes: 1, memoryUsedBytes: 0, gpuCount: 0, storageTotalBytes: 1, storageUsedBytes: 0, heartbeatAt: '',
@@ -53,6 +57,10 @@ describe('운영 조작 2인 승인', () => {
     routes = {
       'GET /v1/operations/kill-switch': { status: 200, body: view() },
       [`GET /v1/nodes/${NODE}/control`]: { status: 200, body: nodeView() },
+      [`GET ${LIST}`]: { status: 200, body: { items: [], truncated: false } },
+      [SOURCE]: { status: 200, body: {
+        nodeId: NODE, mode: 'quarantine-before-revoke', certificate: CERTIFICATE, channelVersion: 2,
+      } },
     };
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const route = `${init?.method ?? 'GET'} ${String(input)}`;
@@ -299,9 +307,8 @@ describe('운영 조작 2인 승인', () => {
     await click(`request-quarantine-btn-${NODE}`);
     expect(text('containment-impact')).toContain('믿을 수 없는 상태');
     expect(text('quarantine-guide')).toContain('푸는 방법');
-    expect(at<HTMLButtonElement>('containment-propose')!.disabled).toBe(true);
-    await fill('quarantine-certificate', CERTIFICATE);
-    await fill('quarantine-channel-version', '2');
+    expect(text('quarantine-certificate')).toBe(CERTIFICATE);
+    expect(text('quarantine-channel-version')).toBe('2');
     await click('containment-propose');
     expect(sent[0].body).toEqual({ operation: 'quarantine', nodeId: NODE, expectedVersion: 7, reasonCode: 'maintenance', quarantine });
 
@@ -320,30 +327,96 @@ describe('운영 조작 2인 승인', () => {
     expect(text('quarantine-receipt')).toContain(REQUEST);
   });
 
-  it('격리할 기기의 연결이 이미 꺼졌는지 서버에서 읽어 채우고, 나머지 값의 출처를 알려 준다', async () => {
+  it('격리에 필요한 값을 서버 기록에서 읽어 그대로 보내고, 읽지 못하면 요청하지 못한다', async () => {
+    const revokedAt = '2026-12-30T01:02:03.456789+00:00';
+    const facts = { mode: 'already-revoked', certificate: CERTIFICATE, channelVersion: 3, revokedAt };
+    routes[SOURCE] = { status: 200, body: { nodeId: NODE, ...facts } };
+    routes[`POST ${LIST}`] = problem(409, 'AUTH-0063', 'Quarantine evidence differs from the current channel');
     await mount();
     await fill('containment-operation', 'quarantine');
+    expect(at<HTMLButtonElement>('containment-propose')!.disabled).toBe(true);
     await fill('containment-node', NODE);
-    expect(text('quarantine-channel')).toContain('꺼진 기록이 없습니다');
-    expect(at<HTMLSelectElement>('quarantine-mode')!.value).toBe('quarantine-before-revoke');
-    expect(text('quarantine-sources')).toContain('inv.node_channels');
+    expect(at('quarantine-source')!.dataset.mode).toBe('already-revoked');
+    expect(at('quarantine-revoked-at')).not.toBeNull();
     expect(text('containment-node-report')).toContain('아직 상태를 보고한 적이 없음');
 
-    routes[`GET /v1/nodes/${NODE}/control`] = { status: 200, body: nodeView({ channelDisabled: true }) };
-    await fill('containment-node', '');
-    await fill('containment-node', NODE);
-    expect(text('quarantine-channel')).toContain('이미 꺼져 있습니다');
-    expect(at<HTMLSelectElement>('quarantine-mode')!.value).toBe('already-revoked');
+    // The record moved on: the server refuses the old values and the screen shows the new ones.
+    routes[SOURCE] = { status: 200, body: { nodeId: NODE, mode: 'quarantine-before-revoke', certificate: 'b'.repeat(64), channelVersion: 4 } };
+    await click('containment-propose');
+    expect(sent[0].body.quarantine).toEqual({ ...facts, stoppedInterval: 'after-container-stop-without-floor' });
+    expect(text('containment-error')).toContain('[AUTH-0063 (409)]');
+    expect(text('quarantine-channel-version')).toBe('4');
+    expect(text('quarantine-certificate')).toBe('b'.repeat(64));
 
-    routes[`GET /v1/nodes/${NODE}/control`] = problem(503, 'SYS-0001', 'unavailable');
-    await fill('containment-node', '');
-    await fill('containment-node', NODE);
-    expect(text('quarantine-channel')).toContain('아직 읽지 못했습니다');
+    for (const reply of [
+      problem(403, 'AUTH-0062', 'Current operator permission required'),
+      { status: 200, body: { nodeId: 'nod_01ARZ3NDEKTSV4RRFFQ69G5FAW', ...facts } },
+      { status: 200, body: { nodeId: NODE, ...facts, revokedAt: undefined } },
+    ]) {
+      routes[SOURCE] = reply;
+      await click('quarantine-source-reload');
+      expect(at('quarantine-source')).toBeNull();
+      expect(text('quarantine-source-state')).toContain('격리를 요청할 수 없습니다');
+      expect(at<HTMLButtonElement>('containment-propose')!.disabled).toBe(true);
+    }
+    expect(text('quarantine-source-state')).toContain('형식이 계약과 다릅니다');
+  });
+
+  it('승인할 사람은 대기 목록에서 요청자와 승인 수를 보고 열며, 번호를 전달받지 않는다', async () => {
+    const waiting = approval({ requestedBy: ASKER, currentApprovals: 1 });
+    routes[`GET ${LIST}`] = { status: 200, body: { items: [waiting], truncated: false } };
+    routes[`GET ${PATH}`] = { status: 200, body: waiting };
+    await mount();
+    expect(text(`containment-waiting-${APPROVAL}`)).toContain('사용자 (77777777…)');
+    expect(text(`containment-waiting-${APPROVAL}`)).toContain('승인 1/2명');
+    await click(`containment-open-${APPROVAL}`);
+    expect(text('containment-requester')).toBe('사용자 (77777777…)');
+    expect(text('containment-status')).toContain('승인 1/2명');
+    expect(at('containment-challenge')).not.toBeNull();
+  });
+
+  it('다시 로그인해도 내가 요청한 승인이면 내 요청으로 알고 승인 단추를 주지 않는다', async () => {
+    const mine = approval({ requestedBy: 'subject-1', currentApprovals: 0 });
+    routes[`GET ${LIST}`] = { status: 200, body: { items: [mine], truncated: true } };
+    routes[`GET ${PATH}`] = { status: 200, body: mine };
+    await mount();
+    expect(container.textContent).toContain('먼저 만료되는 200건만 보입니다');
+    await click(`containment-open-${APPROVAL}`);
+    expect(text('containment-requester')).toBe('나');
+    expect(at('containment-own-request')).not.toBeNull();
+    expect(at('containment-challenge')).toBeNull();
+  });
+
+  it('승인 권한이 없으면 목록을 비었다고 하지 않고, 잘못된 목록은 보이지 않는다', async () => {
+    routes[`GET ${LIST}`] = problem(403, 'AUTH-0062', 'Current operator permission required');
+    await mount();
+    expect(text('containment-waiting-error')).toContain('승인 권한이 있는 사람만');
+    expect(at('containment-waiting-empty')).toBeNull();
+    routes[`GET ${LIST}`] = { status: 200, body: { items: [approval()], truncated: false } };
+    await click('containment-waiting-reload');
+    expect(text('containment-waiting-error')).toContain('형식이 계약과 다릅니다');
+    routes[`GET ${LIST}`] = { status: 200, body: { items: [], truncated: false } };
+    await click('containment-waiting-reload');
+    expect(at('containment-waiting-error')).toBeNull();
+    expect(at('containment-waiting-empty')).not.toBeNull();
+  });
+
+  it('서버 목록이 격리됨으로 알려 준 기기를 확인 불가로 바꾸지 않는다', async () => {
+    expect(observedNode({ nodeId: NODE, status: 'quarantined' }).status).toBe('quarantined');
+    expect(observedNode({ nodeId: NODE, status: 'quarantined' }).schedulable).toBe(false);
+    expect(observedNode({ nodeId: NODE, status: 'something-new' }).status).toBe('unknown');
+    await act(async () => {
+      root.render(<AdminSecurityConsole nodes={[{ ...nodes[0], status: 'quarantined' }]} currentUser={{ id: 'subject-1', name: 'Operator', role: 'admin' }} />);
+    });
+    await openNodes();
+    expect(text(`node-control-state-${NODE}`)).toBe('격리됨 (새 작업 차단)');
   });
 
   it('계약 검사는 두 서버 판의 응답만 받고 모순된 응답은 거부한다', () => {
     expect(isContainmentApproval(approval())).toBe(true);
     expect(isContainmentApproval({ ...approval(), requesterId: 'x' })).toBe(false);
+    expect(isContainmentApproval(approval({ requestedBy: '', currentApprovals: 0 }))).toBe(false);
+    expect(isContainmentApproval(approval({ requestedBy: ASKER, currentApprovals: 3 }))).toBe(false);
     expect(isContainmentApproval(approval({ nodeId: NODE }))).toBe(false);
     expect(isContainmentApproval(approval({ operation: 'quarantine', nodeId: NODE }))).toBe(false);
     expect(isValidContainmentView(nodeView({ channelDisabled: true }))).toBe(true);

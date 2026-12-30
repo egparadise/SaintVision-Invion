@@ -40,6 +40,17 @@ def view(row):
     return result
 
 
+def observed(conn, row):
+    """What a reader also needs: who asked and how many approved. Votes keep their own response."""
+    approvals = conn.execute(
+        "SELECT count(*) AS n FROM inv.containment_votes WHERE approval_id=%s AND decision='approve'",
+        (row["approval_id"],),
+    ).fetchone()["n"]
+    result = {**view(row), "requestedBy": row["requester_id"], "currentApprovals": approvals}
+    validate_contract("ContainmentApprovalView", result)
+    return result
+
+
 class ControlApprovals:
     def __init__(self, db):
         self.db = db
@@ -146,7 +157,21 @@ class ControlApprovals:
     def get(self, principal, approval_id):
         with self.db.transaction(principal.tenant_id) as conn:
             operator(conn, principal)
-            return view(self._load(conn, approval_id))
+            return observed(conn, self._load(conn, approval_id))
+
+    def pending(self, principal):
+        """Requests an approver can still decide, soonest to expire first. Takes no row lock."""
+        with self.db.transaction(principal.tenant_id) as conn:
+            operator(conn, principal, "can_approve")
+            rows = conn.execute(
+                """SELECT * FROM inv.containment_approvals
+                   WHERE status='pending' AND expires_at>clock_timestamp() AND recovery_epoch=%s
+                   ORDER BY expires_at, approval_id LIMIT 201""",
+                (self.db.recovery_epoch,),
+            ).fetchall()
+            result = {"items": [observed(conn, row) for row in rows[:200]], "truncated": len(rows) > 200}
+        validate_contract("ContainmentApprovalList", result)
+        return result
 
     def challenge(self, principal, approval_id):
         with self.db.transaction(principal.tenant_id) as conn:
