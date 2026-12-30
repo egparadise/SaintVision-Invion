@@ -1115,6 +1115,9 @@ def init(args):
         query={"passfile": info["passfile"]} if info.get("passfile") else None,
     )
     env = dict(os.environ, INV_MIGRATION_DSN=url.render_as_string(hide_password=False))
+    from check_migration_roles import require_ready
+
+    require_ready(state["adminDSN"])
     print("Applying published migrations to the isolated pilot database.", flush=True)
     run([sys.executable, "-m", "alembic", "upgrade", "head"], env=env, cwd=ROOT, timeout=120)
     with psycopg.connect(state["adminDSN"]) as conn:

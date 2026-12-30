@@ -22,6 +22,7 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 from sqlalchemy.engine import URL
 
+from check_migration_roles import require_ready
 from rehearse_lan_upgrade import read_snapshot, read_backup_file, digest_db, assert_preserved
 from saintvision.storage.readroot import ReadRoot
 from recovery_drill import Postgres, _definer_verdict
@@ -181,6 +182,8 @@ def rehearse(directory, expected_hash, image):
         environment = {**os.environ, 'INV_MIGRATION_DSN': url.render_as_string(hide_password=False)}
         environment.pop('INV_DATABASE_URL', None)
         first = None
+        stage = 'check-migration-roles'
+        require_ready(owner)
         stage = 'upgrade-and-replay'
         for _ in range(2):
             applied = subprocess.run([sys.executable, '-m', 'alembic', 'upgrade', 'head'], cwd=ROOT,
