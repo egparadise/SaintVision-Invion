@@ -150,6 +150,14 @@ func run() error {
 	// policy validation, but never turn a failed trust check into success.
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if serve {
+		// A second termination signal must be able to interrupt stalled
+		// authentication. NotifyContext alone only cancels the context.
+		go func() {
+			<-ctx.Done()
+			cancel()
+		}()
+	}
 	// Stage the exact validated floor. A failed policy or TLS check must not
 	// create a journal or advance a previous installation's durable floor.
 	var journal *node.Journal
