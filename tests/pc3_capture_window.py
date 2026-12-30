@@ -122,7 +122,9 @@ def stage(case):
             assert error.code == reason
             assert outcomes == [(n, "REFUSED_seal_" + reason) for n in range(1, count + 1)]
             assert captures == list(range(1, count + 1))
-            logs = report_file.read_text().splitlines()
+            from first_record_wal_diagnostics import WAL_LINE
+            lines = report_file.read_text().splitlines()
+            logs = [line for line in lines if not WAL_LINE.fullmatch(line)]
             assert len(logs) == count
             home = workspace / "operator"
             operation = json.loads((path / "approval.json").read_bytes())["operation"]
