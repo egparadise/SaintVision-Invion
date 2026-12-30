@@ -17,6 +17,9 @@ class Api:
             elif path in ("users/u/role-mappings/clients/c","clients/c/scope-mappings/clients/c"):self.bind[path]=data
             else:raise AssertionError("unapproved write")
             return None
+        if path=="clients?clientId=realm-management":return [{"clientId":"realm-management","id":"admin"}]
+        if path=="users/u/role-mappings":return {"clientMappings":{"fixture":{}}}
+        if path=="users/u/role-mappings/clients/admin/composite":return []
         if path.startswith("clients?"):return [self.client] if self.client else []
         if path=="clients/c":return self.client
         if path=="clients/c/roles":return self.roles
@@ -26,7 +29,7 @@ class Api:
 class ObserverTests(unittest.TestCase):
     def setUp(self):
         self.api=Api()
-    def apply(self):return provision(self.api,"fixture","allowed","aud")
+    def apply(self):return provision(self.api,"fixture","allowed","aud","realm")
     def test_only_new_client_binding(self):
         self.assertEqual(self.apply(),"clients/c")
         self.assertEqual(len(self.api.writes),4)

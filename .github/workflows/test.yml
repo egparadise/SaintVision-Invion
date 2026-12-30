@@ -21,3 +21,9 @@ jobs:
       - run: python -B ci_mutations.py
       - shell: powershell
         run: .\ci_windows.ps1
+  idp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -B ci_keycloak.py

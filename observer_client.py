@@ -23,7 +23,7 @@ class Loopback(http.client.HTTPSConnection):
         self.sock=self._context.wrap_socket(sock,server_hostname=self.host)
 
 
-def provision(api,client,scope,audience):
+def provision(api,client,scope,audience,realm):
     role="inv-node-observer"
     baseflags=dict(protocol="openid-connect",enabled=True,publicClient=False,bearerOnly=False,
         serviceAccountsEnabled=True,standardFlowEnabled=False,directAccessGrantsEnabled=False,
@@ -65,6 +65,12 @@ def provision(api,client,scope,audience):
     for route in (binding,path+"/scope-mappings/clients/"+cid):
         found=api("GET",route)
         need([r["id"] for r in found]==[roles[0]["id"]])
+    mappings=api("GET","users/"+quote(user["id"],safe="")+"/role-mappings")
+    need(set(mappings.get("clientMappings",{}))=={client})
+    need(all(r["name"]=="default-roles-"+realm.lower() for r in mappings.get("realmMappings",[])))
+    admin=api("GET","clients?clientId=realm-management")
+    need(len(admin)==1 and admin[0]["clientId"]=="realm-management")
+    need(api("GET","users/"+quote(user["id"],safe="")+"/role-mappings/clients/"+quote(admin[0]["id"],safe="")+"/composite")==[])
     return path
 
 
@@ -89,7 +95,7 @@ def main():
             body=res.read()
             return json.loads(body) if body else None
         finally:conn.close()
-    path=provision(api,a.client,a.scope,a.audience)
+    path=provision(api,a.client,a.scope,a.audience,a.realm)
     secret=api("GET",path+"/client-secret")
     need(secret["type"]=="secret" and isinstance(secret["value"],str) and secret["value"])
     with dest.open("xb") as f:

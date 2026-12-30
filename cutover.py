@@ -97,7 +97,7 @@ def cold_copy(c,approval,stage):
             size=int(call(["du","--apparent-size","-sb",ro]).split()[0])
             check(size>0 and shutil.disk_usage(stage).free>size*2+64*2**20,"space")
             cmd=[sys.executable,__file__,"stream",str(c["_config"]),ro,str(stage)]
-            with subprocess.Popen(cmd,start_new_session=True) as child:
+            with subprocess.Popen(cmd,start_new_session=True,pass_fds=(c["_lock_fd"],)) as child:
                 try:
                     rc=child.wait(timeout=max(.01,time_left(c)))
                     check(rc==0,"copy failed")
@@ -244,6 +244,7 @@ def main():
     os.umask(0o077)
     with (directory/"ownership.lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        c["_lock_fd"]=lock.fileno()
         execute(a.action,c,path)
     print("CUTOVER_PHASE",load(path)["phase"])
 
