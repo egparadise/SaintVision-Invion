@@ -283,6 +283,8 @@ def test_one_synthetic_run_reaches_gateway_cancel_evidence_trace_and_collector_i
                   "connectorSha": os.environ.get("FIVE_NODE_CONNECTOR_SHA", SOURCE),
                   "createReplayCount": 1, "cancelAuditCount": 1, "restartCount": 1,
                   "evidenceLinked": True, "traceLinked": True, "collectorInput": True,
+                  "unregisteredInvalidTraceRowCount": result["metrics"]["trace"]["unregisteredInvalidTraceRowCount"],
+                  "observationAnomalies": result["observationAnomalies"],
                   "httpStats": client.stats}
         output = os.environ.get("FIVE_NODE_SMOKE_REPORT")
         if output:

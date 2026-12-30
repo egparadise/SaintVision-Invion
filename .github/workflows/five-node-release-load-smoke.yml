@@ -73,7 +73,23 @@ jobs:
           and r['status'] == 'UNMEASURED' and r['fiveNodeLoadTest'] is False
           and r['productSha'] == os.environ['FIVE_NODE_PRODUCT_SHA']
           and r['collectorSha'] == os.environ['FIVE_NODE_COLLECTOR_SHA']
-          and r['connectorSha'] == os.environ['FIVE_NODE_CONNECTOR_SHA']"
+          and r['connectorSha'] == os.environ['FIVE_NODE_CONNECTOR_SHA']
+          and r['unregisteredInvalidTraceRowCount'] == r['observationAnomalies']['unregisteredInvalidTraceRows']"
+      - name: Surface observation anomalies
+        if: success()
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          report = json.loads(Path(os.environ["FIVE_NODE_SMOKE_REPORT"]).read_text())
+          count = report["unregisteredInvalidTraceRowCount"]
+          if count:
+              with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as stream:
+                  stream.write(
+                      f"**Observation anomaly: {count} unregistered invalid trace ledger row(s).** "
+                      "Verdict and denominator are unchanged.\n"
+                  )
+          PY
       - name: Publish the redacted synthetic result
         if: always()
         uses: actions/upload-artifact@v4
