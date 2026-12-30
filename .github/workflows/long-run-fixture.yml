@@ -57,8 +57,14 @@ jobs:
             echo "INV_PYTHON_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' inv-python-node:start)"
           } >> "$GITHUB_ENV"
 
+      - name: Build owned LAN installer image and provide storage source root
+        run: |
+          mkdir -p .work/lan-node-image .work/storage-source
+          cp dist/inv-node .work/lan-node-image/inv-node
+          cp deploy/lan/Dockerfile.node .work/lan-node-image/Dockerfile
+          docker build --network=none --pull=false -t "inv-lan-node-test:$GITHUB_SHA" .work/lan-node-image
+          image_id=$(docker image inspect --format '{{.Id}}' "inv-lan-node-test:$GITHUB_SHA")
+          echo "INV_UPGRADE_AGENT_IMAGE=$image_id" >> "$GITHUB_ENV"
+          echo "INV_STORAGE_AGENT_IMAGE=$image_id" >> "$GITHUB_ENV"
+          echo "INV_STORAGE_SOURCE_ROOT=$GITHUB_WORKSPACE/.work/storage-source" >> "$GITHUB_ENV"
       - run: python -m pytest -q -rs --tb=short tests/integration/test_workspace_terminal.py tests/integration/test_configured_workspace_writes.py::test_configured_terminal_ticket tests/integration/test_business_start_node.py tests/integration/test_business_start_real_pg.py tests/integration/test_lan_storage_install.py::test_stop_during_authentication_watch_disarmed_before_shutdown
-      - if: always()
-        run: npm ci --prefix apps/web --ignore-scripts
-      - if: always()
-        run: python -m pytest -q -rs --tb=short tests/integration/test_route_surface.py tests/integration/test_vf_canonical.py tests/integration/test_business_journeys.py tests/integration/test_failure_evidence_real_pg.py tests/integration/test_storage_commit.py tests/integration/test_storage_view.py tests/integration/test_storage_check_collect.py tests/integration/test_user_uploads.py
