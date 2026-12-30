@@ -41,8 +41,10 @@ def collect_again(config):
     arguments = [a for a in config.invocation_params.args if not str(a).startswith("--junitxml")]
     done = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", *arguments],
                           env={**os.environ, SECOND: str(target), "PYTHONHASHSEED": "1"}, capture_output=True, text=True)
-    if not target.is_file():
-        raise pytest.UsageError(f"the second collection failed: {done.stdout[-800:]}{done.stderr[-800:]}")
+    # A list left behind by a process that then failed is not a finished collection.
+    if done.returncode or not target.is_file():
+        target.unlink(missing_ok=True)
+        raise pytest.UsageError(f"the second collection failed with exit code {done.returncode}: {done.stdout[-800:]}{done.stderr[-800:]}")
     names = json.loads(target.read_text(encoding="utf8"))
     target.unlink()
     return names
@@ -50,7 +52,12 @@ def collect_again(config):
 
 def require_fixed_names(ids, again):
     if ids != again:
-        changed = sorted(set(ids) - set(again)) or ["the order"]
+        changed = sorted(set(ids) - set(again))
+        if not changed and len(ids) == len(again):
+            at = next(i for i, pair in enumerate(zip(ids, again, strict=True)) if pair[0] != pair[1])
+            raise pytest.UsageError(f"two collections order the same tests differently; sort the parameters. "
+                                    f"First difference at {at}: {ids[at]} and {again[at]}")
+        changed = changed or sorted(set(again) - set(ids)) or ["a repeated name"]
         raise pytest.UsageError(f"{len(changed)} test names differ between two collections; give the parameter a fixed id: "
                                 + ", ".join(changed[:30]))
 

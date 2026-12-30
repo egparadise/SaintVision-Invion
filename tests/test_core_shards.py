@@ -75,5 +75,19 @@ def test_a_name_that_changes_stops_the_collection(tmp_path, value, stable):
                           cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
     assert (done.returncode == 0) is stable, done.stdout + done.stderr
     assert (tmp_path / "dist/collection.json").is_file() is stable
-    said = "the order" if value.startswith("*") else "test_sample.py::test_one"
-    assert stable or "give the parameter a fixed id: " + said in done.stdout + done.stderr
+    said = "First difference at " if value.startswith("*") else "a fixed id: test_sample.py::test_one["
+    assert stable or said in done.stdout + done.stderr
+
+
+def test_a_second_collection_that_fails_after_writing_its_list_is_refused(tmp_path):
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "test_sample.py").write_text("def test_one(): pass\n")
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    (tmp_path / "conftest.py").write_text(
+        "import os\ndef pytest_sessionfinish(session):\n"
+        "    if target := os.environ.get('CORE_SECOND_COLLECTION'):\n"
+        "        assert os.path.isfile(target)\n        session.exitstatus = 3\n")
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "tools.core_shards", "--core-shard=0"],
+                          cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(Path.cwd())}, capture_output=True, text=True, timeout=60)
+    assert done.returncode and "the second collection failed with exit code 3" in done.stdout + done.stderr
+    assert not list((tmp_path / "dist").iterdir())
