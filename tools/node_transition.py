@@ -329,7 +329,7 @@ def _execute_authorized(args, doc, raw, signature, pin, login_ca, verify_profile
 
         def check_before_write():
             check_window(conn, window)
-            before_regular_batch(state, cohort)
+            before_regular_batch(state, cohort, pending_enrollments=[row["id"] for row in doc["enrollments"].values()])
             return verify_profile()
         check_before_write()
         conn.execute("SET lock_timeout = '5s'")

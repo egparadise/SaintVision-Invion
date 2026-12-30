@@ -32,7 +32,7 @@ def check_pending_work(conn, tenant, nodes):
         raise PendingWorkError("node has unsettled CPU work; stop renewal")
 
 
-def before_regular_batch(state, nodes):
+def before_regular_batch(state, nodes, *, pending_enrollments=()):
     with psycopg.connect(state["adminDSN"]) as conn:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         conn.execute("SET LOCAL statement_timeout = '5s'")
@@ -42,6 +42,12 @@ def before_regular_batch(state, nodes):
             preserved = check_inventory(conn,state["tenantId"],state["epoch"],lock=False)
             registered = [row[0] for row in conn.execute(
                 "SELECT node_id FROM inv.nodes WHERE tenant_id=%s ORDER BY node_id",(state["tenantId"],))]
-            if effective_members(registered,preserved) != sorted(nodes):
+            actual = set(effective_members(registered, preserved))
+            required = set(nodes)
+            pending = set(pending_enrollments)
+            # The transition monitors pending work on all signed slots, including
+            # individually named future enrollments. An ordinary batch has no such slots.
+            if (not pending.issubset(required) or set(preserved).intersection(required)
+                    or not required - pending <= actual <= required):
                 raise ValueError("live renewal cohort differs from the preserved registration inventory")
         check_pending_work(conn, state["tenantId"], nodes)
