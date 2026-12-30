@@ -15,7 +15,7 @@ from cryptography import x509
 import psycopg
 import peer_policy_phase as phase
 from node_first_release_cli import REVIEWED_PILOT, private_file, signing_key
-from node_overlap_attempt import admit
+from node_overlap_attempt import admit, require_unfinished
 from node_overlap_authorization import host_state_sha256, attempt_record_sha256, verify_votes
 from node_overlap_authorization import MAX_AGE, PURPOSE, VOTE, authorized, check_time, public_key, utc, uuid_text, verify_host
 from node_overlap_recovery import canonical, committed_fleet, remaining_fleet, recovery_window
@@ -110,11 +110,8 @@ def measure(conn, cfg, node, *, settling=False):
     require(read(pilot.node_policy_path(state_dir,state,pilot.node_by_id(state,node))) == files["peer-policy-final.json"],
             "CP did not publish this final policy")
     phase.validate_policy(files["peer-policy-final.json"], manifest, "final", before_write=not settling)
-    require(settling or not conn.execute("""SELECT 1 FROM sv_transition.closed_node_steps c
-        JOIN sv_transition.operations o USING(operation) WHERE o.scope=%s AND c.node_id=%s
-        AND c.channel_version=%s AND c.certificate_sha256=%s""",
-        (tenant+"/"+epoch,node,remaining[node],manifest["nextNodeCertificateSHA256"])).fetchone(),
-        "device already closed")
+    if not settling:
+        require_unfinished(conn,tenant,epoch,node,remaining[node],manifest["nextNodeCertificateSHA256"])
     return origin, tip, raw, manifest, files, commits[node], control, remaining
 
 

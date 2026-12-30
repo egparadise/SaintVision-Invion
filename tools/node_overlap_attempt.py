@@ -5,6 +5,14 @@ from node_overlap_authorization import authorized, check_time, attempt_record_sh
 from node_transition_approval import digest, require
 
 
+def require_unfinished(conn, tenant, epoch, node, version, certificate):
+    closed = conn.execute("""SELECT 1 FROM sv_transition.closed_node_steps c
+        JOIN sv_transition.operations o USING(operation) WHERE o.scope=%s AND c.node_id=%s
+        AND c.channel_version=%s AND c.certificate_sha256=%s""",
+        (tenant+"/"+epoch,node,version,certificate)).fetchone()
+    require(closed is None, "device already closed")
+
+
 def admit(conn, raw, signature, trust, *, node, tenant, epoch, origin, tip, members,
           observed_state):
     grant, _ = authorized(raw, signature, trust)

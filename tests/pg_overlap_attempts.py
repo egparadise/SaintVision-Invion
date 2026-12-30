@@ -89,6 +89,37 @@ def apply(conn, grant, trust, scope, versions, node, observation=OBSERVED):
           members=members,observed_state=observation)
 
 
+@pytest.mark.parametrize("unfinished", [1,2])
+def test_original_finalizations_are_preserved(scope, unfinished):
+    from node_overlap_attempt import require_unfinished
+
+    identity, _, nodes, _ = scope
+    tenant,epoch,_,_ = identity
+    operation = str(uuid4())
+    certificate = "a"*64
+    # The withdrawal fixture installs its own reviewed schema. Install only these
+    # original product tables in a rolled-back transaction; retain their actual constraints.
+    ledger = (ROOT/"deploy/lan/transition/ledger.sql").read_text(encoding="utf-8-sig")
+    with psycopg.connect(DSN) as conn:
+        try:
+            for table in ("operations","closed_node_steps"):
+                start = ledger.index("CREATE TABLE sv_transition."+table+" (")
+                conn.execute(ledger[start:ledger.index(");",start)+2])
+            conn.execute("INSERT INTO sv_transition.operations(operation,scope,batch,plan_digest,digest,phase) "
+                         "VALUES(%s,%s,%s,%s,%s,'switched')",(operation,tenant+"/"+epoch,"b"*64,"c"*64,"d"*64))
+            for node in nodes[unfinished:]:
+                conn.execute("INSERT INTO sv_transition.closed_node_steps VALUES (%s,%s,%s,2,%s)",
+                             (operation,node,certificate,"f"*64))
+            for node in nodes[:unfinished]:
+                require_unfinished(conn,tenant,epoch,node,2,certificate)
+            for node in nodes[unfinished:]:
+                with pytest.raises(ValueError,match="already closed"):
+                    require_unfinished(conn,tenant,epoch,node,2,certificate)
+            assert conn.execute("SELECT count(*) FROM sv_transition.closed_node_steps").fetchone() == (len(nodes)-unfinished,)
+        finally:
+            conn.rollback()
+
+
 def test_scoped_authority_and_one_use(scope):
     identity, versions, nodes, departed = scope
     with tempfile.TemporaryDirectory(dir="/var/lib") as home, psycopg.connect(DSN) as conn:
