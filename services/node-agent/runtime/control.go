@@ -148,6 +148,7 @@ func (d *Docker) exitFrameWithLog(ctx context.Context, s State, ref contracts.Ex
 	}
 	defer response.Body.Close()
 	raw, err := readStream(response.Body, 2, 1024)
+ println("local-frame",s.ExitCode,response.StatusCode,len(raw),err==nil)
 	if response.StatusCode == 200 && err == nil && s.ExitCode == 125 {
 		if stage := supervisorStage(raw); stage != "" {
 			select {
