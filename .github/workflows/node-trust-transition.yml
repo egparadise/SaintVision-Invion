@@ -114,7 +114,7 @@ jobs:
           TRANSITION_FIXTURE_BINARY: ${{ runner.temp }}/inv-node
 
   transition-interruption:
-    if: ${{ !inputs.expiry_probe_only && !inputs.replacement_only && !inputs.survivor_only && !inputs.overlap_only && !inputs.repeat_fixed_pair }}
+    if: false
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

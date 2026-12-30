@@ -144,7 +144,7 @@ def run_cycle(tmp, pilot, old_binary, binary, tenant, epoch, identity, signer, n
             x509.NameAttribute(NameOID.COMMON_NAME,identity)])).sign(node_key,None)
         put(cp/"request",csr.public_bytes(serialization.Encoding.PEM))
         output=tmp/"normal-proposal"
-        operating_pilot=Path(__file__).resolve().parents[1]/"previous-node/tools/lan_pilot.py"
+        operating_pilot=Path(__file__).resolve().parents[1]/"tools/lan_pilot.py"
         subprocess.run([sys.executable,operating_pilot,"--state",cp,"prepare-leaf-rotation","--csr",cp/"request",
                         "--peer-floor-observation",cp/"observation","--peer-floor-nonce",observation["nonce"],
                         "--ca-key",cp/"issuer-key","--ca-key-password-file",cp/"issuer-pass","--ca-chain",cp/"ca.pem",
