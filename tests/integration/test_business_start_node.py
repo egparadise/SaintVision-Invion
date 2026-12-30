@@ -63,3 +63,74 @@ def test_work_requested_with_shown_values_runs_on_the_node(operated):
     assert execution(a, unassign=a.e.node)["applied"] is True
     assert readiness(a)["blockedBy"] == ["node_not_in_project"]
     assert base64.b64encode(program).decode() not in str(result)
+
+
+def test_screen_renewable_python_work(operated):
+    import json
+    import subprocess
+    import time
+    from dataclasses import replace
+    import psycopg
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from inv.long_runs import RenewalWorker
+    from inv.node_channels import provision_channel
+    from inv.node_transport import NodeDelivery
+    from inv.sessions import RenewalAuthority
+    from test_node_delivery import start
+
+    a, f = operated, operated.node
+    f.daemon.terminate()
+    f.daemon.communicate(timeout=12)
+    key = Ed25519PrivateKey.generate()
+    f.runtime.profile = replace(f.profile, renewable=True, max_timeout_seconds=90)
+    limits = f.path / "limits.json"
+    limits.write_text(json.dumps(dict(
+        protocols=[1, 2], maxConcurrent=1, totalCpuMillis=1000,
+        maxCpuMillisPerExecution=500, totalMemoryBytes=1024**3,
+        maxMemoryBytesPerExecution=64*1024**2, maxWallSeconds=600,
+        maxLeaseWindowSeconds=50, renewalPublicKeys=[dict(
+            state="active", publicKey=base64.b64encode(key.public_key().public_bytes_raw()).decode())])))
+    subprocess.run(["sudo", "chown", "root:root", str(limits)], check=True)
+    f.args.extend(["--limits", str(limits)])
+    start(f)
+    with psycopg.connect(a.e.owner) as conn:
+        provision_channel(conn, f.node, epoch=a.e.epoch, endpoint=f.endpoint,
+                          certificate_der=f.server_cert.der, expected_version=2)
+    f.runtime.observe()
+    assert "long_runs_unsupported" in readiness(a)["blockedBy"]
+    own(a, "INSERT INTO inv.node_execution_limits(tenant_id,node_id,protocol_max,max_concurrent,changed_by)"
+           " VALUES(%s,%s,2,1,'operator')", (a.e.tenant, a.e.node))
+    view = readiness(a)
+    assert view["canPrepare"] and view["profile"]["renewable"]
+    program = b"import time\ntime.sleep(22)\nprint('renewal-continuity-complete')\n"
+    run, body = new_request(a, files={"src/app.py": program})
+    body["workload"]["command"].append("src/app.py")
+    body["workload"]["resources"] = f.workload["resources"]
+    prepared = prepare(a, run, body, status=201).json()
+    request = {"startId": body["startId"], "approvalId": prepared["approval"]["approvalId"],
+               "expectedVersion": prepared["run"]["version"]}
+    approve(a, prepared["approval"])
+    answer = call(a, "POST", f"{a.base}/runs/{run}/start/enqueue", request, status=202).json()
+    authority = RenewalAuthority((key,), frozenset({f.runtime.policy_version}), frozenset({f.profile.version}))
+    delivery = NodeDelivery(a.e.db, f.client, authority=authority)
+    worker = DeliveryWorker(a.e.db, delivery, output_provider=f.storage.provider)
+    renewer = RenewalWorker(a.e.db, f.client, delivery.channels, authority)
+    began = time.monotonic()
+    confirmed = 0
+    try:
+        while time.monotonic() - began < 45:
+            status = worker.once(a.e.tenant, command_id=answer["commandId"])
+            if status == "stopped":
+                break
+            confirmed += sum(future.result(timeout=5) for future in renewer.sweep(a.e.tenant))
+            time.sleep(.3)
+        else:
+            pytest.fail("renewable start did not finish")
+    finally:
+        renewer.close()
+    assert time.monotonic() - began >= 22 and confirmed >= 1
+    assert own(a, "SELECT acked_sequence >= 2, node_state FROM inv.execution_sessions WHERE command_id=%s",
+               (answer["commandId"],)) == [(True, "stopped")]
+    assert call(a, "GET", f"{a.base}/runs/{run}", status=200).json()["state"] == "succeeded"
+    assert call(a, "GET", f"/v1/runs/{run}/result", status=200).json()["sealed"]
+    assert own(a, "SELECT count(*) FROM inv.execution_attempts WHERE run_id=%s", (run,)) == [(1,)]

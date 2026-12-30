@@ -6,7 +6,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from .node_transport import NodeTLSClient, private_key
 from .sandbox import SandboxProfile
 from .tooling import NodePrincipal
-from .workspace_api import RestrictedWorkspaceRuntime, WorkspaceAPI
+from .workspace_api import RestrictedWorkspaceRuntime, WorkspaceAPI, start_timeout
 from .workspace_files import RestoreGenerations, WorkingGenerations
 
 
@@ -54,6 +54,15 @@ def configured_workspace(database, tenant, settings):
             client=NodeTLSClient(**settings["tls"]),
         ),
     )
+    configured = result.runtime.profile
+    if configured.max_timeout_seconds > start_timeout(configured):
+        import logging
+
+        logging.getLogger(__name__).error(
+            "Workspace start disabled: non-renewable max_timeout_seconds=%d exceeds %d. "
+            "Reduce the profile limit or provision renewable execution.",
+            configured.max_timeout_seconds, start_timeout(configured),
+        )
     result.recovery = None
     if snapshot_object_root is not None:
         from .object_store import LocalObjects
