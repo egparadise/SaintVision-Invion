@@ -92,6 +92,15 @@ def verify_survivors(db, dsn, operator_dsn, runtime_dsn, tenant, epoch, origin, 
                                     "WHERE tenant=%s", (tenant,)).fetchone() == (tip,)
             assert restored.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s",
                                     (tenant,)).fetchone() == (True,)
+            assert restored.execute(
+                "SELECT enabled FROM inv.project_nodes WHERE tenant_id=%s AND node_id=%s",
+                (tenant, withdrawal["removedNodeId"]),
+            ).fetchall() == [(False,)]
+            with pytest.raises(psycopg.errors.CheckViolation, match="permanently withdrawn"):
+                restored.execute(
+                    "UPDATE inv.project_nodes SET enabled=true WHERE tenant_id=%s AND node_id=%s",
+                    (tenant, withdrawal["removedNodeId"]),
+                )
         restored_login = make_conninfo(runtime_dsn, dbname=restored_db)
         with psycopg.connect(restored_login) as app:
             app.execute("SELECT set_config('inv.tenant_id',%s,false)", (tenant,))

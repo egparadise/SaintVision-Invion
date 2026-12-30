@@ -49,8 +49,9 @@ def test_committed_chain_and_unknown_work():
         (folder / "requester.spki-sha256").write_text(receipt.digest(pub.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)))
     register_requester(requester, requester_key)
     def sign(raw, request_key=requester_key):
-        return {"requester":request_key.sign(request_message(receipt.PURPOSE, raw)).hex(),
-                "approvals":{p:k.sign(receipt.PURPOSE.encode()+b"\0"+raw).hex() for p,k in keys.items()}}
+        purpose = json.loads(raw)["purpose"]
+        return {"requester":request_key.sign(request_message(purpose, raw)).hex(),
+                "approvals":{p:k.sign(purpose.encode()+b"\0"+raw).hex() for p,k in keys.items()}}
     # Only fixtures and installation run as the database owner.
     runtime_pass=uuid4().hex
     operator_pass=uuid4().hex
@@ -68,6 +69,7 @@ def test_committed_chain_and_unknown_work():
         setup.execute("GRANT inv_kernel TO withdrawal_fixture_runtime,withdrawal_fixture_operator")
         setup.execute("GRANT USAGE ON SCHEMA sv_transition TO withdrawal_fixture_operator")
         setup.execute("GRANT SELECT,INSERT ON sv_transition.membership_withdrawals,sv_transition.withdrawal_releases TO withdrawal_fixture_operator")
+        setup.execute("GRANT SELECT ON sv_transition.overlap_withdrawal_closures TO withdrawal_fixture_operator")
         setup.execute("GRANT EXECUTE ON FUNCTION sv_transition.withdrawal_now() TO withdrawal_fixture_operator")
         setup.execute("GRANT INSERT, UPDATE ON inv.node_channels TO withdrawal_fixture_operator")
         setup.execute("GRANT INSERT ON inv.node_channel_audit TO withdrawal_fixture_operator")
@@ -193,7 +195,7 @@ def test_committed_chain_and_unknown_work():
         assert db.execute("SELECT count(*) FROM sv_transition.membership_withdrawals").fetchone()==(0,)
         if os.environ.get("OVERLAP_ISOLATION_ONLY") == "1":
             from pg_overlap_isolation import check_isolated_replacement
-            check_isolated_replacement(db, dsn, doc, raw, signatures, args, versions)
+            check_isolated_replacement(db, dsn, doc, raw, signatures, args, versions, sign)
             return
         row=tool.apply(db,raw,signatures,**args)
         db.commit()

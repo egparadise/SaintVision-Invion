@@ -146,6 +146,11 @@ CREATE FUNCTION sv_transition.withdrawal_guard() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE retired boolean;
 BEGIN
+ IF TG_TABLE_NAME='membership_withdrawals' THEN
+    UPDATE inv.project_nodes SET enabled=false
+       WHERE tenant_id=NEW.tenant AND node_id=NEW.removed_node AND enabled;
+    RETURN NEW;
+ END IF;
  IF TG_TABLE_NAME='tenant_controls' THEN
     IF OLD.kill_switch AND NOT NEW.kill_switch THEN
         PERFORM sv_transition.check_withdrawal_clear(NEW.tenant_id,OLD.version);
@@ -184,12 +189,16 @@ BEGIN
           AND w.removed_node=NEW.node_id AND w.approval IS NOT NULL
           AND (convert_from(w.approval,'UTF8')::jsonb->>'channelVersion')::bigint=OLD.version)
     THEN RETURN NEW; END IF;
+ ELSIF TG_TABLE_NAME='project_nodes' THEN
+    IF NOT NEW.enabled THEN RETURN NEW; END IF;
  ELSIF TG_TABLE_NAME='resources' THEN
     IF TG_OP='UPDATE' AND NEW.offered=0 AND NEW.node_id=OLD.node_id THEN RETURN NEW; END IF;
  END IF;
  RAISE EXCEPTION 'permanently withdrawn device' USING ERRCODE='23514';
 END $$;
 REVOKE ALL ON FUNCTION sv_transition.withdrawal_guard() FROM PUBLIC;
+CREATE TRIGGER withdrawal_unlink AFTER INSERT ON sv_transition.membership_withdrawals FOR EACH ROW EXECUTE FUNCTION sv_transition.withdrawal_guard();
+CREATE TRIGGER withdrawal_fence BEFORE INSERT OR UPDATE ON inv.project_nodes FOR EACH ROW EXECUTE FUNCTION sv_transition.withdrawal_guard();
 CREATE TRIGGER withdrawal_fence BEFORE INSERT OR UPDATE ON inv.nodes FOR EACH ROW EXECUTE FUNCTION sv_transition.withdrawal_guard();
 CREATE TRIGGER withdrawal_fence BEFORE INSERT OR UPDATE ON inv.node_channels FOR EACH ROW EXECUTE FUNCTION sv_transition.withdrawal_guard();
 CREATE TRIGGER withdrawal_fence BEFORE INSERT OR UPDATE ON inv.resources FOR EACH ROW EXECUTE FUNCTION sv_transition.withdrawal_guard();

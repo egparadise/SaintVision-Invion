@@ -21,6 +21,15 @@ CREATE UNIQUE INDEX overlap_one_head ON sv_transition.overlap_attempts(tenant,ep
 WHERE superseded_by IS NULL;
 REVOKE ALL ON sv_transition.overlap_attempts FROM PUBLIC;
 
+-- Only the withdrawal trigger writes terminal links. The receipt FK also prevents
+-- any closure from committing alone. Original grant bytes and earlier attempts stay immutable.
+CREATE TABLE sv_transition.overlap_withdrawal_closures (
+    attempt_id uuid PRIMARY KEY REFERENCES sv_transition.overlap_attempts,
+    withdrawal_id uuid UNIQUE NOT NULL REFERENCES sv_transition.membership_withdrawals DEFERRABLE INITIALLY DEFERRED,
+    grant_sha text NOT NULL
+);
+REVOKE ALL ON sv_transition.overlap_withdrawal_closures FROM PUBLIC;
+
 -- A refused transaction must not roll back the fact that expiry was observed.
 CREATE SEQUENCE sv_transition.overlap_clock_us CACHE 1;
 REVOKE ALL ON sv_transition.overlap_clock_us FROM PUBLIC;
@@ -48,13 +57,34 @@ REVOKE ALL ON FUNCTION sv_transition.overlap_now() FROM PUBLIC;
 
 CREATE FUNCTION sv_transition.overlap_attempt_fence() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE pending sv_transition.overlap_attempts%ROWTYPE; doc jsonb; stop jsonb;
 BEGIN
     IF TG_TABLE_NAME='membership_withdrawals' THEN
-        -- Serialize either ordering of a new command and a withdrawal.
-        IF current_setting('transaction_isolation') <> 'read committed' OR NOT pg_try_advisory_xact_lock(hashtextextended(NEW.tenant::text||'/'||NEW.epoch::text,0))
-           OR EXISTS (SELECT FROM sv_transition.overlap_attempts
-                      WHERE tenant=NEW.tenant AND epoch=NEW.epoch AND archive_sha IS NULL AND superseded_by IS NULL) THEN
-            RAISE EXCEPTION 'unsettled final publication';
+        IF current_setting('transaction_isolation') <> 'read committed'
+           OR NOT pg_try_advisory_xact_lock(hashtextextended(NEW.tenant::text||'/'||NEW.epoch::text,0)) THEN
+            RAISE EXCEPTION 'membership writer busy' USING ERRCODE='55P03';
+        END IF;
+        doc := convert_from(NEW.approval,'UTF8')::jsonb;
+        stop := doc->'overlapTermination';
+        FOR pending IN SELECT a.* FROM sv_transition.overlap_attempts a
+            WHERE a.tenant=NEW.tenant AND a.epoch=NEW.epoch AND a.archive_sha IS NULL AND a.superseded_by IS NULL
+            AND NOT EXISTS (SELECT FROM sv_transition.overlap_withdrawal_closures c WHERE c.attempt_id=a.attempt_id)
+            FOR UPDATE OF a NOWAIT LOOP
+            IF (doc->>'purpose') IS DISTINCT FROM 'saintvision/device-permanent-failure/v3'
+               OR pending.node_id <> NEW.removed_node OR pending.original_commit <> NEW.original_commit
+               OR pending.attempt_id::text IS DISTINCT FROM (stop->>'attemptId')
+               OR pending.grant_sha IS DISTINCT FROM (stop->>'grantSha256')
+               OR coalesce(stop->>'stoppedInterval','') NOT IN ('after-policy-replacement-without-floor','after-container-stop-without-floor')
+               OR pending.expires_at > sv_transition.overlap_now()
+               OR NOT EXISTS (SELECT FROM inv.tenant_controls t JOIN inv.nodes n USING(tenant_id)
+                   JOIN inv.node_channels ch USING(tenant_id,node_id) WHERE t.tenant_id=NEW.tenant AND t.kill_switch
+                   AND n.node_id=NEW.removed_node AND n.status='quarantined' AND NOT ch.enabled AND ch.recovery_epoch=NEW.epoch)
+            THEN RAISE EXCEPTION 'unsettled final publication'; END IF;
+            INSERT INTO sv_transition.overlap_withdrawal_closures VALUES (pending.attempt_id,NEW.authorization_id,pending.grant_sha);
+        END LOOP;
+        IF doc->>'purpose'='saintvision/device-permanent-failure/v3' AND NOT EXISTS (
+            SELECT FROM sv_transition.overlap_withdrawal_closures WHERE withdrawal_id=NEW.authorization_id) THEN
+            RAISE EXCEPTION 'missing interrupted attempt';
         END IF;
         RETURN NEW;
     END IF;

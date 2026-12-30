@@ -143,7 +143,7 @@ def floor_at_node(cfg, node, manifest, files):
 def lock_parent(conn, attempt, node, origin, tip, tenant, epoch):
     row = conn.execute("""SELECT grant_bytes,signatures,archive_sha,superseded_by
         FROM sv_transition.overlap_attempts WHERE attempt_id=%s AND tenant=%s AND epoch=%s
-        AND node_id=%s AND original_commit=%s AND tip IS NOT DISTINCT FROM %s AND predecessor IS NULL FOR UPDATE NOWAIT""",
+        AND node_id=%s AND original_commit=%s AND tip IS NOT DISTINCT FROM %s AND predecessor IS NULL AND NOT EXISTS (SELECT FROM sv_transition.overlap_withdrawal_closures c WHERE c.attempt_id=overlap_attempts.attempt_id) FOR UPDATE NOWAIT""",
         (attempt,tenant,epoch,node,origin,tip)).fetchone()
     require(row and row[2:] == (None,None), "parent missing, settled or already superseded")
     raw, sig = bytes(row[0]), bytes(row[1])
@@ -155,7 +155,7 @@ def lock_parent(conn, attempt, node, origin, tip, tenant, epoch):
 def settled(cfg, conn, grant, raw, sig, m, files, node):
     key = grant["attemptId"]
     row = conn.execute("""SELECT grant_bytes,signatures,archive_sha FROM sv_transition.overlap_attempts
-        WHERE attempt_id=%s AND superseded_by IS NULL FOR UPDATE NOWAIT""",(key,)).fetchone()
+        WHERE attempt_id=%s AND superseded_by IS NULL AND NOT EXISTS (SELECT FROM sv_transition.overlap_withdrawal_closures c WHERE c.attempt_id=overlap_attempts.attempt_id) FOR UPDATE NOWAIT""",(key,)).fetchone()
     require(row and bytes(row[0])==raw and bytes(row[1])==sig,"settlement input differs")
     nonce = secrets.token_hex(32)
     result = remote(cfg,node,dict(action="settle",attemptId=key,grantSha256=digest(raw),nonce=nonce))
@@ -281,8 +281,6 @@ def cp_command(args):
         require((origin2,tip2)==(origin,tip),"lineage changed")
         resume_live(conn,grant,grant_raw,sig)
         check()
-        # Resume may encounter the exact stopped container after an interrupted restart.
-        # The fixed worker validates its retained floor and local target before any start.
         result = remote(cfg,node,dict(action=args.command,grant=grant_raw.hex(),signature=sig.hex()))
         require(result.get("attemptId")==key and HEX.fullmatch(result.get("archiveSHA256","")),
                 "host has not settled the exact attempt")

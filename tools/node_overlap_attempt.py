@@ -30,7 +30,7 @@ def admit(conn, raw, signature, trust, *, node, tenant, epoch, origin, tip, memb
     if prior:
         row = conn.execute("""SELECT grant_bytes,signatures,archive_sha,superseded_by
             FROM sv_transition.overlap_attempts WHERE attempt_id=%s AND node_id=%s AND tenant=%s
-            AND epoch=%s AND original_commit=%s AND tip IS NOT DISTINCT FROM %s AND predecessor IS NULL FOR UPDATE NOWAIT""",
+            AND epoch=%s AND original_commit=%s AND tip IS NOT DISTINCT FROM %s AND predecessor IS NULL AND NOT EXISTS (SELECT FROM sv_transition.overlap_withdrawal_closures c WHERE c.attempt_id=overlap_attempts.attempt_id) FOR UPDATE NOWAIT""",
             (parent,node,tenant,epoch,origin,tip)).fetchone()
         require(row and row[2:] == (None,None), "parent missing, settled or already superseded")
         old, sig = bytes(row[0]), bytes(row[1])
@@ -50,7 +50,7 @@ def admit(conn, raw, signature, trust, *, node, tenant, epoch, origin, tip, memb
 def resume_live(conn, grant, raw, signature):
     """Reacquire the unchanged attempt without issuing another grant or extending its life."""
     row = conn.execute("""SELECT grant_bytes,signatures,archive_sha FROM sv_transition.overlap_attempts
-        WHERE attempt_id=%s AND superseded_by IS NULL FOR UPDATE NOWAIT""",(grant["attemptId"],)).fetchone()
+        WHERE attempt_id=%s AND superseded_by IS NULL AND NOT EXISTS (SELECT FROM sv_transition.overlap_withdrawal_closures c WHERE c.attempt_id=overlap_attempts.attempt_id) FOR UPDATE NOWAIT""",(grant["attemptId"],)).fetchone()
     require(row and bytes(row[0]) == raw and bytes(row[1]) == signature and row[2] is None,
             "no matching unfinished attempt")
     check_time(grant,utc(grant["certificateNotAfter"]),database_time(conn))

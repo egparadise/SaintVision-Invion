@@ -11,8 +11,8 @@ from psycopg import sql
 WITHDRAWAL_OWNER = "sv_withdrawal_guard_owner"
 SQL_DIR = Path(__file__).resolve().parents[1] / "deploy/lan/transition"
 PINS = {
-    "node_overlap_attempts.sql": "0b8fca9fe8e00874573b48fa5b9565153bd1305b10512424f07bb73196b48b35",
-    "device_withdrawal.sql": "4fffcbf83de8c24802c83952a6033cbe7c55a362e84d528964eedab5e0ce6381",
+    "node_overlap_attempts.sql": "43459b8dc7d6d5d3019bae8e68a992a78210a3769e276a59928e0b1eac557064",
+    "device_withdrawal.sql": "a0127a123e8fdd53496fb817621fb00e635d24b9552c50f8e146023e972e7f4a",
     "ledger.sql": "af318d5a95233e7df34bc7a37a99e09382feab909980277d698fcaf262addc1d",
     "registration_guard.sql": "77899b50c234b2ccadb657f09af9ab2fd12ad850d35550998b91633f4352ea06",
     "device_resume_binding.sql": "cd25a877c3e3b592d45a435c1d69e72f35dc1e04b93b3ce9f8076784972d08d8",
@@ -140,6 +140,7 @@ def install_withdrawal(conn, operator):
         conn.execute(sql.SQL("GRANT SELECT ON {} TO {}").format(sql.Identifier(*table.split(".")),role))
     conn.execute(sql.SQL("GRANT UPDATE(used_by) ON sv_transition.withdrawal_releases TO {}").format(role))
     conn.execute(sql.SQL("GRANT SELECT,UPDATE ON SEQUENCE sv_transition.withdrawal_clock_us TO {}").format(role))
+    conn.execute(sql.SQL("GRANT SELECT(tenant_id,node_id,enabled),UPDATE(enabled) ON inv.project_nodes TO {}").format(role))
     for function in ("check_withdrawal_clear(uuid,bigint)", "withdrawal_guard()",
                      "withdrawn_command_guard()", "withdrawal_now()"):
         conn.execute(sql.SQL("ALTER FUNCTION sv_transition.{} OWNER TO {}").format(sql.SQL(function), role))
@@ -179,12 +180,14 @@ def install(conn, owner):
         install_first_record(conn, owner)
         install_withdrawal(conn, owner)
         conn.execute(source("node_overlap_attempts.sql"))
+        conn.execute(sql.SQL("GRANT SELECT ON sv_transition.overlap_withdrawal_closures TO {}").format(sql.Identifier(owner)))
         db_oid = conn.execute("SELECT oid FROM pg_database WHERE datname=current_database()").fetchone()[0]
         recovery = sql.Identifier("sv_overlap_operator_" + str(db_oid))
         conn.execute(sql.SQL("CREATE ROLE {} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "
                              "NOREPLICATION NOBYPASSRLS").format(recovery))
         for rights in ("USAGE ON SCHEMA inv, sv_transition",
                        "SELECT ON sv_transition.membership_withdrawals, sv_transition.closed_node_steps, sv_transition.operations",
+                       "SELECT ON sv_transition.overlap_withdrawal_closures",
                        "SELECT,INSERT,UPDATE(archive_sha,superseded_by) ON sv_transition.overlap_attempts",
                        "EXECUTE ON FUNCTION sv_transition.overlap_now(),sv_transition.overlap_lock_fleet(uuid,uuid)"):
             conn.execute(sql.SQL("GRANT {} TO {}").format(sql.SQL(rights),recovery))

@@ -10,7 +10,9 @@ from pathlib import Path
 import time
 from uuid import UUID, uuid5
 
+from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+from inv.runs import event, public
 from node_withdrawal_membership import verify_recovery_binding
 from node_departure_receipt import canonical, digest, read_chain, receipt_for, require, stamp, unique
 
@@ -81,7 +83,12 @@ def observations(doc, records, now):
                 "failure evidence scope differs")
         observed.append(stamp(record["utc"]))
         if key=="onsiteEvidence":
-            require(record["physicalOrNetworkIsolationConfirmed"] is True and record["result"]=="hardware-failure"
+            expected = "hardware-failure"
+            if "overlapTermination" in doc:
+                expected = "isolated-interrupted-publication"
+                require(record.get("overlapTermination") == doc["overlapTermination"],
+                        "onsite interruption evidence differs")
+            require(record["physicalOrNetworkIsolationConfirmed"] is True and record["result"]==expected
                     and record["author"]!=doc["requester"], "independent onsite isolation evidence required")
         else:
             require(record["result"]=="no-authenticated-response", "device answered or probe indeterminate")
@@ -116,9 +123,14 @@ def close_work(conn, doc, work):
                              (tenant,run,eid,Jsonb(envelope)))
         if state in ("succeeded","cancelled","failed"):
             continue
-        changed=conn.execute("""UPDATE inv.runs SET state='failed',version=version+1,updated_at=clock_timestamp()
-            WHERE tenant_id=%s AND run_id=%s AND version=%s AND state=%s""",(tenant,run,version,state))
-        require(changed.rowcount==1, "run changed")
+        with conn.cursor(row_factory=dict_row) as cursor:
+            updated = cursor.execute(
+                """UPDATE inv.runs SET state='failed',version=version+1,updated_at=clock_timestamp()
+                   WHERE tenant_id=%s AND run_id=%s AND version=%s AND state=%s RETURNING *""",
+                (tenant, run, version, state),
+            ).fetchone()
+        require(updated is not None, "run changed")
+        event(conn, tenant, run, "inv.run.state_changed", public(updated))
     conn.execute("""UPDATE inv.execution_deliveries SET phase='withdrawn',withdrawal_authorization=%s,
         operation=NULL,worker_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
         WHERE tenant_id=%s AND node_id=%s AND command_id=ANY(%s::uuid[])""",(grant,tenant,node,list(work["deliveries"])))
@@ -180,6 +192,11 @@ def _apply(conn, raw, signatures, tenant, epoch, original_commit_sha256, origina
          confirmed_at,receipt,work_snapshot,evidence_records) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
         (doc["authorization"],tenant,epoch,original_commit_sha256,row["generation"],node,row["removedSlot"],raw,
          Jsonb(signatures),now,Jsonb(row),Jsonb(work),Jsonb({k:v.hex() for k,v in records.items()})))
+    if "overlapTermination" in doc:
+        stop = doc["overlapTermination"]
+        closed = conn.execute("""SELECT attempt_id::text,grant_sha FROM sv_transition.overlap_withdrawal_closures
+            WHERE withdrawal_id=%s""",(doc["authorization"],)).fetchone()
+        require(closed == (stop["attemptId"],stop["grantSha256"]), "withdrawal did not close the signed attempt")
     close_work(conn,doc,work)
     conn.execute("""UPDATE inv.node_channels SET enabled=false,version=version+1
         WHERE tenant_id=%s AND node_id=%s""",(tenant,node))

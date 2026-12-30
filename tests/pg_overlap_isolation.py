@@ -1,4 +1,7 @@
 """Determine whether isolated re-enrollment can retire a device with an unsettled attempt."""
+import json
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -9,11 +12,13 @@ from psycopg.conninfo import make_conninfo
 import pytest
 
 import node_device_withdrawal
-from node_overlap_attempt import admit
+from node_departure_receipt import INTERRUPTED_PURPOSE, canonical, digest
+from node_overlap_authorization import attempt_record_sha256
+from node_overlap_attempt import admit, resume_live
 from pg_overlap_attempts import OBSERVED, envelope, setup_keys
 
 
-def check_isolated_replacement(operator, admin_dsn, document, raw, signatures, args, members):
+def check_isolated_replacement(operator, admin_dsn, document, raw, signatures, args, members, sign):
     tenant,epoch = args["tenant"],args["epoch"]
     node = document["receipt"]["removedNodeId"]
     origin = args["original_commit_sha256"]
@@ -27,7 +32,9 @@ def check_isolated_replacement(operator, admin_dsn, document, raw, signatures, a
     with TemporaryDirectory(dir="/var/lib") as home, psycopg.connect(
             make_conninfo(admin_dsn,user=login,password=password)) as recovery:
         trust = Path(home)
-        grant, sig = envelope(setup_keys(trust), node, (tenant,epoch,origin,None))
+        keys = setup_keys(trust)
+        scope = (tenant,epoch,origin,None)
+        grant, sig = envelope(keys, node, scope, ttl=8)
         admit(recovery,grant,sig,trust,node=node,tenant=tenant,epoch=epoch,origin=origin,
               tip=None,members=members,observed_state=OBSERVED)
         recovery.commit()
@@ -46,4 +53,72 @@ def check_isolated_replacement(operator, admin_dsn, document, raw, signatures, a
         operator.commit()
         assert snapshot() == before
         assert operator.execute("SELECT count(*) FROM sv_transition.membership_withdrawals").fetchone() == (0,)
-        print("Isolated replacement blocked at withdrawal: unsettled final publication")
+        recovery.commit()
+        operator.commit()
+        parent = json.loads(grant)
+        stop = dict(attemptId=parent["attemptId"],grantSha256=digest(grant),
+                    stoppedInterval="after-container-stop-without-floor")
+        def withdraw(binding, *, onsite=None):
+            records = dict(args["records"])
+            observation = json.loads(records["onsiteEvidence"])
+            observation.update(result="isolated-interrupted-publication",
+                               overlapTermination=binding if onsite is None else onsite)
+            records["onsiteEvidence"] = canonical(observation)
+            updated = dict(document, purpose=INTERRUPTED_PURPOSE, overlapTermination=binding,
+                           onsiteEvidence=digest(records["onsiteEvidence"]))
+            payload = canonical(updated)
+            return node_device_withdrawal.apply(operator,payload,sign(payload),**dict(args,records=records))
+
+        with pytest.raises(psycopg.errors.RaiseException,match="unsettled final publication"):
+            withdraw(stop)
+        operator.commit()
+        until = datetime.fromisoformat(parent["expiresAt"])
+        time.sleep(max(0,(until-datetime.now(timezone.utc)).total_seconds())+0.1)
+        for wrong in (dict(stop,attemptId=str(uuid4())), dict(stop,grantSha256="a"*64)):
+            with pytest.raises(psycopg.errors.RaiseException,match="unsettled final publication"):
+                withdraw(wrong)
+            operator.commit()
+        with pytest.raises(ValueError, match="onsite interruption evidence differs"):
+            withdraw(stop, onsite=dict(stop,stoppedInterval="after-policy-replacement-without-floor"))
+        operator.commit()
+        link = dict(attemptId=parent["attemptId"],recordSha256=attempt_record_sha256(grant,sig),
+                    hostStateSha256=OBSERVED)
+        successor = envelope(keys,node,scope,supersedes=link)
+        def succeed():
+            admit(recovery,*successor,trust,node=node,tenant=tenant,epoch=epoch,origin=origin,
+                  tip=None,members=members,observed_state=OBSERVED)
+
+        # Test both lock orders with independent operating sessions. A refused
+        # writer must leave the other's uncommitted records intact.
+        succeed()
+        with pytest.raises(ValueError,match="membership writer busy"):
+            withdraw(stop)
+        operator.rollback()
+        recovery.rollback()
+        assert operator.execute("SELECT count(*) FROM sv_transition.overlap_withdrawal_closures").fetchone()==(0,)
+        withdraw(stop)
+        with pytest.raises(psycopg.errors.LockNotAvailable):
+            succeed()
+        recovery.rollback()
+        operator.commit()
+        assert recovery.execute("SELECT attempt_id::text,withdrawal_id::text,grant_sha FROM "
+                                "sv_transition.overlap_withdrawal_closures").fetchall()==[
+                                    (parent["attemptId"],document["authorization"],digest(grant))]
+        assert snapshot()[2] == before[2]
+        with pytest.raises(ValueError,match="unfinished"):
+            resume_live(recovery,parent,grant,sig)
+        with pytest.raises(ValueError,match="parent missing"):
+            succeed()
+        with pytest.raises(psycopg.errors.RaiseException,match="target has departed"):
+            recovery.execute("UPDATE sv_transition.overlap_attempts SET archive_sha=%s WHERE attempt_id=%s",
+                             ("b"*64,parent["attemptId"]))
+        recovery.rollback()
+        assert operator.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s",(tenant,)).fetchone()==(True,)
+        assert operator.execute("SELECT enabled,version FROM inv.node_channels WHERE tenant_id=%s AND node_id=%s",
+                                (tenant,node)).fetchone()==(False,members[node]+1)
+        assert receipt_chain(operator,tenant,epoch,origin)[-1]["removedNodeId"]==node
+
+
+def receipt_chain(conn, tenant, epoch, origin):
+    from node_departure_receipt import read_chain
+    return read_chain(conn,tenant=tenant,epoch=epoch,original_commit_sha256=origin)
