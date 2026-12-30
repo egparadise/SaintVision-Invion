@@ -61,8 +61,8 @@ def test_exact_bytes_pinned_channels_and_immutable_receipt(remote):
 
 
 @pytest.mark.parametrize("field,value", [
-    ("tenant_id", str(uuid4())), ("recovery_epoch", str(uuid4())),
-    ("node_id", new_id("nod")), ("version", 0), ("version", True),
+    pytest.param("tenant_id", str(uuid4()), id="tenant_id-other"), pytest.param("recovery_epoch", str(uuid4()), id="recovery_epoch-other"),
+    pytest.param("node_id", new_id("nod"), id="node_id-other"), ("version", 0), ("version", True),
     ("endpoint", "http://node.invalid"), ("endpoint", "https://user:secret@node.invalid"),
     ("certificate_sha256", "invalid"),
 ])
@@ -74,7 +74,7 @@ def test_wrong_channel_rejected_before_network(remote, field, value):
 
 
 @pytest.mark.parametrize("field,value", [
-    ("location_version", 2), ("node_id", new_id("nod")),
+    ("location_version", 2), pytest.param("node_id", new_id("nod"), id="node_id-other"),
     ("sha256", "0" * 64), ("byte_size", 100),
 ])
 def test_late_location_mismatch_never_reads_first_shard(remote, field, value):
