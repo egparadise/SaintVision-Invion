@@ -421,12 +421,29 @@ class Harness:
                 if time.monotonic() >= deadline:
                     raise
                 time.sleep(0.5)
+        from alembic import command
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+
+        config = Config(str(self.root / "alembic.ini"))
+        config.set_main_option("script_location", str(self.root / "migrations"))
+        revisions = ScriptDirectory.from_config(config)
+        self.alembic_migration_count = len(tuple(revisions.walk_revisions()))
+        migrations = sorted((self.root / "services/control-plane/src/inv/migrations").glob("*.sql"))
+        require(len(migrations) == 27, "complete product database migrations are required")
+        self.migration_count = len(migrations)
+        saved = {key: os.environ.get(key) for key in ("INV_MIGRATION_DSN", "INV_DATABASE_URL")}
+        os.environ["INV_MIGRATION_DSN"] = self.dsn
+        os.environ["INV_DATABASE_URL"] = self.dsn
+        try:
+            command.upgrade(config, "head")
+        finally:
+            for key, previous in saved.items():
+                if previous is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = previous
         with psycopg.connect(self.dsn, autocommit=True) as conn:
-            migrations = sorted((self.root / "services/control-plane/src/inv/migrations").glob("*.sql"))
-            require(len(migrations) >= 5, "complete product database migrations are required")
-            self.migration_count = len(migrations)
-            for migration in migrations:
-                conn.execute(migration.read_text(encoding="utf-8-sig"))
             conn.execute("INSERT INTO inv.tenants VALUES(%s,'synthetic-five-fleet')", (self.tenant,))
             conn.execute("INSERT INTO inv.control_epoch(epoch) VALUES(%s)", (self.epoch,))
 
@@ -606,6 +623,7 @@ class Harness:
             "identitiesStable": True,
             "twoTierCa": True,
             "productMigrationCount": self.migration_count,
+            "alembicMigrationCount": self.alembic_migration_count,
         }
 
     def control_credentials(self) -> dict[str, Any]:
