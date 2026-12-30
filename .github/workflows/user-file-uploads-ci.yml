@@ -1,4 +1,4 @@
-name: User file HTTP measurement
+name: Measure upload writer attestation
 on:
   push:
     branches: [agent/codex/user-file-uploads-ci]
@@ -9,36 +9,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     concurrency:
-      group: user-file-${{ github.event.pull_request.head.sha || github.sha }}
+      group: writer-proof-${{ github.event.pull_request.head.sha || github.sha }}
       cancel-in-progress: false
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_PASSWORD: inv_test_only
-          POSTGRES_DB: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
     env:
       SOURCE_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       INV_EVIDENCE_CODE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       INV_S11_SOURCE_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
       INV_TEST_ADMIN_DSN: postgresql://postgres:inv_test_only@127.0.0.1:5432/postgres
-      INV_S11_STORAGE_REPORT: evidence/user-file-raw.json
-      INV_S11_STORAGE_JUNIT: evidence/user-file-raw.xml
-      INV_S11_STORAGE_EVIDENCE: evidence/user-file-reference.json
+      INV_S11_STORAGE_REPORT: evidence/writer-proof-raw.json
+      INV_S11_STORAGE_JUNIT: evidence/writer-proof-raw.xml
+      INV_S11_STORAGE_EVIDENCE: evidence/writer-proof-reference.json
       MINIO_IMAGE: docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
       MINIO_ROOT_USER: s11-storage-ci
       MINIO_ROOT_PASSWORD: s11-storage-ci-only
       INV_OBJECT_STORE_ENDPOINT: http://127.0.0.1:9000
-      INV_OBJECT_STORE_BUCKET: saintvision-s11-storage-ci
-      INV_OBJECT_STORE_ACCESS_KEY_ID: s11-storage-ci
-      INV_OBJECT_STORE_SECRET_ACCESS_KEY: s11-storage-ci-only
+      INV_OBJECT_STORE_BUCKET: saintvision-objects
+      INV_OBJECT_STORE_PREFIX: saintvision/product
+      INV_PART_WRITER_PROOF: /run/s11-proof/authority.json
       INV_OBJECT_STORE_REGION: us-east-1
     steps:
       - name: Checkout exact PR head
@@ -76,7 +63,7 @@ jobs:
           docker run --detach --rm --platform linux/amd64 \
             --name saintvision-s11-storage-minio \
             --label "ai.saintvision.s11-storage-minio=$owner" \
-            --volume /data \
+            --tmpfs /data:rw,noexec,nosuid,size=128m \
             --publish 127.0.0.1:9000:9000 \
             --env MINIO_ROOT_USER \
             --env MINIO_ROOT_PASSWORD \
@@ -90,44 +77,32 @@ jobs:
           docker logs saintvision-s11-storage-minio
           exit 1
 
-      - name: Create disposable fault-matrix bucket
-        env:
-          PYTHONPATH: services/control-plane/src
-        run: |
-          python - <<'PY'
-          import os
-          from inv.s3_client import S3Client, S3Config
-
-          client = S3Client(S3Config(
-              endpoint=os.environ['INV_OBJECT_STORE_ENDPOINT'],
-              bucket=os.environ['INV_OBJECT_STORE_BUCKET'],
-              access_key=os.environ['INV_OBJECT_STORE_ACCESS_KEY_ID'],
-              secret_key=os.environ['INV_OBJECT_STORE_SECRET_ACCESS_KEY'],
-              region=os.environ['INV_OBJECT_STORE_REGION'],
-          ))
-          result = client.create_bucket()
-          assert result.status == 200, f'redacted bucket setup failed ({result.status})'
-          PY
-
-      - name: Measure complete HTTP file round trip
-        env:
-          MEASURE_MIB: '1024'
+      - name: Provision a dedicated random writer on the disposable server
         run: |
           set -eu
-          if ! command -v nginx; then sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends nginx; fi
-          nginx -v
-          python -u - <<'PY' &
-          import shutil,time
-          from pathlib import Path
-          disk0=shutil.disk_usage('/').used
-          disk=mem=0
-          while not Path('measurement.done').exists():
-              disk=max(disk,shutil.disk_usage('/').used-disk0)
-              info={line.split(':')[0]:int(line.split()[1]) for line in Path('/proc/meminfo').read_text().splitlines()}
-              mem=max(mem,info['MemTotal']-info['MemAvailable'])
-              time.sleep(.2)
-          print("Runner sampled peak memory KiB",mem,"peak disk increase bytes",disk)
-          PY
-          watcher=$!
-          trap 'touch measurement.done && wait "$watcher"' EXIT
-          /usr/bin/time -v python -m pytest -q -s tests/integration/measure_user_files.py tests/integration/test_user_uploads.py tests/integration/test_snapshots.py tests/integration/test_storage_part_intents.py
+          writer=$(openssl rand -hex 10)
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$writer"
+          echo "::add-mask::$password"
+          docker cp deploy/intranet/storage/product-policy.json saintvision-s11-storage-minio:/tmp/product.json
+          printf '%s\n%s\n' "$writer" "$password" | docker exec -i saintvision-s11-storage-minio sh -ec '
+            export MC_HOST_local="http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@127.0.0.1:9000"
+            read -r user
+            read -r pass
+            mc mb local/saintvision-objects >/dev/null
+            mc admin policy create local saintvision-product /tmp/product.json >/dev/null
+            printf "%s\n%s\n" "$user" "$pass" | mc admin user add local >/dev/null
+            mc admin policy attach local saintvision-product --user "$user" >/dev/null
+          '
+          echo "INV_OBJECT_STORE_ACCESS_KEY_ID=$writer" >> "$GITHUB_ENV"
+          echo "INV_OBJECT_STORE_SECRET_ACCESS_KEY=$password" >> "$GITHUB_ENV"
+          sudo install -d -m 755 /run/s11-proof
+
+      - name: Time five complete audits including atomic replacement
+        run: |
+          set -eu
+          python -m pytest -q tests/core/test_part_writer_authority.py
+          for i in 1 2 3 4 5; do
+            /usr/bin/time -f 'audit elapsed %e seconds' sudo --preserve-env=MINIO_ROOT_USER,MINIO_ROOT_PASSWORD,INV_OBJECT_STORE_ENDPOINT,INV_OBJECT_STORE_PREFIX,INV_OBJECT_STORE_BUCKET,INV_OBJECT_STORE_ACCESS_KEY_ID,INV_PART_WRITER_PROOF python3 tools/attest_part_writer.py
+            test -s "$INV_PART_WRITER_PROOF"
+          done
