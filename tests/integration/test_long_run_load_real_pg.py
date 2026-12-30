@@ -221,8 +221,6 @@ def test_fifty_renewals_and_fifty_cancellations(long, lanes):  # noqa: F811
         version = a.e.runs.get(a.e.tenant, job.run["runId"])["version"]
         Control(a.e.db).cancel(a.people["requester"], a.e.project, job.run["runId"], version,
                                "load-cancel-" + job.run["runId"])
-        with a.e.db.transaction(a.e.tenant) as conn:
-            accepted[job.run["runId"]] = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
 
     with ThreadPoolExecutor(max_workers=lanes) as workers, ThreadPoolExecutor(max_workers=8) as users:
         for _ in range(lanes):
@@ -239,6 +237,8 @@ def test_fifty_renewals_and_fifty_cancellations(long, lanes):  # noqa: F811
             sleep(0.1)
         stop.set()
     with a.e.db.transaction(a.e.tenant) as conn:
+        accepted.update({r["run_id"]: r["created_at"] for r in conn.execute(
+            "SELECT run_id,created_at FROM inv.outbox WHERE event_type='inv.run.cancel_requested'")})
         receipt_rows = conn.execute(
             """SELECT c.run_id,r.envelope->>'finishedAt' AS t FROM inv.node_stop_receipts r
             JOIN inv.tool_claims c ON c.command_id=r.command_id"""
@@ -263,7 +263,7 @@ def test_fifty_renewals_and_fifty_cancellations(long, lanes):  # noqa: F811
         "status": measured["status"], "controlLanes": lanes,
         "executions": TOTAL, "nodes": NODES, "renewalCommitSeconds": committed,
         "renewalConfirmedSeconds": renewed, "renewalsConfirmed": confirmed,
-        "acceptanceTimestampBasis": "POST_COMMIT_READ_UNTIL_CP_TRANSACTION_TIMESTAMP_FIX",
+        "acceptanceTimestampBasis": "CANCEL_TRANSACTION_OUTBOX_CREATED_AT",
         "cancelToStopP50": percentile(stop_waits, 0.5), "cancelToStopP95": measured["p95StopSeconds"],
         "cancelToStopMax": measured["maxStopSeconds"], "stopsNotReceived": measured["missingStopCount"],
         "cancelToLeaseReturnP50": percentile(waits, 0.5),
