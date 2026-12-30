@@ -241,3 +241,13 @@ def test_two_published_checkpoints_restart_and_fresh_approval(operated, tmp_path
     original = result(a, baseline, 1, "first")
     assert original["started-at"] == b"0"
     assert resumed["result"] == original["result"] == b"338350"
+
+
+@pytest.mark.parametrize("env", ["empty_resources"], indirect=True)
+def test_old_node_refuses_before_start(operated,tmp_path):
+    a=operated
+    env=worker_env(a,renewable_node(a),tmp_path)
+    run,path,_=dispatch(a)
+    until(a,env,path,"cancelled",35)
+    assert own(a,"SELECT count(*) FROM inv.checkpoints WHERE run_id=%s",(run,)) == [(0,)]
+    assert own(a,"SELECT count(*) FROM inv.outbox WHERE run_id=%s AND event_type='inv.execution.preflight_cancelled'",(run,)) == [(1,)]
