@@ -10,6 +10,7 @@ from test_approvals import approval, challenge, decide, dispatch, request  # noq
 from test_configured_server import running_server
 from test_long_runs_real_pg import long, own, poll, running  # noqa: F401
 from test_tool_admission import gateway  # noqa: F401
+from jwt_support import jwt_fixture
 
 pytestmark = [pytest.mark.postgres, pytest.mark.skipif(
     os.getenv('INV_BROWSER_TEST') != '1', reason='Explicit browser acceptance lane required',
@@ -20,20 +21,25 @@ def test_actual_browser_long_run_status_gate_timeout_and_reconnect(long, tmp_pat
     from playwright.sync_api import expect
 
     a = running(long)
+    identity = jwt_fixture(tmp_path, a.e.tenant)
+    subject = identity.subject('requester')
+    own(a, """INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request,can_approve)
+        VALUES(%s,%s,%s,true,true) ON CONFLICT(tenant_id,project_id,subject_id)
+        DO UPDATE SET enabled=true,can_request=true,can_approve=true""", (a.e.tenant, a.e.project, subject))
     own(a, "INSERT INTO inv.operator_grants(tenant_id,subject_id,person_id,can_contain) VALUES(%s,%s,%s,true)",
-        (a.e.tenant, a.people['requester'].subject_id, uuid4()))
+        (a.e.tenant, subject, uuid4()))
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
     origin = f'http://127.0.0.1:{port}'
-    with running_server(a.e, tmp_path, a.jwt, allowed_origins=[origin]) as server, \
+    with running_server(a.e, tmp_path, identity, allowed_origins=[origin]) as server, \
          browser_page(server.base_url, port, entry='/tests/browser/long-run.html') as page:
         errors, posts = [], []
         page.on('pageerror', lambda error: errors.append(str(error)))
         page.on('request', lambda request: posts.append(request.url) if request.method == 'POST' else None)
         page.wait_for_function('typeof window.mountLongRunTest === "function"')
         page.evaluate('(input) => window.mountLongRunTest(input)', {
-            'token': a.jwt.token(), 'projectId': a.e.project, 'runId': a.run['runId'], 'maxTimeoutSeconds': 90,
+            'token': identity.token(), 'projectId': a.e.project, 'runId': a.run['runId'], 'maxTimeoutSeconds': 90,
         })
         expect(page.get_by_test_id('long-run-status-panel')).to_be_visible()
         expect(page.get_by_test_id('long-run-remaining')).not_to_contain_text('미확인')

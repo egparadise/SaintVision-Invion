@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LongRunStatusPanel } from '../src/features/runs/LongRunStatusPanel';
 import { LongRunTimeoutField } from '../src/features/studio/LongRunTimeoutField';
 import { LongRunGatePanel } from '../src/features/admin/LongRunGatePanel';
+import { EvidenceViewer } from '../src/features/evidence/EvidenceViewer';
 import * as client from '../src/shared/api/client';
 import type { RunResultView } from '../src/contracts/types';
 
@@ -82,5 +83,16 @@ describe('long run accessible panels', () => {
     await act(async () => { container.querySelector('button')!.click(); await Promise.resolve(); });
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('재배포를 보류하세요');
     expect(container.textContent).not.toContain('실행 중인 긴 작업: 0건');
+  });
+
+  it('shows unknown long-run termination in EvidenceViewer without promoting it', async () => {
+    vi.spyOn(client, 'apiClient').mockResolvedValue(result);
+    await act(async () => {
+      root.render(<EvidenceViewer runId="run" projectId="project" onBack={() => undefined} />);
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="evidence-long-run-notice"]')?.getAttribute('role')).toBe('alert');
+    expect(container.textContent).toContain('원인을 확인할 수 없습니다');
+    expect(container.textContent).toContain('성공이나 취소로 판단하지 마세요');
   });
 });

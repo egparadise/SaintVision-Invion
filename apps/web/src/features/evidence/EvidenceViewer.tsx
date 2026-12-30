@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Button } from '@/shared/ui/Button';
 import { apiClient } from '@/shared/api/client';
 import type { RunResultView } from '@/contracts/types';
+import { longRunStopNotice, LongRunNotice } from '../runs/longRunObservation';
 
 export interface EvidenceViewerProps {
   runId: string;
@@ -351,6 +352,7 @@ export interface EvidenceData {
 export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId, onBack }) => {
   const [evidenceData, setEvidenceData] = useState<EvidenceData | null>(null);
   const [failureNotice, setFailureNotice] = useState<RunFailureNoticeCopy | null>(null);
+  const [longRunNotice, setLongRunNotice] = useState<LongRunNotice | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [copySuccess, setCopySuccess] = useState(false);
@@ -363,9 +365,11 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId
     }
     setIsLoading(true);
     setErrorMessage(null);
+    setLongRunNotice(null);
     try {
       const prjId = projectId.trim();
       const res = await apiClient<RunResultView>(`/v1/projects/${prjId}/runs/${runId}/result`);
+      setLongRunNotice(longRunStopNotice(res));
       const integrityStatus = deriveIntegrityStatus(res);
       const digests = resolveEvidenceDigests(res);
       const trace = resolveTraceId(res.evidence?.traceId);
@@ -558,6 +562,15 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId
               </Button>
             </div>
           </div>
+
+          {longRunNotice && (
+            <div
+              role={longRunNotice.kind === 'error' ? 'alert' : 'status'}
+              data-testid="evidence-long-run-notice"
+            >
+              {longRunNotice.text}
+            </div>
+          )}
 
           {/* Run Failed / Denied explanation banner: Grounded strictly in server-reported evidence and stopReceipt */}
           {evidenceData.integrityVerification === 'RUN_FAILED' && (
