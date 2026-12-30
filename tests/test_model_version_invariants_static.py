@@ -55,6 +55,7 @@ def test_release_and_deployment_guards_are_still_in_the_service():
         "a model version must be retention pinned before release",
         "only a released model version can be deployed",
         "deployed_digest=version.content_sha256",
-        "approval.subject_sha256 != version.content_sha256",
+        "a.environment=:env AND a.content_sha256=:digest",
+        "digest=version.content_sha256",
     ):
         assert guard in source, guard

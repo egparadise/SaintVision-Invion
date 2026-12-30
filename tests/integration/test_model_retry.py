@@ -9,6 +9,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from business_start_support import execution
+from db_integrity import suspended_triggers
 from inv.app import create_app
 from inv.db import Database
 from inv.errors import DomainError
@@ -279,9 +280,8 @@ def test_a_refusal_for_missing_ceilings_names_the_command_that_clears_it(runtime
             "SELECT cpu_millis,memory_bytes FROM inv.project_resource_limits WHERE project_id=%s", (a.e.project,)
         ).fetchone()
         # A project made through the product starts without this row.
-        c.execute("ALTER TABLE inv.project_resource_limits DISABLE TRIGGER project_limits_guard")
-        c.execute("DELETE FROM inv.project_resource_limits WHERE project_id=%s", (a.e.project,))
-        c.execute("ALTER TABLE inv.project_resource_limits ENABLE TRIGGER project_limits_guard")
+        with suspended_triggers(c, "inv.project_resource_limits", "project_limits_guard"):
+            c.execute("DELETE FROM inv.project_resource_limits WHERE project_id=%s", (a.e.project,))
     with pytest.raises(DomainError) as refusal:
         retry(a)
     assert (refusal.value.code, refusal.value.status) == ("RES-0008", 403)
