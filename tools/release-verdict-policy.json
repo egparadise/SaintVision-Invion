@@ -472,6 +472,14 @@
     {
      "name": "neighbours",
      "minimumPassed": 74
+    },
+    {
+     "name": "independent-restore (0074_device_withdrawal)",
+     "minimumPassed": 17
+    },
+    {
+     "name": "independent-restore (0089_project_authority)",
+     "minimumPassed": 17
     }
    ]
   },
