@@ -9,6 +9,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 from uuid import uuid4
 
 import pytest
@@ -181,6 +182,29 @@ def test_real_bad_policy_hash_creates_no_node_or_volume(installation):
     )
 
 
+def restart_until_storage_ready(name, plan, original_id):
+    # Docker start returns before the process installs its SIGTERM handler.
+    # Never accept the first incarnation's log or a second automatic restart.
+    storage.docker("start", name)
+    current = json.loads(storage.docker("inspect", name))[0]
+    assert current["Id"] == original_id
+    started = current["State"]["StartedAt"]
+    deadline = time.monotonic() + 30  # Same bound as worker_storage.docker.
+    while (remaining := deadline - time.monotonic()) > 0:
+        result = subprocess.run(
+            ["docker", "logs", "--since", started, original_id],
+            capture_output=True, timeout=remaining, check=True,
+        )
+        if result.stdout:
+            observed = json.loads(storage.docker("inspect", original_id))[0]
+            assert observed["State"]["StartedAt"] == started
+            assert observed["RestartCount"] == current["RestartCount"]
+            storage.receipt(plan, observed, result.stdout)
+            return
+        time.sleep(0.05)
+    pytest.fail("Restart produced no current storage receipt")
+
+
 def test_real_replacement_preflight_preserves_state_and_rejects_stale_restart(installation):
     import worker_replacement as replacement
 
@@ -199,11 +223,15 @@ def test_real_replacement_preflight_preserves_state_and_rejects_stale_restart(in
     assert replacement.recheck(plan, receipt) == receipt
     assert replacement.state_digest(original, plan["manifest"]) == receipt["stateSHA256"]
     # A restart invalidates the old inspection even when the same container survives.
-    storage.docker("start", a["name"])
+    restart_until_storage_ready(a["name"], plan, receipt["containerId"])
     storage.docker("stop", a["name"])
+    stopped = replacement.inspected(a["name"])["State"]
+    assert (stopped["Status"], stopped["OOMKilled"], stopped["ExitCode"]) == ("exited", False, 0)
+    fresh = replacement.capture(plan)
+    assert fresh["containerSHA256"] != receipt["containerSHA256"]
     with pytest.raises(ValueError):
         replacement.recheck(plan, receipt)
-    fresh = replacement.capture(plan)
+    assert replacement.recheck(plan, fresh) == fresh
     assert fresh["containerId"] == receipt["containerId"]
     assert fresh["stateSHA256"] == receipt["stateSHA256"]
 
