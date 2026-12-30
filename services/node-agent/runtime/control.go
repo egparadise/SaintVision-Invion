@@ -148,6 +148,7 @@ func (d *Docker) exitFrameWithLog(ctx context.Context, s State, ref contracts.Ex
 	}
 	defer response.Body.Close()
 	raw, err := readStream(response.Body, 2, 1024)
+ println("local-frame",s.ExitCode,response.StatusCode,len(raw),err==nil)
 	if response.StatusCode == 200 && err == nil && s.ExitCode == 125 {
 		if stage := supervisorStage(raw); stage != "" {
 			select {
@@ -180,7 +181,7 @@ func supervisorStage(raw []byte) string {
 	}
 	stage := string(line[len("supervisor125:"):])
 	switch stage {
-	case "pid", "uid", "prctl", "bootstrap", "keys", "permit", "argv", "timeout", "session", "listen",
+	case "kill_perm", "kill_invalid", "kill_other", "kill_again", "kill_intr", "kill_perm_busy", "kill_invalid_busy", "kill_other_busy", "kill_again_busy", "kill_intr_busy", "pid", "uid", "prctl", "bootstrap", "keys", "permit", "argv", "timeout", "session", "listen",
 		"start_clock", "claim_time", "issued_time", "claim_order", "claim_window", "future", "claim_expired",
 		"first_stale", "first_terminal", "first_rejected", "watch_clock", "control_clock", "finish_clock",
 		"exit_pid", "exit_kill", "input", "manifest", "seed", "terminal_spec", "terminal_open", "child_start",

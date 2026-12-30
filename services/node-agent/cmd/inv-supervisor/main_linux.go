@@ -144,7 +144,21 @@ func workloadStage(argv []string, expiry <-chan time.Time, stage *string, childE
 		if input != nil && err == nil {
 			// Private PID namespace: no descendant may mutate files during capture.
 			if err := syscall.Kill(-1, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
-				*stage = "child_kill"
+				*stage = "kill_other"
+                switch err {
+                case syscall.EPERM: *stage="kill_perm"
+                case syscall.EINVAL: *stage="kill_invalid"
+                case syscall.EAGAIN: *stage="kill_again"
+                case syscall.EINTR: *stage="kill_intr"
+                }
+                if entries,e:=os.ReadDir("/proc"); e==nil {
+                    for _,entry:=range entries {
+                        if name:=entry.Name(); name!="1" && name[0]>='0' && name[0]<='9' {
+                            *stage+="_busy"
+                            break
+                        }
+                    }
+                }
 				return 125
 			}
 			for {

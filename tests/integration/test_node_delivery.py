@@ -49,7 +49,7 @@ def start(a):
                 *a.args,
                 "--serve",
                 "--listen",
-                "127.0.0.1:0",
+                getattr(a,"repeat_listen","127.0.0.1:0"),
                 "--tls-cert",
                 str(a.server_files["certificate_file"]),
                 "--tls-key",
