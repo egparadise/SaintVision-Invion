@@ -85,7 +85,7 @@ def prepare_stop(args,worker):
     rows=[r for r in batch["nodes"] if r["nodeId"]==host["node"]]
     require(len(rows)==1 and rows[0]["proposalDigest"]==digest(proposal)
             and batch["batchId"]==phase.strict(proposal)["rotationId"],"stop batch differs")
-    _stop_scope=(binding(args.renewal_attempt,host["tenant"],host["node"],host["epoch"],
+    _stop_scope=(phase.strict(proposal),binding(args.renewal_attempt,host["tenant"],host["node"],host["epoch"],
             digest(batch_raw),args.command,host["container"],digest(proposal)), args.stop_exchange)
 
 def floor(root,manifest,files):
@@ -96,7 +96,8 @@ def floor(root,manifest,files):
     if _stop_scope and _challenge is None:
         from cryptography import x509
         from node_renewal_stop import Challenge
-        scope,folder=_stop_scope
+        expected,scope,folder=_stop_scope
+        require(manifest==expected,"stop proposal changed")
         require(scope["container"]==binding["container"],"stop target changed")
         challenge=Challenge(scope,lambda nonce:observe(root,nonce))
         challenge.exchange(folder,x509.load_pem_x509_certificate(files["control-cert.pem"]).public_key())
