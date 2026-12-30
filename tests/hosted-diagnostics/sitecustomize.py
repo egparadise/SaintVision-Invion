@@ -53,3 +53,11 @@ def measured(*args,**kwargs):
                 if phrase in data: record(phrase)
     return value
 subprocess.run=measured
+
+# Save only fence positions in a private runner file. Never publish raw WAL.
+if Path(sys.argv[0]).name == "node_first_record_command.py":
+    def fence_trace(frame, event, arg):
+        if event == "return" and frame.f_code.co_name == "_fence_for" and isinstance(arg, tuple):
+            with open("/var/lib/transition-interruption/fence-positions", "a") as output:
+                print(arg[1], file=output)
+    sys.setprofile(fence_trace)

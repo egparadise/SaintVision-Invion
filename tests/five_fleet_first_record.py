@@ -31,6 +31,9 @@ def admit(request, initial):
     details = conninfo_to_dict(request["database"]["dsn"])
     if os.getenv("GITHUB_ACTIONS") != "true" or details["host"] != "127.0.0.1" or details["dbname"] != "postgres":
         raise ValueError("dedicated hosted database required")
+    # Keep diagnostics out of the guard database and its relation inventory.
+    with psycopg.connect(request["database"]["dsn"], dbname="template1", autocommit=True) as inspect_db:
+        inspect_db.execute("CREATE EXTENSION pg_walinspect")
     password = secrets.token_urlsafe(36)
     with psycopg.connect(request["database"]["dsn"], autocommit=True) as admin:
         login, reader, _ = roles(admin)
@@ -88,6 +91,17 @@ def admit(request, initial):
             import re
             if not re.fullmatch(r"First-record admission refused \([A-Za-z_]+\)\.", safe):
                 safe = "first-record command failed"
+            positions = Path("/var/lib/transition-interruption/fence-positions").read_text().splitlines()
+            if len(positions) >= 2 and positions[-2] != positions[-1]:
+                with psycopg.connect(request["database"]["dsn"], dbname="template1", autocommit=True) as diagnostic:
+                    summary = diagnostic.execute("""
+                        SELECT resource_manager, record_type, count(*) FROM
+                        pg_get_wal_records_info(%s::pg_lsn, %s::pg_lsn) GROUP BY 1,2 ORDER BY 1,2
+                    """, (positions[-2],positions[-1])).fetchall()
+                    with Path("/var/lib/transition-interruption/diagnostic.log").open("a") as output:
+                        for manager, kind, count in summary:
+                            if re.fullmatch(r"[A-Za-z0-9_+ -]+", manager+kind):
+                                print("scan WAL",manager,kind,int(count),file=output)
             raise ValueError(safe)
     try:
         execute("baseline", "--output", state/"before")
