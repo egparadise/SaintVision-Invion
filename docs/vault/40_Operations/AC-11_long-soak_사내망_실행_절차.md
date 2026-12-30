@@ -119,9 +119,9 @@ echo "producer exit ${code:-0}"
 
 G-24 adapter가 붙은 뒤에만 가능하다. 그 adapter의 호출 방법은 **이 저장소에 없으므로 여기에 명령을 적지 않는다** — adapter가 들어오는 PR의 운영 문서를 따른다. 창 동안 요구되는 것은 §0 표의 criteria 전부이고, 특히 **고장 주입 케이스 수**(전원 2 이상, switch 2 이상, WAN 2 이상)와 **복구 시간 한도**는 창 안에서 관측돼야 한다.
 
-### 2-3. 두 reference를 함께 모은다
+### 2-3. 두 reference와 원본 외부 관측 samples를 함께 모은다
 
-importer는 **네 인자를 모두 요구한다** — 실제 `--help` 출력이 그렇다:
+physical importer는 `--report`, `--storage-reference`, `--hosted-reference`, `--output` 네 필수 인자와 더불어 `--observer-samples`의 원본 관측 파일이 필요하다. reference-only dry-run만 원본 samples 없이 `NOT_OBSERVED`로 들인다.
 
 ```bash
 set -euo pipefail
@@ -129,7 +129,7 @@ cd "$(git rev-parse --show-toplevel)"
 python tools/import_ac11_composite_long_soak.py --help
 ```
 
-→ `--report`, `--storage-reference`, `--hosted-reference`, `--output` 네 개가 모두 `required`다. 두 reference는 criteria의 `storagePhysicalReferencePassCount == 1`·`hostedDriftReferencePassCount == 1`에 대응하고, **그것 없이는 importer가 봉투를 쓰지 않는다.**
+두 reference는 criteria의 `storagePhysicalReferencePassCount == 1`·`hostedDriftReferencePassCount == 1`에 대응한다. 원본 samples는 receipt만으로 입증할 수 없는 관측 시간·inventory·coverage·5+4+1 topology·자기 관측 여부·`samplesSha256`을 importer가 직접 재계산하게 한다. **두 reference나 원본 samples 없이는 physical evidence 봉투를 쓰지 않는다.**
 
 ### 2-4. 축 envelope으로 들인다
 
@@ -142,6 +142,7 @@ python tools/import_ac11_composite_long_soak.py \
   --report "$OUT/report.json" \
   --storage-reference "$OUT/storage-reference.json" \
   --hosted-reference "$OUT/hosted-reference.json" \
+  --observer-samples "$OUT/observer.samples.jsonl" \
   --output "$OUT/ac11-axis-evidence.json"
 ```
 
@@ -193,7 +194,7 @@ python tools/import_ac11_composite_long_soak.py \
 | 창 | `finishedAt - startedAt >= 24시간`. 짧으면 거부 |
 | environment | registry의 `requiredEnvironment` 9개 값을 **그대로** 만족하고 **비어 있지 않은 `comparableGroup`** |
 | case | `caseIdentities`·`faultClasses`가 pin된 목록과 exact(그 canonical sha까지), `cases`는 14개 전부·중복 없음·`PASS`/`FAIL`, FAIL은 그 identity가 허용하는 fault class만 |
-| 관측자 | `externalObserverReceipt == {kind: external-monotonic-v1, inventoryRevision: 보고서의 값, coveragePpm: metrics의 값, redacted: true}` |
+| 관측자 | `externalObserverReceipt`는 `kind`·`inventoryRevision`·`coveragePpm`·`redacted`와 함께 `selfObserved: false`·`selfObservedTargetAlias: null`·`independentExternalObservation: true`·`samplesSha256`·`observerHostAlias`를 정확히 포함한다. `--observer-samples` 원본에서 receipt·표시·5+4+1 target·시간·inventory·coverage를 재계산해 대조한다. 원본 부재·불일치·자기 관측·손으로 바꾼 독립 표시는 거부한다. 저 coverage는 형식 오류가 아니라 criterion의 `MEASURED_FAIL`이다 |
 | 두 child reference | `storageReferenceSha256`·`hostedReferenceSha256`이 각 문서의 canonical sha와 일치하고, 두 문서가 같은 source·같은 창에 결속된 passing reference |
 | metrics | registry criteria와 **exact set**(48개). `windowSeconds`·`requiredCaseCount`·`executedRequiredCaseCount`·두 reference pass count·`classificationMismatchCount`·`unclassifiedFaultCount`·`cleanupResidueCount`는 importer가 **직접 재계산해 대조**하므로 적어 넣는 값이 아니다 |
 | 판정 | 48개 criteria를 operator(`eq`/`gte`/`lte`)로 평가해 `MEASURED_PASS`/`MEASURED_FAIL`. FAIL한 case가 있는데 어떤 criterion도 실패하지 않으면 **거부**한다 |
