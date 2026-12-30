@@ -66,9 +66,9 @@ def record_verified_restore(conn, *, tenant, epoch, original_commit_sha256,
         unchanged(contents=True)
         saved = conn.execute("""
             INSERT INTO sv_transition.withdrawal_releases
-            (digest, authorization, gate_version, expires_at, members, signed_backup,
+            (digest, authorization_id, gate_version, expires_at, members, signed_backup,
              backup_signature, restored_record, restore_signature)
-            SELECT %s, authorization, %s, %s, %s, %s, %s, %s, %s
+            SELECT %s, authorization_id, %s, %s, %s, %s, %s, %s, %s
             FROM sv_transition.membership_withdrawals
             WHERE tenant=%s AND epoch=%s AND original_commit=%s AND generation=%s
             AND receipt->>'receiptSha256'=%s AND confirmed_at IS NOT NULL

@@ -83,7 +83,7 @@ def read_chain(conn, *, tenant, epoch, original_commit_sha256):
     require(conn.execute("SELECT version FROM inv.tenant_controls WHERE tenant_id=%s FOR SHARE NOWAIT",
                          (tenant,)).fetchone() is not None,"tenant control unavailable")
     rows = conn.execute("""
-        SELECT approval,signatures,confirmed_at,receipt,work_snapshot,original_commit,evidence_records,authorization::text,removed_node,removed_slot,generation
+        SELECT approval,signatures,confirmed_at,receipt,work_snapshot,original_commit,evidence_records,authorization_id::text,removed_node,removed_slot,generation
         FROM sv_transition.membership_withdrawals WHERE tenant=%s AND epoch=%s
         ORDER BY original_commit,generation FOR SHARE
         """, (tenant,epoch)).fetchall()

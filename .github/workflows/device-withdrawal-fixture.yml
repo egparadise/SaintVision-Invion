@@ -16,6 +16,12 @@ jobs:
         options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 71eceb877ba7b29a4deda83f87f27ac2d97e593e
+          path: recovery-source
+          sparse-checkout: tools/node_overlap_recovery.py
+          sparse-checkout-cone-mode: false
       - run: python3 -m venv "$RUNNER_TEMP/env" && "$RUNNER_TEMP/env/bin/pip" install -e services/control-plane sqlalchemy alembic pytest
       - run: git apply --check tools/device_withdrawal_queue.patch && git apply tools/device_withdrawal_queue.patch
-      - run: sudo env WITHDRAWAL_DISPOSABLE=1 TRANSITION_FIXTURE_DSN=postgresql://postgres:fixture@127.0.0.1/postgres "$RUNNER_TEMP/env/bin/python" -B -m pytest -q tests/pg_device_withdrawal.py tests/test_node_withdrawal_membership.py
+      - run: sudo env PYTHONPATH="$GITHUB_WORKSPACE/recovery-source/tools:$GITHUB_WORKSPACE/deploy/lan" WITHDRAWAL_DISPOSABLE=1 TRANSITION_FIXTURE_DSN=postgresql://postgres:fixture@127.0.0.1/postgres "$RUNNER_TEMP/env/bin/python" -B -m pytest -q tests/pg_device_withdrawal.py tests/test_node_withdrawal_membership.py

@@ -62,7 +62,7 @@ def test_committed_chain_and_unknown_work():
         for slot,node in fleet.items():
             setup.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,heartbeat_at,recovery_epoch) VALUES(%s,%s,%s,%s,%s)",
                           (tenant,node,"quarantined" if slot=="node2" else "online",beat,epoch))
-            setup.execute("INSERT INTO inv.node_channels VALUES(%s,%s,%s,1,'https://fixture.invalid',%s,%s,%s,true)",
+            setup.execute("INSERT INTO inv.node_channels VALUES(%s,%s,%s,2,'https://fixture.invalid',%s,%s,%s,true)",
                           (tenant,node,epoch,"a"*64,now+timedelta(days=3),slot!="node2"))
         run="run_"+"1"*26
         project="prj_"+"1"*26
@@ -96,22 +96,22 @@ def test_committed_chain_and_unknown_work():
         node=fleet["node2"]
         records={}
         for k,t in [("firstProbe",now-timedelta(hours=2)),("secondProbe",now-timedelta(minutes=1)),("onsiteEvidence",now-timedelta(minutes=2))]:
-            records[k]=receipt.canonical(dict(tenant=tenant,epoch=epoch,node=node,certificate="a"*64,channelVersion=1,
+            records[k]=receipt.canonical(dict(tenant=tenant,epoch=epoch,node=node,certificate="a"*64,channelVersion=2,
                 utc=t.isoformat(),result="hardware-failure" if k=="onsiteEvidence" else "no-authenticated-response",
                 author=str(uuid4()),physicalOrNetworkIsolationConfirmed=True))
-        # The recovery caller verifies CP signatures. This fixture exercises only
-        # the digest boundary between that caller and the withdrawal transaction.
-        commits = [
-            {"nodeId": n, "receiptSha256": receipt.digest(n.encode())}
-            for n in sorted(fleet.values())
-        ]
+        import node_overlap_recovery as recovery
+        from pg_withdrawal_cp_fixture import signed_fleet
+        batch, bundles, cp_receipts, control = signed_fleet(tenant, epoch, fleet)
+        origin, versions = recovery.committed_fleet(batch, bundles, cp_receipts, control)
+        assert recovery.remaining_fleet(db, tenant, epoch, origin, versions) == (versions, None)
+        commits = [dict(nodeId=n, receiptSha256=receipt.digest(cp_receipts[n])) for n in sorted(bundles)]
         checkpoint = dict(purpose="saintvision/committed-fleet/v1", tenant=tenant, epoch=epoch,
-                          batchSha256="c"*64, commits=commits)
-        origin = receipt.digest(receipt.canonical(checkpoint))
+                          batchSha256=receipt.digest(batch), commits=commits)
+        assert origin == receipt.digest(receipt.canonical(checkpoint))
         r=dict(tenant=tenant,epoch=epoch,generation=1,previousReceiptSha256=None,originalCommitSha256=origin,
-               removedNodeId=node,removedSlot="node2",remaining=[dict(slot=s,nodeId=n,channelVersion=1) for s,n in sorted(fleet.items()) if n!=node])
+               removedNodeId=node,removedSlot="node2",remaining=[dict(slot=s,nodeId=n,channelVersion=2) for s,n in sorted(fleet.items()) if n!=node])
         doc=dict(purpose=receipt.PURPOSE,authorization=str(uuid4()),tenant=tenant,epoch=epoch,requester=requester,
-                 expires=(now+timedelta(minutes=10)).isoformat(),receipt=r,certificate="a"*64,channelVersion=1,
+                 expires=(now+timedelta(minutes=10)).isoformat(),receipt=r,certificate="a"*64,channelVersion=2,
                  lastHeartbeat=beat.isoformat(),isolatedAt=(now-timedelta(hours=3)).isoformat(),
                  original=fleet,previouslyRemoved={},workDigest=receipt.digest(receipt.canonical(tool.snapshot(db,tenant,node))),
                  **{k:receipt.digest(v) for k,v in records.items()})
@@ -135,6 +135,9 @@ def test_committed_chain_and_unknown_work():
         row=tool.apply(db,raw,signatures,**args)
         db.commit()
         assert tool.apply(db,raw,signatures,**args)==row
+        origin, versions = recovery.committed_fleet(batch, bundles, cp_receipts, control)
+        assert recovery.remaining_fleet(db, tenant, epoch, origin, versions) == (
+            {n:v for n,v in versions.items() if n != node}, row["receiptSha256"])
         assert receipt.read_chain(db,tenant=tenant,epoch=epoch,original_commit_sha256=origin)==[row]
         with pytest.raises(ValueError, match="different committed fleet"):
             receipt.read_chain(db, tenant=tenant, epoch=epoch,

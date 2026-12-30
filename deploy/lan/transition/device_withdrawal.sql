@@ -1,6 +1,6 @@
 -- Install through the reviewed package as the DBA, in one transaction.
 CREATE TABLE sv_transition.membership_withdrawals (
-    authorization uuid PRIMARY KEY,
+    authorization_id uuid PRIMARY KEY,
     tenant uuid NOT NULL,
     epoch uuid NOT NULL,
     original_commit text NOT NULL CHECK (original_commit ~ '^[0-9a-f]{64}$'),
@@ -15,14 +15,14 @@ CREATE TABLE sv_transition.membership_withdrawals (
     evidence_records jsonb NOT NULL,
     UNIQUE (tenant,epoch,original_commit,generation),
     UNIQUE (tenant,removed_node),
-    UNIQUE (tenant,removed_node,authorization),
+    UNIQUE (tenant,removed_node,authorization_id),
     FOREIGN KEY (tenant,removed_node) REFERENCES inv.nodes(tenant_id,node_id)
 );
 REVOKE ALL ON sv_transition.membership_withdrawals FROM PUBLIC;
 CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON sv_transition.membership_withdrawals
 FOR EACH ROW EXECUTE FUNCTION inv.immutable_record();
 
-ALTER TABLE inv.resource_leases ADD COLUMN withdrawal_authorization uuid REFERENCES sv_transition.membership_withdrawals(authorization);
+ALTER TABLE inv.resource_leases ADD COLUMN withdrawal_authorization uuid REFERENCES sv_transition.membership_withdrawals(authorization_id);
 ALTER TABLE inv.resource_leases DROP CONSTRAINT lease_release_proof;
 ALTER TABLE inv.resource_leases ADD CONSTRAINT lease_release_proof CHECK (
  (released_at IS NULL AND num_nonnulls(stop_receipt,reservation_abort,withdrawal_authorization)=0)
@@ -30,7 +30,7 @@ ALTER TABLE inv.resource_leases ADD CONSTRAINT lease_release_proof CHECK (
 );
 ALTER TABLE inv.execution_deliveries ADD COLUMN withdrawal_authorization uuid;
 ALTER TABLE inv.execution_deliveries ADD FOREIGN KEY(tenant_id,node_id,withdrawal_authorization)
-    REFERENCES sv_transition.membership_withdrawals(tenant,removed_node,authorization);
+    REFERENCES sv_transition.membership_withdrawals(tenant,removed_node,authorization_id);
 ALTER TABLE inv.execution_deliveries DROP CONSTRAINT execution_deliveries_phase_check;
 ALTER TABLE inv.execution_deliveries ADD CHECK (phase IN ('queued','uncertain','stopped','withdrawn'));
 ALTER TABLE inv.execution_deliveries ADD CHECK ((phase='withdrawn')=(withdrawal_authorization IS NOT NULL));
@@ -39,7 +39,7 @@ ALTER TABLE inv.execution_deliveries ADD CHECK ((phase='withdrawn')=(withdrawal_
 -- single consumption happens in the ordinary two-person clear transaction.
 CREATE TABLE sv_transition.withdrawal_releases (
     digest text PRIMARY KEY CHECK (digest ~ '^[0-9a-f]{64}$'),
-    authorization uuid NOT NULL REFERENCES sv_transition.membership_withdrawals(authorization),
+    authorization_id uuid NOT NULL REFERENCES sv_transition.membership_withdrawals(authorization_id),
     gate_version bigint NOT NULL,
     expires_at timestamptz NOT NULL,
     members jsonb NOT NULL CHECK (jsonb_typeof(members)='array' AND jsonb_array_length(members) BETWEEN 3 AND 5),
@@ -50,7 +50,7 @@ CREATE TABLE sv_transition.withdrawal_releases (
     used_by uuid
 );
 REVOKE ALL ON sv_transition.withdrawal_releases FROM PUBLIC;
-CREATE UNIQUE INDEX one_completed_withdrawal_release ON sv_transition.withdrawal_releases(authorization)
+CREATE UNIQUE INDEX one_completed_withdrawal_release ON sv_transition.withdrawal_releases(authorization_id)
 WHERE used_by IS NOT NULL;
 
 -- A verified backup may be reused only until its first successful clear.
@@ -76,9 +76,9 @@ DECLARE w sv_transition.membership_withdrawals; proof sv_transition.withdrawal_r
 BEGIN
  SELECT * INTO w FROM sv_transition.membership_withdrawals
  WHERE tenant=p_tenant ORDER BY confirmed_at DESC, generation DESC LIMIT 1;
- IF NOT FOUND OR EXISTS(SELECT FROM sv_transition.withdrawal_releases WHERE authorization=w.authorization AND used_by IS NOT NULL)
+ IF NOT FOUND OR EXISTS(SELECT FROM sv_transition.withdrawal_releases WHERE authorization_id=w.authorization_id AND used_by IS NOT NULL)
  THEN RETURN; END IF;
- SELECT * INTO proof FROM sv_transition.withdrawal_releases WHERE authorization=w.authorization
+ SELECT * INTO proof FROM sv_transition.withdrawal_releases WHERE authorization_id=w.authorization_id
  AND gate_version=p_previous AND expires_at>clock_timestamp() AND used_by IS NULL
  ORDER BY expires_at DESC LIMIT 1 FOR UPDATE;
  IF NOT FOUND THEN RAISE EXCEPTION 'survivor renewal and verified restore required'; END IF;
@@ -99,13 +99,13 @@ BEGIN
  JOIN inv.node_channels c ON c.tenant_id=p_tenant AND c.node_id=m->>'nodeId'
  JOIN inv.nodes d USING(tenant_id,node_id)
  JOIN inv.node_resource_snapshots s USING(tenant_id,node_id)
- JOIN sv_transition.closed_node_steps close ON close.operation=(m->>'operation')::uuid AND close.node_id=c.node_id
-    AND close.channel_version=c.version AND close.certificate_sha256=c.certificate_sha256
- JOIN sv_transition.operations o ON o.operation=close.operation AND o.scope=p_tenant::text||'/'||w.epoch::text
+ JOIN sv_transition.closed_node_steps cs ON cs.operation=(m->>'operation')::uuid AND cs.node_id=c.node_id
+    AND cs.channel_version=c.version AND cs.certificate_sha256=c.certificate_sha256
+ JOIN sv_transition.operations o ON o.operation=cs.operation AND o.scope=p_tenant::text||'/'||w.epoch::text
  WHERE c.recovery_epoch=w.epoch AND d.recovery_epoch=w.epoch AND s.recovery_epoch=w.epoch
  AND o.phase='complete' AND c.version>(survivor->>'channelVersion')::bigint
  AND c.enabled AND c.version=(m->>'channelVersion')::bigint AND c.certificate_sha256=m->>'certificate'
- AND c.certificate_not_after>clock_timestamp() AND close.evidence_digest=m->>'closeEvidence'
+ AND c.certificate_not_after>clock_timestamp() AND cs.evidence_digest=m->>'closeEvidence'
  AND d.status='online' AND abs(d.clock_skew_seconds)<=5 AND s.channel_version=c.version
  AND d.heartbeat_at>w.confirmed_at AND s.received_at>w.confirmed_at
  AND d.heartbeat_at BETWEEN clock_timestamp()-interval '15 seconds' AND clock_timestamp()
@@ -137,7 +137,7 @@ BEGIN
     IF NEW.withdrawal_authorization IS NOT NULL AND NOT EXISTS (
       SELECT FROM sv_transition.membership_withdrawals w JOIN inv.resources r
         ON (r.tenant_id,r.node_id)=(w.tenant,w.removed_node)
-      WHERE w.authorization=NEW.withdrawal_authorization AND r.resource_id=NEW.resource_id
+      WHERE w.authorization_id=NEW.withdrawal_authorization AND r.resource_id=NEW.resource_id
         AND r.tenant_id=NEW.tenant_id AND w.work_snapshot->'leases' ? NEW.lease_id
     ) THEN RAISE EXCEPTION 'lease not in approved withdrawal'; END IF;
     RETURN NEW;
@@ -147,7 +147,7 @@ BEGIN
  IF NOT retired THEN RETURN NEW; END IF;
  IF TG_TABLE_NAME='execution_deliveries' THEN
     IF TG_OP='UPDATE' AND OLD.phase IN ('queued','uncertain') AND NEW.phase='withdrawn'
-      AND EXISTS(SELECT FROM sv_transition.membership_withdrawals w WHERE w.authorization=NEW.withdrawal_authorization
+      AND EXISTS(SELECT FROM sv_transition.membership_withdrawals w WHERE w.authorization_id=NEW.withdrawal_authorization
        AND w.work_snapshot->'deliveries' ? NEW.command_id::text)
     THEN RETURN NEW; END IF;
  ELSIF TG_TABLE_NAME='node_channels' THEN

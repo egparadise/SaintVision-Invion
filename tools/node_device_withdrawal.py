@@ -147,7 +147,7 @@ def apply(conn,raw,signatures,*,tenant,epoch,original_commit_sha256,original_mem
     work=snapshot(conn,tenant,node)
     require(digest(canonical(work))==doc["workDigest"], "approved work changed")
     conn.execute("""INSERT INTO sv_transition.membership_withdrawals
-        (authorization,tenant,epoch,original_commit,generation,removed_node,removed_slot,approval,signatures,
+        (authorization_id,tenant,epoch,original_commit,generation,removed_node,removed_slot,approval,signatures,
          confirmed_at,receipt,work_snapshot,evidence_records) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
         (doc["authorization"],tenant,epoch,original_commit_sha256,row["generation"],node,row["removedSlot"],raw,
          Jsonb(signatures),now,Jsonb(row),Jsonb(work),Jsonb({k:v.hex() for k,v in records.items()})))
