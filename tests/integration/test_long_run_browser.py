@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 
 from test_approval_browser import browser_page
+from test_approvals import approval, challenge, decide, dispatch, request  # noqa: F401
 from test_configured_server import running_server
 from test_long_runs_real_pg import long, own, poll, running  # noqa: F401
 from test_tool_admission import gateway  # noqa: F401
