@@ -17,18 +17,31 @@ with tempfile.TemporaryDirectory() as d:
         "users":[{"username":"fixture-operator","firstName":"Fixture","lastName":"Operator","email":"fixture@example.invalid","emailVerified":True,"enabled":True,
             "credentials":[{"type":"password","value":pwd,"temporary":False}],
             "clientRoles":{"realm-management":["realm-admin"]}}]}))
+    from ci_digest import digest
+    dbpass=secrets.token_hex(24)
+    (path/"kc.conf").write_text("db=dev-file\ndb-username=fixturedb\ndb-password="+dbpass+"\n")
     image="quay.io/keycloak/keycloak:26.4.7"
-    name=subprocess.check_output(["docker","run","-d","-p","127.0.0.1::8080","-v",str(path/"realm.json")+":/opt/keycloak/data/import/fixture-realm.json:ro",image,"start-dev","--import-realm"],text=True).strip()
+    name=subprocess.check_output(["docker","run","-d","-p","127.0.0.1::8080","-v",str(path/"kc.conf")+":/opt/keycloak/conf/keycloak.conf:ro","-v",str(path/"realm.json")+":/opt/keycloak/data/import/fixture-realm.json:ro",image,"start-dev","--import-realm"],text=True).strip()
     try:
         port=subprocess.check_output(["docker","port",name,"8080"],text=True).strip().split(":")[-1]
         url="http://127.0.0.1:"+port
-        for i in range(120):
-            try:
-                request.urlopen(url+"/realms/fixture/.well-known/openid-configuration",timeout=2).close()
-                break
-            except OSError:time.sleep(1)
-        form=parse.urlencode(dict(grant_type="password",client_id="admin-cli",username="fixture-operator",password=pwd)).encode()
-        token=json.load(request.urlopen(url+"/realms/fixture/protocol/openid-connect/token",data=form))["access_token"]
+        def login():
+            for _ in range(120):
+                try:
+                    request.urlopen(url+"/realms/fixture/.well-known/openid-configuration",timeout=2).close()
+                    break
+                except OSError:time.sleep(1)
+            form=parse.urlencode(dict(grant_type="password",client_id="admin-cli",username="fixture-operator",password=pwd)).encode()
+            return json.load(request.urlopen(url+"/realms/fixture/protocol/openid-connect/token",data=form))["access_token"]
+        token=login()
+        jar=subprocess.check_output(["docker","exec",name,"sh","-c","ls /opt/keycloak/lib/lib/main/com.h2database.h2-*.jar"],text=True).strip()
+        subprocess.run(["docker","cp",name+":"+jar,str(path/"h2.jar")],check=True)
+        subprocess.run(["docker","stop",name],check=True,stdout=subprocess.DEVNULL)
+        original=digest(name,path,"before",dbpass)
+        subprocess.run(["docker","start",name],check=True,stdout=subprocess.DEVNULL)
+        port=subprocess.check_output(["docker","port",name,"8080"],text=True).strip().split(":")[-1]
+        url="http://127.0.0.1:"+port
+        token=login()
         def api(method,path,data=None):
             headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"}
             try:
@@ -45,6 +58,9 @@ with tempfile.TemporaryDirectory() as d:
         api("POST","client-scopes",dict(name="fixture-scope",protocol="openid-connect"))
         for _ in range(2):
             provision(api,"fixture-reader","fixture-scope","fixture-api",realm)
+        subprocess.run(["docker","stop",name],check=True,stdout=subprocess.DEVNULL)
+        assert digest(name,path,"after",dbpass)==original
+        print("HUMAN_CREDENTIAL_AND_PROFILE_DIGEST_UNCHANGED")
         print("KEYCLOAK_26_4_7_CREATE_AND_RECOMPARE_PASS")
     finally:
         subprocess.run(["docker","rm","-f",name],check=True,stdout=subprocess.DEVNULL)

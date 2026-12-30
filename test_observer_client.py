@@ -21,6 +21,9 @@ class Api:
         if path=="users/u/role-mappings":return {"clientMappings":{"fixture":{}}}
         if path=="users/u/role-mappings/clients/admin/composite":return []
         if path.startswith("clients?"):return [self.client] if self.client else []
+        if path=="client-scopes":return [{"id":"s","name":"allowed","protocol":"openid-connect"}]
+        if path=="clients/c/default-client-scopes":return [{"id":"s","name":"allowed"}]
+        if path=="clients/c/optional-client-scopes":return []
         if path=="clients/c":return self.client
         if path=="clients/c/roles":return self.roles
         if path=="clients/c/service-account-user":return dict(id="u",serviceAccountClientId="fixture")

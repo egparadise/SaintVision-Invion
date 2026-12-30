@@ -47,9 +47,31 @@ def provision(api,client,scope,audience,realm):
     need(len(existing)==1 and existing[0]["clientId"]==client)
     cid=quote(existing[0]["id"],safe="")
     path="clients/"+cid
+    # Keycloak applies realm defaults when an empty optional-scope array is imported.
+    # Explicitly remove those grants only while creating our own fresh client.
+    if fresh:
+        scopes=api("GET","client-scopes")
+        approved=[s for s in scopes if s["name"]==scope]
+        need(len(approved)==1 and approved[0]["protocol"]=="openid-connect")
+        for category in ("default-client-scopes","optional-client-scopes"):
+            route=path+"/"+category
+            items=api("GET",route)
+            for item in items:
+                if category=="optional-client-scopes" or item["name"]!=scope:
+                    api("DELETE",route+"/"+quote(item["id"],safe=""))
+            if category=="default-client-scopes" and not any(s["name"]==scope for s in items):
+                api("PUT",route+"/"+quote(approved[0]["id"],safe=""))
     rep=api("GET",path)
+    for key,category in (("defaultClientScopes","default-client-scopes"),("optionalClientScopes","optional-client-scopes")):
+        rep[key]=sorted(s["name"] for s in api("GET",path+"/"+category))
     need(all(rep.get(k)==v for k,v in baseflags.items()))
-    need(rep.get("attributes")==attrs)
+    actual=dict(rep["attributes"])
+    # Keycloak 26.4.7 stamps a creation time and serializes these server defaults.
+    stamp=actual.pop("client.secret.creation.time",None)
+    if stamp is not None:need(isinstance(stamp,str) and re.fullmatch("[0-9]{1,12}",stamp))
+    for k,v in {"realm_client":"false","backchannel.logout.session.required":"true","backchannel.logout.revoke.offline.tokens":"false"}.items():
+        if k in actual:need(actual.pop(k)==v)
+    need(actual==attrs)
     def normal(m):
         return {k:v for k,v in m.items() if k not in ("id","consentRequired") or k=="consentRequired" and v}
     need(sorted(map(normal,rep["protocolMappers"]),key=lambda v:v["name"])==sorted(maps,key=lambda v:v["name"]))
