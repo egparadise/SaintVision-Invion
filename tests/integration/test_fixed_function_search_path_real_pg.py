@@ -41,6 +41,7 @@ LATER = {
     "public.guard_deployment_state()",
     "public.hold_contribution_identity()",
     "public.link_observed_node(uuid, text)",
+    "public.reduce_project_authority()",
 }
 FIXED = "search_path=pg_catalog, pg_temp"
 PROBLEM = "search_path_not_fixed"
