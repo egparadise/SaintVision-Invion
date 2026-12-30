@@ -18,7 +18,7 @@ from .control import Control
 from .db import Database
 from .errors import DomainError
 from .identity import AccessTokens, ServiceIdentity, strict_object, trusted_file
-from .tracing import request_trace, nonzero_id
+from .tracing import bound_trace, request_trace, nonzero_id
 
 
 def problem(error, trace_id=None):
@@ -118,7 +118,8 @@ class Boundary:
                 DomainError("RES-0007", "Request capacity reached", 429), trace_id
             )(scope, receive, traced_send)
         try:
-            return await self.handle(scope, receive, traced_send)
+            with bound_trace(trace_id):
+                return await self.handle(scope, receive, traced_send)
         finally:
             self.slots.release()
 

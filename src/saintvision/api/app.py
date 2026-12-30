@@ -19,7 +19,7 @@ from sqlalchemy import Engine
 from ..config import Settings, unresolved_s01_settings
 from ..db.partitions import PartitionExhausted, assert_partitions_available
 from ..errors import PROBLEM_CONTENT_TYPE, VAL_SCHEMA, InvError
-from ..ids import is_id, is_trace_id, new_trace_id
+from ..ids import is_id, is_trace_id, new_span_id, new_trace_id
 from ..identity.principal import PrincipalVerifier
 from ..services.audit import record_denial_out_of_band
 from . import denial_recorder
@@ -47,13 +47,14 @@ def parse_traceparent(header: str | None) -> str:
     """
     if header:
         parts = header.split("-")
-        # An all-zero trace-id is invalid per W3C and is treated as absent
+        # An all-zero trace-id or parent-id is invalid per W3C and is treated as absent
         # rather than propagated, or every such request would share one trace.
         if (
             len(parts) >= 3
             and parts[0] == TRACEPARENT_VERSION
             and is_trace_id(parts[1])
             and parts[1] != "0" * 32
+            and parts[2] != "0" * 16
         ):
             return parts[1]
     return new_trace_id()
@@ -100,7 +101,11 @@ def create_app(
         )
         request.state.trace_id = trace_id
         response = await call_next(request)
-        response.headers["traceparent"] = f"{TRACEPARENT_VERSION}-{trace_id}-{'0'*16}-01"
+        # W3C forbids an all-zero parent-id: a conforming consumer discards the
+        # whole header, trace id included.
+        response.headers["traceparent"] = (
+            f"{TRACEPARENT_VERSION}-{trace_id}-{new_span_id()}-01"
+        )
         return response
 
     #: Denial categories that are audited (AC-02). Both handlers use the shared
