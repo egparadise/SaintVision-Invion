@@ -30,11 +30,12 @@ def operator(a, name="stranger"):
 
 
 def held(a):
-    return owner(a, "SELECT count(*) FILTER (WHERE released_at IS NULL), count(*) FROM public.workspace_edit_locks")[0]
+    return owner(a, """SELECT count(*) FILTER (WHERE released_at IS NULL), count(*) FROM public.workspace_edit_locks
+        WHERE run_id=%s""", a.run["runId"])[0]
 
 
 def bindings(a):
-    return owner(a, "SELECT count(*) FROM public.execution_bindings")[0][0]
+    return owner(a, "SELECT count(*) FROM public.execution_bindings WHERE run_id=%s", a.run["runId"])[0][0]
 
 
 def releases(a):
