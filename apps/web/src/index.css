@@ -138,6 +138,8 @@ body {
 
 button {
   font-family: inherit;
+  /* The browser's own button colour is black, which cannot be read on the dark theme. */
+  color: inherit;
   cursor: pointer;
   border: none;
   background: none;

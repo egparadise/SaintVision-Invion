@@ -6,6 +6,7 @@ import { MonacoWorkspaceEditor } from './MonacoWorkspaceEditor';
 import { currentResumption, createWorkspaceResumeOperation, restoreWorkspaceCheckout } from '@/shared/api/workspaceResume';
 import { ResumeAlreadyPreparedError, workspaceProblem } from '@/shared/api/workspaceProblem';
 import { GitReview } from './GitReview';
+import { Button } from '@/shared/ui/Button';
 
 interface Props {projectId: string; workspaceId: string; runId?: string}
 
@@ -53,7 +54,7 @@ function EditorSession({projectId, workspaceId, runId = ''}: Props) {
     <form onSubmit={open}>
       <label>실행 번호 <input required value={run} disabled={busy} onChange={e => setRun(e.target.value)} /></label>
       <label>체크아웃 번호 <input placeholder="비우면 현재 차수에서 복원" value={checkout} disabled={busy} onChange={e => setCheckout(e.target.value)} /></label>
-      <button disabled={busy || !projectId || !run.trim()}>{checkout.trim() ? '체크아웃 열기' : '현재 체크포인트에서 새 체크아웃 만들기'}</button>
+      <Button type="submit" size="sm" variant="secondary" disabled={busy || !projectId || !run.trim()}>{checkout.trim() ? '체크아웃 열기' : '현재 체크포인트에서 새 체크아웃 만들기'}</Button>
     </form>
     {error && <p role="alert" data-testid="workspace-open-error">{error}</p>}
     <GitReview projectId={projectId} proposed={proposed}/>

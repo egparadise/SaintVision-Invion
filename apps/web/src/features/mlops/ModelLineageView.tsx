@@ -18,6 +18,7 @@ import { ApiError } from '@/shared/api/client';
 import { isDevSimulationEnabled } from '@/shared/config/simulationMode';
 import { MlopsManager } from './mlopsEngine';
 import { ModelDeploymentApprovalPanel } from './ModelDeploymentApprovalPanel';
+import { ModelCreatePanel } from './ModelCreatePanel';
 import { DatasetAndStorageCommitmentPanel } from './DatasetAndStorageCommitmentPanel';
 
 /** Per-check tally across the recorded adapters, from the server's outcomes only. */
@@ -1337,6 +1338,10 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
           </div>
         )}
         {/* Tab Content: 2. W2 Register */}
+        {activeTab === 'register' && (
+          <ModelCreatePanel key={projectId} projectId={projectId.trim()} modelId={modelId} canApprove={canApprove}
+            onSelect={handleModelIdChange} />
+        )}
         {activeTab === 'register' && (
           <form noValidate onSubmit={handleRegisterVersion} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px' }}>

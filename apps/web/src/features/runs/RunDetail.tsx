@@ -3,11 +3,12 @@ import React, { useState, useEffect, useRef } from 'react';
 import { RunItem, RunState, ShardExecutionItem, NodeStopReceiptView, RunResultView, RunLogView, RunArtifactList, RunAttemptList, ShardObservation, ModelRetryPrepareResult } from '@/contracts/types';
 import { Button } from '@/shared/ui/Button';
 import { useModalA11y } from '@/shared/ui/useModalA11y';
-import { apiClient, ApiError } from '@/shared/api/client';
+import { apiClient, ApiError, getAuthToken } from '@/shared/api/client';
+import { saveBlob } from '@/shared/utils/saveBlob';
 import { cancelKernelRun } from '@/shared/api/kernelMutations';
 import { fetchShardObservation, shardRows, shardRefreshNotice } from '@/shared/api/shardObservation';
 import { fetchRunLogs } from '@/shared/api/runLogObservation';
-import { fetchRunArtifacts, getArtifactDownloadUrl } from '@/shared/api/runArtifactObservation';
+import { downloadAndVerifyArtifact, fetchRunArtifacts } from '@/shared/api/runArtifactObservation';
 import { fetchRunAttempts } from '@/shared/api/runAttemptObservation';
 import { prepareModelRetry, formatModelRetryProblem } from '@/shared/api/modelRetry';
 import { SealRecordPanel } from './SealRecordPanel';
@@ -43,7 +44,7 @@ const LIFECYCLE_STEPS: RunState[] = [
 ];
 
 export const RunDetail: React.FC<RunDetailProps> = ({
-  run,
+  run: listedRun,
   onBack,
   onNavigateEvidence,
   onNavigateApproval,
@@ -82,7 +83,14 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [artifactList, setArtifactList] = useState<RunArtifactList | null>(null);
   const [isLoadingArtifacts, setIsLoadingArtifacts] = useState(false);
   const [artifactError, setArtifactError] = useState<string | null>(null);
+  const [downloadingPath, setDownloadingPath] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const [runResult, setRunResult] = useState<RunResultView | null>(null);
+  // The result is read more often than the list. A finished Run never changes state again,
+  // so once the result says it ended, a list that still says "running" is the older answer.
+  const run: RunItem = runResult?.runId === listedRun.id && ['succeeded', 'failed', 'cancelled'].includes(runResult.state)
+    ? { ...listedRun, state: runResult.state }
+    : listedRun;
   const [runResultError, setRunResultError] = useState<string | null>(null);
   const [reconnectNotice, setReconnectNotice] = useState<LongRunNotice | null>(null);
   const [canRequest, setCanRequest] = useState<boolean | null>(null);
@@ -106,6 +114,24 @@ export const RunDetail: React.FC<RunDetailProps> = ({
     typeof run.resourceRequest.memoryBytes === 'number' &&
     run.resourceRequest.memoryBytes > 0
   );
+
+  const downloadArtifact = async (path: string) => {
+    setDownloadingPath(path);
+    setDownloadError(null);
+    try {
+      const received = await downloadAndVerifyArtifact(run.projectId, run.id, path, undefined, getAuthToken());
+      if (received.integrity !== 'verified') {
+        throw new Error(received.integrity === 'mismatch'
+          ? '받은 내용이 서버가 알린 해시와 달라 저장하지 않았습니다.'
+          : '서버가 해시를 알려 주지 않아 저장하지 않았습니다.');
+      }
+      saveBlob(received.blob, path.split('/').pop() || received.fileName);
+    } catch (error) {
+      setDownloadError(`${path}: ${error instanceof Error ? error.message : '내려받지 못했습니다.'}`);
+    } finally {
+      setDownloadingPath(null);
+    }
+  };
 
   const handlePrepareModelRetry = async () => {
     if (!run.projectId) {
@@ -244,6 +270,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
     setLogError(null);
     setArtifactList(null);
     setArtifactError(null);
+    setDownloadError(null);
     setAttemptList(null);
     setAttemptError(null);
     setShards([]);
@@ -1482,6 +1509,8 @@ export const RunDetail: React.FC<RunDetailProps> = ({
             </div>
           )}
 
+          {downloadError && <p role="alert" data-testid="artifact-download-error">⚠️ 내려받기 실패 · {downloadError}</p>}
+
           {/* Actual Artifacts List from API */}
           {artifactList && artifactList.artifacts.length > 0 ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -1506,16 +1535,15 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                       {art.evidenceId && <span> · 증거: {art.evidenceId}</span>}
                     </div>
                   </div>
-                  <a
-                    href={run.projectId ? getArtifactDownloadUrl(run.projectId, run.id, art.path) : '#'}
-                    download={art.path}
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     data-testid={`download-artifact-${art.path}`}
-                    style={{ textDecoration: 'none' }}
+                    disabled={!run.projectId || downloadingPath !== null}
+                    onClick={() => void downloadArtifact(art.path)}
                   >
-                    <Button variant="secondary" size="sm">
-                      📥 다운로드
-                    </Button>
-                  </a>
+                    {downloadingPath === art.path ? '받는 중' : '📥 다운로드'}
+                  </Button>
                 </div>
               ))}
             </div>
