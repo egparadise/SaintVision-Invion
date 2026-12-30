@@ -28,6 +28,7 @@ from ..errors import (
     AUTH_APPROVAL_DIGEST_MISMATCH,
     AUTH_APPROVAL_EXPIRED,
     BUDGET_RETRY_EXHAUSTED,
+    GRAPH_INVALID_TRANSITION,
     RES_RUN_NOT_FOUND,
     RES_WORKSPACE_NOT_FOUND,
     VAL_SCHEMA,
@@ -138,12 +139,18 @@ def advance(
     now: dt.datetime,
     reason: TerminationReason | str | None = None,
 ) -> Run:
-    """Move a Run to a non-success state.
+    """Move a Run to a state that needs no Evidence.
 
-    ``succeeded`` is refused here — it must go through :func:`complete_run`,
-    which is the only place that can guarantee Evidence in the same
-    transaction.
+    ``succeeded`` and ``failed`` are refused here — they must go through
+    :func:`complete_run` and :func:`fail_run`, the only places that guarantee
+    Evidence in the same transaction.
     """
+    if RunState(target) is RunState.FAILED:
+        raise InvError(
+            GRAPH_INVALID_TRANSITION,
+            "failed must go through fail_run so that the result and its Evidence commit together",
+            cause_ref=run_id,
+        )
     run = get_run(session, tenant_id=tenant_id, run_id=run_id, for_update=True)
     return _advance_locked_run(session, run, target=target, now=now, reason=reason)
 
@@ -365,6 +372,61 @@ def complete_run(
 
     session.flush()
     return run, evidence_id, event_id
+
+
+def fail_run(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    run_id: str,
+    reason: TerminationReason | str,
+    now: dt.datetime,
+    actor_type: str = "system",
+    actor_id: str = "control-plane",
+    action: str = "run.fail",
+    input_payload: Any = None,
+    error_code: str | None = None,
+) -> tuple[Run, str]:
+    """End a Run as failed, with Evidence for the failure too.
+
+    A failure is as much a thing that happened as a success; recording only
+    successes would make the audit trail a highlight reel.
+
+    This is the only path to ``failed`` for a business Run (``public.runs``).  The
+    kernel ends its own Runs (``inv.runs``) through ``inv.runs.RunStore``.
+    """
+    run = get_run(session, tenant_id=tenant_id, run_id=run_id, for_update=True)
+    _advance_locked_run(session, run, target=RunState.FAILED, now=now, reason=reason)
+    evidence_id = record_evidence(
+        session,
+        tenant_id=tenant_id,
+        run_id=run_id,
+        action=action,
+        actor_type=actor_type,
+        actor_id=actor_id,
+        input_schema="RunFailure@1",
+        input_payload=input_payload if input_payload is not None else {"runId": run_id},
+        result="failed",
+        now=now,
+        trace_id=run.trace_id,
+        telemetry={"errorCode": error_code} if error_code else None,
+    )
+    enqueue_event(
+        session,
+        tenant_id=tenant_id,
+        event_type="inv.run.failed",
+        aggregate_type="run",
+        aggregate_id=run_id,
+        payload={
+            "runId": run_id,
+            "reason": run.termination_reason,
+            "errorCode": error_code,
+        },
+        now=now,
+        trace_id=run.trace_id,
+    )
+    session.flush()
+    return run, evidence_id
 
 
 def record_approval(
