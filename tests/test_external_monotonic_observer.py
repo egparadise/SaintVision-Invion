@@ -857,3 +857,95 @@ def test_real_clock_short_window_against_a_live_listener(tmp_path):
     )
     assert summary["windowSeconds"] >= 3 and not summary["publishable"]
     assert all(row["reachable"] == 3 for row in summary["targets"].values())
+
+
+def _run_with_progress(tmp_path):
+    plan = observer.load_plan(_payload(), duration_seconds=1_200)
+    fake = FakeClock()
+    samples = tmp_path / "progress.samples.jsonl"
+    log = tmp_path / "progress.jsonl"
+    with log.open("x", encoding="utf-8") as handle:
+        observer.Observer(
+            plan,
+            observer.Clock(fake.monotonic_ns, fake.wall, fake.sleep),
+            lambda host, port, timeout: (True, None),
+        ).run(
+            samples,
+            progress=lambda record: handle.write(
+                json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
+            ),
+        )
+    return samples, log
+
+
+def test_progress_receipts_cover_600_and_1200_second_prefixes(tmp_path):
+    samples, log = _run_with_progress(tmp_path)
+    records = _records(log)
+
+    assert [record["monoOffsetNs"] for record in records] == [600 * NS, 1_200 * NS]
+    assert [record["sampleCount"] for record in records] == [60, 120]
+    assert records[0]["bytes"] < records[1]["bytes"] < samples.stat().st_size
+    result = observer.verify_progress(samples, log)
+    assert result["verified"] is True
+    assert result["progressRecords"] == 2
+    assert result["sampleCount"] == 120
+    current = observer.progress(samples)
+    assert current["bytes"] == samples.stat().st_size
+    assert current["sampleCount"] == 120
+    assert current["sha256"] == observer.summarize(samples)["samplesSha256"]
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [("bytes", 1), ("sha256", "0" * 64), ("sampleCount", 0)],
+)
+def test_progress_prefix_byte_hash_and_count_tampering_is_refused(tmp_path, field, value):
+    samples, log = _run_with_progress(tmp_path)
+    records = _records(log)
+    records[0][field] = value
+    _write(log, records)
+
+    with pytest.raises(observer.ObserverInputError, match="progress"):
+        observer.verify_progress(samples, log)
+
+
+def test_cli_progress_log_is_separate_from_summary_and_verifies(
+    tmp_path, monkeypatch, capsys
+):
+    targets = tmp_path / "targets.json"
+    targets.write_text(json.dumps(_payload()), encoding="utf-8")
+    monkeypatch.setattr(observer, "local_host_addresses", lambda: frozenset())
+    monkeypatch.setattr(observer, "dns_resolver", lambda host: {host})
+
+    def fake_run(self, path, progress=None):
+        fake = FakeClock()
+        self.clock = observer.Clock(fake.monotonic_ns, fake.wall, fake.sleep)
+        self.probe = lambda host, port, timeout: (True, None)
+        ORIGINAL_RUN(self, path, progress=progress)
+
+    monkeypatch.setattr(observer.Observer, "run", fake_run)
+    log = tmp_path / "s01-progress.jsonl"
+    assert observer.main(
+        [
+            "run",
+            "--targets", str(targets),
+            "--out-dir", str(tmp_path / "out"),
+            "--label", "synthetic",
+            "--duration-seconds", "1200",
+            "--progress-log", str(log),
+        ]
+    ) == 4
+    summary_output = json.loads(capsys.readouterr().out)
+    assert summary_output["sampleCount"] == 120
+    assert len(_records(log)) == 2
+    samples = tmp_path / "out" / "synthetic.samples.jsonl"
+    assert observer.main(["progress", "--samples", str(samples)]) == 0
+    assert json.loads(capsys.readouterr().out)["sampleCount"] == 120
+    assert observer.main(
+        [
+            "verify-progress",
+            "--samples", str(samples),
+            "--progress-log", str(log),
+        ]
+    ) == 0
+    assert json.loads(capsys.readouterr().out)["verified"] is True

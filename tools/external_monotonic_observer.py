@@ -95,6 +95,20 @@ _HEADER_KEYS = frozenset(
 _HEADER_TARGET_KEYS = frozenset({"alias", "measurementEligible", "coLocatedWithControlPlane"})
 _SAMPLE_KEYS = frozenset({"seq", "monoOffsetNs", "utc", "wallMinusMonoNs", "probes"})
 _END_KEYS = frozenset({"monoOffsetNs", "utc"})
+PROGRESS_SCHEMA_VERSION = "external-monotonic-progress:1"
+PROGRESS_INTERVAL_NS = 600 * _NS
+_PROGRESS_KEYS = frozenset(
+    {
+        "schemaVersion",
+        "kind",
+        "inventoryRevision",
+        "observerHostAlias",
+        "monoOffsetNs",
+        "bytes",
+        "sha256",
+        "sampleCount",
+    }
+)
 
 
 class ObserverInputError(ValueError):
@@ -391,7 +405,11 @@ class Observer:
     clock: Clock = field(default_factory=Clock)
     probe: Callable[[str, int, float], tuple[bool, str | None]] = tcp_probe
 
-    def run(self, samples_path: Path) -> None:
+    def run(
+        self,
+        samples_path: Path,
+        progress: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
         plan, clock = self.plan, self.clock
         start_ns, start_wall = clock.monotonic_ns(), clock.wall()
         header = {
@@ -427,17 +445,26 @@ class Observer:
             return not qualifying or clock.wall() - start_wall >= plan.duration_seconds
 
         with (
-            samples_path.open("x", encoding="utf-8", newline="\n") as handle,
+            samples_path.open("xb") as handle,
             ThreadPoolExecutor(max_workers=len(plan.targets)) as pool,
         ):
+            bytes_written = 0
+            prefix_hash = hashlib.sha256()
 
             def write(record: dict[str, Any]) -> None:
-                handle.write(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n")
+                nonlocal bytes_written
+                encoded = (
+                    json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
+                ).encode("utf-8")
+                handle.write(encoded)
                 handle.flush()
                 os.fsync(handle.fileno())
+                bytes_written += len(encoded)
+                prefix_hash.update(encoded)
 
             write({"header": header})
             seq, tick = 0, 1
+            next_progress_ns = PROGRESS_INTERVAL_NS
             while True:
                 due = start_ns + tick * cadence_ns
                 if due > end_ns and (utc_reached() or due > end_ns + extension_ns):
@@ -458,17 +485,34 @@ class Observer:
                     for t, (ok, error) in zip(plan.targets, results)
                 }
                 seq += 1
+                elapsed_ns = now - start_ns
                 write(
                     {
                         "sample": {
                             "seq": seq,
-                            "monoOffsetNs": now - start_ns,
+                            "monoOffsetNs": elapsed_ns,
                             "utc": _utc(wall),
-                            "wallMinusMonoNs": round((wall - start_wall) * _NS) - (now - start_ns),
+                            "wallMinusMonoNs": round((wall - start_wall) * _NS) - elapsed_ns,
                             "probes": probes,
                         }
                     }
                 )
+                if progress is not None and elapsed_ns >= next_progress_ns:
+                    progress(
+                        {
+                            "schemaVersion": PROGRESS_SCHEMA_VERSION,
+                            "kind": KIND,
+                            "inventoryRevision": plan.inventory_revision,
+                            "observerHostAlias": plan.observer_alias,
+                            "monoOffsetNs": elapsed_ns,
+                            "bytes": bytes_written,
+                            "sha256": prefix_hash.hexdigest(),
+                            "sampleCount": seq,
+                        }
+                    )
+                    next_progress_ns = (
+                        elapsed_ns // PROGRESS_INTERVAL_NS + 1
+                    ) * PROGRESS_INTERVAL_NS
                 # Overslept ticks are not replayed: the next due tick is after "now", so a stall shows as a gap.
                 tick = max(tick + 1, (now - start_ns) // cadence_ns + 1)
             now = clock.monotonic_ns()
@@ -558,10 +602,9 @@ def _validate_sample(sample: Any, aliases: set[str]) -> dict[str, Any]:
     return sample
 
 
-def _read_samples(
-    path: Path,
-) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None, str, bool]:
-    raw = path.read_bytes()
+def _parse_samples(
+    raw: bytes,
+) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None, str, bool, int]:
     text = raw.decode("utf-8")
     lines = text.split("\n")
     truncated = False
@@ -600,13 +643,19 @@ def _read_samples(
             raise ObserverInputError("unknown record in samples file")
     if truncated and end is not None:
         raise ObserverInputError("bytes follow the end record")
-    return header, samples, end, hashlib.sha256(raw).hexdigest(), truncated
+    return header, samples, end, hashlib.sha256(raw).hexdigest(), truncated, len(raw)
+
+
+def _read_samples(
+    path: Path,
+) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None, str, bool, int]:
+    return _parse_samples(path.read_bytes())
 
 
 def summarize(path: Path) -> dict[str, Any]:
     """Revalidate a samples file and recompute the public summary; a receipt only when publishable."""
 
-    header, samples, end, digest, truncated = _read_samples(path)
+    header, samples, end, digest, truncated, _ = _read_samples(path)
     aliases = [t["alias"] for t in header["targets"]]
     max_gap_ns = header["maxGapSeconds"] * _NS
     planned_ns = header["durationSeconds"] * _NS
@@ -737,6 +786,88 @@ def summarize(path: Path) -> dict[str, Any]:
     return summary
 
 
+def progress(path: Path) -> dict[str, Any]:
+    """Return the current exact byte-prefix receipt for a running or completed samples file."""
+
+    header, samples, end, digest, _, byte_count = _read_samples(path)
+    if end is not None:
+        offset = end["monoOffsetNs"]
+    elif samples:
+        offset = samples[-1]["monoOffsetNs"]
+    else:
+        offset = 0
+    return {
+        "schemaVersion": PROGRESS_SCHEMA_VERSION,
+        "kind": KIND,
+        "inventoryRevision": header["inventoryRevision"],
+        "observerHostAlias": header["observerHostAlias"],
+        "monoOffsetNs": offset,
+        "bytes": byte_count,
+        "sha256": digest,
+        "sampleCount": len(samples),
+    }
+
+
+def verify_progress(samples_path: Path, progress_log: Path) -> dict[str, Any]:
+    """Check every progress receipt against the corresponding prefix of the original samples."""
+
+    summary = summarize(samples_path)
+    raw = samples_path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != summary["samplesSha256"]:
+        raise ObserverInputError("samples changed during progress verification")
+    try:
+        lines = progress_log.read_text(encoding="utf-8").splitlines()
+        records = [json.loads(line) for line in lines]
+    except json.JSONDecodeError:
+        raise ObserverInputError("progress log has a malformed record") from None
+    if not records:
+        raise ObserverInputError("progress log is empty")
+    previous_bytes = 0
+    previous_offset = 0
+    previous_count = 0
+    for record in records:
+        if not isinstance(record, dict) or set(record) != _PROGRESS_KEYS:
+            raise ObserverInputError("progress record does not have the exact key set")
+        if (
+            record["schemaVersion"] != PROGRESS_SCHEMA_VERSION
+            or record["kind"] != KIND
+            or record["inventoryRevision"] != summary["inventoryRevision"]
+            or record["observerHostAlias"] != summary["observerHostAlias"]
+        ):
+            raise ObserverInputError("progress record is not bound to the final samples")
+        if not all(
+            _is_int(record[key]) and record[key] >= 0
+            for key in ("monoOffsetNs", "bytes", "sampleCount")
+        ):
+            raise ObserverInputError("progress offsets, bytes and sample count must be nonnegative integers")
+        if not isinstance(record["sha256"], str) or not re.fullmatch(
+            r"[0-9a-f]{64}", record["sha256"]
+        ):
+            raise ObserverInputError("progress prefix hash is malformed")
+        byte_count = record["bytes"]
+        if byte_count <= previous_bytes or byte_count > len(raw):
+            raise ObserverInputError("progress byte offsets must strictly increase within final samples")
+        if record["monoOffsetNs"] <= previous_offset:
+            raise ObserverInputError("progress monotonic offsets must strictly increase")
+        if record["sampleCount"] < previous_count:
+            raise ObserverInputError("progress sample counts must not decrease")
+        prefix = raw[:byte_count]
+        if hashlib.sha256(prefix).hexdigest() != record["sha256"]:
+            raise ObserverInputError("progress hash does not match the original sample prefix")
+        _, prefix_samples, _, _, _, _ = _parse_samples(prefix)
+        if len(prefix_samples) != record["sampleCount"]:
+            raise ObserverInputError("progress sample count does not match the original sample prefix")
+        previous_bytes = byte_count
+        previous_offset = record["monoOffsetNs"]
+        previous_count = record["sampleCount"]
+    return {
+        "verified": True,
+        "progressRecords": len(records),
+        "sampleCount": summary["sampleCount"],
+        "samplesSha256": summary["samplesSha256"],
+    }
+
+
 def exit_code(summary: dict[str, Any]) -> int:
     if not summary["complete"]:
         return 3
@@ -771,6 +902,11 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--max-gap-seconds", type=int, default=DEFAULT_MAX_GAP_SECONDS)
     run.add_argument("--connect-timeout", type=float, default=DEFAULT_CONNECT_TIMEOUT_SECONDS)
     run.add_argument(
+        "--progress-log",
+        type=Path,
+        help="separate JSONL file for 600-second byte-prefix receipts",
+    )
+    run.add_argument(
         "--allow-self-target",
         metavar="ALIAS",
         help="owner-approved exception: permit exactly this one own-host target",
@@ -783,8 +919,22 @@ def main(argv: list[str] | None = None) -> int:
         help="summary path; a non-publishable window is written as "
         "<out stem>.diagnostic.json instead",
     )
+    current = sub.add_parser("progress", help="print the current samples byte-prefix receipt")
+    current.add_argument("--samples", type=Path, required=True)
+    verify = sub.add_parser(
+        "verify-progress", help="verify progress receipts against original sample prefixes"
+    )
+    verify.add_argument("--samples", type=Path, required=True)
+    verify.add_argument("--progress-log", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
+        if args.command == "progress":
+            print(json.dumps(progress(args.samples), sort_keys=True, separators=(",", ":")))
+            return 0
+        if args.command == "verify-progress":
+            result = verify_progress(args.samples, args.progress_log)
+            print(json.dumps(result, sort_keys=True, separators=(",", ":")))
+            return 0
         if args.command == "summarize":
             summary = summarize(args.samples)
             if args.out:
@@ -808,10 +958,26 @@ def main(argv: list[str] | None = None) -> int:
             samples = args.out_dir / f"{args.label}.samples.jsonl"
             summary_path = args.out_dir / f"{args.label}.summary.json"
             diagnostic_path = args.out_dir / f"{args.label}.diagnostic.json"
-            if any(p.exists() for p in (samples, summary_path, diagnostic_path)):
+            outputs = [samples, summary_path, diagnostic_path]
+            if args.progress_log is not None:
+                outputs.append(args.progress_log)
+            if len({path.resolve() for path in outputs}) != len(outputs):
+                raise ObserverInputError("output paths must be distinct")
+            if any(p.exists() for p in outputs):
                 raise ObserverInputError("output paths must not already exist")
             args.out_dir.mkdir(parents=True, exist_ok=True)
-            Observer(plan).run(samples)
+            if args.progress_log is None:
+                Observer(plan).run(samples)
+            else:
+                args.progress_log.parent.mkdir(parents=True, exist_ok=True)
+                with args.progress_log.open("x", encoding="utf-8", newline="\n") as handle:
+
+                    def emit(record: dict[str, Any]) -> None:
+                        handle.write(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n")
+                        handle.flush()
+                        os.fsync(handle.fileno())
+
+                    Observer(plan).run(samples, progress=emit)
             summary = summarize(samples)
             _publish(summary, summary_path, diagnostic_path)
     except (ObserverInputError, OSError, json.JSONDecodeError, KeyError, TypeError) as error:
