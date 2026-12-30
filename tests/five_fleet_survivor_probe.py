@@ -1,5 +1,6 @@
 """Exercise the measured first-release exception on a disposable five-member fleet."""
 from datetime import timezone
+import json
 from uuid import uuid4
 from pathlib import Path
 
@@ -100,12 +101,21 @@ def run(request, cycle, commits):
             survivor.verify_preserved()
             record(slot+"-finalized-signed-floor")
         other = Scenario(request,"node1",cycle.bundle,cycle.output)
+        # A paused issuer owns the operation/node flock. Query the same
+        # packaged read-only CP endpoint directly instead of issuing twice.
+        pkg = Path(request["workspace"])/"operator"/"normal"
+        layout = json.loads((hosts.vault/"node5"/"layout.json").read_bytes())
+        scope = {field:layout[field] for field in ("tenant","epoch","generation","node")}
+        scope.update(operation=hosts.operation,batch=cmd[cmd.index("--batch-digest")+1])
+        frames = b"".join(json.dumps(frame).encode()+b"\n" for frame in (scope,"measure","close"))
+        measure = ["exec","-i","-e",f"PYTHONPATH={pkg}/tools:{pkg}/deploy/lan",hosts.control,
+                   "python",cmd[3],"serve","--state",cycle.state,"--batch",cycle.bundle,"--commits",commits]
+        assert json.loads(docker(*measure,input=frames))["isolation"]["receiptId"]==receipt
         with paused(hosts,[*cmd,"--isolated-receipt",receipt],"age") as (child,pid):
             wrong_receipt = quarantine(other,request["epoch"],revoked=False)
             assert wrong_receipt!=receipt
-            docker(*cmd,"--isolated-receipt",wrong_receipt,reject=True)
-            docker(*cmd,"--isolated-receipt",receipt,reject=True)
-            record("other-device-quarantine-receipt-refused")
+            docker(*measure,input=frames,reject=True)
+            record("quarantined-survivor-refused-at-measurement")
             from inv.node_channels import revoke_channel
             from inv.tooling import NodePrincipal
             peer = Scenario(request,"node1",cycle.bundle,cycle.output)
@@ -115,5 +125,7 @@ def run(request, cycle, commits):
                 version = peer.channel_version()
                 assert revoke_channel(conn, NodePrincipal(peer.tenant,peer.identity),expected_version=version)==version+1
             resume_rejected(hosts,child,pid)
+        docker(*cmd,"--isolated-receipt",wrong_receipt,reject=True)
+        record("other-device-quarantine-receipt-refused")
         docker(*cmd,"--isolated-receipt",receipt,reject=True)
         record("second-disabled-channel-and-race-refused")
