@@ -305,14 +305,16 @@ def test_02_07_unresolved_subjects_keep_fully_traceable_false_and_say_why():
         ],
         datasets=[DatasetRow("dsv_1")],
     )
-    assert trace["missing"] == []
+    # The version has no originating run. Recorded references still contribute
+    # to the scoped counts, while approval requires confirmed execution lineage.
+    assert trace["missing"] == ["approval"]
     assert trace["unresolved"] == [
         {"kind": "approval", "count": 1},
         {"kind": "code_commit", "count": 1},
         {"kind": "eval_run", "count": 1},
     ]
     assert trace["fullyTraceable"] is False
-    # The reason is legible: a permission boundary, not a recording gap.
+    # The scope limitation is reported independently of missing evidence.
     assert trace["traceabilityLimitedByScope"] is True
 
 
