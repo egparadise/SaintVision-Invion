@@ -1,6 +1,6 @@
 BEGIN;
 CREATE OR REPLACE FUNCTION sv_transition.preserve_unlinked() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE
     item jsonb;
     scope_tenant uuid;
@@ -45,7 +45,7 @@ END $$;
 CREATE OR REPLACE TRIGGER preserve_unlinked_nodes_truncate BEFORE TRUNCATE ON inv.nodes
 FOR EACH STATEMENT EXECUTE FUNCTION sv_transition.preserve_unlinked();
 
-CREATE OR REPLACE FUNCTION sv_transition.immutable_preservation_audit() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+CREATE OR REPLACE FUNCTION sv_transition.immutable_preservation_audit() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog,pg_temp AS $$
 BEGIN
     RAISE EXCEPTION 'preservation approval is immutable';
 END $$;

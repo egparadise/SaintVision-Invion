@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 from decimal import Decimal
@@ -45,6 +46,7 @@ def problem(error, trace_id=None):
         status_code=error.status,
         headers={
             "Cache-Control": "no-store",
+            **({"Retry-After": str(error.retry_after)} if hasattr(error, "retry_after") else {}),
             **({"WWW-Authenticate": "Bearer"} if error.status == 401 else {}),
         },
         media_type="application/problem+json",
@@ -89,6 +91,7 @@ class Boundary:
     def __init__(self, app, origins):
         self.app, self.origins = app, frozenset(origins)
         self.slots = BoundedSemaphore(64)
+        self.part_slots = BoundedSemaphore(2)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -160,6 +163,23 @@ class Boundary:
                 and b"access_token" in scope.get("query_string", b"").lower()
             ):
                 raise DomainError("AUTH-0050", "Use the Authorization header", 401)
+            if scope["method"] == "PUT" and re.fullmatch(
+                r"/v1/projects/prj_[0-9A-HJKMNP-TV-Z]{26}/storage/uploads/[a-f0-9-]{36}/parts/[0-9]{1,4}",
+                scope["path"],
+            ):
+                if (headers.get(b"content-type") != b"application/octet-stream"
+                        or b"content-encoding" in headers or b"transfer-encoding" in headers):
+                    raise DomainError("VAL-0003", "Raw file part required", 415)
+                length_header = headers.get(b"content-length", b"")
+                if not re.fullmatch(rb"[1-9][0-9]{0,7}", length_header) or int(length_header)>16777216:
+                    raise DomainError("VAL-0003", "Invalid part length", 413)
+                scope["state"]["file_part_length"] = int(length_header)
+                if not self.part_slots.acquire(blocking=False):
+                    raise DomainError("RES-0007", "Upload capacity reached", 429, True)
+                try:
+                    return await self.app(scope, receive, safe_send)
+                finally:
+                    self.part_slots.release()
             chunks, length = [], 0
 
             async def read_body():
@@ -245,6 +265,8 @@ def create_app(
     model_retry=None,
     unresolved_settings=None,
     object_stores=None,
+    upload_provider=None,
+    monitor_uploads=False,
     build_admission_entry=None,
     build_preparations=None,
     storage_sample_collector=None,
@@ -584,6 +606,11 @@ def create_app(
     # Both URL forms use the canonical kernel, never public.runs CRUD state.
     from .result_view import ResultView
 
+    if control is not None:
+        from .user_upload_api import register
+        from .user_uploads import Uploads
+
+        register(api, Uploads(control, upload_provider, object_stores, monitored=monitor_uploads), authenticated, key)
     result_view = ResultView(database, object_stores)
 
     from .storage_view import StorageObservationView
@@ -1271,6 +1298,16 @@ def create_app(
             key(request),
         )
 
+    @api.get("/v1/projects/{project}/start-readiness")
+    def first_workspace_readiness(
+        project: str, workspaceId: str, identity=Depends(authenticated)
+    ):
+        return first_workspace_service().readiness(identity.principal, project, workspaceId)
+
+    @api.get("/v1/projects/{project}/runs/{run_id}/start")
+    def first_workspace_input(project: str, run_id: str, identity=Depends(authenticated)):
+        return first_workspace_service().get(identity.principal, project, run_id)
+
     @api.get("/v1/projects/{project}/runs/{run_id}/starts/{start_id}")
     def first_workspace_status(
         project: str, run_id: str, start_id: str, identity=Depends(authenticated)
@@ -1361,6 +1398,7 @@ def create_configured_app():
                 "buildCapsuleProviderId",
                 "buildPlanAuthority",
                 "storageSample",
+                "userUploads",
             }
         ):
             raise ValueError()
@@ -1425,6 +1463,19 @@ def create_configured_app():
             if not unresolved_object_store(object_store_configuration):
                 remote_object_store = configured_object_store(object_store_configuration)
         object_stores = _configured_object_stores(workspace, remote_object_store)
+        enabled = settings.get("userUploads", False)
+        if type(enabled) is not bool:
+            raise ValueError()
+        if enabled:
+            from .user_upload_maintenance import check_deployment
+
+            try:
+                check_deployment(database, identity.tenant_id, remote_object_store)
+            except Exception:
+                # The authenticated limits and begin routes recheck on demand.
+                import logging
+
+                logging.getLogger(__name__).warning("New file uploads unavailable at startup")
         from .build_product_runtime import TrustedBuildAdmissionEntry
 
         build_preparations = None
@@ -1476,6 +1527,8 @@ def create_configured_app():
             unresolved_settings=unresolved_settings,
             object_stores=object_stores,
             build_admission_entry=TrustedBuildAdmissionEntry(database),
+            upload_provider=remote_object_store if enabled else None,
+            monitor_uploads=enabled,
             build_preparations=build_preparations,
             storage_sample_collector=storage_sample_collector,
             denial_engine=denial_engine,

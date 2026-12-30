@@ -88,8 +88,17 @@ def verify_votes(grant, raw, votes, trust):
     return seen
 
 
+IDLE_DOMAIN = b"saintvision/overlap/idle-stop/v1\0"
+
+
+class OverlapGrantExpired(ValueError):
+    """Stable refusal category. Never propagate grant contents."""
+
+
 def check_time(grant, leaf_end, now):
     issued, end = utc(grant["issuedAt"]), utc(grant["expiresAt"])
+    if now >= end:
+        raise OverlapGrantExpired("recovery authorization expired or outside leaf safety margin")
     require(issued <= now < end <= issued + MAX_AGE and end <= leaf_end - timedelta(seconds=630),
             "recovery authorization expired or outside leaf safety margin")
     require(now + timedelta(seconds=630) < leaf_end <= now + timedelta(days=7, seconds=-30),

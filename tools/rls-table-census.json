@@ -3,15 +3,15 @@
   "note": "The tenant/inv tables the pinned collector observed in the live catalogue of a migrated database, recorded so the AC-11 evaluator can bind a report to a reviewed population instead of to the population the report itself chose (#322 r2 F-R7). A migration that adds or removes a table in these schemas makes this file stale: regenerate it with tools/collect_rls_evidence.py --disposable and tools/write_rls_table_census.py, and repin RLS_CENSUS_BLOB in tools/aggregate_ac11_evidence.py in the same reviewed change. tests/test_rls_table_census_ratchet.py fails when a migration creates a table this file does not list, so the next one is caught in its own PR (card 234).",
   "measuredFrom": {
     "runId": "local",
-    "sourceHeadSha": "4c9e9620",
-    "migrationHead": "0083_model_deployment_approval"
+    "sourceHeadSha": "fb2b41927bb9326167e6151f45338849d6658b6f",
+    "migrationHead": "0082_project_kernel_link"
   },
   "schemas": [
     "inv",
     "public"
   ],
-  "count": 170,
-  "sha256": "e6ac0c0bd2c7efa46933cb9b3a57883e2b01d7765059df448f69b67132053b1a",
+  "count": 168,
+  "sha256": "544abb4917df13f20f82b25b96e3e684fbf05f43f3f8600d4861a071fa247f23",
   "tables": [
     "inv.account_provisioning_events",
     "inv.approval_audit",
@@ -39,7 +39,6 @@
     "inv.control_epoch",
     "inv.credential_grants",
     "inv.credential_versions",
-    "inv.deployment_uses",
     "inv.evidence",
     "inv.execution_attempts",
     "inv.execution_deliveries",
@@ -90,6 +89,7 @@
     "inv.shard_recovery_requests",
     "inv.storage_budgets",
     "inv.storage_objects",
+    "inv.storage_part_intents",
     "inv.storage_parts",
     "inv.storage_sample_consumptions",
     "inv.storage_sample_requests",
@@ -122,8 +122,6 @@
     "public.data_replicas",
     "public.dataset_versions",
     "public.datasets",
-    "public.deployment_approvals",
-    "public.deployment_votes",
     "public.deployments",
     "public.discovery_credential_events",
     "public.discovery_credential_issue_budgets",

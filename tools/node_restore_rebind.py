@@ -14,6 +14,7 @@ import check_transition_definer_profile as profile_audit
 from install_transition_guards import (
     OVERLAP_OPERATOR,
     OVERLAP_OWNERS,
+    OVERLAP_ROUTINES,
     grant_kill_reader,
     grant_rights,
     require,
@@ -30,7 +31,7 @@ KILL = "sv_transition.approved_kill(uuid, uuid)"
 KILL_OWNER = {KILL: "sv_kill_proof_"}
 OVERLAP_FUNCTION_OWNERS = {
     "sv_transition." + signature.replace(",", ", "): f"sv_overlap_{name}_"
-    for name, signature, _ in OVERLAP_OWNERS
+    for signature, name in OVERLAP_ROUTINES
 }
 # Relations that existed when the transition guards were installed. A missing reader grant on
 # one of them was removed, not forgotten, and is never filled.
@@ -104,6 +105,8 @@ def revoke(conn, role, row):
                 ("pg_catalog", "pg_control_checkpoint", ""),
                 ("sv_transition", "overlap_now", ""),
                 ("sv_transition", "overlap_lock_fleet", "uuid, uuid"),
+                ("sv_transition", "overlap_require_idle", "uuid, uuid, text"),
+                ("sv_transition", "approved_kill", "uuid, uuid"),
             },
             "unrecognized restore routine",
         )
@@ -459,6 +462,11 @@ def _rebind(conn, operator, *, confirmed=None, preview=False, created=None, kept
             == [(operator,)],
             "restored operator differs",
         )
+        # The same minimum as the installer, also for an installation without the overlap block.
+        require(
+            conn.execute("SELECT to_regclass('inv.execution_sessions') IS NOT NULL").fetchone()[0],
+            "restored application schema is older than 0075; this release cannot rebind it",
+        )
         profile = profile_audit.load_profile()
         require(profile["status"] == "pinned", "restore profile must be pinned")
         with conn.cursor(row_factory=dict_row) as cur:
@@ -604,6 +612,13 @@ def _rebind(conn, operator, *, confirmed=None, preview=False, created=None, kept
                     sql.Identifier(conn.info.dbname)
                 )
             )
+        # PostgreSQL gives PUBLIC this right on every new database and pg_dump does not carry the
+        # source's revocation. Anybody else's right stays and fails the audit below.
+        conn.execute(
+            sql.SQL("REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC").format(
+                sql.Identifier(conn.info.dbname)
+            )
+        )
         validate_roles(conn, after)
         assert_access(conn, after)
         findings = profile_audit.audit_declared(conn, "transition", operator=operator)

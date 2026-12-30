@@ -8,6 +8,7 @@ from uuid import uuid4
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from business_start_support import execution
 from inv.app import create_app
 from inv.db import Database
 from inv.errors import DomainError
@@ -268,3 +269,22 @@ def test_concurrent_retry_is_single_child_and_tenant_private(runtime):
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         with a.e.db.transaction(a.e.tenant) as c:
             c.execute("DELETE FROM inv.model_retry_lineage")
+
+
+def test_a_refusal_for_missing_ceilings_names_the_command_that_clears_it(runtime):
+    a = runtime
+    fail_unstarted(a)
+    with psycopg.connect(a.e.owner) as c:
+        limits = c.execute(
+            "SELECT cpu_millis,memory_bytes FROM inv.project_resource_limits WHERE project_id=%s", (a.e.project,)
+        ).fetchone()
+        # A project made through the product starts without this row.
+        c.execute("ALTER TABLE inv.project_resource_limits DISABLE TRIGGER project_limits_guard")
+        c.execute("DELETE FROM inv.project_resource_limits WHERE project_id=%s", (a.e.project,))
+        c.execute("ALTER TABLE inv.project_resource_limits ENABLE TRIGGER project_limits_guard")
+    with pytest.raises(DomainError) as refusal:
+        retry(a)
+    assert (refusal.value.code, refusal.value.status) == ("RES-0008", 403)
+    assert "provision_project_execution" in refusal.value.detail
+    execution(a, project=a.e.project, cpu=limits[0], memory=limits[1])
+    assert retry(a)["run"]["state"] == "planned"

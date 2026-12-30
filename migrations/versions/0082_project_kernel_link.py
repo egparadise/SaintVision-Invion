@@ -2,7 +2,7 @@
 from alembic import op
 
 revision = "0082_project_kernel_link"
-down_revision = "0078_renewal_stop_proof"  # Integration parent: 0081_storage_part_intents
+down_revision = "0081_storage_part_intents"
 branch_labels = None
 depends_on = None
 
@@ -33,7 +33,12 @@ def upgrade():
            '{OWNER}'::pg_catalog.regrole IN (roleid,member))
          OR EXISTS (SELECT FROM pg_catalog.pg_shdepend
              WHERE refclassid='pg_catalog.pg_authid'::pg_catalog.regclass
-               AND refobjid='{OWNER}'::pg_catalog.regrole)
+               AND refobjid='{OWNER}'::pg_catalog.regrole
+               -- The role is shared by the cluster: another database may already use it for its own copy of
+               -- this function. Here it must own and use nothing.
+               AND (dbid IN (0,(SELECT oid FROM pg_catalog.pg_database
+                                 WHERE datname=pg_catalog.current_database()))
+                    OR deptype='o' AND classid<>'pg_catalog.pg_proc'::pg_catalog.regclass))
          OR EXISTS (SELECT FROM pg_catalog.pg_db_role_setting
              WHERE setrole='{OWNER}'::pg_catalog.regrole) THEN
         RAISE EXCEPTION 'unsafe project link owner';

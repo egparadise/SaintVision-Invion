@@ -205,6 +205,8 @@ def load_profile(path: Path = PROFILE_PATH) -> dict:
             raise ValueError("Transition definer profile owner is unknown")
         if not isinstance(spec.get("acl"), list) or not isinstance(spec.get("config"), list):
             raise ValueError("Transition definer profile entry is malformed")
+        if spec["config"] != [full_audit.FIXED_SEARCH_PATH]:
+            raise ValueError("Transition definer profile search_path is not fixed")
         named = {name for entry in spec["acl"] for name in (entry["grantee"], entry["grantor"])
                  if name.startswith("@role:")}
         if named - {"@role:" + key for key in (*access, *owners)}:
@@ -354,7 +356,7 @@ def evaluate(full: list[dict], seen: dict, profile: dict, operator: str | None =
         if not installed:
             problems.append("transition_installation_untrusted" if present
                             else "transition_function_without_installation")
-        elif problems == [UNRECOGNIZED] and signature in expected:
+        elif signature in expected and [p for p in problems if p != full_audit.PATH_PROBLEM] == [UNRECOGNIZED]:
             row = rows.get(signature)
             if row is None:
                 problems.append("transition_observation_changed")
@@ -370,7 +372,8 @@ def evaluate(full: list[dict], seen: dict, profile: dict, operator: str | None =
                     found.append("transition_observation_changed")
                 if not found and profile["status"] != "pinned":
                     found.append("transition_profile_not_pinned")
-                problems = found
+                # The profile cannot excuse the search_path rule of the full audit.
+                problems = found + [p for p in problems if p == full_audit.PATH_PROBLEM]
         findings.append({**finding, "problems": problems,
                          "policyKind": expected.get(signature, {}).get("kind") if not problems
                          else finding.get("policyKind")})
@@ -515,6 +518,7 @@ def main() -> int:
             raise ValueError("Missing audit connection")
         findings = (audit_declared(args.dsn, args.expect, args.operator_role) if args.expect
                     else audit(args.dsn, operator=args.operator_role))
+        holders = full_audit.temporary_right_holders(args.dsn)
     except Exception:
         # Same redaction rule as the full audit: never print driver text or a partial pass.
         value = {"status": "unavailable", "error": "catalog_observation_failed", "unsafe": None}
@@ -523,13 +527,16 @@ def main() -> int:
     unsafe = sum(bool(f["problems"]) for f in findings)
     status = "requires_review" if unsafe else "matches_reviewed_policy"
     if args.json:
-        print(json.dumps({"status": status, "functions": findings, "unsafe": unsafe}, indent=2))
+        print(json.dumps({"status": status, "functions": findings, "unsafe": unsafe,
+                          "temporaryRightByNature": holders}, indent=2))
     else:
         print(status)
         for finding in findings:
             print(f"  {finding['function']}: {', '.join(finding['problems']) or 'matches policy'}")
             for name in finding.get("missing", ()):
                 print(f"    missing: {name}")
+        for holder in holders:
+            print(f"  temporary right by nature: {holder['role']} ({holder['reason']})")
     return 1 if unsafe else 0
 
 

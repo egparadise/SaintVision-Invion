@@ -3,12 +3,12 @@
 ALTER TABLE inv.containment_approvals ADD COLUMN r3_device_close jsonb;
 
 CREATE FUNCTION sv_transition.resume_device_lock(t uuid, n text) RETURNS void
-LANGUAGE sql VOLATILE SET search_path=pg_catalog AS $$
+LANGUAGE sql VOLATILE SET search_path=pg_catalog,pg_temp AS $$
     SELECT pg_advisory_xact_lock(hashtextextended('r3-device-close/' || t::text || '/' || n, 0))
 $$;
 
 CREATE FUNCTION sv_transition.lock_close_publication() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE t uuid;
 BEGIN
     IF TG_TABLE_NAME='node_channels' THEN
@@ -31,7 +31,7 @@ CREATE TRIGGER immutable_signed_close BEFORE UPDATE OR DELETE OR TRUNCATE ON sv_
 FOR EACH STATEMENT EXECUTE FUNCTION sv_transition.keep_cancelled_attempt();
 
 CREATE FUNCTION sv_transition.current_resume_close(t uuid,n text,e uuid) RETURNS jsonb
-LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog AS $$
+LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE proof jsonb;
 BEGIN
     PERFORM sv_transition.resume_device_lock(t,n);
@@ -55,7 +55,7 @@ END
 $$;
 
 CREATE FUNCTION sv_transition.bind_resume_request() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE current_close jsonb;
 BEGIN
     IF TG_OP='DELETE' THEN
@@ -94,7 +94,7 @@ CREATE TRIGGER bind_resume_request BEFORE INSERT OR UPDATE OR DELETE ON inv.cont
 FOR EACH ROW EXECUTE FUNCTION sv_transition.bind_resume_request();
 
 CREATE FUNCTION sv_transition.verify_resume_vote() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE approval inv.containment_approvals%ROWTYPE;
 BEGIN
     SELECT * INTO STRICT approval FROM inv.containment_approvals

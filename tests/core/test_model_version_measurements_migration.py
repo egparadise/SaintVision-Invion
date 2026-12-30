@@ -256,7 +256,10 @@ def test_the_reader_is_tenant_bound_pinned_and_executable_by_the_application_onl
 def test_the_definer_policy_pins_exactly_this_revisions_reader():
     policy = json.loads((ROOT / "tools/definer-policy.json").read_text(encoding="utf-8"))
     entry = policy["functions"]["public.model_version_measurement(text)"]
-    assert entry["definitionSHA256"] == M.reader_definition_sha256() == hashlib.sha256(M.reader_definition().encode()).hexdigest()
+    # 0079 changes only the reader's search_path line; everything else is still 0054's.
+    head = M.reader_definition().replace("SET search_path TO 'pg_catalog'\n", "SET search_path TO 'pg_catalog', 'pg_temp'\n")
+    assert head != M.reader_definition()
+    assert entry["definitionSHA256"] == hashlib.sha256(head.encode()).hexdigest()
     assert entry["executeRoles"] == ["inv_app"] and entry["kind"] == "tenant-bound"
     # The policy revision follows the graph head; 0058 preserves the older reader.
     assert policy["revision"] == "0082_project_kernel_link"

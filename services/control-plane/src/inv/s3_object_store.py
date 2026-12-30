@@ -13,7 +13,7 @@ from .s3_client import S3Client
 _SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _PROVIDER_ID = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-_NAMESPACES = frozenset({"objects", "run-outputs", "workspace-outputs", "checkpoints"})
+_NAMESPACES = frozenset({"objects", "run-outputs", "workspace-outputs", "checkpoints", "part-attempts", "user-parts"})
 _RESERVED_PROVIDER_IDS = frozenset({"local-bounded-v1"})
 
 
@@ -115,11 +115,12 @@ class S3Objects:
             raise DomainError("STORE-0003", "Object exceeds bounded size", 422)
         return response
 
-    def put(self, locator, body, expected_sha256):
+    def put(self, locator, body, expected_sha256, *, owner=None):
         key = self._key(locator)
         self._expected(body, expected_sha256)
         try:
-            response = self.client.put(key, body, expected_sha256)
+            response = (self.client.put(key, body, expected_sha256) if owner is None
+                        else self.client.put(key, body, expected_sha256, owner=owner))
             published = response.status in {200, 201, 204}
             ambiguous = response.status in {409, 412} or response.status >= 500
         except Exception:
@@ -139,6 +140,7 @@ class S3Objects:
             actual == expected_sha256
             and len(observed.body) == len(body)
             and metadata == expected_sha256
+            and (owner is None or observed.headers.get("x-amz-meta-part-owner") == str(owner))
         ):
             return
         if not published:

@@ -246,7 +246,9 @@ class LeaseStore:
                 )
                 if used + needed > limits[field]:
                     raise DomainError(
-                        "RES-0001", "Project resource ceiling exhausted", retryable=True
+                        "RES-0001",
+                        "Project resource ceiling exhausted; an operator can raise it with provision_project_execution",
+                        retryable=True
                     )
         from .node_renewal import require_open
 

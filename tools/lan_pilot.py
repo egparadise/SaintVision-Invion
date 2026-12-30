@@ -1526,6 +1526,22 @@ def _rotation_material(path):
     return manifest_raw, manifest, files
 
 
+def _provision_row(conn, state, node):
+    # Same lock order as provision_channel, also on replay before its CAS.
+    epoch = conn.execute(
+        "SELECT epoch FROM inv.control_epoch WHERE singleton FOR SHARE"
+    ).fetchone()
+    if not epoch or str(epoch[0]) != str(state["epoch"]):
+        raise ValueError("Operator epoch differs")
+    target = conn.execute(
+        "SELECT recovery_epoch FROM inv.nodes WHERE tenant_id=%s AND node_id=%s FOR UPDATE",
+        (state["tenantId"], node["nodeId"]),
+    ).fetchone()
+    if not target or str(target[0]) != str(state["epoch"]):
+        raise ValueError("Node epoch differs")
+    return _channel_row(conn, state, node, lock=True)
+
+
 def _channel_row(conn, state, node, *, lock=False):
     suffix = " FOR UPDATE" if lock else ""
     row = conn.execute(
@@ -3137,7 +3153,7 @@ def stage_leaf_rotation_batch(args):
             raise ValueError("A switched leaf rotation batch cannot stage another Node")
         with psycopg.connect(state["adminDSN"]) as conn:
             conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (state["tenantId"],))
-            row = _channel_row(conn, state, node, lock=True)
+            row = _provision_row(conn, state, node)
             version, certificate_sha256, _not_after, enabled, endpoint = row
             if (version, certificate_sha256, enabled) == (
                 manifest["currentChannelVersion"],
@@ -3331,7 +3347,7 @@ def commit_leaf_rotation(args):
     with exclusive_file(path / "leaf-rotation.lock"):
         with psycopg.connect(state["adminDSN"]) as conn:
             conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (state["tenantId"],))
-            row = _channel_row(conn, state, node, lock=True)
+            row = _provision_row(conn, state, node)
             version, certificate_sha256, _not_after, enabled, endpoint = row
             if (version, certificate_sha256, enabled) == (
                 manifest["currentChannelVersion"],

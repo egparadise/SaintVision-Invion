@@ -17,7 +17,7 @@ from common import Hold, SCHEMA
 
 pytestmark=pytest.mark.postgres
 
-FOREIGN_REVISIONS=("0068_first_workspace_intent","0067_audit_reader_revoke","0073_failure_evidence_x","0074_device_withdrawal","0075_long_running_executions","0075_long_running_executions_x","0076_node_renewal_fence","0076_node_renewal_fence_x","0077_operator_quarantine","0077_operator_quarantine_x","0078_renewal_stop_proof_x","0078_renewal_stop_proof","0082_project_kernel_link_x")
+FOREIGN_REVISIONS=("0068_first_workspace_intent","0067_audit_reader_revoke","0073_failure_evidence_x","0074_device_withdrawal","0075_long_running_executions","0075_long_running_executions_x","0076_node_renewal_fence","0076_node_renewal_fence_x","0077_operator_quarantine","0077_operator_quarantine_x","0078_renewal_stop_proof","0078_renewal_stop_proof_x","0079_fixed_function_search_path","0079_fixed_function_search_pathx","0080_business_start_records","0080_business_start_recordsx","0081_storage_part_intents","0081_storage_part_intentsx","0082_project_kernel_linkx")
 
 
 @pytest.fixture

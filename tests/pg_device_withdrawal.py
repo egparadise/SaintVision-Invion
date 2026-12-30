@@ -209,7 +209,10 @@ def test_committed_chain_and_unknown_work():
         assert db.execute("SELECT count(*) FROM sv_transition.membership_withdrawals").fetchone()==(0,)
         if os.environ.get("OVERLAP_ISOLATION_ONLY") == "1":
             from pg_overlap_isolation import check_isolated_replacement
-            check_isolated_replacement(db, dsn, doc, raw, signatures, args, versions, sign)
+            row = check_isolated_replacement(db, dsn, doc, raw, signatures, args, versions, sign)
+            db.commit()
+            from pg_withdrawal_survivors import verify_survivors
+            verify_survivors(db, dsn, operator_dsn, runtime_dsn, tenant, epoch, origin, versions, row)
             return
         row=tool.apply(db,raw,signatures,**args)
         db.commit()

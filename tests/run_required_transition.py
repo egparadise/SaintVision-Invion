@@ -23,7 +23,10 @@ def main(tests):
         if admission_log.exists():
             import re
             for line in admission_log.read_text(encoding="ascii").splitlines():
-                if not WAL_LINE.fullmatch(line) and not re.fullmatch(r"first-record attempt=[123] outcome=(RECORDED|REFUSED_(baseline|seal|insert)_[A-Za-z_]+) seconds=[0-9]+\.[0-9]{2}", line):
+                if (not WAL_LINE.fullmatch(line)
+                        and not re.fullmatch(r"restore seal attempt=[123] accepted discarded=[012]", line)
+                        and not re.fullmatch(r"restore seal attempt=[123] refused=INTERVENING_WAL seconds=[0-9]+\.[0-9]{2}", line)
+                        and not re.fullmatch(r"first-record attempt=[123] outcome=(RECORDED|REFUSED_(baseline|seal|insert)_[A-Za-z_]+) seconds=[0-9]+\.[0-9]{2}", line)):
                     raise ValueError("unexpected admission diagnostic")
                 print(line, flush=True)
         if not report.is_file():

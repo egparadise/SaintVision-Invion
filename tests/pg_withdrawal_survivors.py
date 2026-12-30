@@ -195,6 +195,14 @@ def verify_clear(db, dsn, runtime_dsn, tenant, epoch, origin, withdrawal, expect
         record(dict(backup,gateVersion=version+1))
     release = record(backup)
     db.commit()
+    if os.environ.get("OVERLAP_ISOLATION_ONLY") == "1":
+        from pg_overlap_isolation import check_approved_clear
+        def try_clear():
+            Containment(runtime).change(owner, "clear", dict(args, approvalId=approval), str(uuid4()))
+        check_approved_clear(dsn, tenant, epoch, expected[0], withdrawal["receiptSha256"], try_clear)
+        assert db.execute("SELECT used_by FROM sv_transition.withdrawal_releases WHERE digest=%s",
+                          (release,)).fetchone() == (None,)
+        db.commit()
     Containment(runtime).change(owner, "clear", dict(args, approvalId=approval), str(uuid4()))
     assert db.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s",(tenant,)).fetchone() == (False,)
     assert db.execute("SELECT used_by::text FROM sv_transition.withdrawal_releases WHERE digest=%s",

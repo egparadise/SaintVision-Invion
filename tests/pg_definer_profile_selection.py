@@ -186,6 +186,9 @@ def test_4_restored_copy_keeps_the_source_database_named_roles(cluster):
         "sv_transition.overlap_now()": ["transition_owner_differs", "execute_grants_differ_from_policy"],
         "sv_transition.overlap_lock_fleet(uuid, uuid)": ["transition_owner_differs", "execute_grants_differ_from_policy"],
         "sv_transition.overlap_attempt_fence()": ["transition_owner_differs", "execute_grants_differ_from_policy"],
+        "sv_transition.overlap_require_idle(uuid, uuid, text)":
+            ["transition_owner_differs", "execute_grants_differ_from_policy"],
+        "<temporary right PUBLIC>": ["temporary_right_granted_to_public"],
         "<transition function owner overlapClock>": ["transition_owner_role_missing"],
         "<transition function owner overlapFence>": ["transition_owner_role_missing"],
         "<transition function owner overlapFleet>": ["transition_owner_role_missing"],
@@ -200,6 +203,7 @@ def test_4_restored_copy_keeps_the_source_database_named_roles(cluster):
         "sv_transition.approved_kill(uuid, uuid)", "<transition function owner killProof>",
         "sv_transition.overlap_now()", "sv_transition.overlap_lock_fleet(uuid, uuid)",
         "sv_transition.overlap_attempt_fence()", "<transition function owner overlapClock>",
+        "sv_transition.overlap_require_idle(uuid, uuid, text)", "<temporary right PUBLIC>",
         "<transition function owner overlapFence>", "<transition function owner overlapFleet>",
         "<transition access role overlapOperator>", "<transition backup reader>"}
     assert detail(restored, "base")["<definer profile base>"] == [MISMATCH]

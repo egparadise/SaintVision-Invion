@@ -982,6 +982,8 @@ def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_
     with _conn(args.admin) as conn:
         statement = "CREATE DATABASE {} CONNECTION LIMIT 0" if declared == "transition" else "CREATE DATABASE {}"
         conn.execute(sql.SQL(statement).format(sql.Identifier(target_db)))
+        # As migration 0079 did on the source: pg_dump does not carry this revocation.
+        conn.execute(sql.SQL("REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC").format(sql.Identifier(target_db)))
         if declared == "transition":
             target_oid = conn.execute(
                 "SELECT oid FROM pg_catalog.pg_database WHERE datname=%s", (target_db,)

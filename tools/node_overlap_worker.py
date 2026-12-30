@@ -22,8 +22,11 @@ class PublicationFence:
         self.head = self.home/(self.grant["proposalSha256"]+".head")
         self.clock = self.home/"last-clock.json"
         self.active = self.home/"active.json"
-        self.worker._owned_directory(self.home)
-        self.time()
+        if datetime.now(timezone.utc) >= utc(self.grant["expiresAt"]):
+            # Persist an observed expiry even when ordinary host verification
+            # would reject before the live preflight.
+            self.worker._owned_directory(self.home)
+            self.time()
         manifest = worker._regular(args.bundle/"rotation.json")
         journal = phase.strict(worker._history_bytes(self.root/"leaf-rotation.json"))
         nonce = secrets.token_hex(32)
@@ -33,6 +36,43 @@ class PublicationFence:
                                  commit_raw=worker._regular(args.commit_receipt), journal=journal, floor=floor,
                                  node_certificate=worker._regular(args.bundle/"node-cert.pem"),
                                  control_certificate=worker._regular(args.bundle/"control-cert.pem"))
+
+        self.needs_restart = floor["peerPolicyVersion"] == phase.strict(manifest)["overlapPeerPolicyVersion"]
+        if self.needs_restart:
+            import node_fixed_runtime as runtime
+            runtime.require_idle_adoption(self.root)
+        self.worker._owned_directory(self.home)
+        self.time()
+        if not args.fence_only:
+            from cryptography import x509
+            from node_overlap_authorization import IDLE_DOMAIN, uuid_text
+            from node_overlap_recovery import canonical
+            from node_transition_approval import HEX
+            require(args.idle_proof is not None, "live CP idle confirmation required")
+            proof = phase.strict(worker._regular(secure(args.idle_proof)))
+            body = proof["body"]
+            cert = x509.load_pem_x509_certificate(worker._regular(args.bundle/"control-cert.pem"))
+            cert.public_key().verify(bytes.fromhex(proof["signature"]),IDLE_DOMAIN+canonical(body))
+            require(set(body)=={"grant","gateVersion","approval","nonce","issuedAt"} and
+                    body["grant"]==digest(self.raw) and HEX.fullmatch(body["nonce"]) and
+                    type(body["gateVersion"]) is int and body["gateVersion"]>0 and uuid_text(body["approval"]),
+                    "invalid CP idle confirmation")
+            self.issued = utc(body["issuedAt"])
+            self.check_idle()
+            used = self.folder/("idle-"+body["nonce"]+".use")
+            require(self.folder.is_dir() and not used.exists(), "idle confirmation already used or not fenced")
+            worker._immutable(used,canonical(body),publish=True)
+
+    def check_idle(self):
+        require(timedelta(seconds=-2) <= self.time()-self.issued < timedelta(seconds=20),
+                "stale CP idle confirmation")
+
+    def restart(self, root, *, check):
+        import node_fixed_runtime as runtime
+        require(self.needs_restart and root==self.root,"unapproved recovery restart")
+        runtime.require_idle_adoption(root)
+        self.check_idle()
+        runtime.restart(root,check=check)
 
     def time(self):
         wall = datetime.now(timezone.utc)

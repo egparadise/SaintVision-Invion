@@ -2,7 +2,7 @@ name: Renewal stop proof PG16
 # Fast real PostgreSQL feedback for this branch only.  Core and Backend remain the gate.
 on:
   push:
-    branches: [agent/codex/renewal-stop-0078]
+    branches: [agent/codex/renewal-stop-0078, agent/codex/overlap-idle-0078, agent/codex/renewal-0078-transition]
 permissions:
   contents: read
 concurrency:
@@ -44,3 +44,22 @@ jobs:
           python -m pytest -q -o faulthandler_timeout=45
           tests/integration/test_regular_renewal_fence.py
           tests/integration/test_dispatch_queue.py
+
+      - name: Build the actual Node, PID 1 and synthetic workload
+        if: github.ref_name == 'agent/codex/overlap-idle-0078'
+        working-directory: services/node-agent
+        run: |
+          mkdir -p "$RUNNER_TEMP/image/git-root"
+          export CGO_ENABLED=0
+          go build -o "$RUNNER_TEMP/image/inv-supervisor" ./cmd/inv-supervisor
+          go build -o "$RUNNER_TEMP/image/probe" ./tests/probe
+          cp tests/probe/Dockerfile "$RUNNER_TEMP/image/"
+          docker build --network=none -q -t inv-live:ci "$RUNNER_TEMP/image"
+          echo "INV_NODE_BINARY=$RUNNER_TEMP/inv-node" >> "$GITHUB_ENV"
+          echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' inv-live:ci)" >> "$GITHUB_ENV"
+      - name: Exercise live overlap refusal with enforced RLS and two operator votes
+        if: github.ref_name == 'agent/codex/overlap-idle-0078'
+        env:
+          INV_RUN_NODE_TESTS: "1"
+          INV_LIVE_RENEWAL: "1"
+        run: python -m pytest -v -s --tb=short tests/integration/test_overlap_idle_pg.py tests/integration/pg_overlap_idle_live.py

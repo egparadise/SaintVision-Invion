@@ -22,6 +22,7 @@ import threading
 import time
 from typing import Any, Callable
 from uuid import uuid4
+from urllib.parse import unquote, urlsplit
 import xml.etree.ElementTree as ET
 
 import psycopg
@@ -337,9 +338,9 @@ def _s3_config() -> S3Config:
 class _FaultTransport:
     """Inject one PUT outcome while forwarding every read to real MinIO."""
 
-    def __init__(self, control: S3Client, key: str, mode: str, alternate: bytes):
+    def __init__(self, control: S3Client, mode: str, alternate: bytes):
         self.control = control
-        self.key = key
+        self.key = None
         self.mode = mode
         self.alternate = alternate
         self.delegate = UrlLibTransport()
@@ -348,11 +349,14 @@ class _FaultTransport:
     def request(self, method, url, headers, body):
         if method != "PUT":
             return self.delegate.request(method, url, headers, body)
+        if self.observed or headers.get("if-none-match") != "*":
+            raise RuntimeError("unexpected PUT")
+        self.key = unquote(urlsplit(url).path).removeprefix("/" + self.control.config.bucket + "/")
         self.observed = True
         if self.mode == "http-507":
             return HttpResponse(507, {}, b"")
         digest = hashlib.sha256(self.alternate).hexdigest()
-        response = self.control.put(self.key, self.alternate, digest)
+        response = self.control.put(self.key, self.alternate, digest, owner=headers["x-amz-meta-part-owner"])
         if response.status not in {200, 201, 204}:
             raise RuntimeError("fault setup could not publish the alternate object")
         if self.mode == "timeout-after-different-byte":
@@ -373,6 +377,54 @@ class _CountingTransport:
         return self.delegate.request(method, url, headers, body)
 
 
+def _measured_part(conn, object_id, transport):
+    rows = conn.execute(
+        "SELECT locator FROM inv.storage_part_intents WHERE object_id=%s", (object_id,),
+    ).fetchall()
+    if len(rows) != 1 or (transport and rows[0]["locator"] != transport.key):
+        raise RuntimeError("PUT and storage intent differ")
+    return rows[0]["locator"]
+
+
+def _presence(control, key):
+    status = control.head(key).status
+    if status not in (200, 404):
+        raise RuntimeError("residue measurement unavailable")
+    return int(status == 200)
+
+
+def _temporary_residue(control, *expected):
+    """Independent pre-cleanup inventory of the disposable bucket, including open MPUs."""
+    if control.config.bucket != "saintvision-objects" or control.config.endpoint != "http://127.0.0.1:9000":
+        raise RuntimeError("inventory requires the disposable S11 service")
+    name = "saintvision-s11-storage-minio"
+    owner = os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
+    label = subprocess.run(
+        ["docker", "inspect", "--format", '{{index .Config.Labels "ai.saintvision.s11-storage-minio"}}', name],
+        check=True, capture_output=True, text=True, timeout=5,
+    ).stdout.strip()
+    if label != owner:
+        raise RuntimeError("wrong disposable inventory service")
+
+    def inventory(*options):
+        result = subprocess.run(
+            ["docker", "exec", name, "sh", "-ec",
+             'export MC_HOST_local="http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@127.0.0.1:9000"; '
+             'exec mc --json ls --recursive "$@" local/saintvision-objects', "sh", *options],
+            check=True, capture_output=True, text=True, timeout=10,
+        )
+        rows = [json.loads(line) for line in result.stdout.splitlines()]
+        if any(row["status"] != "success" or not row["key"] for row in rows):
+            raise RuntimeError("incomplete bucket inventory")
+        return [row["key"] for row in rows]
+
+    known = {key for key in expected if _presence(control, key)}
+    listed = inventory()
+    if not known.issubset(listed):
+        raise RuntimeError("bucket inventory disagrees with HEAD")
+    return len(listed) - len(known) + len(inventory("--incomplete"))
+
+
 def _delete_control(client: S3Client, key: str) -> int:
     response = client.delete(key)
     if response.status not in {200, 202, 204, 404}:
@@ -385,13 +437,13 @@ def _s3_corruption_case(identity: str, env) -> dict[str, Any]:
 
     config = _s3_config()
     control = S3Client(config)
-    prefix = "s11-hosted/" + uuid4().hex
+    prefix = "saintvision/product"
     counting = _CountingTransport()
     provider = S3Objects("s3-compatible-v1", prefix, S3Client(config, transport=counting))
     store = SnapshotStore(env.db, provider)
     object_id = str(uuid4())
     locator = provider.locator(env.tenant, env.project, "objects", object_id)
-    part_locator = store._part_locator(env.tenant, env.project, object_id, 0)
+    part_locator = None
     body = b"saintvision-s11-hosted-object"
     digest = hashlib.sha256(body).hexdigest()
     actual: dict[str, Any]
@@ -432,7 +484,7 @@ def _s3_corruption_case(identity: str, env) -> dict[str, Any]:
         else:
             alternate = b"different-immutable-byte" if "ambiguous" in identity else body[:7]
             mode = "timeout-after-different-byte" if "ambiguous" in identity else "success-partial"
-            transport = _FaultTransport(control, part_locator, mode, alternate)
+            transport = _FaultTransport(control, mode, alternate)
             faulted = S3Objects(
                 "s3-compatible-v1",
                 prefix,
@@ -463,14 +515,16 @@ def _s3_corruption_case(identity: str, env) -> dict[str, Any]:
                 "SELECT quota_bytes FROM inv.storage_budgets WHERE project_id=%s",
                 (env.project,),
             ).fetchone()["quota_bytes"]
+            part_locator = _measured_part(conn, object_id, locals().get("transport"))
         # A finalized object's retained part is an intentional reconciliation
         # source (snapshots.py), not a failed-upload residue.  Only uploading
         # rows classify a surviving part as partial residue here.
         partial_residue = (
-            0 if ready_after else int(control.head(part_locator).status == 200)
+            0 if ready_after else _presence(control, part_locator)
         )
+        temporary = _temporary_residue(control, locator, part_locator)
     finally:
-        residue = _delete_control(control, locator) + _delete_control(control, part_locator)
+        residue = _delete_control(control, locator) + (_delete_control(control, part_locator) if part_locator else 1)
     after = _count_storage_rows(env)
     return _receipt(
         identity,
@@ -481,7 +535,7 @@ def _s3_corruption_case(identity: str, env) -> dict[str, Any]:
         quotaOvershootBytes=max(0, int(used) - int(quota)),
         committedObjectLossCount=max(0, ready_before - ready_after),
         partialResidueCount=partial_residue,
-        tempResidueCount=None,
+        tempResidueCount=temporary,
         cleanupResidueCount=residue,
         providerPutCount=counting.put_count + int("transport" in locals()),
     )
@@ -576,16 +630,11 @@ def _provider_507_case(identity: str, env) -> dict[str, Any]:
     body = b"s11-provider-capacity"
     digest = hashlib.sha256(body).hexdigest()
     object_id = str(uuid4())
-    prefix = "s11-capacity/" + uuid4().hex
+    prefix = "saintvision/product"
     control = S3Client(_s3_config())
     with psycopg.connect(env.owner) as owner:
         _set_budget(owner, env.tenant, env.project, len(body) * 4)
-    # SnapshotStore derives the part locator.  The fault transport rejects the
-    # one product PUT and forwards the subsequent read to real MinIO.
-    placeholder = S3Objects("s3-compatible-v1", prefix, control)
-    store_for_locator = SnapshotStore(env.db, placeholder)
-    key = store_for_locator._part_locator(env.tenant, env.project, object_id, 0)
-    transport = _FaultTransport(control, key, "http-507", b"")
+    transport = _FaultTransport(control, "http-507", b"")
     provider = S3Objects("s3-compatible-v1", prefix, S3Client(_s3_config(), transport=transport))
     store = SnapshotStore(env.db, provider)
     store.begin(env.tenant, env.project, object_id, digest, len(body))
@@ -618,7 +667,8 @@ def _provider_507_case(identity: str, env) -> dict[str, Any]:
             "WHERE project_id=%s AND state<>'deleted'",
             (env.project,),
         ).fetchone()["used"]
-    partial = int(control.head(key).status == 200)
+        key = _measured_part(conn, object_id, transport)
+    partial = _presence(control, key)
     residue = _delete_control(control, key)
     return _receipt(
         identity,

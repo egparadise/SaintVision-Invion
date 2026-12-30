@@ -195,6 +195,8 @@ def rehearse(state_path, retain_directory=None):
         with psycopg.connect(source, autocommit=True) as conn:
             conn.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(name)))
             created = True
+            # As migration 0079 did on the source: pg_dump does not carry this revocation.
+            conn.execute(sql.SQL("REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC").format(sql.Identifier(name)))
         restored = client.run("pg_restore", ["--dbname", inside_target, "--exit-on-error"], stdin=archive)
         if restored.returncode:
             raise ValueError("Snapshot restore failed")

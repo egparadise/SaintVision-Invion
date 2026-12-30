@@ -294,9 +294,41 @@ and changes nothing. Each placeholder carries a comment naming itself, the sourc
 target. A DBA-owned database setting records their OIDs in the same transaction.
 Rebinding checks the pinned function body, owner, execute ACL,
 installed ledger operator and expected role grants, then transfers ownership
-of the kill proof and the three overlap routines, and all grants, within the restored database. It removes only the inert placeholders
+of the kill proof and the overlap routines, and all grants, within the restored database. It removes only the inert placeholders
 recorded for this target and checks the transition definer profile in the
 same transaction. Repeat the rebind command to verify the resulting state.
+
+A dump without `--create` does not carry the rights on the database itself, so a new target
+starts with PostgreSQL's default, which lets every role create temporary objects. Rebinding
+removes that default from `PUBLIC`, as migration 0079 does, and nothing else. The profile check
+then looks at every role that can log in and every role this project creates, including rights
+that are inherited or reachable through `SET ROLE`. Superusers and the database owner have the
+right by nature and are only listed. Any other holder stops the rebind. The tool never revokes
+such a grant; a DBA has to find out why it exists.
+
+### Oldest schema that can be installed on
+
+The installation needs migration 0075, because the idle proof of a post-overlap publication reads
+`inv.execution_sessions`. On an older schema it refuses and changes nothing; migrate first. An
+installation made on 0074 by an earlier release holds the earlier overlap functions. No command
+replaces them yet, so the profile check and a rebind refuse such a database. A rebind also refuses
+any restored schema older than 0075, before it changes an owner, a right or a role.
+
+### Functions that keep a superuser owner
+
+Migration 0079 fixes the name lookup path of every definer function. It does not change who
+owns them. These functions are still owned by the superuser that ran the migrations, so a defect
+inside one of them would have that role's rights and not only those the function needs:
+
+- `apply_capability_offer`, `business_admin_allowed`, `business_execution_permission`
+- `model_location_readiness`, `model_registry_snapshot`, `model_version_measurement`
+- `node_by_certificate`, `project_kernel_link`, `subject_kernel_link`, `workspace_input_state`
+- `inv.operator_quarantine_now`
+- retired, without an EXECUTE grant: `apply_resource_offer`, `run_committed_outputs`
+
+Their definitions and EXECUTE grants are pinned in `tools/definer-policy.json`, and
+`tools/check_definer_functions.py` refuses any difference. Moving them to an owner with only the
+needed rights is separate work and has not been done.
 
 An archive taken while the reader lacked SELECT on newer tables is refused, and the refusal
 prints `readerMissing`. Such an archive takes two separate steps. The first runs every check,
@@ -367,6 +399,47 @@ definer profile before running its transactional service probes. Operational
 assignment and service startup still require the separate recovery procedure.
 
 ### Interrupted post-overlap publication
+
+Finish normal publication before the signed overlap deadline. Once that policy
+expires, a running peer rejects the heartbeat even with the correct next client
+certificate. For a first fixed publication, complete inventory, backup and
+restore verification and issue the per-device first release **before** collecting
+the new recovery signatures. Keep both authorizations valid. Never pre-sign a
+recovery grant while waiting for a large backup to be read.
+
+For preparation, confirmation, admission and each live apply or resume, keep
+the current two-person kill in force. The CP checks its consumed votes, epoch,
+tenant and visible device, then locks the device before the channels. Any open
+lease, pending delivery, nonterminal claimed run or session without a stopped
+state blocks recovery. Finish or reconcile that work normally and measure again.
+The second transaction holds the gate and device through the synchronous host
+call. Its CP-signed idle response is single-use, bound to the grant and valid
+for less than 20 seconds. The worker checks the live journal before publication
+and again before stop. Once the signed final floor is live no further restart
+is permitted. Read-only settle, including recovery of the completion marker,
+does not acquire a new stop authorization or require an idle fleet.
+
+An expired recovery authorization is reported as OverlapGrantExpired. Never
+extend its timestamps. If never admitted, prepare a new request and obtain two
+fresh independent approvals and a new signature. For an admitted attempt, first
+try settle against the exact archive and fresh signed final floor. Otherwise
+prepare --supersedes with the prior attempt ID and obtain new approvals and a
+new signature over its record and the current signed observation. Only one
+such succession is permitted. Reissue an expired first release separately.
+If the successor cannot finish, keep assignment closed and isolate the device.
+
+Each SSH exchange has a 10-second connection timeout and a 120-second
+client deadline. A timeout rolls back that transaction and releases its row
+locks. The remote stop can still finish later. Leave dispatch closed. The
+committed attempt blocks even an approved clear or a direct gate update
+until its archive is settled, its sole successor settles, or a signed v3
+withdrawal closes that exact interrupted attempt after isolation and expiry.
+A successor alone never releases the gate. Check the live floor again before
+taking any action. All normal clear approvals and restore checks still apply.
+
+The fleet function owner cannot log in. It has UPDATE(node_id) on inv.nodes
+solely for the row lock because this table has no dedicated lock column.
+The installed function never changes the identifier.
 
 A freshly signed floor from the serving device is required before resuming the
 same authority or approving its single successor. If the process dies after
