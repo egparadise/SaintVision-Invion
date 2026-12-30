@@ -1,0 +1,22 @@
+-- Install separately as a restricted operations owner. No grants to application roles.
+CREATE SCHEMA sv_transition;
+REVOKE ALL ON SCHEMA sv_transition FROM PUBLIC;
+CREATE TABLE sv_transition.operations (
+    operation uuid PRIMARY KEY,
+    scope text NOT NULL,
+    digest text NOT NULL CHECK (digest ~ '^[0-9a-f]{64}$'),
+    phase text NOT NULL CHECK (phase IN ('prepared','staged','switched','complete'))
+);
+CREATE UNIQUE INDEX one_unfinished_transition ON sv_transition.operations(scope) WHERE phase <> 'complete';
+CREATE TABLE sv_transition.reservations (
+    operation uuid NOT NULL REFERENCES sv_transition.operations,
+    scope text NOT NULL,
+    slot text NOT NULL CHECK (slot IN ('node1','node5')),
+    node_id text NOT NULL,
+    csr_digest text NOT NULL,
+    leaf_digest text NOT NULL,
+    PRIMARY KEY (operation,slot),
+    UNIQUE(scope,node_id),
+    UNIQUE(scope,csr_digest),
+    UNIQUE(scope,leaf_digest)
+);
