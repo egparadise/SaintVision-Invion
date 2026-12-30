@@ -65,12 +65,12 @@ def cancel(conn, raw, votes, csr, trust):
     expected=tuple(doc[k] for k in ("tenant","epoch","generation","attempt","grantDigest","archive","node","leaf"))
     require(row==expected+("claimed",doc["slot"],doc["csr"]),"only the exact unstarted claim may be cancelled")
     for table in tables:
-        require(not conn.execute(f"SELECT FROM inv.{table} WHERE tenant_id=%s AND node_id=%s LIMIT 1",
-                                 (doc["tenant"],doc["node"])).fetchone(),"registration or work already exists")
-    require(not conn.execute("SELECT FROM sv_transition.successor_batches WHERE kind='membership' AND authority_id=%s",
-                             (doc["grant"],)).fetchone(),"membership handover already started")
-    require(not conn.execute("SELECT FROM sv_transition.closed_node_steps s JOIN sv_transition.operations o "
-                             "USING(operation) WHERE o.scope=%s AND s.node_id=%s",(scope,doc["node"])).fetchone(),
+        require(conn.execute(f"SELECT FROM inv.{table} WHERE tenant_id=%s AND node_id=%s LIMIT 1",
+                                 (doc["tenant"],doc["node"])).fetchone() is None,"registration or work already exists")
+    require(conn.execute("SELECT FROM sv_transition.successor_batches WHERE kind='membership' AND authority_id=%s",
+                             (doc["grant"],)).fetchone() is None,"membership handover already started")
+    require(conn.execute("SELECT FROM sv_transition.closed_node_steps s JOIN sv_transition.operations o "
+                             "USING(operation) WHERE o.scope=%s AND s.node_id=%s",(scope,doc["node"])).fetchone() is None,
             "device already has a signed closure")
     verify(raw,votes,trust)
     conn.execute("INSERT INTO sv_transition.membership_cancellations VALUES (%s,%s,%s,%s,%s,%s,%s)",

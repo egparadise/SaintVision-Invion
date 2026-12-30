@@ -43,13 +43,13 @@ def before_regular_batch(state, nodes, *, pending_enrollments=(), authorized_bri
         conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(state["tenantId"],))
         if leaf_seconds is not None and len(nodes)<5 and conn.execute(
                 "SELECT to_regclass('sv_transition.operations') IS NOT NULL").fetchone()[0]:
-            active=conn.execute("SELECT FROM sv_transition.operations WHERE scope=%s AND phase='switched' LIMIT 1",
+            active=conn.execute("SELECT 1 FROM sv_transition.operations WHERE scope=%s AND phase='switched' LIMIT 1",
                                 (state["tenantId"]+"/"+state["epoch"],)).fetchone()
             if active and (type(leaf_seconds) is not int or not 60 <= leaf_seconds <= 72*3600-300):
                 raise ValueError("incomplete fleet requires at most 72 hours including backdate")
         if not authorized_bridge and not pending_enrollments and conn.execute(
                 "SELECT to_regclass('sv_transition.membership_additions') IS NOT NULL").fetchone()[0]:
-            if conn.execute("SELECT FROM sv_transition.membership_additions WHERE tenant=%s AND epoch=%s "
+            if conn.execute("SELECT 1 FROM sv_transition.membership_additions WHERE tenant=%s AND epoch=%s "
                             "AND phase IN ('claimed','enrolled') LIMIT 1",
                             (state["tenantId"],state["epoch"])).fetchone():
                 raise ValueError("unfinished membership: complete succession or cancel the unstarted claim before renewal")

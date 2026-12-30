@@ -67,6 +67,19 @@ def test_cancel_unstarted_current_leaf_and_retry_after_renewal(database,grant,mo
                 conn.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch) "
                              "VALUES (%s,%s,'offline',%s)",(tenant,node,epoch))
                 cancel(conn)
+        with pytest.raises(ValueError,match="handover already started"):
+            with conn.transaction():
+                conn.execute("INSERT INTO sv_transition.successor_batches "
+                             "(kind,authority_id,grant_digest,prior_digest,candidate_digest,phase) "
+                             "VALUES ('membership',%s,%s,%s,%s,'prepared')",
+                             (doc["id"],"1"*64,"2"*64,"3"*64))
+                cancel(conn)
+        with pytest.raises(ValueError,match="signed closure"):
+            with conn.transaction():
+                conn.execute("INSERT INTO sv_transition.closed_node_steps "
+                             "(operation,node_id,certificate_sha256,channel_version,evidence_digest) VALUES(%s,%s,%s,1,%s)",
+                             (operation,node,doc["certificate"],"a"*64))
+                cancel(conn)
         cancel(conn)
         with pytest.raises(ValueError,match="incomplete membership"):
             approvals.claim(conn,doc,raw,resume=True)

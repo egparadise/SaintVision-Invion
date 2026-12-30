@@ -324,3 +324,13 @@ def test_handoff_requires_consistent_final_observations(cluster, backup, monkeyp
     monkeypatch.setattr(guard, "sequence_value", observed_sequence)
     with pytest.raises(guard.Refused, match="HANDOFF_CHANGED"):
         verify(cluster, sealed, backup, lambda _: pytest.fail("unexpected restore handoff"))
+
+def test_first_committed_transition_closes_restore(cluster):
+    with cluster.writer() as writer:
+        writer.execute("CREATE SCHEMA sv_transition")
+        writer.execute("CREATE TABLE sv_transition.first_records(operation uuid PRIMARY KEY)")
+        writer.execute("INSERT INTO sv_transition.first_records VALUES (%s)", (uuid4(),))
+        writer.execute(sql.SQL("GRANT USAGE ON SCHEMA sv_transition TO {}").format(sql.Identifier(cluster.role)))
+        writer.execute(sql.SQL("GRANT SELECT ON sv_transition.first_records TO {}").format(sql.Identifier(cluster.role)))
+    with pytest.raises(guard.Refused, match="FULL_RESTORE_CLOSED"):
+        guard.begin(cluster.reader, cluster.inventory, 1, cluster.key)

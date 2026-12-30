@@ -145,8 +145,24 @@ def run_matrix_case(adapter, pilot, run, doc, tmp, state_dir, trust, bundle, rec
                 run("adopt-batch")
         else:
             assert target=="begin" and boundary=="before"
-            # No previous operation was established. Fresh ordinary approval.
+            # Backup admission already committed. The original immutable row cannot authorize
+            # a different operation. Restore the fixture's genuine pre-install device views,
+            # wait for the signed predecessor to expire, and obtain the measured successor.
+            import time
+            for slot, item in doc["nodes"].items():
+                paths=adapter.inventory(state_dir,pilot.load(state_dir))
+                for dest,source in (("client-ca.pem","ca"),("node-cert.pem",item["id"]+"-leaf"),
+                                    ("peer-policy.json",item["id"]+"-policy")):
+                    (tmp/("active-"+slot)/dest).write_bytes(paths[source].read_bytes())
+            until = datetime.fromisoformat(doc["expires"].replace("Z","+00:00"))
+            time.sleep(max(0,(until-datetime.now(timezone.utc)).total_seconds())+0.05)
+            current=pilot.load(state_dir)
+            with psycopg.connect(dsn) as conn:
+                successor["succession"]=checkpoint(conn,successor,doc["operation"],current,
+                                                    adapter.inventory(state_dir,current),trust/"device-views")
             sign(successor)
+            run("supersede")
+            run("begin")
         for slot,row in doc["nodes"].items():
             deployment=bundle/"nodes"/row["id"]
             (deployment/"approval.json").write_bytes(approval.read_bytes())
@@ -163,7 +179,7 @@ def run_matrix_case(adapter, pilot, run, doc, tmp, state_dir, trust, bundle, rec
                     (active/name).write_bytes((deployment/source).read_bytes())
             receipts[slot].write_bytes(subprocess.check_output(commands[slot]+["--transition-receipt","/proposal"]))
         restart=index+1 if new_batch else index
-        if action=="begin" and prev:
+        if action=="begin":
             restart+=1
         for _,next_action,next_options in steps[restart:]:
             run(next_action,**next_options)

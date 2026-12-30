@@ -154,6 +154,9 @@ def test_serving_transition(tmp_path,monkeypatch,request):
         upgrade(dsn)
         conn.execute((ROOT/"deploy/lan/transition/ledger.sql").read_text(encoding="utf-8-sig"))
         conn.execute((ROOT/"deploy/lan/transition/registration_guard.sql").read_text(encoding="utf-8-sig"))
+        from node_first_record_install import install as install_first_record
+        with conn.transaction():
+            install_first_record(conn,conn.info.user)
         conn.execute("INSERT INTO inv.tenants VALUES(%s,'fixture')",(tenant,))
         conn.execute("INSERT INTO inv.control_epoch(epoch) VALUES(%s)",(epoch,))
         for i in range(1,6):
@@ -213,7 +216,12 @@ def test_serving_transition(tmp_path,monkeypatch,request):
         with psycopg.connect(dsn,autocommit=True) as conn:
             conn.execute("CREATE ROLE transition_owner LOGIN PASSWORD 'fixture' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS")
             conn.execute("ALTER SCHEMA sv_transition OWNER TO transition_owner")
-            conn.execute("GRANT SELECT,INSERT,UPDATE ON ALL TABLES IN SCHEMA sv_transition TO transition_owner")
+            conn.execute("GRANT SELECT,INSERT,UPDATE ON sv_transition.operations,sv_transition.reservations,"
+                         "sv_transition.preimages,sv_transition.renewal_layouts,sv_transition.closed_node_steps,"
+                         "sv_transition.transition_closures,sv_transition.membership_additions,sv_transition.successor_batches "
+                         "TO transition_owner")
+            conn.execute("GRANT SELECT ON sv_transition.first_records TO transition_owner")
+            conn.execute("GRANT SELECT,INSERT ON sv_transition.admission_successions TO transition_owner")
             conn.execute("GRANT USAGE ON SCHEMA inv TO transition_owner")
             conn.execute("GRANT pg_read_all_stats TO transition_owner")
             for table, columns in {
@@ -259,7 +267,14 @@ def test_serving_transition(tmp_path,monkeypatch,request):
     doc=json.loads((bundle/"unsigned-approval.json").read_bytes())
     approval=tmp_path/"approval"
     signature=tmp_path/"signature"
+    initial_interruption = (os.getenv("TRANSITION_BREAK_STAGE"),os.getenv("TRANSITION_BREAK_BOUNDARY")) == ("begin","before")
+    if initial_interruption:
+        doc["expires"] = utc(datetime.now(timezone.utc)+timedelta(seconds=90))
     approval.write_bytes(rawjson(doc)); signature.write_bytes(operator.sign(DOMAIN+approval.read_bytes()))
+    from five_fleet_containment import change_gate
+    change_gate(dsn,tenant,epoch,"kill")
+    from pg_serving_admission import first_record
+    first_record(tmp_path,doc,dsn,approval,signature,trust,operator)
     for role,row in doc["nodes"].items():
         active=tmp_path/("active-"+role)
         deployment=bundle/"nodes"/row["id"]
@@ -290,8 +305,6 @@ def test_serving_transition(tmp_path,monkeypatch,request):
     def run(action,bundle_override=None,**options):
         adapter.execute(SimpleNamespace(state=state_path,bundle=bundle_override or bundle,approval=approval,signature=signature,
                                         action=action,**options))
-    from five_fleet_containment import change_gate
-    change_gate(dsn,tenant,epoch,"kill")
     if os.getenv("TRANSITION_BREAK_STAGE"):
         from transition_interruptions import run_matrix_case
         run_matrix_case(adapter, pilot, run, doc, tmp_path, state_path, trust, bundle, receipts,

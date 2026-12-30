@@ -358,6 +358,16 @@ def _execute_authorized(args, doc, raw, signature, pin, login_ca, verify_profile
                 conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(doc["tenant"],))
                 with transition_lock(args.state/"leaf-rotation.lock",operation_id=previous_id):
                     state = pilot.load(args.state)
+                    if doc["succession"]["checkpoint"].get("phase") == "admitted":
+                        from node_transition_succession import transfer_admission
+                        check_material(doc,batch_raw,batch,bundles,files["ca"].read_bytes(),
+                                       (args.state/"signer.pub").read_bytes(),pin,login_ca)
+                        verify_baseline(conn,doc,state,files,bundles)
+                        check_idle_nodes(conn,doc)
+                        transfer_admission(conn,doc,raw,signature,state,files,TRUST/"device-views")
+                        read_approval(raw,signature,trust=TRUST)
+                        check_before_write()
+                        return
                     transfer(conn,doc,raw,state,inventory(args.state,state),TRUST/"device-views")
                     from node_transition_ledger import bind_renewal_layouts
                     bind_renewal_layouts(conn,doc,raw)
@@ -373,7 +383,16 @@ def _execute_authorized(args, doc, raw, signature, pin, login_ca, verify_profile
                     read_approval(raw,signature,trust=TRUST)
                     check_before_write()
             return
-        with operation(conn,doc,raw,resume=args.action!="begin") as phase:
+        def verify_admission():
+            from node_transition_succession import admission_checkpoint
+            conn.execute("LOCK TABLE sv_transition.operations, sv_transition.reservations IN SHARE ROW EXCLUSIVE MODE")
+            conn.execute("LOCK TABLE inv.nodes, inv.node_channels IN SHARE ROW EXCLUSIVE MODE")
+            bound = doc["succession"]
+            require(admission_checkpoint(conn,doc,bound["operation"],state,files,TRUST/"device-views",
+                                         successor=doc["operation"]) == bound, "signed first-record checkpoint differs")
+            read_approval(raw,signature,trust=TRUST)
+
+        with operation(conn,doc,raw,resume=args.action!="begin",verify_admission=verify_admission) as phase:
             conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(doc["tenant"],))
             require(conn.execute("SELECT count(*) FROM pg_trigger WHERE tgrelid='inv.nodes'::regclass "
                                  "AND tgname='transition_guard_registration' AND tgenabled IN ('O','A')").fetchone()[0]==1,

@@ -9,6 +9,7 @@ from node_transition_approval import secure
 from psycopg import sql
 from psycopg.pq import TransactionStatus
 
+from node_transition_ledger import admission_contract
 import node_restore_guard as guard
 from node_transition_approval import read_approval
 
@@ -138,8 +139,8 @@ def insert(conn, inventory, generation, key, sealed, archive, raw, signature, *,
         conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(names[2])))
         conn.execute("SELECT pg_catalog.pg_stat_clear_snapshot()")
         changed=conn.execute("""
-            INSERT INTO sv_transition.first_records(operation,scope,authority,batch,generation,archive,inventory)
-            SELECT %s,%s,%s,%s,%s,%s,%s
+            INSERT INTO sv_transition.first_records(operation,scope,authority,batch,generation,archive,inventory,expires,contract)
+            SELECT %s,%s,%s,%s,%s,%s,%s,%s,%s
             WHERE pg_catalog.pg_current_wal_insert_lsn()=%s::pg_catalog.pg_lsn
               AND NOT EXISTS (SELECT FROM pg_catalog.pg_stat_activity WHERE datname=current_database()
                               AND pid<>pg_backend_pid())
@@ -147,7 +148,7 @@ def insert(conn, inventory, generation, key, sealed, archive, raw, signature, *,
               AND EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname=session_user
                           AND rolcanlogin AND rolvaliduntil>clock_timestamp())
         """,(approval["operation"],approval["tenant"]+"/"+approval["epoch"],hashlib.sha256(raw).hexdigest(),
-              approval["batch"],generation,digest,inventory_digest,wal)).rowcount
+              approval["batch"],generation,digest,inventory_digest,approval["expires"],admission_contract(approval),wal)).rowcount
         guard.require(changed==1,"FIRST_INSERT_FENCE_CHANGED")
 
 def reconcile(conn, operation, expected_digest):

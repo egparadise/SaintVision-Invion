@@ -4,6 +4,11 @@ from hashlib import sha256
 import json
 
 
+def admission_contract(doc):
+    fixed = {key: value for key, value in doc.items() if key not in {"operation", "expires", "succession"}}
+    return sha256(json.dumps(fixed, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def plan_digest(doc):
     fixed = {k: v for k, v in doc.items() if k not in {"expires", "operation", "succession", "batch"}}
     # Enrollment material can be bound exactly once by a signed successor.
@@ -16,7 +21,7 @@ def plan_digest(doc):
 
 
 @contextmanager
-def operation(connection, doc, raw, *, resume):
+def operation(connection, doc, raw, *, resume, verify_admission=None):
     scope = doc["tenant"] + "/" + doc["epoch"]
     with connection.transaction():
         owned = connection.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0))", (scope,)).fetchone()[0]
@@ -30,15 +35,23 @@ def operation(connection, doc, raw, *, resume):
             if not row or row[0] != checksum or row[1] in ("complete", "superseded"):
                 raise ValueError("no matching incomplete operation")
         else:
-            if "succession" in doc:
-                raise ValueError("successor requires explicit supersede")
             if row:
                 raise ValueError("operation already consumed")
-            admission = connection.execute(
-                "SELECT scope, authority, batch FROM sv_transition.first_records WHERE operation=%s",
-                (doc["operation"],)).fetchone()
-            if admission != (scope, checksum, doc["batch"]):
+            if "succession" in doc:
+                if doc["succession"]["checkpoint"].get("phase") != "admitted":
+                    raise ValueError("successor requires explicit supersede")
+                source = "SELECT f.scope,s.authority,f.batch FROM sv_transition.admission_successions s JOIN sv_transition.first_records f ON f.operation=s.root WHERE s.operation=%s"
+            else:
+                source = "SELECT scope,authority,batch FROM sv_transition.first_records WHERE operation=%s"
+            admission = connection.execute(source, (doc["operation"],)).fetchone()
+            consumed = connection.execute("SELECT 1 FROM sv_transition.admission_successions WHERE predecessor=%s",
+                                          (doc["operation"],)).fetchone()
+            if consumed or admission != (scope, checksum, doc["batch"]):
                 raise ValueError("matching first-record backup admission required")
+            if "succession" in doc:
+                if verify_admission is None:
+                    raise ValueError("signed first-record checkpoint verification required")
+                verify_admission()
             connection.execute("INSERT INTO sv_transition.operations(operation,scope,digest,plan_digest,batch,phase) VALUES(%s,%s,%s,%s,%s,'prepared')",
                                (doc["operation"],scope,checksum,plan_digest(doc),doc["batch"]))
         yield row[1] if row else "prepared"

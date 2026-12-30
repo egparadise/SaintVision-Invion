@@ -65,7 +65,7 @@ def preflight(conn, owner):
     require(dba and dba[0] != owner and owner != READER, "independent installation DBA required")
     conn.execute("LOCK TABLE pg_catalog.pg_event_trigger, pg_catalog.pg_auth_members, "
                  "pg_catalog.pg_default_acl IN SHARE MODE")
-    require(not conn.execute("SELECT FROM pg_catalog.pg_event_trigger LIMIT 1").fetchone(),
+    require(not conn.execute("SELECT 1 FROM pg_catalog.pg_event_trigger LIMIT 1").fetchone(),
             "event trigger present; installation refused")
     role = conn.execute("""
         SELECT r.oid FROM pg_catalog.pg_roles r WHERE rolname=%s
@@ -77,7 +77,7 @@ def preflight(conn, owner):
                                               WHERE datname=current_database()),'MEMBER')
     """, (owner,)).fetchone()
     require(role, "restricted ledger owner or its privileges differ")
-    require(not conn.execute("SELECT FROM pg_catalog.pg_namespace WHERE nspname='sv_transition'").fetchone(),
+    require(not conn.execute("SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname='sv_transition'").fetchone(),
             "installation namespace already exists")
     reader = conn.execute("""
         SELECT NOT (r.rolcanlogin OR r.rolsuper OR r.rolinherit OR r.rolcreaterole OR r.rolcreatedb
@@ -102,7 +102,7 @@ def preflight(conn, owner):
         require(conn.execute(check,(owner,name)).fetchone() == (True,), "untrusted application relation: "+name)
         conn.execute(sql.SQL("LOCK TABLE ONLY {} IN ACCESS EXCLUSIVE MODE").format(target))
         require(conn.execute(check,(owner,name)).fetchone() == (True,), "application relation changed")
-        require(not conn.execute("SELECT FROM pg_catalog.pg_trigger WHERE tgrelid=pg_catalog.to_regclass(%s) "
+        require(not conn.execute("SELECT 1 FROM pg_catalog.pg_trigger WHERE tgrelid=pg_catalog.to_regclass(%s) "
                                  "AND tgname::text=ANY(%s)", (name,list(TRIGGERS))).fetchone(),
                 "protected trigger already exists")
     return dba[0]

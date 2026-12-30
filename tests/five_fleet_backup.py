@@ -44,12 +44,14 @@ def recovery_set(request, *, create=False, inspection=None):
                 stream.seek(0)
                 artifacts[name] = hashlib.file_digest(stream, "sha256").hexdigest()
         def database(stream):
-            name = "sv5h-" + request["runId"] + "-pg"
+            from psycopg.conninfo import conninfo_to_dict
+            name = os.getenv("TRANSITION_FIXTURE_POSTGRES_CONTAINER") or ("sv5h-" + request["runId"] + "-pg")
+            dbname = conninfo_to_dict(request["database"]["dsn"])["dbname"]
             if inspection is None:
                 raise ValueError("database backup requires the fenced inspection login")
             login, reader, password = inspection
             subprocess.run(["docker", "exec", "-e", "PGPASSWORD", name, "pg_dump", "-h", "127.0.0.1",
-                            "-U", login, "--role", reader, "--no-password", "-Fc", "postgres"],
+                            "-U", login, "--role", reader, "--no-password", "-Fc", dbname],
                            env=dict(os.environ, PGPASSWORD=password), check=True, stdout=stream,
                            stderr=subprocess.DEVNULL)
         store("control-db.dump", database)

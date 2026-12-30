@@ -195,7 +195,7 @@ def _sample_tables(conn, inventory, generation, key, check_fence):
     require(isinstance(inventory, dict) and CATEGORIES - {"other"} <= set(inventory.values())
             <= CATEGORIES, "INVENTORY")
     if conn.execute("SELECT pg_catalog.to_regclass('sv_transition.first_records') IS NOT NULL").fetchone()[0]:
-        require(not conn.execute("SELECT FROM sv_transition.first_records LIMIT 1").fetchone(),
+        require(not conn.execute("SELECT 1 FROM sv_transition.first_records LIMIT 1").fetchone(),
                 "FULL_RESTORE_CLOSED")
     db, wal, open_slot = check_fence(conn)
     require(not conn.execute("SELECT rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication FROM pg_roles WHERE rolname=current_user").fetchone()[0],

@@ -21,6 +21,7 @@ jobs:
         image: postgres:16
         env:
           POSTGRES_PASSWORD: fixture
+          POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
         ports:
           - 5432:5432
         options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
@@ -34,7 +35,7 @@ jobs:
         run: |
           python contracts/proposed/fleet5-node-ca-r3/test_ceremony.py
           python contracts/proposed/fleet5-node-ca-r3/rehearse.py
-      - run: python tests/run_required_transition.py tests/pg_transition_postgres.py tests/pg_transition_membership.py tests/pg_preserved_registration.py tests/pg_membership_succession.py tests/pg_cancel_membership.py tests/pg_closed_device_resume.py tests/pg_restore_guard.py tests/pg_first_record.py tests/test_node_first_release_cli.py tests/test_node_first_release_lineage.py tests/test_node_preserved_registration.py tests/test_node_membership_approval.py tests/test_node_signed_layout.py tests/test_node_fixed_host.py tests/test_node_workspace_profile_digest.py tests/test_transition_approval.py tests/test_transition_profiles.py tests/test_offline_issuance_commands.py tests/test_enrollment_validity.py tests/test_first_release_signed_chain.py tests/test_lan_leaf_rotation.py tests/test_node_finalization_release.py tests/test_node_fixed_backup.py tests/test_node_fixed_relocation.py tests/test_node_six_day_tls.py tests/test_node_writer_window.py tests/test_retirement_proof_layout.py
+      - run: python tests/run_required_transition.py tests/pg_admission_succession.py tests/pg_transition_postgres.py tests/pg_transition_membership.py tests/pg_preserved_registration.py tests/pg_membership_succession.py tests/pg_cancel_membership.py tests/pg_closed_device_resume.py tests/pg_restore_guard.py tests/pg_first_record.py tests/test_node_first_release_cli.py tests/test_node_first_release_lineage.py tests/test_node_preserved_registration.py tests/test_node_membership_approval.py tests/test_node_signed_layout.py tests/test_node_fixed_host.py tests/test_node_workspace_profile_digest.py tests/test_transition_approval.py tests/test_transition_profiles.py tests/test_offline_issuance_commands.py tests/test_enrollment_validity.py tests/test_first_release_signed_chain.py tests/test_lan_leaf_rotation.py tests/test_node_finalization_release.py tests/test_node_fixed_backup.py tests/test_node_fixed_relocation.py tests/test_node_six_day_tls.py tests/test_node_writer_window.py tests/test_retirement_proof_layout.py
         env:
           DISPOSABLE_ISSUANCE_RUNNER: "1"
           TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/postgres
@@ -66,8 +67,13 @@ jobs:
           TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/serving_fixture
       - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/previous-inv-node" ./cmd/inv-node
         working-directory: previous-node/services/node-agent
-      - run: python tests/run_required_transition.py tests/pg_transition_serving.py
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends age
+          root="/var/lib/sv-serving-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          sudo install -d -m 0700 "$root"
+          sudo --preserve-env=PATH,TRANSITION_OLD_BINARY,TRANSITION_FIXTURE_DSN,TRANSITION_FIXTURE_BINARY,TRANSITION_FIXTURE_POSTGRES_CONTAINER,GITHUB_ACTIONS unshare --mount --propagation private "$(command -v python)" tests/run_required_transition.py tests/pg_transition_serving.py --basetemp="$root/pytest"
         env:
+          TRANSITION_FIXTURE_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           TRANSITION_OLD_BINARY: ${{ runner.temp }}/previous-inv-node
           TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/serving_fixture
           TRANSITION_FIXTURE_BINARY: ${{ runner.temp }}/inv-node
@@ -83,6 +89,7 @@ jobs:
         image: postgres:16
         env:
           POSTGRES_PASSWORD: fixture
+          POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
     steps:
@@ -105,9 +112,14 @@ jobs:
           TRANSITION_BREAK_STAGE: ${{ matrix.stage }}
           TRANSITION_FIXTURE_BINARY: ${{ runner.temp }}/inv-node
         run: |
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends age
+          root="/var/lib/sv-serving-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          sudo install -d -m 0700 "$root"
+          export TRANSITION_FIXTURE_POSTGRES_CONTAINER="${{ job.services.postgres.id }}"
           for boundary in before database file; do
             createdb "fixture_$boundary"
-            TRANSITION_BREAK_BOUNDARY="$boundary" TRANSITION_FIXTURE_DSN="postgresql://postgres:fixture@localhost/fixture_$boundary" python tests/run_required_transition.py tests/pg_transition_serving.py
+            export TRANSITION_BREAK_BOUNDARY="$boundary" TRANSITION_FIXTURE_DSN="postgresql://postgres:fixture@localhost/fixture_$boundary"
+            sudo --preserve-env=PATH,TRANSITION_BREAK_STAGE,TRANSITION_BREAK_BOUNDARY,TRANSITION_FIXTURE_BINARY,TRANSITION_FIXTURE_DSN,TRANSITION_FIXTURE_POSTGRES_CONTAINER,GITHUB_ACTIONS unshare --mount --propagation private "$(command -v python)" tests/run_required_transition.py tests/pg_transition_serving.py --basetemp="$root/$boundary"
           done
 
   transition-container:

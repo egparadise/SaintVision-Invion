@@ -25,14 +25,25 @@ def install(conn, supervisor):
         CREATE TABLE sv_transition.first_records(
             operation uuid PRIMARY KEY,scope text UNIQUE NOT NULL,authority text NOT NULL,
             batch text NOT NULL,generation bigint NOT NULL CHECK(generation>0),
-            archive text NOT NULL,inventory text NOT NULL,
+            archive text NOT NULL,inventory text NOT NULL,expires timestamptz NOT NULL,
+            contract text NOT NULL CHECK(contract ~ '^[0-9a-f]{64}$'),
             CHECK(authority ~ '^[0-9a-f]{64}$' AND batch ~ '^[0-9a-f]{64}$'
                 AND archive ~ '^[0-9a-f]{64}$' AND inventory ~ '^[0-9a-f]{64}$'))
     """)
+    conn.execute("""
+        CREATE TABLE sv_transition.admission_successions(
+            root uuid NOT NULL REFERENCES sv_transition.first_records(operation),
+            predecessor uuid NOT NULL UNIQUE,
+            operation uuid PRIMARY KEY CHECK(operation <> predecessor AND operation <> root),
+            authority text UNIQUE NOT NULL CHECK(authority ~ '^[0-9a-f]{64}$'),
+            expires timestamptz NOT NULL, signed_approval bytea NOT NULL, signature bytea NOT NULL)
+    """)
+    conn.execute(sql.SQL("GRANT SELECT,INSERT ON sv_transition.admission_successions TO {}").format(
+        sql.Identifier(supervisor)))
     conn.execute(sql.SQL("GRANT USAGE ON SCHEMA sv_transition TO {}, {}").format(
                  sql.Identifier(first),sql.Identifier(supervisor)))
     conn.execute(sql.SQL("GRANT SELECT ON sv_transition.first_records TO {}").format(sql.Identifier(supervisor)))
-    conn.execute(sql.SQL("GRANT INSERT(operation,scope,authority,batch,generation,archive,inventory) "
+    conn.execute(sql.SQL("GRANT INSERT(operation,scope,authority,batch,generation,archive,inventory,expires,contract) "
                          "ON sv_transition.first_records TO {}").format(sql.Identifier(first)))
     namespaces=conn.execute("SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname NOT IN "
                             "('pg_catalog','information_schema') AND nspname !~ '^pg_' ORDER BY nspname").fetchall()

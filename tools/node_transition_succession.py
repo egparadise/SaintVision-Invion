@@ -4,7 +4,7 @@ from pathlib import Path
 import os
 
 from node_transition_approval import require
-from node_transition_ledger import plan_digest
+from node_transition_ledger import admission_contract, plan_digest
 
 
 def file_pin(path):
@@ -38,11 +38,74 @@ def device_view(mount,layout,required):
     return view
 
 
+def admission_checkpoint(conn, doc, predecessor, state, files, devices, *, successor=None):
+    scope = doc["tenant"] + "/" + doc["epoch"]
+    roots = conn.execute("SELECT operation::text,scope,authority,batch,generation,archive,inventory,contract,"
+                         "expires FROM sv_transition.first_records").fetchall()
+    require(len(roots) == 1 and roots[0][1] == scope, "exactly one scoped first record required")
+    root, _, original, batch, generation, archive, inventory, contract, expiry = roots[0]
+    require(batch == doc["batch"] and contract == admission_contract(doc), "first-record admission contract differs")
+    require(not conn.execute("SELECT EXISTS(SELECT FROM sv_transition.operations) OR "
+                             "EXISTS(SELECT FROM sv_transition.reservations)").fetchone()[0],
+            "initial succession requires empty operations and reservations")
+    authority = original
+    if predecessor != root:
+        parent = conn.execute("SELECT authority,expires FROM sv_transition.admission_successions "
+                              "WHERE operation=%s AND root=%s", (predecessor,root)).fetchone()
+        require(parent is not None, "unknown first-record predecessor")
+        authority, expiry = parent
+    require(conn.execute("SELECT clock_timestamp() >= %s",(expiry,)).fetchone()[0], "prior approval still valid")
+    child = conn.execute("SELECT operation::text FROM sv_transition.admission_successions WHERE predecessor=%s",
+                         (predecessor,)).fetchone()
+    require(child == ((successor,) if successor else None), "first-record predecessor already consumed")
+    observations = {}
+    for role, details in sorted((doc["nodes"] | doc["enrollments"]).items()):
+        identity = details["id"]
+        node = conn.execute("SELECT recovery_epoch::text,status FROM inv.nodes WHERE tenant_id=%s AND node_id=%s",
+                            (doc["tenant"],identity)).fetchone()
+        channel = conn.execute("SELECT version,certificate_sha256,endpoint,enabled,recovery_epoch::text,"
+                               "extract(epoch from certificate_not_after)::text FROM inv.node_channels "
+                               "WHERE tenant_id=%s AND node_id=%s",(doc["tenant"],identity)).fetchone()
+        if role in doc["enrollments"]:
+            require(not node and not channel, "reserved device already present")
+        observations[role] = dict(id=identity, registration=list(node) if node else None,
+                                  channel=list(channel) if channel else None,
+                                  installed=device_view(devices/role,doc["deviceFiles"][role],role in doc["nodes"]))
+    return dict(operation=predecessor, approval=authority, checkpoint=dict(
+        phase="admitted", root=root, original=original, batch=batch, generation=generation, archive=archive,
+        inventory=inventory, contract=contract, devices=observations, reservations=[],
+        publicFiles={k:file_pin(path) for k,path in sorted(files.items())},
+        configuredNodes=sorted(n["nodeId"] for n in state["nodes"]), stateChain=state["caBundleSHA256"]))
+
+
+def transfer_admission(conn, doc, raw, signature, state, files, devices):
+    bound = doc["succession"]
+    # Serialize with both new operation/reservation writers and competing first-record handoffs.
+    conn.execute("LOCK TABLE sv_transition.operations, sv_transition.reservations IN SHARE ROW EXCLUSIVE MODE")
+    conn.execute("LOCK TABLE inv.nodes, inv.node_channels IN SHARE ROW EXCLUSIVE MODE")
+    prior = conn.execute("SELECT signed_approval,signature FROM sv_transition.admission_successions "
+                         "WHERE operation=%s", (doc["operation"],)).fetchone()
+    if prior is not None:
+        require(tuple(map(bytes,prior)) == (raw,signature) and not conn.execute(
+            "SELECT 1 FROM sv_transition.admission_successions WHERE predecessor=%s", (doc["operation"],)).fetchone(),
+            "first-record approval already consumed")
+        return
+    expected = admission_checkpoint(conn,doc,bound["operation"],state,files,devices)
+    require(expected == bound, "signed first-record checkpoint differs")
+    conn.execute("INSERT INTO sv_transition.admission_successions"
+                 "(root,predecessor,operation,authority,expires,signed_approval,signature) "
+                 "VALUES(%s,%s,%s,%s,%s,%s,%s)",
+                 (bound["checkpoint"]["root"],bound["operation"],doc["operation"],hashlib.sha256(raw).hexdigest(),
+                  doc["expires"],raw,signature))
+
+
 def checkpoint(conn, doc, predecessor, state, files, devices):
     scope = doc["tenant"] + "/" + doc["epoch"]
     row = conn.execute("SELECT digest,phase,plan_digest,batch FROM sv_transition.operations "
                        "WHERE operation=%s AND scope=%s", (predecessor,scope)).fetchone()
-    require(row and row[1] not in ("superseded","complete"),
+    if row is None:
+        return admission_checkpoint(conn,doc,predecessor,state,files,devices)
+    require(row[1] not in ("superseded","complete"),
             "predecessor scope, plan or phase differs")
     slots = doc["nodes"] | doc["enrollments"]
     reservations = conn.execute("SELECT slot,node_id,csr_digest,leaf_digest FROM sv_transition.reservations "
@@ -60,8 +123,8 @@ def checkpoint(conn, doc, predecessor, state, files, devices):
                 (predecessor,slot,identity)).fetchone()
             require(cancelled and proposed["csr"] and proposed["leaf"] and proposed["csr"] != csr
                     and proposed["leaf"] != leaf, "reservation identity differs without a cancelled slot")
-            require(not conn.execute("SELECT FROM inv.nodes WHERE tenant_id=%s AND node_id=ANY(%s) "
-                                     "UNION ALL SELECT FROM inv.node_channels WHERE tenant_id=%s AND "
+            require(not conn.execute("SELECT 1 FROM inv.nodes WHERE tenant_id=%s AND node_id=ANY(%s) "
+                                     "UNION ALL SELECT 1 FROM inv.node_channels WHERE tenant_id=%s AND "
                                      "(node_id=ANY(%s) OR endpoint=%s) LIMIT 1",
                                      (doc["tenant"],[identity,proposed["id"]],doc["tenant"],
                                       [identity,proposed["id"]],proposed["endpoint"])).fetchone(),
@@ -69,7 +132,7 @@ def checkpoint(conn, doc, predecessor, state, files, devices):
             original_slots[slot] = dict(proposed,id=identity)
             deferred.add(slot)
             continue
-        require(not conn.execute("SELECT FROM sv_transition.membership_cancellations WHERE operation=%s AND slot=%s",
+        require(not conn.execute("SELECT 1 FROM sv_transition.membership_cancellations WHERE operation=%s AND slot=%s",
                                  (predecessor,slot)).fetchone(), "cancelled reservation needs a fresh identity")
         if csr is None and leaf is None:
             deferred.add(slot)

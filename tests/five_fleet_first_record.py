@@ -28,8 +28,12 @@ def admit(request, initial):
     state.mkdir(mode=0o700)
     (state / "attempts").mkdir(mode=0o700)
     details = conninfo_to_dict(request["database"]["dsn"])
-    if os.getenv("GITHUB_ACTIONS") != "true" or details["host"] != "127.0.0.1" or details["dbname"] != "postgres":
+    import re
+    if (os.getenv("GITHUB_ACTIONS") != "true" or details["host"] not in {"localhost","127.0.0.1"} or
+            not re.fullmatch(r"postgres|serving_fixture|fixture_(before|database|file)",details["dbname"])):
+
         raise ValueError("dedicated hosted database required")
+    db = sql.Identifier(details["dbname"])
     password = secrets.token_urlsafe(36)
     with psycopg.connect(request["database"]["dsn"], autocommit=True) as admin:
         login, reader, _ = roles(admin)
@@ -59,13 +63,13 @@ def admit(request, initial):
                                    "tcp_keepalives_count": "3"}.items():
                 admin.execute(sql.SQL("ALTER ROLE {} SET {} TO {}").format(ident, sql.Identifier(setting),
                                                                           sql.Literal(value)))
-            admin.execute("REVOKE CONNECT ON DATABASE postgres FROM PUBLIC")
-            admin.execute("ALTER DATABASE postgres CONNECTION LIMIT 1")
-            admin.execute(sql.SQL("GRANT CONNECT ON DATABASE postgres TO {}").format(ident))
+            admin.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC").format(db))
+            admin.execute(sql.SQL("ALTER DATABASE {} CONNECTION LIMIT 1").format(db))
+            admin.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(db,ident))
             admin.execute(sql.SQL("ALTER ROLE {} LOGIN PASSWORD {} VALID UNTIL {}").format(
                 ident, sql.Literal(verifier), sql.Literal(expiry.isoformat())))
         admin.execute("CHECKPOINT")
-    env = dict(os.environ, PGHOST=details["host"], PGPORT=details["port"], PGUSER=login,
+    env = dict(os.environ, PGHOST=details["host"], PGPORT=details.get("port","5432"), PGUSER=login,
                PGDATABASE=details["dbname"], PGPASSWORD=password)
     common = ["--guard-key", str(state/"key"), "--inventory", str(state/"relations.json"), "--generation", "1"]
     cli = [sys.executable, str(ROOT/"tools/node_first_record_command.py")]
@@ -90,9 +94,9 @@ def admit(request, initial):
             admin.execute("SELECT pg_terminate_backend(pid,5000) FROM pg_stat_activity WHERE usename=%s", (login,))
             if admin.execute("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE usename=%s)", (login,)).fetchone() != (False,):
                 raise ValueError("inspection session remains")
-            admin.execute(sql.SQL("REVOKE CONNECT ON DATABASE postgres FROM {}").format(ident))
-            admin.execute("ALTER DATABASE postgres CONNECTION LIMIT -1")
-            admin.execute("GRANT CONNECT ON DATABASE postgres TO PUBLIC")
+            admin.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM {}").format(db,ident))
+            admin.execute(sql.SQL("ALTER DATABASE {} CONNECTION LIMIT -1").format(db))
+            admin.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO PUBLIC").format(db))
     raw = (initial/"approval.json").read_bytes()
     with psycopg.connect(request["database"]["dsn"], autocommit=True) as admin:
         if reconcile(admin, json.loads(raw)["operation"], digest(raw)) != "RECORDED_FULL_RESTORE_CLOSED":

@@ -83,7 +83,14 @@ def failure_location(raw, work, product):
     classes = ("ValueError", "RuntimeError", "CalledProcessError", "PermissionError",
                "KeyError", "ModuleNotFoundError", "ImportError", "FileNotFoundError",
                "AttributeError", "TypeError", "AssertionError")
-    return {"command": command, "frames": frames[-6:],
+    admission_codes = ("DATABASE_NOT_FENCED", "DURING_SCAN_CHANGE", "RELATION_INVENTORY",
+                       "DEDICATED_READER", "MAINTENANCE_SESSION_LIMITS", "UNSCOPED_LOGIN_PRIVILEGES",
+                       "SCRAM_SESSION_REQUIRED", "MAINTENANCE_LOGIN", "INTERVENING_WAL", "RELATION_NAME",
+                       "InsufficientPrivilege", "UndefinedFunction", "UndefinedColumn", "UndefinedTable",
+                       "OperationalError", "READER_HAS_WRITE_PRIVILEGE", "SEQUENCE_CACHE_UNOBSERVABLE",
+                       "UNSUPPORTED_STORAGE", "DATA_CHANGED", "FIRST_INSERT_FENCE_CHANGED")
+    admission_code = next((code for code in admission_codes if f"First-record admission refused ({code})." in text), None)
+    return {"command": command, "frames": frames[-6:], "admissionRefusal": admission_code,
             "stageOutputPresent": (logs[-1].parent / "output.json").is_file(),
             "milestones": [marker for marker in markers if (work / marker).exists()],
             "stderrPresent": bool(text.strip()),
