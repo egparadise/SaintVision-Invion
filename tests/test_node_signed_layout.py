@@ -27,10 +27,16 @@ def sample(tmp_path, monkeypatch):
     host = dict(Privileged=False, CapAdd=[], CapDrop=["ALL"], GroupAdd=[], Devices=[], DeviceRequests=[],
                 DeviceCgroupRules=[], VolumesFrom=[], Tmpfs={}, Sysctls={}, NetworkMode="bridge", PidMode="",
                 UTSMode="", IpcMode="private", UsernsMode="", CgroupnsMode="private", ReadonlyRootfs=True,
-                SecurityOpt=["no-new-privileges=true"])
+                SecurityOpt=["no-new-privileges=true"], Memory=134217728, NanoCpus=250000000,
+                PidsLimit=32, CgroupParent="", ExtraHosts=[], PublishAllPorts=False,
+                PortBindings={"8443/tcp": [{"HostIp":"127.0.0.2","HostPort":"8443"}]},
+                MaskedPaths=["/proc/kcore","/proc/keys","/proc/timer_list","/sys/firmware"],
+                ReadonlyPaths=["/proc/bus","/proc/fs","/proc/irq","/proc/sys","/proc/sysrq-trigger"])
     mounts = [dict(Type="bind", Source="/srv/synthetic/config" + ("/state" if target == "/state" else ""), Destination=target,
                    RW=writable, Propagation="rprivate") for target, writable in (("/config", False), ("/state", True))]
     container = dict(Image="sha256:" + "b" * 64, Config={"User": "1000:1000", "Cmd": ["--profile", "fixture", "--image", "fixture-image", "--executable", "/job"]}, HostConfig=host, Mounts=mounts)
+    container.update(envNames=["PATH"], networks=["bridge"])
+    container["Config"]["Cmd"].extend(["--listen","0.0.0.0:8443"])
     grant = dict(purpose=layout.PURPOSE, node=device, tenant=tenant, epoch=epoch, generation=1,
                  expires=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
                  cpuArgs={"profile": "fixture", "image": "fixture-image", "executable": "/job"}, socket=None,
@@ -133,4 +139,30 @@ def test_signed_cpu_arguments_are_exactly_one_literal_pair(sample, flag, edit):
     else:
         argv[pos:pos+2] = ["-"+flag+"="+grant["cpuArgs"][flag]]
     with pytest.raises(ValueError, match="CPU execution arguments differ"):
+        verify(sign())
+
+@pytest.mark.parametrize("field,value,error", [
+    ("MaskedPaths", [], "kernel path protection"), ("ReadonlyPaths", [], "kernel path protection"),
+    ("Memory", 0, "finite resource limits"), ("NanoCpus", 0, "finite resource limits"),
+    ("PidsLimit", -1, "finite resource limits"), ("CgroupParent", "elsewhere", "unexpected host access"),
+    ("ExtraHosts", ["unapproved:127.0.0.2"], "unexpected host access"),
+    ("PublishAllPorts", True, "unexpected host access"),
+    ("PortBindings", {"8443/tcp": [{"HostIp": "0.0.0.0", "HostPort":"8443"}]}, "specific host address"),
+    ("PortBindings", {"8443/tcp": [], "9090/tcp": []}, "single node port"),
+])
+def test_signed_host_limits_cannot_be_disabled(sample, field, value, error):
+    _, container, sign, verify = sample
+    container["HostConfig"][field] = value
+    with pytest.raises(ValueError, match=error):
+        verify(sign())
+
+
+@pytest.mark.parametrize("field,value,error", [
+    ("networks", ["bridge","extra"], "unexpected network"),
+    ("envNames", ["PATH","UNEXPECTED"], "unexpected node environment"),
+])
+def test_signed_layout_inspects_external_configuration(sample, field, value, error):
+    _, container, sign, verify = sample
+    container[field] = value
+    with pytest.raises(ValueError, match=error):
         verify(sign())

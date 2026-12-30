@@ -1,6 +1,7 @@
 """Admit the single signed non-root bind layout for node credential maintenance."""
 from datetime import datetime, timezone
 import json
+from ipaddress import ip_address
 from pathlib import PurePosixPath
 from uuid import UUID
 
@@ -23,6 +24,27 @@ def source_path(text):
             and ".." not in path.parts and not text.startswith("//"),
             "invalid signed bind source")
     return path
+
+
+def verify_host_limits(host, argv):
+    masked = {"/proc/kcore", "/proc/keys", "/proc/timer_list", "/sys/firmware"}
+    readonly = {"/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"}
+    require(masked.issubset(host.get("MaskedPaths") or [])
+            and readonly.issubset(host.get("ReadonlyPaths") or []), "kernel path protection differs")
+    require(all(type(host.get(field)) is int and host[field] > 0
+                for field in ("Memory", "NanoCpus", "PidsLimit")), "finite resource limits required")
+    require(host.get("CgroupParent") == "" and not host.get("ExtraHosts")
+            and host.get("PublishAllPorts") is False, "unexpected host access")
+    ports = host.get("PortBindings")
+    require(isinstance(ports, dict) and len(ports) == 1, "single node port required")
+    target, bindings = next(iter(ports.items()))
+    require(target.endswith("/tcp") and len(bindings or ()) == 1, "single TCP binding required")
+    port = target.removesuffix("/tcp")
+    require(port.isascii() and port.isdecimal() and 1 <= int(port) <= 65535, "invalid node port")
+    require(argv.count("--listen") == 1 and argv[argv.index("--listen")+1:][:1] == ["0.0.0.0:" + port],
+            "port differs from node listener")
+    address = ip_address(bindings[0]["HostIp"])
+    require(not address.is_unspecified and not address.is_multicast, "specific host address required")
 
 
 def validate(raw, signature, trust, *, node, tenant, epoch, generation, container, socket_gid=None):
@@ -72,6 +94,9 @@ def validate(raw, signature, trust, *, node, tenant, epoch, generation, containe
             and host.get("Runtime") in (None, "", "runc") and not host.get("Links")
             and host["SecurityOpt"] in (["no-new-privileges"], ["no-new-privileges=true"]),
             "unsafe node isolation or permissions")
+    verify_host_limits(host, argv)
+    require(container.get("networks") == ["bridge"], "unexpected network attachment")
+    require(container.get("envNames") in ([], ["PATH"]), "unexpected node environment")
     mounts = container["Mounts"]
     wanted = {"/config": (str(config_source), False), "/state": (str(state_source), True)}
     socket = layout["socket"]
@@ -116,7 +141,7 @@ def inspect_installed(raw, signature, trust, *, node, tenant, epoch, generation,
             "VolumesFrom", "Tmpfs", "Sysctls", "NetworkMode", "PidMode", "UTSMode", "IpcMode",
             "UsernsMode", "CgroupnsMode", "Runtime", "Links", "SecurityOpt", "GroupAdd", "ReadonlyRootfs",
             "MaskedPaths", "ReadonlyPaths", "PortBindings", "PublishAllPorts", "CgroupParent",
-            "Memory", "NanoCpus", "PidsLimit", "RestartPolicy", "Binds", "Mounts")},
+            "Memory", "NanoCpus", "PidsLimit", "RestartPolicy", "Binds", "Mounts", "ExtraHosts")},
     }
 
     def template(value):
@@ -124,13 +149,17 @@ def inspect_installed(raw, signature, trust, *, node, tenant, epoch, generation,
             return "{{json " + value + "}}"
         return "{" + ",".join(json.dumps(key) + ":" + template(item) for key, item in value.items()) + "}"
 
+    inspect_format = (template(fields)[:-1] + ',"networks":[{{range $i,$v := .NetworkSettings.Networks}}'
+                      '{{json $i}},{{end}}null],"envNames":[{{range $i,$e := .Config.Env}}{{if $i}},{{end}}'
+                      '{{json (index (split $e "=") 0)}}{{end}}]}')
     process = subprocess.run(
         ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", "container", "inspect",
-         "--format", template(fields), container_id],
+         "--format", inspect_format, container_id],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         timeout=10, check=False, env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"})
     require(process.returncode == 0 and len(process.stdout) <= 1048576, "local container inspection failed")
     entry = json.loads(process.stdout, object_pairs_hook=unique)
+    require(entry["networks"].pop() is None, "invalid network inspection")
     require(entry["Id"] == container_id, "inspected container differs")
     require(entry["Path"] == "/inv-node" and entry["Args"] == entry["Config"]["Cmd"],
             "effective node command differs")
