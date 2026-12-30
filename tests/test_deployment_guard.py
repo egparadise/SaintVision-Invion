@@ -1,7 +1,6 @@
 """Real PostgreSQL approval time and concurrent registry record boundaries."""
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
-import datetime as dt
 import time
 
 import pytest
@@ -9,7 +8,6 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from saintvision.db.session import tenant_scope
-from saintvision.db.models.execution import Approval
 from saintvision.db.models.lineage import ModelVersion
 from saintvision.errors import InvError
 from saintvision.ids import new_id
@@ -35,6 +33,9 @@ def released(owner_engine, app_sessionmaker, registry):
     with app_sessionmaker() as session, session.begin(), tenant_scope(session, registry['tenant_a']):
         version = _release_with_subjects(session, owner_engine, registry, user, subjects)
         version_id = version.model_version_id
+    from deployment_support import seed_decisions
+    with owner_engine.begin() as c:
+        seed_decisions(c, registry['tenant_a'], user, version_id, 'pilot', approvals)
     return {'tenant_id': registry['tenant_a'], 'model_version_id': version_id,
             'environment': 'pilot', 'deployed_by_user_id': user, 'now': NOW}, approvals
 
@@ -43,16 +44,18 @@ def released(owner_engine, app_sessionmaker, registry):
 def test_approval_time_and_cached_revocation_are_checked(owner_engine, app_sessionmaker, released, boundary):
     args, approvals = released
     with app_sessionmaker() as session, session.begin(), tenant_scope(session, args['tenant_id']):
-        cached = session.get(Approval, approvals[0])
-        assert cached.decision == 'approved'
+        assert session.scalar(text("SELECT count(*) FROM deployment_votes WHERE approval_id=:id"),
+                              {"id": approvals[0]}) == 2
         with owner_engine.begin() as c:
             if boundary == 'cached-revoked':
-                c.execute(text("UPDATE approvals SET decision='rejected' WHERE approval_id=:id"), {'id': approvals[0]})
+                c.execute(text("DELETE FROM deployment_votes WHERE approval_id=:id"), {'id': approvals[0]})
             else:
-                decided = NOW - dt.timedelta(days=1) if boundary == 'expired' else NOW + dt.timedelta(seconds=1)
-                expiry = NOW if boundary == 'expired' else NOW + dt.timedelta(days=1)
-                c.execute(text('UPDATE approvals SET decided_at=:d,expires_at=:e WHERE approval_id=:id'),
-                          {'id': approvals[0], 'd': decided, 'e': expiry})
+                if boundary == 'expired':
+                    c.execute(text("UPDATE deployment_approvals SET created_at=clock_timestamp()-interval '1 minute', "
+                                   "expires_at=clock_timestamp() WHERE approval_id=:id"), dict(id=approvals[0]))
+                else:
+                    c.execute(text("UPDATE deployment_votes SET decided_at=clock_timestamp()+interval '1 minute' "
+                                   "WHERE approval_id=:id"), dict(id=approvals[0]))
         with pytest.raises(InvError):
             record_deployment(session, **args, approval_id=approvals[0])
         assert session.scalar(text('SELECT count(*) FROM deployments WHERE model_version_id=:id'),

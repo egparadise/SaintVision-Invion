@@ -494,13 +494,22 @@ def test_deploying_a_released_version_pins_the_shipped_digest_and_supersedes(
     _deployment_approval(owner_engine, registry, subjects, user_id, digest=OTHER_SHA, approval_id=mismatch_id)
     _deployment_approval(owner_engine, registry, subjects, user_id, digest=SHA, approval_id=second_id)
 
-    with app_sessionmaker() as session:
+    from deployment_support import deployment_session, seed_decisions
+    with deployment_session(owner_engine) as session:
         with session.begin():
             with tenant_scope(session, registry["tenant_a"]):
                 mv = _release_with_subjects(session, owner_engine, registry, user_id, subjects)
 
+                session.flush()
+                conn = session.connection()
+                conn.execute(text("RESET ROLE"))
+                seed_decisions(conn, registry["tenant_a"], user_id, mv.model_version_id, "pilot",
+                               [match_id, second_id, mismatch_id])
+                conn.execute(text("UPDATE deployment_approvals SET content_sha256=:sha WHERE approval_id=:a"),
+                             dict(sha=OTHER_SHA, a=mismatch_id))
+                conn.execute(text("SET LOCAL ROLE inv_app"))
                 # An approval for different content cannot ship this version.
-                with pytest.raises(InvError, match="different content"):
+                with pytest.raises(InvError, match="deployment approval unavailable"):
                     record_deployment(
                         session, tenant_id=registry["tenant_a"],
                         model_version_id=mv.model_version_id, environment="pilot",

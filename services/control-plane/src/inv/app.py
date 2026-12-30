@@ -1425,9 +1425,11 @@ def create_configured_app():
             if settings["business"] is not True:
                 raise ValueError()
             from .business_surface import configured_business
+            from .deployment_approval import DeploymentDecisions
 
             business = configured_business(database, identity)
             business.state.working = workspace.working if workspace is not None else None
+            business.state.deployment_decision = DeploymentDecisions(database).decide
             if workspace is not None:
                 from .workspace_git import WorkspaceGit
 

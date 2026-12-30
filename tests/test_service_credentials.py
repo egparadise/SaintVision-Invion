@@ -435,7 +435,8 @@ def test_release_and_deploy_succeed_whatever_the_mirror_does(app_sessionmaker, c
     from saintvision.services import lineage as lineage_service
 
     tenant = catalogue["tenant_a"]
-    with app_sessionmaker() as session:
+    from deployment_support import decisions, deployment_session
+    with deployment_session(catalogue["owner_engine"]) as session:
         with session.begin():
             with tenant_scope(session, tenant):
                 built = _full_lineage(session, catalogue)
@@ -443,6 +444,7 @@ def test_release_and_deploy_succeed_whatever_the_mirror_does(app_sessionmaker, c
                 _verify(session, catalogue, model_version_id=version.model_version_id, content_sha256="a" * 64)
                 lineage_service.pin_retention(session, tenant_id=tenant, model_version_id=version.model_version_id, until=LATER)
                 lineage_service.release_model_version(session, tenant_id=tenant, model_version_id=version.model_version_id, now=NOW)
+                decisions(session, catalogue, built, "lab")
                 deployment = lineage_service.record_deployment(
                     session, tenant_id=tenant, model_version_id=version.model_version_id, environment="lab",
                     approval_id=built["approval_id"], deployed_by_user_id=catalogue["user_id"], now=NOW,

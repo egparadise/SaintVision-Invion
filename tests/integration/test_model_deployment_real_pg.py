@@ -46,7 +46,7 @@ MIGRATION = Path(__file__).resolve().parents[2] / "migrations/versions/0064_mode
 
 def _client(app_engine, *, tenant_id, user_id, lock_timeout_ms=5_000):
     token = f"c261-{user_id}"
-    principal = Principal(user_id=user_id, tenant_id=tenant_id, external_subject=f"oidc:{user_id}")
+    principal = Principal(user_id=user_id, tenant_id=tenant_id, external_subject=_subject(user_id))
     app = create_app(
         engine=app_engine,
         settings=Settings(
@@ -403,15 +403,84 @@ def _deploy(client, seeded, *, environment="lab", approval_id, key="c261-d1", ve
     )
 
 
+def _subject(uid):
+    import hashlib
+    return "oidc:" + hashlib.sha256(uid.encode()).hexdigest()
+
+
+def _quorum(c, tenant, data, epoch):
+    project, actor = data["project_id"], data["user_id"]
+    actors = [new_id("user"), actor, new_id("user")]
+    c.execute(text("INSERT INTO inv.control_epoch VALUES(true,:e) ON CONFLICT(singleton) DO UPDATE SET epoch=:e"), {"e": epoch})
+    c.execute(text("INSERT INTO inv.tenants VALUES(:t,'example')"), {"t": tenant})
+    c.execute(text("INSERT INTO inv.projects VALUES(:t,:p)"), {"t": tenant, "p": project})
+    c.execute(text("INSERT INTO inv.business_projects(tenant_id,project_id) VALUES(:t,:p)"), {"t": tenant, "p": project})
+    for i, uid in enumerate(actors):
+        sub = _subject(uid)
+        args = dict(t=tenant, p=project, u=uid, s=sub)
+        if uid != actor:
+            _insert(c, "users", user_id=uid, tenant_id=tenant, external_subject=sub,
+                    display_name=uid, status="active", created_at=NOW, updated_at=NOW, version=1)
+            _insert(c, "project_members", tenant_id=tenant, project_id=project, user_id=uid,
+                    role_code="owner" if i == 0 else "approver")
+        else:
+            c.execute(text("UPDATE public.users SET external_subject=:s WHERE user_id=:u"), args)
+        c.execute(text("INSERT INTO inv.business_subjects(tenant_id,subject_id,user_id) VALUES(:t,:s,:u)"), args)
+        c.execute(text("INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request,can_approve) VALUES(:t,:p,:s,true,true)"), args)
+    return actors
+
+
+@pytest.fixture(scope="session")
+def kernel_dsn(migrated, owner_engine, database_url):
+    from psycopg import sql
+    from psycopg.conninfo import make_conninfo
+    from sqlalchemy.engine import make_url
+    import uuid
+    url = make_url(database_url)
+    role, password = "deployment_test_" + uuid.uuid4().hex, uuid.uuid4().hex
+    with owner_engine.begin() as c:
+        c.connection.driver_connection.execute(sql.SQL(
+            "CREATE ROLE {} LOGIN PASSWORD {} IN ROLE inv_kernel").format(sql.Identifier(role), sql.Literal(password)))
+    try:
+        yield make_conninfo(host=url.host, port=url.port, dbname=url.database, user=role, password=password)
+    finally:
+        with owner_engine.begin() as c:
+            c.connection.driver_connection.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
+
+
 @pytest.fixture
-def deployable(owner_engine, two_tenants):
+def deployable(owner_engine, two_tenants, app_engine, kernel_dsn):
     """A released, verified, pinned version with an approval over its own digest."""
     tenant, _ = two_tenants
     with owner_engine.begin() as connection:
         seeded = _seed(connection, tenant_id=tenant, now=NOW, project_code="c261-dep", role="approver")
         digest = _release(connection, seeded["version_id"])
         _approve(connection, seeded["subjects"]["approval"], digest=digest)
-    return {"tenant": tenant, "digest": digest, **seeded}
+        import uuid
+        epoch = str(uuid.uuid4())
+        actors = _quorum(connection, tenant, seeded, epoch)
+    from inv.deployment_approval import DeploymentDecisions
+    from inv.db import Database
+    store = DeploymentDecisions(Database(kernel_dsn, recovery_epoch=epoch))
+    clients = [_client(app_engine, tenant_id=tenant, user_id=uid) for uid in actors]
+    for client in clients:
+        client.app.state.deployment_decision = store.decide
+    path = f"/v1/projects/{seeded['project_id']}/models/{seeded['model_id']}/versions/1.0.0/deployment-approvals"
+    response = clients[0].post(path, json={"contentSha256": digest, "environment": "lab"},
+                               headers={"Idempotency-Key": "proposal"})
+    assert response.status_code == 201, response.text
+    decision = response.json()
+    aid = decision["approvalId"]
+    for i, voter in enumerate(clients[1:], 1):
+        view = voter.get(f"{path}/{aid}")
+        assert view.status_code == 200 and view.json()["approvalDigest"] == decision["approvalDigest"]
+        response = voter.post(f"{path}/{aid}/votes", json={"approvalDigest": decision["approvalDigest"]},
+                              headers={"Idempotency-Key": f"vote-{i}"})
+        assert response.status_code == 201 and response.json()["voteCount"] == i, response.text
+    seeded["execution_approval"] = seeded["subjects"]["approval"]
+    seeded["subjects"]["approval"] = aid
+    return {"tenant": tenant, "digest": digest, "clients": clients, "actors": actors,
+            "decision": decision, "path": path, **seeded}
 
 
 def test_a_deployment_records_the_servers_digest_and_one_allow_row(
@@ -564,11 +633,11 @@ def test_a_grade_revoked_while_the_rows_are_locked_refuses_before_the_write(
                 text(
                     "SELECT c.relname, l.mode FROM pg_locks l JOIN pg_class c ON c.oid = l.relation "
                     "WHERE l.pid <> pg_backend_pid() AND l.granted "
-                    "AND c.relname IN ('model_versions', 'approvals') "
+                    "AND c.relname IN ('model_versions', 'deployment_approvals') "
                     "AND l.mode IN ('RowShareLock', 'RowExclusiveLock') ORDER BY c.relname"
                 )
             ).all()
-        assert {row[0] for row in held} == {"approvals", "model_versions"}, held
+        assert {row[0] for row in held} == {"deployment_approvals", "model_versions"}, held
         # And now the grade disappears, while they are still held.
         with owner_engine.begin() as connection:
             connection.execute(
@@ -608,3 +677,79 @@ def test_the_authority_step_alone_writes_nothing(owner_engine, app_sessionmaker,
                 assert authority.deployed_digest == deployable["digest"]
             session.rollback()
     assert _deployments(owner_engine, tenant) == []
+
+
+def test_purpose_self_vote_and_exact_scope(deployable, app_engine, owner_engine):
+    d = deployable
+    proposal = d["decision"]
+    aid = proposal["approvalId"]
+    requester, voter, other = d["clients"]
+    vote_url = f"{d['path']}/{aid}/votes"
+    body = {"approvalDigest": proposal["approvalDigest"]}
+    assert requester.post(vote_url, json=body, headers={"Idempotency-Key": "self"}).status_code == 403
+    assert voter.post(vote_url, json=body, headers={"Idempotency-Key": "vote-1"}).json()["voteCount"] == 1
+    assert voter.post(vote_url, json=body, headers={"Idempotency-Key": "repeat"}).status_code == 409
+    assert _deploy(voter, d, approval_id=d["execution_approval"], key="run").status_code == 409
+    assert _deploy(voter, d, approval_id=aid, key="pilot", environment="pilot").status_code == 409
+    assert _deployments(owner_engine, d["tenant"]) == []
+    with app_engine.begin() as c:
+        for table in ("public.deployment_approvals", "public.deployment_votes"):
+            assert not c.scalar(text("SELECT has_table_privilege(current_user,:t,'INSERT,DELETE')"), {"t": table})
+    pending = requester.post(d["path"], json={"environment": "staging", "contentSha256": d["digest"]},
+                             headers={"Idempotency-Key": "staging"}).json()
+    url = f"{d['path']}/{pending['approvalId']}/votes"
+    assert voter.post(url, json=body, headers={"Idempotency-Key": "stale"}).status_code == 409
+    assert other.post(url, json={"approvalDigest": pending["approvalDigest"]},
+                      headers={"Idempotency-Key": "single"}).status_code == 201
+    assert _deploy(voter, d, approval_id=pending["approvalId"], key="single-vote",
+                   environment="staging").status_code == 409
+
+
+def test_single_use_concurrent_distinct_deployments(deployable, owner_engine):
+    from concurrent.futures import ThreadPoolExecutor
+    d = deployable
+    barrier = threading.Barrier(2)
+    aid = d["decision"]["approvalId"]
+
+    def consume(i):
+        barrier.wait(timeout=10)
+        return _deploy(d["clients"][i], d, approval_id=aid, key=f"concurrent-{i}")
+
+    with ThreadPoolExecutor(2) as pool:
+        replies = list(pool.map(consume, [1, 2]))
+    assert sorted(r.status_code for r in replies) == [201, 409]
+    winner = next(i for i, r in enumerate(replies, 1) if r.status_code == 201)
+    assert _deploy(d["clients"][winner], d, approval_id=aid,
+                   key=f"concurrent-{winner}").json() == replies[winner-1].json()
+    rows = _deployments(owner_engine, d["tenant"])
+    assert len(rows) == 1 and rows[0]["status"] == "active"
+    with owner_engine.connect() as c:
+        assert c.scalar(text("SELECT deployment_id FROM inv.deployment_uses WHERE approval_id=:a"),
+                        {"a": aid}) == rows[0]["deployment_id"]
+
+
+@pytest.mark.parametrize("reason", ["revoked", "expired"])
+def test_consume_waits_for_last_grant_and_rechecks(deployable, owner_engine, reason):
+    from concurrent.futures import ThreadPoolExecutor
+    d = deployable
+    aid = d["decision"]["approvalId"]
+    with ThreadPoolExecutor(1) as pool:
+        if reason == "expired":
+            with owner_engine.begin() as c:
+                c.execute(text("UPDATE public.deployment_approvals SET expires_at=clock_timestamp()+interval '2 seconds' "
+                               "WHERE approval_id=:a"), {"a": aid})
+        with owner_engine.begin() as c:
+            c.execute(text("SELECT * FROM inv.project_grants WHERE tenant_id=:t AND subject_id=:s FOR UPDATE"),
+                      {"t": d["tenant"], "s": _subject(d["actors"][2])})
+            future = pool.submit(_deploy, d["clients"][1], d, approval_id=aid)
+            _wait_until_blocked(owner_engine)
+            if reason == "revoked":
+                c.execute(text("UPDATE inv.project_grants SET can_approve=false WHERE tenant_id=:t AND subject_id=:s"),
+                          {"t": d["tenant"], "s": _subject(d["actors"][2])})
+            else:
+                c.execute(text("SELECT pg_sleep(greatest(0,extract(epoch FROM expires_at-clock_timestamp()))) "
+                               "FROM public.deployment_approvals WHERE approval_id=:a"), {"a": aid})
+        assert future.result(timeout=10).status_code == 409
+    with owner_engine.begin() as c:
+        assert c.scalar(text("SELECT count(*) FROM inv.deployment_uses WHERE approval_id=:a"), {"a": aid}) == 0
+    assert _deployments(owner_engine, d["tenant"]) == []

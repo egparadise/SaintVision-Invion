@@ -175,6 +175,10 @@
       "expected": "PRESERVED"
     },
     {
+      "revision": "0083_model_deployment_approval",
+      "expected": "PRESERVED"
+    },
+    {
       "revision": "0084_user_file_uploads",
       "expected": "PRESERVED"
     },

@@ -145,6 +145,11 @@
         "inv_kernel"
       ],
       "kind": "tenant-bound"
+    },
+    "public.consume_deployment_approval()": {
+      "definitionSHA256": "2aa7e6be27ffc9e78fa5a71c78b4a72668a416879ddeda630b83f52369625124",
+      "executeRoles": [],
+      "kind": "tenant-bound"
     }
   }
 }
