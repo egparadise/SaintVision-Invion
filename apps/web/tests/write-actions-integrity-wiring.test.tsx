@@ -36,7 +36,8 @@ vi.mock('../src/features/desktop/fabricControlApi', async (importOriginal) => {
 });
 
 // Mock apiClient for AdminSecurityConsole
-vi.mock('../src/shared/api/client', () => ({
+vi.mock('../src/shared/api/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/shared/api/client')>()),
   apiClient: vi.fn().mockResolvedValue({}),
 }));
 
