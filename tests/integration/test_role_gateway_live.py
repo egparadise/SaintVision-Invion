@@ -183,13 +183,17 @@ def test_role_gateway_real_uvicorn_nginx_and_signed_tokens(api, tmp_path: Path) 
         status, headers, _ = request(gateway_port, "portal.sv.lan", nodes_path, token=token,
                                      origin="https://portal.sv.lan")
         assert status == 200 and "set-cookie" not in headers
+        assert headers["access-control-allow-origin"] == "https://portal.sv.lan"
         assert request(gateway_port, "portal.sv.lan", nodes_path)[0] == 401
-        assert request(gateway_port, "portal.sv.lan", nodes_path, token=token,
-                       origin="https://cp.sv.lan")[0] in {400, 403}
-        assert request(gateway_port, "cp.sv.lan", nodes_path, token=token,
-                       origin="https://cp.sv.lan")[0] == 200
-        assert request(gateway_port, "cp.sv.lan", nodes_path, token=token,
-                       origin="https://portal.sv.lan")[0] in {400, 403}
+        wrong_status, wrong_headers, _ = request(gateway_port, "portal.sv.lan", nodes_path, token=token,
+                                                 origin="https://cp.sv.lan")
+        assert wrong_status == 200 and "access-control-allow-origin" not in wrong_headers
+        cp_status, cp_headers, _ = request(gateway_port, "cp.sv.lan", nodes_path, token=token,
+                                           origin="https://cp.sv.lan")
+        assert cp_status == 200 and cp_headers["access-control-allow-origin"] == "https://cp.sv.lan"
+        wrong_status, wrong_headers, _ = request(gateway_port, "cp.sv.lan", nodes_path, token=token,
+                                                 origin="https://portal.sv.lan")
+        assert wrong_status == 200 and "access-control-allow-origin" not in wrong_headers
         assert request(gateway_port, "unknown.invalid", "/healthz")[0] == 444
         assert request(gateway_port, "cp.sv.lan", "/readyz")[0] == 200
 
