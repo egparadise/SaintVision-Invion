@@ -8,9 +8,7 @@ permissions:
   contents: read
 jobs:
   s05-legacy-staircase:
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      github.event.label.name == 'run-s05-legacy-staircase'
+    if: false
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}
       cancel-in-progress: false
