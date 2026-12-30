@@ -10,10 +10,12 @@ import subprocess
 import time
 from urllib.parse import urlsplit
 
+import psycopg
 import pytest
 from inv.errors import DomainError
 from inv.ids import new_id
 from inv.node_channels import NodeChannels
+from inv.observation import NodeObservation
 from inv.storage_sampling import SampleItem, canonical, new_challenge, verify_sample
 from test_node_delivery import remote, policy
 from test_node_runtime import node_runtime
@@ -179,14 +181,20 @@ def test_go_mtls_signed_sample_verified_by_python_without_operational_record(sto
     assert not list((a.path / "state").glob("*.intent"))
 
 
-def test_go_mtls_sample_commits_existing_evidence_and_storage_check(storage_remote):
+@pytest.mark.parametrize("bound_by", ["enrolment", "observation"])
+def test_go_mtls_sample_commits_existing_evidence_and_storage_check(storage_remote, bound_by):
     from uuid import uuid4
     from inv.storage_commit import StorageSampleStore
     from inv.storage_view import StorageObservationView
     from test_storage_commit import register_owner
 
     a = storage_remote
-    principal, _ = register_owner(a.e, a.contribution, a.root)
+    # "observation": the real Node's first mTLS answer is all that puts it in the inventory.
+    bind = (lambda: NodeObservation(a.e.db, a.client).poll_resources(a.node)) if bound_by == "observation" else None
+    principal, _ = register_owner(a.e, a.contribution, a.root, bind=bind)
+    with psycopg.connect(a.e.owner) as c:
+        assert c.execute("SELECT status FROM public.nodes WHERE tenant_id=%s", (a.e.tenant,)).fetchall() == [
+            ("enrolling" if bind else "active",)]
     before = a.e.runs.get(a.e.tenant, a.run["runId"])
     store = StorageSampleStore(a.e.db)
     request_id = str(uuid4())

@@ -12,7 +12,7 @@ import json
 import psycopg
 from psycopg.types.json import Jsonb
 from .approvals import ApprovalStore
-from .business_auth import permission
+from .business_auth import catalogued, permission
 from .containment import require_execution
 from .errors import DomainError
 from .leases import assert_fences, lock_resources, lock_run
@@ -60,10 +60,7 @@ class ModelManifestStore:
                 AS available FROM inv.nodes WHERE node_id=%s""",
                 (self.db.recovery_epoch, node_id),
             ).fetchone()
-            public = conn.execute(
-                "SELECT status FROM public.nodes WHERE node_id=%s FOR SHARE", (node_id,)
-            ).fetchone()
-            if not node or not node["available"] or not public or public["status"] != "active":
+            if not catalogued(conn, principal.tenant_id, node_id) or not node or not node["available"]:
                 rejected()
         return (run["version"], run["attempt"]), capture_locations(conn, owner, body)
 

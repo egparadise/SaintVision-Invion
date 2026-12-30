@@ -5,7 +5,11 @@ issuer-qualified subject maps to one business user, preserving distinct voters.
 Legacy kernel-only projects have no business link and retain their own grants.
 """
 
+from psycopg.rows import dict_row
+
 from .errors import DomainError
+
+NODE_STATE = "public.business_node_state(uuid,text,text,boolean)"
 
 REQUEST_ROLES = frozenset({"owner", "maintainer", "operator"})
 APPROVE_ROLES = frozenset({"owner", "approver"})
@@ -50,3 +54,26 @@ def permission(conn, project, subject, required=None, *, linked=False):
     if not (result["can_request"] or result["can_approve"]) or (required and not result[required]):
         raise DomainError("AUTH-0030", "Business project permission unavailable", 403)
     return result
+
+
+def catalogued(conn, tenant_id, node_id, *, lock=True):
+    """The one answer to "may this inventory Node serve business work now".
+
+    A Node enrolled by its bootstrap token is ``active``.  One bound by its first authenticated
+    observation (0087) stays ``enrolling``, and its link counts only while
+    ``business_node_state`` calls it ready: same tenant and epoch, the observed certificate and
+    channel, a current heartbeat, not withdrawn, quarantined or draining.
+    """
+    with conn.cursor(row_factory=dict_row) as cursor:
+        state = {}
+        if cursor.execute("SELECT to_regprocedure(%s) IS NOT NULL AS present", (NODE_STATE,)).fetchone()["present"]:
+            # Node and channel rows first, as every observation and offer writer does.
+            state = cursor.execute("SELECT public.business_node_state(%s,%s,NULL,%s) AS state",
+                                   (tenant_id, node_id, lock)).fetchone()["state"]
+        row = cursor.execute("SELECT status FROM public.nodes WHERE tenant_id=%s AND node_id=%s"
+                             + (" FOR SHARE" if lock else ""), (tenant_id, node_id)).fetchone()
+    if row is None:
+        return False
+    if state.get("linked"):
+        return row["status"] in {"active", "enrolling"} and state["reason"] == "ready"
+    return row["status"] == "active"

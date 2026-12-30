@@ -12,7 +12,7 @@ import json
 
 from psycopg.types.json import Jsonb
 from .approvals import ApprovalStore
-from .business_auth import permission
+from .business_auth import catalogued, permission
 from .containment import require_execution
 from .errors import DomainError
 from .model_commit import ModelManifestStore, capture_locations
@@ -33,16 +33,13 @@ def _capture(conn, db, principal, project, body):
             "SELECT enabled FROM inv.project_nodes WHERE project_id=%s AND node_id=%s FOR SHARE",
             (project, node),
         ).fetchone()
-        public = conn.execute(
-            "SELECT status FROM public.nodes WHERE node_id=%s FOR SHARE", (node,)
-        ).fetchone()
+        public = catalogued(conn, principal.tenant_id, node)
         if (
             not row
             or not row["available"]
             or not member
             or not member["enabled"]
             or not public
-            or public["status"] != "active"
         ):
             rejected()
     ApprovalStore(db)._grant(conn, project, principal.subject_id, "can_request")

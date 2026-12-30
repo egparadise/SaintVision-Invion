@@ -13,7 +13,7 @@ from uuid import UUID
 
 from psycopg.types.json import Jsonb
 from .approvals import ApprovalStore
-from .business_auth import permission
+from .business_auth import catalogued, permission
 from .contracts import validate_contract
 from .errors import DomainError
 from .ids import new_id
@@ -56,9 +56,7 @@ class StorageSampleStore:
         node = conn.execute(
             "SELECT * FROM inv.nodes WHERE node_id=%s FOR UPDATE", (hint["node_id"],)
         ).fetchone()
-        public = conn.execute(
-            "SELECT status FROM public.nodes WHERE node_id=%s FOR SHARE", (hint["node_id"],)
-        ).fetchone()
+        public = catalogued(conn, principal.tenant_id, hint["node_id"])
         row = conn.execute(
             """SELECT contribution_id,node_id,status,registered_by_user_id,normalized_path,version
             FROM public.storage_contributions WHERE contribution_id=%s FOR UPDATE""",
@@ -68,7 +66,6 @@ class StorageSampleStore:
             not node
             or str(node["recovery_epoch"]) != self.db.recovery_epoch
             or not public
-            or public["status"] != "active"
             or not row
             or row["status"] != "active"
             or row["node_id"] != hint["node_id"]

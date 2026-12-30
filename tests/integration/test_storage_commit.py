@@ -22,7 +22,8 @@ from pki_support import authority, issue
 pytestmark = pytest.mark.postgres
 
 
-def register_owner(e, contribution, root, *, subject=None):
+def register_owner(e, contribution, root, *, subject=None, bind=None):
+    """``bind`` puts the Node in the inventory; without it the row is an enrolled one."""
     user = new_id("usr")
     subject = subject or "oidc:" + hashlib.sha256(uuid4().bytes).hexdigest()
     with psycopg.connect(e.owner) as c:
@@ -54,11 +55,15 @@ def register_owner(e, contribution, root, *, subject=None):
             "INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request) VALUES(%s,%s,%s,true)",
             (e.tenant, e.project, subject),
         )
-        c.execute(
-            """INSERT INTO public.nodes(node_id,tenant_id,hostname,os_type,os_version,agent_version,status,enrolled_at,heartbeat_sequence,version)
-          VALUES(%s,%s,'synthetic','linux','test','test','active',now(),0,1)""",
-            (e.node, e.tenant),
-        )
+        if bind is not None:
+            c.commit()
+            bind()
+        else:
+            c.execute(
+                """INSERT INTO public.nodes(node_id,tenant_id,hostname,os_type,os_version,agent_version,status,enrolled_at,heartbeat_sequence,version)
+              VALUES(%s,%s,'synthetic','linux','test','test','active',now(),0,1)""",
+                (e.node, e.tenant),
+            )
         c.execute(
             """INSERT INTO public.storage_contributions(contribution_id,tenant_id,node_id,declared_path,normalized_path,mode,status,registered_by_user_id)
           VALUES(%s,%s,%s,%s,%s,'read_only','active',%s)""",
@@ -78,13 +83,14 @@ def storage_subject():
 
 
 @pytest.fixture
-def sample(env, tmp_path, storage_subject):
+def sample(env, tmp_path, storage_subject, request):
+    # A module with BIND_NODE puts the Node in the inventory by observation, not by an inserted row.
+    bind_node = getattr(request.module, "BIND_NODE", None)
     e = env
     root = tmp_path / "contributed"
     root.mkdir()
     (root / "data.bin").write_bytes(b"actual bytes")
     contribution = new_id("stc")
-    principal, user = register_owner(e, contribution, root, subject=storage_subject)
     node = NodePrincipal(e.tenant, e.node)
     certificate = issue(authority(), node_uri(node, e.epoch), server=True)
     with psycopg.connect(e.owner) as c:
@@ -96,6 +102,8 @@ def sample(env, tmp_path, storage_subject):
             certificate_der=certificate.der,
             expected_version=0,
         )
+    principal, user = register_owner(e, contribution, root, subject=storage_subject,
+                                     bind=bind_node and (lambda: bind_node(e, node)))
     run = e.runs.create(e.tenant, e.project)
     store = StorageSampleStore(e.db)
     channel = NodeChannels(e.db).snapshot(node, observation_only=True)
