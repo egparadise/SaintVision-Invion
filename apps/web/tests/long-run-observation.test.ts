@@ -34,7 +34,41 @@ describe('long run server-time observation', () => {
     ['cancelled', '사용자가 작업을 취소'],
     ['peer_revoked', '장비 인증이 취소'],
   ])('distinguishes stop cause %s', (stopCause, text) => {
-    expect(longRunStopNotice(result({ longRun: { ...result().longRun!, stopCause } }))?.text).toContain(text);
+    expect(longRunStopNotice(result({
+      longRun: { ...result().longRun!, connectionState: 'ended', stopCause },
+    }))?.text).toContain(text);
+  });
+
+  it('keeps cancellation, lost authority and unconfirmed start pending until the Node ends', () => {
+    const cancelled = result({
+      state: 'cancelled', longRun: { ...result().longRun!, stopCause: 'cancelled' },
+    });
+    expect(longRunStopNotice(cancelled)?.text).toContain('취소를 요청했고 장비 정지를 확인하는 중');
+    expect(longRunStopNotice(cancelled)?.text).not.toContain('사용자가 작업을 취소했습니다');
+    expect(longRunStopNotice(result({
+      state: 'failed', evidence: { action: 'during-execution.renewal-authority-lost' },
+    }))?.text).toContain('장비 정지를 확인하는 중');
+    expect(longRunStopNotice(result({
+      state: 'failed', evidence: { action: 'during-execution.start-unconfirmed' },
+    }))?.text).toContain('장비 정지를 확인하는 중');
+  });
+
+  it.each([
+    ['containment.kill-switch', '비상 정지'],
+    ['containment.node-drain', '장비 비우기'],
+  ])('does not label %s as a user cancellation', (action, text) => {
+    const value = result({
+      state: 'cancelled', evidence: { action },
+      longRun: { ...result().longRun!, connectionState: 'ended', stopCause: 'cancelled' },
+    });
+    expect(longRunStopNotice(value)?.text).toContain(text);
+    expect(longRunStopNotice(value)?.text).not.toContain('사용자가 작업을 취소');
+  });
+
+  it('reports recovered cleanup without inventing a termination cause', () => {
+    expect(longRunStopNotice(result({
+      state: 'failed', longRun: { ...result().longRun!, connectionState: 'ended', stopCause: 'recovered' },
+    }))?.text).toContain('장비 재시작 뒤 작업이 정리되었습니다. 종료 원인을 단정할 수 없습니다');
   });
 
   it('does not turn unknown termination into success or cancellation', () => {
@@ -58,10 +92,12 @@ describe('long run server-time observation', () => {
 });
 
 describe('user to CP reconnect observation', () => {
-  it('accepts only the same instance and one attempt within 60 seconds', () => {
+  it('accepts only the same instance and unchanged attempt within 60 seconds', () => {
     expect(evaluateLongRunReconnect(result(), result(), 1000, 5000).text).toContain('같은 작업에 다시 연결');
     expect(evaluateLongRunReconnect(result(), result(), 1000, 61_001).kind).toBe('error');
-    expect(evaluateLongRunReconnect(result(), result({ attemptCount: 2 }), 1000, 5000).text).toContain('새 작업은 만들지 않았습니다');
+    const second = result({ attemptCount: 2 });
+    expect(evaluateLongRunReconnect(second, second, 1000, 5000).text).toContain('같은 작업에 다시 연결');
+    expect(evaluateLongRunReconnect(result(), second, 1000, 5000).text).toContain('새 작업은 만들지 않았습니다');
     expect(evaluateLongRunReconnect(result(), result({
       longRun: { ...result().longRun!, instanceId: 'other' },
     }), 1000, 5000).text).toContain('새 작업은 만들지 않았습니다');

@@ -18,10 +18,14 @@ function duration(seconds: number | null): string {
 export const LongRunStatusPanel: React.FC<{
   result: RunResultView;
   reconnectNotice?: LongRunNotice | null;
-}> = ({ result, reconnectNotice }) => {
+  cancellationRequested?: boolean;
+}> = ({ result, reconnectNotice, cancellationRequested = false }) => {
   const value = result.longRun as LongRunView | undefined;
   if (!value) return null;
-  const stop = longRunStopNotice(result);
+  const observedStop = longRunStopNotice(result);
+  const stop = observedStop || (cancellationRequested && value.connectionState !== 'ended'
+    ? { kind: 'info' as const, text: '취소를 요청했고 장비 정지를 확인하는 중입니다.' }
+    : null);
   const connection = {
     starting: '시작 확인 중',
     connected: '제어 서버와 장비 연결됨',

@@ -6,6 +6,7 @@ import { LongRunStatusPanel } from '../src/features/runs/LongRunStatusPanel';
 import { LongRunTimeoutField } from '../src/features/studio/LongRunTimeoutField';
 import { LongRunGatePanel } from '../src/features/admin/LongRunGatePanel';
 import { EvidenceViewer } from '../src/features/evidence/EvidenceViewer';
+import { RunDetail } from '../src/features/runs/RunDetail';
 import * as client from '../src/shared/api/client';
 import type { RunResultView } from '../src/contracts/types';
 
@@ -94,5 +95,32 @@ describe('long run accessible panels', () => {
     expect(container.querySelector('[data-testid="evidence-long-run-notice"]')?.getAttribute('role')).toBe('alert');
     expect(container.textContent).toContain('원인을 확인할 수 없습니다');
     expect(container.textContent).toContain('성공이나 취소로 판단하지 마세요');
+  });
+
+  it.each([403, 503])('uses execution-limits HTTP %s without inventing request permission', async (status) => {
+    vi.spyOn(client, 'apiClient').mockImplementation(async (url: string) => {
+      if (url.endsWith('/execution-limits')) {
+        throw new client.ApiError({ status, title: 'limits', detail: 'limits unavailable' } as any);
+      }
+      if (url.endsWith('/result')) return {
+        ...result, state: 'running', longRun: {
+          ...result.longRun, connectionState: 'connected', stopCause: null,
+        },
+      } as any;
+      return { shards: [] } as any;
+    });
+    await act(async () => {
+      root.render(<RunDetail
+        run={{ id: 'run', projectId: 'project', state: 'running', attempt: 1, version: 1 }}
+        onBack={() => undefined}
+        onCancelRun={vi.fn().mockResolvedValue(undefined)}
+      />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const cancel = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.includes('⛔ Run 취소 (S04)'),
+    );
+    expect(Boolean(cancel)).toBe(status === 503);
   });
 });
