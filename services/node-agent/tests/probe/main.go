@@ -52,6 +52,11 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) == 2 && os.Args[1] == "renewal-continuity" {
+		time.Sleep(22 * time.Second)
+		fmt.Println("renewal-continuity-complete")
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "sleep" {
 		time.Sleep(60 * time.Second)
 		return

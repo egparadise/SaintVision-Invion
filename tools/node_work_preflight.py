@@ -1,0 +1,65 @@
+"""Read-only CPU work checks shared by CA transition and ordinary batch renewal."""
+import psycopg
+
+
+class PendingWorkError(ValueError):
+    """A scoped database query found outstanding work on the requested cohort."""
+
+
+def check_pending_work(conn, tenant, nodes):
+    if not nodes or len(set(nodes)) != len(nodes):
+        raise ValueError("exact nonempty renewal cohort required")
+    if conn.execute(
+        "SELECT 1 FROM inv.resource_leases l JOIN inv.resources r USING(tenant_id,resource_id) "
+        "WHERE r.tenant_id=%s AND r.node_id=ANY(%s) AND l.released_at IS NULL LIMIT 1",
+        (tenant,nodes)).fetchone():
+        raise PendingWorkError("node has an active resource lease; stop renewal")
+    if conn.execute(
+        "SELECT 1 FROM inv.tool_claims c WHERE c.tenant_id=%s AND c.node_id=ANY(%s) "
+        "AND NOT EXISTS (SELECT FROM inv.node_stop_receipts r WHERE r.tenant_id=c.tenant_id "
+        "AND r.command_id=c.command_id AND r.claim_id=c.claim_id) LIMIT 1",
+        (tenant,nodes)).fetchone():
+        raise PendingWorkError("CPU work lacks a terminal receipt; stop renewal")
+    if conn.execute(
+        "SELECT 1 FROM inv.execution_deliveries WHERE tenant_id=%s AND node_id=ANY(%s) "
+        "AND phase<>'stopped' LIMIT 1", (tenant,nodes)).fetchone():
+        raise PendingWorkError("node has a pending execution delivery; stop renewal")
+    if conn.execute(
+        "SELECT 1 FROM inv.runs r JOIN inv.tool_claims c USING(tenant_id,project_id,run_id) "
+        "WHERE c.tenant_id=%s AND c.node_id=ANY(%s) "
+        "AND r.state NOT IN ('succeeded','failed','cancelled') LIMIT 1",
+        (tenant,nodes)).fetchone():
+        raise PendingWorkError("node has unsettled CPU work; stop renewal")
+
+
+def before_regular_batch(state, nodes, *, pending_enrollments=(), authorized_bridge=False, leaf_seconds=None):
+    with psycopg.connect(state["adminDSN"]) as conn:
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        conn.execute("SET LOCAL statement_timeout = '5s'")
+        conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(state["tenantId"],))
+        if leaf_seconds is not None and len(nodes)<5 and conn.execute(
+                "SELECT to_regclass('sv_transition.operations') IS NOT NULL").fetchone()[0]:
+            active=conn.execute("SELECT FROM sv_transition.operations WHERE scope=%s AND phase='switched' LIMIT 1",
+                                (state["tenantId"]+"/"+state["epoch"],)).fetchone()
+            if active and (type(leaf_seconds) is not int or not 60 <= leaf_seconds <= 72*3600-300):
+                raise ValueError("incomplete fleet requires at most 72 hours including backdate")
+        if not authorized_bridge and not pending_enrollments and conn.execute(
+                "SELECT to_regclass('sv_transition.membership_additions') IS NOT NULL").fetchone()[0]:
+            if conn.execute("SELECT FROM sv_transition.membership_additions WHERE tenant=%s AND epoch=%s "
+                            "AND phase IN ('claimed','enrolled') LIMIT 1",
+                            (state["tenantId"],state["epoch"])).fetchone():
+                raise ValueError("unfinished membership: complete succession or cancel the unstarted claim before renewal")
+        if conn.execute("SELECT to_regclass('sv_transition.preserved_registrations') IS NOT NULL").fetchone()[0]:
+            from node_preserved_registration import check_inventory, effective_members
+            preserved = check_inventory(conn,state["tenantId"],state["epoch"],lock=False)
+            registered = [row[0] for row in conn.execute(
+                "SELECT node_id FROM inv.nodes WHERE tenant_id=%s ORDER BY node_id",(state["tenantId"],))]
+            actual = set(effective_members(registered, preserved))
+            required = set(nodes)
+            pending = set(pending_enrollments)
+            # The transition monitors pending work on all signed slots, including
+            # individually named future enrollments. An ordinary batch has no such slots.
+            if (not pending.issubset(required) or set(preserved).intersection(required)
+                    or not required - pending <= actual <= required):
+                raise ValueError("live renewal cohort differs from the preserved registration inventory")
+        check_pending_work(conn, state["tenantId"], nodes)

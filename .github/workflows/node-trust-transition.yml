@@ -1,0 +1,215 @@
+﻿name: Node Trust Transition
+run-name: ${{ inputs.correlation_id || github.workflow }}
+on:
+  push:
+    branches: [agent/codex/node-trust-r3-clean, agent/codex/node-transition-succession, integration/all-agents-unified, main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      correlation_id:
+        description: Optional post-landing verification correlation ID
+        required: false
+        type: string
+        default: ''
+permissions:
+  contents: read
+jobs:
+  transition-ledger:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install ./services/control-plane pytest
+      - run: python tests/run_required_transition.py tests/pg_transition_postgres.py tests/pg_transition_membership.py tests/pg_preserved_registration.py tests/pg_membership_succession.py tests/pg_cancel_membership.py tests/pg_closed_device_resume.py tests/pg_restore_guard.py tests/pg_first_record.py tests/test_node_first_release_cli.py tests/test_node_first_release_lineage.py tests/test_node_preserved_registration.py tests/test_node_membership_approval.py tests/test_node_signed_layout.py tests/test_node_fixed_host.py tests/test_node_workspace_profile_digest.py tests/test_transition_approval.py tests/test_transition_profiles.py tests/test_offline_issuance_commands.py
+        env:
+          DISPOSABLE_ISSUANCE_RUNNER: "1"
+          TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/postgres
+
+      - run: python tests/run_required_transition.py tests/pg_transition_install.py
+        env:
+          TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/postgres
+          TRANSITION_FIXTURE_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+      - run: psql -c 'CREATE DATABASE serving_fixture'
+        env:
+          PGHOST: localhost
+          PGUSER: postgres
+          PGPASSWORD: fixture
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+          cache-dependency-path: services/node-agent/go.sum
+      - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/inv-node" ./cmd/inv-node
+        working-directory: services/node-agent
+      - uses: actions/checkout@v4
+        with:
+          ref: 1efea494f026e932360c35ae811b6423d874a2e7
+          path: previous-node
+          persist-credentials: false
+      - name: Verify packaged operator commands from the operating revision
+        run: python tests/run_required_transition.py tests/normal_renewal_package.py tests/five_fleet_image_layout_contract.py tests/five_fleet_runner_contract.py tests/five_fleet_tls_evidence.py tests/five_fleet_bootstrap_contract.py
+        env:
+          TRANSITION_OPERATING_CHECKOUT: previous-node
+          TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/serving_fixture
+      - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/previous-inv-node" ./cmd/inv-node
+        working-directory: previous-node/services/node-agent
+      - run: python tests/run_required_transition.py tests/pg_transition_serving.py
+        env:
+          TRANSITION_OLD_BINARY: ${{ runner.temp }}/previous-inv-node
+          TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/serving_fixture
+          TRANSITION_FIXTURE_BINARY: ${{ runner.temp }}/inv-node
+
+  transition-interruption:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: [begin, prepare, stage2, stage3, stage4, commit, enroll1, enroll5, complete]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install ./services/control-plane pytest
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+          cache-dependency-path: services/node-agent/go.sum
+      - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/inv-node" ./cmd/inv-node
+        working-directory: services/node-agent
+      - name: Interrupt the serving process and verify authenticated succession
+        env:
+          PGHOST: localhost
+          PGUSER: postgres
+          PGPASSWORD: fixture
+          TRANSITION_BREAK_STAGE: ${{ matrix.stage }}
+          TRANSITION_FIXTURE_BINARY: ${{ runner.temp }}/inv-node
+        run: |
+          for boundary in before database file; do
+            createdb "fixture_$boundary"
+            TRANSITION_BREAK_BOUNDARY="$boundary" TRANSITION_FIXTURE_DSN="postgresql://postgres:fixture@localhost/fixture_$boundary" python tests/run_required_transition.py tests/pg_transition_serving.py
+          done
+
+  transition-container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/transition_container.py
+  reviewed-node-image:
+    runs-on: ubuntu-latest
+    env:
+      SOURCE_REVISION: ${{ github.sha }}
+      CGO_ENABLED: 0
+      GOOS: linux
+      GOARCH: amd64
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_REVISION }}
+          path: reviewed
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.6'
+          cache-dependency-path: reviewed/services/node-agent/go.sum
+      - name: Rebuild reviewed source twice with independent build caches
+        run: |
+          set -eu
+          test "$(git -C reviewed rev-parse HEAD)" = "$SOURCE_REVISION"
+          for run in 1 2; do
+            (cd reviewed/services/node-agent && GOCACHE="$RUNNER_TEMP/gocache-$run" go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$RUNNER_TEMP/node-$run" ./cmd/inv-node)
+            python3 tools/package_node_candidate.py "$RUNNER_TEMP/node-$run" "$SOURCE_REVISION" "$RUNNER_TEMP/package-$run"
+          done
+          cmp "$RUNNER_TEMP/package-1/node-image.tar" "$RUNNER_TEMP/package-2/node-image.tar"
+          cd "$RUNNER_TEMP/package-1"
+          docker load -i node-image.tar
+          tag="$(jq -r .tag evidence.json)"
+          observed="$(docker image inspect --format '{{.Id}}' "$tag")"
+          test "$observed" = "$(jq -r .imageId evidence.json)" || test "$observed" = "$(jq -r .manifest evidence.json)"
+          jq --arg observed "$observed" '. + {dockerImageId: $observed}' evidence.json > installed.json
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$tag")" = "$SOURCE_REVISION"
+          cid="$(docker create "$tag" -h)"
+          docker cp "$cid:/inv-node" "$RUNNER_TEMP/from-image"
+          docker rm "$cid"
+          test "$(sha256sum "$RUNNER_TEMP/from-image" | cut -d' ' -f1)" = "$(jq -r .executable evidence.json)"
+          docker run --rm --network none "$tag" -h
+          cat evidence.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reviewed-node-linux-amd64
+          path: ${{ runner.temp }}/package-1/
+          retention-days: 14
+
+  image-approval-trust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install ./services/control-plane
+      - name: Verify the approval path in test and deployment images as UID 1000
+        run: sudo env "PATH=$PATH" "$(command -v python)" tests/five_fleet_image_trust.py "/var/lib/sv-fixture-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+
+  fixed-renewal-interruption:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        boundary: [write-before, write-after, stopped, started, db-before, db-after, response-lost, issuer-two-hosts]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+          cache-dependency-path: services/node-agent/go.sum
+      - name: Prepare isolated package and binaries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends age
+          python -m pip install . ./services/control-plane pytest
+          (cd services/node-agent && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/current-node" ./cmd/inv-node)
+          git worktree add --detach "$RUNNER_TEMP/previous" 1efea494f026e932360c35ae811b6423d874a2e7
+          (cd "$RUNNER_TEMP/previous/services/node-agent" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/old-node" ./cmd/inv-node)
+      - name: Require real interruption and recovery
+        env:
+          BOUNDARY: ${{ matrix.boundary }}
+        run: |
+          parent="/var/lib/transition-interruption"
+          sudo install -d -o root -g root -m 0755 "$parent/product"
+          sudo cp -R "$GITHUB_WORKSPACE/." "$parent/product/"
+          sudo chmod -R go-w "$parent/product"
+          sudo git -C "$parent/product" worktree add --detach "$parent/previous" 1efea494f026e932360c35ae811b6423d874a2e7
+          sudo git -C "$parent/product" show 90e96ac374305e79fb60eed44a119cf8286dc8b0:tools/node_five_fleet_harness.py > "$RUNNER_TEMP/fleet-harness.py"
+          sudo install -d -m 0755 "$parent/harness"
+          sudo install -m 0644 "$RUNNER_TEMP/fleet-harness.py" "$parent/harness/node_five_fleet_harness.py"
+          umask 077
+          sudo --preserve-env=PATH unshare --mount --propagation private env GITHUB_ACTIONS=true TRANSITION_HARNESS_DIR="$parent/harness" TRANSITION_OPERATING_CHECKOUT="$parent/previous" "$(command -v python)" "$parent/product/tests/fixed_renewal_runner.py" --case "$BOUNDARY" --work "$parent/work" --node-binary "$RUNNER_TEMP/current-node" --old-node-binary "$RUNNER_TEMP/old-node" > "$RUNNER_TEMP/private-interruption.log" 2>&1

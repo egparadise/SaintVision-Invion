@@ -1,0 +1,144 @@
+"""Run the regular renewal commands on one disposable fleet without resetting its state."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile
+
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+
+
+def checked_json(program, *args):
+    result = subprocess.run([sys.executable, str(program), *map(str, args)], check=False,
+                            capture_output=True, stdin=subprocess.DEVNULL, timeout=180)
+    if result.returncode:
+        raise RuntimeError(f"{program.name} exited {result.returncode}")
+    value = json.loads(result.stdout)
+    if not isinstance(value, dict):
+        raise ValueError("operator command returned an invalid result")
+    return value
+
+
+def publish_json(path, value):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as fp:
+        temporary = Path(fp.name)
+        try:
+            json.dump(value, fp, sort_keys=True, separators=(",", ":"), allow_nan=False)
+            fp.flush()
+            os.fsync(fp.fileno())
+        except BaseException:
+            fp.close()
+            temporary.unlink()
+            raise
+    try:
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            if path.is_symlink() or path.read_bytes() != temporary.read_bytes():
+                raise ValueError("existing stage receipt differs")
+    finally:
+        temporary.unlink()
+
+
+def retain_control_certificate(state, archive):
+    """The control private key is continuous. Archive only the old public chain."""
+    chain = (state / "control-cert.pem").read_bytes()
+    leaf = x509.load_pem_x509_certificate(chain)
+    pin = hashlib.sha256(leaf.public_bytes(serialization.Encoding.DER)).hexdigest()
+    target = archive / pin / "cert.pem"
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        with target.open("xb") as stream:
+            stream.write(chain)
+    except FileExistsError:
+        if target.read_bytes() != chain:
+            raise ValueError("retired control certificate history differs")
+    return target.parent
+
+
+class RegularCycle:
+    def __init__(self, *, pilot, worker, state, worker_roots, output, bundle):
+        self.pilot = Path(pilot)
+        self.worker = Path(worker)
+        self.state = Path(state)
+        self.workers = dict(sorted(worker_roots.items()))
+        self.output = Path(output)
+        self.bundle = Path(bundle)
+
+    def cp(self, command, *args):
+        return checked_json(self.pilot, "--state", self.state, command, *args)
+
+    def floors(self):
+        nonce = secrets.token_hex(32)
+        folder = self.output / "floors"
+        for identity, root in self.workers.items():
+            proof = checked_json(self.worker, "observe-floor", "--worker-root", root, "--nonce", nonce)
+            if (proof.get("nodeId"), proof.get("nonce")) != (identity, nonce):
+                raise ValueError("floor identity or challenge differs")
+            publish_json(folder / (identity + ".json"), proof)
+        return folder, nonce
+
+    def preparation_args(self, csrs, authority):
+        if set(csrs) != set(self.workers):
+            raise ValueError("renewal requires one CSR for every active node")
+        folder, nonce = self.floors()
+        args = []
+        for identity in self.workers:
+            args.extend(("--csr", csrs[identity]))
+        for name in ("ca-key", "ca-key-password-file", "ca-chain", "revocations"):
+            args.extend(("--" + name, authority[name]))
+        lifetimes = {"three-renew": 258900, "four-renew": 258900,
+                     "five-renew": 258900, "five-rerenew": 518100}
+        return [*args, "--output", self.bundle, "--peer-floor-observations", folder,
+                "--peer-floor-nonce", nonce, "--safety-window-hours", 72,
+                "--leaf-valid-seconds", lifetimes[self.bundle.name]]
+
+    def prepare(self, csrs, authority, *, closure=None, cpu_start=None):
+        args = self.preparation_args(csrs, authority)
+        if cpu_start is not None:
+            if closure is not None:
+                raise ValueError("CPU boundary requires an ordinary renewal")
+            contract = self.output / "cpu-contract.json"
+            publish_json(contract, cpu_start)
+            checked_json(Path(__file__).with_name("five_fleet_cpu_boundary.py"), contract, self.pilot,
+                         "--state", self.state, "prepare-leaf-rotation-batch", *args)
+        elif closure is None:
+            self.cp("prepare-leaf-rotation-batch", *args)
+        else:
+            approval, signature = closure
+            self.cp("prepare-authorized-batch", "--bridge-kind", "closure", "--authorization", approval,
+                    "--authorization-signature", signature, *args)
+
+    def settle(self, request):
+        # Each command below verifies the previous signed receipt in the real pilot or worker.
+        for identity, root in self.workers.items():
+            installed = checked_json(self.worker, "install", "--worker-root", root,
+                                     "--bundle", self.bundle / "nodes" / identity)
+            receipt = self.output / "installed" / (identity + ".json")
+            publish_json(receipt, installed)
+            self.cp("stage-leaf-rotation-batch", "--bundle", self.bundle, "--node-receipt", receipt)
+        commits = self.output / "commits"
+        retain_control_certificate(self.state, self.state.parent / "retired-control")
+        self.cp("commit-leaf-rotation-batch", "--bundle", self.bundle, "--output", commits)
+        receipts = []
+        from contextlib import nullcontext
+        from first_release_two_hosts import first_finalization_arguments
+        if request["command"] == "five-rerenew":
+            permits = nullcontext(lambda identity: [])
+        else:
+            permits = first_finalization_arguments(request, self, commits)
+        with permits as flags:
+            for identity, root in self.workers.items():
+                node_bundle = self.bundle / "nodes" / identity
+                checked_json(self.worker, "finalize", "--worker-root", root, "--bundle", node_bundle,
+                             "--commit-receipt", commits / (identity + ".json"), *flags(identity))
+                proof = checked_json(self.worker, "attest-finalized", "--worker-root", root, "--bundle", node_bundle)
+                receipt = self.output / "settled" / (identity + ".json")
+                publish_json(receipt, proof)
+                receipts.extend(("--finalized-receipt", receipt))
+        self.cp("retire-leaf-rotation-batch", "--bundle", self.bundle, *receipts)
