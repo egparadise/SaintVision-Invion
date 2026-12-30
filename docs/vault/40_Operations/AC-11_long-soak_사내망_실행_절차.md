@@ -6,7 +6,7 @@ status: "proposed"
 author: "Claude"
 reviewer: "Codex"
 audience: "agent"
-updated: "2026-10-02T09:20:16+09:00"
+updated: "2026-12-30T12:39:22+09:00"
 timezone: "Asia/Seoul"
 source_of_truth: "Git"
 base_sha: "97b18077"
@@ -121,7 +121,7 @@ G-24 adapter가 붙은 뒤에만 가능하다. 그 adapter의 호출 방법은 *
 
 ### 2-3. 두 reference와 원본 외부 관측 samples를 함께 모은다
 
-physical importer는 `--report`, `--storage-reference`, `--hosted-reference`, `--output` 네 필수 인자와 더불어 `--observer-samples`의 원본 관측 파일이 필요하다. reference-only dry-run만 원본 samples 없이 `NOT_OBSERVED`로 들인다.
+physical importer는 `--report`, `--storage-reference`, `--hosted-reference`, `--output` 네 필수 인자와 더불어 `--observer-samples`의 원본 관측 파일과 `--observer-progress-log`의 10분 기록 파일이 필요하다. reference-only dry-run만 원본 samples 없이 `NOT_OBSERVED`로 들인다.
 
 ```bash
 set -euo pipefail
@@ -129,7 +129,7 @@ cd "$(git rev-parse --show-toplevel)"
 python tools/import_ac11_composite_long_soak.py --help
 ```
 
-두 reference는 criteria의 `storagePhysicalReferencePassCount == 1`·`hostedDriftReferencePassCount == 1`에 대응한다. 원본 samples는 receipt만으로 입증할 수 없는 관측 시간·inventory·coverage·5+4+1 topology·자기 관측 여부·`samplesSha256`을 importer가 직접 재계산하게 한다. **두 reference나 원본 samples 없이는 physical evidence 봉투를 쓰지 않는다.**
+두 reference는 criteria의 `storagePhysicalReferencePassCount == 1`·`hostedDriftReferencePassCount == 1`에 대응한다. 원본 samples는 receipt만으로 입증할 수 없는 관측 시간·inventory·coverage·5+4+1 topology·자기 관측 여부·`samplesSha256`을 importer가 직접 재계산하게 한다. 10분 기록은 importer가 `verify_progress`로 원본에서 다시 계산한다. 경과한 구간(24시간 창이면 144개) 중 하나라도 제때 기록이 없거나 어느 구간이라도 `HEALTHY`가 아니면, 다른 criterion이 모두 통과해도 `MEASURED_PASS`를 쓰지 않고 거부한다([[AC-11_external_observer_사전등록]] §7). **두 reference, 원본 samples나 10분 기록 없이는 physical evidence 봉투를 쓰지 않는다.**
 
 ### 2-4. 축 envelope으로 들인다
 
@@ -143,6 +143,7 @@ python tools/import_ac11_composite_long_soak.py \
   --storage-reference "$OUT/storage-reference.json" \
   --hosted-reference "$OUT/hosted-reference.json" \
   --observer-samples "$OUT/observer.samples.jsonl" \
+  --observer-progress-log "$OUT/observer.progress.jsonl" \
   --output "$OUT/ac11-axis-evidence.json"
 ```
 
@@ -194,7 +195,7 @@ python tools/import_ac11_composite_long_soak.py \
 | 창 | `finishedAt - startedAt >= 24시간`. 짧으면 거부 |
 | environment | registry의 `requiredEnvironment` 9개 값을 **그대로** 만족하고 **비어 있지 않은 `comparableGroup`** |
 | case | `caseIdentities`·`faultClasses`가 pin된 목록과 exact(그 canonical sha까지), `cases`는 14개 전부·중복 없음·`PASS`/`FAIL`, FAIL은 그 identity가 허용하는 fault class만 |
-| 관측자 | `externalObserverReceipt`는 `kind`·`inventoryRevision`·`coveragePpm`·`redacted`와 함께 `selfObserved: false`·`selfObservedTargetAlias: null`·`independentExternalObservation: true`·`samplesSha256`·`observerHostAlias`를 정확히 포함한다. `--observer-samples` 원본에서 receipt·표시·5+4+1 target·시간·inventory·coverage를 재계산해 대조한다. 원본 부재·불일치·자기 관측·손으로 바꾼 독립 표시는 거부한다. 저 coverage는 형식 오류가 아니라 criterion의 `MEASURED_FAIL`이다 |
+| 관측자 | `externalObserverReceipt`는 `kind`·`inventoryRevision`·`coveragePpm`·`redacted`와 함께 `selfObserved: false`·`selfObservedTargetAlias: null`·`independentExternalObservation: true`·`samplesSha256`·`observerHostAlias`를 정확히 포함한다. `--observer-samples` 원본에서 receipt·표시·5+4+1 target·시간·inventory·coverage를 재계산해 대조한다. 원본 부재·불일치·자기 관측·손으로 바꾼 독립 표시는 거부한다. 저 coverage는 형식 오류가 아니라 criterion의 `MEASURED_FAIL`이다. `--observer-progress-log`의 10분 기록이 없거나 바뀌었으면 거부하고, 기록 온전성(`recordIntegrity`)이 `OK`가 아니거나 서비스 상태(`serviceHealth`)가 `HEALTHY`가 아니면 criterion이 통과해도 거부한다. 두 값은 envelope의 `externalObserverProgress`에 따로 남는다 |
 | 두 child reference | `storageReferenceSha256`·`hostedReferenceSha256`이 각 문서의 canonical sha와 일치하고, 두 문서가 같은 source·같은 창에 결속된 passing reference |
 | metrics | registry criteria와 **exact set**(48개). `windowSeconds`·`requiredCaseCount`·`executedRequiredCaseCount`·두 reference pass count·`classificationMismatchCount`·`unclassifiedFaultCount`·`cleanupResidueCount`는 importer가 **직접 재계산해 대조**하므로 적어 넣는 값이 아니다 |
 | 판정 | 48개 criteria를 operator(`eq`/`gte`/`lte`)로 평가해 `MEASURED_PASS`/`MEASURED_FAIL`. FAIL한 case가 있는데 어떤 criterion도 실패하지 않으면 **거부**한다 |

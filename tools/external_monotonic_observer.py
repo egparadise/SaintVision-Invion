@@ -5,9 +5,23 @@ failure domain (ADR-100, ``S11_AC11_composite_long_soak_설계.md`` §2.1). An e
 ``--allow-self-target ALIAS`` option permits exactly one own-host target for the owner-approved PC5
 exception; every other externality check remains closed. Self-observed headers, summaries and
 receipts identify the target and state that the observation is not independent external evidence.
-On a fixed monotonic cadence it records one sample: a monotonic offset, the UTC wall time, and for
-each registered target one TCP connect-and-close. It opens no session, sends no bytes, and injects
-no fault.
+On a fixed monotonic cadence it records one sample: a monotonic offset, the UTC wall time, for
+each registered target one TCP connect-and-close, and one read-only heartbeat reading per target
+from an injected heartbeat reader. It opens no session to a target, sends no bytes to a target,
+and injects no fault. On the first sample at or after each progress boundary it also resolves the
+service name (DNS) and completes one verified TLS handshake with the service endpoint, then
+closes without sending application data.
+
+Every progress boundary (600 s, preregistered) produces a ten-minute record: the exact samples
+byte prefix, whether it was written on time (within ``onTimeGraceSeconds`` after the boundary),
+the DNS and TLS results, and for each of the five fixed targets the latest authenticated
+heartbeat, its age, the longest age observed in the interval, and a verdict. The thresholds are
+fixed in the samples header before the first sample and the verifier refuses any other value.
+``verify-progress`` recomputes every record from the original samples and reports record
+integrity and service health separately; the final verdict needs both.
+
+The heartbeat reader is a seam, not a credential. Without a configured authenticated reader the
+CLI records every heartbeat as ``UNVERIFIED`` and no final verdict can pass.
 
 Coverage is the observer's own continuity over the window: an interval between consecutive samples
 counts as covered only when it is at most ``maxGapSeconds``; a longer interval is a
@@ -24,29 +38,35 @@ header carries exactly the preregistered values (24 h, 10 s cadence, 60 s max ga
 and whose monotonic and UTC lengths both reach 24 h. Everything else is a diagnostic without a
 receipt.
 
-Exit codes: 0 publishable and coverage >= 990000 ppm; 1 publishable with lower coverage; 2 refused
-input (invalid plan or samples file; nothing is written); 3 incomplete or early-ended window;
-4 complete but not publishable (a short or non-preregistered dry run).
+Exit codes of ``run`` and ``summarize``: 0 publishable, coverage >= 990000 ppm, every ten-minute
+record on time and every interval HEALTHY; 1 publishable but coverage or service health fails;
+2 refused input (invalid plan, samples or progress log; nothing is written); 3 incomplete,
+early-ended, interrupted window or a missing/late ten-minute record; 4 complete but not
+publishable (a short or non-preregistered dry run). ``verify-progress`` adds 5: still running,
+verified so far, not final.
 """
 
 from __future__ import annotations
 
 import argparse
+import bisect
 import hashlib
 import ipaddress
 import json
 import os
 import re
 import socket
+import ssl
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Mapping, Protocol
 
-SCHEMA_VERSION = "external-monotonic-observer:2"
+SCHEMA_VERSION = "external-monotonic-observer:3"
 KIND = "external-monotonic-v1"
 COVERAGE_THRESHOLD_PPM = 990_000  # registry criterion externalObserverCoveragePpm >= 990000
 MAX_CADENCE_SECONDS = 60  # design §2.1: cadence at most 60 s
@@ -90,27 +110,64 @@ _HEADER_KEYS = frozenset(
         "selfObserved",
         "selfObservedTargetAlias",
         "independentExternalObservation",
+        "progressPolicy",
+        "heartbeatReader",
+        "serviceAlias",
     }
 )
 _HEADER_TARGET_KEYS = frozenset({"alias", "measurementEligible", "coLocatedWithControlPlane"})
-_SAMPLE_KEYS = frozenset({"seq", "monoOffsetNs", "utc", "wallMinusMonoNs", "probes"})
+_SAMPLE_KEYS = frozenset(
+    {"seq", "monoOffsetNs", "utc", "wallMinusMonoNs", "probes", "heartbeats", "service"}
+)
+_HEARTBEAT_KEYS = frozenset({"heartbeatAt", "sourceNow", "authenticated", "error"})
 _END_KEYS = frozenset({"monoOffsetNs", "utc"})
-PROGRESS_SCHEMA_VERSION = "external-monotonic-progress:2"
-PROGRESS_INTERVAL_NS = 600 * _NS
+_READER_KIND = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
+PROGRESS_SCHEMA_VERSION = "external-monotonic-progress:3"
+PROGRESS_INTERVAL_SECONDS = 600  # preregistered ten-minute record interval
+PROGRESS_INTERVAL_NS = PROGRESS_INTERVAL_SECONDS * _NS
+# Fixed before the first sample and written into the header; _validate_header refuses any other
+# value, so neither the running observer nor the verifier can change them after the fact.
+PROGRESS_POLICY = {
+    "onTimeGraceSeconds": 60,
+    "heartbeatFreshSeconds": 15,
+    "heartbeatDepartureSeconds": 60,
+    "heartbeatSourceClockBoundSeconds": 5,
+    "basis": {
+        "onTimeGraceSeconds": "owner decision 2026-12-30 (task_f38c085decda); "
+        "docs/vault/40_Operations/AC-11_external_observer_사전등록.md §7",
+        "heartbeatFreshSeconds": "docs/vault/30_Development/Codex ToolGateway 실행 허가와 Sandbox "
+        "계약.md (heartbeat 15초 이내·미래 아님); tools/five_node_lab_preflight.py "
+        "FIVE_NODE_FRESHNESS_SECONDS",
+        "heartbeatDepartureSeconds": "AC-07 노드 Heartbeat 이탈 감지 ≤ 60s; "
+        "services/control-plane/src/inv/observation.py offline 전이 (60 seconds)",
+        "heartbeatSourceClockBoundSeconds": "docs/vault/30_Development/Codex ToolGateway 실행 "
+        "허가와 Sandbox 계약.md (clock skew ±5초); observation.py admission bounds (5 s)",
+    },
+}
 _PROGRESS_KEYS = frozenset(
     {
         "schemaVersion",
         "kind",
         "inventoryRevision",
         "observerHostAlias",
+        "selfObserved",
+        "selfObservedTargetAlias",
+        "independentExternalObservation",
+        "limitations",
         "intervalEndMonoOffsetNs",
         "monoOffsetNs",
+        "writtenMonoOffsetNs",
+        "sampleUtc",
         "timing",
         "bytes",
         "sha256",
         "sampleCount",
+        "interval",
     }
 )
+SERVICE_HEALTHY = "HEALTHY"
+SERVICE_UNHEALTHY = "UNHEALTHY"
+SERVICE_UNVERIFIED = "UNVERIFIED"
 
 
 class ObserverInputError(ValueError):
@@ -127,6 +184,16 @@ class Target:
 
 
 @dataclass(frozen=True)
+class ServiceEndpoint:
+    """The service name checked by DNS and TLS at every progress boundary (private file only)."""
+
+    alias: str
+    host: str
+    port: int
+    ca_file: str | None = None
+
+
+@dataclass(frozen=True)
 class Plan:
     inventory_revision: str
     observer_alias: str
@@ -136,6 +203,41 @@ class Plan:
     connect_timeout: float = DEFAULT_CONNECT_TIMEOUT_SECONDS
     duration_seconds: int = DEFAULT_DURATION_SECONDS
     self_observed_target: str | None = None
+    service: ServiceEndpoint | None = None
+    progress_interval_seconds: int = PROGRESS_INTERVAL_SECONDS
+
+
+@dataclass(frozen=True)
+class HeartbeatReading:
+    """One read-only heartbeat observation for one target alias.
+
+    ``authenticated`` may be True only when the source proves that ``heartbeat_at`` was written by
+    an authenticated (mTLS, nonce-challenged) heartbeat, never by a registration default.
+    ``source_now`` is the source's own clock at read time, so age does not depend on the skew
+    between the observer and the source. Both timestamps are UTC ISO strings ending in ``Z``.
+    """
+
+    heartbeat_at: str | None
+    source_now: str | None
+    authenticated: bool
+    error: str | None = None
+
+
+class HeartbeatReader(Protocol):
+    kind: str
+
+    def read(self, aliases: tuple[str, ...]) -> Mapping[str, HeartbeatReading]: ...
+
+
+class UnconfiguredHeartbeatReader:
+    """The only reader the CLI has: no authenticated read path exists in this repository yet."""
+
+    kind = "unconfigured"
+
+    def read(self, aliases: tuple[str, ...]) -> Mapping[str, HeartbeatReading]:
+        return {
+            alias: HeartbeatReading(None, None, False, "reader_unconfigured") for alias in aliases
+        }
 
 
 def _is_int(value: Any) -> bool:
@@ -223,9 +325,10 @@ def load_plan(
         "inventoryRevision",
         "observerHostAlias",
         "targets",
+        "service",
     }:
         raise ObserverInputError(
-            "targets file needs exactly inventoryRevision, observerHostAlias and targets"
+            "targets file needs exactly inventoryRevision, observerHostAlias, targets and service"
         )
     revision = payload["inventoryRevision"]
     if not isinstance(revision, str) or not _REVISION.fullmatch(revision):
@@ -322,17 +425,79 @@ def load_plan(
         raise ObserverInputError(
             "ADR-100 requires 4 measurement-eligible targets and 1 CP-colocated excluded target"
         )
+    service = _load_service(
+        payload["service"],
+        reserved={observer, *aliases},
+        local=local,
+        resolver=resolver,
+        self_observed=self_observed_target is not None,
+    )
     plan = Plan(
         revision,
         observer,
         tuple(targets),
         self_observed_target=self_observed_target,
+        service=service,
         **knobs,
     )
     _check_timing(
         plan.cadence_seconds, plan.max_gap_seconds, plan.connect_timeout, plan.duration_seconds
     )
+    _check_interval(plan.progress_interval_seconds, plan.cadence_seconds)
     return plan
+
+
+def _load_service(
+    row: Any,
+    *,
+    reserved: set[str],
+    local: set[str],
+    resolver: Callable[[str], Iterable[str]] | None,
+    self_observed: bool,
+) -> ServiceEndpoint:
+    """The DNS/TLS endpoint must be a DNS name; the observer still may not be the service host."""
+
+    if not isinstance(row, dict) or set(row) != {"alias", "host", "port", "caFile"}:
+        raise ObserverInputError("service needs exactly alias, host, port and caFile")
+    alias = _alias(row["alias"], "service alias")
+    if alias in reserved:
+        raise ObserverInputError("service alias must differ from the observer and target aliases")
+    normalized = _check_host(alias, row["host"])
+    try:
+        ipaddress.ip_address(normalized)
+    except ValueError:
+        pass
+    else:
+        raise ObserverInputError(f"service {alias} host must be a DNS name so DNS can be observed")
+    port = row["port"]
+    if not _is_int(port) or not 0 < port < 65536:
+        raise ObserverInputError(f"service {alias} has an invalid endpoint")
+    ca_file = row["caFile"]
+    if ca_file is not None and (not isinstance(ca_file, str) or not ca_file.strip()):
+        raise ObserverInputError(f"service {alias} caFile must be null or a path")
+    own_host = normalized in local
+    if resolver is not None:
+        try:
+            addresses = {normalize_host(str(a)) for a in resolver(row["host"])}
+        except OSError as error:
+            raise ObserverInputError(
+                f"service {alias} does not resolve ({type(error).__name__})"
+            ) from None
+        if not addresses:
+            raise ObserverInputError(f"service {alias} does not resolve")
+        if any(_local_or_unroutable(a) for a in addresses):
+            raise ObserverInputError(f"service {alias} resolves to a loopback or unspecified address")
+        own_host = own_host or bool(addresses & local)
+    if own_host and not self_observed:
+        raise ObserverInputError(
+            f"service {alias} is this observer host; the observer must be external"
+        )
+    return ServiceEndpoint(alias, row["host"], port, ca_file)
+
+
+def _check_interval(interval: Any, cadence: Any) -> None:
+    if not _is_int(interval) or not cadence <= interval <= QUALIFYING_WINDOW_SECONDS:
+        raise ObserverInputError("progress interval must be between the cadence and 24 hours")
 
 
 def _check_timing(cadence: Any, max_gap: Any, timeout: Any, duration: Any) -> None:
@@ -366,11 +531,11 @@ def dns_resolver(host: str) -> set[str]:
 
 
 def _utc(value: float) -> str:
-    return (
-        datetime.fromtimestamp(value, timezone.utc)
-        .isoformat(timespec="microseconds")
-        .replace("+00:00", "Z")
-    )
+    return _utc_dt(datetime.fromtimestamp(value, timezone.utc))
+
+
+def _utc_dt(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
 def _parse_utc(value: Any, what: str) -> datetime:
@@ -394,6 +559,139 @@ def tcp_probe(host: str, port: int, timeout: float) -> tuple[bool, str | None]:
         return False, type(error).__name__
 
 
+def _error_class(error: BaseException) -> str:
+    name = type(error).__name__
+    return name if _ERROR.fullmatch(name) else "error"
+
+
+def dns_check(host: str, port: int, timeout: float) -> dict[str, Any]:
+    """Resolve the service name. Only the address count leaves the observer, never an address."""
+
+    executor = ThreadPoolExecutor(max_workers=1)
+    try:
+        future = executor.submit(socket.getaddrinfo, host, port, type=socket.SOCK_STREAM)
+        infos = future.result(timeout=timeout)
+    except FutureTimeout:
+        return {"ok": False, "error": "timeout", "addressCount": 0}
+    except OSError as error:
+        return {"ok": False, "error": _error_class(error), "addressCount": 0}
+    finally:
+        executor.shutdown(wait=False)  # a hung resolver must not stall the sample
+    count = len({str(info[4][0]) for info in infos})
+    return {"ok": count > 0, "error": None if count else "no_address", "addressCount": count}
+
+
+def tls_check(host: str, port: int, ca_file: str | None, timeout: float) -> dict[str, Any]:
+    """One verified TLS handshake (chain and host name), then close. No application data is sent."""
+
+    try:
+        context = ssl.create_default_context(cafile=ca_file)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        with socket.create_connection((host, port), timeout=timeout) as raw:
+            with context.wrap_socket(raw, server_hostname=host):
+                pass
+    except ssl.SSLCertVerificationError:
+        return {"ok": False, "error": "certificate_unverified"}
+    except socket.timeout:
+        return {"ok": False, "error": "timeout"}
+    except ConnectionRefusedError:
+        return {"ok": False, "error": "refused"}
+    except (OSError, ValueError) as error:  # ssl.SSLError is an OSError
+        return {"ok": False, "error": _error_class(error)}
+    return {"ok": True, "error": None}
+
+
+def default_service_check(endpoint: ServiceEndpoint | None, timeout: float) -> dict[str, Any]:
+    if endpoint is None:
+        return {
+            "dns": {"ok": False, "error": "not_configured", "addressCount": 0},
+            "tls": {"ok": False, "error": "not_configured"},
+        }
+    return {
+        "dns": dns_check(endpoint.host, endpoint.port, timeout),
+        "tls": tls_check(endpoint.host, endpoint.port, endpoint.ca_file, timeout),
+    }
+
+
+def _validate_service_result(service: Any) -> dict[str, Any]:
+    if not isinstance(service, dict) or set(service) != {"dns", "tls"}:
+        raise ObserverInputError("service check must be {dns, tls}")
+    dns, tls = service["dns"], service["tls"]
+    if not isinstance(dns, dict) or set(dns) != {"ok", "error", "addressCount"}:
+        raise ObserverInputError("dns result must be {ok, error, addressCount}")
+    if not isinstance(tls, dict) or set(tls) != {"ok", "error"}:
+        raise ObserverInputError("tls result must be {ok, error}")
+    for row in (dns, tls):
+        if type(row["ok"]) is not bool:
+            raise ObserverInputError("service check ok must be boolean")
+        if row["ok"] and row["error"] is not None:
+            raise ObserverInputError("a passing service check cannot carry an error")
+        if not row["ok"] and (not isinstance(row["error"], str) or not _ERROR.fullmatch(row["error"])):
+            raise ObserverInputError("a failing service check needs an error class")
+    if not _is_int(dns["addressCount"]) or dns["addressCount"] < 0 or (
+        dns["ok"] and dns["addressCount"] == 0
+    ):
+        raise ObserverInputError("dns addressCount must be a nonnegative integer, positive when ok")
+    return service
+
+
+def _service_failure(error: str) -> dict[str, Any]:
+    return {
+        "dns": {"ok": False, "error": error, "addressCount": 0},
+        "tls": {"ok": False, "error": error},
+    }
+
+
+def _unverified(error: str) -> dict[str, Any]:
+    return {"heartbeatAt": None, "sourceNow": None, "authenticated": False, "error": error}
+
+
+def _canonical_utc(value: Any) -> str | None:
+    try:
+        parsed = _parse_utc(value, "heartbeat timestamp")
+    except ObserverInputError:
+        return None
+    if parsed.utcoffset() != timedelta(0):
+        return None
+    return _utc_dt(parsed)
+
+
+def _normalize_readings(
+    aliases: tuple[str, ...], result: Any, failure: str | None
+) -> dict[str, dict[str, Any]]:
+    """Turn reader output into persisted rows; anything not provably authenticated is unverified."""
+
+    rows: dict[str, dict[str, Any]] = {}
+    for alias in aliases:
+        if failure is not None:
+            rows[alias] = _unverified(failure)
+            continue
+        reading = result.get(alias) if isinstance(result, Mapping) else None
+        if reading is None:
+            rows[alias] = _unverified("missing")
+            continue
+        if not isinstance(reading, HeartbeatReading):
+            rows[alias] = _unverified("malformed")
+            continue
+        if reading.authenticated is not True or reading.error is not None:
+            error = reading.error
+            valid = isinstance(error, str) and _ERROR.fullmatch(error)
+            rows[alias] = _unverified(error if valid else "unauthenticated")
+            continue
+        heartbeat_at = _canonical_utc(reading.heartbeat_at)
+        source_now = _canonical_utc(reading.source_now)
+        if heartbeat_at is None or source_now is None:
+            rows[alias] = _unverified("malformed")
+            continue
+        rows[alias] = {
+            "heartbeatAt": heartbeat_at,
+            "sourceNow": source_now,
+            "authenticated": True,
+            "error": None,
+        }
+    return rows
+
+
 @dataclass
 class Clock:
     monotonic_ns: Callable[[], int] = time.monotonic_ns
@@ -401,11 +699,201 @@ class Clock:
     sleep: Callable[[float], None] = time.sleep
 
 
+_MILLI = timedelta(milliseconds=1)
+
+
+def _limitations(header: dict[str, Any]) -> list[str]:
+    limitations = []
+    if header["selfObserved"]:
+        limitations.append("self-observed-not-independent")
+    if header["heartbeatReader"] == UnconfiguredHeartbeatReader.kind:
+        limitations.append("heartbeat-reader-unconfigured")
+    if header["serviceAlias"] is None:
+        limitations.append("service-endpoint-unconfigured")
+    return limitations
+
+
+def _record_identity(header: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "schemaVersion": PROGRESS_SCHEMA_VERSION,
+        "kind": KIND,
+        "inventoryRevision": header["inventoryRevision"],
+        "observerHostAlias": header["observerHostAlias"],
+        "selfObserved": header["selfObserved"],
+        "selfObservedTargetAlias": header["selfObservedTargetAlias"],
+        "independentExternalObservation": header["independentExternalObservation"],
+        "limitations": _limitations(header),
+    }
+
+
+def _reading_state(
+    header: dict[str, Any], sample: dict[str, Any], row: dict[str, Any]
+) -> tuple[str, str | None, int | None]:
+    """(UNVERIFIED | FUTURE | OK, heartbeatAt, age in ms measured on the source's own clock)."""
+
+    if not row["authenticated"]:
+        return "UNVERIFIED", None, None
+    policy = header["progressPolicy"]
+    sample_utc = _parse_utc(sample["utc"], "sample utc")
+    source_now = _parse_utc(row["sourceNow"], "heartbeat sourceNow")
+    bound = timedelta(seconds=policy["heartbeatSourceClockBoundSeconds"])
+    read_window = timedelta(seconds=header["connectTimeoutSeconds"])
+    # A source clock far from the observer's (or a cached answer) cannot vouch for freshness.
+    if not sample_utc - bound <= source_now <= sample_utc + read_window + bound:
+        return "UNVERIFIED", None, None
+    heartbeat = _parse_utc(row["heartbeatAt"], "heartbeatAt")
+    age = (source_now - heartbeat) // _MILLI
+    return ("FUTURE" if heartbeat > source_now else "OK"), row["heartbeatAt"], age
+
+
+def _interval_summary(
+    header: dict[str, Any], window: list[dict[str, Any]], previous_offset: int
+) -> dict[str, Any]:
+    """Pure function of the original samples; the writer and the verifier both call it.
+
+    ``window`` holds the samples after ``boundary - interval`` up to and including the record's
+    sample (the first sample at or after the boundary); ``previous_offset`` is the last sample at
+    or before ``boundary - interval`` (0 = header).
+    """
+
+    policy = header["progressPolicy"]
+    fresh_ms = policy["heartbeatFreshSeconds"] * 1000
+    departure_ms = policy["heartbeatDepartureSeconds"] * 1000
+    edges = [previous_offset, *(s["monoOffsetNs"] for s in window)]
+    steps = [right - left for left, right in zip(edges, edges[1:])]
+    record_sample = window[-1]
+    service = record_sample["service"]
+    unhealthy: list[str] = []
+    unverified: list[str] = []
+    if service is None:
+        unhealthy.append("service-check-missing")
+    else:
+        if not service["dns"]["ok"]:
+            unhealthy.append("dns-failed")
+        if not service["tls"]["ok"]:
+            unhealthy.append("tls-failed")
+    devices = {}
+    for target in header["targets"]:
+        alias = target["alias"]
+        counts = {"unverified": 0, "future": 0, "regressed": 0, "tcp": 0}
+        ages: list[int] = []
+        last_heartbeat: datetime | None = None
+        state = latest = age = None
+        for sample in window:
+            state, latest, age = _reading_state(header, sample, sample["heartbeats"][alias])
+            if state == "UNVERIFIED":
+                counts["unverified"] += 1
+            elif state == "FUTURE":
+                counts["future"] += 1
+            else:
+                ages.append(age)
+            if latest is not None:
+                heartbeat = _parse_utc(latest, "heartbeatAt")
+                if last_heartbeat is not None and heartbeat < last_heartbeat:
+                    counts["regressed"] += 1
+                last_heartbeat = heartbeat
+            if not sample["probes"][alias]["ok"]:
+                counts["tcp"] += 1
+        if state == "OK":
+            verdict = "STALE" if age > fresh_ms else "FRESH"
+        else:
+            verdict = state
+        max_age = max(ages) if ages else None
+        departed = max_age is not None and max_age > departure_ms
+        reasons = {
+            "heartbeat-unverified": verdict == "UNVERIFIED",
+            "heartbeat-stale": verdict == "STALE",
+            "heartbeat-future": verdict == "FUTURE",
+            "heartbeat-departed": departed,
+            "heartbeat-unverified-during-interval": counts["unverified"] and verdict != "UNVERIFIED",
+            "heartbeat-future-during-interval": counts["future"] and verdict != "FUTURE",
+            "heartbeat-regressed": counts["regressed"] > 0,
+            "tcp-unreachable": counts["tcp"] > 0,
+        }
+        for reason, present in reasons.items():
+            if present:
+                (unverified if "unverified" in reason else unhealthy).append(f"{alias}:{reason}")
+        devices[alias] = {
+            "latestHeartbeatAt": latest,
+            "ageMillis": age if state in ("OK", "FUTURE") else None,
+            "maxAgeMillis": max_age,
+            "verdict": verdict,
+            "departed": departed,
+            "unverifiedSamples": counts["unverified"],
+            "futureSamples": counts["future"],
+            "regressedSamples": counts["regressed"],
+            "tcpUnreachableSamples": counts["tcp"],
+            "healthy": not any(reasons.values()),
+        }
+    if unhealthy:
+        status = SERVICE_UNHEALTHY
+    elif unverified:
+        status = SERVICE_UNVERIFIED
+    else:
+        status = SERVICE_HEALTHY
+    return {
+        "sampleCount": len(window),
+        "telemetryGapCount": sum(step > header["maxGapSeconds"] * _NS for step in steps),
+        "longestSampleGapMillis": max(steps) // 1_000_000,
+        "dns": None if service is None else service["dns"],
+        "tls": None if service is None else service["tls"],
+        "devices": devices,
+        "status": status,
+        "reasons": sorted(unhealthy + unverified),
+    }
+
+
+def _scheduled_record(
+    header: dict[str, Any],
+    *,
+    boundary: int,
+    sample: dict[str, Any],
+    sample_count: int,
+    byte_count: int,
+    sha256: str,
+    written_ns: int,
+    window: list[dict[str, Any]],
+    previous_offset: int,
+) -> dict[str, Any]:
+    grace_ns = header["progressPolicy"]["onTimeGraceSeconds"] * _NS
+    on_time = sample["monoOffsetNs"] - boundary <= grace_ns and written_ns - boundary <= grace_ns
+    return {
+        **_record_identity(header),
+        "intervalEndMonoOffsetNs": boundary,
+        "monoOffsetNs": sample["monoOffsetNs"],
+        "writtenMonoOffsetNs": written_ns,
+        "sampleUtc": sample["utc"],
+        "timing": "on-time" if on_time else "late",
+        "bytes": byte_count,
+        "sha256": sha256,
+        "sampleCount": sample_count,
+        "interval": _interval_summary(header, window, previous_offset),
+    }
+
+
 @dataclass
 class Observer:
     plan: Plan
     clock: Clock = field(default_factory=Clock)
     probe: Callable[[str, int, float], tuple[bool, str | None]] = tcp_probe
+    heartbeat_reader: HeartbeatReader = field(default_factory=UnconfiguredHeartbeatReader)
+    service_check: Callable[[ServiceEndpoint | None, float], dict[str, Any]] = default_service_check
+
+    def _probe(self, target: Target) -> tuple[bool, str | None]:
+        try:
+            return self.probe(target.host, target.port, self.plan.connect_timeout)
+        except Exception as error:  # a broken probe is an observation failure, not a crash
+            return False, _error_class(error)
+
+    def _service(self) -> dict[str, Any]:
+        try:
+            return _validate_service_result(
+                self.service_check(self.plan.service, self.plan.connect_timeout)
+            )
+        except ObserverInputError:
+            return _service_failure("malformed")
+        except Exception as error:
+            return _service_failure(_error_class(error))
 
     def run(
         self,
@@ -413,6 +901,11 @@ class Observer:
         progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         plan, clock = self.plan, self.clock
+        reader_kind = getattr(self.heartbeat_reader, "kind", None)
+        if not isinstance(reader_kind, str) or not _READER_KIND.fullmatch(reader_kind):
+            raise ObserverInputError("heartbeat reader kind must be a short lowercase name")
+        _check_interval(plan.progress_interval_seconds, plan.cadence_seconds)
+        aliases = tuple(t.alias for t in plan.targets)
         start_ns, start_wall = clock.monotonic_ns(), clock.wall()
         header = {
             "schemaVersion": SCHEMA_VERSION,
@@ -437,93 +930,150 @@ class Observer:
             "selfObserved": plan.self_observed_target is not None,
             "selfObservedTargetAlias": plan.self_observed_target,
             "independentExternalObservation": plan.self_observed_target is None,
+            "progressPolicy": {
+                "intervalSeconds": plan.progress_interval_seconds,
+                **json.loads(json.dumps(PROGRESS_POLICY)),
+            },
+            "heartbeatReader": reader_kind,
+            "serviceAlias": plan.service.alias if plan.service is not None else None,
         }
         end_ns = start_ns + plan.duration_seconds * _NS
         cadence_ns = plan.cadence_seconds * _NS
+        interval_ns = plan.progress_interval_seconds * _NS
         qualifying = plan.duration_seconds >= QUALIFYING_WINDOW_SECONDS
         extension_ns = UTC_EXTENSION_LIMIT_SECONDS * _NS if qualifying else 0
 
         def utc_reached() -> bool:
             return not qualifying or clock.wall() - start_wall >= plan.duration_seconds
 
-        with (
-            samples_path.open("xb") as handle,
-            ThreadPoolExecutor(max_workers=len(plan.targets)) as pool,
-        ):
-            bytes_written = 0
-            prefix_hash = hashlib.sha256()
+        pool = ThreadPoolExecutor(max_workers=len(plan.targets) + 1)
+        reader_pool = ThreadPoolExecutor(max_workers=1)
+        reader_future: Future | None = None
 
-            def write(record: dict[str, Any]) -> None:
-                nonlocal bytes_written
-                encoded = (
-                    json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
-                ).encode("utf-8")
-                handle.write(encoded)
-                handle.flush()
-                os.fsync(handle.fileno())
-                bytes_written += len(encoded)
-                prefix_hash.update(encoded)
+        def read_heartbeats() -> Callable[[], dict[str, dict[str, Any]]]:
+            """Start one read; a still-running earlier read is recorded, not stacked."""
+            nonlocal reader_future
+            if reader_future is not None and not reader_future.done():
+                return lambda: _normalize_readings(aliases, None, "reader_busy")
+            future = reader_pool.submit(self.heartbeat_reader.read, aliases)
+            reader_future = future
 
-            write({"header": header})
-            seq, tick = 0, 1
-            next_progress_ns = PROGRESS_INTERVAL_NS
-            while True:
-                due = start_ns + tick * cadence_ns
-                if due > end_ns and (utc_reached() or due > end_ns + extension_ns):
-                    break
-                now = clock.monotonic_ns()
-                if now < due:
-                    clock.sleep((due - now) / _NS)
+            def collect() -> dict[str, dict[str, Any]]:
+                try:
+                    result = future.result(timeout=plan.connect_timeout)
+                except FutureTimeout:
+                    return _normalize_readings(aliases, None, "reader_timeout")
+                except Exception as error:
+                    return _normalize_readings(aliases, None, _error_class(error))
+                return _normalize_readings(aliases, result, None)
+
+            return collect
+
+        try:
+            with samples_path.open("xb") as handle:
+                bytes_written = 0
+                prefix_hash = hashlib.sha256()
+
+                def write(record: dict[str, Any]) -> None:
+                    nonlocal bytes_written
+                    encoded = (
+                        json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
+                    ).encode("utf-8")
+                    handle.write(encoded)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                    bytes_written += len(encoded)
+                    prefix_hash.update(encoded)
+
+                write({"header": header})
+                seq, tick = 0, 1
+                next_boundary = interval_ns
+                window: list[dict[str, Any]] = []
+                previous_offset = 0
+                while True:
+                    due = start_ns + tick * cadence_ns
+                    if due > end_ns and (utc_reached() or due > end_ns + extension_ns):
+                        break
                     now = clock.monotonic_ns()
-                # A tick due within the window is taken even if the sleep overshot; the end record then
-                # carries the actual length, so an overshoot can lengthen the window but never hide a gap.
-                wall = clock.wall()
-                # Probes run in parallel so one slow target cannot stretch the tick beyond its timeout.
-                results = pool.map(
-                    lambda t: self.probe(t.host, t.port, plan.connect_timeout), plan.targets
-                )
-                probes = {
-                    t.alias: {"ok": bool(ok), "error": None if ok else str(error or "unreachable")}
-                    for t, (ok, error) in zip(plan.targets, results)
-                }
-                seq += 1
-                elapsed_ns = now - start_ns
-                write(
-                    {
-                        "sample": {
-                            "seq": seq,
-                            "monoOffsetNs": elapsed_ns,
-                            "utc": _utc(wall),
-                            "wallMinusMonoNs": round((wall - start_wall) * _NS) - elapsed_ns,
-                            "probes": probes,
+                    if now < due:
+                        clock.sleep((due - now) / _NS)
+                        now = clock.monotonic_ns()
+                    # A tick due within the window is taken even if the sleep overshot; the end
+                    # record then carries the actual length, so an overshoot can lengthen the
+                    # window but never hide a gap.
+                    wall = clock.wall()
+                    elapsed_ns = now - start_ns
+                    crossing = elapsed_ns >= next_boundary
+                    # Probes, the heartbeat read and the boundary DNS/TLS check run in parallel so
+                    # one slow target cannot stretch the tick beyond its timeout.
+                    collect = read_heartbeats()
+                    probe_futures = [pool.submit(self._probe, t) for t in plan.targets]
+                    service_future = pool.submit(self._service) if crossing else None
+                    results = [f.result() for f in probe_futures]
+                    heartbeats = collect()
+                    service = service_future.result() if service_future is not None else None
+                    probes = {
+                        t.alias: {
+                            "ok": bool(ok),
+                            "error": None if ok else (
+                                error if isinstance(error, str) and _ERROR.fullmatch(error)
+                                else "unreachable"
+                            ),
                         }
+                        for t, (ok, error) in zip(plan.targets, results)
                     }
-                )
-                if progress is not None and elapsed_ns >= next_progress_ns:
-                    progress(
-                        {
-                            "schemaVersion": PROGRESS_SCHEMA_VERSION,
-                            "kind": KIND,
-                            "inventoryRevision": plan.inventory_revision,
-                            "observerHostAlias": plan.observer_alias,
-                            "intervalEndMonoOffsetNs": next_progress_ns,
-                            "monoOffsetNs": elapsed_ns,
-                            "timing": "on-time" if elapsed_ns == next_progress_ns else "late",
-                            "bytes": bytes_written,
-                            "sha256": prefix_hash.hexdigest(),
-                            "sampleCount": seq,
-                        }
-                    )
-                    next_progress_ns = (
-                        elapsed_ns // PROGRESS_INTERVAL_NS + 1
-                    ) * PROGRESS_INTERVAL_NS
-                # Overslept ticks are not replayed: the next due tick is after "now", so a stall shows as a gap.
-                tick = max(tick + 1, (now - start_ns) // cadence_ns + 1)
-            now = clock.monotonic_ns()
-            if now < end_ns:  # close the window at its planned length, not at the last sample
-                clock.sleep((end_ns - now) / _NS)
+                    seq += 1
+                    sample = {
+                        "seq": seq,
+                        "monoOffsetNs": elapsed_ns,
+                        "utc": _utc(wall),
+                        "wallMinusMonoNs": round((wall - start_wall) * _NS) - elapsed_ns,
+                        "probes": probes,
+                        "heartbeats": heartbeats,
+                        "service": service,
+                    }
+                    write({"sample": sample})
+                    window.append(sample)
+                    if crossing:
+                        record = _scheduled_record(
+                            header,
+                            boundary=next_boundary,
+                            sample=sample,
+                            sample_count=seq,
+                            byte_count=bytes_written,
+                            sha256=prefix_hash.hexdigest(),
+                            written_ns=clock.monotonic_ns() - start_ns,
+                            window=window,
+                            previous_offset=previous_offset,
+                        )
+                        if progress is not None:
+                            try:
+                                progress(record)
+                            except OSError as error:
+                                # The record is missing, so verification will show the interval
+                                # as missing; the observation itself continues.
+                                print(
+                                    "observer: ten-minute record write failed "
+                                    f"({_error_class(error)}); observation continues",
+                                    file=sys.stderr,
+                                )
+                        next_boundary = (elapsed_ns // interval_ns + 1) * interval_ns
+                        keep_from = next_boundary - interval_ns
+                        kept = [s for s in window if s["monoOffsetNs"] > keep_from]
+                        if len(kept) < len(window):
+                            previous_offset = window[len(window) - len(kept) - 1]["monoOffsetNs"]
+                        window = kept
+                    # Overslept ticks are not replayed: the next due tick is after "now", so a
+                    # stall shows as a gap.
+                    tick = max(tick + 1, (now - start_ns) // cadence_ns + 1)
                 now = clock.monotonic_ns()
-            write({"end": {"monoOffsetNs": now - start_ns, "utc": _utc(clock.wall())}})
+                if now < end_ns:  # close the window at its planned length, not the last sample
+                    clock.sleep((end_ns - now) / _NS)
+                    now = clock.monotonic_ns()
+                write({"end": {"monoOffsetNs": now - start_ns, "utc": _utc(clock.wall())}})
+        finally:
+            pool.shutdown(wait=True)
+            reader_pool.shutdown(wait=False)
 
 
 def _validate_header(header: Any) -> dict[str, Any]:
@@ -582,6 +1132,22 @@ def _validate_header(header: Any) -> dict[str, Any]:
         raise ObserverInputError(
             "header must hold 4 measurement-eligible targets and 1 CP-colocated target"
         )
+    policy = header["progressPolicy"]
+    if not isinstance(policy, dict) or set(policy) != {"intervalSeconds", *PROGRESS_POLICY}:
+        raise ObserverInputError("header progressPolicy does not have the exact key set")
+    if {key: policy[key] for key in PROGRESS_POLICY} != PROGRESS_POLICY:
+        raise ObserverInputError(
+            "header progressPolicy differs from the fixed on-time and heartbeat thresholds"
+        )
+    _check_interval(policy["intervalSeconds"], header["cadenceSeconds"])
+    reader = header["heartbeatReader"]
+    if not isinstance(reader, str) or not _READER_KIND.fullmatch(reader):
+        raise ObserverInputError("header heartbeatReader is malformed")
+    service_alias = header["serviceAlias"]
+    if service_alias is not None and (
+        _alias(service_alias, "header serviceAlias") in {observer, *aliases}
+    ):
+        raise ObserverInputError("header serviceAlias must differ from the observer and targets")
     return header
 
 
@@ -603,16 +1169,49 @@ def _validate_sample(sample: Any, aliases: set[str]) -> dict[str, Any]:
             not isinstance(row["error"], str) or not _ERROR.fullmatch(row["error"])
         ):
             raise ObserverInputError("an unreachable probe needs an error class")
+    heartbeats = sample["heartbeats"]
+    if not isinstance(heartbeats, dict) or set(heartbeats) != aliases:
+        raise ObserverInputError("sample heartbeats must name exactly the header targets")
+    for row in heartbeats.values():
+        if (
+            not isinstance(row, dict)
+            or set(row) != _HEARTBEAT_KEYS
+            or type(row["authenticated"]) is not bool
+        ):
+            raise ObserverInputError("heartbeat reading must be {heartbeatAt, sourceNow, authenticated, error}")
+        if row["authenticated"]:
+            if row["error"] is not None:
+                raise ObserverInputError("an authenticated heartbeat cannot carry an error")
+            for key in ("heartbeatAt", "sourceNow"):
+                if _canonical_utc(row[key]) != row[key]:
+                    raise ObserverInputError("authenticated heartbeat timestamps must be canonical UTC")
+        elif (
+            row["heartbeatAt"] is not None
+            or row["sourceNow"] is not None
+            or not isinstance(row["error"], str)
+            or not _ERROR.fullmatch(row["error"])
+        ):
+            raise ObserverInputError("an unverified heartbeat carries only an error class")
+    if sample["service"] is not None:
+        _validate_service_result(sample["service"])
     return sample
 
 
-def _parse_samples(
-    raw: bytes,
-) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None, str, bool, int]:
-    text = raw.decode("utf-8")
-    lines = text.split("\n")
+@dataclass(frozen=True)
+class _Parsed:
+    header: dict[str, Any]
+    samples: list[dict[str, Any]]
+    end: dict[str, Any] | None
+    digest: str
+    truncated: bool
+    size: int
+    line_ends: tuple[int, ...]  # byte offset after each complete record; [0] is the header
+
+
+def _parse(raw: bytes) -> _Parsed:
+    lines = raw.split(b"\n")
     truncated = False
-    if lines and lines[-1] == "":
+    if lines and lines[-1] == b"":
         lines.pop()
     elif lines:
         # A crash mid-write leaves an unterminated last line; drop it and treat the window as incomplete.
@@ -621,8 +1220,8 @@ def _parse_samples(
     if not lines:
         raise ObserverInputError("samples file is empty")
     try:
-        records = [json.loads(line) for line in lines]
-    except json.JSONDecodeError:
+        records = [json.loads(line.decode("utf-8")) for line in lines]
+    except (json.JSONDecodeError, UnicodeDecodeError):
         raise ObserverInputError("samples file has a malformed record") from None
     if not isinstance(records[0], dict) or set(records[0]) != {"header"}:
         raise ObserverInputError("samples file does not start with an observer header")
@@ -647,7 +1246,33 @@ def _parse_samples(
             raise ObserverInputError("unknown record in samples file")
     if truncated and end is not None:
         raise ObserverInputError("bytes follow the end record")
-    return header, samples, end, hashlib.sha256(raw).hexdigest(), truncated, len(raw)
+    line_ends, position = [], 0
+    for line in lines:
+        position += len(line) + 1
+        line_ends.append(position)
+    return _Parsed(
+        header,
+        samples,
+        end,
+        hashlib.sha256(raw).hexdigest(),
+        truncated,
+        len(raw),
+        tuple(line_ends),
+    )
+
+
+def _parse_samples(
+    raw: bytes,
+) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None, str, bool, int]:
+    parsed = _parse(raw)
+    return (
+        parsed.header,
+        parsed.samples,
+        parsed.end,
+        parsed.digest,
+        parsed.truncated,
+        parsed.size,
+    )
 
 
 def _read_samples(
@@ -659,7 +1284,12 @@ def _read_samples(
 def summarize(path: Path) -> dict[str, Any]:
     """Revalidate a samples file and recompute the public summary; a receipt only when publishable."""
 
-    header, samples, end, digest, truncated, _ = _read_samples(path)
+    return _summarize(_parse(path.read_bytes()))
+
+
+def _summarize(parsed: _Parsed) -> dict[str, Any]:
+    header, samples, end = parsed.header, parsed.samples, parsed.end
+    digest, truncated = parsed.digest, parsed.truncated
     aliases = [t["alias"] for t in header["targets"]]
     max_gap_ns = header["maxGapSeconds"] * _NS
     planned_ns = header["durationSeconds"] * _NS
@@ -718,7 +1348,10 @@ def summarize(path: Path) -> dict[str, Any]:
             "coLocatedWithControlPlane": meta["coLocatedWithControlPlane"],
         }
 
-    preregistered = all(header[key] == value for key, value in PREREGISTERED.items())
+    preregistered = (
+        all(header[key] == value for key, value in PREREGISTERED.items())
+        and header["progressPolicy"]["intervalSeconds"] == PROGRESS_INTERVAL_SECONDS
+    )
     publishable = (
         complete
         and preregistered
@@ -746,6 +1379,10 @@ def summarize(path: Path) -> dict[str, Any]:
         "selfObserved": header["selfObserved"],
         "selfObservedTargetAlias": header["selfObservedTargetAlias"],
         "independentExternalObservation": header["independentExternalObservation"],
+        "limitations": _limitations(header),
+        "heartbeatReader": header["heartbeatReader"],
+        "serviceAlias": header["serviceAlias"],
+        "progressPolicy": header["progressPolicy"],
         "startedAt": header["startedAt"],
         "finishedAt": end["utc"] if ended else None,
         "complete": complete,
@@ -790,54 +1427,67 @@ def summarize(path: Path) -> dict[str, Any]:
     return summary
 
 
+def _observed_offset(parsed: _Parsed) -> int:
+    if parsed.end is not None:
+        return parsed.end["monoOffsetNs"]
+    if parsed.samples:
+        return parsed.samples[-1]["monoOffsetNs"]
+    return 0
+
+
 def progress(path: Path) -> dict[str, Any]:
     """Return an ad-hoc exact byte-prefix receipt that cannot close a scheduled interval."""
 
-    header, samples, end, digest, _, byte_count = _read_samples(path)
-    if end is not None:
-        offset = end["monoOffsetNs"]
-    elif samples:
-        offset = samples[-1]["monoOffsetNs"]
-    else:
-        offset = 0
-    interval_end = (offset // PROGRESS_INTERVAL_NS) * PROGRESS_INTERVAL_NS
+    parsed = _parse(path.read_bytes())
+    offset = _observed_offset(parsed)
+    interval_ns = parsed.header["progressPolicy"]["intervalSeconds"] * _NS
+    interval_end = (offset // interval_ns) * interval_ns
     return {
-        "schemaVersion": PROGRESS_SCHEMA_VERSION,
-        "kind": KIND,
-        "inventoryRevision": header["inventoryRevision"],
-        "observerHostAlias": header["observerHostAlias"],
+        **_record_identity(parsed.header),
         "intervalEndMonoOffsetNs": interval_end or None,
         "monoOffsetNs": offset,
+        "writtenMonoOffsetNs": None,
+        "sampleUtc": parsed.samples[-1]["utc"] if parsed.samples else None,
         "timing": "ad-hoc",
-        "bytes": byte_count,
-        "sha256": digest,
-        "sampleCount": len(samples),
+        "bytes": parsed.size,
+        "sha256": parsed.digest,
+        "sampleCount": len(parsed.samples),
+        "interval": None,
     }
 
 
-def verify_progress(samples_path: Path, progress_log: Path) -> dict[str, Any]:
-    """Verify prefixes and require an on-time receipt for every elapsed 600-second interval."""
+def verify_progress(
+    samples_path: Path, progress_log: Path, *, now: datetime | None = None
+) -> dict[str, Any]:
+    """Recompute every ten-minute record from the original samples.
 
-    summary = summarize(samples_path)
-    raw = samples_path.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != summary["samplesSha256"]:
-        raise ObserverInputError("samples changed during progress verification")
-    header, samples, end, _, _, _ = _parse_samples(raw)
-    if end is not None:
-        observed_offset = end["monoOffsetNs"]
-    elif samples:
-        observed_offset = samples[-1]["monoOffsetNs"]
-    else:
-        observed_offset = 0
-    expected_count = observed_offset // PROGRESS_INTERVAL_NS
+    Record integrity (``status``) and service health (``serviceHealth``) are reported separately.
+    ``verified`` is True only for a finished window whose every elapsed interval has an on-time
+    record; a window without an end record is ``IN_PROGRESS`` or, once its last sample is older
+    than ``maxGapSeconds`` by ``now``, ``STALLED``.
+    """
+
+    raw = samples_path.read_bytes()  # one read: the summary, prefixes and records share it
+    parsed = _parse(raw)
+    summary = _summarize(parsed)
+    header, samples, end, raw_size = parsed.header, parsed.samples, parsed.end, parsed.size
+    policy = header["progressPolicy"]
+    interval_ns = policy["intervalSeconds"] * _NS
+    observed_offset = _observed_offset(parsed)
+    expected_count = observed_offset // interval_ns
     started_at = _parse_utc(header["startedAt"], "header startedAt")
+    offsets = [s["monoOffsetNs"] for s in samples]
+    record_index = {position: index for index, position in enumerate(parsed.line_ends)}
+    identity = _record_identity(header)
 
     def interval_description(boundary: int) -> dict[str, Any]:
-        start = boundary - PROGRESS_INTERVAL_NS
+        start = boundary - interval_ns
         return {
-            "interval": boundary // PROGRESS_INTERVAL_NS,
+            "interval": boundary // interval_ns,
             "startOffsetSeconds": start // _NS,
             "endOffsetSeconds": boundary // _NS,
+            # Estimated from startedAt plus monotonic elapsed time; a wall-clock step is not
+            # reflected here (see the samples' wallMinusMonoNs).
             "startUtc": _utc(started_at.timestamp() + start / _NS),
             "endUtc": _utc(started_at.timestamp() + boundary / _NS),
         }
@@ -847,23 +1497,17 @@ def verify_progress(samples_path: Path, progress_log: Path) -> dict[str, Any]:
         records = [json.loads(line) for line in lines]
     except json.JSONDecodeError:
         raise ObserverInputError("progress log has a malformed record") from None
-    previous_bytes = 0
-    previous_offset = 0
-    previous_count = 0
-    previous_interval = 0
+    previous_bytes = previous_offset = previous_count = previous_interval = 0
+    hasher, hashed = hashlib.sha256(), 0
     seen_intervals: set[int] = set()
     on_time_intervals: set[int] = set()
     late_intervals: set[int] = set()
     ad_hoc_intervals: set[int] = set()
+    interval_status: dict[int, tuple[str, list[str]]] = {}
     for record in records:
         if not isinstance(record, dict) or set(record) != _PROGRESS_KEYS:
             raise ObserverInputError("progress record does not have the exact key set")
-        if (
-            record["schemaVersion"] != PROGRESS_SCHEMA_VERSION
-            or record["kind"] != KIND
-            or record["inventoryRevision"] != summary["inventoryRevision"]
-            or record["observerHostAlias"] != summary["observerHostAlias"]
-        ):
+        if any(record[key] != value for key, value in identity.items()):
             raise ObserverInputError("progress record is not bound to the final samples")
         if not all(
             _is_int(record[key]) and record[key] >= 0
@@ -875,21 +1519,25 @@ def verify_progress(samples_path: Path, progress_log: Path) -> dict[str, Any]:
         if timing not in {"on-time", "late", "ad-hoc"}:
             raise ObserverInputError("progress timing must be on-time, late or ad-hoc")
         if interval_end is not None and (
-            not _is_int(interval_end)
-            or interval_end <= 0
-            or interval_end % PROGRESS_INTERVAL_NS
+            not _is_int(interval_end) or interval_end <= 0 or interval_end % interval_ns
         ):
-            raise ObserverInputError("progress interval end must be a positive 600-second boundary")
-        if timing in {"on-time", "late"} and interval_end is None:
-            raise ObserverInputError("scheduled progress record requires an interval end")
-        if timing == "on-time" and record["monoOffsetNs"] != interval_end:
-            raise ObserverInputError("on-time progress record must match its interval boundary")
-        if timing == "late" and record["monoOffsetNs"] <= interval_end:
-            raise ObserverInputError("late progress record must follow its interval boundary")
-        expected_ad_hoc_end = (
-            record["monoOffsetNs"] // PROGRESS_INTERVAL_NS
-        ) * PROGRESS_INTERVAL_NS
-        if timing == "ad-hoc" and interval_end != (expected_ad_hoc_end or None):
+            raise ObserverInputError("progress interval end must be a positive interval boundary")
+        scheduled = timing != "ad-hoc"
+        written = record["writtenMonoOffsetNs"]
+        if scheduled and (
+            interval_end is None
+            or not _is_int(written)
+            or written < record["monoOffsetNs"]
+            or record["interval"] is None
+        ):
+            raise ObserverInputError(
+                "scheduled progress record requires an interval end, write offset and summary"
+            )
+        if not scheduled and (
+            written is not None
+            or record["interval"] is not None
+            or interval_end != ((record["monoOffsetNs"] // interval_ns) * interval_ns or None)
+        ):
             raise ObserverInputError("ad-hoc progress record has an inconsistent interval end")
         if interval_end is not None:
             if interval_end in seen_intervals:
@@ -905,49 +1553,113 @@ def verify_progress(samples_path: Path, progress_log: Path) -> dict[str, Any]:
         ):
             raise ObserverInputError("progress prefix hash is malformed")
         byte_count = record["bytes"]
-        if byte_count <= previous_bytes or byte_count > len(raw):
+        if byte_count <= previous_bytes or byte_count > raw_size:
             raise ObserverInputError("progress byte offsets must strictly increase within final samples")
         if record["monoOffsetNs"] <= previous_offset:
             raise ObserverInputError("progress monotonic offsets must strictly increase")
         if record["sampleCount"] < previous_count:
             raise ObserverInputError("progress sample counts must not decrease")
-        prefix = raw[:byte_count]
-        if hashlib.sha256(prefix).hexdigest() != record["sha256"]:
+        hasher.update(raw[hashed:byte_count])  # one pass over the samples for all records
+        hashed = byte_count
+        if hasher.copy().hexdigest() != record["sha256"]:
             raise ObserverInputError("progress hash does not match the original sample prefix")
-        _, prefix_samples, prefix_end, _, _, _ = _parse_samples(prefix)
-        if len(prefix_samples) != record["sampleCount"]:
+        index = record_index.get(byte_count)
+        if index is None:
+            raise ObserverInputError("progress byte offset does not end on an original record")
+        includes_end = end is not None and index == len(parsed.line_ends) - 1
+        count = index - 1 if includes_end else index
+        if count != record["sampleCount"]:
             raise ObserverInputError("progress sample count does not match the original sample prefix")
-        if prefix_end is not None:
-            prefix_offset = prefix_end["monoOffsetNs"]
-        elif prefix_samples:
-            prefix_offset = prefix_samples[-1]["monoOffsetNs"]
+        if includes_end:
+            prefix_offset = end["monoOffsetNs"]
         else:
-            prefix_offset = 0
+            prefix_offset = offsets[count - 1] if count else 0
         if prefix_offset != record["monoOffsetNs"]:
             raise ObserverInputError("progress offset does not match the original sample prefix")
-        if timing == "on-time":
-            on_time_intervals.add(interval_end)
-        elif timing == "late":
-            late_intervals.add(interval_end)
+        if record["sampleUtc"] != (samples[count - 1]["utc"] if count else None):
+            raise ObserverInputError("progress sample time does not match the original sample prefix")
+        if scheduled:
+            if includes_end or count == 0:
+                raise ObserverInputError("scheduled progress record must end on a sample")
+            sample = samples[count - 1]
+            if sample["monoOffsetNs"] < interval_end or (
+                count > 1 and offsets[count - 2] >= interval_end
+            ):
+                raise ObserverInputError(
+                    "scheduled progress record must follow the first sample after its boundary"
+                )
+            first = bisect.bisect_right(offsets, interval_end - interval_ns)
+            expected = _scheduled_record(
+                header,
+                boundary=interval_end,
+                sample=sample,
+                sample_count=count,
+                byte_count=byte_count,
+                sha256=record["sha256"],
+                written_ns=written,
+                window=samples[first:count],
+                previous_offset=offsets[first - 1] if first else 0,
+            )
+            if expected["timing"] != timing:
+                raise ObserverInputError("progress timing label contradicts the 60-second on-time rule")
+            if expected["interval"] != record["interval"]:
+                raise ObserverInputError(
+                    "progress interval summary does not match the original samples"
+                )
+            interval_status[interval_end] = (
+                record["interval"]["status"],
+                record["interval"]["reasons"],
+            )
+            (on_time_intervals if timing == "on-time" else late_intervals).add(interval_end)
         elif interval_end is not None:
             ad_hoc_intervals.add(interval_end)
         previous_bytes = byte_count
         previous_offset = record["monoOffsetNs"]
         previous_count = record["sampleCount"]
 
-    expected = [
-        index * PROGRESS_INTERVAL_NS
-        for index in range(1, expected_count + 1)
-    ]
-    missing = [boundary for boundary in expected if boundary not in on_time_intervals]
+    boundaries = [index * interval_ns for index in range(1, expected_count + 1)]
+    missing = [boundary for boundary in boundaries if boundary not in on_time_intervals]
     last_contiguous = 0
-    for boundary in expected:
-        if boundary != last_contiguous + PROGRESS_INTERVAL_NS or boundary not in on_time_intervals:
+    for boundary in boundaries:
+        if boundary not in on_time_intervals:
             break
         last_contiguous = boundary
+    if missing:
+        status = "INCOMPLETE"
+    elif end is None:
+        last_utc = samples[-1]["utc"] if samples else header["startedAt"]
+        current = now if now is not None else datetime.now(timezone.utc)
+        idle = (current - _parse_utc(last_utc, "last sample utc")).total_seconds()
+        status = "STALLED" if idle > header["maxGapSeconds"] else "IN_PROGRESS"
+    elif summary["endedEarly"]:
+        status = "ENDED_EARLY"
+    else:
+        status = "OK"
+
+    def described(boundaries: Iterable[int]) -> list[dict[str, Any]]:
+        return [
+            {**interval_description(b), "reasons": interval_status[b][1]} for b in boundaries
+        ]
+
+    unhealthy = sorted(b for b, (s, _) in interval_status.items() if s == SERVICE_UNHEALTHY)
+    unverified = sorted(b for b, (s, _) in interval_status.items() if s == SERVICE_UNVERIFIED)
+    healthy = sorted(
+        b for b in on_time_intervals if interval_status[b][0] == SERVICE_HEALTHY
+    )
+    if unhealthy:
+        health = SERVICE_UNHEALTHY
+    elif unverified:
+        health = SERVICE_UNVERIFIED
+    elif expected_count == 0:
+        health = "NOT_ASSESSED"
+    elif len(healthy) < expected_count:
+        health = "PARTIAL"
+    else:
+        health = SERVICE_HEALTHY
     return {
-        "verified": not missing,
-        "status": "INCOMPLETE" if missing else ("IN_PROGRESS" if end is None else "OK"),
+        "verified": status == "OK",
+        "verifiedSoFar": not missing,
+        "status": status,
         "progressRecords": len(records),
         "expectedIntervals": expected_count,
         "verifiedIntervals": len(on_time_intervals),
@@ -963,17 +1675,51 @@ def verify_progress(samples_path: Path, progress_log: Path) -> dict[str, Any]:
         "lastVerifiedContiguousIntervalEndUtc": (
             _utc(started_at.timestamp() + last_contiguous / _NS) if last_contiguous else None
         ),
+        "serviceHealth": {
+            "status": health,
+            "healthyIntervals": len(healthy),
+            "unhealthyIntervals": described(unhealthy),
+            "unverifiedIntervals": described(unverified),
+        },
+        "progressPolicy": policy,
+        "heartbeatReader": header["heartbeatReader"],
+        "selfObserved": header["selfObserved"],
+        "selfObservedTargetAlias": header["selfObservedTargetAlias"],
+        "independentExternalObservation": header["independentExternalObservation"],
+        "limitations": identity["limitations"],
         "sampleCount": summary["sampleCount"],
         "samplesSha256": summary["samplesSha256"],
     }
 
 
+def verify_exit_code(result: dict[str, Any]) -> int:
+    if result["status"] == "IN_PROGRESS":
+        return 5
+    if result["status"] != "OK":
+        return 3
+    return 0 if result["serviceHealth"]["status"] == SERVICE_HEALTHY else 1
+
+
 def exit_code(summary: dict[str, Any]) -> int:
+    """Continuity only. The final verdict is final_exit_code, which also needs verify_progress."""
     if not summary["complete"]:
         return 3
     if not summary["publishable"]:
         return 4
     return 0 if summary["coveragePpm"] >= COVERAGE_THRESHOLD_PPM else 1
+
+
+def final_exit_code(summary: dict[str, Any], verification: dict[str, Any]) -> int:
+    if not summary["complete"] or verification["status"] != "OK":
+        return 3
+    if not summary["publishable"]:
+        return 4
+    if (
+        summary["coveragePpm"] < COVERAGE_THRESHOLD_PPM
+        or verification["serviceHealth"]["status"] != SERVICE_HEALTHY
+    ):
+        return 1
+    return 0
 
 
 def _write_new(path: Path, payload: dict[str, Any]) -> None:
@@ -1004,15 +1750,19 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument(
         "--progress-log",
         type=Path,
-        help="separate JSONL file for 600-second byte-prefix receipts",
+        required=True,
+        help="separate JSONL file for the ten-minute records; the final verdict needs it",
     )
     run.add_argument(
         "--allow-self-target",
         metavar="ALIAS",
         help="owner-approved exception: permit exactly this one own-host target",
     )
-    check = sub.add_parser("summarize", help="revalidate a samples file and recompute the summary")
+    check = sub.add_parser(
+        "summarize", help="revalidate samples and ten-minute records and recompute the verdict"
+    )
     check.add_argument("--samples", type=Path, required=True)
+    check.add_argument("--progress-log", type=Path, required=True)
     check.add_argument(
         "--out",
         type=Path,
@@ -1022,7 +1772,7 @@ def main(argv: list[str] | None = None) -> int:
     current = sub.add_parser("progress", help="print the current samples byte-prefix receipt")
     current.add_argument("--samples", type=Path, required=True)
     verify = sub.add_parser(
-        "verify-progress", help="verify progress receipts against original sample prefixes"
+        "verify-progress", help="recompute the ten-minute records from the original samples"
     )
     verify.add_argument("--samples", type=Path, required=True)
     verify.add_argument("--progress-log", type=Path, required=True)
@@ -1034,9 +1784,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "verify-progress":
             result = verify_progress(args.samples, args.progress_log)
             print(json.dumps(result, sort_keys=True, separators=(",", ":")))
-            return 0 if result["verified"] else 3
+            return verify_exit_code(result)
         if args.command == "summarize":
             summary = summarize(args.samples)
+            verification = verify_progress(args.samples, args.progress_log)
             if args.out:
                 diagnostic = args.out.with_name(args.out.stem + ".diagnostic.json")
                 if args.out.exists() or diagnostic.exists():
@@ -1058,27 +1809,28 @@ def main(argv: list[str] | None = None) -> int:
             samples = args.out_dir / f"{args.label}.samples.jsonl"
             summary_path = args.out_dir / f"{args.label}.summary.json"
             diagnostic_path = args.out_dir / f"{args.label}.diagnostic.json"
-            outputs = [samples, summary_path, diagnostic_path]
-            if args.progress_log is not None:
-                outputs.append(args.progress_log)
+            outputs = [samples, summary_path, diagnostic_path, args.progress_log]
             if len({path.resolve() for path in outputs}) != len(outputs):
                 raise ObserverInputError("output paths must be distinct")
             if any(p.exists() for p in outputs):
                 raise ObserverInputError("output paths must not already exist")
             args.out_dir.mkdir(parents=True, exist_ok=True)
-            if args.progress_log is None:
-                Observer(plan).run(samples)
-            else:
-                args.progress_log.parent.mkdir(parents=True, exist_ok=True)
-                with args.progress_log.open("x", encoding="utf-8", newline="\n") as handle:
+            args.progress_log.parent.mkdir(parents=True, exist_ok=True)
+            with args.progress_log.open("x", encoding="utf-8", newline="\n") as handle:
 
-                    def emit(record: dict[str, Any]) -> None:
-                        handle.write(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n")
-                        handle.flush()
-                        os.fsync(handle.fileno())
+                def emit(record: dict[str, Any]) -> None:
+                    handle.write(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n")
+                    handle.flush()
+                    os.fsync(handle.fileno())
 
+                try:
                     Observer(plan).run(samples, progress=emit)
+                except KeyboardInterrupt:
+                    # An interrupted window has no end record; it can never exit 0.
+                    print("observer interrupted: the window is incomplete", file=sys.stderr)
+                    return 3
             summary = summarize(samples)
+            verification = verify_progress(samples, args.progress_log)
             _publish(summary, summary_path, diagnostic_path)
     except (ObserverInputError, OSError, json.JSONDecodeError, KeyError, TypeError) as error:
         message = str(error) if isinstance(error, ObserverInputError) else type(error).__name__
@@ -1087,18 +1839,24 @@ def main(argv: list[str] | None = None) -> int:
     print(
         json.dumps(
             {
-                key: summary[key]
-                for key in (
-                    "complete",
-                    "publishable",
-                    "windowSeconds",
-                    "coveragePpm",
-                    "sampleCount",
-                )
+                **{
+                    key: summary[key]
+                    for key in (
+                        "complete",
+                        "publishable",
+                        "windowSeconds",
+                        "coveragePpm",
+                        "sampleCount",
+                        "selfObserved",
+                    )
+                },
+                "recordIntegrity": verification["status"],
+                "serviceHealth": verification["serviceHealth"]["status"],
+                "limitations": verification["limitations"],
             }
         )
     )
-    return exit_code(summary)
+    return final_exit_code(summary, verification)
 
 
 if __name__ == "__main__":

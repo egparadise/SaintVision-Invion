@@ -37,5 +37,11 @@
       "measurementEligible": false,
       "coLocatedWithControlPlane": true
     }
-  ]
+  ],
+  "service": {
+    "alias": "SERVICE-A",
+    "host": "portal.example",
+    "port": 443,
+    "caFile": null
+  }
 }

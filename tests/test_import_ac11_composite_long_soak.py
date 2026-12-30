@@ -7,6 +7,7 @@ import tempfile
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -64,14 +65,49 @@ def _observer_evidence():
         observer.Target(f"PC{index}", f"192.0.2.{index}", 18447, index != 5, index == 5)
         for index in range(1, 6)
     )
-    plan = observer.Plan("inventory-five-node-r1", "OBS1", targets)
+    plan = observer.Plan(
+        "inventory-five-node-r1",
+        "OBS1",
+        targets,
+        service=observer.ServiceEndpoint("SVC", "portal.example", 443),
+    )
     fake = FakeClock()
-    observer.Observer(
-        plan,
-        observer.Clock(fake.monotonic_ns, fake.wall, fake.sleep),
-        lambda host, port, timeout: (True, None),
-    ).run(path)
-    return path, observer.summarize(path), temporary
+
+    class FreshReader:
+        """Synthetic authenticated heartbeats, two seconds old on the source's own clock."""
+
+        kind = "synthetic-fresh"
+
+        def read(self, aliases):
+            now = fake.wall()
+            return {
+                alias: observer.HeartbeatReading(
+                    observer._utc(now - 2.0), observer._utc(now), True
+                )
+                for alias in aliases
+            }
+
+    log = Path(temporary.name) / "external.progress.jsonl"
+    # fsync is stubbed only while the simulated 24 h window is written, as in the observer tests.
+    with log.open("x", encoding="utf-8", newline="\n") as handle, mock.patch.object(
+        observer.os, "fsync", lambda fd: None
+    ):
+        observer.Observer(
+            plan,
+            observer.Clock(fake.monotonic_ns, fake.wall, fake.sleep),
+            lambda host, port, timeout: (True, None),
+            FreshReader(),
+            lambda endpoint, timeout: {
+                "dns": {"ok": True, "error": None, "addressCount": 1},
+                "tls": {"ok": True, "error": None},
+            },
+        ).run(
+            path,
+            progress=lambda record: handle.write(
+                json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
+            ),
+        )
+    return path, observer.summarize(path), temporary, log
 
 
 def import_report(report, storage, hosted, git):
@@ -81,6 +117,7 @@ def import_report(report, storage, hosted, git):
         hosted,
         git,
         observer_samples=_observer_evidence()[0],
+        observer_progress_log=_observer_evidence()[3],
     )
 
 
@@ -200,6 +237,64 @@ def test_physical_import_requires_original_observer_samples() -> None:
     report, storage, hosted = _fixture()
     with pytest.raises(EvidenceImportError, match="samples are required"):
         _import_report(report, storage, hosted, FakeGit())
+
+
+def test_physical_import_requires_the_ten_minute_progress_log() -> None:
+    report, storage, hosted = _fixture()
+    with pytest.raises(EvidenceImportError, match="progress log is required"):
+        _import_report(
+            report, storage, hosted, FakeGit(), observer_samples=_observer_evidence()[0]
+        )
+
+
+def test_accepted_envelope_reports_record_integrity_and_service_health_separately() -> None:
+    report, storage, hosted = _fixture()
+    envelope = import_report(report, storage, hosted, FakeGit())
+    progress = envelope["externalObserverProgress"]
+    assert progress["recordIntegrity"] == "OK" and progress["serviceHealth"] == "HEALTHY"
+    assert progress["expectedIntervals"] == 144 == progress["verifiedIntervals"]
+    assert progress["healthyIntervals"] == 144
+    assert progress["progressPolicy"]["onTimeGraceSeconds"] == 60
+    assert progress["progressPolicy"]["heartbeatFreshSeconds"] == 15
+    assert progress["progressPolicy"]["heartbeatDepartureSeconds"] == 60
+
+
+@pytest.mark.parametrize("keep", [0, 3, 143])
+def test_missing_ten_minute_records_cannot_measure_pass(tmp_path, keep) -> None:
+    report, storage, hosted = _fixture()
+    lines = _observer_evidence()[3].read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 144
+    partial = tmp_path / "partial.progress.jsonl"
+    partial.write_text("".join(line + "\n" for line in lines[:keep]), encoding="utf-8")
+    with pytest.raises(EvidenceImportError, match="recordIntegrity=INCOMPLETE"):
+        _import_report(
+            report,
+            storage,
+            hosted,
+            FakeGit(),
+            observer_samples=_observer_evidence()[0],
+            observer_progress_log=partial,
+        )
+
+
+def test_a_tampered_ten_minute_record_refuses_the_import(tmp_path) -> None:
+    report, storage, hosted = _fixture()
+    records = [
+        json.loads(line)
+        for line in _observer_evidence()[3].read_text(encoding="utf-8").splitlines()
+    ]
+    records[70]["interval"]["devices"]["PC3"]["maxAgeMillis"] = 1
+    forged = tmp_path / "forged.progress.jsonl"
+    forged.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    with pytest.raises(EvidenceImportError, match="progress log is invalid"):
+        _import_report(
+            report,
+            storage,
+            hosted,
+            FakeGit(),
+            observer_samples=_observer_evidence()[0],
+            observer_progress_log=forged,
+        )
 
 
 def test_registry_blob_and_required_axis_are_repin_bound() -> None:

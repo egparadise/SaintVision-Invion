@@ -399,12 +399,15 @@ def _observation(metric: str, value: int | float, zero_expected: bool) -> dict[s
 def _observer_summary(
     report: dict[str, Any],
     observer_samples: str | Path | None,
+    observer_progress_log: str | Path | None,
     started: datetime,
     finished: datetime,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], dict[str, Any]]:
     if observer_samples is None:
         raise EvidenceImportError("external observer samples are required")
-    from tools.external_monotonic_observer import summarize
+    if observer_progress_log is None:
+        raise EvidenceImportError("external observer ten-minute progress log is required")
+    from tools.external_monotonic_observer import summarize, verify_progress
 
     try:
         summary = summarize(Path(observer_samples))
@@ -433,7 +436,15 @@ def _observer_summary(
     ):
         if environment.get(environment_key) != summary[summary_key]:
             raise EvidenceImportError("external observer samples do not match the report targets")
-    return summary
+    try:
+        # Every ten-minute record is recomputed from the same original samples; a tampered,
+        # reordered or unbound record refuses the import here.
+        progress = verify_progress(Path(observer_samples), Path(observer_progress_log))
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        raise EvidenceImportError("external observer ten-minute progress log is invalid") from error
+    if progress["samplesSha256"] != summary["samplesSha256"]:
+        raise EvidenceImportError("external observer samples changed during import")
+    return summary, progress
 
 
 def import_report(
@@ -442,6 +453,7 @@ def import_report(
     hosted: dict[str, Any],
     git: GitReader,
     observer_samples: str | Path | None = None,
+    observer_progress_log: str | Path | None = None,
 ) -> dict[str, Any]:
     if not isinstance(report, dict):
         raise EvidenceImportError("physical report must be an object")
@@ -532,7 +544,9 @@ def import_report(
         or receipt["independentExternalObservation"] is not True
     ):
         raise EvidenceImportError("external observer receipt must be independent, not self-observed")
-    observer_summary = _observer_summary(report, observer_samples, started, finished)
+    observer_summary, observer_progress = _observer_summary(
+        report, observer_samples, observer_progress_log, started, finished
+    )
     if receipt != observer_summary["receipt"]:
         raise EvidenceImportError("external observer receipt does not match the original samples")
     if (
@@ -573,6 +587,16 @@ def import_report(
     )
     if failed_case_count and not failed:
         raise EvidenceImportError("failed physical case has no failed registered criterion")
+    integrity = observer_progress["status"]
+    health = observer_progress["serviceHealth"]["status"]
+    if not failed and (integrity != "OK" or health != "HEALTHY"):
+        # The registry has no criterion for the ten-minute records, so a window whose registered
+        # criteria pass cannot become MEASURED_FAIL here (the aggregator would recompute PASS);
+        # it is refused instead. A window that already fails a criterion stays MEASURED_FAIL.
+        raise EvidenceImportError(
+            "external observer ten-minute records do not support a pass: "
+            f"recordIntegrity={integrity}, serviceHealth={health}"
+        )
     return {
         "schemaVersion": SCHEMA_VERSION, "runPurpose": "ac11-axis-evidence", "axis": AXIS,
         "sourceRunId": report["sourceRunId"], "sourceHeadSha": report["sourceHeadSha"],
@@ -586,6 +610,16 @@ def import_report(
             "targetId": TARGET_ID, "criteria": criteria,
         },
         "observations": observations,
+        "externalObserverProgress": {
+            "recordIntegrity": integrity,
+            "serviceHealth": health,
+            "expectedIntervals": observer_progress["expectedIntervals"],
+            "verifiedIntervals": observer_progress["verifiedIntervals"],
+            "healthyIntervals": observer_progress["serviceHealth"]["healthyIntervals"],
+            "progressPolicy": observer_progress["progressPolicy"],
+            "heartbeatReader": observer_progress["heartbeatReader"],
+            "limitations": observer_progress["limitations"],
+        },
     }
 
 
@@ -595,6 +629,7 @@ def main() -> int:
     parser.add_argument("--storage-reference", type=Path, required=True)
     parser.add_argument("--hosted-reference", type=Path, required=True)
     parser.add_argument("--observer-samples", type=Path)
+    parser.add_argument("--observer-progress-log", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
@@ -602,7 +637,12 @@ def main() -> int:
         storage = json.loads(args.storage_reference.read_text(encoding="utf-8"))
         hosted = json.loads(args.hosted_reference.read_text(encoding="utf-8"))
         output = import_report(
-            report, storage, hosted, RepositoryGit(), observer_samples=args.observer_samples
+            report,
+            storage,
+            hosted,
+            RepositoryGit(),
+            observer_samples=args.observer_samples,
+            observer_progress_log=args.observer_progress_log,
         )
     except (OSError, json.JSONDecodeError, EvidenceImportError) as exc:
         print(f"INVALID_RUN: {exc}")

@@ -10,6 +10,9 @@ import ipaddress
 import json
 import os
 import socket
+import threading
+import time
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -30,6 +33,7 @@ HOSTS = {
     "PC4": "192.0.2.14",
     "PC5": "192.0.2.15",
 }
+SERVICE_HOST = "portal.example"
 OUTBOUND_ATTEMPTS: list[str] = []
 ORIGINAL_RUN = observer.Observer.run
 
@@ -101,6 +105,7 @@ def _payload(**changes):
             }
             for alias, host in HOSTS.items()
         ],
+        "service": {"alias": "SVC", "host": SERVICE_HOST, "port": 443, "caFile": None},
     }
     payload.update(changes)
     return payload
@@ -130,14 +135,97 @@ class FakeClock:
         self.now += round(seconds * NS) + round(self.stalls.get(self.calls, 0) * NS)
 
 
-def _run(
-    tmp_path, *, duration=86_400, cadence=10, stalls=None, probe=None, wall_step=None, name="run"
+def HEALTHY_SERVICE(endpoint, timeout):
+    return {
+        "dns": {"ok": True, "error": None, "addressCount": 1},
+        "tls": {"ok": True, "error": None},
+    }
+
+
+class SyntheticReader:
+    """Synthetic authenticated heartbeats read on the source's own clock (the injected wall).
+
+    ``overrides[alias](now, call)`` may return a HeartbeatReading, None (alias absent) or raise.
+    """
+
+    kind = "synthetic"
+
+    def __init__(self, wall, *, age=2.0, overrides=None, fail_on=None):
+        self.wall, self.age = wall, age
+        self.overrides = dict(overrides or {})
+        self.fail_on = fail_on or (lambda call: False)
+        self.calls = 0
+
+    def read(self, aliases):
+        self.calls += 1
+        if self.fail_on(self.calls):
+            raise ConnectionResetError("synthetic reader failure")
+        now = self.wall()
+        readings = {}
+        for alias in aliases:
+            rule = self.overrides.get(alias)
+            reading = (
+                rule(now, self.calls)
+                if rule is not None
+                else observer.HeartbeatReading(observer._utc(now - self.age), observer._utc(now), True)
+            )
+            if reading is not None:
+                readings[alias] = reading
+        return readings
+
+
+def _hb(now, age, *, source_offset=0.0, authenticated=True):
+    return observer.HeartbeatReading(
+        observer._utc(now - age), observer._utc(now + source_offset), authenticated
+    )
+
+
+def _log_for(samples):
+    return samples.with_name(samples.name.replace(".samples.jsonl", ".progress.jsonl"))
+
+
+def _observe(
+    tmp_path,
+    *,
+    duration=86_400,
+    cadence=10,
+    stalls=None,
+    probe=None,
+    wall_step=None,
+    name="run",
+    reader=None,
+    service=HEALTHY_SERVICE,
+    payload=None,
+    interval=None,
+    progress=None,
+    **plan_options,
 ):
-    plan = observer.load_plan(_payload(), duration_seconds=duration, cadence_seconds=cadence)
+    knobs = {"duration_seconds": duration, "cadence_seconds": cadence}
+    if interval is not None:
+        knobs["progress_interval_seconds"] = interval
+    plan = observer.load_plan(payload or _payload(), **plan_options, **knobs)
     fake = FakeClock(stalls, wall_step)
     clock = observer.Clock(fake.monotonic_ns, fake.wall, fake.sleep)
     path = tmp_path / f"{name}.samples.jsonl"
-    observer.Observer(plan, clock, probe or (lambda host, port, timeout: (True, None))).run(path)
+    log = _log_for(path)
+    reader = reader(fake.wall) if callable(reader) else (reader or SyntheticReader(fake.wall))
+    with log.open("x", encoding="utf-8", newline="\n") as handle:
+
+        def emit(record):
+            handle.write(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n")
+
+        observer.Observer(
+            plan,
+            clock,
+            probe or (lambda host, port, timeout: (True, None)),
+            reader,
+            service,
+        ).run(path, progress=progress or emit)
+    return path, log
+
+
+def _run(tmp_path, **options):
+    path, _ = _observe(tmp_path, **options)
     return path, observer.summarize(path)
 
 
@@ -165,7 +253,12 @@ def _import(summary, samples):
     report["storageReferenceSha256"] = _canonical_sha(storage)
     report["hostedReferenceSha256"] = _canonical_sha(hosted)
     return import_report(
-        report, storage, hosted, FakeGit(), observer_samples=samples
+        report,
+        storage,
+        hosted,
+        FakeGit(),
+        observer_samples=samples,
+        observer_progress_log=_log_for(samples),
     )
 
 
@@ -381,7 +474,10 @@ def test_a_non_preregistered_header_is_never_publishable(tmp_path):
     fake = FakeClock()
     path = tmp_path / "c20.samples.jsonl"
     observer.Observer(
-        plan, observer.Clock(fake.monotonic_ns, fake.wall, fake.sleep), lambda h, p, t: (True, None)
+        plan,
+        observer.Clock(fake.monotonic_ns, fake.wall, fake.sleep),
+        lambda h, p, t: (True, None),
+        service_check=HEALTHY_SERVICE,
     ).run(path)
     summary = observer.summarize(path)
     assert summary["complete"] and summary["windowSeconds"] == 86_400
@@ -432,6 +528,7 @@ def test_single_self_target_is_marked_and_never_accepted_as_independent(tmp_path
         plan,
         observer.Clock(fake.monotonic_ns, fake.wall, fake.sleep),
         lambda host, port, timeout: (True, None),
+        service_check=HEALTHY_SERVICE,
     ).run(path)
     summary = observer.summarize(path)
     markers = {
@@ -454,6 +551,7 @@ def test_forged_independent_receipt_cannot_override_self_samples(tmp_path):
         plan,
         observer.Clock(fake.monotonic_ns, fake.wall, fake.sleep),
         lambda host, port, timeout: (True, None),
+        service_check=HEALTHY_SERVICE,
     ).run(path)
     forged = observer.summarize(path)
     forged["receipt"].update(
@@ -574,8 +672,13 @@ def test_a_wall_jump_neither_inflates_nor_shrinks_a_short_window(tmp_path, step)
 
 def test_written_artefacts_name_targets_by_alias_only(tmp_path):
     path, summary = _run(tmp_path, duration=600)
-    text = path.read_text(encoding="utf-8") + json.dumps(summary)
+    text = (
+        path.read_text(encoding="utf-8")
+        + _log_for(path).read_text(encoding="utf-8")
+        + json.dumps(summary)
+    )
     assert not any(host in text for host in HOSTS.values()) and "18447" not in text
+    assert SERVICE_HOST not in text and '"SVC"' in text
 
 
 # --- plans refused before any socket opens (OBS-C01) ----------------------------------------------
@@ -733,6 +836,8 @@ def test_cli_refuses_bad_targets_before_observing_and_publishes_only_publishable
         "2",
         "--connect-timeout",
         "0.5",
+        "--progress-log",
+        str(tmp_path / "refused.progress.jsonl"),
     ]
     for host in ("127.0.0.1", "0.0.0.0", "localhost.", " 192.0.2.11"):
         payload = _payload()
@@ -759,24 +864,32 @@ def test_cli_refuses_bad_targets_before_observing_and_publishes_only_publishable
     # a short dry run: summarize refuses to write a summary and writes a diagnostic instead
     path, summary = _run(tmp_path, duration=60)
     out = tmp_path / "summary.json"
-    assert observer.main(["summarize", "--samples", str(path), "--out", str(out)]) == 4
+
+    def summarize_cli(samples, target):
+        return observer.main(
+            [
+                "summarize",
+                "--samples", str(samples),
+                "--progress-log", str(_log_for(samples)),
+                "--out", str(target),
+            ]
+        )
+
+    assert summarize_cli(path, out) == 4
     assert (
         not out.exists()
         and json.loads((tmp_path / "summary.diagnostic.json").read_text(encoding="utf-8"))
         == summary
     )
-    assert observer.main(["summarize", "--samples", str(path), "--out", str(out)]) == 2
+    assert summarize_cli(path, out) == 2
     # a publishable window writes the summary with its receipt
     path24, summary24 = _run(tmp_path, name="day")
     out24 = tmp_path / "day.summary.json"
-    assert observer.main(["summarize", "--samples", str(path24), "--out", str(out24)]) == 0
+    assert summarize_cli(path24, out24) == 0
     assert json.loads(out24.read_text(encoding="utf-8"))["receipt"] == summary24["receipt"]
     # an invalid file writes nothing
     bad = _write(tmp_path / "bad.samples.jsonl", [{"header": {}}])
-    assert (
-        observer.main(["summarize", "--samples", str(bad), "--out", str(tmp_path / "bad.json")])
-        == 2
-    )
+    assert summarize_cli(bad, tmp_path / "bad.json") == 2
     assert not list(tmp_path.glob("bad.json")) and not list(tmp_path.glob("bad.diagnostic.json"))
 
 
@@ -788,11 +901,13 @@ def test_cli_self_target_option_runs_only_with_explicit_alias_and_marks_output(
     monkeypatch.setattr(observer, "local_host_addresses", lambda: frozenset({HOSTS["PC5"]}))
     monkeypatch.setattr(observer, "dns_resolver", lambda host: {host})
 
-    def fake_run(self, path):
+    def fake_run(self, path, progress=None):
         fake = FakeClock()
         self.clock = observer.Clock(fake.monotonic_ns, fake.wall, fake.sleep)
         self.probe = lambda host, port, timeout: (True, None)
-        ORIGINAL_RUN(self, path)
+        self.heartbeat_reader = SyntheticReader(fake.wall)
+        self.service_check = HEALTHY_SERVICE
+        ORIGINAL_RUN(self, path, progress=progress)
 
     monkeypatch.setattr(observer.Observer, "run", fake_run)
     assert (
@@ -805,6 +920,8 @@ def test_cli_self_target_option_runs_only_with_explicit_alias_and_marks_output(
                 str(tmp_path / "self-out"),
                 "--label",
                 "self",
+                "--progress-log",
+                str(tmp_path / "self-out" / "self.progress.jsonl"),
                 "--duration-seconds",
                 "2",
                 "--cadence-seconds",
@@ -859,23 +976,8 @@ def test_real_clock_short_window_against_a_live_listener(tmp_path):
     assert all(row["reachable"] == 3 for row in summary["targets"].values())
 
 
-def _run_with_progress(tmp_path, *, duration=1_200, stalls=None):
-    plan = observer.load_plan(_payload(), duration_seconds=duration)
-    fake = FakeClock(stalls)
-    samples = tmp_path / "progress.samples.jsonl"
-    log = tmp_path / "progress.jsonl"
-    with log.open("x", encoding="utf-8") as handle:
-        observer.Observer(
-            plan,
-            observer.Clock(fake.monotonic_ns, fake.wall, fake.sleep),
-            lambda host, port, timeout: (True, None),
-        ).run(
-            samples,
-            progress=lambda record: handle.write(
-                json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
-            ),
-        )
-    return samples, log
+def _run_with_progress(tmp_path, *, duration=1_200, stalls=None, **options):
+    return _observe(tmp_path, duration=duration, stalls=stalls, name="progress", **options)
 
 
 def test_progress_receipts_cover_600_and_1200_second_prefixes(tmp_path):
@@ -971,11 +1073,11 @@ def test_reordered_progress_intervals_are_refused(tmp_path):
 
 
 def test_late_record_is_verified_but_cannot_close_its_interval(tmp_path):
-    samples, log = _run_with_progress(tmp_path, stalls={60: 5})
+    samples, log = _run_with_progress(tmp_path, stalls={60: 61})  # beyond the 60 s grace
     records = _records(log)
     assert records[0]["timing"] == "late"
     assert records[0]["intervalEndMonoOffsetNs"] == 600 * NS
-    assert records[0]["monoOffsetNs"] == 605 * NS
+    assert records[0]["monoOffsetNs"] == 661 * NS
     assert records[1]["timing"] == "on-time"
 
     result = observer.verify_progress(samples, log)
@@ -986,20 +1088,48 @@ def test_late_record_is_verified_but_cannot_close_its_interval(tmp_path):
     assert result["lastVerifiedContiguousInterval"] is None
 
 
-def test_unclosed_current_interval_is_not_missing_while_running(tmp_path):
-    samples, log = _run_with_progress(tmp_path)
+def _running_copy(tmp_path, samples, log, lines_kept=66):
     running = tmp_path / "running.samples.jsonl"
     lines = samples.read_bytes().splitlines()
-    running.write_bytes(b"\n".join(lines[:66]) + b"\n")
+    running.write_bytes(b"\n".join(lines[:lines_kept]) + b"\n")
     running_log = tmp_path / "running-progress.jsonl"
     _write(running_log, [_records(log)[0]])
+    last_utc = _records(running)[-1]["sample"]["utc"]
+    return running, running_log, observer._parse_utc(last_utc, "utc")
 
-    result = observer.verify_progress(running, running_log)
-    assert result["verified"] is True
+
+def test_unclosed_current_interval_is_not_missing_while_running(tmp_path):
+    """Review finding 4: a running window is verified only so far, never a final 0."""
+    samples, log = _run_with_progress(tmp_path)
+    running, running_log, last = _running_copy(tmp_path, samples, log)
+
+    result = observer.verify_progress(running, running_log, now=last + timedelta(seconds=5))
+    assert result["verified"] is False and result["verifiedSoFar"] is True
     assert result["status"] == "IN_PROGRESS"
     assert result["expectedIntervals"] == 1
     assert result["missingIntervals"] == []
     assert result["lastVerifiedContiguousIntervalEndOffsetSeconds"] == 600
+    assert observer.verify_exit_code(result) == 5
+
+
+def test_a_stopped_observer_is_stalled_and_never_exits_0(tmp_path, capsys):
+    samples, log = _run_with_progress(tmp_path)
+    running, running_log, last = _running_copy(tmp_path, samples, log)
+
+    result = observer.verify_progress(running, running_log, now=last + timedelta(seconds=61))
+    assert result["status"] == "STALLED" and result["verified"] is False
+    assert observer.verify_exit_code(result) == 3
+    # the CLI compares against the real clock; the synthetic window lies in the past
+    assert observer.main(
+        ["verify-progress", "--samples", str(running), "--progress-log", str(running_log)]
+    ) == 3
+    assert json.loads(capsys.readouterr().out)["status"] == "STALLED"
+    header_only = _write(tmp_path / "header.samples.jsonl", _records(samples)[:1])
+    empty_log = _write(tmp_path / "empty.progress.jsonl", [])
+    empty_log.write_text("", encoding="utf-8")
+    assert observer.main(
+        ["verify-progress", "--samples", str(header_only), "--progress-log", str(empty_log)]
+    ) == 3
 
 
 def test_cli_missing_interval_prints_gap_and_returns_incomplete(tmp_path, capsys):
@@ -1031,6 +1161,8 @@ def test_cli_progress_log_is_separate_from_summary_and_verifies(
         fake = FakeClock()
         self.clock = observer.Clock(fake.monotonic_ns, fake.wall, fake.sleep)
         self.probe = lambda host, port, timeout: (True, None)
+        self.heartbeat_reader = SyntheticReader(fake.wall)
+        self.service_check = HEALTHY_SERVICE
         ORIGINAL_RUN(self, path, progress=progress)
 
     monkeypatch.setattr(observer.Observer, "run", fake_run)
@@ -1059,3 +1191,503 @@ def test_cli_progress_log_is_separate_from_summary_and_verifies(
         ]
     ) == 0
     assert json.loads(capsys.readouterr().out)["verified"] is True
+
+
+# --- task_f38c085decda: on-time grace, final verdict, device health, failures, limits -------------
+
+
+def _first_interval(log):
+    return _records(log)[0]["interval"]
+
+
+@pytest.mark.parametrize(
+    "stall, timing",
+    [(0, "on-time"), (5, "on-time"), (60, "on-time"), (60.000000001, "late")],
+)
+def test_a_record_within_60_seconds_after_the_boundary_is_on_time(tmp_path, stall, timing):
+    """Review finding 1: only nanosecond-exact records counted; the grace is now 60 s, fixed."""
+    samples, log = _run_with_progress(tmp_path, stalls={60: stall})
+    record = _records(log)[0]
+    assert record["timing"] == timing
+    assert record["monoOffsetNs"] == 600 * NS + round(stall * NS)
+    result = observer.verify_progress(samples, log)
+    if timing == "on-time":
+        assert result["status"] == "OK" and result["verified"] is True
+        assert observer.verify_exit_code(result) == 0
+    else:
+        assert result["status"] == "INCOMPLETE"
+        assert [row["endOffsetSeconds"] for row in result["missingIntervals"]] == [600]
+        assert observer.verify_exit_code(result) == 3
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda policy: policy.update(onTimeGraceSeconds=120),
+        lambda policy: policy.update(heartbeatFreshSeconds=60),
+        lambda policy: policy.update(heartbeatDepartureSeconds=600),
+        lambda policy: policy.update(heartbeatSourceClockBoundSeconds=30),
+        lambda policy: policy["basis"].update(heartbeatFreshSeconds="chosen later"),
+        lambda policy: policy.update(extra=1),
+    ],
+)
+def test_thresholds_fixed_in_the_header_cannot_be_changed_afterwards(tmp_path, mutate):
+    samples, log = _run_with_progress(tmp_path)
+    records = _records(samples)
+    mutate(records[0]["header"]["progressPolicy"])
+    edited = _write(tmp_path / "policy.samples.jsonl", records)
+    with pytest.raises(observer.ObserverInputError, match="progressPolicy"):
+        observer.summarize(edited)
+    with pytest.raises(observer.ObserverInputError, match="progressPolicy"):
+        observer.verify_progress(edited, log)
+
+
+def test_the_header_records_the_thresholds_and_their_basis(tmp_path):
+    samples, _ = _run_with_progress(tmp_path)
+    policy = _records(samples)[0]["header"]["progressPolicy"]
+    assert policy["intervalSeconds"] == 600
+    assert (
+        policy["onTimeGraceSeconds"],
+        policy["heartbeatFreshSeconds"],
+        policy["heartbeatDepartureSeconds"],
+    ) == (60, 15, 60)
+    assert "FIVE_NODE_FRESHNESS_SECONDS" in policy["basis"]["heartbeatFreshSeconds"]
+    assert "AC-07" in policy["basis"]["heartbeatDepartureSeconds"]
+
+
+@pytest.mark.parametrize(
+    "stall, edit, message",
+    [
+        (61, lambda r: r.update(timing="on-time"), "on-time rule"),
+        (0, lambda r: r.update(writtenMonoOffsetNs=661 * NS), "on-time rule"),
+        (0, lambda r: r.update(timing="late"), "on-time rule"),
+        (0, lambda r: r.update(writtenMonoOffsetNs=r["monoOffsetNs"] - 1), "write offset"),
+        (0, lambda r: r["interval"]["devices"]["PC2"].update(verdict="STALE"), "interval summary"),
+        (0, lambda r: r["interval"].update(status="UNHEALTHY"), "interval summary"),
+        (0, lambda r: r.update(limitations=["heartbeat-reader-unconfigured"]), "not bound"),
+        (0, lambda r: r.update(selfObserved=True), "not bound"),
+        (0, lambda r: r.update(sampleUtc="2020-01-01T00:00:00.000000Z"), "sample time"),
+    ],
+)
+def test_rewritten_ten_minute_records_are_refused(tmp_path, stall, edit, message):
+    samples, log = _run_with_progress(tmp_path, stalls={60: stall})
+    records = _records(log)
+    edit(records[0])
+    _write(log, records)
+    with pytest.raises(observer.ObserverInputError, match=message):
+        observer.verify_progress(samples, log)
+
+
+def test_real_clock_records_are_on_time_and_verify_exits_0(tmp_path, capsys):
+    """A short real-clock run: real sleeps, real loopback connects, synthetic heartbeats."""
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(32)
+    port = server.getsockname()[1]
+    plan = observer.load_plan(
+        _payload(),
+        duration_seconds=4,
+        cadence_seconds=1,
+        max_gap_seconds=2,
+        connect_timeout=0.5,
+        progress_interval_seconds=2,
+    )
+    path = tmp_path / "realclock.samples.jsonl"
+    log = _log_for(path)
+    try:
+        with log.open("x", encoding="utf-8", newline="\n") as handle:
+            observer.Observer(
+                plan,
+                probe=lambda host, port_, timeout: observer.tcp_probe("127.0.0.1", port, timeout),
+                heartbeat_reader=SyntheticReader(time.time),
+                service_check=HEALTHY_SERVICE,
+            ).run(
+                path,
+                progress=lambda record: handle.write(
+                    json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
+                ),
+            )
+    finally:
+        server.close()
+    records = _records(log)
+    assert [r["intervalEndMonoOffsetNs"] for r in records] == [2 * NS, 4 * NS]
+    assert all(r["timing"] == "on-time" for r in records)
+    assert all(0 < r["monoOffsetNs"] - r["intervalEndMonoOffsetNs"] < 60 * NS for r in records)
+    assert all(r["interval"]["status"] == "HEALTHY" for r in records)
+    assert observer.main(["verify-progress", "--samples", str(path), "--progress-log", str(log)]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["verified"] is True and result["serviceHealth"]["status"] == "HEALTHY"
+    # The window itself is a short dry run: complete but never publishable.
+    assert observer.final_exit_code(observer.summarize(path), result) == 4
+
+
+@pytest.mark.parametrize("keep", [0, 3, 143])
+def test_a_24h_window_missing_any_ten_minute_record_cannot_pass(tmp_path, keep):
+    """Review finding 2: 3 of 144 records used to summarize 0 and import MEASURED_PASS."""
+    samples, log = _observe(tmp_path)
+    records = _records(log)
+    assert len(records) == 144
+    _write(log, records[:keep]) if keep else log.write_text("", encoding="utf-8")
+    summary = observer.summarize(samples)
+    assert summary["publishable"] and observer.exit_code(summary) == 0  # continuity alone
+    assert observer.main(
+        ["summarize", "--samples", str(samples), "--progress-log", str(log)]
+    ) == 3
+    with pytest.raises(EvidenceImportError, match="recordIntegrity=INCOMPLETE"):
+        _import(summary, samples)
+
+
+def _reader_with(alias, rule):
+    return lambda wall: SyntheticReader(wall, overrides={alias: rule})
+
+
+def _stuck(first_call, last_call, initial_age):
+    """A heartbeat that stops advancing for calls first..last (its age grows by the cadence)."""
+    frozen = {}
+
+    def rule(now, call):
+        if first_call <= call <= last_call:
+            frozen.setdefault("at", now - initial_age)
+            return observer.HeartbeatReading(
+                observer._utc(frozen["at"]), observer._utc(now), True
+            )
+        return _hb(now, 2)
+
+    return rule
+
+
+@pytest.mark.parametrize(
+    "rule, verdict, departed, status, reason",
+    [
+        (lambda now, call: _hb(now, 15.0), "FRESH", False, "HEALTHY", None),
+        (_stuck(59, 60, 5.001), "STALE", False, "UNHEALTHY", "PC3:heartbeat-stale"),
+        (lambda now, call: _hb(now, -0.5 if call == 60 else 2), "FUTURE", False,
+         "UNHEALTHY", "PC3:heartbeat-future"),
+        (_stuck(25, 31, 1), "FRESH", True, "UNHEALTHY", "PC3:heartbeat-departed"),
+        (_stuck(25, 30, 9), "FRESH", False, "HEALTHY", None),
+        (lambda now, call: _hb(now, 30 if call == 30 else 2), "FRESH", False,
+         "UNHEALTHY", "PC3:heartbeat-regressed"),
+        (lambda now, call: _hb(now, 2, authenticated=False), "UNVERIFIED", False,
+         "UNVERIFIED", "PC3:heartbeat-unverified"),
+        (lambda now, call: None, "UNVERIFIED", False, "UNVERIFIED", "PC3:heartbeat-unverified"),
+        (lambda now, call: _hb(now, 2, source_offset=-10), "UNVERIFIED", False,
+         "UNVERIFIED", "PC3:heartbeat-unverified"),
+        (lambda now, call: "not a reading", "UNVERIFIED", False,
+         "UNVERIFIED", "PC3:heartbeat-unverified"),
+    ],
+    ids=[
+        "fresh-at-15s", "stale-over-15s", "future", "departed-over-60s", "max-59s-control",
+        "regressed",
+        "unauthenticated-registration-default", "missing-device", "source-clock-off",
+        "malformed",
+    ],
+)
+def test_each_device_heartbeat_is_judged_in_every_ten_minute_record(
+    tmp_path, rule, verdict, departed, status, reason
+):
+    samples, log = _run_with_progress(tmp_path, reader=_reader_with("PC3", rule))
+    interval = _first_interval(log)
+    pc3 = interval["devices"]["PC3"]
+    assert set(interval["devices"]) == set(HOSTS)
+    assert pc3["verdict"] == verdict and pc3["departed"] is departed
+    assert interval["status"] == status
+    assert interval["dns"]["ok"] is True and interval["tls"]["ok"] is True
+    if reason is None:
+        assert pc3["healthy"] is True and interval["reasons"] == []
+    else:
+        assert pc3["healthy"] is False and reason in interval["reasons"]
+    if verdict in {"FRESH", "STALE"}:
+        assert pc3["latestHeartbeatAt"].endswith("Z") and pc3["ageMillis"] >= 0
+    if verdict == "UNVERIFIED":  # a registration default is never shown as a heartbeat
+        assert pc3["latestHeartbeatAt"] is None and pc3["ageMillis"] is None
+    if departed:
+        assert pc3["maxAgeMillis"] == 61_000
+    if reason is None:  # 15 s at the record, or the 59 s control below the 60 s departure
+        assert pc3["maxAgeMillis"] in (15_000, 59_000)
+    result = observer.verify_progress(samples, log)
+    assert result["status"] == "OK"  # the record chain is intact either way
+    assert result["serviceHealth"]["status"] == ("HEALTHY" if status == "HEALTHY" else status)
+    assert observer.verify_exit_code(result) == (0 if status == "HEALTHY" else 1)
+
+
+def test_every_device_row_carries_time_age_and_verdict(tmp_path):
+    _, log = _run_with_progress(tmp_path)
+    for record in _records(log):
+        for row in record["interval"]["devices"].values():
+            assert row["verdict"] == "FRESH" and row["ageMillis"] == 2_000
+            assert row["maxAgeMillis"] == 2_000 and row["healthy"] is True
+            assert observer._parse_utc(row["latestHeartbeatAt"], "t")
+
+
+def test_tcp_unreachable_targets_are_not_healthy(tmp_path):
+    """Review finding 3: five unreachable targets used to give coverage 1e6 and exit 0."""
+    samples, log = _run_with_progress(
+        tmp_path, probe=lambda host, port, timeout: (False, "refused")
+    )
+    interval = _first_interval(log)
+    assert interval["status"] == "UNHEALTHY"
+    assert all(f"{alias}:tcp-unreachable" in interval["reasons"] for alias in HOSTS)
+    result = observer.verify_progress(samples, log)
+    assert result["serviceHealth"]["status"] == "UNHEALTHY"
+    assert observer.verify_exit_code(result) == 1
+
+
+@pytest.mark.parametrize(
+    "service, reasons, dns_error",
+    [
+        (
+            lambda e, t: {
+                "dns": {"ok": False, "error": "gaierror", "addressCount": 0},
+                "tls": {"ok": True, "error": None},
+            },
+            ["dns-failed"],
+            "gaierror",
+        ),
+        (
+            lambda e, t: {
+                "dns": {"ok": True, "error": None, "addressCount": 2},
+                "tls": {"ok": False, "error": "certificate_unverified"},
+            },
+            ["tls-failed"],
+            None,
+        ),
+        (
+            lambda e, t: (_ for _ in ()).throw(TimeoutError("synthetic")),
+            ["dns-failed", "tls-failed"],
+            "TimeoutError",
+        ),
+        (lambda e, t: {"dns": "ok"}, ["dns-failed", "tls-failed"], "malformed"),
+    ],
+)
+def test_dns_and_tls_results_are_recorded_and_failures_are_unhealthy(
+    tmp_path, service, reasons, dns_error
+):
+    samples, log = _run_with_progress(tmp_path, service=service)
+    interval = _first_interval(log)
+    assert interval["status"] == "UNHEALTHY" and interval["reasons"] == reasons
+    assert interval["dns"]["error"] == dns_error
+    assert observer.verify_exit_code(observer.verify_progress(samples, log)) == 1
+    # only the boundary samples carry a DNS/TLS check
+    checked = [r["sample"]["seq"] for r in _records(samples)[1:-1] if r["sample"]["service"]]
+    assert checked == [60, 120]
+
+
+def test_reader_errors_are_recorded_and_the_observation_continues(tmp_path):
+    samples, log = _run_with_progress(
+        tmp_path, reader=lambda wall: SyntheticReader(wall, fail_on=lambda call: 10 <= call <= 12)
+    )
+    rows = [r["sample"]["heartbeats"]["PC1"] for r in _records(samples)[1:-1]]
+    assert [row["error"] for row in rows[9:12]] == ["ConnectionResetError"] * 3
+    assert rows[12]["authenticated"] is True and rows[-1]["authenticated"] is True
+    interval = _first_interval(log)
+    assert interval["status"] == "UNVERIFIED"
+    assert interval["devices"]["PC1"]["unverifiedSamples"] == 3
+    assert "PC1:heartbeat-unverified-during-interval" in interval["reasons"]
+    assert _records(log)[1]["interval"]["status"] == "HEALTHY"
+    result = observer.verify_progress(samples, log)
+    assert result["status"] == "OK" and result["serviceHealth"]["status"] == "UNVERIFIED"
+    assert [row["endOffsetSeconds"] for row in result["serviceHealth"]["unverifiedIntervals"]] == [600]
+    assert observer.verify_exit_code(result) == 1
+
+
+def test_a_hung_reader_times_out_is_not_stacked_and_the_window_still_ends(tmp_path):
+    release = threading.Event()
+
+    class HungReader:
+        kind = "synthetic-hung"
+        calls = 0
+
+        def read(self, aliases):
+            self.calls += 1
+            release.wait(5.0)
+            return {}
+
+    reader = HungReader()
+    try:
+        samples, log = _run_with_progress(tmp_path, reader=reader, connect_timeout=0.2)
+    finally:
+        release.set()
+    rows = [r["sample"]["heartbeats"]["PC4"]["error"] for r in _records(samples)[1:-1]]
+    assert rows[0] == "reader_timeout" and set(rows[1:]) <= {"reader_busy", "reader_timeout"}
+    assert reader.calls < len(rows)  # a busy reader is reported, not called again
+    assert "end" in _records(samples)[-1]
+    assert all(r["interval"]["status"] == "UNVERIFIED" for r in _records(log))
+
+
+def test_the_cli_reader_is_unconfigured_and_never_passes(tmp_path):
+    samples, log = _run_with_progress(tmp_path, reader=observer.UnconfiguredHeartbeatReader())
+    record = _records(log)[0]
+    assert "heartbeat-reader-unconfigured" in record["limitations"]
+    assert all(row["verdict"] == "UNVERIFIED" for row in record["interval"]["devices"].values())
+    result = observer.verify_progress(samples, log)
+    assert result["serviceHealth"]["status"] == "UNVERIFIED"
+    assert observer.verify_exit_code(result) == 1
+
+
+@pytest.mark.parametrize(
+    "reader, message",
+    [
+        (lambda wall: observer.UnconfiguredHeartbeatReader(), "serviceHealth=UNVERIFIED"),
+        (_reader_with("PC2", lambda now, call: _hb(now, 20 if call == 4_320 else 2)),
+         "serviceHealth=UNHEALTHY"),
+    ],
+    ids=["unconfigured-reader", "one-stale-record"],
+)
+def test_a_24h_window_with_unverified_or_unhealthy_devices_cannot_pass(tmp_path, reader, message):
+    samples, log = _observe(tmp_path, reader=reader)
+    summary = observer.summarize(samples)
+    assert summary["publishable"] and summary["coveragePpm"] == 1_000_000
+    result = observer.verify_progress(samples, log)
+    assert result["status"] == "OK"  # records intact; health is reported separately
+    assert observer.final_exit_code(summary, result) == 1
+    with pytest.raises(EvidenceImportError, match=message):
+        _import(summary, samples)
+
+
+def test_a_failed_record_write_is_reported_and_the_observation_continues(tmp_path, capsys):
+    written = []
+
+    def flaky(record):
+        if not written:
+            written.append(None)
+            raise OSError("disk full")
+        written.append(record)
+
+    samples, log = _observe(tmp_path, duration=1_200, progress=flaky)
+    assert "ten-minute record write failed (OSError); observation continues" in capsys.readouterr().err
+    assert [r["intervalEndMonoOffsetNs"] for r in written[1:]] == [1_200 * NS]
+    _write(log, written[1:])
+    result = observer.verify_progress(samples, log)
+    assert result["status"] == "INCOMPLETE"
+    assert [row["endOffsetSeconds"] for row in result["missingIntervals"]] == [600]
+
+
+def test_gaps_inside_an_interval_are_counted_in_its_record(tmp_path):
+    _, log = _run_with_progress(tmp_path, stalls={30: 100})
+    interval = _first_interval(log)
+    assert interval["telemetryGapCount"] == 1
+    assert interval["longestSampleGapMillis"] >= 100_000
+    assert _records(log)[1]["interval"]["telemetryGapCount"] == 0
+
+
+def test_self_observed_ten_minute_records_state_the_limitation(tmp_path):
+    samples, log = _observe(
+        tmp_path,
+        duration=1_200,
+        payload=_self_payload(),
+        local_addresses={HOSTS["PC5"]},
+        resolver=lambda host: {host},
+        self_observed_target="PC5",
+    )
+    for record in _records(log):
+        assert record["selfObserved"] is True
+        assert record["selfObservedTargetAlias"] == "PC5"
+        assert record["independentExternalObservation"] is False
+        assert "self-observed-not-independent" in record["limitations"]
+    result = observer.verify_progress(samples, log)
+    assert result["selfObserved"] is True and "self-observed-not-independent" in result["limitations"]
+    hidden = _records(log)
+    hidden[0]["limitations"] = []
+    _write(log, hidden)
+    with pytest.raises(observer.ObserverInputError, match="not bound"):
+        observer.verify_progress(samples, log)
+
+
+def test_an_interrupted_cli_run_exits_3(tmp_path, monkeypatch, capsys):
+    targets = tmp_path / "targets.json"
+    targets.write_text(json.dumps(_payload()), encoding="utf-8")
+    monkeypatch.setattr(observer, "local_host_addresses", lambda: frozenset())
+    monkeypatch.setattr(observer, "dns_resolver", lambda host: {host})
+
+    def interrupted(self, path, progress=None):
+        path.write_bytes(b"")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(observer.Observer, "run", interrupted)
+    assert observer.main(
+        [
+            "run",
+            "--targets", str(targets),
+            "--out-dir", str(tmp_path / "out"),
+            "--label", "cut",
+            "--progress-log", str(tmp_path / "cut.progress.jsonl"),
+        ]
+    ) == 3
+    assert "interrupted" in capsys.readouterr().err
+
+
+def test_run_requires_a_progress_log(tmp_path):
+    targets = tmp_path / "targets.json"
+    targets.write_text(json.dumps(_payload()), encoding="utf-8")
+    with pytest.raises(SystemExit) as caught:
+        observer.main(
+            ["run", "--targets", str(targets), "--out-dir", str(tmp_path), "--label", "x"]
+        )
+    assert caught.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        (lambda p: p.pop("service"), "and service"),
+        (lambda p: p["service"].update(host="192.0.2.80"), "must be a DNS name"),
+        (lambda p: p["service"].update(host="localhost"), "loopback"),
+        (lambda p: p["service"].update(alias="PC1"), "service alias must differ"),
+        (lambda p: p["service"].update(port=0), "invalid endpoint"),
+        (lambda p: p["service"].update(caFile=""), "caFile"),
+        (lambda p: p["service"].update(extra=1), "exactly alias, host, port and caFile"),
+    ],
+)
+def test_the_service_endpoint_is_validated_without_echoing_it(change, message):
+    payload = _payload()
+    change(payload)
+    with pytest.raises(observer.ObserverInputError, match=message) as caught:
+        observer.load_plan(payload)
+    assert "192.0.2.80" not in str(caught.value) and SERVICE_HOST not in str(caught.value)
+
+
+def test_a_service_on_the_observer_host_needs_the_self_observation_exception():
+    with pytest.raises(observer.ObserverInputError, match="service SVC is this observer host"):
+        observer.load_plan(
+            _payload(), local_addresses={"192.0.2.90"}, resolver=lambda h: {"192.0.2.90"}
+            if h == SERVICE_HOST else {h}
+        )
+
+
+def test_tls_check_against_a_plain_tcp_listener_fails_closed():
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    port = server.getsockname()[1]
+    stop = threading.Event()
+
+    def close_on_accept():
+        server.settimeout(2.0)
+        try:
+            conn, _ = server.accept()
+            conn.close()
+        except OSError:
+            pass
+
+    thread = threading.Thread(target=close_on_accept)
+    thread.start()
+    try:
+        result = observer.tls_check("127.0.0.1", port, None, 1.0)
+    finally:
+        stop.set()
+        thread.join()
+        server.close()
+    assert result["ok"] is False and observer._ERROR.fullmatch(result["error"])
+    assert observer.dns_check("localhost", 443, 2.0)["ok"] is True
+    unconfigured = observer.default_service_check(None, 1.0)
+    assert unconfigured["dns"]["error"] == unconfigured["tls"]["error"] == "not_configured"
+
+
+def test_the_example_targets_file_loads_with_synthetic_values_only():
+    path = Path(__file__).resolve().parents[1] / "tools/external_monotonic_observer.targets.example.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    plan = observer.load_plan(payload)
+    assert plan.service is not None and plan.service.host.endswith(".example")
+    assert all(
+        ipaddress.ip_address(t.host) in ipaddress.ip_network("192.0.2.0/24") for t in plan.targets
+    )
