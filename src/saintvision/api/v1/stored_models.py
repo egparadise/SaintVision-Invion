@@ -67,7 +67,17 @@ def inspect_file(request, principal, project_id, model_id, version, file_uri=Non
         _refuse()
     except (OSError, LookupError, ValueError):
         _refuse()
+    with make_session_factory(request.app.state.engine)() as session, session.begin(), tenant_scope(
+        session, principal.tenant_id
+    ):
+        measured_at = session.scalar(text("""
+            SELECT measured_at FROM public.stored_model_measurements
+            WHERE tenant_id=:t AND project_id=:p AND model_version_id=:v AND measurement_id=:m
+        """), dict(t=principal.tenant_id, p=project_id, v=version_id, m=result or mid))
+        if measured_at is None:
+            _refuse()
     return {"measurementId": result or mid, "evidenceKind": KIND,
+            "measuredAt": measured_at, "evidenceScope": "stored-bytes-at-measurement",
             "modelVersionId": version_id, "fileUri": f"inv://files/{obj}/{ver}",
             "contentSha256": digest, "byteSize": size, "provesNodeReadiness": False}
 
