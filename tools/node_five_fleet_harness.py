@@ -539,6 +539,25 @@ class Harness:
         return NodeTLSClient(ca_file=path / "ca.pem", certificate_file=path / "cert.pem", key_file=path / "key.pem",
                              timeout=5)
 
+    def heartbeat_diagnostic(self, path: Path, endpoint: str, nonce: str) -> str:
+        import http.client
+        from urllib.parse import urlsplit
+
+        try:
+            target = urlsplit(endpoint)
+            connection = http.client.HTTPSConnection(
+                target.hostname, target.port, context=self.client(path).context, timeout=5
+            )
+            connection.request("POST", "/v1/heartbeats", body=json.dumps({"nonce": nonce}),
+                               headers={"Content-Type": "application/json"})
+            response = connection.getresponse()
+            body = response.read(1024).decode("utf-8", "replace")
+            result = f"status={response.status} contentType={response.getheader('Content-Type')} body={body}"
+            connection.close()
+            return result
+        except Exception as error:
+            return f"diagnostic={type(error).__name__}: {error}"
+
     def verify_nodes(self, nodes: dict[str, dict[str, Any]], expected_active: frozenset[str]) -> None:
         import psycopg
         from inv.node_channels import ChannelProof
@@ -577,8 +596,10 @@ class Harness:
                     except Exception as error:
                         if time.monotonic() >= deadline:
                             logs = self.docker("logs", "--tail", "40", self.containers[slot], check=False)
+                            diagnostic = self.heartbeat_diagnostic(control["path"], actual[2], nonce)
                             raise HarnessError(
-                                f"heartbeat failed for {slot}: client={type(error).__name__}: {error}; logs={logs[-1000:]}"
+                                f"heartbeat failed for {slot}: client={type(error).__name__}: {error}; "
+                                f"{diagnostic}; logs={logs[-1000:]}"
                             ) from error
                         time.sleep(0.25)
                 require((reply.get("tenantId"), reply.get("nodeId"), reply.get("recoveryEpoch"), reply.get("nonce"))
