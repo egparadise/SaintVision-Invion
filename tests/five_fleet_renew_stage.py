@@ -91,7 +91,7 @@ def run(request):
         if busy:
             if stage != "five-rerenew" or cycle.bundle.exists():
                 raise ValueError("unexpected busy refusal state")
-            args = cycle.preparation_args(csr, authority)
+            args = cycle.preparation_args(csr, authority, busy=True)
             proc = fleet_child.run("prepare-leaf-rotation-batch", expected=1, argv=
                 [sys.executable, str(Path(__file__).with_name("five_fleet_cpu_boundary.py")),
                  "--expect-busy", str(cycle.pilot), "--state", str(cycle.state),

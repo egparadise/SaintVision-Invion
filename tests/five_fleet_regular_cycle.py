@@ -25,7 +25,7 @@ def checked_json(program, *args):
         stage = args[2] if len(args) > 2 and args[2] in fleet_child.STAGES else "control"
     elif Path(program).name == "five_fleet_cpu_boundary.py":
         stage = "cpu"
-    if Path(program).name == "worker_leaf_rotation.py" and args and args[0] in ("inspect-install", "install", "finalize", "observe-floor", "attest-finalized"):
+    if Path(program).name == "worker_leaf_rotation.py" and args and args[0] in ("inspect-source", "inspect-install", "install", "finalize", "observe-floor", "attest-finalized"):
         argv.insert(1, str(Path(__file__).with_name("renewal_worker_diagnostics.py")))
     result = fleet_child.run(stage, argv, check=False,
                             capture_output=True, stdin=subprocess.DEVNULL, timeout=180)
@@ -111,20 +111,22 @@ class RegularCycle:
     def cp(self, command, *args):
         return checked_json(self.pilot, "--state", self.state, command, *args)
 
-    def floors(self):
+    def floors(self, *, busy=False):
         nonce = secrets.token_hex(32)
         folder = self.output / "floors"
         for identity, root in self.workers.items():
-            proof = checked_json(self.worker, "observe-floor", "--worker-root", root, "--nonce", nonce)
-            if (proof.get("nodeId"), proof.get("nonce")) != (identity, nonce):
+            proof = checked_json(self.worker, "observe-floor" if busy else "inspect-source",
+                                 "--worker-root", root, "--nonce", nonce)
+            if (proof.get("nodeId"), proof.get("nonce")) != (identity, nonce if busy else hashlib.sha256(
+                    b'saintvision/fleet-install-check/v1\0source\0' + bytes.fromhex(nonce)).hexdigest()):
                 raise ValueError("floor identity or challenge differs")
             publish_json(folder / (identity + ".json"), proof)
         return folder, nonce
 
-    def preparation_args(self, csrs, authority):
+    def preparation_args(self, csrs, authority, *, busy=False):
         if set(csrs) != set(self.workers):
             raise ValueError("renewal requires one CSR for every active node")
-        folder, nonce = self.floors()
+        folder, nonce = self.floors(busy=busy)
         args = []
         for identity in self.workers:
             args.extend(("--csr", csrs[identity]))

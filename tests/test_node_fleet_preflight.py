@@ -28,6 +28,9 @@ def test_requested_overlap_is_checked_before_writing(tmp_path):
     args.overlap_seconds = 14400
     fleet.before_prepare(args, 5)
     args.overlap_seconds = 720
+    with pytest.raises(ValueError, match="requested fleet"):
+        fleet.before_prepare(args, 3)
+    args.bridge_kind = "closure"
     fleet.before_prepare(args, 3)
 
 

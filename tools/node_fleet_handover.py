@@ -23,7 +23,7 @@ def run(args, renewal):
     state_dir = secure(args.state)
     state = pilot.load(state_dir)
     normal = secure(Path(__file__).resolve().with_name("lan_pilot.py"))
-    require(digest(normal.read_bytes()) == "4016fbb1f930a84133694a9369bcd1a7039d369ea7a222060114fa70982a1589",
+    require(digest(normal.read_bytes()) == "3f5eff5cfbfaea729cf0d9d39a81dcef1529b4c6c266afdeedd69cb7eb426988",
             "installed normal pilot differs")
     signature = secure(args.membership_signature).read_bytes()
     if getattr(args, "possession", None):
@@ -59,6 +59,23 @@ def run(args, renewal):
                     "completed membership differs from signed handover")
             print("handed-over")
             return
+    if args.until == "handed-over":
+        # Validate all batch arguments before a claim or enrollment can be written.
+        from node_fleet_preflight import before_prepare
+        require(renewal, "fresh batch CSR and floor observations required")
+        allowed = {"--csr","--output","--peer-floor-observations","--peer-floor-nonce","--ca-key",
+                   "--ca-key-password-file","--ca-chain","--revocations","--safety-window-hours",
+                   "--overlap-seconds","--leaf-valid-seconds"}
+        require(len(renewal) % 2 == 0 and all(flag in allowed and not value.startswith("-")
+                for flag,value in zip(renewal[::2],renewal[1::2])), "unexpected batch arguments")
+        singleton = [flag for flag in renewal[::2] if flag!="--csr"]
+        require(len(singleton)==len(set(singleton)),"duplicate batch arguments")
+        options = dict(zip(renewal[::2], renewal[1::2]))
+        before_prepare(argparse.Namespace(
+            output=Path(options["--output"]),
+            leaf_valid_seconds=int(options.get("--leaf-valid-seconds", 518400)),
+            overlap_seconds=int(options.get("--overlap-seconds", pilot.DEFAULT_ROTATION_OVERLAP_SECONDS))),
+            len(grant["after"]))
     if not claim:
         check = [normal.with_name("node_membership_claim.py"),"--state",state_dir,"--approval",args.membership,
                  "--signature",args.membership_signature]
@@ -73,14 +90,6 @@ def run(args, renewal):
         require(not claim,"handover already started")
         print("enrolled")
         return
-    require(renewal, "fresh batch CSR and floor observations required")
-    allowed = {"--csr","--output","--peer-floor-observations","--peer-floor-nonce","--ca-key",
-               "--ca-key-password-file","--ca-chain","--revocations","--safety-window-hours",
-               "--overlap-seconds","--leaf-valid-seconds"}
-    require(len(renewal) % 2 == 0 and all(flag in allowed and not value.startswith("-")
-            for flag,value in zip(renewal[::2],renewal[1::2])), "unexpected batch arguments")
-    singleton = [flag for flag in renewal[::2] if flag!="--csr"]
-    require(len(singleton)==len(set(singleton)),"duplicate batch arguments")
     batch = [normal,"--state",state_dir,"prepare-authorized-batch","--bridge-kind","membership",
              "--authorization",args.membership,"--authorization-signature",args.membership_signature]
     if args.resume:
