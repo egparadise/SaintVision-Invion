@@ -106,6 +106,24 @@ def run(request):
             # and subsequent verification. The harness uses a fresh directory per call.
             publish_json(workspace / "cpu" / "renewal-context.json", request)
         cycle.prepare(csr, authority, closure=closure, cpu_start=cpu_start)
+    if stage == "five-renew" and extra.get("replacement"):
+        from fixed_renewal_interruptions import Scenario
+        from five_fleet_regular_cycle import checked_json
+        from five_fleet_stop import publication
+        device = Scenario(request,"node5",cycle.bundle,cycle.output)
+        version = device.channel_version()
+        spec = json.loads((device.bundle / "rotation.json").read_bytes())
+        assert version + 1 == spec["targetChannelVersion"]
+        assert not (device.root / "first-fixed-finalized.json").exists()
+        def install_once():
+            return checked_json(cycle.worker,"install","--worker-root",device.root,"--bundle",device.bundle)
+        receipt = publication(cycle, request, device.identity, "install", install_once, lambda row: row)
+        assert receipt["installedNodeCertificateSHA256"] == spec["nextNodeCertificateSHA256"]
+        proof = device.floor()
+        assert proof["peerPolicySHA256"] == spec["overlapPeerPolicySHA256"]
+        assert device.channel_version() == version
+        device.verify_preserved()
+        return {"scope":"first-install-only","receipt":True}
     cycle.settle(request)
     if stage == "five-renew" and extra.get("survivorProbe"):
         return {"case":"expiry-probe" if extra.get("expiryProbe") else "replacement-sequence" if extra.get("replacement") else "survivor-release", "result":"PASS"}
