@@ -12,7 +12,7 @@ backup encrypt decrypt recipient restore issuer docker cpu admission rotation
 REASONS = frozenset("""
 exit signal timeout spawn invalid-output unexpected-success
 floor-identity floor-ctime floor-length floor-pending floor-change floor-start
-not-stopped not-started adoption host-layout permission missing invalid policy
+policy-expiry not-stopped not-started adoption host-layout permission missing invalid policy
 """.split())
 
 

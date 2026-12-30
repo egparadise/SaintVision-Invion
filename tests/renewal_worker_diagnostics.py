@@ -15,6 +15,8 @@ def main():
     sys.path[0] = str(target.parent)
     def trace(frame, event, arg):
         if event == "exception":
+            if isinstance(arg[1], SystemExit):
+                return trace
             reason = re.fullmatch(r"fixed floor observation failed [(](docker|arguments|floor|response|unknown)[)]", str(arg[1]))
             if sys.argv[1:2] == ["observe-floor"]:
                 kind = type(arg[1]).__name__
@@ -26,6 +28,7 @@ def main():
             if reason:
                 print("worker-observer " + reason[1], file=sys.stderr)
             category = {
+                "Peer policy expiry is unsafe before active publication": "policy-expiry",
                 "fixed target did not stop": "not-stopped",
                 "fixed target failed to start": "not-started",
                 "adoption check refused": "adoption",
