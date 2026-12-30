@@ -219,7 +219,10 @@ jobs:
       INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
       INV_BROWSER_TEST: '1'
       EXPECTED: >-
-          test_prod_bundle_hides_simulations_and_idempotent_project_create_and_storage_recovery
+          test_prod_bundle_hides_simulation_tabs_and_routes
+          test_idempotent_project_create_after_lost_response
+          test_workspace_create_and_503_without_storage
+          test_workspace_ready_recovery_with_configured_storage
           test_unauthorized_user_sees_auth_project_scope_korean_and_disabled_model_deploy
           test_approver_records_model_deployment_persisted_in_postgres
     steps:
@@ -242,7 +245,7 @@ jobs:
         run: >-
           python -m pytest -q -ra --strict-markers -o faulthandler_timeout=300
           tests/integration/test_ui_gaps_browser.py --junitxml=.work/production-bundle-browser.xml
-      - name: Require exactly these 3 journeys, none skipped
+      - name: Require exactly these 6 journeys, none skipped
         run: python tools/browser_checks/require_journeys.py .work/production-bundle-browser.xml $EXPECTED
       - uses: actions/upload-artifact@v4
         if: always()
