@@ -71,12 +71,40 @@ def traced(case, marker, program, args):
     runpy.run_path(str(program), run_name="__main__")
 
 
-def command(program, args, *, case=None, output=None, reject=False):
+def trace_refusal(program,args):
+    # Observe only product frame locations, never exception text or arguments.
+    def trace(frame,event,value):
+        if event=="exception" and frame.f_code.co_name=="main":
+            tracebacks=value[2]
+            names=[]
+            while tracebacks:
+                source=Path(tracebacks.tb_frame.f_code.co_filename)
+                if source.parent==program.parent and re.fullmatch(r"[a-z_]+[.]py",source.name):
+                    names.append(f"{source.name}:{tracebacks.tb_lineno}")
+                tracebacks=tracebacks.tb_next
+            if names:
+                with Path("/var/tmp/sv-survivor-checkpoints").open("a",encoding="ascii") as stream:
+                    print("worker-coordinate",*names,file=stream)
+        return trace
+    sys.argv=[str(program),*args]
+    sys.path.insert(0,str(program.parent))
+    sys.settrace(trace)
+    runpy.run_path(str(program),run_name="__main__")
+
+
+def command(program, args, *, case=None, output=None, reject=False, coordinates=False):
     argv = [sys.executable, "-B", str(program), *map(str, args)]
     if case is not None:
         marker = output / (case + "-" + secrets.token_hex(8))
         argv = [sys.executable, "-B", str(Path(__file__).resolve()), "_kill", case, str(marker), *argv[2:]]
+    if coordinates:
+        assert case is None and not reject and args[0]=="recover-final-publication"
+        argv=[sys.executable,"-B",str(Path(__file__).resolve()),"_locations",*argv[2:]]
     result = subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, timeout=180)
+    if args[0]=="recover-final-publication" and result.returncode==1:
+        category = "expired-grant" if b"(OverlapGrantExpired)" in result.stderr else "worker-refused"
+        with Path("/var/tmp/sv-survivor-checkpoints").open("a",encoding="ascii") as stream:
+            print("recovery-refusal",category,file=stream)
     if case is not None:
         if result.returncode != -signal.SIGKILL or not marker.is_file() or marker.read_bytes() != case.encode():
             raise AssertionError(f"{case} interruption not reached; operator exit {result.returncode}")
@@ -150,6 +178,23 @@ class Scenario:
         common = ["--worker-root", self.root]
         if action not in {"verify-settled", "observe-floor"}:
             common.extend(["--bundle", self.bundle])
+        if action=="recover-final-publication" and "--fence-only" not in args and not opts.get("reject"):
+            # The root fixture connection can select the installed recovery role;
+            # measurement, signing and the synchronous command run under that role.
+            from psycopg import sql
+            from node_overlap_command import idle_proof
+            from node_overlap_recovery import canonical
+            raw = Path(args[args.index("--recovery-grant")+1]).read_bytes()
+            with psycopg.connect(self.dsn) as ledger:
+                oid = ledger.execute("SELECT oid FROM pg_database WHERE datname=current_database()").fetchone()[0]
+                ledger.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(f"sv_overlap_operator_{oid}")))
+                ledger.execute("SELECT set_config('inv.tenant_id',%s,true)",(self.tenant,))
+                proof = idle_proof(ledger,raw,self.home/"state/control-key.pem")
+                path = self.output/("idle-"+proof["body"]["nonce"]+".json")
+                with path.open("xb") as stream:
+                    os.fchmod(stream.fileno(),0o600)
+                    stream.write(canonical(proof))
+                return command(self.worker,[action,*common,*args,"--idle-proof",path],output=self.output,**opts)
         return command(self.worker, [action, *common, *args], output=self.output, **opts)
 
     def floor(self):
@@ -222,3 +267,6 @@ class Scenario:
 
 if __name__ == "__main__" and sys.argv[1:2] == ["_kill"]:
     traced(sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4]).resolve(), sys.argv[5:])
+
+if __name__ == "__main__" and sys.argv[1:2] == ["_locations"]:
+    trace_refusal(Path(sys.argv[2]).resolve(),sys.argv[3:])

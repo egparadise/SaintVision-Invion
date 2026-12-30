@@ -252,6 +252,34 @@ repository command manifest to collect its own result.
 
 ### Interrupted post-overlap publication
 
+Finish normal publication before the signed overlap deadline. Once that policy
+expires, a running peer rejects the heartbeat even with the correct next client
+certificate. For a first fixed publication, complete inventory, backup and
+restore verification and issue the per-device first release **before** collecting
+the new recovery signatures. Keep both authorizations valid. Never pre-sign a
+recovery grant while waiting for a large backup to be read.
+
+For preparation, confirmation, admission and each live apply or resume, keep
+the current two-person kill in force. The CP checks its consumed votes, epoch,
+tenant and visible device, then locks the device before the channels. Any open
+lease, pending delivery, nonterminal claimed run or session without a stopped
+state blocks recovery. Finish or reconcile that work normally and measure again.
+The second transaction holds the gate and device through the synchronous host
+call. Its CP-signed idle response is single-use, bound to the grant and valid
+for less than 20 seconds. The worker checks the live journal before publication
+and again before stop. Once the signed final floor is live no further restart
+is permitted. Read-only settle, including recovery of the completion marker,
+does not acquire a new stop authorization or require an idle fleet.
+
+An expired recovery authorization is reported as OverlapGrantExpired. Never
+extend its timestamps. If never admitted, prepare a new request and obtain two
+fresh independent approvals and a new signature. For an admitted attempt, first
+try settle against the exact archive and fresh signed final floor. Otherwise
+prepare --supersedes with the prior attempt ID and obtain new approvals and a
+new signature over its record and the current signed observation. Only one
+such succession is permitted. Reissue an expired first release separately.
+If the successor cannot finish, keep assignment closed and isolate the device.
+
 A freshly signed floor from the serving device is required before resuming the
 same authority or approving its single successor. If the process dies after
 replacing the policy or after stopping the fixed container, retain the disk,

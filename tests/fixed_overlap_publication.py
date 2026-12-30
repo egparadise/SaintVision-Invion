@@ -93,10 +93,10 @@ def run(request):
         call(s,first,"--fence-only")
         expires = datetime.fromisoformat(phase.strict(first[0].read_bytes())["expiresAt"])
         time.sleep(max(0,(expires-datetime.now(timezone.utc)).total_seconds())+0.2)
+        flags = issue_for_node(hosts,cycle,"node2")
         child = signed_attempt(s,issuer,person,signers,origin,commits,previous=first)
         call(s,child,"--fence-only")
         call(s,first,reject=True)
-        flags = issue_for_node(hosts,cycle,"node2")
         call(s,child,*flags,case="archive-before-completed")
         child_raw = child[0].read_bytes()
         result = dict(attemptId=phase.strict(child_raw)["attemptId"], grantSha256=digest(child_raw))
@@ -139,11 +139,11 @@ def run(request):
             target = Scenario(request,slot,cycle.bundle,cycle.output)
             jobs = assignment_state(target)
             reference = s.floor()
+            flags = issue_for_node(hosts,cycle,slot)
             old = signed_attempt(target,issuer,person,signers,origin,commits,ttl=30)
             call(target,old,"--fence-only")
             old_head = target.root/"overlap-recovery"/"active.json"
             before_head = old_head.read_bytes()
-            flags = issue_for_node(hosts,cycle,slot)
             call(target,old,*flags,case=boundary)
             policy = target.state/"peer-policy.json"
             journal_path = target.root/"leaf-rotation.json"

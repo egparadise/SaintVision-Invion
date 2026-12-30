@@ -85,6 +85,28 @@ def cp_lock(state):
         os.close(fd)
 
 
+def require_idle(conn, tenant, epoch, node):
+    # Do not release these locks until the synchronous worker command returns.
+    require(not conn.autocommit, "idle proof requires a live transaction")
+    proof = conn.execute("SELECT * FROM sv_transition.overlap_require_idle(%s,%s,%s)",
+                         (tenant,epoch,node)).fetchall()
+    require(len(proof)==1 and all(proof[0]), "approved closed gate and idle device required")
+    return proof[0]
+
+
+def idle_proof(conn, raw, key_path):
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+    from node_overlap_authorization import IDLE_DOMAIN
+    grant = phase.strict(raw)
+    version, approval = require_idle(conn,grant["tenant"],grant["epoch"],grant["nodeId"])
+    key = load_pem_private_key(read(key_path),password=None)
+    now = database_time(conn)
+    check_time(grant,utc(grant["certificateNotAfter"]),now)
+    body = dict(grant=digest(raw), gateVersion=version, approval=str(approval),
+                nonce=secrets.token_hex(32), issuedAt=now.isoformat())
+    return dict(body=body, signature=key.sign(IDLE_DOMAIN+canonical(body)).hex())
+
+
 def measure(conn, cfg, node, *, settling=False):
     import lan_pilot as pilot
     require(digest(read(pilot.__file__)) == REVIEWED_PILOT, "unreviewed CP pilot")
@@ -100,6 +122,8 @@ def measure(conn, cfg, node, *, settling=False):
     require((tenant, epoch) == (batch["tenantId"], batch["recoveryEpoch"]) and NODE.fullmatch(node),
             "CP scope mismatch")
     conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (tenant,))
+    if not settling:
+        require_idle(conn,tenant,epoch,node)
     control = read(state_dir/"control-cert.pem")
     commits = {n:read(Path(cfg["commits"])/(n+".json")) for n in bundles}
     origin, versions = committed_fleet(batch_raw, bundles, commits, control)
@@ -139,6 +163,9 @@ def remote(cfg, node, payload, *, command="overlap-fixed"):
         "-o","HostKeyAlias="+alias,"-o","UserKnownHostsFile="+str(known),"-i",str(private_file(Path(site["identity"]))),
         "-p",str(site["port"]),site["user"]+"@"+site["host"],command],input=canonical(payload),
         stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=120,check=False)
+    if result.returncode == 44:
+        from node_overlap_authorization import OverlapGrantExpired
+        raise OverlapGrantExpired("recovery authorization expired")
     if result.returncode in (42,43):
         point = "after final policy replacement" if result.returncode == 42 else "after container stop"
         raise MissingServingFloor(f"No signed device floor {point}. Keep assignment closed, isolate the device, "
@@ -307,7 +334,8 @@ def cp_command(args):
         require((origin2,tip2)==(origin,tip),"lineage changed")
         resume_live(conn,grant,grant_raw,sig)
         check()
-        result = remote(cfg,node,dict(action=args.command,grant=grant_raw.hex(),signature=sig.hex()))
+        proof = idle_proof(conn,grant_raw,state/"control-key.pem")
+        result = remote(cfg,node,dict(action=args.command,grant=grant_raw.hex(),signature=sig.hex(),idle=proof))
         require(result.get("attemptId")==key and HEX.fullmatch(result.get("archiveSHA256","")),
                 "host has not settled the exact attempt")
         proof = settled(cfg,conn,grant,grant_raw,sig,m,files,node)

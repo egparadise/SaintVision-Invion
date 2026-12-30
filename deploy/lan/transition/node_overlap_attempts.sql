@@ -169,3 +169,36 @@ BEGIN
     -- The immutable receipt ledger needs no row lock or UPDATE grant.
 END $$;
 REVOKE ALL ON FUNCTION sv_transition.overlap_lock_fleet(uuid,uuid) FROM PUBLIC;
+
+
+-- Only for a live publication. Read-only settlement must not reacquire stop authority.
+CREATE FUNCTION sv_transition.overlap_require_idle(p_tenant pg_catalog.uuid, p_epoch pg_catalog.uuid, p_node pg_catalog.text)
+RETURNS TABLE(gate_version pg_catalog.int8, approval_id pg_catalog.uuid)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $idle$
+BEGIN
+    IF pg_catalog.current_setting('transaction_isolation') <> 'read committed'
+       OR p_tenant IS NULL OR p_epoch IS NULL OR p_node IS NULL
+       OR p_tenant IS DISTINCT FROM nullif(pg_catalog.current_setting('inv.tenant_id',true),'')::pg_catalog.uuid
+       OR NOT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended(p_tenant::pg_catalog.text||'/'||p_epoch::pg_catalog.text,0))
+    THEN RAISE EXCEPTION 'invalid or busy overlap idle scope'; END IF;
+    PERFORM 1 FROM inv.control_epoch AS e WHERE e.singleton AND e.epoch=p_epoch FOR SHARE NOWAIT;
+    IF NOT FOUND THEN RAISE EXCEPTION 'missing current recovery epoch'; END IF;
+    SELECT k.gate_version,k.approval_id INTO STRICT gate_version,approval_id
+        FROM sv_transition.approved_kill(p_tenant,p_epoch) AS k;
+    PERFORM 1 FROM inv.nodes AS n WHERE n.tenant_id=p_tenant AND n.node_id=p_node
+        AND n.recovery_epoch=p_epoch AND n.status<>'quarantined' FOR UPDATE NOWAIT;
+    IF NOT FOUND THEN RAISE EXCEPTION 'unavailable overlap device'; END IF;
+    IF EXISTS (SELECT FROM inv.resource_leases AS l JOIN inv.resources AS r
+               ON r.tenant_id=l.tenant_id AND r.resource_id=l.resource_id
+               WHERE l.tenant_id=p_tenant AND r.node_id=p_node AND l.released_at IS NULL)
+       OR EXISTS (SELECT FROM inv.execution_deliveries AS d WHERE d.tenant_id=p_tenant
+                  AND d.node_id=p_node AND d.phase IN ('queued','uncertain'))
+       OR EXISTS (SELECT FROM inv.runs AS r JOIN inv.tool_claims AS c
+                  ON c.tenant_id=r.tenant_id AND c.run_id=r.run_id
+                  WHERE r.tenant_id=p_tenant AND c.node_id=p_node AND r.state NOT IN ('failed','cancelled','succeeded'))
+       OR EXISTS (SELECT FROM inv.execution_sessions AS s WHERE s.tenant_id=p_tenant
+                  AND s.node_id=p_node AND s.node_state IS DISTINCT FROM 'stopped')
+    THEN RAISE EXCEPTION 'overlap device still holds work'; END IF;
+    RETURN NEXT;
+END $idle$;
+REVOKE ALL ON FUNCTION sv_transition.overlap_require_idle(pg_catalog.uuid,pg_catalog.uuid,pg_catalog.text) FROM PUBLIC;

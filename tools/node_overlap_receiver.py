@@ -8,6 +8,7 @@ from uuid import UUID
 
 import peer_policy_phase as phase
 from node_overlap_recovery import canonical
+from node_overlap_authorization import OverlapGrantExpired
 from node_overlap_command import LIMIT, publish, read
 from node_transition_approval import HEX, TRUST, digest, require, secure
 
@@ -18,7 +19,10 @@ def receive(site, req):
     root, bundle = secure(Path(site["workerRoot"])), secure(Path(site["bundle"]))
     def call(action, *args):
         result=subprocess.run([sys.executable,"-B",str(worker),action,"--worker-root",str(root),*map(str,args)],
-            check=True,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL,timeout=100)
+            check=False,stdout=subprocess.PIPE,stderr=subprocess.PIPE,stdin=subprocess.DEVNULL,timeout=100)
+        if result.returncode==1 and b"(OverlapGrantExpired)" in result.stderr:
+            raise OverlapGrantExpired("recovery authorization expired")
+        result.check_returncode()
         require(len(result.stdout)<=LIMIT, "oversized worker response")
         return phase.strict(result.stdout)
     if req["action"]=="observe":
@@ -41,7 +45,10 @@ def receive(site, req):
                 and HEX.fullmatch(req["nonce"]),"invalid settlement request")
         return call("inspect-recovery-settlement","--bundle",bundle,"--attempt-id",req["attemptId"],
                     "--grant-sha256",req["grantSha256"],"--nonce",req["nonce"])
-    require(set(req)=={"action","grant","signature"} and req["action"] in ("apply","resume","fence"),
+    expected = {"action","grant","signature"}
+    if req["action"] != "fence":
+        expected.add("idle")
+    require(set(req)==expected and req["action"] in ("apply","resume","fence"),
             "unknown node operation")
     raw,sig=bytes.fromhex(req["grant"]),bytes.fromhex(req["signature"])
     from node_overlap_authorization import verify_host
@@ -71,6 +78,10 @@ def receive(site, req):
         if name in site.get("first",{}):args.extend([option,site["first"][name]])
     if req["action"] == "fence":
         args.append("--fence-only")
+    else:
+        idle=folder/("idle-"+secrets.token_hex(16)+".json")
+        publish(idle,canonical(req["idle"]))
+        args.extend(["--idle-proof",idle])
     return call("recover-final-publication",*args)
 
 
@@ -81,5 +92,7 @@ if __name__=="__main__":
         request=sys.stdin.buffer.read(LIMIT+1)
         require(len(request)<=LIMIT,"oversized recovery request")
         sys.stdout.buffer.write(canonical(receive(phase.strict(read(TRUST/"overlap-worker.json")),phase.strict(request))))
+    except OverlapGrantExpired:
+        sys.exit(44)
     except Exception as exc:
         sys.exit("Worker recovery refused ("+type(exc).__name__+").")

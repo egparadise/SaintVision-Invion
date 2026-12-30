@@ -13,7 +13,7 @@ SQL_DIR = Path(__file__).resolve().parents[1] / "deploy/lan/transition"
 PINS = {
     'approved_kill.sql': 'cf07d0cf57401de86f214eed61e907c43b0caa0f9b0a12511c998ab7048b0ee5',
     "device_withdrawal.sql": "5eb60c452da9c98de7b7d25de689a0563780e8b27b8f72038ff5908498c5cdb2",
-    "node_overlap_attempts.sql": "4e8a7b2da865da46493865a8553d4fbbc37365aae19528c20119cd4ef9ab5c3d",
+    "node_overlap_attempts.sql": "69770750a08bbafbd7737f0621ee3e23be10b55522f13ebaeaf365904ffdbcf0",
     "ledger.sql": "af318d5a95233e7df34bc7a37a99e09382feab909980277d698fcaf262addc1d",
     "registration_guard.sql": "77899b50c234b2ccadb657f09af9ab2fd12ad850d35550998b91633f4352ea06",
     "device_resume_binding.sql": "cd25a877c3e3b592d45a435c1d69e72f35dc1e04b93b3ce9f8076784972d08d8",
@@ -204,6 +204,24 @@ def install_overlap_owners(conn, db_oid):
             conn.execute(sql.SQL("GRANT {} TO {}").format(sql.SQL(rights),role))
         conn.execute(sql.SQL("ALTER FUNCTION sv_transition.{} OWNER TO {}").format(sql.SQL(signature),role))
 
+    install_overlap_idle(conn, db_oid)
+
+
+def install_overlap_idle(conn, db_oid):
+    role = sql.Identifier(f"sv_overlap_fleet_{db_oid}")
+    for rights in (
+            "EXECUTE ON FUNCTION sv_transition.approved_kill(uuid,uuid)",
+            "SELECT(tenant_id,node_id,status,recovery_epoch),UPDATE(node_id) ON inv.nodes",
+            "SELECT(tenant_id,resource_id,released_at) ON inv.resource_leases",
+            "SELECT(tenant_id,resource_id,node_id) ON inv.resources",
+            "SELECT(tenant_id,node_id,phase) ON inv.execution_deliveries",
+            "SELECT(tenant_id,run_id,state) ON inv.runs",
+            "SELECT(tenant_id,run_id,node_id) ON inv.tool_claims",
+            "SELECT(tenant_id,node_id,node_state) ON inv.execution_sessions",
+    ):
+        conn.execute(sql.SQL("GRANT {} TO {}").format(sql.SQL(rights),role))
+    conn.execute(sql.SQL("ALTER FUNCTION sv_transition.overlap_require_idle(uuid,uuid,text) OWNER TO {}").format(role))
+
 
 def install(conn, owner):
     require(conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE,
@@ -255,7 +273,7 @@ def install(conn, owner):
                        "SELECT ON sv_transition.membership_withdrawals, sv_transition.closed_node_steps, sv_transition.operations",
                        "SELECT ON sv_transition.overlap_withdrawal_closures",
                        "SELECT,INSERT,UPDATE(archive_sha,superseded_by) ON sv_transition.overlap_attempts",
-                       "EXECUTE ON FUNCTION sv_transition.overlap_now(),sv_transition.overlap_lock_fleet(uuid,uuid)"):
+                       "EXECUTE ON FUNCTION sv_transition.overlap_now(),sv_transition.overlap_lock_fleet(uuid,uuid),sv_transition.overlap_require_idle(uuid,uuid,text)"):
             conn.execute(sql.SQL("GRANT {} TO {}").format(sql.SQL(rights),recovery))
         database = conn.execute("SELECT pg_catalog.current_database()").fetchone()[0]
         conn.execute(sql.SQL("REVOKE CREATE ON DATABASE {} FROM {}").format(
