@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from node_five_fleet_harness import Harness, STAGES
 
-CASES = ("write-before", "write-after", "stopped", "started", "db-before", "db-after", "response-lost", "issuer-two-hosts","overlap-publication","survivor-release")
+CASES = ("write-before", "write-after", "stopped", "started", "db-before", "db-after", "response-lost", "issuer-two-hosts","overlap-publication","survivor-release","replacement-sequence")
 
 
 def prepare(request):
@@ -100,7 +100,7 @@ def main():
     if args.case=="issuer-two-hosts":
         fleet.commands={"three-transition":[sys.executable,str(ROOT/"tests/created_start_interruption_stage.py")],
                         "three-renew":[sys.executable,str(ROOT/"tests/first_release_two_hosts.py")]}
-    if args.case=="survivor-release":
+    if args.case in ("survivor-release","replacement-sequence"):
         from node_five_fleet_harness import load_commands
         fleet.commands = load_commands(ROOT/"tools/node_five_fleet_commands.json")
         # The ordinary five-receipt observer cannot process a deliberate missing receipt.
@@ -110,7 +110,7 @@ def main():
     try:
         fleet.setup()
         fleet.verify_bootstrap()
-        if args.case=="survivor-release":
+        if args.case in ("survivor-release","replacement-sequence"):
             # The synthetic expired v1 channels were seeded directly, without
             # their corresponding audit events. Complete this fixture before
             # taking its first backup. Never repair an operational audit gap.
@@ -125,11 +125,14 @@ def main():
                     AND recovery_epoch=%s AND certificate_not_after<clock_timestamp()
                     RETURNING node_id""",(fleet.tenant,fleet.epoch)).fetchall()
                 assert {r[0] for r in seeded}=={fleet.node_ids[s] for s in ("node2","node3","node4")}
+            full = args.case=="replacement-sequence"
+            if full:
+                os.environ["SV_REPLACEMENT_SEQUENCE"]="1"
             for stage in STAGES[:5]:
                 fleet.run_stage(stage)
-            result = fleet.run_external("five-renew", {"survivorProbe":True})
-            assert result == {"case":"survivor-release","result":"PASS"}
-            print("survivor-release passed on real PostgreSQL and Docker")
+            result = fleet.run_external("five-renew", {"survivorProbe":True,"replacement":full},timeout=5700 if full else 900)
+            assert result == {"case":args.case,"result":"PASS"}
+            print(f"{args.case} passed on real PostgreSQL and Docker")
             return
         fleet.run_stage(STAGES[0])
         # This case waits for the real 720s overlap and the 180s successor to expire.
