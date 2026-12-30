@@ -1105,12 +1105,14 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         </div>
       )}
 
-      {run.state === 'succeeded' && onOpenEditor && (
+      {(run.state === 'succeeded' || run.state === 'recovering') && onOpenEditor && (
         <p>
           <Button variant="secondary" size="sm" data-testid="run-open-editor" onClick={() => onOpenEditor(run.id)}>
             편집기에서 열기
           </Button>{' '}
-          결과 파일의 복사본을 고쳐 Git 게시를 제안합니다. 이 실행의 결과는 바뀌지 않습니다.
+          {run.state === 'recovering'
+            ? '파일을 고쳐 저장한 뒤 여기로 돌아와 재개를 준비하면 고친 파일로 이어서 실행합니다.'
+            : '결과 파일의 복사본을 고쳐 Git 게시를 제안합니다. 이 실행의 결과는 바뀌지 않습니다.'}
         </p>
       )}
 

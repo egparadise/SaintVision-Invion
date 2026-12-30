@@ -251,7 +251,7 @@ def test_the_button_two_approvals_a_real_node_and_the_result(screen):
     # A finished Run cannot be resumed, and the screen says so instead of offering it.
     step(a, 3)
     expect(page.get_by_test_id("studio-resume-prepare")).to_be_disabled()
-    expect(page.get_by_test_id("studio-resume-unsupported")).to_contain_text("실행 재개를 지원하지 않습니다")
+    expect(page.get_by_test_id("studio-resume-unsupported")).to_contain_text("복구 대기 중(recovering)인 실행만")
 
 
 def test_the_screen_offers_only_sizes_the_server_allows(screen):

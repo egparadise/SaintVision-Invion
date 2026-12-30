@@ -6,6 +6,7 @@ faked; one response is lost on purpose.
 """
 
 from contextlib import contextmanager
+import re
 import socket
 import sys
 from types import SimpleNamespace
@@ -124,6 +125,21 @@ def test_a_stopped_business_run_continues_from_its_last_savepoint(portal, tmp_pa
         expect(source).to_contain_text("마지막으로 확정한 2번 저장점부터")
         expect(source).to_contain_text("가져오지 못한 저장은 포함되지 않습니다")
         expect(page.get_by_test_id("resume-unavailable")).to_have_count(0)
+        # The person first corrects the stopped files; the resume must use that checkout, not a new one.
+        page.get_by_test_id("run-open-editor").click()
+        with page.expect_response(lambda r: r.url.endswith("/files")) as opened:
+            page.get_by_role("button", name="현재 차수의 파일 열기").click()
+        checkout = opened.value.json()["checkoutId"]
+        page.get_by_text("app.py", exact=True).first.click()
+        buffer = page.get_by_test_id("workspace-buffer")
+        expect(buffer).to_have_value(re.compile("inv-checkpoint-v1"))
+        buffer.fill(buffer.input_value() + "Path('corrected').write_text('yes')\n")
+        with page.expect_response(
+            lambda r: r.url.endswith(f"/checkouts/{checkout}/files") and r.request.method == "POST"
+        ) as saved:
+            page.get_by_test_id("editor-save-btn").click()
+        assert saved.value.status == 200, saved.value.text()
+        open_run(a, run)
         # The answer to the edit lock is lost: pressing again must not take a second lock.
         page.route("**/v1/workspaces/*/edit-lock", lose_first)
         prepare = page.get_by_test_id("resume-prepare")
@@ -162,6 +178,8 @@ def test_a_stopped_business_run_continues_from_its_last_savepoint(portal, tmp_pa
         WHERE t.run_id=%s AND t.attempt=2""", (run,))[0][0])
     # It went on after step 40, the second savepoint, and reached the sum of 1..100 squared.
     assert files["started-at"] == b"40" and files["result"] == b"338350"
+    assert files["corrected"] == b"yes"
+    assert own(a, "SELECT checkout_id::text FROM inv.workspace_checkouts WHERE run_id=%s", (run,)) == [(checkout,)]
 
     with person(a, "requester"):
         open_run(a, run)
