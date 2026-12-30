@@ -9,8 +9,6 @@ from datetime import timedelta
 import psycopg
 from psycopg import sql
 from cryptography import x509
-from five_fleet_backup import recovery_set
-from five_fleet_busy import run as busy
 from five_fleet_measurements import measure
 from five_fleet_regular_cycle import publish_json
 from node_transition_approval import TRUST
@@ -44,8 +42,7 @@ def database_contents(conn):
     return snapshot
 
 
-def check_ready(request, cohort):
-    home = Path(request["workspace"])/"operator"
+def load_installed_pilot(home):
     sys.path.insert(0, str(home/"normal/tools"))
     import importlib.util
     # Load the pinned deployed pilot even if the bootstrap fixture imported the source-tree pilot.
@@ -53,6 +50,15 @@ def check_ready(request, cohort):
     pilot = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = pilot
     spec.loader.exec_module(pilot)
+    for module in (pilot.worker_rotation, pilot.peer_phase):
+        if Path(module.__file__).resolve().parent != (home/"normal/deploy/lan").resolve():
+            raise ValueError("assignment verifier loaded a worker module outside the installed package")
+    return pilot
+
+
+def check_ready(request, cohort):
+    home = Path(request["workspace"])/"operator"
+    pilot = load_installed_pilot(home)
     state_dir = home/"state"
     state = pilot.load(state_dir)
     journal = pilot._load_batch_journal(state_dir)
@@ -80,6 +86,7 @@ def check_ready(request, cohort):
         cert = x509.load_pem_x509_certificate(leaf.read_bytes())
         if cert.not_valid_after_utc - cert.not_valid_before_utc != expected:
             raise ValueError("finalized certificate duration differs")
+    from five_fleet_backup import recovery_set
     recovery_set(request)
 
 
@@ -119,6 +126,7 @@ def run(request):
     if action != "assignment-job":
         raise ValueError("unknown assignment action")
     slot = request["extra"]["nodeSlot"]
+    from five_fleet_busy import run as busy
     start = busy(request, "cpu-busy-start")
     result = busy(request, "cpu-busy-resolve")
     if result["jobId"] != start["jobId"]:

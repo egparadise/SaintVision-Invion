@@ -27,6 +27,22 @@ def test_packaged_operator_commands(tmp_path):
         expected |= {"deploy/lan/fixed_"+name for name in FIXED_MODULES}
         assert set(bundle.getnames()) == expected | {"manifest.json"}
         bundle.extractall(installed, filter="data")
+    # Import the same fixture as assignment-open in a fresh interpreter. Importing
+    # the CPU helper too early used to cache the checkout's older worker module.
+    assignment_probe = (
+        "from pathlib import Path; import sys; "
+        "from five_fleet_assignment import load_installed_pilot; "
+        "pilot=load_installed_pilot(Path(sys.argv[1])); "
+        "assert callable(pilot.worker_rotation.manifest_keys)"
+    )
+    operator = tmp_path/"operator"
+    operator.mkdir()
+    installed.rename(operator/"normal")
+    installed = operator/"normal"
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(str(ROOT / path) for path in
+                                       ("tests", "tools", "services/control-plane/src", "deploy/lan"))
+    subprocess.run([sys.executable, "-c", assignment_probe, str(operator)], env=env, check=True)
     manifest = json.loads((installed / "manifest.json").read_bytes())
     assert manifest["files"] == {
         name: hashlib.sha256((installed / name).read_bytes()).hexdigest()
