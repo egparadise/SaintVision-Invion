@@ -59,15 +59,16 @@ def node_runtime(approval, tmp_path):
     )
     a.workload["resources"].update(cpuMillis=500, memoryBytes=64 * 1024 * 1024)
     a.memory = new_id("res")
-    with psycopg.connect(a.e.owner) as conn:
-        conn.execute(
-            "UPDATE inv.resources SET capacity=1000,offered=1000 WHERE tenant_id=%s AND resource_id=%s",
-            (a.e.tenant, a.e.resource),
-        )
-        conn.execute(
-            "INSERT INTO inv.resources VALUES(%s,%s,%s,'memory',268435456,268435456)",
-            (a.e.tenant, a.memory, a.e.node),
-        )
+    if not a.e.empty_resources:
+        with psycopg.connect(a.e.owner) as conn:
+            conn.execute(
+                "UPDATE inv.resources SET capacity=1000,offered=1000 WHERE tenant_id=%s AND resource_id=%s",
+                (a.e.tenant, a.e.resource),
+            )
+            conn.execute(
+                "INSERT INTO inv.resources VALUES(%s,%s,%s,'memory',268435456,268435456)",
+                (a.e.tenant, a.memory, a.e.node),
+            )
     a.profile = SandboxProfile(
         "restricted:node-test:1", frozenset({image}), frozenset({"/probe"})
     )

@@ -74,9 +74,8 @@ def terminal(first):
         provision_channel(conn, f.node, epoch=a.e.epoch, endpoint=f.endpoint,
                           certificate_der=f.server_cert.der, expected_version=2)
     f.runtime.observe()
-    with psycopg.connect(a.e.owner) as conn:
-        conn.execute("INSERT INTO inv.node_execution_limits(tenant_id,node_id,protocol_max,max_concurrent,changed_by)"
-                     " VALUES(%s,%s,2,1,'operator')", (a.e.tenant, a.e.node))
+    from node_provision_support import operate
+    operate(f, "--limits", str(limits))
     authority = RenewalAuthority((key,), frozenset({a.runtime.policy_version}), frozenset({a.profile.version}))
     a.delivery = NodeDelivery(a.e.db, a.client, authority=authority)
     a.service = WorkspaceAPI(a.e.db, a.working, a.runtime)
@@ -182,6 +181,7 @@ def redeem(a, value):
     )
 
 
+@pytest.mark.parametrize("env", ["empty_resources"], indirect=True)
 def test_actual_terminal_input_replay_reconnect_and_cancel(terminal):
     a = terminal
     response = ticket(a)

@@ -70,6 +70,7 @@ def test_work_requested_with_shown_values_runs_on_the_node(operated):
     assert base64.b64encode(program).decode() not in str(result)
 
 
+@pytest.mark.parametrize("env", ["empty_resources"], indirect=True)
 def test_screen_renewable_python_work(operated):
     import json
     import subprocess
@@ -103,8 +104,8 @@ def test_screen_renewable_python_work(operated):
                           certificate_der=f.server_cert.der, expected_version=2)
     f.runtime.observe()
     assert "long_runs_unsupported" in readiness(a)["blockedBy"]
-    own(a, "INSERT INTO inv.node_execution_limits(tenant_id,node_id,protocol_max,max_concurrent,changed_by)"
-           " VALUES(%s,%s,2,1,'operator')", (a.e.tenant, a.e.node))
+    from node_provision_support import operate
+    operate(f, "--limits", str(limits))
     view = readiness(a)
     assert view["canPrepare"] and view["profile"]["renewable"]
     program = b"import time\ntime.sleep(22)\nprint('renewal-continuity-complete')\n"
