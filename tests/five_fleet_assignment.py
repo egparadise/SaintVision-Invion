@@ -7,6 +7,7 @@ import sys
 from datetime import timedelta
 
 import psycopg
+from psycopg import sql
 from cryptography import x509
 from five_fleet_backup import recovery_set
 from five_fleet_busy import run as busy
@@ -21,6 +22,26 @@ def closed_window(request):
     with psycopg.connect(request["database"]["dsn"]) as conn:
         check_window(conn, spec)
     return spec
+
+
+def database_contents(conn):
+    """Compare logical rows and sequence values without exporting fixture contents."""
+    relations = conn.execute("""
+        SELECT n.nspname, c.relname FROM pg_class c
+        JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE c.relkind IN ('r','p','S') AND n.nspname NOT LIKE 'pg@_%' ESCAPE '@'
+          AND n.nspname <> 'information_schema' ORDER BY 1,2
+    """).fetchall()
+    snapshot = {}
+    for schema, name in relations:
+        query = sql.SQL("""
+            SELECT count(*), sha256(convert_to(coalesce(string_agg(fingerprint, ''
+                    ORDER BY fingerprint COLLATE "C"), ''), 'UTF8'))
+            FROM (SELECT encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')), 'hex') AS fingerprint
+                  FROM ONLY {} AS t) AS rows
+        """).format(sql.Identifier(schema, name))
+        snapshot[(schema, name)] = conn.execute(query).fetchone()
+    return snapshot
 
 
 def check_ready(request, cohort):
@@ -43,11 +64,15 @@ def check_ready(request, cohort):
     channels, _ = measure(request)
     if set(channels) != {f"node{i}" for i in range(1, 6)} or set(bundles) != {c.node_id for c in channels.values()}:
         raise ValueError("assignment requires the complete verified five-device cohort")
-    with psycopg.connect(request["database"]["dsn"]) as conn:
-        # The installed archive verifier locks each current channel with SELECT FOR UPDATE.
-        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ WRITE")
-        conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (request["tenant"],))
-        pilot._verify_batch_archive(state_dir, state, journal, raw, batch, bundles, conn)
+    with psycopg.connect(request["database"]["dsn"], autocommit=True) as conn:
+        # Row locks require a writable transaction. Discard its changes on every exit.
+        with conn.transaction(force_rollback=True):
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ WRITE")
+            conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (request["tenant"],))
+            before = database_contents(conn)
+            pilot._verify_batch_archive(state_dir, state, journal, raw, batch, bundles, conn)
+            if database_contents(conn) != before:
+                raise ValueError("assignment archive verification changed database contents")
     expected = timedelta(hours=72) if cohort == "short-cohort" else timedelta(days=6)
     leaves = [state_dir/"control-cert.pem"] + [
         pilot.node_certificate_path(state_dir, state, row) for row in pilot.active_configured_nodes(state)]
