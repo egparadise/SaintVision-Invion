@@ -26,7 +26,7 @@ class Api:
         if path=="clients/c/optional-client-scopes":return []
         if path=="clients/c":return self.client
         if path=="clients/c/roles":return self.roles
-        if path=="clients/c/service-account-user":return dict(id="u",serviceAccountClientId="fixture")
+        if path=="clients/c/service-account-user":return dict(id="u",username="service-account-fixture",serviceAccountClientId="fixture")
         return self.bind[path]
 
 class ObserverTests(unittest.TestCase):

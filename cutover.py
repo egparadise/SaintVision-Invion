@@ -140,6 +140,7 @@ def execute(action,c,path):
             call(["docker","stop","--time","20",c["active"]],30)
             identities=host_check(c,CLOSED)
             stage=Path(tempfile.mkdtemp(prefix="cutover-",dir=out))
+            (stage/"stopped.utc").write_text(cold.inspect(cold.ID,"{{.State.FinishedAt}}")+"\n")
             evidence=cold_copy(c,approval,stage)
             check(time_left(c)>0 and host_check(c,CLOSED)==identities,"abort deadline or source identity changed")
             (stage/"data.gpg.partial").rename(stage/"data.tar.gpg")

@@ -33,7 +33,7 @@ def provision(api,client,scope,audience,realm):
            "use.refresh.tokens":"false","access.token.header.type.rfc9068":"true"}
     def mapper(name,kind,details):
         return dict(name=name,protocol="openid-connect",protocolMapper=kind,
-                    config={"access.token.claim":"true","id.token.claim":"false",**details})
+                    config={"access.token.claim":"true","id.token.claim":"false","userinfo.token.claim":"false",**details})
     maps=[mapper(audience+"-audience","oidc-audience-mapper",{"included.client.audience":audience}),
           mapper("client-id","oidc-hardcoded-claim-mapper",{"claim.name":"client_id","claim.value":client,"jsonType.label":"String"}),
           mapper("service-role","oidc-usermodel-client-role-mapper",{"usermodel.clientRoleMapping.clientId":client,
@@ -79,7 +79,8 @@ def provision(api,client,scope,audience,realm):
     roles=api("GET",path+"/roles")
     need(len(roles)==1 and roles[0]["name"]==role and not roles[0]["composite"])
     user=api("GET",path+"/service-account-user")
-    need(user["serviceAccountClientId"]==client)
+    need(user.get("serviceAccountClientId",client)==client and user.get("username")=="service-account-"+client)
+    need(api("GET",path+"/service-account-user")["id"]==user["id"])
     binding="users/"+quote(user["id"],safe="")+"/role-mappings/clients/"+cid
     if fresh:
         api("POST",binding,[roles[0]])

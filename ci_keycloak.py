@@ -48,11 +48,6 @@ with tempfile.TemporaryDirectory() as d:
                 with request.urlopen(request.Request(url+"/admin/realms/fixture/"+path,method=method,headers=headers,data=None if data is None else json.dumps(data).encode()),timeout=8) as r:
                     raw=r.read()
                     obj=json.loads(raw) if raw else None
-                    if method=="GET" and isinstance(obj,dict) and obj.get("clientId")=="fixture-reader":
-                        for k in ("protocol","enabled","publicClient","bearerOnly","serviceAccountsEnabled","standardFlowEnabled","directAccessGrantsEnabled","implicitFlowEnabled","fullScopeAllowed","clientAuthenticatorType","redirectUris","webOrigins","defaultClientScopes","optionalClientScopes"):
-                            print("FIXTURE_SETTING",k,obj.get(k))
-                        print("FIXTURE_ATTRIBUTE_KEYS",sorted(obj.get("attributes",{})))
-                        for m in obj.get("protocolMappers",[]): print("FIXTURE_MAPPER", {k:v for k,v in m.items() if k!="id"})
                     return obj
             except error.HTTPError as e:
                 raise ValueError("fixture Admin API returned "+str(e.code)) from None
