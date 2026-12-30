@@ -1,0 +1,232 @@
+"""Project files through the real portal: Chromium, configured server, PostgreSQL and MinIO.
+
+Nothing is intercepted. This needs a server with migration 0084 and an S3 bucket, so it runs only
+in the lane that provides both. No device is contacted.
+"""
+from contextlib import contextmanager
+from hashlib import sha256
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+from types import SimpleNamespace
+
+import httpx
+import psycopg
+import pytest
+
+from test_approval_browser import ROOT, browser_page
+from test_approvals import approval  # noqa: F401
+from test_control_api import api  # noqa: F401
+from test_server_container import business_login  # noqa: F401
+from test_studio_browser import studio_business, synthetic_idp  # noqa: F401
+
+pytestmark = [pytest.mark.postgres, pytest.mark.skipif(
+    os.getenv('INV_BROWSER_TEST') != '1' or not os.getenv('INV_TEST_OBJECT_STORE'),
+    reason='Browser lane with a disposable object store required',
+)]
+PART = 16 * 1024 * 1024
+
+
+def rows(a, statement, *parameters):
+    with psycopg.connect(a.e.owner) as conn:
+        cursor = conn.execute(statement, parameters)
+        return cursor.fetchall() if cursor.description else None
+
+
+def linked(a):
+    return rows(a, "SELECT count(*) FROM inv.user_upload_parts WHERE tenant_id=%s AND phase='linked'", a.e.tenant)[0][0]
+
+
+def uploads(a):
+    return rows(a, 'SELECT state,size_bytes,content_hash FROM inv.user_uploads WHERE tenant_id=%s', a.e.tenant)
+
+
+@contextmanager
+def configured_server(a, tmp_path, origin):
+    """The production factory with its real object-store settings."""
+    config = tmp_path / 'api.json'
+    config.write_text(json.dumps({
+        'identity': {'tenant_id': a.e.tenant, 'issuer': a.jwt.issuer, 'audience': a.jwt.audience,
+                     'client_ids': ['synthetic-web'], 'jwks_file': str(a.jwt.path)},
+        'allowedOrigins': [origin], 'business': True,
+        'configurationReadiness': {'objectStore': json.loads(os.environ['INV_TEST_OBJECT_STORE'])},
+    }), encoding='utf-8')
+    config.chmod(0o600)
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
+    process = subprocess.Popen(
+        [sys.executable, '-m', 'uvicorn', 'saintvision.server:create_app', '--factory',
+         '--host', '127.0.0.1', '--port', str(port), '--no-access-log', '--no-proxy-headers'],
+        cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        env={**os.environ, 'INV_API_CONFIG': str(config), 'INV_RUNTIME_DSN': a.e.runtime,
+             'INV_RECOVERY_EPOCH': a.e.epoch,
+             'PYTHONPATH': os.pathsep.join(str(ROOT / p) for p in ('src', 'services/control-plane/src'))})
+    base = f'http://127.0.0.1:{port}'
+    try:
+        for _ in range(100):
+            assert process.poll() is None, 'Configured server exited before liveness'
+            try:
+                if httpx.get(base + '/healthz', trust_env=False, timeout=1).status_code == 200:
+                    break
+            except httpx.TransportError:
+                pass
+            time.sleep(.1)
+        else:
+            pytest.fail('Configured server did not become live')
+        yield base
+    finally:
+        process.terminate()
+        process.wait(timeout=15)
+
+
+@contextmanager
+def explorer(a, tmp_path, *, max_bytes, max_active=1):
+    """Yield ``open_files(actor)``: a full login, then the file window of the desktop."""
+    from playwright.sync_api import expect
+    rows(a, 'INSERT INTO inv.storage_budgets VALUES(%s,%s,%s)', a.e.tenant, a.e.project, max_bytes)
+    rows(a, 'INSERT INTO inv.user_upload_limits VALUES(%s,%s,%s)', a.e.tenant, max_active, max_bytes)
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    origin = f'http://127.0.0.1:{port}'
+    who = {}
+    identity = SimpleNamespace(token=lambda _subject, claims=None: a.jwt.token(who['actor'], claims=claims))
+    with synthetic_idp(identity, origin) as (config, _), configured_server(a, tmp_path, origin) as base, \
+         browser_page(base, port, entry='/studio', config=config) as first:
+        browser, errors = first.context.browser, []
+
+        def open_files(actor):
+            who['actor'] = actor
+            page = browser.new_context(viewport={'width': 1600, 'height': 1200}).new_page()
+            page.on('pageerror', lambda error: errors.append(str(error)))
+            page.add_init_script('window.__SAINTVISION_CONFIG__ = ' + json.dumps(config))
+            page.goto(origin + '/studio')
+            with page.expect_response(lambda r: r.url.endswith('/v1/session')) as session:
+                page.get_by_role('button', name='조직 계정으로 로그인').click()
+            assert session.value.json()['subjectId'] == a.jwt.subject(actor)
+            page.get_by_role('button', name='Web Desktop').click()
+            page.get_by_role('button', name='실행 또는 활성화: inv:// 파일', exact=True).click()
+            expect(page.get_by_test_id('inv-user-files-panel')).to_be_visible()
+            return page
+
+        yield open_files
+        assert not errors
+
+
+def watch(page):
+    seen = []
+    page.on('request', lambda r: seen.append(f'{r.method} {r.url.split("/storage")[-1]}')
+            if '/storage/' in r.url and r.method != 'GET' else None)
+    return seen
+
+
+def sent_parts(seen):
+    return [int(call.rsplit('/', 1)[1]) for call in seen if call.startswith('PUT ')]
+
+
+def stop_after_first_part(page, path):
+    with page.expect_response(re.compile(r'/parts/0$')) as first:
+        page.get_by_test_id('user-file-input').set_input_files(path)
+    assert first.value.status == 200
+    page.get_by_test_id('user-upload-stop').click()
+    page.get_by_test_id('user-upload-resume').wait_for()
+
+
+def test_file_is_uploaded_resumed_after_a_new_login_listed_and_downloaded(studio_business, tmp_path):  # noqa: F811
+    from playwright.sync_api import expect
+    a = studio_business
+    path = tmp_path / '흉부 검사 <1>.bin' if os.name != 'nt' else tmp_path / 'scan.bin'
+    size = PART * 7 + 12345
+    path.write_bytes(os.urandom(size))
+    digest = sha256(path.read_bytes()).hexdigest()
+    with explorer(a, tmp_path, max_bytes=size + 100) as open_files:
+        page = open_files('requester')
+        expect(page.get_by_test_id('user-files-empty')).to_be_visible()
+        stop_after_first_part(page, path)
+        page.close()
+        time.sleep(1)  # A PUT that was already received may still be stored.
+        before = linked(a)
+        assert 1 <= before < 8 and [u[0] for u in uploads(a)] == ['uploading']
+
+        # A new login keeps nothing from the first one; the only slot is taken by this upload.
+        page = open_files('requester')
+        assert page.evaluate('localStorage.length + sessionStorage.length') == 0
+        seen = watch(page)
+        page.get_by_test_id('user-file-input').set_input_files(path)
+        expect(page.get_by_test_id('user-upload-problem')).to_contain_text('동시에 올릴 수 있는 건수')
+        assert seen == []
+        page.get_by_test_id('user-upload-resume').click()
+        expect(page.get_by_test_id('user-upload')).to_have_attribute('data-phase', 'ready', timeout=120_000)
+        assert sent_parts(seen) == list(range(before, 8))
+        assert uploads(a) == [('ready', size, digest)]
+
+        listed = page.get_by_test_id('user-files-list')
+        expect(listed).to_contain_text(path.name)
+        expect(listed).to_contain_text(digest)
+        expect(listed.get_by_test_id('storage-origin-server')).to_be_visible()
+        with page.expect_download(timeout=120_000) as download:
+            listed.get_by_role('button', name='내려받기').click()
+        assert sha256(download.value.path().read_bytes()).hexdigest() == digest
+        uri = re.search(r'inv://files/\S{36}/\S{36}', listed.inner_text())[0]
+        page.get_by_label('파일 URI', exact=True).fill(uri)
+        page.get_by_role('button', name='조회', exact=True).click()
+        expect(page.get_by_test_id('inv-found-user-file')).to_contain_text(path.name)
+        (ROOT / '.work').mkdir(exist_ok=True)
+        page.screenshot(path=str(ROOT / '.work/user-files-browser.png'))
+
+        # Choosing the finished file again must not store it twice.
+        rows(a, 'UPDATE inv.user_upload_limits SET max_bytes=%s WHERE tenant_id=%s', size * 3, a.e.tenant)
+        rows(a, 'UPDATE inv.storage_budgets SET quota_bytes=%s WHERE tenant_id=%s', size * 3, a.e.tenant)
+        seen.clear()
+        page.get_by_test_id('user-file-input').set_input_files(path)
+        expect(page.get_by_test_id('user-upload-note')).to_contain_text('이미 올라가 있어', timeout=60_000)
+        assert not sent_parts(seen) and len(uploads(a)) == 1
+
+
+def test_file_over_the_server_limit_is_refused_without_a_request(studio_business, tmp_path):  # noqa: F811
+    from playwright.sync_api import expect
+    a = studio_business
+    path = tmp_path / 'large.bin'
+    path.write_bytes(b'x' * 2000)
+    with explorer(a, tmp_path, max_bytes=1000) as open_files:
+        page = open_files('requester')
+        seen = watch(page)
+        page.get_by_test_id('user-file-input').set_input_files(path)
+        expect(page.get_by_test_id('user-upload-problem')).to_contain_text('남은 저장 공간이 1000 바이트')
+        assert seen == [] and uploads(a) == []
+
+
+def test_cancel_and_lost_permission_end_an_unfinished_upload(studio_business, tmp_path):  # noqa: F811
+    from playwright.sync_api import expect
+    a = studio_business
+    path = tmp_path / 'scan.bin'
+    path.write_bytes(os.urandom(PART * 7))
+    with explorer(a, tmp_path, max_bytes=PART * 20, max_active=2) as open_files:
+        page = open_files('requester')
+        stop_after_first_part(page, path)
+        page.get_by_test_id('user-upload-cancel').click()
+        expect(page.get_by_test_id('user-upload')).to_have_attribute('data-phase', 'cancelled')
+        assert [u[0] for u in uploads(a)] == ['cancelled']
+
+        # The same file starts a new upload after a cancelled one.
+        stop_after_first_part(page, path)
+        time.sleep(1)
+        before = linked(a)
+        rows(a, 'UPDATE inv.project_grants SET enabled=false WHERE tenant_id=%s AND subject_id=%s',
+             a.e.tenant, a.jwt.subject('requester'))
+        seen = watch(page)
+        page.get_by_test_id('user-upload-resume').click()
+        expect(page.get_by_test_id('user-upload-problem')).to_contain_text('[403 AUTH-0030]')
+        assert not sent_parts(seen) and linked(a) == before
+        assert sorted(u[0] for u in uploads(a)) == ['cancelled', 'uploading']
+
+        # Someone who may only approve cannot see or send files.
+        page = open_files('bob')
+        expect(page.get_by_test_id('user-files-error')).to_contain_text('[403 AUTH-0030]')
+        page.get_by_test_id('user-file-input').set_input_files(path)
+        expect(page.get_by_test_id('user-upload-problem')).to_contain_text('[403 AUTH-0030]')
