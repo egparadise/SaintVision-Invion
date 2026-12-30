@@ -31,6 +31,11 @@ def check_isolated_replacement(operator, admin_dsn, document, raw, signatures, a
         setup.execute(sql.SQL("ALTER ROLE {} PASSWORD {}").format(sql.Identifier(login),sql.Literal(password)))
     with TemporaryDirectory(dir="/var/lib") as home, psycopg.connect(
             make_conninfo(admin_dsn,user=login,password=password)) as recovery:
+        recovery.execute("SELECT set_config('inv.tenant_id',%s,true)",(tenant,))
+        active = recovery.execute("SELECT node_id,version FROM sv_transition.overlap_lock_fleet(%s,%s)",
+                                  (tenant,epoch)).fetchall()
+        assert dict(active)=={n:v for n,v in members.items() if n!=node}
+        recovery.commit()
         trust = Path(home)
         keys = setup_keys(trust)
         scope = (tenant,epoch,origin,None)

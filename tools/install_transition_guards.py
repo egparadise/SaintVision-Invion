@@ -13,7 +13,7 @@ SQL_DIR = Path(__file__).resolve().parents[1] / "deploy/lan/transition"
 PINS = {
     'approved_kill.sql': 'cf07d0cf57401de86f214eed61e907c43b0caa0f9b0a12511c998ab7048b0ee5',
     "device_withdrawal.sql": "5eb60c452da9c98de7b7d25de689a0563780e8b27b8f72038ff5908498c5cdb2",
-    "node_overlap_attempts.sql": "1985a50d216d19554b5d3ee4394e5e5c982e82664a5f9ec18a714c7524d9db73",
+    "node_overlap_attempts.sql": "4e8a7b2da865da46493865a8553d4fbbc37365aae19528c20119cd4ef9ab5c3d",
     "ledger.sql": "af318d5a95233e7df34bc7a37a99e09382feab909980277d698fcaf262addc1d",
     "registration_guard.sql": "77899b50c234b2ccadb657f09af9ab2fd12ad850d35550998b91633f4352ea06",
     "device_resume_binding.sql": "cd25a877c3e3b592d45a435c1d69e72f35dc1e04b93b3ce9f8076784972d08d8",
@@ -175,6 +175,36 @@ def install_withdrawal(conn, operator):
     conn.execute(sql.SQL("GRANT SELECT, INSERT ON sv_transition.membership_withdrawals, sv_transition.withdrawal_releases, sv_transition.replacement_enrollments, sv_transition.replacement_readiness TO {}").format(login))
 
 
+def install_overlap_owners(conn, db_oid):
+    """Fresh per-database roles. Existing role names abort the whole installation."""
+    for name, signature, grants in (
+        ("clock", "overlap_now()", (
+            "SELECT,UPDATE ON SEQUENCE sv_transition.overlap_clock_us",)),
+        ("fence", "overlap_attempt_fence()", (
+            "USAGE ON SCHEMA inv",
+            "EXECUTE ON FUNCTION sv_transition.overlap_now()",
+            "SELECT(tenant,removed_node) ON sv_transition.membership_withdrawals",
+            "SELECT,UPDATE(attempt_id) ON sv_transition.overlap_attempts",
+            "SELECT,INSERT ON sv_transition.overlap_withdrawal_closures",
+            "SELECT(tenant_id,kill_switch) ON inv.tenant_controls",
+            "SELECT(tenant_id,node_id,status) ON inv.nodes",
+            "SELECT(tenant_id,node_id,enabled,recovery_epoch,version,certificate_sha256),UPDATE(node_id) ON inv.node_channels")),
+        ("fleet", "overlap_lock_fleet(uuid,uuid)", (
+            "USAGE ON SCHEMA inv",
+            # FOR SHARE requires UPDATE on at least one column of each relation.
+            "SELECT(singleton,epoch),UPDATE(singleton) ON inv.control_epoch",
+            "SELECT(tenant_id),UPDATE(tenant_id) ON inv.tenant_controls",
+            "SELECT(tenant_id,node_id,recovery_epoch,enabled,version,certificate_sha256,certificate_not_after),"
+            "UPDATE(node_id) ON inv.node_channels")),
+    ):
+        role = sql.Identifier(f"sv_overlap_{name}_{db_oid}")
+        conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                             "NOREPLICATION NOBYPASSRLS").format(role))
+        for rights in ("USAGE ON SCHEMA sv_transition", *grants):
+            conn.execute(sql.SQL("GRANT {} TO {}").format(sql.SQL(rights),role))
+        conn.execute(sql.SQL("ALTER FUNCTION sv_transition.{} OWNER TO {}").format(sql.SQL(signature),role))
+
+
 def install(conn, owner):
     require(conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE,
             "installation requires a fresh connection")
@@ -203,12 +233,13 @@ def install(conn, owner):
         conn.execute(sql.SQL("GRANT SELECT,INSERT ON TABLE sv_transition.preservation_revisions TO {}").format(
             sql.Identifier(owner)))
         from node_first_record_install import install as install_first_record
-        install_first_record(conn, owner)
         install_kill_reader(conn, owner)
         install_withdrawal(conn, owner)
+        install_first_record(conn, owner)
         conn.execute(source("node_overlap_attempts.sql"))
         conn.execute(sql.SQL("GRANT SELECT ON sv_transition.overlap_withdrawal_closures TO {}").format(sql.Identifier(owner)))
         db_oid = conn.execute("SELECT oid FROM pg_database WHERE datname=current_database()").fetchone()[0]
+        install_overlap_owners(conn, db_oid)
         # These six objects did not exist when the cutover reader was provisioned.
         # Its existing backup contract includes every user table and sequence.
         reader = sql.Identifier("sv_cutover_read_" + str(db_oid))
