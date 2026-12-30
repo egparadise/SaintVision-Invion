@@ -1,0 +1,21 @@
+name: Six-day TLS fixture proof
+on:
+  push:
+    branches: [agent/codex/node-six-day-linux-proof]
+permissions:
+  contents: read
+jobs:
+  real-heartbeat:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install ./services/control-plane pytest
+      - run: PYTHONPATH=tools python -m pytest -q tests/test_node_six_day_tls.py::test_six_day_mutually_authenticated_heartbeat --junitxml=result.xml
+      - run: python -c "import xml.etree.ElementTree as E; s=E.parse('result.xml').find('testsuite'); assert tuple(s.get(k) for k in ('tests','skipped','errors','failures'))==('1','0','0','0')"
