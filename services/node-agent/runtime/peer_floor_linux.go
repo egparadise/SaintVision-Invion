@@ -331,6 +331,20 @@ func ReadPeerPolicyFloor(state, policyPath string, config Config) (PeerPolicyFlo
 			return result, peerFloorUnavailable
 		}
 	}
+	current, currentInfo, err := existingDirectory(state)
+	if err != nil {
+		return result, err
+	}
+	current.Close()
+	if currentInfo.Dev != info.Dev || currentInfo.Ino != info.Ino || currentInfo.Uid != info.Uid || currentInfo.Mode != info.Mode {
+		return result, peerFloorUnavailable
+	}
+	return DecodePeerFloor(firstIdentity, firstFloor, firstPolicy, config, info.Uid)
+}
+
+// DecodePeerFloor checks the durable identity, recorded policy hash and installed policy bytes.
+func DecodePeerFloor(firstIdentity, firstFloor, firstPolicy []byte, config Config, uid uint32) (PeerPolicyFloorObservation, error) {
+	var result PeerPolicyFloorObservation
 	identity, err := strictObject(firstIdentity, "Tenant", "Node", "Epoch")
 	if err != nil {
 		return result, err
@@ -368,13 +382,5 @@ func ReadPeerPolicyFloor(state, policyPath string, config Config) (PeerPolicyFlo
 	if digest(firstPolicy) != hash {
 		return result, peerFloorUnavailable
 	}
-	current, currentInfo, err := existingDirectory(state)
-	if err != nil {
-		return result, err
-	}
-	current.Close()
-	if currentInfo.Dev != info.Dev || currentInfo.Ino != info.Ino || currentInfo.Uid != info.Uid || currentInfo.Mode != info.Mode {
-		return result, peerFloorUnavailable
-	}
-	return PeerPolicyFloorObservation{version, hash, digest(firstFloor), digest(firstIdentity), info.Uid}, nil
+	return PeerPolicyFloorObservation{version, hash, digest(firstFloor), digest(firstIdentity), uid}, nil
 }
