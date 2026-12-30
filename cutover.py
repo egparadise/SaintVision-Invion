@@ -1,0 +1,240 @@
+"""Prepare a fenced cold copy, hand off a single writer, or explicitly abandon."""
+import argparse
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+import cold
+import engine
+
+
+def check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def call(argv, timeout=20):
+    return subprocess.check_output(argv, timeout=timeout, stderr=subprocess.DEVNULL, text=True).strip()
+
+
+def load(path):
+    return json.loads(Path(path).read_text())
+
+
+def persist(path, value):
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as f:
+        json.dump(value, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f.name,path)
+    fd=os.open(path.parent,os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def host_check(c, states, target=True):
+    # Explicit Docker metadata on both source hosts, even when the HTTP port is closed.
+    for role in ("archive","source"):
+        cfg=c[role]
+        result=engine.inventory(cfg) if role=="source" else json.loads(call(cfg["probe"]))
+        check(result["engine"]==cfg["engine"] and set(result["containers"])==set(cfg["containers"]),role+" inventory")
+        for cid,facts in result["containers"].items():
+            check(len(facts)==8 and facts[5]=="false",role+" incomplete")
+            if role=="source" and cid==c["active"]:
+                state,policies=states
+            else:
+                state,policies="exited",{"no"}
+            check(facts[0]==state and facts[4] in policies and facts[2]=="false",role+" fence")
+            check(int(facts[1])>0 if state=="running" else facts[1]=="0",role+" pid")
+            if state=="exited":
+                check(facts[3] in ("0","143"),role+" abnormal exit")
+        guard=json.loads(call(cfg["launcher_probe"]))
+        check(guard=={"machine":cfg["machine"],"transaction":c["transaction"],"fenced":True}
+              and guard["fenced"] is True,role+" launchers")
+    if not target:return
+    proof=json.loads(call(c["target_probe"]))
+    check(proof=={"machine":c["target_machine"],"transaction":c["transaction"],"closed":True}
+          and proof["closed"] is True,"target not fenced")
+
+
+CLOSED=("exited",{"no"})
+
+
+def time_left(c):
+    return c["abort_utc"]-time.time()
+
+
+def cold_copy(c,approval,stage):
+    cold.check_public_recipient(approval)
+    src=call(["docker","volume","inspect","-f","{{.Mountpoint}}",cold.VOL])
+    check(os.readlink("/proc/self/ns/mnt")!=os.readlink("/proc/1/ns/mnt")
+          and call(["findmnt","-no","PROPAGATION","-T","/"])=="private","mount namespace")
+    with cold.mountpoint() as ro:
+        call(["mount","--bind",src,ro])
+        try:
+            call(["mount","-o","remount,bind,ro,noatime",ro])
+            check("ro" in call(["findmnt","-no","VFS-OPTIONS","--mountpoint",ro]).split(","),"read-only mount")
+            root=Path(ro)
+            check((root/c["site"]["database_file"]).is_file() and not any(root.rglob("*.lock.db")),"database missing or locked")
+            probe=subprocess.run(["lsof","-nP","+D",src],capture_output=True,timeout=10)
+            check(probe.returncode==1 and not probe.stderr and not probe.stdout,"open handles")
+            before=cold.cold_state(root)
+            check(before[0][2]=="exited" and not before[1],"source open")
+            size=int(call(["du","--apparent-size","-sb",ro]).split()[0])
+            check(size>0 and shutil.disk_usage(stage).free>size*2+64*2**20,"space")
+            cmd=[sys.executable,__file__,"stream",str(c["_config"]),ro,str(stage)]
+            with subprocess.Popen(cmd,start_new_session=True) as child:
+                try:
+                    rc=child.wait(timeout=max(.01,time_left(c)))
+                    check(rc==0,"copy failed")
+                finally:
+                    try:os.killpg(child.pid,signal.SIGKILL)
+                    except ProcessLookupError:pass
+            check(before==cold.cold_state(root),"cold identity changed")
+            host_check(c,CLOSED)
+            with (stage/"data.gpg.partial").open("rb") as f:
+                cipher=hashlib.file_digest(f,"sha256").hexdigest()
+            return {"cipher":cipher,"plain":(stage/"plain.sha256.partial").read_text().split()[0]}
+        finally:
+            cold.unmount_preserving_error(ro)
+
+
+def execute(action,c,path):
+    state=load(path) if path.exists() else {"phase":"new"}
+    phase=state["phase"]
+    def record(phase,**extra):
+        state.update(phase=phase,transaction=c["transaction"],**extra)
+        state.setdefault("history",[]).append({"phase":phase,"utc":time.time(),"boot":Path("/proc/sys/kernel/random/boot_id").read_text().strip(),"monotonic":time.monotonic()})
+        persist(path,state)
+    check(state.get("transaction",c["transaction"])==c["transaction"],"transaction identity")
+    if action=="prepare":
+        check(phase=="new" and time_left(c)>0,"transaction or time")
+        approval=cold.checked_config(c["approval"],remaining=0)
+        check(c["abort_utc"]<=dt.datetime.fromisoformat(approval["window_end"]).timestamp(),"window")
+        cold.check_public_recipient(approval)
+        out=Path(approval["backup_dir"]).resolve(strict=True)
+        check(out.stat().st_uid==0 and out.stat().st_mode&0o077==0,"backup directory")
+        check(call(["systemctl","is-enabled",c["alarm_timer"]])=="enabled" and
+              call(["systemctl","is-active",c["alarm_timer"]])=="active","persistent alarm")
+        host_check(c,("running",{"no","unless-stopped","always"}))
+        record("preparing")
+        try:
+            call(["docker","update","--restart=no",c["active"]])
+            host_check(c,("running",{"no"}))
+            check(time_left(c)>0,"abort deadline")
+            call(["docker","stop","--time","20",c["active"]],30)
+            host_check(c,CLOSED)
+            stage=Path(tempfile.mkdtemp(prefix="cutover-",dir=out))
+            evidence=cold_copy(c,approval,stage)
+            check(time_left(c)>0,"abort deadline")
+            (stage/"data.gpg.partial").rename(stage/"data.tar.gpg")
+            (stage/"plain.sha256.partial").rename(stage/"plain.sha256")
+            record("backed_up",stage=stage.name,purpose="final-cutover",revision=1,tool=tool_digest(),**evidence)
+        except BaseException:
+            record("backup_failed")
+            raise
+    elif action=="grant":
+        check(phase=="backed_up" and time_left(c)>0,"grant phase or deadline")
+        stage=Path(load(c["approval"])["backup_dir"])/state["stage"]
+        with (stage/"data.tar.gpg").open("rb") as f:
+            check(hashlib.file_digest(f,"sha256").hexdigest()==state["cipher"],"backup digest")
+        # Independent restore, inventory and r8 approval owner supplies this receipt.
+        receipt=json.loads(call(c["candidate_probe"]))
+        check(receipt=={"transaction":c["transaction"],"cipher":state["cipher"],"verified":True}
+              and receipt["verified"] is True,"candidate")
+        host_check(c,CLOSED)
+        check(time_left(c)>0,"abort deadline")
+        record("target_granted")
+    elif action in ("attempt","success","failure","watch"):
+        if action=="watch":
+            check(phase in ("published","attempting","publish_failed"),"watch phase")
+            host_check(c,CLOSED,target=False)
+            return
+        if action=="attempt":
+            check(phase=="target_granted" and time_left(c)>0,"attempt refused")
+            check(state["purpose"]=="final-cutover" and state["revision"]==1 and state["tool"]==tool_digest(),"backup provenance")
+            check(c["accepted_tool"]==state["tool"],"unapproved tool")
+            # Requested hashes come from the authenticated target, same grant and backup.
+            check(sys.stdin.readline().strip()==state["cipher"],"foreign backup")
+            host_check(c,CLOSED,target=False)
+            record("attempting")
+        else:
+            check(phase=="attempting","attempt not pending")
+            record("published" if action=="success" else "publish_failed")
+    elif action=="return":
+        check(phase in ("preparing","backup_failed","backed_up","returning"),"return forbidden")
+        # Record before start. Recovery is exclusively human-invoked and serialised.
+        current=engine.inventory(c["source"])["containers"][c["active"]]
+        check(current[0] in ("exited","running"),"source uncertain")
+        host_check(c,(current[0],{"no"}) if current[0]=="exited" or phase!="preparing"
+                   else ("running",{"no","unless-stopped","always"}))
+        record("returning",abandoned_from=state.get("abandoned_from",phase))
+        if current[0]=="exited":
+            call(["docker","start",c["active"]])
+        health=json.loads(call(c["return_probe"],60))
+        check(health=={"transaction":c["transaction"],"login":True} and health["login"] is True,"return login unverified")
+        record("returned")
+    else:
+        raise ValueError("action")
+
+
+def tool_digest():
+    h=hashlib.sha256()
+    for name in ("cold.py","cutover.py","engine.py","launcher_probe.py"):
+        h.update(name.encode()+b"\0"+hashlib.sha256(Path(__file__).with_name(name).read_bytes()).digest())
+    return h.hexdigest()
+
+def main():
+    args=argparse.ArgumentParser()
+    args.add_argument("action",choices=("prepare","stream","alarm","grant","return","attempt","success","failure","watch"))
+    args.add_argument("config",type=Path)
+    args.add_argument("extra",nargs="*")
+    a=args.parse_args()
+    c=load(a.config)
+    c["_config"]=str(a.config.resolve())
+    cold.SITE=c["site"]
+    cold.ID=c["active"]
+    cold.VOL=c["source"]["volume"]
+    check(os.geteuid()==0,"root required")
+    if a.action=="stream":
+        # Internal read-only worker in the private mount namespace.
+        ro,stage=a.extra
+        approval=cold.checked_config(c["approval"],remaining=0)
+        check(Path(stage).resolve().parent==Path(approval["backup_dir"]).resolve() and
+              "ro" in call(["findmnt","-no","VFS-OPTIONS","--mountpoint",ro]).split(",") and
+              not cold.writers(),"stream precheck")
+        cold.copy_worker(ro,stage,approval)
+        return
+    directory=Path(c["state_dir"])
+    check(directory.is_dir() and directory.stat().st_uid==0 and directory.stat().st_mode&0o077==0,"state permissions")
+    path=directory/"ownership.json"
+    if a.action=="alarm":
+        if path.exists() and load(path)["phase"] not in ("returned","target_granted") and time_left(c)<=c["warning_seconds"]:
+            persist(directory/"operator-alert.json",{"transaction":c["transaction"],"abort_utc":c["abort_utc"],"phase":load(path)["phase"]})
+            print("CUTOVER_ABORT_DEADLINE: inspect both fences; owner action required",flush=True)
+            call(c["notify_owner"])
+        return
+    os.umask(0o077)
+    with (directory/"ownership.lock").open("a") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        execute(a.action,c,path)
+    print("CUTOVER_PHASE",load(path)["phase"])
+
+
+if __name__=="__main__":
+    try:main()
+    except Exception as exc:
+        print("CUTOVER_HOLD",str(exc) if type(exc) is ValueError else type(exc).__name__,file=sys.stderr)
+        sys.exit(2)
+

@@ -1,0 +1,11 @@
+name: Isolated migration rehearsal
+on: [push]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo python3 -B ci_linux.py
