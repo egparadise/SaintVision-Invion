@@ -825,7 +825,7 @@ def test_window_combination_preserves_below_target() -> None:
 def test_overlapping_or_duplicate_judged_windows_are_rejected() -> None:
     evidence = split_window("evidence")
     cancellation = split_window("cancellation")
-    with pytest.raises(collector.InputError, match="before the evidence arrival deadline"):
+    with pytest.raises(collector.InputError, match="before the earlier arrival deadline"):
         collector.combine_window_results([evidence, cancellation])
     later_cancellation(cancellation)
     cancellation["scope"]["judgedMetrics"] = ["evidence", "trace"]
@@ -890,7 +890,7 @@ def test_combination_requires_preregistration_and_arrival_deadline_separation() 
         "start": at(600), "end": at(1200), "ownership": "start-inclusive,end-exclusive",
     }
     early["scope"]["arrivalDeadline"] = at(1260)
-    with pytest.raises(collector.InputError, match="before the evidence arrival deadline"):
+    with pytest.raises(collector.InputError, match="before the earlier arrival deadline"):
         collector.combine_window_results([evidence, early])
 
 
@@ -948,3 +948,14 @@ def test_combination_preserves_unmeasured_missing_inputs() -> None:
     evidence["missingInputs"] = ["actual occurrence independent read-only ledger"]
     result = collector.combine_window_results([evidence, cancellation])
     assert result["status"] == "UNMEASURED"
+
+
+def test_cancellation_window_may_finish_before_evidence_window() -> None:
+    evidence = split_window("evidence")
+    cancellation = split_window("cancellation")
+    evidence["scope"]["window"] = {
+        "start": at(1200), "end": at(1800), "ownership": "start-inclusive,end-exclusive",
+    }
+    evidence["scope"]["arrivalDeadline"] = at(1860)
+    result = collector.combine_window_results([evidence, cancellation])
+    assert result["status"] == "MEETS_TARGET"

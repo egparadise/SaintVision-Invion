@@ -898,9 +898,6 @@ def combine_window_results(results: list[dict[str, Any]]) -> dict[str, Any]:
     _require({tuple(sorted(judged)) for judged in judged_lists} == {
         tuple(sorted(("evidence", "trace"))), tuple(sorted(("cancellation", "trace"))),
     }, "evidence and cancellation must be judged in different windows")
-    evidence_index = next(index for index, judged in enumerate(judged_lists) if "evidence" in judged)
-    cancellation_index = 1 - evidence_index
-
     def window_facts(scope):
         window = _object(scope.get("window"), "result window")
         start = _timestamp(window.get("start"), "window.start")
@@ -911,12 +908,13 @@ def combine_window_results(results: list[dict[str, Any]]) -> dict[str, Any]:
                  "window registration or arrival deadline is inconsistent")
         return start, end, registered_at, deadline
 
-    evidence_facts = window_facts(scopes[evidence_index])
-    cancellation_facts = window_facts(scopes[cancellation_index])
-    _require(cancellation_facts[2].value <= evidence_facts[0].value,
-             "both windows must be registered before the evidence window starts")
-    _require(cancellation_facts[0].value >= evidence_facts[3].value,
-             "cancellation window starts before the evidence arrival deadline")
+    facts = [window_facts(scope) for scope in scopes]
+    first = 0 if facts[0][0].value <= facts[1][0].value else 1
+    second = 1 - first
+    _require(facts[second][2].value <= facts[first][0].value,
+             "both windows must be registered before the first window starts")
+    _require(facts[second][0].value >= facts[first][3].value,
+             "later window starts before the earlier arrival deadline")
     five_node_values = [
         result.get("measurement", {}).get("loadTest", {}).get("fiveNodeLoadTest") is True
         for result in results
