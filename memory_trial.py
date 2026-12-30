@@ -6,7 +6,7 @@ assert os.name=="nt" and os.getenv("GITHUB_ACTIONS")=="true"
 root=Path.cwd()
 procs={}; samples=[]; phase="startup"; done=threading.Event()
 def launch(group,argv,env=None):
-    p=subprocess.Popen(argv,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    p=subprocess.Popen(argv,env=env,stdout=subprocess.DEVNULL,stderr=None if group=="observer" else subprocess.DEVNULL)
     procs[group]=p;return p
 def sample():
     while not done.is_set():
@@ -29,6 +29,7 @@ for n in targets["targets"]:n["port"]=18443
 local=socket.gethostbyname(socket.gethostname())
 assert not local.startswith("127.")
 with (Path(os.environ["SystemRoot"])/"System32/drivers/etc/hosts").open("a") as hosts:hosts.write("\n"+local+" login.fixture.invalid\n")
+targets["observerHostAlias"]="NODE-E"
 targets["targets"][-1]["host"]=local
 targets["service"].update(host="login.fixture.invalid",port=18443,caFile=str(root/"leaf.pem"))
 (root/"targets.json").write_text(json.dumps(targets))
