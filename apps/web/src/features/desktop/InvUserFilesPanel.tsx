@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { saveBlob } from '@/shared/utils/saveBlob';
 import { Button } from '@/shared/ui/Button';
 import {
   cancelUpload,
@@ -52,17 +53,6 @@ export const StorageOriginBadge: React.FC<{ origin: 'server' | 'contribution' }>
     {origin === 'server' ? '서버에 올린 파일' : '등록한 위치'}
   </span>
 );
-
-function saveBlob(blob: Blob, name: string) {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = name;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
-}
 
 /** From this size a download goes straight to a chosen folder, or the memory it needs is told. */
 const LARGE_IN_MEMORY = 100 * 1024 * 1024;

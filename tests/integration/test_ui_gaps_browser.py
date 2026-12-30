@@ -641,8 +641,6 @@ def test_three_account_model_deployment_approval_and_idempotent_record_in_postgr
     from playwright.sync_api import expect
 
     a = studio_business
-    model_id, version_id, content_sha = _seed_released_model_version(a)
-
     ports = []
     for _ in range(3):
         with socket.socket() as sock:
@@ -663,6 +661,48 @@ def test_three_account_model_deployment_approval_and_idempotent_record_in_postgr
                 "UPDATE inv.project_grants SET can_approve=true WHERE tenant_id=%s AND project_id=%s AND subject_id=%s",
                 (a.e.tenant, a.e.project, a.jwt.subject('requester')),
             )
+
+        # 0. A project without a model: its first model and first version are made on screen.
+        first_name = f'first-model-{secrets.token_hex(3)}'
+        with synthetic_idp_for(a.jwt, origins[1], actor='alice') as (config, _obs), \
+             prod_bundle_page(server.base_url, ports[1], entry='/studio', config=config) as (page, _proxy):
+            page.on('pageerror', lambda error: browser_errors.append(str(error)))
+            with page.expect_response(lambda r: r.url.endswith('/v1/projects')):
+                page.get_by_role('button', name='조직 계정으로 로그인').click()
+            page.get_by_test_id('header-tab-mlops').click()
+            page.get_by_test_id('tab-register').click()
+            page.get_by_test_id('model-list-load').click()
+            expect(page.get_by_test_id('model-list-empty')).to_be_visible()
+            page.get_by_test_id('model-create-name').fill(first_name)
+            with page.expect_response(
+                lambda r: r.url.endswith('/models') and r.request.method == 'POST'
+            ) as made:
+                page.get_by_test_id('model-create-submit').click()
+            assert made.value.status == 201, made.value.text()
+            first_model = made.value.json()['modelId']
+            expect(page.get_by_test_id('model-create-notice')).to_be_visible()
+            page.get_by_test_id('input-register-version').fill('0.1.0')
+            page.get_by_test_id('input-register-sha256').fill(hashlib.sha256(b'first model').hexdigest())
+            with page.expect_response(
+                lambda r: r.url.endswith(f'/models/{first_model}/versions') and r.request.method == 'POST'
+            ) as registered:
+                page.get_by_test_id('btn-register-version').click()
+            assert registered.value.status == 201, registered.value.text()
+            # The same name again is refused and makes no second row.
+            page.get_by_test_id('model-create-name').fill(first_name)
+            with page.expect_response(
+                lambda r: r.url.endswith('/models') and r.request.method == 'POST'
+            ) as again:
+                page.get_by_test_id('model-create-submit').click()
+            assert again.value.status == 409, again.value.text()
+            expect(page.get_by_test_id('model-create-error')).to_be_visible()
+        with psycopg.connect(a.e.owner) as conn:
+            assert conn.execute(
+                'SELECT m.name,v.version FROM public.models m JOIN public.model_versions v '
+                'USING(tenant_id,model_id) WHERE m.tenant_id=%s AND m.project_id=%s',
+                (a.e.tenant, a.e.project),
+            ).fetchall() == [(first_name, '0.1.0')]
+        model_id, version_id, content_sha = _seed_released_model_version(a)
 
         def reopen(config, origin, requester, offset):
             import re

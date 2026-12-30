@@ -309,14 +309,17 @@ describe('대시보드(ClusterOverview) 및 RunList/RunDetail 신선도·정직�
         artifactTab?.click();
       });
 
-      // 다운로드 링크(실배선) 확인
-      const downloadAnchor = container.querySelector('[data-testid="download-artifact-inference_output.dcm"]') as HTMLAnchorElement;
-      expect(downloadAnchor).not.toBeNull();
-      expect(downloadAnchor.tagName.toLowerCase()).toBe('a');
-      expect(downloadAnchor.getAttribute('href')).toContain(`/v1/projects/${dummyRuns[0].projectId}/runs/${dummyRuns[0].id}/artifacts/content?path=inference_output.dcm`);
-      expect(downloadAnchor.getAttribute('download')).toBe('inference_output.dcm');
-      expect(downloadAnchor.textContent).toContain('다운로드');
-      expect(downloadAnchor.textContent).not.toContain('API 미노출');
+      // 다운로드 단추(실배선) 확인. 주소만 여는 링크는 로그인 정보를 보내지 못한다.
+      const downloadButton = container.querySelector('[data-testid="download-artifact-inference_output.dcm"]') as HTMLButtonElement;
+      expect(downloadButton).not.toBeNull();
+      expect(downloadButton.tagName.toLowerCase()).toBe('button');
+      expect(downloadButton.disabled).toBe(false);
+      expect(downloadButton.textContent).toContain('다운로드');
+      expect(downloadButton.textContent).not.toContain('API 미노출');
+      const fetchContent = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('', { status: 404 }));
+      await act(async () => { downloadButton.click(); });
+      expect(fetchContent.mock.calls[0][0]).toBe(`/v1/projects/${dummyRuns[0].projectId}/runs/${dummyRuns[0].id}/artifacts/content?path=inference_output.dcm`);
+      fetchContent.mockRestore();
     });
 
     it('취소 요청 실패 시 취소 모달 내부에 cancel-modal-error(role=alert)를 정직하게 표출한다', async () => {

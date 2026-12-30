@@ -261,7 +261,8 @@ jobs:
 
   workspace-resume-browser:
     # Two real executions fail at their own checkpoints; people prepare, approve and start each resume
-    # on screen. Publishing to a Git remote needs write access and is tested elsewhere.
+    # on screen. A succeeded Run is then downloaded, edited and proposed to Git; two others approve it.
+    # This job may not write to a repository, so only the remote host is replaced here.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -277,6 +278,7 @@ jobs:
       PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration
       EXPECTED: >-
           test_two_resume_attempts
+          test_a_succeeded_run_is_downloaded_edited_and_published_by_three_people
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -324,11 +326,11 @@ jobs:
             echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node"
             echo "INV_RUN_NODE_TESTS=1"
           } >> "$GITHUB_ENV"
-      - name: Prepare, approve and start two resumes
+      - name: Resume two failures, then edit and publish a success
         run: >-
           python -m pytest -q -ra --strict-markers -o faulthandler_timeout=300
           tests/integration/test_live_workspace_browser.py --junitxml=.work/workspace-resume-browser.xml
-      - name: Require exactly this journey, not skipped
+      - name: Require exactly these 2 journeys, none skipped
         run: python tools/browser_checks/require_journeys.py .work/workspace-resume-browser.xml $EXPECTED
       - uses: actions/upload-artifact@v4
         if: always()

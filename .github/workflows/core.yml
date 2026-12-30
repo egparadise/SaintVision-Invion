@@ -514,7 +514,7 @@ jobs:
               'Explicit browser acceptance lane required': 7,  # admin containment 4, long runs 3
               'Explicit browser test opt-in required': 16,  # screens over the real server 7, start button 7, business resume 2
               'Browser lane with a disposable object store required': 4,
-              'dedicated production Chromium lane': 1,
+              'dedicated production Chromium lane': 2,
               # Live renewal on a disposable host runs in long-run-node.yml.
               'disposable Linux runner only': 13,
           })

@@ -1399,6 +1399,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
                 onCancelRun={handleCancelRun}
                 onRefreshRun={handleManualRetryRuns}
                 onOpenStudio={(runId) => handleOpenStudio({ step: 4, runId })}
+                onOpenEditor={() => { setSelectedWorkspaceId(null); setActiveTab('editor'); }}
               />
             ) : (
               <RunList

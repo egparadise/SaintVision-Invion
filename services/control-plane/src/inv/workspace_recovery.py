@@ -1,6 +1,7 @@
 """Trusted Workspace service adapter: capture, pin and recover actual files.
 
-Only a recovering Run with physical leases released may publish a new restore.
+Only a recovering Run, or a succeeded Run's own committed output, may publish a
+new restore, and only after its physical leases are released.
 Storage bytes and generation fsync precede DB receipt, so a failed commit can be
 retried against the same immutable generation. This does not resume a process,
 restore PTY state or grant permission to mount arbitrary host directories.
@@ -8,7 +9,7 @@ restore PTY state or grant permission to mount arbitrary host directories.
 
 import hashlib
 from psycopg.types.json import Jsonb
-from uuid import UUID, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid5
 from .approvals import digest
 from .contracts import validate_contract
 from .control import Control
@@ -17,6 +18,9 @@ from .leases import lock_run
 from .object_store import PART_BYTES, object_store_session, require_object_provider
 from .runs import event
 from .snapshots import identity
+
+
+RESTORE_REFUSED = "Restore requires the current recovering or succeeded Run version"
 
 
 def restore_view(run_id, restore_id, workspace_id, generation, sha256, replayed):
@@ -60,6 +64,31 @@ def checkout_view(
     return result
 
 
+def require_source(run, source_attempt, expected_version, refusal):
+    """A recovering Run may use its earlier checkpoints; a succeeded one only its last attempt."""
+
+    if run["version"] != expected_version or not (
+        (run["state"] == "recovering" and source_attempt <= run["attempt"])
+        or (run["state"] == "succeeded" and source_attempt == run["attempt"])
+    ):
+        raise DomainError("GRAPH-0003", refusal)
+
+
+def require_success_output(conn, tenant, run, object_id):
+    """Never present another checkpoint of the attempt as the files that succeeded."""
+
+    if run["state"] != "succeeded":
+        return
+    completed = conn.execute(
+        "SELECT command_id FROM inv.result_completions WHERE run_id=%s AND attempt=%s",
+        (run["run_id"], run["attempt"]),
+    ).fetchone()
+    if not completed or str(object_id) != str(
+        uuid5(NAMESPACE_URL, f"inv.workspace-output:{tenant}:{completed['command_id']}")
+    ):
+        raise DomainError("GRAPH-0003", "Only the committed output of the succeeded Run is editable")
+
+
 class WorkspaceRecovery:
     def __init__(self, snapshots, generations):
         self.snapshots, self.generations = snapshots, generations
@@ -88,14 +117,8 @@ class WorkspaceRecovery:
                 "WHERE restore_id=%s AND project_id=%s AND run_id=%s",
                 (restore_id, project, run_id),
             ).fetchone()
-            if stored is None and (
-                run["state"] != "recovering"
-                or run["version"] != expected_version
-                or source_attempt > run["attempt"]
-            ):
-                raise DomainError(
-                    "GRAPH-0003", "Restore requires current recovering Run version"
-                )
+            if stored is None:
+                require_source(run, source_attempt, expected_version, RESTORE_REFUSED)
             pin = conn.execute(
                 "SELECT object_id FROM inv.checkpoint_objects "
                 "WHERE project_id=%s AND run_id=%s AND attempt=%s AND step_id=%s",
@@ -232,14 +255,7 @@ class WorkspaceRecovery:
             if prior is not None:
                 validate_contract("WorkspaceRestoreView", prior)
             if stored is None:
-                if (
-                    run["state"] != "recovering"
-                    or run["version"] != expected_version
-                    or source_attempt > run["attempt"]
-                ):
-                    raise DomainError(
-                        "GRAPH-0003", "Restore requires current recovering Run version"
-                    )
+                require_source(run, source_attempt, expected_version, RESTORE_REFUSED)
                 if conn.execute(
                     "SELECT 1 FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL",
                     (run_id,),
@@ -251,6 +267,8 @@ class WorkspaceRecovery:
             ).fetchone()
             if not pin:
                 raise DomainError("RES-0004", "Workspace checkpoint not found", 404)
+            if stored is None:
+                require_success_output(conn, tenant, run, pin["object_id"])
             obj = self.snapshots._row(conn, project, pin["object_id"])
             require_object_provider(files, obj)
             if obj["state"] != "ready":
@@ -370,12 +388,20 @@ class WorkspaceRecovery:
                 )
             if prior is not None:
                 validate_contract("WorkspaceCheckoutView", prior)
-            if stored is None and (
-                run["state"] != "recovering"
-                or run["version"] != expected_version
-                or restored["source_attempt"] > run["attempt"]
-            ):
-                raise DomainError("GRAPH-0003", "Checkout requires current recovering attempt")
+            if stored is None:
+                require_source(
+                    run,
+                    restored["source_attempt"],
+                    expected_version,
+                    "Checkout requires the current recovering or succeeded attempt",
+                )
+                # One editor head per attempt: a second person opens the first one's checkout.
+                if conn.execute(
+                    "SELECT 1 FROM inv.workspace_checkouts "
+                    "WHERE run_id=%s AND source_attempt=%s AND recovery_epoch=%s",
+                    (run_id, run["attempt"], self.db.recovery_epoch),
+                ).fetchone():
+                    raise DomainError("GRAPH-0003", "This attempt already has a Workspace checkout")
             if (
                 stored is None
                 and conn.execute(
@@ -400,6 +426,7 @@ class WorkspaceRecovery:
             ).fetchone()
             if not pin:
                 raise DomainError("STORE-0022", "Restore source checkpoint is missing")
+            require_success_output(conn, tenant, run, pin["object_id"])
             obj = self.snapshots._row(conn, project, pin["object_id"])
             require_object_provider(files, obj)
             if obj["state"] != "ready" or obj["content_hash"] != restored["content_hash"]:

@@ -1490,8 +1490,12 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
             }}
           >
             <strong style={{ fontSize: '0.8125rem', color: 'var(--color-text-primary)' }}>
-              2단계 · 커널 계측 검증 적용 (POST /verify)
+              2단계 · 커널 계측 검증 적용 (POST /verify) — 이번 판 미지원
             </strong>
+            <p role="note" data-testid="node-verification-unsupported">
+              이번 판에서는 노드 측정 검증을 지원하지 않습니다. 여기에 넣을 측정 ID를 만드는 기능이 없으니 이 단계는 건너뛰세요.
+              저장소 실측과 확정은 그대로 쓸 수 있습니다.
+            </p>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'flex-end' }}>
               <label style={fieldLabelStyle}>
                 커널 계측 ID (mvm_...)

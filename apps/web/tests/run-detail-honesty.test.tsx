@@ -87,7 +87,12 @@ describe('RunDetail server-only observation', () => {
     });
     expect(container.textContent).toContain('actual-output.txt');
     expect(container.textContent).not.toContain('build-output-manifest.tar.gz');
-    const link = container.querySelector<HTMLAnchorElement>('[data-testid="download-artifact-actual-output.txt"]');
-    expect(link?.getAttribute('href')).toBe('/v1/projects/project/runs/run/artifacts/content?path=actual-output.txt');
+    const fetchContent = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('', { status: 404 }));
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="download-artifact-actual-output.txt"]')!.click();
+    });
+    expect(fetchContent.mock.calls[0][0]).toBe('/v1/projects/project/runs/run/artifacts/content?path=actual-output.txt');
+    expect(container.querySelector('[data-testid="artifact-download-error"]')?.textContent).toContain('HTTP 404');
+    fetchContent.mockRestore();
   });
 });
