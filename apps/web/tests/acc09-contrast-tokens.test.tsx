@@ -2140,13 +2140,13 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     visit(sf);
 
     // Exact ratchet assertions covering 100% of ModelLineageView style declarations
-    expect(totalStyleAttrs, 'Total style attributes in ModelLineageView must be exactly 359').toBe(359);
-    expect(checkedObjects, 'Style objects with explicit background and foreground must be exactly 58').toBe(58);
-    expect(checkedPairs, 'Evaluated foreground-background pairs across conditional branches must be exactly 76').toBe(76);
-    expect(unboundColorObjects, 'Elements with foreground color inheriting container background must be exactly 176').toBe(176);
-    expect(checkedObjects + unboundColorObjects, 'Total covered color style objects must be exactly 234').toBe(234);
-    expect(checkedBorderObjects, 'Style objects with explicit border token declarations must be exactly 83').toBe(83);
-    expect(checkedBorderPairs, 'Evaluated border-background pairs across conditional and container branches must be exactly 122').toBe(122);
+    expect(totalStyleAttrs, 'Total style attributes in ModelLineageView must be exactly 372').toBe(372);
+    expect(checkedObjects, 'Style objects with explicit background and foreground must be exactly 62').toBe(62);
+    expect(checkedPairs, 'Evaluated foreground-background pairs across conditional branches must be exactly 80').toBe(80);
+    expect(unboundColorObjects, 'Elements with foreground color inheriting container background must be exactly 181').toBe(181);
+    expect(checkedObjects + unboundColorObjects, 'Total covered color style objects must be exactly 243').toBe(243);
+    expect(checkedBorderObjects, 'Style objects with explicit border token declarations must be exactly 87').toBe(87);
+    expect(checkedBorderPairs, 'Evaluated border-background pairs across conditional and container branches must be exactly 126').toBe(126);
     expect(violations, `Expected 0 style-pair contrast/collision violations in ModelLineageView, got:\n${violations.join('\n')}`).toEqual([]);
   });
 
@@ -10251,13 +10251,16 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
 
     const workspaceListStats = analyzeFile('features/workspaces/WorkspaceList.tsx');
     expect(workspaceListStats.violations, `WorkspaceList violations:\n${workspaceListStats.violations.join('\n')}`).toEqual([]);
-    expect(workspaceListStats.totalStyleAttrs, 'Total style attributes in WorkspaceList must be exactly 37').toBe(37);
-    expect(workspaceListStats.checkedObjects, 'Explicit style objects in WorkspaceList must be exactly 8').toBe(8);
-    expect(workspaceListStats.checkedPairs, 'Evaluated pairs in WorkspaceList must be exactly 20').toBe(20);
-    expect(workspaceListStats.unboundColorObjects, 'Unbound color objects in WorkspaceList must be exactly 12').toBe(12);
-    expect(workspaceListStats.coveredColorObjects, 'Total covered color objects in WorkspaceList must be exactly 20').toBe(20);
-    expect(workspaceListStats.checkedBorderObjects, 'Border objects in WorkspaceList must be exactly 11').toBe(11);
-    expect(workspaceListStats.checkedBorderPairs, 'Border pairs in WorkspaceList must be exactly 11').toBe(11);
+    expect(workspaceListStats.totalStyleAttrs, 'Total style attributes in WorkspaceList must be exactly 48').toBe(48);
+    expect(workspaceListStats.checkedObjects, 'Explicit style objects in WorkspaceList must be exactly 10').toBe(10);
+    expect(workspaceListStats.checkedPairs, 'Evaluated pairs in WorkspaceList must be exactly 27').toBe(27);
+    expect(workspaceListStats.unboundColorObjects, 'Unbound color objects in WorkspaceList must be exactly 17').toBe(17);
+    expect(workspaceListStats.coveredColorObjects, 'Total covered color objects in WorkspaceList must be exactly 27').toBe(27);
+    expect(workspaceListStats.checkedBorderObjects, 'Border objects in WorkspaceList must be exactly 13').toBe(13);
+    expect(workspaceListStats.checkedBorderPairs, 'Border pairs in WorkspaceList must be exactly 13').toBe(13);
+
+    const projectCreateStats = analyzeFile('features/projects/ProjectCreateModal.tsx');
+    expect(projectCreateStats.violations, `ProjectCreateModal violations:\n${projectCreateStats.violations.join('\n')}`).toEqual([]);
 
     const nodeListStats = analyzeFile('features/nodes/NodeList.tsx');
     expect(nodeListStats.violations, `NodeList violations:\n${nodeListStats.violations.join('\n')}`).toEqual([]);
@@ -10371,13 +10374,13 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
 
     const appStats = analyzeFile('app/App.tsx');
     expect(appStats.violations, `App violations:\n${appStats.violations.join('\n')}`).toEqual([]);
-    expect(appStats.totalStyleAttrs, 'Total style attributes in App must be exactly 19').toBe(19);
-    expect(appStats.checkedObjects, 'Explicit style objects in App must be exactly 7').toBe(7);
-    expect(appStats.checkedPairs, 'Evaluated pairs in App must be exactly 12').toBe(12);
+    expect(appStats.totalStyleAttrs, 'Total style attributes in App must be exactly 22').toBe(22);
+    expect(appStats.checkedObjects, 'Explicit style objects in App must be exactly 10').toBe(10);
+    expect(appStats.checkedPairs, 'Evaluated pairs in App must be exactly 15').toBe(15);
     expect(appStats.unboundColorObjects, 'Unbound color objects in App must be exactly 4').toBe(4);
-    expect(appStats.coveredColorObjects, 'Total covered color objects in App must be exactly 11').toBe(11);
-    expect(appStats.checkedBorderObjects, 'Border objects in App must be exactly 9').toBe(9);
-    expect(appStats.checkedBorderPairs, 'Border pairs in App must be exactly 10').toBe(10);
+    expect(appStats.coveredColorObjects, 'Total covered color objects in App must be exactly 14').toBe(14);
+    expect(appStats.checkedBorderObjects, 'Border objects in App must be exactly 12').toBe(12);
+    expect(appStats.checkedBorderPairs, 'Border pairs in App must be exactly 13').toBe(13);
 
     const releaseEngineStats = analyzeFile('features/release/releaseEngine.ts');
     expect(releaseEngineStats.violations, `releaseEngine violations:\n${releaseEngineStats.violations.join('\n')}`).toEqual([]);
@@ -11428,8 +11431,8 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     }
 
     // Exact count verification for var(--color-border-subtle)
-    expect(borderSubtleCount, 'var(--color-border-subtle) exact occurrence count in apps/web/src must be 473').toBe(473);
-    expect(borderSubtleFiles.size, 'var(--color-border-subtle) file count in apps/web/src must be 38').toBe(38);
+    expect(borderSubtleCount, 'var(--color-border-subtle) exact occurrence count in apps/web/src must be 492').toBe(492);
+    expect(borderSubtleFiles.size, 'var(--color-border-subtle) file count in apps/web/src must be 37').toBe(37);
 
     // Fail-closed check 3: Total files with color literals must not exceed baseline file count
     const baselineFileCount = Object.keys(COLOR_LITERAL_MULTISET_BASELINE).length;

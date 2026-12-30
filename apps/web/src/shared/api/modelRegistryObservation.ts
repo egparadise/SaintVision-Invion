@@ -33,6 +33,25 @@ const MEASUREMENT_ID_REGEX = /^mvm_[0-9A-HJKMNP-TV-Z]{26}$/;
 const EVAL_RUN_ID_REGEX = /^evr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const ADAPTER_REGEX = /^[a-z0-9-]+$/;
 
+export type ModelDeploymentEnvironment = 'lab' | 'pilot' | 'staging';
+
+export interface ModelDeploymentCreateInput {
+  environment: ModelDeploymentEnvironment;
+  approvalId: string;
+}
+
+export interface ModelDeploymentRecordResponse {
+  deploymentId: string;
+  modelVersionId: string;
+  environment: ModelDeploymentEnvironment;
+  status: 'pending' | 'active' | 'superseded' | 'rolled_back' | 'failed';
+  deployedDigest: string;
+  approvalId: string | null;
+  imageId: string | null;
+  deployedAt: string;
+  supersededAt: string | null;
+}
+
 import { isValidIsoDateTime } from '@/shared/utils/dateTime';
 export { isValidIsoDateTime };
 
@@ -631,6 +650,84 @@ export async function startEvalRun(
   return result;
 }
 
+const MODEL_DEPLOYMENT_RECORD_KEYS = new Set([
+  'deploymentId',
+  'modelVersionId',
+  'environment',
+  'status',
+  'deployedDigest',
+  'approvalId',
+  'imageId',
+  'deployedAt',
+  'supersededAt',
+]);
+
+export function isModelDeploymentRecordResponse(data: unknown): data is ModelDeploymentRecordResponse {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+  const r = data as Record<string, unknown>;
+  const keys = Object.keys(r);
+  if (!keys.every((k) => MODEL_DEPLOYMENT_RECORD_KEYS.has(k))) return false;
+  const validEnvs: ModelDeploymentEnvironment[] = ['lab', 'pilot', 'staging'];
+  const validStatuses = ['pending', 'active', 'superseded', 'rolled_back', 'failed'];
+  if (
+    typeof r.deploymentId !== 'string' ||
+    r.deploymentId.length === 0 ||
+    typeof r.modelVersionId !== 'string' ||
+    r.modelVersionId.length === 0 ||
+    typeof r.environment !== 'string' ||
+    !validEnvs.includes(r.environment as ModelDeploymentEnvironment) ||
+    typeof r.status !== 'string' ||
+    !validStatuses.includes(r.status) ||
+    typeof r.deployedDigest !== 'string' ||
+    !HEX_64_REGEX.test(r.deployedDigest) ||
+    !isValidIsoDateTime(r.deployedAt)
+  ) {
+    return false;
+  }
+  if (r.approvalId !== undefined && r.approvalId !== null && typeof r.approvalId !== 'string') return false;
+  if (r.imageId !== undefined && r.imageId !== null && typeof r.imageId !== 'string') return false;
+  if (r.supersededAt !== undefined && r.supersededAt !== null && !isValidIsoDateTime(r.supersededAt)) return false;
+  return true;
+}
+
+export async function recordModelDeployment(
+  projectId: string,
+  modelId: string,
+  version: string,
+  payload: ModelDeploymentCreateInput,
+  options?: { idempotencyKey?: string; signal?: AbortSignal }
+): Promise<ModelDeploymentRecordResponse> {
+  if (!projectId.trim() || !modelId.trim() || !version.trim()) {
+    throw new Error('프로젝트 ID, 모델 ID, 버전을 모두 확인하세요.');
+  }
+  const approvalId = (payload.approvalId || '').trim();
+  if (approvalId.length < 1 || approvalId.length > 30) {
+    throw new Error('승인 ID(approvalId)는 1~30자여야 합니다.');
+  }
+  if (!(['lab', 'pilot', 'staging'] as const).includes(payload.environment)) {
+    throw new Error('배포 환경(environment)은 lab, staging, pilot 중 하나여야 합니다.');
+  }
+
+  const key = options?.idempotencyKey || generateIdempotencyKey('dpl');
+  const path = [projectId.trim(), modelId.trim(), version.trim()].map(encodeURIComponent);
+  const result = await apiClient<ModelDeploymentRecordResponse>(
+    `/v1/projects/${path[0]}/models/${path[1]}/versions/${path[2]}/deployments`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        environment: payload.environment,
+        approvalId,
+      }),
+      idempotencyKey: key,
+      signal: options?.signal,
+    }
+  );
+  if (!isModelDeploymentRecordResponse(result)) {
+    throw new Error('ModelDeploymentRecordResponse 응답 계약 불일치');
+  }
+  return result;
+}
+
 export const modelRegistryObservation = {
   fetchModelLineage,
   registerModelVersion,
@@ -638,12 +735,14 @@ export const modelRegistryObservation = {
   releaseModelVersion,
   verifyModelVersion,
   startEvalRun,
+  recordModelDeployment,
   isModelLineageTraceResponse,
   isModelVersionResponse,
   isRetentionPinResponse,
   isModelReleaseResponse,
   isModelVerifyResponse,
   isEvalRunResponse,
+  isModelDeploymentRecordResponse,
   isValidIsoDateTime,
   generateIdempotencyKey,
 };

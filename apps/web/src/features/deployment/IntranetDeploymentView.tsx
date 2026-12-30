@@ -9,6 +9,7 @@ import {
   ReleaseManifestDetailResponse,
 } from '@/shared/api/releaseObservation';
 import { beginStepUp } from '@/features/auth/session';
+import { isDevSimulationEnabled } from '@/shared/config/simulationMode';
 
 export interface IntranetDeploymentViewProps {
   clusterNodes?: NodeItem[];
@@ -16,6 +17,7 @@ export interface IntranetDeploymentViewProps {
   autoFetch?: boolean;
   initialManifests?: ReleaseManifestResponse[];
   initialDetail?: ReleaseManifestDetailResponse | null;
+  allowDevSimulation?: boolean;
 }
 
 export const IntranetDeploymentView: React.FC<IntranetDeploymentViewProps> = ({
@@ -24,7 +26,9 @@ export const IntranetDeploymentView: React.FC<IntranetDeploymentViewProps> = ({
   autoFetch,
   initialManifests,
   initialDetail,
+  allowDevSimulation,
 }) => {
+  const showSimulation = isDevSimulationEnabled(allowDevSimulation);
   const [manager] = useState<DeploymentManager>(() => new DeploymentManager());
   const [tls] = useState(manager.getTlsDetails());
   const [nginxRules] = useState(manager.getNginxRules());
@@ -240,6 +244,8 @@ export const IntranetDeploymentView: React.FC<IntranetDeploymentViewProps> = ({
         내부망 HTTPS 배포 및 운영 인수 검증 (AC-12)
       </h1>
 
+      {showSimulation && (
+        <>
       {/* Unexposed Deployment Notice Banner */}
       <div
         role="status"
@@ -719,6 +725,8 @@ export const IntranetDeploymentView: React.FC<IntranetDeploymentViewProps> = ({
           </tbody>
         </table>
       </div>
+        </>
+      )}
 
       {/* Section 3-A: Server Release Manifest & Operator Sign-off Observation (GET /v1/release-manifests) */}
       <div
@@ -1242,7 +1250,9 @@ export const IntranetDeploymentView: React.FC<IntranetDeploymentViewProps> = ({
         )}
       </div>
 
-      {/* Section 3-B: [로컬 모의 시뮬레이션] 파일럿 릴리스 선언서 및 운영자 사전 실습 */}
+      {/* Section 3-B: [로컬 모의 시뮬레이션] 파일럿 릴리스 선언서 및 운영자 사전 실습 (Dev-only) */}
+      {showSimulation && (
+      <>
       <div
         data-testid="deployment-simulation-manifest-section"
         style={{
@@ -1446,6 +1456,8 @@ export const IntranetDeploymentView: React.FC<IntranetDeploymentViewProps> = ({
           ))}
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 };
