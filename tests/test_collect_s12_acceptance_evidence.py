@@ -127,6 +127,34 @@ def test_fully_observed_catalog_passes_measured_items_and_externals_stay_blocked
     assert all(item["value"] is None for k, item in evidence["items"].items() if item["group"] == "external")
 
 
+def test_on_site_answers_replace_only_their_own_item_and_can_complete_the_bundle():
+    passed = {"status": tool.PASS, "reason": None, "automatic": {"nodes": 5}}
+    ids = [item["id"] for item in tool.EXTERNAL_ITEMS]
+    one = _build(on_site={ids[0]: passed})
+    assert one["items"][ids[0]]["status"] == tool.PASS and one["items"][ids[0]]["source"] == tool.ON_SITE_SOURCE
+    assert one["scope"][tool.BLOCKED_EXTERNAL] == ids[1:] and one["verdict"] == "PASS_MEASURED_PARTIAL"
+    assert all(one["items"][name]["source"] is None for name in ids[1:])
+    assert one["inputs"]["onSite"]["limits"] == tool.on_site_evidence.LIMITS and _build()["inputs"]["onSite"] is None
+    assert _build(on_site={name: passed for name in ids})["verdict"] == "PASS"
+    assert _build(on_site={ids[0]: {"status": tool.FAIL, "reason": "x"}})["verdict"] == "FAIL"
+    assert set(ids) == set(tool.on_site_evidence.ITEMS)
+
+
+@pytest.mark.parametrize(("executor", "variable"), [("github-actions", None), ("site", "GITHUB_ACTIONS"), ("site", "CI")])
+def test_a_ci_runner_never_answers_for_the_operating_site(tmp_path, monkeypatch, executor, variable):
+    for name in ("GITHUB_ACTIONS", "CI", "INV_READINESS_DSN"):
+        monkeypatch.delenv(name, raising=False)
+    if variable:
+        monkeypatch.setenv(variable, "true")
+    folder = tmp_path / "site"
+    folder.mkdir()
+    (folder / "five-node-full-journey.json").write_text("{}", encoding="utf-8")
+    args = tool.parser().parse_args(["--tenant", TENANT, "--executor", executor, "--on-site-evidence", str(folder)])
+    judged = tool.judge_on_site(args, None)
+    assert set(judged) == {"five-node-full-journey"}
+    assert judged["five-node-full-journey"]["status"] == tool.FAIL and "CI" in judged["five-node-full-journey"]["reason"]
+
+
 def test_without_a_release_the_release_group_is_blocked_external_not_fail_not_pass():
     evidence = _build(readiness=_readiness(catalog=_catalog(assessed=False)), release_given=False)
     for key in ("release-manifest-recorded", "user-acceptance-record-ac12", "known-limitations-recorded"):

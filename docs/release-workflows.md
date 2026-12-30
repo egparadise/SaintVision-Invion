@@ -19,3 +19,7 @@ python tools/collect_release_verdict.py judge --sha <SHA> --out <fetch 폴더> -
 
 묶음이 없거나, 여러 개이거나, 다른 SHA이거나, GitHub에서 만들었거나, 형식 검사를 통과하지 못하면
 둘째 줄의 S12 항목은 모두 미확인입니다.
+
+운영 환경에서만 잴 수 있는 네 항목(로그인한 사람의 실제 화면 사용, 다섯 노드 여정, 운영 RPO/RTO,
+목표 시점 복구)은 `--on-site-evidence`로 원자료를 줘야 판정합니다. 형식과 거절 조건은
+`docs/on-site-evidence.md`에 있습니다.

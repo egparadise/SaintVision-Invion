@@ -97,6 +97,9 @@ def bundle(item_statuses=None, verdict="FAIL", **overrides):
         }
         for name in EXPECTED_ITEMS
     }
+    answered = [name for name in shape.ON_SITE if item_statuses[name] in ("PASS", "FAIL")]
+    for name in answered:
+        items[name].update(source="on_site_evidence", rawFiles=3, rawSha256="c" * 64, automatic={"nodes": 5}, limits=["x"])
     document = {
         "schemaVersion": SCHEMA,
         "codeSha": HEAD,
@@ -105,7 +108,9 @@ def bundle(item_statuses=None, verdict="FAIL", **overrides):
         "acceptanceClaim": False,
         "items": items,
         "scope": scope_of(items),
-        "provenance": provenance(),
+        # Only the operating site answers those four, so such a bundle was not made by CI.
+        "provenance": provenance(**({"executor": "site operator"} if answered else {})),
+        "inputs": {"onSite": {"judgeSha256": collector_digest(shape.ON_SITE_JUDGE)} if answered else None},
     }
     document.update(overrides)
     return document
@@ -279,8 +284,35 @@ def test_an_external_item_that_claims_a_source_is_refused():
     """
     document = bundle()
     document["items"]["five-node-full-journey"]["source"] = "operational_readiness.probe"
-    with pytest.raises(ShapeRefused, match="catalogue names"):
+    with pytest.raises(ShapeRefused, match="expected None"):
         accepted(document)
+
+
+SITE_ITEM = "five-node-full-journey"
+
+
+@pytest.mark.parametrize(("status", "verdict"), [("PASS", "FAIL"), ("FAIL", "FAIL")])
+def test_an_answer_from_the_operating_site_is_accepted(status, verdict):
+    assert accepted(bundle(statuses(**{SITE_ITEM: status}), verdict))["byStatus"][status].count(SITE_ITEM) == 1
+
+
+@pytest.mark.parametrize("change", [
+    lambda d: d["provenance"].update(executor="github-actions"), lambda d: d["provenance"].update(executor=" GitHub-Actions "),
+    lambda d: d["items"][SITE_ITEM].update(source=None), lambda d: d["items"][SITE_ITEM].update(source="typed-by-human"),
+    lambda d: d["items"][SITE_ITEM].update(rawFiles=0), lambda d: d["items"][SITE_ITEM].update(rawSha256="x"),
+    lambda d: d["items"][SITE_ITEM].update(automatic=None), lambda d: d["items"][SITE_ITEM].update(limits=[]),
+    lambda d: d["inputs"].update(onSite=None), lambda d: d["inputs"]["onSite"].update(judgeSha256="0" * 64), lambda d: d.pop("inputs"),
+])
+def test_an_on_site_pass_without_its_raw_files_its_judge_or_its_place_is_refused(change):
+    document = bundle(statuses(**{SITE_ITEM: "PASS"}))
+    change(document)
+    with pytest.raises(ShapeRefused):
+        accepted(document)
+
+
+def test_an_on_site_item_is_never_reported_as_not_observed():
+    with pytest.raises(ShapeRefused, match="NOT_OBSERVED"):
+        accepted(bundle(statuses(**{SITE_ITEM: "NOT_OBSERVED"})))
 
 
 # ---------------------------------------------------------------------------- the head

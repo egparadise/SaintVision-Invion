@@ -25,9 +25,9 @@ jobs:
   web-smoke-proof:
     # The browser journeys run in desktop-browser.yml (docs/browser-smoke-replacement.md names the
     # tests that took over from the removed smoke script). This job only finds that lane's newest
-    # finished run on this exact commit and hands its report over; it needs `actions: read`, which
-    # the producer below must not hold. No finished run is an answer too: the item then stays
-    # NOT_OBSERVED. Start this workflow after desktop-browser.yml has finished on the commit.
+    # finished run on this exact commit and, when that run succeeded, hands its report over; it
+    # needs `actions: read`, which the producer below must not hold. No such run is an answer too:
+    # the item then stays NOT_OBSERVED. Start this workflow after desktop-browser.yml has finished on the commit.
     if: >-
       github.event_name == 'workflow_dispatch' ||
       contains(github.event.pull_request.labels.*.name, 'run-s12-acceptance')
@@ -39,6 +39,9 @@ jobs:
     outputs:
       sha: ${{ steps.find.outputs.sha }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Find the desktop-browser report of this commit
         id: find
         env:
@@ -47,14 +50,15 @@ jobs:
           SOURCE_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           mkdir -p proof
-          run=$(gh run list --workflow desktop-browser.yml --commit "$SOURCE_HEAD_SHA" --status completed \
-            --limit 1 --json databaseId,headSha --jq '.[0] | select(.) | "\(.databaseId) \(.headSha)"')
-          if [ -n "$run" ] && gh run download "${run% *}" -n desktop-browser-safe-evidence -D proof; then
+          gh run list --workflow desktop-browser.yml --commit "$SOURCE_HEAD_SHA" --limit 50 \
+            --json databaseId,headSha,status,conclusion,createdAt > runs.json
+          run=$(python3 tools/select_web_smoke_run.py "$SOURCE_HEAD_SHA" < runs.json)
+          if [ -n "$run" ] && gh run download "$run" -n desktop-browser-safe-evidence -D proof; then
             test -f proof/vf-desktop-browser-ci.json
-            echo "sha=${run#* }" >> "$GITHUB_OUTPUT"
-            echo "desktop-browser run ${run% *}"
+            echo "sha=$SOURCE_HEAD_SHA" >> "$GITHUB_OUTPUT"
+            echo "desktop-browser run $run"
           else
-            echo "no finished desktop-browser run on this commit; the web item stays NOT_OBSERVED"
+            echo "the newest finished desktop-browser run on this commit did not succeed, or there is none; the web item stays NOT_OBSERVED"
           fi
       - if: steps.find.outputs.sha != ''
         uses: actions/upload-artifact@v4

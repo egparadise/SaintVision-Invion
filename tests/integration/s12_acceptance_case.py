@@ -13,6 +13,7 @@ procedure work.  It says nothing about PC3, where the same items have to be meas
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 import datetime as dt
+import hashlib
 import json
 import math
 import os
@@ -34,6 +35,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import URL
 from sqlalchemy.orm import Session
 
+import on_site_evidence
 import operational_readiness
 import recovery_drill
 from business_start_support import approve, call, linked_project, new_request, own, prepare
@@ -280,6 +282,7 @@ def source_clock(a):
 def recover_to_a_time(a, backup):
     """Lose everything after T, restore the base backup, replay the archive to T and compare."""
     before, fencing_before = observed(a.e.owner), recovery_drill._fencing_state(a.e.owner)
+    began, shots = source_clock(a), {"before": on_site_evidence.snapshot(a.e.owner)}
     time.sleep(.5)
     target_time = source_clock(a)
     time.sleep(.5)
@@ -291,6 +294,7 @@ def recover_to_a_time(a, backup):
     assert (WORK / "archive" / segment).is_file()
     fencing_after = recovery_drill._fencing_state(a.e.owner)
 
+    shots["after"] = on_site_evidence.snapshot(a.e.owner)
     failed_at, started = source_clock(a), time.monotonic()
     data, name, port = WORK / "restore", POSTGRES + "-restored", 55433
     shutil.copytree(backup, data)
@@ -319,6 +323,9 @@ def recover_to_a_time(a, backup):
         service = recovery_drill._service_resumption(dsn, "inv_app", "inv_kernel")
         assert service["resumed"], service
         assert recovered_to <= target_time
+        shots["target"] = on_site_evidence.snapshot(dsn)
+        shots["still"] = on_site_evidence.snapshot(a.e.owner)
+        judge_like_the_site(a, shots, began, target_time)
         measured = pilot.DrillMeasurement(rpo_seconds=math.ceil((failed_at - recovered_to).total_seconds()),
                                           rto_seconds=math.ceil(time.monotonic() - started))
     finally:
@@ -328,6 +335,36 @@ def recover_to_a_time(a, backup):
         "rpoSeconds": measured.rpo_seconds, "rtoSeconds": measured.rto_seconds, "tablesCompared": len(before["counts"]),
         "rowsCompared": sum(before["counts"].values()), "changeAfterTargetAbsent": True, "fencing": fencing,
         "scope": "one disposable CI host with synthetic data; not an operational recovery"}
+
+
+def judge_like_the_site(a, shots, began, target_time):
+    """The judge of on-site evidence reads this real recovery and refuses it only for what CI lacks."""
+    site, name, ended = on_site_evidence.Site(a.e.owner, str(a.e.tenant)), on_site_evidence.RECOVERY, source_clock(a)
+    assert site.nodes() == {a.e.node} and site.active_user(a.users["requester"])
+    assert site.deployment("none") is None and site.retried("none", "none") is False and site.backup("none") is None
+    ran = [site.run(run) for (run,) in own(a, "SELECT run_id FROM inv.runs WHERE tenant_id=%s AND state='succeeded'", (a.e.tenant,))]
+    assert ran and all(row["nodes"] == [a.e.node] and row["completed"] for row in ran)
+    database = site.identity()
+    assert database["disposable"] and database["timeline"] == 1 and not database["recovering"]
+    folder = WORK / "on-site"
+    folder.mkdir()
+    facts = {"targetTime": target_time.isoformat(), "backup": "none"}
+    for shot, value in shots.items():
+        raw = json.dumps(value).encode()
+        (folder / f"{shot}.json").write_bytes(raw)
+        facts[shot] = {"file": f"{shot}.json", "sha256": hashlib.sha256(raw).hexdigest()}
+    sha = os.environ["SOURCE_HEAD_SHA"]
+    (folder / f"{name}.json").write_text(json.dumps({
+        "schemaVersion": on_site_evidence.SCHEMA, "item": name, "codeSha": sha, "images": {}, "environment": "production",
+        "syntheticData": False, "systemIdSha256": database["system"], "startedAt": began.isoformat(), "finishedAt": ended.isoformat(),
+        "facts": facts}), encoding="utf-8")
+    evidence = on_site_evidence.Evidence(folder, name, code_sha=sha, images={}, database=database, committed=began, now=ended)
+    # Every comparison of the two servers holds; there is no off-site backup here, and that is where it stops.
+    with pytest.raises(on_site_evidence.Refused, match="사용한 백업이 운영 DB의 기록에 없음"):
+        on_site_evidence.recovery(evidence, site, database)
+    for hosted in (True, False):  # neither a runner nor a disposable database can answer for the site
+        judged = on_site_evidence.judge(folder, manifest=None, site=site, code_sha=sha, committed=began, now=ended, hosted=hosted)
+        assert judged[name]["status"] == "FAIL"
 
 
 def record_backup_and_drill(a, backup, measured, fencing, facts):
