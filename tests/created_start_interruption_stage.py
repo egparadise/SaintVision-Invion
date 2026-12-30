@@ -75,7 +75,18 @@ def run():
         retained_old()
         first=actual(program,*args)
         assert first=={"started":True,"container":new} and actual(program,*args)==first
-        assert stable(inspect(new))==config and inspect(new)["State"]["Running"]
+        after = inspect(new)
+        if stable(after) != config:
+            out = Path("/var/lib/transition-interruption/diagnostic.log")
+            with out.open("a") as trace:
+                for area in ("Id", "Image", "Mounts", "Config", "HostConfig"):
+                    if before[area] != after[area]:
+                        print("inspect difference",area,file=trace)
+                        if area in ("Config","HostConfig"):
+                            for key in sorted(set(before[area])|set(after[area])):
+                                if key.isascii() and key.isalnum() and before[area].get(key)!=after[area].get(key):
+                                    print("docker field",area,key,file=trace)
+        assert stable(after)==config and after["State"]["Running"]
         retained_old()
         assert sentinel.stat().st_ino==ident and sentinel.read_bytes()==payload
         assert (root/"initial-created-start.done").is_file()
