@@ -109,6 +109,9 @@ def first(remote, storage, tmp_path):
             certificate_der=a.server_cert.der,
             expected_version=1,
         )
+    if a.e.empty_resources:
+        from node_provision_support import operate
+        operate(a, "--cpu-id", a.e.resource, "--cpu", "1000", "--memory-id", a.memory, "--memory", "268435456")
     a.jwt = jwt_fixture(tmp_path, a.e.tenant)
     with psycopg.connect(a.e.owner) as conn:
         conn.execute(

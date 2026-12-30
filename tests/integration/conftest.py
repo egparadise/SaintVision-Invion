@@ -160,7 +160,8 @@ def postgres(request):
 
 
 @pytest.fixture
-def env(postgres):
+def env(postgres, request):
+    empty = getattr(request, "param", None) == "empty_resources"
     epoch = str(uuid4())
     tenant = str(uuid4())
     other = str(uuid4())
@@ -181,13 +182,15 @@ def env(postgres):
             "INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch,clock_skew_seconds) VALUES (%s,%s,'online',%s,0)",
             (tenant, node, epoch),
         )
-        conn.execute(
-            "INSERT INTO inv.resources VALUES (%s,%s,%s,'cpu',10,10)",
-            (tenant, resource, node),
-        )
+        if not empty:
+            conn.execute(
+                "INSERT INTO inv.resources VALUES (%s,%s,%s,'cpu',10,10)",
+                (tenant, resource, node),
+            )
     db = Database(postgres.runtime, recovery_epoch=epoch)
     return SimpleNamespace(
         **vars(postgres),
+        empty_resources=empty,
         db=db,
         epoch=epoch,
         tenant=tenant,
