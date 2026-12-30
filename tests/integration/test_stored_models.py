@@ -35,7 +35,16 @@ def test_stored_model_lifecycle(owner_engine, app_engine, kernel_dsn, two_tenant
         seed = _seed(c, tenant_id=tenant, now=frozen_now, project_code="stored")
         project, model = seed["project_id"], seed["model_id"]
         actors = _quorum(c, tenant, seed, epoch)
-        c.execute(text("INSERT INTO inv.user_upload_limits VALUES(:t,2,2147483648)"), dict(t=tenant))
+    import provision_upload_limits as limits
+    with owner_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+        admin = connection.connection.driver_connection
+        plan = limits.provision(admin, tenant)
+        assert plan["before"] is None and plan["after"]["maxBytes"] == 2**30
+        change = dict(apply=True, confirm=plan["confirm"], reason="Initial capacity")
+        assert limits.provision(admin, tenant, **change)["applied"]
+        assert not limits.provision(admin, tenant, **change)["applied"]
+        stale = limits.provision(admin, tenant, size=2**31)
+    with owner_engine.begin() as c:
         assert not c.scalar(text("SELECT has_table_privilege('inv_app','public.stored_model_measurements','INSERT')"))
         assert not c.scalar(text("SELECT has_function_privilege('inv_app',"
                                  "'public.bind_stored_model(uuid,text,text,uuid,uuid,text,bigint)','EXECUTE')"))
@@ -54,6 +63,16 @@ def test_stored_model_lifecycle(owner_engine, app_engine, kernel_dsn, two_tenant
     user = Principal(str(tenant), _subject(actors[0]))
     file = uploads.begin(user, project, "weights", {"name": "weights.bin", "sizeBytes": size})
     uid = file["upload_id"]
+    with owner_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+        admin = connection.connection.driver_connection
+        with pytest.raises(limits.Refused, match="CHECK_AGAIN"):
+            limits.provision(admin, tenant, size=2**31, apply=True, confirm=stale["confirm"], reason="Resize")
+        with pytest.raises(limits.Refused, match="BELOW_USAGE"):
+            limits.provision(admin, tenant, size=size-1, apply=True, reason="Resize")
+        fresh = limits.provision(admin, tenant, size=2**31)
+        assert limits.provision(admin, tenant, size=2**31, apply=True, confirm=fresh["confirm"], reason="Resize")["applied"]
+        assert admin.execute("SELECT count(*) FROM public.audit_events WHERE tenant_id=%s AND action=%s",
+                             (tenant, limits.ACTION)).fetchone()[0] == 2
     for index in range(count):
         uploads.put(user, project, uid, index, part)
     uploads.transition(user, project, uid)
