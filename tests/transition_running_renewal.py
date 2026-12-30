@@ -92,8 +92,9 @@ def run_cycle(tmp, pilot, old_binary, binary, tenant, epoch, identity, signer, n
         assert (value["nonce"],value["nodeId"],value["recoveryEpoch"])==(nonce,identity,epoch)
     def floor(exe,leaf,version):
         nonce=secrets.token_hex(32)
-        result=json.loads(docker("exec",name,"/inv-node","--observe-peer-policy-floor",*role,*paths,
-                                 "--peer-floor-nonce",nonce))
+        from node_plain_floor import observe
+        cid = docker("inspect", "-f", "{{.Id}}", name)
+        result = json.loads(observe(cid, tenant, identity, epoch, nonce))
         signature=bytes.fromhex(result.pop("nodeSignature"))
         node_key.public_key().verify(signature,b"saintvision/node-peer-policy-floor/v2\0"+
                                      json.dumps(result,sort_keys=True,separators=(",",":")).encode())

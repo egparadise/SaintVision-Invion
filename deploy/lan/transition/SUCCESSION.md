@@ -9,6 +9,27 @@ expire can take all devices offline. The current R3 authority change requires it
 original three rotation slots and two enrollment slots. It cannot recover an arbitrary
 surviving subset. A separately reviewed departure procedure is required before rollout.
 
+## Selecting the floor observation
+
+Offline R3 uses the approved backup, ledger and fixed device evidence through
+baseline, seal, first record and begin. An expired or stopped predecessor can enter
+this procedure. After the replacement starts, the packaged worker invokes
+`observe-floor` with a fresh nonce. Its fixed-layout observer requires the
+installed image executable to be owned by UID 0, PID 1 to serve as UID 1000,
+and the private journal to be owned by UID 1000. It verifies the signed layout,
+generation, executable hash and live policy floor.
+
+For a separate legacy plain renewal, run
+`python tools/node_plain_floor.py --container CID --tenant TENANT --node NODE --epoch EPOCH --nonce NONCE`
+on the Linux Docker host before preparing renewal material. Use the full
+container ID and a fresh random 32-byte nonce encoded as lowercase hex.
+Verify the node signature and nonce using the existing renewal verifier.
+The command checks the running executable, PID and journal owners before
+invoking the legacy observer. A mismatch blocks plain renewal. Preserve the
+running container. A copy with identical bytes has a different inode and cannot
+attest that PID. The compatibility test starts a disposable process from a
+staged executable. Its proof applies only to that process.
+
 Before the first record, stop writers and establish the restricted connection window.
 The transition operator checks session visibility with its current effective role.
 Verify effective usage of PostgreSQL's statistics reader for this session. A role
