@@ -54,6 +54,9 @@ def linked_project(env, jwt, monkeypatch, workspace, **app):
         for name, user in a.users.items():
             conn.execute("INSERT INTO public.users(tenant_id,user_id,external_subject,display_name)"
                          " VALUES(%s,%s,%s,%s)", (env.tenant, user, jwt.subject(name), name))
+        # Operator-provisioned identity for the creator of the first linked project.
+        conn.execute("INSERT INTO inv.business_subjects(tenant_id,subject_id,user_id) VALUES(%s,%s,%s)",
+                     (env.tenant, jwt.subject("requester"), a.users["requester"]))
     info = conninfo_to_dict(env.runtime)
     monkeypatch.setenv("INV_BUSINESS_DSN", URL.create(
         "postgresql+psycopg", username=role, password=password, host=info["host"],
