@@ -215,12 +215,12 @@ def test_serving_transition(tmp_path,monkeypatch,request):
         # external assertions use the disposable service administrator.
         with psycopg.connect(dsn,autocommit=True) as conn:
             conn.execute("CREATE ROLE transition_owner LOGIN PASSWORD 'fixture' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS")
-            conn.execute("ALTER SCHEMA sv_transition OWNER TO transition_owner")
+            conn.execute("GRANT USAGE ON SCHEMA sv_transition TO transition_owner")
             conn.execute("GRANT SELECT,INSERT,UPDATE ON sv_transition.operations,sv_transition.reservations,"
                          "sv_transition.preimages,sv_transition.renewal_layouts,sv_transition.closed_node_steps,"
                          "sv_transition.transition_closures,sv_transition.membership_additions,sv_transition.successor_batches "
                          "TO transition_owner")
-            conn.execute("GRANT SELECT ON sv_transition.first_records TO transition_owner")
+            conn.execute("GRANT SELECT ON sv_transition.first_records,sv_transition.preserved_registrations TO transition_owner")
             conn.execute("GRANT SELECT,INSERT ON sv_transition.admission_successions TO transition_owner")
             conn.execute("GRANT USAGE ON SCHEMA inv TO transition_owner")
             conn.execute("GRANT pg_read_all_stats TO transition_owner")
@@ -238,6 +238,10 @@ def test_serving_transition(tmp_path,monkeypatch,request):
             conn.execute("GRANT INSERT ON inv.node_channel_audit TO transition_owner")
             conn.execute("GRANT USAGE ON ALL SEQUENCES IN SCHEMA inv TO transition_owner")
         state["adminDSN"]=dsn.replace("//postgres:", "//transition_owner:")
+    from install_transition_guards import install_kill_reader
+    with psycopg.connect(dsn) as installer:
+        install_kill_reader(installer, "transition_owner" if not os.getenv("TRANSITION_BREAK_STAGE") else installer.info.user)
+
     pilot.save(state_path,state)
     from node_transition_pack import pack
     material=tmp_path/"approved-public-material"
@@ -273,6 +277,16 @@ def test_serving_transition(tmp_path,monkeypatch,request):
     approval.write_bytes(rawjson(doc)); signature.write_bytes(operator.sign(DOMAIN+approval.read_bytes()))
     from five_fleet_containment import change_gate
     change_gate(dsn,tenant,epoch,"kill")
+    if not os.getenv("TRANSITION_BREAK_STAGE"):
+        from node_writer_window import approved_kill
+        with psycopg.connect(state["adminDSN"]) as reader, psycopg.connect(dsn) as independent:
+            reader.execute("SELECT set_config('inv.tenant_id',%s,true)", (tenant,))
+            assert not reader.execute(
+                "SELECT has_any_column_privilege(current_user,'inv.tenant_controls','UPDATE')"
+            ).fetchone()[0]
+            assert approved_kill(reader, tenant, epoch)[0] > 0
+            with pytest.raises(psycopg.errors.LockNotAvailable):
+                independent.execute("SELECT 1 FROM inv.tenant_controls WHERE tenant_id=%s FOR UPDATE NOWAIT", (tenant,))
     from pg_serving_admission import first_record
     first_record(tmp_path,doc,dsn,approval,signature,trust,operator)
     for role,row in doc["nodes"].items():

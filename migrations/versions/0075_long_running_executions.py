@@ -24,8 +24,7 @@ from alembic import op
 
 
 revision = "0075_long_running_executions"
-# The device withdrawal revision (0074) goes between these two when it lands.
-down_revision = "0073_failure_evidence"
+down_revision = "0074_device_withdrawal"
 branch_labels = None
 depends_on = None
 

@@ -139,6 +139,10 @@
       "expected": "PRESERVED"
     },
     {
+      "revision": "0074_device_withdrawal",
+      "expected": "PRESERVED"
+    },
+    {
       "revision": "0075_long_running_executions",
       "expected": "PRESERVED"
     }
