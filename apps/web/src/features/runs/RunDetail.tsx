@@ -10,6 +10,8 @@ import { fetchRunArtifacts, getArtifactDownloadUrl } from '@/shared/api/runArtif
 import { fetchRunAttempts } from '@/shared/api/runAttemptObservation';
 import { prepareModelRetry, formatModelRetryProblem } from '@/shared/api/modelRetry';
 import { SealRecordPanel } from './SealRecordPanel';
+import { LongRunStatusPanel } from './LongRunStatusPanel';
+import { evaluateLongRunReconnect, isLongRunObservationComplete, LongRunNotice } from './longRunObservation';
 
 export interface RunDetailProps {
   run: RunItem;
@@ -74,6 +76,13 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [isLoadingArtifacts, setIsLoadingArtifacts] = useState(false);
   const [artifactError, setArtifactError] = useState<string | null>(null);
   const [runResult, setRunResult] = useState<RunResultView | null>(null);
+  const [runResultError, setRunResultError] = useState<string | null>(null);
+  const [reconnectNotice, setReconnectNotice] = useState<LongRunNotice | null>(null);
+  const [canRequest, setCanRequest] = useState<boolean | null>(null);
+  const [cancelRequested, setCancelRequested] = useState(false);
+  const runResultRef = useRef<RunResultView | null>(null);
+  const beforeDisconnectRef = useRef<RunResultView | null>(null);
+  const disconnectedAtRef = useRef<number | null>(null);
   const [attemptList, setAttemptList] = useState<RunAttemptList | null>(null);
   const [isLoadingAttempts, setIsLoadingAttempts] = useState(false);
   const [attemptError, setAttemptError] = useState<string | null>(null);
@@ -211,17 +220,112 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   }, [activeTab, run.id, run.projectId]);
 
   useEffect(() => {
-    let mounted = true;
+    setRunResult(null);
+    runResultRef.current = null;
+    beforeDisconnectRef.current = null;
+    disconnectedAtRef.current = null;
+    setRunResultError(null);
+    setReconnectNotice(null);
+    setCanRequest(null);
+    setCancelRequested(false);
+    setShowCancelModal(false);
+  }, [run.id, run.projectId]);
+
+  useEffect(() => {
     if (!run.projectId) return;
-    apiClient<RunResultView>(`/v1/projects/${encodeURIComponent(run.projectId)}/runs/${encodeURIComponent(run.id)}/result`)
-      .then((res) => {
-        if (mounted && res) setRunResult(res);
-      })
-      .catch(() => {
-        // RunResultView might not exist yet if run is still running or pending
-      });
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = async () => {
+      try {
+        const res = await apiClient<RunResultView>(`/v1/projects/${encodeURIComponent(run.projectId)}/runs/${encodeURIComponent(run.id)}/result`);
+        if (!active) return;
+        runResultRef.current = res;
+        setRunResult(res);
+        setRunResultError(null);
+        if (!isLongRunObservationComplete(res)) timer = setTimeout(load, 2000);
+      } catch (error) {
+        if (!active) return;
+        if (error instanceof ApiError && error.problem.status === 403) {
+          runResultRef.current = null;
+          setRunResult(null);
+          setReconnectNotice(null);
+          setCanRequest(false);
+          setShowCancelModal(false);
+          setRunResultError('작업 결과를 볼 권한이 없습니다. 이전 작업 내용은 표시하지 않습니다.');
+          return;
+        }
+        timer = setTimeout(load, 2000);
+      }
+    };
+    void load();
     return () => {
-      mounted = false;
+      active = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [run.id, run.projectId, run.version]);
+
+  useEffect(() => {
+    if (!run.projectId) return;
+    let active = true;
+    apiClient(`/v1/projects/${encodeURIComponent(run.projectId)}/execution-limits`)
+      .then(() => { if (active) setCanRequest(true); })
+      .catch((error) => {
+        if (!active) return;
+        const denied = error instanceof ApiError && error.problem.status === 403;
+        setCanRequest(denied ? false : null);
+        if (denied) setShowCancelModal(false);
+      });
+    return () => { active = false; };
+  }, [run.id, run.projectId]);
+
+  useEffect(() => {
+    runResultRef.current = runResult;
+  }, [runResult]);
+
+  useEffect(() => {
+    if (!run.projectId) return;
+    let active = true;
+    const offline = () => {
+      beforeDisconnectRef.current = runResultRef.current;
+      disconnectedAtRef.current = performance.now();
+      setReconnectNotice({ kind: 'info', text: '사용자 네트워크 연결이 끊겼습니다. 작업을 새로 만들지 않고 기존 상태를 보존합니다.' });
+    };
+    const online = async () => {
+      if (disconnectedAtRef.current === null) return;
+      const disconnectedAt = disconnectedAtRef.current;
+      try {
+        const after = await apiClient<RunResultView>(`/v1/projects/${encodeURIComponent(run.projectId)}/runs/${encodeURIComponent(run.id)}/result`);
+        if (!active) return;
+        runResultRef.current = after;
+        setRunResult(after);
+        setRunResultError(null);
+        setReconnectNotice(evaluateLongRunReconnect(
+          beforeDisconnectRef.current, after, disconnectedAt, performance.now(),
+        ));
+        disconnectedAtRef.current = null;
+      } catch (error) {
+        if (!active) return;
+        if (error instanceof ApiError && error.problem.status === 403) {
+          runResultRef.current = null;
+          setRunResult(null);
+          setReconnectNotice(null);
+          setCanRequest(false);
+          setShowCancelModal(false);
+          setRunResultError('작업 결과를 볼 권한이 없습니다. 이전 작업 내용은 표시하지 않습니다.');
+          return;
+        }
+        setReconnectNotice({
+          kind: 'error',
+          text: '네트워크는 복구됐지만 기존 작업 상태를 확인하지 못했습니다. 새 작업은 만들지 않았습니다.',
+        });
+      }
+    };
+    window.addEventListener('offline', offline);
+    window.addEventListener('online', online);
+    return () => {
+      active = false;
+      window.removeEventListener('offline', offline);
+      window.removeEventListener('online', online);
     };
   }, [run.id, run.projectId]);
 
@@ -344,7 +448,8 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   };
 
   const canCancel =
-    run.state !== 'succeeded' && run.state !== 'failed' && run.state !== 'cancelled';
+    canRequest !== false && !cancelRequested &&
+    !['succeeded', 'failed', 'cancelled'].includes(runResult?.runId === run.id ? runResult.state : run.state);
 
   const handleCancelSubmit = async () => {
     if (!onCancelRun) return;
@@ -352,9 +457,14 @@ export const RunDetail: React.FC<RunDetailProps> = ({
     setCancelError(null);
     try {
       await onCancelRun(run.id, cancelReason);
+      setCancelRequested(true);
       setShowCancelModal(false);
-      setActionNotice({ type: 'success', message: `✓ Run (${run.id}) 취소 요청이 전달되었습니다.` });
+      setActionNotice({ type: 'success', message: `✓ Run (${run.id}) 취소 요청이 전달되었습니다. 장비 정지는 결과 상태로 확인합니다.` });
     } catch (e: any) {
+      if (e instanceof ApiError && e.problem.status === 403) {
+        setCanRequest(false);
+        setShowCancelModal(false);
+      }
       setCancelError(e.message || '취소 실패');
     } finally {
       setIsCancelling(false);
@@ -657,6 +767,11 @@ export const RunDetail: React.FC<RunDetailProps> = ({
           )}
         </div>
       </div>
+
+      {runResultError && <p role="alert" data-testid="run-result-error">{runResultError}</p>}
+      {runResult?.longRun && (
+        <LongRunStatusPanel result={runResult} reconnectNotice={reconnectNotice} cancellationRequested={cancelRequested} />
+      )}
 
       {/* Cancellation Modal (S04-FE / AC-04) */}
       {showCancelModal && (

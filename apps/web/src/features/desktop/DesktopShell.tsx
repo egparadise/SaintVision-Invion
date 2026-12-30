@@ -55,6 +55,7 @@ export function getNotificationLevelConfig(level?: string | null): NotificationL
 }
 import { NodeItem, RunItem, ApprovalItem, WorkspaceItem, ClusterTrustSummary } from '@/contracts/types';
 import { DesktopWindowComponent } from './DesktopWindow';
+import { countConnectedNodes, HEARTBEAT_FRESH_SECONDS } from '@/shared/api/nodeObservation';
 import { ResourceExplorer } from './ResourceExplorer';
 import { InvFileExplorer } from './InvFileExplorer';
 import { ModelStudioView } from './ModelStudioView';
@@ -528,6 +529,8 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
   };
 
   const activeWindow = windows.find((w) => w.id === activeWindowId && w.isOpen && !w.isMinimized);
+  // The clock re-renders this every second, so an unanswered read stops being shown as current.
+  const connection = countConnectedNodes(nodes, { failed: nodesState === 'error', at: lastNodesFetchedAt });
   const focusedShortcutZIndex = Math.min(9990, Math.max(...windows.map((w) => w.zIndex), 10) + 10);
 
   return (
@@ -610,19 +613,19 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
         {/* Right: Fabric Status / View Toggle / Notifications / Clock */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
           <span
+            data-testid="desktop-node-connection"
+            title={`최근 ${HEARTBEAT_FRESH_SECONDS}초 안에 인증된 상태 보고를 보낸 기기 수 / 이 프로젝트의 기기 수`}
             style={{
               fontSize: '0.6875rem',
               fontWeight: 600,
-              color: 'var(--color-status-online)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '4px',
+              color: connection?.connected ? 'var(--color-status-online)' : 'var(--color-text-secondary)',
+              whiteSpace: 'nowrap',
             }}
           >
-            ● 5 Nodes (4 Schedulable)
+            {connection
+              ? `기기 ${connection.total}대 중 ${connection.connected}대 연결됨`
+              : !lastNodesFetchedAt && nodesState !== 'error' ? '기기 연결 확인 중' : '기기 연결을 확인할 수 없음'}
           </span>
-
-          <span style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)' }}>RTT: 8ms</span>
 
           {/* Switch to Classic Portal Button */}
           <button
@@ -1042,7 +1045,9 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
                 <div style={{ padding: 16, height: '100%', overflow: 'auto' }}>
                   <AdminSecurityConsole
                     nodes={nodes}
+                    nodesCurrent={connection !== null}
                     onRefreshNodes={onRefreshNodes}
+                    currentUser={{ id: currentReviewerId, name: currentReviewerId, role: '', tenantId }}
                   />
                 </div>
               )}
