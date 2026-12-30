@@ -9164,6 +9164,27 @@
         "sha256"
       ]
     },
+    "ResumeDirectoryChange": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "change": {
+          "type": "string",
+          "enum": [
+            "added",
+            "removed"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "change"
+      ]
+    },
     "ResumeApprovalChanges": {
       "type": "object",
       "additionalProperties": false,
@@ -9206,6 +9227,12 @@
             "source_unavailable",
             "source_mismatch"
           ]
+        },
+        "directories": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResumeDirectoryChange"
+          }
         }
       },
       "required": [
@@ -9226,7 +9253,8 @@
       "then": {
         "required": [
           "files",
-          "source"
+          "source",
+          "directories"
         ],
         "not": {
           "required": [
@@ -9248,6 +9276,11 @@
             {
               "required": [
                 "source"
+              ]
+            },
+            {
+              "required": [
+                "directories"
               ]
             }
           ]
