@@ -143,9 +143,12 @@ def test_editor_revision_cas_and_frozen_step_use_same_bytes(workspace_http, tmp_
     assert a.http.get(review.replace(a.e.project, new_id("prj")), headers=a.headers("alice")).status_code == 404
     foreign = tmp_path / "foreign"
     foreign.mkdir()
-    other = jwt_fixture(foreign, str(uuid4()))
+    # Use the second installed tenant, including its containment control.
+    other = jwt_fixture(foreign, a.e.other)
     with TestClient(create_app(a.e.db, other.auth, workspace=a.service)) as client:
         headers = {"Authorization": "Bearer " + other.token("alice")}
+        session = client.get("/v1/session", headers=headers)
+        assert session.status_code == 200 and session.json()["tenantId"] == a.e.other
         hidden = client.get(review, headers=headers)
         assert hidden.status_code == 404 and "src/main.py" not in hidden.text
     for options, reason in [({"side_effect": OSError()}, "source_unavailable"),
