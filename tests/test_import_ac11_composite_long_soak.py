@@ -3,11 +3,15 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import tempfile
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
+from tools import external_monotonic_observer as observer
 from tools.aggregate_ac11_evidence import REQUIRED_TARGET_BY_AXIS, Verdict, evaluate_axis
 from tools.import_ac11_composite_long_soak import (
     CASE_IDENTITIES,
@@ -20,7 +24,7 @@ from tools.import_ac11_composite_long_soak import (
     REGISTRY_PATH,
     STORAGE_PHYSICAL_SHA256,
     _canonical_sha,
-    import_report,
+    import_report as _import_report,
     readiness,
 )
 
@@ -36,6 +40,85 @@ PATCH_PATH = (
     ROOT
     / "docs/vault/30_Development/Evidence/s11-ac11-composite-long-soak-target-patch-v1.json"
 )
+
+
+@lru_cache(maxsize=1)
+def _observer_evidence():
+    temporary = tempfile.TemporaryDirectory(prefix="ac11-importer-observer-")
+    path = Path(temporary.name) / "external.samples.jsonl"
+
+    class FakeClock:
+        def __init__(self):
+            self.now = 5 * observer._NS
+            self.base_wall = datetime(2026, 9, 1, tzinfo=timezone.utc).timestamp() - 5
+
+        def monotonic_ns(self):
+            return self.now
+
+        def wall(self):
+            return self.base_wall + self.now / observer._NS
+
+        def sleep(self, seconds):
+            self.now += round(seconds * observer._NS)
+
+    targets = tuple(
+        observer.Target(f"PC{index}", f"192.0.2.{index}", 18447, index != 5, index == 5)
+        for index in range(1, 6)
+    )
+    plan = observer.Plan(
+        "inventory-five-node-r1",
+        "OBS1",
+        targets,
+        service=observer.ServiceEndpoint("SVC", "portal.example", 443),
+    )
+    fake = FakeClock()
+
+    class FreshReader:
+        """Synthetic authenticated heartbeats, two seconds old on the source's own clock."""
+
+        kind = "synthetic-fresh"
+
+        def read(self, aliases):
+            now = fake.wall()
+            return {
+                alias: observer.HeartbeatReading(
+                    observer._utc(now - 2.0), observer._utc(now), True
+                )
+                for alias in aliases
+            }
+
+    log = Path(temporary.name) / "external.progress.jsonl"
+    # fsync is stubbed only while the simulated 24 h window is written, as in the observer tests.
+    with log.open("x", encoding="utf-8", newline="\n") as handle, mock.patch.object(
+        observer.os, "fsync", lambda fd: None
+    ):
+        observer.Observer(
+            plan,
+            observer.Clock(fake.monotonic_ns, fake.wall, fake.sleep),
+            lambda host, port, timeout: (True, None),
+            FreshReader(),
+            lambda endpoint, timeout: {
+                "dns": {"ok": True, "error": None, "addressCount": 1},
+                "tls": {"ok": True, "error": None},
+            },
+        ).run(
+            path,
+            progress=lambda record: handle.write(
+                json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
+            ),
+        )
+    return path, observer.summarize(path), temporary, log
+
+
+def import_report(report, storage, hosted, git):
+    return _import_report(
+        report,
+        storage,
+        hosted,
+        git,
+        observer_samples=_observer_evidence()[0],
+        observer_progress_log=_observer_evidence()[3],
+    )
 
 
 class FakeGit:
@@ -80,6 +163,8 @@ def _fixture() -> tuple[dict, dict, dict]:
     registry = json.loads((ROOT / REGISTRY_PATH).read_text(encoding="utf-8"))
     target = next(row for row in registry["targets"] if row["axis"] == "long-soak")
     metrics = {name: rule["value"] for name, rule in target["criteria"].items()}
+    observer_summary = _observer_evidence()[1]
+    metrics["externalObserverCoveragePpm"] = observer_summary["coveragePpm"]
     report = {
         "schemaVersion": "1.0.0",
         "runPurpose": "s11-ac11-composite-long-soak",
@@ -103,12 +188,7 @@ def _fixture() -> tuple[dict, dict, dict]:
         ],
         "metrics": metrics,
         "cleanup": {"residueCount": 0},
-        "externalObserverReceipt": {
-            "kind": "external-monotonic-v1",
-            "inventoryRevision": "inventory-five-node-r1",
-            "coveragePpm": metrics["externalObserverCoveragePpm"],
-            "redacted": True,
-        },
+        "externalObserverReceipt": copy.deepcopy(observer_summary["receipt"]),
         "storageReferenceSha256": "",
         "hostedReferenceSha256": "",
     }
@@ -144,13 +224,110 @@ def _fixture() -> tuple[dict, dict, dict]:
     return report, storage, hosted
 
 
-def test_valid_physical_report_is_accepted_by_the_ac11_aggregator() -> None:
+IN_WINDOW_FAULTS = "planned physical fault cases share the 24-hour external observer window"
+
+
+def _failing_fixture() -> tuple[dict, dict, dict]:
+    """The same report with one registered criterion missed, so it imports as MEASURED_FAIL."""
     report, storage, hosted = _fixture()
+    report["metrics"]["memoryGrowthBytes"] += 268_435_457
+    return report, storage, hosted
+
+
+def test_a_pass_whose_fault_cases_share_the_observer_window_is_refused() -> None:
+    """Prereg §1 keeps planned faults out of the 24-hour observer window; this report has its 14
+    executed physical cases in exactly that window, so it cannot be a pass (owner decision on a
+    separate case window pending)."""
+    report, storage, hosted = _fixture()
+    with pytest.raises(EvidenceImportError, match=IN_WINDOW_FAULTS):
+        import_report(report, storage, hosted, FakeGit())
+
+
+def test_a_failing_physical_report_is_accepted_by_the_ac11_aggregator() -> None:
+    report, storage, hosted = _failing_fixture()
     git = FakeGit()
     envelope = import_report(report, storage, hosted, git)
-    assert envelope["verdict"] == "MEASURED_PASS"
+    assert envelope["verdict"] == "MEASURED_FAIL"
     result = evaluate_axis(envelope, git, {}, datetime(2026, 9, 3, tzinfo=timezone.utc))
-    assert result.verdict is Verdict.MEASURED_PASS
+    assert result.verdict is Verdict.MEASURED_FAIL
+
+
+def test_physical_import_requires_original_observer_samples() -> None:
+    report, storage, hosted = _fixture()
+    with pytest.raises(EvidenceImportError, match="samples are required"):
+        _import_report(report, storage, hosted, FakeGit())
+
+
+def test_physical_import_requires_the_ten_minute_progress_log() -> None:
+    report, storage, hosted = _fixture()
+    with pytest.raises(EvidenceImportError, match="progress log is required"):
+        _import_report(
+            report, storage, hosted, FakeGit(), observer_samples=_observer_evidence()[0]
+        )
+
+
+def test_accepted_envelope_reports_record_integrity_and_service_health_separately() -> None:
+    report, storage, hosted = _failing_fixture()
+    envelope = import_report(report, storage, hosted, FakeGit())
+    progress = envelope["externalObserverProgress"]
+    assert progress["recordIntegrity"] == "OK" and progress["serviceHealth"] == "HEALTHY"
+    assert progress["expectedIntervals"] == 144 == progress["verifiedIntervals"]
+    assert progress["healthyIntervals"] == 144
+    assert progress["unhealthyIntervals"] == progress["unverifiedIntervals"] == []
+    assert progress["unprovenOnTimeIntervals"] == [] and progress["windowReasons"] == []
+    # Per device over the window and per device in every interval, failures or not.
+    assert set(progress["deviceTotals"]) == {"PC1", "PC2", "PC3", "PC4", "PC5"}
+    assert all(row["abnormalSamples"] == 0 for row in progress["deviceTotals"].values())
+    assert all(row["sampleCount"] == 8_640 for row in progress["deviceTotals"].values())
+    assert len(progress["intervalAbnormalSamples"]) == 144
+    assert progress["intervalAbnormalSamples"][0]["devices"] == dict.fromkeys(
+        ("PC1", "PC2", "PC3", "PC4", "PC5"), 0
+    )
+    assert [row["interval"] for row in progress["recordSha256"]] == list(range(1, 145))
+    assert progress["progressPolicy"]["failureRunSeconds"] == 60
+    assert progress["progressPolicy"]["intervalAbnormalSampleLimit"] == 3
+    assert progress["progressPolicy"]["windowAbnormalSamplePpmLimit"] == 10_000
+    assert progress["progressPolicy"]["onTimeGraceSeconds"] == 60
+    assert progress["progressPolicy"]["heartbeatFreshSeconds"] == 15
+    assert progress["progressPolicy"]["heartbeatDepartureSeconds"] == 60
+
+
+@pytest.mark.parametrize("keep", [0, 3, 143])
+def test_missing_ten_minute_records_cannot_measure_pass(tmp_path, keep) -> None:
+    report, storage, hosted = _fixture()
+    lines = _observer_evidence()[3].read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 144
+    partial = tmp_path / "partial.progress.jsonl"
+    partial.write_text("".join(line + "\n" for line in lines[:keep]), encoding="utf-8")
+    with pytest.raises(EvidenceImportError, match="recordIntegrity=INCOMPLETE"):
+        _import_report(
+            report,
+            storage,
+            hosted,
+            FakeGit(),
+            observer_samples=_observer_evidence()[0],
+            observer_progress_log=partial,
+        )
+
+
+def test_a_tampered_ten_minute_record_refuses_the_import(tmp_path) -> None:
+    report, storage, hosted = _fixture()
+    records = [
+        json.loads(line)
+        for line in _observer_evidence()[3].read_text(encoding="utf-8").splitlines()
+    ]
+    records[70]["interval"]["devices"]["PC3"]["maxAgeMillis"] = 1
+    forged = tmp_path / "forged.progress.jsonl"
+    forged.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    with pytest.raises(EvidenceImportError, match="progress log is invalid"):
+        _import_report(
+            report,
+            storage,
+            hosted,
+            FakeGit(),
+            observer_samples=_observer_evidence()[0],
+            observer_progress_log=forged,
+        )
 
 
 def test_registry_blob_and_required_axis_are_repin_bound() -> None:
@@ -221,6 +398,20 @@ def test_absent_registry_target_is_not_registered() -> None:
         (lambda r, s, h: h.update(sourceHeadSha="f" * 40), "same-source reference"),
         (lambda r, s, h: r["metrics"].update(requiredCaseCount=13), "derived metrics"),
         (lambda r, s, h: r["externalObserverReceipt"].update(coveragePpm=1), "observer receipt"),
+        (lambda r, s, h: r.update(startedAt="2026-09-01T00:00:01Z", finishedAt="2026-09-02T00:00:01Z"), "report window"),
+        (lambda r, s, h: r["externalObserverReceipt"].update(samplesSha256="0" * 64), "original samples"),
+        (
+            lambda r, s, h: r["externalObserverReceipt"].update(
+                selfObserved=True,
+                selfObservedTargetAlias="PC5",
+                independentExternalObservation=False,
+            ),
+            "independent, not self-observed",
+        ),
+        (
+            lambda r, s, h: r["externalObserverReceipt"].pop("independentExternalObservation"),
+            "receipt is malformed",
+        ),
     ],
 )
 def test_identity_topology_child_and_receipt_mutations_fail_closed(mutation, message: str) -> None:
