@@ -1,0 +1,33 @@
+$ErrorActionPreference='Stop'
+if($env:GITHUB_ACTIONS -ne 'true'){throw 'Runner only'}
+. "$PSScriptRoot\publication.ps1"
+$d=(New-Item -ItemType Directory (Join-Path $env:TEMP ([guid]::NewGuid()))).FullName
+$exe="$d\svc.exe"
+Add-Type -ReferencedAssemblies System.ServiceProcess -OutputAssembly $exe -OutputType ConsoleApplication -TypeDefinition @'
+using System.ServiceProcess;
+class Demo:ServiceBase{public static void Main(string[] a){Run(new Demo{ServiceName=a[0]});}}
+'@
+$s=@{backend='FixtureBackend';gateway='FixtureGateway';allow='FixtureAllow';isolation='FixtureBlock';generation='demo';lock="$d\lock";journal="$d\journal";owner_alert="$d\alert.ps1";recovery_probe="$d\audit.ps1"}
+foreach($k in 'backend','gateway'){$n=$s[$k];New-Service -Name $n -BinaryPathName ('"'+$exe+'" '+$n) -StartupType Manual|Out-Null;Start-Service $n}
+foreach($k in 'isolation','allow'){$act=if($k -eq 'allow'){'Allow'}else{'Block'};New-NetFirewallRule -Name $s[$k] -DisplayName $s[$k] -Direction Inbound -Action $act -LocalPort 45500 -Protocol TCP|Out-Null}
+'param($generation,$reason);Add-Content "$PSScriptRoot\alerts" $reason;exit 0'|Set-Content $s.owner_alert
+'param($generation,$nonce);@{generation=$generation;nonce=$nonce;allThreeAccountLedgersUnchanged=!(Test-Path "$PSScriptRoot\dirty");completeSincePublication=$true;freezeConfigurationVerified=$true;ownerApproved=$true}|ConvertTo-Json -Compress;exit 0'|Set-Content $s.recovery_probe
+$s.owner_alert_hash=(Get-FileHash $s.owner_alert).Hash
+$s.recovery_probe_hash=(Get-FileHash $s.recovery_probe).Hash
+function ssh.exe{if($global:wstate -eq 'unknown'){$global:LASTEXITCODE=255;return};$global:LASTEXITCODE=0;"CUTOVER_WATCH $global:wstate"}
+Write-PublicationEvent $s.journal published demo
+$global:wstate='unknown'
+1..6|ForEach-Object {Test-PublicationGuard $s}
+if(@(Get-Content "$d\alerts").Count -ne 6 -or (Get-Service $s.gateway).Status -ne 'Running'){throw 'Missing repeated warning or login interrupted'}
+$global:wstate='closed';Test-PublicationGuard $s
+$global:wstate='active';Test-PublicationGuard $s
+if((Get-Service $s.gateway).Status -ne 'Stopped'){throw 'Conflict not fenced'}
+. "$PSScriptRoot\publication.ps1"
+$global:wstate='closed';Test-PublicationGuard $s
+if((Get-Service $s.gateway).Status -ne 'Stopped'){throw 'Lost durable fence'}
+New-Item "$d\dirty"|Out-Null
+try{Resume-Publication $s;throw 'Bad reopen'}catch{if($_.Exception.Message -eq 'Bad reopen'){throw}}
+Remove-Item -LiteralPath "$d\dirty"
+Resume-Publication $s
+if((Get-Service $s.gateway).Status -ne 'Running' -or (Get-Content $s.journal -Tail 1|ConvertFrom-Json).state -ne 'published'){throw 'Failed reopen'}
+'TRANSIENT_LONG_LOSS_RESTART_FENCE_AND_AUDITED_REOPEN_PASS'
