@@ -35,3 +35,12 @@ docs/task-registry.json의 OUT-06, AC-06, S06-BE와 24주 구현 로드맵 115~1
 재개한 작업도 새 시도에서 저장점을 다시 공개해야 한다. 서버가 새 시도의 첫 저장점을 검증하기 전에 갱신이 끊기면 이전 시도의 저장점으로 돌아가지 않고 실패로 끝난다.
 
 저장점 조회 오류는 worker에 checkpoint_poll_deferred와 오류 분류만 남긴다. 다음 관측에서 마지막 확정 번호 다음부터 다시 읽는다. 갱신 만료로 정지한 뒤 저장소에 일시적인 장애가 있으면 2초 간격으로 최대 세 번 확인한다. 세 번째에도 확인할 수 없거나 내용이 다르면 실행은 failed로 끝나고 재개할 수 없다.
+
+## 재개 승인 전 입력 비교
+
+승인자는 현재 안건의 review를 읽고 `GET /v1/projects/{project}/approvals/{approval_id}/changes`를 호출한다. approvalId와 actionDigest, workspaceResume의 resumeId, inputSha256, inputSizeBytes가 양쪽에서 모두 같은지 확인한다. 서버는 저장점 복원 기록과 승인된 입력 원문을 사용한다. 비교 전후에 안건과 승인 권한을 확인하며 다른 조직이나 프로젝트 또는 권한 밖의 안건에는 404를 돌려준다. 응답은 저장하지 않는다.
+
+- comparable이 참이면 source에 원본 시도, 단계, 해시를 표시한다. files는 추가·수정·삭제와 양쪽의 해시, 크기, 실행 권한을 제공한다. directories는 빈 폴더를 포함한 추가·삭제 목록이다. 두 목록이 모두 비었을 때만 변경이 없다.
+- 파일당 8192바이트 이하의 UTF-8 텍스트만 제공한다. 바이너리나 한도를 넘긴 파일은 본문을 생략하고 truncated로 표시한다. 파일별 textDiff는 최대 16384바이트다. 미리보기 전체는 인코딩 전 본문과 차이 합계 65536바이트까지 제공한다. 생략해도 경로와 메타데이터는 남긴다.
+- 원본을 읽지 못하면 source_unavailable, 확인한 원본이 복원 기록과 다르면 source_mismatch로 알린다. 두 경우 모두 comparable이 거짓이고 files와 directories를 생략한다. 승인 입력 검증에 실패하면 비교 응답을 만들지 않는다.
+- 실패한 실행에서 resumeUnavailable은 이번 시도의 정지와 반납을 확인한 뒤 저장점 기록이 없을 때 no_checkpoint, 저장점을 확인했지만 사용할 수 없을 때 checkpoint_unusable이다. 근거가 부족하면 unknown이다. 값이 없는 이전 응답도 미확인으로 다룬다.

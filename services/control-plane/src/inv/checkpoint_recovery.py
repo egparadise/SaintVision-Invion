@@ -11,7 +11,7 @@ from .snapshots import checkpoint_content, checkpoint_digest
 from .workspace_resume import MAX_WORKSPACE_ATTEMPTS, independent_run
 
 
-def candidate(conn, run, command, epoch):
+def candidate(conn, run, command, epoch, *, diagnosis=None):
     """Run is locked. The stop and exact allocation release were one transaction."""
     if run["state"] != "running" or not 1 <= run["attempt"] < MAX_WORKSPACE_ATTEMPTS:
         return None
@@ -62,6 +62,11 @@ def candidate(conn, run, command, epoch):
         return None
     sequence, pin = latest(conn, run, command)
     if not pin:
+        if diagnosis is not None and not conn.execute(
+            "SELECT 1 FROM inv.checkpoints WHERE run_id=%s AND attempt=%s LIMIT 1",
+            (run["run_id"], run["attempt"]),
+        ).fetchone():
+            diagnosis["reason"] = "no_checkpoint"
         return None
     obj = conn.execute(
         """SELECT * FROM inv.storage_objects WHERE project_id=%s AND object_id=%s AND state='ready'""",
@@ -72,6 +77,8 @@ def candidate(conn, run, command, epoch):
         or checkpoint_content(obj) != pin["checkpoint"]
         or checkpoint_digest(pin["checkpoint"]) != pin["content_hash"]
     ):
+        if diagnosis is not None:
+            diagnosis["reason"] = "checkpoint_unusable"
         return None
     return sequence, pin, obj, launch["workspaceId"]
 
@@ -115,8 +122,8 @@ def settle(db, provider, tenant, run, command, token, plan):
             )
             return "retry"
         conn.execute(
-            "UPDATE inv.output_ingestions SET token=NULL,finished=true WHERE command_id=%s",
-            (command,),
+            "UPDATE inv.output_ingestions SET token=NULL,finished=true,last_error=%s WHERE command_id=%s",
+            ("checkpoint_unusable" if not verified else None, command),
         )
         if current["version"] != run["version"] or current["state"] != "running":
             return "superseded"
@@ -152,6 +159,17 @@ def describe(conn, run, result):
             ).fetchone()
             if binding:
                 result["bindingId"] = str(binding["binding_id"])
+    if run["state"] == "failed":
+        job = conn.execute(
+            """SELECT j.last_error FROM inv.execution_attempts a
+               JOIN inv.output_ingestions j USING(tenant_id,command_id)
+               WHERE a.run_id=%s AND a.attempt=%s AND j.finished""",
+            (run["run_id"], run["attempt"]),
+        ).fetchone()
+        result["resumeUnavailable"] = (
+            job["last_error"] if job and job["last_error"] in {"no_checkpoint", "checkpoint_unusable"}
+            else "unknown"
+        )
     if run["state"] != "recovering":
         return
     row = conn.execute(

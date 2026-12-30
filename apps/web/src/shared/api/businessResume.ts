@@ -1,29 +1,37 @@
 import { ApiError, apiClient } from './client';
+import { sessionOwner } from './sessionOwner';
 import { BindingNotReleasableError } from './workspaceProblem';
 import type { BusinessBindingView, BusinessEditLockView } from '../../../../../packages/contracts-ts/src';
 import type { WorkspaceResumeOperation } from './workspaceResume';
 
 const bindingUrl = (bindingId: string) => `/v1/bindings/${encodeURIComponent(bindingId)}`;
-const slot = (o: Pick<WorkspaceResumeOperation, 'projectId' | 'runId' | 'runVersion' | 'sourceAttempt'>) =>
-  `business-resume:${JSON.stringify([o.projectId, o.runId, o.runVersion, o.sourceAttempt])}`;
+type Resume = Pick<WorkspaceResumeOperation, 'projectId' | 'runId' | 'runVersion' | 'sourceAttempt'>;
+/** One slot for each account: another person in this tab neither reads nor removes it. */
+const slot = (owner: string, o: Resume) =>
+  `business-resume:${JSON.stringify([owner, o.projectId, o.runId, o.runVersion, o.sourceAttempt])}`;
 
 /**
  * The numbers of an unfinished request. After a lost answer or a reload the same request is sent
  * again with them; new numbers would ask the server for a second lock and a second resume.
+ * They stay until the same account logs in again.
  */
-export function rememberedOperation(input: Parameters<typeof slot>[0]): WorkspaceResumeOperation | null {
+export function rememberedOperation(input: Resume): WorkspaceResumeOperation | null {
+  const owner = sessionOwner();
+  if (!owner) return null;
   try {
-    const saved = JSON.parse(sessionStorage.getItem(slot(input)) ?? 'null') as WorkspaceResumeOperation | null;
-    return saved && slot(saved) === slot(input) && saved.businessRun ? saved : null;
+    const saved = JSON.parse(sessionStorage.getItem(slot(owner, input)) ?? 'null') as WorkspaceResumeOperation | null;
+    return saved && saved.owner === owner && slot(owner, saved) === slot(owner, input) && saved.businessRun ? saved : null;
   } catch { return null; }
 }
 
 function rememberOperation(operation: WorkspaceResumeOperation) {
-  try { sessionStorage.setItem(slot(operation), JSON.stringify(operation)); } catch { /* Kept in memory by the caller. */ }
+  if (!operation.owner) return;
+  try { sessionStorage.setItem(slot(operation.owner, operation), JSON.stringify(operation)); } catch { /* Kept in memory by the caller. */ }
 }
 
-function forgetOperation(operation: WorkspaceResumeOperation) {
-  try { sessionStorage.removeItem(slot(operation)); } catch { /* Nothing was kept. */ }
+function forgetOperation(operation: Resume, owner: string | null | undefined) {
+  if (!owner) return;
+  try { sessionStorage.removeItem(slot(owner, operation)); } catch { /* Nothing was kept. */ }
 }
 
 export async function fetchBinding(projectId: string, runId: string, bindingId: string): Promise<BusinessBindingView> {
@@ -52,7 +60,7 @@ export async function enqueueBinding(projectId: string, runId: string, bindingId
   });
 }
 
-const refused = (error: unknown) =>
+export const refused = (error: unknown) =>
   error instanceof ApiError && error.problem.status >= 400 && error.problem.status < 500;
 
 /** The binding was refused and its lock could not be released, so the same request must be repeated. */
@@ -72,45 +80,50 @@ export async function submitBusinessResume(
   } catch (error) {
     if (error instanceof EditLockKeptError) throw error.refusal;
     if (refused(error)) {
-      forgetOperation(operation);
+      forgetOperation(operation, operation.owner);
       operation.abandoned = true;
     }
     throw error;
   }
 }
 
+/** Let editing continue after a preparation that stopped between its lock and its binding. */
+export async function releaseUnboundLock(lockId: string, unfinished: Resume): Promise<void> {
+  await apiClient(`/v1/edit-locks/${encodeURIComponent(lockId)}`, {
+    method: 'DELETE', idempotencyKey: `business-unlock:${lockId}`,
+  });
+  forgetOperation(unfinished, sessionOwner()); // It named this lock; the next preparation takes a new one.
+}
+
 /** Stop editing the checkout, then freeze exactly those files for a new two-person approval. */
 async function bindBusinessResume(operation: WorkspaceResumeOperation): Promise<BusinessBindingView> {
   const { projectId, runId, resumeId, checkoutId } = operation;
-  const lock = await apiClient<BusinessEditLockView>(
+  // The holder may have lost the first request with its browser session; the lock itself is still theirs.
+  const lockId = operation.heldLockId ?? (await apiClient<BusinessEditLockView>(
     `/v1/workspaces/${encodeURIComponent(operation.workload.workspaceId)}/edit-lock`, {
       method: 'POST', expectedStatus: 201, idempotencyKey: `business-lock:${resumeId}`,
       body: JSON.stringify({ projectId, runId, checkoutId, expectedVersion: operation.runVersion }),
-    });
+    })).lockId;
   try {
     const binding = await apiClient<BusinessBindingView>(`/v1/runs/${encodeURIComponent(runId)}/bindings`, {
       method: 'POST', expectedStatus: 201, idempotencyKey: `business-bind:${resumeId}`,
       body: JSON.stringify({
-        projectId, lockId: lock.lockId,
+        projectId, lockId,
         prepare: {
           checkoutId, resumeId, stepId: operation.nextStepId, workload: operation.workload,
           expectedVersion: operation.runVersion,
         },
       }),
     });
-    if (binding.resumeId !== resumeId || binding.runId !== runId || binding.lockId !== lock.lockId) {
+    if (binding.resumeId !== resumeId || binding.runId !== runId || binding.lockId !== lockId) {
       throw new Error('업무 연결 응답이 요청과 다릅니다. 재개 상태를 다시 확인하세요.');
     }
-    forgetOperation(operation);
+    forgetOperation(operation, operation.owner);
     return binding;
   } catch (error) {
     // Only a definite refusal proves there is no binding. After a lost answer the lock must stay.
     if (refused(error)) {
-      try {
-        await apiClient(`/v1/edit-locks/${encodeURIComponent(lock.lockId)}`, {
-          method: 'DELETE', idempotencyKey: `business-unlock:${lock.lockId}`,
-        });
-      } catch { throw new EditLockKeptError(error); }
+      try { await releaseUnboundLock(lockId, operation); } catch { throw new EditLockKeptError(error); }
     }
     throw error;
   }

@@ -9,7 +9,7 @@ import hashlib
 from uuid import uuid4
 
 from .approvals import ApprovalStore, digest, view as approval_view
-from .business_auth import permission
+from .business_auth import active_account, permission
 from .contracts import validate_contract
 from .control import Control
 from .db import BoundDatabase
@@ -103,6 +103,45 @@ def check_admission(conn, database, principal, project, run_id, data, binding_id
     intent.pop("workspaceResume")
     if workspace["spec"] != intent or workspace["spec_sha256"] != digest(intent):
         raise DomainError("AUTH-0045", "Business workload changed after approval", 403)
+
+
+def release_unbound(conn, tenant_id, run_id, *, released_by, reason):
+    """The Run is locked and has ended. A lock without a binding protects no input any more.
+
+    A binding is only made under the same Run lock, so it either exists here, and its lock is
+    left to the settlement rules, or it can no longer be made: its lock is released.
+    """
+    for row in conn.execute(
+        """UPDATE public.workspace_edit_locks l SET released_at=clock_timestamp()
+           WHERE l.run_id=%s AND l.released_at IS NULL AND NOT EXISTS(
+             SELECT 1 FROM public.execution_bindings b WHERE b.lock_id=l.lock_id)
+           RETURNING l.lock_id""",
+        (run_id,),
+    ).fetchall():
+        released(conn, tenant_id, run_id, row["lock_id"], released_by, reason)
+
+
+def released(conn, tenant_id, run_id, lock_id, released_by, reason):
+    event(
+        conn,
+        tenant_id,
+        run_id,
+        "inv.workspace.editing_resumed",
+        {"lockId": str(lock_id), "releasedBy": released_by, "reason": reason},
+    )
+
+
+def unbound_lock(conn, principal, run_id):
+    """The reader's own lock that no binding uses. Nobody is told about another person's lock."""
+    row = conn.execute(
+        """SELECT l.lock_id,l.checkout_id FROM public.workspace_edit_locks l
+           WHERE l.run_id=%s AND l.held_by_subject_id=%s AND l.released_at IS NULL AND NOT EXISTS(
+             SELECT 1 FROM public.execution_bindings b WHERE b.lock_id=l.lock_id)""",
+        (run_id, principal.subject_id),
+    ).fetchone()
+    return (
+        {"lockId": str(row["lock_id"]), "checkoutId": str(row["checkout_id"])} if row else None
+    )
 
 
 def status(conn, binding, lock, run):
@@ -412,7 +451,19 @@ class BusinessHandoff:
                 conn, principal, lock["project_id"], "business.release", key, {"lockId": lock_id}
             )
             # Same Run -> authority -> edit lock order as prepare/enqueue.
-            run, _, _ = scope(conn, self.db, principal, lock["project_id"], lock["run_id"])
+            denied = run = None
+            try:
+                run, _, _ = scope(conn, self.db, principal, lock["project_id"], lock["run_id"])
+            except DomainError as error:
+                # Losing the project must not leave a workspace closed by a lock nothing uses.
+                # The Run is locked already, so no binding can appear before this commits.
+                if (
+                    error.code != "AUTH-0030"
+                    or lock["held_by_subject_id"] != principal.subject_id
+                    or not active_account(conn, principal.subject_id)
+                ):
+                    raise
+                denied = error
             lock = conn.execute(
                 "SELECT * FROM public.workspace_edit_locks WHERE lock_id=%s FOR UPDATE",
                 (lock["lock_id"],),
@@ -421,13 +472,15 @@ class BusinessHandoff:
                 raise DomainError(
                     "AUTH-0045", "Only the current lock owner may release editing", 403
                 )
+            binding = conn.execute(
+                "SELECT * FROM public.execution_bindings WHERE lock_id=%s", (lock["lock_id"],)
+            ).fetchone()
+            if denied and binding:
+                raise denied
             if prior is not None:
                 validate_contract("BusinessEditLockReleaseView", prior)
                 return prior
             if lock["released_at"] is None:
-                binding = conn.execute(
-                    "SELECT * FROM public.execution_bindings WHERE lock_id=%s", (lock["lock_id"],)
-                ).fetchone()
                 if binding and not status(conn, binding, lock, run)["releaseAllowed"]:
                     raise DomainError(
                         "GRAPH-0003", "Execution must stop and settle before editing resumes"
@@ -436,12 +489,13 @@ class BusinessHandoff:
                     "UPDATE public.workspace_edit_locks SET released_at=clock_timestamp() WHERE lock_id=%s",
                     (lock["lock_id"],),
                 )
-                event(
+                released(
                     conn,
                     principal.tenant_id,
                     lock["run_id"],
-                    "inv.workspace.editing_resumed",
-                    {"lockId": lock_id},
+                    lock["lock_id"],
+                    principal.subject_id,
+                    "holder_after_losing_project" if denied else "holder",
                 )
             row = conn.execute(
                 "SELECT released_at FROM public.workspace_edit_locks WHERE lock_id=%s",

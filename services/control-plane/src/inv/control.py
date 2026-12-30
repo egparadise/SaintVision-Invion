@@ -214,6 +214,15 @@ class Control:
             changed = self.runs._transition(
                 conn, principal.tenant_id, row, "cancelled", expected_version
             )
+            from .business_handoff import release_unbound
+
+            release_unbound(
+                conn,
+                principal.tenant_id,
+                run_id,
+                released_by=principal.subject_id,
+                reason="run_cancelled",
+            )
             reclaim_unclaimed(
                 conn,
                 principal.tenant_id,

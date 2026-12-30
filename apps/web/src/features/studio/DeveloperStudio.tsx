@@ -1082,7 +1082,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       )}
       {selectedProjectId && currentRun?.id && (currentRun.attempt ?? 0)>0 && (
         <ResumeProgress key={selectedProjectId+currentRun.id}
-          projectId={selectedProjectId} runId={currentRun.id} version={currentRun.version} refresh={onRefreshRuns} />
+          projectId={selectedProjectId} runId={currentRun.id} version={currentRun.version} preparing={isExecuting} refresh={onRefreshRuns} />
       )}
       {studioActionNotice && (
         <div
@@ -2880,6 +2880,11 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
             <p style={{ fontSize: '0.875rem', color: 'var(--color-text-secondary)', marginBottom: '16px' }}>
               Run <code>{activeRunId}</code>의 취소를 요청합니다. 실제 장비 정지와 Lease 회수는 실행 결과에서 확인합니다.
             </p>
+            {currentRun?.state === 'recovering' && (
+              <p role="alert" data-testid="cancel-ends-resume">
+                취소하면 이 실행은 다시 재개할 수 없습니다. 저장점부터 이어서 실행하려면 취소하지 말고 재개를 준비하세요.
+              </p>
+            )}
             <p style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginBottom: '20px' }}>
               서버는 취소 사유를 받지 않으며 현재 Run version과 멱등 키로 요청을 고정합니다.
             </p>

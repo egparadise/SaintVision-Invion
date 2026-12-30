@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import type { RemoteGitView } from '../../../../../packages/contracts-ts/src';
 import { applyWorkspaceGit, fetchWorkspaceGit, reconcileWorkspaceGit, voteWorkspaceGit } from '@/shared/api/workspaceGit';
+import { sessionOwner } from '@/shared/api/sessionOwner';
 import { Button } from '@/shared/ui/Button';
 
 export function GitReview({ projectId, proposed }: {projectId: string; proposed?: RemoteGitView}) {
-  const storageKey = 'workspace-git:' + projectId;
+  const owner = sessionOwner();
+  const storageKey = owner && `workspace-git:${JSON.stringify([owner, projectId])}`;
   const [id, setId] = useState('');
   const [view, setView] = useState<RemoteGitView>();
   const [error, setError] = useState('');
@@ -25,7 +27,7 @@ export function GitReview({ projectId, proposed }: {projectId: string; proposed?
       }
       setView(result);
       setId(operationId);
-      try { sessionStorage.setItem(storageKey, operationId); } catch { /* Manual lookup remains available. */ }
+      try { if (storageKey) sessionStorage.setItem(storageKey, operationId); } catch { /* Manual lookup remains available. */ }
     } catch {
       if (sequence.current === request) {
         setView(undefined);
@@ -39,12 +41,12 @@ export function GitReview({ projectId, proposed }: {projectId: string; proposed?
     setView(undefined);
     let restored = proposed?.operationId;
     if (!restored) {
-      try { restored = sessionStorage.getItem(storageKey) ?? ''; } catch { restored = ''; }
+      try { restored = (storageKey && sessionStorage.getItem(storageKey)) || ''; } catch { restored = ''; }
     }
     setId(restored);
     if (restored) void perform(restored);
     return () => { sequence.current++; };
-  }, [projectId, proposed?.operationId]);
+  }, [projectId, storageKey, proposed?.operationId]);
   const approvals = new Set(view?.votes.filter(v => v.decision === 'approve').map(v => v.actorId)).size;
   return <section data-testid="workspace-git-operation" aria-label="원격 Git 작업 상태">
     <form onSubmit={event => {event.preventDefault(); void perform(id.trim());}}>

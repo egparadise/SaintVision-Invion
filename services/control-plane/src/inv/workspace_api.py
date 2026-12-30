@@ -13,6 +13,7 @@ from uuid import uuid4
 from time import sleep
 
 from .approvals import ApprovalStore, digest, view
+from .business_handoff import unbound_lock
 from .contracts import validate_contract
 from .control import Control
 from .db import BoundDatabase
@@ -293,7 +294,8 @@ class WorkspaceAPI:
             ).fetchone()
             return {"runId":run_id, "attempt":attempt, "version":run["version"],
                     "sourceResumeId":ids.get(attempt-1), "preparedResumeId":ids.get(attempt),
-                    "checkoutId":str(checkout["checkout_id"]) if checkout else None}
+                    "checkoutId":str(checkout["checkout_id"]) if checkout else None,
+                    "editLock":unbound_lock(conn, principal, run_id)}
 
     def get(self, principal, project, run_id, resume_id):
         with self.db.transaction(principal.tenant_id) as conn:

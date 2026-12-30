@@ -1,17 +1,21 @@
 import { useEffect, useState } from 'react';
 import { ApprovalDetail, type ApprovalDetailProps } from './ApprovalDetail';
-import { fetchApprovalReview, isBuildReviewSummary, reviewIdentity, reviewedAction, type ApprovalReview } from '@/shared/api/approvalReview';
+import { ResumeChanges } from './ResumeChanges';
+import type { ResumeApprovalChanges } from '../../../../../packages/contracts-ts/src';
+import { fetchApprovalReview, fetchResumeChanges, isBuildReviewSummary, reviewIdentity, reviewedAction, type ApprovalReview } from '@/shared/api/approvalReview';
 
 export function ApprovalReviewPanel(props: ApprovalDetailProps) {
   const identity = reviewIdentity(props.approval);
-  const [loaded, setLoaded] = useState<{ identity: string; review: ApprovalReview } | null>(null);
+  const [loaded, setLoaded] = useState<{ identity: string; review: ApprovalReview; changes: ResumeApprovalChanges | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   useEffect(() => {
     let active = true;
     setLoaded(null); setError(null);
-    fetchApprovalReview(props.approval).then(review => {
-      if (active) setLoaded({ identity, review });
+    fetchApprovalReview(props.approval).then(async review => {
+      // A resume may run corrected files: nobody approves before seeing what the server compared.
+      const changes = await fetchResumeChanges(review);
+      if (active) setLoaded({ identity, review, changes });
     }).catch(() => { if (active) setError('검토 내용을 확인하지 못했습니다. 승인이 보류됩니다.'); });
     return () => { active = false; };
   }, [identity, props.currentUserId, reload]);
@@ -42,8 +46,9 @@ export function ApprovalReviewPanel(props: ApprovalDetailProps) {
         <dt>Secret use</dt><dd>{review.workload.usesSecrets ? `yes (${review.workload.secretCount})` : 'no (0)'}</dd>
       </dl> :
         <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(review.workload.command, null, 2)}</pre>}
+      {loaded?.changes && <ResumeChanges changes={loaded.changes} />}
       <p>정책 다이제스트: <code>{review.policyDigest}</code></p>
     </div>}
-    <ApprovalDetail {...props} approval={approval} reviewedAction={review ? reviewedAction(review) : undefined} />
+    <ApprovalDetail {...props} changesShownAbove={Boolean(review && loaded?.changes)} approval={approval} reviewedAction={review ? reviewedAction(review) : undefined} />
   </section>;
 }

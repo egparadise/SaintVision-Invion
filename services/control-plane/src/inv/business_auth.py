@@ -56,6 +56,17 @@ def permission(conn, project, subject, required=None, *, linked=False):
     return result
 
 
+def active_account(conn, subject):
+    """A mapped person who may still sign in, whatever projects they belong to now."""
+    mapping = conn.execute(
+        "SELECT user_id,enabled FROM inv.business_subjects WHERE subject_id=%s FOR SHARE", (subject,)
+    ).fetchone()
+    user = mapping and conn.execute(
+        "SELECT status FROM public.users WHERE user_id=%s FOR SHARE", (mapping["user_id"],)
+    ).fetchone()
+    return bool(user and mapping["enabled"] and user["status"] == "active")
+
+
 def catalogued(conn, tenant_id, node_id, *, lock=True):
     """The one answer to "may this inventory Node serve business work now".
 
