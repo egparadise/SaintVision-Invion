@@ -149,27 +149,27 @@ func (c *controller) listen(l *net.UnixListener) {
 }
 func runRenewable() int {
 	if os.Getpid() != 1 || os.Geteuid() != 65532 {
-		return 125
+		return 152
 	}
 	if _, _, err := syscall.Syscall6(syscall.SYS_PRCTL, 4, 0, 0, 0, 0, 0); err != 0 {
-		return 125
+		return 155
 	}
 	var init supervisorBootstrap
 	if json.Unmarshal([]byte(os.Getenv("INV_SUPERVISOR_V2")), &init) != nil || bytes.Equal(init.StartKey, init.RenewalKey) {
-		return 125
+		return 159
 	}
 	os.Unsetenv("INV_SUPERVISOR_V2")
 	start, digest, err := renewal.VerifyStart(init.Permit, ed25519.PublicKey(init.StartKey))
 	if err != nil || len(start.Launch.Argv) == 0 || start.Launch.TimeoutSeconds > 93600 {
-		return 125
+		return 164
 	}
 	session, err := renewal.New(start, digest, init.RenewalKey)
 	if err != nil {
-		return 125
+		return 168
 	}
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: controlAddress, Net: "unix"})
 	if err != nil {
-		return 125
+		return 172
 	}
 	defer l.Close()
 	boot, err := bootTime()
@@ -177,7 +177,7 @@ func runRenewable() int {
 	limit, errLimit := time.Parse(time.RFC3339Nano, string(start.Claim.NotAfter))
 	issued, errIssued := time.Parse(time.RFC3339Nano, string(start.IssuedAt))
 	if err != nil || errLimit != nil || errIssued != nil || !limit.After(issued) || limit.Sub(issued) > 30*time.Second || issued.After(now.Add(5*time.Second)) || !limit.Add(-5*time.Second).After(now) || session.Decide(init.Renewal, now, boot) != "accepted" {
-		return 125
+		return 180
 	}
 	c := controller{session: session, permit: start}
 	signals := make(chan os.Signal, 1)
@@ -215,7 +215,7 @@ func runRenewable() int {
 	if code == 143 && childCode == nil {
 		c.finish("cancelled", 143, nil)
 	}
-	c.finish("supervisor_error", 125, nil)
+	c.finish("supervisor_error", code, nil)
 	return 125
 }
 func controlClient(mode string) int {
