@@ -33,6 +33,7 @@ def run_matrix_case(adapter, pilot, run, doc, tmp, state_dir, trust, bundle, rec
         baseline=adapter.inventory(state_dir,pilot.load(state_dir))
         for name,key in (("client-ca.pem","ca"),("node-cert.pem",identity+"-leaf"),("peer-policy.json",identity+"-policy")):
             (tmp/("active-"+old_slot)/name).write_bytes(baseline[key].read_bytes())
+    predecessor_bundle = bundle
     original = approval.read_bytes()
     original_signature = signature.read_bytes()
     for _,action,options in steps[:index]:
@@ -133,7 +134,11 @@ def run_matrix_case(adapter, pilot, run, doc, tmp, state_dir, trust, bundle, rec
             signature.write_bytes(original_signature)
             with monkeypatch.context() as patch:
                 patch.setattr(adapter,"read_approval",read_approval)
-                with pytest.raises(ValueError,match="matching"): run("prepare")
+                # Submit the authentic predecessor bundle as well as its original
+                # signed approval. Only ledger consumption should reject it.
+                predecessor_run = old_run if new_batch else run
+                with pytest.raises(ValueError,match="matching"):
+                    predecessor_run("prepare",bundle_override=predecessor_bundle)
             sign(successor)
             if new_batch:
                 run("adopt-batch")
