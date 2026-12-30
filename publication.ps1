@@ -19,7 +19,7 @@ function Enter-PublicationFence($site) {
     if($errors.Count){throw 'Fence incomplete; owner intervention required'}
 }
 function Invoke-Witness($site,[string]$Action){
-    if($Action -notin 'attempt','success','failure','watch'){throw 'Witness operation'}
+    if($Action -notin 'attempt','success','failure','watch','reconcile','abandon'){throw 'Witness operation'}
     # Pinned known_hosts, restricted SSH alias and command mapping held by administrators.
     $response=("$($site.generation) $($site.tool) $($site.cipher)") | & ssh.exe -T -o ConnectTimeout=5 -o ServerAliveInterval=3 -o ServerAliveCountMax=2 -o BatchMode=yes -o StrictHostKeyChecking=yes -F $site.ssh_config $site.alias $Action
     if($Action -eq 'watch'){
@@ -27,14 +27,22 @@ function Invoke-Witness($site,[string]$Action){
         return 'unknown'
     }
     if($LASTEXITCODE -ne 0){throw 'Independent witness unavailable'}
-    $expected=@{attempt='attempting';success='published';failure='publish_failed';watch='published'}[$Action]
+    $expected=@{attempt='attempting';success='published';reconcile='published';abandon='publish_failed';failure='publish_failed';watch='published'}[$Action]
     if(($response -join '').Trim() -cne "CUTOVER_PHASE $expected"){throw 'Witness phase differs'}
+}
+function Assert-PublicationMemory {
+    # Conservative upper bound: full heap plus the observed total (even its heap),
+    # two wrapper allowances and 25% headroom; reserve 1 GiB OS and 256 MiB node.
+    $minimum=1024+256+256*[math]::Ceiling(1.25*(512+839+128)/256)
+    $available=(Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).FreePhysicalMemory/1024
+    if($available -lt $minimum){throw "Publication memory below $minimum MiB"}
 }
 function Invoke-Publication($site){
     $ErrorActionPreference='Stop'
     $lock=[IO.File]::Open($site.lock,'OpenOrCreate','ReadWrite','None')
     try{
         if(Test-Path -LiteralPath $site.journal){throw 'Publication previously attempted'}
+        Assert-PublicationMemory
         try{
             Write-PublicationEvent $site.journal 'attempting' $site.generation
             Invoke-Witness $site 'attempt'
@@ -93,14 +101,65 @@ function Send-GuardAlert($site,[string]$reason){
     & $site.owner_alert $site.generation $reason | Out-Null
     if($LASTEXITCODE -ne 0){throw 'Owner alert delivery failed'}
 }
+function Read-RecoveryEvent($site) {
+    $lines=[IO.File]::ReadAllLines($site.journal)
+    $last=$null
+    for($i=0;$i -lt $lines.Length;$i++){
+        try{$row=$lines[$i]|ConvertFrom-Json -ErrorAction Stop}
+        catch{
+            if(!$last -or $last.state -notin 'fencing','guard-fenced','reopening'){throw 'Publication history incomplete'}
+            $bytes=[Text.Encoding]::UTF8.GetBytes($lines[$i])
+            $digest=[Security.Cryptography.SHA256]::Create()
+            try{$tag='torn-tail-'+[BitConverter]::ToString($digest.ComputeHash($bytes)).Replace('-','')}finally{$digest.Dispose()}
+            if($i+1 -lt $lines.Length){
+                $repair=$lines[$i+1]|ConvertFrom-Json -ErrorAction Stop
+                if($repair.generation -cne $site.generation -or $repair.state -cne $tag){throw 'Unrecognized damaged history'}
+                $i++
+                continue
+            }
+            $raw=[IO.File]::ReadAllBytes($site.journal)
+            if($raw[-1] -ne 10){
+                $stream=[IO.File]::Open($site.journal,'Append','Write','Read')
+                try{$stream.WriteByte(10);$stream.Flush($true)}finally{$stream.Dispose()}
+            }
+            Write-PublicationEvent $site.journal $tag $site.generation
+            return $last
+        }
+        if(!$row -or $row.generation -cne $site.generation){throw 'Publication generation differs'}
+        $last=$row
+    }
+    return $last
+}
+function Assert-RecoveryFence($site){
+    foreach($n in $site.backend,$site.gateway){
+        $s=@(Get-CimInstance Win32_Service -Filter "Name='$n'")
+        if($s.Count -ne 1 -or $s[0].State -ne 'Stopped' -or $s[0].StartMode -ne 'Disabled' -or $s[0].ProcessId -ne 0){throw 'Target service closure unverified'}
+    }
+    $block=Get-NetFirewallRule -PolicyStore ActiveStore -Name $site.isolation -ErrorAction Stop
+    $allow=Get-NetFirewallRule -PolicyStore ActiveStore -Name $site.allow -ErrorAction Stop
+    if($block.Enabled -ne 'True' -or $block.Action -ne 'Block' -or $allow.Enabled -ne 'False'){throw 'Target fence unverified'}
+    if(@(Get-NetTCPConnection -State Listen -ErrorAction Stop|Where-Object {$_.LocalPort -in 443,9443}).Count){throw 'Login listener still active'}
+}
+function Stop-UnopenedPublication($site) {
+    $lock=[IO.File]::Open($site.lock,'OpenOrCreate','ReadWrite','None')
+    try{
+        $lines=@(Get-Content -LiteralPath $site.journal -ErrorAction Stop|ForEach-Object {$_|ConvertFrom-Json -ErrorAction Stop})
+        if($lines.Count -notin 1,2 -or $lines[0].state -cne 'attempting' -or ($lines.Count -eq 2 -and $lines[1].state -cne 'failed') -or
+           @($lines|Where-Object {$_.generation -cne $site.generation}).Count){throw 'Exposure possible; use audited recovery'}
+        Enter-PublicationFence $site
+        Assert-RecoveryFence $site
+        if($lines.Count -eq 1){Write-PublicationEvent $site.journal 'failed' $site.generation}
+        Invoke-Witness $site 'abandon'
+    }finally{$lock.Dispose()}
+}
 function Resume-Publication($site){
     $lock=[IO.File]::Open($site.lock,'OpenOrCreate','ReadWrite','None')
     try{
-        try{$last=Get-Content $site.journal -Tail 1 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop}catch{$last=$null}
+        $last=Read-RecoveryEvent $site
         $latched=$site.minimum_latch -and (Test-Path -LiteralPath $site.minimum_latch) -and ([IO.File]::ReadAllText($site.minimum_latch) -ceq $site.generation)
-        if(!$latched -and ($last.generation -cne $site.generation -or $last.state -notin 'fencing','guard-fenced','reopening','normal-failed','normal-changing')){throw 'No confirmed conflict fence'}
+        if(!$latched -and ($last.generation -cne $site.generation -or $last.state -notin 'fencing','guard-fenced','reopening','normal-failed','normal-changing','attempting','opening','failed')){throw 'No confirmed conflict fence'}
         Enter-PublicationFence $site
-        if((Invoke-Witness $site 'watch') -ne 'closed'){throw 'Source closure unverified'}
+        Assert-RecoveryFence $site
         if($last.state -in 'normal-changing','normal-failed'){
             $backup=$site.active_config+'.freeze.'+$site.generation
             if((Get-FileHash $site.active_config).Hash -ne $site.active_config_hash){
@@ -121,6 +180,9 @@ function Resume-Publication($site){
                 if(Test-Path -LiteralPath $path){[IO.File]::Move($path,($path+'.reviewed.'+[guid]::NewGuid().ToString()))}
             }
         }
+        Assert-PublicationMemory
+        Invoke-Witness $site 'reconcile'
+        if((Invoke-Witness $site 'watch') -ne 'closed'){throw 'Source closure unverified'}
         Write-PublicationEvent $site.journal 'reopening' $site.generation
         try{
             foreach($n in $site.backend,$site.gateway){Set-Service $n -StartupType Manual;Start-Service $n}

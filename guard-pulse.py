@@ -5,7 +5,7 @@ def main(c):
     now=time.time()
     try:
         p=json.loads(subprocess.check_output(c["read_pulse"],timeout=10))
-        age=now-dt.datetime.fromisoformat(p["utc"]).timestamp()
+        age=now-dt.datetime.fromisoformat(__import__("re").sub(r"(\.\d{6})\d+",r"\1",p["utc"]).replace("Z","+00:00")).timestamp()
         if p["generation"]!=c["generation"] or not 0<=age<=c["max_age_seconds"] or p["writer"]!="closed" or p["guardFailed"] is not False:raise ValueError()
         status="healthy"
     except Exception:status="guard-missing-or-unhealthy"

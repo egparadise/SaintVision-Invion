@@ -10,7 +10,24 @@ try {
         if ($s.Count -ne 1 -or $s[0].State -ne 'Stopped' -or $s[0].StartMode -ne 'Disabled' -or $s[0].ProcessId -ne 0) {throw 'service'}
     }
     $processes=@(Get-Process -ErrorAction Stop)
-    foreach($exe in @('java','javaw','caddy')+@($cfg.processes)){
+    $listeners=@(Get-NetTCPConnection -State Listen -ErrorAction Stop)
+    foreach($proc in @($processes|Where-Object ProcessName -eq 'caddy')){
+        $approved=$cfg.crl
+        if(!$approved -or !$approved.exe -or !$approved.config -or !$approved.service -or $approved.service -notmatch '^[A-Za-z0-9_.-]+$'){throw 'Unknown Caddy'}
+        $info=@(Get-CimInstance Win32_Process -Filter "ProcessId=$($proc.Id)")
+        $svc=@(Get-CimInstance Win32_Service -Filter "Name='$($approved.service)'")
+        $ports=@($listeners|Where-Object OwningProcess -eq $proc.Id|Select-Object -ExpandProperty LocalPort -Unique)
+        $cmd='"'+$approved.exe+'" run --config "'+$approved.config+'" --adapter caddyfile'
+        if($info.Count -ne 1 -or $svc.Count -ne 1 -or $svc[0].State -ne 'Running' -or
+           ($svc[0].ProcessId -ne $proc.Id -and $svc[0].ProcessId -ne $info[0].ParentProcessId) -or
+           $info[0].ExecutablePath -ne $approved.exe -or $info[0].CommandLine -cne $cmd -or
+           (Get-FileHash -LiteralPath $approved.exe).Hash -ne $approved.exe_hash -or
+           (Get-FileHash -LiteralPath $approved.config).Hash -ne $approved.config_hash -or
+           $ports.Count -ne 1 -or $ports[0] -ne 80 -or $ports[0] -in $cfg.ports){throw 'CRL process unverified'}
+    }
+    $udp=@(Get-NetUDPEndpoint -ErrorAction Stop)
+    if(@($udp|Where-Object {$_.LocalPort -in $cfg.ports -or $_.OwningProcess -in @($processes|Where-Object ProcessName -eq 'caddy'|Select-Object -ExpandProperty Id)}).Count){throw 'Unexpected UDP listener'}
+    foreach($exe in @('java','javaw')+@($cfg.processes|Where-Object {$_ -ne 'caddy'})){
         if($processes.ProcessName -contains $exe){throw 'runtime'}
     }
     $listeners=@(Get-NetTCPConnection -State Listen)

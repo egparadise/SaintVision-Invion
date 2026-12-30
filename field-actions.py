@@ -9,15 +9,31 @@ def sha(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 def load(p):return json.loads(Path(p).read_text(encoding="utf-8-sig"))
 def signed(c,role):
     spec=c["records"][role];p=Path(spec["file"])
+    operator=c["operator_primary"].upper()
+    require(re.fullmatch("[A-F0-9]{40}|[A-F0-9]{64}",operator) and spec["primary"].upper()!=operator)
     raw=p.read_bytes()
     status=subprocess.check_output(["gpgv","--status-fd","1","--keyring",str(Path(c["keyring"]).resolve()),spec["signature"],"-"],input=raw,stderr=subprocess.DEVNULL,timeout=8).decode("ascii",errors="replace")
     valid=[s.split() for s in status.splitlines() if s.startswith("[GNUPG:] VALIDSIG ")]
     require(len(valid)==1 and valid[0][-1]==spec["primary"] and bool(re.fullmatch("[A-Fa-f0-9]{40,64}",spec["primary"])))
     rec=json.loads(raw);now=time.time()
     require(rec["role"]==role and rec["generation"]==c["generation"] and rec["issued"]<=now<rec["until"] and rec["issued"]>=c["not_before"])
-    for h in rec["evidence"]:
-        require(bool(re.fullmatch("[0-9a-f]{64}",h)) and sha(Path(c["objects"])/h)==h)
-    require(bool(rec["evidence"]))
+    keys={"candidate":("approval","cipher","database"),"new-browser-login":("login","logout"),
+          "normal-release":("step12","loss","config_sha","restored","clock_ok"),"reopen":("decision","incident")}
+    fields=keys.get(role)
+    if role.startswith("audit-"):fields=("incident","start","end","changes","gaps","continuous")
+    if role.startswith("stage-"):fields=("result",)
+    require(fields and isinstance(rec["evidence"],list) and len(rec["evidence"])==1)
+    h=rec["evidence"][0];require(re.fullmatch("[0-9a-f]{64}",h))
+    blob=(Path(c["objects"])/h).read_bytes()
+    require(hashlib.sha256(blob).hexdigest()==h)
+    obj=json.loads(blob)
+    require(obj["schema"]=="field-observation/1" and obj["role"]==role and obj["generation"]==rec["generation"])
+    for name in fields:
+        require(type(obj[name]) is type(rec[name]) and obj[name]==rec[name])
+    if role.startswith("audit-"):
+        require(type(obj["gaps"]) is int and type(obj["changes"]) is int and type(obj["continuous"]) is bool)
+        require(obj["end"]>=obj["start"] and obj["entries"]==[] and obj["missing_intervals"]==[]
+                and obj["changes"]==0 and obj["gaps"]==0 and obj["continuous"] is True)
     return rec
 def fenced(c):
     res=json.loads(subprocess.check_output(c["target_command"],timeout=30,text=True))
@@ -55,12 +71,12 @@ def execute(c,action,args):
         tool=Path(__file__).parent/"field-supplement/api_probe.py"
         proof=json.loads(subprocess.check_output([sys.executable,"-I","-B",str(tool),c["api_config"],"old"],timeout=20))
         require(proof["authenticated"] is True and proof["ready"] is True)
-        return dict(transaction=g,login=True)
+        return dict(transaction=g,login=True,attested=['browser login/logout'],measured=['issuer','authenticated API','readiness'])
     if action in ("notify","owner-alert"):
-        notify(c," ".join(args) or "Inspect the maintenance window now");return dict(delivered=True)
+        notify(c," ".join(args) or "Inspect the maintenance window now");return dict(relayAccepted=True,ownerReceived='unverified')
     if action=="stage":
-        stage=args[0];e=signed(c,"stage-"+stage);require(time.time()-e["issued"]<=90 and e["result"]=="verified")
-        return dict(stage=stage,generation=g,verified=True)
+        stage=args[0];e=signed(c,"stage-"+stage);require(time.time()-e["issued"]<=10 and e["result"]=="verified")
+        return dict(stage=stage,generation=g,verified=True,basis='signed attestation and matching evidence file')
     require(len(args)>=2 and args[0]==g and bool(re.fullmatch("[0-9a-fA-F-]{36}",args[1])))
     ans=dict(generation=g,nonce=args[1])
     if action=="recovery":
@@ -71,14 +87,14 @@ def execute(c,action,args):
             require(e["start"]<=c["publication_utc"] and time.time()-90<=e["end"]<=time.time() and
                     type(e["changes"]) is int and e["changes"]==0 and e["gaps"]==0 and e["continuous"] is True and e["incident"]==auth["incident"])
         require(len(signers)==3)
-        return dict(ans,completeSincePublication=True,allThreeAccountLedgersUnchanged=True,freezeConfigurationVerified=True,ownerApproved=True)
+        return dict(ans,measured=['freeze configuration hash','three audit files and event counts'],attested=['audit coverage','owner decision'],completeSincePublication=True,allThreeAccountLedgersUnchanged=True,freezeConfigurationVerified=True,ownerApproved=True)
     if action=="normal":
         if "-VerifyListening" in args:
             require(http(c,"discovery")["issuer"]==c["issuer"] and sha(c["gateway_config"])==c["normal_sha"])
             return dict(ans,healthy=True)
         e=signed(c,"normal-release");require(e["step12"]=="closed" and e["loss"]=="accepted" and e["config_sha"]==c["normal_sha"] and
             e["restored"]==c["latest_cutover_hash"] and e["clock_ok"] is True)
-        return dict(ans,step12Closed=True,latestRestoreVerified=True,ownerAcceptedLoss=True,normalRouteReviewed=True,clockVerified=True)
+        return dict(ans,measured=['signed record and evidence file match'],attested=['restore','clock','loss acceptance','step closure'],step12Closed=True,latestRestoreVerified=True,ownerAcceptedLoss=True,normalRouteReviewed=True,clockVerified=True)
     raise ValueError()
 if __name__=="__main__":
     try:print(json.dumps(execute(load(sys.argv[1]),sys.argv[2],sys.argv[3:])))

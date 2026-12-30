@@ -8,7 +8,7 @@ try{
     . "$base\minimum-guard.ps1"
     $c=Get-Content "$base\minimum.json" -Raw|ConvertFrom-Json
     $initial=Minimum-Tick $c $false
-    if($initial -ne 'active' -and !(Test-Path -LiteralPath $c.latch)){
+    if($initial -ne 'active' -and !((Test-Path -LiteralPath $c.latch) -and [IO.File]::ReadAllText($c.latch) -ceq $c.generation)){
         try{
             $admission=Get-Content "$base\guard-admission.json" -Raw|ConvertFrom-Json
             if((Get-FileHash "$base\service.ps1").Hash -ne $admission.serviceSHA256){throw 'Wrapper hash'}

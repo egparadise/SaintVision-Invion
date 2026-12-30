@@ -216,7 +216,20 @@ def execute(action,c,path):
         check(host_check(c,CLOSED,target=False)==state["identities"],"source changed after backup")
         check(time_left(c)>0,"abort deadline")
         record("target_granted")
-    elif action in ("attempt","success","failure","watch"):
+    elif action in ("attempt","success","failure","watch","reconcile","abandon"):
+        if action=="abandon":
+            check(phase in ("target_granted","attempting","publish_failed"),"exposure possible")
+            check(sys.stdin.readline().strip().split()==[c["transaction"],state["tool"],state["cipher"]],"abandon identity")
+            check(host_check(c,CLOSED,failed_return=True)==state["identities"],"source or target closure unverified")
+            record("publish_failed")
+            return
+        if action=="reconcile":
+            check(phase in ("target_granted","attempting","publish_failed","published"),"ownership not recoverable")
+            check(sys.stdin.readline().strip().split()==[c["transaction"],state["tool"],state["cipher"]],"recovery identity")
+            check(state["purpose"]=="final-cutover" and state["tool"]==c["accepted_tool"]==tool_digest(),"recovery provenance")
+            check(watch_status(c,state)=="closed" and host_check(c,CLOSED,target=False)==state["identities"],"writers not fenced")
+            record("published",reconciled_from=phase)
+            return
         if action=="watch":
             check(phase in ("published","attempting","publish_failed"),"watch phase")
             check(phase=="published" and sys.stdin.readline().strip().split()==[c["transaction"],state["tool"],state["cipher"]],"watch identity")
@@ -251,7 +264,7 @@ def execute(action,c,path):
         if current[0]=="exited":
             call(["docker","start",c["active"]])
         health=json.loads(call(c["return_probe"],60))
-        check(health=={"transaction":c["transaction"],"login":True} and health["login"] is True,"return login unverified")
+        check(health.get("transaction")==c["transaction"] and health["login"] is True,"return login unverified")
         record("returned")
     else:
         raise ValueError("action")
@@ -265,7 +278,7 @@ def tool_digest():
 
 def main():
     args=argparse.ArgumentParser()
-    args.add_argument("action",choices=("prepare","stream","alarm","grant","return","attempt","success","failure","watch","minimum"))
+    args.add_argument("action",choices=("prepare","stream","alarm","grant","return","attempt","success","failure","watch","reconcile","abandon","minimum"))
     args.add_argument("config",type=Path)
     args.add_argument("extra",nargs="*")
     a=args.parse_args()

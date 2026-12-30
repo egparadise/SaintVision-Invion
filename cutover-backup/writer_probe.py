@@ -48,9 +48,14 @@ def inspect_host(c):
                 any(m.get("Name") in c["volumes"] or any(overlap(m["Source"],r) for r in roots) for m in mounts if m.get("Source")) or
                 any(int(b["HostPort"]) in c["ports"] for binds in (ports or {}).values() for b in binds or []) or listening(pid))
         if consider(match):return "active"
+    namespaces=set()
     for proc in Path("/proc").iterdir():
         if not proc.name.isdigit():continue
         try:
+            namespace=os.readlink(proc/"ns/net")
+            if namespace not in namespaces:
+                if listening(proc.name):return "active"
+                namespaces.add(namespace)
             for fd in [proc/"cwd",*(proc/"fd").iterdir()]:
                 try:target=os.readlink(fd).removesuffix(" (deleted)")
                 except FileNotFoundError:continue

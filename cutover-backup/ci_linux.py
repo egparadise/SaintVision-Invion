@@ -110,10 +110,16 @@ shell("docker","stop",archive["containers"][0]);assert attempt(binding)!=0
 assert_run("return");reset();assert_run("prepare");assert_run("grant")
 binding=" ".join([tx,tool_digest(),readstate()["cipher"]]);assert attempt(binding)==0
 assert_run("return",False);assert_run("success")
+def reconcile(arg):
+    return sp.run([sys.executable,str(here/"cutover.py"),"reconcile",str(cfg)],input=arg,text=True).returncode
+assert reconcile("wrong")!=0
+assert reconcile(binding)==0
+assert readstate()["phase"]=="published"
+print("R12_ACK_LOST_WITNESS_RECONCILED",flush=True)
 def watch():
     return sp.check_output([sys.executable,str(here/"cutover.py"),"watch",str(cfg)],input=binding,text=True).strip()
 assert watch()=="CUTOVER_WATCH closed"
-shell("docker","start",src);assert watch()=="CUTOVER_WATCH active";assert_run("alarm",False);assert (root/"owner-notified").exists();(root/"owner-notified").unlink()
+shell("docker","start",src);assert watch()=="CUTOVER_WATCH active";assert reconcile(binding)!=0;assert_run("alarm",False);assert (root/"owner-notified").exists();(root/"owner-notified").unlink()
 shell("docker","stop",src)
 reset()
 p=sp.Popen(["unshare","--mount","--propagation","private",sys.executable,str(here/"cutover.py"),"prepare",str(cfg)])
