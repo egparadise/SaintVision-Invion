@@ -164,3 +164,25 @@ Allow one initial attempt and at most two fresh attempts in the same maintenance
 Before containment, check outstanding work for the entire tenant. The reconciler may cancel nonterminal runs under kill. Retain claims until a real stop receipt arrives and confirm all work is settled before starting the transition. Obtain the separate two-person approval for each retained registration exclusion, then use the normal containment service to request, approve and execute tenant kill. Kill requires one requester and two additional distinct people. The same three roles are needed for clear. A successful observation may mark a node online while the tenant kill still denies dispatch.
 
 Keep the same consumed kill approval and tenant control version through the maintenance stages. An early clear, including one followed by another kill, invalidates that window. After all five six-day certificates are finalized and the backup has been verified, obtain fresh votes for clear and execute it using the product service. For one preserved row the ordinary sequence has three approval events: one exclusion, one kill and one clear.
+
+### Work at the restart boundary
+
+During the CA transition the CP checks the approved tenant kill, maintenance window,
+and pending work before its writes. For an ordinary rotation, batch preparation
+checks the selected devices for unreleased leases, claims without stop receipts,
+open deliveries and nonterminal runs. This check takes place during preparation.
+An assignment can arrive after it returns if the gate is open.
+
+The fixed worker's restart stops the pinned container, checks its identity and
+exited state, starts the same container, then checks it is running. The standard
+worker invokes Docker restart on its configured container. Neither local restart
+queries the CP for newly admitted work. Stopping the node cancels its HTTP
+execution context. Reconciliation asks Docker to stop the active job with zero
+grace time. Keep dispatch closed and settle outstanding work through restart
+when an uninterrupted job is required.
+
+The default five-device checks cover busy refusal, successful short jobs on both
+sides of an idle restart, and a separate cancelled job during an active restart.
+The 22-second uninterrupted-job acceptance is pending long-job support. Run the
+distinct workflow dispatch with `run_fleet`, `long_cpu_acceptance` and the
+repository command manifest to collect its own result.

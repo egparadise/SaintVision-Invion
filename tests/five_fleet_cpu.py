@@ -14,7 +14,7 @@ sys.path.insert(0,str(ROOT/"tools"))
 from cryptography.hazmat.primitives import serialization
 from inv.node_transport import NodeTLSClient
 from lan_execution import verify_result
-from five_fleet_workload import database, deliver, enqueue, observe, require_completed
+from five_fleet_workload import database, deliver, enqueue, observe, require_terminal
 from five_fleet_regular_cycle import publish_json
 
 
@@ -156,9 +156,13 @@ def verify(request,root):
     state=dict(tenantId=run["tenant"],epoch=run["epoch"],nodeId=node["nodeId"])
     outcome=verify_result(state,envelope,second)
     receipt=outcome["receipt"]
-    expected = "short-restart" if run["scenario"] == "cpu-short-restart" else "renewal-continuity"
-    if (receipt["containerId"],receipt["exitCode"],outcome["stdout"],outcome["stderr"])!=(
-            cid,0,expected+"-complete\n",""):
+    interrupted = run["scenario"] == "cpu-short-restart"
+    if interrupted:
+        if (receipt["containerId"] != cid or receipt["reason"] != "cancelled"
+                or receipt["exitCode"] not in (137,143) or "output" in receipt):
+            raise ValueError("active restart did not produce the expected cancelled physical receipt")
+    elif (receipt["containerId"], receipt["exitCode"], outcome["stdout"], outcome["stderr"]) != (
+            cid, 0, "renewal-continuity-complete\n", ""):
         raise ValueError("CPU result lost, interrupted or changed during ordinary rotation")
     # A restart can close the first TLS connection before its reply arrives.
     # The queue allows only observation once the start reservation was consumed.
@@ -166,7 +170,7 @@ def verify(request,root):
     while True:
         deliver(run, job, receiver)
         try:
-            require_completed(run, job, receipt)
+            require_terminal(run, job, receipt, "failed" if interrupted else "succeeded")
             break
         except ValueError:
             if time.monotonic() >= until:
@@ -187,6 +191,9 @@ def verify(request,root):
     path=Path(extra["proofPath"])
     if path!=root/"cpu"/"restart-proof.jsonl":
         raise ValueError("CPU proof file differs")
+    if interrupted:
+        append_event(path,dict(jobId=job,attempt=1,event="interrupted",reason=receipt["reason"],exitCode=receipt["exitCode"]))
+        return dict(schemaVersion="node-five-fleet-cpu-output:1",status="PASS",jobId=job,outcome="interrupted")
     append_event(path,dict(jobId=job,attempt=1,event="resumed"))
     append_event(path,dict(jobId=job,attempt=1,event="completed",
                            resultSha256=hashlib.sha256(outcome["stdout"].encode()).hexdigest()))

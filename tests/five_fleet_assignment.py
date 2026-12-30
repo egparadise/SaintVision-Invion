@@ -113,7 +113,7 @@ def run(request):
         return {"status":"CLOSED"}
     if action == "assignment-open":
         cohort = request["extra"]["cohort"]
-        if cohort != {"cpu-short-restart":"short-cohort", "cpu-continuity":"short-cohort", "rollout":"six-day-cohort"}[request["scenario"]]:
+        if cohort != {"cpu-idle-restart":"short-cohort", "cpu-short-restart":"short-cohort", "cpu-continuity":"short-cohort", "rollout":"six-day-cohort"}[request["scenario"]]:
             raise ValueError("unknown cohort")
         spec = closed_window(request)
         check_ready(request, cohort)
@@ -136,7 +136,7 @@ def run(request):
         raise ValueError("unknown assignment action")
     slot = request["extra"]["nodeSlot"]
     from five_fleet_cpu import client, docker, fixture_signer, verify_profile
-    from five_fleet_workload import database, deliver, enqueue, observe, require_completed
+    from five_fleet_workload import database, deliver, enqueue, observe, require_terminal
     from lan_execution import verify_result
     node = request["nodes"][slot]
     profile = request["execution"]
@@ -151,7 +151,7 @@ def run(request):
     receipt = result["receipt"]
     if (receipt["exitCode"], result["stdout"], result["stderr"]) != (0,"actual-node-output\n","actual-node-stderr\n"):
         raise ValueError("post-opening probe output differs")
-    require_completed(request, command, receipt)
+    require_terminal(request, command, receipt, "succeeded")
     return {"status":"PASS", "jobId":command, "nodeSlot":slot}
 
 

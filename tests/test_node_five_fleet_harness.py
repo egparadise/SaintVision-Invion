@@ -642,16 +642,21 @@ def test_real_tls_refuses_unexpired_foreign_client_and_detects_swap(tmp_path):
             service.shutdown()
             thread.join(5)
 
-@pytest.mark.parametrize("scenario", ["rollout", "cpu-short-restart", "cpu-continuity"])
+@pytest.mark.parametrize("scenario", ["rollout", "cpu-idle-restart", "cpu-short-restart", "cpu-continuity"])
 def test_independent_public_proof_requires_its_own_completion(scenario):
     from tools import node_five_fleet_public_result as public
 
     proof = dict(status="PASS", mode=scenario, completedStages=list(public.STAGES),
                  attemptedStages=8, postOpenJobs=[], cpuRestart={}, cpuBusyRefusal={})
-    with pytest.raises(ValueError, match="successful jobs|restart and busy-refusal"):
+    with pytest.raises(ValueError, match="successful jobs|restart and busy-refusal|interrupted run|idle restart"):
         public.export(proof, "a"*40)
     if scenario == "rollout":
         proof["postOpenJobs"] = list(harness.SLOTS)
+    elif scenario == "cpu-short-restart":
+        proof.update(cpuRestart=dict(outcome="interrupted",successfulRuns=0,failedRuns=1,reason="cancelled",exitCode=137),
+                     cpuBusyRefusal=dict(renewalRefusalExit=1))
+    elif scenario == "cpu-idle-restart":
+        proof.update(cpuRestart=dict(outcome="idle-restart",completedResults=2),cpuBusyRefusal=dict(renewalRefusalExit=1))
     else:
         proof.update(cpuRestart=dict(outcome="recovered", completedResults=1),
                      cpuBusyRefusal=dict(renewalRefusalExit=1))
