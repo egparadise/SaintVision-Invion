@@ -169,7 +169,14 @@ class Runtime:
             while p.poll() is None:
                 require(not cancel() and CLOCK()<deadline)
                 time.sleep(.05)
-            require(equal_evidence("cold_copy",initial,cold_state(root)))
+            after=cold_state(root)
+            if initial!=after:
+                for label,value in (("before",initial),("after",after)):
+                    state,active,files=value
+                    print("cold_copy",label,"started/finished/status/restarts=",*state,
+                          "writers=",len(active),"source_sha256=",dig(repr(files).encode()),file=sys.stderr,flush=True)
+                raise ValueError("cold source changed")
+
             require(p.returncode==0)
         finally:
             if p.poll() is None:

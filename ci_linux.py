@@ -41,6 +41,11 @@ def main():
     primary=fprs()[0];command(*g,"--quick-add-key",primary,"rsa2048","encrypt","3d")
     fpr=fprs()[-1];data=sp.check_output([*g,"--export",primary])
     sp.run(["gpg","--homedir",str(pub),"--batch","--import"],input=data,check=True)
+    import backup
+    probe_config=dict(public_key_home=str(pub),enc_fpr=fpr,primary_fpr=primary)
+    try:backup.check_public_recipient(probe_config)
+    except ValueError:print("PASS actual untrusted recipient refused before stop",flush=True)
+    else:raise AssertionError("untrusted recipient unexpectedly accepted")
     sp.run(["gpg","--homedir",str(pub),"--import-ownertrust"],input=(primary+":6:\n").encode(),check=True)
     t=dt.datetime.now(dt.timezone.utc)
     trace=r/"diagnostic";trace.mkdir()
@@ -102,6 +107,7 @@ def main():
             wait(lambda:(r/(case+"-rc")).exists() and (r/(case+"-rc")).stat().st_size)
             expected=0 if normal or case=="retry" else (137 if case=="killed" else 1)
             rc=int((r/(case+"-rc")).read_text())
+            print("compare",case,"expected_rc="+str(expected),"actual_rc="+str(rc),flush=True)
             assert rc==expected,(case,expected,rc)
             if case=="retry":assert (r/(case+"-flag")).with_suffix(".failed").exists()
             archives=list(out.rglob("data.tar.gpg"));assert len(archives)==int(expected==0)
@@ -118,7 +124,10 @@ def main():
         finally:
             running.set();worker.join()
             print("fixture",case,"files",sorted(p.name for p in out.rglob("*")),flush=True)
-            if (r/(case+"-log")).exists():print((r/(case+"-log")).read_text()[-700:],flush=True)
+            if (r/(case+"-log")).exists():
+                log=(r/(case+"-log")).read_text()
+                print("\\n".join(line for line in log.splitlines() if line.startswith("cold_copy")),flush=True)
+                print(log[-700:],flush=True)
     # Real kernel namespace and tmpfs, no external interfaces or host mounts altered.
     child="import tempfile,pathlib,restore; p=pathlib.Path(tempfile.mkdtemp()); cm=restore.ram_space(p); d=cm.__enter__(); (d/'synthetic').write_bytes(bytes(1024)); cm.__exit__(None,None,None); assert not d.exists(); p.rmdir(); print('PASS isolated tmpfs unmounted')"
     command("unshare","--net","--mount","--propagation","private","python3","-B","-c",child,cwd=pkg)
