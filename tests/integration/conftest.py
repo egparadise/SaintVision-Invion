@@ -22,6 +22,19 @@ from db_integrity import database_integrity_violations  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Attach the masked synthetic Node diagnostics to a failed phase only."""
+    outcome = yield
+    report = outcome.get_result()
+    import node_diagnostics
+
+    if report.failed and node_diagnostics.ACTIVE:
+        report.sections.append(("synthetic Node diagnostics (masked)", node_diagnostics.report()))
+    if call.when == "teardown":
+        node_diagnostics.ACTIVE.clear()
+
+
 @pytest.fixture(scope="session")
 def postgres():
     admin = os.getenv("INV_TEST_ADMIN_DSN")

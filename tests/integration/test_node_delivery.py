@@ -16,6 +16,7 @@ from inv.node_transport import NodeTLSClient, NodeDelivery
 from pki_support import authority, issue, credentials
 from test_approvals import approval, count
 from test_node_runtime import node_runtime, prepare, active, container
+import node_diagnostics
 
 pytestmark = pytest.mark.postgres
 
@@ -38,33 +39,42 @@ def policy(a, version, pins, *, expiry=None):
 
 
 def start(a):
-    process = subprocess.Popen(
-        [
-            *a.args,
-            "--serve",
-            "--listen",
-            "127.0.0.1:0",
-            "--tls-cert",
-            str(a.server_files["certificate_file"]),
-            "--tls-key",
-            str(a.server_files["key_file"]),
-            "--client-ca",
-            str(a.server_files["ca_file"]),
-            "--peer-policy",
-            str(a.peer_policy),
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
+    # stderr goes to a private file, never an unread pipe; it is shown (masked) only
+    # when the test fails, through node_diagnostics and the integration conftest.
+    a.daemon_starts = getattr(a, "daemon_starts", 0) + 1
+    stderr_path = a.path / f"node-stderr-{a.daemon_starts}.log"
+    with stderr_path.open("w", encoding="utf-8") as stderr_file:
+        process = subprocess.Popen(
+            [
+                *a.args,
+                "--serve",
+                "--listen",
+                "127.0.0.1:0",
+                "--tls-cert",
+                str(a.server_files["certificate_file"]),
+                "--tls-key",
+                str(a.server_files["key_file"]),
+                "--client-ca",
+                str(a.server_files["ca_file"]),
+                "--peer-policy",
+                str(a.peer_policy),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=stderr_file,
+            text=True,
+        )
+    node_diagnostics.register(a, stderr_path)
     ready, _, _ = select.select([process.stdout], [], [], 10)
     if not ready:
         process.kill()
         process.wait(timeout=5)
         pytest.fail("Synthetic Node TLS listener startup timed out")
     line = process.stdout.readline()
+    if not line:
+        process.wait(timeout=5)
     assert line, (
-        "Synthetic Node TLS listener rejected configuration: " + process.stderr.read()
+        "Synthetic Node TLS listener rejected configuration: "
+        + node_diagnostics.mask(stderr_path.read_text("utf-8", errors="replace"))
     )
     a.endpoint = "https://" + json.loads(line)["listening"]
     a.daemon = process
