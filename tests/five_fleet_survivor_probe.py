@@ -9,6 +9,8 @@ from psycopg.conninfo import make_conninfo
 
 from first_release_two_hosts import docker, issuance_hosts, issue_for_node, paused, resume_rejected
 from fixed_renewal_interruptions import Scenario, inspect
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"services/control-plane/src"))
 from inv.approvals import Principal
 from inv.containment import Containment
 from inv.containment_approvals import ControlApprovals
@@ -54,6 +56,7 @@ def quarantine(target, epoch):
 
 
 def run(request, cycle, commits):
+    record("five-commit-complete")
     stopped = Scenario(request,"node2",cycle.bundle,cycle.output)
     with issuance_hosts(request,cycle,commits) as hosts:
         stopped.worker_call("finalize","--commit-receipt",commits/(stopped.identity+".json"),case="stopped")

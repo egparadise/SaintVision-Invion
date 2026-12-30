@@ -14,7 +14,7 @@ CHILD_ERRORS = frozenset(("ValueError", "AssertionError", "RuntimeError", "KeyEr
 
 def child_location(command, path, root):
     """Return bounded, public fields from the last child traceback."""
-    if command not in ("three-transition", "three-renew"):
+    if command not in ("three-transition", "three-renew", "four-renew", "five-renew", "add-pc1", "add-pc5"):
         return
     files = {p.resolve(): p.relative_to(root).as_posix()
              for part in ("tests", "tools") for p in (root / part).glob("*.py")}
@@ -51,7 +51,7 @@ def locations(stream, root):
                        r"FileNotFoundError|ImportError|RuntimeError|CalledProcessError|"
                        r"TimeoutExpired|PermissionError|AttributeError|TypeError|SyntaxError):")
     for line in stream:
-        child = re.fullmatch(r"child-stage (three-transition|three-renew) ([A-Za-z]+)", line.rstrip())
+        child = re.fullmatch(r"child-stage (three-transition|three-renew|four-renew|five-renew|add-pc1|add-pc5) ([A-Za-z]+)", line.rstrip())
         if re.fullmatch(r"worker-observer (docker|arguments|floor|response|unknown)", line.rstrip()):
             print(line.rstrip())
         if child and child[2] in CHILD_ERRORS:
