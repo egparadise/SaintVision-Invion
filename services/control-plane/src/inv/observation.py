@@ -3,6 +3,7 @@
 from datetime import datetime
 import logging
 import secrets
+from time import monotonic
 from psycopg.types.json import Jsonb
 from .contracts import validate_contract
 from .db import BoundDatabase
@@ -148,9 +149,15 @@ class NodeObservation:
                 )
         return result
 
-    def poll(self, node):
+    def poll(self, node, *, deadline=None):
         proof, request = self.begin(node)
-        response = self.client.probe(proof, request)
+        if deadline is None:
+            response = self.client.probe(proof, request)
+        else:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise DomainError("NODE-0030", "Observation deadline exceeded", 503)
+            response = self.client.probe(proof, request, timeout=remaining)
         return self.accept(node, proof, request, response)
 
     def poll_resources(self, node):
