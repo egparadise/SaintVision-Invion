@@ -31,7 +31,7 @@ CREATE TRIGGER immutable_signed_close BEFORE UPDATE OR DELETE OR TRUNCATE ON sv_
 FOR EACH STATEMENT EXECUTE FUNCTION sv_transition.keep_cancelled_attempt();
 
 CREATE FUNCTION sv_transition.current_resume_close(t uuid,n text,e uuid) RETURNS jsonb
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog AS $$
+LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog AS $$
 DECLARE proof jsonb;
 BEGIN
     PERFORM sv_transition.resume_device_lock(t,n);

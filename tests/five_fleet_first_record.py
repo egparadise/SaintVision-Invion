@@ -94,8 +94,11 @@ def admit(request, initial):
         with psycopg.connect(request["database"]["dsn"], autocommit=True) as admin:
             admin.execute(sql.SQL("ALTER ROLE {} NOLOGIN PASSWORD NULL").format(ident))
             admin.execute("SELECT pg_terminate_backend(pid,5000) FROM pg_stat_activity WHERE usename=%s", (login,))
-            if admin.execute("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE usename=%s)", (login,)).fetchone() != (False,):
-                raise ValueError("inspection session remains")
+            closed = admin.execute(
+                "SELECT NOT rolcanlogin AND NOT EXISTS (SELECT FROM pg_catalog.pg_stat_activity WHERE usename=%s) "
+                "FROM pg_catalog.pg_roles WHERE rolname=%s", (login, login)).fetchone()
+            if closed != (True,):
+                raise ValueError("inspection login or session remains")
             admin.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM {}").format(db,ident))
             admin.execute(sql.SQL("ALTER DATABASE {} CONNECTION LIMIT -1").format(db))
             admin.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO PUBLIC").format(db))
