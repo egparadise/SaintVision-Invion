@@ -1,0 +1,38 @@
+name: Fleet event evidence
+on:
+  push:
+    branches: [agent/codex/fleet-live-events-ci]
+permissions:
+  contents: read
+jobs:
+  events:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker pull alpine:3.21
+      - run: |
+          python - <<'PY'
+          import json, os, pathlib, subprocess, tempfile
+          from tools.fleet_cpu_events import capture
+          def docker(*args,check=True):
+              return subprocess.run(["docker", *args], capture_output=True, check=check, text=True).stdout.strip()
+          for rotate in (False, True):
+              with tempfile.TemporaryDirectory() as td:
+                  d = pathlib.Path(td)
+                  os.environ["TRANSITION_ADMISSION_LOG"] = str(d/"report")
+                  try:
+                      with capture(docker,d):
+                          cid=docker("create","--label","ai.saintvision.command=fixture","alpine:3.21","true")
+                          docker("start",cid)
+                          docker("wait",cid)
+                          (d/"running.json").write_text(json.dumps(dict(job="fixture",cid=cid,node="node")))
+                          if rotate:
+                              for _ in range(135):
+                                  name=docker("volume","create")
+                                  docker("volume","rm",name)
+                  finally:
+                      print((d/"report").read_text())
+                  assert ("history=suffix" if rotate else "history=complete") in (d/"report").read_text()
+                  assert len(json.loads((d/"live-events.json").read_text()))==3
+          PY
