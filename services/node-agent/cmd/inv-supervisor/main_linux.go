@@ -115,8 +115,11 @@ func workload(argv []string, expiry <-chan time.Time, childExit func(int)) int {
 	defer signal.Stop(signals)
 	select {
 	case err := <-completed:
-		if childExit != nil {
-			childExit(child.ProcessState.ExitCode())
+		exitCode := child.ProcessState.ExitCode()
+		if childExit != nil && exitCode < 0 {
+			if status, ok := child.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+				exitCode = 128 + int(status.Signal())
+			}
 		}
 		if terminal != nil && err != nil {
 			_ = syscall.Kill(-1, syscall.SIGKILL)
@@ -149,13 +152,23 @@ func workload(argv []string, expiry <-chan time.Time, childExit func(int)) int {
 			if err != nil {
 				return 122
 			}
-			return emitWorkspaceOutput(stdout, stderr, input, snapshot)
+			code := emitWorkspaceOutput(stdout, stderr, input, snapshot)
+			if code == 0 && childExit != nil {
+				childExit(0)
+			}
+			return code
 		}
-		if err == nil {
-			return emitOutput(stdout, stderr, 0)
-		}
-		if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() >= 0 {
-			return emitOutput(stdout, stderr, exit.ExitCode())
+		_, exitedWithError := err.(*exec.ExitError)
+		if err == nil || (exitedWithError && exitCode >= 0) {
+			// For v2, only publish a child result once its output was captured.
+			if childExit != nil {
+				if code := emitOutput(stdout, stderr, 0); code != 0 {
+					return code
+				}
+				childExit(exitCode)
+				return exitCode
+			}
+			return emitOutput(stdout, stderr, exitCode)
 		}
 		return 127
 	case <-expiry:

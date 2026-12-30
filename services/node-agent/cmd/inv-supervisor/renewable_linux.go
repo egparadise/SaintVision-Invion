@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/signal"
 	"sync"
 	"syscall"
 	"time"
@@ -54,7 +55,24 @@ func (c *controller) expiry(wall time.Time, boot time.Duration) (string, int) {
 func (c *controller) finish(cause string, code int, child *int64) {
 	ts := contracts.Timestamp(c.session.Deadline().UTC().Format(time.RFC3339Nano))
 	frame := contracts.SupervisorExitV2{Version: 2, CommandId: c.permit.Claim.CommandId, InstanceId: c.permit.InstanceId, Sequence: c.session.Sequence(), NotAfter: &ts, Cause: cause, ChildExitCode: child}
-	_ = json.NewEncoder(os.Stderr).Encode(frame)
+	exitNamespace(frame, code)
+}
+
+// Only PID 1 in a private execution namespace calls this function. Kill every
+// descendant, including a process that started a new session. A full stderr
+// pipe must never keep the namespace alive while the exit frame is written.
+func exitNamespace(frame contracts.SupervisorExitV2, code int) {
+	if os.Getpid() != 1 {
+		os.Exit(125)
+	}
+	time.AfterFunc(100*time.Millisecond, func() { os.Exit(code) })
+	if err := syscall.Kill(-1, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
+		os.Exit(125)
+	}
+	raw, err := json.Marshal(frame)
+	if err == nil && len(raw)+1 <= 1024 {
+		_, _ = os.Stderr.Write(append(raw, '\n'))
+	}
 	os.Exit(code)
 }
 func (c *controller) watchdog() {
@@ -157,6 +175,14 @@ func runRenewable() int {
 		return 125
 	}
 	c := controller{session: session, permit: start}
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
+	defer signal.Stop(signals)
+	go func() {
+		<-signals
+		c.mu.Lock()
+		c.finish("cancelled", 143, nil)
+	}()
 	go c.watchdog()
 	go c.listen(l)
 	var childCode *int64

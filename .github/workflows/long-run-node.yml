@@ -1,0 +1,25 @@
+name: Long-run node
+on:
+  push:
+    branches:
+      - agent/codex/long-run-node
+permissions:
+  contents: read
+jobs:
+  supervisor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: services/node-agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+          cache-dependency-path: services/node-agent/go.sum
+      - run: go test -count=1 ./internal/wire ./internal/renewal
+      - run: go test -c -o "$RUNNER_TEMP/supervisor.test" ./cmd/inv-supervisor
+      - name: Verify signal exit, detached descendants and blocked stderr in a private PID namespace
+        run: sudo env INV_TEST_EXIT_PIDNS=1 "$RUNNER_TEMP/supervisor.test" -test.v -test.timeout=30s -test.run='^Test(WorkloadSignalExit|ExitWithFullStderrAndDetachedChild)$'
+
