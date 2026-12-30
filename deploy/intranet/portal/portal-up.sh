@@ -45,6 +45,9 @@ fi
 
 UPSTREAM_CP_HOST="${PORTAL_UPSTREAM_CP_HOST:-}"
 STATE_DIR="${PORTAL_STATE_DIR:-${HOME}/.local/state/saintvision-portal/${PORTAL_INSTANCE}}"
+# Gateway measurement log: "on" (default) or "off" (rollback switch)
+PORTAL_ACCESS_LOG="${PORTAL_ACCESS_LOG:-on}"
+ACCESS_LOG_MOUNTS=()
 STAGING_NAME=""
 STAGING_TARGET_CONTAINER=""
 
@@ -158,6 +161,43 @@ EOF
     chmod 0644 "$temp_conf"
     mv -f "$temp_conf" "${STATE_DIR}/upstream.conf"
     UPSTREAM_CONF_ABS="${STATE_DIR}/upstream.conf"
+}
+
+# Host-side measurement log: survives container replacement. Any failure here or in the
+# staging preflight stops the rollout before the running container is touched.
+prepare_access_log() {
+    ACCESS_LOG_MOUNTS=()
+    case "$PORTAL_ACCESS_LOG" in
+        off)
+            echo "Gateway measurement log is disabled (PORTAL_ACCESS_LOG=off)."
+            return 0
+            ;;
+        on) ;;
+        *)
+            echo "ERROR: PORTAL_ACCESS_LOG must be 'on' or 'off' (found: '$PORTAL_ACCESS_LOG')." >&2
+            return 1
+            ;;
+    esac
+
+    local log_dir="${STATE_DIR}/access-log"
+    if [[ -L "$log_dir" || -L "${log_dir}/gateway-access.jsonl" ]]; then
+        echo "ERROR: Gateway measurement log path under $log_dir is a symbolic link. Aborting for security." >&2
+        return 1
+    fi
+    mkdir -p "$log_dir"
+    chmod 0700 "$log_dir"
+
+    local temp_conf
+    temp_conf=$(mktemp "${STATE_DIR}/gateway-access-log.conf.tmp.XXXXXX")
+    printf '%s\n' \
+        'access_log /var/log/saintvision-gateway/gateway-access.jsonl gateway_access if=$gateway_log_request;' \
+        > "$temp_conf"
+    chmod 0644 "$temp_conf"
+    mv -f "$temp_conf" "${STATE_DIR}/gateway-access-log.conf"
+    ACCESS_LOG_MOUNTS=(
+        --mount "type=bind,source=${STATE_DIR}/gateway-access-log.conf,target=/etc/nginx/conf.d/gateway-access-log.conf,readonly"
+        --mount "type=bind,source=${log_dir},target=/var/log/saintvision-gateway"
+    )
 }
 
 validate_ca_bundle_and_allowlist() {
@@ -416,6 +456,7 @@ run_staging_preflight() {
         --mount "type=bind,source=${KEY_FILE_ABS},target=/etc/nginx/certs/portal.key,readonly" \
         --mount "type=bind,source=${CA_BUNDLE_ABS},target=/etc/nginx/certs/ca-bundle.crt,readonly" \
         --mount "type=bind,source=${UPSTREAM_CONF_ABS},target=/etc/nginx/conf.d/upstream.conf,readonly" \
+        "${ACCESS_LOG_MOUNTS[@]}" \
         "$TARGET_IMAGE"; then
         echo "ERROR: Failed to launch staging preflight container. Existing container preserved; aborting." >&2
         return 1
@@ -597,6 +638,7 @@ swap_and_launch_production() {
         --mount "type=bind,source=${KEY_FILE_ABS},target=/etc/nginx/certs/portal.key,readonly" \
         --mount "type=bind,source=${CA_BUNDLE_ABS},target=/etc/nginx/certs/ca-bundle.crt,readonly" \
         --mount "type=bind,source=${UPSTREAM_CONF_ABS},target=/etc/nginx/conf.d/upstream.conf,readonly" \
+        "${ACCESS_LOG_MOUNTS[@]}" \
         "$TARGET_IMAGE"; then
         echo "ERROR: Failed to run production container. Initiating automatic rollback..." >&2
         rollback_production
@@ -700,6 +742,7 @@ main() {
     validate_argv_secrets "$@"
     validate_environment
     prepare_upstream_config
+    prepare_access_log
     validate_ca_bundle_and_allowlist
     validate_leaf_certificate
     validate_image_and_id

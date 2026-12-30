@@ -72,11 +72,16 @@ def observe(db,d,out,binding=None):
             raise Hold("OPERATOR_VISIBILITY_UNKNOWN") from None
         c.execute("SELECT version_num FROM public.alembic_version")
         require(c.fetchall()==[(SCHEMA,)],"DATABASE_REVISION_UNKNOWN")
+        # Every policy that can apply to this login must be the reviewed tenant policy. A
+        # policy naming only roles this login does not hold cannot change what it sees;
+        # holding such a role (inv_slo_reader, 0072) adds a row here and is refused.
         c.execute("""SELECT c.relname,c.relrowsecurity,c.relforcerowsecurity,
                      pg_get_userbyid(c.relowner)=current_user,p.polname,p.polpermissive,
                      p.polcmd::text,p.polroles::text,pg_get_expr(p.polqual,p.polrelid)
                      FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                     LEFT JOIN pg_policy p ON p.polrelid=c.oid
+                     LEFT JOIN pg_policy p ON p.polrelid=c.oid AND (0=ANY(p.polroles) OR EXISTS(
+                       SELECT 1 FROM unnest(p.polroles) named(role) WHERE named.role<>0
+                         AND pg_has_role(current_user,named.role,'MEMBER')))
                      WHERE n.nspname='inv' AND row_security_active(c.oid) AND c.relname=ANY(%s)""",(list(TABLES),))
         policies=c.fetchall()
         require(len(policies)==len(TABLES) and {r[0] for r in policies}==set(TABLES)

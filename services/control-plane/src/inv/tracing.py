@@ -1,9 +1,28 @@
 """Public request correlation; never an authentication or Evidence authority."""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import re
 import secrets
 
 PARENT = re.compile(rb"00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})")
+
+
+_request_trace_id = ContextVar("inv_request_trace_id", default="")
+
+
+def current_trace_id():
+    """Trace id of the HTTP request being served; empty for background work."""
+    return _request_trace_id.get()
+
+
+@contextmanager
+def bound_trace(trace_id):
+    token = _request_trace_id.set(trace_id)
+    try:
+        yield
+    finally:
+        _request_trace_id.reset(token)
 
 
 def nonzero_id(size):
