@@ -57,6 +57,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import ctypes
 import datetime as dt
 import json
 import os
@@ -80,7 +81,7 @@ MAX_FILE_BYTES = 32 * 1024 * 1024
 CONTROL_SECRET = ("eyJhbGciOiJSUzI1NiIsImtpZCI6ImNvbnRyb2wifQ.eyJjb250cm9sIjoic3ludGhldGljLXBvc2l0aXZlIn0"
                   ".c3ludGhldGljLWNvbnRyb2wtc2lnbmF0dXJlLXZhbHVl")
 JWT_SHAPE = re.compile(r"eyJ[A-Za-z0-9_-]{10,}")
-DEBUG_NAMES = {"DEBUG", "NODE_DEBUG", "DEBUG_FILE", "PWDEBUG"}
+TOOL_TEMP_PREFIXES = ("portal-acceptance-tmp-", "portal-idp-csp-", "portal-secrecy-control-", "playwright")
 
 # Starts the tool with an API call that raises an exception carrying the token in several forms.
 SECRET_EXCEPTION_WRAPPER = r"""
@@ -128,7 +129,54 @@ def clipboard_text() -> str | None:
     return proc.stdout
 
 
-def walk_files(root: Path, skip: list[Path], since: float) -> list[Path]:
+def _read_shared_windows(path: Path) -> bytes:
+    """Read a Windows file opened with FILE_SHARE_DELETE when standard open raises sharing violation."""
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.CreateFileW(str(path), 0x80000000, 0x7, None, 3, 0x80, None)
+    invalid = ctypes.c_void_p(-1).value
+    if handle in (0, -1, invalid):
+        raise PermissionError(f"cannot open {path}")
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        buf = ctypes.create_string_buffer(65536)
+        read = ctypes.c_uint32(0)
+        while total <= MAX_FILE_BYTES:
+            ok = kernel32.ReadFile(handle, buf, 65536, ctypes.byref(read), None)
+            if not ok:
+                raise OSError(f"read failed {path}")
+            if read.value == 0:
+                break
+            chunks.append(buf.raw[:read.value])
+            total += read.value
+        return b"".join(chunks)
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def read_file_bytes(path: Path) -> bytes:
+    try:
+        return path.read_bytes()
+    except PermissionError as exc:
+        if os.name == "nt" and getattr(exc, "winerror", None) == 32:
+            return _read_shared_windows(path)
+        raise
+
+
+def is_tool_temp_path(path: Path, out_dir: Path | None = None) -> bool:
+    """True when ``path`` belongs to this tool, the output folder, Playwright, or its mock site."""
+    if out_dir is not None:
+        try:
+            path.resolve().relative_to(out_dir.resolve())
+            return True
+        except (ValueError, OSError):
+            pass
+    return any(part.lower().startswith(TOOL_TEMP_PREFIXES) for part in path.parts)
+
+
+def walk_files(root: Path, skip: list[Path], since: float, *,
+               unreadable_dirs: set[str] | None = None,
+               oversized: set[str] | None = None) -> list[Path]:
     """Files under ``root`` modified at or after ``since``; every folder is descended whatever its own mtime."""
     out: list[Path] = []
     stack = [root]
@@ -137,6 +185,8 @@ def walk_files(root: Path, skip: list[Path], since: float) -> list[Path]:
         try:
             entries = list(os.scandir(folder))
         except OSError:
+            if unreadable_dirs is not None:
+                unreadable_dirs.add(str(folder))
             continue
         for entry in entries:
             path = Path(entry.path)
@@ -149,9 +199,14 @@ def walk_files(root: Path, skip: list[Path], since: float) -> list[Path]:
                     stack.append(path)
                     continue
                 info = entry.stat(follow_symlinks=False)
-                if info.st_mtime >= since - 1 and info.st_size <= MAX_FILE_BYTES:
-                    out.append(path)
+                if info.st_mtime >= since - 1:
+                    if info.st_size <= MAX_FILE_BYTES:
+                        out.append(path)
+                    elif oversized is not None:
+                        oversized.add(str(path))
             except OSError:
+                if unreadable_dirs is not None:
+                    unreadable_dirs.add(str(path))
                 continue
     return out
 
@@ -169,6 +224,9 @@ class Watcher(threading.Thread):
         self.lock = threading.Lock()
         self.files_read: set[str] = set()
         self.files_unreadable: set[str] = set()
+        self.files_unreadable_unresolved: set[str] = set()
+        self.dirs_unreadable: set[str] = set()
+        self.files_oversized: set[str] = set()
         self.control: SecretIndex | None = None
         self.control_hits = {"file": False, "commandLine": False}
 
@@ -185,8 +243,14 @@ class Watcher(threading.Thread):
 
     def _files(self) -> list[Path]:
         out: list[Path] = []
+        dirs_err: set[str] = set()
+        over: set[str] = set()
         for root, skip in self.roots:
-            out += walk_files(root, skip, self.since)
+            out += walk_files(root, skip, self.since, unreadable_dirs=dirs_err, oversized=over)
+        if dirs_err or over:
+            with self.lock:
+                self.dirs_unreadable.update(dirs_err)
+                self.files_oversized.update(over)
         return out
 
     def scan_command_lines(self) -> None:
@@ -203,14 +267,36 @@ class Watcher(threading.Thread):
             return
         self.file_samples += 1
         for path in self._files():
+            key = str(path)
             try:
-                data = path.read_bytes()
+                data = read_file_bytes(path)
             except OSError:
                 with self.lock:
-                    self.files_unreadable.add(str(path))
+                    self.files_unreadable.add(key)
+                    self.files_unreadable_unresolved.add(key)
                 continue
             with self.lock:
-                self.files_read.add(str(path))
+                self.files_read.add(key)
+                self.files_unreadable_unresolved.discard(key)
+            self._check(f"file {path}", data, index)
+
+    def retry_unresolved_files(self) -> None:
+        with self.lock:
+            pending = list(self.files_unreadable_unresolved)
+        if not pending:
+            return
+        index = self._index()
+        if not index and self.control is None:
+            return
+        for key in pending:
+            path = Path(key)
+            try:
+                data = read_file_bytes(path)
+            except OSError:
+                continue
+            with self.lock:
+                self.files_read.add(key)
+                self.files_unreadable_unresolved.discard(key)
             self._check(f"file {path}", data, index)
 
     def scan_once(self) -> None:
@@ -219,9 +305,15 @@ class Watcher(threading.Thread):
 
     def run(self) -> None:
         def files_loop() -> None:
+            last_full = 0.0
             while not self.stop_event.is_set():
-                self.scan_files()
-                self.stop_event.wait(0.5)
+                now = time.monotonic()
+                if now - last_full >= 0.5:
+                    self.scan_files()
+                    last_full = now
+                else:
+                    self.retry_unresolved_files()
+                self.stop_event.wait(0.025 if self.files_unreadable_unresolved else 0.5)
         files = threading.Thread(target=files_loop, daemon=True)
         files.start()
         while not self.stop_event.is_set():
@@ -273,7 +365,7 @@ def run_case(name: str, dist: Path, out_dir: Path, token_ttl: int, issued: list[
                  *[f"--chromium-arg={a}" for a in site.launch_args]]
     argv = ([sys.executable, "-c", SECRET_EXCEPTION_WRAPPER, str(ROOT), *tool_args] if secret_exception
             else [sys.executable, str(TOOL), *tool_args])
-    env = {k: v for k, v in os.environ.items() if k.upper() not in DEBUG_NAMES}
+    env = acceptance.build_child_env(os.environ)
     env.update(PYTHONUTF8="1", TEMP=str(tool_temp), TMP=str(tool_temp), TMPDIR=str(tool_temp))
     try:
         controls = positive_controls(watcher, tool_temp)
@@ -313,7 +405,11 @@ def run_case(name: str, dist: Path, out_dir: Path, token_ttl: int, issued: list[
             "commandLineSamples": watcher.samples,
             "fileSamples": watcher.file_samples,
             "filesRead": len(watcher.files_read),
-            "filesUnreadable": len(watcher.files_unreadable),
+            "filesUnreadable": len(watcher.files_unreadable_unresolved),
+            "filesUnreadableTransient": len(watcher.files_unreadable - watcher.files_unreadable_unresolved),
+            "dirsUnreadable": len(watcher.dirs_unreadable),
+            "filesOversized": len(watcher.files_oversized),
+            "unreadableToolFiles": [Path(p).name for p in sorted(watcher.files_unreadable_unresolved)][:20],
             "browserProfileFilesRead": sum(1 for f in watcher.files_read if "playwright" in f.lower()),
             "findingsDuringRun": watcher.findings,
             "findingsAfterRun": after_hits,
@@ -326,12 +422,13 @@ def run_case(name: str, dist: Path, out_dir: Path, token_ttl: int, issued: list[
         shutil.rmtree(tool_temp, ignore_errors=True)
 
 
-def system_temp_after(issued: list[str], since: float, out_dir: Path) -> dict:
+def system_temp_after(issued: list[str], since: float, out_dir: Path,
+                      temp_root: Path | None = None) -> dict:
     """Every file modified since ``since`` under the system temp folder, plus a planted control."""
-    temp_root = Path(tempfile.gettempdir())
+    temp_root = temp_root if temp_root is not None else Path(tempfile.gettempdir())
     index = SecretIndex(issued)
     control = SecretIndex([CONTROL_SECRET])
-    outer = Path(tempfile.mkdtemp(prefix="portal-secrecy-control-"))
+    outer = Path(tempfile.mkdtemp(prefix="portal-secrecy-control-", dir=temp_root))
     inner = outer / "nested"
     inner.mkdir()
     (inner / "control.txt").write_text("x " + CONTROL_SECRET[30:70] + " y", encoding="utf-8")
@@ -339,14 +436,22 @@ def system_temp_after(issued: list[str], since: float, out_dir: Path) -> dict:
     set_back(outer)
     # The agent worktree folder under temp is skipped; the output folder is scanned on its own.
     skip = [temp_root / "claude"]
-    findings, control_found, checked, unreadable = [], False, 0, 0
+    findings: list[dict] = []
+    control_found, checked = False, 0
+    tool_unreadable: list[str] = []
+    other_unreadable = 0
+    unreadable_dirs: set[str] = set()
+    oversized: set[str] = set()
     try:
         for root, root_skip in ((temp_root, skip), (out_dir, [])):
-            for path in walk_files(root, root_skip, since):
+            for path in walk_files(root, root_skip, since, unreadable_dirs=unreadable_dirs, oversized=oversized):
                 try:
-                    data = path.read_bytes()
+                    data = read_file_bytes(path)
                 except OSError:
-                    unreadable += 1
+                    if is_tool_temp_path(path, out_dir):
+                        tool_unreadable.append(path.name)
+                    else:
+                        other_unreadable += 1
                     continue
                 checked += 1
                 control_found = control_found or control.found_in_bytes(data)
@@ -354,8 +459,95 @@ def system_temp_after(issued: list[str], since: float, out_dir: Path) -> dict:
                     findings.append({"where": f"file {path}"})
     finally:
         shutil.rmtree(outer, ignore_errors=True)
-    return {"filesChecked": checked, "filesUnreadable": unreadable, "findings": findings,
-            "controlFound": control_found}
+    tool_dirs_unreadable = [Path(p).name for p in sorted(unreadable_dirs) if is_tool_temp_path(Path(p), out_dir)]
+    other_dirs_unreadable = sum(1 for p in unreadable_dirs if not is_tool_temp_path(Path(p), out_dir))
+    tool_oversized = [Path(p).name for p in sorted(oversized) if is_tool_temp_path(Path(p), out_dir)]
+    other_oversized = sum(1 for p in oversized if not is_tool_temp_path(Path(p), out_dir))
+    if findings or tool_unreadable or tool_dirs_unreadable or tool_oversized or not control_found:
+        scan_status = "FAIL"
+    elif other_unreadable or other_dirs_unreadable or other_oversized:
+        scan_status = "UNVERIFIED"
+    else:
+        scan_status = "PASS"
+    return {
+        "status": scan_status,
+        "filesChecked": checked,
+        "filesUnreadable": len(tool_unreadable) + other_unreadable,
+        "toolFilesUnreadable": len(tool_unreadable),
+        "toolUnreadableNames": tool_unreadable[:20],
+        "otherFilesUnreadable": other_unreadable,
+        "toolDirsUnreadable": len(tool_dirs_unreadable),
+        "otherDirsUnreadable": other_dirs_unreadable,
+        "toolFilesOversized": len(tool_oversized),
+        "otherFilesOversized": other_oversized,
+        "findings": findings,
+        "controlFound": control_found,
+    }
+
+
+def evaluate_report(cases: dict[str, dict], system_temp: dict) -> tuple[str, dict, dict, int]:
+    """Compute checks, overall status (PASS / UNVERIFIED / FAIL), unreadable summary and exit code."""
+    c = cases
+
+    def failed(case: dict) -> bool:
+        return case["toolExit"] == 1 and case["toolStatus"] == "FAIL"
+
+    def logout_failed_after_login(case: dict, idp_status: int) -> bool:
+        checks, step = case["toolChecks"] or {}, case["toolLogoutStep"] or {}
+        return (failed(case) and case["toolError"] is None and checks.get("login") is True
+                and checks.get("logout") is False and step.get("idpLogoutStatus") == idp_status
+                and step.get("backAtPortalLogin") is False)
+
+    tool_unreadable_total = (
+        sum(x.get("filesUnreadable", 0) + x.get("dirsUnreadable", 0) + x.get("filesOversized", 0) for x in c.values())
+        + system_temp.get("toolFilesUnreadable", 0)
+        + system_temp.get("toolDirsUnreadable", 0)
+        + system_temp.get("toolFilesOversized", 0)
+    )
+    other_unreadable_files = system_temp.get("otherFilesUnreadable", 0)
+    other_unreadable_dirs = system_temp.get("otherDirsUnreadable", 0)
+    other_oversized = system_temp.get("otherFilesOversized", 0)
+    system_temp_complete = (other_unreadable_files == 0 and other_unreadable_dirs == 0 and other_oversized == 0)
+
+    checks = {
+        "successPathPassed": c["success"]["toolExit"] == 0 and c["success"]["toolStatus"] == "PASS",
+        "failurePathFailedClosed": failed(c["failure"]) and c["failure"]["toolError"] is None
+        and (c["failure"]["toolChecks"] or {}).get("login") is False,
+        "timeoutReportedByFixedName": failed(c["timeout"])
+        and c["timeout"]["toolError"] == {"name": "timeout", "stage": "login"},
+        "secretExceptionReportedByFixedName": failed(c["secret-exception"])
+        and c["secret-exception"]["toolError"] == {"name": "internal-error", "stage": "login"}
+        and c["secret-exception"]["secretsIssued"] >= 3,
+        "logoutErrorFailsClosed": logout_failed_after_login(c["logout-error"], 400),
+        "logoutStalledFailsClosed": logout_failed_after_login(c["logout-stalled"], 200),
+        "noCredentialInCommandLinesOrFiles": all(not x["findingsDuringRun"] for x in c.values()),
+        "noCredentialInOutputsHistoryOrClipboard": all(not x["findingsAfterRun"] and not x["jwtShapedTextInOutputs"]
+                                                       for x in c.values()),
+        "allToolFilesReadable": tool_unreadable_total == 0,
+        "noCredentialInReadableSystemTemp": not system_temp["findings"],
+        "systemTempFullyScanned": system_temp_complete,
+        "toolSelfCheckArgvAndEnv": all((x["toolBoundary"] or {}).get("argvHasNoCredential") is True
+                                       and (x["toolBoundary"] or {}).get("environmentHasNoCredential") is True
+                                       for x in c.values()),
+        "scannerNotBlind": all(all(x["positiveControlsDetected"].values()) for x in c.values())
+        and system_temp["controlFound"],
+        "browserProfileWasScanned": all(x["browserProfileFilesRead"] > 0 for x in c.values()),
+    }
+    hard_checks = {k: v for k, v in checks.items() if k != "systemTempFullyScanned"}
+    if not all(hard_checks.values()):
+        status, exit_code = "FAIL", 1
+    elif not system_temp_complete:
+        status, exit_code = "UNVERIFIED", 2
+    else:
+        status, exit_code = "PASS", 0
+    unreadable_summary = {
+        "toolFilesUnreadable": tool_unreadable_total,
+        "otherSystemTempFilesUnreadable": other_unreadable_files,
+        "otherSystemTempDirsUnreadable": other_unreadable_dirs,
+        "otherSystemTempFilesOversized": other_oversized,
+        "systemTempStatus": system_temp.get("status"),
+    }
+    return status, checks, unreadable_summary, exit_code
 
 
 def provenance() -> dict:
@@ -385,45 +577,14 @@ def main(argv: list[str] | None = None) -> int:
     ]}
     system_temp = system_temp_after(issued, first_started, out_dir)
     issued.clear()
-    c = cases
-
-    def failed(case: dict) -> bool:
-        return case["toolExit"] == 1 and case["toolStatus"] == "FAIL"
-
-    def logout_failed_after_login(case: dict, idp_status: int) -> bool:
-        checks, step = case["toolChecks"] or {}, case["toolLogoutStep"] or {}
-        return (failed(case) and case["toolError"] is None and checks.get("login") is True
-                and checks.get("logout") is False and step.get("idpLogoutStatus") == idp_status
-                and step.get("backAtPortalLogin") is False)
-
-    checks = {
-        "successPathPassed": c["success"]["toolExit"] == 0 and c["success"]["toolStatus"] == "PASS",
-        "failurePathFailedClosed": failed(c["failure"]) and c["failure"]["toolError"] is None
-        and (c["failure"]["toolChecks"] or {}).get("login") is False,
-        "timeoutReportedByFixedName": failed(c["timeout"])
-        and c["timeout"]["toolError"] == {"name": "timeout", "stage": "login"},
-        "secretExceptionReportedByFixedName": failed(c["secret-exception"])
-        and c["secret-exception"]["toolError"] == {"name": "internal-error", "stage": "login"}
-        and c["secret-exception"]["secretsIssued"] >= 3,
-        "logoutErrorFailsClosed": logout_failed_after_login(c["logout-error"], 400),
-        "logoutStalledFailsClosed": logout_failed_after_login(c["logout-stalled"], 200),
-        "noCredentialInCommandLinesOrFiles": all(not x["findingsDuringRun"] for x in c.values()),
-        "noCredentialInOutputsHistoryOrClipboard": all(not x["findingsAfterRun"] and not x["jwtShapedTextInOutputs"]
-                                                       for x in c.values()),
-        "noCredentialInSystemTemp": not system_temp["findings"],
-        "toolSelfCheckArgvAndEnv": all((x["toolBoundary"] or {}).get("argvHasNoCredential") is True
-                                       and (x["toolBoundary"] or {}).get("environmentHasNoCredential") is True
-                                       for x in c.values()),
-        "scannerNotBlind": all(all(x["positiveControlsDetected"].values()) for x in c.values())
-        and system_temp["controlFound"],
-        "browserProfileWasScanned": all(x["browserProfileFilesRead"] > 0 for x in c.values()),
-    }
-    report = {"status": "PASS" if all(checks.values()) else "FAIL", "checks": checks, "cases": list(c.values()),
-              "systemTempAfterAllCases": system_temp, "mockContractOnly": True, **provenance(),
+    status, checks, unreadable_summary, exit_code = evaluate_report(cases, system_temp)
+    report = {"status": status, "checks": checks, "unreadableSummary": unreadable_summary,
+              "cases": list(cases.values()), "systemTempAfterAllCases": system_temp,
+              "mockContractOnly": True, **provenance(),
               "generatedAtUtc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
     args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(json.dumps({"status": report["status"], "checks": checks}, indent=2))
-    return 0 if report["status"] == "PASS" else 1
+    print(json.dumps({"status": status, "checks": checks, "unreadableSummary": unreadable_summary}, indent=2))
+    return exit_code
 
 
 if __name__ == "__main__":

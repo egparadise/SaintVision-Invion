@@ -26,13 +26,16 @@ API checks are made from this process with ``urllib``.
 
 What is printed or written: only values this tool makes itself, namely HTTP
 status codes, booleans, lifetimes, timings, fixed step and error names. No text
-that came from outside (exception messages, URLs, response bodies, page text)
-is ever printed or written, so a truncated, encoded or partial token cannot be
-either. Before writing, the result is checked against that rule and replaced by
-a fixed error if anything else slipped in. The tool refuses to run when a debug
-logging variable is set (``DEBUG`` with any value including ``*``,
-``NODE_DEBUG``, ``DEBUG_FILE``, ``PWDEBUG``): Playwright's debug log prints
-protocol traffic.
+that came from outside (exception messages, URLs, response bodies, page text,
+CLI argument text, driver stderr) is ever printed or written, so a truncated,
+encoded or partial token cannot be either. Before writing, both keys and values
+of the result are checked against allowlists and replaced by a fixed error if
+anything else slipped in. The tool refuses to run when a debug or keylog
+variable is set in the parent process (including ``DEBUG``, ``DEBUGP``,
+``PWDEBUG``, ``PWDEBUGIMPL``, ``NODE_DEBUG``, ``NODE_DEBUG_NATIVE``,
+``DEBUG_FILE``, ``SSLKEYLOGFILE``, ``NODE_OPTIONS``), and forwards only an
+explicit minimal allowlist of environment variables to the Playwright driver
+and Chromium.
 
 The operator types the password only into the browser. Nothing here creates
 accounts or changes server settings.
@@ -48,6 +51,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import datetime as dt
 import json
 import os
@@ -60,49 +64,94 @@ import time
 import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, quote, urlsplit
+import warnings
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-from tools import render_portal_idp_config as renderer  # noqa: E402
 
 EXPIRED_TEXT = "[AUTH-0050] 인증 세션이 만료되었습니다. 다시 로그인하세요."
 LOGIN_BUTTON = "조직 계정으로 로그인"
 LOGOUT_BUTTON = "로그아웃"
 MARKER = "__svAcceptanceOldDocument"
+POST_LOGOUT_MARKER = "__svAcceptancePostLogout"
 
-# Debug switches that make Playwright or Node print protocol traffic. Any value of DEBUG counts
-# (``*``, ``PW:*``, ``pw:api``, lists): the debug library matches namespaces with wildcards.
-DEBUG_VARIABLES_ANY_VALUE = ("DEBUG", "NODE_DEBUG", "DEBUG_FILE")
-DEBUG_VARIABLES_PRESENT = ("PWDEBUG",)
+# Debug/keylog switches in the parent process that make the run unsafe.
+# Child processes (Playwright driver and Chromium) additionally receive ONLY CHILD_ENV_ALLOWLIST.
+DEBUG_VARIABLES_ANY_VALUE = ("DEBUG", "NODE_DEBUG", "NODE_DEBUG_NATIVE")
+DEBUG_VARIABLES_NONEMPTY = ("DEBUG_FILE", "SSLKEYLOGFILE", "NODE_OPTIONS")
+DEBUG_VARIABLES_PRESENT = ("PWDEBUG", "DEBUGP", "PWDEBUGIMPL")
+_DEBUG_NAME_PATTERN = re.compile(r"^(?:PW|PLAYWRIGHT)_[A-Z0-9_]*(?:DEBUG|TRACE|LOG)[A-Z0-9_]*$")
+
+# Minimal environment allowlist forwarded to Playwright's Node driver and Chromium.
+CHILD_ENV_ALLOWLIST = frozenset({
+    "PATH", "TEMP", "TMP", "TMPDIR", "HOME",
+    "LANG", "LC_ALL", "LC_CTYPE", "TZ",
+    "PLAYWRIGHT_BROWSERS_PATH",
+    "SSL_CERT_FILE", "SSL_CERT_DIR",
+    "SYSTEMROOT", "WINDIR", "COMSPEC", "OS", "SYSTEMDRIVE",
+    "USERPROFILE", "LOCALAPPDATA", "APPDATA", "HOMEDRIVE", "HOMEPATH",
+    "PATHEXT", "PROGRAMFILES", "PROGRAMFILES(X86)",
+    "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "PROGRAMDATA",
+    "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS",
+    "USER", "LOGNAME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
+    "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
+})
 
 STAGES = ("start", "receipt", "browser", "login", "logout", "relogin", "expiry", "relogin-after-expiry",
           "output")
 ERROR_NAMES = ("interrupted", "timeout", "tls-error", "network-error", "io-error", "invalid-data",
-               "browser-error", "internal-error", "output-not-allowlisted")
+               "invalid-arguments", "import-error", "browser-error", "internal-error", "output-not-allowlisted")
 RECORDED_FIELDS = "HTTP statuses, iss/kid comparisons, lifetimes, timings, fixed step and error names only"
 FIXED_STRINGS = frozenset(STAGES + ERROR_NAMES + ("PASS", "FAIL", RECORDED_FIELDS))
 FREE_TEXT_KEYS = frozenset({"portal", "receiptIssuer", "startedAtUtc", "finishedAtUtc"})
 HTTPS_ORIGIN_PATH = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?")
+
+TOP_LEVEL_KEYS = frozenset({
+    "steps", "error", "checks", "status", "boundary",
+    "portal", "receiptIssuer", "startedAtUtc", "finishedAtUtc",
+})
+STEP_NAMES = frozenset({"login", "logout", "relogin", "expiry", "relogin-after-expiry"})
+STEP_KEYS = frozenset({
+    "tokenStatus", "loggedInUi", "idpShowedPage", "issMatchesReceipt", "kidInReceipt",
+    "lifetimeSeconds", "api", "alteredSignatureStatus",
+    "idpLogoutStatus", "clientIdSent", "postLogoutRedirectIsPortal",
+    "backAtPortalLogin", "tokenStatusAfterLogout", "backButtonShowsNoSession",
+    "expiredScreen", "shownAfterExpiresAtSeconds", "loggedOutUi", "expiredTokenStatus",
+    "expiresAtAdvanced",
+})
+API_KEYS = frozenset({"status", "expiresInSeconds"})
+ERROR_KEYS = frozenset({"name", "stage"})
+CHECK_KEYS = frozenset({
+    "login", "apiRejectsAlteredToken", "logout", "backButtonShowsNoSession",
+    "reLogin", "expiryShowsLoginAgain", "apiRejectsExpiredToken", "reLoginAfterExpiry",
+})
+BOUNDARY_KEYS = frozenset({
+    "credentialExported", "argvHasNoCredential", "environmentHasNoCredential",
+    "childEnvAllowlisted", "recordedFields",
+})
 
 # ---------------------------------------------------------------------------------------------
 # Secret matching, shared with tools/verify_portal_acceptance_secrecy.py
 
 WINDOW = 16
 _STD_B64 = str.maketrans("-_", "+/")
+_PCT_UPPER = re.compile(r"%[0-9A-F]{2}")
 _RUN_CHARS = rb"[A-Za-z0-9_\-+/.%=]"
 _RUN_TEXT = re.compile(_RUN_CHARS + b"{%d,}" % WINDOW)
 _RUN_UTF16LE = re.compile(b"(?:" + _RUN_CHARS + b"\x00){%d,}" % WINDOW)
 _RUN_UTF16BE = re.compile(b"(?:\x00" + _RUN_CHARS + b"){%d,}" % WINDOW)
 
 
+def _lower_pct(quoted: str) -> str:
+    return _PCT_UPPER.sub(lambda m: m.group().lower(), quoted)
+
+
 class SecretIndex:
     """Every 16-character window of every secret, in its plain, standard-base64 and percent-encoded forms.
 
     A copy is found when any 16 consecutive characters of it appear, so truncated tokens, single JWT
-    segments, tokens with an altered signature and URL-encoded values are found too. Text is searched
-    as ASCII/UTF-8 and as UTF-16 (both byte orders). Shorter fragments and other encodings (hex,
-    base64 of the token) are not.
+    segments, tokens with an altered signature and URL-encoded values (upper or lower hex escapes)
+    are found too. Text is searched as ASCII/UTF-8 and as UTF-16 (both byte orders). Shorter
+    fragments and other encodings (hex, base64 of the token) are not.
     """
 
     def __init__(self, values=()) -> None:
@@ -116,7 +165,8 @@ class SecretIndex:
                 continue
             self.count += 1
             std = value.translate(_STD_B64)
-            for form in {value, std, quote(value, safe=""), quote(std, safe="")}:
+            q_val, q_std = quote(value, safe=""), quote(std, safe="")
+            for form in {value, std, q_val, q_std, _lower_pct(q_val), _lower_pct(q_std)}:
                 for i in range(len(form) - WINDOW + 1):
                     self._windows.add(form[i:i + WINDOW])
 
@@ -147,34 +197,55 @@ class SecretIndex:
 
 
 def same_origin(url: str, origin: str) -> bool:
-    """Exact origin comparison (scheme, host, effective port); prefixes such as ``portal.example.evil`` fail."""
+    """Exact http(s) origin comparison (scheme, host, effective port); rejects userinfo and port 0."""
     def key(value: str):
         parts = urlsplit(value)
         scheme = parts.scheme.lower()
+        if scheme not in ("http", "https"):
+            return None
+        if parts.username is not None or parts.password is not None:
+            return None
         try:
-            port = parts.port or {"https": 443, "http": 80}.get(scheme)
+            port = parts.port
         except ValueError:
             return None
-        return scheme, (parts.hostname or "").lower(), port
+        if port == 0:
+            return None
+        effective_port = port if port is not None else (443 if scheme == "https" else 80)
+        host = (parts.hostname or "").lower()
+        if not host:
+            return None
+        return scheme, host, effective_port
     a, b = key(url), key(origin)
-    return a is not None and b is not None and a[1] != "" and a == b
+    return a is not None and b is not None and a == b
 
 
 def debug_refusal(environ) -> str | None:
-    """Name of the debug variable that makes the run unsafe, or None."""
+    """Name of the debug/keylog variable that makes the run unsafe, or None."""
     for name, value in environ.items():
         upper = name.upper()
         if upper in DEBUG_VARIABLES_PRESENT:
             return upper
+        if upper in DEBUG_VARIABLES_NONEMPTY and value != "":
+            return upper
         if upper in DEBUG_VARIABLES_ANY_VALUE and value.strip():
             return upper
+        if _DEBUG_NAME_PATTERN.match(upper) and value.strip():
+            return upper
     return None
+
+
+def build_child_env(environ) -> dict[str, str]:
+    """Allowlist-only environment for child processes (Playwright driver and Chromium)."""
+    return {name: value for name, value in environ.items() if name.upper() in CHILD_ENV_ALLOWLIST}
 
 
 def error_name(exc: BaseException) -> str:
     """A fixed name for an exception; its message is never used."""
     if isinstance(exc, KeyboardInterrupt):
         return "interrupted"
+    if isinstance(exc, ImportError):
+        return "import-error"
     names = {cls.__name__ for cls in type(exc).__mro__}
     if "TimeoutError" in names or isinstance(exc, TimeoutError):
         return "timeout"
@@ -191,15 +262,46 @@ def error_name(exc: BaseException) -> str:
     return "internal-error"
 
 
-def only_own_values(value, key: str | None = None) -> bool:
-    """True when every string in ``value`` is one this tool made (fixed names) or an allowed own field."""
+def only_own_values(value, key: str | None = None, _depth: int = 0) -> bool:
+    """True when every string in ``value`` is a fixed name or a top-level allowed own field."""
     if isinstance(value, dict):
-        return all(isinstance(k, str) and only_own_values(v, k) for k, v in value.items())
+        return all(isinstance(k, str) and only_own_values(v, k, _depth + 1) for k, v in value.items())
     if isinstance(value, list):
-        return all(only_own_values(v, key) for v in value)
+        return all(only_own_values(v, key, _depth + 1) for v in value)
     if isinstance(value, str):
-        return value in FIXED_STRINGS or key in FREE_TEXT_KEYS
+        return value in FIXED_STRINGS or (_depth == 1 and key in FREE_TEXT_KEYS)
     return value is None or isinstance(value, (bool, int, float))
+
+
+def result_keys_allowlisted(result) -> bool:
+    """True when every dictionary key in ``result`` belongs to this tool's fixed schema."""
+    if not isinstance(result, dict) or not set(result).issubset(TOP_LEVEL_KEYS):
+        return False
+    steps = result.get("steps")
+    if steps is not None:
+        if not isinstance(steps, dict) or not set(steps).issubset(STEP_NAMES):
+            return False
+        for step in steps.values():
+            if not isinstance(step, dict) or not set(step).issubset(STEP_KEYS):
+                return False
+            api_rec = step.get("api")
+            if api_rec is not None and (not isinstance(api_rec, dict) or not set(api_rec).issubset(API_KEYS)):
+                return False
+    err = result.get("error")
+    if err is not None and (not isinstance(err, dict) or not set(err).issubset(ERROR_KEYS)):
+        return False
+    checks = result.get("checks")
+    if checks is not None and (not isinstance(checks, dict) or not set(checks).issubset(CHECK_KEYS)):
+        return False
+    boundary = result.get("boundary")
+    if boundary is not None and (not isinstance(boundary, dict) or not set(boundary).issubset(BOUNDARY_KEYS)):
+        return False
+    return True
+
+
+def only_allowlisted_result(result) -> bool:
+    """Both schema keys and all string values must belong strictly to this tool's allowlists."""
+    return result_keys_allowlisted(result) and only_own_values(result)
 
 
 def _b64json(part: str) -> dict:
@@ -236,8 +338,16 @@ def _public(step: dict) -> dict:
     return {k: v for k, v in step.items() if not k.startswith("_")}
 
 
+def _load_renderer():
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from tools import render_portal_idp_config as renderer  # noqa: PLC0415
+    return renderer
+
+
 def read_receipt(path: Path) -> dict:
     """Issuer and kids from the receipt, client id from the ``auth-config.js`` rendered next to it."""
+    renderer = _load_renderer()
     receipt = json.loads(path.read_text(encoding="utf-8"))
     issuer, kids = receipt["issuer"], receipt["jwksKids"]
     if not (isinstance(issuer, str) and HTTPS_ORIGIN_PATH.fullmatch(issuer) and isinstance(kids, list)
@@ -253,6 +363,54 @@ def read_receipt(path: Path) -> dict:
     return {"issuer": issuer, "kids": kids, "clientId": client_id}
 
 
+@contextlib.contextmanager
+def _isolated_driver_runtime(child_env: dict[str, str]):
+    """Restrict Playwright's Node driver to ``child_env`` and silence its raw stderr."""
+    from playwright._impl import _driver as pw_driver  # noqa: PLC0415
+    from playwright._impl import _transport as pw_transport  # noqa: PLC0415
+    from playwright._repo_version import version as pw_version  # noqa: PLC0415
+
+    orig_driver_env = pw_driver.get_driver_env
+    orig_transport_env = pw_transport.get_driver_env
+    orig_stderr_fileno = pw_transport._get_stderr_fileno
+
+    def safe_driver_env() -> dict[str, str]:
+        env = dict(child_env)
+        env["PW_LANG_NAME"] = "python"
+        env["PW_LANG_NAME_VERSION"] = f"{sys.version_info.major}.{sys.version_info.minor}"
+        env["PW_CLI_DISPLAY_VERSION"] = pw_version
+        return env
+
+    devnull = open(os.devnull, "wb")
+    try:
+        pw_driver.get_driver_env = safe_driver_env
+        pw_transport.get_driver_env = safe_driver_env
+        pw_transport._get_stderr_fileno = devnull.fileno
+        yield
+    finally:
+        pw_driver.get_driver_env = orig_driver_env
+        pw_transport.get_driver_env = orig_transport_env
+        pw_transport._get_stderr_fileno = orig_stderr_fileno
+        devnull.close()
+
+
+def check_back_button(page, portal: str, logout_button, login_button) -> bool:
+    """Press Back after logout; fail closed on exceptions, off-origin/IdP pages, or restored session."""
+    try:
+        before_url = page.url
+        page.evaluate(f"() => {{ window.{POST_LOGOUT_MARKER} = true; }}")
+        response = page.go_back(wait_until="load", timeout=30000)
+        page.wait_for_timeout(2000)
+        if not same_origin(page.url, portal):
+            return False
+        marker_cleared = bool(page.evaluate(f"() => window.{POST_LOGOUT_MARKER} === undefined"))
+        if response is None and page.url == before_url and not marker_cleared:
+            return False
+        return logout_button.count() == 0 and login_button.count() > 0
+    except Exception:  # noqa: BLE001 - navigation error/timeout must fail closed
+        return False
+
+
 def run(args: argparse.Namespace, receipt: dict, secrets: SecretIndex, state: dict, say) -> dict:
     issuer, kids, client_id = receipt["issuer"], receipt["kids"], receipt["clientId"]
     portal = args.portal.rstrip("/")
@@ -263,11 +421,13 @@ def run(args: argparse.Namespace, receipt: dict, secrets: SecretIndex, state: di
     timeout_ms = args.login_timeout * 1000
     result: dict = {"steps": {}}
     steps = result["steps"]
-    from playwright.sync_api import sync_playwright
+    child_env = build_child_env(os.environ)
 
     state["stage"] = "browser"
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=args.headless, args=list(args.chromium_arg))
+    from playwright.sync_api import sync_playwright  # noqa: PLC0415
+
+    with _isolated_driver_runtime(child_env), sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=args.headless, args=list(args.chromium_arg), env=child_env)
         try:
             context = browser.new_context()  # no HAR, trace, video or persistent profile
             page = context.new_page()
@@ -282,9 +442,19 @@ def run(args: argparse.Namespace, receipt: dict, secrets: SecretIndex, state: di
                 except Exception:  # noqa: BLE001 - e.g. service-worker responses have no frame
                     return False
 
+            def on_request(req) -> None:
+                try:
+                    if req.is_navigation_request() and same_origin(req.url, portal):
+                        codes = parse_qs(urlsplit(req.url).query).get("code")
+                        if codes:
+                            secrets.add(*codes)
+                except Exception:  # noqa: BLE001
+                    pass
+
             def on_response(r) -> None:
                 if main_document(r, auth_url):
                     idp_pages.append(r.status)
+            page.on("request", on_request)
             page.on("response", on_response)
 
             def is_token_response(r) -> bool:
@@ -337,6 +507,9 @@ def run(args: argparse.Namespace, receipt: dict, secrets: SecretIndex, state: di
                 return result
             check_session("login", token)
             steps["login"]["alteredSignatureStatus"] = api.session(token.rsplit(".", 1)[0] + ".AAAA")["status"]
+            cur = verdict(result)
+            if not (cur["login"] and cur["apiRejectsAlteredToken"]):
+                return result
             say("[login] 확인 완료. 로그아웃을 확인합니다.")
 
             # 2) logout through the header button, then the back button (checklist 1.5-1.6)
@@ -366,14 +539,11 @@ def run(args: argparse.Namespace, receipt: dict, secrets: SecretIndex, state: di
                         back = False
             logout["backAtPortalLogin"] = back and same_origin(page.url, portal) and logout_button.count() == 0
             logout["tokenStatusAfterLogout"] = api.session(token)["status"]  # recorded only, see the procedure
-            if not logout["backAtPortalLogin"]:
+            if not verdict(result)["logout"]:
                 return result
-            try:
-                page.go_back(wait_until="load", timeout=30000)
-                page.wait_for_timeout(2000)
-                logout["backButtonShowsNoSession"] = logout_button.count() == 0
-            except Exception:  # noqa: BLE001 - a navigation that cannot complete shows no session either
-                logout["backButtonShowsNoSession"] = logout_button.count() == 0
+            logout["backButtonShowsNoSession"] = check_back_button(page, portal, logout_button, login_button)
+            if not logout["backButtonShowsNoSession"]:
+                return result
             if not same_origin(page.url, portal) or login_button.count() == 0:
                 page.goto(portal + "/login")
 
@@ -382,6 +552,8 @@ def run(args: argparse.Namespace, receipt: dict, secrets: SecretIndex, state: di
             if token is None:
                 return result
             session = check_session("relogin", token)
+            if not verdict(result)["reLogin"]:
+                return result
             say("[relogin] 확인 완료. 세션 만료를 기다립니다.")
 
             # 4) expiry screen and the expired token (checklist 3)
@@ -401,7 +573,7 @@ def run(args: argparse.Namespace, receipt: dict, secrets: SecretIndex, state: di
             expiry["shownAfterExpiresAtSeconds"] = round(time.time() - expires_at, 1)
             expiry["loggedOutUi"] = logout_button.count() == 0
             expiry["expiredTokenStatus"] = api.session(token)["status"]
-            if not expiry["expiredScreen"]:
+            if not (expiry["expiredScreen"] and expiry["loggedOutUi"] and expiry["expiredTokenStatus"] == 401):
                 return result
 
             # 5) log in again from the expiry screen
@@ -451,11 +623,42 @@ def _quiet_hooks() -> None:
     sys.excepthook = lambda _t, exc, _tb: report(exc)
     threading.excepthook = lambda a: report(a.exc_value)
     sys.unraisablehook = lambda u: report(u.exc_value)
+    warnings.showwarning = lambda *_args, **_kwargs: None
+
+
+class _InvalidArgumentsError(Exception):
+    pass
+
+
+class _QuietArgumentParser(argparse.ArgumentParser):
+    """Never echo raw CLI arguments or messages to stdout/stderr on parse errors."""
+
+    def error(self, _message: str):
+        raise _InvalidArgumentsError()
+
+    def print_usage(self, file=None) -> None:
+        pass
+
+
+def _valid_portal_origin(portal: str, allow_http_loopback: bool) -> bool:
+    parts = urlsplit(portal)
+    if parts.username is not None or parts.password is not None:
+        return False
+    try:
+        port = parts.port
+    except ValueError:
+        return False
+    if port == 0 or not parts.hostname:
+        return False
+    loopback_http = parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost")
+    if parts.scheme != "https" and not (loopback_http and allow_http_loopback):
+        return False
+    return parts.path in ("", "/") and not parts.query and not parts.fragment
 
 
 def main(argv: list[str] | None = None) -> int:
     _quiet_hooks()
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = _QuietArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--portal", required=True, help="portal origin the browser opens")
     parser.add_argument("--receipt", required=True, type=Path, help="receipt of the installed render")
     parser.add_argument("--output", required=True, type=Path)
@@ -467,16 +670,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--headless", action="store_true", help="mock runs only; an operator needs the window")
     parser.add_argument("--allow-http-loopback-portal", action="store_true", help="mock runs only")
     parser.add_argument("--chromium-arg", action="append", default=[], help="mock runs only (name mapping, pinning)")
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except _InvalidArgumentsError:
+        print(json.dumps({"status": "FAIL", "error": {"name": "invalid-arguments", "stage": "start"}}), flush=True)
+        return 2
 
     refused = debug_refusal(os.environ)
     if refused:
         print(f"REFUSED: debug logging variable {refused} is set; Playwright would print protocol traffic.", flush=True)
         return 2
-    parts = urlsplit(args.portal)
-    loopback_http = parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost")
-    if (parts.scheme != "https" and not (loopback_http and args.allow_http_loopback_portal)) \
-            or parts.path not in ("", "/") or parts.query or parts.fragment:
+    if not _valid_portal_origin(args.portal, args.allow_http_loopback_portal):
         print("REFUSED: --portal must be an https origin (http only on loopback with --allow-http-loopback-portal).",
               flush=True)
         return 2
@@ -501,12 +705,13 @@ def main(argv: list[str] | None = None) -> int:
             "credentialExported": False,
             "argvHasNoCredential": not any(secrets.found_in(a) for a in sys.argv),
             "environmentHasNoCredential": not any(secrets.found_in(v) for v in os.environ.values()),
+            "childEnvAllowlisted": True,
             "recordedFields": RECORDED_FIELDS,
         }
         result.update(portal=args.portal, receiptIssuer=receipt_issuer,
                       startedAtUtc=started.isoformat(timespec="seconds"),
                       finishedAtUtc=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"))
-        if not only_own_values(result):
+        if not only_allowlisted_result(result):
             result = {"steps": {}, "checks": {}, "status": "FAIL",
                       "error": {"name": "output-not-allowlisted", "stage": "output"}}
         text = json.dumps(result, indent=2, ensure_ascii=False)

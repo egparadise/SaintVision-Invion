@@ -9,6 +9,7 @@ import sys
 import threading
 import urllib.error
 from urllib.parse import quote
+import warnings
 
 import pytest
 
@@ -36,11 +37,13 @@ REFRESH = "rt-c3ludGhldGljLXJlZnJlc2gtdG9rZW4tdmFsdWU"
 
 @pytest.fixture(autouse=True)
 def restore_hooks(monkeypatch):
-    for name in ("DEBUG", "PWDEBUG", "NODE_DEBUG", "DEBUG_FILE"):
+    for name in ("DEBUG", "DEBUGP", "PWDEBUG", "PWDEBUGIMPL", "NODE_DEBUG", "NODE_DEBUG_NATIVE",
+                 "DEBUG_FILE", "SSLKEYLOGFILE", "NODE_OPTIONS"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(sys, "excepthook", sys.excepthook)
     monkeypatch.setattr(sys, "unraisablehook", sys.unraisablehook)
     monkeypatch.setattr(threading, "excepthook", threading.excepthook)
+    monkeypatch.setattr(warnings, "showwarning", warnings.showwarning)
 
 
 # --- secret matching -------------------------------------------------------------------------
@@ -289,3 +292,212 @@ def test_verdict_back_button():
 def test_verdict_missing_steps_fail():
     checks = tool.verdict({"steps": {"login": dict(logged_in(), alteredSignatureStatus=401)}})
     assert checks["login"] and not checks["logout"] and not checks["reLogin"] and not checks["reLoginAfterExpiry"]
+
+
+# --- hardening regressions (fail on 1d02b390, pass after hardening) --------------------------
+
+@pytest.mark.parametrize("env", [
+    {"DEBUGP": ""},
+    {"DEBUGP": "1"},
+    {"PWDEBUGIMPL": ""},
+    {"NODE_DEBUG_NATIVE": "http"},
+    {"DEBUG_FILE": "   "},
+    {"SSLKEYLOGFILE": "keys.log"},
+    {"NODE_OPTIONS": "--inspect"},
+    {"PLAYWRIGHT_DEBUG_CUSTOM": "1"},
+])
+def test_additional_debug_and_keylog_variables_refuse(env):
+    assert tool.debug_refusal(env) is not None
+
+
+def test_child_env_uses_strict_allowlist():
+    raw = {
+        "PATH": "/usr/bin",
+        "TEMP": "/tmp/tool",
+        "SYSTEMROOT": "C:\\Windows",
+        "DISPLAY": ":0",
+        "DEBUGP": "1",
+        "DEBUG": "*",
+        "SSLKEYLOGFILE": "/tmp/keys",
+        "NODE_OPTIONS": "--inspect",
+        "CHROME_LOG_FILE": "/tmp/chrome.log",
+        "UNKNOWN_DEBUG_FLAG": "1",
+        "MY_SECRET_TOKEN": TOKEN,
+    }
+    child = tool.build_child_env(raw)
+    assert set(child) == {"PATH", "TEMP", "SYSTEMROOT", "DISPLAY"}
+
+
+def test_isolated_driver_runtime_restricts_env_and_silences_stderr(monkeypatch):
+    from playwright._impl import _driver as pw_driver
+    from playwright._impl import _transport as pw_transport
+
+    monkeypatch.setenv("DEBUGP", "1")
+    monkeypatch.setenv("UNRELATED_SECRET", TOKEN)
+    orig_driver_fn = pw_driver.get_driver_env
+    orig_transport_fn = pw_transport.get_driver_env
+    orig_stderr_fn = pw_transport._get_stderr_fileno
+    child = {"PATH": "/usr/bin", "TEMP": "/tmp/x"}
+
+    with tool._isolated_driver_runtime(child):
+        drv_env = pw_driver.get_driver_env()
+        tr_env = pw_transport.get_driver_env()
+        assert drv_env == tr_env
+        assert "DEBUGP" not in drv_env and "UNRELATED_SECRET" not in drv_env
+        assert drv_env["PATH"] == "/usr/bin" and drv_env["TEMP"] == "/tmp/x"
+        assert drv_env["PW_LANG_NAME"] == "python"
+        fd = pw_transport._get_stderr_fileno()
+        assert isinstance(fd, int) and fd >= 0
+        if hasattr(sys.stderr, "fileno"):
+            try:
+                assert fd != sys.stderr.fileno()
+            except OSError:
+                pass
+
+    assert pw_driver.get_driver_env is orig_driver_fn
+    assert pw_transport.get_driver_env is orig_transport_fn
+    assert pw_transport._get_stderr_fileno is orig_stderr_fn
+
+
+def test_argparse_error_does_not_echo_raw_arguments(tmp_path, capsys):
+    rc = tool.main(["--portal", "https://portal.example.test", "--receipt", str(tmp_path / "r.json"),
+                    "--output", str(tmp_path / "o.json"), "--unknown=" + TOKEN])
+    printed = capsys.readouterr()
+    assert rc == 2
+    assert printed.err == ""
+    assert json.loads(printed.out) == {"status": "FAIL", "error": {"name": "invalid-arguments", "stage": "start"}}
+    assert not tool.SecretIndex([TOKEN]).found_in(printed.out + printed.err)
+
+
+def test_import_error_during_receipt_load_prints_fixed_name_only(tmp_path, monkeypatch, capsys):
+    def broken_import():
+        raise ImportError("cannot import module with " + TOKEN)
+
+    monkeypatch.setattr(tool, "_load_renderer", broken_import)
+    out = tmp_path / "result.json"
+    rc = tool.main(["--portal", "https://portal.example.test", "--receipt", str(write_receipt(tmp_path)),
+                    "--output", str(out)])
+    printed = capsys.readouterr()
+    assert rc == 1
+    written = out.read_text(encoding="utf-8")
+    assert json.loads(written)["error"] == {"name": "import-error", "stage": "receipt"}
+    assert "Traceback" not in printed.err
+    assert not tool.SecretIndex([TOKEN]).found_in(written + printed.out + printed.err)
+
+
+def test_quiet_hooks_suppresses_warnings(capsys):
+    seen: list[str] = []
+    warnings.showwarning = lambda msg, *_a, **_kw: seen.append(str(msg))
+    tool._quiet_hooks()
+    warnings.warn("secret warning " + TOKEN, UserWarning, stacklevel=1)
+    assert seen == [] and capsys.readouterr().err == ""
+
+
+def test_result_key_allowlist_and_nested_free_text_rejected(tmp_path, monkeypatch, capsys):
+    assert not tool.only_own_values({"steps": {"login": {"portal": "Bearer " + TOKEN}}})
+    assert not tool.only_allowlisted_result({"steps": {"login": {TOKEN: 200}}})
+    assert not tool.only_allowlisted_result({"steps": {"login": {"unexpectedKey": 200}}})
+    assert tool.only_allowlisted_result({"status": "PASS", "steps": {"login": {"tokenStatus": 200}},
+                                         "error": None, "checks": {"login": True},
+                                         "boundary": {"credentialExported": False, "childEnvAllowlisted": True},
+                                         "portal": "https://portal.example.test"})
+
+    rc, written = run_main(tmp_path, monkeypatch, lambda: {"steps": {"login": {TOKEN: 200}}})
+    printed = capsys.readouterr()
+    assert rc == 1
+    assert json.loads(written)["error"] == {"name": "output-not-allowlisted", "stage": "output"}
+    assert not tool.SecretIndex([TOKEN]).found_in(written + printed.out + printed.err)
+
+
+@pytest.mark.parametrize("portal", [
+    "https://user:FakePass1234567890@portal.example.test",
+    "https://portal.example.test:0/",
+])
+def test_main_refuses_portal_with_userinfo_or_port_zero(tmp_path, portal):
+    out = tmp_path / "out.json"
+    rc = tool.main(["--portal", portal, "--receipt", str(tmp_path / "r.json"), "--output", str(out)])
+    assert rc == 2 and not out.exists()
+
+
+@pytest.mark.parametrize("url,origin", [
+    ("https://portal.sv.lan:0/", "https://portal.sv.lan"),
+    ("https://user:pass@portal.sv.lan/", "https://portal.sv.lan"),
+    ("ftp://portal.sv.lan/", "ftp://portal.sv.lan"),
+])
+def test_same_origin_rejects_port_zero_userinfo_and_non_http(url, origin):
+    assert tool.same_origin(url, origin) is False
+
+
+def test_secret_index_finds_lowercase_percent_encoded():
+    dense = "a-b_c-d_e-f_g-h_i-j_k-l_m-n_o-p"
+    index = tool.SecretIndex([dense])
+    std = dense.translate(str.maketrans("-_", "+/"))
+    lower_pct = tool._lower_pct(quote(std, safe=""))
+    assert "%2b" in lower_pct and "%2f" in lower_pct
+    assert index.found_in("query=" + lower_pct)
+
+
+class _FakeLocator:
+    def __init__(self, count_fn):
+        self._count_fn = count_fn
+
+    def count(self) -> int:
+        return self._count_fn()
+
+
+class _FakeBackPage:
+    def __init__(self, start_url: str, on_go_back):
+        self.url = start_url
+        self._on_go_back = on_go_back
+        self._marker = None
+
+    def evaluate(self, script: str):
+        if "= true" in script:
+            self._marker = True
+            return None
+        if "=== undefined" in script:
+            return self._marker is None
+        return None
+
+    def go_back(self, wait_until="load", timeout=30000):
+        return self._on_go_back(self)
+
+    def wait_for_timeout(self, _ms: int):
+        pass
+
+
+def test_check_back_button_fails_on_exception_idp_confirm_or_noop_and_passes_on_portal_login():
+    portal = "https://portal.sv.lan"
+    no_logout = _FakeLocator(lambda: 0)
+    has_logout = _FakeLocator(lambda: 1)
+    has_login = _FakeLocator(lambda: 1)
+
+    # 1) go_back raises exception -> must FAIL (previously returned True when logout_button.count() == 0)
+    def raise_err(_p):
+        raise RuntimeError("navigation aborted")
+    p_err = _FakeBackPage(portal + "/", raise_err)
+    assert tool.check_back_button(p_err, portal, no_logout, has_login) is False
+
+    # 2) go_back lands on IdP logout confirm screen (off-origin) -> must FAIL
+    def to_idp(p):
+        p.url = "https://idp.sv.lan/realms/saintvision/protocol/openid-connect/logout"
+        p._marker = None
+        return object()
+    p_idp = _FakeBackPage(portal + "/", to_idp)
+    assert tool.check_back_button(p_idp, portal, no_logout, has_login) is False
+
+    # 3) go_back does not navigate (returns None, URL & marker unchanged) -> must FAIL
+    p_noop = _FakeBackPage(portal + "/", lambda _p: None)
+    assert tool.check_back_button(p_noop, portal, no_logout, has_login) is False
+
+    # 4) go_back lands on portal/studio but session is restored (logout button visible) -> must FAIL
+    def to_portal_studio(p):
+        p.url = portal + "/studio"
+        p._marker = None
+        return object()
+    p_restored = _FakeBackPage(portal + "/", to_portal_studio)
+    assert tool.check_back_button(p_restored, portal, has_logout, _FakeLocator(lambda: 0)) is False
+
+    # 5) go_back lands on portal/studio and renders login screen with no logout button -> PASS
+    p_ok = _FakeBackPage(portal + "/", to_portal_studio)
+    assert tool.check_back_button(p_ok, portal, no_logout, has_login) is True

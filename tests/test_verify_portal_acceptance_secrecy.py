@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import time
 import types
 
@@ -85,3 +86,201 @@ def test_secret_exception_wrapper_puts_the_token_in_the_message():
         message = str(exc)
     assert TOKEN in message and TOKEN[:40] in message and TOKEN.split(".")[1] in message
     assert slept == [5]  # waits so the open browser profile is sampled before the tool fails
+
+
+# --- hardening regressions (fail on 1d02b390, pass after hardening) --------------------------
+
+def _clean_cases(**overrides) -> dict[str, dict]:
+    base_boundary = {"argvHasNoCredential": True, "environmentHasNoCredential": True}
+
+    def mk(name, exit_code, status, *, checks=None, error=None, logout=None, secrets=4):
+        return {
+            "case": name,
+            "toolExit": exit_code,
+            "toolStatus": status,
+            "toolChecks": checks or {},
+            "toolError": error,
+            "toolLogoutStep": logout,
+            "toolBoundary": base_boundary,
+            "secretsIssued": secrets,
+            "filesRead": 10,
+            "filesUnreadable": 0,
+            "dirsUnreadable": 0,
+            "filesOversized": 0,
+            "browserProfileFilesRead": 5,
+            "findingsDuringRun": [],
+            "findingsAfterRun": [],
+            "jwtShapedTextInOutputs": [],
+            "positiveControlsDetected": {"file": True, "commandLine": True},
+        }
+
+    cases = {
+        "success": mk("success", 0, "PASS", secrets=12),
+        "failure": mk("failure", 1, "FAIL", checks={"login": False}),
+        "timeout": mk("timeout", 1, "FAIL", error={"name": "timeout", "stage": "login"}, secrets=1),
+        "secret-exception": mk("secret-exception", 1, "FAIL", error={"name": "internal-error", "stage": "login"},
+                               secrets=4),
+        "logout-error": mk("logout-error", 1, "FAIL", checks={"login": True, "logout": False},
+                           logout={"idpLogoutStatus": 400, "backAtPortalLogin": False}),
+        "logout-stalled": mk("logout-stalled", 1, "FAIL", checks={"login": True, "logout": False},
+                             logout={"idpLogoutStatus": 200, "backAtPortalLogin": False}),
+    }
+    for key, patch in overrides.items():
+        cases[key].update(patch)
+    return cases
+
+
+def _clean_system_temp(**overrides) -> dict:
+    base = {
+        "status": "PASS",
+        "filesChecked": 20,
+        "filesUnreadable": 0,
+        "toolFilesUnreadable": 0,
+        "toolUnreadableNames": [],
+        "otherFilesUnreadable": 0,
+        "toolDirsUnreadable": 0,
+        "otherDirsUnreadable": 0,
+        "toolFilesOversized": 0,
+        "otherFilesOversized": 0,
+        "findings": [],
+        "controlFound": True,
+    }
+    base.update(overrides)
+    return base
+
+
+def test_unreadable_tool_file_fails_closed(tmp_path, monkeypatch):
+    locked = tmp_path / "playwright_chromiumdev_profile-abc" / "locked.db"
+    locked.parent.mkdir()
+    locked.write_text(TOKEN, encoding="utf-8")
+    since = time.time() - 5
+
+    orig = harness.read_file_bytes
+
+    def fail_locked(path: Path) -> bytes:
+        if path.name == "locked.db":
+            raise PermissionError("locked by browser")
+        return orig(path)
+
+    monkeypatch.setattr(harness, "read_file_bytes", fail_locked)
+    watcher = harness.Watcher(lambda: [TOKEN], [(tmp_path, [])], since=since)
+    watcher.scan_files()
+    assert len(watcher.files_unreadable_unresolved) == 1
+
+    cases = _clean_cases(success={"filesUnreadable": len(watcher.files_unreadable_unresolved)})
+    status, checks, summary, rc = harness.evaluate_report(cases, _clean_system_temp())
+    assert status == "FAIL" and rc == 1
+    assert checks["allToolFilesReadable"] is False
+    assert summary["toolFilesUnreadable"] == 1
+
+
+def test_unreadable_external_system_temp_marks_unverified_with_count(tmp_path, monkeypatch):
+    temp_root = tmp_path / "sys_temp"
+    out_dir = tmp_path / "out"
+    temp_root.mkdir()
+    out_dir.mkdir()
+    other_locked = temp_root / "other-app.lock"
+    other_locked.write_text("unrelated", encoding="utf-8")
+    since = time.time() - 5
+
+    orig = harness.read_file_bytes
+
+    def fail_other(path: Path) -> bytes:
+        if path.name == "other-app.lock":
+            raise PermissionError("locked by another program")
+        return orig(path)
+
+    monkeypatch.setattr(harness, "read_file_bytes", fail_other)
+    sys_temp = harness.system_temp_after([TOKEN], since, out_dir, temp_root=temp_root)
+    assert sys_temp["status"] == "UNVERIFIED"
+    assert sys_temp["otherFilesUnreadable"] == 1
+    assert sys_temp["toolFilesUnreadable"] == 0
+    assert sys_temp["controlFound"] is True
+
+    status, checks, summary, rc = harness.evaluate_report(_clean_cases(), sys_temp)
+    assert status == "UNVERIFIED" and rc == 2
+    assert checks["allToolFilesReadable"] is True
+    assert checks["systemTempFullyScanned"] is False
+    assert summary["otherSystemTempFilesUnreadable"] == 1
+    assert summary["systemTempStatus"] == "UNVERIFIED"
+
+
+def test_unreadable_tool_file_in_system_temp_fails_closed(tmp_path, monkeypatch):
+    temp_root = tmp_path / "sys_temp"
+    out_dir = tmp_path / "out"
+    pw_dir = temp_root / "playwright_chromiumdev_profile-leftover"
+    pw_dir.mkdir(parents=True)
+    out_dir.mkdir()
+    locked_pw = pw_dir / "Cookies"
+    locked_pw.write_text("data", encoding="utf-8")
+    since = time.time() - 5
+
+    orig = harness.read_file_bytes
+
+    def fail_pw(path: Path) -> bytes:
+        if path.name == "Cookies":
+            raise PermissionError("locked playwright file")
+        return orig(path)
+
+    monkeypatch.setattr(harness, "read_file_bytes", fail_pw)
+    sys_temp = harness.system_temp_after([TOKEN], since, out_dir, temp_root=temp_root)
+    assert sys_temp["status"] == "FAIL"
+    assert sys_temp["toolFilesUnreadable"] == 1
+    assert sys_temp["toolUnreadableNames"] == ["Cookies"]
+
+    status, checks, summary, rc = harness.evaluate_report(_clean_cases(), sys_temp)
+    assert status == "FAIL" and rc == 1
+    assert checks["allToolFilesReadable"] is False
+    assert summary["toolFilesUnreadable"] == 1
+
+
+def test_transient_lock_resolved_on_later_read_clears_unresolved(tmp_path, monkeypatch):
+    target = tmp_path / "profile.dat"
+    target.write_text("clean", encoding="utf-8")
+    since = time.time() - 5
+    orig = harness.read_file_bytes
+    attempts = {"n": 0}
+
+    def flaky(path: Path) -> bytes:
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise PermissionError("temporarily locked")
+        return orig(path)
+
+    monkeypatch.setattr(harness, "read_file_bytes", flaky)
+    watcher = harness.Watcher(lambda: [TOKEN], [(tmp_path, [])], since=since)
+    watcher.scan_files()
+    assert len(watcher.files_unreadable_unresolved) == 1
+    watcher.scan_files()
+    assert len(watcher.files_unreadable_unresolved) == 0
+    assert len(watcher.files_unreadable) == 1
+
+
+def test_walk_files_records_unreadable_dirs_and_oversized_files(tmp_path, monkeypatch):
+    blocked_dir = tmp_path / "locked_dir"
+    blocked_dir.mkdir()
+    big_file = tmp_path / "huge.bin"
+    big_file.write_bytes(b"0123456789")
+    orig_scandir = os.scandir
+
+    def fake_scandir(path):
+        if Path(path) == blocked_dir:
+            raise PermissionError("cannot list dir")
+        return orig_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", fake_scandir)
+    monkeypatch.setattr(harness, "MAX_FILE_BYTES", 5)
+    bad_dirs: set[str] = set()
+    over: set[str] = set()
+    found = harness.walk_files(tmp_path, [], time.time() - 60, unreadable_dirs=bad_dirs, oversized=over)
+    assert found == []
+    assert str(blocked_dir) in bad_dirs
+    assert str(big_file) in over
+
+
+def test_all_clean_and_zero_unreadable_passes():
+    status, checks, summary, rc = harness.evaluate_report(_clean_cases(), _clean_system_temp())
+    assert status == "PASS" and rc == 0
+    assert all(checks.values())
+    assert summary["toolFilesUnreadable"] == 0
+    assert summary["otherSystemTempFilesUnreadable"] == 0
