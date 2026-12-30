@@ -12,7 +12,8 @@ from node_transition_approval import digest
 
 
 @pytest.mark.parametrize("failures,marker,expected", [
-    (["INTERVENING_WAL", "DURING_SCAN_CHANGE"], False, True),
+    (["INTERVENING_WAL"] * 2, False, True),
+    (["DURING_SCAN_CHANGE"], False, False),
     (["INTERVENING_WAL"] * 3, False, False),
     (["INTERVENING_WAL"], True, False),
     (["DATA_CHANGED"], False, False),

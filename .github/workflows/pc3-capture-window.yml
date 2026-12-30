@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mutation: [admit, exhaust]
+        mutation: [admit, exhaust, changed]
     env:
       PRODUCT: ${{ github.sha }}
       PREVIOUS: 1efea494f026e932360c35ae811b6423d874a2e7
@@ -57,4 +57,5 @@ jobs:
               python tests/transition_failure_location.py "$RUNNER_TEMP/private.log"
               exit "$rc"
             }
+          echo "Real PC3 service health and authenticated heartbeat require field confirmation. Expired fixtures stay blocked." >> "$GITHUB_STEP_SUMMARY"
           echo "$MUTATION admission checks passed on PostgreSQL 16" >> "$GITHUB_STEP_SUMMARY"

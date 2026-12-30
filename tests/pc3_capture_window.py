@@ -1,6 +1,10 @@
 """Exercise the unmodified admission CLI on a fresh disposable fleet per mutation."""
 
 import argparse
+import hashlib
+import subprocess
+import secrets
+from psycopg.conninfo import make_conninfo
 import json
 import os
 from pathlib import Path
@@ -23,7 +27,7 @@ def stage(case):
         or request["command"] != "three-transition"
     ):
         raise ValueError("disposable transition fixture required")
-    from five_fleet_containment import change_gate
+    from node_transition_approval import TRUST
     from node_first_record import roles
 
     original = admission.admit
@@ -36,9 +40,38 @@ def stage(case):
         outcomes.append((number, outcome))
         log(number, outcome, start)
 
+    def snapshot():
+        paths = [workspace / "operator/state", workspace / "control/current"]
+        paths.extend(Path(node["config"]) for node in request["nodes"].values())
+        files = {
+            str(f): (f.stat().st_uid, f.stat().st_mode, hashlib.sha256(f.read_bytes()).digest())
+            for directory in paths
+            for f in directory.rglob("*")
+            if f.is_file()
+        }
+        with psycopg.connect(dsn) as c:
+            channels = c.execute(
+                "SELECT * FROM inv.node_channels ORDER BY tenant_id,node_id"
+            ).fetchall()
+            acl = c.execute(
+                """SELECT datconnlimit,x.grantee,x.grantor,x.is_grantable
+                 FROM pg_database d CROSS JOIN LATERAL aclexplode(coalesce(d.datacl,acldefault('d',d.datdba))) x
+                 WHERE datname=current_database() AND x.privilege_type='CONNECT' ORDER BY 2,3"""
+            ).fetchall()
+        assert files and channels and acl
+        return files, channels, acl
+
     def capture(*args, **kwargs):
         result = backup(*args, **kwargs)
         captures.append(len(captures) + 1)
+        if case == "changed":
+            with psycopg.connect(dsn) as conn:
+                assert (
+                    conn.execute(
+                        "INSERT INTO public.fixture_writer_sample VALUES(current_user)"
+                    ).rowcount
+                    == 1
+                )
         if case == "exhaust":
             with psycopg.connect(dsn, autocommit=True) as conn:
                 before = conn.execute("SELECT pg_current_wal_insert_lsn()").fetchone()
@@ -50,12 +83,45 @@ def stage(case):
         pass
 
     def check(request, path):
+        prior = snapshot()
+        report_file = workspace / "operator/attempt-report"
+        os.environ["TRANSITION_ADMISSION_LOG"] = str(report_file)
         try:
             original(request, path)
         except admission.FixtureGuardRefusal as error:
-            assert case == "exhaust" and error.action == "seal" and error.code == "INTERVENING_WAL"
-            assert outcomes == [(n, "REFUSED_seal_INTERVENING_WAL") for n in range(1, 4)]
-            assert captures == [1, 2, 3]
+            assert case in {"exhaust", "changed"} and error.action == "seal"
+            count, reason = (3, "INTERVENING_WAL") if case == "exhaust" else (1, "DATA_CHANGED")
+            assert error.code == reason
+            assert outcomes == [(n, "REFUSED_seal_" + reason) for n in range(1, count + 1)]
+            assert captures == list(range(1, count + 1))
+            logs = report_file.read_text().splitlines()
+            assert len(logs) == count
+            home = workspace / "operator"
+            operation = json.loads((path / "approval.json").read_bytes())["operation"]
+            seen = set()
+            for n in captures:
+                assert logs[n - 1].startswith(
+                    f"first-record attempt={n} outcome=REFUSED_seal_{reason} seconds="
+                )
+                folder = home / "first-record" / f"capture-{n}"
+                assert (folder / "before").is_file()
+                recovery = (folder if n < count else home) / "recovery"
+                pin = (
+                    folder / "inventory.sha256"
+                    if n < count
+                    else TRUST / "first-release-inventories" / (operation + ".sha256")
+                )
+                raw = (recovery / "backup.json").read_bytes()
+                assert hashlib.sha256(raw).hexdigest() == pin.read_text().strip()
+                hashes = json.loads(raw)["backups"]
+                assert "control-db.dump" in hashes and len(hashes) == 11
+                for name, digest in hashes.items():
+                    assert (
+                        hashlib.sha256((recovery / "backups" / name).read_bytes()).hexdigest()
+                        == digest
+                    )
+                seen.add(hashes["control-db.dump"])
+            assert len(seen) == count
             assert not any((workspace / "operator/first-record/attempts").iterdir())
         else:
             assert case == "admit" and outcomes[-1][1] == "RECORDED"
@@ -70,8 +136,69 @@ def stage(case):
                 int(case == "admit"),
             )
             assert conn.execute("SELECT count(*) FROM sv_transition.operations").fetchone() == (0,)
-        if case == "exhaust":
-            change_gate(dsn, request["tenant"], request["epoch"], "clear")
+            assert conn.execute(
+                "SELECT count(*) FROM sv_transition.membership_succession"
+            ).fetchone() == (0,)
+            assert conn.execute("SELECT count(*) FROM sv_transition.reservations").fetchone() == (
+                0,
+            )
+        if case != "admit":
+            assert prior == snapshot()
+            from psycopg import sql
+
+            login = "fixture_reconnect_" + secrets.token_hex(8)
+            password = secrets.token_urlsafe()
+            with psycopg.connect(dsn, autocommit=True) as c:
+                c.execute(
+                    sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+                        sql.Identifier(login), sql.Literal(password)
+                    )
+                )
+                try:
+                    with psycopg.connect(
+                        make_conninfo(dsn, user=login, password=password)
+                    ) as ordinary:
+                        assert ordinary.execute("SELECT current_user").fetchone() == (login,)
+                finally:
+                    c.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(login)))
+            initial.continuity(request, workspace / "operator/state")
+            # These three original nodes are expired. Even a working writer cannot justify clear.
+            writer = "sv5h-" + request["runId"] + "-maintenance-writer"
+            subprocess.run(
+                ["docker", "start", "-a", writer], check=True, stdout=subprocess.DEVNULL, timeout=30
+            )
+            with psycopg.connect(dsn) as c:
+                assert c.execute(
+                    "SELECT count(*) FROM public.fixture_writer_sample WHERE login=%s",
+                    ("fixture_writer_" + request["runId"],),
+                ).fetchone() == (2,)
+            for slot in ("node2", "node3", "node4"):
+                container = request["nodes"][slot]["container"]
+                subprocess.run(
+                    ["docker", "start", container],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    timeout=20,
+                )
+                assert (
+                    subprocess.check_output(["docker", "wait", container], timeout=20).strip()
+                    == b"1"
+                )
+                assert b"NODE-0042" in subprocess.check_output(
+                    ["docker", "logs", "--tail", "20", container], stderr=subprocess.STDOUT
+                )
+            with psycopg.connect(dsn) as c:
+                assert c.execute(
+                    "SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s",
+                    (request["tenant"],),
+                ).fetchone() == (True,)
+                assert c.execute(
+                    "SELECT count(*) FROM inv.node_probes WHERE tenant_id=%s AND consumed_at IS NOT NULL",
+                    (request["tenant"],),
+                ).fetchone() == (0,)
+            print(
+                "FIELD CHECK REQUIRED: service health and authenticated heartbeat unavailable, hold retained"
+            )
         raise AdmissionChecked()
 
     with (
@@ -93,7 +220,7 @@ def main():
     from node_five_fleet_harness import Harness
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--case", required=True, choices=("admit", "exhaust"))
+    parser.add_argument("--case", required=True, choices=("admit", "exhaust", "changed"))
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--node-binary", required=True, type=Path)
