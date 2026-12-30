@@ -55,7 +55,7 @@ from node_transition_approval import TRUST, digest, read_approval, require
 from node_transition_ledger import operation, reserve
 from node_transition_succession import checkpoint, transfer
 from inv.node_channels import ChannelProof
-from node_transition_material import check_material, _leaf
+from node_transition_material import check_material, installed_issuer, _leaf
 from datetime import datetime, timezone
 
 
@@ -195,6 +195,36 @@ def verify_peer(client, doc, node_id, version, endpoint, pin):
             (doc["tenant"],node_id,doc["epoch"],nonce),"live TLS peer differs")
 
 
+def verify_switched_approval(conn, doc, state, state_dir, files, old_ca, operator_pin, login_ca):
+    """Authorize only onboarding against committed, signed, currently serving state."""
+    bound = doc["succession"]["checkpoint"]
+    now = datetime.now(timezone.utc)
+    require(bound["phase"] == "switched" and state["caBundleSHA256"] == doc["newChain"]
+            and digest(old_ca) == doc["oldChain"], "committed trust differs")
+    issuer = installed_issuer(doc,files["ca"].read_bytes(),old_ca,(state_dir/"signer.pub").read_bytes(),
+                              operator_pin,login_ca,now)
+    control = files["cp"].read_bytes()
+    require(digest(control)==bound["publicFiles"]["cp"],"signed current control certificate differs")
+    principal=f'spiffe://saintvision.ai/tenant/{doc["tenant"]}/control-plane/epoch/{doc["epoch"]}'
+    cert = _leaf(control,intermediate=issuer,uri=principal,usage=ExtendedKeyUsageOID.CLIENT_AUTH,now=now)
+    require((cert.not_valid_after_utc-cert.not_valid_before_utc).total_seconds()<=518400
+            and cert.not_valid_after_utc<=issuer.not_valid_after_utc,"current control validity")
+    client=pilot.NodeTLSClient(**pilot.tls(state_dir))
+    for role,slot in (doc["nodes"] | doc["enrollments"]).items():
+        channel=bound["devices"][role]["channel"]
+        if channel is None:
+            require(role in doc["enrollments"],"missing committed channel")
+            continue
+        version,pin,endpoint,enabled,epoch=channel
+        require(enabled and epoch==doc["epoch"] and version>=slot["nextVersion"],"invalid committed channel")
+        actual=conn.execute("SELECT version,certificate_sha256,endpoint,enabled,recovery_epoch::text "
+                            "FROM inv.node_channels WHERE tenant_id=%s AND node_id=%s FOR SHARE",
+                            (doc["tenant"],slot["id"])).fetchone()
+        require(actual and list(actual)==channel,"signed current channel differs")
+        verify_peer(client,doc,slot["id"],version,endpoint,pin)
+    return issuer
+
+
 def execute(args):
     public = secure(TRUST/"operator.pub")
     pin = secure(TRUST/"operator.spki-sha256").read_text("ascii").strip()
@@ -245,7 +275,10 @@ def execute(args):
                     transfer(conn,doc,raw,state,inventory(args.state,state),TRUST/"device-views")
                     previous = conn.execute("SELECT public_files FROM sv_transition.preimages WHERE operation=%s",
                                             (doc["operation"],)).fetchone()[0]
-                    check_material(doc,batch_raw,batch,bundles,base64.b64decode(previous["ca"]),
+                    if doc["succession"]["checkpoint"]["phase"]=="switched":
+                        verify_switched_approval(conn,doc,state,args.state,files,base64.b64decode(previous["ca"]),pin,login_ca)
+                    else:
+                        check_material(doc,batch_raw,batch,bundles,base64.b64decode(previous["ca"]),
                                    (args.state/"signer.pub").read_bytes(),pin,login_ca)
                     read_approval(raw,signature,trust=public.parent)
             return
@@ -259,7 +292,11 @@ def execute(args):
             else:
                 previous = conn.execute("SELECT public_files FROM sv_transition.preimages WHERE operation=%s",
                                         (doc["operation"],)).fetchone()[0]
-            issuer = check_material(doc,batch_raw,batch,bundles,base64.b64decode(previous["ca"]),
+            late = phase=="switched" and doc.get("succession",{}).get("checkpoint",{}).get("phase")=="switched"
+            if late and args.action in ("enroll","complete"):
+                issuer = verify_switched_approval(conn,doc,state,args.state,files,base64.b64decode(previous["ca"]),pin,login_ca)
+            else:
+                issuer = check_material(doc,batch_raw,batch,bundles,base64.b64decode(previous["ca"]),
                                     (args.state/"signer.pub").read_bytes(),pin,login_ca)
             if args.action=="begin":
                 verify_baseline(conn,doc,state,files,bundles)
@@ -364,6 +401,10 @@ def execute(args):
                 require(phase=="switched" and digest(files["ca"].read_bytes())==doc["newChain"],"trust switch incomplete")
                 expected = {r["id"]:(r["nextVersion"],r["after"]) for r in doc["nodes"].values()}
                 expected.update({r["id"]:(1,r["leaf"]) for r in doc["enrollments"].values()})
+                if late:
+                    for device in doc["succession"]["checkpoint"]["devices"].values():
+                        if device["channel"]:
+                            expected[device["id"]]=tuple(device["channel"][:2])
                 require({n["nodeId"] for n in pilot.active_configured_nodes(state)}==set(expected),"local enrollment publication incomplete")
                 client = pilot.NodeTLSClient(**pilot.tls(args.state))
                 for node_id,(version,pin) in expected.items():
