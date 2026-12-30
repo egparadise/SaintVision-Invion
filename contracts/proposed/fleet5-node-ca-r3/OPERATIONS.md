@@ -58,8 +58,26 @@ The recovery owner (Chang I-won) schedules the first closure in the same
 maintenance window as the CA transition. Issue the initial control-plane and
 three replacement leaves with at most 72 hours of encoded validity, including
 clock skew. Keep work assignment closed until every initial device has a
-verified first closure on its six-day credential. A heartbeat proves TLS
+verified first closure on its bounded transition credential. A heartbeat proves TLS
 identity; it is insufficient evidence for reopening assignment.
+
+| Last closed batch | Next action | Deadline with a fresh issuer |
+|---|---|---|
+| Initial three-device transition | Close the first three-device normal renewal before enabling assignment | Eligible immediately. At most 71 h 55 min remain after issuance. |
+| Three-device renewal | Enroll PC1 and close the four-device renewal | Eligible immediately. Stop before the earliest current expiry. |
+| Four-device renewal | Enroll PC5 under its own approval and close the five-device renewal | Same 71 h 55 min maximum from the latest issuance. |
+| First five-device renewal | Run one more five-device renewal and close on six-day leaves | Eligible immediately while the short leaves are valid. |
+| Final five-device renewal | Continue normal six-day renewal | With full-term leaves the next window opens about 71 h 55 min after issuance and closes about 143 h 55 min after issuance. |
+
+Read the actual certificate times for every node and the control plane.
+The checks apply to each member of the proposed batch. Its window opens
+when every pair's earlier leaf expiry is within 72 hours; its deadline is
+the earliest expiry across the fleet. Issuer expiry or a shorter leaf can
+shorten these intervals. The approval expiry can be earlier still. If PC5
+is delayed, renew the existing closed cohort while eligible and before the
+deadline. Obtain a fresh membership approval bound to the resulting closed
+batch before claiming the addition. An already claimed or enrolled addition
+requires its supported succession procedure.
 
 For each subsequent six-day cohort, the recovery owner checks the earliest
 node or control-plane expiration each day. Starting 72 hours before expiration,

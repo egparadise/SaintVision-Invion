@@ -69,7 +69,7 @@ def _write(path, name, raw):
     (path / name).write_bytes(raw)
 
 
-def _fixture(tmp_path, *, now=None, second_node_key=False):
+def _fixture(tmp_path, *, now=None, second_node_key=False, current_valid_for=timedelta(minutes=5)):
     now = now or datetime(2026, 10, 7, 1, 0, tzinfo=timezone.utc)
     root_key, root, issuer_key, issuer = _ca(now)
     chain = pem(issuer) + pem(root)
@@ -85,7 +85,7 @@ def _fixture(tmp_path, *, now=None, second_node_key=False):
         node_uri,
         address=NODE_IP,
         now=now - timedelta(minutes=1),
-        valid_for=timedelta(minutes=5),
+        valid_for=current_valid_for,
     )
     current_control = issue(
         issuer_key,
@@ -93,7 +93,7 @@ def _fixture(tmp_path, *, now=None, second_node_key=False):
         control_key.public_key(),
         control_uri,
         now=now - timedelta(minutes=1),
-        valid_for=timedelta(minutes=5),
+        valid_for=current_valid_for,
     )
     next_node = issue(
         issuer_key,
@@ -497,8 +497,8 @@ class _Connection:
         return _Result()
 
 
-def _prepare_inputs(tmp_path, monkeypatch, *, now=None):
-    fixture = _fixture(tmp_path, now=now or datetime.now(timezone.utc))
+def _prepare_inputs(tmp_path, monkeypatch, *, now=None, current_valid_for=timedelta(minutes=5)):
+    fixture = _fixture(tmp_path, now=now or datetime.now(timezone.utc), current_valid_for=current_valid_for)
     pilot = tmp_path / "pilot"
     (pilot / "public").mkdir(parents=True)
     state = {
@@ -583,6 +583,27 @@ def _prepare_inputs(tmp_path, monkeypatch, *, now=None):
         leaf_valid_seconds=240,
     )
     return fixture, state, row, args
+
+
+@pytest.mark.parametrize("remaining,eligible", [
+    (timedelta(hours=72, seconds=-10), True),
+    (timedelta(hours=72, seconds=30), False),
+    (timedelta(days=6, minutes=-6), False),
+])
+def test_real_clock_regular_renewal_window(tmp_path, monkeypatch, remaining, eligible):
+    # The fixture issues the current leaf one minute before the real measurement.
+    _, _, _, args = _prepare_inputs(tmp_path, monkeypatch, current_valid_for=remaining + timedelta(minutes=1))
+    args.safety_window_hours = 72
+    args.leaf_valid_seconds = 518100
+    if eligible:
+        lan_pilot.prepare_leaf_rotation(args)
+        for name in ("node-cert.pem", "control-cert.pem"):
+            cert = x509.load_pem_x509_certificate((args.output / name).read_bytes())
+            assert cert.not_valid_after_utc - cert.not_valid_before_utc == timedelta(days=6)
+    else:
+        with pytest.raises(ValueError, match="before the configured safety window"):
+            lan_pilot.prepare_leaf_rotation(args)
+        assert not args.output.exists()
 
 
 def test_cp_prepare_uses_csr_only_exact_chain_and_monotonic_channel(tmp_path, monkeypatch, capsys):

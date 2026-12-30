@@ -92,8 +92,11 @@ class RegularCycle:
             args.extend(("--csr", csrs[identity]))
         for name in ("ca-key", "ca-key-password-file", "ca-chain", "revocations"):
             args.extend(("--" + name, authority[name]))
+        lifetimes = {"three-renew": 258900, "four-renew": 258900,
+                     "five-renew": 258900, "five-rerenew": 518100}
         return [*args, "--output", self.bundle, "--peer-floor-observations", folder,
-                "--peer-floor-nonce", nonce, "--safety-window-hours", 72, "--leaf-valid-seconds", 518100]
+                "--peer-floor-nonce", nonce, "--safety-window-hours", 72,
+                "--leaf-valid-seconds", lifetimes[self.bundle.name]]
 
     def prepare(self, csrs, authority, *, closure=None, cpu_start=None):
         args = self.preparation_args(csrs, authority)
