@@ -16,6 +16,7 @@ REQUIRED = {
     "INV_WORKER_CONFIG_VOLUME": "synthetic-worker-config-volume",
     "INV_POSTGRES_VOLUME": "synthetic-existing-postgres",
     "INV_MINIO_VOLUME": "synthetic-existing-minio",
+    "INV_MINIO_IMAGE": "docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629",
     "INV_WEB_AUTH_CONFIG": "./synthetic-auth-config.js",
     "POSTGRES_PASSWORD": "synthetic-admin-only",
     "MINIO_ROOT_USER": "synthetic-admin",
