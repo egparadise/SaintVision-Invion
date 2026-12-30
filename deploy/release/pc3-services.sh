@@ -6,6 +6,11 @@ ACTION="${1:-config}"
 PROJECT="${INV_RELEASE_COMPOSE_PROJECT:-}"
 [[ "$PROJECT" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo "INV_RELEASE_COMPOSE_PROJECT must be explicit and valid" >&2; exit 2; }
 COMPOSE=(docker compose --project-name "$PROJECT" -f "$ROOT/docker-compose.prod.yml")
+case "${INV_UPLOAD_TLS:-0}" in
+  0) ;;
+  1) COMPOSE+=(-f "$ROOT/deploy/release/pc3-upload-client.compose.yml") ;;
+  *) echo "INV_UPLOAD_TLS must be 0 or 1" >&2; exit 2 ;;
+esac
 SERVICES=(postgres minio control-plane worker)
 POSTGRES_CONTAINER=saintvision-postgres
 MINIO_CONTAINER=saintvision-minio

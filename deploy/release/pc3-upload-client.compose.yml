@@ -1,0 +1,23 @@
+# Overlay for pc3-services.sh. Existing API and worker config volumes remain read-only.
+x-ca: &ca
+  type: bind
+  source: ${INV_UPLOAD_CA_BUNDLE:?Set a verified public CA bundle}
+  target: /run/upload-trust/ca.pem
+  read_only: true
+  bind: {create_host_path: false}
+x-proof: &proof
+  type: bind
+  source: ${INV_UPLOAD_PROOF_DIR:?Set the existing root-owned proof directory}
+  target: /run/upload-proof
+  read_only: true
+  bind: {create_host_path: false}
+x-trust: &trust
+  SSL_CERT_FILE: /run/upload-trust/ca.pem
+  INV_PART_WRITER_PROOF: /run/upload-proof/authority.json
+services:
+  control-plane:
+    environment: *trust
+    volumes: [*ca, *proof]
+  worker:
+    environment: *trust
+    volumes: [*ca, *proof]

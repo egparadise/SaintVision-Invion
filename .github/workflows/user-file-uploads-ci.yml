@@ -76,7 +76,7 @@ jobs:
           docker run --detach --rm --platform linux/amd64 \
             --name saintvision-s11-storage-minio \
             --label "ai.saintvision.s11-storage-minio=$owner" \
-            --tmpfs /data:rw,noexec,nosuid,size=128m \
+            --tmpfs /data:rw,noexec,nosuid,size=512m \
             --publish 127.0.0.1:9000:9000 \
             --env MINIO_ROOT_USER \
             --env MINIO_ROOT_PASSWORD \
@@ -138,6 +138,21 @@ jobs:
           }
           issue storage.sv.internal
           cd "$GITHUB_WORKSPACE"
+          export INV_RELEASE_COMPOSE_PROJECT=upload-test INV_UPLOAD_TLS=1
+          export INV_UPLOAD_CA_BUNDLE="$INV_UPLOAD_CA" INV_UPLOAD_PROOF_DIR=/run/s11-proof
+          export INV_CONFIG_VOLUME=api INV_WORKER_CONFIG_VOLUME=worker INV_POSTGRES_VOLUME=db INV_MINIO_VOLUME=storage
+          export INV_RUNTIME_DSN=test INV_BUSINESS_DSN=test INV_RECOVERY_EPOCH=test POSTGRES_PASSWORD=test
+          export SAINTVISION_DEV_CERT_DIR="$RUNNER_TEMP" INV_WEB_AUTH_CONFIG="$RUNNER_TEMP/test"
+          bash deploy/release/pc3-services.sh config
+          docker compose -f docker-compose.prod.yml -f deploy/release/pc3-upload-client.compose.yml config --format json | python -c '
+          import json,sys
+          services=json.load(sys.stdin)["services"]
+          for name in ("control-plane","worker"):
+              s=services[name]
+              assert s["environment"]["SSL_CERT_FILE"]=="/run/upload-trust/ca.pem"
+              assert "INV_RUNTIME_DSN" in s["environment"]
+              assert {"/run/upload-trust/ca.pem","/run/upload-proof","/run/saintvision"} <= {v["target"] for v in s["volumes"] if v.get("read_only")}
+          '
           compose up -d
           trap 'compose down' EXIT
           audit() {
