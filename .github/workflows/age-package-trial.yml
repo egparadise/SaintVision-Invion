@@ -7,21 +7,22 @@ permissions:
 jobs:
   both:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
     - uses: actions/checkout@v4
       with: {persist-credentials: false}
     - name: Ubuntu 24.04 machine
+      timeout-minutes: 11
       run: |
-        echo "hosted mirror list (reported only):"; sudo apt-get update -qq; bash .github/age-trial/age_install.sh plan-online || echo "rc=$?"
-        sudo sed -i 's#mirror+file:/etc/apt/apt-mirrors.txt#http://archive.ubuntu.com/ubuntu#' /etc/apt/sources.list.d/ubuntu.sources
-        sudo apt-get update -qq; sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y needrestart language-pack-ko >/dev/null
+        sudo apt-get update -qq; sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y needrestart language-pack-ko gnupg >/dev/null
+        echo "hosted mirror list:"; bash .github/age-trial/age_install.sh plan-online || echo "rc=$?"
         bash .github/age-trial/check.sh
     - name: Ubuntu 26.04 container
       if: always()
+      timeout-minutes: 12
       run: |
         sudo systemctl start docker
-        printf 'FROM ubuntu:26.04\nRUN rm -f /etc/dpkg/dpkg.cfg.d/excludes && apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd systemd-sysv dbus sudo iproute2 needrestart language-pack-ko docker.io >/dev/null && useradd -m op && echo "op ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/op && chmod 440 /etc/sudoers.d/op\nCMD ["/sbin/init"]\n' | docker build -q -t s26 -
+        printf 'FROM ubuntu:26.04\nRUN rm -f /etc/dpkg/dpkg.cfg.d/excludes && apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd systemd-sysv dbus sudo iproute2 needrestart language-pack-ko gnupg python3-minimal docker.io >/dev/null && useradd -m op && echo "op ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/op && chmod 440 /etc/sudoers.d/op\nCMD ["/sbin/init"]\n' | docker build -q -t s26 -
         docker run -d --name s26 --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock -v /var/lib/docker -v /var/lib/containerd s26; sleep 10
         docker exec s26 systemctl is-active docker containerd
         docker cp .github/age-trial s26:/trial; docker exec s26 chmod -R a+rX /trial

@@ -9,13 +9,34 @@
 #   bash age_install.sh install-offline <bundle-dir> <expected-sha256>
 #   bash age_install.sh verify
 #   bash age_install.sh remove
-# Exit codes: 0=PASS, 1=STOP (mismatch/plan violation/restart/verify failure), 2=UNKNOWN (unreadable/env/usage)
+# Exit codes: 0=PASS, 1=STOP (mismatch/plan violation/restart/pending/verify failure), 2=UNKNOWN (unreadable/env/usage)
 set -euo pipefail
 export LC_ALL=C
 umask 077
 
-stop() { echo "STOP: $*" >&2; exit 1; }
-unknown() { echo "UNKNOWN: $*" >&2; exit 2; }
+POST_APT=0
+STATE_DIR="/var/lib/saintvision-age-install"
+APT_SOURCES_MAIN="/etc/apt/sources.list"
+APT_SOURCES_DIR="/etc/apt/sources.list.d"
+UBUNTU_KEYRING="/usr/share/keyrings/ubuntu-archive-keyring.gpg"
+
+stop() {
+  if [[ "$POST_APT" -eq 1 ]]; then
+    echo "STOP: $* — DO NOT RE-RUN, REPORT IMMEDIATELY" >&2
+  else
+    echo "STOP: $*" >&2
+  fi
+  exit 1
+}
+
+unknown() {
+  if [[ "$POST_APT" -eq 1 ]]; then
+    echo "UNKNOWN: $* — DO NOT RE-RUN, REPORT IMMEDIATELY" >&2
+  else
+    echo "UNKNOWN: $*" >&2
+  fi
+  exit 2
+}
 
 _CLEANUP_PATHS=()
 cleanup() {
@@ -62,8 +83,94 @@ verify_installed_files() {
   done <<< "$perms"
 }
 
-check_official_ubuntu_origin() {
+check_apt_signature_policy() {
+  local cfg
+  cfg="$(LC_ALL=C apt-config dump)" || unknown "apt-config dump failed"
+  if LC_ALL=C grep -Eiq '^(Acquire::AllowInsecureRepositories|Acquire::AllowDowngradeToInsecureRepositories|Acquire::AllowWeakRepositories|APT::Get::AllowUnauthenticated)[[:space:]]+"(true|1|yes)";' <<< "$cfg"; then
+    stop "APT signature verification is disabled in apt-config"
+  fi
+  if LC_ALL=C grep -Eiq '^Acquire::Check-Valid-Until[[:space:]]+"(false|0|no)";' <<< "$cfg"; then
+    stop "APT Check-Valid-Until is disabled in apt-config"
+  fi
+
+  local files=() f
+  [[ -e "$APT_SOURCES_MAIN" ]] && files+=("$APT_SOURCES_MAIN")
+  if [[ -d "$APT_SOURCES_DIR" ]]; then
+    shopt -s nullglob
+    for f in "$APT_SOURCES_DIR"/*.list "$APT_SOURCES_DIR"/*.sources; do
+      files+=("$f")
+    done
+    shopt -u nullglob
+  fi
+  for f in "${files[@]+"${files[@]}"}"; do
+    [[ -r "$f" ]] || unknown "cannot read APT source file: $f"
+    local stripped
+    stripped="$(LC_ALL=C sed 's/#.*$//' "$f")"
+    if LC_ALL=C grep -Eiq '(trusted|allow-insecure|allow-weak|allow-downgrade-to-insecure)[[:space:]]*=[[:space:]]*(yes|true|1)' <<< "$stripped"; then
+      stop "APT source disables signature verification (option=yes): $f"
+    fi
+    if LC_ALL=C grep -Eiq '^[[:space:]]*(Trusted|Allow-Insecure|Allow-Weak|Allow-Downgrade-To-Insecure)[[:space:]]*:[[:space:]]*(yes|true|1)([[:space:]]|$)' <<< "$stripped"; then
+      stop "APT source disables signature verification (DEB822 header): $f"
+    fi
+    if LC_ALL=C grep -Eiq '(check-valid-until[[:space:]]*=[[:space:]]*(no|false|0)|^[[:space:]]*Check-Valid-Until[[:space:]]*:[[:space:]]*(no|false|0)([[:space:]]|$))' <<< "$stripped"; then
+      stop "APT source disables Check-Valid-Until: $f"
+    fi
+  done
+}
+
+verify_release_signature() {
+  local codename="$1" prefix="$2"
+  [[ -f "$UBUNTU_KEYRING" && -r "$UBUNTU_KEYRING" ]] || unknown "Ubuntu archive keyring missing or unreadable: $UBUNTU_KEYRING"
+  local verifier=""
+  if command -v sqv >/dev/null 2>&1; then
+    verifier="sqv"
+  elif command -v gpgv >/dev/null 2>&1; then
+    verifier="gpgv"
+  else
+    unknown "neither sqv nor gpgv is available to verify Ubuntu APT signatures"
+  fi
+
+  local inrel="${prefix}_InRelease"
+  local rel="${prefix}_Release"
+  local relgpg="${prefix}_Release.gpg"
+  local verified_txt=""
+  if [[ -f "$inrel" && -r "$inrel" ]]; then
+    verified_txt="$(mktemp)" || unknown "cannot create temp file for signature verification"
+    _CLEANUP_PATHS+=("$verified_txt")
+    if [[ "$verifier" == "gpgv" ]]; then
+      LC_ALL=C gpgv --keyring "$UBUNTU_KEYRING" --output "$verified_txt" "$inrel" >/dev/null 2>&1 \
+        || stop "Ubuntu archive signature verification failed for $inrel"
+    else
+      LC_ALL=C sqv --keyring "$UBUNTU_KEYRING" --cleartext --output "$verified_txt" "$inrel" >/dev/null 2>&1 \
+        || stop "Ubuntu archive signature verification failed for $inrel"
+    fi
+  elif [[ -f "$rel" && -r "$rel" && -f "$relgpg" && -r "$relgpg" ]]; then
+    if [[ "$verifier" == "gpgv" ]]; then
+      LC_ALL=C gpgv --keyring "$UBUNTU_KEYRING" "$relgpg" "$rel" >/dev/null 2>&1 \
+        || stop "Ubuntu archive signature verification failed for $rel"
+    else
+      LC_ALL=C sqv --keyring "$UBUNTU_KEYRING" "$relgpg" "$rel" >/dev/null 2>&1 \
+        || stop "Ubuntu archive signature verification failed for $rel"
+    fi
+    verified_txt="$rel"
+  else
+    stop "no signed InRelease or Release+Release.gpg found for $prefix"
+  fi
+
+  LC_ALL=C grep -Eq '^Origin:[[:space:]]+Ubuntu[[:space:]]*$' "$verified_txt" \
+    || stop "signed Release Origin is not Ubuntu ($prefix)"
+  LC_ALL=C grep -Eq '^Label:[[:space:]]+Ubuntu[[:space:]]*$' "$verified_txt" \
+    || stop "signed Release Label is not Ubuntu ($prefix)"
+  LC_ALL=C grep -Eq "^Codename:[[:space:]]+${codename}[[:space:]]*$" "$verified_txt" \
+    || stop "signed Release Codename does not match $codename ($prefix)"
+  LC_ALL=C grep -Eq "^Suite:[[:space:]]+${codename}(-(updates|security))?[[:space:]]*$" "$verified_txt" \
+    || stop "signed Release Suite does not match $codename ($prefix)"
+}
+
+check_ubuntu_signed_origin() {
   local codename="$1" candidate="$2" policy_out="$3"
+  check_apt_signature_policy
+
   local origin_lines
   origin_lines="$(LC_ALL=C awk -v ver="$candidate" '
     $1 == "***" && $2 == ver { in_blk = 1; next }
@@ -72,25 +179,97 @@ check_official_ubuntu_origin() {
     in_blk { exit }
   ' <<< "$policy_out")"
   [[ -n "$origin_lines" ]] || unknown "cannot read APT origin for age=$candidate"
-  local allowed_host_re='([a-z0-9-]+\.)?(archive|security)\.ubuntu\.com'
-  if [[ -n "${AGE_ALLOWED_MIRROR_HOST:-}" ]]; then
-    [[ "$AGE_ALLOWED_MIRROR_HOST" =~ ^[a-z0-9.-]+$ ]] || unknown "invalid AGE_ALLOWED_MIRROR_HOST"
-    local esc="${AGE_ALLOWED_MIRROR_HOST//./\\.}"
-    allowed_host_re="(${allowed_host_re}|${esc})"
-  fi
+
+  local all_policy targets
+  all_policy="$(LC_ALL=C apt-cache policy)" || unknown "apt-cache policy failed"
+  targets="$(LC_ALL=C apt-get indextargets)" || unknown "apt-get indextargets failed"
+
   local official_count=0 line
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue
-    if grep -Eq '^[[:space:]]*[0-9]+[[:space:]]+/var/lib/dpkg/status([[:space:]]|$)' <<< "$line"; then
+    if LC_ALL=C grep -Eq '^[[:space:]]*[0-9]+[[:space:]]+/var/lib/dpkg/status([[:space:]]|$)' <<< "$line"; then
       continue
     fi
-    if grep -Eq "https?://${allowed_host_re}/ubuntu[[:space:]]+${codename}(-(updates|security))?/universe[[:space:]]" <<< "$line"; then
-      official_count=$((official_count + 1))
-    else
-      stop "non-official APT origin for age=$candidate: $line"
+
+    local uri suite_comp arch pkg_word suite comp
+    read -r _ uri suite_comp arch pkg_word _ <<< "$line"
+    [[ -n "$uri" && -n "$suite_comp" && -n "$arch" && "$pkg_word" == "Packages" ]] \
+      || stop "unexpected APT policy origin line for age=$candidate: $line"
+    suite="${suite_comp%%/*}"
+    comp="${suite_comp#*/}"
+    [[ "$comp" == "universe" ]] || stop "candidate age=$candidate is not in universe component: $line"
+    case "$suite" in
+      "$codename"|"$codename-updates"|"$codename-security") ;;
+      *) stop "candidate age=$candidate suite=$suite does not match $codename" ;;
+    esac
+
+    # Match this exact entry in full `apt-cache policy` and verify its release metadata (o=Ubuntu, l=Ubuntu, n=$codename, a=$suite, c=universe)
+    local rel_meta
+    rel_meta="$(LC_ALL=C awk -v u="$uri" -v sc="$suite_comp" -v a="$arch" '
+      $1 ~ /^[0-9]+$/ && $2 == u && $3 == sc && $4 == a && $5 == "Packages" { hit = 1; next }
+      hit && $1 == "release" { print $2; exit }
+      hit && $1 ~ /^[0-9]+$/ { exit }
+    ' <<< "$all_policy")"
+    [[ -n "$rel_meta" ]] || stop "missing signed release metadata in apt-cache policy for $uri $suite_comp"
+
+    local has_o=0 has_l=0 has_n=0 has_a=0 has_c=0 kv
+    IFS=',' read -r -a kvs <<< "$rel_meta"
+    for kv in "${kvs[@]}"; do
+      case "$kv" in
+        "o=Ubuntu") has_o=1 ;;
+        "l=Ubuntu") has_l=1 ;;
+        "n=$codename") has_n=1 ;;
+        "a=$suite") has_a=1 ;;
+        "c=universe") has_c=1 ;;
+      esac
+    done
+    if [[ "$has_o" -ne 1 || "$has_l" -ne 1 || "$has_n" -ne 1 || "$has_a" -ne 1 || "$has_c" -ne 1 ]]; then
+      stop "non-Ubuntu release metadata for age=$candidate ($uri $suite_comp): $rel_meta"
     fi
+
+    # Locate the cached Packages file via default `apt-get indextargets` stanzas and cryptographically verify its InRelease / Release+Release.gpg
+    local uri_norm="${uri%/}"
+    local pkg_files
+    pkg_files="$(LC_ALL=C awk -v u="$uri_norm" -v s="$suite" -v c="$comp" -v a="$arch" '
+      function flush() {
+        sub(/\/+$/, "", repo_uri);
+        if (created == "Packages" && repo_uri == u && (st == s || cn == s) && cmp == c && ar == a && fn != "") {
+          print fn;
+        }
+        created = repo_uri = st = cn = cmp = ar = fn = "";
+      }
+      /^[[:space:]]*$/ { flush(); next }
+      {
+        idx = index($0, ":");
+        if (idx > 0) {
+          k = tolower(substr($0, 1, idx - 1));
+          v = substr($0, idx + 1);
+          sub(/^[[:space:]]+/, "", v);
+          sub(/[[:space:]]+$/, "", v);
+          if (k == "created-by") created = v;
+          else if (k == "repo-uri") repo_uri = v;
+          else if (k == "suite") st = v;
+          else if (k == "codename") cn = v;
+          else if (k == "component") cmp = v;
+          else if (k == "architecture") ar = v;
+          else if (k == "filename") fn = v;
+        }
+      }
+      END { flush(); }
+    ' <<< "$targets")"
+    [[ -n "$pkg_files" ]] || unknown "cannot locate cached APT index target for $uri $suite_comp ($arch)"
+
+    local pf prefix
+    while IFS= read -r pf; do
+      [[ -n "$pf" ]] || continue
+      prefix="${pf%"_${comp}_binary-${arch}_Packages"*}"
+      [[ "$prefix" != "$pf" && -n "$prefix" ]] || unknown "cannot derive Release path from index target: $pf"
+      verify_release_signature "$codename" "$prefix"
+    done <<< "$pkg_files"
+
+    official_count=$((official_count + 1))
   done <<< "$origin_lines"
-  [[ "$official_count" -ge 1 ]] || stop "no official Ubuntu universe origin for age=$candidate"
+  [[ "$official_count" -ge 1 ]] || stop "no verified Ubuntu signed universe origin for age=$candidate"
 }
 
 check_plan_exact() {
@@ -145,13 +324,88 @@ snapshot_other_packages() {
   grep -v '^age ' <<< "$out" || true
 }
 
+check_unfinished_pending() {
+  local pending="$STATE_DIR/pending"
+  if [[ -L "$STATE_DIR" ]]; then
+    POST_APT=1
+    unknown "state directory $STATE_DIR is a symlink"
+  fi
+  if [[ ! -e "$pending" && ! -L "$pending" ]]; then
+    return 0
+  fi
+  POST_APT=1
+  if [[ -L "$pending" || ! -d "$pending" ]]; then
+    unknown "unfinished prior age attempt marker ($pending) is invalid"
+  fi
+
+  local meta b_units b_boxes b_pkgs cur_units cur_boxes cur_pkgs
+  meta="$(sudo cat "$pending/meta" 2>/dev/null)" || unknown "unfinished prior age attempt exists ($pending) and cannot be read"
+  b_units="$(sudo cat "$pending/before_units" 2>/dev/null)" || unknown "unfinished prior age attempt exists ($pending) and before_units cannot be read"
+  b_boxes="$(sudo cat "$pending/before_boxes" 2>/dev/null)" || unknown "unfinished prior age attempt exists ($pending) and before_boxes cannot be read"
+  b_pkgs="$(sudo cat "$pending/before_pkgs" 2>/dev/null)" || unknown "unfinished prior age attempt exists ($pending) and before_pkgs cannot be read"
+
+  cur_units="$(snapshot_units)" || unknown "unfinished prior age attempt ($meta) exists and current docker/containerd state cannot be read"
+  cur_boxes="$(snapshot_containers)" || unknown "unfinished prior age attempt ($meta) exists and current Docker containers cannot be read"
+  cur_pkgs="$(snapshot_other_packages)" || unknown "unfinished prior age attempt ($meta) exists and current package list cannot be read"
+
+  [[ "$b_pkgs" == "$cur_pkgs" ]] || stop "unfinished prior age attempt ($meta): another package changed"
+  [[ "$b_units" == "$cur_units" ]] || stop "unfinished prior age attempt ($meta): docker or containerd restarted"
+  [[ "$b_boxes" == "$cur_boxes" ]] || stop "unfinished prior age attempt ($meta): a container changed or restarted"
+  stop "unfinished prior age attempt exists ($meta; no service/container/other-package drift detected — investigate before clearing $pending)"
+}
+
+record_pending_start() {
+  local action="$1" target="$2" b_units="$3" b_boxes="$4" b_pkgs="$5"
+  local pending="$STATE_DIR/pending"
+  local stage="$STATE_DIR/pending.tmp.$$"
+  local ts
+  ts="$(LC_ALL=C date -u +%Y-%m-%dT%H:%M:%SZ)" || unknown "cannot read UTC timestamp"
+
+  sudo install -d -m 755 -o root -g root "$STATE_DIR" || unknown "cannot create state directory $STATE_DIR"
+  if [[ -e "$pending" || -L "$pending" ]]; then
+    POST_APT=1
+    unknown "pending state $pending already exists"
+  fi
+  sudo install -d -m 700 -o root -g root "$stage" || unknown "cannot create staging pending directory"
+  printf 'action=%s target=%s started=%s\n' "$action" "$target" "$ts" | sudo tee "$stage/meta" >/dev/null || { sudo rm -rf "$stage"; unknown "cannot write pending meta"; }
+  printf '%s\n' "$b_units" | sudo tee "$stage/before_units" >/dev/null || { sudo rm -rf "$stage"; unknown "cannot write pending before_units"; }
+  printf '%s\n' "$b_boxes" | sudo tee "$stage/before_boxes" >/dev/null || { sudo rm -rf "$stage"; unknown "cannot write pending before_boxes"; }
+  printf '%s\n' "$b_pkgs" | sudo tee "$stage/before_pkgs" >/dev/null || { sudo rm -rf "$stage"; unknown "cannot write pending before_pkgs"; }
+  sudo chmod 600 "$stage/meta" "$stage/before_units" "$stage/before_boxes" "$stage/before_pkgs" || { sudo rm -rf "$stage"; unknown "cannot chmod pending files"; }
+  sudo mv -T "$stage" "$pending" || { sudo rm -rf "$stage"; unknown "cannot commit pending directory $pending"; }
+  POST_APT=1
+}
+
+clear_pending_success() {
+  sudo rm -rf "$STATE_DIR/pending" || unknown "completed action succeeded but failed to clear $STATE_DIR/pending"
+  POST_APT=0
+}
+
 run_apt_guarded() {
-  local logf
+  local logf rc=0
   logf="$(mktemp)" || unknown "cannot create temp log"
   _CLEANUP_PATHS+=("$logf")
-  if ! sudo env LC_ALL=C NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive "$@" -y >"$logf" 2>&1; then
+  if sudo env LC_ALL=C NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive "$@" -y >"$logf" 2>&1; then
+    return 0
+  else
+    rc=$?
     tail -n 10 "$logf" >&2
-    stop "apt-get execution failed"
+    return "$rc"
+  fi
+}
+
+check_post_apt_state() {
+  local op_label="$1" apt_rc="$2" b_units="$3" b_boxes="$4" b_pkgs="$5"
+  local a_units a_boxes a_pkgs
+  a_units="$(snapshot_units)" || unknown "cannot read docker/containerd units after $op_label (apt_rc=$apt_rc)"
+  a_boxes="$(snapshot_containers)" || unknown "cannot read Docker containers after $op_label (apt_rc=$apt_rc)"
+  a_pkgs="$(snapshot_other_packages)" || unknown "cannot read package list after $op_label (apt_rc=$apt_rc)"
+
+  [[ "$b_pkgs" == "$a_pkgs" ]] || stop "another package changed during $op_label (apt_rc=$apt_rc)"
+  [[ "$b_units" == "$a_units" ]] || stop "docker or containerd restarted during $op_label (apt_rc=$apt_rc)"
+  [[ "$b_boxes" == "$a_boxes" ]] || stop "a container changed or restarted during $op_label (apt_rc=$apt_rc)"
+  if [[ "$apt_rc" -ne 0 ]]; then
+    stop "apt-get execution failed during $op_label (exit $apt_rc; no service/container/other-package drift detected)"
   fi
 }
 
@@ -190,11 +444,12 @@ find_single_offline_deb() {
 
 case "$act" in
   plan-online|install-online)
+    check_unfinished_pending
     codename="$(os_codename)"
     policy_out="$(LC_ALL=C apt-cache policy age)" || unknown "apt-cache policy age failed"
     v="$(LC_ALL=C awk '/Candidate:/{print $2; exit}' <<< "$policy_out")"
     [[ -n "$v" && "$v" != "(none)" ]] || unknown "no candidate version for age (run sudo apt-get update and check universe)"
-    check_official_ubuntu_origin "$codename" "$v" "$policy_out"
+    check_ubuntu_signed_origin "$codename" "$v" "$policy_out"
 
     have="$(installed_status)"
     if [[ "$have" == "installed" ]]; then
@@ -216,19 +471,16 @@ case "$act" in
     b_boxes="$(snapshot_containers)" || unknown "cannot read Docker containers before install"
     b_pkgs="$(snapshot_other_packages)" || unknown "cannot read package list before install"
 
-    run_apt_guarded "${cmd[@]}"
+    record_pending_start "$act" "$v" "$b_units" "$b_boxes" "$b_pkgs"
 
-    a_units="$(snapshot_units)" || unknown "cannot read docker/containerd units after install"
-    a_boxes="$(snapshot_containers)" || unknown "cannot read Docker containers after install"
-    a_pkgs="$(snapshot_other_packages)" || unknown "cannot read package list after install"
-
-    [[ "$b_pkgs" == "$a_pkgs" ]] || stop "another package changed during age install"
-    [[ "$b_units" == "$a_units" ]] || stop "docker or containerd restarted during age install — DO NOT RE-RUN, REPORT IMMEDIATELY"
-    [[ "$b_boxes" == "$a_boxes" ]] || stop "a container changed or restarted during age install — DO NOT RE-RUN, REPORT IMMEDIATELY"
+    apt_rc=0
+    run_apt_guarded "${cmd[@]}" || apt_rc=$?
+    check_post_apt_state "age install" "$apt_rc" "$b_units" "$b_boxes" "$b_pkgs"
 
     verify_installed_files
     [[ "$(installed_version)" == "$v" ]] || stop "installed version mismatch after install"
     smoke_roundtrip
+    clear_pending_success
     echo "AGE_INSTALL_ONLINE_OK version=$v"
     ;;
 
@@ -237,11 +489,12 @@ case "$act" in
     [[ -n "$out_dir" && "$out_dir" == /* ]] || unknown "usage: $0 fetch-offline <absolute-new-out-dir>"
     [[ ! -e "$out_dir" && ! -L "$out_dir" ]] || stop "out-dir already exists: $out_dir"
     codename="$(os_codename)"
+    check_apt_signature_policy
     sudo env LC_ALL=C apt-get update >/dev/null || unknown "sudo apt-get update failed"
     policy_out="$(LC_ALL=C apt-cache policy age)" || unknown "apt-cache policy age failed"
     v="$(LC_ALL=C awk '/Candidate:/{print $2; exit}' <<< "$policy_out")"
     [[ -n "$v" && "$v" != "(none)" ]] || unknown "no candidate version for age"
-    check_official_ubuntu_origin "$codename" "$v" "$policy_out"
+    check_ubuntu_signed_origin "$codename" "$v" "$policy_out"
     apt_sha="$(LC_ALL=C apt-cache show "age=$v" | awk '/^SHA256:/{print $2; exit}')"
     [[ "$apt_sha" =~ ^[0-9a-f]{64}$ ]] || unknown "cannot read signed APT SHA256 for age=$v"
     mkdir -p "$out_dir"
@@ -251,6 +504,7 @@ case "$act" in
     ;;
 
   plan-offline|install-offline)
+    check_unfinished_pending
     bundle_dir="${2:-}"
     expected_sha="${3:-}"
     [[ -n "$bundle_dir" && -n "$expected_sha" ]] || unknown "usage: $0 $act <absolute-bundle-dir> <expected-sha256>"
@@ -280,23 +534,21 @@ case "$act" in
     b_boxes="$(snapshot_containers)" || unknown "cannot read Docker containers before install"
     b_pkgs="$(snapshot_other_packages)" || unknown "cannot read package list before install"
 
-    run_apt_guarded "${cmd[@]}"
+    record_pending_start "$act" "$deb_v" "$b_units" "$b_boxes" "$b_pkgs"
 
-    a_units="$(snapshot_units)" || unknown "cannot read docker/containerd units after install"
-    a_boxes="$(snapshot_containers)" || unknown "cannot read Docker containers after install"
-    a_pkgs="$(snapshot_other_packages)" || unknown "cannot read package list after install"
-
-    [[ "$b_pkgs" == "$a_pkgs" ]] || stop "another package changed during offline age install"
-    [[ "$b_units" == "$a_units" ]] || stop "docker or containerd restarted during offline age install — DO NOT RE-RUN, REPORT IMMEDIATELY"
-    [[ "$b_boxes" == "$a_boxes" ]] || stop "a container changed or restarted during offline age install — DO NOT RE-RUN, REPORT IMMEDIATELY"
+    apt_rc=0
+    run_apt_guarded "${cmd[@]}" || apt_rc=$?
+    check_post_apt_state "offline age install" "$apt_rc" "$b_units" "$b_boxes" "$b_pkgs"
 
     verify_installed_files
     [[ "$(installed_version)" == "$deb_v" ]] || stop "installed version mismatch after offline install"
     smoke_roundtrip
+    clear_pending_success
     echo "AGE_INSTALL_OFFLINE_OK version=$deb_v"
     ;;
 
   verify)
+    check_unfinished_pending
     verify_installed_files
     smoke_roundtrip
     ver="$(/usr/bin/age --version)"
@@ -305,6 +557,7 @@ case "$act" in
     ;;
 
   remove)
+    check_unfinished_pending
     have="$(installed_status)"
     if [[ -z "$have" || "$have" == "not-installed" || "$have" == "config-files" ]]; then
       if [[ -e /usr/bin/age || -e /usr/bin/age-keygen ]]; then
@@ -321,15 +574,11 @@ case "$act" in
     b_boxes="$(snapshot_containers)" || unknown "cannot read Docker containers before remove"
     b_pkgs="$(snapshot_other_packages)" || unknown "cannot read package list before remove"
 
-    run_apt_guarded "${cmd[@]}"
+    record_pending_start "$act" "$(installed_version)" "$b_units" "$b_boxes" "$b_pkgs"
 
-    a_units="$(snapshot_units)" || unknown "cannot read docker/containerd units after remove"
-    a_boxes="$(snapshot_containers)" || unknown "cannot read Docker containers after remove"
-    a_pkgs="$(snapshot_other_packages)" || unknown "cannot read package list after remove"
-
-    [[ "$b_pkgs" == "$a_pkgs" ]] || stop "another package changed during age remove"
-    [[ "$b_units" == "$a_units" ]] || stop "docker or containerd restarted during age remove — DO NOT RE-RUN, REPORT IMMEDIATELY"
-    [[ "$b_boxes" == "$a_boxes" ]] || stop "a container changed or restarted during age remove — DO NOT RE-RUN, REPORT IMMEDIATELY"
+    apt_rc=0
+    run_apt_guarded "${cmd[@]}" || apt_rc=$?
+    check_post_apt_state "age remove" "$apt_rc" "$b_units" "$b_boxes" "$b_pkgs"
 
     if [[ -e /usr/bin/age || -e /usr/bin/age-keygen ]]; then
       stop "/usr/bin/age or /usr/bin/age-keygen still exists after purge"
@@ -339,6 +588,7 @@ case "$act" in
       ""|not-installed) ;;
       *) stop "age still present in dpkg status=$have_after" ;;
     esac
+    clear_pending_success
     echo "AGE_REMOVE_OK"
     ;;
 
