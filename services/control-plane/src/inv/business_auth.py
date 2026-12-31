@@ -62,28 +62,51 @@ def permission(conn, project, subject, required=None, *, linked=False):
         return None
     if not link or not link["enabled"]:
         raise DomainError("AUTH-0030", "Business project permission unavailable", 403)
-    project_row = conn.execute(
-        "SELECT status FROM public.projects WHERE project_id=%s FOR SHARE", (project,)
-    ).fetchone()
-    mapping = conn.execute(
-        "SELECT * FROM inv.business_subjects WHERE subject_id=%s FOR SHARE", (subject,)
-    ).fetchone()
-    if (
-        not project_row
-        or project_row["status"] != "active"
-        or not mapping
-        or not mapping["enabled"]
-    ):
-        raise DomainError("AUTH-0030", "Business project permission unavailable", 403)
-    user = conn.execute(
-        "SELECT status FROM public.users WHERE user_id=%s FOR SHARE", (mapping["user_id"],)
-    ).fetchone()
-    member = conn.execute(
-        "SELECT role_code FROM public.project_members WHERE project_id=%s AND user_id=%s FOR SHARE",
-        (project, mapping["user_id"]),
-    ).fetchone()
-    if not user or user["status"] != "active" or not member:
-        raise DomainError("AUTH-0030", "Business project permission unavailable", 403)
+    if isinstance(conn, LockedMembership):
+        # Each dependency forces the same project -> mapping -> account ->
+        # membership lock order. Never carry these rows to a later transaction.
+        mapping = member = conn.execute(
+            """WITH project AS MATERIALIZED (
+                   SELECT project_id FROM public.projects
+                   WHERE project_id=%s AND status='active' FOR SHARE
+               ), mapping AS MATERIALIZED (
+                   SELECT b.user_id,p.project_id FROM project p
+                   CROSS JOIN inv.business_subjects b
+                   WHERE b.subject_id=%s AND b.enabled FOR SHARE OF b
+               ), account AS MATERIALIZED (
+                   SELECT m.project_id,u.user_id FROM mapping m
+                   JOIN public.users u ON u.user_id=m.user_id
+                   WHERE u.status='active' FOR SHARE OF u
+               )
+               SELECT a.user_id,pm.role_code FROM account a
+               JOIN public.project_members pm USING(project_id,user_id) FOR SHARE OF pm""",
+            (project, subject),
+        ).fetchone()
+        if not mapping:
+            raise DomainError("AUTH-0030", "Business project permission unavailable", 403)
+    else:
+        project_row = conn.execute(
+            "SELECT status FROM public.projects WHERE project_id=%s FOR SHARE", (project,)
+        ).fetchone()
+        mapping = conn.execute(
+            "SELECT * FROM inv.business_subjects WHERE subject_id=%s FOR SHARE", (subject,)
+        ).fetchone()
+        if (
+            not project_row
+            or project_row["status"] != "active"
+            or not mapping
+            or not mapping["enabled"]
+        ):
+            raise DomainError("AUTH-0030", "Business project permission unavailable", 403)
+        user = conn.execute(
+            "SELECT status FROM public.users WHERE user_id=%s FOR SHARE", (mapping["user_id"],)
+        ).fetchone()
+        member = conn.execute(
+            "SELECT role_code FROM public.project_members WHERE project_id=%s AND user_id=%s FOR SHARE",
+            (project, mapping["user_id"]),
+        ).fetchone()
+        if not user or user["status"] != "active" or not member:
+            raise DomainError("AUTH-0030", "Business project permission unavailable", 403)
     result = {
         "userId": mapping["user_id"],
         "roleCode": member["role_code"],

@@ -371,8 +371,9 @@ class ModelRuns:
         proposed = None
         if not parent and "registryVersionId" not in data and self.db.registry_binding_policy is None:
             # The scheduler still chooses the node under its existing project lock.
-            # No database calls or votes here: prepare candidate images and
-            # two-voter policy documents, then bind only the selected one.
+            # Stage local images before locking. All sandbox profiles were
+            # checked at preflight. Issue the approval policy only for the
+            # actual selection, using the exact validated frozen workload.
             proposed = new_id("run")
             body = json.loads(observed.manifest_json)
             for candidate in pool:
@@ -381,8 +382,7 @@ class ModelRuns:
                 locations, (digest, chunks) = verified[candidate]
                 image = ModelRuntimeStore._encode(proposed, workload, binding, subset, locations,
                                                   (), None, digest, chunks)
-                decision = targets[candidate].policy(principal, image[0], for_approval=True)
-                staged[candidate] = ((*image, subset, locations), decision)
+                staged[candidate] = (*image, subset, locations)
         if monotonic() >= deadline:
             raise DomainError("RES-0007", "Model admission expired", 503, True)
         with self.db.transaction(principal.tenant_id, admission=_sessions.get()) as conn:
@@ -408,9 +408,9 @@ class ModelRuns:
             frozen = ModelRuntimeStore(bound, self.verifier).prepare(
                 principal, project, run_id, workload, proofs, key=run_id, _verified=verified[node],
                 registry_version_id=data.get("registryVersionId"),
-                _staged=staged[node][0] if staged else None
+                _staged=staged.get(node)
             )["workload"]
-            policy = staged[node][1] if staged else runtime.policy(principal, frozen, for_approval=True)
+            policy = runtime.policy(principal, frozen, for_approval=True)
             approval = ApprovalStore(bound).request(
                 principal, run_id, frozen, policy.decision, policy_version=policy.version,
                 expected_version=run["version"], key=run_id
