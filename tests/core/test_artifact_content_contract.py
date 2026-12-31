@@ -421,3 +421,37 @@ def test_artifact_content_route_refuses_contract_invalid_response_metadata(clien
     assert response.headers["content-type"] == "application/problem+json"
     assert response.json()["code"] == "VAL-0002"
     assert BODY.decode() not in response.text
+
+
+def test_sealed_file_identity_and_permission_are_rechecked_after_provider_read(monkeypatch):
+    from inv.business_seal import file_version, read_pinned_file
+    from saintvision.api.problem import CanonicalProblem
+
+    actor = SimpleNamespace(tenant_id="00000000-0000-4000-8000-000000000001", external_subject="member")
+    record = SimpleNamespace(run_id="run_00000000000000000000000000",
+                             evidence_id=ARTIFACT["evidenceId"], attempt_count=1)
+    view = _view_with_committed_file(monkeypatch, BODY)
+    project = "prj_contract"
+    ticket, _ = view.stored_files(actor, record.run_id, project)
+    pin = SimpleNamespace(object_version=file_version(ticket, ARTIFACT["path"]))
+    assert read_pinned_file(view, actor, project, record, pin) == BODY
+    for field in ("project_id", "run_id", "attempt", "evidence_id", "object_id", "provider_id", "content_hash"):
+        other = dict(ticket, **{field: "different"})
+        stale = SimpleNamespace(object_version=file_version(other, ARTIFACT["path"]))
+        assert read_pinned_file(view, actor, project, record, stale) is None
+    renamed = SimpleNamespace(object_version=file_version(ticket, "renamed.json"))
+    assert read_pinned_file(view, actor, project, record, renamed) is None
+
+    checks = []
+
+    def revoke(conn, principal, project_id, run_id):
+        checks.append(principal.subject_id)
+        if len(checks) == 2:
+            raise DomainError("AUTH-0030", "private denial detail", 403)
+        return {"project_id": project_id, "run_id": run_id, "attempt": 1}
+
+    monkeypatch.setattr(view, "_scope", revoke)
+    with pytest.raises(CanonicalProblem) as denied:
+        read_pinned_file(view, actor, project, record, pin)
+    assert checks == ["member", "member"]
+    assert denied.value.status == 403 and "private" not in denied.value.detail
