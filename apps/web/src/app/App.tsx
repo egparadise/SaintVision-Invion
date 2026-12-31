@@ -114,9 +114,19 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
   const [studioNodeId, setStudioNodeId] = useState<string | null>(null);
   const [studioWorkspaceId, setStudioWorkspaceId] = useState<string | null>(null);
   const [studioRunId, setStudioRunId] = useState<string | null>(null);
+  // The terminal stays on the Workspace it opened with even when the refreshed list starts with another one.
+  const [terminalWorkspaceId, setTerminalWorkspaceId] = useState<string | null>(null);
+  useEffect(() => {
+    if (activeTab !== 'terminal' || workspaces.some((w) => w.id === terminalWorkspaceId)) return;
+    setTerminalWorkspaceId(workspaces[0]?.id ?? null);
+  }, [activeTab, workspaces, terminalWorkspaceId]);
   const [actionError, setActionError] = useState<string | null>(null);
   const [nodeSimState, setNodeSimState] = useState<'normal' | 'loading' | 'empty' | 'error' | 'forbidden'>('normal');
   const [currentUser, setCurrentUser] = useState<{ id: string; name: string; role: string; tenantId?: string } | null>(null);
+  // A Run prepared for a project or an account that is no longer shown must not be opened later.
+  const studioScope = `${currentUser?.tenantId}:${currentUser?.id}:${projectId}`;
+  const studioScopeRef = useRef(studioScope);
+  useEffect(() => { studioScopeRef.current = studioScope; }, [studioScope]);
   // Before any effect of a child reads what this browser kept for the account.
   React.useLayoutEffect(() => setSessionOwner(currentUser), [currentUser]);
   const editorOwner = React.useRef<string | null>(null);
@@ -415,9 +425,10 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
 
   const handleOpenStudio = (opts: { step?: 1 | 2 | 3 | 4; nodeId?: string; workspaceId?: string; runId?: string }) => {
     if (opts.step) setStudioStep(opts.step);
-    if (opts.nodeId) setStudioNodeId(opts.nodeId);
+    // What an earlier visit opened must not decide the step or the Run of this one.
+    setStudioNodeId(opts.nodeId ?? null);
     if (opts.workspaceId) setStudioWorkspaceId(opts.workspaceId);
-    if (opts.runId) setStudioRunId(opts.runId);
+    setStudioRunId(opts.runId ?? null);
     setActiveTab('studio');
   };
 
@@ -1098,6 +1109,11 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
               if (tab === 'nodes' && entityId) setSelectedNodeId(entityId);
             }}
             onRefreshRuns={handleManualRetryRuns}
+            onRunPrepared={(runId) => {
+              if (studioScopeRef.current !== studioScope) return;
+              setStudioRunId(runId);
+              setStudioNodeId(null);
+            }}
             onApprove={handleApprove}
             onReject={handleReject}
           />
@@ -1439,7 +1455,8 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
 
         {/* Tab 5: Terminal */}
         {activeTab === 'terminal' && (() => {
-          const currentWorkspace = workspaces.find((w) => w.id === selectedWorkspaceId) || workspaces[0];
+          const currentWorkspace = workspaces.find((w) => w.id === selectedWorkspaceId)
+            || workspaces.find((w) => w.id === terminalWorkspaceId) || workspaces[0];
           return (
             <div>
               <div style={{ marginBottom: '20px' }}>
