@@ -437,10 +437,10 @@ describe('VF-GM-04 Model Studio Shard/Replica & Import/Repair/Run Workbench', ()
       'corrupt:1'
     );
     expect(container.querySelector(`[data-testid="repair-plan-row-${LOC_2_ID}"]`)?.textContent).toContain(
-      '무복제 (unreplicated)'
+      '등록된 사본 기록 없음 (No replica records)'
     );
     expect(container.querySelector(`[data-testid="repair-plan-row-${LOC_2_ID}"]`)?.textContent).toContain(
-      '생존 소스 노드 없음'
+      '기록 없음'
     );
   });
 
