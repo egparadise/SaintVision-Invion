@@ -1,0 +1,46 @@
+name: Shell block paste check
+on:
+  push:
+    branches: ['ci/claude/paste-check-*']
+permissions:
+  contents: read
+jobs:
+  recovery-real:
+    # The recovery rehearsal against a migrated PostgreSQL 16 with the transition ledger installed.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['postgres:16', 'postgres:16-alpine']
+        part: [test_rehearsal_and_record, test_pasted_blocks]
+        exclude:
+          - {image: 'postgres:16-alpine', part: test_rehearsal_and_record}
+    env:
+      FIELD_IMAGE: ${{ matrix.image }}
+      INV_TEST_ADMIN_DSN: postgresql://postgres:ci_local_only@127.0.0.1:5432/postgres
+      PYTHONPATH: tools:services/control-plane/src:src
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Only test files differ from the base commit
+        run: |
+          git diff --name-only "$BASE" HEAD | tee /tmp/changed.txt
+          ! grep -vE '^(\.github/workflows/paste-check\.yml|tests/fixtures/|tests/integration/field_recovery_case\.py)' /tmp/changed.txt
+        env:
+          BASE: d772d07c
+      - run: python3 tools/ci_images.py ${{ matrix.image }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - run: python -m pip install -q -r requirements-test.txt
+      - name: Start PostgreSQL with archiving on
+        run: |
+          docker run -d --name source -e POSTGRES_PASSWORD=ci_local_only -p 127.0.0.1:5432:5432 ${{ matrix.image }} -c archive_mode=on -c archive_command=/bin/true
+          for _ in $(seq 60); do docker exec source pg_isready -h 127.0.0.1 -U postgres && break; sleep 1; done
+          pg_dump --version; pg_restore --version; psql --version
+      - run: python -m pytest -q -s -rs --strict-markers tests/integration/field_recovery_case.py -k ${{ matrix.part }}
