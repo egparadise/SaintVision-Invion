@@ -6,6 +6,9 @@ import hashlib
 import pytest
 
 from inv import checkpoint_recovery, live_checkpoint
+from inv.containment import ContainmentReconciler
+from inv.observation import NodeObservation
+from inv.result_view import ResultView
 from inv.dispatch import DeliveryWorker
 from inv.errors import DomainError
 from inv.object_store import LOCAL_PROVIDER_ID
@@ -22,6 +25,10 @@ from test_long_runs_real_pg import (
     cancel,
     age,
     sweep,
+    session,
+    delivery,
+    prolong,
+    REVOCATIONS,
 )
 from test_dispatch_queue import queued
 
@@ -143,6 +150,10 @@ def test_unsupported_image_never_starts(live):
     a.fake.checkpoint_support = lambda channel, image, *, timeout: dict(imageDigest=image, supported=False)
     assert a.worker.once(a.e.tenant) == "uncertain"
     assert state(a) == "cancelled" and not a.fake.starts and not a.requests
+    view = ResultView(a.e.db).result(a.people["requester"], a.run["runId"], a.e.project)
+    assert view["evidence"]["action"] == "before-execution.checkpoint-unsupported"
+    assert view["evidence"]["result"] == "denied"
+    assert delivery(a)["last_error_code"] == "NODE-0074"
 
 
 def test_late_publication_loses_to_cancellation(live):
@@ -168,7 +179,7 @@ def test_lost_contact_without_receipt_never_recovers(live):
     assert poll(a) == "progress"
     assert fetch(a, "SELECT count(*) AS n FROM inv.checkpoints")["n"] == 2
     age(a, 660)
-    assert sweep(a) == [] and state(a) == "failed"
+    assert sweep(a) == [] and state(a) == "running"
     assert (
         fetch(a, "SELECT count(*) AS n FROM inv.resource_leases WHERE released_at IS NULL")["n"]
         == 2
@@ -294,3 +305,115 @@ def test_support_retries_within_original_start_budget(live, monkeypatch):
     monkeypatch.setattr(a.delivery.long_runs, "_start", observe)
     assert a.worker.once(a.e.tenant) == "progress"
     assert len(calls) == 2 and len(a.fake.starts) == 1
+
+
+@pytest.mark.parametrize("mode", ["refused", "mismatch", "storage"])
+def test_other_preflight_errors_do_not_label_the_image_unsupported(live, mode):
+    a = live
+
+    def support(channel, image, *, timeout):
+        if mode == "refused":
+            raise DomainError("NODE-0074", "Refused", 409)
+        return dict(imageDigest="sha256:" + "b" * 64, supported=False)
+
+    if mode == "storage":
+        a.worker = DeliveryWorker(a.e.db, a.delivery)
+    a.fake.checkpoint_support = support
+    assert a.worker.once(a.e.tenant) == "uncertain"
+    assert not a.fake.starts
+    view = ResultView(a.e.db).result(a.people["requester"], a.run["runId"], a.e.project)
+    suffix = "refused" if mode == "refused" else "error"
+    assert view["evidence"]["action"] == "before-execution.transmission-" + suffix
+
+
+def disconnect(a, seconds):
+    assert a.worker.once(a.e.tenant) == "progress"
+    assert poll(a) == "progress"
+    prolong(a)
+    own(a, f"UPDATE inv.nodes SET heartbeat_at=clock_timestamp()-interval '{seconds} seconds'")
+    changed = NodeObservation(a.e.db, a.fake).mark_offline(a.e.tenant)
+    assert (a.e.node in changed) == (seconds > 60)
+    age(a, seconds)
+
+
+def held(a):
+    return fetch(a, """SELECT count(*) AS n, min(expires_at) AS earliest, max(expires_at) AS latest
+        FROM inv.resource_leases WHERE released_at IS NULL""")
+
+
+@pytest.mark.parametrize("seconds", [30, 70, 300, 720])
+@pytest.mark.parametrize("published", [True, False])
+def test_reconnect_requires_a_receipt_and_verified_progress(live, seconds, published):
+    a = live
+    if not published:
+        a.fake.long_checkpoint = lambda *_: None
+    disconnect(a, seconds)
+    if seconds == 30:
+        # A failed status call precedes the node-wide offline mark.
+        a.fake.fault["status"] = [DomainError("NODE-0030", "No reply", 503)]
+        assert poll(a) == "uncertain"
+        before = session(a)
+        assert sweep(a) == [] and session(a)["last_not_after"] == before["last_not_after"]
+        assert poll(a) == "progress"
+        age(a, 11)
+        assert sweep(a) == [1]
+        assert session(a)["last_sequence"] == 2
+        age(a, 55)
+    else:
+        own(a, REVOCATIONS["lease"])
+    leases = held(a)
+    assert leases["n"] == 2
+    for _ in range(2):
+        before = session(a)
+        assert sweep(a) == [] and state(a) == "running"
+        after = session(a)
+        for key in ("last_sequence", "last_not_after", "total_not_after", "last_issued_at", "ended_reason"):
+            assert before[key] == after[key]
+        assert after["ended_reason"] is None and delivery(a)["operation"] == "observe"
+        assert held(a) == leases
+        age(a, 11)
+    own(a, "UPDATE inv.nodes SET status='online',heartbeat_at=clock_timestamp()")
+    assert sweep(a) == [] and state(a) == "running" and held(a) == leases
+    a.fake.stop(a.command["commandId"], "renewal_expired", reason="timeout", code=123)
+    assert poll(a) == "stopped"
+    assert state(a) == ("recovering" if published else "failed")
+    assert held(a)["n"] == 0 and len(a.fake.starts) == 1
+
+
+@pytest.mark.parametrize("cause", ["requester", "approver", "channel", "certificate", "quarantined", "cancel", "kill"])
+def test_offline_still_honors_withdrawal(live, cause):
+    a = live
+    disconnect(a, 300)
+    assert sweep(a) == [] and state(a) == "running"
+    if cause == "cancel":
+        cancel(a)
+    elif cause == "kill":
+        own(a, "UPDATE inv.tenant_controls SET kill_switch=true")
+        assert ContainmentReconciler(a.e.db).once(a.e.tenant) == "cancelled"
+    else:
+        assert own(a, REVOCATIONS[cause])
+    age(a, 11)
+    assert sweep(a) == [] and not a.fake.renewals
+    cancelled = cause in {"cancel", "kill"}
+    assert state(a) == ("cancelled" if cancelled else "failed")
+    assert session(a)["ended_reason"] == ("cancelled" if cancelled else "authority_lost")
+    assert held(a)["n"] == 2 and not fetch(a, "SELECT 1 FROM inv.node_stop_receipts")
+
+
+def test_offline_before_the_last_issued_deadline_holds_without_renewing(live):
+    a = live
+    disconnect(a, 11)
+    a.fake.fault["renew"] = [DomainError("NODE-0030", "No answer", 503)]
+    assert sweep(a) == [0]
+    assert session(a)["last_sequence"] == 2 and session(a)["acked_sequence"] == 1
+    own(a, "UPDATE inv.nodes SET heartbeat_at=clock_timestamp()-interval '70 seconds'")
+    assert a.e.node in NodeObservation(a.e.db, a.fake).mark_offline(a.e.tenant)
+    for _ in range(3):
+        age(a, 11)
+        before, leases = session(a), held(a)
+        assert sweep(a) == [] and state(a) == "running"
+        assert session(a)["last_not_after"] == before["last_not_after"]
+        assert session(a)["last_sequence"] == 2 and held(a) == leases
+    assert a.fake.calls.count("renew") == 1
+    a.fake.stop(a.command["commandId"], "renewal_expired", reason="timeout", code=123)
+    assert poll(a) == "stopped" and state(a) == "recovering"

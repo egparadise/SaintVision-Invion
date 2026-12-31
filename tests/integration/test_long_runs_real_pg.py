@@ -307,7 +307,6 @@ REVOCATIONS = {
     "requester": "UPDATE inv.project_grants SET enabled=false WHERE subject_id='requester'",
     "approver": "UPDATE inv.project_grants SET can_approve=false WHERE subject_id='bob'",
     "quarantined": "UPDATE inv.nodes SET status='quarantined'",
-    "offline": "UPDATE inv.nodes SET status='offline'",
     "channel": "UPDATE inv.node_channels SET version=version+1,enabled=false",
     "certificate": "UPDATE inv.node_channels SET version=version+1,certificate_not_after=clock_timestamp()+interval '9 seconds'",
     "clock": "UPDATE inv.nodes SET clock_skew_seconds=6",

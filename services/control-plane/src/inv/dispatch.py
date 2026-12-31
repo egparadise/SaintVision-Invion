@@ -10,7 +10,7 @@ import base64
 import json
 from psycopg.types.json import Jsonb
 from .approvals import ApprovalStore
-from .errors import DomainError
+from .errors import CheckpointUnsupported, DomainError
 from .leases import assert_fences, lock_resources, lock_run
 from .node_execution import seal_permit
 from .outcomes import START_AUTHORITY_LOST, command_failure, decision, failure_id, refused
@@ -20,6 +20,7 @@ from .sessions import (
     RenewalNotConfigured,
     SessionStore,
     channel_expiry,
+    database_now,
     reference,
     require_long_run,
     seal_session,
@@ -78,9 +79,11 @@ START_READY = """status='online'
 RENEW_READY = "status IN ('online','draining')"
 
 
-def current_authority(db, conn, row, run, claim, *, starting):
+def current_authority(db, conn, row, run, claim, *, starting, renewal_cutoff=None):
     """Raise unless everything that admitted this command still stands.  Run is locked.
 
+    With renewal_cutoff, False means observation only. No expired lease can
+    authorize a signature or checkpoint. Only the sweep supplies this argument.
     ``RenewalNotConfigured`` is not a withdrawal: another worker may be configured for it.
     """
     approval = conn.execute(
@@ -100,13 +103,20 @@ def current_authority(db, conn, row, run, claim, *, starting):
 
     require_execution(conn)
     lock_resources(conn, [a["lease"]["resourceId"] for a in allocations])
-    if not conn.execute(
-        f"""SELECT 1 FROM inv.nodes WHERE node_id=%s AND recovery_epoch=%s::uuid
-        AND abs(clock_skew_seconds)<=5 AND {START_READY if starting else RENEW_READY}""",
-        (row["node_id"], db.recovery_epoch),
-    ).fetchone():
+    # Only the renewal sweep may inspect a disconnected or expired session.
+    # It must still check revocations but cannot use that inspection to sign.
+    sweeping = not starting and renewal_cutoff is not None
+    ready = START_READY if starting else RENEW_READY
+    node = conn.execute(
+        f"""SELECT status FROM inv.nodes WHERE node_id=%s AND recovery_epoch=%s::uuid
+        AND abs(clock_skew_seconds)<=5 AND (({ready}) OR (%s AND status='offline'))""",
+        (row["node_id"], db.recovery_epoch, sweeping),
+    ).fetchone()
+    if not node:
         raise DomainError("RES-0006", "Node may not run this execution now", 503)
-    assert_fences(conn, run["run_id"], proofs)
+    expired = sweeping and database_now(conn) >= renewal_cutoff
+    if not expired:
+        assert_fences(conn, run["run_id"], proofs)
     voters = conn.execute(
         "SELECT actor_id FROM inv.approval_votes WHERE approval_id=%s AND decision='approve' ORDER BY actor_id",
         (approval["approval_id"],),
@@ -157,6 +167,7 @@ def current_authority(db, conn, row, run, claim, *, starting):
             model["workload"]["workspaceId"],
         ):
             raise RenewalNotConfigured
+    return not expired and node["status"] != "offline"
 
 
 #: Node answers to a start that cannot turn into an acceptance of the same bytes in time.
@@ -341,8 +352,10 @@ class DeliveryQueue:
             conn.execute(
                 """UPDATE inv.execution_deliveries SET phase='uncertain',operation=%s,worker_token=%s,
                 lease_until=clock_timestamp()+interval '45 seconds',attempts=attempts+1,
-                updated_at=clock_timestamp(),last_error_code=NULL WHERE command_id=%s""",
-                (operation, token, row["command_id"]),
+                updated_at=clock_timestamp(),
+                last_error_code=CASE WHEN %s='observe' THEN last_error_code END
+                WHERE command_id=%s""",
+                (operation, token, operation, row["command_id"]),
             )
             event(
                 conn,
@@ -396,7 +409,7 @@ class DeliveryQueue:
             {"commandId": str(row["command_id"])},
         )
 
-    def finish(self, attempt, *, error_code=None, not_sent=False):
+    def finish(self, attempt, *, error_code=None, not_sent=False, checkpoint_unsupported=False):
         with self.db.transaction(attempt.node.tenant_id) as conn:
             run = lock_run(conn, attempt.run_id, attempt.project_id)
             row = conn.execute(
@@ -427,7 +440,9 @@ class DeliveryQueue:
                         failure=decision(
                             conn,
                             run,
-                            "before-execution.transmission-"
+                            "before-execution.checkpoint-unsupported"
+                            if checkpoint_unsupported
+                            else "before-execution.transmission-"
                             + ("refused" if refused(error_code) else "error"),
                             actor_id="delivery-queue:v1",
                             command_id=attempt.command_id,
@@ -517,7 +532,7 @@ class DeliveryWorker:
             outcome = self.outputs.once(tenant_id, command_id=command_id)
             parent = self.parents.once(tenant_id, command_id=command_id)
             return outcome if outcome != "idle" else parent if parent != "idle" else reconciled
-        error, not_sent = None, False
+        error, not_sent, unsupported = None, False, False
         try:
             if attempt.session is not None:
                 if self.long_runs is None:
@@ -533,7 +548,10 @@ class DeliveryWorker:
         except Exception as exc:
             error = exc.code if isinstance(exc, DomainError) else "SYS-0001"
             not_sent = isinstance(exc, DomainError) and getattr(exc, "not_sent", False)
-        outcome = self.queue.finish(attempt, error_code=error, not_sent=not_sent)
+            unsupported = isinstance(exc, CheckpointUnsupported)
+        outcome = self.queue.finish(
+            attempt, error_code=error, not_sent=not_sent, checkpoint_unsupported=unsupported
+        )
         if outcome == "stopped" and not control_only:
             self.outputs.once(tenant_id, command_id=attempt.command_id)
             self.parents.once(tenant_id, command_id=attempt.command_id)

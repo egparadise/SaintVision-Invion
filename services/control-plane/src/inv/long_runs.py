@@ -11,7 +11,7 @@ from time import monotonic, sleep
 
 from psycopg import Error as DatabaseError
 
-from .errors import DomainError
+from .errors import CheckpointUnsupported, DomainError
 from .node_transport import bound_receipt
 from .sessions import RenewalNotConfigured, SessionStore
 from .tooling import NodePrincipal
@@ -57,7 +57,7 @@ class LongRunDelivery:
             if participating and attempt.operation == "execute":
                 limit = started + min(START_RETRY_SECONDS, attempt.start_seconds - 1)
                 if checkpoint_provider is None:
-                    raise DomainError(REFUSED, "Checkpoint provider unavailable", 409)
+                    raise DomainError("STORE-0001", "Checkpoint provider unavailable", 503)
                 self._support(channel, launch["imageDigest"], limit)
             renewal = (
                 self.sessions.authority.seal(attempt.renewal)
@@ -106,8 +106,10 @@ class LongRunDelivery:
                     raise
                 sleep(1)
                 continue
+            if result == {"imageDigest": image, "supported": False}:
+                raise CheckpointUnsupported(REFUSED, "Live Workspace checkpoints unavailable", 409)
             if result != {"imageDigest": image, "supported": True}:
-                raise DomainError(REFUSED, "Live Workspace checkpoints unavailable", 409)
+                raise DomainError("NODE-0035", "Checkpoint support response mismatch", 502)
             return
 
     def _start(self, attempt, channel, request, limit=None):
