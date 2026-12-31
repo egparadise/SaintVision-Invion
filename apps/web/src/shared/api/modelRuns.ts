@@ -188,13 +188,16 @@ export function retryBlockText(code: string | null): string {
 }
 
 export interface ModelRunRefusal {
-  kind: 'forbidden' | 'approval-expired' | 'reservation-expired' | 'conflict' | 'no-slot' | 'unavailable' | 'invalid' | 'unknown';
+  kind: 'forbidden' | 'approval-expired' | 'reservation-expired' | 'conflict' | 'no-slot' | 'busy' | 'unavailable' | 'invalid' | 'unknown';
   title: string;
   advice: string;
   detail: string;
 }
 
-const NO_SLOT = ['RES-0001', 'RES-0003', 'RES-0007'];
+/** The Node has no room for it. */
+const NO_SLOT = ['RES-0001', 'RES-0003'];
+/** Too many requests at the same moment: the server gave up waiting and reserved nothing. */
+const BUSY = ['RES-0007', 'NODE-0050'];
 const SAME_REQUEST = '같은 요청으로 처리되므로 실행이 하나 더 만들어지지 않습니다.';
 
 /** What the user is told when a preparation or a start was not accepted. */
@@ -223,8 +226,10 @@ export function modelRunRefusal(error: unknown, action: 'prepare' | 'enqueue'): 
   if (status === 401 || status === 403) return say('forbidden', '이 요청을 할 권한이 없습니다', action === 'enqueue'
     ? '시작은 준비한 사람만, 두 사람이 승인한 뒤에 할 수 있습니다. 프로젝트 관리자에게 권한을 확인하세요.'
     : '이 계정의 실행 요청 권한과 고른 노드, 서버가 허용한 이미지와 자원 한도를 프로젝트 관리자에게 확인하세요.');
-  if (NO_SLOT.includes(code) || (status === 503 && code === 'NODE-0050')) return say('no-slot', '지금은 실행할 자리가 없습니다',
-    `아무것도 실행되지 않았습니다. 다른 실행이 끝난 뒤 '${button}' 단추를 직접 다시 누르세요. ${SAME_REQUEST}`);
+  if (BUSY.includes(code)) return say('busy', '동시에 들어온 요청이 많아 처리하지 못했습니다',
+    `이 요청으로 예약되거나 실행된 것은 없습니다. 잠시 뒤 '${button}' 단추를 직접 다시 누르세요. ${SAME_REQUEST}`);
+  if (NO_SLOT.includes(code)) return say('no-slot', '지금은 실행할 자리가 없습니다',
+    `이 요청으로 예약되거나 실행된 것은 없습니다. 다른 실행이 끝난 뒤 '${button}' 단추를 직접 다시 누르세요. ${SAME_REQUEST}`);
   if (code.startsWith('MODEL-') && code !== 'MODEL-0003' && status < 500) return say('conflict', '모델을 확인하지 못해 거절됐습니다', retryBlockText(code));
   if (status === 409) return say('conflict', '다른 요청이 먼저 처리되어 거절됐습니다', code === 'MODEL-0003'
     ? '이 실행에는 이미 재시도가 하나 있습니다. 실행 목록에서 그 재시도를 확인하세요.'

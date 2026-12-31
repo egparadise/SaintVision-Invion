@@ -350,7 +350,7 @@ describe('what a refusal says', () => {
     [403, 'AUTH-0030', 'forbidden'], [403, 'AUTH-0011', 'forbidden'], [403, 'AUTH-0031', 'approval-expired'],
     [409, 'LEASE-0002', 'reservation-expired'], [409, 'AUTH-0032', 'conflict'], [409, 'GRAPH-0003', 'conflict'],
     [409, 'MODEL-0003', 'conflict'], [409, 'MODEL-0001', 'conflict'], [409, 'RES-0001', 'no-slot'], [409, 'RES-0003', 'no-slot'],
-    [503, 'RES-0007', 'no-slot'], [503, 'NODE-0050', 'no-slot'], [503, 'NODE-0030', 'unavailable'],
+    [503, 'RES-0007', 'busy'], [409, 'RES-0007', 'busy'], [503, 'NODE-0050', 'busy'], [403, 'NODE-0050', 'forbidden'], [503, 'NODE-0030', 'unavailable'],
     [503, 'MODEL-0002', 'unavailable'], [409, 'AUTH-0061', 'unavailable'], [403, 'MODEL-0008', 'invalid'], [422, 'VAL-0003', 'invalid'],
     [500, 'SYS-0001', 'unknown'],
   ])('tells %i %s apart as %s and keeps the server answer', (status, code, kind) => {
