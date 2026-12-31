@@ -152,6 +152,7 @@ describe('evaluation to release on the screen', () => {
     await fill('select-register-run', RUN);
     await fill('select-register-dataset-version', 'dsv_1');
     await fill('select-register-git-operation', GIT);
+    expect(find('select-register-git-operation')!.textContent).toContain('끝난 시각 모름');
     await fill('select-register-eval-run', 'evr_good');
     expect(find('register-evidence-missing')).toBeNull();
     await click('btn-register-version');
@@ -245,6 +246,10 @@ describe('evaluation to release on the screen', () => {
     expect(evalRunRefusal(evalRun('a', { status: 'aborted' }))).toContain('aborted');
     expect(evalRunRefusal(evalRun('a', { erroredCases: 1 }))).toContain('실행 오류');
     expect(evalRunRefusal(evalRun('a', { passedCases: 1 }))).toContain('2건 중 1건만');
+    // The gate mark alone is not enough for the server, so it is not enough here.
+    for (const short of [{ endedAt: null }, { violations: 1 }, { totalCases: 0, passedCases: 0 }]) {
+      expect(evalRunRefusal(evalRun('a', short))).not.toBe('');
+    }
     expect(evalRunRefusal(evalRun('a', { violations: 1, passedGate: false }))).toContain('금지한 내용이 1건');
     expect(evalToolBlocker(null, 'claude-code', true)).toBe('');
     expect(evalToolBlocker([tool('claude-code', { loginState: 'logged_out' }) as any], 'claude-code', true)).toContain('로그인');
