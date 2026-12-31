@@ -7,8 +7,24 @@ from psycopg import sql
 import pytest
 
 from db_integrity import suspended_triggers
+from test_migration_role_guard import isolated_cluster  # noqa: F401
 
 pytestmark = pytest.mark.postgres
+
+
+@pytest.fixture(autouse=True)
+def restore_owner(request, monkeypatch):
+    """Select the PC3 owner before the function-scoped postgres fixture runs."""
+    import os
+    from psycopg.conninfo import conninfo_to_dict
+
+    admin = os.environ.get("INV_TEST_ADMIN_DSN")
+    if admin and conninfo_to_dict(admin).get("user") != "postgres":
+        # Backend's shared service has a different bootstrap role. Never alter it.
+        if not os.environ.get("INV_TEST_ROLE_GUARD_IMAGE"):
+            pytest.fail("PC3 restore requires a disposable cluster with the installation owner")
+        monkeypatch.setenv("INV_TEST_ADMIN_DSN", request.getfixturevalue("isolated_cluster"))
+        monkeypatch.delenv("CX01_CONTAINER", raising=False)
 
 
 @pytest.mark.parametrize("postgres", ["head"], indirect=True, scope="function")
@@ -136,6 +152,9 @@ def pg_client(conn, tool, env, *args, **streams):
     if container := os.environ.get("CX01_CONTAINER"):
         # Stream the archive through stdin/stdout. The file stays on the runner.
         command = ["docker", "exec", "-i", "-e", "PGPASSWORD", container, tool]
+    elif image := os.environ.get("INV_TEST_ROLE_GUARD_IMAGE"):
+        command = ["docker", "run", "--pull=never", "--rm", "-i", "--network", "host",
+                   "-e", "PGPASSWORD", image, tool]
     else:
         versioned = shutil.which(tool, path=f"/usr/lib/postgresql/{major}/bin")
         command = [versioned or shutil.which(tool) or pytest.fail(f"Missing PostgreSQL {major} {tool}")]
