@@ -18,7 +18,8 @@ HELPERS = ("node_renewal_unknown.py","node_withdrawal_command.py","node_withdraw
            "node_transition_approval.py","node_transition_closure.py","node_preserved_registration.py")
 
 
-FIXED_HELPERS = ("node_contribution_history.py", "node_contribution_enrollment.py", "node_contribution_approval.py", "provision_node_execution.py", "node_work_preflight.py",
+FIXED_HELPERS = ("node_contribution_control.py", "node_contribution_receiver.py", "node_contribution_wire.py",
+                 "node_contribution_history.py", "node_contribution_enrollment.py", "node_contribution_approval.py", "provision_node_execution.py", "node_work_preflight.py",
                  "node_host_container.py", "node_host_boot.py", "node_fleet_preflight.py","node_renewal_stop.py","node_overlap_worker.py","node_overlap_recovery.py","node_overlap_authorization.py",
                  "node_requester_identity.py","node_overlap_command.py","node_overlap_receiver.py","node_overlap_attempt.py",
                  "node_departure_receipt.py","node_withdrawal_membership.py","node_device_withdrawal.py","node_fixed_relocation.py","node_created_start.py","node_fixed_host.py", "node_fixed_backup.py", "node_signed_layout.py",

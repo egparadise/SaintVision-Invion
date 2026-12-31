@@ -13,6 +13,7 @@ from node_signed_layout import canonical
 from node_transition_approval import TRUST, digest, require, secure, unique
 
 PURPOSE = "saintvision/contribution-enrollment/v1"
+STAGE = PURPOSE + "/stage"
 VOTE = PURPOSE + "/approve"
 DOCUMENTS = ("layout", "host", "start")
 
@@ -26,6 +27,10 @@ def load(path):
 
 def proposal(path):
     plan = load(path)
+    if plan["purpose"] == STAGE:
+        require(uuid_text(plan["operation"]).version == 4 and set(plan) == {
+            "purpose", "operation", "scope", "registration", "channel", "closure"}, "invalid stage")
+        return plan
     require(plan["purpose"] == PURPOSE and uuid_text(plan["operation"]).version == 4,
             "wrong authorization")
     for name, expected in zip(DOCUMENTS, ("saintvision/node-nonroot-bind-layout/v1",
@@ -42,20 +47,27 @@ def message(domain, value):
     return domain.encode("ascii") + b"\0" + canonical(value)
 
 
+def documents(plan):
+    require(plan["purpose"] in (STAGE, PURPOSE), "invalid permission")
+    keys = () if plan["purpose"] == STAGE else DOCUMENTS
+    return [("proposal", plan), *((k, plan[k]) for k in keys)]
+
+
 def sign(plan, key, person=None):
     require(isinstance(key, Ed25519PrivateKey), "wrong key type")
     if person is not None:
         uuid_text(person)
         return {person: key.sign(message(VOTE, plan)).hex()}
     return {k: key.sign(message(doc["purpose"], doc)).hex()
-            for k, doc in [("proposal", plan), *((k, plan[k]) for k in DOCUMENTS)]}
+            for k, doc in documents(plan)}
 
 
 def verify(plan, issuer, approvals, trust=TRUST):
     key, pin = public_key(trust, "operator.pub", "operator.spki-sha256")
     person = secure(trust / "operator.person-id").read_text("ascii").strip()
     uuid_text(person)
-    for name, doc in [("proposal", plan), *((k, plan[k]) for k in DOCUMENTS)]:
+    require(set(issuer) == {k for k, _ in documents(plan)}, "unexpected issuer fields")
+    for name, doc in documents(plan):
         key.verify(bytes.fromhex(issuer[name]), message(doc["purpose"], doc))
     require(len(approvals) == 2 and all(len(v) == 1 for v in approvals), "two votes required")
     votes = {**approvals[0], **approvals[1]}

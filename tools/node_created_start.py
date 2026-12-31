@@ -65,6 +65,8 @@ def start_approved(root, grant, raw, sig, *, enrollment_check=None):
                     "initial storage target changed")
             initial_storage_floor(binding, grant["journal"])
             verify_enrollment(root, grant, enrollment_check)
+            if hasattr(enrollment_check, "before_start"):
+                enrollment_check.before_start()
 
     start_paused(root, grant["container"], docker_action, check=revalidate)
 

@@ -1,4 +1,6 @@
 """Hosted-only signed replacement and renewal using a real Go journal and PostgreSQL."""
+from contextlib import nullcontext
+import errno
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -31,6 +33,7 @@ from fixed_renewal_interruptions import Scenario, inspect, stable
 from node_contribution_approval import canonical, proposal, sign
 from node_contribution_enrollment import SOURCE, sample
 from node_created_start import record
+from node_transition_approval import TRUST
 
 
 def checkpoint(label):
@@ -39,9 +42,46 @@ def checkpoint(label):
         print("storage", label, file=log)
 
 
+def signed_files(folder, document, issuer, voters_by_id, prefix=""):
+    assert len(voters_by_id) == 2
+    record(folder/(prefix+"issuer.json"), canonical(sign(document, issuer)))
+    for index, (person, key) in enumerate(voters_by_id.items(), 1):
+        record(folder/f"{prefix}vote{index}.json", canonical(sign(document, key, person)))
+
+
+def configure_site(s, slot, prior, worker, cid, cohort, state, epoch, transport):
+    # The local transport models distinct filesystems on one hosted runner.
+    # Keep the control key and retirement archive out of the worker settings.
+    folder = s.home / ("evidence-" + slot)
+    folder.mkdir(mode=0o700)
+    site = s.home / (slot + "-site.json")
+    common = dict(tenant=s.tenant, node=s.identity, epoch=epoch, previousRoot=str(prior),
+                  workerRoot=str(worker), contribution=cid, owner=cohort.owner)
+    record(site, canonical(dict(common, controlKey=str(state/"control-key.pem"), transport=transport)))
+    target = TRUST/"contribution-worker.json"
+    if cohort.worker_config is not None:
+        if target.is_symlink() or target.read_bytes() != cohort.worker_config:
+            raise RuntimeError("worker configuration changed outside the trial")
+        target.unlink()
+    elif os.path.lexists(target):
+        raise RuntimeError("expected unconfigured disposable worker")
+    cohort.worker_config = canonical(dict(common, controlCertificate=str(state/"control-cert.pem")))
+    record(target, cohort.worker_config)
+    return folder, site
+
+
 def replace(request, cycle, slot, cohort):
     # Scenario verifies the runner, workspace, run ID and disposable DB port first.
     s = Scenario(request, slot, cycle.bundle, cycle.output)
+    from contribution_split_transport import split_transport
+    transport = nullcontext("local") if slot == "node2" else split_transport(
+        Path(sys.executable), s.worker.with_name("node_contribution_receiver.py"),
+        s.identity, s.home/("ssh-" + slot))
+    with transport as connection:
+        return enroll(request, cycle, slot, cohort, s, connection)
+
+
+def enroll(request, cycle, slot, cohort, s, connection):
     checkpoint(slot)
     assert not os.path.samefile("/proc/self/ns/mnt", "/proc/1/ns/mnt")
     state = cycle.state
@@ -104,13 +144,26 @@ def replace(request, cycle, slot, cohort):
     prior = s.root
     root = prior.with_name(slot + "-storage")
     root.mkdir(mode=0o700)
+    evidence, site = configure_site(s, slot, prior, root, cid, cohort, state, request["epoch"], connection)
     program = s.worker.with_name("node_contribution_enrollment.py")
 
+    def closed_gate():
+        with psycopg.connect(s.dsn) as conn:
+            conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (s.tenant,))
+            row = conn.execute("SELECT kill_switch, version FROM inv.tenant_controls WHERE tenant_id=%s",
+                               (s.tenant,)).fetchone()
+            assert row and row[0] is True
+            return row[1]
+
+    gate_version = closed_gate()
+
     def run(action, *args):
+        assert closed_gate() == gate_version
         env = dict(os.environ, INV_PROVISION_DSN=s.dsn)
         env.pop("PYTHONPATH", None)
         diagnostics = Path(__file__).with_name("renewal_worker_diagnostics.py")
-        result = subprocess.run([sys.executable, str(diagnostics), str(program), action, "--root", str(root), *map(str,args)],
+        result = subprocess.run([sys.executable, str(diagnostics), str(program), action,
+                                 "--root", str(evidence), "--site", str(site), *map(str, args)],
                                 env=env, capture_output=True, timeout=120)
         if result.returncode:
             checkpoint(action)
@@ -118,6 +171,7 @@ def replace(request, cycle, slot, cohort):
                 if re.fullmatch(r"worker-frame [a-z_][a-z_0-9]*\.py:[0-9]{1,5}", line):
                     checkpoint(line.split()[1])
             raise RuntimeError(f"packaged enrollment {action} failed")
+        assert closed_gate() == gate_version
         return json.loads(result.stdout)
 
     previous = json.loads((s.home/"batches/five-renew/batch.json").read_bytes())
@@ -126,6 +180,16 @@ def replace(request, cycle, slot, cohort):
     assert len(json.loads(archived)["nodeFinalizations"]) == 5
     with psycopg.connect(s.dsn) as conn:
         conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (s.tenant,))
+        manifest = json.loads(archived)["batchManifest"].encode()
+        closed = conn.execute("""
+            SELECT s.node_id FROM inv.node_renewal_scopes s
+            JOIN inv.node_renewal_fences f USING (tenant_id,node_id,attempt_id)
+            WHERE s.tenant_id=%s AND s.epoch=%s AND s.batch_sha256=%s
+              AND s.publication='finalize' AND f.phase='verified'
+        """, (s.tenant, request["epoch"], hashlib.sha256(manifest).hexdigest())).fetchall()
+        checkpoint("five-finalizations-verified-fences-" + str(len(closed)))
+        assert sorted(row[0] for row in closed) == sorted(
+            item["nodeId"] for name, item in request["nodes"].items() if name != "node5")
         scopes = conn.execute("""
             SELECT s.publication,f.phase FROM inv.node_renewal_scopes s
             LEFT JOIN inv.node_renewal_fences f USING (tenant_id,node_id,attempt_id)
@@ -135,17 +199,53 @@ def replace(request, cycle, slot, cohort):
     count = {"node2": 2, "node4": 2, "node1": 1, "node5": 0}[slot]
     assert scopes == [("finalize","verified")]*count + [("install","verified")]*count
     checkpoint("verified-scopes")
-    prepared = run("prepare", "--previous-root", prior, "--contribution", cid, "--retirement", retirement)
-    plan = proposal(root/"proposal.json")
-    assert prepared == {"stage":"prepared", "sha256":hashlib.sha256(canonical(plan)).hexdigest()}
-    confirmed = ["--confirm", prepared["sha256"]]
+    options = ["--previous-root", prior, "--contribution", cid, "--retirement", retirement]
     issuer = load_pem_private_key((s.home/"offline/approval.key").read_bytes(),
                                   (s.home/"offline/approval.password").read_bytes())
-    record(root/"issuer.json", canonical(sign(plan, issuer)))
+    from node_host_boot import UNIT_PATH
+    previous = json.loads((prior/"initial-created-start.done").read_bytes())["previous"]
+    fingerprint = measure(request)[0][slot].certificate_sha256
+    admit(s, previous, fingerprint, observer, db, node)
+    boot_action(s, "pause", "--supervision-only")
+    assert (prior/"boot-paused").read_bytes() == b"maintenance"
+    assert UNIT_PATH.read_bytes() == unit_bytes(s, prior)
+    record(prior/"original.service", UNIT_PATH.read_bytes())
+    checkpoint("supervisor-paused")
+    authorized = run("authorize", *options)
+    raw_stage = (evidence/"stage.json").read_bytes()
+    assert authorized == {"stage": "authorization-required", "sha256": hashlib.sha256(raw_stage).hexdigest()}
+    stage = json.loads(raw_stage)
+    assert inspect(s.name)["State"]["Running"]
+    s.verify_preserved()
+    signed_files(evidence, stage, issuer, cohort.keys, "stage-")
+    checkpoint("authorized")
+    prepared = run("prepare", *options)
+    plan = proposal(evidence/"proposal.json")
+    assert plan["host"]["workerRoot"] == str(root) and root != evidence
+    assert prepared == {"stage":"prepared", "sha256":hashlib.sha256(canonical(plan)).hexdigest()}
+    confirmed = ["--confirm", prepared["sha256"]]
     assert plan["registration"]["registered_by_user_id"] == owner
-    for index, (person, key) in enumerate(cohort.keys.items(), 1):
-        record(root/f"vote{index}.json", canonical(sign(plan, key, person)))
+    signed_files(evidence, plan, issuer, cohort.keys)
     assert run("install", *confirmed)["stage"] == "awaiting-sample"
+    if slot == "node4" and cohort.case == "write-after":
+        # Model loss of power after install, before the owner activates the folder.
+        from node_fixed_runtime import docker_action
+        from node_host_container import stopped
+        new = plan["host"]["container"]
+        stopped(original_container)
+        live = inspect(new)
+        assert live["State"]["Running"]
+        docker_action("stop", new)
+        stopped(new)
+        assert run("status", *confirmed) == {"stage": "restart-required", "sha256": prepared["sha256"]}
+        stopped(original_container)
+        stopped(new)
+        assert run("resume", *confirmed)["stage"] == "awaiting-sample"
+        stopped(original_container)
+        again = inspect(new)
+        assert again["State"]["Running"] and again["State"]["StartedAt"] != live["State"]["StartedAt"]
+        assert stable(again) == stable(live)
+        checkpoint("restarted-before-activation")
     assert retirement.read_bytes() == archived
     assert plan["previousHost"]["container"] == original_container
     assert plan["host"]["container"] != original_container
@@ -163,12 +263,31 @@ def replace(request, cycle, slot, cohort):
                            cert=state/"control-cert.pem", key=state/"control-key.pem")
     flags = [v for k,x in vars(args).items() for v in ("--"+k,x)]
     assert run("check", *confirmed, *flags)["stage"] == "sample-confirmed-pending"
+    from node_host_boot import pinned
+    assert (root/"boot-paused").read_bytes() == b"maintenance"
+    assert UNIT_PATH.read_bytes() == unit_bytes(s, root)
+    subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=30)
+    boot_action(s, "unpause")
+    admitted = admit(s, original_container, plan["channel"]["certificate_sha256"], observer, db, node,
+                     restored=True, prefix="pending-")
+    target, entry = pinned(root)
+    assert target == admitted and entry["running"] and not entry["restarting"]
+    assert run("check", *confirmed, *flags)["stage"] == "sample-confirmed-pending"
+    checkpoint("supervised-pending")
     with Session(engine, info={"integrated": True}) as session, session.begin():
         session.connection().exec_driver_sql("SELECT set_config('inv.tenant_id',%s,true)", (s.tenant,))
         active = activate_contribution(session, tenant_id=tenant, contribution_id=cid, owner_user_id=owner)
         assert active.status == "active" and active.version == plan["registration"]["version"]
     engine.dispose()
     assert run("check", *confirmed, *flags)["stage"] == "active"
+    target, entry = pinned(root)
+    assert target == admitted and entry["running"] and not entry["restarting"]
+    boot_action(s, "pause", "--supervision-only")
+    assert (root/"boot-paused").read_bytes() == b"maintenance"
+    assert (root/"boot-container").read_text("ascii") == s.name
+    assert (prior/"original.service").read_bytes() == unit_bytes(s, prior)
+    check_read_only(s, source)
+    release_unit(s, "replacement.service")
     checkpoint("active")
     return s, plan, args, db, node
 
@@ -176,32 +295,22 @@ def replace(request, cycle, slot, cohort):
 def restart_and_sample(s, plan, current, args, database, node):
     """Use the installed supervisor to recover the same ID on a disposable runner."""
     import time
-    from node_host_boot import PURPOSE, UNIT, UNIT_PATH, admission, pinned
+    from node_host_boot import pinned, UNIT_PATH
     from node_fixed_runtime import docker_action
     from node_host_container import stopped
 
-    if os.environ.get("GITHUB_ACTIONS") != "true" or os.path.lexists(UNIT_PATH):
-        raise RuntimeError("expected an unused disposable supervisor slot")
-    boot = [sys.executable, str(s.worker.with_name("node_host_boot.py"))]
-    common = ["--worker-root", str(s.root)]
     old = plan["previousHost"]["container"]
-    request = subprocess.check_output([*boot, "request", *common, "--previous", old], timeout=30)
-    facts = json.loads(request)
-    assert facts["container"] == s.name and facts["certificate"] == current.certificate_sha256
     client = NodeTLSClient(ca_file=args.ca, certificate_file=args.cert, key_file=args.key)
     observer = NodeObservation(database, client)
-    observer.poll(node)
-    with database.transaction(node.tenant_id) as conn:
-        from node_signed_layout import canonical as encode
-        with conn.cursor(row_factory=psycopg.rows.tuple_row) as cursor:
-            raw = encode(admission(cursor, facts))
-    key = load_pem_private_key((s.home/"offline/approval.key").read_bytes(),
-                               (s.home/"offline/approval.password").read_bytes())
-    record(s.root/"admit.json", raw)
-    record(s.root/"admit.sig", key.sign(PURPOSE.encode()+b"\0"+raw))
+    if os.path.lexists(UNIT_PATH):
+        raise RuntimeError("unexpected systemd unit")
+    record(UNIT_PATH, (s.root/"replacement.service").read_bytes())
+    UNIT_PATH.chmod(0o644)
+    assert UNIT_PATH.read_bytes() == unit_bytes(s, s.root)
+    subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=30)
+    boot_action(s, "unpause")
     try:
-        subprocess.run([*boot, "enable", *common, "--document", s.root/"admit.json",
-                        "--signature", s.root/"admit.sig"], check=True, timeout=45)
+        facts = admit(s, old, current.certificate_sha256, observer, database, node, restored=True)
         before = pinned(s.root)[1]["started"]
         docker_action("stop", s.name)
         until = time.monotonic() + 80
@@ -221,19 +330,73 @@ def restart_and_sample(s, plan, current, args, database, node):
         checkpoint("supervised-sample")
     finally:
         if UNIT_PATH.exists():
-            subprocess.run(["systemctl", "disable", "--now", UNIT], check=True, timeout=60)
-            # One disposable runner has a single systemd unit name. Archive only
-            # the exact unit this exercise generated before testing the next host.
-            expected = subprocess.check_output([
-                sys.executable, "-E", "-s", "-c",
-                "from node_host_boot import unit; from pathlib import Path; import sys; "
-                "sys.stdout.buffer.write(unit(Path(sys.argv[1])))", str(s.root),
-            ], cwd=s.worker.parent, timeout=15)
-            if UNIT_PATH.is_symlink() or UNIT_PATH.read_bytes() != expected:
-                raise RuntimeError("unexpected supervisor unit")
-            record(s.root/"tested-unit.service", expected)
-            UNIT_PATH.unlink()
-            subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=30)
+            release_unit(s, "tested-unit.service")
+
+
+def admit(s, old, fingerprint, observer, database, node, *, restored=False, prefix=""):
+    from node_host_boot import PURPOSE, UNIT_PATH, admission
+
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.path.lexists(UNIT_PATH) != restored:
+        raise RuntimeError("expected an unused disposable supervisor slot")
+    boot = [sys.executable, str(s.worker.with_name("node_host_boot.py"))]
+    common = ["--worker-root", str(s.root)]
+    request = subprocess.check_output([*boot, "request", *common, "--previous", old], timeout=30)
+    facts = json.loads(request)
+    assert facts["container"] == inspect(s.name)["Id"] and facts["certificate"] == fingerprint
+    observer.poll(node)
+    with database.transaction(node.tenant_id) as conn:
+        from node_signed_layout import canonical as encode
+        with conn.cursor(row_factory=psycopg.rows.tuple_row) as cursor:
+            raw = encode(admission(cursor, facts))
+    key = load_pem_private_key((s.home/"offline/approval.key").read_bytes(),
+                               (s.home/"offline/approval.password").read_bytes())
+    document, signature = s.root/(prefix+"admit.json"), s.root/(prefix+"admit.sig")
+    record(document, raw)
+    record(signature, key.sign(PURPOSE.encode()+b"\0"+raw))
+    subprocess.run([*boot, "enable", *common, "--document", document,
+                    "--signature", signature], check=True, timeout=45)
+    return facts
+
+
+def unit_bytes(s, root):
+    return subprocess.check_output([
+        sys.executable, "-E", "-s", "-c",
+        "from node_host_boot import unit; from pathlib import Path; import sys; "
+        "sys.stdout.buffer.write(unit(Path(sys.argv[1])))", str(root),
+    ], cwd=s.worker.parent, timeout=15)
+
+
+def boot_action(s, action, *args):
+    subprocess.run([sys.executable, s.worker.with_name("node_host_boot.py"), action,
+                    "--worker-root", s.root, *args], timeout=60, check=True, capture_output=True)
+
+
+def release_unit(s, archive):
+    from node_host_boot import UNIT, UNIT_PATH
+    expected = unit_bytes(s, s.root)
+    if UNIT_PATH.is_symlink() or UNIT_PATH.read_bytes() != expected:
+        raise RuntimeError("unexpected supervisor unit")
+    subprocess.run(["systemctl", "disable", "--now", UNIT], check=True, timeout=60)
+    record(s.root/archive, expected)
+    UNIT_PATH.unlink()
+    subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=30)
+
+
+def check_read_only(s, source):
+    # Check the live mount, not merely the mode bits. Never truncate or write data.
+    entry = inspect(s.name)
+    assert entry["State"]["Running"]
+    view = Path("/proc")/str(entry["State"]["Pid"])/"root/contribution/data.bin"
+    assert view.samefile(source/"data.bin")
+    try:
+        fd = os.open(view, os.O_WRONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        if exc.errno != errno.EROFS:
+            raise
+    else:
+        os.close(fd)
+        raise AssertionError("writable contribution mount")
+    checkpoint("read-only")
 
 
 def renew(request, case):
@@ -255,7 +418,7 @@ def renew(request, case):
     assert os.environ.get("GITHUB_ACTIONS") == "true" and os.geteuid() == 0
     assert home.resolve().is_relative_to("/var/lib") and not os.path.samefile("/proc/self/ns/mnt", "/proc/1/ns/mnt")
     source = home / "synthetic-model.bin"
-    cohort = SimpleNamespace(owner=new_id("user"), source=source, ready=False)
+    cohort = SimpleNamespace(case=case, owner=new_id("user"), source=source, ready=False, worker_config=None)
     hosts = {slot: replace(request, cycle, slot, cohort)
              for slot in ("node2", "node4", "node1", "node5")}
     assert len({plan["registration"]["contribution_id"] for _, plan, *_ in hosts.values()}) == 4

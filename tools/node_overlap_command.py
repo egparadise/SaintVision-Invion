@@ -173,8 +173,8 @@ def _exchange(argv, payload, *, timeout=120):
                           stderr=subprocess.DEVNULL, timeout=timeout, check=False)
 
 
-def remote(cfg, node, payload, *, command="overlap-fixed"):
-    site = cfg["hosts"][node]
+def pinned_command(site, node, command):
+    require(command in ("overlap-fixed", "overlap-confirm", "contribution-fixed"), "unsupported receiver")
     require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]*",site["host"])
             and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*",site["user"])
             and type(site["port"]) is int and 1 <= site["port"] <= 65535, "invalid pinned target")
@@ -182,11 +182,15 @@ def remote(cfg, node, payload, *, command="overlap-fixed"):
     known = secure(Path(site["knownHosts"]))
     lines = known.read_text("ascii").splitlines()
     require(len(lines) == 1 and lines[0].split()[:2] == [alias,"ssh-ed25519"], "expected one pinned node host key")
-    result = _exchange(["/usr/bin/ssh","-F","/dev/null","-T","-o","BatchMode=yes","-o","IdentitiesOnly=yes",
+    return ["/usr/bin/ssh","-F","/dev/null","-T","-o","BatchMode=yes","-o","IdentitiesOnly=yes",
         "-o","IdentityAgent=none","-o","ClearAllForwardings=yes","-o","StrictHostKeyChecking=yes",
         "-o","UpdateHostKeys=no","-o","GlobalKnownHostsFile=/dev/null","-o","ConnectTimeout=10",
         "-o","HostKeyAlias="+alias,"-o","UserKnownHostsFile="+str(known),"-i",str(private_file(Path(site["identity"]))),
-        "-p",str(site["port"]),site["user"]+"@"+site["host"],command], payload)
+        "-p",str(site["port"]),site["user"]+"@"+site["host"],command]
+
+
+def remote(cfg, node, payload, *, command="overlap-fixed"):
+    result = _exchange(pinned_command(cfg["hosts"][node], node, command), payload)
     if result.returncode == 44:
         from node_overlap_authorization import OverlapGrantExpired
         raise OverlapGrantExpired("recovery authorization expired")
