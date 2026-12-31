@@ -231,7 +231,9 @@ def renew(request, case):
                          bundle=home/"batches/five-rerenew")
     s, plan, args, database, node = replace(request, cycle)
     cycle.prepare(csrs, authority)
+    checkpoint("prepared-renewal")
     cycle.settle(request, interruption=(s, case))
+    checkpoint("settled-renewal")
     s.verify_preserved()
     current = measure(request)[0]["node2"]
     assert current.version == plan["channel"]["version"] + 1

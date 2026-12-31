@@ -82,7 +82,7 @@ PACKAGED = {"fixed_worker_plain_rotation.py", "fixed_worker_leaf_rotation.py",
 
 def child_location(command, path, root):
     """Return bounded, public fields from the last child traceback."""
-    if command not in ("three-transition", "three-renew", "four-renew", "five-renew", "add-pc1", "add-pc5"):
+    if command not in ("three-transition", "three-renew", "four-renew", "five-renew", "five-rerenew", "add-pc1", "add-pc5"):
         return
     files = {p.resolve(): p.relative_to(root).as_posix()
              for part in ("tests", "tools") for p in (root / part).glob("*.py")}
@@ -134,7 +134,7 @@ def locations(stream, root):
                        r"FileNotFoundError|ImportError|RuntimeError|CalledProcessError|"
                        r"TimeoutExpired|PermissionError|AttributeError|TypeError|SyntaxError):")
     for line in stream:
-        child = re.fullmatch(r"child-stage (three-transition|three-renew|four-renew|five-renew|add-pc1|add-pc5) ([A-Za-z]+)", line.rstrip())
+        child = re.fullmatch(r"child-stage (three-transition|three-renew|four-renew|five-renew|five-rerenew|add-pc1|add-pc5) ([A-Za-z]+)", line.rstrip())
         if DB_STOP.fullmatch(line.rstrip()) or DB_SAMPLE.fullmatch(line.rstrip()):
             print(line.rstrip())
         if re.fullmatch(r"worker-observer (docker|arguments|floor|floor-(?:identity|ctime|length|links|mode|type|owner|open|missing|prior|target|repeat|version)|response|unknown)", line.rstrip()):

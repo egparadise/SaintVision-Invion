@@ -132,6 +132,8 @@ def command(program, args, *, case=None, output=None, reject=False, coordinates=
     if case is not None:
         marker = output / (case + "-" + secrets.token_hex(8))
         argv = [sys.executable, "-B", str(Path(__file__).resolve()), "_kill", case, str(marker), *argv[2:]]
+    if case is None and args[0] == "install" and "--stop-exchange" in args:
+        argv.insert(2, str(Path(__file__).with_name("renewal_worker_diagnostics.py")))
     if coordinates:
         assert case is None and not reject and args[0]=="recover-final-publication"
         argv=[sys.executable,"-B",str(Path(__file__).resolve()),"_locations",*argv[2:]]
@@ -157,6 +159,9 @@ def command(program, args, *, case=None, output=None, reject=False, coordinates=
         assert result.returncode == 1 and not result.stdout, "expected operator refusal"
         return
     if result.returncode:
+        for line in result.stderr.decode("ascii", errors="replace").splitlines():
+            if re.fullmatch(r"worker-frame [a-z_][a-z_0-9]*\.py:[0-9]{1,5}", line):
+                print(line, file=sys.stderr)
         raise AssertionError(f"{program.name} rejected with exit {result.returncode}")
     return json.loads(result.stdout)
 
@@ -275,11 +280,15 @@ class Scenario:
             # A killed worker cannot reuse its first nonce or its stop reply.
             import time
             assert case in {"write-before", "write-after"} and permit[-2] == "--stop-exchange"
+            from five_fleet_storage import checkpoint
+            checkpoint("interrupted-" + case)
             first, = Path(permit[-1]).glob("*.reply.json")
             expiry = json.loads(first.read_bytes())["body"]["expiresAt"]
             assert 0 < expiry <= time.time() + 22
             time.sleep(max(0, expiry - time.time() + 0.2))
         receipt = self.worker_call("install", *permit)
+        if permit:
+            checkpoint("resumed-install")
         after = self.floor()
         self.verify_preserved()
         assert after["peerPolicyVersion"] >= initial["peerPolicyVersion"]
