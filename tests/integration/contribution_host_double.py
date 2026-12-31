@@ -15,6 +15,7 @@ import node_created_start as created
 import node_fixed_files as files
 import node_fixed_runtime as runtime
 import node_host_container as container
+import node_host_boot as boot
 import node_overlap_authorization as overlap
 import node_fixed_backup as backup
 from node_signed_layout import canonical
@@ -59,7 +60,21 @@ def host_double(a, cid, tmp, monkeypatch):
     monkeypatch.setattr(command, "inspect_target", lambda p: (prev, prior) if p == old else
                         (approval.load(root / "fixed-host.json"), target))
     monkeypatch.setattr(command, "inspect_projection", lambda c: (prior if c == prior["Id"] else target, None))
-    monkeypatch.setattr(command, "require_paused", lambda p: None)
+    # Use the actual official pause checks against an inactive disposable unit.
+    unit = tmp / container.UNIT
+    monkeypatch.setattr(boot, "UNIT_PATH", unit)
+    monkeypatch.setattr(boot, "unit", lambda p: str(p).encode())
+    unit.write_bytes(boot.unit(old))
+    (old / "boot-paused").write_bytes(b"maintenance")
+    def system_path(path):
+        if str(path) == "/run/systemd/system":
+            return tmp
+        if str(path) == "/etc/systemd/system":
+            return tmp
+        return Path(path)
+    monkeypatch.setattr(container, "Path", system_path)
+    result = SimpleNamespace(returncode=0, stdout="LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled")
+    monkeypatch.setattr(container, "subprocess", SimpleNamespace(run=lambda *args, **kwargs: result))
     monkeypatch.setattr(command, "docker", lambda *args: "" if args[0] == "ps" else "fixture")
     monkeypatch.setattr(command, "create", lambda **kwargs: target["Id"])
     monkeypatch.setattr(command, "snapshot", lambda *args, **kwargs: {"journal": "fixture"})
