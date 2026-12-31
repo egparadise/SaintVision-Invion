@@ -131,7 +131,7 @@
    "junit": [
     {
      "file": "core-tests\\.xml",
-     "minimumPassed": 12300,
+     "minimumPassed": 12330,
      "artifact": "saintvision-core-evidence"
     },
     {
@@ -216,7 +216,7 @@
    "junit": [
     {
      "file": "backend-tests\\.xml",
-     "minimumPassed": 11812,
+     "minimumPassed": 11842,
      "count": 2
     },
     {
@@ -1819,6 +1819,12 @@
     },
     {
      "name": "attest-vf-cl-ci-receipt"
+    },
+    {
+     "name": "pitr-archive-operations"
+    },
+    {
+     "name": "pitr-archive-loss"
     }
    ],
    "reports": [
@@ -1864,6 +1870,16 @@
     {
      "file": "s12-acceptance-case\\.xml",
      "minimumPassed": 1
+    },
+    {
+     "file": "pitr-operations\\.xml",
+     "minimumPassed": 18,
+     "artifact": "pitr-operations"
+    },
+    {
+     "file": "pitr-loss\\.xml",
+     "minimumPassed": 1,
+     "artifact": "pitr-loss"
     }
    ]
   },
@@ -4272,6 +4288,202 @@
   {
    "test": "tests\\.integration\\.placement_field_trial::test_reserve_and_cancel\\[50\\]",
    "reason": "Require 50 concurrent reservations and checked cleanup across four Nodes."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_the_command_keeps_a_file_once_and_never_overwrites_another",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_with_too_little_disk_the_file_is_let_go_and_named",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_the_command_has_nothing_postgresql_would_expand",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_a_hole_is_found_across_the_end_of_a_log_file",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_a_wrong_configuration_is_refused\\[changes0\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_a_wrong_configuration_is_refused\\[changes1\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_a_wrong_configuration_is_refused\\[changes2\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_a_wrong_configuration_is_refused\\[changes3\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_a_wrong_configuration_is_refused\\[changes4\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_a_wrong_configuration_is_refused\\[changes5\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_a_wrong_configuration_is_refused\\[changes6\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_a_wrong_configuration_is_refused\\[changes7\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_a_wrong_configuration_is_refused\\[changes8\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_a_wrong_configuration_is_refused\\[changes9\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_a_wrong_configuration_is_refused\\[changes10\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_a_gap_is_recorded_with_both_ends_and_the_record_outlives_the_files",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_prune_deletes_only_wal_that_no_existing_kept_backup_needs",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_after_prune_every_moment_of_the_kept_days_can_still_be_reached\\[1\\-1\\-7\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_after_prune_every_moment_of_the_kept_days_can_still_be_reached\\[1\\-1\\-35\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_after_prune_every_moment_of_the_kept_days_can_still_be_reached\\[1\\-7\\-7\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_after_prune_every_moment_of_the_kept_days_can_still_be_reached\\[1\\-7\\-35\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_after_prune_every_moment_of_the_kept_days_can_still_be_reached\\[23\\-1\\-7\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_after_prune_every_moment_of_the_kept_days_can_still_be_reached\\[23\\-1\\-35\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_after_prune_every_moment_of_the_kept_days_can_still_be_reached\\[23\\-7\\-7\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_after_prune_every_moment_of_the_kept_days_can_still_be_reached\\[23\\-7\\-35\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_nothing_is_measured_from_less_than_a_day_and_a_hole_starts_the_row_again",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_a_backup_that_was_still_running_when_the_kept_days_begin_does_not_count\\[7\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_a_backup_that_was_still_running_when_the_kept_days_begin_does_not_count\\[35\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_a_base_backup_from_another_timeline_is_an_alarm",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_pitr_archive::test_an_unreadable_label_time_stops_prune",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_check_changes_nothing_and_says_what_is_wrong",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_an_interruption_at_any_step_leaves_a_server_that_starts\\[0\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_an_interruption_at_any_step_leaves_a_server_that_starts\\[1\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_an_interruption_at_any_step_leaves_a_server_that_starts\\[2\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_an_interruption_at_any_step_leaves_a_server_that_starts\\[3\\]",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_enable_without_restart_can_be_taken_back_without_one",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_enable_restarts_the_same_container_and_survives_its_replacement",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_what_a_reading_account_needs",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_recovery_to_a_target_time_from_off_site_copies_passes_the_judge",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_the_collector_passes_both_pitr_items",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_a_target_the_wal_does_not_reach_fails_and_says_so",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_a_failing_archive_folder_keeps_wal_in_the_spool_and_the_database_running",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_a_missing_off_site_mount_is_not_filled_locally",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_a_full_data_disk_lets_wal_go_and_the_database_live",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_a_crash_and_a_docker_restart_keep_archiving",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_the_installed_timer_unit_collects_and_reports",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_prune_leaves_a_recoverable_archive",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_disable_and_go_back",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_the_loss_when_the_database_disk_is_gone",
+   "reason": "Require archive retention, interruption and recovery checks on the candidate."
   }
  ],
  "exceptions": [
