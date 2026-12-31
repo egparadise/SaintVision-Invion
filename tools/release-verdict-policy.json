@@ -377,6 +377,12 @@
      "inputs": {
       "replacement_only": "true"
      }
+    },
+    {
+     "event": "workflow_dispatch",
+     "inputs": {
+      "survivor_only": "true"
+     }
     }
    ],
    "jobs": [
@@ -458,6 +464,9 @@
     },
     {
      "name": "fixed-renewal-interruption (replacement-sequence)"
+    },
+    {
+     "name": "fixed-renewal-interruption (survivor-release)"
     }
    ]
   },
