@@ -715,7 +715,7 @@
     },
     {
      "name": "production-bundle-browser",
-     "minimumPassed": 7
+     "minimumPassed": 8
     },
     {
      "name": "workspace-resume-browser",
@@ -741,7 +741,7 @@
     },
     {
      "file": "production-bundle-browser\\.xml",
-     "minimumPassed": 7
+     "minimumPassed": 8
     },
     {
      "file": "workspace-resume-browser\\.xml",
@@ -750,6 +750,68 @@
     {
      "file": "start-button-browser\\.xml",
      "minimumPassed": 12
+    }
+   ]
+  },
+  {
+   "title": "실제 노드의 취소와 겹침 화면",
+   "workflow": "screen-actions.yml",
+   "start": [
+    {
+     "event": "push"
+    }
+   ],
+   "jobs": [
+    {
+     "name": "Screen actions",
+     "minimumPassed": 1
+    }
+   ],
+   "junit": [
+    {
+     "file": "screen-actions\\.xml",
+     "minimumPassed": 1,
+     "artifact": "screen-actions"
+    }
+   ]
+  },
+  {
+   "title": "실제 노드의 자원과 봉인 화면",
+   "workflow": "fabric-screen-proof.yml",
+   "start": [
+    {
+     "event": "push"
+    }
+   ],
+   "jobs": [
+    {
+     "name": "Fabric screen proof (success)",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Fabric screen proof (nonzero)",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Fabric screen proof (timeout)",
+     "minimumPassed": 1
+    }
+   ],
+   "junit": [
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "fabric-screen-proof-success"
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "fabric-screen-proof-nonzero"
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "fabric-screen-proof-timeout"
     }
    ]
   },
