@@ -214,7 +214,9 @@ def main(argv=None):
         return int(result["blocked"])
     except Refused as exc:
         print(json.dumps({"refused": str(exc)}))
-    except Exception:
+    except Exception as exc:
+        import sys
+        print("provision-exception", type(exc).__name__, file=sys.stderr)
         print('{"refused":"CHECK_CONNECTION_AND_INPUT"}')
     return 2
 

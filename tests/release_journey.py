@@ -300,7 +300,10 @@ if len(sys.argv) == 1:
     result = run_cli([*ne_base, *res_args, "--check"], env_extra=op_env, allowed_codes=(0, 2))
     if result.returncode:
         code = "generic" if "CHECK_CONNECTION_AND_INPUT" in result.stdout else "refused"
-        events.append({"provision": code})
+        match = re.fullmatch(r"provision-exception ([A-Za-z_][A-Za-z_0-9]{0,64})\s*", result.stderr)
+        kind = match[1] if match else "unclassified"
+        mark("provision-exception " + kind)
+        events.append({"provision": code, "exception": kind})
         raise AssertionError("node resource check " + code)
     res_chk = json.loads(result.stdout)
 else:

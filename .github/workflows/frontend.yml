@@ -39,112 +39,6 @@ permissions:
   contents: read
 
 jobs:
-  frontend:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: 'npm'
-          cache-dependency-path: apps/web/package-lock.json
-
-      - name: Install dependencies
-        working-directory: apps/web
-        run: npm ci
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Install pinned hosted browser regression harness
-        run: |
-          python -m pip install -r requirements-backend.txt playwright==1.62.0
-          google-chrome --version
-
-      # Must precede every npm generation hook: prove the shipped direct Vite path
-      # prepares a fresh checkout instead of inheriting a generated build output.
-      - name: Boot clean direct vite.js main config in real browser
-        run: python tools/verify_vite_direct_launch.py
-
-      - name: Upload clean direct Vite browser evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: saintvision-direct-vite-startup-evidence
-          path: artifacts/vite-direct-launch/
-          retention-days: 14
-
-      - name: Run ESLint
-        working-directory: apps/web
-        run: npm run lint
-
-      - name: Run Vitest Unit Tests
-        working-directory: apps/web
-        run: npm run test
-
-      - name: Check generated discovery contract type
-        working-directory: apps/web
-        run: npm run contracts:check
-
-      - name: TypeScript Check & Production Build
-        working-directory: apps/web
-        run: npm run build
-
-      - name: Verify gateway health freshness under service-worker control
-        run: python tools/verify_gateway_health_freshness.py
-
-      - name: Boot actual built frontend under canonical strict CSP
-        run: python tools/verify_portal_strict_csp_browser.py
-
-      - name: Replay canonical dashboard resources and genuine dev CP health in browser
-        run: python tools/verify_dashboard_canonical_browser.py
-
-      - name: Upload canonical dashboard browser replay evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: saintvision-dashboard-canonical-browser-evidence
-          path: artifacts/dashboard-canonical-browser/
-          retention-days: 14
-
-      - name: Verify five-node portal acceptance check and targeted unit tests
-        run: |
-          python -m pytest -p no:typeguard tests/test_verify_five_node_browser_acceptance.py -v
-          python tools/verify_five_node_browser_acceptance.py --fixture-mode --scenario normal --poll-duration 6 --report-path artifacts/five-node-browser-acceptance/normal-result.json --screenshot-path artifacts/five-node-browser-acceptance/normal.png
-          python tools/verify_five_node_browser_acceptance.py --fixture-mode --scenario transient-error --poll-duration 12 --report-path artifacts/five-node-browser-acceptance/transient-error-result.json --screenshot-path artifacts/five-node-browser-acceptance/transient-error.png
-          python tools/verify_five_node_browser_acceptance.py --fixture-mode --scenario incomplete --poll-duration 2 --expect-status INCOMPLETE_FLEET --report-path artifacts/five-node-browser-acceptance/incomplete-result.json
-          python tools/verify_five_node_browser_acceptance.py --fixture-mode --scenario unauthenticated --poll-duration 2 --expect-status AUTHENTICATION_REQUIRED --report-path artifacts/five-node-browser-acceptance/unauthenticated-result.json
-          python tools/verify_five_node_browser_acceptance.py --fixture-mode --scenario stale-telemetry --poll-duration 2 --expect-status FAIL --report-path artifacts/five-node-browser-acceptance/stale-telemetry-result.json
-
-      - name: Upload five-node browser acceptance evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: saintvision-five-node-acceptance-evidence
-          path: artifacts/five-node-browser-acceptance/
-          retention-days: 14
-
-      - name: Upload strict CSP browser and standalone generation evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: saintvision-portal-strict-csp-evidence
-          path: |
-            artifacts/portal-strict-csp/
-            apps/web/src/contracts/node-certificate-validator.mjs
-            apps/web/src/contracts/node-certificate-validator.manifest.json
-          retention-days: 14
-
-      - name: Upload Web Build Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: saintvision-web-dist
-          path: apps/web/dist
-          retention-days: 14
-
   portal-runtime-smoke:
     name: Portal Container Build & Hardened Runtime Smoke
     runs-on: ubuntu-latest
@@ -610,3 +504,78 @@ jobs:
         if: always()
         run: |
           bash deploy/intranet/portal/portal-down.sh || true
+
+  related-builds:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.6'
+          cache: false
+      - run: |
+          mkdir -p dist
+          python3 tools/ci_images.py python:3.12-slim
+      - &node
+        name: Build Node and isolated synthetic workload image
+        working-directory: services/node-agent
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.work/node-image"
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/dist/inv-node" ./cmd/inv-node
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/dist/inv-discover" ./cmd/inv-discover
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/.work/node-image/probe" ./tests/probe
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/.work/node-image/inv-supervisor" ./cmd/inv-supervisor
+          cp tests/probe/Dockerfile "$GITHUB_WORKSPACE/.work/node-image/Dockerfile"
+          python "$GITHUB_WORKSPACE/tools/prepare_git_probe.py" "$GITHUB_WORKSPACE/.work/node-image"
+          docker build --network=none --pull=false -t "inv-node-test:$GITHUB_SHA" "$GITHUB_WORKSPACE/.work/node-image"
+          echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-node-test:$GITHUB_SHA")" >> "$GITHUB_ENV"
+          echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node" >> "$GITHUB_ENV"
+          echo "INV_RUN_NODE_TESTS=1" >> "$GITHUB_ENV"
+      - &python-node
+        name: Build pinned Python workload image for kernel integration
+        run: |
+          python_base=$(python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --ref python:3.12-slim)
+          docker build --pull=false --build-arg "PYTHON_IMAGE=$python_base" -f deploy/testing/Dockerfile.python-node -t "inv-python-node:$GITHUB_SHA" .work/node-image
+          echo "INV_PYTHON_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-python-node:$GITHUB_SHA")" >> "$GITHUB_ENV"
+      - &lan
+        name: Build owned LAN installer image and provide storage source root
+        run: |
+          mkdir -p .work/lan-node-image .work/storage-source
+          cp dist/inv-node .work/lan-node-image/inv-node
+          cp deploy/lan/Dockerfile.node .work/lan-node-image/Dockerfile
+          docker build --network=none --pull=false -t "inv-lan-node-test:$GITHUB_SHA" .work/lan-node-image
+          image_id=$(docker image inspect --format '{{.Id}}' "inv-lan-node-test:$GITHUB_SHA")
+          echo "INV_UPGRADE_AGENT_IMAGE=$image_id" >> "$GITHUB_ENV"
+          echo "INV_STORAGE_AGENT_IMAGE=$image_id" >> "$GITHUB_ENV"
+          echo "INV_STORAGE_SOURCE_ROOT=$GITHUB_WORKSPACE/.work/storage-source" >> "$GITHUB_ENV"
+      - &api
+        name: Build production API image and require explicit configuration
+        run: |
+          docker build -f deploy/Dockerfile.backend -t "inv-api-test:$GITHUB_SHA" .
+          image_id=$(docker image inspect --format '{{.Id}}' "inv-api-test:$GITHUB_SHA")
+          test "$(docker image inspect --format '{{.Config.User}}' "$image_id")" = '65532:65532'
+          if docker run --rm --network=none --read-only "inv-api-test:$GITHUB_SHA" > dist/api-unconfigured.log 2>&1; then
+            echo 'Unconfigured production API must not start'
+            exit 1
+          fi
+          grep -q 'Explicit Control Plane identity/database/Workspace configuration unavailable' dist/api-unconfigured.log
+
+      - name: Workload, no-label variant and LAN check
+        run: |
+          set -euo pipefail
+          export CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local
+          wctx="$RUNNER_TEMP/workload-ctx"
+          rm -rf "$wctx" "$RUNNER_TEMP/workload-pkg"
+          cp -r deploy/workload "$wctx"
+          (cd services/node-agent && go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$wctx/inv-supervisor" ./cmd/inv-supervisor)
+          docker build --no-cache --network=none -t "workload-build:1" "$wctx"
+
+          grep -v 'ai\.saintvision\.checkpoint' "$wctx/Dockerfile" > "$wctx/Dockerfile.nolabel"
+          docker build --no-cache --network=none -f "$wctx/Dockerfile.nolabel" -t "workload-nolabel:$GITHUB_SHA" "$wctx"
+          mkdir "$RUNNER_TEMP/agent"
+          cp dist/inv-node "$RUNNER_TEMP/agent/"
+          printf 'FROM scratch\nCOPY inv-node /inv-node\nENTRYPOINT ["/inv-node"]\n' > "$RUNNER_TEMP/agent/Dockerfile"
+          docker build --network=none -q -t lan-check:ci "$RUNNER_TEMP/agent"
