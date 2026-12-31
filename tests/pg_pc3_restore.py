@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 from uuid import uuid4
 
 import psycopg
@@ -65,6 +66,36 @@ def malformed_manifests(dest, restore):
     path.write_bytes(original)
 
 
+def assert_clean():
+    assert not subprocess.check_output(["docker", "ps", "-aq", "--filter", "name=pc3-restore-"]).strip()
+    assert not subprocess.check_output(["docker", "volume", "ls", "-q", "--filter", "name=pc3-restore-"]).strip()
+
+
+def interrupt_restore(restore, pin):
+    # Wait for the actual database load, not pg_restore's preflight schema read.
+    with subprocess.Popen([sys.executable, "tools/pc3_restore.py", *restore,
+                           "--manifest-sha256", pin], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        children = Path(f"/proc/{proc.pid}/task/{proc.pid}/children")
+        deadline = time.monotonic() + 120
+        while proc.poll() is None and time.monotonic() < deadline:
+            for pid in children.read_text().split():
+                try:
+                    argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(bytes([0]))
+                except FileNotFoundError:
+                    continue
+                if b"--single-transaction" in argv and b"pc3_verify" in argv:
+                    proc.terminate()
+                    out, error = proc.communicate(timeout=60)
+                    assert proc.returncode == 2 and not out and b"InterruptedError" in error
+                    assert_clean()
+                    print("SIGTERM during pg_restore: exit 2, zero containers and volumes", flush=True)
+                    return
+            time.sleep(.01)
+        if proc.poll() is None:
+            proc.terminate()
+        raise AssertionError("missed restore subprocess")
+
+
 def test_case(root, phase):
     revision = "0074_device_withdrawal" if phase == "0074" else "0089_project_authority"
     operator = "sv_transition_op"
@@ -111,6 +142,8 @@ def test_case(root, phase):
     assert len(m["operational"]["settings"]) == 2 and m["operational"]["connectionLimit"] == -1
     if phase == "transition":
         restore.extend(["--restore-report", root/"verified.json"])
+    if phase == "0089":
+        interrupt_restore(restore, run["manifestSha256"])
     result = call(*restore, "--manifest-sha256", run["manifestSha256"])
     assert result["sequences"] >= 2 and result["tables"] > 0
     assert result["rebind"] == (phase == "transition")
@@ -121,12 +154,17 @@ def test_case(root, phase):
                               approvalSHA256=hashlib.sha256((root/"grant").read_bytes()).hexdigest(),
                               backupSHA256=run["archiveSha256"], restoreResult="verified",
                               databaseOid=m["sourceOid"], systemIdentifier=m["operational"]["systemIdentifier"])
+        assert "report exists" in call(*restore, "--manifest-sha256", run["manifestSha256"], expected=2)
     if phase == "0074":
+        assert "first record scope" in call(*restore, "--manifest-sha256", run["manifestSha256"],
+                                             "--restore-report", root/"no-report.json", expected=2)
         malformed_manifests(dest, restore)
+    if phase == "transition":
+        restore = restore[:-2]
     raw = dest / "snapshot.dump"
     with raw.open("ab") as f:
         f.write(b"X")
-    call(*restore, "--manifest-sha256", run["manifestSha256"], expected=2)
+    assert "archive size" in call(*restore, "--manifest-sha256", run["manifestSha256"], expected=2)
     with psycopg.connect("", autocommit=True) as c:
         c.execute('CREATE ROLE unlisted_fixture')
         c.execute('GRANT SELECT ON inv.nodes TO unlisted_fixture')
@@ -146,5 +184,4 @@ if __name__ == "__main__":
         try:
             test_case(root, sys.argv[1])
         finally:
-            assert not subprocess.check_output(["docker", "ps", "-aq", "--filter", "name=pc3-restore-"]).strip()
-            assert not subprocess.check_output(["docker", "volume", "ls", "-q", "--filter", "name=pc3-restore-"]).strip()
+            assert_clean()
