@@ -288,3 +288,14 @@ def test_server_certificate_contract_is_strict(change):
     )
     with pytest.raises(DomainError):
         certificate_identity(cert.der, node, epoch)
+
+
+@pytest.mark.parametrize("version,status", [("v1", 403), ("v2", 403), ("v2", 410)])
+def test_terminal_refusal_is_not_a_missing_live_frame(peer, version, status):
+    peer.state.status = status
+    with pytest.raises(DomainError) as problem:
+        peer.client._request(
+            peer.channel, {}, f"/{version}/terminals/frame", "NodeTerminalResult", timeout=3
+        )
+    assert problem.value.code == "AUTH-0070" and problem.value.status == 403
+    assert peer.state.requests == 1

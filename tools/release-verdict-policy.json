@@ -550,7 +550,7 @@
     },
     {
      "name": "real-node (terminal)",
-     "minimumPassed": 9
+     "minimumPassed": 15
     },
     {
      "name": "real-node (savepoint)",
@@ -564,7 +564,7 @@
     },
     {
      "file": "workload-terminal\\.xml",
-     "minimumPassed": 9
+     "minimumPassed": 15
     },
     {
      "file": "workload-savepoint\\.xml",

@@ -42,7 +42,7 @@ def frame(operation="poll", *, sequence=0, cursor=0, text=""):
 
 
 @pytest.fixture
-def terminal(first):
+def terminal(first, request):
     import json
     import subprocess
     import time
@@ -85,6 +85,14 @@ def terminal(first):
         raise_server_exceptions=False,
     )
     script = b"import sys\nprint('ready', flush=True)\nfor line in sys.stdin:\n print('ACK:' + line.strip(), flush=True)\n"
+    if getattr(request, "param", None) in ("finish", "error"):
+        a.terminal_exit = 1 if request.param == "error" else 0
+        script = (
+            b"import sys\nprint('ready', flush=True)\ninput()\n"
+            b"print('X'*4500)\nprint('token=fixture-only')\n"
+            b"sys.stderr.write('last-without-newline')\n"
+            + f"sys.exit({a.terminal_exit})\n".encode()
+        )
     snapshot = canonical(
         dict(
             format="workspace-snapshot:1",
@@ -258,6 +266,11 @@ def test_terminal_ticket_scope_expiry_and_current_grant(terminal):
     with pytest.raises(DomainError) as superseded:
         a.terminal.frame(previous, frame())
     assert superseded.value.status == 403
+    with pytest.raises(DomainError, match="AUTH-0070"):
+        a.terminal.final_output(previous)
+    with pytest.raises(DomainError, match="AUTH-0070"):
+        a.terminal.final_output(replace(attached, expires_at=attached.expires_at.replace(year=2001)))
+    assert a.terminal.final_output(attached) is None
     a.terminal.frame(attached, frame())
     with psycopg.connect(a.e.owner) as conn:
         conn.execute(
@@ -266,6 +279,9 @@ def test_terminal_ticket_scope_expiry_and_current_grant(terminal):
         )
     try:
         assert ticket(a).status_code == 403
+        with pytest.raises(DomainError) as revoked:
+            a.terminal.final_output(attached)
+        assert revoked.value.status == 403
         with pytest.raises(DomainError):
             a.terminal.frame(attached, frame("input", sequence=1, text="revoked\n"))
         assert count(a, "terminal_frame_audit") == 0
@@ -448,3 +464,30 @@ def test_membership_during_renewal(terminal, monkeypatch):
             time.sleep(.1)
         assert reason=="authority_lost"
         assert a.http.get(a.url,headers=a.headers("alice")).json()["state"]=="failed"
+
+
+@pytest.mark.parametrize("terminal", ["finish", "error"] * 3, indirect=True)
+def test_terminal_drains_confirmed_exit(terminal):
+    a = terminal
+    value = ticket(a).json()
+    with a.http.websocket_connect(
+        value["websocketPath"], headers={"Origin": ORIGIN}, subprotocols=["inv-terminal-v1"]
+    ) as ws:
+        ws.send_json({"ticket": value["ticket"]})
+        received = ws.receive_json()
+        output = received["text"]
+        ws.send_json(frame("input", sequence=1, cursor=received["cursor"], text="finish\n"))
+        with pytest.raises(WebSocketDisconnect) as closed:
+            for _ in range(40):
+                output += ws.receive_json()["text"]
+        assert closed.value.code == 1000
+        assert output.count("X") == 4500
+        assert "fixture-only" not in output and "[redacted]" in output
+        assert output.count("last-without-newline") == 1
+        assert output.endswith("last-without-newline")
+    with a.e.db.transaction(a.e.tenant) as conn:
+        receipt = conn.execute(
+            "SELECT envelope FROM inv.node_stop_receipts WHERE command_id=%s",
+            (a.command["commandId"],),
+        ).fetchone()["envelope"]
+        assert receipt["reason"] == "exited" and receipt["exitCode"] == a.terminal_exit

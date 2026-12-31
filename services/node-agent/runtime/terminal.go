@@ -14,6 +14,9 @@ import (
 	"time"
 )
 
+// ErrTerminalUnavailable is returned only after checking the permit.
+var ErrTerminalUnavailable = errors.New("NODE-0090: live terminal unavailable")
+
 // Terminal never starts/restarts a workload. Only the currently active signed
 // command can reach its already running image-owned helper.
 func (r *Runner) Terminal(ctx context.Context, raw []byte) (contracts.NodeTerminalResult, error) {
@@ -34,7 +37,7 @@ func (r *Runner) Terminal(ctx context.Context, raw []byte) (contracts.NodeTermin
 	active := r.activeHash == permit.Hash && r.activeCancel != nil
 	r.activeMutex.Unlock()
 	if !active {
-		return zero, errors.New("NODE-0090: original execution is not active")
+		return zero, ErrTerminalUnavailable
 	}
 	engine, ok := r.engine.(interface {
 		Terminal(context.Context, Record, contracts.TerminalFrameInput) (contracts.NodeTerminalResult, error)
@@ -45,7 +48,7 @@ func (r *Runner) Terminal(ctx context.Context, raw []byte) (contracts.NodeTermin
 	record := Record{Hash: permit.Hash, Claim: permit.Data.Claim, Allocations: permit.Data.Allocations, Name: containerName(permit.Data.Claim)}
 	result, err := engine.Terminal(ctx, record, in.Frame)
 	if err != nil {
-		return zero, err
+		return zero, ErrTerminalUnavailable
 	}
 	if result.CommandId != record.Claim.CommandId || result.SessionId != permit.Data.Launch.Terminal.SessionId || result.Nonce != in.Frame.Nonce {
 		return zero, errors.New("NODE-0090: terminal response scope differs")

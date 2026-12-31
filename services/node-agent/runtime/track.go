@@ -180,10 +180,14 @@ func (r *Runner) prepare(ctx context.Context, e *execution, s State, cause strin
 		s.ExitCode = -1
 	}
 	receipt := contracts.NodeStopReceipt{ReceiptId: uuid(), ClaimId: c.ClaimId, CommandId: c.CommandId, TenantId: c.TenantId, ProjectId: c.ProjectId, RunId: c.RunId, NodeId: c.NodeId, RecoveryEpoch: c.RecoveryEpoch, PlanDigest: c.PlanDigest, ContainerId: s.ID, Stopped: true, ProcessStarted: ran, ExitCode: int64(s.ExitCode), Reason: why, FinishedAt: timestamp(), Allocations: e.record.Allocations}
-	if cause == "exited" && ran && s.ExitCode == 0 {
+	if cause == "exited" && ran && (s.ExitCode == 0 || e.permit.Launch.Terminal != nil) {
 		receipt.Output, err = r.engine.Output(ctx, s.ID, e.record)
 		if err != nil {
-			return err
+			if s.ExitCode == 0 {
+				return err
+			}
+			// Retain the failure receipt even when no transcript is available.
+			receipt.Output = nil
 		}
 	}
 	report := contracts.NodeStopReportV2{InstanceId: e.status.InstanceId, Receipt: receipt, StopCause: cause}
