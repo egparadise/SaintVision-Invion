@@ -9,6 +9,7 @@ import anyio
 from starlette.concurrency import run_in_threadpool
 
 from .approvals import ApprovalStore
+from .business_auth import LockedMembership
 from .contracts import validate_contract
 from .db import BoundDatabase
 from .errors import DomainError
@@ -224,6 +225,7 @@ class ModelRuns:
                      and chr(0) not in data[k] for k in ("modelId", "modelVersion")):
             raise DomainError("VAL-0003", "Model identity required", 422)
         with self.db.transaction(principal.tenant_id) as conn:
+            conn = LockedMembership(conn)
             prior = self._prior(conn, principal, project, op, key, data)
             if prior is not None:
                 return prior
@@ -261,6 +263,7 @@ class ModelRuns:
         with self.db.transaction(principal.tenant_id) as conn:
             if monotonic() >= deadline:
                 raise DomainError("RES-0007", "Model admission expired", 503, True)
+            conn = LockedMembership(conn)
             prior = self._prior(conn, principal, project, op, key, data)
             if prior is not None:
                 return prior

@@ -39,16 +39,18 @@ def lock_resources(conn, ids):
     if len(rows) != len(ids):
         raise DomainError("RES-0004", "Resource not found", 404)
     # All node locks precede all resource locks. Resource identity is immutable.
-    for node in sorted({r["node_id"] for r in rows}):
-        conn.execute(
-            "SELECT node_id FROM inv.nodes WHERE node_id=%s FOR UPDATE", (node,)
-        ).fetchone()
-    result = {}
-    for resource in sorted(ids):
-        result[resource] = conn.execute(
-            "SELECT * FROM inv.resources WHERE resource_id=%s FOR UPDATE", (resource,)
-        ).fetchone()
-    return result
+    nodes = sorted({r["node_id"] for r in rows})
+    conn.execute(
+        "SELECT node_id FROM inv.nodes WHERE node_id=ANY(%s) ORDER BY node_id COLLATE \"C\" FOR UPDATE",
+        (nodes,),
+    ).fetchall()
+    locked = conn.execute(
+        "SELECT * FROM inv.resources WHERE resource_id=ANY(%s) ORDER BY resource_id COLLATE \"C\" FOR UPDATE",
+        (sorted(ids),),
+    ).fetchall()
+    if len(locked) != len(ids):
+        raise DomainError("RES-0004", "Resource not found", 404)
+    return {row["resource_id"]: row for row in locked}
 
 
 def active_total(conn, resource_id):
