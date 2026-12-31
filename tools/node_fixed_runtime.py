@@ -204,6 +204,8 @@ def restart(root, *, check=None):
         require(_challenge is not None,"regular stop requires a fresh CP response")
         require_idle_adoption(root)
         _challenge.before_stop(binding["container"])
+    from node_host_container import require_paused
+    require_paused(root)
     docker_action("stop",binding["container"])
     checked,stopped=inspect_target(root)
     require(checked==binding and stopped["status"]=="exited" and not stopped["running"],

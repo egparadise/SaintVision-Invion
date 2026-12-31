@@ -178,6 +178,11 @@ def _apply(conn, raw, signatures, tenant, epoch, original_commit_sha256, origina
     require(facts==("quarantined",stamp(doc["lastHeartbeat"]),False,doc["channelVersion"],doc["certificate"],str(epoch)),
             "isolated device changed")
     observations(doc,records,now)
+    # Only new withdrawals require this observation. Stored approvals remain
+    # verifiable using the evidence contract in force when they were admitted.
+    onsite = json.loads(records["onsiteEvidence"],object_pairs_hook=unique)
+    require(onsite.get("hostBoot") in ("inactive-disabled","powered-off-physically-isolated"),
+            "independent host supervision stop evidence required")
     live_versions={}
     for member in row["remaining"]:
         current=conn.execute("""SELECT version,enabled FROM inv.node_channels WHERE tenant_id=%s AND node_id=%s

@@ -77,6 +77,6 @@ def test_enable_binds_current_identity(tmp_path,monkeypatch,different):
         assert not calls
     else:
         boot.enable(tmp_path,b"",b"")
-        assert calls[0] == (tmp_path/"boot-pin.json",boot.canonical(facts))
+        assert calls[0][0] == tmp_path/"boot-pin.json"
+        assert "admittedAt" in json.loads(calls[0][1])
         assert calls[-3] == ("enable","--now",boot.UNIT)
-

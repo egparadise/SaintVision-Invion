@@ -1,5 +1,9 @@
 # Linux fixed-node installation and supervised boot
 
+**Always use the official pause command before stopping a supervised node.**
+Docker stop alone may be undone after ten seconds. Stopping only the systemd
+unit leaves it enabled for the next boot. Neither action is an official pause.
+
 Use the reviewed normal-renewal package on a root-controlled local filesystem.
 Each host runs one final Node. Use the Linux namespace owning the Docker daemon,
 socket and signed bind sources. A Windows login or Docker Desktop starting does
@@ -89,8 +93,10 @@ alone does not prove that the node is ready. The root-owned boot-pin.json
 records the persistent decision. Each start checks the signed host and layout,
 current leaf validity, exact policy floor, local images, log policy, stopped
 predecessor, ID and local containment. Initial-start and activation grant expiry
-do not govern subsequent starts. Current host and layout approvals must remain
-valid. Renew them before expiry. The system service waits for Docker and checks
+do not govern subsequent starts. Boot verifies the original host and layout bytes and signatures at the recorded
+activation time. The short authorizations may since have expired. Current
+certificate time bounds and containment still apply at every boot. Obtain current
+host and layout approvals before any subsequent maintenance or reactivation. The system service waits for Docker and checks
 time synchronization. It watches the exact ID and retries after 10 seconds
 on exit. Docker restart remains disabled on the container. After any reboot,
 verify synchronized time and the first authenticated signal against PC3
@@ -108,7 +114,8 @@ container. A deliberate automatic-recovery drill alone leaves supervision on.
 "$PY" "$LAN/node_host_boot.py" pause --worker-root "$ROOT"
 ```
 
-Verify the unit is disabled and inactive, then let the authorized transition
+Verify the unit is disabled and inactive, record the pause result for the remote
+operator, then let the authorized transition
 or renewal stop the container. Pause does not itself stop the node. After
 settlement run `unpause --worker-root "$ROOT"` with the same program and
 repeat request, admit, signature and enable. Unpause alone cannot start it.
@@ -121,7 +128,11 @@ the old root. Never copy them to a replacement. Use a separate approved root
 and identity for permanent replacement. A remote DB change cannot mark an
 unreachable machine. Immediately deny its channel on PC3 and keep it physically
 isolated until local supervision has been blocked before reconnecting.
-Never delay emergency containment to wait for a host.
+Never delay emergency containment to wait for a host. For a new remote
+withdrawal the independent onsite witness must include hostBoot in the signed
+onsiteEvidence. Use inactive-disabled only after checking the local result,
+or powered-off-physically-isolated only for an inaccessible powered-off machine
+kept physically disconnected. Network loss alone does not prove either fact.
 
 ## Daily checks
 

@@ -10,6 +10,29 @@ import subprocess
 from node_transition_approval import HEX, require, secure, unique
 
 
+UNIT = "saintvision-node.service"
+
+
+def require_paused(root=None):
+    if root is not None:
+        require(not os.path.lexists(root/"boot-pin.json"), "pause node supervision first")
+        require(not any(os.path.lexists(root/name) for name in ("boot-retired","boot-isolated")),
+                "blocked node cannot transition")
+    if Path("/run/systemd/system").is_dir():
+        state = subprocess.run(["/usr/bin/systemctl","show",UNIT,"-p","LoadState",
+                                         "-p","ActiveState","-p","UnitFileState"], timeout=10, text=True, capture_output=True)
+        require(state.returncode in (0,4), "systemd status unavailable")
+        fields = dict(line.split("=", 1) for line in state.stdout.splitlines())
+        require(fields.get("ActiveState") == "inactive" and
+                ((fields.get("LoadState") == "not-found" and not fields.get("UnitFileState"))
+                 or (fields.get("LoadState") == "loaded" and fields.get("UnitFileState") == "disabled")),
+                "disable and stop node supervision first")
+    else:
+        require(not os.path.lexists(Path("/etc/systemd/system")/UNIT), "cannot verify supervision")
+    if os.path.lexists(Path("/etc/systemd/system")/UNIT):
+        require(root is None or (root/"boot-paused").is_file(), "official pause required")
+
+
 def docker(*args):
     result = subprocess.run(["/usr/bin/docker", "--host=unix:///var/run/docker.sock", *args],
                             capture_output=True, stdin=subprocess.DEVNULL, timeout=40,
@@ -44,6 +67,7 @@ def local_image(image):
 
 
 def create(*, name, hostname, config, address, port, reference, image, command, previous):
+    require_paused()
     stopped(previous)
     config = secure(Path(config))
     state = config / "state"

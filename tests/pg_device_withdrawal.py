@@ -136,7 +136,7 @@ def test_committed_chain_and_unknown_work():
         for k,t in [("firstProbe",now-timedelta(hours=2)),("secondProbe",now-timedelta(minutes=1)),("onsiteEvidence",now-timedelta(minutes=2))]:
             records[k]=receipt.canonical(dict(tenant=tenant,epoch=epoch,node=node,certificate="a"*64,channelVersion=2,
                 utc=t.isoformat(),result="hardware-failure" if k=="onsiteEvidence" else "no-authenticated-response",
-                author=str(uuid4()),physicalOrNetworkIsolationConfirmed=True))
+                author=str(uuid4()),hostBoot="inactive-disabled",physicalOrNetworkIsolationConfirmed=True))
         import node_overlap_recovery as recovery
         from pg_withdrawal_cp_fixture import signed_fleet
         batch, bundles, cp_receipts, control = signed_fleet(tenant, epoch, fleet)

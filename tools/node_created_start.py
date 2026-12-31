@@ -48,6 +48,8 @@ def record(path, raw):
 
 def start(root, approval, signature):
     root = secure(root)
+    from node_host_container import require_paused
+    require_paused(root)
     lock=os.open(root/"created-start.lock",os.O_NOFOLLOW|os.O_RDWR|os.O_CREAT,0o600)
     try:
         info=os.fstat(lock)

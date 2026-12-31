@@ -1,6 +1,9 @@
 """Only run on a fresh hosted runner. Restart the real daemon after final renewal."""
 from pathlib import Path
 import os
+import json
+import hashlib
+from datetime import datetime, timedelta, timezone
 import subprocess
 import sys
 import time
@@ -15,8 +18,8 @@ from inv.tooling import NodePrincipal
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import node_five_fleet_harness as fleet
-from node_host_boot import PURPOSE, UNIT, admission, canonical, pin
-from node_host_container import stopped
+from node_host_boot import PURPOSE, UNIT, admission, canonical, pin, pinned
+from node_host_container import stopped, require_paused
 
 
 def evidence(message):
@@ -31,6 +34,20 @@ def exercise(h):
     evidence("eight-stages-complete")
     assert (root/"leaf-rotation.json").is_file()
     previous = h.docker("inspect", "-f", "{{.Id}}", h.containers[slot]+"-previous")
+    key = load_pem_private_key((home/"offline/approval.key").read_bytes(),
+                               (home/"offline/approval.password").read_bytes())
+    # Reissue only the validity interval after regular rotation. Wait for real
+    # wall-clock expiry without shortening the fleet's earlier maintenance window.
+    cutoff = datetime.now(timezone.utc)+timedelta(seconds=40)
+    def reissue(base, **updates):
+        path = base.with_suffix(".json")
+        doc = json.loads(path.read_bytes())
+        raw = canonical(dict(doc,expires=cutoff.isoformat(),**updates))
+        path.write_bytes(raw)
+        base.with_suffix(".sig").write_bytes(key.sign(doc["purpose"].encode()+b"\0"+raw))
+        return hashlib.sha256(raw).hexdigest()
+    layout = reissue(h.work/"nodes"/slot/"config/transition-layout/layout")
+    reissue(root/"fixed-host",layout=layout)
     facts, original = pin(root, previous)
     cid = facts["container"]
     boot = [sys.executable, str(home/"normal/deploy/lan/node_host_boot.py")]
@@ -50,8 +67,7 @@ def exercise(h):
     raw = subprocess.check_output([*boot,"admit","--document",root/"request.json",
                                    "--dsn-file",home/"workload.dsn"])
     evidence("db-heartbeat-accepted")
-    key = load_pem_private_key((home/"offline/approval.key").read_bytes(),
-                                (home/"offline/approval.password").read_bytes())
+    raw = canonical(dict(json.loads(raw),expires=cutoff.isoformat()))
     (root/"admit.json").write_bytes(raw)
     (root/"admit.sig").write_bytes(key.sign(PURPOSE.encode()+b"\0"+raw))
     subprocess.run([*boot,"enable",*common,"--document",root/"admit.json","--signature",root/"admit.sig"],check=True)
@@ -59,7 +75,7 @@ def exercise(h):
     def returned(before):
         deadline = time.monotonic()+80
         while time.monotonic()<deadline:
-            current, entry = pin(root, previous)
+            current, entry = pinned(root)
             assert current == facts
             if entry["running"] and entry["started"] != before:
                 stopped(previous)
@@ -68,6 +84,24 @@ def exercise(h):
             time.sleep(1)
         raise TimeoutError("automatic node recovery")
     try:
+        try:
+            require_paused(root)
+        except ValueError:
+            evidence("live-service-refused-transition")
+        else:
+            raise AssertionError("live service allowed transition")
+        time.sleep(max(0,cutoff.timestamp()-time.time()+1))
+        for grant in (root/"created-start.json", root/"fixed-host.json",
+                      h.work/"nodes"/slot/"config/transition-layout/layout.json", root/"admit.json"):
+            assert datetime.fromisoformat(json.loads(grant.read_bytes())["expires"]) < datetime.now(timezone.utc)
+        try:
+            pin(root,previous)
+        except ValueError as exc:
+            assert "expired" in str(exc)
+        else:
+            raise AssertionError("ordinary admission accepted expiry")
+        assert pinned(root)[0] == facts
+        evidence("initial-host-layout-activation-expired")
         assert h.docker("info","-f","{{.LiveRestoreEnabled}}") == "false"
         subprocess.run(["systemctl","restart","docker.service"],check=True,timeout=120)
         after = returned(original["started"])

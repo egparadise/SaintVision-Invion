@@ -24,12 +24,12 @@ UNIT = "saintvision-node.service"
 UNIT_PATH = Path("/etc/systemd/system") / UNIT
 
 
-def pin(root, previous):
+def pin(root, previous, *, admitted_at=None):
     rotation = root/"leaf-rotation.json"
     if os.path.lexists(rotation):
         require(json.loads(secure(rotation).read_bytes(), object_pairs_hook=unique)["phase"] == "finalized",
                 "unfinished renewal")
-    binding, entry = inspect_target(root)
+    binding, entry = inspect_target(root, admitted_at=admitted_at)
     initial = root/"initial-created-start.done"
     if os.path.lexists(initial):
         prior = json.loads(secure(initial).read_bytes(), object_pairs_hook=unique)
@@ -136,12 +136,29 @@ def enable(root, raw, signature):
     if os.path.lexists(UNIT_PATH):
         require(secure(UNIT_PATH).read_bytes() == content, "different host service installed")
     require(not blocked(root), "boot blocked")
-    save(root/"boot-pin.json", canonical(facts))
+    save(root/"boot-pin.json", canonical(dict(admittedAt=now.isoformat(), document=raw.hex(),
+                                             signature=signature.hex())))
     save(UNIT_PATH, content, 0o644)
     system("daemon-reload")
     system("enable", "--now", UNIT)
     system("is-enabled", "--quiet", UNIT)
     system("is-active", "--quiet", UNIT)
+
+
+def pinned(root):
+    # Historical time applies only to the verified, root-protected activation.
+    # A reissued host or layout changes its signed target and needs fresh admission.
+    receipt = json.loads(secure(root/"boot-pin.json").read_bytes(), object_pairs_hook=unique)
+    at = datetime.fromisoformat(receipt["admittedAt"])
+    require(at.tzinfo == timezone.utc and at <= datetime.now(timezone.utc), "invalid activation time")
+    grant = signed_document(bytes.fromhex(receipt["document"]), bytes.fromhex(receipt["signature"]),
+                            PURPOSE, TRUST, at=at)
+    target = grant["target"]
+    observed = datetime.fromisoformat(grant["observed"])
+    require(observed <= at <= observed+timedelta(seconds=315), "invalid activation interval")
+    facts, entry = pin(root, target["previous"], admitted_at=at)
+    require(facts == target and not blocked(root), "boot target changed")
+    return facts, entry
 
 
 def watch(root):
@@ -152,14 +169,12 @@ def watch(root):
     require(synced.strip() == b"yes", "clock not synchronized")
     with (root/"boot.lock").open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        facts = json.loads(secure(root/"boot-pin.json").read_bytes(), object_pairs_hook=unique)
-        current, entry = pin(root, facts["previous"])
-        require(current == facts and not blocked(root), "boot target changed")
+        facts, entry = pinned(root)
         cid = facts["container"]
         if not entry["running"]:
             require(entry["status"] == "exited" and not entry["restarting"], "unexpected container state")
             docker_action("start", cid)
-        final, state = pin(root, facts["previous"])
+        final, state = pinned(root)
         require(final == facts and state["running"] and not state["restarting"], "identity changed during start")
     # systemctl stop only stops supervision. The authorized workflow owns the node stop.
     os.execv("/usr/bin/docker", ["docker", "--host=unix:///var/run/docker.sock", "wait", cid])

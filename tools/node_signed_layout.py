@@ -47,7 +47,7 @@ def verify_host_limits(host, argv):
     require(not address.is_unspecified and not address.is_multicast, "specific host address required")
 
 
-def validate(raw, signature, trust, *, node, tenant, epoch, generation, container, socket_gid=None):
+def validate(raw, signature, trust, *, node, tenant, epoch, generation, container, socket_gid=None, admitted_at=None):
     require(len(raw) <= 16384, "oversized signed layout")
     key = serialization.load_pem_public_key(secure(trust / "operator.pub").read_bytes())
     spki = key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
@@ -66,7 +66,7 @@ def validate(raw, signature, trust, *, node, tenant, epoch, generation, containe
     require(type(generation) is int and type(layout["generation"]) is int
             and generation == layout["generation"] > 0, "signed layout generation differs")
     end = datetime.fromisoformat(layout["expires"].replace("Z", "+00:00"))
-    require(end.tzinfo == timezone.utc and datetime.now(timezone.utc) < end, "signed layout expired")
+    require(end.tzinfo == timezone.utc and (admitted_at or datetime.now(timezone.utc)) < end, "signed layout expired")
     config_source = source_path(layout["configSource"])
     state_source = source_path(layout["stateSource"])
     require(state_source == config_source / "state", "state bind must be the approved child directory")

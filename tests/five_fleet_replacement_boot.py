@@ -101,9 +101,9 @@ def replace(request,cycle,s,archive,withdrawal,keys,person,observer):
     assert command[pos]==s.identity
     command[pos]=node
     name=s.name+"-replacement"
-    from node_host_container import create
+    from five_fleet_install import create_final
     reference = request["images"]["current"]
-    cid = create(name=name, hostname="replacement-node2", config=config, address=old["address"],
+    cid = create_final(s.home,"replacement",name=name, hostname="replacement-node2", config=str(config), address=old["address"],
                  port=old["hostPort"], reference=reference, image=old_entry["Image"],
                  command=command, previous=old_entry["Id"])
     new=dict(old,nodeId=node,container=name,config=str(config),state=str(state))
