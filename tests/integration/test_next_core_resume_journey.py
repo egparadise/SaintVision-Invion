@@ -2788,7 +2788,7 @@ def test_unlabeled_image_refuses_checkpoint_run_on_screen(monkeypatch, tmp_path)
                                 "SELECT count(*) FROM inv.checkpoints WHERE run_id=%s", (nl_run_id,)
                             ).fetchone()[0]
                             nl_ev_rows = conn.execute(
-                                "SELECT action, verdict FROM inv.evidence_records WHERE run_id=%s ORDER BY created_at DESC",
+                                "SELECT envelope->>'action', decision FROM inv.evidence WHERE run_id=%s ORDER BY created_at DESC",
                                 (nl_run_id,),
                             ).fetchall()
                             nl_sess = conn.execute(
