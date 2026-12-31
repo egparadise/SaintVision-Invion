@@ -183,6 +183,7 @@ const MODEL_LINEAGE_TRACE_RESPONSE_KEYS = new Set([
   'detailedKinds',
   'countOnlyKinds',
   'producedByRunId',
+  'retentionPinnedUntil',
   'truncated',
 ]);
 
@@ -233,6 +234,14 @@ export function isModelLineageTraceResponse(data: unknown): data is ModelLineage
     r.producedByRunId !== undefined &&
     r.producedByRunId !== null &&
     typeof r.producedByRunId !== 'string'
+  ) {
+    return false;
+  }
+
+  if (
+    r.retentionPinnedUntil !== undefined &&
+    r.retentionPinnedUntil !== null &&
+    (typeof r.retentionPinnedUntil !== 'string' || !isValidIsoDateTime(r.retentionPinnedUntil))
   ) {
     return false;
   }
