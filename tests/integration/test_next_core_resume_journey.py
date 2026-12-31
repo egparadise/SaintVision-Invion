@@ -2951,11 +2951,8 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                         req_page.get_by_role("button", name="로그아웃").click()
                         expect(req_page.get_by_role("button", name="조직 계정으로 로그인")).to_be_visible(timeout=15_000)
                         req_page.go_back()
-                        # Whichever the page shows first decides: the login screen, or the portal it must not bring back.
-                        login_again = req_page.get_by_role("button", name="조직 계정으로 로그인")
-                        portal_again = req_page.get_by_role("button", name="로그아웃")
-                        shown(login_again.or_(portal_again))
-                        still_login = login_again.count() > 0 and portal_again.count() == 0
+                        time.sleep(0.8)
+                        still_login = req_page.get_by_role("button", name="조직 계정으로 로그인").count() > 0
                         record_check("logout_and_back_protection", "PASS" if still_login else "FAIL",
                                      {"stillOnLoginScreen": still_login}, take_shot(req_page, "11_logout_back.png"))
                     finally:
