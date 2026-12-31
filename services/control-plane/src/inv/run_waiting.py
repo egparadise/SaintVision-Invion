@@ -6,7 +6,9 @@ are named: what a single delivery worker is able to renew is not recorded, so a 
 by that is reported as ``no_recorded_blocker`` and never explained by a guess.
 
 A Node is shared between projects. What other projects use is never returned, neither as a
-number nor as a kind of work. A Run that waits for a place learns only that none is left for it.
+number nor as a kind of work. A Run held by anything but its own project's use learns one fact,
+``node_busy``, in one form for every kind and number of other executions. That fact does tell
+that other work exists on the Node; it is accepted, because it is why this Run waits.
 
 Each answer is one plain SELECT, so it is one snapshot and takes no Run, delivery or grant lock.
 It runs in its own transaction, before the short one that locks the grant: a permission
@@ -93,11 +95,12 @@ def _reason(row):
             return "node_long_run_unsupported"
         if row["closed"]:
             return "long_runs_closed"
-        return "node_slots_full" if row["used"] >= row["slot_limit"] else "no_recorded_blocker"
+        if row["own"] >= row["slot_limit"]:
+            return "node_slots_full"
+        return "node_busy" if row["used"] >= row["slot_limit"] else "no_recorded_blocker"
     if row["own_short"]:
         return "node_short_run_active"
-    # Another project's work is not described: for this Run no place is left, and that is all.
-    return "node_slots_full" if row["short"] else "no_recorded_blocker"
+    return "node_busy" if row["short"] else "no_recorded_blocker"
 
 
 def read(db, tenant, run_id):
@@ -119,7 +122,8 @@ def read(db, tenant, run_id):
         return None  # Sent, stopped or being cancelled: no longer a start that waits.
     else:
         reason, node, slots = _reason(row), row["node_id"], None
-        slots = _slots(row) if row["assigned"] else None
+        # Beside node_busy the numbers would tell how much the others use.
+        slots = None if reason in {"node_not_assigned", "node_busy"} else _slots(row)
         deadline = row["not_after"].isoformat()
     return row["version"], {
         "reason": reason,

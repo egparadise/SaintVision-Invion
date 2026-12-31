@@ -1716,6 +1716,7 @@ class Reason1(StrEnum):
     node_long_run_unsupported = 'node_long_run_unsupported'
     long_runs_closed = 'long_runs_closed'
     node_slots_full = 'node_slots_full'
+    node_busy = 'node_busy'
     node_short_run_active = 'node_short_run_active'
     no_recorded_blocker = 'no_recorded_blocker'
 
@@ -1726,7 +1727,7 @@ class RunWaiting(BaseModel):
     )
     reason: Reason1 = Field(
         ...,
-        description='no_recorded_blocker: the start is queued and the database records nothing that holds it. It is not an explanation. node_slots_full: no place is left for this start, whoever holds them. node_short_run_active: only when the active run belongs to this project.',
+        description='no_recorded_blocker: the start is queued and the database records nothing that holds it. It is not an explanation. node_slots_full: this project alone uses every place. node_short_run_active: the active run belongs to this project. node_busy: no place is left for another reason; the same answer for every kind and number of other executions, without slots. That other work exists on the Node can be inferred from it, which is accepted.',
     )
     nodeId: NodeId | None
     slots: NodeSlots | None

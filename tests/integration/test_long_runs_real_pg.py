@@ -907,6 +907,10 @@ def seen(a, x):
     return ResultView(a.e.db).result(a.people["requester"], x.run["runId"], x.e.project).get("waiting")
 
 
+def steady(waits):
+    return {k: v for k, v in waits.items() if k != "observedAt"}
+
+
 def test_another_project_on_the_same_node_learns_no_use_and_no_kind(long):
     a, n = long, neighbour(long)
     control, reader = Control(a.e.db), a.people["requester"]
@@ -924,15 +928,24 @@ def test_another_project_on_the_same_node_learns_no_use_and_no_kind(long):
     queued(a)
     assert a.worker.once(a.e.tenant, command_id=a.command["commandId"]) == "progress"
     # One of two places taken by the other project: nothing a reader here gets has changed.
-    steady = lambda w: {k: v for k, v in w.items() if k != "observedAt"}  # noqa: E731
     assert slots() == idle and steady(seen(a, n)) == steady(waits)
+    second = second_run(a)
+    queued(second)
     own(a, "UPDATE inv.node_execution_limits SET max_concurrent=1")
     full = seen(a, n)
-    assert (full["reason"], full["slots"]) == (
-        "node_slots_full", {"nodeId": a.e.node, "limit": 1, "usedByProject": 0})
+    busy = {"reason": "node_busy", "nodeId": a.e.node, "slots": None, "startNotAfter": waits["startNotAfter"]}
+    assert steady(full) == busy
+    own(a, "UPDATE inv.node_execution_limits SET max_concurrent=2")
+    assert a.worker.once(a.e.tenant, command_id=second.command["commandId"]) == "progress"
+    assert steady(seen(a, n)) == busy  # Two of theirs read exactly like one.
+    # The project that holds every place itself is told so.
+    third = second_run(a, 3)
+    queued(third)
+    assert (seen(a, third)["reason"], seen(a, third)["slots"]["usedByProject"]) == ("node_slots_full", 2)
+    own(a, "UPDATE inv.node_execution_limits SET max_concurrent=1")
     assert slots() == [{"nodeId": a.e.node, "limit": 1, "usedByProject": 0}]
     assert serve_node_slots(control, reader, a.e.project)["nodes"] == [
-        {"nodeId": a.e.node, "limit": 1, "usedByProject": 1}]
+        {"nodeId": a.e.node, "limit": 1, "usedByProject": 2}]
     for private in (a.run["runId"], a.command["commandId"], a.e.project):
         assert private not in json.dumps([full, slots()])
     for denied in (lambda: serve_node_slots(control, only_there, a.e.project),
@@ -954,11 +967,43 @@ def test_a_short_run_is_named_only_to_its_own_project(gateway):  # noqa: F811
     queued(a), queued(b), queued(n)
     assert seen(a, b)["reason"] == seen(a, n)["reason"] == "no_recorded_blocker"
     assert a.queue.acquire(a.e.tenant, command_id=a.command["commandId"]) is not None
-    for waiting_run, reason, used in ((b, "node_short_run_active", 1), (n, "node_slots_full", 0)):
+    for waiting_run in (b, n):
         assert a.queue.acquire(a.e.tenant, command_id=waiting_run.command["commandId"]) is None
-        found = seen(a, waiting_run)
-        assert (found["reason"], found["slots"]) == (
-            reason, {"nodeId": a.e.node, "limit": 1, "usedByProject": used})
+    assert (seen(a, b)["reason"], seen(a, b)["slots"]) == (
+        "node_short_run_active", {"nodeId": a.e.node, "limit": 1, "usedByProject": 1})
+    found = steady(seen(a, n))
+    # The very form a long run gets.
+    assert found == {"reason": "node_busy", "nodeId": a.e.node, "slots": None, "startNotAfter": found["startNotAfter"]}
+
+
+def short_run(x, number):
+    """A run of at most 30 s, which starts by the rule for short runs on the same Node."""
+    s = SimpleNamespace(**vars(x))
+    s.profile = replace(x.profile, renewable=False, max_timeout_seconds=30)
+    s.gateway = ToolGateway(x.e.db, s.profile)
+    return second_run(s, number)
+
+
+def test_the_busy_answer_is_one_for_every_kind_and_number_of_other_runs(long):
+    a, n = long, neighbour(long)
+    assign(a, a.e.project, n.e.project)
+    brief, theirs, more = short_run(n, 8), short_run(a, 4), second_run(a, 5)
+    for run in (n, brief, theirs, more):
+        queued(run)
+    assert (session(n) is None, session(brief) is None) == (False, True)
+
+    def answers():
+        return [{k: v for k, v in seen(a, x).items() if k not in ("observedAt", "startNotAfter")} for x in (n, brief)]
+
+    busy = {"reason": "node_busy", "nodeId": a.e.node, "slots": None}
+    # Their long run only: a short start is not held by it, so nothing is claimed about one.
+    assert a.worker.once(a.e.tenant, command_id=more.command["commandId"]) == "progress"
+    own(a, "UPDATE inv.node_execution_limits SET max_concurrent=1")
+    long_waits, brief_waits = answers()
+    assert (long_waits, brief_waits["reason"]) == (busy, "no_recorded_blocker")
+    # And their short run beside it: another kind and another number, the same words for both.
+    assert theirs.queue.acquire(a.e.tenant, command_id=theirs.command["commandId"]) is not None
+    assert answers() == [busy, busy]
 
 
 def test_reading_why_a_run_waits_blocks_no_admission_cancel_or_renewal(long, monkeypatch):
