@@ -29,6 +29,7 @@ class ResourceObservations:
         self.db = db
         self.pending = {}
         self.projects = WeakValueDictionary()
+        self.readers = WeakValueDictionary()
 
     @staticmethod
     def unavailable():
@@ -125,17 +126,30 @@ class ModelRuns:
         return {"eligible": True, "reason": None}
 
     async def prepare(self, principal, project, data, key, observations, disconnected):
-        pending = await run_in_threadpool(self._preflight, principal, project, data, key)
+        loop = asyncio.get_running_loop()
+        scope = (loop, principal.tenant_id, project)
+        # Bound concurrent manifest reads before they consume all HTTP workers
+        # and PostgreSQL connections. The caller has a five-second HTTP budget.
+        request_deadline = monotonic() + 5.0
+        readers = observations.readers.setdefault(scope, asyncio.Semaphore(4))
+        try:
+            await asyncio.wait_for(readers.acquire(), timeout=3.0)
+        except asyncio.TimeoutError:
+            raise DomainError("RES-0007", "Model preflight capacity reached", 503, True) from None
+        try:
+            pending = await run_in_threadpool(self._preflight, principal, project, data, key)
+        finally:
+            readers.release()
         if isinstance(pending, dict):
             return pending
         runtimes, commit = pending
-        loop = asyncio.get_running_loop()
-        deadline = monotonic() + 3.0
+        deadline = min(request_deadline, monotonic() + 3.0)
         await observations.measure(runtimes, disconnected)
         # The DB already serializes placement on this project. Queue before
         # opening its transaction, without occupying a worker or a DB lock.
-        scope = (loop, principal.tenant_id, project)
-        lock = observations.projects.setdefault(scope, asyncio.Lock())
+        # One transaction can connect and validate its requester while the
+        # previous writer finishes. PostgreSQL remains the placement authority.
+        lock = observations.projects.setdefault(scope, asyncio.Semaphore(2))
         try:
             await asyncio.wait_for(lock.acquire(), timeout=deadline - monotonic())
         except asyncio.TimeoutError:
