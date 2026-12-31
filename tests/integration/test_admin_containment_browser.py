@@ -268,7 +268,7 @@ def connected_without_work(a, page, node):
     expect(page.get_by_test_id('node-detail-connection')).to_contain_text('연결됨 · 마지막 인증된', timeout=12_000)
     expect(page.get_by_test_id('node-detail-availability')).to_have_text('작업 배정: 지금은 안 됨 — ' + reason)
     page.get_by_role('tab', name='자원 풀').click()
-    page.locator('input[value="pool-default"]').fill(pool)
+    page.get_by_test_id("pool-id-input").fill(pool)
     expect(page.get_by_test_id('pool-excluded-nodes-notice')).to_contain_text(reason)
 
 

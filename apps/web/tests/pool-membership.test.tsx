@@ -36,7 +36,14 @@ const byId = <T extends Element>(id: string) => container.querySelector<T>(`[dat
 const options = () => Object.fromEntries(
   [...byId<HTMLSelectElement>('pool-member-select')!.options].map((o) => [o.value, { off: o.disabled, text: o.textContent }]));
 const click = (id: string) => act(async () => { byId<HTMLButtonElement>(id)!.click(); });
-const open = (list = nodes) => act(async () => { root.render(<ResourceExplorer nodes={list} initialTab="pools" />); });
+const show = (list = nodes) => act(async () => { root.render(<ResourceExplorer nodes={list} initialTab="pools" />); });
+const typePool = (text: string, wait = 450) => act(async () => {
+  const input = byId<HTMLInputElement>('pool-id-input')!;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  await new Promise((done) => setTimeout(done, wait));
+});
+const open = async (list = nodes) => { await show(list); await typePool('pool-default'); };
 
 beforeEach(() => {
   container = document.body.appendChild(document.createElement('div'));
@@ -102,6 +109,43 @@ describe('choosing a pool member', () => {
     await click('add-pool-member-btn');
     expect(sent).toContain(`PUT /v1/pools/pool-default/members/${WORKS}`);
     expect(byId('pool-members')?.textContent).toContain(WORKS);
+  });
+});
+
+describe('naming the pool first', () => {
+  const pools = () => sent.filter((line) => line.includes('/v1/pools/'));
+
+  it('asks nothing about a pool and only guides until an ID is typed', async () => {
+    await show();
+    expect(pools()).toEqual([]);
+    expect(byId('pool-id-needed')?.textContent).toContain('ID를 입력하면');
+    expect(byId('pool-capacity-error')).toBeNull();
+    expect(byId('pool-members-notice')).toBeNull();
+    expect(byId<HTMLButtonElement>('add-pool-member-btn')!.disabled).toBe(true);
+    await typePool('   ');
+    expect(pools()).toEqual([]);
+  });
+
+  it('reads the typed pool once, not each unfinished name', async () => {
+    answer = (_m, url) => url.startsWith('/v1/nodes?') ? { items: [], nextCursor: null } : capacity('pol_1', []);
+    await show();
+    await typePool('po', 20);
+    await typePool('pol_1');
+    expect(pools()).toEqual(['GET /v1/pools/pol_1/capacity']);
+    expect(byId('pool-id-needed')).toBeNull();
+    expect(byId('pool-members-notice')?.textContent).toContain('구성원이 없습니다');
+    await typePool('');
+    expect(byId('pool-id-needed')).not.toBeNull();
+    expect(pools()).toHaveLength(1);
+  });
+
+  it('still shows the refusal of the server for the typed pool', async () => {
+    answer = (_m, url) => url.startsWith('/v1/nodes?') ? { items: [], nextCursor: null } : reply({}, 403);
+    await show();
+    await typePool('pol_1');
+    expect(byId('pool-capacity-error')).not.toBeNull();
+    await typePool('');
+    expect(byId('pool-capacity-error')).toBeNull();
   });
 });
 
