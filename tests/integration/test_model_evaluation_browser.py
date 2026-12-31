@@ -87,8 +87,24 @@ def test_suite_creation_and_missing_conditions_before_the_buttons(studio_busines
         page.get_by_test_id('input-version').fill('0.1.0')
         page.get_by_test_id('tab-release').click()
         missing = page.get_by_test_id('release-missing-conditions')
-        for text in ('데이터 버전', 'Git 게시', '통과한 평가', '실행의 승인', '저장 모델이 확정되지', '보존 고정이 없습니다'):
+        for text in ('데이터 버전', 'Git 게시', '통과한 평가', '실행의 승인', '보존 고정이 없습니다'):
             expect(missing).to_contain_text(text)
+        # The server lets only a requester read the commitment, so an approver is told it is unknown, not missing.
+        expect(missing).not_to_contain_text('저장 모델이 확정되지')
+        expect(page.get_by_test_id('release-missing-conditions-unknown')).to_contain_text('확인하지 못했습니다')
+        with psycopg.connect(a.e.owner) as conn:
+            conn.execute(
+                "UPDATE public.project_members SET role_code='owner' WHERE tenant_id=%s AND project_id=%s "
+                "AND user_id=(SELECT user_id FROM public.users WHERE tenant_id=%s AND external_subject=%s)",
+                (a.e.tenant, a.e.project, a.e.tenant, a.jwt.subject('alice')),
+            )
+            conn.execute(
+                'UPDATE inv.project_grants SET can_request=true WHERE tenant_id=%s AND project_id=%s AND subject_id=%s',
+                (a.e.tenant, a.e.project, a.jwt.subject('alice')),
+            )
+        page.get_by_test_id('tab-pin').click()
+        page.get_by_test_id('tab-release').click()
+        expect(missing).to_contain_text('저장 모델이 확정되지')
         expect(page.get_by_test_id('btn-release-model')).to_be_disabled()
         page.screenshot(path='.work/model-evaluation-release.png', full_page=True)
         page.get_by_test_id('tab-deploy').click()
