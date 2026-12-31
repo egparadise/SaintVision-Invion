@@ -3,6 +3,7 @@ import asyncio
 from contextvars import ContextVar
 from decimal import Decimal
 from functools import partial
+import json
 from threading import Event
 from time import monotonic
 from weakref import WeakValueDictionary
@@ -15,6 +16,7 @@ from .business_auth import LockedMembership
 from .contracts import schema_checks, validate_contract
 from .db import AdmissionConnections, BoundDatabase
 from .errors import DomainError
+from .ids import new_id
 from .model_locality import _capture
 from .model_manifest import rejected
 from .model_view import _validate_identity
@@ -66,9 +68,11 @@ class ResourceObservations:
                 await asyncio.sleep(delay)
         raise self.unavailable()
 
+    def _key(self, node):
+        return asyncio.get_running_loop(), node.tenant_id, self.db.recovery_epoch, node.node_id
+
     def _join(self, runtime, deadline):
-        node = runtime.node
-        key = (asyncio.get_running_loop(), node.tenant_id, self.db.recovery_epoch, node.node_id)
+        key = self._key(runtime.node)
         task = self.pending.get(key)
         if task is None or task.done():
             task = asyncio.create_task(self._probe(runtime, deadline))
@@ -87,6 +91,9 @@ class ResourceObservations:
         # Use the Workspace observation budget and the configured TLS ceiling.
         deadline = monotonic() + min(3.0, *(r.client.timeout for r in runtimes))
         tasks = {self._join(runtime, deadline) for runtime in runtimes}
+        await self.wait_for_probes(tasks, disconnected, deadline)
+
+    async def wait_for_probes(self, tasks, disconnected, deadline):
         while tasks:
             remaining = deadline - monotonic()
             if remaining <= 0:
@@ -182,20 +189,27 @@ class ModelRuns:
         # A different candidate set must not wait behind a silent node.
         pool = tuple(runtime.node.node_id for runtime in runtimes)
         window = observations.windows.setdefault((scope, pool), asyncio.Semaphore(24))
-        try:
-            await asyncio.wait_for(window.acquire(), timeout=started + 3.0 - monotonic())
-        except asyncio.TimeoutError:
-            raise DomainError("RES-0007", "Model observation window full", 503, True) from None
+        # Followers of an already active full pool do not request new probes.
+        # Reserve a permit only for a request that can start measurements.
+        running = {observations.pending.get(observations._key(r.node)) for r in runtimes}
+        follower = bool(running) and all(task is not None and not task.done() for task in running)
+        if not follower:
+            try:
+                await asyncio.wait_for(window.acquire(), timeout=started + 3.0 - monotonic())
+            except asyncio.TimeoutError:
+                raise DomainError("RES-0007", "Model observation window full", 503, True) from None
         try:
             deadline = min(request_deadline, monotonic() + 3.0)
             if await disconnected() or monotonic() >= deadline:
                 raise DomainError("RES-0007", "Model admission interrupted", 503, True)
-            await asyncio.wait_for(observations.measure(runtimes, disconnected),
-                                   timeout=deadline - monotonic())
+            measurement = (observations.wait_for_probes(running, disconnected, deadline) if follower
+                           else observations.measure(runtimes, disconnected))
+            await asyncio.wait_for(measurement, timeout=deadline - monotonic())
         except asyncio.TimeoutError:
             raise observations.unavailable() from None
         finally:
-            window.release()
+            if not follower:
+                window.release()
         return await self._admit(scope, observations, commit, disconnected, deadline)
 
     async def _admit(self, scope, observations, commit, disconnected, deadline):
@@ -346,7 +360,25 @@ class ModelRuns:
                           required_bytes=observed.total_bytes, max_host_load=Decimal(1))
         if monotonic() >= deadline:
             raise DomainError("RES-0007", "Model admission expired", 503, True)
-        with self.db.transaction(principal.tenant_id, admission=_sessions.get()) as conn, conn.pipeline():
+        staged = {}
+        proposed = None
+        if not parent and "registryVersionId" not in data and self.db.registry_binding_policy is None:
+            # The scheduler still chooses the node under its existing project lock.
+            # No database calls or votes here: prepare candidate images and
+            # two-voter policy documents, then bind only the selected one.
+            proposed = new_id("run")
+            body = json.loads(observed.manifest_json)
+            for candidate in pool:
+                subset = {**body, "replicas": [r for r in body["replicas"] if r["nodeId"] == candidate]}
+                binding = {"node_id": candidate, "manifest_sha256": observed.manifest_hash}
+                locations, (digest, chunks) = verified[candidate]
+                image = ModelRuntimeStore._encode(proposed, workload, binding, subset, locations,
+                                                  (), None, digest, chunks)
+                decision = targets[candidate].policy(principal, image[0], for_approval=True)
+                staged[candidate] = ((*image, subset, locations), decision)
+        if monotonic() >= deadline:
+            raise DomainError("RES-0007", "Model admission expired", 503, True)
+        with self.db.transaction(principal.tenant_id, admission=_sessions.get()) as conn:
             if monotonic() >= deadline:
                 raise DomainError("RES-0007", "Model admission expired", 503, True)
             conn = LockedMembership(conn)
@@ -360,7 +392,7 @@ class ModelRuns:
                 child = self.retry._reserve(conn, principal, project, captured, parent, *args)
                 run, reservation = child["run"], child["reservation"]
             else:
-                run, reservation = self.retry.reserve_run(conn, principal, project, *args)
+                run, reservation = self.retry.reserve_run(conn, principal, project, *args, run_id=proposed)
             node = reservation["placement"]["nodeId"]
             runtime = targets[node]
             bound = BoundDatabase(self.db, principal.tenant_id, conn)
@@ -368,9 +400,10 @@ class ModelRuns:
             run_id = run["runId"]
             frozen = ModelRuntimeStore(bound, self.verifier).prepare(
                 principal, project, run_id, workload, proofs, key=run_id, _verified=verified[node],
-                registry_version_id=data.get("registryVersionId")
+                registry_version_id=data.get("registryVersionId"),
+                _staged=staged[node][0] if staged else None
             )["workload"]
-            policy = runtime.policy(principal, frozen, for_approval=True)
+            policy = staged[node][1] if staged else runtime.policy(principal, frozen, for_approval=True)
             approval = ApprovalStore(bound).request(
                 principal, run_id, frozen, policy.decision, policy_version=policy.version,
                 expected_version=run["version"], key=run_id
