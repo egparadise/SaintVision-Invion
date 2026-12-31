@@ -200,7 +200,18 @@ python tools/prepare_server_config.py --observer-dsn-file "$private/runtime.dsn"
 record 'prepared combined lanes and renewal'
 pc3 preflight
 record 'candidate preflight before migration OK'
+[[ "$marker" == "$(fingerprint)" ]]
+identity() {
+  docker exec saintvision-postgres psql -U postgres -d saintvision -XAtqc "select (pg_control_system()).system_identifier,epoch from inv.control_epoch where singleton"
+}
+prior_identity=$(identity)
+[[ -n "$prior_identity" ]]
 python -m alembic upgrade head
+[[ "$prior_identity" == "$(identity)" ]]
+# Migration intentionally changes the revision and database contents, never the store.
+after_migration=$(fingerprint)
+[[ "$(sed -n '1p;4p' <<<"$marker")" == "$(sed -n '1p;4p' <<<"$after_migration")" ]]
+marker="$after_migration"
 record "revision=$(docker exec saintvision-postgres psql -X -U postgres -d saintvision -Atqc 'select version_num from public.alembic_version')"
 pc3 preflight
 if pc3 up 2>"$private/change"; then exit 1; fi
