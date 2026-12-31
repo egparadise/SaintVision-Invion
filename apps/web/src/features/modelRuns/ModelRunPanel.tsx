@@ -178,13 +178,14 @@ export const ModelRunPanel: React.FC<ModelRunPanelProps> = ({
       if (parent) asked.set(askedName, input);
       rememberStartIds(pending, { ...ids, createKey: ids.prepareKey, startId: ids.workloadId });
       const prepared = await prepareModelRun(operation);
-      forgetStartIds(pending);
-      const deadlines = prepared.leases.flatMap((lease) => (lease.expiresAt ? [lease.expiresAt] : [])).sort(
+      const deadlines = prepared.leases.map((lease) => lease.expiresAt).sort(
         (left, right) => Date.parse(left) - Date.parse(right));
       rememberModelRun(scope, {
         runId: prepared.run.runId, parentRunId: parent ?? null, generation: prepared.generation,
-        nodeId: prepared.nodeId, nodeChosen: !!input.nodeId, reservedUntil: deadlines[0] ?? null,
+        nodeId: prepared.nodeId, nodeChosen: !!input.nodeId, reservedUntil: deadlines[0],
       });
+      // Only now is the run known here without the request: until then the same request must stay repeatable.
+      forgetStartIds(pending);
       asked.set(`${scope.tenantId}:${scope.accountId}:${prepared.run.runId}`, input);
       onChanged?.();
       if (mounted.current) setShown(prepared.run.runId);
