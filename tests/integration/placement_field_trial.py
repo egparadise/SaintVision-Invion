@@ -251,6 +251,36 @@ def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch, si
     print("reservation observations", size, Counter(r["status"] for r in raw["requests"]),
           "all-request P95 us", durations[(95 * size - 1) // 100] if len(durations) == size else None,
           "distribution", Counter(r["decision"] for r in raw["requests"]), flush=True)
+    # Keep every unsuccessful request visible even if cleanup subsequently
+    # recovered a committed response. No replay or new reservation is allowed.
+    keys = load.request_keys(m, "wave", size)
+    with probe.reader() as conn:
+        ledger = conn.execute(
+            """SELECT i.key, r.state, count(l.lease_id) AS leases,
+                      count(l.lease_id) FILTER (WHERE l.released_at IS NULL) AS held
+               FROM inv.idempotency i
+               LEFT JOIN inv.runs r ON r.tenant_id=i.tenant_id AND r.project_id=i.project_id
+                 AND r.run_id=i.response->'run'->>'runId'
+               LEFT JOIN inv.resource_leases l ON l.tenant_id=r.tenant_id AND l.run_id=r.run_id
+               WHERE i.tenant_id=%s AND i.project_id=%s AND i.operation='model.run.prepare'
+                 AND i.key=ANY(%s) AND i.response IS NOT NULL
+               GROUP BY i.key, r.state""",
+            (probe.tenant, probe.project, keys),
+        ).fetchall()
+        outstanding = conn.execute(
+            """SELECT count(*) AS held FROM inv.resource_leases
+               WHERE tenant_id=%s AND released_at IS NULL""", (probe.tenant,)
+        ).fetchone()["held"]
+    saved = {item["key"]: item for item in ledger}
+    missing = [i for i, key in enumerate(keys) if key not in saved]
+    restored = [i for i, key in enumerate(keys)
+                if key in saved and raw["requests"][i]["status"] != "success"]
+    cancelled = sum(item["state"] == "cancelled" and item["leases"] > 0 and not item["held"]
+                    for item in ledger)
+    print("server ledger", len(saved), "cancelled and released", cancelled,
+          "held leases", outstanding, "no saved response indices", missing,
+          "recovered response indices", restored, "unconfirmed", len(residue), flush=True)
+    assert not outstanding and cancelled == size and not missing and not restored
     assert not residue, residue
     assert not raw["interruptions"], ([r["error"] for r in raw["requests"]], raw["interruptions"])
     nodes = {f"worker{i}": load.node_hash(node) for i, node in enumerate(inventory, 1)}
@@ -261,3 +291,4 @@ def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch, si
     assert measured["concurrency"] == size
     assert measured["determinismMismatchCount"] == measured["reservationOverflowCount"] == 0
     probe.idle()
+    print("verified", size, "overflow", measured["reservationOverflowCount"], "residue", len(residue))
