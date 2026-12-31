@@ -40,7 +40,8 @@ def command(code: str = "pass") -> str:
     return f'"{sys.executable}" -c "{code}"'
 
 
-def test_gateway_apply_preserves_cp_and_mtls(tmp_path: Path) -> None:
+def test_gateway_apply_preserves_cp_and_mtls(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(gateway, "inspect_manager", lambda live: {})
     current = live(tmp_path / "live")
     result = gateway.apply(candidate(tmp_path / "candidate"), current, tmp_path / "backup",
                            validate=command(), postcheck=command(), rollback=command(), heartbeat=command())
@@ -51,7 +52,8 @@ def test_gateway_apply_preserves_cp_and_mtls(tmp_path: Path) -> None:
     assert (tmp_path / "backup" / "portal-gateway.conf").read_text() == "portal old"
 
 
-def test_gateway_postcheck_failure_restores_only_portal(tmp_path: Path) -> None:
+def test_gateway_postcheck_failure_restores_only_portal(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(gateway, "inspect_manager", lambda live: {})
     current = live(tmp_path / "live")
     before_cp = (current / "cp-gateway.conf").read_bytes()
     before_mtls = (current / "node-mtls.conf").read_bytes()
@@ -73,7 +75,8 @@ def test_candidate_cannot_replace_cp_or_node_paths(tmp_path: Path) -> None:
                       validate=command(), postcheck=command(), rollback=command(), heartbeat=command())
 
 
-def test_manual_portal_rollback_restores_backup_without_touching_cp(tmp_path: Path) -> None:
+def test_manual_portal_rollback_restores_backup_without_touching_cp(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(gateway, "inspect_manager", lambda live: {})
     current = live(tmp_path / "live")
     backup = tmp_path / "backup"
     assert gateway.apply(candidate(tmp_path / "candidate"), current, backup,

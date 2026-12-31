@@ -158,7 +158,9 @@ def test_role_gateway_real_uvicorn_nginx_signed_tokens_and_release_tools(api, tm
     global CERTS
     a = api
     upstream_port = free_port()
-    gateway_port = free_port()
+    gateway_port = 443
+    tmp_path = ROOT / ".work" / uuid4().hex
+    tmp_path.mkdir(parents=True)
     internal_port = 8443
     CERTS = tmp_path / "certs"
     certificates(CERTS)
@@ -192,10 +194,11 @@ def test_role_gateway_real_uvicorn_nginx_signed_tokens_and_release_tools(api, tm
     render(ROOT / "deploy/release/nginx/portal-gateway.conf.template", live_root / "portal-gateway.conf",
            upstream_port, internal_port)
     container = "role-gateway-" + uuid4().hex[:12]
+    monkeypatch.setenv("INV_GATEWAY_MANAGER", "container:" + container)
     live.start()
     try:
         subprocess.run([
-            "docker", "run", "-d", "--name", container, "--add-host", "host.docker.internal:host-gateway",
+            "docker", "run", "-d", "--name", container, "--restart", "unless-stopped", "--add-host", "host.docker.internal:host-gateway",
             "--label", "com.docker.compose.project=synthetic-role-release",
             "--label", f"org.opencontainers.image.revision={SOURCE_SHA}",
             "-p", f"127.0.0.1:{gateway_port}:{internal_port}",

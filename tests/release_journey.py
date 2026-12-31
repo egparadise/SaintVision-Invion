@@ -307,12 +307,51 @@ record_cli("06_node_resources_and_limits", "tools/provision_node_execution.py", 
 
 with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
     base=idp_for("requester")["idpTokenUrl"].removesuffix("/token")
-    (tmp_path/"nginx/idp.conf").write_text("server { listen 443 ssl; server_name idp.sv.lan; ssl_certificate /cert.pem; ssl_certificate_key /key.pem; location / { proxy_pass "+base+"; } }")
-    command("docker","run","-d","--name","saintvision-web","--network","host",
-        "-v",f"{Path.cwd()}/deploy/release/nginx/nginx.conf:/etc/nginx/nginx.conf:ro",
-        "-v",f"{Path.cwd()}/apps/web/dist:/usr/share/nginx/portal-assets:ro",
-        "-v",f"{tmp_path}/nginx:/etc/nginx/conf.d:ro","-v",f"{tmp_path}/saintvision.crt:/cert.pem:ro",
-        "-v",f"{tmp_path}/saintvision.key:/key.pem:ro","nginx:1.27-alpine")
+    from test_role_gateway_live import certificates
+    root = Path.cwd() / ".work" / "managed-443"
+    root.mkdir(parents=True)
+    certs = root / "certs"
+    certificates(certs)
+    live = root / "live"
+    live.mkdir()
+    (live/"idp.conf").write_text("server { listen 443 ssl; server_name idp.sv.lan; ssl_certificate /etc/nginx/certs/portal.crt; ssl_certificate_key /etc/nginx/certs/portal.key; location / { proxy_pass "+base+"; } }")
+    (live/"cp-gateway.conf").write_text("server { listen 443 ssl; server_name cp.sv.lan; ssl_certificate /etc/nginx/certs/cp.crt; ssl_certificate_key /etc/nginx/certs/cp.key; location / { proxy_pass http://127.0.0.1:8080; } }")
+    template = Path("deploy/release/nginx/default-gateway.conf.template").read_text()
+    (live/"default-gateway.conf").write_text(template.replace("@HTTPS_PORT@", "443").replace(
+        "@DEFAULT_CERTIFICATE@", "/etc/nginx/certs/cp.crt").replace("@DEFAULT_CERTIFICATE_KEY@", "/etc/nginx/certs/cp.key"))
+    (live/"portal-gateway.conf").write_text((tmp_path/"nginx/portal.conf").read_text().replace(
+        "/cert.pem", "/etc/nginx/certs/portal.crt").replace("/key.pem", "/etc/nginx/certs/portal.key"))
+    shutil.copytree("apps/web/dist", live/"portal-assets")
+    compose = root / "compose.json"
+    compose.write_text(json.dumps({"services":{"gateway":{
+        "image":"nginx:1.27-alpine","container_name":"saintvision-web","network_mode":"host",
+        "restart":"unless-stopped","volumes":[
+            f"{Path.cwd()}/deploy/release/nginx/nginx.conf:/etc/nginx/nginx.conf:ro",
+            f"{live}:/usr/share/nginx:ro", f"{live}:/etc/nginx/conf.d:ro", f"{certs}:/etc/nginx/certs:ro"]}}}))
+    command("docker","compose","-f",str(compose),"up","-d")
+    os.environ["INV_GATEWAY_MANAGER"]="container:saintvision-web"
+    def web_state():
+        return subprocess.check_output(["docker","inspect","-f","{{.Id}} {{.State.StartedAt}}","saintvision-web"], text=True).split()
+    def gateway(action, *args):
+        command(sys.executable, "tools/role_gateway_apply.py", action, "--live", str(live), *args)
+    def verify_gateway():
+        command("curl","-fsS","--cacert",str(certs/"ca.crt"),"--retry","20","--retry-all-errors",
+                "--retry-delay","1","--resolve","portal.sv.lan:443:127.0.0.1",origin+"/healthz")
+        gateway("verify","--ca",str(certs/"ca.crt"),"--portal-cert",str(certs/"portal.crt"),
+                "--api-cert",str(certs/"cp.crt"))
+    verify_gateway()
+    gateway("inspect")
+    candidate = root/"candidate"
+    shutil.copytree(live, candidate, ignore=shutil.ignore_patterns("cp-gateway.conf","idp.conf"))
+    (live/"portal-assets/index.html").write_text("previous release")
+    check = "docker exec saintvision-web nginx -t"
+    reload_cmd = "docker exec saintvision-web nginx -s reload"
+    sha = os.environ["GITHUB_SHA"]
+    gateway("apply","--candidate",str(candidate),"--backup",str(root/"backup"),"--validate",check,
+            "--postcheck",reload_cmd,"--rollback",reload_cmd,"--heartbeat",check,
+            "--source-sha",sha,"--approved-sha",sha,"--execute")
+    assert (root/"backup/portal-assets/index.html").read_text()=="previous release"
+    verify_gateway()
     def api(method, path, body=None, actor="requester"):
         r = httpx.request(
             method,
@@ -740,14 +779,16 @@ with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
             proc.send_signal(__import__("signal").SIGCONT)
             expect(card).to_contain_text('새 작업을 받을 수 있음',timeout=30000)
             mark('Recovery shown')
-            command('docker','stop','saintvision-web')
+            before = web_state()
             pc3('stop')
+            command("sudo","systemctl","restart","docker")
             pc3('recover-data')
             command('curl','-fsS','--retry','30','--retry-all-errors','--retry-delay','1','http://127.0.0.1:9000/minio/health/live')
             launch()
-            command('docker','start','saintvision-web')
-            command("curl","-fsSk","--retry","15","--retry-all-errors","--retry-delay","1",
-                    "--resolve","portal.sv.lan:443:127.0.0.1",origin+"/healthz")
+            verify_gateway()
+            after = web_state()
+            assert before[0] == after[0] and before[1] != after[1]
+            mark("Existing gateway automatically restarted and verified after Docker restart")
             # Access tokens live only in the page. Sign in again after the full restart.
             for actor, page in pages.items():
                 login_actor(actor, page)
