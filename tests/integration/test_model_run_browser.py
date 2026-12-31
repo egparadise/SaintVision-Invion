@@ -252,7 +252,9 @@ def test_two_people_approve_a_model_run_and_again_its_repeat_after_a_failure(scr
     start(a)
     assert votes(a, child) == (1, 2)
     deliver(a)
-    expect(page.get_by_text("SUCCEEDED").first).to_be_visible(timeout=30_000)
+    # By its own state fields: the drawing of the steps has the word "succeeded" on it from the start.
+    expect(page.get_by_test_id("model-run-progress")).to_have_attribute("data-state", "succeeded", timeout=30_000)
+    expect(page.get_by_test_id("run-detail-status-badge")).to_have_text("SUCCEEDED", timeout=30_000)
     (workload,), = own(a, "SELECT workload FROM inv.model_runtime_inputs WHERE run_id=%s", (child,))
     raw = a.storage.restore(a.e.tenant, a.project, child, 1, workload["modelInput"]["inputId"])
     _, files = decode_snapshot(raw, a.workspace)
