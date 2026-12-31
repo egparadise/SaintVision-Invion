@@ -163,8 +163,19 @@ def volumes():
     return sorted(subprocess.run(["docker", "volume", "ls", "-q"], capture_output=True, text=True).stdout.split())
 
 
-def test_pasted_blocks(gateway, tmp_path):  # noqa: F811
+@pytest.fixture
+def outside():
+    """The blocks refuse folders under /tmp, so the operator's folders live in the home directory."""
+    import shutil
+    import tempfile
+    path = Path(tempfile.mkdtemp(prefix="field-", dir=Path.home()))
+    yield path
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def test_pasted_blocks(gateway, outside):  # noqa: F811
     import re
+    tmp_path = outside
     sys.path.insert(0, str(ROOT / "tests/fixtures"))
     import shell_blocks as paste
     blocks = json.loads((ROOT / "tests/fixtures/field_blocks.json").read_text())
@@ -200,7 +211,8 @@ def test_pasted_blocks(gateway, tmp_path):  # noqa: F811
 
     def shell(python=sys.executable):
         s = paste.Shell(); s.paste(blocks["T0"])
-        s.paste(f"export REPO='{repo}' PYTHON_BIN='{python}' PRIVATE='{private}' APPROVED_SHA={sha}; ready REPO PYTHON_BIN APPROVED_SHA PRIVATE")
+        _, shown = s.paste(f"export REPO='{repo}' PYTHON_BIN='{python}' PRIVATE='{private}' APPROVED_SHA={sha}; ready REPO PYTHON_BIN APPROVED_SHA PRIVATE")
+        assert "STOP" not in shown.split("PRIVATE=")[-1] and f"PRIVATE={private}" in shown and f"REPO={repo}" in shown, shown
         return s
 
     def run(s, key, answer=database, crlf=False, **changes):
