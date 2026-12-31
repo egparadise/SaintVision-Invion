@@ -921,7 +921,8 @@ def test_another_project_on_the_same_node_learns_no_use_and_no_kind(long):
     queued(n)
     waits = seen(a, n)
     assert waits["reason"] == "no_recorded_blocker"
-    running(a)
+    queued(a)
+    assert a.worker.once(a.e.tenant, command_id=a.command["commandId"]) == "progress"
     # One of two places taken by the other project: nothing a reader here gets has changed.
     steady = lambda w: {k: v for k, v in w.items() if k != "observedAt"}  # noqa: E731
     assert slots() == idle and steady(seen(a, n)) == steady(waits)

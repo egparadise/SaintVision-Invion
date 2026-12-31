@@ -206,7 +206,6 @@ class ResultView:
             raise DomainError("STORE-0001", "Object provider unavailable", 503, True) from None
 
     def result(self, principal, run_id, project=None):
-        validate_contract("RunId", run_id)
         # Before, and never inside, the transaction that locks the Run and the grant.
         waits = run_waiting.read(self.db, principal.tenant_id, run_id)
         with self.db.transaction(principal.tenant_id) as conn:
