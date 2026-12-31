@@ -52,7 +52,13 @@ with database() as c:
         a.execute("CHECKPOINT")
         drain(a,c)
 
+        # Observe before any baseline, with writers still fenced. Never shift a captured boundary.
+        time.sleep(30)
+        settled=a.execute("select pg_current_wal_insert_lsn()").fetchone()[0]
+        time.sleep(10)
+        assert quiet(a,c)
         start=a.execute("select pg_current_wal_insert_lsn()").fetchone()[0]
+        assert start==settled, "preparation not quiet"
         positions=[]
         def observe(conn):
             row=guard.fence(conn)
