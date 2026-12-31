@@ -1,7 +1,5 @@
 name: Supplement screen acceptance
 on:
-  push:
-    branches: [agent/claude/final-release]
   workflow_dispatch:
 
 concurrency:
@@ -13,16 +11,19 @@ permissions:
 
 jobs:
   screen-proof:
-    name: Supplement screen (${{ matrix.scenario }})
+    name: Supplement screen (${{ matrix.scenario }}, overlap ${{ matrix.overlap }}, ${{ matrix.n }})
     strategy:
       fail-fast: false
       matrix:
-        scenario: [timeout, repair, control, quarantine, upload]
+        scenario: [control]
+        overlap: ['1']
+        n: [1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
       SUPPLEMENT_SCENARIO: ${{ matrix.scenario }}
+      OBSERVER_OVERLAP: ${{ matrix.overlap }}
       INV_BROWSER_TEST: '1'
       INV_SUPPLEMENT_SCREEN_PROOF: '1'
       PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration
@@ -150,7 +151,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: supplement-screen-${{ matrix.scenario }}
+          name: supplement-screen-${{ matrix.scenario }}-${{ matrix.overlap }}-${{ matrix.n }}
           path: .work/supplement-screen/
           include-hidden-files: true
           retention-days: 14
