@@ -288,7 +288,9 @@ class ModelRuns:
             interested = Event()
 
             def guarded():
-                if not interested.is_set() or monotonic() >= deadline:
+                if not interested.is_set():
+                    return None
+                if monotonic() >= deadline:
                     raise DomainError("RES-0007", "Model verification expired", 503, True)
                 return self._read(principal, project, model, version, None)
 
@@ -317,7 +319,10 @@ class ModelRuns:
         observations.interest[task].set()
         observations.waiters[task] = observations.waiters.get(task, 0) + 1
         try:
-            observed, verified = await asyncio.wait_for(asyncio.shield(task), deadline - monotonic())
+            result = await asyncio.wait_for(asyncio.shield(task), deadline - monotonic())
+            if result is None:
+                raise DomainError("RES-0007", "Model verification interrupted", 503, True)
+            observed, verified = result
         except asyncio.TimeoutError:
             raise DomainError("RES-0007", "Model verification expired", 503, True) from None
         finally:
@@ -341,7 +346,7 @@ class ModelRuns:
                           required_bytes=observed.total_bytes, max_host_load=Decimal(1))
         if monotonic() >= deadline:
             raise DomainError("RES-0007", "Model admission expired", 503, True)
-        with self.db.transaction(principal.tenant_id, admission=_sessions.get()) as conn:
+        with self.db.transaction(principal.tenant_id, admission=_sessions.get()) as conn, conn.pipeline():
             if monotonic() >= deadline:
                 raise DomainError("RES-0007", "Model admission expired", 503, True)
             conn = LockedMembership(conn)
