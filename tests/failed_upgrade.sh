@@ -53,6 +53,23 @@ grep -Fxq CANDIDATE_UP_CONFIRMED "$PRIVATE/up.log"
 test "$id" != "$(docker inspect -f '{{.Id}}' saintvision-postgres)"
 ready() { curl -fsS --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/readyz; }
 step candidate-ready ready
+inspect_candidate() {
+  python - "$PRIVATE" <<'PY'
+import json,os,subprocess,sys
+from pathlib import Path
+root=Path(sys.argv[1])
+m=json.loads((root/"previous.json").read_text())
+m.update(sourceSha=os.environ["PRODUCT"], alembicVersion="0089_project_authority")
+for service in ["control-plane","worker","observer"]:
+    image=os.environ["INV_RELEASE_COMPOSE_PROJECT"]+"-"+service
+    expected=subprocess.check_output(["docker","image","inspect","-f","{{.Id}}",image],text=True).strip()
+    m["services"][service]=dict(container="saintvision-"+service,imageId=expected)
+(root/"candidate.json").write_text(json.dumps(m))
+PY
+  INV_RELEASE_INSPECTION_DSN="${INV_MIGRATION_DSN/+psycopg/}" python tools/role_release_manifest.py inspect --manifest "$PRIVATE/candidate.json" > "$PRIVATE/candidate-verdict"
+  jq -e '.status=="VERIFIED" and (.services|length)==5' "$PRIVATE/candidate-verdict"
+}
+step inspect-candidate inspect_candidate
 echo 'Simulated failure before reopening writes. No upload or alarm timers installed.'
 step stop stop_candidate
 for service in control-plane worker observer; do
