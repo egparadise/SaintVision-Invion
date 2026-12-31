@@ -1,0 +1,46 @@
+name: PC5 observer diagnostic
+on:
+  push:
+    branches: [agent/codex/pc5-observer-dec31]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scheduled-task:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Scheduled task lifecycle (short diagnostic only)
+        shell: pwsh
+        run: ./tests/pc5_observer_task.ps1
+      - name: Synthetic record counts only (never AC-11 evidence)
+        shell: python
+        run: |
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          import json, sys
+          sys.path.insert(0, str(Path.cwd() / "tools"))
+          import pc5_observer_task as task
+          def simulate(args):
+              progress = Path(args[args.index("--progress-log") + 1])
+              progress.write_text("synthetic\n" * count)
+              return 0
+          def check(samples, progress):
+              n = len(progress.read_text().splitlines())
+              return dict(verified=True, progressRecords=n, expectedIntervals=n, verifiedIntervals=n)
+          task.observer.main = simulate
+          task.observer.verify_progress = check
+          for count in (143, 144, 145):
+              with TemporaryDirectory() as d:
+                  task.observe(Path(d), {"candidate": "0" * 40})
+                  result = json.loads((Path(d) / "status.json").read_text())
+                  assert result["state"] == ("Passed" if count == 144 else "Incomplete")
+                  print("Diagnostic only", count, result["state"])
+      - run: python -m pip install pytest sqlalchemy
+      - run: python -m pytest -q tests/test_external_monotonic_observer.py

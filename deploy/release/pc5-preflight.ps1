@@ -10,6 +10,25 @@ $freeMiB = [math]::Floor($os.FreePhysicalMemory / 1024)
 $installed = @(Get-Service -Name $RequiredServices -ErrorAction SilentlyContinue)
 $services = @($RequiredServices | ForEach-Object {
   $name = $_
+  if ($name -eq 'SaintVisionObserver') {
+    $status = 'Missing'
+    try {
+      $task = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
+      $status = 'NotRunning'
+      if ($task.Description -eq 'SaintVision PC5 external-monotonic-v1 managed task' -and $task.State -eq 'Running') {
+        $root = Join-Path $env:ProgramData $name
+        $request = Get-Content "$root\request.json" -Raw | ConvertFrom-Json
+        if ($request.id -cmatch '^[a-f0-9]{32}$' -and $request.candidate -cmatch '^[a-f0-9]{40}$' -and $request.approved -eq $true) {
+          $folder = Join-Path "$root\windows" $request.id
+          $window = Get-Content "$folder\status.json" -Raw | ConvertFrom-Json
+          $samples = Get-Item -LiteralPath "$folder\$($request.candidate).samples.jsonl"
+          if ($window.state -eq 'Running' -and $samples.Length -gt 0) { $status = 'Running' }
+        }
+      }
+    } catch { $status = 'Missing' }
+    [ordered]@{ name = $name; status = $status }
+    return
+  }
   $service = $installed | Where-Object Name -eq $name | Select-Object -First 1
   [ordered]@{ name = $name; status = $(if ($null -eq $service) { 'Missing' } else { $service.Status.ToString() }) }
 })

@@ -90,13 +90,51 @@ bash -euo pipefail -c '
 
 이미지 rebuild와 pull은 `--no-build --pull=never`로 차단한다. migration, DB 생성, volume 생성·삭제는 실행하지 않는다. migration은 별도 백업 확인과 명시적 `INV_MIGRATION_DSN`이 있는 운영자 명령으로만 실행한다.
 
+## PC5 24시간 관측 예약 작업
+
+PC5의 관리자 PowerShell에서 승인된 배포본을 사용한다. `$PythonExe`는 관리자가 설치하고 일반 사용자는 바꿀 수 없는 64비트 Python 3.14 실행 파일의 전체 경로다. `$CandidateSha`는 소유자가 승인한 관측 대상의 소문자 40자리 Git SHA다. 관측 대상의 실제 배포 일치는 시작 전에 별도로 확인한다. 단계별로 성공을 확인한 뒤 다음 단계로 간다.
+
+1. 다음 명령은 `SaintVisionObserver`를 제한된 Local Service 계정으로 등록한다. 로그인 세션이나 콘솔을 유지할 필요가 없다. 이미 있는 작업이나 같은 이름의 서비스는 덮어쓰지 않는다. 등록 자체로는 관측하지 않는다.
+
+```powershell
+& .\deploy\release\pc5-observer.ps1 Register -Python $PythonExe
+```
+
+2. `$env:ProgramData\SaintVisionObserver`에 사전등록과 일치하는 `targets.json`과 `reader.json`을 UTF-8(BOM 없음)으로 새로 작성한다. 형식은 `tools/external_monotonic_observer.targets.example.json`과 관측기의 `run --help`를 따른다. 실제 값은 저장소에 넣지 않는다. CA 파일은 절대 경로로 지정한다. 단일 프로젝트의 노드 조회만 가능한 계정의 비밀값은 Local Service 프로필 아래 별도 비공개 파일로 지급하고 `clientSecretFile`에는 그 절대 경로만 넣는다. 관리자, SYSTEM과 Local Service만 읽을 수 있는지 확인한다. 이 계정은 같은 PC의 다른 Local Service 프로세스와 공유되므로 해당 프로세스도 신뢰할 수 있는 전용 환경에서만 사용한다. 입력과 프로그램은 Local Service에 읽기만 허용하고 `windows` 아래에만 결과를 쓴다.
+
+3. 소유자의 시작 승인을 받은 뒤 다음 명령을 한 번 실행한다. 자기 호스트 한 대의 별도 승인까지 받은 경우에만 `-ApprovedSelfAlias`에 해당 별칭을 준다. 전원과 배터리의 자동 절전·최대 절전 타이머 중 하나라도 켜져 있거나 확인하지 못하면 시작을 거절한다. 설정은 변경하지 않는다. 덮개 닫기, 수동 절전, 조직 정책과 전원 공급은 운영자가 별도로 확인한다.
+
+```powershell
+& .\deploy\release\pc5-observer.ps1 Start -Candidate $CandidateSha -ApproveStart
+```
+
+4. 아래 명령으로 `active`와 후보, 창 번호를 확인한다. 이미 실행 중이면 추가 시작을 거절한다. Start는 해당 창 전용 휘발성 레지스트리 키에 임의 값을 기록한다. 작업은 요청과 키가 일치할 때만 시작한다. 재부팅이나 키 삭제로 값이 없어지거나 달라지면, 아직 표본이 없는 시작 요청도 실행하지 않는다. 예약 작업의 부팅 트리거는 이전 창을 `InterruptedByReboot`로 기록한다. 이어 붙이지 않고, 새 승인으로 다른 창을 시작한다. 작업이 멈췄는데 `Pending` 또는 `Running`이 남으면 원인을 조사하고 Stop으로 정리한다.
+
+```powershell
+& .\deploy\release\pc5-observer.ps1 Status
+```
+
+`windows\<창 번호>` 아래의 `request.json`, 원본 samples, 10분마다 기록하는 `progress.jsonl`, 요약과 `status.json`을 함께 보존한다. 종료 시 기존 관측기가 원본으로 재검증한다. 예상·기록·제때 검증된 구간이 각각 144개이고 기존 판정도 성공해야 `Passed`다. `Failed`, `Incomplete`, `Refused` 및 중단 상태는 통과로 세지 않는다. 시계가 느려 구간이 145개가 되어도 Incomplete로 처리한다. 거절 사유는 status.json의 고정 문구로만 확인한다. 전송과 카드 기록은 자동화하지 않는다. GitHub의 단축 시험과 모의 재부팅은 24시간 증거에서 제외한다.
+
+5. 필요할 때만 다음 명령으로 중단한다. 중단한 창은 재개하지 않는다.
+
+```powershell
+& .\deploy\release\pc5-observer.ps1 Stop
+```
+
+6. 종료 확인 뒤 예약 작업만 제거한다. 원본과 설정은 남는다. 폐기 시에는 별도로 계정 자격을 회수하고 비공개 파일을 보관 정책에 따라 처리한다.
+
+```powershell
+& .\deploy\release\pc5-observer.ps1 Remove
+```
+
 ## PC5 읽기 전용 preflight와 로그인 14판 CRL
 
 ```powershell
 powershell -File deploy/release/pc5-preflight.ps1 -MinFreeMiB 3328
 ```
 
-가용 메모리, IdP·IdP gateway·외부 observer 서비스, TCP 80/443/9443 listener, 로그인 14판의 root/issuing CRL과 CRL bundle HTTP 상태를 JSON으로 보고한다. 서비스 미설치도 예외 없이 `Missing`과 `ready=false`로 보고한다. 서비스·방화벽·파일을 바꾸지 않는다.
+가용 메모리, IdP·IdP gateway 서비스와 실행 중인 외부 관측 예약 작업 및 표본 파일, TCP 80/443/9443 listener, 로그인 14판의 root/issuing CRL과 CRL bundle HTTP 상태를 JSON으로 보고한다. 서비스 미설치도 예외 없이 `Missing`과 `ready=false`로 보고한다. 서비스·방화벽·파일을 바꾸지 않는다.
 
 TCP 80은 `Caddyfile.crl`의 `/crl/sv-https-root-g2.crl`, `/crl/sv-https-issuing-g2.crl`, `/crl/sv-https-crls-g2.pem` 경로다. HTTP 가용성만으로 폐기 검증을 대신하지 않는다. 로그인 14판 소유자는 승인된 `crls.py verify` 절차와 PC2 백업 CDP 대조를 별도로 실행하고, 실제 listener와 인증서 체인 파일을 release manifest와 대조해야 한다.
 
