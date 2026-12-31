@@ -240,10 +240,14 @@ def rows(a):
                {"p": a.project})[0]
 
 
-def approve(a, name):
+def approve(a, name, run=None):
+    """Approve what is shown first, or pick the request of `run` from the list as a person has to when there are two."""
     from playwright.sync_api import expect
     sign_in(a, name)
     a.page.get_by_role("button", name="승인 센터", exact=True).click()
+    if run:
+        (wanted,), = own(a, "SELECT approval_id FROM inv.approval_requests WHERE run_id=%s", (run,))
+        a.page.get_by_test_id(f"approval-item-{wanted}").click()
     button = a.page.get_by_role("button", name="승인 확정")
     expect(button).to_be_enabled()
     with a.page.expect_response(lambda r: r.url.endswith("/decision")) as decision:
