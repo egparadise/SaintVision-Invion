@@ -23,3 +23,10 @@ INDEX-PROGRESS-001 1.0.389, WORKBOARD-CODEX-001 1.0.350, GUIDE-001 1.1.0, ADR-IN
 
 - 기존 근거는 Sprints/S07 분산 복구.md 37행의 AC-07 감지 60초·오래된 권한 쓰기 0·복구 목표 95%, S11_AC11_accessibility_e2e_hosted_target_v0.md 30행의 장애 세 종류, S11_AC11_composite_long_soak_target_v0.md 45~49행의 5대 구성이다. 이 값이 별도 장애 복구 축에 자동 적용되지는 않는다.
 - 추천하는 종류별 20회는 S07 5노드 실 Node adapter 사양.md 89·133~135행의 제안에 근거한다. 총 60회와 종류별 합격선은 미승인이다. 12회는 종류별로 각 장비 한 번씩 확인해 복구율 입증에 쓰지 않는다. 시험하지 않으면 계속 미측정이다. 복구 완료의 독립 정의와 제한 시간은 미등록이며 임의의 시간 합격선을 추가하지 않았다.
+
+## 05:42 KST 최소 변경 인계
+
+- 제품 변경 5a4be908c6348b2484492f90a063f3629f974236을 Codex 1이 독립 검토했다. 검증기가 후보의 inv.scheduler.place로 재계산하며 snapshotId는 제출된 두 입력을 대조한다. DB에서 재생성하지 않는다. Codex 3에게 이 한 건만 전달했다.
+- Windows Python 3.14 동일 6개 모듈 최종 435개(exit 0). tests/core/test_serving_anchors.py와 tests/test_route_coverage.py는 jsonschema 형식 확장 누락(exit 1) 보완 뒤 53개(exit 0). check_docs.py, check_ontology.py, sync_obsidian.py --check, check_contract_bindings.py, check_frontend_integrity.py, check_doc_single_source.py --ratchet 모두 exit 0. 공유 대상의 최신 진행판을 확인할 수 없어 전체 2303건 내보내기는 하지 않았다.
+- GitHub Actions 53034853114는 시험 브랜치 99301f3a에서 최소 변경 5a4be908을 직접 체크아웃했다. Ubuntu Python 3.14에서 435개가 첫 실행에 통과했다. 임시 workflow는 7e5f9a66에서 제거했다.
+- 174ee3c8은 별도의 관측창 분리 초안이다. 두 관련 모듈 76개(exit 0). 합본에서 제외하며 사용자 승인 전에는 활성화하지 않는다. AC11-TARGET-V1-DRAFT 기준은 변경하지 않았다. 운영 인수, 실제 다섯 장비와 이미지, 장비별 서명 원본, 사람 확인, 운영 승인자 명부 설치는 미확인이다.
