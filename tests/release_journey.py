@@ -726,17 +726,28 @@ with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
                 for row in response.json()["items"]:
                     if (row["nodeId"] == node_id and row["status"] == "lost"
                             and row.get("labels", {}).get("availabilityReason") == "offline"):
-                        observed.setdefault("server", time.monotonic() - t)
-            t = time.monotonic()
+                        # The browser driver and PG container use the same Linux host UTC clock.
+                        # Use the heartbeat on this exact offline response, including in-flight polls.
+                        observed.setdefault("server", datetime.now(timezone.utc))
+                        observed.setdefault("heartbeat", row["lastHeartbeatAt"])
+            started = time.monotonic()
+            utc_start = datetime.now(timezone.utc)
             req_page.on("response", note_response)
             proc.send_signal(__import__("signal").SIGSTOP)
             expect(card).to_contain_text("OFFLINE", timeout=60000)
-            badge = time.monotonic() - t
-            expect(card).to_contain_text("서버가 오프라인으로 판정함", timeout=max(1, (60 - badge) * 1000))
-            reason = time.monotonic() - t
+            badge_at = datetime.now(timezone.utc)
+            expect(card).to_contain_text("서버가 오프라인으로 판정함", timeout=max(1, (60 - (time.monotonic() - started)) * 1000))
+            reason_at = datetime.now(timezone.utc)
             req_page.remove_listener("response", note_response)
-            mark(f'Loss: automatic badge={badge:.6f}s, server={observed.get("server")}s, reason={reason:.6f}s')
-            assert max(observed["server"], badge, reason) <= 60
+            assert observed.get("heartbeat"), "missing lastHeartbeatAt on offline response"
+            last = datetime.fromisoformat(observed["heartbeat"].replace("Z", "+00:00"))
+            assert last.utcoffset() is not None
+            assert abs((reason_at - utc_start).total_seconds() - (time.monotonic() - started)) < 0.1
+            badge, server, reason = [(at - last).total_seconds() for at in
+                                     (badge_at, observed["server"], reason_at)]
+            mark(f'Loss: lastHeartbeatAt={last.isoformat()} automatic badge={badge:.6f}s, '
+                 f'server={server:.6f}s, reason={reason:.6f}s')
+            assert all(0 <= elapsed <= 60 for elapsed in (badge, server, reason))
             proc.send_signal(__import__("signal").SIGCONT)
             expect(card).to_contain_text('새 작업을 받을 수 있음',timeout=30000)
             mark('Recovery shown')
@@ -745,9 +756,11 @@ with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
             pc3('recover-data')
             command('curl','-fsS','--retry','30','--retry-all-errors','--retry-delay','1','http://127.0.0.1:9000/minio/health/live')
             launch()
+            gateway_start = time.monotonic()
             command('docker','start','saintvision-web')
             command("curl","-fsSk","--retry","15","--retry-all-errors","--retry-delay","1",
                     "--resolve","portal.sv.lan:443:127.0.0.1",origin+"/healthz")
+            mark(f"Gateway start to successful portal response={time.monotonic()-gateway_start:.6f}s")
             # Access tokens live only in the page. Sign in again after the full restart.
             for actor, page in pages.items():
                 login_actor(actor, page)
