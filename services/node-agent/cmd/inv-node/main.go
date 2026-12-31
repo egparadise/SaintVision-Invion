@@ -266,6 +266,7 @@ func run() error {
 			}
 			if configured != nil {
 				defer configured.Close()
+				configured.SetImportJournal(journal)
 				sampler = configured
 				receipt := configured.Installation()
 				storageInstallation = &receipt

@@ -74,7 +74,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	terminal := r.URL.Path == "/v1/terminals/frame"
 	cancelling := r.URL.Path == "/v1/executions/cancel"
 	quarantine := r.URL.Path == "/v1/builds/quarantine"
-	storageSample := r.URL.Path == "/v1/storage/sample"
+	modelRead := r.URL.Path == "/v1/storage/model-import"
+	storageSample := modelRead || r.URL.Path == "/v1/storage/sample"
 	if r.Method != "POST" || (r.URL.Path != "/v1/executions" && r.URL.Path != "/v1/executions/receipts" && !probe && !cancelling && !quarantine && !snapshot && !chunk && !terminal && !storageSample) || r.URL.RawQuery != "" || r.URL.RawPath != "" {
 		reject(w, 404)
 		return
@@ -141,7 +142,16 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if storageSample {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
-		result, err := h.storage.Sample(ctx, raw)
+		collect := h.storage.Sample
+		if modelRead {
+			configured, ok := h.storage.(*ConfiguredStorage)
+			if !ok {
+				reject(w, 503)
+				return
+			}
+			collect = configured.modelRead
+		}
+		result, err := collect(ctx, raw)
 		if err != nil || ctx.Err() != nil || h.authority.Authorize(r.TLS) != nil {
 			reject(w, 403)
 			return

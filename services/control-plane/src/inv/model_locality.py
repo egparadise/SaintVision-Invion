@@ -17,6 +17,9 @@ from .containment import require_execution
 from .db import BoundDatabase
 from .errors import DomainError
 from .model_commit import ModelManifestStore, capture_locations
+from .model_replica import (
+    capture_replica_channels, verify_replica_channels, recheck_replica_channels,
+)
 from .model_manifest import ConfiguredModelVerifier, canonical, manifest_copy, rejected
 
 
@@ -62,6 +65,7 @@ class LocalModelObservation:
     snapshots: tuple
     verified_nodes: tuple
     rejected_nodes: tuple
+    channels: tuple = ()
 
     @property
     def reference(self):
@@ -108,6 +112,7 @@ class LocalModelObservation:
         current = _capture(conn, db, principal, project, body)
         if current != tuple(s for s in self.snapshots if s.node_id in usable):
             rejected()
+        recheck_replica_channels(conn, [c for c in self.channels if c.node_id in usable])
         return {node: self.total_bytes for node in usable}
 
     def bind(self, conn, principal, project, run_id, result):
@@ -203,17 +208,27 @@ class ModelLocalityStore:
                         pending.append((node, subset, rows))
                     except DomainError:
                         failures.append((node, "current_verified_local_copy_unavailable"))
-        return committed["manifestHash"], body, started, pending, failures
+        ready = []
+        for node, subset, rows in pending:
+            try:
+                channels = capture_replica_channels(conn, self.verifier, self.db, rows)
+                ready.append((node, subset, rows, channels))
+            except DomainError:
+                failures.append((node, "current_channel_unavailable"))
+        return committed["manifestHash"], body, started, ready, failures, committed["sourceRunId"]
 
     def verify_metadata(self, principal, project, metadata, frozen_by_node):
-        digest, body, started, pending, failures = metadata
+        digest, body, started, pending, failures, source_run = metadata
         snapshots, verified = [], []
-        for node, subset, captured in pending:
+        proven = []
+        for node, subset, captured, channels in pending:
             try:
+                verify_replica_channels(self.verifier, principal, project, source_run, captured, channels)
                 if frozen_by_node is None:
                     self.verifier.verify(subset, captured)
                 else:
                     frozen_by_node[node] = (captured, self.verifier.freeze(subset, captured))
+                proven.extend(channels)
                 snapshots.extend(captured)
                 verified.append(node)
             except DomainError:
@@ -231,4 +246,5 @@ class ModelLocalityStore:
             tuple(sorted(snapshots, key=lambda s: s.location_id)),
             tuple(verified),
             tuple(sorted(failures)),
+            tuple(proven),
         )

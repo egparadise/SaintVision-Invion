@@ -23,6 +23,7 @@ type ConfiguredStorage struct {
 	sampler *storage.Sampler
 	tls     *tls.Config
 	receipt node.StoragePolicyPin
+	journal *node.Journal
 }
 
 // One explicitly configured contribution per Node in v1. A changed config
@@ -61,7 +62,7 @@ func NewStorageSamplerFromReader(config node.Config, read func() ([]byte, error)
 	channel, _ := json.Marshal(policy.Channel)
 	digest := func(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 	receipt := node.StoragePolicyPin{ContributionID: policy.Contribution_id, RootVersion: policy.Root_version, ChannelVersion: policy.Channel.Version, RootSHA256: digest([]byte(policy.Root)), ChannelSHA256: digest(channel), PolicySHA256: digest(raw)}
-	s := &ConfiguredStorage{read, sha256.Sum256(raw), sampler, tlsConfig, receipt}
+	s := &ConfiguredStorage{read, sha256.Sum256(raw), sampler, tlsConfig, receipt, nil}
 	pair, err := tlsConfig.GetCertificate(nil)
 	if err == nil {
 		err = sampler.CheckCertificate(pair)

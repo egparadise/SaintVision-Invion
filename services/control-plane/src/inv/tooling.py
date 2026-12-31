@@ -115,6 +115,12 @@ class ToolGateway:
         )
         with self.db.transaction(node.tenant_id) as conn:
             run = lock_run(conn, command["runId"], command["projectId"])
+            if conn.execute(
+                "SELECT 1 FROM inv.idempotency WHERE project_id=%s "
+                "AND operation='model.import.read' AND key=%s",
+                (command["projectId"], command["runId"]),
+            ).fetchone():
+                raise DomainError("AUTH-0011", "Import runs cannot execute commands", 403)
             from .shard_recovery import require_recovery_admission
 
             require_recovery_admission(conn, self.db, run["run_id"])
