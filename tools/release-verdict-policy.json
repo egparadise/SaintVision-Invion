@@ -131,7 +131,7 @@
    "junit": [
     {
      "file": "core-tests\\.xml",
-     "minimumPassed": 12173,
+     "minimumPassed": 12174,
      "artifact": "saintvision-core-evidence"
     },
     {
@@ -206,7 +206,7 @@
    "junit": [
     {
      "file": "backend-tests\\.xml",
-     "minimumPassed": 11696,
+     "minimumPassed": 11703,
      "count": 2
     },
     {
@@ -3671,6 +3671,14 @@
   },
   {
    "test": "tests\\.test_stop_evidence_values::test_only_the_two_measured_stops_are_evidence",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_run_seal_real_pg::test_kernel_files_materialize_once_and_verify_against_storage",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_artifact_content_contract::test_sealed_file_identity_and_permission_are_rechecked_after_provider_read",
    "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
   }
  ],
