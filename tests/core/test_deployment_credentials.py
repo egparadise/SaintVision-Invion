@@ -156,6 +156,14 @@ def test_worker_service_is_private_configured_and_build_dispatch_defaults_off():
     assert build_flags == ["INV_BUILDKIT_PRODUCT_ENABLED=${INV_BUILDKIT_PRODUCT_ENABLED:-0}"]
     assert not any(item.startswith("INV_BUSINESS_DSN=") for item in environment)
     mounts = {item["target"]: item for item in worker["volumes"]}
+    def check_data(mappings, names):
+        for name in names:
+            path = "/var/lib/saintvision/" + name
+            assert mappings.pop(path) == {"type": "bind", "source": path, "target": path,
+                                          "bind": {"create_host_path": False}}
+
+    assert len(mounts) == len(worker["volumes"])
+    check_data(mounts, ["objects"])
     assert set(mounts) == {"/run/saintvision", "/run/saintvision-worker"}
     assert mounts["/run/saintvision"]["source"] == "api_config"
     assert mounts["/run/saintvision-worker"]["source"] == "worker_config"
@@ -166,7 +174,11 @@ def test_worker_service_is_private_configured_and_build_dispatch_defaults_off():
     control = compose["services"]["control-plane"]
     assert "INV_WORKER_CONFIG" not in "\n".join(control["environment"])
     control_mounts = {item["target"]: item for item in control["volumes"]}
+    assert len(control_mounts) == len(control["volumes"])
+    check_data(control_mounts, ["working", "restore", "objects"])
     assert set(control_mounts) == {"/run/saintvision"}
+    assert control_mounts["/run/saintvision"]["read_only"] is True
+    assert control_mounts["/run/saintvision"]["volume"]["nocopy"] is True
     assert control_mounts["/run/saintvision"]["source"] == "api_config"
     assert worker["depends_on"]["postgres"]["condition"] == "service_healthy"
 

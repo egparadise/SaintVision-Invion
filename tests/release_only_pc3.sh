@@ -54,7 +54,7 @@ docker exec saintvision-postgres pg_dump -U postgres -Fc saintvision > "$private
 docker exec -i saintvision-postgres pg_restore -l < "$private/db.dump" >/dev/null
 docker run --rm -v "$INV_MINIO_VOLUME:/data:ro" postgres:16-alpine tar -C /data -cf - . > "$private/store.tar"
 tar -tf "$private/store.tar" >/dev/null
-printf '{"schemaVersion":"role-release-backup:1","status":"completed","sourceSha":"%s","database":"saintvision","postgresVolume":"%s","minioVolume":"%s"}' "$PRODUCT" "$INV_POSTGRES_VOLUME" "$INV_MINIO_VOLUME" > "$INV_RELEASE_BACKUP_RECEIPT"
+printf '{"schemaVersion":"role-release-backup:1","status":"completed","workspaceData":{"working":{"state":"absent-before-first-upgrade"},"objects":{"state":"absent-before-first-upgrade"},"restore":{"state":"absent-before-first-upgrade"}},"sourceSha":"%s","database":"saintvision","postgresVolume":"%s","minioVolume":"%s"}' "$PRODUCT" "$INV_POSTGRES_VOLUME" "$INV_MINIO_VOLUME" > "$INV_RELEASE_BACKUP_RECEIPT"
 cd "$private/product"
 pc3 preflight
 record 'preflight before migration OK'
@@ -117,7 +117,7 @@ reject_recovery() {
   record "refused before either start: $1"
 }
 receipt() {
-  printf '{"schemaVersion":"role-release-backup:1","status":"completed","sourceSha":"%s","database":"saintvision","postgresVolume":"%s","minioVolume":"%s"}' "$PRODUCT" "$INV_POSTGRES_VOLUME" "$1" > "$INV_RELEASE_BACKUP_RECEIPT"
+  printf '{"schemaVersion":"role-release-backup:1","status":"completed","workspaceData":{"working":{"state":"absent-before-first-upgrade"},"objects":{"state":"absent-before-first-upgrade"},"restore":{"state":"absent-before-first-upgrade"}},"sourceSha":"%s","database":"saintvision","postgresVolume":"%s","minioVolume":"%s"}' "$PRODUCT" "$INV_POSTGRES_VOLUME" "$1" > "$INV_RELEASE_BACKUP_RECEIPT"
 }
 receipt missing-store
 INV_MINIO_VOLUME=missing-store reject_recovery missing
@@ -256,3 +256,35 @@ pc3 up
 app_ready
 docker exec saintvision-control-plane sh -ec 'for d in working restore objects; do test "$(cat "/var/lib/saintvision/$d/probe")" = "$d"; done'
 record 'recreated services retained data'
+# Use the four running IDs for an explicit image-reference rollback.
+export INV_RELEASE_ROLLBACK_MANIFEST="$private/pinned.json"
+python - <<'PY'
+import os, subprocess, json
+from pathlib import Path
+p = Path(os.environ["INV_RELEASE_ROLLBACK_MANIFEST"])
+services = {s: dict(imageId=subprocess.check_output(["docker","inspect","-f","{{.Image}}","saintvision-"+s],text=True).strip())
+            for s in ("postgres","minio","control-plane","worker")}
+p.write_text(json.dumps(dict(schemaVersion='role-release-inspection:1',composeProject='pc3fixture',services=services)))
+PY
+for name in working objects restore; do
+  sudo tar -C "$root" -cf - "$name" > "$private/$name.tar"
+  digest=$(sha256sum "$private/$name.tar" | cut -d' ' -f1)
+  jq --arg n "$name" --arg d "$digest" '.workspaceData[$n]={state:"backed-up",archiveSha256:$d}' "$INV_RELEASE_BACKUP_RECEIPT" > "$private/updated"
+  mv "$private/updated" "$INV_RELEASE_BACKUP_RECEIPT"
+done
+for expr in 'del(.workspaceData)' 'del(.workspaceData.working)' '.workspaceData.objects.archiveSha256=""' '.workspaceData.restore.state=""'; do
+  jq "$expr" "$INV_RELEASE_BACKUP_RECEIPT" > "$private/incomplete"
+  if INV_RELEASE_BACKUP_RECEIPT="$private/incomplete" pc3 rollback 2>"$private/reason"; then exit 1; fi
+  grep -q 'workspace backup' "$private/reason"
+done
+sudo chmod 0755 "$root/restore"
+if pc3 rollback 2>"$private/reason"; then exit 1; fi
+grep -q 'Missing or unsafe' "$private/reason"
+sudo chmod 0700 "$root/restore"
+if pc3 rollback 2>"$private/reason"; then exit 1; fi
+grep -F "Required INV_RECREATE_DATA='postgres minio'" "$private/reason"
+INV_RECREATE_DATA='postgres minio' pc3 rollback
+app_ready
+docker exec saintvision-control-plane sh -ec 'for d in working restore objects; do test "$(cat "/var/lib/saintvision/$d/probe")" = "$d"; done'
+[[ "$marker" == "$(fingerprint)" ]]
+record 'rollback preserved three trees and both data volumes; incomplete backup and unsafe restore refused'

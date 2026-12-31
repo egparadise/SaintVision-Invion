@@ -32,6 +32,12 @@ def validate(container, project, service, image, volume):
     check(len(mounts) == 1 and mounts[0]["Type"] == "volume"
           and mounts[0]["Name"] == volume and mounts[0]["RW"] is True, "volume")
     host = container["HostConfig"]
+    extra = [m for m in container["Mounts"] if m["Destination"] != mount]
+    check(not host["Privileged"] and not host.get("Tmpfs"), "isolation")
+    check(not extra or (service == "postgres" and len(extra) == 1
+          and extra[0]["Type"] == "bind" and extra[0]["RW"] is False
+          and extra[0]["Destination"] == "/docker-entrypoint-initdb.d/init-db.sql"
+          and extra[0]["Source"].endswith("/deploy/init-db.sql")), "unexpected mount")
     check(host["PortBindings"] == {
         f"{port}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}] for port in ports
     } and not host["PublishAllPorts"] and host["NetworkMode"] == project + "_saintvision-net", "ports/network")

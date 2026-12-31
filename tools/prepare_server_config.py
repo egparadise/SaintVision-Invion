@@ -198,7 +198,7 @@ def collect(directory):
             for key in renewal["keyFiles"]:
                 worker_reference(key, secret=True)
         if "outputRoot" in worker and (
-            not isinstance(worker["outputRoot"], str) or not worker["outputRoot"]
+            worker["outputRoot"] != "/var/lib/saintvision/objects"
         ):
             raise ValueError("Invalid worker outputRoot")
         if "buildExecution" in worker:
@@ -221,6 +221,21 @@ def collect(directory):
         api_files[name] = read_regular(directory / name)
     for name in sorted(worker_names - {"worker.json"}):
         worker_files[name] = read_regular(directory / name)
+    if workspace is not None:
+        for field, name in (("workingRoot", "working"), ("snapshotObjectRoot", "objects"), ("restoreRoot", "restore")):
+            if workspace.get(field) != "/var/lib/saintvision/" + name:
+                raise ValueError("Unexpected PC3 Workspace path: " + field)
+        if worker_files and worker.get("outputRoot") != "/var/lib/saintvision/objects":
+            raise ValueError("Unexpected PC3 outputRoot")
+        if worker_files and "renewal" in worker:
+            from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
+            def identity(data):
+                return load_pem_private_key(data, password=None).public_key().public_bytes_raw()
+
+            signing = {identity(api_files[Path(t["signingKeyFile"]).name]) for t in targets}
+            if any(identity(worker_files[Path(key).name]) in signing for key in worker["renewal"]["keyFiles"]):
+                raise ValueError("Renewal and start keys must differ")
     return api_files, api_private, worker_files, worker_private
 
 

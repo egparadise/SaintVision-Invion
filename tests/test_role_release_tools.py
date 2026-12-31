@@ -213,6 +213,8 @@ def pc3_environment(tmp_path: Path, docker_dir: Path, log: Path, mode: str = "")
     receipt.write_text(json.dumps({
         "schemaVersion": "role-release-backup:1", "status": "completed", "sourceSha": SOURCE_SHA,
         "database": "saintvision", "postgresVolume": "pg-existing", "minioVolume": "minio-existing",
+        "workspaceData": {n: {"state": "backed-up", "archiveSha256": "e"*64}
+                          for n in ("objects", "working", "restore")},
     }), encoding="utf-8")
     return {
         **os.environ,
