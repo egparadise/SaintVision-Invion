@@ -12,7 +12,7 @@ import json
 
 from psycopg.types.json import Jsonb
 from .approvals import ApprovalStore
-from .business_auth import catalogued_pool, permission
+from .business_auth import LockedMembership, catalogued_pool, permission
 from .containment import require_execution
 from .db import BoundDatabase
 from .errors import DomainError
@@ -39,7 +39,18 @@ def _capture(conn, db, principal, project, body):
         rejected()
     ApprovalStore(db)._grant(conn, project, principal.subject_id, "can_request")
     owner = permission(conn, project, principal.subject_id, "can_request", linked=True)
-    return capture_locations(conn, owner, body)
+    # Storage roots and locations are locked FOR SHARE until commit. Reuse
+    # those rows only after all time-dependent checks above ran again.
+    locked = conn.locations if isinstance(conn, LockedMembership) else {}
+    def identity(replica):
+        return (owner["userId"], canonical(replica), canonical(body["shards"][replica["shardIndex"]]))
+    keys = {r["locationId"]: identity(r) for r in body["replicas"]}
+    if keys and all(k in locked for k in keys.values()):
+        return tuple(locked[keys[k]] for k in sorted(keys))
+    rows = capture_locations(conn, owner, body)
+    for item in rows:
+        locked[keys[item.location_id]] = item
+    return rows
 
 
 @dataclass(frozen=True)

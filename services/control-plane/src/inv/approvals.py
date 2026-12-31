@@ -84,11 +84,8 @@ class ApprovalStore:
         self.runs = RunStore(database)
 
     def _grant(self, conn, project_id, subject_id, permission):
-        from .business_auth import permission as business_permission
-        row = conn.execute(
-            "SELECT * FROM inv.project_grants WHERE project_id=%s AND subject_id=%s FOR SHARE",
-            (project_id, subject_id),
-        ).fetchone()
+        from .business_auth import permission as business_permission, kernel_grant
+        row = kernel_grant(conn, project_id, subject_id)
         if not row or not row["enabled"] or not row[permission]:
             raise DomainError("AUTH-0030", "Project permission is unavailable", 403)
         business_permission(conn, project_id, subject_id, permission)
