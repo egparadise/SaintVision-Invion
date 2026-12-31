@@ -174,6 +174,16 @@ class WorkspaceGit:
                    ORDER BY g.operation_id LIMIT %s""",
                 (principal.tenant_id, project, after, after, limit + 1),
             ).fetchall()
+        for row in rows[:limit]:
+            branch = row["branch"] or ""
+            if (
+                not row["completed_at"]
+                or not re.fullmatch("[0-9a-f]{40}", row["commit"] or "")
+                or not re.fullmatch("[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", row["repository"] or "")
+                or not re.fullmatch("[A-Za-z0-9_/-]{1,200}", branch)
+                or "" in branch.split("/")
+            ):
+                raise DomainError("VERIFY-0023", "Incomplete Git completion evidence")
         return {
             "items": [
                 {
@@ -183,9 +193,7 @@ class WorkspaceGit:
                     "repository": row["repository"],
                     "branch": row["branch"],
                     "commit": row["commit"],
-                    "completedAt": row["completed_at"].astimezone(timezone.utc).isoformat()
-                    if row["completed_at"]
-                    else None,
+                    "completedAt": row["completed_at"].astimezone(timezone.utc).isoformat(),
                 }
                 for row in rows[:limit]
             ],

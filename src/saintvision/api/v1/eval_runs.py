@@ -68,6 +68,7 @@ from ..problem import (
     VAL_REQUEST,
     CanonicalProblem,
     read_bounded_body,
+    require_absent_body,
     strict_json_object,
     translate,
     validate_strict,
@@ -375,7 +376,7 @@ def _utc(value) -> str | None:
     return value.astimezone(dt.timezone.utc).isoformat() if value is not None else None
 
 
-def list_eval_runs(
+async def list_eval_runs(
     project_id: str,
     request: Request,
     principal: Principal = Depends(get_principal),
@@ -389,6 +390,7 @@ def list_eval_runs(
     belongs to none, so its runs are not listed. Case content and model output
     are not returned.
     """
+    require_absent_body(await read_bounded_body(request))
     query = _query(request, frozenset({"limit", "after"}))
     limit = _limit(query.get("limit"), maximum=MAX_PAGE)
     after = _cursor(query.get("after"))

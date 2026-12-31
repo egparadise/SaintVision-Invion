@@ -320,6 +320,14 @@ def test_a_model_release_keeps_its_rows_and_commit_when_its_run_is_edited_again(
     assert (release_state(a), result_state(a)) == before
     _, later = publish(a, checkout_id, changed.json())
     assert later["result"]["commit"] == "d" * 40 and later["operationId"] != a.operation
+    path = f"/v1/projects/{a.e.project}/git"
+    page = a.http.get(path, params={"limit": 1}, headers=a.headers()).json()
+    low, high = sorted([later["operationId"], a.operation])
+    assert page["nextCursor"] == page["items"][0]["operationId"] == low
+    last = a.http.get(path, params={"limit": 1, "after": low}, headers=a.headers()).json()
+    assert last["nextCursor"] is None and [i["operationId"] for i in last["items"]] == [high]
+    assert a.http.get(path, params={"after": high}, headers=a.headers()).json() == {
+        "items": [], "nextCursor": None}
     assert (release_state(a), result_state(a)) == before
 
 
