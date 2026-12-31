@@ -348,6 +348,11 @@ with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
         gateway("verify","--ca",str(certs/"ca.crt"),"--portal-cert",str(certs/"portal.crt"),
                 "--api-cert",str(certs/"cp.crt"))
     verify_gateway()
+    # A valid CA alone does not identify the expected leaf certificate.
+    bad_pin = subprocess.run([sys.executable,"tools/role_gateway_apply.py","verify","--live",str(live),
+                              "--ca",str(certs/"ca.crt"),"--portal-cert",str(certs/"cp.crt"),
+                              "--api-cert",str(certs/"cp.crt")], capture_output=True, text=True)
+    assert bad_pin.returncode == 1 and "certificate mismatch" in json.loads(bad_pin.stdout)["reason"]
     gateway("inspect")
     candidate = root/"candidate"
     shutil.copytree(live, candidate, ignore=shutil.ignore_patterns("cp-gateway.conf","idp.conf"))

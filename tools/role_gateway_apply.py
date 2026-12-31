@@ -148,6 +148,10 @@ def _listener(pid: str, port: int, prefix: tuple[str, ...]) -> None:
     _require(pid.isdecimal() and int(pid) > 0, "missing master PID")
     proc = "/proc/" + pid
     _require(_read(*prefix, "cat", proc + "/comm") == "nginx", "not nginx")
+    _require(Path(_read(*prefix, "readlink", proc + "/exe")).name == "nginx", "unknown executable")
+    command = _read(*prefix, "cat", proc + "/cmdline").replace("\0", " ")
+    _require("nginx: master process" in command and not re.search(r"\s-[cp]", command),
+             "cannot confirm default nginx configuration")
     fds = _read(*prefix, "sh", "-c", f"for f in {proc}/fd/*; do readlink \"$f\" || :; done")
     sockets = set(re.findall(r"socket:\[(\d+)\]", fds))
     for line in _read(*prefix, "cat", proc + "/net/tcp").splitlines()[1:]:
@@ -202,6 +206,7 @@ def inspect_manager(live: Path) -> dict[str, Any]:
         restart = "enabled"
         _listener(_read("systemctl", "show", "--property=MainPID", "--value", name), 443, ())
         _persistent(config)
+        _persistent(Path(_read("systemctl", "show", "--property=FragmentPath", "--value", name)))
         _require(Path("/etc/nginx/conf.d").resolve(strict=True) == live and
                  assets.resolve(strict=True) == live / ASSETS, "systemd live paths differ")
     _require(re.search(r"(?m)^\s*include\s+/etc/nginx/conf\.d/\*\.conf\s*;", config.read_text()),
@@ -223,7 +228,7 @@ def verify(live: Path, ca: Path, portal_cert: Path, api_cert: Path) -> dict[str,
                 tls.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
                 with http.client.HTTPResponse(tls) as response:
                     response.begin()
-                    _require(response.status == 200, "unexpected HTTP status " + host)
+                    _require(response.status == 200, f"unexpected HTTP status {response.status} on {host}{path}")
                     body = response.read(4194305)
                     _require(0 < len(body) <= 4194304, "unexpected response size")
                     return body
