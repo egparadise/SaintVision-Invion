@@ -17,6 +17,10 @@ def setup(tmp,tenant,node,epoch,profile,image,addr,port,dsn):
         run("sudo","install","-m600",tmp/f,"/etc/saintvision/"+f)
     for suffix in ("service","timer"):
         run("sudo","install","-m644","deploy/release/sv-alarm-check."+suffix,"/etc/systemd/system/")
+    run("sudo","install","-d","-m755","/var/lib/sv-order-tools")
+    run("sudo","cp","-r","tools","tests","/var/lib/sv-order-tools/")
+    run("sudo","chmod","-R","go-w","/var/lib/sv-order-tools")
+    root="/var/lib/sv-order-tools"
     subprocess.run(["sudo","env","SV_HOSTED_ORDER=1","PYTHONPATH="+root+"/current/tools",sys.executable,root+"/current/tests/order_node.py",tmp,tenant,node,epoch,profile,image,addr,str(port)],check=True)
 def probe(certs,dsn,node,api):
     subprocess.run(["bash","tests/order_timers.sh"],check=True)

@@ -10,7 +10,8 @@ from node_host_container import create
 import psycopg
 def call(*cmd):
     return subprocess.check_output(cmd,text=True).strip()
-base=Path("/opt/saintvision/order")
+os.umask(0o022)
+base=Path("/var/lib/sv-order")
 source=Path(sys.argv[1])
 tenant,node,epoch,profile,image,addr,port=sys.argv[2:]
 home=base/"operator"
