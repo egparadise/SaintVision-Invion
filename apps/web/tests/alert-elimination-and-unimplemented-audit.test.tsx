@@ -194,7 +194,7 @@ describe('브라우저 alert() 18개소 전소 및 3분류(오류·성공·미�
 
     vi.spyOn(clientModule, 'apiClient').mockImplementation(async (path: string) => {
       if (path.includes('/result')) {
-        throw { problem: { detail: '결과 아티팩트가 서버에 생성되지 않았습니다', status: 404 } };
+        return { runId: 'run_failed_01', projectId: 'prj_live', state: 'failed', output: null, stopReceipt: null };
       }
       if (path.includes('/artifacts')) {
         throw { problem: { detail: '레거시 경로 산출물 부재', status: 404 } };

@@ -32,7 +32,7 @@ import { RunTerminal } from '../terminal/RunTerminal';
 import { StartBlockReasons } from './StartBlockReasons';
 import { TimeLimitNotice } from '../runs/TimeLimitNotice';
 import { START_ALREADY_ACCEPTED, startAccepted, startRefusal, type StartRefusal } from './startRefusal';
-import { receiptOfResult, stopReceiptText } from '../runs/stopReceipt';
+import { readStopReceipt, stopReceiptText } from '../runs/stopReceipt';
 import { endedByTimeLimit, LongRunTimeoutLimits, parseLongRunTimeout } from '../runs/longRunObservation';
 import {
   createWorkspaceStartOperation,
@@ -137,6 +137,8 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
 
   // Step 4: Active Run, Live Logs, Cancellation, Receipts & Artifacts
   const [activeRunId, setActiveRunId] = useState<string | null>(initialRunId || (runs[0]?.id ?? null));
+  const shownRunId = useRef(activeRunId);
+  useEffect(() => { shownRunId.current = activeRunId; }, [activeRunId]);
   const [liveRun, setLiveRun] = useState<RunItem | null>(() => {
     const targetId = initialRunId || runs[0]?.id;
     return targetId ? runs.find((r) => r.id === targetId) || null : null;
@@ -936,15 +938,14 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
         receipt = liveRun.stopReceipt as NodeStopReceiptView;
       }
       if (!receipt && activeRunId) {
-        const prjId = selectedProjectId;
-        try {
-          const resultRes = await apiClient<RunResultView>(`/v1/projects/${prjId}/runs/${activeRunId}/result`);
-          if (resultRes?.stopReceipt) {
-            receipt = receiptOfResult(resultRes);
-          }
-        } catch {
-          // Result not yet available or receipt not present in ResultView
+        const read = await readStopReceipt(selectedProjectId, activeRunId);
+        if (shownRunId.current !== activeRunId) return; // Another Run is shown by now.
+        if (read.error !== undefined) {
+          setSelectedReceipt(null);
+          setStudioActionNotice({ type: 'error', message: `물리 정지 영수증(NodeStopReceipt) 조회 실패: ${read.error}` });
+          return;
         }
+        receipt = read.receipt;
       }
       if (receipt) {
         setSelectedReceipt(receipt);

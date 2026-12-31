@@ -302,7 +302,7 @@ export const EVIDENCE_INTEGRITY_CONFIG = {
     colorVar: 'var(--color-brand-danger)',
     bgVar: 'var(--color-bg-subtle)',
     borderVar: 'var(--color-brand-danger)',
-    description: '프로세스 비정상 종료로 인해 검증 대상 산출물 미생성',
+    description: '실행이 성공하지 못해 결과가 없습니다',
   },
   UNVERIFIED: {
     label: '출력 무결성 미검증 (UNVERIFIED)',

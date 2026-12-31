@@ -112,7 +112,7 @@ def main():
                         expect(page.get_by_test_id(f'node-status-badge-{node}')).to_contain_text('UNKNOWN')
                         expect(page.get_by_test_id(f'node-cpu-{node}')).to_contain_text('제공 500m')
                         expect(page.get_by_test_id(f'node-memory-{node}')).to_contain_text('제공 64 MiB')
-                    gateway = page.get_by_title('Control Plane Gateway 실시간 RTT 지연시간')
+                    gateway = page.get_by_title('제어 서버 응답 시간. DB와 실행 작업자는 확인하지 않음')
                     expect(gateway).to_contain_text('ms')
                     assert '0 GiB' not in page.locator('#root').inner_text()
                     page.evaluate("""() => {

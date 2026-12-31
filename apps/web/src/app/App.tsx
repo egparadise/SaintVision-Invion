@@ -53,7 +53,7 @@ import { setSessionOwner } from '@/shared/api/sessionOwner';
 import { assertDashboardIdentities, joinDashboardResources } from '@/shared/api/dashboardResources';
 import type { DashboardNodeResourceObservation } from '@/contracts/dashboard-resources';
 import { deriveEffectiveClusterTrust, fetchProjectNodeCertificates, isCurrentNodeCertificateObservation, nextNodeCertificateTransition } from '@/shared/api/nodeCertificateObservation';
-import { decideApproval, cancelKernelRun } from '@/shared/api/kernelMutations';
+import { decideApproval, cancelKernelRun, cancelProblem } from '@/shared/api/kernelMutations';
 import { getNodeResourceUsage } from '@/features/desktop/fabricControlApi';
 import type { ObservedNodeResourceUsage } from '@/contracts/kernel-observation';
 
@@ -854,7 +854,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
         return;
       }
       console.warn('Backend run cancellation API error:', err);
-      setActionError('취소를 확인하지 못했습니다. 실행 상태를 새로고침한 뒤 확인하세요.');
+      setActionError(cancelProblem(err));
       throw err;
     }
   };

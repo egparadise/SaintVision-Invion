@@ -298,7 +298,10 @@ export const RunList: React.FC<RunListProps> = ({
               </tr>
             ) : (
               filteredRuns.map((run) => {
-              const cfg = RUN_STATE_CONFIG[run.state] || RUN_STATE_CONFIG.draft;
+              const cfg = Object.hasOwn(RUN_STATE_CONFIG, run.state) ? RUN_STATE_CONFIG[run.state] : {
+                label: `알 수 없는 상태 (${String(run.state)})`, color: 'var(--color-status-unknown)',
+                bg: 'var(--color-bg-subtle)', border: 'var(--color-status-unknown)',
+              };
               return (
                 <tr
                   key={run.id}
