@@ -1,0 +1,345 @@
+"""PC3 logical backup and isolated PG16 restore verification (Linux, frozen writes).
+
+Use a private parent outside Git. Source uses libpq PGSERVICE, never a command-line
+DSN. Retain the printed manifest digest independently before transferring the
+directory. Restore uses a fresh Docker container with no network or host ports.
+No restored services are started. The verification container is removed on exit.
+This is not a WAL backup or point-in-time recovery measurement.
+"""
+from contextlib import contextmanager
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from uuid import uuid4
+
+import psycopg
+from psycopg import sql
+
+import node_restore_rebind as rebind
+from install_transition_guards import READER, WITHDRAWAL_OWNER
+from restore_roles import UnknownRoles, inspect_schema, policy, prepare
+
+
+REVISIONS = ("0074_device_withdrawal", "0089_project_authority")
+MARGIN = 512 * 1024**2
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def digest(stream):
+    stream.seek(0)
+    value = hashlib.file_digest(stream, "sha256").hexdigest()
+    stream.seek(0)
+    return value
+
+
+def check_space(path, size):
+    require(shutil.disk_usage(path).free >= size + MARGIN, "space")
+
+
+def private(path):
+    path = Path(os.path.abspath(path))
+    st = path.lstat()
+    require(path == path.resolve() and path != ROOT and ROOT not in path.parents
+            and stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid()
+            and not st.st_mode & 0o077, "private directory")
+    return path
+
+
+@contextmanager
+def opened(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        st = os.fstat(fd)
+        require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.geteuid()
+                and not st.st_mode & 0o077, "private file")
+        yield stream
+
+
+def clean_env():
+    return {k: v for k, v in os.environ.items() if not k.startswith("PG")}
+
+
+def run(*cmd, env=None, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE):
+    return subprocess.run(cmd, env=clean_env() if env is None else env, stdin=stdin,
+                          stdout=stdout, stderr=subprocess.DEVNULL, check=True)
+
+
+class SchemaReader:
+    def run(self, program, args, *, stdin):
+        stdin.seek(0)
+        return run(program, *args, stdin=stdin)
+
+
+def security(archive):
+    roles, statements = inspect_schema(SchemaReader(), archive)
+    raw = json.dumps(sorted(statements.items()), separators=(",", ":")).encode()
+    return sorted(roles - {"postgres", "pg_database_owner"}), hashlib.sha256(raw).hexdigest()
+
+
+def role_plan(revision, oid, operator, names):
+    require(revision in REVISIONS and 0 < oid < 2**32, "revision")
+    names = set(names)
+    extra = set()
+    if operator:
+        require(revision == REVISIONS[1] and re.fullmatch("[a-z][a-z0-9_]{0,62}", operator)
+                and not operator.startswith(("pg_", "inv_")) and operator != "postgres", "operator")
+        extra = {READER, WITHDRAWAL_OWNER, *rebind.role_names(oid)}
+        require(operator not in extra, "operator")
+        extra.add(operator)
+    roles = policy([revision], names - extra)
+    require(set(roles) <= names, "missing roles")
+    if operator:
+        require(extra - {f"sv_cutover_login_{oid}"} <= names, "transition roles")
+        roles.update({operator: False, READER: False, WITHDRAWAL_OWNER: False})
+    return roles
+
+
+def inventory(conn):
+    tables, sequences = [], []
+    for schema, name, kind in conn.execute("""
+        SELECT n.nspname,c.relname,c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname !~ '^pg_' AND n.nspname<>'information_schema'
+        AND c.relkind IN ('r','p','S','m','f') ORDER BY n.nspname COLLATE "C",c.relname COLLATE "C"
+    """):
+        require(kind != "f", "foreign table")
+        target = sql.Identifier(schema, name)
+        if kind == "S":
+            row = conn.execute(sql.SQL("SELECT last_value,is_called FROM {}").format(target)).fetchone()
+            sequences.append([schema, name, *row])
+        else:
+            count = conn.execute(sql.SQL("SELECT count(*) FROM ONLY {}").format(target)).fetchone()[0]
+            tables.append([schema, name, count])
+    return {"tables": tables, "sequences": sequences}
+
+
+def db_acl(conn):
+    return [list(r) for r in conn.execute("""
+        SELECT pg_get_userbyid(a.grantor), CASE WHEN a.grantee=0 THEN 'PUBLIC'
+            ELSE pg_get_userbyid(a.grantee) END, a.privilege_type, a.is_grantable
+        FROM pg_database d, aclexplode(coalesce(d.datacl,acldefault('d',d.datdba))) a
+        WHERE d.datname=current_database() ORDER BY 1,2,3,4""")]
+
+
+def acl_plan(acl, roles, operator):
+    allowed = set(roles) | {"PUBLIC", "postgres"}
+    if operator:
+        allowed.add(operator)
+    for grantor, grantee, privilege, option in acl:
+        if grantee not in allowed:
+            raise UnknownRoles([grantee])
+        require(grantor == "postgres" and privilege in ("CREATE", "CONNECT", "TEMPORARY")
+                and type(option) is bool, "database acl")
+
+
+def add_db_operator(roles, operator, acl):
+    if operator:
+        require(re.fullmatch("[a-z][a-z0-9_]{0,62}", operator)
+                and not operator.startswith(("pg_", "inv_")) and operator != "postgres", "operator")
+        if any(r[1] == operator for r in acl):
+            roles[operator] = False
+
+
+def backup(args):
+    parent = private(args.directory.parent)
+    target = parent / args.directory.name
+    require(not target.exists() and not target.is_symlink(), "new directory")
+    env = dict(os.environ, PGOPTIONS="-c default_transaction_read_only=on")
+    require(env.get("PGSERVICE"), "PGSERVICE")
+    with tempfile.TemporaryDirectory(dir=parent) as tmp, psycopg.connect("") as conn:
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        conn.execute("SET LOCAL search_path=pg_catalog")
+        conn.execute("SET LOCAL lock_timeout='5s'")
+        oid, size, transition, owner = conn.execute("""
+            SELECT oid,pg_database_size(oid),to_regnamespace('sv_transition') IS NOT NULL,
+                   pg_get_userbyid(datdba) FROM pg_database WHERE datname=current_database()
+                   AND current_user=session_user AND (SELECT rolsuper FROM pg_roles WHERE rolname=current_user)
+                   AND NOT pg_is_in_recovery()""").fetchone()
+        require(conn.info.server_version // 10000 == 16 and owner == "postgres", "source")
+        require(conn.execute("SELECT version_num FROM public.alembic_version").fetchall()
+                == [(args.revision,)] and (not transition or args.ledger_owner), "source profile")
+        if transition:
+            require(conn.execute("SELECT ledger_operator FROM sv_transition.installation_authority WHERE singleton")
+                    .fetchall() == [(args.ledger_owner,)], "operator")
+        check_space(parent, size * 2)
+        snapshot = conn.execute("SELECT pg_export_snapshot()").fetchone()[0]
+        source_roles = sorted(row[0] for row in conn.execute("""
+            SELECT DISTINCT r.rolname FROM pg_shdepend d JOIN pg_roles r ON r.oid=d.refobjid
+            WHERE d.refclassid='pg_authid'::regclass AND d.dbid=%s
+            AND r.rolname NOT IN ('postgres','pg_database_owner')""", (oid,)))
+        roles = role_plan(args.revision, oid, args.ledger_owner if transition else None, source_roles)
+        acl = db_acl(conn)
+        add_db_operator(roles, args.ledger_owner, acl)
+        acl_plan(acl, roles, args.ledger_owner)
+        data = inventory(conn)
+        with (Path(tmp) / "snapshot.dump").open("x+b") as archive:
+            run("pg_dump", "-w", "-Fc", "--snapshot", snapshot, env=env, stdout=archive)
+            os.fsync(archive.fileno())
+            names, fingerprint = security(archive)
+            require(names == source_roles, "archive roles")
+            require(inventory(conn)["sequences"] == data["sequences"], "sequence moved")
+            manifest = dict(format="pc3-pg16-v1", revision=args.revision, sourceOid=oid,
+                            transition=transition, ledgerOwner=args.ledger_owner, databaseBytes=size, databaseACL=acl,
+                            owner=owner, roles=names, security=fingerprint, inventory=data,
+                            archiveSha256=digest(archive), archiveBytes=os.fstat(archive.fileno()).st_size)
+        with (Path(tmp) / "manifest.json").open("x+b") as stream:
+            stream.write(json.dumps(manifest, sort_keys=True).encode())
+            stream.flush()
+            os.fsync(stream.fileno())
+            pin = digest(stream)
+        conn.rollback()
+        os.rename(tmp, target)
+    return {"manifestSha256": pin, "archiveSha256": manifest["archiveSha256"],
+            "archiveBytes": manifest["archiveBytes"], "roles": len(names), "revision": args.revision}
+
+
+@contextmanager
+def isolated(image, size):
+    require(re.fullmatch(r"sha256:[0-9a-f]{64}", image), "local image ID")
+    name = "pc3-restore-" + uuid4().hex
+    with tempfile.TemporaryDirectory(dir="/tmp") as root:
+        socket = Path(root) / "socket"
+        socket.mkdir()
+        socket.chmod(0o777)  # parent 0700; container postgres owns a different uid
+        args = ["docker", "run", "--pull=never", "--network=none", "--name", name,
+                "--mount", f"type=bind,src={socket},dst=/socket", "-d",
+                "-e", "POSTGRES_HOST_AUTH_METHOD=trust", image,
+                "-c", "listen_addresses=", "-c", "unix_socket_directories=/socket"]
+        cid = run(*args).stdout.decode().strip()
+        try:
+            require(run("docker", "inspect", "-f", "{{.HostConfig.NetworkMode}}", cid)
+                    .stdout.strip() == b"none", "network")
+            env = dict(clean_env(), PGHOST=str(socket), PGDATABASE="postgres",
+                       PGUSER="postgres", PGPORT="5432", PGCONNECT_TIMEOUT="3")
+            for _ in range(150):
+                if (socket / ".s.PGSQL.5432").exists():
+                    try:
+                        with psycopg.connect(host=str(socket), user="postgres", dbname="postgres",
+                                             port=5432, connect_timeout=3, autocommit=True) as c:
+                            require(c.info.server_version // 10000 == 16
+                                    and c.execute("SHOW listen_addresses").fetchone() == ("",), "target")
+                            break
+                    except psycopg.OperationalError:
+                        pass
+                time.sleep(.2)
+            else:
+                raise ValueError("target startup")
+            space = run("docker", "exec", cid, "df", "-Pk", "/var/lib/postgresql/data")
+            require(int(space.stdout.splitlines()[-1].split()[3]) * 1024 >= size * 2 + MARGIN, "target space")
+            yield env
+        finally:
+            run("docker", "rm", "-fv", cid)
+
+
+def connect(env):
+    return psycopg.connect(host=env["PGHOST"], user="postgres", port=5432,
+                            dbname=env["PGDATABASE"], autocommit=True, connect_timeout=5)
+
+
+def restore_acl(conn, acl):
+    conn.execute("REVOKE ALL ON DATABASE pc3_verify FROM PUBLIC, postgres")
+    for _, name, privilege, option in acl:
+        role = sql.SQL("PUBLIC") if name == "PUBLIC" else sql.Identifier(name)
+        conn.execute(sql.SQL("GRANT {} ON DATABASE pc3_verify TO {} {}").format(
+            sql.SQL(privilege), role, sql.SQL("WITH GRANT OPTION" if option else "")))
+    require(sorted(db_acl(conn)) == sorted(acl), "acl mismatch")
+
+
+def restore(args):
+    path = private(args.directory)
+    with opened(path / "manifest.json") as stream:
+        require(digest(stream) == args.manifest_sha256, "manifest pin")
+        m = json.load(stream)
+    require(m["format"] == "pc3-pg16-v1" and m["owner"] == "postgres"
+            and args.ledger_owner == m["ledgerOwner"], "manifest")
+    oid = m["sourceOid"]
+    operator = args.ledger_owner if m["transition"] else None
+    roles = role_plan(m["revision"], oid, operator, m["roles"])
+    add_db_operator(roles, args.ledger_owner, m["databaseACL"])
+    acl_plan(m["databaseACL"], roles, args.ledger_owner)
+    check_space(path.parent, m["archiveBytes"])
+    with opened(path / "snapshot.dump") as original, tempfile.TemporaryFile(dir=path.parent) as archive:
+        require(os.fstat(original.fileno()).st_size == m["archiveBytes"], "archive size")
+        shutil.copyfileobj(original, archive)
+        require(digest(archive) == m["archiveSha256"], "archive pin")
+        require(security(archive) == (m["roles"], m["security"]), "security inventory")
+        with isolated(args.image, m["databaseBytes"]) as env:
+            with connect(env) as c:
+                with c.transaction():
+                    prepare(c, roles)
+                c.execute("CREATE DATABASE pc3_verify TEMPLATE template0 CONNECTION LIMIT 0")
+            env["PGDATABASE"] = "pc3_verify"
+            if operator:
+                with connect(env) as c:
+                    rebind.prepare_archive_roles(c, oid)
+            archive.seek(0)
+            run("pg_restore", "-w", "--single-transaction", "--exit-on-error", "-d", "pc3_verify",
+                env=env, stdin=archive)
+            with connect(env) as c:
+                require(c.execute("SELECT version_num FROM public.alembic_version").fetchall()
+                        == [(m["revision"],)], "revision mismatch")
+                with c.transaction():
+                    restore_acl(c, m["databaseACL"])
+                require(inventory(c) == m["inventory"], "data mismatch")
+            with tempfile.TemporaryFile(dir=path.parent) as schema:
+                run("pg_dump", "-w", "-Fc", "--schema-only", env=env, stdout=schema)
+                require(security(schema) == (m["roles"], m["security"]), "restored security mismatch")
+            if operator:
+                with connect(env) as c:
+                    rebind.rebind(c, operator)
+                    require(inventory(c) == m["inventory"], "rebound data mismatch")
+                run(sys.executable, str(ROOT / "tools/check_transition_definer_profile.py"),
+                    "--expect", "transition", "--operator-role", operator,
+                    env=dict(env, INV_AUDIT_DSN=psycopg.conninfo.make_conninfo(
+                        host=env["PGHOST"], dbname="pc3_verify", user="postgres", port=5432)))
+    return dict(revision=m["revision"], roles=len(m["roles"]), rebind=bool(operator),
+                tables=len(m["inventory"]["tables"]), sequences=len(m["inventory"]["sequences"]),
+                manifestSha256=args.manifest_sha256, archiveSha256=m["archiveSha256"],
+                ownerAclMatched=True, rowsMatched=True, sequencesMatched=True,
+                network="none", removed=True, pitr=False)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    commands = parser.add_subparsers(required=True)
+    for name, fn in (("backup", backup), ("restore", restore)):
+        p = commands.add_parser(name, allow_abbrev=False)
+        p.add_argument("--directory", required=True, type=Path)
+        p.add_argument("--ledger-owner")
+        p.set_defaults(fn=fn)
+        if name == "backup":
+            p.add_argument("--revision", choices=REVISIONS, required=True)
+        else:
+            p.add_argument("--image", required=True)
+            p.add_argument("--manifest-sha256", required=True)
+    args = parser.parse_args()
+    os.umask(0o077)
+    try:
+        for cmd in ("pg_dump", "pg_restore"):
+            require(b" 16." in run(cmd, "--version").stdout, "PG16 tools")
+        print(json.dumps(args.fn(args)))
+        return 0
+    except UnknownRoles as error:
+        print("Unlisted roles: " + json.dumps(error.names), file=sys.stderr)
+    except Exception as error:
+        import traceback
+        line = traceback.extract_tb(error.__traceback__)[-1]
+        print(f"Stopped: {type(error).__name__} {Path(line.filename).name}:{line.lineno}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
