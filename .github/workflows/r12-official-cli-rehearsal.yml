@@ -1,0 +1,263 @@
+name: SEQUENCE-r12 Official-CLI-Only Provisioning & 0089 Upgrade Rehearsal (Disposable)
+
+# Temporary CI-only workflow on agent/codex/r12-da7b-rehearsal.
+# Candidate da7bfee2. CI-only disposable fixtures.
+# Do NOT merge this branch into product branches.
+
+on:
+  push:
+    branches:
+      - agent/codex/r12-da7b-rehearsal
+  workflow_dispatch:
+
+concurrency:
+  group: r12-official-cli-rehearsal-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  pc3-upgrade-0074-to-0089-and-rollback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install backend dependencies
+        run: python -m pip install -q -r requirements-backend.txt
+      - name: Run 0074 -> 0089 upgrade, 01b-1/01b-2, cleanup, clean-cluster role restore, rollback & re-upgrade
+        run: sudo --preserve-env=PATH REHEARSAL_SOURCE_SHA=da7bfee2a1617d338454b5c7958c692e3b71eda3 "$(command -v python)" -u tools/r12_pc3_upgrade_rehearsal.py
+      - name: Print PC3 rehearsal report
+        if: always()
+        run: |
+          if [ -f .work/r12-pc3-rehearsal-report.json ]; then
+            cat .work/r12-pc3-rehearsal-report.json
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r12-pc3-upgrade-0089-report
+          path: .work/r12-pc3-rehearsal-report.json
+          include-hidden-files: true
+          retention-days: 14
+
+  independent-restore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: [0074_device_withdrawal, 0089_project_authority]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - run: python -m pip install -q -r requirements-test.txt
+      - run: docker pull -q postgres:16
+      - run: python tests/pg_independent_restore_roles.py ${{ matrix.revision }}
+        env:
+          PYTHONPATH: src:services/control-plane/src:tools
+
+      - run: python -m pytest -q tests/test_independent_restore.py
+        env:
+          PYTHONPATH: src:services/control-plane/src:tools
+
+  journey-and-nolabel:
+    name: Full UI Journey + Unlabeled Refusal (da7bfee2)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      INV_BROWSER_TEST: '1'
+      BASE_FINAL_RELEASE_SHA: da7bfee2a1617d338454b5c7958c692e3b71eda3
+      INV_JOURNEY_REQUIRE_NO_SKIPS: '1'
+      PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration
+      MINIO_IMAGE: docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
+      MINIO_ROOT_USER: journey-ci
+      MINIO_ROOT_PASSWORD: journey-ci-only
+      INV_OBJECT_STORE_ENDPOINT: http://127.0.0.1:9000
+      INV_OBJECT_STORE_BUCKET: saintvision-objects
+      INV_OBJECT_STORE_PREFIX: saintvision/product
+      INV_PART_WRITER_PROOF: /run/user-files-proof/authority.json
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - run: git diff --exit-code "$BASE_FINAL_RELEASE_SHA" HEAD -- services apps deploy migrations src tools/package_node_candidate.py tools/package_workload_candidate.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.6'
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Install Python test dependencies and Chromium
+        run: |
+          python -m pip install -q -r requirements-test.txt playwright==1.62.0
+          python -m playwright install --with-deps chromium
+      - name: Build real production web bundle (apps/web/dist) and run frontend unit tests
+        working-directory: apps/web
+        run: |
+          npm ci --ignore-scripts
+          npx vitest run tests/list-refresh-keeps-selection.test.tsx tests/business-resume.test.tsx tests/resume-changes.test.tsx tests/next-screen-fixes.test.tsx tests/final-screen-fixes.test.tsx tests/terminal-session-dom.test.tsx tests/long-run-observation.test.ts
+          npm run build
+          test -f dist/index.html
+      - name: Build inv-node, packaged product workload image (docs/workload-image.md), and unlabeled counterpart
+        run: |
+          set -euo pipefail
+          export CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local
+          image="$GITHUB_WORKSPACE/.work/node-image"
+          mkdir -p "$image" "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/.work/next-core-resume-journey"
+
+          for run in 1 2; do
+            (cd services/node-agent && GOCACHE="$RUNNER_TEMP/gocache-$run" go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$RUNNER_TEMP/node-$run" ./cmd/inv-node)
+            python3 tools/package_node_candidate.py "$RUNNER_TEMP/node-$run" "$BASE_FINAL_RELEASE_SHA" "$RUNNER_TEMP/node-package-$run"
+          done
+          cmp "$RUNNER_TEMP/node-package-1/node-image.tar" "$RUNNER_TEMP/node-package-2/node-image.tar"
+          cd "$RUNNER_TEMP/node-package-1"
+          docker load -i node-image.tar
+          tag="$(jq -r .tag evidence.json)"
+          observed="$(docker image inspect --format '{{.Id}}' "$tag")"
+          test "$observed" = "$(jq -r .imageId evidence.json)" || test "$observed" = "$(jq -r .manifest evidence.json)"
+          jq --arg observed "$observed" '. + {dockerImageId: $observed}' evidence.json > installed.json
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$tag")" = "$BASE_FINAL_RELEASE_SHA"
+          cid="$(docker create "$tag" -h)"
+          docker cp "$cid:/inv-node" "$RUNNER_TEMP/from-image"
+          docker rm "$cid"
+          test "$(sha256sum "$RUNNER_TEMP/from-image" | cut -d' ' -f1)" = "$(jq -r .executable evidence.json)"
+          docker run --rm --network none "$tag" -h
+          mv "$RUNNER_TEMP/from-image" "$GITHUB_WORKSPACE/dist/inv-node"
+          chmod 755 "$GITHUB_WORKSPACE/dist/inv-node"
+          cp installed.json "$GITHUB_WORKSPACE/.work/next-core-resume-journey/node-image-evidence.json"
+          cd "$GITHUB_WORKSPACE"
+          (cd services/node-agent && go build -mod=readonly -trimpath -o "$GITHUB_WORKSPACE/dist/inv-discover" ./cmd/inv-discover)
+          (cd services/node-agent && go build -mod=readonly -trimpath -o "$image/probe" ./tests/probe)
+          (cd services/node-agent && go build -mod=readonly -trimpath -o "$image/inv-supervisor" ./cmd/inv-supervisor)
+          cp services/node-agent/tests/probe/Dockerfile "$image/Dockerfile"
+          python3 tools/prepare_git_probe.py "$image"
+          docker build --network=none --pull=false -t "inv-node-test:$GITHUB_SHA" "$image"
+
+          for run in 1 2; do
+            context="$RUNNER_TEMP/context-$run"
+            cp -r deploy/workload "$context"
+            (cd services/node-agent && GOCACHE="$RUNNER_TEMP/gocache-wl-$run" go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$context/inv-supervisor" ./cmd/inv-supervisor)
+            docker build --no-cache --network=none -t "workload-build:$run" "$context"
+            python3 tools/package_workload_candidate.py "workload-build:$run" "$context/inv-supervisor" "$BASE_FINAL_RELEASE_SHA" "$RUNNER_TEMP/package-$run"
+          done
+          cmp "$RUNNER_TEMP/package-1/workload-image.tar" "$RUNNER_TEMP/package-2/workload-image.tar"
+          cmp "$RUNNER_TEMP/package-1/evidence.json" "$RUNNER_TEMP/package-2/evidence.json"
+          wctx="$RUNNER_TEMP/context-1"
+          docker load -i "$RUNNER_TEMP/package-1/workload-image.tar"
+          wtag="$(jq -r .tag "$RUNNER_TEMP/package-1/evidence.json")"
+          wobs="$(docker image inspect --format '{{.Id}}' "$wtag")"
+          test "$wobs" = "$(jq -r .imageId "$RUNNER_TEMP/package-1/evidence.json")" || test "$wobs" = "$(jq -r .manifest "$RUNNER_TEMP/package-1/evidence.json")"
+          cp "$RUNNER_TEMP/package-1/evidence.json" "$GITHUB_WORKSPACE/.work/next-core-resume-journey/workload-image-evidence.json"
+          docker run --rm --network none --read-only --tmpfs /tmp --tmpfs /workspace --workdir /workspace \
+            --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
+            --entrypoint /usr/local/bin/python3 "$wtag" -I -c \
+            "import shutil; assert all(shutil.which(x, path='/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/') is None for x in ('sh','bash','git','pip')); print('product-workload-shell-free-ok')"
+
+          grep -v 'ai\.saintvision\.checkpoint' "$wctx/Dockerfile" > "$wctx/Dockerfile.nolabel"
+          docker build --no-cache --network=none -f "$wctx/Dockerfile.nolabel" -t "workload-nolabel:$GITHUB_SHA" "$wctx"
+
+          {
+            echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-node-test:$GITHUB_SHA")"
+            echo "INV_PYTHON_NODE_IMAGE=$wobs"
+            echo "INV_PYTHON_NODE_NOLABEL_IMAGE=$(docker image inspect --format '{{.Id}}' "workload-nolabel:$GITHUB_SHA")"
+            echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node"
+            echo "INV_RUN_NODE_TESTS=1"
+          } >> "$GITHUB_ENV"
+      - name: Start disposable MinIO and product writer account
+        run: |
+          docker run --detach --rm --name user-files-minio --publish 127.0.0.1:9000:9000 \
+            --env MINIO_ROOT_USER --env MINIO_ROOT_PASSWORD "$MINIO_IMAGE" server /data --address ':9000'
+          curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:9000/minio/health/live
+          writer=$(openssl rand -hex 10); password=$(openssl rand -hex 24)
+          echo "::add-mask::$writer"; echo "::add-mask::$password"
+          docker cp deploy/intranet/storage/product-policy.json user-files-minio:/tmp/product.json
+          printf '%s\n%s\n' "$writer" "$password" | docker exec -i user-files-minio sh -ec '
+            export MC_HOST_local="http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@127.0.0.1:9000"
+            read -r user; read -r pass
+            mc mb "local/$1" >/dev/null
+            mc admin policy create local saintvision-product /tmp/product.json >/dev/null
+            printf "%s\n%s\n" "$user" "$pass" | mc admin user add local >/dev/null
+            mc admin policy attach local saintvision-product --user "$user" >/dev/null
+          ' sh "$INV_OBJECT_STORE_BUCKET"
+          sudo install -d -m 700 -o "$(id -un)" /run/saintvision
+          sudo install -d -m 755 /run/user-files-proof
+          echo "INV_OBJECT_STORE_ACCESS_KEY_ID=$writer" >> "$GITHUB_ENV"
+          WRITER="$writer" PASSWORD="$password" python - <<'PY'
+          import json, os
+          from pathlib import Path
+          path = Path('/run/saintvision/object-store.json')
+          path.touch(mode=0o600)
+          path.write_text(json.dumps({'accessKeyId': os.environ['WRITER'], 'secretAccessKey': os.environ['PASSWORD']}))
+          value = {'providerId': 'browser-ci', 'endpoint': os.environ['INV_OBJECT_STORE_ENDPOINT'],
+                   'bucket': os.environ['INV_OBJECT_STORE_BUCKET'], 'region': 'us-east-1',
+                   'credentialFile': str(path), 'prefix': os.environ['INV_OBJECT_STORE_PREFIX']}
+          with open(os.environ['GITHUB_ENV'], 'a') as env:
+              env.write('INV_TEST_OBJECT_STORE=' + json.dumps(value) + '\n')
+          PY
+      - name: Keep real storage-writer proof fresh (attest_part_writer.py)
+        run: |
+          cat > "$RUNNER_TEMP/attest.sh" <<'SH'
+          while :; do
+            INV_PART_WRITER_PROOF="$LIVE.next" python3 tools/attest_part_writer.py && mv "$LIVE.next" "$LIVE"
+            sleep 10
+          done
+          SH
+          sudo --preserve-env=MINIO_ROOT_USER,MINIO_ROOT_PASSWORD,INV_OBJECT_STORE_ENDPOINT,INV_OBJECT_STORE_BUCKET,INV_OBJECT_STORE_PREFIX,INV_OBJECT_STORE_ACCESS_KEY_ID \
+            LIVE="$INV_PART_WRITER_PROOF" nohup sh "$RUNNER_TEMP/attest.sh" > "$RUNNER_TEMP/attest.log" 2>&1 &
+          for _ in $(seq 1 60); do test -s "$INV_PART_WRITER_PROOF" && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/attest.log"; exit 1
+      - name: Verify individual migration round trips including 0085
+        run: python -m pytest -q -ra tests/integration/test_migration_step_rollback_real_pg.py
+      - name: Run full UI journey + unlabeled image refusal
+        run: >-
+          python -m pytest -q -ra -s --strict-markers -o faulthandler_timeout=500
+          tests/integration/test_next_core_resume_journey.py
+          --junitxml=.work/next-core-resume-journey/journey.xml
+      - name: Original dba4aed5 CLI and terminal rehearsal
+        if: always()
+        run: |
+          mkdir -p .work/r12-official-cli-rehearsal
+          python -m pytest -q -ra --tb=short tests/integration/test_r12_official_cli_provisioning.py --junitxml=.work/r12-official-cli-rehearsal/junit.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: original-cli-rehearsal
+          path: .work/r12-official-cli-rehearsal/
+          include-hidden-files: true
+      - name: Print reports
+        if: always()
+        run: |
+          for f in .work/next-core-resume-journey/journey-report.json .work/next-core-resume-journey/nolabel-report.json; do
+            if [ -f "$f" ]; then echo "=== $f ==="; cat "$f"; fi
+          done
+      - name: Upload journey & nolabel artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: next-final-da7bfee2-journey
+          path: .work/next-core-resume-journey/
+          include-hidden-files: true
+          retention-days: 14
