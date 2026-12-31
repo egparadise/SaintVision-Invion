@@ -3,15 +3,15 @@
   "note": "The tenant/inv tables the pinned collector observed in the live catalogue of a migrated database, recorded so the AC-11 evaluator can bind a report to a reviewed population instead of to the population the report itself chose (#322 r2 F-R7). A migration that adds or removes a table in these schemas makes this file stale: regenerate it with tools/collect_rls_evidence.py --disposable and tools/write_rls_table_census.py, and repin RLS_CENSUS_BLOB in tools/aggregate_ac11_evidence.py in the same reviewed change. tests/test_rls_table_census_ratchet.py fails when a migration creates a table this file does not list, so the next one is caught in its own PR (card 234).",
   "measuredFrom": {
     "runId": "local",
-    "sourceHeadSha": "30db665d89dfd2617556bba3ecaff99d81c9b720",
-    "migrationHead": "0089_project_authority"
+    "sourceHeadSha": "6d8db85a223340ad0aba4c0be003f0ef62580ef6",
+    "migrationHead": "0090_renewal_survivors"
   },
   "schemas": [
     "inv",
     "public"
   ],
-  "count": 176,
-  "sha256": "92f932b84048aeef742c228689bd27393df09cc06bcea4054bdf297a628b7abe",
+  "count": 178,
+  "sha256": "180b4ec8f0f33537d68c214da21bcf1b94985173b86e1505e118b1c86a0ab866",
   "tables": [
     "inv.account_provisioning_events",
     "inv.approval_audit",
@@ -74,6 +74,8 @@
     "inv.project_nodes",
     "inv.project_resource_limits",
     "inv.projects",
+    "inv.renewal_departure_closures",
+    "inv.renewal_departures",
     "inv.renewal_stop_events",
     "inv.reservation_aborts",
     "inv.resource_leases",

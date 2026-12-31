@@ -2,7 +2,7 @@
   "schemaVersion": "1.0.0",
   "verifiedAt": "2026-12-31T09:21:40+09:00",
   "definerReview": {
-    "policyRevision": "0089_project_authority",
+    "policyRevision": "0090_renewal_survivors",
     "reviewDocument": "docs/vault/30_Development/S11_AC11_SEC_DEF_001_allowlist_보안검토_Codex.md",
     "signatures": [
       "inv.operator_quarantine_now()",

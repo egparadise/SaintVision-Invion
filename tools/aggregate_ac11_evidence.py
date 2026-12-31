@@ -116,8 +116,8 @@ SCAN_FRESHNESS = timedelta(days=30)
 PIN_RE = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?==([^\s;]+)$")
 
 DEFINER_FILES = [
-    {"path": "tools/check_definer_functions.py", "blob": "195fb8a80e342670ca0a7057f169ae492ddbabaa"},
-    {"path": "tools/definer-policy.json", "blob": "401a07bdeb94e04059d76e529fce02fab3ffa35f"},
+    {"path": "tools/check_definer_functions.py", "blob": "512ccbc92182db888c8cad1f0b9ec55aa73840c1"},
+    {"path": "tools/definer-policy.json", "blob": "5c2063dda55e4886df220510d27e360ff61ffdaa"},
 ]
 RLS_FILES = [
     {"path": "tools/collect_rls_evidence.py", "blob": "68622d3435d06c50252b9333125848c0aaa85620"},
@@ -751,7 +751,7 @@ RLS_REPORT_KEYS = frozenset({
 #: that adds or removes a table in ``inv``/``public`` makes this stale: regenerate with
 #: ``tools/collect_rls_evidence.py --disposable`` and repin the blob in the same reviewed change.
 RLS_CENSUS_REPO_PATH = "tools/rls-table-census.json"
-RLS_CENSUS_BLOB = "4d201378732ee5a51d27ab05118842e388ca07d4"
+RLS_CENSUS_BLOB = "c608dc5a44d3adb96fdef171e273d3f617ef1457"
 #: Tables that must appear in the measured set, derived from the pinned readable-key scope (the
 #: reviewed allowlist's own tables are anchored separately, because ``baselineAccepted`` has to
 #: match it exactly and every table it names has to be measured).  An independent anchor against
