@@ -246,16 +246,17 @@ def install(cur, root, plan, issuer):
     for name in ("host", "start"):
         signed_document(canonical(plan[name]), signatures[name], plan[name]["purpose"], TRUST)
     require(not os.path.lexists(root / "rollback.json"), "rolled back")
-    require_paused(root)
     if not os.path.lexists(root / "decision.json"):
         require(entry["status"] == "created" and inspect_target(prior)[0] == old
                 and snapshot(Path(host["stateSource"])) == grant["journal"]["original"],
                 "predecessor changed")
-    decision(root, plan, "install")
     # A paused systemd unit must stay disabled until independent heartbeat admission.
     if UNIT_PATH.exists():
         require(secure(prior / "boot-paused").read_bytes() == b"maintenance", "pause required")
+        require(secure(UNIT_PATH).read_bytes() in (unit(prior), unit(root)), "unexpected host unit")
         record(root / "boot-paused", b"maintenance")
+    require_paused(root)
+    decision(root, plan, "install")
     policy_directory(config)
     publish_storage_policy(host, layout, proof.version, proof.certificate_sha256)
     for name, path in (("host", root / "fixed-host"), ("start", root / "created-start"),
