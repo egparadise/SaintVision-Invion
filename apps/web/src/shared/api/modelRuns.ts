@@ -15,7 +15,7 @@ export interface ModelRunPrepared {
   generation: number;
   nodeId: string;
   snapshotId: string;
-  leases: Array<{ leaseId: string; expiresAt?: string }>;
+  leases: Array<{ leaseId: string; expiresAt: string }>;
 }
 
 export interface ModelRunForm {
@@ -102,11 +102,20 @@ export async function createModelRunOperation(
   return { projectId, ids, body: { ...subject, workload: { ...intent, workloadId: ids.workloadId } } };
 }
 
+/** Every field this screen goes on to use. An answer without one of them does not tell what was prepared. */
+function isPrepared(value: ModelRunPrepared | null | undefined): value is ModelRunPrepared {
+  const text = (item: unknown) => typeof item === 'string' && item !== '';
+  return text(value?.run?.runId) && value!.approval?.runId === value!.run.runId && text(value!.nodeId)
+    && Number.isSafeInteger(value!.generation) && value!.generation >= 1
+    && Array.isArray(value!.leases) && value!.leases.length > 0
+    && value!.leases.every((lease) => text(lease?.leaseId) && text(lease.expiresAt) && Number.isFinite(Date.parse(lease.expiresAt)));
+}
+
 export async function prepareModelRun({ projectId, ids, body }: ModelRunOperation): Promise<ModelRunPrepared> {
   const prepared = await apiClient<ModelRunPrepared>(`${projectPath(projectId)}/model-runs/prepare`, {
     method: 'POST', body: JSON.stringify(body), idempotencyKey: ids.prepareKey, expectedStatus: 201,
   });
-  if (!prepared.run?.runId || prepared.approval?.runId !== prepared.run.runId || !prepared.nodeId) {
+  if (!isPrepared(prepared)) {
     throw new Error('서버의 모델 실행 준비 응답을 읽지 못했습니다.');
   }
   return prepared;

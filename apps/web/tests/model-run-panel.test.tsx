@@ -160,6 +160,16 @@ describe('preparing a model run', () => {
 
   it.each<[string, unknown]>([
     ['has no run in it', { approval: {} }], ['is not JSON', '<html>'], ['names another run for the approval', { run: { runId: childId }, approval: { runId: parentId }, nodeId }],
+    ...([
+      ['has no leases', { leases: undefined }], ['has leases that are no list', { leases: { leaseId: 'l' } }],
+      ['has an empty list of leases', { leases: [] }], ['has a lease that is null', { leases: [null] }],
+      ['has a lease without its end', { leases: [{ leaseId: 'l' }] }],
+      ['has a lease whose end is no time', { leases: [{ leaseId: 'l', expiresAt: 'soon' }] }],
+      ['has no generation', { generation: undefined }],
+    ] as Array<[string, object]>).map(([name, change]): [string, unknown] => [name, {
+      run: { runId: childId }, approval: { runId: childId }, nodeId, generation: 1,
+      leases: [{ leaseId: 'l', expiresAt: '2099-01-01T00:00:00+00:00' }], ...change,
+    }]),
   ])('does not say that nothing was sent when the 201 answer %s', async (_name, answer) => {
     await show();
     answers.prepare = () => [201, answer];
@@ -352,6 +362,26 @@ describe('repeating a failed model run by hand', () => {
     expect(posts('/model-runs/prepare')).toHaveLength(1);
     expect(at('model-run-refusal')!.textContent).toContain('앞서 보낸 재시도 준비와 값이 다릅니다');
     await type('model-run-cpu', '400');
+    await click('model-run-prepare');
+    const [first, second] = posts('/model-runs/prepare');
+    expect(second.key).toBe(first.key);
+    expect(second.body).toEqual(first.body);
+    expect(at('model-run-progress')!.dataset.runId).toBe(childId);
+  });
+
+  it('keeps the way back to a repeat whose 201 came without its leases', async () => {
+    const whole = answers.prepare;
+    answers.prepare = () => { const [status, body] = whole() as [number, any]; return [status, { ...body, leases: undefined }]; };
+    answers.eligibility = () => [200, { eligible: true, reason: null }];
+    await openDetail();
+    await click('model-run-sample');
+    await click('model-run-prepare');
+    expect(at('model-run-refusal')!.dataset.kind).toBe('unknown');
+    answers.prepare = whole;
+    answers.eligibility = () => [200, { eligible: false, reason: 'MODEL-0003' }];
+    await act(async () => { root.render(<div />); });
+    await openDetail();
+    expect(button('model-run-prepare').textContent).toBe('보낸 재시도 준비 확인');
     await click('model-run-prepare');
     const [first, second] = posts('/model-runs/prepare');
     expect(second.key).toBe(first.key);
