@@ -908,6 +908,9 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             check_studio_resume_unsupported=True,
                         )
                         # =====================================================================
+                        pending_seal=httpx.post(f"{origin}/v1/projects/{project_id}/runs/{run1_id}/record",json={"roles":{}},headers={"Authorization":"Bearer "+jwt_fix.token(),"Idempotency-Key":uuid4().hex})
+                        assert pending_seal.status_code==409 and pending_seal.json()["code"]=="GRAPH-0002",pending_seal.text
+                        report["beforeApproval"]=409
                         approve_two_people_strict(run1_approval_id, "04_run1", strict_bug4_audit=True)
 
                         req_page.get_by_role("button", name="승인 상태 다시 확인", exact=True).click()
@@ -973,14 +976,24 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             expect(banner).to_be_visible()
                             assert status==404 and d["code"]=="RES-0004" and d["detail"]=="No sealed record for this run."
                             expect(banner).to_contain_text("미봉인 실행")
-                            resp=httpx.post(f"{origin}/v1/projects/{project_id}/runs/{run1_id}/record",json={"roles":{}},headers={"Authorization":"Bearer "+jwt_fix.token(),"Idempotency-Key":uuid4().hex})
+                            path=f"{origin}/v1/projects/{project_id}/runs/{run1_id}/record"
+                            headers={"Authorization":"Bearer "+jwt_fix.token(),"Idempotency-Key":uuid4().hex}
+                            resp=httpx.post(path,json={"roles":{}},headers=headers)
+                            assert resp.status_code!=200 or httpx.post(path,json={"roles":{}},headers=headers).json()==resp.json()
                             data=resp.json()
                             report["responses"]["recordCreation"]={"status":resp.status_code,"code":data.get("code"),"detail":data.get("detail")}
                             assert resp.status_code==200,report["responses"]["recordCreation"]
                             st,record=click("sealed",tid("seal-record-refresh-btn"),"GET","/"+run1_id+"/record")
                             assert st==200 and record["recordId"]==data["recordId"]
                             expect(tid("seal-record-id")).to_contain_text(data["recordId"])
-                            return {"after":data["recordId"]}
+                            result=api("GET",f"projects/{project_id}/runs/{run1_id}/result")
+                            assert data["finalState"]==result["state"]=="succeeded" and data["terminationReason"]=="completed"
+                            assert data["evidenceId"]==result["evidence"]["evidenceId"]
+                            assert data["attemptCount"]==result["attemptCount"]==1
+                            expect(tid("seal-evidence-id")).to_contain_text(data["evidenceId"])
+                            expect(tid("seal-attempt-count")).to_contain_text("1")
+                            assert api("POST",f"projects/{project_id}/runs/{run1_id}/record",{"roles":{}})==data
+                            return {"after":data["recordId"],"evidence":data["evidenceId"],"attempts":data["attemptCount"]}
 
                         @section
                         def evidence():
@@ -1011,12 +1024,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 return {"reason":tid("storage-action-error").inner_text()}
                             if d["contribution"]["status"]!="active":
                                 status,d=click("activate",button("활성화 (Activate)"),"POST","/"+cid+"/activation")
-                                if status!=200:
-                                    expect(tid("storage-action-error")).to_contain_text(d["detail"])
-                                    add_finding("activation","UI_BUG","activation rejected",d["detail"])
-                                    take_shot(page,"activation-error.png")
-                                    d=api("POST",f"storage/contributions/{cid}/activation",{})
-                                    report["activationSetup"]="official POST {} after UI failure"
+                                assert status==200,d
                                 assert d["contribution"]["status"]=="active",d
                             expect(button("해제 (Revoke)")).to_be_visible()
                             status,d=click("withdraw",button("해제 (Revoke)"),"DELETE","/"+cid)
@@ -1036,24 +1044,11 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             node_view=api("GET",f"projects/{project_id}/nodes")
                             report["nodeKeys"]=[sorted(n) for n in node_view.get("items",[])]
                             picker=tid("pool-member-select")
-                            disabled=picker.locator(f'option[value="{node_id}"]').is_disabled()
-                            if not disabled:
-                                picker.select_option(node_id)
+                            picker.select_option(node_id)
                             member=base+"/members/"+node_id
-                            if disabled:
-                                tid("add-pool-member-btn").click()
-                                expect(tid("pool-action-error")).to_be_visible()
-                                add_finding("member","UI_BLOCKED","disabled",tid("pool-action-error").inner_text())
-                                take_shot(page,"member-error.png")
-                            else:
-                                st,d=click("add",tid("add-pool-member-btn"),"PUT",member)
-                                if st not in (200,201,204):
-                                    expect(tid("pool-action-error")).to_contain_text(d["detail"])
-                                    add_finding("member","UI_BUG","member rejected",d["detail"])
-                                else:
-                                    expect(tid("pool-action-success")).to_contain_text(node_id)
-                            if disabled or st not in (200,201,204):
-                                report["memberSetup"]=api("PUT",member,{})
+                            st,d=click("add",tid("add-pool-member-btn"),"PUT",member)
+                            assert st==200 and d["member"] is True and d["nodeId"]==node_id,d
+                            expect(tid("pool-action-success")).to_contain_text(node_id)
                             active=api("GET",base+"/capacity")["activeMemberCount"]
                             assert active==1,active
                             take_shot(page,"added.png")
@@ -1080,13 +1075,12 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 report["responses"]["plan"]["shown"]=tid("pool-action-error").inner_text()
                                 add_finding("plan","REJECTED","run plan",d["detail"])
                             take_shot(page,"plan.png")
-                            if "memberSetup" in report:
-                                tid("pool-manual-refresh-btn").click()
-                                page.wait_for_timeout(600)
-                                if not page.get_by_role("button",name="×",exact=True).count():
-                                    add_finding("remove","UI_BLOCKED","server member missing after reload",node_id)
-                                    return {"member":"server-only"}
-                            st,d=click("remove",page.get_by_role("button",name="×",exact=True),"DELETE",member)
+                            code,cap=click("refresh",tid("pool-manual-refresh-btn"),"GET",base+"/capacity")
+                            assert code==200 and cap["activeMemberCount"]==1
+                            remove=tid("remove-pool-member-"+node_id)
+                            expect(remove).to_be_visible()
+                            st,d=click("remove",remove,"DELETE",member)
+                            expect(remove).to_have_count(0)
                             assert st in (200,204),d
                             expect(tid("pool-action-success")).to_contain_text(node_id)
                             assert api("GET",base+"/capacity")["activeMemberCount"]==0
