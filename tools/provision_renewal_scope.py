@@ -16,21 +16,28 @@ from node_transition_approval import HEX, secure, unique
 from provision_node_execution import Parser, Refused, audit, busy, channel, digest, installer, require
 
 
-def material(pilot, state_dir, previous, node):
+def material(pilot, state_dir, previous, node, *, departure=None):
     state = pilot.load(state_dir)
     journal = pilot._load_batch_journal(state_dir)
     current = secure(Path(journal["bundlePath"]))
     raw, batch, members = pilot._batch_material(current)
     pilot._assert_batch_journal(journal, manifest_raw=raw, manifest=batch, bundle=current)
     active = {n["nodeId"] for n in pilot.active_configured_nodes(state)}
-    require(active == set(members) and node in active and batch["schemaVersion"] == pilot.peer_phase.BATCH_SCHEMA
+    excluded = set()
+    if departure is not None:
+        doc, sha, survivors, _ = departure
+        require(doc["batchSHA256"] == sha256(raw).hexdigest() and survivors == active
+                and (journal["phase"] == "switched" or doc.get("installation")
+                     and journal["phase"] in ("prepared","staging","staged")), "DEPARTURE_DIFFERS")
+        excluded = {doc["removedNodeId"]}
+    require(active == set(members) - excluded and node in active and batch["schemaVersion"] == pilot.peer_phase.BATCH_SCHEMA
             and (batch["tenantId"], batch["recoveryEpoch"], batch["caBundleSHA256"]) ==
             (state["tenantId"], state["epoch"], state["caBundleSHA256"]), "BATCH_DIFFERS")
     phase = journal["phase"]
     staged = set(journal["stagedNodeIds"])
-    if phase == "switched" and staged == active:
+    if phase == "switched" and active <= staged <= set(members):
         action, prefix = "finalize", "final"
-    elif (phase == "prepared" and not staged or phase == "staging" and staged < active) and node not in staged:
+    elif (phase == "prepared" and not staged or phase == "staging" and staged & active < active) and node not in staged:
         action, prefix = "install", "overlap"
     else:
         raise Refused("PUBLICATION_NOT_READY")
@@ -52,7 +59,9 @@ def material(pilot, state_dir, previous, node):
     terminal = json.loads(archive["terminalJournalRaw"], object_pairs_hook=unique)
     pilot._assert_batch_journal(terminal, manifest_raw=old_raw, manifest=old, bundle=previous)
     require(terminal["phase"] == "finalized" and archive["batchManifest"].encode() == old_raw
-            and set(terminal["stagedNodeIds"]) == set(prior), "PREDECESSOR_NOT_CLOSED")
+            and (set(terminal["stagedNodeIds"]) == set(prior) or
+                 archive["schemaVersion"] == "saintvision-lan-revoked-batch:1"
+                 and set(archive["nodeFinalizations"]) <= set(terminal["stagedNodeIds"]) <= set(prior)), "PREDECESSOR_NOT_CLOSED")
     attestation = archive["nodeFinalizations"][node]
     import fixed_worker_leaf_rotation as fixed
     record = fixed.verify_finalized_attestation(json.loads(attestation, object_pairs_hook=unique),
@@ -74,11 +83,13 @@ def material(pilot, state_dir, previous, node):
                     spec["currentChannelVersion"], spec["currentNodeCertificateSHA256"], sha256(attestation.encode()).hexdigest())
 
 
-def provision(conn, data, prior, login, *, apply=False, confirm=None, reason=None):
+def provision(conn, data, prior, login, *, apply=False, confirm=None, reason=None, departure=None):
     identity = data["tenant_id"], data["node_id"]
     tenant, node = identity
     with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
-        actor = installer(cur, tenant, apply)
+        actor = installer(cur, tenant, apply or departure is not None)
+        if departure is not None:
+            cur.execute("SET LOCAL lock_timeout='250ms'")
         ch, status = channel(cur, identity, apply)
         expected = prior[:2] if data["publication"] == "install" else (data["channel_version"], data["certificate_sha256"])
         require((ch.version, ch.certificate_sha256) == expected and ch.recovery_epoch == data["epoch"],
@@ -100,11 +111,14 @@ def provision(conn, data, prior, login, *, apply=False, confirm=None, reason=Non
         require(not old or all(str(old[k]) == str(v) for k, v in values.items()), "EXISTING_SCOPE_DIFFERS")
         plan = dict(publication=data["publication"], channelVersion=data["channel_version"],
                     policyVersion=data["policy_version"], existing=bool(old), blocked=not old and busy(cur, identity))
+        if departure is not None:
+            plan["departureApprovalSHA256"] = departure[1]
         token = digest([values, prior, ch, status, plan])[:24]
         if not apply:
-            return dict(plan, confirm=None if old or plan["blocked"] else token), None
+            return dict(plan, confirm=None if (old and departure is None) or plan["blocked"] else token), None
         require(reason and reason.isprintable() and 1 <= len(reason.strip()) <= 300, "REASON_REQUIRED")
         if old:
+            require(departure is None or token == confirm, "CHECK_AGAIN")
             return dict(plan, applied=False), old["attempt_id"]
         require(not plan["blocked"], "BUSY")
         require(token == confirm, "CHECK_AGAIN")
@@ -125,6 +139,8 @@ def main():
     p.add_argument("--receipt", type=Path)
     for name in ("node", "worker"):
         p.add_argument("--" + name, required=True)
+    p.add_argument("--departure", type=Path)
+    p.add_argument("--revocations", type=Path)
     p.add_argument("--reason")
     p.add_argument("--confirm")
     mode = p.add_mutually_exclusive_group(required=True)
@@ -140,10 +156,22 @@ def main():
         import lan_pilot as pilot
         require(Path(pilot.__file__) == package / "lan_pilot.py", "PACKAGE_DIFFERS")
         with pilot.leaf_writer(secure(a.state) / "leaf-rotation.lock"):
-            data, prior = material(pilot, a.state, secure(a.previous), a.node)
             with psycopg.connect(os.environ["INV_PROVISION_DSN"], autocommit=True) as conn:
-                plan, attempt = provision(conn, data, prior, a.worker, apply=a.apply,
-                                          reason=a.reason, confirm=a.confirm)
+                require(bool(a.departure) == bool(a.revocations), "DEPARTURE_INPUT_REQUIRED")
+                from contextlib import nullcontext
+                with conn.transaction() if a.departure else nullcontext():
+                    departure = None
+                    if a.departure:
+                        from node_renewal_survivors import authorize
+                        state = pilot.load(a.state)
+                        journal = pilot._load_batch_journal(a.state)
+                        batch = pilot._batch_material(secure(Path(journal["bundlePath"])))
+                        departure = authorize(conn, pilot, a.state, state, journal, batch, a.departure,
+                                              a.revocations, apply=a.apply)
+                        require(a.node in departure[2], "REVOKED_TARGET")
+                    data, prior = material(pilot, a.state, secure(a.previous), a.node, departure=departure)
+                    plan, attempt = provision(conn, data, prior, a.worker, apply=a.apply,
+                                              reason=a.reason, confirm=a.confirm, departure=departure)
             if attempt:
                 secure(a.receipt.parent)
                 raw = json.dumps(dict(attempt=str(attempt), batch=data["batch_sha256"],
@@ -162,6 +190,12 @@ def main():
         return int(plan["blocked"])
     except Refused as exc:
         print(json.dumps({"refused": str(exc)}))
+    except ValueError as exc:
+        if str(exc) in ("renewal continuation requires migration 0090",
+                        "missing or mismatched renewal transition extension 0090", "incomplete departure guards"):
+            print(json.dumps({"refused": str(exc)}))
+        else:
+            print('{"refused":"DEPARTURE_OR_BATCH_DIFFERS"}')
     except Exception:
         print('{"refused":"CHECK_INPUT_AND_EXISTING_SCOPE"}')
     return 2

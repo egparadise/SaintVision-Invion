@@ -17,7 +17,7 @@ version 0074_device_withdrawal
 sed "s/^dbname=saintvision$/dbname=$held/" "$PRIVATE/service" > "$PRIVATE/held.service"
 export BACKUP_DIR="$PRIVATE/held"
 save_held() {
-  PGSERVICE=source PGSERVICEFILE="$PRIVATE/held.service" python "$tool" backup --revision 0089_project_authority --directory "$BACKUP_DIR" > "$BACKUP_DIR.transfer"
+  PGSERVICE=source PGSERVICEFILE="$PRIVATE/held.service" python "$tool" backup --revision 0090_renewal_survivors --directory "$BACKUP_DIR" > "$BACKUP_DIR.transfer"
 }
 step held-backup save_held
 step held-independent isolated
@@ -25,7 +25,7 @@ remove_fixture() {
   test "$RUNNER_ENVIRONMENT" = github-hosted && test "$GITHUB_ACTIONS" = true || exit 2
   test "$INV_RELEASE_COMPOSE_PROJECT" = pc3fixture
   test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$PG_CONTAINER")" = pc3fixture
-  jq -e '.pinConfirmed and .contentMatched and .ownerAclMatched and .sequencesMatched and .rowCountsMatched and .databasePropertiesMatched and .removed and .revision=="0089_project_authority"' "$BACKUP_DIR.checked" >/dev/null
+  jq -e '.pinConfirmed and .contentMatched and .ownerAclMatched and .sequencesMatched and .rowCountsMatched and .databasePropertiesMatched and .removed and .revision=="0090_renewal_survivors"' "$BACKUP_DIR.checked" >/dev/null
   for pair in manifest.json:manifestSha256 snapshot.dump:archiveSha256; do
     test "$(sha256sum "$BACKUP_DIR/${pair%:*}" | cut -d' ' -f1)" = "$(jq -er ".${pair#*:}" "$BACKUP_DIR.checked")"
   done
@@ -52,9 +52,9 @@ reject_bad_lists "postgres"
 step rerun-preview before_migration "$approved"
 step rerun-roles roles_ready
 step rerun-upgrade python -m alembic upgrade head
-step rerun-version version 0089_project_authority
+step rerun-version version 0090_renewal_survivors
 step rerun-start start_candidate "$approved" | tee "$PRIVATE/rerun.log"
 grep -Fxq CANDIDATE_UP_CONFIRMED "$PRIVATE/rerun.log"
 step rerun-ready ready
 step rerun-inspect inspect_candidate
-version 0089_project_authority
+version 0090_renewal_survivors

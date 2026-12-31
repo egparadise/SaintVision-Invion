@@ -36,15 +36,34 @@ def check_pending_work(conn, tenant, nodes):
         raise PendingWorkError("node has unsettled CPU work; stop renewal")
 
 
-def before_regular_batch(state, nodes, *, pending_enrollments=(), authorized_bridge=False, leaf_seconds=None):
-    if not pending_enrollments and any(entry.get("credentialRevoked") is True
-                                       for entry in state.get("nodes", [])):
+def before_regular_batch(state, nodes, *, pending_enrollments=(), authorized_bridge=False, leaf_seconds=None, pilot=None, path=None, revocations=None):
+    marked = any(entry.get("credentialRevoked") is True
+                                       for entry in state.get("nodes", []))
+    if marked and (not pilot or not path or pending_enrollments or authorized_bridge):
         raise ValueError("renewal stopped: certificate revoked; the previous batch still requires "
                          "every signed member; no authorized departure handoff exists")
     with psycopg.connect(state["adminDSN"]) as conn:
-        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        if not marked:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         conn.execute("SET LOCAL statement_timeout = '5s'")
         conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(state["tenantId"],))
+        excluded = set()
+        if not marked and pilot and conn.execute(
+                "SELECT to_regclass('inv.renewal_departures') IS NOT NULL").fetchone()[0]:
+            if conn.execute("SELECT 1 FROM inv.renewal_departures WHERE tenant=%s AND epoch=%s LIMIT 1",
+                            (state["tenantId"], state["epoch"])).fetchone():
+                raise ValueError("local revocation markers missing")
+        if marked:
+            from node_renewal_survivors import history, validate_inventory, withdrawn_devices
+            records = history(conn, state)
+            journal = pilot._load_batch_journal(path)
+            excluded = set(records) | set(withdrawn_devices(conn, state))
+            if not journal or not excluded or set(nodes) != validate_inventory(conn, pilot, path, state, records):
+                raise ValueError("missing signed renewal history or journal")
+            pins = pilot._load_revocations(revocations)
+            for doc, _, _ in records.values():
+                if not {doc["oldCertificate"], doc["nextCertificate"]} <= pins:
+                    raise ValueError("revoked certificate missing from registry")
         if leaf_seconds is not None and len(nodes)<5 and conn.execute(
                 "SELECT to_regclass('sv_transition.operations') IS NOT NULL").fetchone()[0]:
             active=conn.execute("SELECT 1 FROM sv_transition.operations WHERE scope=%s AND phase='switched' LIMIT 1",
@@ -62,7 +81,7 @@ def before_regular_batch(state, nodes, *, pending_enrollments=(), authorized_bri
             preserved = check_inventory(conn,state["tenantId"],state["epoch"],lock=False)
             registered = [row[0] for row in conn.execute(
                 "SELECT node_id FROM inv.nodes WHERE tenant_id=%s ORDER BY node_id",(state["tenantId"],))]
-            actual = set(effective_members(registered, preserved))
+            actual = set(effective_members(registered, preserved)) - excluded
             required = set(nodes)
             pending = set(pending_enrollments)
             # The transition monitors pending work on all signed slots, including

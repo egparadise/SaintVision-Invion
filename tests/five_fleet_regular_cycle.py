@@ -147,13 +147,14 @@ class RegularCycle:
                                  "--bundle", self.bundle / "nodes" / node, "--nonce", nonce)
             publish_json(folder / (node + ".json"), proof)
         doc = checked_json(self.pilot.with_name("node_fleet_preflight.py"), "--state", self.state,
-                           "--bundle", self.bundle, "--proofs", folder, "--nonce", nonce)
+                           "--bundle", self.bundle, "--proofs", folder, "--nonce", nonce,
+                           *getattr(self, "departure_options", ()))
         publish_json(self.output / "fleet-checked.json", doc)
 
     def install_check(self, node):
         doc = checked_json(self.pilot.with_name("node_fleet_preflight.py"), "--state", self.state,
                            "--bundle", self.bundle, "--checked", self.output / "fleet-checked.json",
-                           "--node", node)
+                           "--node", node, *getattr(self, "departure_options", ()))
         path = self.output / "checks" / (node + ".json")
         publish_json(path, doc)
         return path

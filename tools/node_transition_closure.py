@@ -203,7 +203,7 @@ def _renewal_operation(conn, scope, node, operation, previous, *, allow_initial_
         operation, phase = successors[0][0], successors[0][4]
 
 
-def record_renewed_devices(conn, state, bundles, finalizations, *, disposition=None):
+def record_renewed_devices(conn, state, bundles, finalizations, *, disposition=None, pilot=None, path=None):
     """Persist verified per-device close receipts before releasing the retirement lock."""
     table = conn.execute("SELECT to_regclass('sv_transition.closed_node_steps')").fetchone()[0]
     if table is None:
@@ -218,6 +218,16 @@ def record_renewed_devices(conn, state, bundles, finalizations, *, disposition=N
     if not rows:
         return
     recorded = {r[0] for r in rows}
+    if disposition is None and any(n.get("credentialRevoked") for n in state.get("nodes", [])):
+        from node_renewal_survivors import history, validate_inventory, withdrawn_devices
+        require(pilot and path, "verified renewal history required")
+        records = history(conn, state)
+        live = validate_inventory(conn, pilot, path, state, records)
+        require(set(records) | set(withdrawn_devices(conn, state)) | live == recorded and set(finalizations) == live,
+                "signed history or finalization inventory differs")
+        rows = [r for r in rows if r[0] in live]
+        bundles = {k:v for k,v in bundles.items() if k in live}
+        recorded = live
     require(set(bundles) == recorded, "registered device set differs from the retired batch")
     if disposition is not None:
         removed = disposition["removedNodeId"]
@@ -271,7 +281,7 @@ def main():
             "only close requires a directory of returned signed observations")
     program = secure(Path(__file__).resolve().with_name("lan_pilot.py"))
     require(digest(program.read_bytes()) ==
-            "3f5eff5cfbfaea729cf0d9d39a81dcef1529b4c6c266afdeedd69cb7eb426988",
+            "6f0b5cd0717b290fdc81bee4a22ac9417b47dbec9ae59f965b4a362a19c74a66",
             "installed normal renewal pilot revision differs")
     import lan_pilot as pilot
 

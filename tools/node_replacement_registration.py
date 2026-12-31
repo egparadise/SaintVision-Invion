@@ -11,7 +11,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID
 from psycopg.types.json import Jsonb
 
 from lan_pki import fingerprint
-from node_departure_receipt import canonical, stamp, verify_custodians
+from node_departure_receipt import INTERRUPTED_PURPOSE, canonical, read_withdrawals, stamp, verify_custodians
 from node_replacement_key import archived_certificates, verify_keys
 from node_transition_approval import TRUST, digest, require, secure, unique
 from node_withdrawal_membership import replacement
@@ -211,3 +211,142 @@ def ready(conn,pilot,root,state,node,doc,registered,policy,cert,observation,now)
         (grant_id,signed_floor,floor_sha,authenticated_at) VALUES (%s,%s,%s,%s)""",
         (doc["id"],raw,digest(raw),row[0]))
     conn.execute("UPDATE inv.tenant_controls SET version=version+1 WHERE tenant_id=%s",(doc["tenant"],))
+
+
+def _enrollment(conn, state):
+    """Return the only replacement of this recovery epoch, or None when no slot was replaced."""
+    require(not conn.autocommit, "replacement verification requires the caller's transaction")
+    tenant, epoch = state["tenantId"], state["epoch"]
+    conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (tenant,))
+    rows = conn.execute("""SELECT e.withdrawal_id::text,e.grant_id::text,e.nonce,e.node_id,e.certificate,e.approval,
+            e.signatures,e.unchecked,e.retired_config,e.policy,e.registered_at
+        FROM sv_transition.replacement_enrollments e
+        JOIN sv_transition.membership_withdrawals w ON w.authorization_id=e.withdrawal_id
+        WHERE w.tenant=%s AND w.epoch=%s""", (tenant, epoch)).fetchall()
+    require(len(rows) <= 1, "one replacement per recovery epoch is supported")
+    if not rows:
+        return None
+    names = ("withdrawal", "grant", "nonce", "node", "certificate", "approval", "signatures", "unchecked",
+             "retired", "policy", "registered")
+    return dict(zip(names, rows[0], strict=True))
+
+
+def replacement_archive(conn, state, root):
+    """Locate the archive named by the signed registration. The caller still authenticates it."""
+    entry = _enrollment(conn, state)
+    if entry is None:
+        return None
+    expected = json.loads(bytes(entry["approval"]), object_pairs_hook=unique)["previousArchive"]
+    found = []
+    for path in sorted(secure(root/"leaf-rotation-finalized").glob("*.json")):
+        with secure(path).open("rb") as stream:
+            raw = stream.read(1024*1024+1)
+        if len(raw) <= 1024*1024 and digest(raw) == expected:
+            found.append((path, raw))
+    require(len(found) == 1, "signed predecessor archive missing or ambiguous")
+    return found[0]
+
+
+def verify_registered_replacement(conn, state, *, predecessor_archive, certificate_pem, first_renewal=True, departed=None):
+    """Re-verify a handed-over replacement from its signatures and the current ledger. Never writes.
+
+    The caller authenticates the archive's CP signature and finalizations, and compares its current
+    roster with ``registeredMembers``. ``certificate_pem`` is the leaf registered for the new device.
+    With ``first_renewal`` false the live channel may have advanced. The caller then binds the
+    returned version and certificate to its last finalized batch. ``departed`` is the revoked version
+    and certificate of the closed departure of the new device itself, when it failed later.
+    """
+    import peer_policy_phase as peer
+    entry = _enrollment(conn, state)
+    require(entry is not None, "registered replacement missing")
+    tenant, epoch = state["tenantId"], state["epoch"]
+    require(conn.execute("SELECT epoch::text FROM inv.control_epoch WHERE singleton FOR SHARE").fetchone()
+            == (epoch,), "current epoch required")
+    raw = bytes(entry["approval"])
+    doc = approved(raw, entry["signatures"])
+    require((doc["tenant"], doc["epoch"], doc["id"], doc["nonce"], doc["added"], doc["certificate"],
+             doc["uncheckedFingerprints"]) == (tenant, epoch, entry["grant"], entry["nonce"], entry["node"],
+             entry["certificate"], entry["unchecked"]), "replacement record differs from its signed approval")
+    require(entry["registered"] < stamp(doc["expires"]) <= entry["registered"]+timedelta(minutes=15),
+            "replacement was registered outside its approval")
+
+    archive = json.loads(predecessor_archive, object_pairs_hook=unique)
+    disposition = doc["disposition"]
+    require(digest(predecessor_archive) == doc["previousArchive"]
+            and canonical(archive.get("interruptedWithdrawal")) == canonical(disposition),
+            "signed predecessor or withdrawal differs")
+    # Signatures, observation records and the approved work of every withdrawal are checked again here.
+    chain = read_withdrawals(conn, tenant=tenant, epoch=epoch)
+    segment = [row for row in chain if row["originalCommitSha256"] == disposition["originalCommitSha256"]]
+    require(len(segment) == 1, "exactly one withdrawal must precede this replacement")
+    receipt, removed = segment[0], disposition["removedNodeId"]
+    require((receipt["receiptSha256"], receipt["approvalSha256"], receipt["removedNodeId"], receipt["removedSlot"])
+            == (disposition["withdrawalReceiptSha256"], disposition["withdrawalApprovalSha256"], removed, doc["slot"]),
+            "withdrawal receipt differs from the replacement approval")
+    survivors = {row["slot"]: row["nodeId"] for row in receipt["remaining"]}
+    require(len(survivors) == 4 and sorted(survivors.values()) == sorted(disposition["finalized"]),
+            "complete survivor registry required")
+    members = replacement(survivors, doc["slot"], doc["added"], {*survivors.values(), removed})
+
+    stop = conn.execute("""SELECT w.approval,c.attempt_id::text,c.grant_sha,c.channel_before,c.channel_after,
+            c.channel_certificate FROM sv_transition.membership_withdrawals w
+        JOIN sv_transition.overlap_withdrawal_closures c ON c.withdrawal_id=w.authorization_id
+        WHERE w.authorization_id=%s AND w.tenant=%s AND w.removed_node=%s""",
+        (entry["withdrawal"], tenant, removed)).fetchone()
+    require(stop is not None and digest(bytes(stop[0])) == receipt["approvalSha256"],
+            "interrupted-attempt withdrawal closure required")
+    failure, ended = json.loads(bytes(stop[0]), object_pairs_hook=unique), disposition["termination"]
+    before, pin = failure["channelVersion"], failure["certificate"]
+    require(failure["purpose"] == INTERRUPTED_PURPOSE and failure["overlapTermination"] == ended
+            and stop[1:3] == (ended["attemptId"], ended["grantSha256"]) and stop[3:] == (before, before+1, pin),
+            "interrupted withdrawal evidence differs")
+
+    def channel(node):
+        return conn.execute("""SELECT n.status,c.enabled,c.version,c.certificate_sha256,
+                c.certificate_not_after>clock_timestamp()
+            FROM inv.nodes n JOIN inv.node_channels c USING(tenant_id,node_id)
+            WHERE n.tenant_id=%s AND n.node_id=%s AND n.recovery_epoch=%s AND c.recovery_epoch=n.recovery_epoch
+            FOR SHARE OF n,c""", (tenant, node, epoch)).fetchone()
+    old = channel(removed)
+    require(old is not None and old[:4] == ("quarantined", False, before+1, pin),
+            "withdrawn device isolation or revoked credential differs")
+    require(entry["retired"].get("nodeId") == removed and entry["retired"].get("credentialRevoked") is True,
+            "retired configuration differs")
+
+    policy = peer.strict(bytes(entry["policy"]))
+    require((policy["tenantId"], policy["nodeId"], policy["recoveryEpoch"], policy["version"])
+            == (tenant, doc["added"], epoch, 1), "registered peer policy differs")
+    ready = conn.execute("""SELECT signed_floor,floor_sha,authenticated_at
+        FROM sv_transition.replacement_readiness WHERE grant_id=%s""", (doc["id"],)).fetchone()
+    require(ready is not None and digest(bytes(ready[0])) == ready[1] and ready[2] > entry["registered"],
+            "replacement handover is incomplete")
+    require(fingerprint(x509.load_pem_x509_certificate(certificate_pem)) == doc["certificate"],
+            "registered replacement certificate required")
+    floor = json.loads(bytes(ready[0]), object_pairs_hook=unique)
+    peer.verify_floor(floor, certificate_pem, dict(tenantId=tenant, nodeId=doc["added"], epoch=epoch),
+                      nonce=doc["nonce"], fresh=False)
+    require(floor["peerPolicyVersion"] == 1 and floor["peerPolicySHA256"] == digest(bytes(entry["policy"]))
+            and floor["observedAt"] >= entry["registered"].timestamp(),
+            "replacement floor predates enrollment or differs")
+
+    history = conn.execute("""SELECT version,action,certificate_sha256 FROM inv.node_channel_audit
+        WHERE tenant_id=%s AND node_id=%s ORDER BY version""", (tenant, doc["added"])).fetchall()
+    live = channel(doc["added"])
+    actions = ["provision"]*len(history)
+    if departed is not None:
+        actions[-1:] = ["revoke"]
+    require(history and history[0] == (1, "provision", doc["certificate"])
+            and all(row[:2] == item for item, row in zip(enumerate(actions, 1), history, strict=True)),
+            "replacement channel history differs")
+    if departed is None:
+        require(live is not None and live[0] != "quarantined" and live[1] is True and live[4] is True
+                and live[2:4] == (history[-1][0], history[-1][2]), "replacement channel is not current")
+    else:
+        # A recorded withdrawal of this device adds one more version without a new audit entry.
+        require(live is not None and live[:2] == ("quarantined", False) and not first_renewal
+                and (history[-1][0], history[-1][2]) == tuple(departed) and live[3] == departed[1]
+                and live[2] in (departed[0], departed[0]+1), "departed replacement differs from its closed departure")
+    require(not first_renewal or live[2:4] == (1, doc["certificate"]), "replacement channel changed before renewal")
+    return dict(grantId=doc["id"], approvalSha256=digest(raw), slot=doc["slot"], removedNodeId=removed,
+                addedNodeId=doc["added"], registeredCertificate=doc["certificate"], certificate=live[3],
+                channelVersion=live[2], registeredMembers=members, withdrawalReceiptSha256=receipt["receiptSha256"])

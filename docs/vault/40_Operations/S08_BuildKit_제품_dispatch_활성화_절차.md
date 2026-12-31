@@ -531,7 +531,7 @@ ORDER BY event_type;
 |---|---|
 | `inv.build.dispatch_completed` | 그 dispatch가 **끝났다**. payload가 `evidenceId`·`evidenceDigest`·`leaseId`를 적는다 |
 | `inv.build.node_quarantined` | dispatch 뒤 검증이 실패해 **node를 격리했다**. 원래 오류는 보존된다 |
-| `inv.build.quarantine_preflight_unavailable` | 채널이 **dispatch 전에** 살아 있지 않았다. 외부 side effect는 없고 node는 격리되지 않는다 |
+| `inv.build.quarantine_preflight_unavailable` | 채널이 **dispatch 전에** 살아 있지 않았다. 외부 side effect는 없고 node는 격리되지 않는다. `reasonCode`가 `NODE-0033`이면 채널이 회수됐거나 만료돼 **node에 연결하지 않았다**. `RES-0006`이면 응답이 없었거나, worker를 켠 뒤 인증서가 바뀐 것이다(이때는 연결하지 않으며 worker를 다시 켜야 한다) |
 
 ```sql
 SELECT o.run_id, o.created_at,

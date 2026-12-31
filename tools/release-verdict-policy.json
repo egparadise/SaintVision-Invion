@@ -498,6 +498,18 @@
     {
      "name": "recovery (clear-succession)",
      "minimumPassed": 1
+    },
+    {
+     "name": "recovery (clear-verified)",
+     "minimumPassed": 24
+    },
+    {
+     "name": "recovery (withdrawal-command)",
+     "minimumPassed": 66
+    },
+    {
+     "name": "recovery (replacement-evidence)",
+     "minimumPassed": 24
     }
    ]
   },
@@ -535,7 +547,7 @@
      "minimumPassed": 17
     },
     {
-     "name": "independent-restore (0089_project_authority)",
+     "name": "independent-restore (0090_renewal_survivors)",
      "minimumPassed": 17
     }
    ]

@@ -6,6 +6,7 @@
   "source": {
     "installer": "tools/install_transition_guards.py",
     "sqlSHA256": {
+      "withdrawal_clear_verified_survivors.sql": "14f5b445f78833e0d78cd74389fefaa9f5abd9e42572af0d1664c3a3d75dda3f",
       "approved_kill.sql": "02432a69c9556ac92b3962898a5cbfcf7221ae5f62d451851551266a9cbbdcd2",
       "device_withdrawal.sql": "5eb60c452da9c98de7b7d25de689a0563780e8b27b8f72038ff5908498c5cdb2",
       "node_overlap_attempts.sql": "9402887b9065c27b6e9f78fd703434644a94fbe6b1bb88137305ec2d2662a268",
@@ -13,7 +14,8 @@
       "registration_guard.sql": "5cd44824d0d2bcb80413323bbd443bf58af673e3b95e5bdb1652b5ecd466efdb",
       "device_resume_binding.sql": "48289b221081ecf2acc227608b1c0bc0f9f49b398b0a0467887cd3d9edca4afb",
       "preserve_registration.sql": "0c5b00c254f8636139d744dbda450ecb5009720def7dd455ec77fcf80635b094",
-      "resume_guard_privileges.sql": "f056370a9f875a1a8d00cf1e50f4246df20bc52bb705e24c4ed292bdf0dfdb48"
+      "resume_guard_privileges.sql": "f056370a9f875a1a8d00cf1e50f4246df20bc52bb705e24c4ed292bdf0dfdb48",
+      "0090_renewal_departures.sql": "eb626a19e753b45be3ea308092dff4671c77f05c9e6ef97a4b3b1a23f996a1b4"
     }
   },
   "installationMarker": {
@@ -150,6 +152,46 @@
         "inv.node_channels(lock_sentinel):UPDATE"
       ],
       "note": "One column per locked relation for its row lock; the pinned bodies change none. Tenant advisory lock excludes inserts into the immutable withdrawal chain. EXECUTE on approved_kill and column SELECTs prove the stop and the idle device."
+    },
+    "departureReader": {
+      "roleTemplate": "sv_overlap_departure_{databaseOid}",
+      "attributes": {
+        "rolcanlogin": false,
+        "rolsuper": false,
+        "rolinherit": false,
+        "rolcreaterole": false,
+        "rolcreatedb": false,
+        "rolreplication": false,
+        "rolbypassrls": false
+      },
+      "noWriteSchemas": [
+        "inv",
+        "sv_transition"
+      ],
+      "allowedWrites": [],
+      "note": "Read one signed revocation for the exact committed batch without direct recovery login table access."
+    },
+    "departureGuard": {
+      "roleTemplate": "sv_overlap_departure_guard_{databaseOid}",
+      "attributes": {
+        "rolcanlogin": false,
+        "rolsuper": false,
+        "rolinherit": false,
+        "rolcreaterole": false,
+        "rolcreatedb": false,
+        "rolreplication": false,
+        "rolbypassrls": false
+      },
+      "noWriteSchemas": [
+        "inv",
+        "sv_transition"
+      ],
+      "allowedWrites": [
+        "inv.control_epoch(singleton):UPDATE",
+        "inv.nodes(node_id):UPDATE",
+        "inv.node_channels(lock_sentinel):UPDATE"
+      ],
+      "note": "Serialize withdrawal and regular departure, timestamp immutable approvals and lock current channels."
     }
   },
   "accessRoles": {
@@ -335,6 +377,12 @@
           "grantor": "@owner",
           "privilege": "EXECUTE",
           "grantable": false
+        },
+        {
+          "grantee": "@role:departureGuard",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
         }
       ],
       "definerReason": "The operator records withdrawal time from one monotonic database clock without UPDATE on the clock sequence; refuses a clock that moved backwards."
@@ -343,7 +391,7 @@
       "kind": "withdrawal-guard",
       "owner": "withdrawalGuard",
       "group": null,
-      "definitionSHA256": "ebe3da49cb2c3aa7abf3d74d48ae2f8dc6220855014a3239ac36cc0e2e16a73f",
+      "definitionSHA256": "15736975331baa9f494e0707860860ff17dd5285cec00c222f9c37f42b5b616e",
       "config": [
         "search_path=pg_catalog, pg_temp"
       ],
@@ -488,6 +536,48 @@
         }
       ],
       "definerReason": "Before a live publication the recovery login proves an approved closed gate and that the device holds no lease, delivery, unfinished claim or running session, without reading those tables itself. Keeps the gate, epoch and device rows locked until the transaction ends; changes nothing."
+    },
+    "sv_transition.renewal_departure_read(uuid, uuid, text)": {
+      "kind": "departure",
+      "owner": "departureReader",
+      "group": null,
+      "definitionSHA256": "37039c4fca05dea316db1f76b29092f3f5f3c40b1533a2ec75c013324819a808",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        },
+        {
+          "grantee": "@role:overlapOperator",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "Read one signed revocation for the exact committed batch without direct recovery login table access."
+    },
+    "sv_transition.renewal_departure_guard()": {
+      "kind": "departure_guard",
+      "owner": "departureGuard",
+      "group": null,
+      "definitionSHA256": "5018be18239ff3800d7991b6e658093f68d8e3d52ba53c24cf5fcadcafcb3ea3",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "Serialize withdrawal and regular departure, timestamp immutable approvals and lock current channels."
     }
   },
   "callees": {
@@ -748,6 +838,24 @@
       "trigger": "interrupted_channel_fenced",
       "function": "sv_transition.overlap_attempt_fence()",
       "type": "AFTER INSERT FOR EACH ROW"
+    },
+    {
+      "relation": "inv.renewal_departures",
+      "trigger": "renewal_admit",
+      "function": "sv_transition.renewal_departure_guard()",
+      "type": "BEFORE INSERT FOR EACH ROW"
+    },
+    {
+      "relation": "inv.renewal_departure_closures",
+      "trigger": "renewal_close",
+      "function": "sv_transition.renewal_departure_guard()",
+      "type": "BEFORE INSERT FOR EACH ROW"
+    },
+    {
+      "relation": "sv_transition.membership_withdrawals",
+      "trigger": "renewal_exclusion",
+      "function": "sv_transition.renewal_departure_guard()",
+      "type": "BEFORE INSERT FOR EACH ROW"
     }
   ]
 }

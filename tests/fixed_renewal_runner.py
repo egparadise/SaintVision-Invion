@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from node_five_fleet_harness import Harness, STAGES
 
-CASES = ("write-before", "write-after", "stopped", "started", "db-before", "db-after", "response-lost", "issuer-two-hosts","overlap-publication","survivor-release","replacement-sequence","expiry-probe")
+CASES = ("write-before", "write-after", "stopped", "started", "db-before", "db-after", "response-lost", "issuer-two-hosts","overlap-publication","survivor-release","replacement-sequence","expiry-probe","renewal-continuity","renewal-installation","renewal-idle","renewal-work")
 
 
 def prepare(request):
@@ -102,17 +102,20 @@ def main():
     if args.case=="issuer-two-hosts":
         fleet.commands={"three-transition":[sys.executable,str(ROOT/"tests/created_start_interruption_stage.py")],
                         "three-renew":[sys.executable,str(ROOT/"tests/first_release_two_hosts.py")]}
-    if args.case in ("survivor-release","replacement-sequence","expiry-probe"):
+    if args.case in ("survivor-release","replacement-sequence","expiry-probe","renewal-continuity","renewal-installation","renewal-idle","renewal-work"):
         from node_five_fleet_harness import load_commands
         fleet.commands = load_commands(ROOT/"tools/node_five_fleet_commands.json")
         # The ordinary five-receipt observer cannot process a deliberate missing receipt.
-        fleet.commands["five-renew"] = ["{python}","tests/five_fleet_renew_stage.py"]
+        if args.case in ("renewal-continuity", "renewal-installation", "renewal-idle", "renewal-work"):
+            fleet.commands["five-rerenew"] = ["{python}", "tests/renewal_continuity.py"]
+        else:
+            fleet.commands["five-renew"] = ["{python}","tests/five_fleet_renew_stage.py"]
     fleet.require_docker()
     os.environ["TRANSITION_ADMISSION_LOG"] = str(args.work.parent / "admission.txt")
     try:
         fleet.setup()
         fleet.verify_bootstrap()
-        if args.case in ("survivor-release","replacement-sequence","expiry-probe"):
+        if args.case in ("survivor-release","replacement-sequence","expiry-probe","renewal-continuity","renewal-installation","renewal-idle","renewal-work"):
             # The synthetic expired v1 channels were seeded directly, without
             # their corresponding audit events. Complete this fixture before
             # taking its first backup. Never repair an operational audit gap.
@@ -127,6 +130,16 @@ def main():
                     AND recovery_epoch=%s AND certificate_not_after<clock_timestamp()
                     RETURNING node_id""",(fleet.tenant,fleet.epoch)).fetchall()
                 assert {r[0] for r in seeded}=={fleet.node_ids[s] for s in ("node2","node3","node4")}
+            if args.case in ("renewal-continuity", "renewal-installation", "renewal-idle", "renewal-work"):
+                for stage in STAGES[:6]:
+                    fleet.run_stage(stage)
+                if args.case == "renewal-work":
+                    args.scenario = "cpu-idle-restart"
+                    fleet.verify_assignment_open("short-cohort")
+                result = fleet.run_external("five-rerenew", {"case":args.case}, timeout=3900)
+                assert result == {"case":args.case, "result":"PASS"}
+                print("Renewal continuity verified")
+                return
             full = args.case in ("replacement-sequence","expiry-probe")
             if full:
                 os.environ["SV_REPLACEMENT_SEQUENCE"]="1"
