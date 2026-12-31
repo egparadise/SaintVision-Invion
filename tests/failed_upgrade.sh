@@ -78,6 +78,13 @@ done
 export EXPECTED_RECOVERY_EPOCH="$INV_RECOVERY_EPOCH"
 step inspect-original check_input
 step restore restore_original
+restore_limit() {
+  # The synthetic source has default database ACL, no overrides and unlimited connections.
+  test "$(jq -er '.operational.connectionLimit' "$BACKUP_DIR/manifest.json")" = -1
+  test "$(jq -er '.operational.settings | length' "$BACKUP_DIR/manifest.json")" = 0
+  docker exec "$PG_CONTAINER" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -c "ALTER DATABASE $TARGET_DB CONNECTION LIMIT -1"
+}
+step restore-limit restore_limit
 check() {
   metadata > "$PRIVATE/returned-meta"
   cmp "$PRIVATE/original-meta" "$PRIVATE/returned-meta"
