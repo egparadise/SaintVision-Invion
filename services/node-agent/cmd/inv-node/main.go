@@ -84,6 +84,7 @@ func run() error {
 	var peerFloorNonce string
 	var peerFloorServingPID int
 	var fixedGeneration string
+	priorFloorRequested := flag.Bool("fixed-prior-floor", false, "verify a pre-publication observation from stdin for the same running instance")
 	flag.StringVar(&fixedGeneration, "fixed-layout-generation", "", "observe only the signed fixed layout at this generation")
 	flag.StringVar(&config.TenantID, "tenant", "", "verified tenant")
 	flag.StringVar(&config.NodeID, "node", "", "registered Node")
@@ -129,6 +130,9 @@ func run() error {
 			fixedRequested = true
 		}
 	})
+	if *priorFloorRequested && !fixedRequested {
+		return fmt.Errorf("prior observation requires fixed layout")
+	}
 	if fixedRequested && !observePeerFloor {
 		return fmt.Errorf("fixed layout requires peer floor observation")
 	}
@@ -141,7 +145,7 @@ func run() error {
 			if err != nil || generation <= 0 || strconv.FormatInt(generation, 10) != fixedGeneration {
 				return fmt.Errorf("invalid fixed layout generation")
 			}
-			result, err := observeFixedFloor(config, state, peerPolicy, tlsCert, tlsKey, peerFloorNonce, peerFloorServingPID, generation)
+			result, err := observeFixedFloor(config, state, peerPolicy, tlsCert, tlsKey, peerFloorNonce, peerFloorServingPID, generation, *priorFloorRequested)
 			if err != nil {
 				return err
 			}
@@ -331,7 +335,7 @@ func strictPeerFloorArguments(args []string) bool {
 			return false
 		}
 		seen[arg] = true
-		if arg == "--observe-peer-policy-floor" {
+		if arg == "--observe-peer-policy-floor" || arg == "--fixed-prior-floor" {
 			continue
 		}
 		if !required[arg] && arg != "--peer-floor-serving-pid" && arg != "--fixed-layout-generation" {
@@ -342,7 +346,7 @@ func strictPeerFloorArguments(args []string) bool {
 			return false
 		}
 	}
-	if !seen["--observe-peer-policy-floor"] {
+	if !seen["--observe-peer-policy-floor"] || (seen["--fixed-prior-floor"] && !seen["--fixed-layout-generation"]) {
 		return false
 	}
 	for name := range required {

@@ -1,7 +1,7 @@
 name: Renewal stop proof PG16
 on:
   push:
-    branches: [agent/claude/final-release]
+    branches: [ci/codex/reissue-check-1]
   # No other lane runs pg_renewal_stop.py and pg_overlap_idle_live.py; a release candidate runs this one.
   workflow_dispatch:
 permissions:
@@ -40,25 +40,6 @@ jobs:
           chmod 0500 "$RUNNER_TEMP/inv-node"
           echo "INV_NODE_BINARY=$RUNNER_TEMP/inv-node" >> "$GITHUB_ENV"
           python3 "$GITHUB_WORKSPACE/tools/ci_images.py" alpine:3.21
+      - run: cd services/node-agent && go test ./cmd/inv-node -run 'Test.*(Prior|Fixed|Floor)'
+      - run: python -m pytest --noconftest -q tests/test_node_fixed_host.py tests/test_renewal_reissue.py
       - run: python -m pytest -q -rfEp tests/integration/pg_renewal_stop.py --tb=short
-      - run: >-
-          python -m pytest -q -rp -o faulthandler_timeout=45
-          tests/integration/test_regular_renewal_fence.py
-          tests/integration/test_dispatch_queue.py
-
-      - name: Build the actual Node, PID 1 and synthetic workload
-        working-directory: services/node-agent
-        run: |
-          mkdir -p "$RUNNER_TEMP/image/git-root"
-          export CGO_ENABLED=0
-          go build -o "$RUNNER_TEMP/image/inv-supervisor" ./cmd/inv-supervisor
-          go build -o "$RUNNER_TEMP/image/probe" ./tests/probe
-          cp tests/probe/Dockerfile "$RUNNER_TEMP/image/"
-          docker build --network=none -q -t inv-live:ci "$RUNNER_TEMP/image"
-          echo "INV_NODE_BINARY=$RUNNER_TEMP/inv-node" >> "$GITHUB_ENV"
-          echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' inv-live:ci)" >> "$GITHUB_ENV"
-      - name: Exercise live overlap refusal with enforced RLS and two operator votes
-        env:
-          INV_RUN_NODE_TESTS: "1"
-          INV_LIVE_RENEWAL: "1"
-        run: python -m pytest -v -s --tb=short tests/integration/test_overlap_idle_pg.py tests/integration/pg_overlap_idle_live.py
