@@ -234,15 +234,20 @@ class Database:
                     )
                 # inv.trace_id is correlation only: the schema records an absent or
                 # malformed value as NULL and no policy reads it.
-                conn.execute(
+                settings = (
                     "SELECT set_config('inv.tenant_id', %s, true),"
-                    " set_config('inv.trace_id', %s, true)",
-                    (tenant, current_trace_id()),
+                    " set_config('inv.trace_id', %s, true)"
                 )
                 if admission is not None:
-                    conn.execute("SET LOCAL plan_cache_mode = force_generic_plan")
-                conn.execute("SET LOCAL lock_timeout = '500ms'")
-                conn.execute("SET LOCAL statement_timeout = '2s'")
+                    settings += (
+                        ", set_config('plan_cache_mode', 'force_generic_plan', true)"
+                        ", set_config('lock_timeout', '500ms', true)"
+                        ", set_config('statement_timeout', '2s', true)"
+                    )
+                conn.execute(settings, (tenant, current_trace_id()))
+                if admission is None:
+                    conn.execute("SET LOCAL lock_timeout = '500ms'")
+                    conn.execute("SET LOCAL statement_timeout = '2s'")
                 observed_conn = (
                     _ObservedConnection(conn, self.statement_observer)
                     if self.statement_observer is not None
