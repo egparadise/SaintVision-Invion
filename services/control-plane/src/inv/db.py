@@ -6,6 +6,7 @@ import json
 import logging
 import re
 from time import perf_counter_ns
+from threading import Lock
 from uuid import UUID
 import psycopg
 from psycopg.rows import dict_row
@@ -134,6 +135,44 @@ class BoundDatabase:
         yield self.conn
 
 
+class AdmissionConnections:
+    """Reuse idle sessions only across overlapping requests in one project.
+
+    No thread ever waits for a session. Callers already hold an admission
+    slot. Session-local settings are never used for tenant or trace state.
+    """
+
+    def __init__(self):
+        self.active = 0
+        self.idle = []
+        self.closed = False
+        self.lock = Lock()
+
+    @contextmanager
+    def borrow(self, dsn):
+        with self.lock:
+            conn = self.idle.pop() if self.idle else None
+        if conn is None:
+            conn = psycopg.connect(dsn, row_factory=dict_row, autocommit=True, prepare_threshold=1)
+        try:
+            with conn.transaction():
+                yield conn
+            with self.lock:
+                if not self.closed and conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE:
+                    self.idle.append(conn)
+                    conn = None
+        finally:
+            if conn is not None:
+                conn.close()
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            idle, self.idle = self.idle, []
+        for conn in idle:
+            conn.close()
+
+
 class Database:
     def __init__(
         self,
@@ -173,12 +212,14 @@ class Database:
         self.recovery_epoch = str(UUID(recovery_epoch))
 
     @contextmanager
-    def transaction(self, tenant_id: str, *, containment_write=False):
+    def transaction(self, tenant_id: str, *, containment_write=False, admission=None):
         tenant = str(UUID(tenant_id))
         phase_token = _statement_phase.set("transaction-pre-placement-lock")
         committed = False
         try:
-            with psycopg.connect(self._dsn, row_factory=dict_row) as conn:
+            connections = (admission.borrow(self._dsn) if admission is not None
+                           else psycopg.connect(self._dsn, row_factory=dict_row))
+            with connections as conn:
                 # READ COMMITTED is essential: each post-lock statement sees fresh sums.
                 conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
                 role = conn.execute("""SELECT r.rolsuper, r.rolbypassrls,
