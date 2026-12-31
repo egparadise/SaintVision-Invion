@@ -1423,7 +1423,15 @@ def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
                                 pool_id = api("POST", "pools", {"name": "screen", "projectId": project_id})["poolId"]
                                 base = "pools/" + pool_id
                                 page.locator("#tab-pools").click()
-                                page.locator('input[value="pool-default"]').fill(pool_id)
+                                pool_input = tid("pool-id-input")
+                                expect(pool_input).to_have_value("")
+                                with page.expect_response(
+                                    lambda r: r.request.method == "GET" and urlsplit(r.url).path == f"/v1/{base}/capacity"
+                                ) as initial:
+                                    pool_input.fill(pool_id)
+                                assert initial.value.status == 200
+                                capacity = initial.value.json()
+                                assert capacity["poolId"] == pool_id and capacity["memberCount"] == 0
                                 node_view = api("GET", f"projects/{project_id}/nodes")
                                 report["nodeKeys"] = [sorted(n) for n in node_view.get("items", [])]
                                 picker = tid("pool-member-select")
