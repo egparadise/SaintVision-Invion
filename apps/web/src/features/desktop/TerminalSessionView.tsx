@@ -791,7 +791,7 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
               );
             })}
             <option value={`ide:${primaryNode?.id ?? nodes[0].id}`} data-testid="option-ide-mode">
-              📝 웹 IDE (Monaco Workspace Editor)
+              📝 웹 편집기
             </option>
           </select>
         </div>

@@ -101,7 +101,7 @@ export class DeploymentManager {
       nodeId: 'nod_01JABCDEF03',
       hostname: 'Node-03-WinDev',
       os: 'windows',
-      roles: ['Monaco Web Editor', 'Git Commit Chaining', 'Session Recovery'],
+      roles: ['Web Editor', 'Git Commit Chaining', 'Session Recovery'],
       smokeStatus: 'passed',
       latencyMs: 9,
       lastVerifiedAt: '2026-09-28T09:00:00Z',

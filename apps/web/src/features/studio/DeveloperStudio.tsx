@@ -1027,7 +1027,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   const steps = [
     { num: 1, label: '1. 프로젝트 & 워크스페이스', desc: '프로젝트 선택 및 Git 저장소·예산 확인' },
     { num: 2, label: '2. 자원 배치 & 노드 검토', desc: '물리량·관측량·가용량 비교 및 배치 사유' },
-    { num: 3, label: '3. 코드 편집 & 실행 설정', desc: 'Monaco 에디터, Myers Diff 및 1-클릭 실행' },
+    { num: 3, label: '3. 코드 편집 & 실행 설정', desc: '코드 편집기, 변경 비교 및 1-클릭 실행' },
     { num: 4, label: '4. 실행 상태 & 실시간 로그', desc: 'ANSI 로그 스트림, 즉시 취소 및 영수증 대조' },
   ] as const;
 
