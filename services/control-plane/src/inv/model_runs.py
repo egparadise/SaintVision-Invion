@@ -39,6 +39,8 @@ class ResourceObservations:
         self.checks = WeakValueDictionary()
         self.connections = {}
         self.reads = {}
+        self.files = WeakValueDictionary()
+        self.waiters = {}
 
     @staticmethod
     def unavailable():
@@ -278,8 +280,26 @@ class ModelRuns:
                  project, principal.subject_id, model, version)
         task = observations.reads.get(scope)
         if task is None or task.done():
-            task = asyncio.create_task(run_in_threadpool(self._read, principal, project, model,
-                                                         version, None))
+            project_scope = (scope[0], principal.tenant_id, project)
+            slots = observations.files.setdefault(project_scope, asyncio.Semaphore(4))
+
+            def guarded():
+                if monotonic() >= deadline:
+                    raise DomainError("RES-0007", "Model verification expired", 503, True)
+                return self._read(principal, project, model, version, None)
+
+            async def read():
+                # Only the owner consumes a file slot. Cancellation of the last
+                # waiter must not release it while physical I/O is still active.
+                await asyncio.wait_for(slots.acquire(), deadline - monotonic())
+                try:
+                    if not observations.waiters.get(asyncio.current_task()):
+                        return None
+                    return await run_in_threadpool(guarded)
+                finally:
+                    slots.release()
+
+            task = asyncio.create_task(read())
             observations.reads[scope] = task
 
             def finished(done):
@@ -288,10 +308,15 @@ class ModelRuns:
                 if not done.cancelled():
                     done.exception()
             task.add_done_callback(finished)
+        observations.waiters[task] = observations.waiters.get(task, 0) + 1
         try:
             observed, verified = await asyncio.wait_for(asyncio.shield(task), deadline - monotonic())
         except asyncio.TimeoutError:
             raise DomainError("RES-0007", "Model verification expired", 503, True) from None
+        finally:
+            observations.waiters[task] -= 1
+            if not observations.waiters[task]:
+                del observations.waiters[task]
         pool = sorted(set(targets).intersection(observed.verified_nodes))
         if not pool:
             rejected()

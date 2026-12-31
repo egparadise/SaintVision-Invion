@@ -124,3 +124,53 @@ def test_expired_worker_queue_never_enters_reservation():
         assert not writes
 
     asyncio.run(exercise())
+
+
+def test_shared_file_read_limit_survives_caller_cancellation():
+    from inv.model_runs import ModelRuns
+    from time import monotonic
+    from threading import Lock
+
+    entered, release, lock = Event(), Event(), Lock()
+    calls = []
+
+    def read(principal, project, model, version, node):
+        with lock:
+            calls.append(model)
+            if len(calls) == 4:
+                entered.set()
+        assert release.wait(4)
+        return SimpleNamespace(verified_nodes=["a"]), {}
+
+    async def exercise():
+        service = object.__new__(ModelRuns)
+        service.db = SimpleNamespace(recovery_epoch="epoch")
+        service._read = read
+        group = ResourceObservations(service.db)
+        actor = SimpleNamespace(tenant_id="t", subject_id="requester")
+
+        def start(model, budget=3):
+            return asyncio.create_task(service._verified(
+                actor, "p", model, "1", None, {"a": runtime("a")}, {}, "k", "op", None,
+                group, monotonic() + budget))
+
+        tasks = [start(i) for i in range(8)] + [start(0)]
+        try:
+            assert await asyncio.to_thread(entered.wait, 2)
+            with pytest.raises(DomainError):
+                await start("expired", .05)
+            assert sorted(calls) == [0, 1, 2, 3]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            assert not group.waiters
+            assert len(group.reads) == 8
+        finally:
+            release.set()
+        await asyncio.gather(*list(group.reads.values()))
+        assert len(calls) == 4
+        await start("fresh")
+        assert calls[-1] == "fresh"
+        assert not group.reads and not group.waiters
+
+    asyncio.run(exercise())
