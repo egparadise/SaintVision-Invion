@@ -66,6 +66,7 @@ SEGMENT = retention.SEGMENT
 WANTED = re.compile(r"[0-9A-F]{24}(\.[0-9A-F]{8}\.backup|\.partial)?|[0-9A-F]{8}\.history")
 GAP = re.compile(r"([0-9A-F]{24})(\.[0-9A-F]{8}\.backup|\.partial)?\.gap|[0-9A-F]{8}\.history\.gap")
 PRUNING = ".prune-unfinished"
+GAPS = ".gaps.json"
 CONFIG = {"container", "archive", "backups", "offsite", "recipient", "minFreeGiB", "keepDays"}
 
 
@@ -425,11 +426,13 @@ def collect(site: Site) -> dict:
         for name, closed in sorted(site.files()["spool"].items()):
             if GAP.fullmatch(name):
                 (site.archive / name).touch()
+                os.utime(site.archive / name, (closed, closed))
                 flush_folder(site.archive)
                 site.shell('rm "$1/sv_wal_spool/$2"', site.data(), name)
             elif WANTED.fullmatch(name):
                 keep(site, name, segment, closed)
                 moved += 1
+        record_gaps(site, segment)
         return {"moved": moved, "sentOffSite": send(site) if site.offsite else None}
 
 
@@ -444,6 +447,59 @@ def missing(names: set[str], start: str, size: int) -> list[int]:
     kept = {number(name, size) for name in names if SEGMENT.fullmatch(name) and name[:8] == start[:8]}
     kept = {n for n in kept if n >= number(start, size)}
     return [n for n in range(number(start, size), max(kept, default=number(start, size) - 1) + 1) if n not in kept]
+
+
+def gaps(site: Site, size: int, spool: dict[str, int] | None = None) -> list[dict]:
+    """Every time WAL was not kept: the first and last missing file, when WAL was last kept before, and when it was kept again.
+
+    What the record already says stays, also after a new base backup or ``prune``. ``keptAgainAt`` is null while WAL is still let go."""
+    found = {p.name: p.stat().st_mtime for p in site.archive.iterdir()} | (spool or {})
+    try:
+        said = {row["firstMissing"]: row for row in json.loads((site.archive / GAPS).read_text())}
+    except FileNotFoundError:
+        said = {}
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Refused("the record of gaps cannot be read") from None
+    # A file that arrived late was never missing.
+    said = {first: row for first, row in said.items() if first not in found}
+    per_log = 2 ** 32 // size
+
+    def name_of(line, n):
+        return f"{line}{n // per_log:08X}{n % per_log:08X}"
+    for line in {name[:8] for name in found if SEGMENT.fullmatch(name) or GAP.fullmatch(name) and name[8:9] != "."}:
+        kept = {number(name, size): at for name, at in found.items() if SEGMENT.fullmatch(name) and name[:8] == line}
+        dropped = {number(match[1], size) for name in found if (match := GAP.fullmatch(name)) and match[1] and match[1][:8] == line} - set(kept)
+        every = sorted({*kept, *dropped})
+        before = None
+        for n, following in zip(every, [*every[1:], None]):
+            if n in kept:
+                before = n
+                if following is None or following == n + 1:
+                    continue
+                first = n + 1
+            elif before is not None and n != before + 1 or before is None and n != every[0]:
+                continue  # inside a gap that has been counted from its start
+            else:
+                first = n
+            after = min((k for k in kept if k > first), default=None)
+            last = after - 1 if after is not None else every[-1]
+            if last < first:
+                continue
+            row = said.get(name_of(line, first))
+            if row is None or row["keptAgainAt"] is None:
+                said[name_of(line, first)] = {"firstMissing": name_of(line, first), "lastMissing": name_of(line, last),
+                                              "lastKeptAt": row["lastKeptAt"] if row else utc(kept.get(first - 1)),
+                                              "keptAgainAt": utc(kept.get(after)) if after is not None else None}
+    return [said[first] for first in sorted(said)]
+
+
+def record_gaps(site: Site, size: int) -> None:
+    rows, path = gaps(site, size), site.archive / GAPS
+    if rows != (json.loads(path.read_text()) if path.exists() else []):
+        partial = site.archive / (GAPS + ".tmp")
+        partial.write_text(json.dumps(rows))
+        partial.replace(path)
+        flush_folder(site.archive)
 
 
 def backups(site: Site) -> list:
@@ -518,7 +574,7 @@ def status(site: Site) -> dict:
     return {"at": now().isoformat(timespec="seconds"), "state": state(server), "alarms": alarms,
             "lastArchived": archiver["last"], "failedCount": archiver["failed"], "oldestUncollectedSeconds": oldest,
             "uncollected": len(waiting), "archived": sum(bool(SEGMENT.fullmatch(n)) for n in names), "notOffSite": unsent,
-            "missingAfterBackup": holes, "newestBackup": known(site, backup), "dataDiskFreeBytes": files["free"], "dataDiskFloorBytes": site.floor, "archiveDiskFreeBytes": free}
+            "missingAfterBackup": holes, "gaps": gaps(site, server["segment"], files["spool"]), "newestBackup": known(site, backup), "dataDiskFreeBytes": files["free"], "dataDiskFloorBytes": site.floor, "archiveDiskFreeBytes": free}
 
 
 def verify(site: Site, *, switch: bool) -> dict:
@@ -630,6 +686,8 @@ def prune(site: Site, *, apply: bool) -> dict:
         if edge and site.offsite:
             old = sorted(p for p in offsite_ready(site).glob("*.gz.age") if needless(p.name[:-7]))
         pending = site.archive / PRUNING
+        if apply:
+            record_gaps(site, site.server()["segment"])  # before the files around a gap go
         if apply and (gone or old or pending.exists()):
             # Written first and kept as a record: an interruption leaves an alarm and the list of what was to go.
             listed = json.loads(pending.read_text()) if pending.exists() else {"startedAt": now().isoformat(), "wal": []}

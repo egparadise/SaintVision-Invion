@@ -419,6 +419,7 @@ def test_a_missing_off_site_mount_is_not_filled_locally(place):
 
 
 def test_a_full_data_disk_lets_wal_go_and_the_database_live(place):
+    already = len(place.cli("status")["gaps"])
     free = place.site.files()["free"]
     filler = place.data / "filler"
     run("sudo", "fallocate", "-l", free - int(1.35 * tool.GIB), filler)
@@ -431,11 +432,15 @@ def test_a_full_data_disk_lets_wal_go_and_the_database_live(place):
     lowest = place.site.files()["free"]
     found = codes(place.cli("status", expect=1))
     assert found["DATA_DISK_LOW"] == "critical" and found["WAL_MISSING_AFTER_BACKUP"] == "critical", found
+    gap, = place.cli("status", expect=1)["gaps"][already:]  # while WAL is let go: the start is known, the end is open
+    assert gap["lastKeptAt"] and gap["keptAgainAt"] is None and gap["firstMissing"] < gap["lastMissing"]
     note(step="full-data-disk", freeBeforeGiB=round(left / tool.GIB, 2), walWrittenGiB=2.5, freeAfterGiB=round(lowest / tool.GIB, 2), databaseAnswered=True)
     run("sudo", "rm", filler)
     place.cli("verify", "--switch")
     # Free space alone does not repair the row of WAL; a target after the gap is refused, a new base backup ends the alarm.
     assert codes(place.cli("status", expect=1)) == {"WAL_MISSING_AFTER_BACKUP": "critical"}
+    ended, = place.cli("status", expect=1)["gaps"][already:]
+    assert ended["keptAgainAt"] > ended["lastKeptAt"] == gap["lastKeptAt"] and ended["firstMissing"] == gap["firstMissing"]
     name, refused = place.recover(place.open_backup("base-1"), dt.datetime.now(UTC).isoformat(), port=55434)
     assert "does not reach" in refused["refused"]
     docker("rm", "-f", name)
@@ -443,6 +448,7 @@ def test_a_full_data_disk_lets_wal_go_and_the_database_live(place):
     place.base_backup("base-2")
     place.cli("verify", "--switch")
     assert place.cli("status")["alarms"] == []
+    assert place.cli("status")["gaps"][already:] == [ended]  # a new base backup ends the alarm, not the record
     size = place.cli("capacity", expect=1)
     assert size["backupBytes"] and size["keptWithoutBreakSince"] and size["recoverableSince"] and size["unmeasured"] == ["walPerDay"]
 
@@ -488,6 +494,8 @@ def test_the_installed_timer_unit_collects_and_reports(place):
 
 
 def test_prune_leaves_a_recoverable_archive(place, monkeypatch):
+    recorded = place.cli("status")["gaps"]
+    assert recorded
     def aged(name, days):
         label = place.bases / name / "backup_label"
         started = next(line for line in label.read_text().splitlines() if line.startswith("START TIME"))
@@ -529,6 +537,7 @@ def test_prune_leaves_a_recoverable_archive(place, monkeypatch):
     assert len(record["wal"]) == planned["deleteWal"]
     assert place.cli("prune")["deleteWal"] == 0 and (place.bases / "base-1.tar.age").is_file()
     assert place.cli("status")["alarms"] == []
+    assert place.cli("status")["gaps"] == recorded
     name, found = place.recover(place.open_backup("base-2"), "latest")
     assert found.get("recovered"), found
     docker("rm", "-f", name)

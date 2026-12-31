@@ -90,7 +90,47 @@ def segment(n):
     return f"00000001{0:08X}{n:08X}"
 
 
+def test_a_gap_is_recorded_with_both_ends_and_the_record_outlives_the_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(tool, "flush_folder", lambda path: None)
+    site = tool.Site(config(tmp_path))
+
+    def put(name, at):
+        (site.archive / name).write_bytes(b"")
+        os.utime(site.archive / name, (at, at))
+    for n in (1, 2):
+        put(segment(n), n * 100)
+    tool.record_gaps(site, SIZE)
+    assert tool.gaps(site, SIZE) == [] and not (site.archive / tool.GAPS).exists()
+    # Let go for want of disk: still open, first seen in the spool.
+    assert tool.gaps(site, SIZE, {segment(3) + ".gap": 300})[0]["keptAgainAt"] is None
+    for n in (3, 4):
+        put(segment(n) + ".gap", n * 100)
+        tool.record_gaps(site, SIZE)
+    row, = tool.gaps(site, SIZE)
+    assert row == {"firstMissing": segment(3), "lastMissing": segment(4), "lastKeptAt": tool.utc(200), "keptAgainAt": None}
+    put(segment(5), 500)
+    tool.record_gaps(site, SIZE)
+    closed = {**row, "keptAgainAt": tool.utc(500)}
+    assert tool.gaps(site, SIZE) == [closed]
+    # A second one that nothing announced, then the files before it are removed.
+    put(segment(8), 800)
+    tool.record_gaps(site, SIZE)
+    second = {"firstMissing": segment(6), "lastMissing": segment(7), "lastKeptAt": tool.utc(500), "keptAgainAt": tool.utc(800)}
+    assert tool.gaps(site, SIZE) == [closed, second]
+    for path in site.archive.iterdir():
+        if path.name not in (segment(8), tool.GAPS):
+            path.unlink()
+    tool.record_gaps(site, SIZE)
+    assert tool.gaps(site, SIZE) == [closed, second]
+    put(segment(9) + ".gap", 900)
+    assert tool.gaps(site, SIZE)[2] == {"firstMissing": segment(9), "lastMissing": segment(9), "lastKeptAt": tool.utc(800), "keptAgainAt": None}
+    (site.archive / tool.GAPS).write_text("{")
+    with pytest.raises(tool.Refused, match="gaps"):
+        tool.gaps(site, SIZE)
+
+
 def test_prune_deletes_only_wal_that_no_existing_kept_backup_needs(tmp_path, monkeypatch):
+    monkeypatch.setattr(tool.Site, "server", lambda site: {"segment": SIZE})
     monkeypatch.setattr(tool, "flush_folder", lambda path: None)
     monkeypatch.setattr(tool, "only_one", lambda site: __import__("contextlib").nullcontext())
     site, now = tool.Site(config(tmp_path)), dt.datetime.now(dt.timezone.utc)
@@ -130,13 +170,16 @@ def test_prune_deletes_only_wal_that_no_existing_kept_backup_needs(tmp_path, mon
     assert {p.name for p in site.backups.iterdir()} == {"old", "old.tar.age", "kept", "kept.tar.age", "new", "new.tar.age", "gone"}
 
 
+@pytest.mark.parametrize("days", [7, 35])
 @pytest.mark.parametrize("every", [1, 7])
 @pytest.mark.parametrize("age_hours", [1, 23])
-def test_after_prune_every_moment_of_seven_days_can_still_be_reached(tmp_path, monkeypatch, every, age_hours):
+def test_after_prune_every_moment_of_the_kept_days_can_still_be_reached(tmp_path, monkeypatch, days, every, age_hours):
     monkeypatch.setattr(tool, "flush_folder", lambda path: None)
     monkeypatch.setattr(tool, "only_one", lambda site: __import__("contextlib").nullcontext())
-    site, now = tool.Site(config(tmp_path)), dt.datetime.now(dt.timezone.utc)
-    hours = 30 * 24  # one WAL file an hour, the newest just now
+    monkeypatch.setattr(tool, "record_gaps", lambda site, size: None)
+    monkeypatch.setattr(tool.Site, "server", lambda site: {"segment": SIZE})
+    site, now = tool.Site(config(tmp_path, keepDays=days)), dt.datetime.now(dt.timezone.utc)
+    hours = (days + 20) * 24  # one WAL file an hour, the newest just now
     closed = {segment(n): now - dt.timedelta(hours=hours - n) for n in range(1, hours + 1)}
     for name in closed:
         (site.archive / name).write_bytes(b"w")
@@ -144,13 +187,13 @@ def test_after_prune_every_moment_of_seven_days_can_still_be_reached(tmp_path, m
         label(site.backups, f"b{n}", segment(hours - back), now - dt.timedelta(hours=back))
     assert tool.prune(site, apply=True)["deleteWal"] > 0
     left = {p.name for p in site.archive.iterdir() if tool.SEGMENT.fullmatch(p.name)}
-    for back in (7 * 24, 6 * 24, 25, 1):
+    for back in (days * 24, (days - 1) * 24, 25, 1):
         moment = now - dt.timedelta(hours=back)
         reach = [b for b in tool.backups(site) if b.taken_at <= moment]
         start = max(reach, key=lambda b: b.taken_at).start_segment
         assert {name for name, at in closed.items() if name >= start} <= left, back
     assert tool.missing(left, min(left), SIZE) == []
-    assert len(left) <= (7 + every) * 24 + 1  # and no more than capacity plans for
+    assert len(left) <= (days + every) * 24 + 1  # and no more than capacity plans for
 
 
 def test_nothing_is_measured_from_less_than_a_day_and_a_hole_starts_the_row_again(tmp_path):
