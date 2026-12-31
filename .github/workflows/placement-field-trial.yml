@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Overlay only pinned product and verifier dependencies for this disposable trial
         run: |
-          git fetch --no-tags --depth=1 origin 13726d7e2d28ed133f6a2ed15788b6c3d3bf6f63
+          git fetch --no-tags --depth=1 origin 1453052c6143b8a73d66fa2d050ab994aa73a04c
           git restore --source=FETCH_HEAD --worktree -- services/control-plane/src/inv/{app,approvals,business_auth,capacity,contracts,db,leases,model_commit,observation,model_locality,model_retry,model_runs,model_runtime,workspace_api}.py tests/integration/test_model_node.py
           git fetch --no-tags --depth=1 origin 5a4be908c6348b2484492f90a063f3629f974236
           git restore --source=FETCH_HEAD --worktree -- tools/ac11_field_input.py
