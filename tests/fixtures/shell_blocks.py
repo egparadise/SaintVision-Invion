@@ -70,6 +70,11 @@ def fill(key, **kw):
     return re.sub(r"<(p\d+)>", lambda m: D["fill"].get(m[1], m[0]), s)
 
 
+def result(out):
+    """Lines printed by the command itself, without the echoed input."""
+    return [l for l in out.splitlines() if l.strip() and not l.startswith("$ ") and "printf '" not in l]
+
+
 def calls():
     x = LOG.read_text().strip().splitlines(); LOG.write_text(""); return x
 
@@ -105,7 +110,7 @@ def part_values():
     missing = [k for k in B if k not in SETUP and k not in ("T0", "T1", "T2", "T3", "T4", "41")]
     check("every block is covered", not missing, missing)
     fresh(); sh = Shell(); shown = {}
-    for k in ("T0", "T1", "T2", "41"): rc, out = sh.paste(fill(k)); check(f"{k} accepted", "STOP" not in out, out)
+    for k in ("T0", "T1", "T2", "41"): rc, out = sh.paste(fill(k)); check(f"{k} accepted", not [l for l in result(out)[-8:] if l.startswith("STOP")], out)
     for k in SETUP:
         if k in SYSTEM: continue
         fresh(); sh = Shell(*SETUP[k]); rc, out = sh.paste(fill(k), ANSWER.get(k)); c = calls()
@@ -113,7 +118,8 @@ def part_values():
         check(f"{k} shows no secret", "SENTINEL" not in out, out)
         print("       ", (c or [out.strip().splitlines()[0] if out.strip() else ""])[-1][:330])
         rc2, left = sh.paste('echo "umask=$(umask) opts=$- left=${NODE-}${CHECKED-}${PGSERVICE-}${INV_PROVISION_DSN-}${REVOKE_NODE-}${DOCUMENT-}${ENV_A-}${ENV_E-}${EXTRA-}"')
-        check(f"{k} leaves nothing behind", "umask=0022" in left and re.search(r"left=\s*$", left.strip().splitlines()[-1] + "") is not None and "e" not in re.search(r"opts=(\w+)", left.split("left=${")[-1])[1], left)
+last = result(left)[-1]
+        check(f"{k} leaves nothing behind", re.fullmatch(r"umask=0022 opts=[a-df-zA-Z]+ left=", last) is not None, last)
 
 
 def part_stops():
@@ -143,7 +149,7 @@ def part_terminal():
         rc, out = sh.paste(fill(k)); c = calls(); check(f"{k} without T0", rc not in (0, None) and not c, (rc, c, out))
     print("== T0 only")
     for k, s in SETUP.items():
-        if s == ["T0"]: continue
+        if s == ["T0"] or k == "51a": continue  # 51a carries every value itself
         fresh(); sh = SHELLS.setdefault("t0", None) or Shell("T0"); SHELLS["t0"] = sh
         rc, out = sh.paste(fill(k), ANSWER.get(k)); c = calls(); check(f"{k} with T0 only", rc not in (0, None) and not c, (rc, c, out))
     fresh(); sh = Shell("T0")
@@ -170,7 +176,7 @@ def part_confirm():
     for k in ("07", "46b", "53"):
         rc, out = sh.paste(fill(k), ""); check(f"{k} empty DSN stops", rc == 2 and not calls(), out)
         rc, out = sh.paste(fill(k), "SENTINEL"); c = calls(); check(f"{k} DSN reaches only the tool", rc == 0 and "dsn=given" in c[-1] and "SENTINEL" not in out + str(c), (out, c))
-    rc, out = sh.paste("history | grep -c SENTINEL; env | grep -c SENTINEL"); check("DSN not in history or environment", re.search(r"\n0\n0", "\n" + out), out)
+    rc, out = sh.paste("history | grep -c 'SENTINE[L]'; env | grep -c 'SENTINE[L]'"); check("DSN not in history or environment", result(out)[-2:] == ["0", "0"], out)
 
 
 def part_order():
@@ -197,7 +203,7 @@ def part_order():
     fresh(); sh = Shell(*CP); shutil.rmtree(T/"ws/objects"); rc, out = sh.paste(fill("12e")); check("12e missing folder fails", rc not in (0, None), out)
     (T/"ws/objects").mkdir(); rc, out = sh.paste(fill("12e")); check("12e again makes three", rc == 0 and len(re.findall(r"[0-9a-f]{64}  ", out)) == 3, out)
     fresh(); sh = Shell("T0"); rc, out = sh.paste(fill("00c")); c = calls(); check("00c gives values only to the tool", rc == 0 and "service=src" in c[-1] and "b=src" in c[-1], (out, c))
-    rc, out = sh.paste("env | grep -E '^(PG|ENV_|INV_)' ; echo done"); check("00c leaves no connection setting", out.strip().splitlines()[-1] == "done" and "PGSERVICE" not in out.split("echo done")[-1], out)
+    rc, out = sh.paste("env | grep -E '^(PG|ENV_|INV_)' ; echo done"); check("00c leaves no connection setting", result(out)[-1] == "done" and not [l for l in result(out) if re.match("(PG|ENV_|INV_)", l)], out)
     rc, out = sh.paste(fill("00c", sub=[("OWNER='", "OWNER='' #")])); check("00c without an owner", rc == 0, out)
     for code in (1, 2):
         (T/"python2").write_text(f"#!/bin/bash\necho RESULT\nexit {code}\n"); rc, out = sh.paste(fill("00c")); check(f"00c passes code {code}", rc == code and "RESULT" in out, out)
@@ -220,7 +226,7 @@ def part_env():
     fresh(); sh = Shell(*CP); rc, out = sh.paste(fill("01")); c = calls(); print("\n".join("        " + x for x in c))
     check("01 order and settings", rc == 0 and [x.split()[1] for x in c] == ["preflight", "rollback", "ps"] and "tls=0" in c[1] and "recreate=postgres minio" in c[1] and "four=1" in c[1] and "four=unset" in c[2], (rc, out))
     rc, out = sh.paste(fill("01").replace("RECREATE='postgres minio'", "RECREATE='none'")); c = calls(); check("01 wrong list never rolls back", rc == 2 and [x.split()[1] for x in c] == ["preflight"], (rc, c))
-    rc, out = sh.paste("env | grep -c -E 'INV_(RELEASE|UPLOAD|MINIO)'"); check("01 leaves no release setting", out.strip().endswith("0"), out)
+    rc, out = sh.paste("env | grep -c -E 'INV_(RELEASE|UPLOAD|MINIO)'"); check("01 leaves no release setting", result(out)[-1] == "0", out)
     (T/"repo/docker-compose.prod.yml").write_text('services:\n  observer:\n    image: busybox\n    container_name: saintvision-observer\n    command: ["sleep","900"]\n    healthcheck: {test: ["CMD","true"], interval: 1s, retries: 3}\n')
     subprocess.run(["docker", "compose", "--project-name", "shelltest", "-f", t+"/repo/docker-compose.prod.yml", "create"], check=True, capture_output=True)
     U = ("sv-alarm-check", "sv-upload-writer", "sv-upload-maintain")
