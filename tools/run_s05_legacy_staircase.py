@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import platform
 import re
@@ -64,7 +65,7 @@ def benchmark_command(
         "--concurrency",
         str(spec.concurrency),
         "--rounds",
-        "1",
+        "2" if spec.concurrency == 50 else "1",
         "--timeout",
         str(timeout_seconds),
         "--report",
@@ -108,9 +109,14 @@ def validate_wave_report(
     _require(report.get("codeSHA") == code_sha, f"{spec.name}: codeSHA")
     _require(report.get("requestCount") == spec.concurrency, f"{spec.name}: requestCount")
     _require(report.get("concurrency") == spec.concurrency, f"{spec.name}: concurrency")
-    _require(report.get("roundsRequested") == 1, f"{spec.name}: roundsRequested")
+    expected = 2 if spec.concurrency == 50 else 1
+    _require(report.get("roundsRequested") == expected, f"{spec.name}: roundsRequested")
     _require(report.get("scope") == measurement_scope, f"{spec.name}: measurement scope")
-    _require(len(report.get("rounds", [])) == 1, f"{spec.name}: one wave required")
+    _require(len(report.get("rounds", [])) == expected, f"{spec.name}: round count")
+    if expected == 2:
+        for field in ("benchmarkComplete", "deterministicExplainAndSnapshot",
+                      "snapshotIdStableOnIdempotentReplay"):
+            _require(report.get(field) is True, f"{spec.name}: {field}")
     _require(report.get("uniqueFencingTokens") is True, f"{spec.name}: fencing invariant")
     _require(report.get("noOverbooking") is True, f"{spec.name}: no-overbooking invariant")
     _require(report.get("acceptanceClaim") is False, f"{spec.name}: acceptance claim forbidden")
@@ -125,7 +131,16 @@ def validate_wave_report(
 
 
 def _wave_metrics(report: dict[str, Any]) -> dict[str, Any]:
-    round_report = report["rounds"][0]
+    rounds = [_round_metrics(report, item) for item in report["rounds"]]
+    if len(rounds) == 2:
+        _require(all(item["failureCount"] == 0 for item in rounds), "repeat failed")
+    return {
+        **max(rounds, key=lambda item: item["p95AllMs"]),
+        "roundP95AllMs": [item["p95AllMs"] for item in rounds],
+    }
+
+
+def _round_metrics(report: dict[str, Any], round_report: dict[str, Any]) -> dict[str, Any]:
     for field in (
         "successCount",
         "failureCount",
@@ -136,6 +151,11 @@ def _wave_metrics(report: dict[str, Any]) -> dict[str, Any]:
     ):
         _require(field in round_report, f"INVALID_RUN: round field {field} is required")
     _require("errorsBySqlState" in round_report, "INVALID_RUN: errorsBySqlState is required")
+    latency = round_report["p95AllMs"]
+    _require(
+        type(latency) in (int, float) and math.isfinite(latency) and latency >= 0,
+        "INVALID_RUN: invalid p95AllMs",
+    )
     request_count = report.get("requestCount")
     success_count = round_report["successCount"]
     failure_count = round_report["failureCount"]
@@ -192,13 +212,15 @@ def evaluate_rung(concurrency: int, waves: list[dict[str, Any]]) -> dict[str, An
     _require(len(waves) == WAVES_PER_RUNG, "three completed waves required")
     _require(all(wave["concurrency"] == concurrency for wave in waves), "rung mismatch")
     maximum_timeout_count = max(wave["metrics"]["sqlTimeoutCount"] for wave in waves)
+    maximum_p95_all = max(wave["metrics"]["p95AllMs"] for wave in waves)
     median_p95_all = round(
         float(statistics.median(wave["metrics"]["p95AllMs"] for wave in waves)), 3
     )
     criteria = {
+        "benchmarkFailed": any(wave.get("benchmarkExitCode", 0) != 0 for wave in waves),
         "anyWaveHas55P03Or57014": maximum_timeout_count > 0,
-        "medianCumulativeRequestP95AllExceeds2000Ms": (
-            median_p95_all > P95_ALL_CUMULATIVE_THRESHOLD_MS
+        "anyWaveRequestP95AllExceeds2000Ms": (
+            maximum_p95_all > P95_ALL_CUMULATIVE_THRESHOLD_MS
         ),
     }
     return {
@@ -206,11 +228,12 @@ def evaluate_rung(concurrency: int, waves: list[dict[str, Any]]) -> dict[str, An
         "waveCount": len(waves),
         "maximumWaveSqlTimeoutCount": maximum_timeout_count,
         "medianRequestP95AllMs": median_p95_all,
+        "maximumRequestP95AllMs": maximum_p95_all,
         "criteria": criteria,
         "degraded": any(criteria.values()),
         "criterionAggregationIsIntentional": {
             "sqlTimeout": "maximum; any one wave triggers",
-            "requestP95All": "median of three waves",
+            "requestP95All": "maximum across all rounds of all three waves",
         },
         "cumulativeLatencyCriterion": (
             "End-to-end request latency across multiple statements; it may exceed the "
@@ -304,6 +327,9 @@ def write_junit(path: Path, summary: dict[str, Any]) -> None:
         classname="tools.run_s05_legacy_staircase",
         name="preregistered_legacy_staircase_completed",
     )
+    if summary["evaluation"]["firstDegradeConcurrency"] is not None:
+        suite.set("failures", "1")
+        ET.SubElement(case, "failure", message=summary["evaluation"]["decision"])
     properties = ET.SubElement(case, "properties")
     values = {
         "codeSha": summary["codeSha"],
@@ -465,8 +491,9 @@ def main(argv: list[str] | None = None) -> int:
             "decision": decision,
             "firstDegradeConcurrency": first_degrade,
             "higherRungsNotRun": [rung for rung in RUNGS if first_degrade and rung > first_degrade],
+            "fiftyRepeatedAndBounded": first_degrade is None and len(rung_evaluations) == len(RUNGS),
             "criterionOneUsesMaximumAcrossWaves": True,
-            "criterionTwoUsesMedianAcrossWaves": True,
+            "criterionTwoUsesMaximumAcrossWaves": True,
             "criteriaChangedAfterMeasurement": False,
             "semaphoreLineClosed": first_degrade is None,
         },
@@ -477,7 +504,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     write_junit(summary_junit_path, summary)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
-    return 0
+    return int(first_degrade is not None)
 
 
 if __name__ == "__main__":

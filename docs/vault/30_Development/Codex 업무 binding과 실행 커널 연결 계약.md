@@ -48,7 +48,7 @@ PR14의 별도 실험 graph `0019_node_certificate_lookup → 0020_idempotency_a
 
 queued 명령의 현재 승인·권한·fence가 무효라면 Run을 failed로 전이하고 Node cancel 경로로 미수신 tombstone 또는 정지 영수증을 얻는다. 미수신 명령을 observe로만 반복하지 않는다. Lease와 편집 lock은 영수증과 정확한 자원 반환을 확인할 때까지 유지한다. cancel 전달이 불확실하면 계속 같은 command를 취소하며 execute로 돌아가지 않는다. 이미 전송 예약을 한 일반 crash는 기존 관찰 복구를 유지한다.
 
-Node heartbeat/snapshot의 인증된 429는 관측 전용 retryable 오류로 구분한다. 현재 관측은 superseded 응답과 capacity 응답에만 새 nonce로 총 3회(재시도 간격 10/20ms) 제한을 적용한다. 인증·epoch 거부와 실행 요청은 자동 재전송하지 않는다. 이는 전체 실행의 최대 3세대와 별개의 관측 상한이다.
+Node heartbeat/snapshot의 인증된 429는 관측 전용 retryable 오류로 구분한다. 접수 관측은 재시도 가능한 NODE-0050에만 매번 새 nonce를 쓴다. capacity(503)는 50/100/200/400ms 간격으로 최대 4회 재시도하고 superseded(409)는 10/20ms 간격으로 최대 2회 재시도한다. 두 한도는 독립적이므로 처음 요청을 포함해 각각 최대 5회와 3회, 섞이면 최대 7회다. 노드별 3초 기한에 도달하면 새 관측을 시작하지 않고 늦은 성공도 접수에 쓰지 않는다. SQL 제한은 별도다. 인증·epoch 거부와 실행 요청은 자동 재전송하지 않는다. 이는 전체 실행의 최대 3세대와 별개의 관측 상한이다.
 
 ## 공개 API
 

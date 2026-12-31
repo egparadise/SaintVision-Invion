@@ -16,6 +16,19 @@ const item = (): ApprovalItem => ({ id: approvalReviewFixture.approval.approvalI
   requiredApprovals: approvalReviewFixture.approval.requiredApprovals,
   policyReason: approvalReviewFixture.approval.policyVersion,
   expiresAt: approvalReviewFixture.approval.expiresAt, status: approvalReviewFixture.approval.status });
+it.each([61, 60])('shows the expiry warning starting at 60 seconds (%i left)', seconds => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1700000000000);
+  try {
+    const expiresAt = new Date(Date.now() + seconds * 1000).toISOString();
+    const html = renderToStaticMarkup(<ApprovalDetail approval={{ ...item(), expiresAt }}
+      currentUserId="reviewer" onApprove={async () => {}} onReject={async () => {}} />);
+    const style = html.match(/<span style="([^"]+)">01:0[01]<\/span>/)?.[1];
+    expect(style).toContain(seconds === 60 ? 'animation:pulse 1s infinite' : 'animation:none');
+    expect(style).toContain(seconds === 60 ? 'color:var(--color-status-offline)' : 'color:var(--color-text-primary)');
+  } finally {
+    now.mockRestore();
+  }
+});
 const review = (): ApprovalReview => structuredClone(approvalReviewFixture);
 it('reads only the project-scoped review and preserves argument boundaries', async () => {
   api.mockResolvedValue(review()); const result = await fetchApprovalReview(item());

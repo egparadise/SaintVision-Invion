@@ -104,7 +104,7 @@ def test_benchmark_command_is_legacy_only_and_uses_full_barrier(tmp_path):
     )
     assert command[command.index("--requests") + 1] == "50"
     assert command[command.index("--concurrency") + 1] == "50"
-    assert command[command.index("--rounds") + 1] == "1"
+    assert command[command.index("--rounds") + 1] == "2"
     assert command[command.index("--mode") + 1] == "legacy"
     assert command[command.index("--topology") + 1] == HOSTED_SCOPE
     assert "--project-semaphore" not in command
@@ -126,7 +126,7 @@ def test_database_identity_is_redacted_and_hash_shaped():
         module._database_fingerprint(evidence)
 
 
-def test_criterion_one_uses_any_wave_max_while_criterion_two_uses_median():
+def test_both_criteria_use_worst_wave_even_when_median_passes():
     waves = [
         wave(20, 1, p95=2100.0, timeout=1),
         wave(20, 2, p95=300.0),
@@ -136,8 +136,9 @@ def test_criterion_one_uses_any_wave_max_while_criterion_two_uses_median():
     assert result["maximumWaveSqlTimeoutCount"] == 1
     assert result["medianRequestP95AllMs"] == 400.0
     assert result["criteria"] == {
+        "benchmarkFailed": False,
         "anyWaveHas55P03Or57014": True,
-        "medianCumulativeRequestP95AllExceeds2000Ms": False,
+        "anyWaveRequestP95AllExceeds2000Ms": True,
     }
     assert result["degraded"] is True
 
@@ -147,8 +148,31 @@ def test_cumulative_p95_threshold_is_strict_and_can_trigger_without_sql_timeout(
     above = [wave(35, index, p95=2000.001) for index in range(1, 4)]
     assert module.evaluate_rung(35, boundary)["degraded"] is False
     result = module.evaluate_rung(35, above)
-    assert result["criteria"]["medianCumulativeRequestP95AllExceeds2000Ms"] is True
+    assert result["criteria"]["anyWaveRequestP95AllExceeds2000Ms"] is True
     assert result["criteria"]["anyWaveHas55P03Or57014"] is False
+
+
+@pytest.mark.parametrize("field", ["deterministicExplainAndSnapshot", "snapshotIdStableOnIdempotentReplay"])
+@pytest.mark.parametrize("value", [None, False, True])
+def test_fifty_requires_a_complete_repeat_and_checks_both_latencies(field, value):
+    evidence = report(concurrency=50)
+    evidence.update(roundsRequested=2, benchmarkComplete=True, deterministicExplainAndSnapshot=True,
+                    snapshotIdStableOnIdempotentReplay=True)
+    evidence["rounds"].append(dict(evidence["rounds"][0], p95AllMs=2000.0001))
+    evidence[field] = value
+    args = (module.WaveSpec(50, 1), evidence, "a" * 40, HOSTED_SCOPE)
+    if value is not True:
+        with pytest.raises(ValueError, match=field):
+            module.validate_wave_report(*args)
+        return
+    module.validate_wave_report(*args)
+    waves = [wave(50, i) for i in range(1, 4)]
+    waves[2]["metrics"] = module._wave_metrics(evidence)
+    assert waves[2]["metrics"]["roundP95AllMs"] == [400.0, 2000.0001]
+    assert module.evaluate_rung(50, waves)["degraded"] is True
+    evidence["rounds"].pop()
+    with pytest.raises(ValueError, match="round count"):
+        module.validate_wave_report(*args)
 
 
 def test_sqlstate_counts_are_not_merged_with_success_latency():
@@ -381,7 +405,7 @@ def test_main_fails_closed_and_stops_after_first_degraded_rung(tmp_path, monkeyp
 
     result = module.main(main_args(output_dir))
 
-    assert result == 0
+    assert result == 1
     assert len(calls) == 3
     summary = json.loads((output_dir / "s05-legacy-staircase-summary.json").read_text())
     assert summary["evaluation"]["decision"] == "DEGRADE_AT_20"

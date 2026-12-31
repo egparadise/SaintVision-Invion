@@ -55,6 +55,7 @@ def test_junit_writer_exposes_scope_and_invariants(tmp_path: Path):
         "requestCount": 50,
         "concurrency": 50,
         "p95SuccessfulMsWorstRound": 123.4,
+        "rounds": [{"p95AllMs": 123.4}, {"p95AllMs": 2000}],
         "benchmarkComplete": True,
         "deterministicExplainAndSnapshot": True,
         "snapshotIdStableOnIdempotentReplay": True,
@@ -67,6 +68,14 @@ def test_junit_writer_exposes_scope_and_invariants(tmp_path: Path):
     text = output.read_text(encoding="utf-8")
     assert 'failures="0"' in text
     assert 'name="fiveNodeAC05" value="not_evaluated"' in text
+
+    report["deterministicExplainAndSnapshot"] = None
+    write_junit(output, report)
+    assert 'failures="1"' in output.read_text(encoding="utf-8")
+    report["deterministicExplainAndSnapshot"] = True
+    report["rounds"][1]["p95AllMs"] = 2000.0001
+    write_junit(output, report)
+    assert 'failures="1"' in output.read_text(encoding="utf-8")
 
 
 def test_one_round_marks_repeatability_unmeasured_without_junit_failure(tmp_path: Path):

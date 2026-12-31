@@ -83,6 +83,23 @@ describe('S01-FE: SSE Real-Time Stream Manager & Deduplication', () => {
       expect(handler).toHaveBeenCalledTimes(1);
     });
 
+    it('caps the complete reconnect delay including jitter at 30 seconds', () => {
+      vi.useFakeTimers();
+      const random = vi.spyOn(Math, 'random').mockReturnValue(0.999);
+      const timer = vi.spyOn(globalThis, 'setTimeout');
+      try {
+        const manager = new SseStreamManager('/events');
+        for (const delay of [1999, 2999, 4999, 8999, 16999, 30000, 30000]) {
+          manager['scheduleReconnect']();
+          expect(timer).toHaveBeenLastCalledWith(expect.any(Function), delay);
+        }
+      } finally {
+        timer.mockRestore();
+        random.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
     it('cleans up resources upon stop', () => {
       const manager = new SseStreamManager('/v1/projects/prj_01JABCDE/runs/run_01JSHARD_01/events');
       manager.stop();

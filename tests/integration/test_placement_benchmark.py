@@ -359,6 +359,8 @@ def test_fifty_concurrent_placement_decisions_are_repeatable_and_bounded(
     round_count = _count("INV_PLACEMENT_BENCHMARK_ROUNDS", 2)
     if round_count not in (1, 2):
         pytest.fail("Benchmark rounds must be 1 or 2")
+    if concurrency == 50 and round_count != 2:
+        pytest.fail("AC-05 needs a second 50-request round")
     if concurrency != a.request_count:
         pytest.fail("Benchmark concurrency must equal request count")
     runs = [[planned(a.e) for _ in range(a.request_count)] for _ in range(round_count)]
@@ -626,6 +628,8 @@ def test_fifty_concurrent_placement_decisions_are_repeatable_and_bounded(
             f"{first.failure_count} failures; inspect the JSON/JUnit distribution"
         )
     assert report["benchmarkComplete"]
+    if concurrency == 50:
+        assert all(item["p95AllMs"] <= 2000 for item in report["rounds"])
     if round_count == 2:
         assert report["deterministicExplainAndSnapshot"]
         assert report["snapshotIdStableOnIdempotentReplay"]
