@@ -121,9 +121,9 @@ class NodeTLSClient:
         validate_contract("NodeProbeInput", request)
         return self._request(channel, request, "/v1/heartbeats", "NodeProbeResult", timeout=timeout)
 
-    def resource_snapshot(self, channel, request):
+    def resource_snapshot(self, channel, request, *, timeout=None):
         validate_contract("NodeProbeInput", request)
-        return self._request(channel, request, "/v1/snapshots", "NodeResourceSnapshot")
+        return self._request(channel, request, "/v1/snapshots", "NodeResourceSnapshot", timeout=timeout)
 
     def storage_sample(self, channel, challenge):
         from dataclasses import asdict

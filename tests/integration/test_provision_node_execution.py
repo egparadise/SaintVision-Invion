@@ -25,7 +25,8 @@ class Node:
         return dict(nodeId=proof.node_id, tenantId=proof.tenant_id, recoveryEpoch=proof.recovery_epoch,
                     profileVersion="training", nonce=nonce, observedAt=datetime.now(timezone.utc).isoformat())
 
-    def resource_snapshot(self, proof, request):
+    def resource_snapshot(self, proof, request, *, timeout):
+        assert 0 < timeout <= 10
         return dict(self.response(proof, request["nonce"]), cpuCapacityMillis=self.capacity,
                     cpuBusyMillis=1, memoryCapacityBytes=2**30, memoryAvailableBytes=1024)
 

@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "services/control-plane/src")]
+from inv.errors import DomainError
 from inv.node_channels import proof
 from inv.node_transport import NodeTLSClient
 from inv.tooling import NodePrincipal
@@ -108,6 +109,26 @@ def limits_plan(path, report):
     return dict(protocol_max=2, max_concurrent=settings["maxConcurrent"])
 
 
+def capacity_sample(client, channel, deadline):
+    """Only an explicit snapshot HTTP 429 permits another read, never a write."""
+    for delay in (0.0, 0.2, 0.4):
+        if delay:
+            if time.monotonic() + delay >= deadline:
+                break
+            time.sleep(delay)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            require(delay, "STALE")
+            break
+        nonce = secrets.token_hex(32)
+        try:
+            return nonce, client.resource_snapshot(channel, {"nonce": nonce}, timeout=remaining)
+        except DomainError as exc:
+            if (exc.code, exc.status, exc.retryable) != ("NODE-0050", 503, True):
+                raise
+    raise Refused("NODE_OBSERVATION_BUSY")
+
+
 def provision(conn, tenant, node, client, *, limits=None, resources=None, apply=False, confirm=None, reason=None):
     tenant = str(UUID(str(tenant)))
     NodePrincipal(tenant, node)
@@ -119,9 +140,12 @@ def provision(conn, tenant, node, client, *, limits=None, resources=None, apply=
         expected = channel(cur, identity, False)
     # No DB locks or open transactions during the mutually authenticated challenge.
     start = time.monotonic()
-    nonce = secrets.token_hex(32)
     ch = expected[0]
-    report = (client.capabilities(ch, nonce) if limits else client.resource_snapshot(ch, {"nonce": nonce}))
+    if limits:
+        nonce = secrets.token_hex(32)
+        report = client.capabilities(ch, nonce)
+    else:
+        nonce, report = capacity_sample(client, ch, start + 10)
     require((report["nonce"], report["tenantId"], report["nodeId"], report["recoveryEpoch"])
             == (nonce, tenant, node, ch.recovery_epoch), "OBSERVATION_DIFFERS")
     lock = " FOR UPDATE" if apply else ""
