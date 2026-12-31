@@ -42,7 +42,7 @@ PATCH_PATH = (
 )
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=3)  # default call, explicit default and signed-window inventory
 def _observer_evidence(revision="inventory-five-node-r1"):
     temporary = tempfile.TemporaryDirectory(prefix="ac11-importer-observer-")
     path = Path(temporary.name) / "external.samples.jsonl"
