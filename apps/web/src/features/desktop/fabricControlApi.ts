@@ -117,6 +117,8 @@ export async function activateStorageContribution(
     `/v1/storage/contributions/${contributionId}/activation`,
     {
       method: 'POST',
+      // The server refuses a write without a JSON object, even when it reads no field.
+      body: JSON.stringify({}),
     }
   );
 }
@@ -213,6 +215,8 @@ export async function addPoolMember(
     `/v1/pools/${poolId}/members/${nodeId}`,
     {
       method: 'PUT',
+      // The server refuses a write without a JSON object, even when it reads no field.
+      body: JSON.stringify({}),
     }
   );
 }

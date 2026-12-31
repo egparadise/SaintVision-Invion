@@ -143,6 +143,7 @@ describe('CX-01 Fabric Control Plane API Client & ResourceExplorer Tests', () =>
       const res = await activateStorageContribution('sc_test1');
       expect(mockApi).toHaveBeenCalledWith('/v1/storage/contributions/sc_test1/activation', {
         method: 'POST',
+        body: '{}',
       });
       expect(res.contribution.status).toBe('active');
     });
@@ -243,6 +244,7 @@ describe('CX-01 Fabric Control Plane API Client & ResourceExplorer Tests', () =>
       await addPoolMember('pool-alpha', 'nod_test');
       expect(mockApi).toHaveBeenCalledWith('/v1/pools/pool-alpha/members/nod_test', {
         method: 'PUT',
+        body: '{}',
       });
     });
 
