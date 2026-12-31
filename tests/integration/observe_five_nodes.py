@@ -255,7 +255,11 @@ class Output:
         try:
             fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
+            self.close()
             raise Refused("같은 --out 폴더로 이미 실행 중임") from None
+
+    def close(self):
+        os.close(self._lock)
 
     def clean(self, text):
         for secret in self.site.secrets:
@@ -589,7 +593,7 @@ def judge_certificate(site, node, data, before, after, add):
         return
     add("노드 통로", OK if after["enabled"] is True else BAD, "열림" if after["enabled"] is True else "닫힘")
     left = (until - after["now"]).total_seconds()
-    add("인증서 만료", OK if left > 0 else BAD, f"{utc(until)}, 남은 {left / 86400:.1f}일" if left > 0
+    add("인증서 만료", OK if left > 0 else BAD, f"{utc(until)}, 남은 {left / 3600:.1f}시간" if left > 0
         else f"{utc(until)}에 만료됨")
     same = after["observed_certificate"] == sha and after["observed_version"] == after["version"]
     add("관찰 때 인증서", OK if same else BAD,
@@ -1024,9 +1028,12 @@ def main(argv=None):
             raise Refused("파일 권한을 확인할 수 있는 Linux에서만 실행함")
         site = Site(args.site)
         output = Output(args.out, site)
-        if args.mode == "check":
-            return run_check(site, output, say)
-        return run_sample(site, output, say, args.seconds, args.every)
+        try:
+            if args.mode == "check":
+                return run_check(site, output, say)
+            return run_sample(site, output, say, args.seconds, args.every)
+        finally:
+            output.close()
     except Refused as exc:
         say(f"[실행 안 함] {exc}")
     except KeyboardInterrupt:

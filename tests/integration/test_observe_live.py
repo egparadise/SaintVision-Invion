@@ -5,7 +5,6 @@
 """
 import contextlib
 import json
-import os
 import re
 import socket
 import subprocess
@@ -413,4 +412,4 @@ def test_same_output_folder_cannot_be_used_twice(field, capsys):
     held = tool.Output(field.out, site)
     assert tool.main(["check", "--site", str(field.site), "--out", str(field.out)]) == tool.EXIT_REFUSED
     assert "이미 실행 중" in capsys.readouterr().out
-    os.close(held._lock)
+    held.close()
