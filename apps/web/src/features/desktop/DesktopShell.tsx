@@ -791,6 +791,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
               {win.appId === 'approvals' && (
                 <div style={{ padding: 16, height: '100%', overflow: 'auto' }}>
                   <ApprovalCenter
+                    key={projectId}
                     approvals={approvals}
                     currentUserId={currentReviewerId}
                     onApprove={onApprove}

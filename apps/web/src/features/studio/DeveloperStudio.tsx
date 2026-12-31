@@ -23,7 +23,7 @@ import { Button } from '@/shared/ui/Button';
 import { useModalA11y } from '@/shared/ui/useModalA11y';
 import { RiskBadge } from '@/shared/ui/RiskBadge';
 import { apiClient, getAuthToken, isRouteNotFoundError } from '@/shared/api/client';
-import { cancelKernelRun } from '@/shared/api/kernelMutations';
+import { cancelKernelRun, cancelProblem } from '@/shared/api/kernelMutations';
 import { evaluatePlacement } from '@/features/placement/placementEngine';
 import { computeDiff } from '@/features/editor/diffEngine';
 import { downloadAndVerifyArtifact, fetchRunArtifacts } from '@/shared/api/runArtifactObservation';
@@ -68,6 +68,8 @@ export interface DeveloperStudioProps {
   initialRunId?: string | null;
   onNavigateTab?: (tab: string, entityId?: string) => void;
   onRefreshRuns?: () => void;
+  /** The Run prepared here is the one to show when the person comes back to this screen. */
+  onRunPrepared?: (runId: string) => void;
   onApprove?: (approvalId: string, nonce: string, shown?: ReviewedAction) => Promise<void>;
   onReject?: (approvalId: string, reason: string) => Promise<void>;
 }
@@ -86,6 +88,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   initialRunId = null,
   onNavigateTab,
   onRefreshRuns,
+  onRunPrepared,
   onReject,
 }) => {
   // Stepper state (1: Project & Workspace -> 2: Resources & Placement -> 3: Code & Execution -> 4: Results & Receipts)
@@ -138,7 +141,10 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   // Step 4: Active Run, Live Logs, Cancellation, Receipts & Artifacts
   const [activeRunId, setActiveRunId] = useState<string | null>(initialRunId || (runs[0]?.id ?? null));
   const shownRunId = useRef(activeRunId);
-  useEffect(() => { shownRunId.current = activeRunId; }, [activeRunId]);
+  useEffect(() => {
+    shownRunId.current = activeRunId;
+    setReclaimNotice(null); // It spoke of the Run shown before.
+  }, [activeRunId]);
   const [liveRun, setLiveRun] = useState<RunItem | null>(() => {
     const targetId = initialRunId || runs[0]?.id;
     return targetId ? runs.find((r) => r.id === targetId) || null : null;
@@ -182,7 +188,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   });
 
   const [isLoadingReceipt, setIsLoadingReceipt] = useState(false);
-  const [reclaimNotice, setReclaimNotice] = useState<string | null>(null);
+  const [reclaimNotice, setReclaimNotice] = useState<{ type: 'success' | 'info' | 'error'; message: string } | null>(null);
   const [studioActionNotice, setStudioActionNotice] = useState<{
     type: 'error' | 'status' | 'info';
     message: string;
@@ -235,12 +241,17 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     };
   }, [selectedWorkspaceId, selectedProjectId, projects]);
 
-  // Update selected run if initialRunId changes or runs arrive asynchronously
+  // Follow a Run opened from elsewhere once. The list is read again every few seconds,
+  // and by then the person may be at another step or on a Run prepared here.
   useEffect(() => {
-    if (initialRunId) {
-      setActiveRunId(initialRunId);
-      setCurrentStep(4);
-    } else if (!activeRunId && runs.length > 0 && runs[0].id) {
+    if (!initialRunId) return;
+    setActiveRunId(initialRunId);
+    setCurrentStep(4);
+  }, [initialRunId]);
+
+  // Runs may arrive after the screen opened
+  useEffect(() => {
+    if (!initialRunId && !activeRunId && runs.length > 0 && runs[0].id) {
       setActiveRunId(runs[0].id);
     }
   }, [initialRunId, runs, activeRunId]);
@@ -568,6 +579,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       const prepared = await submitWorkspaceStart(operation);
       forgetStartIds(owner);
       setActiveRunId(prepared.run.runId);
+      onRunPrepared?.(prepared.run.runId);
       setLiveRun(observedRun(prepared.run));
       setPreparedStart({
         startId: prepared.startId, workload: prepared.workload, run: prepared.run,
@@ -879,13 +891,16 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
         ...prev,
         { timestamp: new Date().toLocaleTimeString(), level: 'WARN', message: `[Cancel Requested] Run '${activeRunId}' 취소 요청을 접수했습니다. NodeStopReceipt와 자원 회수는 별도로 확인합니다.` },
       ]);
-      setReclaimNotice('⚡ 취소 명령이 발행되었습니다. NodeStopReceipt 수신 시까지 Outbox에 보류됩니다.');
+      setReclaimNotice({ type: 'info', message: '⚡ 취소 명령이 발행되었습니다. NodeStopReceipt 수신 시까지 Outbox에 보류됩니다.' });
       setShowCancelModal(false);
       onRefreshRuns?.();
-    } catch (err: any) {
+    } catch (err) {
+      const message = cancelProblem(err);
+      setShowCancelModal(false); // The notice is on the page behind it.
+      setStudioActionNotice({ type: 'error', message });
       setLogs((prev) => [
         ...prev,
-        { timestamp: new Date().toLocaleTimeString(), level: 'ERROR', message: `[Cancel Failed] ${err.problem?.detail || err.message || 'Error cancelling run'}` },
+        { timestamp: new Date().toLocaleTimeString(), level: 'ERROR', message: `[Cancel Failed] ${message}` },
       ]);
     } finally {
       setIsCancelling(false);
@@ -942,6 +957,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
         if (shownRunId.current !== activeRunId) return; // Another Run is shown by now.
         if (read.error !== undefined) {
           setSelectedReceipt(null);
+          setReclaimNotice({ type: 'error', message: '자원 회수 여부를 확인하지 못했습니다.' });
           setStudioActionNotice({ type: 'error', message: `물리 정지 영수증(NodeStopReceipt) 조회 실패: ${read.error}` });
           return;
         }
@@ -951,8 +967,8 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
         setSelectedReceipt(receipt);
         setReceiptModalOpen(true);
         setReclaimNotice(receipt.resourceReclaimed
-          ? '✓ NodeStopReceipt와 서버의 Lease 자원 회수 완료 상태를 확인했습니다.'
-          : '✓ NodeStopReceipt 수신을 확인했습니다. Lease 자원 회수는 아직 확인되지 않았습니다.');
+          ? { type: 'success', message: '✓ NodeStopReceipt와 서버의 Lease 자원 회수 완료 상태를 확인했습니다.' }
+          : { type: 'info', message: 'NodeStopReceipt 수신을 확인했습니다. Lease 자원 회수는 아직 확인되지 않았습니다.' });
         setStudioActionNotice({
           type: 'status',
           message: '✓ 분산 노드로부터 NodeStopReceipt 수신을 확인하였습니다.',
@@ -2390,18 +2406,19 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
 
             {reclaimNotice && (
               <div
+                role={reclaimNotice.type === 'error' ? 'alert' : 'status'}
                 data-testid="reclaim-notice-banner"
                 style={{
                   marginTop: '12px',
                   padding: '8px 12px',
                   backgroundColor: 'var(--color-bg-subtle)',
-                  border: '1px solid var(--color-status-online)',
+                  border: `1px solid ${reclaimNotice.type === 'error' ? 'var(--color-status-offline)' : reclaimNotice.type === 'success' ? 'var(--color-status-online)' : 'var(--color-text-secondary)'}`,
                   borderRadius: 'var(--radius-sm)',
                   fontSize: '0.8125rem',
-                  color: 'var(--color-status-online)',
+                  color: reclaimNotice.type === 'error' ? 'var(--color-status-offline)' : reclaimNotice.type === 'success' ? 'var(--color-status-online)' : 'var(--color-text-secondary)',
                 }}
               >
-                {reclaimNotice}
+                {reclaimNotice.message}
               </div>
             )}
           </div>

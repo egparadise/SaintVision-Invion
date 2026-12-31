@@ -210,6 +210,8 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
   const selectedRunId = pickedRunId ?? '';
   const runCommand = useRunCommand(projectId, commandId === undefined ? selectedRunId : null);
   const hasManualTabSelectionRef = useRef<boolean>(false);
+  // Nodes whose tab the person closed: a refreshed list must not open it again.
+  const closedNodeIdsRef = useRef<Set<string>>(new Set());
 
   const commitCommandDraft = (raw: string, showValidationOnInvalid: boolean) => {
     const trimmed = raw.trim();
@@ -438,7 +440,7 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
       if (hasWorkspaceCatalog) {
         for (const node of eligibleNodes) {
           const matchedWs = findReadyWorkspaceForNode(node.id, workspaceList);
-          if (matchedWs && !filtered.some((t) => t.nodeId === node.id)) {
+          if (matchedWs && !closedNodeIdsRef.current.has(node.id) && !filtered.some((t) => t.nodeId === node.id)) {
             const shell = deriveShellTypeForNode(node, matchedWs);
             changed = true;
             filtered.push({
@@ -607,6 +609,7 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
       workspaceId: hasWorkspaceCatalog ? matchedWs?.id || '' : defaultWorkspaceId,
     };
 
+    closedNodeIdsRef.current.delete(node.id);
     setSessions((prev) => [...prev, newTab]);
     setActiveSessionId(newId);
   };
@@ -615,6 +618,8 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
     if (sessions.length <= 1) return;
     hasManualTabSelectionRef.current = true;
     const remaining = sessions.filter((s) => s.id !== id);
+    const closed = sessions.find((s) => s.id === id);
+    if (closed && !remaining.some((s) => s.nodeId === closed.nodeId)) closedNodeIdsRef.current.add(closed.nodeId);
     setSessions(remaining);
     if (activeSessionId === id) {
       setActiveSessionId(remaining[0].id);
