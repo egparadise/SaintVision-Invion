@@ -15,7 +15,7 @@ jobs:
       timeout-minutes: 11
       run: |
         sudo apt-get update -qq; sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y needrestart language-pack-ko gnupg >/dev/null
-        echo "hosted mirror list:"; bash .github/age-trial/age_install.sh plan-online || echo "rc=$?"
+        echo "hosted mirror list:"; bash .github/age-trial/age_install.sh install; sudo dpkg --purge age >/dev/null; shellcheck .github/age-trial/age_install.sh || true
         bash .github/age-trial/check.sh
     - name: Ubuntu 26.04 container
       if: always()
