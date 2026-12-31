@@ -1,0 +1,20 @@
+name: Reservation operator terminal rehearsal
+on:
+  push:
+    branches: [egparadise/five-node-load-adapter]
+    paths:
+      - '.github/workflows/reservation-paste.yml'
+      - 'tests/fixtures/reservation_paste.py'
+      - 'tests/fixtures/reservation_blocks.json'
+permissions:
+  contents: read
+jobs:
+  terminal:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -r requirements-test.txt
+      - run: python -B tests/fixtures/reservation_paste.py
