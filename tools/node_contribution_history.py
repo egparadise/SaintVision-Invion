@@ -58,9 +58,8 @@ def preserve(root, files):
     require(inventory(root) == files, "copied history differs")
 
 
-def closed(cur, old, channel, raw, files, layout):
+def retirement_record(old, raw):
     import fixed_worker_leaf_rotation as fixed
-    from node_fixed_runtime import stable_context, journal_floor, expected_floor
     tenant, epoch, node = (old[k] for k in ("tenant", "epoch", "node"))
     archive = decode(raw)
     batch = decode(archive["batchManifest"])
@@ -81,8 +80,31 @@ def closed(cur, old, channel, raw, files, layout):
             and [r["proposalDigest"] for r in batch["nodes"] if r["nodeId"] == node] == [digest(manifest)],
             "retirement differs")
     verified = fixed.verify_finalized_attestation(attestation, manifest, material)
+    return archive, batch, step, evidence, material, verified
+
+
+def server_closure(cur, old, channel, archive, step):
+    tenant, epoch, node = (old[k] for k in ("tenant", "epoch", "node"))
+    row = cur.execute("""SELECT s.channel_version,s.certificate_sha256,s.evidence_digest,o.phase
+        FROM sv_transition.closed_node_steps s JOIN sv_transition.operations o USING(operation)
+        WHERE o.scope=%s AND s.node_id=%s ORDER BY s.channel_version DESC LIMIT 1 FOR SHARE OF s,o""",
+        (tenant + "/" + epoch, node)).fetchone()
+    require(row and tuple(row.values()) == (channel["version"], channel["certificate_sha256"],
+                                            digest(step), "complete"), "server closure differs")
+    require(cur.execute("""SELECT 1 FROM sv_transition.membership_additions m
+        JOIN sv_transition.successor_batches b ON b.kind='membership' AND b.authority_id=m.grant_id
+        WHERE m.tenant=%s AND m.epoch=%s AND m.phase='handed-over' AND cardinality(m.after_nodes)=5
+        AND b.phase='accepted' AND b.candidate_digest=%s FOR SHARE OF m,b""",
+        (tenant, epoch, digest(archive["batchManifest"].encode()))).fetchone(), "bootstrap retirement required")
+
+
+def closed(cur, old, channel, raw, files, layout):
+    from node_fixed_runtime import stable_context, journal_floor, expected_floor
+    tenant, epoch, node = (old[k] for k in ("tenant", "epoch", "node"))
+    archive, batch, step, evidence, material, verified = retirement_record(old, raw)
     journal = verified["journal"]
     rotation = journal["rotationId"]
+    attestation = decode(step)
     require(re.fullmatch("[a-f0-9]{32}", rotation) and rotation == batch["batchId"]
             and journal["phase"] == "finalized" and journal["restartRequired"] is False
             and journal["peerSchemaVersion"] == 4 and journal["targetChannelVersion"] == channel["version"]
@@ -100,23 +122,15 @@ def closed(cur, old, channel, raw, files, layout):
                         ("peer-policy.json", "peer-policy-final.json")):
         require(read(old, live) == material[prior], "retired credentials differ")
     require(journal_floor(old) == expected_floor(material["peer-policy-final.json"]), "peer floor differs")
-    row = cur.execute("""SELECT s.channel_version,s.certificate_sha256,s.evidence_digest,o.phase
-        FROM sv_transition.closed_node_steps s JOIN sv_transition.operations o USING(operation)
-        WHERE o.scope=%s AND s.node_id=%s ORDER BY s.channel_version DESC LIMIT 1 FOR SHARE OF s,o""",
-        (tenant + "/" + epoch, node)).fetchone()
-    require(row and tuple(row.values()) == (channel["version"], channel["certificate_sha256"],
-                                            digest(step), "complete"), "server closure differs")
-    require(cur.execute("""SELECT 1 FROM sv_transition.membership_additions m
-        JOIN sv_transition.successor_batches b ON b.kind='membership' AND b.authority_id=m.grant_id
-        WHERE m.tenant=%s AND m.epoch=%s AND m.phase='handed-over' AND cardinality(m.after_nodes)=5
-        AND b.phase='accepted' AND b.candidate_digest=%s FOR SHARE OF m,b""",
-        (tenant, epoch, digest(archive["batchManifest"].encode()))).fetchone(), "bootstrap retirement required")
+    server_closure(cur, old, channel, archive, step)
     return dict(attestation=digest(step), retirement=digest(raw), journal=digest(files[LEAF]),
                 inventory=digest(canonical({k: digest(v) for k, v in files.items()})))
 
 
 def history(cur, old, channel, root, *, retirement=None, copy=False, partial=False):
     from node_created_start import record
+    if hasattr(cur, "device_history"):
+        return cur.device_history(old, channel, root, copy=copy, partial=partial)
     prior = Path(old["workerRoot"])
     files, target = inventory(prior), inventory(root)
     managed = cur.execute("SELECT to_regclass('sv_transition.closed_node_steps') AS tab").fetchone()["tab"]
@@ -179,6 +193,14 @@ def resolve(cur, tenant, node, epoch, prior, previous, *, publish=None):
     receipt = load(path)
     plan = receipt["proposal"]
     verify(plan, receipt["issuer"], receipt["votes"])
+    if "stage" in plan:
+        from cryptography.hazmat.primitives import hashes
+        import node_contribution_wire as wire
+        wire.check_plan(plan, wire.votes(receipt["stage"]))
+        leaf = x509.load_pem_x509_certificate(receipt["certificate"].encode("ascii"))
+        require(leaf.fingerprint(hashes.SHA256()).hex() == certificate
+                and wire.checked(leaf.public_key(), "installed", receipt["device"]) == wire.receipt(plan),
+                "missing device confirmation")
     host, old, ch = plan["host"], plan["previousHost"], plan["channel"]
     current = host["container"]
     require((old["tenant"], old["node"], old["epoch"], old["container"]) == (tenant, node, epoch, previous)
@@ -200,6 +222,8 @@ def resolve(cur, tenant, node, epoch, prior, previous, *, publish=None):
 
 
 def link(cur, plan, *, publish=False):
+    if hasattr(cur, "device_history"):
+        return  # Only the control host publishes after authenticating the device response.
     if plan.get("history"):
         old, host, ch = plan["previousHost"], plan["host"], plan["channel"]
         root = Path(host["workerRoot"])

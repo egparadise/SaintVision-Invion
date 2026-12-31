@@ -39,6 +39,8 @@ def exclusive(root):
 
 
 def registration(cur, host, contribution, *, checking=False, restoring=False):
+    if hasattr(cur, "device_registration"):
+        return cur.device_registration(host, contribution, checking=checking, restoring=restoring)
     from provision_node_execution import installer, channel, busy
     identity = host["tenant"], host["node"]
     installer(cur, identity[0], True)
@@ -135,6 +137,8 @@ def prepare(cur, args):
     if previous["running"]:
         require_idle_adoption(prior)
         record(root / "idle.json", canonical(old))
+        if hasattr(cur, "permit"):
+            cur.permit("stop", old["container"])
         docker_action("stop", old["container"])
     require(load(root / "idle.json") == old, "missing idle observation")
     require(inspect_target(prior)[0] == old, "prior binding changed")
@@ -156,7 +160,7 @@ def prepare(cur, args):
                     mounts=entry["Mounts"])
     layout = dict(layout, storage=storage, containerSpec=digest(canonical(measured)))
     host.update(container=cid, layout=digest(canonical(layout)))
-    operation = str(uuid4())
+    operation = cur.operation if hasattr(cur, "device_registration") else str(uuid4())
     policy = storage_policy(layout, proof.version, proof.certificate_sha256)
     grant = {k: host[k] for k in ("tenant", "epoch", "node", "generation", "container", "expires")}
     grant.update(purpose=START, operation=operation, previous=old["container"],
@@ -169,6 +173,8 @@ def prepare(cur, args):
                 registration=row, channel=asdict(proof), layout=layout, host=host, start=grant)
     if history:
         plan["history"] = history
+    if hasattr(cur, "device_registration"):
+        plan["stage"] = cur.stage_hash
     record(root / "proposal.json", canonical(plan))
     return plan
 
@@ -291,6 +297,8 @@ def install(cur, root, plan, issuer):
     if UNIT_PATH.exists():
         record(root / "boot-container", host["container"].encode())
         replace(UNIT_PATH, unit(root), digest(unit(prior)), 0, 0o644)
+    if hasattr(cur, "permit"):
+        current.before_start = lambda: cur.permit("start", host["container"])
     start(root, root / "created-start.json", root / "created-start.sig", revalidate=current)
     lineage.link(cur, plan, publish=True)
     return "awaiting-sample"
@@ -334,7 +342,11 @@ def restore(cur, root, plan, *, cancel):
     binding, entry = inspect_target(prior)
     require(binding == old, "predecessor changed")
     if not entry["running"]:
-        start_paused(prior, old["container"], docker_action, check=lambda: stopped(host["container"]))
+        def restore_check():
+            stopped(host["container"])
+            if hasattr(cur, "permit"):
+                cur.permit("restore", old["container"])
+        start_paused(prior, old["container"], docker_action, check=restore_check)
     require(inspect_target(prior)[1]["running"], "predecessor unavailable")
     return "cancelled" if cancel else "rolled-back"
 
@@ -425,7 +437,11 @@ def cancel_incomplete(cur, root, prior, contribution):
         if cid:
             stopped(cid)
 
-    check()
+        if hasattr(cur, "permit") and not entry["running"]:
+            cur.permit("restore", old["container"])
+
+    if entry["running"]:
+        check()
     if not entry["running"]:
         start_paused(prior, old["container"], docker_action, check=check)
     require(inspect_target(prior)[1]["running"], "predecessor unavailable")
@@ -433,10 +449,16 @@ def cancel_incomplete(cur, root, prior, contribution):
 
 
 def execute(conn, args):
+    if getattr(args, "site", None):
+        from node_contribution_control import execute_control
+        return execute_control(conn, args)
     from psycopg.rows import dict_row
     from node_fixed_runtime import exclusive as rotation_lock
     from node_host_container import boot_lock
     root = args.root
+    with conn.transaction():
+        if conn.execute("SELECT to_regclass('sv_transition.closed_node_steps')").fetchone()[0]:
+            raise ValueError("managed nodes require the signed receiver")
     with exclusive(root):
         file = root / "proposal.json"
         plan = proposal(file) if os.path.lexists(file) else None
@@ -481,16 +503,17 @@ def main():
     import psycopg
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="action", required=True)
-    for name in ("prepare", "cancel", "install", "rollback", "check", "activate"):
+    for name in ("authorize", "prepare", "cancel", "install", "status", "resume", "rollback", "check", "activate"):
         cmd = commands.add_parser(name, allow_abbrev=False)
         cmd.add_argument("--root", type=Path, required=True)
-        if name == "prepare":
+        cmd.add_argument("--site", type=Path, required=name in ("authorize", "status", "resume"))
+        if name in ("prepare", "authorize"):
             cmd.add_argument("--retirement", type=Path)
-        if name in ("prepare", "cancel"):
-            cmd.add_argument("--previous-root", type=Path, required=name == "prepare")
-            cmd.add_argument("--contribution", required=name == "prepare")
-        if name != "prepare":
-            cmd.add_argument("--confirm", required=name != "cancel")
+        if name in ("prepare", "authorize", "cancel"):
+            cmd.add_argument("--previous-root", type=Path, required=name != "cancel")
+            cmd.add_argument("--contribution", required=name != "cancel")
+        if name not in ("prepare", "authorize"):
+            cmd.add_argument("--confirm", required=name not in ("cancel", "status"))
         if name in ("check", "activate"):
             for option in ("project", "run", "path", "sha256"):
                 cmd.add_argument("--" + option, required=True)
