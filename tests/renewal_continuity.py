@@ -72,9 +72,9 @@ def check_unknown(request, job):
             (request["tenant"], job)).fetchall() == [("failed", "uncertain", True)]
 
 
-def revoke(request, cycle, slot, people, registry, *, previous=None, fault=False):
-    target = Scenario(request, slot, cycle.bundle, cycle.output)
-    assert inspect(target.name)["State"]["Running"] is not fault
+def revoke(request, cycle, slot, people, registry, *, previous=None, fault=False, isolated=None):
+    target = isolated[0] if isolated else Scenario(request, slot, cycle.bundle, cycle.output)
+    assert inspect(target.name)["State"]["Running"] is not (fault or bool(isolated))
     result = cycle.cp("revoke-node-certificate", "--node-id", target.identity, "--reason", "cessation-of-operation")
     assert result["channel"] == "revoked"
     # Require both server decisions independently of device reachability.
@@ -94,13 +94,16 @@ def revoke(request, cycle, slot, people, registry, *, previous=None, fault=False
                 assert (exc.code,exc.status) == ("NODE-0033",403)
             else:
                 raise AssertionError("unexpected channel acceptance")
-    if not fault:
+    if not fault and not isolated:
         subprocess.run(["/usr/bin/docker","--host","unix:///var/run/docker.sock","stop",target.name],
                    timeout=30,capture_output=True,check=True)
     assert not inspect(target.name)["State"]["Running"]
     interval = ("no-renewal-in-progress" if read(cycle.state / "leaf-rotation-batch.json")["phase"] == "finalized"
                 else "stop-not-confirmed")
-    receipt = quarantine(target, request["epoch"], stopped_interval=interval)
+    receipt = isolated[1] if isolated else quarantine(target, request["epoch"], stopped_interval=interval)
+    if isolated:
+        from five_fleet_storage import checkpoint
+        checkpoint("revoked-both-certificates")
     del cycle.workers[target.identity]
     rows = read(registry)
     for name in ("previous-node-cert.pem", "node-cert.pem"):
@@ -138,6 +141,8 @@ def revoke(request, cycle, slot, people, registry, *, previous=None, fault=False
     assert plan["confirm"] == digest(raw) and not plan["applied"]
     outcome = cycle.cp(*flags, "--apply", "--confirm", plan["confirm"])
     assert outcome["applied"]
+    if isolated:
+        checkpoint("departure-approved-applied")
     if fault:
         assert outcome["projectLimitReviewRequired"] and outcome["projectLimitNotice"]
         assert {r["kind"]: r["amount"] for r in outcome["retainedLeases"]} == {

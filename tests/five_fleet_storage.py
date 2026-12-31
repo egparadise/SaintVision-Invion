@@ -110,6 +110,7 @@ def enroll(request, cycle, slot, cohort, s, connection):
         SOURCE.mkdir(mode=0o755)
         SOURCE.chmod(0o755)
         requester, cohort.keys = voters()
+        cohort.people = requester, cohort.keys.copy()
         cohort.keys.pop(requester)
         cohort.ready = True
     observer.poll_resources(node)
@@ -226,6 +227,51 @@ def enroll(request, cycle, slot, cohort, s, connection):
     confirmed = ["--confirm", prepared["sha256"]]
     assert plan["registration"]["registered_by_user_id"] == owner
     signed_files(evidence, plan, issuer, cohort.keys)
+    if slot == "node1":
+        # A conflicting immutable supervision record stops installation after
+        # layout publication but before handing over the unit or starting Docker.
+        record(root/"boot-container", original_container.encode())
+        try:
+            run("install", *confirmed)
+        except RuntimeError as exc:
+            assert str(exc) == "packaged enrollment install failed"
+        else:
+            raise AssertionError("third replacement should have refused")
+        assert (root/"decision.json").exists()
+        assert (root/"fixed-host.json").exists()
+        assert not inspect(plan["host"]["container"])["State"]["Running"]
+        assert not inspect(original_container)["State"]["Running"]
+        checkpoint("third-install-failed-before-start")
+        assert run("rollback", *confirmed)["stage"] == "rolled-back"
+        assert run("status", *confirmed)["stage"] == "rolled-back"
+        assert inspect(original_container)["State"]["Running"]
+        assert not inspect(plan["host"]["container"])["State"]["Running"]
+        assert UNIT_PATH.read_bytes() == unit_bytes(s, prior)
+        s.verify_preserved()
+        s.floor()
+        observer.poll_resources(node)
+        checkpoint("third-original-running")
+        if cohort.case == "partial":
+            release_unit(s, "rolled-back.service")
+            engine.dispose()
+            return None
+        assert cohort.case == "retry"
+        failed = root
+        root = prior.with_name(slot + "-retry")
+        root.mkdir(mode=0o700)
+        evidence, site = configure_site(s, slot+"-retry", prior, root, cid, cohort, state, request["epoch"], connection)
+        assert run("authorize", *options)["stage"] == "authorization-required"
+        stage = json.loads((evidence/"stage.json").read_bytes())
+        signed_files(evidence, stage, issuer, cohort.keys, "stage-")
+        prepared = run("prepare", *options)
+        previous_plan = plan
+        plan = proposal(evidence/"proposal.json")
+        assert plan["operation"] != previous_plan["operation"]
+        assert plan["registration"] == previous_plan["registration"]
+        assert plan["host"]["container"] != previous_plan["host"]["container"]
+        confirmed = ["--confirm", prepared["sha256"]]
+        signed_files(evidence, plan, issuer, cohort.keys)
+        checkpoint("third-fresh-approvals")
     assert run("install", *confirmed)["stage"] == "awaiting-sample"
     if slot == "node4" and cohort.case == "write-after":
         # Model loss of power after install, before the owner activates the folder.
@@ -287,7 +333,8 @@ def enroll(request, cycle, slot, cohort, s, connection):
     assert (root/"boot-container").read_text("ascii") == s.name
     assert (prior/"original.service").read_bytes() == unit_bytes(s, prior)
     check_read_only(s, source)
-    release_unit(s, "replacement.service")
+    if cohort.case != "exit":
+        release_unit(s, "replacement.service")
     checkpoint("active")
     return s, plan, args, db, node
 
@@ -419,21 +466,93 @@ def renew(request, case):
     assert home.resolve().is_relative_to("/var/lib") and not os.path.samefile("/proc/self/ns/mnt", "/proc/1/ns/mnt")
     source = home / "synthetic-model.bin"
     cohort = SimpleNamespace(case=case, owner=new_id("user"), source=source, ready=False, worker_config=None)
-    hosts = {slot: replace(request, cycle, slot, cohort)
-             for slot in ("node2", "node4", "node1", "node5")}
-    assert len({plan["registration"]["contribution_id"] for _, plan, *_ in hosts.values()}) == 4
-    cycle.prepare(csrs, authority)
-    checkpoint("prepared-renewal")
-    cycle.settle(request, interruptions={s.identity: (s, case) for s, *_ in hosts.values()})
-    checkpoint("settled-renewal")
-    channels = measure(request)[0]
-    for slot, (s, plan, args, database, node) in hosts.items():
-        checkpoint(slot)
-        s.verify_preserved()
-        current = channels[slot]
-        assert current.version == plan["channel"]["version"] + 1
-        assert current.certificate_sha256 != plan["channel"]["certificate_sha256"]
-        sample(current, plan, args)
-        checkpoint("renewed-sample")
-        restart_and_sample(s, plan, current, args, database, node)
-    checkpoint("four-supervised-samples")
+    from renewal_continuity import archive, prepare, read, revoke, quarantine
+    if case == "exit":
+        import shutil
+        slot = "node4"
+        s, plan, args, database, node = replace(request, cycle, slot, cohort)
+        old = plan["previousHost"]["container"]
+        assert s.name != old and inspect(s.name)["State"]["Running"]
+        assert not inspect(old)["State"]["Running"]
+        assert (s.root/"boot-container").read_text() == s.name
+        checkpoint("replaced-id-running")
+        boot_action(s, "isolate")
+        assert not inspect(s.name)["State"]["Running"] and not inspect(old)["State"]["Running"]
+        assert (s.root/"boot-isolated").exists()
+        checkpoint("replacement-isolated")
+        receipt = quarantine(s, request["epoch"], revoked=False, stopped_interval="no-renewal-in-progress")
+        checkpoint("two-vote-quarantine")
+        person, keys = cohort.people
+        for who in keys.keys() - {person}:
+            shutil.copytree(TRUST/"overlap-approvers"/who, TRUST/"withdrawal-approvers"/who)
+        prior = RegularCycle(pilot=cycle.pilot,worker=cycle.worker,state=cycle.state,
+                             worker_roots=cycle.workers,output=home/"rounds/isolated",
+                             bundle=home/"batches/five-renew")
+        s.bundle = prior.bundle/"nodes"/s.identity
+        last = archive(prior)
+        original = last.read_bytes()
+        revoke(request, prior, slot, cohort.people, authority["revocations"], isolated=(s,receipt))
+        assert last.read_bytes() == original
+        assert len(list(last.parent.glob(last.stem + ".*.departure.json"))) == 1
+        cycle.previous_bundle = prior.bundle
+        cycle.workers = prior.workers
+        assert len(cycle.workers)==4 and s.identity not in cycle.workers
+        prepare(cycle, csrs, authority, 3600)
+        checkpoint("four-renewal-prepared")
+        cycle.settle(request)
+        assert last.read_bytes() == original and not inspect(s.name)["State"]["Running"]
+        with psycopg.connect(s.dsn) as db:
+            db.execute("SELECT set_config('inv.tenant_id',%s,true)", (s.tenant,))
+            assert db.execute("""SELECT count(*) FROM inv.renewal_departures
+                JOIN inv.renewal_departure_closures USING(tenant,epoch,authorization_id)
+                WHERE tenant=%s AND epoch=%s""",(s.tenant,request["epoch"])).fetchone()==(1,)
+        checkpoint("departure-closed")
+        hosts={}
+    else:
+        hosts={}
+        for slot in ("node2","node4","node1","node5"):
+            result = replace(request, cycle, slot, cohort)
+            if result is None:
+                assert slot=="node1" and case=="partial"
+                break
+            hosts[slot]=result
+        assert len(hosts)==(2 if case=="partial" else 4)
+        checkpoint("enrolled-"+str(len(hosts)))
+        import copy
+        from five_fleet_workload_setup import provision
+        from five_fleet_containment import vote_gate
+        from five_fleet_workload import database
+        from five_fleet_assignment import run as assignment
+        workload = copy.deepcopy(request)
+        for slot,(s,*_) in hosts.items():
+            workload["nodes"][slot]["container"] = s.name
+        provision(workload)
+        db = database(workload)
+        vote_gate(db,request["tenant"],"clear")
+        checkpoint("assignments-open")
+        try:
+            for slot in ("node2","node4","node5","node1"):
+                assert assignment(dict(workload,command="assignment-job",extra={"nodeSlot":slot}))["status"]=="PASS"
+                checkpoint("job-ok-"+slot)
+        finally:
+            vote_gate(db,request["tenant"],"kill")
+        checkpoint("assignments-closed")
+        cycle.prepare(csrs, authority)
+        checkpoint("five-renewal-prepared")
+        cycle.settle(request)
+    proofs = read(archive(cycle))["nodeFinalizations"]
+    assert set(proofs)==set(cycle.workers)
+    for identity,proof in proofs.items():
+        assert proof.encode()==(cycle.output/"settled"/(identity+".json")).read_bytes()
+        assert json.loads(proof)["schemaVersion"]=="saintvision-node-finalized-attestation:4"
+        checkpoint("verified-renewal-finalization")
+    checkpoint("settled-"+str(len(proofs)))
+    if hosts:
+        channels = measure(request)[0]
+        for slot,(s,plan,args,database,node) in hosts.items():
+            s.verify_preserved()
+            current = channels[slot]
+            assert current.version==plan["channel"]["version"]+1
+            sample(current,plan,args)
+            checkpoint("renewed-sample-"+slot)
+    checkpoint("complete-storage-"+case)

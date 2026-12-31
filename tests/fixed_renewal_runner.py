@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from node_five_fleet_harness import Harness, STAGES
 
-CASES = ("storage-write-before", "storage-write-after", "write-before", "write-after", "stopped", "started", "db-before", "db-after", "response-lost", "issuer-two-hosts","overlap-publication","survivor-release","replacement-sequence","legacy-renewal","expiry-probe","renewal-continuity","renewal-installation","renewal-idle","renewal-work")
+CASES = ("storage-exit","storage-partial","storage-retry","storage-write-before", "storage-write-after", "write-before", "write-after", "stopped", "started", "db-before", "db-after", "response-lost", "issuer-two-hosts","overlap-publication","survivor-release","replacement-sequence","legacy-renewal","expiry-probe","renewal-continuity","renewal-installation","renewal-idle","renewal-work")
 
 
 def prepare(request):
