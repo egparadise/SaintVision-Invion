@@ -192,6 +192,7 @@ export const TerminalSessionStatusPanel: React.FC<TerminalSessionStatusPanelProp
         >
           <span>
             <strong>[{closeInfo.title}]</strong> {closeInfo.body}
+            {closeInfo.isAlert && runEnded && ` 서버 기록으로는 이 실행이 이미 끝났습니다. ${runEnded}`}
           </span>
           {closeInfo.isAlert && (
             <button

@@ -85,9 +85,11 @@ describe('how an open terminal ends', () => {
     'still shows %i as a problem, also when the Run has ended', async (code, text) => {
       await open();
       await end(code);
-      result = { ...result, state: 'succeeded', stopReceipt: receipt(0) };
+      expect(at('terminal-close-diagnostic')?.textContent).not.toContain('이미 끝났습니다');
+      result = { ...result, state: 'failed', stopReceipt: receipt(1) };
       await wait(5000);
       expect(at('terminal-close-diagnostic')?.getAttribute('role')).toBe('alert');
+      expect(at('terminal-close-diagnostic')?.textContent).toContain('이미 끝났습니다. 종료 코드 1 ');
       expect(at('terminal-close-diagnostic')?.textContent).toContain(text);
       expect(at('terminal-error-alert')).not.toBeNull();
       expect(at('terminal-raw-stream')?.textContent).toContain('last line');
