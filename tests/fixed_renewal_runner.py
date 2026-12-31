@@ -19,7 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from node_five_fleet_harness import Harness, STAGES
 
-CASES = ("write-before", "write-after", "stopped", "started", "db-before", "db-after", "response-lost", "issuer-two-hosts","overlap-publication","survivor-release","replacement-sequence","expiry-probe","renewal-continuity","renewal-installation","renewal-idle","renewal-work")
+JOINED = ("renew-first", "retire-first", "second-loss")
+CASES = (*JOINED, "write-before", "write-after", "stopped", "started", "db-before", "db-after", "response-lost", "issuer-two-hosts","overlap-publication","survivor-release","replacement-sequence","expiry-probe","renewal-continuity","renewal-installation","renewal-idle","renewal-work")
 
 
 def prepare(request):
@@ -102,11 +103,13 @@ def main():
     if args.case=="issuer-two-hosts":
         fleet.commands={"three-transition":[sys.executable,str(ROOT/"tests/created_start_interruption_stage.py")],
                         "three-renew":[sys.executable,str(ROOT/"tests/first_release_two_hosts.py")]}
-    if args.case in ("survivor-release","replacement-sequence","expiry-probe","renewal-continuity","renewal-installation","renewal-idle","renewal-work"):
+    if args.case in (*JOINED, "survivor-release","replacement-sequence","expiry-probe","renewal-continuity","renewal-installation","renewal-idle","renewal-work"):
         from node_five_fleet_harness import load_commands
         fleet.commands = load_commands(ROOT/"tools/node_five_fleet_commands.json")
         # The ordinary five-receipt observer cannot process a deliberate missing receipt.
-        if args.case in ("renewal-continuity", "renewal-installation", "renewal-idle", "renewal-work"):
+        if args.case in JOINED:
+            fleet.commands["five-rerenew"] = ["{python}", "tests/joined_departure_stage.py"]
+        elif args.case in ("renewal-continuity", "renewal-installation", "renewal-idle", "renewal-work"):
             fleet.commands["five-rerenew"] = ["{python}", "tests/renewal_continuity.py"]
         else:
             fleet.commands["five-renew"] = ["{python}","tests/five_fleet_renew_stage.py"]
@@ -115,7 +118,7 @@ def main():
     try:
         fleet.setup()
         fleet.verify_bootstrap()
-        if args.case in ("survivor-release","replacement-sequence","expiry-probe","renewal-continuity","renewal-installation","renewal-idle","renewal-work"):
+        if args.case in (*JOINED, "survivor-release","replacement-sequence","expiry-probe","renewal-continuity","renewal-installation","renewal-idle","renewal-work"):
             # The synthetic expired v1 channels were seeded directly, without
             # their corresponding audit events. Complete this fixture before
             # taking its first backup. Never repair an operational audit gap.
@@ -130,6 +133,16 @@ def main():
                     AND recovery_epoch=%s AND certificate_not_after<clock_timestamp()
                     RETURNING node_id""",(fleet.tenant,fleet.epoch)).fetchall()
                 assert {r[0] for r in seeded}=={fleet.node_ids[s] for s in ("node2","node3","node4")}
+            if args.case in JOINED:
+                for stage in STAGES[:6]:
+                    fleet.run_stage(stage)
+                # One real hour of probe separation per lost device.
+                result = fleet.run_external("five-rerenew", {"joinedOrder": args.case},
+                                            timeout=10800 if args.case == "second-loss" else 6600)
+                if result != {"case": args.case, "result": "PASS"}:
+                    raise AssertionError("missing joined journey evidence")
+                print("Joined departure verified", args.case)
+                return
             if args.case in ("renewal-continuity", "renewal-installation", "renewal-idle", "renewal-work"):
                 for stage in STAGES[:6]:
                     fleet.run_stage(stage)
@@ -158,6 +171,14 @@ def main():
     except Exception:
         from transition_failure_location import child_location
         command = getattr(fleet, "current_command", None)
+        if args.case in JOINED:
+            import re
+            for log in (args.work / "commands").glob("*/*/stderr.txt"):
+                for line in log.read_text(errors="ignore").splitlines():
+                    match = re.match(r'^ *File "([^"]+)", line ([0-9]{1,5}), in ', line)
+                    if match and Path(match[1]).name in {"joined_departure_stage.py", "five_fleet_joined_departure.py",
+                                                         "five_fleet_regular_cycle.py", "five_fleet_assignment.py"}:
+                        print("joined-frame", Path(match[1]).name, match[2], file=sys.stderr)
         if command in {stage.name for stage in STAGES}:
             logs = sorted((args.work / "commands" / command).glob("*/stderr.txt"))
             if logs:
