@@ -363,6 +363,10 @@ def restore(args):
         m = json.loads(raw)
     require(m["format"] == "pc3-pg16-v1" and m["owner"] == "postgres"
             and args.ledger_owner == m["ledgerOwner"], "manifest")
+    if args.restore_report:
+        require(m["approval"] and m["transition"], "first record scope")
+        private(args.restore_report.parent)
+        require(not os.path.lexists(args.restore_report), "report exists")
     oid = m["sourceOid"]
     operator = args.ledger_owner if m["transition"] else None
     roles = role_plan(m["revision"], oid, operator, m["roles"])
