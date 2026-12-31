@@ -492,9 +492,11 @@ def test_prune_leaves_a_recoverable_archive(place, monkeypatch):
     started = next(line for line in label.read_text().splitlines() if line.startswith("START TIME"))
     label.write_text(label.read_text().replace(started, f"START TIME: {dt.datetime.now(UTC) - dt.timedelta(days=20):%Y-%m-%d %H:%M:%S} UTC"))
     place.config(keepDays=35)
-    assert place.cli("prune")["deleteWal"] == 0
+    longer = place.cli("prune")
     place.config()
     planned = place.cli("prune")
+    # With 35 days the 20-day-old backup is kept, and only WAL from before it goes.
+    assert longer["retainedBackups"] == 2 and longer["keepFrom"] < planned["keepFrom"] and longer["deleteWal"] < planned["deleteWal"]
     assert not planned["applied"] and planned["deleteWal"] > 0 and planned["deleteOffSite"] > 0
     real, calls = Path.unlink, []
 
