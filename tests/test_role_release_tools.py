@@ -256,8 +256,14 @@ def test_legacy_is_explicit_and_partial_sets_refused(tmp_path, monkeypatch):
         "container": container, "observed": True, "running": True, "imageId": image,
         "composeProject": "synthetic", "revision": None,
     })
+    path = tmp_path / "inventory.json"
+    path.write_text(json.dumps(manifest))
+    assert release.main(["inspect", "--manifest", str(path), "--expect", "legacy-four"]) == 2
     del manifest["services"]["observer"]
-    result = release.inspect(manifest)
+    path.write_text(json.dumps(manifest))
+    assert release.main(["inspect", "--manifest", str(path)]) == 2
+    assert release.main(["inspect", "--manifest", str(path), "--expect", "legacy-four"]) == 0
+    result = release.inspect(manifest, expect="legacy-four")
     assert result["configuration"] == "legacy-four" and result["status"] == "VERIFIED"
     assert result["services"]["worker"]["sourceShaBinding"] == "REVISION_UNVERIFIED_IMAGE_ID_ONLY"
     del manifest["services"]["worker"]
@@ -546,3 +552,11 @@ def test_backup_evidence_before_up(tmp_path, case):
     else:
         assert outcome.returncode != 0
         assert not log.exists() or " up " not in log.read_text()
+
+
+@pytest.mark.parametrize("service", sorted(release.CANDIDATE))
+def test_release_inspection_rejects_arbitrary_container(tmp_path, service):
+    manifest = inspection_manifest(tmp_path, "sha256:" + "a"*64)
+    manifest["services"][service]["container"] = "other-" + service
+    with pytest.raises(release.InspectionError, match="unexpected container"):
+        release.inspect(manifest)

@@ -74,6 +74,7 @@ def _validate(value: dict[str, Any]) -> dict[str, Any]:
         _require(isinstance(service["container"], str) and service["container"].strip(),
                  f"service {name} container is required")
         _require(service["container"] not in containers, "duplicate container")
+        _require(service["container"] == f"saintvision-{name}", f"unexpected container for {name}")
         containers.add(service["container"])
         _require(isinstance(service["imageId"], str) and IMAGE_ID.fullmatch(service["imageId"]),
                  f"service {name} imageId differs")
@@ -140,9 +141,10 @@ def _database() -> dict[str, Any]:
         return {"observed": False, "matches": False}
 
 
-def inspect(manifest: dict[str, Any]) -> dict[str, Any]:
+def inspect(manifest: dict[str, Any], *, expect: str = "candidate-five") -> dict[str, Any]:
     _validate(manifest)
     candidate = set(manifest["services"]) == CANDIDATE
+    _require(expect == ("candidate-five" if candidate else "legacy-four"), "unexpected service configuration")
     services = {}
     all_match = True
     for name, expected in manifest["services"].items():
@@ -198,9 +200,10 @@ def main(argv: list[str] | None = None) -> int:
     subparsers = parser.add_subparsers(dest="command", required=True)
     inspect_parser = subparsers.add_parser("inspect")
     inspect_parser.add_argument("--manifest", type=Path, required=True)
+    inspect_parser.add_argument("--expect", choices=("legacy-four", "candidate-five"), default="candidate-five")
     args = parser.parse_args(argv)
     try:
-        result = inspect(_manifest(args.manifest))
+        result = inspect(_manifest(args.manifest), expect=args.expect)
     except (InspectionError, OSError, json.JSONDecodeError, subprocess.SubprocessError) as error:
         print(json.dumps({"status": "REJECTED", "reason": str(error)}, sort_keys=True))
         return 2

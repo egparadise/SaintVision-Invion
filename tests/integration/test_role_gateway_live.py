@@ -199,7 +199,7 @@ def test_role_gateway_real_uvicorn_nginx_signed_tokens_and_release_tools(api, tm
     # The gateway alone is not a PC3 release. Use distinct disposable
     # containers for the five inventory entries; the release journey checks
     # the real backend, worker, observer and data services.
-    inventory = {name: container + "-" + name for name in sorted(release.CANDIDATE)}
+    inventory = {name: "saintvision-" + name for name in sorted(release.CANDIDATE)}
     fixtures = {name: {
         "container_name": instance, "image": "nginx:1.27-alpine",
         "network_mode": "none", "entrypoint": ["sleep", "600"],

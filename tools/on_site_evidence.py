@@ -114,11 +114,12 @@ def read(path: Path) -> tuple[dict, str]:
 def approved_images(path: Path | None, code_sha: str, database: dict) -> dict[str, str]:
     """The images of ``role_release_manifest.py``'s manifest, which must be for this commit and database."""
     need(path is not None, "승인한 이미지 목록(--release-manifest)을 주지 않음")
-    from role_release_manifest import _manifest
+    from role_release_manifest import CANDIDATE, _manifest
     try:
         manifest = _manifest(path)
     except (ValueError, OSError, TypeError, KeyError, AttributeError):
         raise Refused("승인한 이미지 목록을 읽을 수 없음") from None
+    need(set(manifest["services"]) == CANDIDATE, "후보 다섯 서비스가 필요함")
     need(manifest["sourceSha"] == code_sha, "승인한 이미지 목록의 커밋이 다름")
     need(manifest["alembicVersion"] == database["revision"] and manifest["controlEpoch"] == database["epoch"],
          "승인한 이미지 목록과 운영 DB의 버전 또는 세대가 다름")
