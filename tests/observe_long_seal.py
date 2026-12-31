@@ -22,6 +22,9 @@ import node_first_record_command as cli
 seconds=int(os.environ["SECONDS_TEST"])
 case=os.environ["CASE_TEST"]
 assert seconds in (120,240,300,600) and case in ('scan','gap')
+timing=os.environ["TIMING"]
+if timing=="near":
+    time.sleep(205)
 t0=time.monotonic()
 with database() as c:
     a=c.admin
@@ -35,7 +38,14 @@ with database() as c:
         p.execute("INSERT INTO public.work SELECT i,'shown','synthetic' FROM generate_series(10,2010) i")
         p.execute("SELECT pg_stat_force_next_flush()")
     assert a.execute("SHOW autovacuum_naptime").fetchone()[0] in ("1min","60s")
-    for n in range(1,4):
+    assert a.execute("SELECT current_setting('archive_mode'),current_setting('archive_timeout')::interval=interval '300 seconds',current_setting('checkpoint_timeout')::interval=interval '300 seconds'").fetchone()==("on",True,True)
+    def lsn():
+        return a.execute("select pg_current_wal_insert_lsn()").fetchone()[0]
+    def archived():
+        count,failed,done=a.execute("select archived_count,failed_count,last_archived_wal from pg_stat_archiver").fetchone()
+        assert not failed
+        return count,done
+    for n in range(1,2):
         targets=[r[0] for r in a.execute("SELECT datname FROM pg_database WHERE datallowconn ORDER BY datname")]
         assert set(targets)=={"postgres","template1",c.db}
         drain(a,c)
@@ -53,12 +63,30 @@ with database() as c:
         drain(a,c)
 
         # Observe before any baseline, with writers still fenced. Never shift a captured boundary.
-        time.sleep(30)
-        settled=a.execute("select pg_current_wal_insert_lsn()").fetchone()[0]
-        time.sleep(10)
-        assert quiet(a,c)
-        start=a.execute("select pg_current_wal_insert_lsn()").fetchone()[0]
-        assert start==settled, "preparation not quiet"
+        expected=a.execute("SELECT pg_walfile_name(pg_current_wal_insert_lsn())").fetchone()[0]
+        old=archived()[0]
+        if timing=="switch":
+            assert a.execute("SELECT pg_walfile_name(pg_switch_wal())").fetchone()==(expected,)
+        if timing in ("switch","natural"):
+            limit=time.monotonic()+335
+            while archived()[1]!=expected:
+                assert time.monotonic()<limit
+                time.sleep(1)
+            assert archived()[0]>old
+        ready=time.monotonic()-t0
+        pre=lsn()
+        for tries in range(1,4):
+            time.sleep(30)
+            settled=lsn()
+            time.sleep(10)
+            if quiet(a,c) and lsn()==settled:break
+        else:raise AssertionError("no quiet interval")
+        start=lsn()
+        def classify(x,y):
+            if x==y:return []
+            with a.transaction():
+                return a.execute("select resource_manager,record_type,count(*) from pg_get_wal_records_info(%s,%s) group by 1,2 order by 1,2",(x,y)).fetchall()
+        print("ready",timing,case,seconds,round(ready,1),tries,classify(pre,start),flush=True)
         positions=[]
         def observe(conn):
             row=guard.fence(conn)
@@ -100,7 +128,9 @@ with database() as c:
                         single=cli.single_standby_record(a,window)
         end=a.execute("select pg_current_wal_insert_lsn()").fetchone()[0]
         time.sleep(.5)
-        kinds=[] if start==end else a.execute("select resource_manager,record_type,count(*) from pg_get_wal_records_info(%s,%s) group by 1,2 order by 1,2",(start,end)).fetchall()
+        kinds=classify(start,end)
+        print("archive",timing,case,seconds,archived()[0]-old,archived()[1]==expected,flush=True)
+        assert archived()[0]>old
         print("trial",case,seconds,n,phase,outcome,"single",single,"elapsed",round(time.monotonic()-t0,1),kinds,flush=True)
         if outcome=='PASS' or not (outcome=='INTERVENING_WAL' or single):break
     print("result",case,seconds,n,outcome,"within900",time.monotonic()-t0<900)
