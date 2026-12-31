@@ -74,7 +74,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	terminal := r.URL.Path == "/v1/terminals/frame"
 	cancelling := r.URL.Path == "/v1/executions/cancel"
 	quarantine := r.URL.Path == "/v1/builds/quarantine"
-	modelRead := r.URL.Path == "/v1/storage/model-import"
+	closeOnly := r.URL.Path == "/v1/storage/model-import-stop"
+	modelRead := closeOnly || r.URL.Path == "/v1/storage/model-import"
 	storageSample := modelRead || r.URL.Path == "/v1/storage/sample"
 	if r.Method != "POST" || (r.URL.Path != "/v1/executions" && r.URL.Path != "/v1/executions/receipts" && !probe && !cancelling && !quarantine && !snapshot && !chunk && !terminal && !storageSample) || r.URL.RawQuery != "" || r.URL.RawPath != "" {
 		reject(w, 404)
@@ -149,7 +150,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				reject(w, 503)
 				return
 			}
-			collect = configured.modelRead
+			collect = func(ctx context.Context, raw []byte) (map[string]string, error) {
+				return configured.modelRead(ctx, raw, closeOnly)
+			}
 		}
 		result, err := collect(ctx, raw)
 		if err != nil || ctx.Err() != nil || h.authority.Authorize(r.TLS) != nil {

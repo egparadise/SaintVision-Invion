@@ -23,7 +23,7 @@ const importDomain = "saintvision/model-import-stop/v1\x00"
 
 func (s *ConfiguredStorage) SetImportJournal(j *node.Journal) { s.journal = j }
 
-func (s *ConfiguredStorage) modelRead(ctx context.Context, raw []byte) (map[string]string, error) {
+func (s *ConfiguredStorage) modelRead(ctx context.Context, raw []byte, closeOnly bool) (map[string]string, error) {
 	denied := errors.New("model import unavailable")
 	var input contracts.NodeStorageSampleInput
 	if s.journal == nil || json.Unmarshal(raw, &input) != nil || !s.current() {
@@ -61,7 +61,7 @@ func (s *ConfiguredStorage) modelRead(ctx context.Context, raw []byte) (map[stri
 	digest := hex.EncodeToString(sum[:])
 	return s.journal.FinishModelRead(string(c.Run_id), digest, func() (map[string]string, error) {
 		var sample map[string]string
-		if time.Now().Before(expires) && c.Expires_at <= expires.Unix() {
+		if !closeOnly && time.Now().Before(expires) && c.Expires_at <= expires.Unix() {
 			body, _ := json.Marshal(contracts.NodeStorageSampleInput{Challenge: base64.StdEncoding.EncodeToString(req.Challenge)})
 			sample, _ = s.Sample(ctx, body)
 		}

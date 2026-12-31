@@ -9,7 +9,7 @@ from inv.business_surface import configured_business
 from inv.db import Database
 from inv.errors import DomainError
 from inv.identity import AccessTokens, strict_object, trusted_file
-from inv.model_import import ModelImport
+from inv.model_import import ImportIncomplete, ModelImport
 from inv.model_registry_config import configured_model_roots
 from inv.model_replica import SignedModelVerifier
 from inv.node_transport import NodeTLSClient
@@ -41,6 +41,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except ImportIncomplete as error:
+        print(json.dumps({"error": error.code, "reason": error.detail, **error.recovery}), file=sys.stderr)
+        sys.exit(1)
     except DomainError as error:
         print(json.dumps({"error": error.code, "reason": error.detail}), file=sys.stderr)
         sys.exit(1)

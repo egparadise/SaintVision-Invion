@@ -8,28 +8,31 @@ from uuid import UUID
 from cryptography.exceptions import InvalidSignature
 
 from .errors import DomainError
+from .model_replica import while_busy
 from .node_channels import ChannelProof
+from .storage_commit import decode_challenge
 from .node_transport import strict_json
-from .storage_sampling import Challenge, SampleItem, canonical, certificate_key, verify_sample
+from .storage_sampling import canonical, certificate_key, verify_sample
 
 DOMAIN = b"saintvision/model-import-stop/v1\x00"
 
 
-def fetch(client, request):
+def fetch(client, request, *, close_only=False):
     channel = ChannelProof(**request["challenge"]["channel"])
-    envelope, der = client._request(
+    envelope, der = while_busy(
+        client._request,
         channel, {"challenge": base64.b64encode(canonical(request)).decode()},
-        "/v1/storage/model-import", "NodeStorageSignedSample",
+        "/v1/storage/model-import-stop" if close_only else "/v1/storage/model-import",
+        "NodeStorageSignedSample",
         timeout=6, include_peer_certificate=True,
+        refusals={429: ("NODE-0050", "Worker storage is busy", 503)},
     )
     return {"envelope": envelope, "certificate": base64.b64encode(der).decode()}
 
 
 def verify_stop(request, record):
-    raw = request["challenge"]
-    channel = ChannelProof(**raw["channel"])
-    challenge = Challenge(**{**raw, "channel": channel,
-                            "items": tuple(SampleItem(**r) for r in raw["items"])})
+    challenge = decode_challenge(strict_json(canonical(request["challenge"])))
+    channel = challenge.channel
     try:
         envelope = record["envelope"]
         payload = base64.b64decode(envelope["payload"], validate=True)
