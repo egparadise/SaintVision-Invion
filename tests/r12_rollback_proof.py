@@ -51,7 +51,8 @@ def capture(db):
         data={}
         for schema,name,kind in c.execute("""select nspname,relname,relkind from pg_class join pg_namespace on relnamespace=pg_namespace.oid
               where nspname !~ '^pg_' and nspname <> 'information_schema' and relkind in ('r','p','m','S')""").fetchall():
-            rows=c.execute(sql.SQL("SELECT to_jsonb(t)::text FROM ONLY {} AS t ORDER BY 1 COLLATE \"C\"".replace('1 COLLATE','to_jsonb(t)::text COLLATE')).format(sql.Identifier(schema,name))).fetchall()
+            if kind=="S": rows=c.execute(sql.SQL("SELECT last_value,is_called FROM {}").format(sql.Identifier(schema,name))).fetchall()
+            else: rows=c.execute(sql.SQL("SELECT to_jsonb(t)::text FROM ONLY {} AS t ORDER BY 1 COLLATE \"C\"".replace('1 COLLATE','to_jsonb(t)::text COLLATE')).format(sql.Identifier(schema,name))).fetchall()
             data[schema,name]=(len(rows),digest(json.dumps(rows).encode()))
         counts=c.execute("""select (select count(*) from pg_index),(select count(*) from pg_constraint),(select count(*) from pg_proc)""").fetchone()
     print("inventory",db,len(data),counts,digest(raw),len(raw))
@@ -110,7 +111,7 @@ print("sizes",len(archive),len(data),digest(archive),digest(data),len(data)/len(
 assert data==archive[:len(archive)*9//10] and len(data)<len(archive)
 for pct in (100,90,80,70,60,50):
     buf=archive[:len(archive)*pct//100]
-    print("pct",pct,"size",len(buf),"nul",buf[-100:].count(b'\\0'),"sha",digest(buf))
+    print("pct",pct,"size",len(buf),"nul",buf[-100:].count(b'\0'),"sha",digest(buf))
     for flag in ("--list","--data-only"):
         a=subprocess.run(["pg_restore",flag,"-f","-"],input=buf,capture_output=True)
         print(flag,a.returncode,len(a.stdout),digest(re.sub(rb"(?m)^\\(?:un)?restrict .*?$",b"",a.stdout)),a.stderr[-150:])
