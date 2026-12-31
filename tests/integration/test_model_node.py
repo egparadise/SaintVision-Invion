@@ -612,3 +612,74 @@ def test_normal_failed_workspace_is_not_a_model_retry(first, tmp_path):
                              json=dict(parentRunId=a.run["runId"], workload=a.workload),
                              headers=a.headers(key="refuse-normal"))
         assert response.status_code == 404 and response.json()["code"] == "MODEL-0004"
+
+
+@pytest.mark.parametrize("model_node", ["http"], indirect=True)
+@pytest.mark.parametrize("scenario", ["pair", "fifty", "kill", "capacity"])
+def test_concurrent_model_preparation(model_node, monkeypatch, scenario):
+    from fastapi.testclient import TestClient
+    from inv.app import create_app
+    from inv.workspace_api import WorkspaceAPI
+    from threading import Barrier, Event
+    from types import SimpleNamespace
+    from test_containment import operators, change, approved_input
+
+    a = model_node
+    size = 50 if scenario == "fifty" else 2
+    gate, entered, release = Barrier(size), Event(), Event()
+    calls = []
+    original = a.client.resource_snapshot
+
+    def controlled(*args, **kwargs):
+        calls.append(1)
+        entered.set()
+        if scenario == "kill":
+            assert release.wait(3)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(a.client, "resource_snapshot", controlled)
+    if scenario == "kill":
+        operators(a)
+        approved_input(a, "kill")
+    tokens = SimpleNamespace(tenant_id=a.e.tenant, verify=lambda _: SimpleNamespace(
+        principal=a.principal, expires_at="2030-01-01T00:00:00Z"), _keys=lambda: None)
+    app = create_app(a.e.db, tokens, workspace=WorkspaceAPI(a.e.db, a.working, a.runtime),
+                     model_retry=ModelRetryStore(a.e.db, a.verifier))
+    workload = deepcopy(a.workload)
+    if scenario == "fifty":
+        workload["resources"].update(cpuMillis=10, memoryBytes=4194304)
+    if scenario == "capacity":
+        # A single request fits but the second exceeds the approved project ceiling.
+        workload["resources"].update(cpuMillis=600)
+    body = dict(modelId=a.body["modelId"], modelVersion=a.body["version"], workload=workload)
+    base = f"/v1/projects/{a.e.project}"
+    headers = lambda: {"Authorization": "Bearer synthetic", "Idempotency-Key": str(uuid4())}
+    with TestClient(app) as http, ThreadPoolExecutor(max_workers=size) as pool:
+        def send():
+            gate.wait(timeout=10)
+            return http.post(base+"/model-runs/prepare", json=body, headers=headers())
+
+        futures = [pool.submit(send) for _ in range(size)]
+        if scenario == "kill":
+            try:
+                assert entered.wait(2)
+                change(a, "kill")
+            finally:
+                release.set()
+        results = [future.result() for future in futures]
+        classes = [(r.status_code, r.json().get("code")) for r in results]
+        if scenario == "kill":
+            assert all(r.status_code == 409 for r in results), classes
+            assert count(a, "model_run_inputs") == 0
+            return
+        accepted = [r.json()["run"] for r in results if r.status_code == 201]
+        if scenario == "capacity":
+            assert len(accepted) == 1 and any(r.status_code == 409 for r in results), classes
+        else:
+            assert len({row["runId"] for row in accepted}) == size, classes
+        assert count(a, "approval_requests") == len(accepted)
+        for row in accepted:
+            cancelled = http.post(base + "/runs/" + row["runId"] + "/cancel",
+                                  json={"expectedVersion": row["version"]}, headers=headers())
+            assert cancelled.status_code == 200 and not cancelled.json()["resourceReleasePending"]
+        assert count(a, "tool_claims") == 0

@@ -165,9 +165,17 @@ class NodeObservation:
             response = self.client.probe(proof, request, timeout=remaining)
         return self.accept(node, proof, request, response)
 
-    def poll_resources(self, node):
+    def poll_resources(self, node, *, deadline=None):
         proof, request = self.begin(node)
-        snapshot = self.client.resource_snapshot(proof, request)
+        if deadline is None:
+            snapshot = self.client.resource_snapshot(proof, request)
+        else:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise DomainError("NODE-0050", "Resource observation deadline exceeded", 503, True)
+            snapshot = self.client.resource_snapshot(proof, request, timeout=remaining)
+            if monotonic() >= deadline:
+                raise DomainError("NODE-0050", "Resource observation deadline exceeded", 503, True)
         response = {
             k: snapshot[k]
             for k in (
