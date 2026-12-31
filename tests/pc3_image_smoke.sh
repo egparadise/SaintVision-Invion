@@ -27,7 +27,8 @@ docker exec saintvision-postgres psql -v ON_ERROR_STOP=1 -U postgres -d saintvis
  CREATE TABLE public.alembic_version(version_num text);
  INSERT INTO public.alembic_version VALUES ($$fixture$$);'
 curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:9000/minio/health/live
-printf '{"schemaVersion":"role-release-backup:1","status":"completed","sourceSha":"%s","database":"saintvision","postgresVolume":"pincheck-db","minioVolume":"pincheck-store"}' "$GITHUB_SHA" > "$INV_RELEASE_BACKUP_RECEIPT"
+printf '{"schemaVersion":"role-release-backup:1","status":"completed","workspaceData":{"working":{"state":"absent-before-first-upgrade"},"objects":{"state":"absent-before-first-upgrade"},"restore":{"state":"absent-before-first-upgrade"}},"sourceSha":"%s","database":"saintvision","postgresVolume":"pincheck-db","minioVolume":"pincheck-store"}' "$GITHUB_SHA" > "$INV_RELEASE_BACKUP_RECEIPT"
+sudo bash deploy/release/prepare-workspace-data.sh
 "${pc3[@]}" preflight
 before="$(docker inspect -f '{{.Id}}' saintvision-minio)"
 other="$(docker image inspect --format '{{index .RepoDigests 0}}' postgres:16-alpine)"
@@ -67,7 +68,9 @@ previous="$(docker image inspect -f '{{.Id}}' pinfixture:previous)"
 for name in control-plane worker; do
   [[ "$(docker inspect -f '{{.Image}}' "saintvision-$name")" == "$current" ]]
 done
-"${pc3[@]}" rollback
+if "${pc3[@]}" rollback 2>"$RUNNER_TEMP/rollback-refusal"; then exit 1; fi
+grep -Fq "Required INV_RECREATE_DATA='postgres minio'" "$RUNNER_TEMP/rollback-refusal"
+INV_RECREATE_DATA='postgres minio' "${pc3[@]}" rollback
 for name in control-plane worker; do
   [[ "$(docker inspect -f '{{.Image}}' "saintvision-$name")" == "$previous" ]]
   [[ "$(docker image inspect -f '{{.Id}}' "pincheck-$name")" == "$current" ]]

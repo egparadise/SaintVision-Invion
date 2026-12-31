@@ -607,3 +607,75 @@ def test_real_container_mounts_hide_worker_credentials_from_api(tmp_path):
                 )
                 assert len(label) == 32
                 module.docker("volume", "rm", volume)
+
+
+@pytest.mark.parametrize("patch", [
+    {"lanes": {"unknown": 1}}, {"lanes": {"control": 33}}, {"lanes": {"execution": True}},
+    {"renewal": {"extra": True}}, {"renewal": {"keyFiles": []}},
+])
+def test_worker_renewal_and_lane_schema_is_closed(tmp_path, patch):
+    write_minimal_worker_bundle(tmp_path)
+    config = tmp_path / "worker.json"
+    config.write_text(json.dumps({**json.loads(config.read_text()), **patch}))
+    with pytest.raises(ValueError):
+        module.collect(tmp_path)
+
+
+def test_renewal_keys_use_private_worker_files_only(tmp_path):
+    write_minimal_worker_bundle(tmp_path)
+    config = tmp_path / "worker.json"
+    doc = json.loads(config.read_text())
+    names = ["current.key", "prior.key"]
+    for name in names:
+        (tmp_path / name).write_text("fixture")
+    doc["renewal"] = {"keyFiles": ["/run/saintvision-worker/" + n for n in names],
+                      "profileVersions": ["profile"], "policyVersions": ["policy"]}
+    doc["lanes"] = {"execution": 16, "control": 32}
+    config.write_text(json.dumps(doc))
+    api, _, worker, private = module.collect(tmp_path)
+    assert set(names) <= private <= set(worker)
+    assert not set(names).intersection(api)
+    for bad in ["/run/saintvision/current.key", "/run/saintvision-worker/../current.key"]:
+        doc["renewal"]["keyFiles"] = [bad]
+        config.write_text(json.dumps(doc))
+        with pytest.raises(ValueError):
+            module.collect(tmp_path)
+
+
+def test_pc3_fixed_data_roots_and_distinct_signers(tmp_path):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+
+    write_minimal_worker_bundle(tmp_path)
+    api = json.loads((tmp_path / "api.json").read_text())
+    worker = json.loads((tmp_path / "worker.json").read_text())
+    for name in ("client.pem", "client.key", "ca.pem"):
+        (tmp_path / name).write_text("fixture")
+    root = "/var/lib/saintvision/"
+    workspace = api["workspace"] = dict(
+        workingRoot=root+"working", restoreRoot=root+"restore", snapshotObjectRoot=root+"objects",
+        signingKeyFile="/run/saintvision/sign.key",
+        tls=dict(ca_file="/run/saintvision/ca.pem", certificate_file="/run/saintvision/client.pem",
+                 key_file="/run/saintvision/client.key"),
+    )
+    worker["outputRoot"] = root+"objects"
+    worker["renewal"] = {"keyFiles": ["/run/saintvision-worker/renew.key"],
+                         "policyVersions": ["p"], "profileVersions": ["v"]}
+    (tmp_path / "worker.json").write_text(json.dumps(worker))
+    (tmp_path / "api.json").write_text(json.dumps(api))
+
+    def make_key():
+        return Ed25519PrivateKey.generate().private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())
+
+    key = make_key()
+    (tmp_path / "sign.key").write_bytes(key)
+    (tmp_path / "renew.key").write_bytes(key.replace(b"\n", b"\r\n"))
+    with pytest.raises(ValueError, match="keys must differ"):
+        module.collect(tmp_path)
+    (tmp_path / "renew.key").write_bytes(make_key())
+    module.collect(tmp_path)
+    for name in ("workingRoot", "restoreRoot", "snapshotObjectRoot"):
+        bad = dict(api, workspace={**workspace, name: "/tmp"})
+        (tmp_path / "api.json").write_text(json.dumps(bad))
+        with pytest.raises(ValueError, match="PC3 Workspace path"):
+            module.collect(tmp_path)

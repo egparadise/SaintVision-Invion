@@ -59,6 +59,21 @@ services:
       # deployment.
       - INV_KERNEL_BASE_URL=${INV_KERNEL_BASE_URL:-http://127.0.0.1:8080}
     volumes:
+      - type: bind
+        source: /var/lib/saintvision/working
+        target: /var/lib/saintvision/working
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /var/lib/saintvision/restore
+        target: /var/lib/saintvision/restore
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /var/lib/saintvision/objects
+        target: /var/lib/saintvision/objects
+        bind:
+          create_host_path: false
       - type: volume
         source: api_config
         target: /run/saintvision
@@ -92,6 +107,11 @@ services:
       # worker still runs while this remains at its safe default of zero.
       - INV_BUILDKIT_PRODUCT_ENABLED=${INV_BUILDKIT_PRODUCT_ENABLED:-0}
     volumes:
+      - type: bind
+        source: /var/lib/saintvision/objects
+        target: /var/lib/saintvision/objects
+        bind:
+          create_host_path: false
       - type: volume
         source: api_config
         target: /run/saintvision
@@ -122,7 +142,6 @@ services:
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Set a unique PostgreSQL administrator password}
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./deploy/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d saintvision"]
       interval: 5s

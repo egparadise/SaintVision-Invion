@@ -70,7 +70,9 @@ Workspace 설정에는 `workingRoot`, `nodeId`, CPU·memory의 서로 다른 res
 
 `api.json`에 `"business": true`를 추가하면 업무 API를 활성화한다. 프로젝트가 생성되어도 `kernelLinked=false`일 수 있으며, 운영자의 계정·프로젝트 연결 전에는 Run 생성을 거부한다. Workspace 생성과 실제 실행 가능 상태는 별개다.
 
-영속 편집 루트는 선택 overlay `docker-compose.workspace.yml`에서 `/workspaces`에 연결한다. 사전 준비된 외부 Linux volume 이름을 `INV_WORKSPACE_VOLUME`으로 지정하고 설정의 `workingRoot`를 `/workspaces`로 맞춘다. Compose가 새 volume을 자동 생성하거나 기존 폴더 소유권을 변경하지 않는다.
+PC3에서는 설정을 복사하기 전에 호스트에서 `sudo bash deploy/release/prepare-workspace-data.sh`를 실행한다. `workingRoot`는 `/var/lib/saintvision/working`, `restoreRoot`는 `/var/lib/saintvision/restore`, `snapshotObjectRoot`와 로컬 worker의 `outputRoot`는 `/var/lib/saintvision/objects`로 정한다. S3를 쓰면 worker의 `outputRoot`를 생략한다. 기존 /workspaces 볼륨이 있으면 빈 폴더로 전환하지 않는다. 쓰기를 동결하고 기존 자료를 백업한 뒤 같은 자료를 새 위치에 복원하고 파일별 일치를 확인한다. 이관 여부를 확인할 수 없으면 배포를 멈춘다. 갱신 키는 시작 서명 키와 다른 키여야 한다.
+
+정상 운영 중 `docker inspect --type container --format '{{.Image}}' saintvision-postgres` 결과를 `INV_POSTGRES_IMAGE_ID`로 승인 기록에 보관한다. 명시적 stop 후에는 [PC3 복구 절차](release/README.md#pc3-data)에 따라 `recover-data`, DB와 저장소 준비 확인, `preflight`, `up` 순으로 실행한다. DB와 세 폴더의 동시점 백업 및 복원 규칙도 같은 절차를 따른다.
 
 ```powershell
 docker compose -f docker-compose.prod.yml -f docker-compose.workspace.yml config --quiet

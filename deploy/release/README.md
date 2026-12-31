@@ -36,7 +36,33 @@ docker image inspect --format '{{.Id}} {{json .RepoDigests}}' "$(docker inspect 
 
 `up`과 `rollback`은 Compose 기동 전에 두 볼륨의 존재, 실행 중인 기존 PostgreSQL·MinIO 컨테이너의 volume binding, `saintvision` DB와 `inv` 스키마를 확인한다. 다른 폴더 실행, 볼륨 부재·불일치, 빈 DB, 다른 DB는 아무 서비스도 띄우지 않고 거절한다. 별도 호스트 DB나 컨테이너를 추정해 새 PostgreSQL을 띄우지 않는다.
 
-`up`, `rollback`, `stop`은 다음 승인 입력이 필요하다.
+<a id="pc3-data"></a>
+### PC3 데이터 준비와 복구
+
+정상일 때 `docker inspect --type container --format '{{.Image}}' saintvision-postgres`로 읽은 전체 sha256 ID를 배포 승인 자료에 보관하고 복구 시 `INV_POSTGRES_IMAGE_ID`로 지정한다. 중단 뒤에 읽은 값을 승인값으로 대신 쓰지 않는다. 빈 PC의 첫 설치는 이 경로에서 지원하지 않는다.
+
+신규 쓰기와 작업을 막고 진행 중 작업을 비운 뒤 API와 worker 등 모든 쓰기 주체의 동결을 별도로 확인한다. 같은 동결 구간 안에서 DB, MinIO와 다음 세 폴더를 함께 백업한다. DB 전용 도구만으로는 이 백업이 완성되지 않는다. 기존 다른 위치의 데이터가 있으면 먼저 그 자료도 보관하고 이관을 확인한다.
+
+- `working`에는 편집 중인 파일, `objects`에는 로컬 결과와 저장점이 있다. `restore`의 세대도 `inv.workspace_restores` 영수증이 참조하므로 함께 보관한다.
+- 암호화한 별도 저장소에 새 비공개 디렉터리를 만들고 폴더별로 `sudo tar --numeric-owner -C /var/lib/saintvision -cf - working > "$BACKUP/working.tar"`를 실행한다. objects와 restore도 각각 같은 방식으로 보관한다. 파일 생성 실패, tar 비정상 종료, 목록 검사 실패 시 중단한다. `sha256sum "$BACKUP/working.tar"` 등으로 각 아카이브 바이트의 해시를 계산해 별도 보관하고 이송 후 다시 대조한다.
+- 기존 영수증에 `workspaceData` 객체를 추가한다. 키는 `working`, `objects`, `restore` 세 개다. 각각 `{"state":"backed-up","archiveSha256":"<소문자 64자리>"}`를 넣는다. 첫 갱신 직전 경로가 실제로 없었고 이전 저장 자료도 없던 항목만 `{"state":"absent-before-first-upgrade"}`로 기록한다. 읽기 실패, 비어 있는 디렉터리, 누락된 백업에는 쓸 수 없다. 영수증 형식 검사는 실제 파일 확인을 대신하지 않는다.
+- 자료 복원이 필요하면 서비스 쓰기를 계속 차단한 채 같은 시점 DB와 MinIO를 복원하고, 해시가 일치한 세 아카이브를 별도의 빈 경로에 `sudo tar --numeric-owner -xpf "$BACKUP/working.tar" -C "$STAGING"` 등으로 풀어 대조한다. 다른 시점 파일과 섞지 말고 현 자료를 따로 보존한 뒤 확인된 트리로 교체한다. 처음부터 없던 항목은 빈 폴더로 준비한다. 이미지 rollback 자체는 데이터를 복원하지 않는다.
+
+백업 후 설정 준비 전에 `sudo bash deploy/release/prepare-workspace-data.sh`를 실행한다. 루트는 root 소유 0711, 세 하위 폴더는 65532:65532 소유 0700이다. API에 세 폴더, worker에 objects만 쓰기 가능하며 설정은 읽기 전용이다. `workingRoot`는 `/var/lib/saintvision/working`이다.
+
+명시적으로 멈춘 뒤에는 아래 순서를 따른다. 각 명령이 실패하면 중지한다. 준비 중이면 준비 조회만 반복한다.
+
+```bash
+bash deploy/release/pc3-services.sh recover-data &&
+docker exec saintvision-postgres pg_isready -U postgres -d saintvision &&
+curl -fsS http://127.0.0.1:9000/minio/health/live &&
+bash deploy/release/pc3-services.sh preflight &&
+bash deploy/release/pc3-services.sh up
+```
+
+`recover-data`는 기존 컨테이너만 시작한다. `up`과 `rollback`에서 데이터 구성이 다르면 변경 사유를 확인하고 중단 시간을 승인받는다. 해당 명령 앞에만 `INV_RECREATE_DATA=postgres`, `INV_RECREATE_DATA=minio` 또는 `INV_RECREATE_DATA='postgres minio'`를 실제 변경 목록과 정확하게 맞춰 지정한다. 상시 환경에 저장하지 않는다. 첫 갱신의 주석 파일 마운트 제거도 교체에 해당한다.
+
+`recover-data`, `up`, `rollback`, `stop`은 다음 승인 입력이 필요하다.
 
 - `INV_RELEASE_EXECUTE=1`
 - `INV_RELEASE_SOURCE_SHA`와 `INV_RELEASE_APPROVED_SHA`가 같은 전체 소문자 SHA

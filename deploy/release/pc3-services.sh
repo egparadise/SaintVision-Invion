@@ -28,6 +28,7 @@ require_execution_approval() {
   python - "${INV_RELEASE_BACKUP_RECEIPT:-}" "$INV_RELEASE_SOURCE_SHA" "${INV_POSTGRES_VOLUME:-}" "${INV_MINIO_VOLUME:-}" <<'PY'
 import json
 from pathlib import Path
+import re
 import sys
 
 path, source_sha, postgres_volume, minio_volume = sys.argv[1:]
@@ -45,6 +46,16 @@ expected = {
 }
 if not postgres_volume or not minio_volume or any(receipt.get(key) != value for key, value in expected.items()):
     raise SystemExit("backup receipt does not match the approved source and existing volumes")
+trees = receipt.get("workspaceData")
+if not isinstance(trees, dict) or set(trees) != {"working", "objects", "restore"}:
+    raise SystemExit("workspace backup inventory required")
+for entry in trees.values():
+    if entry == {"state": "absent-before-first-upgrade"}:
+        continue
+    if (not isinstance(entry, dict) or set(entry) != {"state", "archiveSha256"}
+            or entry["state"] != "backed-up" or not isinstance(entry["archiveSha256"], str)
+            or not re.fullmatch("[0-9a-f]{64}", entry["archiveSha256"])):
+        raise SystemExit("workspace backup state or SHA-256 missing")
 PY
 }
 
@@ -72,6 +83,69 @@ require_local_images() {
     { echo "MinIO server image differs; server replacement is outside this release" >&2; exit 2; }
   docker image inspect "$MC_IMAGE" >/dev/null 2>&1 ||
     { echo "pinned mc audit image is missing locally: $MC_IMAGE" >&2; exit 2; }
+}
+
+require_workspace_data() {
+  local root=/var/lib/saintvision image
+  image="$(docker inspect --type container --format '{{.Image}}' "$POSTGRES_CONTAINER")"
+  [[ ! -L "$root" && ! -L "$root/working" && ! -L "$root/objects" && ! -L "$root/restore" ]] ||
+    { echo "Workspace data symlink refused" >&2; exit 2; }
+  docker run --rm --pull=never --network none --read-only --user 65532:65532 \
+    --mount "type=bind,src=$root,dst=/base,readonly" \
+    --tmpfs /var/lib/postgresql/data \
+    --mount "type=bind,src=$root/working,dst=/working" \
+    --mount "type=bind,src=$root/objects,dst=/objects" \
+    --mount "type=bind,src=$root/restore,dst=/restore" \
+    --entrypoint /bin/sh "$image" -ec '
+      test "$(stat -c %u:%g:%a /base)" = 0:0:711
+      for d in /working /objects /restore; do
+        test "$(stat -c %u:%g:%a "$d")" = 65532:65532:700
+        test -w "$d" && test -x "$d" || exit 1
+      done' || { echo "Missing or unsafe PC3 workspace data directories" >&2; exit 2; }
+}
+
+check_data_changes() {
+  local service container expected active wanted current changes=() reason
+  local hashes images
+  hashes="$("${COMPOSE[@]}" config --hash '*')" || exit 2
+  for service in postgres minio; do
+    container="saintvision-$service"
+    expected="$(awk -v s="$service" '$1==s {print $2}' <<< "$hashes")"
+    active="$(docker inspect --type container --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$container")"
+    [[ "$expected" =~ ^[a-f0-9]{64}$ && "$active" =~ ^[a-f0-9]{64}$ ]] ||
+      { echo "$service Compose configuration identity unavailable" >&2; exit 2; }
+    images="$("${COMPOSE[@]}" config --images "$service")"
+    wanted="$(docker image inspect --format '{{.Id}}' "$images")"
+    current="$(docker inspect --type container --format '{{.Image}}' "$container")"
+    [[ "$current" =~ ^sha256:[a-f0-9]{64}$ && "$wanted" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 2
+    reason=
+    if [[ "$active" != "$expected" ]]; then
+      reason="Compose configuration"
+      "${COMPOSE[@]}" config --format json | python "$ROOT/tools/recover_pc3_data.py" --differences "$service"
+      if [[ "$service" == postgres && "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/docker-entrypoint-initdb.d/init-db.sql"}}legacy{{end}}{{end}}' "$container")" == legacy ]]; then
+        reason+=" (legacy init-db.sql mount removed)"
+      fi
+    fi
+    if [[ "$current" != "$wanted" ]]; then reason+=" image ID"; fi
+    if [[ -n "$reason" ]]; then
+      echo "$service changed: $reason" >&2
+      changes+=("$service")
+    fi
+  done
+  DATA_CHANGES=("${changes[@]}")
+  if (( ${#changes[@]} )); then
+    [[ "${INV_RECREATE_DATA:-}" == "${changes[*]}" ]] ||
+      { echo "Review backup and outage. Required INV_RECREATE_DATA='${changes[*]}' for this operation." >&2; exit 2; }
+  fi
+}
+
+start_release() {
+  if (( ${#DATA_CHANGES[@]} )); then
+    "${COMPOSE[@]}" up -d --no-build --pull=never --no-deps --wait --wait-timeout 90 "${DATA_CHANGES[@]}"
+    require_existing_environment
+    require_local_images
+  fi
+  "${COMPOSE[@]}" up -d --no-build --pull=never --no-deps "${SERVICES[@]:2}"
 }
 
 verify_rollback() {
@@ -132,7 +206,12 @@ case "$ACTION" in
   preflight)
     "${COMPOSE[@]}" config --quiet
     require_existing_environment
+    require_workspace_data
     require_local_images
+    ;;
+  recover-data)
+    require_execution_approval
+    python "$ROOT/tools/recover_pc3_data.py"
     ;;
   ps)
     "${COMPOSE[@]}" ps "${SERVICES[@]}"
@@ -140,17 +219,21 @@ case "$ACTION" in
   up)
     require_execution_approval
     require_existing_environment
+    require_workspace_data
     require_local_images
     "${COMPOSE[@]}" config --quiet
-    "${COMPOSE[@]}" up -d --no-build --pull=never "${SERVICES[@]}"
+    check_data_changes
+    start_release
     ;;
   rollback)
     require_execution_approval
     require_existing_environment
+    require_workspace_data
     require_local_images
     "${COMPOSE[@]}" config --quiet
     rollback_images
-    "${COMPOSE[@]}" up -d --no-build --pull=never "${SERVICES[@]}"
+    check_data_changes
+    start_release
     verify_rollback
     ;;
   stop)
@@ -158,7 +241,7 @@ case "$ACTION" in
     "${COMPOSE[@]}" stop "${SERVICES[@]}"
     ;;
   *)
-    echo "usage: $0 {config|preflight|ps|up|rollback|stop}" >&2
+    echo "usage: $0 {config|preflight|recover-data|ps|up|rollback|stop}" >&2
     exit 2
     ;;
 esac
