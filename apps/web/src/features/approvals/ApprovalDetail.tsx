@@ -158,7 +158,7 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
           )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div className="approval-time-left" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <span style={{ fontSize: '0.8125rem', color: 'var(--color-text-muted)' }}>남은 시간:</span>
           <span
             style={{
@@ -169,11 +169,15 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
                 secondsRemaining <= 60
                   ? 'var(--color-status-offline)'
                   : 'var(--color-text-primary)',
-              animation: secondsRemaining <= 60 && secondsRemaining > 0 ? 'pulse 1s infinite' : 'none',
+              animation: secondsRemaining <= 60 && secondsRemaining > 0 ? 'pulse 1s 5' : 'none',
             }}
           >
             {isExpired ? '만료됨 (00:00)' : formatTimer(secondsRemaining)}
           </span>
+          {/* Always present, so a screen reader announces the words once when they appear. */}
+          <strong role="status" data-testid="approval-expiry-warning">
+            {!isExpired && secondsRemaining <= 60 ? '곧 만료됩니다' : ''}
+          </strong>
         </div>
       </div>
 
