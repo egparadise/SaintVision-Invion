@@ -452,16 +452,16 @@ def test_a_crash_and_a_docker_restart_keep_archiving(place):
 
 
 def test_the_installed_timer_unit_collects_and_reports(place):
-    """The unit file itself, run by systemd as root."""
+    """The unit file itself, run by systemd under the account that owns the folders."""
     unit = (ROOT / "deploy/release/sv-pitr-collect.service").read_text(encoding="utf-8")
     unit = unit.replace("/opt/saintvision/venv/bin/python", sys.executable).replace("/opt/saintvision/current", str(ROOT)).replace("ProtectHome=yes\n", "").replace("PrivateTmp=yes\n", "")
     (place.base / "unit").write_text(unit)
-    run("sudo", "install", "-D", "-m", "0600", place.path, "/etc/saintvision/pitr.json")
+    (place.base / "account").write_text(f"[Service]\nUser={os.getuid()}\nGroup={os.getgid()}\n")
+    run("sudo", "install", "-D", "-m", "0644", place.base / "account", "/etc/systemd/system/sv-pitr-collect.service.d/account.conf")
+    run("sudo", "install", "-D", "-m", "0644", place.path, "/etc/saintvision/pitr.json")
     run("sudo", "install", "-m", "0644", place.base / "unit", "/etc/systemd/system/sv-pitr-collect.service")
     run("sudo", "install", "-m", "0644", ROOT / "deploy/release/sv-pitr-collect.timer", "/etc/systemd/system/")
     run("sudo", "systemd-analyze", "verify", "/etc/systemd/system/sv-pitr-collect.service", "/etc/systemd/system/sv-pitr-collect.timer")
-    folders = [place.base / "wal", place.bases, place.offsite]
-    run("sudo", "chown", "-R", "root:root", *folders)
     try:
         query("SELECT pg_logical_emit_message(false,'x','y'); ")
         query("SELECT pg_switch_wal()")
@@ -476,7 +476,6 @@ def test_the_installed_timer_unit_collects_and_reports(place):
         assert run("systemctl", "is-failed", "sv-pitr-collect.service", ok=False).stdout.strip() != "failed"
     finally:
         run("sudo", "systemctl", "disable", "--now", "sv-pitr-collect.timer", ok=False)
-        run("sudo", "chown", "-R", f"{os.getuid()}:{os.getgid()}", *folders)
 
 
 def test_prune_leaves_a_recoverable_archive(place):

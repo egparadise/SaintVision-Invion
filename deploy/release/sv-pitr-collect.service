@@ -5,6 +5,7 @@ RequiresMountsFor=/etc/saintvision
 
 [Service]
 Type=oneshot
+# Installed with a drop-in that sets User= to the account that owns the archive and may use Docker.
 WorkingDirectory=/opt/saintvision/current
 # A refused collection is written to the journal and the alarms are still evaluated.
 ExecStart=-/opt/saintvision/venv/bin/python -B tools/pitr_archive.py --config /etc/saintvision/pitr.json collect
