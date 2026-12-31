@@ -128,6 +128,23 @@ def test_release_observer(node_runtime, postgres, tmp_path, monkeypatch):
             while sample()[2] <= after:
                 assert time.monotonic() < until
                 time.sleep(.2)
+            # End only this disposable database's singleton lock session.
+            # Docker must restore the service after the observer exits.
+            prior = sample()[2]
+            terminated = db.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype='advisory' AND granted "
+                "AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) "
+                "AND pid IN (SELECT pid FROM pg_stat_activity WHERE usename=%s)",
+                (postgres.runtime_role,),
+            ).fetchall()
+            assert terminated == [(True,)]
+            until = time.monotonic() + 30
+            while True:
+                status = docker("inspect", "-f", "{{.RestartCount}} {{.State.Health.Status}}", "saintvision-observer")
+                if status == "1 healthy" and sample()[2] > prior:
+                    break
+                assert time.monotonic() < until, status
+                time.sleep(1)
             print("PC3 observer", json.dumps(dict(fromHeartbeatSeconds=offline, restoredSeconds=restored)))
         finally:
             a.daemon.send_signal(signal.SIGCONT)

@@ -12,9 +12,11 @@
 4. PC3 관문 프로세스 하나만 두 hostname을 구별한다. 모르는 Host는 444로 거절한다. CP, default, portal 인증서 경로는 각각 템플릿 변수로 주입한다.
 5. PC5는 로그인·관측만 유지한다. portal만 다른 호스트로 옮길 수 있도록 portal 설정과 CP 설정을 분리하고, PC5 이전 시에는 CP로의 HTTPS upstream과 CA 검증을 사용한다.
 
+[PC3 관찰 서비스 설치·교체·중지와 경보 점검](pc3-observer.md)을 함께 적용한다.
+
 ## PC3 backend와 기존 볼륨 보호
 
-`pc3-services.sh`는 web을 제외하고 `postgres minio control-plane worker`만 다룬다. 모든 호출은 `INV_RELEASE_COMPOSE_PROJECT`를 명시해 디렉터리 이름에 의존하지 않는다. `config`와 `ps`는 읽기 전용이다.
+`pc3-services.sh`는 web을 제외하고 `postgres minio control-plane worker observer`만 다룬다. 모든 호출은 `INV_RELEASE_COMPOSE_PROJECT`를 명시해 디렉터리 이름에 의존하지 않는다. `config`와 `ps`는 읽기 전용이다.
 
 `docker-compose.prod.yml`의 `postgres_data`와 `minio_data`는 external volume이며 실제 이름은 다음 필수 환경 변수로만 받는다. 저장소에 운영 볼륨 이름을 넣지 않는다.
 
@@ -67,7 +69,7 @@ TCP 80은 `Caddyfile.crl`의 `/crl/sv-https-root-g2.crl`, `/crl/sv-https-issuing
 - portal은 TLS 1.2/1.3, HSTS, hostname별 CSP를 사용한다. `/assets`와 `/auth-config.js`에도 보안 헤더를 반복해 Nginx `add_header` 상속 덮어쓰기를 방지한다.
 - HTTPS upstream은 `proxy_ssl_verify on`과 CA bundle을 사용한다. SSE는 24h, terminal WebSocket은 3600s이며 `/v1/`에 `traceparent`를 전달한다.
 - `tools/role_gateway_apply.py apply`는 candidate와 CP·Node mTLS digest를 검사하고 실패 시 portal만 원복한다. 성공 후에는 같은 backup으로 `tools/role_gateway_apply.py rollback`을 실행해 화면만 되돌린다. 자산은 복사 완료 후 directory swap으로 교체한다.
-- 이전 설정 볼륨을 지정한 previous.env에서 `INV_RELEASE_ROLLBACK_MANIFEST`를 설정하고 `pc3-services.sh preflight`, `pc3-services.sh rollback` 순서로 실행한다. 네 서비스의 이전 이미지 ID가 로컬에 있고 저장소 서버 ID가 현재와 같아야 한다. 임시 Compose 파일로 ID를 직접 지정하고 기동 후 네 컨테이너의 실제 ID를 대조한다. 태그는 바뀌지 않으므로 이후 일반 up은 다시 현재 태그를 사용한다. 대조 실패 시 배정 개방을 중단한다. pull·build·migration·DB 복원은 하지 않는다.
+- 이전 설정 볼륨을 지정한 previous.env에서 `INV_RELEASE_ROLLBACK_MANIFEST`를 설정하고 `pc3-services.sh preflight`, `pc3-services.sh rollback` 순서로 실행한다. 관찰 서비스 포함 다섯 개(종전 배포는 네 개) 서비스의 이전 이미지 ID가 로컬에 있고 저장소 서버 ID가 현재와 같아야 한다. 임시 Compose 파일로 ID를 직접 지정하고 기동 후 해당 컨테이너의 실제 ID를 대조한다. 태그는 바뀌지 않으므로 이후 일반 up은 다시 현재 태그를 사용한다. 대조 실패 시 배정 개방을 중단한다. pull·build·migration·DB 복원은 하지 않는다.
 - DB 새 쓰기 이후에는 image 복귀와 DB 복원을 분리한다. DB 복원은 별도 승인과 복구 절차 없이는 실행하지 않는다.
 
 ## 실행 중 release 식별

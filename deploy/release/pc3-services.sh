@@ -79,6 +79,12 @@ require_observer() {
     { echo "observer service required" >&2; exit 2; }
   docker volume inspect "${INV_WORKER_CONFIG_VOLUME:?}-observer" >/dev/null 2>&1 ||
     { echo "observer configuration missing" >&2; exit 2; }
+  local observer_image="${PROJECT}-observer"
+  if [[ -n "${ROLLBACK_ROWS:-}" ]]; then
+    observer_image="$(awk -F '|' '$1=="observer" {print $2}' <<< "$ROLLBACK_ROWS")"
+  fi
+  docker image inspect "$observer_image" >/dev/null 2>&1 ||
+    { echo "observer image missing locally" >&2; exit 2; }
   "${COMPOSE[@]}" run --rm --no-deps -T --pull never observer python -B -m inv.observer_worker --release --check ||
     { echo "observer credentials or database unavailable" >&2; exit 2; }
 }
