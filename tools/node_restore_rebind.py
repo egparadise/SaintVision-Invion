@@ -19,13 +19,15 @@ from install_transition_guards import (
     grant_rights,
     require,
 )
+from install_renewal_departures import READ_RIGHTS, GUARD_RIGHTS, READ, GUARD
 from node_first_record_install import create_cutover_roles, grant_cutover_access
 
 
 PREFIXES = ("sv_cutover_login_", "sv_cutover_read_", "sv_cutover_first_", "sv_kill_proof_")
 OVERLAP = "sv_overlap_operator_"
 OVERLAP_PREFIXES = (OVERLAP, *(f"sv_overlap_{name}_" for name, _, _ in OVERLAP_OWNERS))
-ALL_PREFIXES = PREFIXES + OVERLAP_PREFIXES
+EXTRA_PREFIXES = ("sv_overlap_departure_", "sv_overlap_departure_guard_")
+ALL_PREFIXES = PREFIXES + OVERLAP_PREFIXES + EXTRA_PREFIXES
 KILL = "sv_transition.approved_kill(uuid, uuid)"
 # Routine signature -> prefix of the per-database role that owns it.
 KILL_OWNER = {KILL: "sv_kill_proof_"}
@@ -104,6 +106,8 @@ def revoke(conn, role, row):
                 ("pg_catalog", "pg_control_system", ""),
                 ("pg_catalog", "pg_control_checkpoint", ""),
                 ("sv_transition", "overlap_now", ""),
+                ("sv_transition", "renewal_departure_read", "uuid, uuid, text"),
+                ("sv_transition", "withdrawal_now", ""),
                 ("sv_transition", "overlap_lock_fleet", "uuid, uuid"),
                 ("sv_transition", "overlap_require_idle", "uuid, uuid, text"),
                 ("sv_transition", "approved_kill", "uuid, uuid"),
@@ -123,6 +127,10 @@ def access(conn, names):
     grant_kill_reader(conn, sql.Identifier(names[3]))
     if len(names) > 4:
         grant_rights(conn, names[4], OVERLAP_OPERATOR)
+        if len(names) == len(ALL_PREFIXES):
+            grant_rights(conn, names[4], ("EXECUTE ON FUNCTION " + READ,))
+            grant_rights(conn, names[-2], READ_RIGHTS)
+            grant_rights(conn, names[-1], GUARD_RIGHTS)
         for role, (_, _, rights) in zip(names[5:], OVERLAP_OWNERS):
             grant_rights(conn, role, ("USAGE ON SCHEMA sv_transition", *rights))
 
@@ -283,7 +291,8 @@ def prepare_archive_roles(conn, source_oid, *, overlap=None, reuse_abandoned=Tru
 def installed_names(existing, source_oid):
     """The complete role set of an installation with or without the overlap roles."""
     overlap = any(name in role_names(source_oid, OVERLAP_PREFIXES) for name in existing)
-    return role_names(source_oid, ALL_PREFIXES if overlap else PREFIXES)
+    extended = any(name in role_names(source_oid, EXTRA_PREFIXES) for name in existing)
+    return role_names(source_oid, ALL_PREFIXES if extended else PREFIXES + OVERLAP_PREFIXES if overlap else PREFIXES)
 
 
 def placeholder_targets(conn, names, source_oid):
@@ -417,6 +426,36 @@ def confirmation(source_oid, names):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def migration_only_profile(conn, profile, operator):
+    """No fallback for a partly removed extension or an archive with decisions."""
+    from install_renewal_departures import table_guards
+    table_guards(conn, operator, installed=False)
+    for table in ("inv.renewal_departures", "inv.renewal_departure_closures"):
+        require(conn.execute("SELECT NOT row_security_active(%s::regclass) AND NOT EXISTS(SELECT FROM "
+                             + table + ")",(table,)).fetchone() == (True,), "missing extension for saved decisions")
+    require(not conn.execute("""SELECT 1 FROM pg_trigger WHERE tgname IN
+        ('renewal_exclusion','renewal_admit','renewal_close') AND NOT tgisinternal""").fetchone(),
+        "incomplete renewal extension")
+    return earlier_profile(profile)
+
+
+def earlier_profile(profile):
+    import copy
+    base = copy.deepcopy(profile)
+    del base["source"]["sqlSHA256"]["0090_renewal_departures.sql"]
+    for name in ("departureGuard","departureReader"):
+        del base["functionOwners"][name]
+    for name in (READ.replace(",", ", "),GUARD):
+        del base["functions"][name]
+    acl = base["functions"]["sv_transition.withdrawal_now()"]["acl"]
+    acl.remove(dict(grantee="@role:departureGuard",grantor="@owner",privilege="EXECUTE",grantable=False))
+    base["triggerBindings"] = [b for b in base["triggerBindings"] if b["function"] != GUARD]
+    raw = json.dumps(base,sort_keys=True,separators=(",",":")).encode()
+    require(hashlib.sha256(raw).hexdigest() == "7b17f2f5d63df8710d1625b1855d61c3862f2ccda4992478a44410fabd89efa0",
+            "migration-only transition profile differs")
+    return base
+
+
 def rebind(conn, operator, *, created=None, kept=False):
     """Only a rehearsal passes ``created``: it receives the name and OID of every new role
     before the transaction commits, and each role carries the same record."""
@@ -442,7 +481,7 @@ def rebind_filling_new_tables(conn, operator, confirmed):
     return _rebind(conn, operator, confirmed=confirmed)[:2]
 
 
-def _rebind(conn, operator, *, confirmed=None, preview=False, created=None, kept=False):
+def _rebind(conn, operator, *, restore_0089=False, confirmed=None, preview=False, created=None, kept=False):
     require(conn.info.transaction_status == TransactionStatus.IDLE, "fresh DBA connection required")
     with conn.transaction() as outer, recording(created):
         conn.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
@@ -482,7 +521,23 @@ def _rebind(conn, operator, *, confirmed=None, preview=False, created=None, kept
                 "restored overlap installation needs its pinned transition profile",
             )
             owners.update(OVERLAP_FUNCTION_OWNERS)
-            prefixes = ALL_PREFIXES
+            tables = conn.execute("SELECT to_regclass('inv.renewal_departures') IS NOT NULL, "
+                                  "to_regclass('inv.renewal_departure_closures') IS NOT NULL").fetchone()
+            present = conn.execute("SELECT to_regprocedure(%s) IS NOT NULL,to_regprocedure(%s) IS NOT NULL",
+                                   (READ,GUARD)).fetchone()
+            if restore_0089:
+                require(tables == present == (False,False), "unexpected 0090 objects in 0089 archive")
+                profile = earlier_profile(profile)
+                prefixes = PREFIXES + OVERLAP_PREFIXES
+            elif not all(tables):
+                raise ValueError("pre-0090 archive requires its matching pre-0090 rebind tools before upgrade")
+            elif present == (False,False):
+                profile = migration_only_profile(conn,profile,operator)
+                prefixes = PREFIXES + OVERLAP_PREFIXES
+            else:
+                require(all(present), "incomplete renewal extension")
+                owners.update({READ.replace(",", ", "): EXTRA_PREFIXES[0], GUARD: EXTRA_PREFIXES[1]})
+                prefixes = ALL_PREFIXES
         found = {r["signature"]: r for r in procs if r["signature"] in owners}
         require(set(found) == set(owners), "missing protected routine")
         match = re.fullmatch(r"sv_kill_proof_([1-9][0-9]{0,9})", found[KILL]["owner"])
@@ -621,7 +676,11 @@ def _rebind(conn, operator, *, confirmed=None, preview=False, created=None, kept
         )
         validate_roles(conn, after)
         assert_access(conn, after)
-        findings = profile_audit.audit_declared(conn, "transition", operator=operator)
+        if prefixes == ALL_PREFIXES:
+            from install_renewal_departures import ready
+            ready(conn)
+        findings = profile_audit.audit_declared(conn, "transition", operator=operator, profile=profile,
+                                                restore_0089=restore_0089)
         require(not any(f["problems"] for f in findings), "restored transition profile differs")
         closed_target(conn)
         if preview:

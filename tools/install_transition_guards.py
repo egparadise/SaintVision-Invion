@@ -307,6 +307,12 @@ def install(conn, owner):
         conn.execute(sql.SQL("CREATE ROLE {} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "
                              "NOREPLICATION NOBYPASSRLS").format(recovery))
         grant_rights(conn, "sv_overlap_operator_" + str(db_oid), OVERLAP_OPERATOR)
+        if conn.execute("SELECT to_regclass('inv.renewal_departures') IS NOT NULL").fetchone()[0]:
+            from install_renewal_departures import install as install_departures
+            install_departures(conn)
+        else:
+            print("Renewal after revocation unavailable: migration 0090 and transition extension required",
+                  file=sys.stderr)
         database = conn.execute("SELECT pg_catalog.current_database()").fetchone()[0]
         conn.execute(sql.SQL("REVOKE CREATE ON DATABASE {} FROM {}").format(
             sql.Identifier(database), sql.Identifier(owner)))
