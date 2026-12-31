@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 
 import psycopg
-from psycopg import sql
 import pytest
 from inv.dispatch import DeliveryQueue
 
@@ -15,12 +14,17 @@ from test_dispatch_queue import queued
 from test_tool_admission import gateway
 
 
-pytestmark = pytest.mark.postgres
+# The collector reads the whole database. Start at head in a fresh database
+# rather than clearing shared evidence from earlier tests.
+pytestmark = [
+    pytest.mark.postgres,
+    pytest.mark.parametrize("postgres", ["head"], indirect=True, scope="function"),
+]
 
 
 @pytest.fixture(autouse=True)
-def clean_kernel_evidence_tables(postgres):
-    """Give this database-wide collector an explicit empty kernel boundary."""
+def check_kernel_evidence_tables(postgres):
+    """Check the collector schema before the gateway fixture seeds it."""
     with psycopg.connect(postgres.owner) as conn:
         names = [
             row[0]
@@ -38,11 +42,7 @@ def clean_kernel_evidence_tables(postgres):
             "tool_claims",
         }
         assert required <= set(names)
-        conn.execute(
-            sql.SQL("TRUNCATE {} CASCADE").format(
-                sql.SQL(", ").join(sql.Identifier("inv", name) for name in names)
-            )
-        )
+        assert not conn.execute("SELECT EXISTS (SELECT FROM inv.approval_requests)").fetchone()[0]
 
 
 def test_real_product_approval_claim_delivery_and_attempt_chain_is_observed(gateway):

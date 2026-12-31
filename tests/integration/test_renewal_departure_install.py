@@ -6,6 +6,8 @@ import psycopg
 from psycopg import sql
 import pytest
 
+from db_integrity import suspended_triggers
+
 pytestmark = pytest.mark.postgres
 
 
@@ -55,17 +57,21 @@ def test_renewal_extension_install_and_empty_rollback(postgres, monkeypatch, tmp
         for table in ext.TABLES.split(", "):
             with pytest.raises(psycopg.errors.RaiseException, match="immutable"):
                 c.execute("TRUNCATE " + table + " CASCADE")
-        for stmt in ("ALTER TABLE inv.renewal_departures DISABLE TRIGGER immutable",
-                     "ALTER TABLE inv.renewal_departure_closures NO FORCE ROW LEVEL SECURITY",
+        def check_protection():
+            with pytest.raises(ValueError):
+                ext.ready(c)
+            assert any("renewal_protection_differs" in r["problems"]
+                       for r in profile.audit(c, operator=operator))
+
+        with c.transaction(force_rollback=True), suspended_triggers(c, "inv.renewal_departures", "immutable"):
+            check_protection()
+        for stmt in ("ALTER TABLE inv.renewal_departure_closures NO FORCE ROW LEVEL SECURITY",
                      "GRANT UPDATE ON inv.renewal_departures TO " + operator,
                      "GRANT SELECT(grant_bytes) ON sv_transition.overlap_attempts TO " + operator,
                      "REVOKE SELECT(grant_sha) ON sv_transition.overlap_attempts FROM " + operator):
             with c.transaction(force_rollback=True):
                 c.execute(stmt)
-                with pytest.raises(ValueError):
-                    ext.ready(c)
-                assert any("renewal_protection_differs" in r["problems"]
-                           for r in profile.audit(c,operator=operator))
+                check_protection()
         ext.install(c, remove=True)
         migrate(postgres.owner, "downgrade", "0089_project_authority")
         assert c.execute("SELECT to_regclass('inv.renewal_departures')").fetchone() == (None,)
@@ -308,8 +314,11 @@ def test_pc3_preledger_upgrade(postgres, monkeypatch, tmp_path):
                     for wrong in (None,"migration-only","extended"):
                         with pytest.raises(pc3.Refused):
                             pc3.role_plan(revision,1,None,names,expected=wrong)
-                    for stmt in ("ALTER TABLE inv.renewal_departures DISABLE TRIGGER immutable",
-                                 "ALTER TABLE inv.renewal_departure_closures NO FORCE ROW LEVEL SECURITY",
+                    with c.transaction(force_rollback=True):
+                        with suspended_triggers(c, "inv.renewal_departures", "immutable"):
+                            with pytest.raises(pc3.Refused):
+                                pc3.check_base_renewal(c)
+                    for stmt in ("ALTER TABLE inv.renewal_departure_closures NO FORCE ROW LEVEL SECURITY",
                                  "GRANT SELECT ON inv.renewal_departures TO inv_kernel",
                                  "DROP POLICY tenant_isolation ON inv.renewal_departures",
                                  "DROP FUNCTION inv.renewal_departure_immutable() CASCADE"):
