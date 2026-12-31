@@ -955,7 +955,7 @@ Codex 운영 worker `ctx_81cc0efa0eea`가 source03의 기존 r5 observer/serve/w
 
 # Codex 작업 현황
 
-- 2027-01-01 05:36 KST · AC-11 배치 예약 측정 연결 착수 · Codex / 검토 Codex 1 · egparadise/five-node-load-adapter @ d772d07c · 현장 미실행.
+- 2027-01-01 06:09 KST · [[2027-01-01_AC11_예약_측정_Codex]] · 0fc1e7be 예약 측정, 로컬 13건과 Linux 53038523806 일회용 88건 통과. Codex 1 승인 후 Codex 3 인계. 현장 미실행.
 
 
 ## 2026-09-30 Card154 사내망 자체 구축 독립 검증
