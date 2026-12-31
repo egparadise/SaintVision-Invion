@@ -175,6 +175,7 @@ def outside():
 
 def test_pasted_blocks(gateway, outside):  # noqa: F811
     import re
+    import shutil
     tmp_path = outside
     sys.path.insert(0, str(ROOT / "tests/fixtures"))
     import shell_blocks as paste
@@ -207,10 +208,12 @@ def test_pasted_blocks(gateway, outside):  # noqa: F811
         text = blocks[key].replace("tooldir '<p", "tooldir FOLDER='<p")
         for name, value in {**good, **changes}.items():
             text = re.sub(rf"\b{name}='<p\d+>'", lambda m: m[0] if value is None else f"{name}='{value}'", text)
+        text = text.replace("KNOWN='none'", f"KNOWN='{changes.get('KNOWN', 'none')}'")
         return text.replace("tooldir FOLDER=", "tooldir ")
 
-    def shell(python=sys.executable):
+    def shell(python=sys.executable, first=""):
         s = paste.Shell(); s.paste(blocks["T0"])
+        if first: s.paste(f"export PATH='{first}':\"$PATH\"")
         _, shown = s.paste(f"export REPO='{repo}' PYTHON_BIN='{python}' PRIVATE='{private}' APPROVED_SHA={sha}; ready REPO PYTHON_BIN APPROVED_SHA PRIVATE")
         assert "STOP" not in shown.split("PRIVATE=")[-1] and f"PRIVATE={private}" in shown and f"REPO={repo}" in shown, shown
         return s
@@ -230,9 +233,9 @@ def test_pasted_blocks(gateway, outside):  # noqa: F811
     installed(a)
     before = traces(admin)
 
-    for key in ("58", "59"):
+    for key in ("58", "58a", "59"):
         for name in good:
-            if (name + "=" in blocks[key] or name == "FOLDER") and (key == "58" or name not in ("OWNER", "IMAGE", "TENANT", "USER_ID")):
+            if name + "='<p" in blocks[key].replace("tooldir '<p", "tooldir FOLDER='<p"):
                 rc, out = run(sh, key, **{name: None}); check(f"{key} {name} not filled in", rc == 2 and not containers() and "C1K" not in out[-300:], (rc, out))
     for name, value in (("OWNER", "another_role"), ("TENANT", str(uuid4())), ("USER_ID", new_id("usr")), ("IMAGE", "sha256:" + "0" * 64)):
         rc, out = run(sh, "58", **{name: value}); check(f"58 wrong {name}", rc not in (0, None) and "RETYPE" not in out and not containers(), (rc, out))
@@ -262,22 +265,58 @@ def test_pasted_blocks(gateway, outside):  # noqa: F811
         for _ in range(600):
             if containers(): break
             time.sleep(.1)
-        time.sleep(4); os.write(sh.fd, b"\x03")
+        time.sleep(4); os.write(sh.fd, b"\x03"); time.sleep(.3); os.write(sh.fd, b"\x03")
     thread = threading.Thread(target=interrupt); thread.start()
     rc, out = run(sh, "58", limit=60); thread.join()
     check("58 interrupted leaves no server and no record", "EXIT 130" in out and "DRILL_" not in out and not containers() and drills() == [], (rc, out))
 
-    print("== the recorded attempt fails after a passing rehearsal")
-    wrapper = private / "python"
-    wrapper.write_text(f"#!/bin/bash\n[[ \" $* \" != *' --tenant '* ]] || set -- \"$@\" --definer-profile base\nexec {sys.executable} \"$@\"\n"); wrapper.chmod(0o755)
-    rc, out = run(shell(wrapper), "58")
-    check("58 failed record", rc == 1 and "DRILL_OK" in out and "DRILL_FAIL" in out and "DRILL_RECORDED" not in out and not containers()
-          and drills() == [("failed", False, False, True)], (rc, out, drills()))
+    print("== only the recording stage goes wrong")
+    def python(name, action):
+        """The real interpreter with one thing changed when the drill records."""
+        path = private / name
+        path.write_text(f"#!/bin/bash\nreal={sys.executable}\n[[ \" $* \" == *' --tenant '* ]] || exec \"$real\" \"$@\"\n{action}\n"); path.chmod(0o755)
+        return shell(path)
 
+    def newest():
+        return query(source, "SELECT drill_id,outcome,met_targets FROM public.recovery_drills ORDER BY performed_at DESC LIMIT 1")[0]
+    wrong = python("python-failed", 'exec "$real" "$@" --definer-profile base')
+    rc, out = run(wrong, "58"); failed = newest()
+    check("58 failed record", rc == 1 and out.count("DRILL_OK") == 1 and "DRILL_FAIL" in out and f": {failed[0]}|failed|not_met" in out
+          and "DRILL_RECORDED" not in out and not containers() and drills() == [("failed", False, False, True)], (rc, out, drills()))
+    rc, out = run(sh, "58"); check("58 does not start after a failed record", rc == 2 and f"DRILL_NOT_PASSED {failed[0]}|failed|not_met" in out
+                                   and "RETYPE" not in out and len(drills()) == 1 and not containers(), (rc, out))
+    rc, out = run(sh, "58", KNOWN=new_id("drl")); check("58 another number does not start it", rc == 2 and len(drills()) == 1 and not containers(), (rc, out))
+    rc, out = run(sh, "58a"); check("58a shows the failed record", rc == 0 and failed[0] in out and "failed" in out, (rc, out))
+
+    rc, out = run(python("python-crash", "echo '{\"status\": \"unavailable\", \"error\": \"X\"}'; exit 2"), "58", KNOWN=failed[0])
+    check("58 no record", rc == 1 and "DRILL_FAIL" in out and failed[0] not in out[out.index("DRILL_FAIL"):] and "DRILL_RECORDED" not in out
+          and len(drills()) == 1 and not containers(), (rc, out))
+
+    late = f"\"$real\" \"$@\"; code=$?\nPGPASSWORD='{detail['password']}' psql -Xqc \"UPDATE public.recovery_drills SET met_targets=false WHERE outcome='passed'\" " \
+           f"'host={detail['host']} port={detail['port']} user=postgres dbname={database}' >&2\nexit $code"
+    rc, out = run(python("python-late", late), "58", KNOWN=failed[0]); missed = newest()
+    check("58 passed without meeting the target", rc == 1 and missed[1:] == ("passed", False) and f": {missed[0]}|passed|not_met" in out
+          and "DRILL_RECORDED" not in out and not containers(), (rc, out, missed))
+    rc, out = run(sh, "58"); check("58 does not start after a missed target", rc == 2 and f"DRILL_NOT_PASSED {missed[0]}|passed|not_met" in out, (rc, out))
+
+    other = new_id("drl")
+    rc, out = run(python("python-other", f'"$real" "$@" | sed -E \'s/("drillId": ")[^"]+/\\1{other}/\'; exit "${{PIPESTATUS[0]}}"'), "58", KNOWN=missed[0])
+    check("58 the file and the record differ", rc == 1 and out.count("DRILL_OK") == 2 and "STOP: " in out and other in out
+          and f": {newest()[0]}|passed|ok" in out and "DRILL_RECORDED" not in out and not containers(), (rc, out))
+    query(source, "DELETE FROM public.recovery_drills WHERE outcome='passed'")
+
+    print("== the throwaway server cannot be removed")
+    shims = private / "shims"; shims.mkdir()
+    (shims / "docker").write_text(f"#!/bin/bash\n[ \"$1\" != rm ] || exit 1\nexec {shutil.which('docker')} \"$@\"\n"); (shims / "docker").chmod(0o755)
+    rc, out = run(shell(first=shims), "58", KNOWN=failed[0])
+    check("58 cleanup fails after a success", rc == 3 and "DRILL_RECORDED" in out and "recovery-rehearsal-" in out and len(containers()) == 1, (rc, out))
+    for box in containers(): subprocess.run(["docker", "rm", "-f", "-v", box], capture_output=True)
+    query(source, "DELETE FROM public.recovery_drills WHERE outcome='passed'")
     print("== the whole block")
-    rc, out = run(sh, "58"); print(out)
-    check("58 passes and records", rc == 0 and out.count("DRILL_OK") == 2 and "DRILL_RECORDED drl_" in out and len(drills()) == 2
+    rc, out = run(sh, "58", KNOWN=failed[0]); print(out)
+    check("58 passes and records", rc == 0 and out.count("DRILL_OK") == 2 and f"DRILL_RECORDED {newest()[0]}" in out and len(drills()) == 2
           and drills()[-1] == ("passed", True, True, True), (rc, out, drills()))
+    rc, out = run(sh, "58a"); print(out); check("58a shows the passed record", rc == 0 and newest()[0] in out and "passed" in out, (rc, out))
     check("58 satisfies the readiness item", not [b for b in readiness(a) if "recovery drill" in b], readiness(a))
     rc, out = run(sh, "58"); check("58 again changes nothing", rc == 0 and "DRILL_ALREADY_RECORDED drl_" in out and len(drills()) == 2, (rc, out))
     query(source, "UPDATE public.recovery_drills SET performed_at=now()-interval '2 days'")
