@@ -46,10 +46,10 @@ step revision-recheck version 0074_device_withdrawal
 step upgrade python -m alembic upgrade head
 version 0089_project_authority
 id=$(docker inspect -f '{{.Id}}' saintvision-postgres)
-sed -n '/^bash -euo pipefail -c .*CANDIDATE.$/,/^)" <\/dev\/null$/p' deploy/release/README.md > "$PRIVATE/start"
-test -s "$PRIVATE/start"
-step candidate-up bash "$PRIVATE/start" | tee "$PRIVATE/up.log"
-grep -Fxq CANDIDATE_UP_CONFIRMED "$PRIVATE/up.log"
+# Keep the synthetic Compose inputs private.
+declare -p INV_CONFIG_VOLUME INV_WORKER_CONFIG_VOLUME INV_RELEASE_COMPOSE_PROJECT INV_POSTGRES_VOLUME INV_MINIO_VOLUME INV_MINIO_IMAGE INV_RUNTIME_DSN INV_BUSINESS_DSN INV_RECOVERY_EPOCH POSTGRES_PASSWORD MINIO_ROOT_USER MINIO_ROOT_PASSWORD > "$PRIVATE/candidate.env"
+step candidate-up start_candidate | tee "$PRIVATE/up.log"
+grep -Fxq "01b-1 ⑨ up 완료" "$PRIVATE/up.log"
 test "$id" != "$(docker inspect -f '{{.Id}}' saintvision-postgres)"
 ready() { curl -fsS --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/readyz; }
 step candidate-ready ready
@@ -93,7 +93,12 @@ check() {
 }
 step verify-restored check
 cp "$INV_RELEASE_BACKUP_RECEIPT" "$PRIVATE/stale.json"
-step compare-receipt compare_receipt "$PRIVATE/stale.json"
+step compare-receipt compare_receipt "$PRIVATE/stale.json" | tee "$PRIVATE/compared"
+grep -Fxq "$(jq -er .backupCompletedAt "$PRIVATE/stale.json")" "$PRIVATE/compared"
+jq 'del(.backupCompletedAt)' "$PRIVATE/stale.json" > "$PRIVATE/no-time.json"
+if compare_receipt "$PRIVATE/no-time.json" > "$PRIVATE/missing.log" 2>&1; then exit 1; else rc=$?; fi
+test "$rc" -eq 4
+echo "Missing timestamp refused by jq ($rc)"
 python - "$PRIVATE/stale.json" <<'PY'
 from datetime import datetime
 import json,sys,subprocess,os
