@@ -53,9 +53,20 @@ def previous(private, bundle, jwt, dsn, old):
     for s in ("postgres", "minio", "control-plane", "worker"):
         name = "saintvision-"+s if s in ("postgres", "minio") else "prior:74"
         image = subprocess.check_output(["docker", "inspect", "-f", "{{.Image}}" if name != "prior:74" else "{{.Id}}", name], text=True).strip()
-        services[s] = {"imageId": image}
+        services[s] = {"imageId": image, "container": "saintvision-"+s}
     (private/"previous.json").write_text(json.dumps(dict(schemaVersion="role-release-inspection:1",
-        composeProject=os.environ["INV_RELEASE_COMPOSE_PROJECT"], services=services)))
+        composeProject=os.environ["INV_RELEASE_COMPOSE_PROJECT"], services=services,
+        controlEpoch=env["INV_RECOVERY_EPOCH"], alembicVersion="0074_device_withdrawal", configFiles={},
+        sourceSha=subprocess.check_output(["git","rev-parse","HEAD"],cwd=old,text=True).strip())))
+    override = private/"prior-images.json"
+    override.write_text(json.dumps({"services": {s: {"image":"prior:74"} for s in ("control-plane", "worker")}}))
+    compose = ["docker", "compose", "--project-name", env["INV_RELEASE_COMPOSE_PROJECT"],
+               "-f", "docker-compose.prod.yml", "-f", override]
+    run(*compose, "up", "-d", "--no-deps", "--no-build", "--wait", "--wait-timeout", "90",
+        "control-plane","worker", cwd=private/"previous", env=env)
+    run(sys.executable, "tools/role_release_manifest.py", "inspect", "--manifest", private/"previous.json",
+        cwd=private/"previous", env=dict(env, INV_RELEASE_INSPECTION_DSN=dsn), stdout=subprocess.DEVNULL)
+    run(*compose, "stop", "control-plane", "worker", cwd=private/"previous", env=env)
 
 
 def browser(old, private, jwt):

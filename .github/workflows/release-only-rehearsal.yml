@@ -32,6 +32,7 @@ jobs:
           python -m playwright install chromium
       - name: Fetch pinned rollback inputs and build the previous portal
         run: |
+          docker pull pgvector/pgvector:pg16
           git fetch origin agent/codex/pc3-restore-tools agent/codex/r12-rollback-proof
           git worktree add --detach "$RUNNER_TEMP/old74" 31e466c45ef7c79658b5448b1c03844f0084b49a
           git worktree add --detach "$RUNNER_TEMP/restore" 82184b9cf8fcec60e8d5c2568ce8cfc48ca2a6ab
