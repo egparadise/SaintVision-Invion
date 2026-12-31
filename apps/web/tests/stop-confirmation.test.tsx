@@ -90,6 +90,7 @@ describe('a cancelled Run and the stop of its process are two things', () => {
     await show(page());
     expect(at(`${name}-stop-confirmation`)!.textContent).toBe('정지 확인 못 함');
     expect(at('long-run-stop-notice')!.textContent).toContain('실제로는 끝났을 수 있으며');
+    expect(at('long-run-connection')!.textContent).toBe('제어 서버와 장비 연결 끊김');
     expect(at('long-run-waiting-node')).toBeNull();
     const settled = reads;
     await pass(30000);

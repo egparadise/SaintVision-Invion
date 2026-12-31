@@ -28,8 +28,10 @@ export const LongRunStatusPanel: React.FC<{
   const stop = observedStop || (cancellationRequested && value.connectionState !== 'ended'
     ? { kind: 'info' as const, text: '취소를 요청했고 장비 정지를 확인하는 중입니다.' }
     : null);
-  // Closed without the Node's receipt: the page stopped reading, so the last state it got is not the present one.
-  const connection = stopConfirmation(result)?.state === 'unknown' ? '정지를 확인할 수 없어 연결 상태를 더 확인하지 않음' : {
+  // Closed without the Node's receipt: the page stopped reading, so "connected" would only be the last state it got.
+  // "lost" stays: the last permission to run is over, and the server has settled that.
+  const unsettled = value.connectionState === 'connected' || value.connectionState === 'starting';
+  const connection = unsettled && stopConfirmation(result)?.state === 'unknown' ? '정지를 확인할 수 없어 연결 상태를 더 확인하지 않음' : {
     starting: '시작 확인 중',
     connected: '제어 서버와 장비 연결됨',
     lost: '제어 서버와 장비 연결 끊김',
