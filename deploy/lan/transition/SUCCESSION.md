@@ -1,6 +1,6 @@
 # Resuming an unfinished node CA transition
 
-Before a transition, renewal or planned outage drill, pause and disable the host service before stopping its container. After settlement re-pin the current credentials with a fresh authenticated heartbeat. See [fixed-node boot and daily checks](NODE-BOOT.md).
+Before a transition or renewal run `pause --supervision-only`. For a planned outage drill use `pause` to disable supervision and stop the container. After settlement re-pin the current credentials with a fresh authenticated heartbeat. See [fixed-node boot and daily checks](NODE-BOOT.md).
 
 **Permanent device failure blocks the whole renewal.** Revoking a certificate before
 preparation disables its channel, but preserves the registration and the preceding

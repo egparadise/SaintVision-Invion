@@ -17,7 +17,7 @@ from node_fixed_host import inspect_target
 from node_fixed_runtime import docker_action, expected_floor, journal_floor
 from node_host_container import check_policy, local_image, stopped
 from node_signed_layout import canonical
-from node_transition_approval import TRUST, digest, require, secure, unique
+from node_transition_approval import HEX, TRUST, digest, require, secure, unique
 
 PURPOSE = "saintvision/node-host-boot/v1"
 UNIT = "saintvision-node.service"
@@ -138,6 +138,7 @@ def enable(root, raw, signature):
     require(not blocked(root), "boot blocked")
     save(root/"boot-pin.json", canonical(dict(admittedAt=now.isoformat(), document=raw.hex(),
                                              signature=signature.hex())))
+    save(root/"boot-container", facts["container"].encode())
     save(UNIT_PATH, content, 0o644)
     system("daemon-reload")
     system("enable", "--now", UNIT)
@@ -145,7 +146,7 @@ def enable(root, raw, signature):
     system("is-active", "--quiet", UNIT)
 
 
-def pinned(root):
+def pinned(root, *, resuming=False):
     # Historical time applies only to the verified, root-protected activation.
     # A reissued host or layout changes its signed target and needs fresh admission.
     receipt = json.loads(secure(root/"boot-pin.json").read_bytes(), object_pairs_hook=unique)
@@ -157,7 +158,10 @@ def pinned(root):
     observed = datetime.fromisoformat(grant["observed"])
     require(observed <= at <= observed+timedelta(seconds=315), "invalid activation interval")
     facts, entry = pin(root, target["previous"], admitted_at=at)
-    require(facts == target and not blocked(root), "boot target changed")
+    require(facts == target and secure(root/"boot-container").read_text("ascii") == target["container"],
+            "boot target changed")
+    require(not blocked(root) or (resuming and not any(os.path.lexists(root/k)
+            for k in ("boot-isolated","boot-retired"))), "boot blocked")
     return facts, entry
 
 
@@ -183,13 +187,15 @@ def watch(root):
 def main():
     import fcntl
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("request", "admit", "enable", "watch", "pause", "retire", "isolate", "unpause"))
+    parser.add_argument("action", choices=("request", "admit", "enable", "watch", "pause", "retire", "isolate", "unpause", "resume"))
     parser.add_argument("--worker-root", type=Path)
     parser.add_argument("--previous")
     parser.add_argument("--document", type=Path)
     parser.add_argument("--signature", type=Path)
     parser.add_argument("--dsn-file", type=Path)
+    parser.add_argument("--supervision-only", action="store_true")
     args = parser.parse_args()
+    require(not args.supervision_only or args.action == "pause", "invalid stop option")
     if args.action == "admit":
         import psycopg
         with psycopg.connect(secure(args.dsn_file).read_text().strip()) as conn:
@@ -210,20 +216,44 @@ def main():
             enable(root, secure(args.document).read_bytes(), secure(args.signature).read_bytes())
     else:
         require(secure(UNIT_PATH).read_bytes() == unit(root), "wrong host service")
-        if args.action == "unpause":
-            require(not any(os.path.lexists(UNIT_PATH.with_name(t+".wants")/UNIT)
-                            for t in ("multi-user.target","docker.service"))
-                    and not os.path.lexists(root/"boot-pin.json"), "disable service first")
-            (root/"boot-paused").unlink()
-            return
         with (root/"boot.lock").open("a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            save(root/("boot-"+{"pause":"paused","isolate":"isolated","retire":"retired"}[args.action]), b"blocked")
+            if args.action in ("unpause","resume"):
+                paused = secure(root/"boot-paused")
+                verify_disabled()
+                if args.action == "resume":
+                    require(paused.read_bytes() == b"full-stop", "new admission required")
+                    pinned(root, resuming=True)
+                    paused.unlink()
+                    system("enable", "--now", UNIT)
+                else:
+                    require(not os.path.lexists(root/"boot-pin.json"), "renewal pause required")
+                    paused.unlink()
+                return
+            # A durable block precedes disable, so a crash cannot arm a restart.
+            marker = {"pause":"paused","isolate":"isolated","retire":"retired"}[args.action]
+            save(root/("boot-"+marker), b"maintenance" if args.supervision_only else b"full-stop")
             system("disable", "--now", UNIT)
-            (root/"boot-pin.json").unlink(missing_ok=True)
+            verify_disabled()
+            cid = secure(root/"boot-container").read_text("ascii")
+            require(HEX.fullmatch(cid), "invalid admitted container")
+            if not args.supervision_only:
+                docker_action("stop", cid)
+                stopped(cid)
+            if args.supervision_only or args.action != "pause":
+                (root/"boot-pin.json").unlink(missing_ok=True)
             if args.action == "retire":
                 UNIT_PATH.unlink()
                 system("daemon-reload")
+            print(json.dumps(dict(hostBoot="inactive-disabled", action=args.action,
+                                  containerStopped=not args.supervision_only)))
+
+
+def verify_disabled():
+    status = subprocess.check_output(["/usr/bin/systemctl","show",UNIT,
+                                      "-p","ActiveState","-p","UnitFileState"], text=True, timeout=10)
+    require(set(status.splitlines()) == {"ActiveState=inactive","UnitFileState=disabled"},
+            "service must be inactive and disabled")
 
 
 if __name__ == "__main__":

@@ -106,23 +106,30 @@ guarantee continuation of a computation.
 
 ## Planned stops, isolation and failure drills
 
-Before a transition, scheduled renewal, manual stop or fault drill that
-requires a node to stay down, run the following first. Never stop just the
+Before a manual stop or fault drill that requires a node to stay down,
+run the following first. Never stop just the
 container. A deliberate automatic-recovery drill alone leaves supervision on.
 
 ```sh
 "$PY" "$LAN/node_host_boot.py" pause --worker-root "$ROOT"
 ```
 
-Verify the unit is disabled and inactive, record the pause result for the remote
-operator, then let the authorized transition
-or renewal stop the container. Pause does not itself stop the node. After
-settlement run `unpause --worker-root "$ROOT"` with the same program and
+A normal pause disables the unit and stops the pinned container. Record
+the successful JSON result for the remote operator. To resume the exact
+unchanged device after this pause use `resume --worker-root "$ROOT"`.
+The service revalidates the pin before starting. Isolation and retirement
+cannot be resumed this way.
+
+Before transition or scheduled renewal, use `pause --supervision-only
+--worker-root "$ROOT"` instead. Keep the serving process available to sign
+the check before the authorized workflow stops it. Verify the returned
+inactive-disabled result with containerStopped=false. This discards the
+old pin. After settlement run `unpause --worker-root "$ROOT"` with the same program and
 repeat request, admit, signature and enable. Unpause alone cannot start it.
 Keep stopped on failure. Do not replay initial creation evidence.
 
 For isolation or retirement use `isolate` or `retire` instead of pause
-before the authorized stop. Verify disabled supervision, stopped original ID
+to stop supervision and the pinned node. Verify disabled supervision, stopped original ID
 and restart `no`. Retirement also removes the unit. Keep marker files and
 the old root. Never copy them to a replacement. Use a separate approved root
 and identity for permanent replacement. A remote DB change cannot mark an
@@ -133,6 +140,10 @@ withdrawal the independent onsite witness must include hostBoot in the signed
 onsiteEvidence. Use inactive-disabled only after checking the local result,
 or powered-off-physically-isolated only for an inaccessible powered-off machine
 kept physically disconnected. Network loss alone does not prove either fact.
+
+GitHub exercises a Docker daemon restart on disposable Linux hosts. Physical
+PC reboot, firmware, startup without a user login and actual site timing remain
+unverified. Test these separately with the owner before operational acceptance.
 
 ## Daily checks
 

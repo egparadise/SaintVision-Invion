@@ -114,12 +114,27 @@ def exercise(h):
         heartbeat()
         evidence("docker-restart-authenticated-heartbeat")
         h.docker("kill",cid)
-        returned(after)
+        recovered = returned(after)
         time.sleep(1)
         heartbeat()
         evidence("abnormal-exit-authenticated-heartbeat")
+        for action in ("pause","isolate"):
+            result = json.loads(subprocess.check_output([*boot,action,*common]))
+            assert result == dict(hostBoot="inactive-disabled",action=action,containerStopped=True)
+            stopped(cid)
+            stamp = h.docker("inspect","-f","{{.State.StartedAt}}",cid)
+            subprocess.run(["systemctl","restart","docker.service"],check=True,timeout=120)
+            time.sleep(14)
+            stopped(cid)
+            stopped(previous)
+            assert h.docker("inspect","-f","{{.State.StartedAt}}",cid) == stamp
+            evidence(action+"-remains-stopped-after-docker-restart")
+            if action == "pause":
+                subprocess.run([*boot,"resume",*common],check=True)
+                returned(recovered)
+            else:
+                assert subprocess.run([*boot,"resume",*common]).returncode != 0
         subprocess.run([*boot,"retire",*common],check=True)
-        h.docker("stop",cid)
         refused = subprocess.run([*boot,"watch",*common],timeout=20)
         assert refused.returncode != 0
         stopped(cid)

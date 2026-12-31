@@ -166,6 +166,13 @@ def test_committed_chain_and_unknown_work():
                 tool.apply(db,receipt.canonical(document),signature,**args)
             db.commit()
             assert db.execute("SELECT count(*) FROM sv_transition.membership_withdrawals").fetchone()==(0,)
+        original_onsite = records["onsiteEvidence"]
+        incomplete = json.loads(original_onsite)
+        del incomplete["hostBoot"]
+        records["onsiteEvidence"] = receipt.canonical(incomplete)
+        unsigned_stop = dict(doc, onsiteEvidence=receipt.digest(records["onsiteEvidence"]))
+        denied(unsigned_stop,sign(receipt.canonical(unsigned_stop)),ValueError,"host supervision")
+        records["onsiteEvidence"] = original_onsite
         fake_doc=dict(doc,requester=str(uuid4()))
         denied(fake_doc,sign(receipt.canonical(fake_doc)), FileNotFoundError)
         denied(doc,sign(raw,next(iter(keys.values()))), InvalidSignature)
