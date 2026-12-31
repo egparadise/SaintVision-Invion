@@ -356,8 +356,8 @@ with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
         wait_portal()
         gateway("verify","--ca",str(certs/"ca.crt"),"--portal-cert",str(certs/"portal.crt"),
                 "--api-cert",str(certs/"cp.crt"))
-    command("curl","-fsS","--cacert",str(certs/"ca.crt"),"--retry","20","--retry-all-errors",
-            "--retry-delay","1","--resolve","cp.sv.lan:443:127.0.0.1","https://cp.sv.lan/readyz")
+    from pc3_gateway_start import wait_for_initial_api
+    wait_for_initial_api(live, certs)
     gateway("inspect")
     api_args = ["--ca",str(certs/"ca.crt"),"--api-cert",str(certs/"cp.crt")]
     gateway("verify-api",*api_args)
