@@ -585,7 +585,7 @@ def test_the_portal_login_changes_nothing_in_the_product(field, monkeypatch, cap
     assert site.login["loggedOut"] is False
     good = [{"target": "공통", "item": "x", "verdict": tool.OK, "detail": ""}]
     assert tool.finish(tool.Output(f.out, site), print, "check", good, {}) == tool.EXIT_UNKNOWN
-    assert "[확인 못 함] 로그아웃" in capsys.readouterr().out
+    assert "[확인 못 함] 공통 · 로그아웃" in capsys.readouterr().out
 
     # 승인된 설정에 없는 키로 서명한 토큰이면 쓰지 않는다.
     f.idp.logout_mode = "redirect"
