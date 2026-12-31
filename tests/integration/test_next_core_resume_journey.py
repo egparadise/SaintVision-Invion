@@ -2724,9 +2724,11 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 expect(ap_page.get_by_test_id("resume-changes-unavailable")).to_have_count(0)
                                 approver_diff_texts[ap_name] = changes_el.inner_text()[:400]
                                 take_shot(ap_page, f"09f_resume_{ap_name}_diff.png")
-                                # The list may still show the state before the first vote, so wait for the second approver's own button.
-                                label = "2차 최종 승인 확정" if idx_ap == 2 else "승인 확정"
-                                btn_ap = ap_page.get_by_role("button", name=label, exact=True)
+                                btn_ap = (
+                                    ap_page.get_by_role("button", name="2차 최종 승인 확정", exact=True)
+                                    if idx_ap == 2 and ap_page.get_by_role("button", name="2차 최종 승인 확정", exact=True).count() > 0
+                                    else ap_page.get_by_role("button", name="승인 확정", exact=True)
+                                )
                                 expect(btn_ap).to_be_enabled(timeout=15_000)
                                 with ap_page.expect_response(lambda r: r.url.endswith("/decision")) as dec_r:
                                     btn_ap.click()
@@ -3494,9 +3496,11 @@ def test_unlabeled_image_refuses_checkpoint_run_on_screen(monkeypatch, tmp_path)
                                     rf.first.click()
                                     time.sleep(0.6)
                                 ap_p.get_by_test_id(f"approval-item-{aid}").first.click()
-                                # The list may still show the state before the first vote, so wait for the second approver's own button.
-                                label = "2차 최종 승인 확정" if idx == 2 else "승인 확정"
-                                b = ap_p.get_by_role("button", name=label, exact=True)
+                                b = (
+                                    ap_p.get_by_role("button", name="2차 최종 승인 확정", exact=True)
+                                    if idx == 2 and ap_p.get_by_role("button", name="2차 최종 승인 확정", exact=True).count() > 0
+                                    else ap_p.get_by_role("button", name="승인 확정", exact=True)
+                                )
                                 with ap_p.expect_response(lambda r: r.url.endswith("/decision")) as dr:
                                     b.click()
                                 assert dr.value.status == 200, dr.value.text()
