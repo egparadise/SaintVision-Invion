@@ -12,10 +12,13 @@ B = {k: re.sub("OBSHASH|RESHASH|PREHASH|RECHASH", SUM(TOOL), v).replace("DOCHASH
 STUB = r'''#!/bin/bash
 [ "$1 $2" = "-I -c" ] && exec /usr/bin/python3 "$@"
 [ "$1" = - ] && exec /usr/bin/python3 "$@"
-echo "$(basename "$0") $* | service=${PGSERVICE-} dsn=${INV_PROVISION_DSN:+given} path=${PYTHONPATH:+set} b=${ENV_B-} a=${ENV_A-}" >> /srv/shelltest/calls
+echo "$(basename "$0") $* | service=${PGSERVICE-} dsn=${INV_PROVISION_DSN:+given} path=${PYTHONPATH:+set} pg=$(compgen -e PG | sort | tr "\n" ,) b=${ENV_B-} a=${ENV_A-}" >> /srv/shelltest/calls
 [[ -s /srv/shelltest/fail && "$*" == *"$(cat /srv/shelltest/fail)"* ]] && { echo partial; exit 3; }
+for ((i=1;i<=$#;i++)); do [ "${!i}" != --restore-report ] || { j=$((i+1)); echo report > "${!j}"; }; done
+[[ " $* " == *" pc3_restore.py restore "* || " $* " == *"/pc3_restore.py restore "* ]] && { cat /srv/shelltest/answer; exit 0; }
 echo '{"removedNodeId":"node2"}'
 '''
+GOOD = '{"revision":"rev1","pinConfirmed":true,"contentMatched":true,"manifestSha256":"mm","archiveSha256":"aa"}\n'
 bad = []
 SHA = "a" * 40
 GIT = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid", GIT_CONFIG_GLOBAL="/dev/null")
@@ -35,12 +38,13 @@ def check(name, ok, detail=""):
 
 
 class Shell:
-    def __init__(self, *setup):
+    def __init__(self, *setup, uid=0):
         self.pid, self.fd = pty.fork()
         if not self.pid:
             os.environ.update(TERM="xterm", LC_ALL="C.UTF-8", PS1="$ ", HISTFILE="/dev/null", HOME="/root")
             for k in list(os.environ):
                 if k.startswith(("GITHUB", "RUNNER", "ACTIONS", "INV_", "PG")): del os.environ[k]
+            if uid: os.setgroups([]); os.setgid(uid); os.environ.update(HOME="/tmp", GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="safe.directory", GIT_CONFIG_VALUE_0="*"); os.setuid(uid)
             os.execv("/bin/bash", ["bash", "--noprofile", "--norc", "-i"])
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
         self.n = 0
@@ -111,14 +115,14 @@ def fresh():
         '[ "$1" = preflight ] && echo "INV_RECREATE_DATA=\'postgres minio\'"\nexit 0\n')
     pathlib.Path("/opt/app/venv/bin").mkdir(parents=True, exist_ok=True)
     for p in ("/opt/app/venv/bin/python", t+"/python", t+"/python2"): pathlib.Path(p).unlink(missing_ok=True); pathlib.Path(p).write_text(STUB); os.chmod(p, 0o755)
-    LOG.write_text("")
+    LOG.write_text(""); (T/"answer").write_text(GOOD)
     env = "INV_RELEASE_COMPOSE_PROJECT=shelltest\nINV_MINIO_IMAGE=a\nINV_POSTGRES_VOLUME=b\nINV_MINIO_VOLUME=c\n"
     E = pathlib.Path("/etc/app/env"); E.mkdir(parents=True, exist_ok=True)
     (E/"previous.env").write_text(env + "INV_UPLOAD_TLS=1\nINV_WORKSPACE_BACKUP_DIR=/old\n"); (E/"first.env").write_text(env + "INV_UPLOAD_TLS=0\n"); (E/"current.env").write_text(env + "INV_UPLOAD_TLS=1\n")
 
 
 CP = ["T0", "T1"]; RN = CP + ["T2", "41"]; ND = ["T0", "T4"]; GW = CP + ["T3"]
-SETUP = {k: v for ks, v in (("00a 00b 00c 05 06 11c 51b", ["T0"]), ("01 02 03 04 07 10b 11a 12e", CP), ("08 08a 08b 09", GW), ("10a 10c 12a 12b 12d", ND),
+SETUP = {k: v for ks, v in (("00a 00b 00c 05 06 11c 51b 54b 55b 56b", ["T0"]), ("01 02 03 04 07 10b 11a 12e 54a 55a 56a", CP), ("08 08a 08b 09", GW), ("10a 10c 12a 12b 12d", ND),
          ("P 12c-1 12c-2 42 43 44 44r 45a 45b 46a-1 46a-2 46b 46c 46cx 47 48 49 50 51a 51c 52 53", RN)) for k in ks.split()}
 ANSWER = {"07": "SENTINEL", "46b": "SENTINEL", "53": "SENTINEL", "42": "node2", "50": "node2", "05": "rev"}
 SYSTEM = {"01", "02", "03", "04", "05", "06", "10c"}   # need a service; tested in their own parts
@@ -278,6 +282,69 @@ def part_order():
     (T/"id/approved").unlink(); rc, out = sh.paste(fill("00c")); check("00c without the approved file stops", rc == 2 and "RESULT" not in out, out)
     rc, out = sh.paste(fill("00a")); check("00a runs the first command of the document", rc == 0 and f"first first {t}/id" in out, out)
     rc, out = sh.paste(fill("00b")); check("00b runs the second", rc == 0 and "second second" in out, out)
+
+
+def part_backup():
+    print("== backup and isolated restore for each stage")
+    names = {n: v for n, v in D["fill"].items()}
+    X = {"54a": "backup --directory {o}/new --revision 0074_device_withdrawal", "55a": "backup --directory {o}/new --revision 0090_renewal_survivors --expect-renewal no-ledger",
+         "56a": "backup --directory {o}/new --revision 0090_renewal_survivors --expect-renewal extended --ledger-owner o1 --approval {t}/f/grant --signature {t}/f/sig",
+         "54b": "restore --directory {o}/copy --image sha256:{b} --manifest-sha256 h1", "55b": "restore --directory {o}/copy --image sha256:{b} --manifest-sha256 h1 --expect-renewal no-ledger",
+         "56b": "restore --directory {o}/copy --image sha256:{b} --manifest-sha256 h1 --expect-renewal extended --ledger-owner o1 --restore-report {o}/report.json"}
+    noowner = lambda k: re.sub(r"OWNER='[^']*'", "OWNER=''", fill(k)) if k[:2] != "56" else fill(k)
+    for k, want in X.items():
+        fresh(); sh = Shell(*SETUP[k]); sh.paste("export PGHOST=other PGHOSTADDR=192.0.2.1 PGOPTIONS=x PYTHONPATH=/srv/shelltest/normal"); want = "tools/pc3_restore.py " + want.format(o=t+"/out", t=t, b="b"*64)
+        if k[-1] == "b": sh.paste("unset PGHOST PGHOSTADDR PGOPTIONS")
+        for owner, text in (("", noowner(k)),) + ((("o1", fill(k)),) if k[:2] != "56" else ()):
+            rc, out = sh.paste(text); c = calls(); w = want + (" --ledger-owner o1" if owner else "")
+            check(f"{k} exact arguments, owner {owner or 'as fixed'}", rc == 0 and len(c) == 1 and c[0].startswith("python2 " + w + " | ") and "path= " in c[0], (rc, c, out))
+            if k[-1] == "a": check(f"{k} only the three given connection settings", "service=src" in c[0] and "pg=PGPASSFILE,PGSERVICE,PGSERVICEFILE, " in c[0], c)
+            else: check(f"{k} saves the output unchanged and shows both hashes", "RESTORE_OK rev1 manifestSha256=mm archiveSha256=aa" in out and [p.read_text() for p in (T/"private").rglob("result.json")][-1:] == [GOOD], out)
+            if k == "56b": check("56b shows the hash of the report", SUM(b"report\n") in out, out)
+        rc, out = sh.paste('echo "left=${PGSERVICE-}${PGSERVICEFILE-} ${PYTHONDONTWRITEBYTECODE-}"'); check(f"{k} leaves no setting", result(out)[-1].strip() == "left=", out)
+        (T/"fail").write_text("pc3_restore.py"); rc, out = sh.paste(fill(k)); check(f"{k} tool failure is passed on", rc == 3 and "RESTORE_OK" not in out and "SAVED" not in out, (rc, out)); (T/"fail").write_text(""); calls()
+        if k[-1] == "b":
+            for bad_answer in (GOOD.replace('"pinConfirmed":true', '"pinConfirmed":false'), GOOD.replace('"contentMatched":true', '"contentMatched":false'), "{}\n"):
+                (T/"answer").write_text(bad_answer); rc, out = sh.paste(fill(k)); check(f"{k} unconfirmed result stops", rc not in (0, None) and "RESTORE_OK" not in out and "STOP" in out, (rc, out))
+            calls()
+        for f, what in (("restore/tools/extra.py", "added file"), ("restore/tools/pc3_restore.py", "changed tool")):
+            old = (T/f).read_bytes() if (T/f).exists() else None; (T/f).write_text("a = 9\n"); rc, out = sh.paste(fill(k)); check(f"{k} {what} stops", rc == 2 and "STOP" in out and not calls(), out)
+            (T/f).unlink() if old is None else (T/f).write_bytes(old)
+        os.chown(T/"restore", 65534, 65534); sh.paste("export SUDO_UID=65534 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'"); rc, out = sh.paste(fill(k)); check(f"{k} folder of another account stops", rc == 2 and "STOP" in out and not calls(), out)
+        os.chown(T/"restore", 0, 0); os.chown(T/"restore/tools/pc3_restore.py", 65534, 65534); rc, out = sh.paste(fill(k)); check(f"{k} tool of another account stops", rc == 2 and "STOP" in out and not calls(), out)
+    for k in ("55a", "55b"):
+        fresh(); sh = Shell(*SETUP[k])
+        for m in ("extended", "", "No-ledger", "0074"):
+            rc, out = sh.paste(fill(k).replace("MODE='no-ledger'", f"MODE='{m}'")); check(f"{k} mode {m!r} stops", rc == 2 and "STOP" in out and not calls(), out)
+        rc, out = sh.paste(noowner(k).replace("MODE='no-ledger'", "MODE='migration-only'")); check(f"{k} migration-only without an operator stops", rc == 2 and not calls(), out)
+        rc, out = sh.paste(fill(k).replace("MODE='no-ledger'", "MODE='migration-only'")); c = calls(); check(f"{k} migration-only with an operator", rc == 0 and "--expect-renewal migration-only --ledger-owner o1" in c[-1], (rc, c, out))
+    print("== an ordinary account"); fresh(); LOG.chmod(0o666); own = 65534
+    for d in ("restore", "private"): subprocess.run(["chown", "-R", f"{own}:{own}", str(T/d)], check=True)
+    pc = Shell(*CP, uid=own); server = Shell("T0", uid=own)
+    rc, out = pc.paste("id -u"); check("the shell is the ordinary account", "65534" in out, out)
+    rc, out = pc.paste(fill("56a")); check("56a outside root stops", rc == 2 and "STOP" in out and not calls(), out)
+    for k, sh in (("54a", pc), ("55a", pc), ("51a", pc), ("54b", server), ("55b", server)):
+        rc, out = sh.paste(fill(k)); check(f"{k} works for the owner of the folder", rc == 0 and len(calls()) == 1, out)
+    subprocess.run(["chown", "-R", "0:0", str(T/"restore")], check=True)
+    for k, sh in (("54a", pc), ("51a", pc), ("54b", server)):
+        rc, out = sh.paste(fill(k)); check(f"{k} folder of root stops the ordinary account", rc == 2 and "STOP" in out and not calls(), out)
+
+
+def part_real():
+    """The real tool from a separate checkout: imports, options and no cache, up to its own first refusal."""
+    subprocess.run(["systemctl", "start", "postgresql"], check=True)
+    subprocess.run(["sudo", "-u", "postgres", "psql", "-qc", "CREATE ROLE root SUPERUSER LOGIN"], check=True, cwd="/")
+    fresh(); R = T/"restore"; shutil.rmtree(R)
+    subprocess.run(["git", "-c", "safe.directory=*", "clone", "-q", "--depth=1", "file://" + os.environ["SOURCE_REPO"], str(R)], check=True)
+    global SHA; SHA = git(R, "rev-parse", "HEAD"); real = SUM((R/"tools/pc3_restore.py").read_bytes()); print("tool", real)
+    (T/"python2").write_text('#!/bin/bash\nexec /srv/realpy/bin/python "$@"\n'); (T/"out").chmod(0o700); (T/"out/copy").mkdir(mode=0o700); (T/"out/copy/manifest.json").write_text("{}"); (T/"out/copy/manifest.json").chmod(0o600)
+    for f in ("grant", "sig"): (T/"f"/f).chmod(0o600)
+    (T/"f/svc").write_text("[src]\ndbname=postgres\nhost=/var/run/postgresql\nuser=root\n"); (T/"f/pw").write_text(""); (T/"f/pw").chmod(0o600)
+    for k in ("54a", "55a", "56a", "51a", "54b", "55b", "56b", "51b"):
+        sh = Shell(*(CP if k[-1] == "a" else ["T0"])); sh.paste("export PGSERVICEFILE=/srv/shelltest/f/svc" if k == "51a" else ":")
+        for n in (1, 2):
+            rc, out = sh.paste(fill(k).replace(SUM(TOOL), real)); line = [l for l in result(out) if "Stopped" in l]
+            check(f"{k} real tool, run {n}, reaches its own check", rc == 2 and line and "usage:" not in out and "ModuleNotFound" not in out and not list(R.rglob("__pycache__")), (rc, out)); print("       ", line)
 
 
 def part_env():

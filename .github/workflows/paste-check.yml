@@ -11,9 +11,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        parts: [values, crlf, stops, terminal, early confirm, order gateway, env, db]
+        parts: [values, crlf, stops, terminal, early confirm, order gateway, env, db, backup, real]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - if: matrix.parts == 'real'
+        run: |
+          sudo python3 -m venv /srv/realpy
+          sudo /srv/realpy/bin/pip install -q "psycopg[binary]" cryptography
       - run: sudo DISPOSABLE=1 SOURCE_REPO="$GITHUB_WORKSPACE" python3 tests/fixtures/shell_blocks.py ${{ matrix.parts }}
