@@ -99,6 +99,20 @@ def check_loading_placeholder(page):
     expect(placeholder).to_have_count(0)
 
 
+def check_time_after_stopped_timers(page, expires):
+    """The page's only thread is really held for eight seconds, so none of its timers can run."""
+    last, count = page.evaluate("""() => {
+      const seen = [window.expirySeen.at(-1).left, window.expirySeen.length];
+      for (const end = performance.now() + 8000; performance.now() < end;);
+      return seen;
+    }""")
+    page.wait_for_function('(n) => window.expirySeen.length > n', arg=count, timeout=1_000)
+    shown = page.evaluate('window.expirySeen.at(-1).left')
+    real = (expires - datetime.now(timezone.utc)).total_seconds()
+    assert page.evaluate('(n) => window.expirySeen[n].left', count) <= last - 8, 'It went on from where it stood'
+    assert abs(shown - real) <= 3, (shown, real)
+
+
 def test_approval_expiry_warning_starts_at_60_seconds(studio_business, tmp_path):  # noqa: F811
     from playwright.sync_api import expect
 
@@ -116,6 +130,8 @@ def test_approval_expiry_warning_starts_at_60_seconds(studio_business, tmp_path)
         request(a)
         with page.expect_response(lambda r: r.url.endswith('/v1/projects')):
             page.get_by_role('button', name='조직 계정으로 로그인').click()
+        # A wrong PC clock must not matter: ten minutes fast, and this approval would long be over.
+        page.evaluate('() => { const now = Date.now; Date.now = () => now() + 600000 }')
         page.get_by_test_id('header-tab-approvals').click()
         expect(page.get_by_role('heading', name='승인할 작업 스냅샷')).to_be_visible()
         page.evaluate(WATCH)
@@ -164,5 +180,6 @@ def test_approval_expiry_warning_starts_at_60_seconds(studio_business, tmp_path)
         assert contrast(page.evaluate(COLOURS)[0], back) >= 4.5
         page.locator('.approval-time-left').screenshot(path=str(ROOT / '.work/approval-expiry-reduced-motion.png'))
         page.emulate_media(reduced_motion='no-preference')
+        check_time_after_stopped_timers(page, datetime.fromisoformat(a.policy['expiresAt']))
         check_loading_placeholder(page)
     assert not errors
