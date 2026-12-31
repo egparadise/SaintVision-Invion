@@ -40,11 +40,6 @@ def test_liveness_sweep_invokes_replica_repair_for_each_departed_node(monkeypatc
     calls = []
 
     monkeypatch.setattr(
-        nodes,
-        "select",
-        lambda *_args, **_kwargs: SimpleNamespace(where=lambda *_a, **_k: None),
-    )
-    monkeypatch.setattr(
         "saintvision.services.replica_repair.mark_node_replicas_unavailable",
         lambda *args, **kwargs: calls.append(kwargs) or 1,
     )
@@ -66,3 +61,19 @@ def test_liveness_sweep_invokes_replica_repair_for_each_departed_node(monkeypatc
         }
     ]
     assert session.flushed
+
+
+def test_ac07_default_heartbeat_and_refresh_budget(monkeypatch):
+    from saintvision.config import Settings
+    from inv.observation import HEARTBEAT_SILENCE_SECONDS
+
+    assert Settings(database_url="unused").heartbeat_timeout_seconds == HEARTBEAT_SILENCE_SECONDS == 45
+    assert Settings(database_url="unused", heartbeat_timeout_seconds=60).heartbeat_timeout_seconds == 45
+    assert HEARTBEAT_SILENCE_SECONDS + 5 + 5 + 5 <= 60
+    now = dt.datetime.now(dt.timezone.utc)
+    active = [SimpleNamespace(node_id=str(age), status="active", last_heartbeat_at=now - dt.timedelta(seconds=age))
+              for age in (5, 10, 30, 40, 45, 46)]
+    monkeypatch.setattr("saintvision.services.replica_repair.mark_node_replicas_unavailable",
+                        lambda *args, **kwargs: 0)
+    assert nodes.mark_lost_nodes(_Session(active), tenant_id=uuid.uuid4(), now=now) == 1
+    assert [node.status for node in active] == ["active"] * 5 + ["lost"]

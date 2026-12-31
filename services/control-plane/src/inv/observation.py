@@ -11,6 +11,11 @@ from .errors import DomainError
 from .node_channels import NodeChannels, assert_channel
 
 
+# AC-07: allow 5s for the next check (before/after parallel probes),
+# 5s for the dashboard poll and 5s for scheduling, database and delivery.
+HEARTBEAT_SILENCE_SECONDS = 45
+
+
 class NodeObservation:
     def __init__(self, database, client):
         self.db, self.client = database, client
@@ -176,16 +181,35 @@ class NodeObservation:
         }
         return self.accept(node, proof, request, response, snapshot=snapshot)
 
+    def online_counts(self, tenant_id, failed_ids):
+        # A plain MVCC count sees the committed state even for a row skipped
+        # under contention. Never wait for a row lock to report a missed SLO.
+        with self.db.transaction(tenant_id) as conn:
+            return conn.execute(
+                """SELECT count(*) FILTER (
+                       WHERE heartbeat_at < statement_timestamp()-interval '60 seconds'
+                   ) AS overdue, count(*) FILTER (
+                       WHERE node_id = ANY(%s::text[])
+                   ) AS failed
+                   FROM inv.nodes WHERE status='online'""",
+                (failed_ids,),
+            ).fetchone()
+
     def mark_offline(self, tenant_id):
         with self.db.transaction(tenant_id) as conn:
             rows = conn.execute(
-                "SELECT node_id FROM inv.nodes WHERE status='online' ORDER BY node_id FOR UPDATE"
+                # A locked row must not delay any other node. Each sweep
+                # starts from all stale rows again, including skipped ones.
+                "SELECT node_id FROM inv.nodes WHERE status='online' "
+                "AND heartbeat_at < clock_timestamp()-make_interval(secs => %s) "
+                "ORDER BY node_id FOR UPDATE SKIP LOCKED",
+                (HEARTBEAT_SILENCE_SECONDS,),
             ).fetchall()
             changed = []
             for row in rows:
                 if conn.execute(
-                    "UPDATE inv.nodes SET status='offline' WHERE node_id=%s AND heartbeat_at < clock_timestamp()-interval '60 seconds' AND status='online' RETURNING node_id",
-                    (row["node_id"],),
+                    "UPDATE inv.nodes SET status='offline' WHERE node_id=%s AND heartbeat_at < clock_timestamp()-make_interval(secs => %s) AND status='online' RETURNING node_id",
+                    (row["node_id"], HEARTBEAT_SILENCE_SECONDS),
                 ).fetchone():
                     changed.append(row["node_id"])
             # A missing heartbeat never returns leases or asserts process termination.

@@ -39,7 +39,7 @@ from inv.db import Database
 from inv.ids import new_id
 from inv.node_channels import certificate_identity, node_uri, provision_channel, revoke_channel
 from inv.node_transport import NodeTLSClient
-from inv.observer_worker import ObservationWorker
+from inv.observer_worker import ObservationWorker, observation_delay
 from inv.tooling import NodePrincipal
 from lan_pki import ca_pair, csr_public_key, fingerprint, issue, pem, private_pem
 from worker_leaf_rotation import FILE_NAMES as ROTATION_FILE_NAMES
@@ -3565,41 +3565,25 @@ def status(args):
     print(json.dumps(result, default=str, ensure_ascii=False))
 
 
-def observe(args):
+def observe(args, *, lock=None):
     state = load(args.state)
     observer = ObservationWorker(runtime(state), NodeTLSClient(**tls(args.state)))
     while True:
+        if lock is not None:
+            lock.execute("SELECT 1")
         try:
             result = observer.once(state["tenantId"])
-            print(
-                json.dumps(
-                    dict(
-                        time=datetime.now(timezone.utc).isoformat(),
-                        nodes=node_status_rows(state),
-                        **result,
-                    ),
-                    default=str,
-                    ensure_ascii=False,
-                ),
-                flush=True,
-            )
+            # Only an explicit one-shot inventory includes individual rows.
+            # The continuous service log contains aggregate counters alone.
+            if args.once:
+                result["nodes"] = node_status_rows(state)
         except Exception:
-            nodes = [
-                dict(
-                    nodeId=node["nodeId"],
-                    nodeIP=node["nodeIP"],
-                    status=(
-                        COLOCATION_REVOKED_REASON
-                        if node.get("disabled")
-                        else "observation-unavailable"
-                    ),
-                )
-                for node in configured_nodes(state)
-            ]
-            print(json.dumps(dict(status="observation-unavailable", nodes=nodes)), flush=True)
+            result = dict(status="observation-unavailable", overdueOnline=None)
+        print(json.dumps(dict(time=datetime.now(timezone.utc).isoformat(), **result),
+                         default=str, ensure_ascii=False), flush=True)
         if args.once:
             return
-        time.sleep(5)
+        time.sleep(observation_delay(result))
 
 
 def serve(args):
@@ -3870,7 +3854,14 @@ def main():
     args = parser.parse_args()
     args.state = args.state.resolve()
     try:
-        globals()[args.command.replace("-", "_")](args)
+        if args.command == "observe" and not args.once:
+            from inv.observer_release import singleton
+
+            state = load(args.state)
+            with singleton(state["runtimeDSN"], state["tenantId"]) as lock:
+                observe(args, lock=lock)
+        else:
+            globals()[args.command.replace("-", "_")](args)
     except KeyboardInterrupt:
         pass
     except Exception as error:

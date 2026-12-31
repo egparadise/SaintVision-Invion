@@ -1,6 +1,7 @@
 """Explicit five-node pilot observation loop; liveness never returns a Lease."""
 
 import argparse
+import json
 from concurrent.futures import ThreadPoolExecutor
 import os
 import signal
@@ -37,13 +38,22 @@ class ObservationWorker:
         with ThreadPoolExecutor(max_workers=5) as executor:
             results = list(executor.map(poll, rows))
         self.observer.mark_offline(tenant)
-        return {"observed": sum(results), "unavailable": len(results) - sum(results)}
+        failed = [row["node_id"] for row, ok in zip(rows, results, strict=True) if not ok]
+        counts = self.observer.online_counts(tenant, failed)
+        return dict(observed=sum(results), unavailable=len(failed),
+                    unavailableOnline=counts["failed"], overdueOnline=counts["overdue"])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--release", action="store_true")
+    parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
+    if args.release:
+        return release(args)
+    if args.check:
+        parser.error("--check requires --release")
     try:
         config = strict_object(trusted_file(os.environ["INV_OBSERVER_CONFIG"]))
         if set(config) != {"tenantId", "tls"}:
@@ -62,19 +72,60 @@ def main():
         raise SystemExit("Explicit observer configuration unavailable") from None
     if args.once:
         try:
-            print(worker.once(tenant))
+            print(json.dumps(worker.once(tenant)))
         except Exception:
             raise SystemExit("Observation temporarily unavailable") from None
         return
     stop = Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
+    from .observer_release import singleton
+
+    try:
+        with singleton(os.environ["INV_RUNTIME_DSN"], tenant) as lock:
+            observe_until_stopped(worker, tenant, stop, lock=lock)
+    except Exception:
+        raise SystemExit("Observer unavailable") from None
+
+
+def release(args):
+    from .observer_release import configured, heartbeat, singleton
+
+    try:
+        tenant, db, client, dsn = configured()
+        if args.check:
+            return
+        if args.once:
+            raise ValueError()
+        worker = ObservationWorker(db, client)
+        stop = Event()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, lambda *_: stop.set())
+        with singleton(dsn, tenant) as lock:
+            observe_until_stopped(worker, tenant, stop, lock=lock, pulse=heartbeat)
+    except Exception:
+        raise SystemExit("Release observer unavailable") from None
+
+
+def observe_until_stopped(worker, tenant, stop, *, lock=None, pulse=None):
     while not stop.is_set():
+        if lock is not None:
+            lock.execute("SELECT 1")
         try:
-            worker.once(tenant)
+            result = worker.once(tenant)
+            if pulse is not None:
+                pulse()
         except Exception:
-            pass
-        stop.wait(5)
+            result = {"status": "observation-unavailable", "overdueOnline": None}
+        print(json.dumps(result), flush=True)
+        stop.wait(observation_delay(result))
+
+
+def observation_delay(result):
+    """Keep polling offline peers at the normal cadence for immediate re-admission."""
+    if result.get("status") == "observation-unavailable":
+        return 1
+    return 1 if result["unavailableOnline"] or result["overdueOnline"] else 5
 
 
 if __name__ == "__main__":

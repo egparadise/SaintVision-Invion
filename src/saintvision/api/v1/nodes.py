@@ -229,11 +229,8 @@ def sweep_liveness(
     Exposed as an endpoint rather than hidden inside a GET, because it mutates:
     a read that quietly changes status is a read you cannot trust or repeat.
 
-    Who calls it on a timer is the same open question as the monthly partition
-    job — the scheduler is an S01-BE decision (config.S01_PENDING). The 60
-    second detection target in the final plan is met only once something does
-    call it at that cadence; this endpoint makes that possible, it does not by
-    itself satisfy the target.
+    This endpoint needs an external scheduler. Poll at least every five
+    seconds and include transaction and display latency in AC-07's 60s.
     """
     changed = node_service.mark_lost_nodes(
         session,

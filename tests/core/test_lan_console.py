@@ -20,7 +20,7 @@ def test_actual_zero_usage_and_missing_devices_are_not_replaced_with_defaults():
     assert result['address']=='192.168.45.225'
 
 
-@pytest.mark.parametrize('seconds,status',[(21,'stale'),(61,'offline')])
+@pytest.mark.parametrize('seconds,status',[(21,'stale'),(45,'stale'),(46,'offline'),(61,'offline')])
 def test_stale_snapshot_is_excluded_from_available_capacity(seconds,status):
     now=datetime.now(timezone.utc)
     result=node_view(row(now-timedelta(seconds=seconds)),now)

@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 from urllib.parse import urlsplit
 from lan_pilot import load,runtime
+from inv.observation import HEARTBEAT_SILENCE_SECONDS
 
 RENEWAL_WINDOW_SECONDS=172800
 
@@ -46,7 +47,11 @@ def node_view(row,now):
     fresh=age is not None and 0<=age<=20 and trusted
     status=row['status']
     if not trusted: status='untrusted'
-    elif not fresh: status='offline' if age is None or age>60 else 'stale'
+    elif status=='offline' or (status=='online' and (not row.get('heartbeat_at') or
+            (now-row['heartbeat_at']).total_seconds()>HEARTBEAT_SILENCE_SECONDS)):
+        status='offline'
+        fresh=False
+    elif not fresh and status=='online': status='stale'
     snap=row.get('snapshot') or {}
     cpu=snap.get('cpuCapacityMillis') if fresh else None
     busy=snap.get('cpuBusyMillis') if fresh else None

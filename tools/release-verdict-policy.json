@@ -841,6 +841,38 @@
      "minimumPassed": 1
     }
    ],
+   "reports": [
+    {
+     "title": "AC-07 70s",
+     "job": "Node Disconnect Resume (70s)",
+     "artifact": "release-disconnect-70s",
+     "file": "disconnect-matrix-report\\.json",
+     "departureCase": "70s",
+     "pass": {
+      "status": [
+       "PASS"
+      ],
+      "cases.70s.status": [
+       "PASS"
+      ]
+     }
+    },
+    {
+     "title": "AC-07 300s",
+     "job": "Node Disconnect Resume (300s)",
+     "artifact": "release-disconnect-300s",
+     "file": "disconnect-matrix-report\\.json",
+     "departureCase": "300s",
+     "pass": {
+      "status": [
+       "PASS"
+      ],
+      "cases.300s.status": [
+       "PASS"
+      ]
+     }
+    }
+   ],
    "junit": [
     {
      "file": "journey\\.xml",

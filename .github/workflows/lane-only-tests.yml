@@ -42,7 +42,7 @@ jobs:
       # The five nodes are rows in PostgreSQL. The 60 seconds are the real limit; the nodes are not.
       - name: S07 node loss and repair with synthetic nodes (tests/integration/s07_recovery_measurement_case.py)
         run: >-
-          python tools/measure_s07_recovery.py --nodes 5 --repetitions 3 --liveness-timeout-seconds 60
+          python tools/measure_s07_recovery.py --nodes 5 --repetitions 3 --liveness-timeout-seconds 45 --max-detection-seconds 60.0
           --json-out dist/s07-recovery.json --junit-out dist/s07-recovery.xml
       - uses: actions/upload-artifact@v4
         if: always()

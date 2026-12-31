@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -32,7 +33,8 @@ from tools.provenance import collect
 
 KERNEL_FRESHNESS_SECONDS = 15.0
 PHYSICAL_ACCEPTANCE_NODES = 5
-PHYSICAL_LIVENESS_SECONDS = 60.0
+PHYSICAL_LIVENESS_SECONDS = 45.0
+AC07_LIMIT_SECONDS = 60.0
 MEASUREMENT_CLOCK = "harness-process-wall-clock-utc"
 FIVE_NODE_PLANNED_REPETITIONS = 20
 
@@ -46,7 +48,7 @@ def positive_int(value: str) -> int:
 
 def positive_float(value: str) -> float:
     parsed = float(value)
-    if parsed <= 0:
+    if not math.isfinite(parsed) or parsed <= 0:
         raise argparse.ArgumentTypeError("must be greater than 0")
     return parsed
 
@@ -89,7 +91,7 @@ def summarize(config: dict[str, Any], rounds: list[dict[str, Any]]) -> dict[str,
             "severity": "slo-boundary",
             "summary": (
                 "The strict last_seen < now-timeout predicate is retained. AC-07 defines "
-                "the detection limit as the liveness timeout plus one poll interval."
+                "a 60s end-to-end limit including polling and transaction commit."
             ),
         },
     ]
@@ -100,7 +102,7 @@ def summarize(config: dict[str, Any], rounds: list[dict[str, Any]]) -> dict[str,
                 "severity": "kernel-boundary",
                 "summary": (
                     "No survivor had a fresh replacement observation. The 15s kernel "
-                    "window must be refreshed independently during the 60s departure "
+                    "window must be refreshed independently during the departure "
                     "wait; recovery must not reuse the departure-time snapshot."
                 ),
             }
@@ -112,7 +114,7 @@ def summarize(config: dict[str, Any], rounds: list[dict[str, Any]]) -> dict[str,
         "measurementScope": "disposable-postgresql-synthetic-measured-nodes",
         "measurementClock": MEASUREMENT_CLOCK,
         "measurementClockDefinition": (
-            "detectionDelaySeconds is detected_at minus departed_at; both are sampled "
+            "detectionDelaySeconds runs from the last heartbeat to observation after commit; both are sampled "
             "with datetime.now(UTC) by the harness process, not PostgreSQL clock_timestamp()."
         ),
         "nodesPerRound": config["nodes"],
@@ -136,7 +138,10 @@ def summarize(config: dict[str, Any], rounds: list[dict[str, Any]]) -> dict[str,
         "shardsAttempted": attempted,
         "shardsRecovered": recovered,
         "syntheticShardRecoverySuccessRate": round(success_rate, 6),
-        "detectionSloMet": bool(delays) and max(delays) <= config["maxDetectionSeconds"],
+        "detectionSloMet": (
+            len(delays) == len(rounds) == config["repetitions"] > 0
+            and all(0 <= delay <= config["maxDetectionSeconds"] <= AC07_LIMIT_SECONDS for delay in delays)
+        ),
         "recoveryTargetMet": attempted > 0 and success_rate >= config["targetRecoverySuccessRate"],
         "findings": findings,
         "rounds": rounds,
@@ -191,8 +196,13 @@ def validated_config(args: argparse.Namespace) -> dict[str, Any]:
     detection_limit_source = "explicit"
     max_detection_seconds = args.max_detection_seconds
     if max_detection_seconds is None:
-        max_detection_seconds = args.liveness_timeout_seconds + args.poll_interval_seconds
-        detection_limit_source = "liveness-timeout-plus-poll-default"
+        max_detection_seconds = AC07_LIMIT_SECONDS
+        detection_limit_source = "AC-07"
+        if args.liveness_timeout_seconds < PHYSICAL_LIVENESS_SECONDS:
+            max_detection_seconds = min(AC07_LIMIT_SECONDS, args.liveness_timeout_seconds + args.poll_interval_seconds)
+            detection_limit_source = "short-synthetic-capped-at-AC-07"
+    if not max_detection_seconds <= AC07_LIMIT_SECONDS:
+        raise ValueError("AC-07 includes polling and commit within 60 seconds")
     if max_detection_seconds < args.liveness_timeout_seconds:
         raise ValueError("max detection must not be below the configured timeout")
     if args.json_out.resolve() == args.junit_out.resolve():
@@ -310,7 +320,7 @@ def build_five_node_s07_preflight(
         "physicalRecovery": "UNMEASURED",
         "preflightStatus": "READY" if topology_ready and len(disruption_nodes) == 4 else "BLOCKED",
         "livenessTimeoutSeconds": PHYSICAL_LIVENESS_SECONDS,
-        "detectionLimit": "60-seconds-plus-observer-poll",
+        "detectionLimit": "60-seconds-including-poll-and-commit",
         "nodes": nodes,
         "counts": {
             "inventory": len(nodes),

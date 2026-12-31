@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from inv.app import create_app
 from jwt_support import jwt_fixture
 from inv.control import Control
+from inv.ids import new_id
 from inv.errors import DomainError
 from inv.node_channels import revoke_channel
 from inv.observation import NodeObservation
@@ -63,17 +64,54 @@ def test_late_probe_and_revoked_certificate_cannot_refresh_heartbeat(remote):
         observer.accept(a.node, *third, r3)
 
 
-def test_missing_heartbeats_preserve_reserved_resources(remote):
+@pytest.mark.parametrize("age", [46, 61])
+def test_missing_heartbeats_preserve_reserved_resources(remote, age):
     a = remote
     prepare(a)
     observer = NodeObservation(a.e.db, a.client)
+    # One missed probe before a 30s outage plus a full polling interval.
     with psycopg.connect(a.e.owner) as conn:
         conn.execute(
-            "UPDATE inv.nodes SET heartbeat_at=clock_timestamp()-interval '61 seconds' WHERE tenant_id=%s AND node_id=%s",
+            "UPDATE inv.nodes SET heartbeat_at=clock_timestamp()-interval '40 seconds' WHERE tenant_id=%s AND node_id=%s",
             (a.e.tenant, a.e.node),
+        )
+    assert observer.mark_offline(a.e.tenant) == []
+    assert active(a) == 2
+    with psycopg.connect(a.e.owner) as conn:
+        conn.execute(
+            "UPDATE inv.nodes SET heartbeat_at=clock_timestamp()-make_interval(secs => %s) WHERE tenant_id=%s AND node_id=%s",
+            (age, a.e.tenant, a.e.node),
         )
     assert observer.mark_offline(a.e.tenant) == [a.e.node]
     assert active(a) == 2
+    assert observer.mark_offline(a.e.tenant) == []
+
+
+@pytest.mark.parametrize("refresh", [False, True])
+def test_offline_sweep_revisits_contended_node_without_blocking_peer(remote, refresh):
+    a = remote
+    observer = NodeObservation(a.e.db, a.client)
+    peer = new_id("nod")
+    with psycopg.connect(a.e.owner) as conn:
+        conn.execute(
+            "INSERT INTO inv.nodes(tenant_id,node_id,status,heartbeat_at) "
+            "VALUES(%s,%s,'online',clock_timestamp()-interval '50 seconds')", (a.e.tenant, peer),
+        )
+        conn.execute(
+            "UPDATE inv.nodes SET heartbeat_at=clock_timestamp()-interval '61 seconds' "
+            "WHERE tenant_id=%s AND node_id=%s", (a.e.tenant, a.e.node),
+        )
+    with psycopg.connect(a.e.owner) as holder:
+        holder.execute("SELECT node_id FROM inv.nodes WHERE tenant_id=%s AND node_id=%s FOR UPDATE",
+                       (a.e.tenant, a.e.node)).fetchone()
+        assert observer.mark_offline(a.e.tenant) == [peer]
+        assert observer.online_counts(a.e.tenant, [peer, a.e.node]) == {"overdue": 1, "failed": 1}
+        assert observer.mark_offline(a.e.tenant) == []
+        if refresh:
+            holder.execute("UPDATE inv.nodes SET heartbeat_at=clock_timestamp() WHERE tenant_id=%s AND node_id=%s",
+                           (a.e.tenant, a.e.node))
+    assert observer.mark_offline(a.e.tenant) == ([] if refresh else [a.e.node])
+    assert observer.online_counts(a.e.tenant, [peer, a.e.node]) == {"overdue": 0, "failed": int(refresh)}
     assert observer.mark_offline(a.e.tenant) == []
 
 
@@ -170,3 +208,128 @@ def test_revocation_blocks_old_and_unprovisioned_same_identity(remote):
         assert conn.execute("SELECT version,enabled,certificate_sha256 FROM inv.node_channels "
                             "WHERE tenant_id=%s AND node_id=%s", (a.e.tenant, a.e.node)).fetchone() == (
                                 2, False, a.server_cert.fingerprint)
+
+
+def test_lan_silent_node_ac07(remote, tmp_path, monkeypatch):
+    # Only the disposable Linux fixture's real inv-node is suspended. Its
+    # listening socket stays open, so every TLS handshake uses its deadline.
+    import json
+    import signal
+    from threading import Event
+    from types import SimpleNamespace
+    from pathlib import Path
+
+    # Match the script entry point even when this test runs alone.
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "tools"))
+    import lan_pilot
+
+    a = remote
+    identity = jwt_fixture(tmp_path, a.e.tenant)
+    with psycopg.connect(a.e.owner) as conn:
+        conn.execute(
+            "INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request) VALUES(%s,%s,%s,true)",
+            (a.e.tenant, a.e.project, identity.subject("requester")),
+        )
+        conn.execute("INSERT INTO inv.project_nodes(tenant_id,project_id,node_id) VALUES(%s,%s,%s)",
+                     (a.e.tenant, a.e.project, a.e.node))
+    headers = {"Authorization": "Bearer " + identity.token()}
+    url = f"/v1/projects/{a.e.project}/nodes"
+    ready, stop, offline_wait = Event(), Event(), Event()
+    waits, probes, logs = [], [], []
+    configured_tls = lan_pilot.tls(tmp_path)
+    assert configured_tls["timeout"] == 5
+    monkeypatch.setattr(lan_pilot, "load", lambda _: {"tenantId": a.e.tenant})
+    monkeypatch.setattr(lan_pilot, "runtime", lambda _: a.e.db)
+    monkeypatch.setattr(lan_pilot, "tls", lambda _: {**configured_tls, **a.client_files})
+    original = lan_pilot.NodeTLSClient.resource_snapshot
+
+    def timed_probe(client, *args):
+        started = time.monotonic()
+        try:
+            return original(client, *args)
+        finally:
+            probes.append(time.monotonic() - started)
+
+    class Finished(Exception):
+        pass
+
+    def wait(seconds):
+        waits.append(seconds)
+        if len(waits) > 1 and seconds == 5:
+            offline_wait.set()
+        ready.set()
+        if stop.wait(seconds):
+            raise Finished
+
+    monkeypatch.setattr(lan_pilot.NodeTLSClient, "resource_snapshot", timed_probe)
+    monkeypatch.setattr(lan_pilot, "time", SimpleNamespace(sleep=wait))
+    monkeypatch.setattr(lan_pilot, "print", lambda line, **kw: logs.append(json.loads(line)), raising=False)
+
+    def api_status():
+        response = client.get(url, headers=headers)
+        assert response.status_code == 200
+        row, = (r for r in response.json()["items"] if r["nodeId"] == a.e.node)
+        return row["status"]
+
+    first = {}
+    with (TestClient(create_app(a.e.db, identity.auth)) as client,
+          psycopg.connect(a.e.owner, autocommit=True) as db, ThreadPoolExecutor(max_workers=1) as pool):
+        task = pool.submit(lan_pilot.observe, SimpleNamespace(state=tmp_path, once=False))
+        try:
+            assert ready.wait(12) and waits == [5] and logs[0]["observed"] == 1
+            assert api_status() == "online"
+            a.daemon.send_signal(signal.SIGSTOP)
+            start = time.monotonic()
+            heartbeat, age = db.execute(
+                "SELECT heartbeat_at, extract(epoch FROM clock_timestamp()-heartbeat_at) "
+                "FROM inv.nodes WHERE tenant_id=%s AND node_id=%s", (a.e.tenant, a.e.node),
+            ).fetchone()
+            while time.monotonic() - start < 65:
+                state, current = db.execute(
+                    "SELECT status, heartbeat_at FROM inv.nodes WHERE tenant_id=%s AND node_id=%s",
+                    (a.e.tenant, a.e.node),
+                ).fetchone()
+                assert current == heartbeat
+                if state == "offline":
+                    first.setdefault("db", float(age) + (time.monotonic() - start))
+                if api_status() == "offline":
+                    first.setdefault("api", float(age) + (time.monotonic() - start))
+                if len(first) == 2:
+                    break
+                time.sleep(0.2)
+            assert set(first) == {"db", "api"} and all(45 < value <= 60 for value in first.values()), first
+            # Resume just as the normal wait begins, not immediately before
+            # the next poll. The first successful probe must restore online.
+            assert offline_wait.wait(8)
+            silent_count = len(probes) - 1
+            resumed = time.monotonic()
+            a.daemon.send_signal(signal.SIGCONT)
+            restored = {}
+            while time.monotonic() - resumed < 11:
+                state, current = db.execute(
+                    "SELECT status, heartbeat_at FROM inv.nodes WHERE tenant_id=%s AND node_id=%s",
+                    (a.e.tenant, a.e.node),
+                ).fetchone()
+                if state == "online":
+                    assert current > heartbeat
+                    restored.setdefault("db", time.monotonic() - resumed)
+                if api_status() == "online":
+                    restored.setdefault("api", time.monotonic() - resumed)
+                if len(restored) == 2:
+                    break
+                time.sleep(0.1)
+        finally:
+            stop.set()
+            try:
+                with pytest.raises(Finished):
+                    task.result(timeout=12)
+            finally:
+                a.daemon.send_signal(signal.SIGCONT)
+    print("AC07-silent", json.dumps({"fromHeartbeatSeconds": first, "probeSeconds": probes[1:-1],
+                                     "waitSeconds": waits, "restoredSeconds": restored}))
+    assert set(restored) == {"db", "api"} and max(restored.values()) <= 10
+    assert silent_count >= 1 and len(probes) == silent_count + 2
+    assert all(seconds >= 4.95 for seconds in probes[1:-1])
+    assert waits == [5] + [1] * (silent_count - 1) + [5, 5]
+    assert all(row["unavailable"] == 1 and row["overdueOnline"] == 0 for row in logs[1:-1])
+    assert logs[-2]["unavailableOnline"] == 0 and logs[-1]["observed"] == 1

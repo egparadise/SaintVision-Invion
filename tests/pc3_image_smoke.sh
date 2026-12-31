@@ -14,7 +14,7 @@ export POSTGRES_PASSWORD="$(openssl rand -hex 24)" MINIO_ROOT_USER=fixture MINIO
 export INV_MINIO_IMAGE='docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629'
 pc3=(bash deploy/release/pc3-services.sh)
 compose=(docker compose -p pincheck -f docker-compose.prod.yml)
-for v in "$INV_POSTGRES_VOLUME" "$INV_MINIO_VOLUME" "$INV_CONFIG_VOLUME" "$INV_WORKER_CONFIG_VOLUME"; do
+for v in "$INV_POSTGRES_VOLUME" "$INV_MINIO_VOLUME" "$INV_CONFIG_VOLUME" "$INV_WORKER_CONFIG_VOLUME" "$INV_WORKER_CONFIG_VOLUME-observer"; do
   docker volume create "$v" >/dev/null
 done
 docker pull "$INV_MINIO_IMAGE" >/dev/null
@@ -29,6 +29,12 @@ docker exec saintvision-postgres psql -v ON_ERROR_STOP=1 -U postgres -d saintvis
 curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:9000/minio/health/live
 printf '{"schemaVersion":"role-release-backup:1","status":"completed","sourceSha":"%s","database":"saintvision","postgresVolume":"pincheck-db","minioVolume":"pincheck-store"}' "$GITHUB_SHA" > "$INV_RELEASE_BACKUP_RECEIPT"
 sudo bash deploy/release/prepare-workspace-data.sh
+# This test only exercises image pinning. The role smoke uses the actual
+# observer credentials and process, including its preflight and health check.
+docker build -q -t pincheck-observer - <<'EOF'
+FROM postgres:16-alpine
+ENTRYPOINT ["sh","-c","case $# in 0) exit 1;; esac; case $* in *--check) exit 0;; *) exec sleep 1800;; esac","fixture"]
+EOF
 "${pc3[@]}" preflight
 before="$(docker inspect -f '{{.Id}}' saintvision-minio)"
 other="$(docker image inspect --format '{{index .RepoDigests 0}}' postgres:16-alpine)"
@@ -41,20 +47,20 @@ reject minio/minio:latest INV_MINIO_IMAGE
 reject "invalid.example/store@sha256:$(printf '%064d' 0)" 'missing locally'
 reject "$other" 'server image differs'
 echo 'Tag, missing server and changed server refused before recreation'
-# Only API and worker are stand-ins. Give each version a different ID.
+# The API and workers are stand-ins. Give each version a different ID.
 for variant in previous current; do
   docker build -q -t "pinfixture:$variant" - <<EOF
 FROM postgres:16-alpine
 LABEL revision=$variant
-ENTRYPOINT ["sh","-c","exec sleep 1800"]
+ENTRYPOINT ["sh","-c","case \$* in *--check) exit 0;; *) exec sleep 1800;; esac","fixture"]
 EOF
-  for service in control-plane worker; do docker tag "pinfixture:$variant" "pincheck-$service"; done
+  for service in control-plane worker observer; do docker tag "pinfixture:$variant" "pincheck-$service"; done
   "${pc3[@]}" up
   if [[ "$variant" == previous ]]; then
     python - "$INV_RELEASE_ROLLBACK_MANIFEST" <<'PY'
 import json, subprocess, sys
 services = {}
-for name in ("postgres", "minio", "control-plane", "worker"):
+for name in ("postgres", "minio", "control-plane", "worker", "observer"):
     image = subprocess.check_output(["docker","inspect","-f","{{.Image}}","saintvision-"+name],text=True).strip()
     services[name] = {"imageId": image}
 with open(sys.argv[1],"w") as out:
@@ -65,13 +71,13 @@ done
 current="$(docker image inspect -f '{{.Id}}' pinfixture:current)"
 previous="$(docker image inspect -f '{{.Id}}' pinfixture:previous)"
 [[ "$previous" != "$current" ]]
-for name in control-plane worker; do
+for name in control-plane worker observer; do
   [[ "$(docker inspect -f '{{.Image}}' "saintvision-$name")" == "$current" ]]
 done
 "${pc3[@]}" rollback
-for name in control-plane worker; do
+for name in control-plane worker observer; do
   [[ "$(docker inspect -f '{{.Image}}' "saintvision-$name")" == "$previous" ]]
   [[ "$(docker image inspect -f '{{.Id}}' "pincheck-$name")" == "$current" ]]
 done
 "${pc3[@]}" preflight
-echo 'All four IDs restored, original tags preserved and MinIO verified'
+echo 'All five IDs restored, original tags preserved and MinIO verified'
