@@ -25,12 +25,14 @@ jobs:
       PYTHONPATH: .:src:services/control-plane/src:tools:tests:tests/integration
     steps:
       - uses: actions/checkout@v4
-      - name: Overlay only pinned product and verifier dependencies for this disposable trial
+        with:
+          ref: efeb425b9060b9db4829e377bfc40b56241ddef9
+      - name: Use the merged candidate unchanged except for the independent trial
         run: |
-          git fetch --no-tags --depth=1 origin 508e68b68b569f3bf665bcf4854bbe6434273ba0
-          git restore --source=FETCH_HEAD --worktree -- services/control-plane/src/inv/{app,approvals,business_auth,capacity,contracts,control,db,leases,model_commit,model_locality,model_retry,model_runs,model_runtime,observation,workspace_api}.py tests/integration/test_model_node.py
-          git fetch --no-tags --depth=1 origin 5a4be908c6348b2484492f90a063f3629f974236
-          git restore --source=FETCH_HEAD --worktree -- tools/ac11_field_input.py
+          test "$(git rev-parse HEAD)" = efeb425b9060b9db4829e377bfc40b56241ddef9
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git restore --source=FETCH_HEAD --worktree -- tests/integration/placement_field_trial.py
+          git diff --exit-code HEAD -- . ':!tests/integration/placement_field_trial.py'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -41,6 +43,7 @@ jobs:
       - run: |
           mkdir -p dist
           python -m pip install -q -r requirements-test.txt
+          python tools/register_model_replicas.py --help >/dev/null
           python tools/ci_images.py python@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd
       - &node
         name: Build Node and isolated synthetic workload image
