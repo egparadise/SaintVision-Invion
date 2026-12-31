@@ -523,6 +523,22 @@ def mount_prod_spa(app):
 
 @contextmanager
 def served_prod_app(app, port: int):
+    # Trial only: answer one kind of GET late, as a busy runner does.
+    import asyncio
+
+    slow, inner = os.environ["TRIAL_SLOW"], app
+
+    async def app(scope, receive, send):
+        path = scope.get("path", "")
+        if scope["type"] == "http" and scope["method"] == "GET":
+            if slow == "approvals" and path.endswith("/approvals") and not scope["query_string"]:
+                await asyncio.sleep(1.6)
+            if slow == "result" and path.endswith("/result"):
+                await asyncio.sleep(2.0)
+            if slow == "page" and path in ("/", "/index.html"):
+                await asyncio.sleep(1.5)
+        await inner(scope, receive, send)
+
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on"))
     thread = Thread(target=server.run, daemon=True)
     thread.start()
