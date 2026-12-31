@@ -1955,6 +1955,54 @@
    "reason": "PC3 관문의 관리 방식, 거절 사유와 HTTPS 복귀를 확인해야 합니다"
   },
   {
+   "test": "tests\\.test_role_release_tools::test_gateway_service_must_survive_boot\\[is\\-active\\-1\\-\\-Access denied\\-insufficient permission\\]",
+   "reason": "PC3 관문의 관리 방식, 거절 사유와 HTTPS 복귀를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_gateway_service_must_survive_boot\\[is\\-active\\-3\\-failed\\-\\-not running\\]",
+   "reason": "PC3 관문의 관리 방식, 거절 사유와 HTTPS 복귀를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_gateway_service_must_survive_boot\\[is\\-active\\-3\\-inactive\\-\\-not running\\]",
+   "reason": "PC3 관문의 관리 방식, 거절 사유와 HTTPS 복귀를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_gateway_service_must_survive_boot\\[is\\-enabled\\-0\\-enabled\\-runtime\\-\\-not enabled at boot\\]",
+   "reason": "PC3 관문의 관리 방식, 거절 사유와 HTTPS 복귀를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_gateway_service_must_survive_boot\\[is\\-enabled\\-1\\-\\-Failed to get unit file state: No such file or directory\\-name not found\\]",
+   "reason": "PC3 관문의 관리 방식, 거절 사유와 HTTPS 복귀를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_gateway_service_must_survive_boot\\[is\\-enabled\\-1\\-disabled\\-\\-not enabled at boot\\]",
+   "reason": "PC3 관문의 관리 방식, 거절 사유와 HTTPS 복귀를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_gateway_service_must_survive_boot\\[is\\-enabled\\-1\\-not\\-found\\-\\-name not found\\]",
+   "reason": "PC3 관문의 관리 방식, 거절 사유와 HTTPS 복귀를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_gateway_container_refuses_unconfirmed_lifecycle\\[missing\\-config\\]",
+   "reason": "PC3 관문의 관리 방식, 거절 사유와 HTTPS 복귀를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_gateway_container_refuses_unconfirmed_lifecycle\\[restart\\]",
+   "reason": "PC3 관문의 관리 방식, 거절 사유와 HTTPS 복귀를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_gateway_container_refuses_unconfirmed_lifecycle\\[shadow\\]",
+   "reason": "PC3 관문의 관리 방식, 거절 사유와 HTTPS 복귀를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_gateway_container_refuses_unconfirmed_lifecycle\\[stopped\\]",
+   "reason": "PC3 관문의 관리 방식, 거절 사유와 HTTPS 복귀를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_gateway_container_refuses_unconfirmed_lifecycle\\[wrong\\-root\\]",
+   "reason": "PC3 관문의 관리 방식, 거절 사유와 HTTPS 복귀를 확인해야 합니다"
+  },
+  {
    "test": "tests\\.integration\\.test_approval_expiry_browser::test_approval_expiry_warning_starts_at_60_seconds",
    "reason": "승인 만료 60초 경계와 점멸은 제품 브라우저에서 확인해야 합니다"
   },
