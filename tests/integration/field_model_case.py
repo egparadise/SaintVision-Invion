@@ -172,15 +172,22 @@ def test_model_paste(field, model_node):
 
 def test_config_paste(field):
     d, values, terminal = field
+    py = Path("/opt/saintvision/venv/bin/python")
+    subprocess.run(["sudo", "install", "-d", "-o", str(os.getuid()), py.parent], check=True)
+    py.symlink_to(sys.executable)
     sh, run = terminal()
+    (d / "chain").write_text("test")
+    (d / "authority.json").write_text("{}")
     for flag in [0, 1]:
         (d / str(flag)).write_text(f"INV_CONFIG_VOLUME=api{flag}\nINV_WORKER_CONFIG_VOLUME=worker{flag}\n"
-                                  f"INV_RELEASE_COMPOSE_PROJECT=fixture\nINV_LOCAL_MODELS={flag}\n")
+                                  f"INV_RELEASE_COMPOSE_PROJECT=fixture\nINV_LOCAL_MODELS={flag}\n"
+                                  f"INV_UPLOAD_TLS=1\nINV_UPLOAD_CA_BUNDLE={d}/chain\nINV_UPLOAD_PROOF_DIR={d}\n")
     (d / "receipt").write_text("synthetic")
     values.update(MODE="on", CURRENT=d / "0", TARGET=d / "1", RECEIPT=d / "receipt",
-                  ACTION="apply", DIR="fixture")
+                  ACTION="apply", DIR="fixture", WANT_TLS="1")
     # Command spies stand in for installed PC services, preserving subshell state via a file.
     rc, _ = sh.paste(r"""
+export INV_UPLOAD_TLS=0
 echo 0 >"$PRIVATE/live"
 bash() {
   [[ $1 == deploy/release/pc3-services.sh ]] || return 2
@@ -196,13 +203,18 @@ docker() {
     "volume inspect") [[ $3 =~ ^(worker|api)[01](-observer)?$ ]];;
     "exec saintvision-control-plane") shift 2; "$@";;
     "inspect saintvision-"*)
-      jq -cn --arg n "$n" '[{State:{Running:true},Config:{Labels:{"com.docker.compose.project":"fixture"}},Mounts:([{Name:("api"+$n),Destination:"/run/saintvision",RW:false},{Name:("worker"+$n),Destination:"/run/saintvision-worker",RW:false},{Name:("worker"+$n+"-observer"),Destination:"/run/saintvision-observer",RW:false}] + (if $n=="1" then [{Source:"/var/lib/saintvision/models",Destination:"/var/lib/saintvision/models",RW:false}] else [] end))}]';;
+      jq -cn --arg n "$n" --arg base "$PRIVATE" '[{State:{Running:true},Config:{Labels:{"com.docker.compose.project":"fixture"}},Mounts:([{Source:($base+"/chain"),Destination:"/run/upload-trust/ca.pem",RW:false},{Source:$base,Destination:"/run/upload-proof",RW:false},{Name:("api"+$n),Destination:"/run/saintvision",RW:false},{Name:("worker"+$n),Destination:"/run/saintvision-worker",RW:false},{Name:("worker"+$n+"-observer"),Destination:"/run/saintvision-observer",RW:false}] + (if $n=="1" then [{Source:"/var/lib/saintvision/models",Destination:"/var/lib/saintvision/models",RW:false}] else [] end))}]';;
     *) return 2;;
   esac
 }
 """)
     assert rc == 0
     run("100")
+    for change in ("", "INV_UPLOAD_TLS=0", "INV_UPLOAD_TLS=1\nINV_OTHER=1"):
+        (d / "bad").write_text((d / "1").read_text().replace("INV_UPLOAD_TLS=1", change))
+        run("101", TARGET=d / "bad", ok=False)
+    run("101", WANT_TLS="0", ok=False)
+    assert (d / "live").read_text().strip() == "0"
     assert "CHECKED" in run("101", ACTION="check", blanks=True)
     run("101", "wrong", ok=False)
     assert (d / "live").read_text().strip() == "0"
@@ -217,6 +229,26 @@ docker() {
         nodeId=new_id("nod"), contributionId=new_id("stc"), contributionVersion=1, path=str(root))],
         maxReadBytes=5))))
     assert "REPLICA_OK" in run("102", blanks=True)
+    token = d / "token"
+    token.write_text("synthetic\n")
+    token.chmod(0o600)
+    values.update(MODEL=new_id("mdl"), PROJECT=new_id("prj"), KEY="synthetic-key", TOKEN=token)
+    rc, _ = sh.paste(r"""
+eval "$(declare -f docker | sed '1s/docker/original_docker/')"
+docker() {
+  if [[ "$1 $2" == "exec -i" ]]; then
+    [[ "$3 $4 $5" == "saintvision-control-plane python /app/tools/register_model_replicas.py" ]] || return 2
+    read -r value && [[ $value == synthetic ]] || return 2
+    jq -cn --arg m "${11}" '{modelId:$m,version:"1.0.0",manifestHash:("f"*64),verified:true,nodeIds:[("nod_"+("B"*26))],sourceRunId:("run_"+("A"*26))}'
+  else original_docker "$@"; fi
+}
+""")
+    assert rc == 0
+    run("102a", "wrong", ok=False, blanks=True)
+    run("102a", values["MODEL"])
+    folder, = [p.parent for p in d.glob("model.*/registration.json")]
+    assert (folder / "registration.key").read_text().strip() == values["KEY"]
+    assert json.loads((folder / "registration.json").read_text())["modelId"] == values["MODEL"]
     (root / "data.bin").write_bytes(b"[2,2]")
     run("102", ok=False)
     values.update(MODE="off", CURRENT=d / "1", TARGET=d / "0")
