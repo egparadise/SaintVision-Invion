@@ -388,3 +388,40 @@ def test_without_a_credential_the_seal_is_401_with_one_anonymous_denial_and_noth
     assert len(rows) == 1 and rows[0]["actor_type"] == "anonymous"
     assert rows[0]["action"] == "POST /v1/projects/{project_id}/runs/{run_id}/record"
     assert _records(owner_engine, run_id) == ([], [])
+
+
+def test_kernel_files_materialize_once_and_verify_against_storage(
+    owner_engine, app_engine, app_sessionmaker, two_tenants, clean_tables
+):
+    import hashlib
+    from saintvision.services.records import KernelFile, KernelOutcome
+
+    tenant, _ = two_tenants
+    with owner_engine.begin() as connection:
+        seed = _seed_project(connection, tenant_id=tenant, code="kernel")
+        connection.execute(text("UPDATE project_members SET role_code = 'approver' WHERE user_id = :u"),
+                           {"u": seed["user_id"]})
+    with app_sessionmaker() as session, session.begin(), tenant_scope(session, tenant):
+        run_id = run_service.create_run(
+            session, tenant_id=tenant, workload_id=seed["workload_id"],
+            workspace_id=seed["workspace_id"], requested_by_user_id=seed["user_id"], now=NOW,
+        ).run_id
+    client = _client(app_engine, tenant_id=tenant, user_id=seed["user_id"])
+    path = _path(seed["project_id"], run_id)
+    files = tuple(KernelFile("workspace-v1:" + str(i) * 64, hashlib.sha256(data).hexdigest(), len(data))
+                  for i, data in enumerate((b"output", b"")))
+    outcome = KernelOutcome(
+        tenant, run_id, 1, new_id("evidence"), "succeeded", "completed", files
+    )
+    client.app.state.confirmed_run_outcome = lambda *_: outcome
+    for key in ("first", "second"):
+        response = client.post(path, json={}, headers=_headers(key))
+        assert response.status_code == 200, response.text
+        items = client.get(path + "/artifacts").json()["items"]
+        assert len(items) == 2
+    for item in items:
+        url = path + "/artifacts/" + item["artifactId"] + "/verify"
+        client.app.state.read_pinned_file = lambda *_: b"output" if item["byteSize"] else b""
+        assert client.get(url).json()["verified"] is True
+        client.app.state.read_pinned_file = lambda *_: b"edited"
+        assert client.get(url).json()["verified"] is False

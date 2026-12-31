@@ -16,10 +16,12 @@ canonical body.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import Mapping
 
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from ...db.models.context import RunRecordArtifact
 from ...errors import (
@@ -172,44 +174,55 @@ async def read_run_record_artifacts(
     )
 
 
+# Close the scoped transaction before provider I/O and reauthorize afterwards.
+_verification_session = contextmanager(get_session)
+
+
 async def verify_run_record_artifact(
     project_id: str,
     run_id: str,
     artifact_id: str,
     request: Request,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session, scope="function"),
 ) -> schemas.ArtifactPinVerificationResponse:
-    """R2: whether the artifact still matches the digest the record pinned.
+    """Resolve the immutable pin, release membership locks, then verify stored bytes."""
+    reader = getattr(request.app.state, "read_pinned_file", None)
+    with _verification_session(request, principal) as session:
+        _membership(session, principal=principal, project_id=project_id)
+        require_absent_body(await read_bounded_body(request))
+        record = _sealed_record(session, principal=principal, project_id=project_id, run_id=run_id)
+        if not is_id(artifact_id, "artifact"):
+            raise CanonicalProblem(RES_NOT_FOUND, 404, "No such pinned artifact.")
+        key = principal.tenant_id, record.record_id, artifact_id
+        pin = session.get(RunRecordArtifact, key)
+        if pin is None:
+            raise CanonicalProblem(RES_NOT_FOUND, 404, "No such pinned artifact.")
 
-    ``verified: false`` is a fact reported with 200 -- the record is the account
-    of what was true at sealing, and a changed object is an integrity finding,
-    not a request error. An artifact that is not pinned to this record is the
-    same 404 as one that does not exist.
-    """
-    _membership(session, principal=principal, project_id=project_id)
-    require_absent_body(await read_bounded_body(request))
-    record = _sealed_record(session, principal=principal, project_id=project_id, run_id=run_id)
-    if not is_id(artifact_id, "artifact"):
-        raise CanonicalProblem(RES_NOT_FOUND, 404, "No such pinned artifact.")
-    try:
-        verified = record_service.verify_pin(
-            session, tenant_id=principal.tenant_id, record_id=record.record_id, artifact_id=artifact_id
+    content = None
+    if reader is not None:
+        content = await run_in_threadpool(reader, principal, project_id, record, pin)
+    with _verification_session(request, principal) as session:
+        _membership(session, principal=principal, project_id=project_id)
+        current = _sealed_record(session, principal=principal, project_id=project_id, run_id=run_id)
+        if current.record_id != record.record_id:
+            raise CanonicalProblem(RES_NOT_FOUND, 404, "No such pinned artifact.")
+        try:
+            verified = record_service.verify_pin(
+                session, tenant_id=principal.tenant_id, record_id=record.record_id,
+                artifact_id=artifact_id, content=content,
+            )
+        except InvError as error:
+            raise translate(error, table=TRANSLATION, detail="No such pinned artifact.") from None
+        pinned = session.get(RunRecordArtifact, key)
+        if pinned is None or not pinned.checksum_sha256:
+            raise CanonicalProblem(RES_NOT_FOUND, 404, "No such pinned artifact.")
+        return schemas.ArtifactPinVerificationResponse(
+            record_id=record.record_id,
+            run_id=run_id,
+            artifact_id=artifact_id,
+            verified=bool(verified),
+            pinned_checksum_sha256=pinned.checksum_sha256,
         )
-    except InvError as error:
-        raise translate(error, table=TRANSLATION, detail="No such pinned artifact.") from None
-    pinned = session.get(RunRecordArtifact, (principal.tenant_id, record.record_id, artifact_id))
-    if pinned is None or not pinned.checksum_sha256:
-        # The service found the pin a moment ago; a pin that is gone now is not
-        # a verified answer with a null digest (fail-open), it is no answer.
-        raise CanonicalProblem(RES_NOT_FOUND, 404, "No such pinned artifact.")
-    return schemas.ArtifactPinVerificationResponse(
-        record_id=record.record_id,
-        run_id=record.run_id,
-        artifact_id=artifact_id,
-        verified=bool(verified),
-        pinned_checksum_sha256=pinned.checksum_sha256,
-    )
 
 
 def register(router: APIRouter) -> None:

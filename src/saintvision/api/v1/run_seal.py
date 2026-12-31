@@ -65,6 +65,7 @@ from ...errors import (
     InvError,
 )
 from ...identity.principal import Principal
+from ...ids import new_id
 from ...runs.state import is_terminal
 from ...services import projects as project_service
 from ...services import records as record_service
@@ -342,8 +343,6 @@ async def seal_run_record(
                     for name, value in (bundle.component_versions or {}).items():
                         versions.setdefault(name, value)
                 artifacts = _locked_artifacts(session, tenant_id=principal.tenant_id, run_id=run.run_id)
-                roles = _roles(proposal, artifacts)
-                intent = _intent(artifacts=artifacts, roles=roles, bundle=bundle, workload=workload, versions=versions)
 
                 # (6) an existing record: the natural idempotent success or the 409
                 existing = None
@@ -352,6 +351,21 @@ async def seal_run_record(
                 except InvError as error:
                     if error.code != RES_RUN_NOT_FOUND:
                         raise translate(error, table=TRANSLATION) from None
+                # Only the original seal may materialize the trusted receipt's
+                # files. Never add a pin retroactively to a historical record.
+                if existing is None and outcome is not None:
+                    if artifacts:
+                        raise CanonicalProblem(GRAPH_PRECONDITION, 409, "Unexpected artifacts on a kernel run.")
+                    for item in outcome.files:
+                        artifacts.append(Artifact(
+                            tenant_id=principal.tenant_id, run_id=run.run_id, artifact_id=new_id("artifact"),
+                            name=item.version, object_version=item.version, status="active",
+                            checksum_sha256=item.checksum, byte_size=item.size, verified_at=now,
+                        ))
+                    session.add_all(artifacts)
+                    session.flush()
+                roles = _roles(proposal, artifacts)
+                intent = _intent(artifacts=artifacts, roles=roles, bundle=bundle, workload=workload, versions=versions)
                 if existing is not None:
                     stored = _stored_intent(session, tenant_id=principal.tenant_id, record=existing)
                     if stored != intent or (outcome is not None and (

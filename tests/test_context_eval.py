@@ -457,7 +457,7 @@ def _verified_artifact(session, project, run_id, name):
             "t": project["tenant_a"],
             "r": run_id,
             "n": name,
-            "c": "b" * 64,
+            "c": "7509e5bda0c762d2bac7f90d758b5b2263fa01ccbc542ab5e3df163be08e6ca9",
         },
     )
     return artifact_id
@@ -529,7 +529,7 @@ def test_a_later_overwrite_is_detected_by_the_pin(app_sessionmaker, project):
                 )
                 assert record_service.verify_pin(
                     session, tenant_id=project["tenant_a"],
-                    record_id=record.record_id, artifact_id=artifact_id,
+                    record_id=record.record_id, artifact_id=artifact_id, content=b"hello world!",
                 )
                 session.execute(
                     text(
@@ -539,7 +539,7 @@ def test_a_later_overwrite_is_detected_by_the_pin(app_sessionmaker, project):
                 )
                 assert not record_service.verify_pin(
                     session, tenant_id=project["tenant_a"],
-                    record_id=record.record_id, artifact_id=artifact_id,
+                    record_id=record.record_id, artifact_id=artifact_id, content=b"hello world!",
                 )
 
 

@@ -24,7 +24,10 @@ from test_run_record_real_pg import NOW, _client, _seed_project
 pytestmark = pytest.mark.postgres
 
 
-def _verified_artifact(session, *, tenant_id, run_id, name, checksum="b" * 64):
+FILE_SHA = "7509e5bda0c762d2bac7f90d758b5b2263fa01ccbc542ab5e3df163be08e6ca9"  # hello world!
+
+
+def _verified_artifact(session, *, tenant_id, run_id, name, checksum=FILE_SHA):
     artifact_id = new_id("artifact")
     session.execute(
         text(
@@ -104,7 +107,7 @@ def test_a_member_lists_and_filters_real_pins_and_a_sibling_project_cannot(
         assert body["recordId"] == record_id and body["runId"] == run_id and body["count"] == 2
         assert sorted(i["artifactId"] for i in body["items"]) == sorted([diff, trace])
         assert {i["role"] for i in body["items"]} == {"diff", "trace"}
-        assert all(i["checksumSha256"] == "b" * 64 and i["byteSize"] == 12 for i in body["items"])
+        assert all(i["checksumSha256"] == FILE_SHA and i["byteSize"] == 12 for i in body["items"])
         only = client.get(_artifacts_path(mine["project_id"], run_id, "trace")).json()
         assert [i["artifactId"] for i in only["items"]] == [trace] and only["role"] == "trace"
         _canonical(client.get(_artifacts_path(mine["project_id"], run_id, "screenshot")), code="VAL-0003", status=422)
@@ -155,6 +158,7 @@ def test_the_list_is_paged_on_real_rows_with_a_stable_cursor_and_the_role_filter
 
 
 def test_verify_reports_the_truth_after_the_object_changes_and_the_record_stays(
+    tmp_path,
     owner_engine, app_engine, app_sessionmaker, two_tenants, clean_tables
 ):
     tenant_a, _ = two_tenants
@@ -163,17 +167,27 @@ def test_verify_reports_the_truth_after_the_object_changes_and_the_record_stays(
     run_id, record_id, diff, trace = _sealed_with_pins(app_sessionmaker, tenant_id=tenant_a, seed=mine)
 
     with _client(app_engine, tenant_id=tenant_a, user_id=mine["user_id"]) as client:
+        path = _verify_path(mine["project_id"], run_id, diff)
+        assert client.get(path).json()["verified"] is False
+        stored = tmp_path / "output"
+        client.app.state.read_pinned_file = lambda *_: stored.read_bytes() if stored.exists() else None
+        for data in (b"hello world?", b"short"):
+            stored.write_bytes(data)
+            assert client.get(path).json()["verified"] is False
+        stored.unlink()
+        assert client.get(path).json()["verified"] is False
+        stored.write_bytes(b"hello world!")
         before = client.get(_verify_path(mine["project_id"], run_id, diff)).json()
         assert before == {"recordId": record_id, "runId": run_id, "artifactId": diff, "verified": True,
-                          "pinnedChecksumSha256": "b" * 64}
+                          "pinnedChecksumSha256": FILE_SHA}
         with owner_engine.begin() as connection:              # the object changes after sealing
             connection.execute(text("UPDATE artifacts SET checksum_sha256 = :c WHERE artifact_id = :a"),
                                {"c": "d" * 64, "a": diff})
         after = client.get(_verify_path(mine["project_id"], run_id, diff))
         assert after.status_code == 200 and after.json()["verified"] is False
-        assert after.json()["pinnedChecksumSha256"] == "b" * 64     # the record is the account of what was true
+        assert after.json()["pinnedChecksumSha256"] == FILE_SHA     # the record is the account of what was true
         still = client.get(_artifacts_path(mine["project_id"], run_id, "diff")).json()
-        assert still["items"][0]["checksumSha256"] == "b" * 64
+        assert still["items"][0]["checksumSha256"] == FILE_SHA
         # Not pinned to this record: a real artifact of the run that was never pinned, and a foreign id.
         with app_sessionmaker() as session:
             with session.begin():

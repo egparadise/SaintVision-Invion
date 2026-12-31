@@ -178,6 +178,9 @@ class ResultView:
             and row["locator"] == ticket["locator"]
             and row["content_hash"] == ticket["content_hash"]
             and row["size_bytes"] == ticket["size_bytes"]
+            and row["delivery"] == ticket["delivery"]
+            and row["evidence"] == row["commitment"]
+            and row["evidence"]["outputSha256"] == ticket["content_hash"]
         )
 
     @contextmanager
@@ -336,10 +339,12 @@ class ResultView:
                 },
             )
 
-    def download(self, principal, run_id, path, project=None):
+    def stored_files(self, principal, run_id, project, *, path=None):
+        """Read one bounded committed object, then recheck access and its identity."""
         with self.db.transaction(principal.tenant_id) as conn:
             run = self._scope(conn, principal, project, run_id)
-            portable_path(path)
+            if path is not None:
+                portable_path(path)
             row = self._current(conn, run)
             ticket = self._download_ticket(row, run)
         with self._provider_bytes(ticket) as raw:
@@ -349,27 +354,31 @@ class ResultView:
                     self._current(conn, current_run), ticket
                 ):
                     raise DomainError("VERIFY-0023", "Committed output ticket changed")
-            artifact = strict_json(raw)
-            files = self._files(ticket, artifact)
-            if files is None or path not in files[1]:
-                raise DomainError("RES-0004", "Committed output file unavailable", 404)
-            file = next(item for item in files[0]["files"] if item["path"] == path)
-            content = files[1][path]
-            if (
-                len(content) != file["sizeBytes"]
-                or hashlib.sha256(content).hexdigest() != file["sha256"]
-            ):
-                raise DomainError("VERIFY-0023", "Committed artifact bytes differ")
-            return {
-                "content": content,
-                "artifact": {
-                    "path": file["path"],
-                    "checksumSha256": file["sha256"],
-                    "byteSize": file["sizeBytes"],
-                    "verified": True,
-                    "evidenceId": str(ticket["evidence_id"]),
-                },
-            }
+            if len(raw) != ticket["size_bytes"] or hashlib.sha256(raw).hexdigest() != ticket["content_hash"]:
+                raise DomainError("VERIFY-0023", "Committed output bytes differ")
+            return ticket, self._files(ticket, strict_json(raw))
+
+    def download(self, principal, run_id, path, project=None):
+        ticket, files = self.stored_files(principal, run_id, project, path=path)
+        if files is None or path not in files[1]:
+            raise DomainError("RES-0004", "Committed output file unavailable", 404)
+        file = next(item for item in files[0]["files"] if item["path"] == path)
+        content = files[1][path]
+        if (
+            len(content) != file["sizeBytes"]
+            or hashlib.sha256(content).hexdigest() != file["sha256"]
+        ):
+            raise DomainError("VERIFY-0023", "Committed artifact bytes differ")
+        return {
+            "content": content,
+            "artifact": {
+                "path": file["path"],
+                "checksumSha256": file["sha256"],
+                "byteSize": file["sizeBytes"],
+                "verified": True,
+                "evidenceId": str(ticket["evidence_id"]),
+            },
+        }
 
     def logs(self, principal, run_id, project=None):
         from saintvision.adapters.reference import redact_text

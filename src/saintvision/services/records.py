@@ -13,6 +13,7 @@ to, and the run would still look reproducible.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import uuid
 from dataclasses import dataclass
 
@@ -40,6 +41,13 @@ class ArtifactPin:
 
 
 @dataclass(frozen=True, slots=True)
+class KernelFile:
+    version: str
+    checksum: str
+    size: int
+
+
+@dataclass(frozen=True, slots=True)
 class KernelOutcome:
     """Server-only projection of an immutable, verified completion."""
 
@@ -49,6 +57,7 @@ class KernelOutcome:
     evidence_id: str
     state: str
     reason: str
+    files: tuple[KernelFile, ...] = ()
 
 
 def seal_run_record(
@@ -217,18 +226,24 @@ def page_pinned_artifacts(
 
 
 def verify_pin(
-    session: Session, *, tenant_id: uuid.UUID, record_id: str, artifact_id: str
+    session: Session, *, tenant_id: uuid.UUID, record_id: str, artifact_id: str, content: bytes | None = None
 ) -> bool:
     """Whether the artifact still matches the digest the record pinned.
 
-    A false here means the object changed after the run finished. That is not a
-    reason to update the record — the record is the account of what was true
-    then — it is a reason to raise an integrity alarm.
+    Missing bytes or a changed object cannot establish a match. Never
+    rewrite the original record to reflect the current storage state.
     """
     pinned = session.get(RunRecordArtifact, (tenant_id, record_id, artifact_id))
     if pinned is None:
         raise InvError(RES_ARTIFACT_NOT_FOUND, "artifact is not pinned to this record")
     artifact = session.get(Artifact, artifact_id)
-    if artifact is None:
-        return False
-    return artifact.checksum_sha256 == pinned.checksum_sha256
+    record = session.get(RunRecord, record_id)
+    return (
+        isinstance(content, bytes)
+        and record is not None and record.tenant_id == tenant_id
+        and artifact is not None and artifact.tenant_id == tenant_id
+        and artifact.run_id == record.run_id and artifact.status == "active"
+        and artifact.object_version == pinned.object_version
+        and len(content) == artifact.byte_size == pinned.byte_size
+        and hashlib.sha256(content).hexdigest() == artifact.checksum_sha256 == pinned.checksum_sha256
+    )

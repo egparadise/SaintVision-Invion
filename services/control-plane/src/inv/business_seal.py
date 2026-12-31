@@ -1,13 +1,46 @@
 """Read a completed kernel attempt for an already authorised business seal."""
 
+import hashlib
+import json
+
+from .approvals import Principal
 from .errors import DomainError
 from .outcomes import AFTER_START, CLOSING, failure_id
 from .result_view import ResultView
 
 
+def file_version(ticket, path):
+    # An opaque binding fits the existing version column even for long paths.
+    identity = [ticket[k] for k in ("project_id", "run_id", "attempt", "evidence_id",
+                                    "object_id", "provider_id", "content_hash")]
+    return "workspace-v1:" + hashlib.sha256(json.dumps([*identity, path], separators=(",", ":")).encode()).hexdigest()
+
+
+def read_pinned_file(view, principal, project_id, record, pin):
+    """Resolve a sealed identity only inside the caller's current authorized output."""
+    from saintvision.api.problem import CanonicalProblem
+
+    if not (pin.object_version or "").startswith("workspace-v1:"):
+        return None
+    actor = Principal(str(principal.tenant_id), principal.external_subject)
+    try:
+        ticket, files = view.stored_files(actor, record.run_id, project_id)
+    except DomainError as exc:
+        if exc.status == 403:
+            raise CanonicalProblem("AUTH-0030", 403, "Project permission unavailable.") from None
+        if exc.status >= 500:
+            raise CanonicalProblem("SYS-0001", 503, "Stored output unavailable.", retryable=True) from None
+        return None
+    if (not files or ticket["evidence_id"] != record.evidence_id
+            or ticket["attempt"] != record.attempt_count):
+        return None
+    return next((data for path, data in files[1].items()
+                 if file_version(ticket, path) == pin.object_version), None)
+
+
 def confirmed_outcome(database, principal, project_id, run):
     from saintvision.api.problem import CanonicalProblem
-    from saintvision.services.records import KernelOutcome
+    from saintvision.services.records import KernelFile, KernelOutcome
 
     # W1 already holds the public Run lock. Do not take a kernel Run lock
     # behind it (cancellation takes these in the opposite order). Only terminal states
@@ -44,14 +77,21 @@ def confirmed_outcome(database, principal, project_id, run):
                 return _failure(conn, principal, current, row)
             if (not current["attempt"] or not row["completed_at"] or receipt.get("processStarted") is not True
                     or receipt.get("reason") != "exited" or receipt.get("exitCode") != 0
-                    or ResultView._output(row) is None):
+                    or not row["evidence"] or row["delivery"] is None):
                 return None
             evidence = row["evidence"]
             if (evidence["tenantId"], evidence["runId"], evidence["result"], evidence["evidenceId"]) != (
                 tenant, run.run_id, "succeeded", row["evidence_id"]
             ):
                 return None
-            return KernelOutcome(principal.tenant_id, run.run_id, current["attempt"], row["evidence_id"], "succeeded", "completed")
+            ticket = ResultView._download_ticket(row, dict(current, project_id=project_id))
+            # The receipt is bound to the committed object. No provider I/O
+            # while holding the business Run lock. Verification rereads storage.
+            files = ResultView._files(row, ResultView._output(row))
+            pins = tuple(KernelFile(file_version(ticket, f["path"]), f["sha256"], f["sizeBytes"])
+                         for f in files[0]["files"]) if files else ()
+            return KernelOutcome(principal.tenant_id, run.run_id, current["attempt"],
+                                 row["evidence_id"], "succeeded", "completed", pins)
     except DomainError as exc:
         if exc.status == 503:
             raise CanonicalProblem(exc.code, 503, "Run verification unavailable.", retryable=exc.retryable) from None

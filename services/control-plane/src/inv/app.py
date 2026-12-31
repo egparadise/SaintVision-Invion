@@ -638,6 +638,11 @@ def create_app(
 
         register(api, Uploads(control, upload_provider, object_stores, monitored=monitor_uploads), authenticated, key)
     result_view = ResultView(database, object_stores)
+    if business is not None and getattr(business.state, "integrated", False):
+        from functools import partial
+        from .business_seal import read_pinned_file
+
+        business.state.read_pinned_file = partial(read_pinned_file, result_view)
 
     from .storage_view import StorageObservationView
 

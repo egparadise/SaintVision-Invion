@@ -117,6 +117,8 @@ def build(monkeypatch, world):
     )
     from saintvision.api.deps import get_session
 
+    from contextlib import nullcontext
+    monkeypatch.setattr(run_records, "_verification_session", lambda *_: nullcontext(session))
     app.dependency_overrides[get_session] = lambda: session
     # The shared denial recorder (#195) writes through the app's engine, which
     # these tests do not have; recorded here so a 403's audit call is asserted, not lost.
@@ -159,7 +161,7 @@ def build(monkeypatch, world):
             rows = [pin for pin in rows if pin.artifact_id > cursor]
         return build_page(rows[: limit + 1], limit=limit, id_attr="artifact_id")
 
-    def verify_pin(_session, *, tenant_id, record_id, artifact_id):
+    def verify_pin(_session, *, tenant_id, record_id, artifact_id, content):
         world.setdefault("verify_calls", []).append((tenant_id, record_id, artifact_id))
         pin = world["pins"].get(artifact_id)
         if pin is None:
