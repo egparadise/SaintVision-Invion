@@ -1,0 +1,39 @@
+name: Rollback and Card150 verification
+on:
+  push:
+    branches: ['ci/codex/rollback-card150-52999459273']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install -q -r requirements-test.txt
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+      - name: Verify hosted evidence and PostgreSQL round trips
+        env:
+          INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+          PYTHONPATH: src:services/control-plane/src:tools
+        run: |
+          python -m pytest -q --tb=no --disable-warnings --junitxml="$RUNNER_TEMP/results.xml" tests/test_card150_current.py tests/integration/test_migration_step_rollback_real_pg.py tests/integration/test_renewal_departure_install.py
+          python - <<'PY'
+          import os, xml.etree.ElementTree as ET
+          cases = ET.parse(os.environ["RUNNER_TEMP"]+"/results.xml").findall(".//testcase")
+          assert len(cases)==21 and all(len(c)==0 or not any(c.find(k) is not None for k in ["skipped","failure","error"]) for c in cases)
+          PY
