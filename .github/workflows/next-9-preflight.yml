@@ -1,0 +1,108 @@
+name: Focused integration checks
+on:
+  push:
+    branches: [ci/codex/next-9-preflight]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12','3.14']
+    services:
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 4s --health-retries 12
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      INV_TEST_EVIDENCE_DIR: ${{ github.workspace }}/dist
+      INV_EVIDENCE_CODE_SHA: 3cea50076f9deea6da5e65bc0e537a8fc9e55e5d
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 3cea50076f9deea6da5e65bc0e537a8fc9e55e5d
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: |
+          test "$(git rev-parse HEAD)" = "$INV_EVIDENCE_CODE_SHA"
+          mkdir -p dist
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+          sudo apt-get update -qq
+          sudo apt-get install -y age postgresql-client-16
+          python -m pip install -q -r requirements-test.txt -r requirements-docs.txt
+          cat > "$RUNNER_TEMP/check" <<'SH'
+          set -eu
+          name=$1
+          shift
+          status=0
+          python -m pytest --tb=no -q --disable-warnings --junitxml="dist/$name.xml" "$@" >"$RUNNER_TEMP/$name.log" 2>&1 || status=$?
+          python - "dist/$name.xml" <<'PY'
+          import sys,xml.etree.ElementTree as et,re
+          cases=et.parse(sys.argv[1]).findall('.//testcase')
+          bad=[c for c in cases if any(c.find(k) is not None for k in ('failure','error','skipped'))]
+          print(len(cases),'cases,',len(bad),'not passed')
+          for c in bad[:35]:
+              print(c.get('classname'),c.get('name').split('[')[0],c[0].tag,re.findall(r'[a-zA-Z0-9_]+[.]py:[0-9]+',(c[0].text or ''))[-3:])
+          assert cases and not bad
+          PY
+          exit "$status"
+          SH
+      - name: Approved inputs
+        run: |
+          echo '597443470f64335f319cfc81c060b3e08a883033926527788447332f5e70a6a1  docs/vault/30_Development/Evidence/s11-migration-fixture-manifest-v0.json' | sha256sum -c -
+          echo '65dc8620b3fbb2df71320dc654f2bcb9798425e253ad5f2734f28f0d80d79ebd  migrations/versions/0090_renewal_survivors.py' | sha256sum -c -
+          test "$(git rev-parse HEAD:.github/workflows/ac11-security-scan.yml)" = 2d933a6276fed023da3e652aeb794f0976c2b19c
+      - name: policy
+        if: "!cancelled()"
+        run: bash "$RUNNER_TEMP/check" policy tests/test_collect_release_verdict.py tests/test_collect_s08_build_acceptance_evidence.py tests/test_collect_s09_acceptance_evidence.py tests/test_collect_s02_acceptance_evidence.py tests/test_collect_s03_acceptance_evidence.py tests/core/test_ci_images.py tests/test_intranet_pki.py tests/test_run_ac11_exact_sha_aggregate.py tests/test_collect_s12_acceptance_evidence.py
+      - name: affected
+        if: "!cancelled()"
+        run: bash "$RUNNER_TEMP/check" affected tests/core/test_build_adapter.py tests/core/test_build_execution_service.py tests/core/test_build_policy_resource_budget.py tests/core/test_build_product_runtime.py tests/core/test_eval_suite_project_scope_migration.py tests/core/test_model_version_measurements_migration.py tests/core/test_object_store_locator_migration.py tests/core/test_provision_observation.py tests/core/test_recovery_preflight_schema_pin.py tests/core/test_release_acceptance_resolver.py tests/integration/test_departure_cut.py tests/integration/test_eval_suite_project_scope_real_pg.py tests/integration/test_model_version_digest_scope_real_pg.py tests/integration/test_model_version_measurements_real_pg.py tests/integration/test_node_renewal_unknown.py tests/integration/test_operator_quarantine.py tests/integration/test_provision_node_execution.py tests/integration/test_recovery_cohort_revision_pin.py tests/integration/test_regular_renewal_fence.py tests/integration/test_release_acceptance_resolver_real_pg.py tests/integration/test_renewal_departure_install.py tests/integration/test_renewal_survivor_channels.py tests/test_node_first_release_isolation.py tests/test_on_site_evidence.py tests/test_overlap_command_wait.py tests/test_renewal_survivors.py tests/test_replacement_registration_refused.py tests/test_stop_evidence_values.py
+      - name: review
+        if: "!cancelled()"
+        run: bash "$RUNNER_TEMP/check" review tests/test_ac11_migration_rehearsal.py tests/test_collect_rls_evidence.py tests/test_ac11_security_scan.py tests/test_write_ac11_security_allowlist.py
+      - name: core-tests
+        if: "!cancelled()"
+        run: bash "$RUNNER_TEMP/check" core-tests tests/core/test_build_preparations.py tests/integration/test_build_preparations_real_pg.py tests/integration/test_build_execution_intents_real_pg.py
+      - name: build-product-runtime-real-pg
+        if: "!cancelled()"
+        run: bash "$RUNNER_TEMP/check" build-product-runtime-real-pg tests/integration/test_build_product_runtime_real_pg.py
+      - name: S08 collect
+        if: "!cancelled()"
+        run: |
+          test -z "$(git status --porcelain)"
+          tree_sha="$(git rev-parse HEAD^{tree})"
+          python tools/collect_s08_build_acceptance_evidence.py collect \
+            --junit dist/core-tests.xml \
+            --junit dist/build-product-runtime-real-pg.xml \
+            --worker-config tools/specs/s08-build-acceptance-worker-v1.json \
+            --expected-source-sha "$INV_EVIDENCE_CODE_SHA" \
+            --checkout-tree-sha "$tree_sha" \
+            --clean-checkout \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --output dist/s08-build-acceptance-evidence.json
+      - name: S08 evaluate
+        if: "!cancelled()"
+        run: |
+          test -z "$(git status --porcelain)"
+          tree_sha="$(git rev-parse HEAD^{tree})"
+          python tools/collect_s08_build_acceptance_evidence.py evaluate \
+            --junit dist/core-tests.xml \
+            --junit dist/build-product-runtime-real-pg.xml \
+            --worker-config tools/specs/s08-build-acceptance-worker-v1.json \
+            --expected-source-sha "$INV_EVIDENCE_CODE_SHA" \
+            --checkout-tree-sha "$tree_sha" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --evidence dist/s08-build-acceptance-evidence.json \
+            --output dist/s08-build-acceptance-evaluation.json
