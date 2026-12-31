@@ -14,6 +14,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 )
@@ -108,6 +109,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case slot <- struct{}{}:
 		defer func() { <-slot }()
 	default:
+		if snapshot { log.Print("snapshot-busy-429"); root := os.Getenv("PRIVATE"); if _,err := os.Stat(root+"/release-on-busy"); err==nil { _ = os.Remove(root+"/arm") } }
 		reject(w, 429)
 		return
 	}
@@ -247,7 +249,16 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		result := map[string]any{}
 		responseContract := "NodeProbeResult"
 		if snapshot {
-			ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+            // Disposable CI only: synchronize the real observer with the CLI.
+            root := os.Getenv("PRIVATE")
+            if _, err := os.Stat(root+"/arm"); root != "" && err == nil {
+                if err := os.WriteFile(root+"/held", []byte("held"), 0600); err != nil { panic(err) }
+                for i := 0; i < 800; i++ {
+                    if _, err := os.Stat(root+"/arm"); err != nil { break }
+                    time.Sleep(10*time.Millisecond)
+                }
+            }
+            ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 			defer cancel()
 			var err error
 			result, err = telemetry.Sample(ctx)

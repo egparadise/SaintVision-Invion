@@ -292,6 +292,35 @@ ne_base = [
     str(client_files["key_file"]),
 ]
 res_args = ["--cpu-id", cpu_res_id, "--cpu", "1000", "--memory-id", mem_res_id, "--memory", str(1024**3)]
+(tmp_path/"arm").touch()
+for _ in range(150):
+    if (tmp_path/"held").exists():
+        break
+    time.sleep(0.1)
+assert (tmp_path/"held").exists()
+try:
+    result = run_cli([*ne_base, *res_args, "--check"], env_extra=op_env, allowed_codes=(0,2))
+finally:
+    (tmp_path/"arm").unlink()
+count = stderr_log.read_bytes().count(b"snapshot-busy-429")
+assert count == 3, count
+assert result.returncode == 2
+assert json.loads(result.stdout) == {"refused":"NODE_OBSERVATION_BUSY"}
+print("persistent observation: three snapshot 429, rc=2 NODE_OBSERVATION_BUSY")
+time.sleep(0.5)
+(tmp_path/"held").unlink()
+(tmp_path/"release-on-busy").touch()
+(tmp_path/"arm").touch()
+for _ in range(150):
+    if (tmp_path/"held").exists():
+        break
+    time.sleep(0.1)
+assert (tmp_path/"held").exists()
+result = run_cli([*ne_base, *res_args, "--check"], env_extra=op_env, allowed_codes=(0,2))
+assert result.returncode == 0 and json.loads(result.stdout)["confirm"]
+delta = stderr_log.read_bytes().count(b"snapshot-busy-429") - count
+assert 1 <= delta <= 2
+print("temporary observation: busy count", delta, "then rc=0")
 if len(sys.argv) == 1:
     try:
         import first_job_events as events
