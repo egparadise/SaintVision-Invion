@@ -43,31 +43,6 @@ execute("ALTER ROLE inv_app IN DATABASE saintvision SET lock_timeout='2s'")
 execute("ALTER DATABASE saintvision CONNECTION LIMIT 47")
 execute("GRANT CONNECT ON DATABASE saintvision TO inv_app")
 execute("REVOKE CONNECT ON DATABASE saintvision FROM PUBLIC")
-import re
-def capture(db):
-    raw=subprocess.check_output(["docker","exec","saintvision-postgres","pg_dump","-U","postgres","-d",db,"--quote-all-identifiers"])
-    raw=re.sub(rb"(?m)^\\(?:un)?restrict .*?$",b"",raw)
-    with psycopg.connect(dbname=db) as c:
-        data={}
-        for schema,name,kind in c.execute("""select nspname,relname,relkind from pg_class join pg_namespace on relnamespace=pg_namespace.oid
-              where nspname !~ '^pg_' and nspname <> 'information_schema' and relkind in ('r','p','m','S')""").fetchall():
-            if kind=="S": rows=c.execute(sql.SQL("SELECT last_value,is_called FROM {}").format(sql.Identifier(schema,name))).fetchall()
-            else: rows=c.execute(sql.SQL("SELECT to_jsonb(t)::text FROM ONLY {} AS t ORDER BY 1 COLLATE \"C\"".replace('1 COLLATE','to_jsonb(t)::text COLLATE')).format(sql.Identifier(schema,name))).fetchall()
-            data[schema,name]=(len(rows),digest(json.dumps(rows).encode()))
-        counts=c.execute("""select (select count(*) from pg_index),(select count(*) from pg_constraint),(select count(*) from pg_proc)""").fetchone()
-    print("inventory",db,len(data),counts,digest(raw),len(raw))
-    return data,raw
-
-def compare(db,orig):
-    changed,raw=capture(db)
-    print("row differences",[(k,orig[0].get(k),changed.get(k)) for k in sorted(set(orig[0])|set(changed)) if orig[0].get(k)!=changed.get(k)][:10])
-    print("SQL identical",orig[1]==raw)
-    if orig[1]!=raw:
-        from collections import Counter
-        print("differing categories",Counter(x.split(b' ')[0][:12] for x in set(orig[1].splitlines())^set(raw.splitlines())).most_common(15))
-    print("DB settings separate",execute("select datconnlimit,datacl::text from pg_database where datname=current_database()",db))
-
-orig=capture("saintvision")
 before=identity()
 source=root/"original"
 info=json.loads(subprocess.check_output([sys.executable,"tools/pc3_restore.py","backup","--directory",source,
@@ -103,23 +78,132 @@ def short_archive(folder):
     subprocess.run(["pg_restore","--list",dump],check=True,stdout=subprocess.DEVNULL)
     return digest(meta.read_bytes())
 
-short=root/"short"
-shutil.copytree(source,short)
-pin=short_archive(short)
-data=(short/"snapshot.dump").read_bytes()
-print("sizes",len(archive),len(data),digest(archive),digest(data),len(data)/len(archive))
-assert data==archive[:len(archive)*9//10] and len(data)<len(archive)
-for pct in (100,90,80,70,60,50):
-    buf=archive[:len(archive)*pct//100]
-    print("pct",pct,"size",len(buf),"nul",buf[-100:].count(b'\0'),"sha",digest(buf))
-    for flag in ("--list","--data-only"):
-        a=subprocess.run(["pg_restore",flag,"-f","-"],input=buf,capture_output=True)
-        print(flag,a.returncode,len(a.stdout),digest(re.sub(rb"(?m)^\\(?:un)?restrict .*?$",b"",a.stdout)),a.stderr[-150:])
-    if pct not in (100,90): continue
-    db="db"+str(pct)
-    execute(f"create database {db} template template0","postgres")
-    subprocess.run(["docker","exec","-i","saintvision-postgres","sh","-c",f"cat >/tmp/verify{pct}.dump && sha256sum /tmp/verify{pct}.dump"],input=buf,check=True)
-    ret=subprocess.run(["docker","exec","saintvision-postgres","sh","-c",f"pg_restore -U postgres -d {db} --exit-on-error < /tmp/verify{pct}.dump"])
-    print("pg_restore",ret.returncode)
-    compare(db,orig)
-proof_tool(short,pin,2)
+def test_case(case):
+    folder=root/case
+    shutil.copytree(source,folder)
+    dump=folder/"snapshot.dump"
+    meta=folder/"manifest.json"
+    pin=info["manifestSha256"]
+    obj=json.loads(manifest)
+    same=archive[:-1]+bytes([archive[-1]^1])
+    if case in ("same_size","both","paste_after_failure","and","or","if"):
+        dump.write_bytes(same)
+    if case=="truncated":
+        dump.write_bytes(archive[:len(archive)//2])
+    if case=="manifest":
+        meta.write_bytes(manifest+b" ")
+    if case=="missing_manifest": meta.unlink()
+    if case=="missing_dump": dump.unlink()
+    if case=="bad_list": dump.write_bytes(b"not a PG archive")
+    if case=="repinned_short":
+        pin=short_archive(folder)
+    if case=="sequence": obj["inventory"]["sequences"][0][2]+=1
+    if case=="empty": obj["inventory"]={"tables":[],"sequences":[]}
+    if case=="count": obj["inventory"]["tables"][0][2]+=1
+    if case=="space": obj["databaseBytes"]=2**50
+    if case=="system": obj["operational"]["systemIdentifier"]="1"
+    if case in ("both","bad_list","sequence","empty","count","space","system"):
+        obj.update(archiveSha256=digest(dump.read_bytes()),archiveBytes=dump.stat().st_size)
+        meta.write_text(json.dumps(obj,sort_keys=True))
+        if case!="both": pin=digest(meta.read_bytes())
+    if case=="bad_list":
+        assert subprocess.run(["pg_restore","--list",dump],capture_output=True).returncode!=0
+    env=dict(os.environ)
+    if case=="no_jq":
+        tools=root/"no-jq"
+        tools.mkdir()
+        for d in os.get_exec_path():
+            if not Path(d).is_dir(): continue
+            for exe in Path(d).iterdir():
+                dest=tools/exe.name
+                if exe.name!="jq" and exe.is_file() and os.access(exe,os.X_OK) and not dest.is_symlink():
+                    dest.symlink_to(exe.resolve())
+        env["PATH"]=str(tools)
+        assert shutil.which("jq",path=env["PATH"]) is None
+    env.update(BACKUP_DIR=str(folder),EXPECTED_MANIFEST_SHA256=pin,EXPECTED_RECOVERY_EPOCH=epoch,
+               PG_CONTAINER="saintvision-postgres",TARGET_DB="otherdb" if case=="wrong_target" else "saintvision",
+               PRESERVE_SUFFIX="proof")
+    read=lambda n: Path("tests/r12_"+n+".sh").read_text()
+    block=read("swap")
+    if case=="paste_after_failure": block=read("check")+"\n"+block
+    if case=="and": block=block.rstrip()+" && echo ok"
+    if case=="or": block=block.rstrip()+" || true"
+    if case=="if": block="if "+block.rstrip()+"; then echo ok; fi"
+    if case in ("SIGINT","SIGTERM","restore_failure","busy"):
+        import time,signal
+        proc=subprocess.Popen(["/bin/bash","-c",block],env=env,text=True,start_new_session=True,
+                              stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        found=False
+        with psycopg.connect(dbname="postgres",autocommit=True) as watcher:
+            while proc.poll() is None:
+                active=watcher.execute("select pid from pg_stat_activity where application_name='pg_restore' and datname like 'saintvision_restore_stage_%'").fetchone()
+                if active:
+                    found=True
+                    if case=="restore_failure":
+                        assert watcher.execute("select pg_terminate_backend(%s)",active).fetchone()[0]
+                    elif case=="busy":
+                        # Real late connection. Pause this disposable backend until RENAME fails.
+                        conn=psycopg.connect(dbname="saintvision")
+                        pid=str(conn.info.backend_pid)
+                        subprocess.run(["docker","exec","saintvision-postgres","kill","-STOP",pid],check=True)
+                    else:
+                        os.killpg(proc.pid,getattr(signal,case))
+                    break
+                time.sleep(.01)
+        try:
+            out,err=proc.communicate(timeout=60)
+        finally:
+            if found and case=="busy":
+                subprocess.run(["docker","exec","saintvision-postgres","kill","-CONT",pid],check=True)
+                conn.close()
+        assert found,case+" did not reach pg_restore"
+        result=subprocess.CompletedProcess([],proc.returncode,out,err)
+    else:
+        result=subprocess.run(["/bin/bash"],input=block,text=True,capture_output=True,env=env,timeout=100)
+    print(case,"exit",result.returncode,result.stderr[-350:],result.stdout[-160:])
+    if case!="normal":
+        assert identity()==current
+        assert other==execute("select oid from pg_database where datname='otherdb'","postgres")
+        assert other_marker==execute("select * from public.original_marker order by 1","otherdb")
+        assert not execute("select datname from pg_database where datname like '%restore_stage_%'","postgres")
+        if case not in ("or","if"): assert result.returncode!=0
+        if case in ("and","or","if"): assert "computed checksum" in result.stderr and "ROLLBACK_RESTORE_OK" not in result.stdout
+        if case=="space": assert "free space insufficient" in result.stderr and "CREATE DATABASE" not in result.stdout
+        if case in ("sequence","count","repinned_short"): assert "inventory mismatch" in result.stderr
+        if case=="busy": assert "being accessed" in result.stderr
+        if case=="paste_after_failure": assert result.stderr.count("computed checksum") == 2
+        if case=="wrong_target": assert result.returncode==1 and "CREATE DATABASE" not in result.stdout
+        if case=="restore_failure": assert "pg_restore: error" in result.stderr
+        print("PRESERVED",case)
+        return
+    assert result.returncode==0 and "ROLLBACK_RESTORE_OK" in result.stdout
+    assert execute("select oid,datconnlimit from pg_database where datname='saintvision_preserved_proof'","postgres")==[(current[0][0][0],0)]
+    assert execute("select * from public.original_marker order by 1","saintvision_preserved_proof")==current[1]["marker"]
+    # DBA manual step, only known fixture values from the pre-window record.
+    execute("GRANT CONNECT ON DATABASE saintvision TO inv_app")
+    execute("REVOKE CONNECT ON DATABASE saintvision FROM PUBLIC")
+    execute("ALTER DATABASE saintvision SET statement_timeout='5min'")
+    execute("ALTER ROLE inv_app IN DATABASE saintvision SET lock_timeout='2s'")
+    execute("ALTER DATABASE saintvision CONNECTION LIMIT 47")
+    verified=subprocess.check_output(["/bin/bash"],input=read("verify"),env=env,text=True)
+    assert "saintvision|1|0074_device_withdrawal|1|"+epoch in verified
+    assert metadata()==before[1], [k for k,v in before[1].items() if metadata()[k]!=v]
+    with psycopg.connect("") as conn:
+        for schema,name,count in obj["inventory"]["tables"]:
+            assert conn.execute(sql.SQL("SELECT count(*) FROM ONLY {}").format(sql.Identifier(schema,name))).fetchone()==(count,)
+    print("RESTORED metadata, ACL, settings, limit, marker, all table counts",len(obj["inventory"]["tables"]))
+
+
+    env.update(PRESERVE_DB="saintvision_preserved_proof",ORIG_CONNLIMIT="47")
+    back=subprocess.check_output(["/bin/bash"],input=read("back"),env=env,text=True)
+    assert "ROLLBACK_SWAPBACK_OK" in back and identity()==current
+    print("SWAPBACK verified original OID, rows, metadata and connection limit")
+errors=[]
+for case in ("same_size","truncated","manifest","both","bad_list","missing_manifest","missing_dump","no_jq","paste_after_failure","wrong_target","system","space","and","or","if","restore_failure","SIGINT","SIGTERM","busy","sequence","empty","count","normal","repinned_short"):
+    try:
+        test_case(case)
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        errors.append(case)
+assert not errors,errors
