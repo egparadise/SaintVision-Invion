@@ -496,7 +496,7 @@ def record_drill(a, made, measured, fencing, facts):
 def collect(a):
     head = os.environ["SOURCE_HEAD_SHA"]
     command = [sys.executable, "tools/collect_s12_acceptance_evidence.py", "--tenant", str(a.e.tenant),
-               "--pitr-archive", str(WORK / "archive"), "--pitr-backups", str(WORK / "backups"), "--out-dir", str(OUT),
+               "--pitr-archive", str(WORK / "archive"), "--pitr-backups", str(WORK / "base" / "source"), "--out-dir", str(OUT),
                "--executor", "github-actions", "--reachable-ref", os.environ["INV_S12_REACHABLE_REF"],
                "--note", f"derived by CI at {head} on one disposable host; the tools and the procedure work. "
                          "It promotes no score, claims no acceptance and says nothing about PC3"]
