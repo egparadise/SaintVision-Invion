@@ -77,10 +77,28 @@ def quarantine(target, epoch, *, revoked=True):
 
 
 def run(request, cycle, commits):
+    from five_fleet_stop import publication
+
+    class InterruptedAfterStop(Exception):
+        """The child proved the requested SIGKILL and its fsynced marker."""
+
+    def stop_during_finalize(*extra):
+        assert "--stop-exchange" in extra
+        stopped.worker_call("finalize", "--commit-receipt", commits / (stopped.identity + ".json"),
+                            *extra, case="stopped")
+        # No restart proof is possible for the intentionally stopped peer.
+        # Do not let publication mark it verified.
+        raise InterruptedAfterStop
+
     record("five-commit-complete")
     stopped = Scenario(request,"node2",cycle.bundle,cycle.output)
     with issuance_hosts(request,cycle,commits) as hosts:
-        stopped.worker_call("finalize","--commit-receipt",commits/(stopped.identity+".json"),case="stopped")
+        try:
+            publication(cycle, request, stopped.identity, "finalize", stop_during_finalize, lambda value: value)
+        except InterruptedAfterStop:
+            pass
+        else:
+            raise AssertionError("finalization completed without the required interruption")
         assert not inspect(stopped.name)["State"]["Running"]
         stopped.verify_preserved()
         record("SIGKILL-after-target-stop")
@@ -95,7 +113,10 @@ def run(request, cycle, commits):
         for slot in ("node1","node3","node4","node5"):
             survivor = Scenario(request,slot,cycle.bundle,cycle.output)
             flags = issue_for_node(hosts,cycle,slot,isolated_receipt=receipt) if slot=="node5" else []
-            survivor.worker_call("finalize","--commit-receipt",commits/(survivor.identity+".json"),*flags)
+            def finalize(*extra):
+                return survivor.worker_call("finalize", "--commit-receipt",
+                                            commits / (survivor.identity + ".json"), *flags, *extra)
+            publication(cycle, request, survivor.identity, "finalize", finalize, lambda value: value)
             proof = survivor.worker_call("attest-finalized")
             assert proof["nodeId"]==survivor.identity and survivor.floor()["nodeId"]==survivor.identity
             survivor.verify_preserved()
