@@ -2,6 +2,8 @@
 set -euo pipefail
 [[ "$GITHUB_ACTIONS" == true && "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" == Linux ]]
 umask 077
+source tests/failed_upgrade_commands.sh
+export PG_CONTAINER=saintvision-postgres STORE_CONTAINER=saintvision-minio TARGET_DB=saintvision
 report=dist/failed-upgrade.json
 jq -n --arg sha "$PRODUCT" '{product:$sha,seconds:{}}' > "$report"
 step() {
@@ -33,6 +35,7 @@ isolated() {
 }
 step initial-role-check python tools/check_migration_roles.py
 step initial-revision version 0074_device_withdrawal
+metadata > "$PRIVATE/original-meta"
 snapshot original
 pin=$EXPECTED_MANIFEST_SHA256
 export INV_WORKSPACE_BACKUP_DIR=$PRIVATE
@@ -43,51 +46,39 @@ step revision-recheck version 0074_device_withdrawal
 step upgrade python -m alembic upgrade head
 version 0089_project_authority
 id=$(docker inspect -f '{{.Id}}' saintvision-postgres)
-sed -n '/^bash -euo pipefail <<.CANDIDATE.$/,/^CANDIDATE$/p' deploy/release/README.md > "$PRIVATE/start"
+sed -n '/^bash -euo pipefail -c .*CANDIDATE.$/,/^)" <\/dev\/null$/p' deploy/release/README.md > "$PRIVATE/start"
 test -s "$PRIVATE/start"
-step candidate-up bash "$PRIVATE/start"
+step candidate-up bash "$PRIVATE/start" | tee "$PRIVATE/up.log"
+grep -Fxq CANDIDATE_UP_CONFIRMED "$PRIVATE/up.log"
 test "$id" != "$(docker inspect -f '{{.Id}}' saintvision-postgres)"
 ready() { curl -fsS --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/readyz; }
 step candidate-ready ready
 echo 'Simulated failure before reopening writes. No upload or alarm timers installed.'
-step stop bash -euo pipefail -c '
-  set -a; . "$PRIVATE/previous.env"; set +a
-  docker compose --project-name "$INV_RELEASE_COMPOSE_PROJECT" -f docker-compose.prod.yml stop control-plane worker observer
-  if systemctl list-unit-files sv-alarm-check.timer >/dev/null 2>&1; then
-    sudo systemctl disable --now sv-alarm-check.timer
-    sudo systemctl stop sv-alarm-check.service
-  fi
-  for unit in sv-alarm-check.timer sv-alarm-check.service sv-upload-maintain.timer sv-upload-writer.timer; do
-    if systemctl is-active --quiet "$unit"; then exit 2; fi
-  done
-'
+step stop stop_candidate
+for service in control-plane worker observer; do
+  test "$(docker inspect -f '{{.State.Running}}' "saintvision-$service")" = false
+done
 export EXPECTED_RECOVERY_EPOCH="$INV_RECOVERY_EPOCH"
-cd "$RUNNER_TEMP"
-echo '63d0d25f4e2865b85d1984c5e87baa139ed56a5b397c88d23d934e46bbc284ec  rollback-01b1-restore.sh' | sha256sum -c -
-cd "$GITHUB_WORKSPACE"
-step restore bash "$RUNNER_TEMP/rollback-01b1-restore.sh"
+step inspect-original check_input
+step restore restore_original
 check() {
+  metadata > "$PRIVATE/returned-meta"
+  cmp "$PRIVATE/original-meta" "$PRIVATE/returned-meta"
   version 0074_device_withdrawal
   test "$(pg 'SELECT epoch FROM inv.control_epoch WHERE singleton')" = "$INV_RECOVERY_EPOCH"
 }
 step verify-restored check
 cp "$INV_RELEASE_BACKUP_RECEIPT" "$PRIVATE/stale.json"
-legacy() {
-  bash -euo pipefail -c '
-    set -a; . "$PRIVATE/previous.env"; set +a
-    export INV_RELEASE_EXECUTE=1 INV_RELEASE_SOURCE_SHA="${1:?}" INV_RELEASE_APPROVED_SHA="${1:?}"
-    export INV_RELEASE_BACKUP_RECEIPT="${2:?}" INV_RELEASE_ROLLBACK_MANIFEST="${3:?}"
-    INV_RELEASE_LEGACY_FOUR=1 bash deploy/release/pc3-services.sh preflight 2>"$PRIVATE/preview"
-    cat "$PRIVATE/preview"
-    grep -Fxq "Data recreation required. Review backup and outage before INV_RECREATE_DATA=$4." "$PRIVATE/preview"
-    INV_RELEASE_LEGACY_FOUR=1 INV_RECREATE_DATA="postgres minio" bash deploy/release/pc3-services.sh rollback
-    unset INV_RELEASE_LEGACY_FOUR INV_RELEASE_ROLLBACK_MANIFEST
-    bash deploy/release/pc3-services.sh ps
-  ' _ "$PRODUCT" "$1" "$PRIVATE/previous.json" "'postgres minio'"
-}
-if legacy "$PRIVATE/stale.json" > "$PRIVATE/refusal" 2>&1; then exit 1; fi
-cat "$PRIVATE/refusal"
-grep -Ei 'fresh|predate|new backup|restart|older|backup.*required' "$PRIVATE/refusal"
+step compare-receipt compare_receipt "$PRIVATE/stale.json"
+python - "$PRIVATE/stale.json" <<'PY'
+from datetime import datetime
+import json,sys,subprocess,os
+completed=datetime.fromisoformat(json.load(open(sys.argv[1]))["backupCompletedAt"])
+started=datetime.fromisoformat(subprocess.check_output(["docker","inspect","--format","{{.State.StartedAt}}",os.environ["PG_CONTAINER"]],text=True).strip())
+assert started > completed
+PY
+mkdir "$PRIVATE/first-copy"
+cp "$PRIVATE/"{current.tar,current.dump,objects.tar,working.tar,restore.tar,stale.json} "$PRIVATE/first-copy/"
 snapshot replacement
 step new-store-trees-receipt bash tests/pc3_frozen_copy.sh
 echo "$pin  $PRIVATE/original/manifest.json" | sha256sum -c -

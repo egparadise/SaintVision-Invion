@@ -54,6 +54,7 @@ def previous(private, bundle, jwt, dsn, old):
         name = "saintvision-"+s if s in ("postgres", "minio") else "prior:74"
         image = subprocess.check_output(["docker", "inspect", "-f", "{{.Image}}" if name != "prior:74" else "{{.Id}}", name], text=True).strip()
         services[s] = {"imageId": image, "container": "saintvision-"+s}
+    services["minio"].update(external=True, repoDigest=env["INV_MINIO_IMAGE"])
     (private/"previous.json").write_text(json.dumps(dict(schemaVersion="role-release-inspection:1",
         composeProject=os.environ["INV_RELEASE_COMPOSE_PROJECT"], services=services,
         controlEpoch=env["INV_RECOVERY_EPOCH"], alembicVersion="0074_device_withdrawal", configFiles={},
@@ -65,9 +66,10 @@ def previous(private, bundle, jwt, dsn, old):
     run(*compose, "up", "-d", "--no-deps", "--no-build", "--wait", "--wait-timeout", "90",
         "control-plane","worker", cwd=private/"previous", env=env)
     inspected = subprocess.run([sys.executable, "tools/role_release_manifest.py", "inspect", "--manifest", private/"previous.json"],
-        cwd=private/"previous", env=dict(env, INV_RELEASE_INSPECTION_DSN=dsn), capture_output=True, text=True)
+        cwd=Path.cwd(), env=dict(env, INV_RELEASE_INSPECTION_DSN=dsn), capture_output=True, text=True)
     observation = json.loads(inspected.stdout)
-    print(observation, flush=True)
+    assert inspected.returncode == 0 and observation["status"] == "VERIFIED", observation
+    print("Previous four services VERIFIED", flush=True)
     assert observation["database"]["matches"]
     for name, observed in observation["services"].items():
         assert observed["running"] and observed["imageId"] == services[name]["imageId"]

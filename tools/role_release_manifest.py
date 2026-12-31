@@ -50,7 +50,14 @@ def _manifest(path: Path) -> dict[str, Any]:
     _require(isinstance(value.get("services"), dict) and value["services"], "services are required")
     _require(isinstance(value.get("configFiles"), dict), "configFiles must be an object")
     for name, service in value["services"].items():
-        _require(isinstance(service, dict) and set(service) == {"container", "imageId"},
+        _require(isinstance(service, dict), f"service {name} must be an object")
+        fields = {"container", "imageId"}
+        if service.get("external") is True:
+            fields.update({"external", "repoDigest"})
+            _require(isinstance(service.get("repoDigest"), str) and re.fullmatch(
+                r"[a-z0-9][a-z0-9._:/-]*/[a-z0-9][a-z0-9._-]*@sha256:[0-9a-f]{64}",
+                service["repoDigest"]), f"service {name} external repoDigest required")
+        _require(set(service) == fields,
                  f"service {name} fields differ")
         _require(isinstance(service["container"], str) and service["container"].strip(),
                  f"service {name} container is required")
@@ -81,6 +88,15 @@ def _container(container: str) -> dict[str, Any]:
     }
 
 
+def _external_matches(image_id: str, pin: str) -> bool:
+    # Resolve the approved repository digest locally without pulling or using tags.
+    result = subprocess.run(
+        ["docker", "image", "inspect", "--format", "{{.Id}}", pin],
+        capture_output=True, text=True, timeout=15, check=False,
+    )
+    return result.returncode == 0 and result.stdout.strip() == image_id
+
+
 def _database() -> dict[str, Any]:
     dsn = os.environ.get("INV_RELEASE_INSPECTION_DSN")
     if not dsn:
@@ -105,14 +121,17 @@ def inspect(manifest: dict[str, Any]) -> dict[str, Any]:
     all_match = True
     for name, expected in manifest["services"].items():
         actual = _container(expected["container"])
+        external = expected.get("external") is True
         matches = (
             actual["observed"] and actual["running"]
             and actual["imageId"] == expected["imageId"]
             and actual["composeProject"] == manifest["composeProject"]
-            and (actual["revision"] is None or actual["revision"] == manifest["sourceSha"])
+            and (_external_matches(actual["imageId"], expected["repoDigest"]) if external
+                 else actual["revision"] is None or actual["revision"] == manifest["sourceSha"])
         )
         actual["matches"] = matches
         actual["sourceShaBinding"] = (
+            "EXTERNAL_REPO_DIGEST" if external else
             "REVISION_LABEL" if actual.get("revision") else "IMAGE_ID_VIA_SIGNED_MANIFEST"
         )
         services[name] = actual

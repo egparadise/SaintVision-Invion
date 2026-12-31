@@ -80,7 +80,7 @@ bash deploy/release/pc3-services.sh up
 후보 체크아웃에서 실행한다. 이전 네 서비스용 manifest와 상시 재생성 동의를 해제한다. 첫 갱신은 사전 점검 출력이 정확히 `INV_RECREATE_DATA='postgres'`이고 백업 및 중단 승인을 확인한 경우에만 아래처럼 **up 한 번에만** 지정한다. 출력이 다르면 중단한다. 재생성이 필요 없는 일반 기동은 `Data recreation not required.`를 확인하고 동의 변수 없이 기동한다.
 
 ```bash
-bash -euo pipefail <<'CANDIDATE'
+bash -euo pipefail -c "$(cat <<'CANDIDATE'
 unset INV_RELEASE_ROLLBACK_MANIFEST INV_RELEASE_LEGACY_FOUR INV_RECREATE_DATA
 bash deploy/release/pc3-services.sh config
 preview=$(bash deploy/release/pc3-services.sh preflight 2>&1) || { echo "$preview" >&2; exit 2; }
@@ -92,8 +92,15 @@ case "$(grep '^Data recreation ' <<< "$preview")" in
   "Data recreation not required.") bash deploy/release/pc3-services.sh up ;;
   *) exit 2 ;;
 esac
+for service in postgres minio control-plane worker observer; do
+  test "$(docker inspect --format '{{.State.Running}}' "saintvision-$service")" = true
+done
+echo CANDIDATE_UP_CONFIRMED
 CANDIDATE
+)" </dev/null
 ```
+
+마지막 줄에 `CANDIDATE_UP_CONFIRMED`가 없으면 실패로 처리한다. 이후 준비 상태와 명세를 별도로 대조한다.
 
 이미지 rebuild와 pull은 `--no-build --pull=never`로 차단한다. migration, DB 생성, volume 생성·삭제는 실행하지 않는다. migration은 별도 백업 확인과 명시적 `INV_MIGRATION_DSN`이 있는 운영자 명령으로만 실행한다.
 
@@ -157,6 +164,8 @@ TCP 80은 `Caddyfile.crl`의 `/crl/sv-https-root-g2.crl`, `/crl/sv-https-issuing
 - DB 새 쓰기 이후에는 image 복귀와 DB 복원을 분리한다. DB 복원은 별도 승인과 복구 절차 없이는 실행하지 않는다.
 
 ## 실행 중 release 식별
+
+이전 판과 후보의 명세에서 외부 이미지에만 `"external": true`와 `"repoDigest": "저장소@sha256:64자리"`를 함께 넣는다. MinIO는 승인된 `INV_MINIO_IMAGE`를 사용한다. 실행 컨테이너의 이미지 ID, 명세의 `imageId`, 로컬에서 해당 digest로 조회한 ID가 모두 일치해야 한다. 외부 이미지에만 공급자 revision과 제품 SHA 대조를 생략한다.
 
 `tools/role_release_manifest.py inspect --manifest <manifest>`는 container ID·Compose project·image ID·config file SHA-256과 DB의 `public.alembic_version`, `inv.control_epoch`를 읽기 전용으로 대조한다. DB 접속은 `INV_RELEASE_INSPECTION_DSN`으로 받고 읽기 전용 트랜잭션을 사용한다. container environment, DSN, 토큰, 비밀 파일 내용은 출력하지 않는다.
 
