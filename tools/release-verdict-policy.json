@@ -5,7 +5,8 @@
   "^saintvision-guidelines$",
   "^saintvision-web-dist$",
   "^saintvision-portal-release$",
-  "^reviewed-node-linux-amd64$"
+  "^reviewed-node-linux-amd64$",
+  "^reviewed-workload-linux-amd64$"
  ],
  "runs": [
   {
@@ -528,6 +529,46 @@
     {
      "file": "live-renewal-load\\.xml",
      "minimumPassed": 4
+    }
+   ]
+  },
+  {
+   "title": "제품용 작업 이미지",
+   "workflow": "reviewed-workload-image.yml",
+   "start": [
+    {
+     "event": "push"
+    }
+   ],
+   "jobs": [
+    {
+     "name": "reviewed-workload-image"
+    },
+    {
+     "name": "real-node (ordinary)",
+     "minimumPassed": 8
+    },
+    {
+     "name": "real-node (terminal)",
+     "minimumPassed": 9
+    },
+    {
+     "name": "real-node (savepoint)",
+     "minimumPassed": 1
+    }
+   ],
+   "junit": [
+    {
+     "file": "workload-ordinary\\.xml",
+     "minimumPassed": 8
+    },
+    {
+     "file": "workload-terminal\\.xml",
+     "minimumPassed": 9
+    },
+    {
+     "file": "workload-savepoint\\.xml",
+     "minimumPassed": 1
     }
    ]
   },

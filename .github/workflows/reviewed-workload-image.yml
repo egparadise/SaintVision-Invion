@@ -97,6 +97,7 @@ jobs:
           retention-days: 14
 
   real-node:
+    name: real-node (${{ matrix.part }})
     needs: reviewed-workload-image
     strategy:
       fail-fast: false
@@ -109,7 +110,7 @@ jobs:
               tests/integration/test_business_start_node.py
               tests/integration/test_developer_workloads.py
           - part: terminal
-            count: 1
+            count: 9
             tests: tests/integration/test_workspace_terminal.py
           - part: savepoint
             count: 1
