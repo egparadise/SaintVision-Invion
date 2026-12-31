@@ -174,6 +174,7 @@ def _exchange(argv, payload, *, timeout=120):
 
 
 def pinned_command(site, node, command):
+    require(command in ("overlap-fixed", "overlap-confirm", "contribution-fixed"), "unsupported receiver")
     require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]*",site["host"])
             and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*",site["user"])
             and type(site["port"]) is int and 1 <= site["port"] <= 65535, "invalid pinned target")

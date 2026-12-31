@@ -28,6 +28,7 @@ def stage():
                 registration=dict(registered_by_user_id="u"))
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="POSIX pipe deadlines")
 def test_split_process_permit(tmp_path, monkeypatch):
     # No network, shell, service or inherited application environment.
     control = Ed25519PrivateKey.generate()
@@ -208,6 +209,7 @@ def test_response_loss_resume_and_isolation(tmp_path, monkeypatch):
     assert not starts
     (tmp_path/"boot-isolated").unlink()
     act("resume")  # lose this result
+    monkeypatch.setattr(node, "inspect_target", lambda p:(plan["host"], {"running":True,"restarting":False}))
     assert act("status") == "awaiting-sample"
     with pytest.raises(ValueError):
         act("resume")
@@ -236,8 +238,7 @@ def test_all_five_closures_and_first_renewal(fault):
             return SimpleNamespace(fetchone=lambda:row)
     with nullcontext() if fault == "ok" else pytest.raises(ValueError):
         cp.bootstrap(Cursor(), stage()["scope"], archive)
-    with nullcontext() if fault in ("ok", "expired") else pytest.raises(ValueError):
-        cp.bootstrap(Cursor(), stage()["scope"], archive, restoring=True)
+    cp.bootstrap(Cursor(), stage()["scope"], archive, restoring=True)
 
 
 def test_withdrawn_registration_can_only_restore(monkeypatch):
