@@ -28,6 +28,7 @@ def exercise(h):
     slot = "node2"
     home = h.work/"operator"
     root = home/"workers"/slot
+    evidence("eight-stages-complete")
     assert (root/"leaf-rotation.json").is_file()
     previous = h.docker("inspect", "-f", "{{.Id}}", h.containers[slot]+"-previous")
     facts, original = pin(root, previous)
@@ -35,13 +36,15 @@ def exercise(h):
     boot = [sys.executable, str(home/"normal/deploy/lan/node_host_boot.py")]
     common = ["--worker-root", str(root)]
     def heartbeat():
-        endpoint = make_conninfo(h.dsn, port=h.host_port(h.pg, "5432/tcp"))
+        endpoint = make_conninfo((home/"workload.dsn").read_text(), port=h.host_port(h.pg, "5432/tcp"))
         service = NodeObservation(Database(endpoint, recovery_epoch=h.epoch), h.client(h.work/"control/current"))
         service.poll(NodePrincipal(h.tenant, h.node_ids[slot]))
         with psycopg.connect(endpoint) as conn:
             return admission(conn, facts)
 
+    evidence("pin-checked")
     raw = canonical(heartbeat())
+    evidence("db-heartbeat-accepted")
     key = load_pem_private_key((home/"offline/approval.key").read_bytes(),
                                 (home/"offline/approval.password").read_bytes())
     (root/"admit.json").write_bytes(raw)

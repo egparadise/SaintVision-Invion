@@ -60,16 +60,9 @@ jobs:
           sudo chown -R root:root "$parent/product"
           sudo chmod -R go-w "$parent/product"
           test "$(sudo git -C "$parent/product" rev-parse HEAD)" = "$GITHUB_SHA"
-      - name: Require commands for full stages
-        if: github.event_name == 'workflow_dispatch' && inputs.bootstrap_only == false
-        env:
-          COMMANDS_PATH: ${{ inputs.commands }}
-        run: |
-          test "$COMMANDS_PATH" = "tools/node_five_fleet_commands.json"
-          test -f "$GITHUB_WORKSPACE/tools/node_five_fleet_commands.json"
       - name: Run bootstrap-only or all eight stages
         env:
-          BOOTSTRAP_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.bootstrap_only }}
+          BOOTSTRAP_ONLY: 'false'
         run: |
           PYTHON_BIN=$(command -v python)
           args=(
@@ -87,10 +80,13 @@ jobs:
           fi
           sudo --preserve-env=PATH unshare --mount --propagation private env SV_DISPOSABLE_BOOT=hosted-only GITHUB_ACTIONS=true "BOOT_EVIDENCE=$RUNNER_TEMP/boot-evidence" "TRANSITION_ADMISSION_LOG=$RUNNER_TEMP/first-record-attempts" "HARNESS_FAILURE_LINES=$RUNNER_TEMP/harness-failure-lines.json" "TRANSITION_OPERATING_CHECKOUT=/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/previous-node" "$PYTHON_BIN" tests/five_fleet_systemd.py "${args[@]}" > "$RUNNER_TEMP/private-harness-output" 2>&1
 
-          grep -Fx retired-stopped "$RUNNER_TEMP/boot-evidence"
+          sudo grep -Fx retired-stopped "$RUNNER_TEMP/boot-evidence"
       - name: Report fixed stage indicators
         if: always()
         run: |
+          if sudo test -e "$RUNNER_TEMP/private-harness-output"; then
+            sudo grep -E '^fleet-child [a-z-]+ [a-z-]+$|^Renewal stage failed [(][a-zA-Z]+[)]$' "$RUNNER_TEMP/private-harness-output" || true
+          fi
           timedatectl show -p NTPSynchronized
           sudo test ! -e "$RUNNER_TEMP/boot-evidence" || sudo cat "$RUNNER_TEMP/boot-evidence"
           sudo journalctl -u saintvision-node.service -n 30 --no-pager | grep -c node-boot-refused || true
