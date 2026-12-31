@@ -153,6 +153,21 @@ it('names no cause for a failed Run beyond what was recorded', () => {
   expect(describeRunFailureNotice({ evidence: { result: 'failed' }, stopReceipt: { processStarted: true, exitCode: 3 } }).summary).toContain('종료 코드 3');
 });
 
+it('uses the recorded interruption before inferring a cause from denial or exit code', () => {
+  const lost = describeRunFailureNotice({
+    evidence: { action: 'during-execution.renewal-authority-lost', result: 'denied' },
+    stopReceipt: { processStarted: true, exitCode: 137 },
+  });
+  expect(lost.summary).toContain('계속 실행할 권한');
+  expect(lost.detailPrefix).not.toContain('실행 전 거절');
+  const unknown = describeRunFailureNotice({
+    evidence: { action: 'during-execution.stop-cause-unknown', result: 'failed' },
+    stopReceipt: { processStarted: true, exitCode: 0, reason: 'recovered' },
+  });
+  expect(unknown.summary).toContain('종료 원인을 확인할 수 없습니다');
+  expect(unknown.summary).not.toContain('출력 검증');
+});
+
 it('says what the Gateway time measures', async () => {
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'));
   await show(<Header currentTheme="light" onToggleTheme={() => {}} activeTab="dashboard" onSelectTab={() => {}} />);

@@ -173,6 +173,13 @@ export interface RunFailureNoticeCopy {
   fallbackDetail: string;
 }
 
+const duringExecutionReasons = new Map([
+  ['during-execution.renewal-authority-lost', '작업을 계속 실행할 권한을 잃어 서버가 갱신을 중단했습니다.'],
+  ['during-execution.start-unconfirmed', '장비가 실행 시작을 접수했는지 확인할 수 없어 서버가 작업을 종료했습니다.'],
+  ['during-execution.renewal-expired', '실행 갱신 기한이 지났습니다. 갱신되지 않은 원인은 확인되지 않았습니다.'],
+  ['during-execution.stop-cause-unknown', '작업의 종료 원인을 확인할 수 없습니다.'],
+]);
+
 export function describeRunFailureNotice(res: {
   evidence?: { result?: string | null; action?: string | null } | null;
   state?: string | null;
@@ -197,6 +204,15 @@ export function describeRunFailureNotice(res: {
       summary,
       detailPrefix: '운영자 격리 중단에 대한 결정 기록이며',
       fallbackDetail: summary,
+    };
+  }
+  const during = duringExecutionReasons.get(action);
+  if (during) {
+    return {
+      headline: '작업 중단 · 출력 미봉인 (RUN_FAILED)',
+      summary: during,
+      detailPrefix: '실행 중단 기록이며',
+      fallbackDetail: during,
     };
   }
   const evidenceResult = res.evidence?.result;
