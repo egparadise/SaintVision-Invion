@@ -417,3 +417,44 @@ def test_offline_before_the_last_issued_deadline_holds_without_renewing(live):
     assert a.fake.calls.count("renew") == 1
     a.fake.stop(a.command["commandId"], "renewal_expired", reason="timeout", code=123)
     assert poll(a) == "stopped" and state(a) == "recovering"
+
+
+@pytest.mark.parametrize("outcome", ["within_window", "expired", "revoked", "disabled"])
+def test_failed_polls_hold_across_error_codes_until_confirmed(live, outcome):
+    a = live
+    disconnect(a, 11 if outcome == "within_window" else 30)
+    a.fake.fault["status"] = [
+        DomainError("NODE-0030", "No response", 503),
+        DomainError("NODE-0035", "Status mismatch", 502),
+    ]
+    leases = held(a)
+    for code in ("NODE-0030", "NODE-0035"):
+        assert poll(a) == "uncertain" and delivery(a)["last_error_code"] == code
+        before = session(a)
+        assert sweep(a) == [] and not a.fake.renewals
+        assert session(a)["last_sequence"] == 1
+        assert session(a)["last_not_after"] == before["last_not_after"] and held(a) == leases
+        age(a, 11)
+    if outcome in ("revoked", "disabled"):
+        own(a, REVOCATIONS["channel" if outcome == "disabled" else "requester"])
+        assert sweep(a) == [] and session(a)["ended_reason"] == "authority_lost"
+        assert state(a) == "failed" and held(a) == leases
+        return
+    assert poll(a) == "progress" and delivery(a)["last_error_code"] is None
+    if outcome == "within_window":
+        assert sweep(a) == [1] and session(a)["last_sequence"] == 2
+    else:
+        assert sweep(a) == [] and session(a)["last_sequence"] == 1 and held(a) == leases
+
+
+def test_unknown_instance_is_not_confirmation(live):
+    a = live
+    disconnect(a, 11)
+    command = a.command["commandId"]
+    previous = a.fake.runs.pop(command)
+    assert poll(a) == "uncertain"
+    assert sweep(a) == [] and session(a)["last_sequence"] == 1
+    a.fake.runs[command] = previous
+    age(a, 11)
+    assert poll(a) == "progress"
+    assert sweep(a) == [1] and session(a)["last_sequence"] == 2

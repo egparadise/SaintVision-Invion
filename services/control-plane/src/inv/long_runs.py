@@ -78,6 +78,8 @@ class LongRunDelivery:
             status = self.client.long_cancel(channel, {"permit": attempt.envelope})
         else:
             status = self._status(channel, attempt.session)
+            if status["state"] == "unknown":
+                raise DomainError(UNCONFIRMED, "Node cannot confirm this execution", 503)
         self._observe(attempt, status)
         if status["state"] == "stopped":
             self._collect(attempt, channel)

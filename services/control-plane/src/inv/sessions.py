@@ -367,10 +367,10 @@ class SessionStore:
                         )
                         self.fail(conn, run, session, action, "renewal_expired")
                         return command, None
-                # A transport failure on this instance can precede the
-                # node-wide offline mark. Wait for a successful observation.
-                disconnected = row["last_error_code"] == "NODE-0030"
-                renewal = self.issue(conn, session, claim, expiry) if ready and not disconnected else None
+                # Failed polls may change error code before the Node is
+                # marked offline. Only a successful poll clears that hold.
+                can_issue = ready and row["last_error_code"] is None and session["node_state"] != "stopping"
+                renewal = self.issue(conn, session, claim, expiry) if can_issue else None
             except RenewalNotConfigured:
                 return command, None
             except DomainError as error:
