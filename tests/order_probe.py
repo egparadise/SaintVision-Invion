@@ -19,6 +19,7 @@ def setup(tmp,tenant,node,epoch,profile,image,addr,port,dsn):
         run("sudo","install","-m644","deploy/release/sv-alarm-check."+suffix,"/etc/systemd/system/")
     subprocess.run(["sudo","env","SV_HOSTED_ORDER=1","PYTHONPATH="+root+"/current/tools",sys.executable,root+"/current/tests/order_node.py",tmp,tenant,node,epoch,profile,image,addr,str(port)],check=True)
 def probe(certs,dsn,node,api):
+    subprocess.run(["bash","tests/order_timers.sh"],check=True)
     names=["postgres","minio","worker","control-plane","observer","web"]
     def docker(*a): return run("docker",*a)
     def stamp():
@@ -40,7 +41,7 @@ def probe(certs,dsn,node,api):
         run("sudo","systemctl","restart","docker.service")
         note("docker")
         if case=="db-late":
-            run("sudo","systemctl","enable","--now","sv-alarm-check.timer")
+            run("sudo","systemctl","enable","--now","sv-alarm-check.timer","sv-upload-writer.timer","sv-upload-maintain.timer")
         released=not held
         while elapsed()<delay+155:
             if not released and elapsed()>=delay:
@@ -58,6 +59,11 @@ def probe(certs,dsn,node,api):
                 logs=run("sudo","journalctl","-u","sv-alarm-check.service","--since","@"+str(int(utc.timestamp())),"-o","cat","--no-pager")
                 if '"status":"unknown"' in logs:note("alarm-unknown")
                 if '"evaluatedAt"' in logs:note("alarm-evaluated")
+                for task in ("writer","maintain"):
+                    unit="sv-upload-"+task+".service"
+                    rows=run("sudo","journalctl","-u",unit,"--since","@"+str(int(utc.timestamp())),"-o","cat","--no-pager")
+                    if "Failed with result" in rows:note(task+"-failure")
+                    if "Deactivated successfully" in rows:note(task+"-success")
             if released:
                 def db():
                     with psycopg.connect(dsn,connect_timeout=2) as c:
@@ -72,10 +78,15 @@ def probe(certs,dsn,node,api):
                 if "heartbeat" in results:
                     check("api-fresh",lambda:any(r["nodeId"]==node and r["status"]!="lost" and datetime.fromisoformat(r["lastHeartbeatAt"].replace("Z","+00:00"))>utc for r in api("GET","nodes")["items"]))
                 expected={"db","heartbeat","cp443","worker-threads","control-plane","observer","node","storage","portal","api-fresh"}
-                if case=="db-late":expected.update(["alarm-unknown","alarm-evaluated"])
+                if case=="db-late":expected.update(["alarm-unknown","alarm-evaluated","writer-success","maintain-failure","maintain-success"])
                 if expected<=results.keys():break
             time.sleep(.6)
         print("ORDER result",case,sorted(expected-results.keys()),flush=True)
         assert all(a!=b for a,b in zip(old,stamp()))
+        if case=="db-late":
+            with psycopg.connect(dsn) as c:
+                c.execute("select set_config('inv.tenant_id',%s,true)",(os.environ["FIXTURE_TENANT"],))
+                assert c.execute("select count(*) from inv.user_upload_limits where maintenance_at>%s",(utc,)).fetchone()[0]==1
+                note("maintenance-db-confirmed")
         assert not expected-results.keys()
         time.sleep(11)
