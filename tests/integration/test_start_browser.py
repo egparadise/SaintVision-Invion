@@ -274,7 +274,8 @@ def start_approved(screen):
     terminal = page.get_by_test_id("studio-start-terminal")
     if a.authority:
         terminal.check()
-        page.locator("textarea").first.fill("import time\nprint('terminal-ready', flush=True)\ntime.sleep(22)\n" + PROGRAM)
+        page.locator("textarea").first.fill("import time\nprint('terminal-ready', flush=True)\ntime.sleep(22)\n" + PROGRAM
+                                          + "print('terminal-last')\n")
     else:
         expect(terminal).to_be_disabled()
         expect(page.get_by_test_id("studio-terminal-reason")).to_be_visible()
@@ -408,4 +409,10 @@ def test_terminal_connects_to_the_approved_command(screen):
         assert own(a, """SELECT count(*) FROM inv.terminal_tickets
                          WHERE command_id=%s AND run_id=%s AND consumed_at IS NOT NULL""", (command, run)) == [(1,)]
         result.result(timeout=50)
+    # The program prints its last line and exits at once: the line stays and the end is not called a refusal.
+    closed = a.page.get_by_test_id("terminal-close-diagnostic")
+    expect(closed).to_contain_text("프로그램이 끝났습니다", timeout=20000)
+    expect(closed).to_contain_text("종료 코드 0 ", timeout=20000)
+    expect(a.page.get_by_test_id("terminal-raw-stream")).to_contain_text("terminal-last")
+    expect(a.page.get_by_test_id("terminal-error-alert")).to_have_count(0)
     expect(a.page.get_by_test_id("studio-execution-status-badge")).to_contain_text("SUCCEEDED")

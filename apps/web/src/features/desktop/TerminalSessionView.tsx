@@ -979,6 +979,7 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
                 workspaceId={resolvedWorkspaceId}
                 commandId={activeCommandId.trim() ? activeCommandId.trim() : null}
                 onStatusChange={setConnectionStatus}
+                runEnded={runCommand.commandId && activeCommandId.trim() === runCommand.commandId ? runCommand.ended : undefined}
               />
             )}
           </div>
