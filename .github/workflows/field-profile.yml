@@ -1,0 +1,40 @@
+name: Check isolated backup prerequisites
+on:
+  push:
+    branches: [ci/codex/field-profile11]
+permissions:
+  contents: read
+jobs:
+  profiles:
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: ["0074", "0090", "extended", "migration-only"]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install . ./services/control-plane > /dev/null
+      - name: Run the real inventory in a private PG16 cluster
+        shell: bash
+        env:
+          FIXTURE_PORT: '54961'
+          PROFILE: ${{ matrix.profile }}
+          PYTHONPATH: tests:src:services/control-plane/src
+        run: |
+          set -euo pipefail
+          umask 077
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          test -x /usr/lib/postgresql/16/bin/initdb
+          data="$(mktemp -d)"
+          initdb -U postgres -A trust -D "$data" --locale=C -E UTF8 >/dev/null
+          pg_ctl -D "$data" -l "$data/test.log" -o "-p $FIXTURE_PORT -h 127.0.0.1 -k $data" -w start
+          trap 'pg_ctl -D "$data" -m fast -w stop' EXIT
+          sha256sum tests/field_matrix/*.py
+          LAB_ROOT="$data" python -B tests/field_matrix/matrix.py "$PROFILE" 2>"$data/diagnostic" || {
+            grep -E 'File ".*matrix.py", line [0-9]+' "$data/diagnostic" | sed -E 's/^.*line ([0-9]+).*$/checkpoint \1/' || true
+            exit 1
+          }
