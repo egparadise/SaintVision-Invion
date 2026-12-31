@@ -439,17 +439,23 @@ class ModelRuns:
             body = manifest(conn, binding)
             runtime = self.workspace.runtime.for_workload(workload)
             self.workspace._node_membership(conn, project, runtime=runtime)
+        from .model_replica import (capture_replica_channels, verify_replica_channels,
+                                    recheck_replica_channels)
+
         capabilities = runtime.observe()
         policy = runtime.policy(principal, workload)
         with self.db.transaction(principal.tenant_id) as conn:
             locations = _capture(conn, self.db, principal, project, body)
+            channels = capture_replica_channels(conn, self.verifier, self.db, locations)
         self.verifier.verify(body, locations)
+        verify_replica_channels(self.verifier, principal, project, run_id, locations, channels)
         proofs = {r["leaseId"]: r["fencingToken"] for r in binding["input"]["leases"]}
         with self.db.transaction(principal.tenant_id) as conn:
             prior = self._prior(conn, principal, project, op, key, payload)
             if prior is not None:
                 return prior
             bound = BoundDatabase(self.db, principal.tenant_id, conn)
+            recheck_replica_channels(conn, channels)
             command = ApprovalStore(bound).dispatch(principal, project, approval, workload,
                                                      key="model:" + run_id)
             ToolGateway(bound, runtime.profile).claim(
