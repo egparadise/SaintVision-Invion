@@ -148,7 +148,25 @@ def publication(cycle, request, node, action, run, stage, *, interrupted=False):
                     raise TimeoutError("second worker request")
                 time.sleep(0.05)
             second, = remaining
-            renewed = issue(r, read_message(second), prior.read_bytes(), signer)
+            from deploy.lan.peer_policy_phase import verify_floor
+            from tools.node_renewal_stop import digest
+            from five_fleet_storage import checkpoint
+            req = read_message(second)
+            floor = req["floor"]
+            kwargs = dict(scope=dict(tenantId=req["tenant"],nodeId=node,epoch=req["epoch"]),
+                          nonce=digest({k:v for k,v in req.items() if k!="floor"}))
+            verify_floor(floor, (bundle/"node-cert.pem").read_bytes(), **kwargs)
+            assert floor["certificateDER_SHA256"] == r.status()["certificate_sha256"]
+            assert floor["servingInstanceSHA256"] == reply["body"]["floor"]["servingInstanceSHA256"]
+            assert floor["peerPolicySHA256"] == reply["body"]["floor"]["peerPolicySHA256"]
+            checkpoint("fresh-floor-target-certificate-same-instance-and-policy")
+            try:
+                renewed = issue(r, req, prior.read_bytes(), signer)
+            except ValueError as exc:
+                import traceback
+                frame=traceback.extract_tb(exc.__traceback__)[-1]
+                checkpoint("refused-"+Path(frame.filename).name+"-"+str(frame.lineno))
+                raise
             assert renewed["body"]["nonce"] != reply["body"]["nonce"]
             assert renewed["body"]["issuedAt"] >= reply["body"]["expiresAt"]
             reply = renewed
