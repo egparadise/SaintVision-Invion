@@ -1140,9 +1140,15 @@ def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
                         # =====================================================================
                         # One authorized execution for evidence and placement checks.
                         # =====================================================================
+                        scenario = os.getenv("FABRIC_SCENARIO", "success")
+                        report["scenario"] = scenario
                         run1_id, run1_approval_id, run1_approval_obj, run1_reqs = studio_prepare_run(
                             "scripts/run_demo.py",
-                            DEMO_PROGRAM,
+                            {
+                                "success": DEMO_PROGRAM,
+                                "nonzero": "import time\ntime.sleep(6)\nraise SystemExit(7)\n",
+                                "timeout": "import time\ntime.sleep(300)\n",
+                            }[scenario],
                             "최종 화면 여정 첫 실행",
                             enable_terminal=False,
                             check_studio_resume_unsupported=True,
@@ -1167,297 +1173,356 @@ def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
                             req_page.get_by_role("button", name="승인된 작업 시작 접수", exact=True).click()
                         assert enq1.value.status == 202, enq1.value.text()
 
-                        deadline = time.monotonic() + 60.0
-                        while time.monotonic() < deadline:
-                            req_page.get_by_role("button", name="🔄 상태 새로고침").click()
-                            badge = req_page.get_by_test_id("studio-execution-status-badge").inner_text()
-                            if "SUCCEEDED" in badge:
-                                break
-                            time.sleep(1.5)
-                        expect(req_page.get_by_test_id("studio-execution-status-badge")).to_contain_text(
-                            "SUCCEEDED", timeout=15_000
-                        )
-                        expect(req_page.get_by_test_id("studio-stop-receipt")).to_be_visible(timeout=15_000)
-                        studio_stop_receipt_text = req_page.get_by_test_id("studio-stop-receipt").inner_text()
-                        studio_body_text = req_page.locator("body").inner_text()
-                        stale_receipt_bug = "미수신 (정지 영수증 대기 중)" in studio_body_text
-                        studio_exit0_ok = "exitCode: 0" in studio_body_text
-                        shot_studio_done = take_shot(req_page, "05a_studio_run1_succeeded.png")
-
-                        # Navigate to Runs 실행 -> open run1_id -> verify status badge SUCCEEDED, exit code 0, & authenticated artifact download!
-                        req_page.get_by_role("button", name="Runs 실행", exact=True).click()
-                        expect(req_page.get_by_text(run1_id).first).to_be_visible(timeout=15_000)
-                        req_page.get_by_text(run1_id).first.click()
-                        expect(req_page.get_by_test_id("run-detail-status-badge")).to_have_text(
-                            "SUCCEEDED", timeout=15_000
-                        )
-                        expect(req_page.get_by_test_id("run-stop-receipt")).to_be_visible(timeout=15_000)
-                        run1_stop_receipt_text = req_page.get_by_test_id("run-stop-receipt").inner_text()
-
-                        record_check(
-                            "run",
-                            "PASS",
-                            {"run": run1_id, "receipt": run1_stop_receipt_text},
-                            take_shot(req_page, "success.png"),
-                        )
-                        page = req_page
-                        page.set_default_timeout(8000)
-                        tid = page.get_by_test_id
-                        button = lambda title: page.get_by_role("button", name=title)
-
-                        def click(label, locator, method, suffix):
-                            with page.expect_response(
-                                lambda r: r.request.method == method and urlsplit(r.url).path.endswith(suffix)
-                            ) as pending:
-                                locator.click()
-                            r = pending.value
-                            data = r.json() if r.body() else {}
-                            report["responses"][label] = dict(
-                                method=method,
-                                path=urlsplit(r.url).path,
-                                status=r.status,
-                                code=data.get("code"),
-                                detail=data.get("detail"),
-                                keys=list(data),
-                            )
-                            print("SCREEN", label, report["responses"][label], flush=True)
-                            return r.status, data
-
-                        report["responses"] = {}
-
-                        def section(fn):
-                            try:
-                                details = fn()
-                                record_check(fn.__name__, "PASS", details or {}, take_shot(page, fn.__name__ + ".png"))
-                            except Exception as exc:
-                                print("CHECK FAILED", fn.__name__, str(exc)[:600], flush=True)
-                                record_check(
-                                    fn.__name__,
-                                    "FAIL",
-                                    {"error": str(exc)[:600]},
-                                    take_shot(page, fn.__name__ + ".png"),
-                                )
-
-                        @section
-                        def seal():
-                            status, d = click("record", tid("tab-seal"), "GET", "/" + run1_id + "/record")
-                            if status == 200:
-                                expect(tid("seal-record-id")).to_contain_text(d["recordId"])
-                                return {"recordId": d["recordId"]}
-                            banner = tid(
-                                "seal-record-unsealed-notice"
-                                if d.get("detail") == "No sealed record for this run."
-                                else "seal-record-error-banner"
-                            )
-                            expect(banner).to_be_visible()
+                        if scenario != "success":
+                            path = f"projects/{project_id}/runs/{run1_id}"
+                            deadline = time.monotonic() + 200
+                            checked_running = False
+                            while time.monotonic() < deadline:
+                                result = api("GET", path + "/result")
+                                if result["state"] == "failed" and result["stopReceipt"]:
+                                    break
+                                if result["state"] == "running" and not checked_running:
+                                    refusal = httpx.post(
+                                        f"{origin}/v1/{path}/record",
+                                        json={"roles": {}},
+                                        headers={
+                                            "Authorization": "Bearer " + jwt_fix.token(),
+                                            "Idempotency-Key": uuid4().hex,
+                                        },
+                                    )
+                                    assert refusal.status_code == 409 and refusal.json()["code"] == "GRAPH-0002"
+                                    checked_running = True
+                                time.sleep(0.5)
                             assert (
-                                status == 404
-                                and d["code"] == "RES-0004"
-                                and d["detail"] == "No sealed record for this run."
-                            )
-                            expect(banner).to_contain_text("미봉인 실행")
-                            path = f"{origin}/v1/projects/{project_id}/runs/{run1_id}/record"
-
-                            def attempt(url, actor, body):
-                                return httpx.post(
-                                    url,
-                                    json=body,
-                                    headers={
-                                        "Authorization": "Bearer " + jwt_fix.token(actor),
-                                        "Idempotency-Key": uuid4().hex,
-                                    },
-                                )
-
-                            other = api("POST", "projects", {"code": "other-screen", "displayName": "Other screen"})
-                            wrong = attempt(path.replace(project_id, other["projectId"]), "requester", {"roles": {}})
-                            assert wrong.status_code == 404 and wrong.json()["code"] == "RES-0004", wrong.text
-                            denied = attempt(path, "request_only", {"roles": {}})
-                            assert denied.status_code == 403, denied.text
-                            forbidden = attempt(path, "requester", {"roles": {}, "finalState": "succeeded"})
-                            assert forbidden.status_code == 422, forbidden.text
-                            report["sealRefusals"] = {"wrongProject": 404, "requestOnly": 403, "callerState": 422}
-                            headers = {"Authorization": "Bearer " + jwt_fix.token(), "Idempotency-Key": uuid4().hex}
-                            resp = httpx.post(path, json={"roles": {}}, headers=headers)
-                            if resp.status_code == 200:
-                                replay = httpx.post(path, json={"roles": {}}, headers=headers)
-                                assert replay.status_code == 200 and replay.json() == resp.json()
-                            data = resp.json()
-                            report["responses"]["recordCreation"] = {
-                                "status": resp.status_code,
-                                "code": data.get("code"),
-                                "detail": data.get("detail"),
-                            }
-                            assert resp.status_code == 200, report["responses"]["recordCreation"]
-                            st, record = click(
-                                "sealed", tid("seal-record-refresh-btn"), "GET", "/" + run1_id + "/record"
-                            )
-                            assert st == 200 and record["recordId"] == data["recordId"]
-                            expect(tid("seal-record-id")).to_contain_text(data["recordId"])
-                            result = api("GET", f"projects/{project_id}/runs/{run1_id}/result")
+                                checked_running and result["state"] == "failed" and result["executionConfirmed"]
+                            ), result["state"]
+                            receipt = result["stopReceipt"]
+                            assert receipt["reason"] == ("exited" if scenario == "nonzero" else "timeout"), receipt
+                            if scenario == "nonzero":
+                                assert receipt["exitCode"] == 7
+                            reason = (result.get("longRun") or {}).get("stopCause") or receipt["reason"]
+                            assert result["evidence"]["result"] == "failed"
+                            assert not result["sealed"] and not result["output"]
+                            record = api("POST", path + "/record", {"roles": {}})
+                            assert record["finalState"] == "failed" and record["terminationReason"] == reason
+                            assert record["attemptCount"] == result["attemptCount"] == 1
+                            assert record["evidenceId"] == result["evidence"]["evidenceId"]
                             assert (
-                                data["finalState"] == result["state"] == "succeeded"
-                                and data["terminationReason"] == "completed"
+                                record == api("GET", path + "/record") == api("POST", path + "/record", {"roles": {}})
                             )
-                            assert data["evidenceId"] == result["evidence"]["evidenceId"]
-                            assert data["attemptCount"] == result["attemptCount"] == 1
-                            expect(tid("seal-evidence-id")).to_contain_text(data["evidenceId"])
-                            expect(tid("seal-attempt-count")).to_contain_text("1")
-                            assert api("POST", f"projects/{project_id}/runs/{run1_id}/record", {"roles": {}}) == data
-                            return {
-                                "after": data["recordId"],
-                                "evidence": data["evidenceId"],
-                                "attempts": data["attemptCount"],
-                            }
+                            record_check(
+                                "failure_seal",
+                                "PASS",
+                                {
+                                    "reason": reason,
+                                    "exitCode": receipt["exitCode"],
+                                    "recordId": record["recordId"],
+                                    "evidenceId": record["evidenceId"],
+                                },
+                            )
+                        else:
+                            deadline = time.monotonic() + 60.0
+                            while time.monotonic() < deadline:
+                                req_page.get_by_role("button", name="🔄 상태 새로고침").click()
+                                badge = req_page.get_by_test_id("studio-execution-status-badge").inner_text()
+                                if "SUCCEEDED" in badge:
+                                    break
+                                time.sleep(1.5)
+                            expect(req_page.get_by_test_id("studio-execution-status-badge")).to_contain_text(
+                                "SUCCEEDED", timeout=15_000
+                            )
+                            expect(req_page.get_by_test_id("studio-stop-receipt")).to_be_visible(timeout=15_000)
+                            studio_stop_receipt_text = req_page.get_by_test_id("studio-stop-receipt").inner_text()
+                            studio_body_text = req_page.locator("body").inner_text()
+                            stale_receipt_bug = "미수신 (정지 영수증 대기 중)" in studio_body_text
+                            studio_exit0_ok = "exitCode: 0" in studio_body_text
+                            shot_studio_done = take_shot(req_page, "05a_studio_run1_succeeded.png")
 
-                        @section
-                        def evidence():
-                            status, d = click("evidence", button("불변 증거 열람"), "GET", "/" + run1_id + "/result")
-                            assert status == 200 and d["state"] == "succeeded"
-                            eid = d["evidence"]["evidenceId"]
-                            expect(page.locator("body")).to_contain_text(eid)
-                            assert d["runId"] == run1_id and d["sealed"] and d["executionConfirmed"]
-                            return {"evidenceId": eid, "action": d["evidence"]["action"], "run": run1_id}
+                            # Navigate to Runs 실행 -> open run1_id -> verify status badge SUCCEEDED, exit code 0, & authenticated artifact download!
+                            req_page.get_by_role("button", name="Runs 실행", exact=True).click()
+                            expect(req_page.get_by_text(run1_id).first).to_be_visible(timeout=15_000)
+                            req_page.get_by_text(run1_id).first.click()
+                            expect(req_page.get_by_test_id("run-detail-status-badge")).to_have_text(
+                                "SUCCEEDED", timeout=15_000
+                            )
+                            expect(req_page.get_by_test_id("run-stop-receipt")).to_be_visible(timeout=15_000)
+                            run1_stop_receipt_text = req_page.get_by_test_id("run-stop-receipt").inner_text()
 
-                        button("가상 패브릭").click()
+                            record_check(
+                                "run",
+                                "PASS",
+                                {"run": run1_id, "receipt": run1_stop_receipt_text},
+                                take_shot(req_page, "success.png"),
+                            )
+                            page = req_page
+                            page.set_default_timeout(8000)
+                            tid = page.get_by_test_id
+                            button = lambda title: page.get_by_role("button", name=title)
 
-                        @section
-                        def storage():
-                            page.locator("#tab-storage").click()
-                            tid("storage-node-select").select_option(node_id)
-                            tid("storage-path-input").fill("/srv/screen-proof")
-                            tid("storage-capacity-input").fill("1")
-                            reg = tid("register-contribution-btn")
-                            status, d = click("register", reg, "POST", "/storage/contributions")
-                            assert status in (200, 201), d
-                            cid = d["contribution"]["contributionId"]
-                            expect(tid("storage-action-success")).to_contain_text(cid)
-                            take_shot(page, "registered.png")
+                            def click(label, locator, method, suffix):
+                                with page.expect_response(
+                                    lambda r: r.request.method == method and urlsplit(r.url).path.endswith(suffix)
+                                ) as pending:
+                                    locator.click()
+                                r = pending.value
+                                data = r.json() if r.body() else {}
+                                report["responses"][label] = dict(
+                                    method=method,
+                                    path=urlsplit(r.url).path,
+                                    status=r.status,
+                                    code=data.get("code"),
+                                    detail=data.get("detail"),
+                                    keys=list(data),
+                                )
+                                print("SCREEN", label, report["responses"][label], flush=True)
+                                return r.status, data
+
+                            report["responses"] = {}
+
+                            def section(fn):
+                                try:
+                                    details = fn()
+                                    record_check(
+                                        fn.__name__, "PASS", details or {}, take_shot(page, fn.__name__ + ".png")
+                                    )
+                                except Exception as exc:
+                                    print("CHECK FAILED", fn.__name__, str(exc)[:600], flush=True)
+                                    record_check(
+                                        fn.__name__,
+                                        "FAIL",
+                                        {"error": str(exc)[:600]},
+                                        take_shot(page, fn.__name__ + ".png"),
+                                    )
 
                             @section
-                            def duplicate_path():
-                                code, error = click("registerAgain", reg, "POST", "/storage/contributions")
-                                assert code == 409, error
-                                expect(tid("storage-action-error")).to_contain_text(error["detail"])
-                                return {"reason": tid("storage-action-error").inner_text()}
-
-                            if d["contribution"]["status"] != "active":
-                                status, d = click(
-                                    "activate", button("활성화 (Activate)"), "POST", "/" + cid + "/activation"
+                            def seal():
+                                status, d = click("record", tid("tab-seal"), "GET", "/" + run1_id + "/record")
+                                banner = tid(
+                                    "seal-record-unsealed-notice"
+                                    if d.get("detail") == "No sealed record for this run."
+                                    else "seal-record-error-banner"
                                 )
-                                assert status == 200, d
-                                assert d["contribution"]["status"] == "active", d
-                            expect(button("해제 (Revoke)")).to_be_visible()
-                            status, d = click("withdraw", button("해제 (Revoke)"), "DELETE", "/" + cid)
-                            assert status == 200 and d["contribution"]["status"] == "revoked", d
-                            expect(tid("storage-action-success")).to_contain_text(cid)
-                            expect(button("해제 (Revoke)")).to_have_count(0)
-                            items = api("GET", "storage/contributions")["items"]
-                            assert any(x["contributionId"] == cid and x["status"] == "revoked" for x in items)
-                            return {"id": cid, "after": [x["status"] for x in items if x["contributionId"] == cid]}
+                                expect(banner).to_be_visible()
+                                assert (
+                                    status == 404
+                                    and d["code"] == "RES-0004"
+                                    and d["detail"] == "No sealed record for this run."
+                                )
+                                expect(banner).to_contain_text("미봉인 실행")
+                                path = f"{origin}/v1/projects/{project_id}/runs/{run1_id}/record"
 
-                        @section
-                        def pool():
-                            pool_id = api("POST", "pools", {"name": "screen", "projectId": project_id})["poolId"]
-                            base = "pools/" + pool_id
-                            page.locator("#tab-pools").click()
-                            page.locator('input[value="pool-default"]').fill(pool_id)
-                            node_view = api("GET", f"projects/{project_id}/nodes")
-                            report["nodeKeys"] = [sorted(n) for n in node_view.get("items", [])]
-                            picker = tid("pool-member-select")
-                            picker.select_option(node_id)
-                            member = base + "/members/" + node_id
-                            st, d = click("add", tid("add-pool-member-btn"), "PUT", member)
-                            assert st == 200 and d["member"] is True and d["nodeId"] == node_id, d
-                            expect(tid("pool-action-success")).to_contain_text(node_id)
-                            active = api("GET", base + "/capacity")["activeMemberCount"]
-                            assert active == 1, active
-                            take_shot(page, "added.png")
-                            for index, v in enumerate(["100", "0.0625", "0", "1"]):
-                                page.locator('input[type="number"]:visible').nth(index).fill(v)
-                            page.locator("select:has(option[value=single_node])").select_option("single_node")
-                            st, d = click("preview", button("적격 노드 순위 조회"), "GET", base + "/placement-preview")
-                            assert st == 200 and d["candidateCount"] == 1 and d["candidates"][0]["nodeId"] == node_id, d
-                            expect(tid("placement-preview-results")).to_contain_text(
-                                d["candidates"][0].get("hostname") or node_id
-                            )
-                            tid("plan-run-id-input").fill(run1_id)
-                            st, d = click("plan", tid("create-plan-btn"), "POST", base + "/plans")
-                            if st == 201:
-                                expect(tid("pool-action-success")).to_contain_text(d["planId"])
-                                assert d["runId"] == run1_id and d["placements"][0]["nodeId"] == node_id
-                                take_shot(page, "placed.png")
+                                def attempt(url, actor, body):
+                                    return httpx.post(
+                                        url,
+                                        json=body,
+                                        headers={
+                                            "Authorization": "Bearer " + jwt_fix.token(actor),
+                                            "Idempotency-Key": uuid4().hex,
+                                        },
+                                    )
+
+                                other = api("POST", "projects", {"code": "other-screen", "displayName": "Other screen"})
+                                wrong = attempt(
+                                    path.replace(project_id, other["projectId"]), "requester", {"roles": {}}
+                                )
+                                assert wrong.status_code == 404 and wrong.json()["code"] == "RES-0004", wrong.text
+                                denied = attempt(path, "request_only", {"roles": {}})
+                                assert denied.status_code == 403, denied.text
+                                forbidden = attempt(path, "requester", {"roles": {}, "finalState": "succeeded"})
+                                assert forbidden.status_code == 422, forbidden.text
+                                report["sealRefusals"] = {"wrongProject": 404, "requestOnly": 403, "callerState": 422}
+                                headers = {"Authorization": "Bearer " + jwt_fix.token(), "Idempotency-Key": uuid4().hex}
+                                resp = httpx.post(path, json={"roles": {}}, headers=headers)
+                                if resp.status_code == 200:
+                                    replay = httpx.post(path, json={"roles": {}}, headers=headers)
+                                    assert replay.status_code == 200 and replay.json() == resp.json()
+                                data = resp.json()
+                                report["responses"]["recordCreation"] = {
+                                    "status": resp.status_code,
+                                    "code": data.get("code"),
+                                    "detail": data.get("detail"),
+                                }
+                                assert resp.status_code == 200, report["responses"]["recordCreation"]
+                                st, record = click(
+                                    "sealed", tid("seal-record-refresh-btn"), "GET", "/" + run1_id + "/record"
+                                )
+                                assert st == 200 and record["recordId"] == data["recordId"]
+                                expect(tid("seal-record-id")).to_contain_text(data["recordId"])
+                                result = api("GET", f"projects/{project_id}/runs/{run1_id}/result")
+                                assert (
+                                    data["finalState"] == result["state"] == "succeeded"
+                                    and data["terminationReason"] == "completed"
+                                )
+                                assert data["evidenceId"] == result["evidence"]["evidenceId"]
+                                assert data["attemptCount"] == result["attemptCount"] == 1
+                                expect(tid("seal-evidence-id")).to_contain_text(data["evidenceId"])
+                                expect(tid("seal-attempt-count")).to_contain_text("1")
+                                assert (
+                                    api("POST", f"projects/{project_id}/runs/{run1_id}/record", {"roles": {}}) == data
+                                )
+                                return {
+                                    "after": data["recordId"],
+                                    "evidence": data["evidenceId"],
+                                    "attempts": data["attemptCount"],
+                                }
+
+                            @section
+                            def evidence():
+                                status, d = click(
+                                    "evidence", button("불변 증거 열람"), "GET", "/" + run1_id + "/result"
+                                )
+                                assert status == 200 and d["state"] == "succeeded"
+                                eid = d["evidence"]["evidenceId"]
+                                expect(page.locator("body")).to_contain_text(eid)
+                                assert d["runId"] == run1_id and d["sealed"] and d["executionConfirmed"]
+                                return {"evidenceId": eid, "action": d["evidence"]["action"], "run": run1_id}
+
+                            button("가상 패브릭").click()
+
+                            @section
+                            def storage():
+                                page.locator("#tab-storage").click()
+                                tid("storage-node-select").select_option(node_id)
+                                tid("storage-path-input").fill("/srv/screen-proof")
+                                tid("storage-capacity-input").fill("1")
+                                reg = tid("register-contribution-btn")
+                                status, d = click("register", reg, "POST", "/storage/contributions")
+                                assert status in (200, 201), d
+                                cid = d["contribution"]["contributionId"]
+                                expect(tid("storage-action-success")).to_contain_text(cid)
+                                take_shot(page, "registered.png")
 
                                 @section
-                                def repeat_plan():
-                                    code, error = click("secondPlan", tid("create-plan-btn"), "POST", base + "/plans")
+                                def duplicate_path():
+                                    code, error = click("registerAgain", reg, "POST", "/storage/contributions")
                                     assert code == 409, error
-                                    expect(tid("pool-action-error")).to_contain_text(error["detail"])
-                                    return {"reason": tid("pool-action-error").inner_text()}
+                                    expect(tid("storage-action-error")).to_contain_text(error["detail"])
+                                    return {"reason": tid("storage-action-error").inner_text()}
 
-                            else:
-                                expect(tid("pool-action-error")).to_contain_text(d["detail"])
-                                report["responses"]["plan"]["shown"] = tid("pool-action-error").inner_text()
-                                add_finding("plan", "REJECTED", "run plan", d["detail"])
-                            take_shot(page, "plan.png")
-                            code, cap = click("refresh", tid("pool-manual-refresh-btn"), "GET", base + "/capacity")
-                            assert code == 200 and cap["activeMemberCount"] == 1
-                            remove = tid("remove-pool-member-" + node_id)
-                            expect(remove).to_be_visible()
-                            st, d = click("remove", remove, "DELETE", member)
-                            expect(remove).to_have_count(0)
-                            assert st in (200, 204), d
-                            expect(tid("pool-action-success")).to_contain_text(node_id)
-                            assert api("GET", base + "/capacity")["activeMemberCount"] == 0
-                            return {"pool": pool_id, "members": [1, 0]}
+                                if d["contribution"]["status"] != "active":
+                                    status, d = click(
+                                        "activate", button("활성화 (Activate)"), "POST", "/" + cid + "/activation"
+                                    )
+                                    assert status == 200, d
+                                    assert d["contribution"]["status"] == "active", d
+                                expect(button("해제 (Revoke)")).to_be_visible()
+                                status, d = click("withdraw", button("해제 (Revoke)"), "DELETE", "/" + cid)
+                                assert status == 200 and d["contribution"]["status"] == "revoked", d
+                                expect(tid("storage-action-success")).to_contain_text(cid)
+                                expect(button("해제 (Revoke)")).to_have_count(0)
+                                items = api("GET", "storage/contributions")["items"]
+                                assert any(x["contributionId"] == cid and x["status"] == "revoked" for x in items)
+                                return {"id": cid, "after": [x["status"] for x in items if x["contributionId"] == cid]}
 
-                        @section
-                        def discovery():
-                            res = httpx.post(
-                                origin + "/v1/discovery/announcements",
-                                headers={
-                                    "X-Inv-Tenant": tenant_id,
-                                    "Authorization": "Bearer " + jwt_fix.token(),
-                                    "Idempotency-Key": uuid4().hex,
-                                },
-                                json=dict(
-                                    instanceId="screen-agent",
-                                    hostname="screen-node",
-                                    osType="linux",
-                                    osVersion="1",
-                                    agentVersion="1",
-                                ),
-                            )
-                            assert res.is_success, res.text
-                            cid = api("GET", "discovery/candidates")["items"][0]["announcementId"]
-                            page.locator("#tab-discovery").click()
-                            st, d = click("decline", tid("decline-candidate-btn"), "DELETE", "/candidates/" + cid)
-                            assert st == 200 and d["state"] == "declined", d
-                            expect(tid("discovery-action-success")).to_contain_text(cid)
-                            expect(page.get_by_text("DECLINED", exact=True)).to_be_visible()
-                            assert not any(
-                                x["announcementId"] == cid and x["state"] == "candidate"
-                                for x in api("GET", "discovery/candidates")["items"]
-                            )
-                            return {"candidate": cid, "state": "declined"}
+                            @section
+                            def pool():
+                                pool_id = api("POST", "pools", {"name": "screen", "projectId": project_id})["poolId"]
+                                base = "pools/" + pool_id
+                                page.locator("#tab-pools").click()
+                                page.locator('input[value="pool-default"]').fill(pool_id)
+                                node_view = api("GET", f"projects/{project_id}/nodes")
+                                report["nodeKeys"] = [sorted(n) for n in node_view.get("items", [])]
+                                picker = tid("pool-member-select")
+                                picker.select_option(node_id)
+                                member = base + "/members/" + node_id
+                                st, d = click("add", tid("add-pool-member-btn"), "PUT", member)
+                                assert st == 200 and d["member"] is True and d["nodeId"] == node_id, d
+                                expect(tid("pool-action-success")).to_contain_text(node_id)
+                                active = api("GET", base + "/capacity")["activeMemberCount"]
+                                assert active == 1, active
+                                take_shot(page, "added.png")
+                                for index, v in enumerate(["100", "0.0625", "0", "1"]):
+                                    page.locator('input[type="number"]:visible').nth(index).fill(v)
+                                page.locator("select:has(option[value=single_node])").select_option("single_node")
+                                st, d = click(
+                                    "preview", button("적격 노드 순위 조회"), "GET", base + "/placement-preview"
+                                )
+                                assert (
+                                    st == 200 and d["candidateCount"] == 1 and d["candidates"][0]["nodeId"] == node_id
+                                ), d
+                                expect(tid("placement-preview-results")).to_contain_text(
+                                    d["candidates"][0].get("hostname") or node_id
+                                )
+                                tid("plan-run-id-input").fill(run1_id)
+                                st, d = click("plan", tid("create-plan-btn"), "POST", base + "/plans")
+                                if st == 201:
+                                    expect(tid("pool-action-success")).to_contain_text(d["planId"])
+                                    assert d["runId"] == run1_id and d["placements"][0]["nodeId"] == node_id
+                                    take_shot(page, "placed.png")
 
-                        @section
-                        def repair():
-                            button("Web Desktop").click()
-                            tid("desktop-dock-tile-model-studio").click()
-                            tid("workbench-tab-repair-plan").click()
-                            st, d = click(
-                                "repair",
-                                tid("fetch-repair-plan-btn"),
-                                "GET",
-                                f"/projects/{project_id}/storage/replica-repair-plan",
-                            )
-                            assert st == 200 and d["repairPerformed"] is False, d
-                            expect(tid("repair-plan-readonly-notice")).to_contain_text("repairPerformed: false")
-                            expect(tid("replica-repair-plan-result")).to_be_visible()
-                            assert d["projectId"] == project_id
-                            if not d["items"]:
-                                expect(tid("repair-plan-empty")).to_be_visible()
-                            return {"project": project_id, "summary": tid("repair-plan-summary").inner_text()}
+                                    @section
+                                    def repeat_plan():
+                                        code, error = click(
+                                            "secondPlan", tid("create-plan-btn"), "POST", base + "/plans"
+                                        )
+                                        assert code == 409, error
+                                        expect(tid("pool-action-error")).to_contain_text(error["detail"])
+                                        return {"reason": tid("pool-action-error").inner_text()}
+
+                                else:
+                                    expect(tid("pool-action-error")).to_contain_text(d["detail"])
+                                    report["responses"]["plan"]["shown"] = tid("pool-action-error").inner_text()
+                                    add_finding("plan", "REJECTED", "run plan", d["detail"])
+                                take_shot(page, "plan.png")
+                                code, cap = click("refresh", tid("pool-manual-refresh-btn"), "GET", base + "/capacity")
+                                assert code == 200 and cap["activeMemberCount"] == 1
+                                remove = tid("remove-pool-member-" + node_id)
+                                expect(remove).to_be_visible()
+                                st, d = click("remove", remove, "DELETE", member)
+                                expect(remove).to_have_count(0)
+                                assert st in (200, 204), d
+                                expect(tid("pool-action-success")).to_contain_text(node_id)
+                                assert api("GET", base + "/capacity")["activeMemberCount"] == 0
+                                return {"pool": pool_id, "members": [1, 0]}
+
+                            @section
+                            def discovery():
+                                res = httpx.post(
+                                    origin + "/v1/discovery/announcements",
+                                    headers={
+                                        "X-Inv-Tenant": tenant_id,
+                                        "Authorization": "Bearer " + jwt_fix.token(),
+                                        "Idempotency-Key": uuid4().hex,
+                                    },
+                                    json=dict(
+                                        instanceId="screen-agent",
+                                        hostname="screen-node",
+                                        osType="linux",
+                                        osVersion="1",
+                                        agentVersion="1",
+                                    ),
+                                )
+                                assert res.is_success, res.text
+                                cid = api("GET", "discovery/candidates")["items"][0]["announcementId"]
+                                page.locator("#tab-discovery").click()
+                                st, d = click("decline", tid("decline-candidate-btn"), "DELETE", "/candidates/" + cid)
+                                assert st == 200 and d["state"] == "declined", d
+                                expect(tid("discovery-action-success")).to_contain_text(cid)
+                                expect(page.get_by_text("DECLINED", exact=True)).to_be_visible()
+                                assert not any(
+                                    x["announcementId"] == cid and x["state"] == "candidate"
+                                    for x in api("GET", "discovery/candidates")["items"]
+                                )
+                                return {"candidate": cid, "state": "declined"}
+
+                            @section
+                            def repair():
+                                button("Web Desktop").click()
+                                tid("desktop-dock-tile-model-studio").click()
+                                tid("workbench-tab-repair-plan").click()
+                                st, d = click(
+                                    "repair",
+                                    tid("fetch-repair-plan-btn"),
+                                    "GET",
+                                    f"/projects/{project_id}/storage/replica-repair-plan",
+                                )
+                                assert st == 200 and d["repairPerformed"] is False, d
+                                expect(tid("repair-plan-readonly-notice")).to_contain_text("repairPerformed: false")
+                                expect(tid("replica-repair-plan-result")).to_be_visible()
+                                assert d["projectId"] == project_id
+                                if not d["items"]:
+                                    expect(tid("repair-plan-empty")).to_be_visible()
+                                return {"project": project_id, "summary": tid("repair-plan-summary").inner_text()}
 
                     finally:
                         for ctx in contexts.values():

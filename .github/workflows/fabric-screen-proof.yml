@@ -1,5 +1,7 @@
 name: Fabric and run record browser acceptance
 on:
+  push:
+    branches: [agent/claude/final-release]
   workflow_dispatch:
 
 concurrency:
@@ -11,11 +13,16 @@ permissions:
 
 jobs:
   screen-proof:
-    name: Fabric screen proof
+    name: Fabric screen proof (${{ matrix.scenario }})
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [success, nonzero, timeout]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      FABRIC_SCENARIO: ${{ matrix.scenario }}
       INV_BROWSER_TEST: '1'
       INV_FABRIC_SCREEN_PROOF: '1'
       PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration
@@ -147,7 +154,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: fabric-screen-proof-journey
+          name: fabric-screen-proof-${{ matrix.scenario }}
           path: .work/fabric-screen-proof/
           include-hidden-files: true
           retention-days: 14
