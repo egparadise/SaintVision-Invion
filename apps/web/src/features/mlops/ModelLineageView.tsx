@@ -137,6 +137,11 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     setConformanceLoading(false);
     setConformanceData(null);
     setConformanceError(null);
+    singleConformanceAbortRef.current?.abort();
+    ++singleConformanceGenRef.current;
+    setSingleConformanceLoading(false);
+    setSingleConformanceData(null);
+    setSingleConformanceError(null);
   };
 
   const handleFetchConformance = async (e?: React.FormEvent) => {
@@ -2892,11 +2897,6 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
             onChange={(e) => {
               setConformanceProjectId(e.target.value);
               dropConformance();
-              singleConformanceAbortRef.current?.abort();
-              ++singleConformanceGenRef.current;
-              setSingleConformanceLoading(false);
-              setSingleConformanceData(null);
-              setSingleConformanceError(null);
             }}
             style={{
               padding: '6px 10px',
