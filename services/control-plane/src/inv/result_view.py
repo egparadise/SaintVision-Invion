@@ -9,6 +9,7 @@ import base64
 import hashlib
 from contextlib import contextmanager
 
+from . import run_waiting
 from .contracts import validate_contract
 from .control import Control
 from .errors import DomainError
@@ -205,6 +206,8 @@ class ResultView:
             raise DomainError("STORE-0001", "Object provider unavailable", 503, True) from None
 
     def result(self, principal, run_id, project=None):
+        # Before, and never inside, the transaction that locks the Run and the grant.
+        waits = run_waiting.read(self.db, principal.tenant_id, run_id)
         with self.db.transaction(principal.tenant_id) as conn:
             run = self._scope(conn, principal, project, run_id)
             row = self._current(conn, run)
@@ -219,6 +222,11 @@ class ResultView:
                 "RunResultView",
                 {
                     **self._long_run(conn, row),
+                    **(
+                        {"waiting": waits[1]}
+                        if waits and (run["state"], run["version"]) == ("scheduled", waits[0])
+                        else {}
+                    ),
                     "source": "execution-kernel",
                     "runId": run_id,
                     "projectId": run["project_id"],

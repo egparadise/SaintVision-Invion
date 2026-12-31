@@ -48,6 +48,8 @@ def record(path, raw):
 
 def start(root, approval, signature):
     root = secure(root)
+    from node_host_container import require_paused
+    require_paused(root)
     lock=os.open(root/"created-start.lock",os.O_NOFOLLOW|os.O_RDWR|os.O_CREAT,0o600)
     try:
         info=os.fstat(lock)
@@ -66,6 +68,9 @@ def start(root, approval, signature):
             require(all(binding[k]==grant[k] for k in ("tenant","epoch","node","generation","container"))
                     and digest(secure(root/"fixed-host.json").read_bytes())==grant["host"],
                     "replacement host differs from approval")
+            from node_host_container import check_policy, stopped
+            check_policy(binding["container"])
+            stopped(grant["previous"])
             predecessor,_=inspect_projection(grant["previous"])
             require(predecessor["status"] in ("created","exited") and not predecessor["running"]
                     and not predecessor["restarting"],"previous container must remain stopped")

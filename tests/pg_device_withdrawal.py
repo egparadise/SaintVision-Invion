@@ -136,7 +136,7 @@ def test_committed_chain_and_unknown_work():
         for k,t in [("firstProbe",now-timedelta(hours=2)),("secondProbe",now-timedelta(minutes=1)),("onsiteEvidence",now-timedelta(minutes=2))]:
             records[k]=receipt.canonical(dict(tenant=tenant,epoch=epoch,node=node,certificate="a"*64,channelVersion=2,
                 utc=t.isoformat(),result="hardware-failure" if k=="onsiteEvidence" else "no-authenticated-response",
-                author=str(uuid4()),physicalOrNetworkIsolationConfirmed=True))
+                author=str(uuid4()),hostBoot="inactive-disabled",physicalOrNetworkIsolationConfirmed=True))
         import node_overlap_recovery as recovery
         from pg_withdrawal_cp_fixture import signed_fleet
         batch, bundles, cp_receipts, control = signed_fleet(tenant, epoch, fleet)
@@ -166,6 +166,13 @@ def test_committed_chain_and_unknown_work():
                 tool.apply(db,receipt.canonical(document),signature,**args)
             db.commit()
             assert db.execute("SELECT count(*) FROM sv_transition.membership_withdrawals").fetchone()==(0,)
+        original_onsite = records["onsiteEvidence"]
+        incomplete = json.loads(original_onsite)
+        del incomplete["hostBoot"]
+        records["onsiteEvidence"] = receipt.canonical(incomplete)
+        unsigned_stop = dict(doc, onsiteEvidence=receipt.digest(records["onsiteEvidence"]))
+        denied(unsigned_stop,sign(receipt.canonical(unsigned_stop)),ValueError,"host supervision")
+        records["onsiteEvidence"] = original_onsite
         fake_doc=dict(doc,requester=str(uuid4()))
         denied(fake_doc,sign(receipt.canonical(fake_doc)), FileNotFoundError)
         denied(doc,sign(raw,next(iter(keys.values()))), InvalidSignature)

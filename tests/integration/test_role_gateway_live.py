@@ -196,7 +196,16 @@ def test_role_gateway_real_uvicorn_nginx_signed_tokens_and_release_tools(api, tm
     container = "role-gateway-" + uuid4().hex[:12]
     monkeypatch.setenv("INV_GATEWAY_MANAGER", "container:" + container)
     manifest_path = tmp_path / "compose.json"
-    manifest_path.write_text(json.dumps({"services": {"gateway": {
+    # The gateway alone is not a PC3 release. Use distinct disposable
+    # containers for the five inventory entries; the release journey checks
+    # the real backend, worker, observer and data services.
+    inventory = {name: container + "-" + name for name in sorted(release.CANDIDATE)}
+    fixtures = {name: {
+        "container_name": instance, "image": "nginx:1.27-alpine",
+        "network_mode": "none", "entrypoint": ["sleep", "600"],
+        "labels": {"org.opencontainers.image.revision": SOURCE_SHA},
+    } for name, instance in inventory.items()}
+    manifest_path.write_text(json.dumps({"services": {**fixtures, "gateway": {
         "container_name": container, "image": "nginx:1.27-alpine", "restart": "unless-stopped",
         "extra_hosts": ["host.docker.internal:host-gateway"],
         "labels": {"org.opencontainers.image.revision": SOURCE_SHA},
@@ -286,7 +295,16 @@ def test_role_gateway_real_uvicorn_nginx_signed_tokens_and_release_tools(api, tm
             }},
         }
         monkeypatch.setenv("INV_RELEASE_INSPECTION_DSN", a.e.owner)
+        with pytest.raises(release.InspectionError):
+            release.inspect(manifest)
+        manifest["services"] = {
+            name: {"container": instance, "imageId": image_id} for name, instance in inventory.items()
+        }
+        observation = release._container(container)
+        assert observation["running"] and observation["imageId"] == image_id
+        assert observation["composeProject"] == manifest["composeProject"] and observation["revision"] == SOURCE_SHA
         inspection = release.inspect(manifest)
+        assert inspection["configuration"] == "candidate-five"
         assert inspection["status"] == "VERIFIED"
 
         (assets / "index.html").unlink()

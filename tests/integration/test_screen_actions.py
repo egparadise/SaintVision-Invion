@@ -12,6 +12,7 @@ import json
 import mimetypes
 import os
 from pathlib import Path
+import re
 
 import secrets
 import select
@@ -910,6 +911,85 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                             take_shot(req_page, "01_login_prod_hidden.png"),
                         )
 
+                        def api(actor, method, path, body=None):
+                            return httpx.request(
+                                method,
+                                origin + path,
+                                json=body,
+                                headers={
+                                    "Authorization": "Bearer " + jwt_fix.token(actor),
+                                    "Idempotency-Key": uuid4().hex,
+                                },
+                                timeout=15,
+                            )
+
+                        def add_neighbour():
+                            actor, user = "neighbour", business_id("user")
+                            made = api(
+                                "requester",
+                                "POST",
+                                "/v1/projects",
+                                {"code": "neighbour-proj-01", "displayName": "이웃 프로젝트"},
+                            )
+                            assert made.status_code == 201, made.text
+                            other = made.json()["projectId"]
+                            account = [
+                                "tools/provision_account.py",
+                                "--tenant",
+                                tenant_id,
+                                "--user",
+                                user,
+                                "--issuer",
+                                jwt_fix.issuer,
+                                "--sub",
+                                actor,
+                                "--apply",
+                                "--reason",
+                                "Official CLI neighbour",
+                            ]
+                            run_cli([*account, "--account-only"], env_extra=op_env)
+                            member = api(
+                                "requester",
+                                "PUT",
+                                f"/v1/projects/{other}/members/{user}",
+                                {"roleCode": "approver"},
+                            )
+                            assert member.status_code == 200, member.text
+                            run_cli([*account, "--project", other, "--grant", "approve"], env_extra=op_env)
+                            assign = [
+                                "tools/provision_project_execution.py",
+                                "--tenant",
+                                tenant_id,
+                                "--project",
+                                other,
+                                "--assign-node",
+                                node_id,
+                                "--quota-bytes",
+                                str(128 * 1024 * 1024),
+                                "--cpu-millis",
+                                "500",
+                                "--memory-bytes",
+                                str(128 * 1024 * 1024),
+                            ]
+                            checked = json.loads(
+                                run_cli(
+                                    [*assign, "--check"], env_extra=op_env, allowed_codes=(0, 1)
+                                ).stdout
+                            )
+                            assert not checked.get("blockers") and checked.get("confirm"), checked
+                            run_cli(
+                                [
+                                    *assign,
+                                    "--apply",
+                                    "--confirm",
+                                    checked["confirm"],
+                                    "--reason",
+                                    "Official CLI neighbour node assignment",
+                                ],
+                                env_extra=op_env,
+                            )
+                            return actor, other
+
                         # Create project in UI
                         req_page.get_by_role("button", name="+ 새 프로젝트").click()
                         modal = req_page.locator("[role='dialog'], form").last
@@ -1014,6 +1094,9 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                             {"assignedNode": True},
                         )
 
+                        # A person of another project that shares this Node, and nothing else.
+                        neighbour, neighbour_project = add_neighbour()
+
                         for actor in ("approver1", "approver2"):
                             login_actor(actor, pages[actor])
 
@@ -1046,7 +1129,7 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                         )
 
                         # Helper to prepare a Studio run
-                        def enter_program(file_path, code_text, objective):
+                        def enter_program(file_path, code_text, objective, terminal=False):
                             while req_page.get_by_test_id("studio-remove-file").count() > 0:
                                 req_page.get_by_test_id("studio-remove-file").first.click()
 
@@ -1056,13 +1139,13 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                             req_page.get_by_test_id("studio-run-objective-input").fill(objective)
                             term_cb = req_page.get_by_test_id("studio-start-terminal")
 
-                            if term_cb.is_checked():
-                                term_cb.uncheck()
+                            term_cb.set_checked(terminal)
 
                         def studio_prepare_run(
                             file_path: str,
                             code_text: str,
                             objective: str,
+                            terminal: bool = False,
                         ) -> tuple[str, str]:
                             req_page.get_by_role("button", name="Workspaces (S03)", exact=True).click()
                             time.sleep(0.3)
@@ -1085,7 +1168,7 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                             req_page.get_by_test_id("studio-cpu-size").select_option("0.5")
                             req_page.get_by_test_id("studio-memory-size").select_option("0.125")
                             req_page.get_by_role("button", name="다음: 코드 편집 & 실행 설정 →").click()
-                            enter_program(file_path, code_text, objective)
+                            enter_program(file_path, code_text, objective, terminal)
 
                             with req_page.expect_response(
                                 lambda r: r.url.endswith("/start/prepare")
@@ -1181,6 +1264,85 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                                 req_page.wait_for_timeout(250)
                             raise AssertionError("bounded observation expired")
 
+                        def waiting_is_explained(run):
+                            """The waiting screen, a reader's Node screen and a neighbour's answer."""
+                            why = req_page.get_by_test_id("studio-wait-reason")
+                            expect(why).to_have_attribute("data-reason", "node_slots_full", timeout=10_000)
+                            expect(why).to_contain_text("이 프로젝트의 실행이 이 노드의 동시 실행 자리를 모두 쓰고 있습니다.")
+                            expect(why).to_contain_text("이 프로젝트가 쓰는 자리 2 / 노드 한도 2")
+                            take_shot(req_page, "overflow-reason.png")
+
+                            app2_page.get_by_role("button", name="Nodes 인벤토리", exact=True).click()
+                            expect(app2_page.get_by_test_id(f"node-slots-{node_id}")).to_contain_text(
+                                "동시 실행 한도 2 · 이 프로젝트가 쓰는 자리 2", timeout=10_000
+                            )
+                            take_shot(app2_page, "node-slots.png")
+
+                            seen = api(neighbour, "GET", f"/v1/projects/{neighbour_project}/node-slots")
+                            assert seen.status_code == 200, seen.text
+                            assert seen.json()["nodes"] == [{"nodeId": node_id, "limit": 2, "usedByProject": 0}]
+                            private = [project_id, workspace_id, "UI "]
+                            for known in query("SELECT run_id,command_id FROM inv.execution_deliveries"):
+                                private += [str(value) for value in known]
+                            assert run in private and not [v for v in private if v in seen.text]
+                            for path in ("node-slots", f"runs/{run}/result"):
+                                refused = api(neighbour, "GET", f"/v1/projects/{project_id}/{path}")
+                                assert refused.status_code == 403, (path, refused.status_code)
+                                assert run not in refused.text
+                            refused = api(neighbour, "GET", f"/v1/projects/{neighbour_project}/runs/{run}/result")
+                            assert refused.status_code in (403, 404) and "waiting" not in refused.text
+                            record_check(
+                                "waiting_reason_and_slots",
+                                "PASS",
+                                dict(reason="node_slots_full", usedByProject=2, limit=2, neighbourSeesNoOtherUse=True),
+                            )
+
+                        def cancelled_terminal():
+                            """A cancelled program is never called ended while the server is still asked."""
+                            code = "import time\nprint('terminal-ready', flush=True)\ntime.sleep(80)\n"
+                            run, approval = studio_prepare_run("scripts/run_demo.py", code, "UI terminal", True)
+                            approve_two_people_strict(approval, "terminal")
+                            req_page.get_by_role("button", name="승인 상태 다시 확인", exact=True).click()
+                            expect(req_page.get_by_test_id("studio-start-approval-status")).to_contain_text(
+                                "approved", timeout=15000
+                            )
+                            with req_page.expect_response(lambda r: r.url.endswith("/start/enqueue")) as en:
+                                req_page.get_by_role(
+                                    "button", name="승인된 작업 시작 접수", exact=True
+                                ).click()
+                            assert en.value.status == 202, en.value.text()
+                            expect(req_page.get_by_test_id("web-terminal-container")).to_contain_text(
+                                "terminal-ready", timeout=30_000
+                            )
+                            req_page.evaluate(
+                                """() => {
+                                  window.closeTexts = [];
+                                  new MutationObserver(() => {
+                                    const text = document.querySelector(
+                                      '[data-testid="terminal-close-diagnostic"]')?.textContent;
+                                    if (text && window.closeTexts.at(-1) !== text) window.closeTexts.push(text);
+                                  }).observe(document.body, { subtree: true, childList: true, characterData: true });
+                                }"""
+                            )
+                            version = api(
+                                "requester", "GET", f"/v1/projects/{project_id}/runs/{run}/result"
+                            ).json()["version"]
+                            cancel = api(
+                                "requester",
+                                "POST",
+                                f"/v1/projects/{project_id}/runs/{run}/cancel",
+                                {"expectedVersion": version},
+                            )
+                            assert cancel.status_code == 200, cancel.text
+                            closed = req_page.get_by_test_id("terminal-close-diagnostic")
+                            expect(closed).to_contain_text("실행이 취소되었습니다", timeout=30_000)
+                            texts = req_page.evaluate("window.closeTexts")
+                            print("TERMINAL", json.dumps(texts, ensure_ascii=False), flush=True)
+                            assert texts and not [t for t in texts if "프로그램이 끝났습니다" in t], texts
+                            until(lambda: evidence(run)[2] == "stopped", 40)
+                            take_shot(req_page, "terminal-cancelled.png")
+                            record_check("terminal_cancel_wording", "PASS", dict(texts=texts))
+
                         def launch(tag, seconds, overflow=False):
                             print("PREPARE", tag, flush=True)
                             code = f"import time\nfrom pathlib import Path\nprint('start-{tag}',flush=True)\ntime.sleep({seconds})\nPath('outputs').mkdir(exist_ok=True)\nPath('outputs/result.txt').write_text('result-{tag}')\n"
@@ -1202,7 +1364,7 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                                     req_page.get_by_test_id("studio-execution-status-badge")
                                 ).to_have_text("SCHEDULED")
 
-                                take_shot(req_page, "overflow.png")
+                                take_shot(req_page, tag + ".png")
                                 assert en.value.status == 202
                                 state, cmd, phase, rid, env, leases = evidence(run)
                                 print(
@@ -1221,7 +1383,7 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                                     and name(cmd) not in containers(True)
                                 )
                                 record_check(
-                                    "overflow_wait",
+                                    tag + "_wait",
                                     "PASS",
                                     dict(
                                         state=state,
@@ -1300,6 +1462,100 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                                 ),
                             )
 
+                        def busy_with_a_neighbour():
+                            """One place taken by each project: the third start learns only that none is left."""
+                            for actor, role, grant in (
+                                ("requester", None, "request"),
+                                ("approver1", "approver", "approve"),
+                                ("approver2", "approver", "approve"),
+                            ):
+                                if role:
+                                    joined = api(
+                                        "requester",
+                                        "PUT",
+                                        f"/v1/projects/{neighbour_project}/members/{user_ids[actor]}",
+                                        {"roleCode": role},
+                                    )
+                                    assert joined.status_code == 200, joined.text
+                                run_cli(
+                                    [
+                                        "tools/provision_account.py",
+                                        "--tenant",
+                                        tenant_id,
+                                        "--project",
+                                        neighbour_project,
+                                        "--user",
+                                        user_ids[actor],
+                                        "--issuer",
+                                        jwt_fix.issuer,
+                                        "--sub",
+                                        actor,
+                                        "--grant",
+                                        grant,
+                                        "--apply",
+                                        "--reason",
+                                        "Official CLI neighbour grant",
+                                    ],
+                                    env_extra=op_env,
+                                )
+                            def look_at(project):
+                                for page in (req_page, app1_page, app2_page):
+                                    page.get_by_test_id("project-selector").first.select_option(project)
+
+                            for actor in actors:
+                                login_actor(actor, pages[actor])
+                            look_at(neighbour_project)
+                            req_page.get_by_role("button", name="Workspaces (S03)", exact=True).click()
+                            req_page.get_by_role("button", name=re.compile("새 Workspace 생성")).first.click()
+                            req_page.locator("[role='dialog'], form").last.locator("input").first.fill(
+                                "work-journey-01"
+                            )
+                            with req_page.expect_response(
+                                lambda r: r.url.endswith("/workspaces") and r.request.method == "POST"
+                            ) as made:
+                                req_page.get_by_role("button", name="Workspace 생성", exact=True).click()
+                            assert made.value.status == 201, made.value.text()
+                            expect(req_page.get_by_text("상태: 준비 완료(ready)")).to_be_visible(timeout=15_000)
+                            theirs = launch("neighbour", 80)
+                            look_at(project_id)
+                            ours = launch("own", 80)
+                            waiting = launch("busy", 3, True)
+                            why = req_page.get_by_test_id("studio-wait-reason")
+                            expect(why).to_have_attribute("data-reason", "node_busy", timeout=10_000)
+                            expect(why).to_contain_text("지금 이 노드에 시작할 자리가 없습니다.")
+                            shown = why.inner_text()
+                            assert not [w for w in ("한도", "나머지", "다른", "프로젝트") if w in shown], shown
+                            take_shot(req_page, "busy-reason.png")
+                            assert evidence(theirs)[0] == evidence(ours)[0] == "running"
+                            answer = api("requester", "GET", f"/v1/projects/{project_id}/runs/{waiting}/result")
+                            found = answer.json()["waiting"]
+                            assert (found["reason"], found["slots"]) == ("node_busy", None), found
+                            assert not [
+                                v
+                                for v in (theirs, str(evidence(theirs)[1]), neighbour_project)
+                                if v in answer.text
+                            ]
+                            slots = api("requester", "GET", f"/v1/projects/{project_id}/node-slots").json()
+                            assert slots["nodes"] == [{"nodeId": node_id, "limit": 2, "usedByProject": 1}]
+                            print("BUSY", shown, flush=True)
+                            for project, run in (
+                                (project_id, waiting),
+                                (project_id, ours),
+                                (neighbour_project, theirs),
+                            ):
+                                version = api("requester", "GET", f"/v1/projects/{project}/runs/{run}/result")
+                                stopped = api(
+                                    "requester",
+                                    "POST",
+                                    f"/v1/projects/{project}/runs/{run}/cancel",
+                                    {"expectedVersion": version.json()["version"]},
+                                )
+                                assert stopped.status_code == 200, stopped.text
+                            until(lambda: all(evidence(r)[2] == "stopped" for r in (waiting, ours, theirs)), 40)
+                            record_check(
+                                "busy_with_a_neighbour", "PASS", dict(reason="node_busy", slots=None)
+                            )
+
                         try:
                             prepare_posts = []
 
@@ -1343,6 +1599,7 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
 
                             overlap(2)
                             third = launch("overflow", 3, True)
+                            waiting_is_explained(third)
                             overlap(3)
 
                             # Count the known successful requests first so a broken observer cannot pass.
@@ -1437,6 +1694,8 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                             assert len(prepare_posts) == 4
                             req_page.remove_listener("request", observe_prepare)
                             print("ZERO ACTIVE LEASES", flush=True)
+                            cancelled_terminal()
+                            busy_with_a_neighbour()
 
                         except Exception:
                             take_shot(req_page, "failure.png")

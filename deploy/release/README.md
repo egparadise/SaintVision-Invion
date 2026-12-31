@@ -165,7 +165,23 @@ TCP 80은 `Caddyfile.crl`의 `/crl/sv-https-root-g2.crl`, `/crl/sv-https-issuing
 
 ## 실행 중 release 식별
 
-이전 판과 후보의 명세에서 외부 이미지에만 `"external": true`와 `"repoDigest": "저장소@sha256:64자리"`를 함께 넣는다. MinIO는 승인된 `INV_MINIO_IMAGE`를 사용한다. 실행 컨테이너의 이미지 ID, 명세의 `imageId`, 로컬에서 해당 digest로 조회한 ID가 모두 일치해야 한다. 외부 이미지에만 공급자 revision과 제품 SHA 대조를 생략한다.
+후보의 깨끗한 체크아웃에서 승인 SHA를 대조한 뒤 세 제품 이미지를 만든다. 후보 기동 전에 다음 명령으로 각 이미지의 revision을 확인한다. 빌드 후 기동은 별도 승인 절차로 진행한다.
+
+```bash
+bash -euo pipefail -c '
+  test -z "$(git status --porcelain)"
+  export INV_RELEASE_SOURCE_SHA="$(git rev-parse HEAD)"
+  test "$INV_RELEASE_SOURCE_SHA" = "${INV_RELEASE_APPROVED_SHA:?}"
+  docker compose --project-name "${INV_RELEASE_COMPOSE_PROJECT:?}" -f docker-compose.prod.yml build control-plane worker observer
+  for service in control-plane worker observer; do
+    test "$(docker image inspect --format "{{index .Config.Labels \"org.opencontainers.image.revision\"}}" "$INV_RELEASE_COMPOSE_PROJECT-$service")" = "$INV_RELEASE_SOURCE_SHA"
+  done
+'
+```
+
+이전 판과 후보의 명세에서 외부 이미지 표시는 `minio` 서비스의 `saintvision-minio` 컨테이너에만 허용한다. `"external": true`와 `"repoDigest": "저장소@sha256:64자리"`를 함께 넣고 승인된 `INV_MINIO_IMAGE`를 사용한다. 명세의 `imageId`가 실행 이미지 ID와 일치해야 한다. 같은 이미지가 여러 저장소에 배포되면 로컬 `RepoDigests`가 여러 개일 수 있어 그중 하나가 승인한 저장소와 digest 모두에 일치하면 된다. Docker Hub의 생략된 `docker.io/`만 동일하게 취급한다. 이 경우에만 공급자 revision과 제품 SHA 대조를 생략한다.
+
+후보는 `status=VERIFIED`와 **`configuration=candidate-five`**를 모두 확인한다. postgres, minio, control-plane, worker, observer가 모두 있어야 하고 세 제품 서비스의 revision이 승인 SHA와 일치해야 한다. observer가 없는 이전 네 서비스는 `legacy-four`로만 판정한다. 이전 이미지에 revision이 없으면 `REVISION_UNVERIFIED_IMAGE_ID_ONLY`로 표시하며 이미지 ID를 대조한다. 다른 revision이나 불완전한 목록은 거절한다.
 
 `tools/role_release_manifest.py inspect --manifest <manifest>`는 container ID·Compose project·image ID·config file SHA-256과 DB의 `public.alembic_version`, `inv.control_epoch`를 읽기 전용으로 대조한다. DB 접속은 `INV_RELEASE_INSPECTION_DSN`으로 받고 읽기 전용 트랜잭션을 사용한다. container environment, DSN, 토큰, 비밀 파일 내용은 출력하지 않는다.
 

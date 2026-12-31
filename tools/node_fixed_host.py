@@ -26,10 +26,10 @@ def object_id(directory, uid):
     return [info.st_dev, info.st_ino]
 
 
-def inspect_target(root, trust=TRUST):
+def inspect_target(root, trust=TRUST, *, admitted_at=None):
     secure(root)
     raw = secure(root/"fixed-host.json").read_bytes()
-    binding = signed_document(raw, secure(root/"fixed-host.sig").read_bytes(), PURPOSE, trust)
+    binding = signed_document(raw, secure(root/"fixed-host.sig").read_bytes(), PURPOSE, trust, at=admitted_at)
     require(set(binding) == FIELDS and binding["workerRoot"] == str(root)
             and HEX.fullmatch(binding["executable"]), "signed host binding differs")
     config = Path(binding["configSource"])
@@ -41,7 +41,7 @@ def inspect_target(root, trust=TRUST):
     signature = secure(config/"transition-layout"/"layout.sig").read_bytes()
     entry, gid = inspect_projection(binding["container"])
     layout = validate(approval, signature, trust, node=binding["node"], tenant=binding["tenant"],
-                      epoch=binding["epoch"], generation=binding["generation"], container=entry, socket_gid=gid)
+                      epoch=binding["epoch"], generation=binding["generation"], container=entry, socket_gid=gid, admitted_at=admitted_at)
     require(layout["configSource"] == str(config) and layout["stateSource"] == str(state),
             "signed mount sources differ from the host binding")
     verify_credential_directory(layout, entry["Config"]["Cmd"])
@@ -172,6 +172,9 @@ def dispatch(args):
 
     root = args.worker_root
     import peer_policy_phase as phase
+    if args.command in {"inspect-source","inspect-install","install","resume-publication","finalize","recover-final-publication"}:
+        from node_host_container import require_paused
+        require_paused(root)
     runtime.activate(root)
     worker.runtime_preflight()
     if args.command == "inspect-source":

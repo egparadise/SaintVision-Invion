@@ -1687,6 +1687,56 @@ class WorkspaceStartReadiness(BaseModel):
     observedAt: Timestamp
 
 
+class NodeSlots(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    nodeId: NodeId
+    limit: conint(ge=1, le=64) = Field(..., description='Operator limit; 1 for a Node without one.')
+    usedByProject: conint(ge=0, le=9007199254740991) = Field(
+        ...,
+        description='Starts of this project whose physical stop is not confirmed, including lost contact. May exceed a limit that was lowered later.',
+    )
+
+
+class NodeSlotsView(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    projectId: ProjectId
+    nodes: list[NodeSlots]
+    observedAt: Timestamp
+
+
+class Reason1(StrEnum):
+    not_submitted = 'not_submitted'
+    node_not_assigned = 'node_not_assigned'
+    node_renewal = 'node_renewal'
+    start_deadline_passed = 'start_deadline_passed'
+    node_long_run_unsupported = 'node_long_run_unsupported'
+    long_runs_closed = 'long_runs_closed'
+    node_slots_full = 'node_slots_full'
+    node_busy = 'node_busy'
+    node_short_run_active = 'node_short_run_active'
+    no_recorded_blocker = 'no_recorded_blocker'
+
+
+class RunWaiting(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    reason: Reason1 = Field(
+        ...,
+        description="no_recorded_blocker: the start is queued and the database records nothing that holds it. It is not an explanation. node_slots_full: this project alone uses every place. node_short_run_active: the active run belongs to this project. node_busy: no place is left for another reason; the same answer for every kind and number of other executions, without slots. Users can infer how many other executions may be running by comparing the limit shown on the Node screen with their own project's usage. This inference is accepted within the same organization. The response omits the number and kinds of other executions.",
+    )
+    nodeId: NodeId | None
+    slots: NodeSlots | None
+    startNotAfter: Timestamp | None = Field(
+        ..., description='A start not sent by then is never sent and the Run ends.'
+    )
+    observedAt: Timestamp
+
+
 class ConnectionState(StrEnum):
     starting = 'starting'
     connected = 'connected'
@@ -1731,6 +1781,7 @@ class RunResultView(BaseModel):
         extra='forbid',
     )
     longRun: RunLongExecution | None = None
+    waiting: RunWaiting | None = None
     source: Literal['execution-kernel']
     runId: RunId
     projectId: ProjectId
@@ -2811,7 +2862,7 @@ class ResumeDirectoryChange(BaseModel):
     change: Change1
 
 
-class Reason1(StrEnum):
+class Reason2(StrEnum):
     source_unavailable = 'source_unavailable'
     source_mismatch = 'source_mismatch'
 
@@ -2828,7 +2879,7 @@ class ResumeApprovalChanges(BaseModel):
     comparable: bool
     source: ResumeChangeSource | None = None
     files: list[ResumeFileChange] | None = None
-    reason: Reason1 | None = None
+    reason: Reason2 | None = None
     directories: list[ResumeDirectoryChange] | None = None
 
 

@@ -5585,6 +5585,121 @@
         "observedAt"
       ]
     },
+    "NodeSlots": {
+      "description": "Operator limit of one Node and what the reading project uses of it. The response does not directly disclose other projects' usage.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64,
+          "description": "Operator limit; 1 for a Node without one."
+        },
+        "usedByProject": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "Starts of this project whose physical stop is not confirmed, including lost contact. May exceed a limit that was lowered later."
+        }
+      },
+      "required": [
+        "nodeId",
+        "limit",
+        "usedByProject"
+      ]
+    },
+    "NodeSlotsView": {
+      "description": "Slots of the enabled Nodes assigned to this project.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NodeSlots"
+          }
+        },
+        "observedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "projectId",
+        "nodes",
+        "observedAt"
+      ]
+    },
+    "RunWaiting": {
+      "description": "Why a scheduled Run has not been sent to its Node, from the rows the delivery queue decides on.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "type": "string",
+          "enum": [
+            "not_submitted",
+            "node_not_assigned",
+            "node_renewal",
+            "start_deadline_passed",
+            "node_long_run_unsupported",
+            "long_runs_closed",
+            "node_slots_full",
+            "node_busy",
+            "node_short_run_active",
+            "no_recorded_blocker"
+          ],
+          "description": "no_recorded_blocker: the start is queued and the database records nothing that holds it. It is not an explanation. node_slots_full: this project alone uses every place. node_short_run_active: the active run belongs to this project. node_busy: no place is left for another reason; the same answer for every kind and number of other executions, without slots. Users can infer how many other executions may be running by comparing the limit shown on the Node screen with their own project's usage. This inference is accepted within the same organization. The response omits the number and kinds of other executions."
+        },
+        "nodeId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "slots": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeSlots"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "startNotAfter": {
+          "description": "A start not sent by then is never sent and the Run ends.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "reason",
+        "nodeId",
+        "slots",
+        "startNotAfter",
+        "observedAt"
+      ]
+    },
     "RunLongExecution": {
       "description": "Contact with a renewable execution (ADR-101). Absent for every other execution.",
       "type": "object",
@@ -5684,6 +5799,9 @@
       "properties": {
         "longRun": {
           "$ref": "#/$defs/RunLongExecution"
+        },
+        "waiting": {
+          "$ref": "#/$defs/RunWaiting"
         },
         "source": {
           "type": "string",

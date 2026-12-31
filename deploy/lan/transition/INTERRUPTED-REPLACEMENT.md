@@ -1,5 +1,7 @@
 ﻿# Interrupted-device replacement on a five-device fleet
 
+Retire the old host service before stopping its container. Require Docker restart policy no and keep the retired root blocked. See [fixed-node boot and daily checks](NODE-BOOT.md).
+
 This is a candidate procedure for an isolated rehearsal. The signed deployment, transition SQL and the matching control-service migration must be installed together. A test installation with an abbreviated migration history does not qualify for production.
 
 ## Keep the assignment gate closed

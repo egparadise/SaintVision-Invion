@@ -1,5 +1,7 @@
 # Resuming an unfinished node CA transition
 
+Before a transition or renewal run `pause --supervision-only`. For a planned outage drill use `pause` to disable supervision and stop the container. After settlement re-pin the current credentials with a fresh authenticated heartbeat. See [fixed-node boot and daily checks](NODE-BOOT.md).
+
 **Permanent device failure blocks the whole renewal.** Revoking a certificate before
 preparation disables its channel, but preserves the registration and the preceding
 batch membership. After the control plane commits, retirement requires a signed final

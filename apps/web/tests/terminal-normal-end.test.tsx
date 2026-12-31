@@ -64,6 +64,7 @@ describe('how an open terminal ends', () => {
     await end(1000);
     expect(at('terminal-close-diagnostic')?.getAttribute('role')).toBe('status');
     expect(at('terminal-close-diagnostic')?.textContent).toContain('종료 코드를 서버에서 확인하는 중입니다.');
+    expect(box.textContent).not.toContain('프로그램이 끝났습니다');
     // The Run can be over before its receipt arrives, so the exit code is read again.
     result = { ...result, state: exitCode ? 'failed' : 'succeeded' };
     await wait(5000);
@@ -109,6 +110,21 @@ describe('how an open terminal ends', () => {
     expect(at('terminal-raw-stream')?.textContent).toContain('last line');
     expect(box.textContent).not.toContain('프로그램이 끝났습니다');
   });
+
+  it.each(['cancelled', 'recovering', 'verifying'])(
+    'never says the program ended before the server said how a %s Run ended', async (next) => {
+      await open();
+      await end(1000);
+      expect(at('terminal-close-diagnostic')?.textContent).toContain('터미널 연결이 닫혔습니다');
+      expect(box.textContent).not.toContain('프로그램이 끝났습니다');
+      result = { ...result, state: next };
+      for (let read = 0; read < 3; read += 1) {
+        await wait(5000);
+        expect(box.textContent).not.toContain('프로그램이 끝났습니다');
+      }
+      expect(at('terminal-close-diagnostic')?.textContent).toContain(
+        next === 'cancelled' ? '실행이 취소되었습니다' : '실행이 끝났는지와 종료 코드를 서버에서 확인하는 중입니다.');
+    });
 
   it('points to the Run when it does not know which Run the command belongs to', async () => {
     await act(async () => root.render(<WebTerminal workspaceId={WORKSPACE} commandId={COMMAND} />));

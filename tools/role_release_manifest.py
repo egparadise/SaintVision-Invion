@@ -30,8 +30,16 @@ def _require(condition: Any, message: str) -> None:
         raise InspectionError(message)
 
 
+PRODUCT = {"control-plane", "worker", "observer"}
+CANDIDATE = PRODUCT | {"postgres", "minio"}
+LEGACY = CANDIDATE - {"observer"}
+
+
 def _manifest(path: Path) -> dict[str, Any]:
-    value = json.loads(path.read_text(encoding="utf-8"))
+    return _validate(json.loads(path.read_text(encoding="utf-8")))
+
+
+def _validate(value: dict[str, Any]) -> dict[str, Any]:
     _require(isinstance(value, dict) and value.get("schemaVersion") == SCHEMA, "manifest schema differs")
     _require(set(value) == {
         "schemaVersion", "sourceSha", "composeProject", "alembicVersion", "controlEpoch", "services", "configFiles",
@@ -49,10 +57,14 @@ def _manifest(path: Path) -> dict[str, Any]:
     _require(epoch == value["controlEpoch"], "controlEpoch must be canonical")
     _require(isinstance(value.get("services"), dict) and value["services"], "services are required")
     _require(isinstance(value.get("configFiles"), dict), "configFiles must be an object")
+    _require(set(value["services"]) in (LEGACY, CANDIDATE), "expected four legacy or five candidate services")
+    containers = set()
     for name, service in value["services"].items():
         _require(isinstance(service, dict), f"service {name} must be an object")
         fields = {"container", "imageId"}
         if service.get("external") is True:
+            _require(name == "minio" and service.get("container") == "saintvision-minio",
+                     "external is allowed only for the MinIO server")
             fields.update({"external", "repoDigest"})
             _require(isinstance(service.get("repoDigest"), str) and re.fullmatch(
                 r"[a-z0-9][a-z0-9._:/-]*/[a-z0-9][a-z0-9._-]*@sha256:[0-9a-f]{64}",
@@ -61,6 +73,8 @@ def _manifest(path: Path) -> dict[str, Any]:
                  f"service {name} fields differ")
         _require(isinstance(service["container"], str) and service["container"].strip(),
                  f"service {name} container is required")
+        _require(service["container"] not in containers, "duplicate container")
+        containers.add(service["container"])
         _require(isinstance(service["imageId"], str) and IMAGE_ID.fullmatch(service["imageId"]),
                  f"service {name} imageId differs")
     for name, config in value["configFiles"].items():
@@ -127,22 +141,26 @@ def _database() -> dict[str, Any]:
 
 
 def inspect(manifest: dict[str, Any]) -> dict[str, Any]:
+    _validate(manifest)
+    candidate = set(manifest["services"]) == CANDIDATE
     services = {}
     all_match = True
     for name, expected in manifest["services"].items():
         actual = _container(expected["container"])
         external = expected.get("external") is True
+        required = candidate and name in PRODUCT
         matches = (
             actual["observed"] and actual["running"]
             and actual["imageId"] == expected["imageId"]
             and actual["composeProject"] == manifest["composeProject"]
             and (_external_matches(actual["imageId"], expected["repoDigest"]) if external
-                 else actual["revision"] is None or actual["revision"] == manifest["sourceSha"])
+                 else actual["revision"] == manifest["sourceSha"] or
+                 (not required and actual["revision"] is None))
         )
         actual["matches"] = matches
         actual["sourceShaBinding"] = (
             "EXTERNAL_REPO_DIGEST" if external else
-            "REVISION_LABEL" if actual.get("revision") else "IMAGE_ID_VIA_SIGNED_MANIFEST"
+            "REVISION_LABEL" if actual.get("revision") else "REVISION_UNVERIFIED_IMAGE_ID_ONLY"
         )
         services[name] = actual
         all_match = all_match and matches
@@ -168,6 +186,7 @@ def inspect(manifest: dict[str, Any]) -> dict[str, Any]:
     return {
         "schemaVersion": "role-release-inspection-result:1",
         "status": "VERIFIED" if all_match else "DIFFERS",
+        "configuration": "candidate-five" if candidate else "legacy-four",
         "sourceSha": manifest["sourceSha"], "composeProject": manifest["composeProject"],
         "services": services, "configFiles": configs, "database": database,
         "operationalAcceptance": False,

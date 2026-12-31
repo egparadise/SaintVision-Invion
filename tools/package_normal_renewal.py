@@ -18,7 +18,7 @@ HELPERS = ("node_fleet_preflight.py","node_replacement_registration.py","node_re
            "node_transition_approval.py","node_transition_closure.py","node_preserved_registration.py")
 
 
-FIXED_HELPERS = ("node_fleet_preflight.py","node_renewal_stop.py","node_overlap_worker.py","node_overlap_recovery.py","node_overlap_authorization.py",
+FIXED_HELPERS = ("node_host_container.py", "node_host_boot.py", "node_fleet_preflight.py","node_renewal_stop.py","node_overlap_worker.py","node_overlap_recovery.py","node_overlap_authorization.py",
                  "node_requester_identity.py","node_overlap_command.py","node_overlap_receiver.py","node_overlap_attempt.py",
                  "node_departure_receipt.py","node_withdrawal_membership.py","node_device_withdrawal.py","node_fixed_relocation.py","node_created_start.py","node_fixed_host.py", "node_fixed_backup.py", "node_signed_layout.py",
                  "node_transition_approval.py", "node_fixed_files.py", "node_fixed_runtime.py",

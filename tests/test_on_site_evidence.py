@@ -19,7 +19,8 @@ from recovery_drill import DIGESTED  # noqa: E402
 SHA, NOW = "a" * 40, dt.datetime(2027, 1, 5, 12, tzinfo=dt.timezone.utc)
 COMMITTED = NOW - dt.timedelta(days=2)
 SYSTEM, EPOCH, REVISION = "1" * 64, "00000000-0000-4000-8000-000000000001", "0089_project_authority"
-IMAGES = {"control-plane": "sha256:" + "2" * 64, "node": "sha256:" + "3" * 64}
+IMAGES = {name: "sha256:" + str(i) * 64 for i, name in enumerate(
+    ("control-plane", "worker", "observer", "postgres", "minio"), 1)}
 NODES = [f"nod_{index:026d}" for index in range(5)]
 RUNS = [f"run_{index:026d}" for index in range(8)]
 USER, DEPLOYMENT, BACKUP = "usr_" + "7" * 26, "dep_" + "8" * 26, "bak_" + "9" * 26
@@ -142,7 +143,7 @@ class Folder:
         manifest = self.path / "release.manifest"
         manifest.write_text(json.dumps({
             "schemaVersion": "role-release-inspection:1", "sourceSha": self.sha, "composeProject": "p", "alembicVersion": REVISION,
-            "controlEpoch": EPOCH, "services": {name: {"container": name, "imageId": image} for name, image in self.images.items()},
+            "controlEpoch": EPOCH, "services": {name: {"container": "saintvision-"+name, "imageId": image} for name, image in self.images.items()},
             "configFiles": {}}), encoding="utf-8")
         return tool.judge(**{"folder": self.path, "manifest": manifest, "site": self.site, "code_sha": SHA, "committed": COMMITTED,
                              "now": self.now, "hosted": self.hosted, **changes})
@@ -201,7 +202,7 @@ def test_evidence_of_something_else_fails_every_item(folder, edit):
 
 
 @pytest.mark.parametrize("change", [
-    lambda f: setattr(f, "hosted", True), lambda f: setattr(f, "sha", "b" * 40), lambda f: f.images.update(node="sha256:" + "0" * 64),
+    lambda f: setattr(f, "hosted", True), lambda f: setattr(f, "sha", "b" * 40), lambda f: f.images.update(worker="sha256:" + "0" * 64),
     lambda f: f.site.database.update(disposable=True), lambda f: f.site.database.update(recovering=True),
     lambda f: f.site.database.update(system="0" * 64), lambda f: f.site.database.update(epoch="0" * 36),
     lambda f: f.site.database.update(revision="0088_account_only"), lambda f: setattr(f, "now", NOW + dt.timedelta(days=15)),
@@ -399,3 +400,16 @@ def test_a_failed_snapshot_prints_no_address(tmp_path, monkeypatch, capsys):
     assert tool.main(["snapshot", "--dsn-env", "SITE", "--out", str(tmp_path / "s.json")]) == 2
     printed = "".join(capsys.readouterr())
     assert HOST not in printed and "someone" not in printed and not (tmp_path / "s.json").exists()
+
+
+@pytest.mark.parametrize("name", ["control-plane", "worker", "observer", "minio"])
+def test_site_rejects_external_product_container(folder, name):
+    folder.judge()
+    path = folder.path / "release.manifest"
+    data = json.loads(path.read_text())
+    data["services"][name].update(external=True, repoDigest="example/store@sha256:" + "a"*64)
+    if name == "minio":
+        data["services"][name]["container"] = "saintvision-worker"
+    path.write_text(json.dumps(data))
+    with pytest.raises(tool.Refused):
+        tool.approved_images(path, SHA, {"revision": REVISION, "epoch": EPOCH})

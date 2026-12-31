@@ -55,7 +55,7 @@ API와 delivery worker 컨테이너는 동일한 검증 완료 `api.json`을 읽
 
 ## 후보 이미지와 Workspace 인수
 
-`docker build -f deploy/Dockerfile.backend -t saintvision-backend-candidate:<source-sha> .`로 별도 후보 이미지를 만든다. 운영 컨테이너를 교체하기 전에 격리 PostgreSQL에 migration head를 적용하고 비소유자 로그인으로 `/readyz`와 권한별 `/v1/projects`를 검증한다.
+`docker build -f deploy/Dockerfile.backend --build-arg INV_RELEASE_SOURCE_SHA="$(git rev-parse HEAD)" -t saintvision-backend-candidate:<source-sha> .`로 별도 후보 이미지를 만든다. 운영 컨테이너를 교체하기 전에 격리 PostgreSQL에 migration head를 적용하고 비소유자 로그인으로 `/readyz`와 권한별 `/v1/projects`를 검증한다.
 
 추가 Docker 시험은 `tests/integration/test_server_container.py`다. 전용 폐기 클러스터의 `INV_TEST_ADMIN_DSN`, 후보 `INV_TEST_SERVER_IMAGE`, 후보 컨테이너에서 접근할 **그 시험 DB만의** `INV_CONTAINER_TEST_DB_HOST`(포트5432)를 명시해야 한다. 다른 클러스터 주소를 넣지 않는다. 시험별 난수 컨테이너/volume만 생성·제거한다. Linux volume UID65532/0600·읽기 전용 mount 경계 시험과 Windows bind mount 인수는 별개다.
 
