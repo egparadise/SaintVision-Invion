@@ -79,6 +79,7 @@ class RestrictedWorkspaceRuntime:
         intent = deepcopy(workload)
         intent.pop("workspaceResume", None)
         intent.pop("workspaceStart", None)
+        intent.pop("modelInput", None)
         if intent.pop("terminal", None) is not None and (
             not self.profile.allow_terminal
             or sum(name in workload for name in ("workspaceResume", "workspaceStart")) != 1

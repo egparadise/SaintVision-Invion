@@ -172,7 +172,7 @@ class ModelRuntimeStore:
         registry = current_registry(conn, self.db, principal, binding, registry_version_id)
         return (run["version"], binding, body, locations, channels, registry)
 
-    def prepare(self, principal, project, run_id, workload, proofs, *, key, registry_version_id=None):
+    def prepare(self, principal, project, run_id, workload, proofs, *, key, registry_version_id=None, _verified=None):
         workload = deepcopy(workload)
         validate_contract("WorkloadSpec", workload)
         proofs = json.loads(canonical(proofs))
@@ -213,6 +213,11 @@ class ModelRuntimeStore:
             if remote.locations != locations or remote.channels != channels:
                 rejected()
             verified, chunks = remote.manifest_hash, dict(enumerate(remote.shards))
+        elif _verified is not None:
+            # Local HTTP admission read bytes before acquiring reservation locks.
+            previous, (verified, chunks) = _verified
+            if previous != locations:
+                rejected()
         else:
             verified, chunks = self.verifier.freeze(body, locations)
         if (
