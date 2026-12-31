@@ -62,8 +62,15 @@ def watched(runtime):
     stop = Event()
 
     def loop():
-        while not stop.wait(15):
-            runtime.observe()
+        wait = 15
+        while not stop.wait(wait):
+            try:
+                runtime.observe()
+                wait = 15
+            except Exception as error:
+                # The operator's loop asks again a second later. Ending here would leave the Node unseen in silence.
+                print("Node observation failed:", type(error).__name__, error, flush=True)
+                wait = 1
 
     runtime.observe()
     thread = Thread(target=loop, daemon=True)

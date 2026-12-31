@@ -53,6 +53,7 @@ from inv.sessions import RenewalAuthority
 from inv.tooling import NodePrincipal
 
 from jwt_support import jwt_fixture
+from node_polling import poll_resources
 
 from saintvision.ids import new_id as business_id
 from saintvision.server import create_app
@@ -820,7 +821,7 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                 if time.monotonic() - last_obs >= 4.0:
                     try:
                         if not node_down.is_set():
-                            observer.poll_resources(node_principal)
+                            poll_resources(observer, node_principal)
                     except Exception as exc:
                         if not node_down.is_set():
                             report["workerErrors"].append(f"obs_poll:{type(exc).__name__}:{exc}")

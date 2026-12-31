@@ -41,6 +41,7 @@ from inv.sandbox import SandboxProfile
 from inv.sessions import RenewalAuthority
 from inv.tooling import NodePrincipal
 from jwt_support import jwt_fixture
+from node_polling import poll_resources
 from saintvision.ids import new_id as business_id
 from saintvision.server import create_app
 from test_approval_browser import ROOT, pytestmark as browser_marks
@@ -618,13 +619,13 @@ def test_supplement_screen(monkeypatch, tmp_path):
                 }
             )
 
-        # The product has one observer. A second poll of the same Node that overlaps it makes the kernel
+        # The product has one observing worker. A second poll of the same Node that overlaps it makes the kernel
         # refuse the one that began first and ended last, so the two callers here take turns.
         observing = Lock()
 
         def observe():
             with observing:
-                observer.poll_resources(node_principal)
+                poll_resources(observer, node_principal)
 
         def run_workers():
             last_obs = 0.0

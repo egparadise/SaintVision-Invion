@@ -87,6 +87,7 @@ from inv.tooling import NodePrincipal
 from inv.workspace_files import decode_snapshot
 from inv import workspace_config as ws_config_mod
 from jwt_support import jwt_fixture
+from node_polling import poll_resources
 from pki_support import authority, credentials, issue
 from saintvision.ids import new_id as business_id
 from saintvision.server import create_app
@@ -1109,7 +1110,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                 if time.monotonic() - last_obs >= 4.0:
                     try:
                         if not node_down.is_set():
-                            observer.poll_resources(node_principal)
+                            poll_resources(observer, node_principal)
                     except Exception as exc:
                         _record_worker_exception(report, report_lock, "obs_poll", exc, node_down=node_down)
                     try:
@@ -3373,7 +3374,7 @@ def test_unlabeled_image_refuses_checkpoint_run_on_screen(monkeypatch, tmp_path)
                     report["workerErrors"].append(f"renewal_sweep:{type(exc).__name__}:{exc}")
                 if time.monotonic() - last_obs >= 4.0:
                     try:
-                        observer.poll_resources(node_principal)
+                        poll_resources(observer, node_principal)
                     except Exception as exc:
                         report["workerErrors"].append(f"obs:{type(exc).__name__}:{exc}")
                     last_obs = time.monotonic()
