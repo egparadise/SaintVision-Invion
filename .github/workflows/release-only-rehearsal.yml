@@ -1,0 +1,62 @@
+name: Release-only PC3 rehearsal
+on:
+  push:
+    branches: [agent/codex/release-only-rehearsal-654f]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rollback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tests/pc3_image_smoke.sh
+  existing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PRODUCT: 654ff2ecdba07163c51546ab29233667fea23d8f
+      PRIOR: 72af3e4257462a98f6af2e7c55ddae05adbcefed
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -q -r requirements-backend.txt
+      - name: Rehearse recovery on disposable hosted Docker
+        run: bash tests/release_only_pc3.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-only-results
+          path: dist/release-only.txt
+          if-no-files-found: error
+  configuration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PRODUCT: 654ff2ecdba07163c51546ab29233667fea23d8f
+      PRIOR: 72af3e4257462a98f6af2e7c55ddae05adbcefed
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -q -r requirements-backend.txt
+      - run: python -m pip install -q pytest
+      - run: PYTHONPATH=src:services/control-plane/src:tools:tests python -m pytest -q tests/core/test_server_config_volume.py tests/test_role_release_tools.py tests/core/test_deployment_credentials.py
+      - name: Reproduce pre-fix configuration failures at 654ff2ec
+        run: bash tests/release_config_probe.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-config-results
+          path: dist/config.txt
+          if-no-files-found: error
