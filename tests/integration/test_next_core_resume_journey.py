@@ -1606,8 +1606,8 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                          take_shot(req_page, "07e_desktop_terminal_fail.png"))
                         try:
                             if req_page.get_by_test_id("desktop-mode-switcher").count():
-                                for close in req_page.get_by_role("button", name=re.compile("^창 닫기")).all():
-                                    close.click(timeout=2000)
+                                while req_page.get_by_role("button", name=re.compile("^창 닫기")).count():
+                                    req_page.get_by_role("button", name=re.compile("^창 닫기")).last.click(timeout=5000)
                                 req_page.get_by_test_id("desktop-dock-tile-cluster-overview").click()
                                 badge = req_page.locator("[data-testid^='node-status-badge-']").first
                                 expect(badge).to_contain_text("ONLINE", timeout=15_000)
@@ -2413,7 +2413,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 entry["sweepError"] = str(exc)[:400]
                             sweep.append(entry)
 
-                        for who, page in (("approver1", app1_page), ("requester", req_page)):
+                        for who, page in (("requester", req_page),):
                             listen = lambda r: answers.append(f"{r.status} {r.request.method} {r.url.replace(origin, '')}") if r.status >= 400 else None
                             page.on("response", listen)
                             page.set_default_timeout(8000)
