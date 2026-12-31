@@ -42,8 +42,8 @@ DEFAULT_ALLOWLIST = (
 TARGET_REGISTRY_PATH = "docs/vault/30_Development/Evidence/s11-ac11-target-registry-v0.json"
 TARGET_REGISTRY_BLOB = "d53b11f8b0e32e70911f30c6c73c24d7ed4e104c"
 V1_ALLOWLIST_BLOB = "273a1a876880e928a5a9fd3761e1805378fe3ece"
-ALLOWLIST_BLOB = "5a2480e7a29eaa73c4376101b0a78d4fbf471f38"
-ALLOWLIST_CANONICAL_SHA256 = "77be5141d2dbd9d161e02541f873698d99eb4cb251b24d489e87a7deedd88ba5"
+ALLOWLIST_BLOB = "843535354af9571d0dd477dcdbb0681f5fc5d637"
+ALLOWLIST_CANONICAL_SHA256 = "222e709eb1d84ae85dd02826467960da9fd6240cb7223dacf35aa84e97dd428a"
 # Each source policy pins exactly one Desktop Browser workflow. Keep historical
 # policies independently reproducible when a release includes older receipts.
 REVIEWED_POLICY_DIGESTS = {

@@ -2087,8 +2087,8 @@ def test_historical_vf_receipt_uses_only_its_source_policy(allowlist, monkeypatc
     assert axis_result(historical, allowlist, reader).verdict is tool.Verdict.INVALID_RUN
     monkeypatch.setitem(TOOL_BLOBS, historical_path, policy_blob)
     monkeypatch.setitem(TOOL_BLOBS, workflow["path"], workflow["blob"])
-    # The source commit of an old receipt also holds the browser tests of its time.
-    for row in previous["secVf001"]["testFiles"]:
+    # The source commit of an old receipt also holds the runner and the browser tests of its time.
+    for row in [previous["secVf001"]["runner"], *previous["secVf001"]["testFiles"]]:
         monkeypatch.setitem(TOOL_BLOBS, row["path"], row["blob"])
     assert axis_result(historical, allowlist, reader).verdict is tool.Verdict.MEASURED_PASS
     assert axis_result(current, allowlist, reader).verdict is tool.Verdict.INVALID_RUN
