@@ -446,6 +446,9 @@ def test_observed_autovacuum_without_new_application_writes_refuses(cluster, bac
         while admin.execute(query, (name,)).fetchone()[0] <= initial:
             assert time.monotonic() < deadline, "no autovacuum observed on the disposable table"
             time.sleep(1)
+        # The count rises before the worker leaves. A worker still connected to the fixture is
+        # refused as an open fence, which is right but is not the refusal observed here.
+        drain(admin)
         with pytest.raises(guard.Refused, match="INTERVENING_WAL"):
             verify(cluster, evidence, backup, lambda fd: pytest.fail("restore entered"))
     finally:
