@@ -816,6 +816,131 @@
    ]
   },
   {
+   "title": "시간 제한·복구 계획·운영 통제·격리·이어 올리기 화면",
+   "workflow": "supplement-screen.yml",
+   "start": [
+    {
+     "event": "push"
+    }
+   ],
+   "jobs": [
+    {
+     "name": "Supplement screen (timeout)",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Supplement screen (repair)",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Supplement screen (control)",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Supplement screen (quarantine)",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Supplement screen (upload)",
+     "minimumPassed": 1
+    }
+   ],
+   "junit": [
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "supplement-screen-timeout"
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "supplement-screen-repair"
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "supplement-screen-control"
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "supplement-screen-quarantine"
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "supplement-screen-upload"
+    }
+   ],
+   "reports": [
+    {
+     "title": "timeout",
+     "file": "journey-report\\.json",
+     "artifact": "supplement-screen-timeout",
+     "pass": {
+      "scenario": [
+       "timeout"
+      ],
+      "checks.timeout.status": [
+       "PASS"
+      ]
+     }
+    },
+    {
+     "title": "repair",
+     "file": "journey-report\\.json",
+     "artifact": "supplement-screen-repair",
+     "pass": {
+      "scenario": [
+       "repair"
+      ],
+      "checks.repair.status": [
+       "PASS"
+      ]
+     }
+    },
+    {
+     "title": "control",
+     "file": "journey-report\\.json",
+     "artifact": "supplement-screen-control",
+     "pass": {
+      "scenario": [
+       "control"
+      ],
+      "checks.control.status": [
+       "PASS"
+      ]
+     }
+    },
+    {
+     "title": "quarantine",
+     "file": "journey-report\\.json",
+     "artifact": "supplement-screen-quarantine",
+     "pass": {
+      "scenario": [
+       "quarantine"
+      ],
+      "checks.quarantine.status": [
+       "PASS"
+      ]
+     }
+    },
+    {
+     "title": "upload",
+     "file": "journey-report\\.json",
+     "artifact": "supplement-screen-upload",
+     "pass": {
+      "scenario": [
+       "upload"
+      ],
+      "checks.upload.status": [
+       "PASS"
+      ]
+     }
+    }
+   ]
+  },
+  {
    "title": "전체 화면 여정과 노드 끊김",
    "workflow": "next-core-resume-journey.yml",
    "start": [
@@ -1327,6 +1452,9 @@
      "pass": {
       "measurementComplete": [
        true
+      ],
+      "evaluation.fiftyRepeatedAndBounded": [
+       true
       ]
      }
     },
@@ -1681,6 +1809,10 @@
   ]
  },
  "requiredTests": [
+  {
+   "test": "tests\\.integration\\.test_supplement_screen::test_supplement_screen",
+   "reason": "실제 노드와 서버로 화면 보강 시험을 실행하고 각 시나리오의 결과를 따로 확인합니다"
+  },
   {
    "test": "tests\\.integration\\.test_live_checkpoint_node::test_two_published_checkpoints_restart_and_fresh_approval\\[empty_resources\\]",
    "reason": "실제 노드에서 저장점 두 개를 남기고 멈춘 실행이 새 승인으로 이어서 끝나는지 확인합니다"

@@ -836,3 +836,32 @@ def test_the_policy_lists_every_workflow_and_gives_every_exception_a_reason():
     assert {path.name for path in (ROOT / ".github/workflows").glob("*.yml")} <= listed
     assert all(item["reason"].strip() for item in policy["exceptions"] + policy["requiredTests"])
     assert {"ac11-aggregate.yml", "s12-acceptance-evidence.yml", "s08-buildkit-reference.yml"} <= listed
+
+
+@pytest.mark.parametrize("bounded,expected", [(True, "PASS"), (False, "FAIL"), (None, "FAIL")])
+def test_s05_measurement_alone_does_not_prove_repeated_placement(saved, bounded, expected):
+    policy = json.loads(verdict.POLICY.read_text(encoding="utf-8"))
+    entry = next(row for row in policy["runs"] if row["workflow"] == "s05-legacy-staircase.yml")
+    saved.policy["runs"][0]["reports"].append(next(
+        row for row in entry["reports"] if row["file"] == r"s05-legacy-staircase-summary\.json"
+    ))
+    evaluation = {} if bounded is None else {"fiftyRepeatedAndBounded": bounded}
+    saved.put(1, "s05-legacy-staircase-summary.json", {"measurementComplete": True, "evaluation": evaluation})
+    assert saved.judge()["verdict"] == expected
+
+
+def test_supplement_requires_every_scenario_and_its_own_artifacts():
+    policy = json.loads(verdict.POLICY.read_text(encoding="utf-8"))
+    workflow = "supplement-screen.yml"
+    entry = next(row for row in policy["runs"] if row["workflow"] == workflow)
+    spec = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8"))
+    cases = spec["jobs"]["screen-proof"]["strategy"]["matrix"]["scenario"]
+    assert set(cases) == {"timeout", "repair", "control", "quarantine", "upload"}
+    assert any(row["test"] == r"tests\.integration\.test_supplement_screen::test_supplement_screen"
+               for row in policy["requiredTests"])
+    for case in cases:
+        artifact = "supplement-screen-" + case
+        assert {"name": f"Supplement screen ({case})", "minimumPassed": 1} in entry["jobs"]
+        assert {"artifact": artifact, "file": r"journey\.xml", "minimumPassed": 1} in entry["junit"]
+        report = next(row for row in entry["reports"] if row["artifact"] == artifact)
+        assert report["pass"] == {"scenario": [case], f"checks.{case}.status": ["PASS"]}
