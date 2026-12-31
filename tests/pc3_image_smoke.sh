@@ -73,6 +73,5 @@ for name in control-plane worker; do
   [[ "$(docker inspect -f '{{.Image}}' "saintvision-$name")" == "$previous" ]]
   [[ "$(docker image inspect -f '{{.Id}}' "pincheck-$name")" == "$current" ]]
 done
-sudo bash deploy/release/prepare-workspace-data.sh
 "${pc3[@]}" preflight
 echo 'All four IDs restored, original tags preserved and MinIO verified'

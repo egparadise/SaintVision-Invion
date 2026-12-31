@@ -40,6 +40,12 @@ done
 record 'initial state only: previous Compose postgres and minio, external volumes, 0074, pre-existing tenant and recovery epoch'
 compose up -d postgres minio
 ready
+store() {
+  docker run --rm -i --network host -e MC_HOST_fixture --entrypoint mc "$INV_MINIO_IMAGE" "$@"
+}
+export MC_HOST_fixture="http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@127.0.0.1:9000"
+store mb fixture/retained >/dev/null
+openssl rand -hex 32 | store pipe fixture/retained/probe >/dev/null
 python -m alembic upgrade 0074_device_withdrawal
 docker exec saintvision-postgres psql -X -U postgres -d saintvision -v ON_ERROR_STOP=1 -qc "INSERT INTO inv.control_epoch(singleton,epoch) VALUES (true,'$INV_RECOVERY_EPOCH'); INSERT INTO inv.tenants VALUES ('$FIXTURE_TENANT','previous organization')"
 printf '%s\n%s\n' "$kpass" "$kpass" | docker exec -i saintvision-postgres createuser -U postgres -P -g inv_kernel fixture_kernel
@@ -79,6 +85,7 @@ fi
 export INV_POSTGRES_IMAGE_ID="$(docker inspect --format '{{.Image}}' saintvision-postgres)"
 record "before controlled stop: both services ready"
 fingerprint() {
+  store cat fixture/retained/probe | sha256sum
   docker exec saintvision-postgres psql -U postgres -d saintvision -XAtqc "select (pg_control_system()).system_identifier,version_num,epoch from public.alembic_version cross join inv.control_epoch" | sha256sum
   docker exec saintvision-postgres pg_dump -U postgres -a saintvision | sed '/^\\restrict /d;/^\\unrestrict /d' | sha256sum
   docker run --rm -v "$INV_MINIO_VOLUME:/data:ro" postgres:16-alpine sh -c 'cd /data && sha256sum .minio.sys/format.json'
@@ -153,6 +160,7 @@ cp "$BUNDLE/client.key" "$BUNDLE/worker.key"
 cp "$BUNDLE/client.pem" "$BUNDLE/worker.pem"
 PYTHONPATH=services/control-plane/src:src:tests python - <<'PY'
 from jwt_support import jwt_fixture
+from inv.ids import new_id
 from pathlib import Path
 from uuid import uuid4
 import os,json
@@ -165,7 +173,7 @@ profile=json.loads(Path('deploy/release/training-profile.example.json').read_tex
 profile['images']=['sha256:'+'1'*64]
 api=dict(business=True,identity=dict(tenant_id=tenant,issuer=jwt.issuer,audience=jwt.audience,client_ids=['synthetic-web'],jwks_file=root+'jwks.json'),
          workspace=dict(workingRoot='/var/lib/saintvision/working',snapshotObjectRoot='/var/lib/saintvision/objects',restoreRoot='/var/lib/saintvision/restore',
-                        signingKeyFile=root+'sign.key',nodeId='nod_01MB5MGPV8QWE1KAHV0YANZ4H2',resources={'cpu':'cpu','memory':'memory'},
+                        signingKeyFile=root+'sign.key',nodeId=new_id('nod'),resources={'cpu':new_id('res'),'memory':new_id('res')},
                         profile=profile,policyVersion='journey-policy:1',tls=dict(ca_file=root+'client.pem',certificate_file=root+'client.pem',key_file=root+'client.key')))
 (p/'api.json').write_text(json.dumps(api))
 worker=dict(outputRoot="/var/lib/saintvision/objects",tenantId=tenant,tls=dict(ca_file=w+'worker.pem',certificate_file=w+'worker.pem',key_file=w+'worker.key'))
