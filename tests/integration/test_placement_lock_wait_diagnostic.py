@@ -13,7 +13,6 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 from threading import Event, Lock, Thread
 from time import perf_counter_ns, time
@@ -33,6 +32,7 @@ from test_placement_benchmark import (
     placement_benchmark_env,
 )
 from test_postgres import planned
+from tools.placement_lock_wait_diagnostic import lock_events
 from tools.placement_benchmark import percentile_nearest_rank, run_round
 
 _OPT_IN_REASON = "run only through tools/placement_lock_wait_diagnostic.py"
@@ -43,13 +43,6 @@ pytestmark = [
         reason=_OPT_IN_REASON,
     ),
 ]
-
-_LOG_RE = re.compile(
-    r"process (?P<pid>\d+) (?P<event>still waiting for|acquired) "
-    r"(?P<lock>.+?) after (?P<ms>[0-9.]+) ms"
-)
-_XID_RE = re.compile(r"transaction (?P<xid>\d+)")
-
 
 def _classification(statement: str) -> str:
     compact = " ".join(statement.split())
@@ -252,38 +245,11 @@ def _server_segments(container: str, since_epoch: float, observer: DiagnosticObs
     if completed.returncode != 0:
         raise RuntimeError("PostgreSQL service log read failed")
     lines = (completed.stdout + "\n" + completed.stderr).splitlines()
-    events = []
-    for line in lines:
-        matched = _LOG_RE.search(line)
-        if not matched:
-            continue
-        pid = int(matched.group("pid"))
-        waiter = observer.raw_pid_to_alias.get(pid)
-        if waiter is None:
-            continue
-        lock_text = matched.group("lock")
-        xid_match = _XID_RE.search(lock_text)
-        holder = (
-            observer.raw_xid_to_alias.get(xid_match.group("xid"))
-            if xid_match
-            else None
-        )
-        events.append(
-            {
-                "backendId": waiter,
-                "event": (
-                    "still-waiting"
-                    if matched.group("event") == "still waiting for"
-                    else "acquired"
-                ),
-                "lockKind": "tuple" if "tuple" in lock_text.lower() else "transactionid",
-                "holderAlias": holder or "unresolved-holder",
-                "reportedWaitMs": round(float(matched.group("ms")), 3),
-            }
-        )
+    events = lock_events(lines, observer.raw_pid_to_alias, observer.raw_xid_to_alias)
+    completed_waits = [item for item in events if item["event"] in {"acquired", "timed-out"}]
     acquired = [item for item in events if item["event"] == "acquired"]
     by_waiter = defaultdict(list)
-    for item in acquired:
+    for item in completed_waits:
         by_waiter[item["backendId"]].append(item)
     summaries = []
     for backend, items in sorted(by_waiter.items()):
@@ -306,8 +272,9 @@ def _server_segments(container: str, since_epoch: float, observer: DiagnosticObs
         "thresholdMs": 10,
         "loggedEventCount": len(events),
         "loggedAcquiredSegmentCount": len(acquired),
-        "transactionSegmentCount": sum(i["lockKind"] == "transactionid" for i in acquired),
-        "tupleSegmentCount": sum(i["lockKind"] == "tuple" for i in acquired),
+        "timedOutSegmentCount": len(completed_waits) - len(acquired),
+        "transactionSegmentCount": sum(i["lockKind"] == "transactionid" for i in completed_waits),
+        "tupleSegmentCount": sum(i["lockKind"] == "tuple" for i in completed_waits),
         "waiters": summaries,
         "events": events,
         "rawLogRetained": False,
@@ -396,6 +363,7 @@ def test_approved_legacy_lock_wait_wave(placement_benchmark_env):
         "limitations": [
             "one 20-request diagnostic wave; not AC-05 evidence",
             "server log segments shorter than 10ms are intentionally unlogged",
+            "timed-out waits use server log timestamps with millisecond precision",
             "backend_xid-to-holder alias may remain unresolved between observer samples",
         ],
     }
