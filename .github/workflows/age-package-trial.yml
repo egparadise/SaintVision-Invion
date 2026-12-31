@@ -5,40 +5,24 @@ name: Age package trial
 permissions:
   contents: read
 jobs:
-  commands:
+  machine-24:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
     - uses: actions/checkout@v4
       with: {persist-credentials: false}
     - run: |
-        sudo apt-get update -qq; true
-        export HERE=$PWD/.github/age-trial; mkdir w; cd w; bash "$HERE/doc2.sh"
-  restart-24:
+        sudo apt-get update -qq; sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y needrestart language-pack-ko >/dev/null
+        bash .github/age-trial/check.sh
+  container-26:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
     - uses: actions/checkout@v4
       with: {persist-credentials: false}
     - run: |
-        sudo apt-get update -qq; sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y needrestart >/dev/null
-        sudo grep -rn restart} /etc/needrestart/conf.d || true
-        sudo bash .github/age-trial/svc.sh "24.04 machine"
-  restart-26:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    steps:
-    - uses: actions/checkout@v4
-      with: {persist-credentials: false}
-    - run: |
-        printf 'FROM ubuntu:26.04\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd systemd-sysv dbus sudo needrestart >/dev/null\nCMD ["/sbin/init"]\n' | docker build -q -t s26 -
-        docker run -d --name s26 --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock s26; sleep 8
-        docker exec s26 systemctl is-system-running || true
-        docker cp .github/age-trial/svc.sh s26:/svc.sh; docker exec s26 bash /svc.sh "26.04 container with systemd"
-  cross-and-offline:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    steps:
-    - uses: actions/checkout@v4
-      with: {persist-credentials: false}
-    - run: bash .github/age-trial/cross.sh
+        printf 'FROM ubuntu:26.04\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd systemd-sysv dbus sudo iproute2 needrestart language-pack-ko docker.io >/dev/null && useradd -m op && echo "op ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/op && chmod 440 /etc/sudoers.d/op\nCMD ["/sbin/init"]\n' | docker build -q -t s26 -
+        docker run -d --name s26 --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock -v /var/lib/docker -v /var/lib/containerd s26; sleep 10
+        docker exec s26 systemctl is-active docker containerd
+        docker cp .github/age-trial s26:/trial; docker exec s26 chmod -R a+rX /trial
+        docker exec -u op s26 bash /trial/check.sh
