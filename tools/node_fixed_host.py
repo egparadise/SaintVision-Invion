@@ -44,6 +44,9 @@ def inspect_target(root, trust=TRUST, *, admitted_at=None):
                       epoch=binding["epoch"], generation=binding["generation"], container=entry, socket_gid=gid, admitted_at=admitted_at)
     require(layout["configSource"] == str(config) and layout["stateSource"] == str(state),
             "signed mount sources differ from the host binding")
+    if "storage" in layout:
+        from node_signed_layout import check_storage_source
+        check_storage_source(layout["storage"], root, trust)
     verify_credential_directory(layout, entry["Config"]["Cmd"])
     return binding, entry
 

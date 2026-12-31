@@ -46,16 +46,60 @@ def record(path, raw):
         staged.unlink(missing_ok=True)
 
 
-def start_approved(root, grant, raw, sig):
+def verify_enrollment(root, grant, check):
+    require(callable(check), "storage start requires live enrollment validation")
+    from node_contribution_approval import verify_installed
+    require(verify_installed(root, grant) is not False, "storage enrollment approval differs")
+    require(check() is not False, "storage enrollment is no longer current")
+
+
+def start_approved(root, grant, raw, sig, *, enrollment_check=None):
     from node_host_container import start_paused
 
     def revalidate():
         require(signed_document(raw, sig, PURPOSE, TRUST) == grant, "replacement approval changed")
+        if "storagePolicySHA256" in grant.get("journal", {}):
+            binding, entry = inspect_target(root)
+            require(binding["container"] == grant["container"] and not entry["running"]
+                    and digest(secure(root/"fixed-host.json").read_bytes()) == grant["host"],
+                    "initial storage target changed")
+            initial_storage_floor(binding, grant["journal"])
+            verify_enrollment(root, grant, enrollment_check)
 
     start_paused(root, grant["container"], docker_action, check=revalidate)
 
 
-def start(root, approval, signature):
+def initial_storage_floor(binding, journal):
+    """Derive the only new journal entry permitted by this signed first start."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from node_fixed_files import checked_file, directory, storage_floor, storage_policy
+    from node_transition_approval import unique
+
+    raw = secure(Path(binding["configSource"]) / "transition-layout" / "layout.json").read_bytes()
+    require(digest(raw) == binding["layout"], "initial layout changed")
+    layout = json.loads(raw, object_pairs_hook=unique)
+    if "storage" not in layout:
+        require("storagePolicySHA256" not in journal, "unexpected storage approval")
+        return None
+    fingerprint = x509.load_pem_x509_certificate(read(binding, "node-cert.pem")).fingerprint(hashes.SHA256()).hex()
+    with directory(binding, "config") as config:
+        fd = os.open("storage-by-cert", os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=config)
+        try:
+            info = os.fstat(fd)
+            require((info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (0, 1000, 0o750),
+                    "unsafe initial policy directory")
+            policy, item = checked_file(fd, fingerprint + ".json")
+        finally:
+            os.close(fd)
+    require(item.st_uid == 1000 and stat.S_IMODE(item.st_mode) == 0o400
+            and digest(policy) == journal.get("storagePolicySHA256"), "initial storage policy differs")
+    version = json.loads(policy, object_pairs_hook=unique)["channel"]["version"]
+    require(policy == storage_policy(layout, version, fingerprint), "initial storage scope differs")
+    return storage_floor(policy)
+
+
+def start(root, approval, signature, *, revalidate=None):
     root = secure(root)
     from node_host_container import require_paused
     require_paused(root)
@@ -89,7 +133,11 @@ def start(root, approval, signature):
                     and sources[0]["Source"] == str(state) and sources[0]["RW"] is True,
                     "predecessor journal mount differs")
             journal = grant["journal"]
+            storage = initial_storage_floor(binding, journal) if "--storage-policy" in target.get("Args", ()) else None
+            if storage:
+                verify_enrollment(root, grant, revalidate)
             if predecessor["status"] == "created":
+                require(storage is None, "storage enrollment requires an existing linked journal")
                 require(journal == {"new": True} and predecessor["started"].startswith("0001-"),
                         "new journal needs an unstarted predecessor")
                 if target["status"] == "created":
@@ -98,14 +146,17 @@ def start(root, approval, signature):
                             and stat.S_IMODE(info.st_mode) == 0o700 and not any((state/"journal").iterdir()),
                             "new journal must be private and empty")
             else:
-                require(set(journal) == {"original", "preserved"}, "missing predecessor journal")
+                expected = {"original", "preserved"} | ({"storagePolicySHA256"} if storage else set())
+                require(set(journal) == expected, "missing predecessor journal")
+                if storage and target["status"] == "created":
+                    require(not os.path.lexists(state/"journal"/storage[0]), "storage floor already present")
                 if target["running"] and target["status"] == "running":
                     policy = read(binding, "peer-policy.json")
                     floor = expected_floor(policy)
                     require(digest(policy) == grant["material"]["peer-policy.json"], "replacement policy differs")
-                    preserved_after_start(state, journal["preserved"], floor, original=journal["original"])
+                    preserved_after_start(state, journal["preserved"], floor, original=journal["original"], storage=storage)
                 else:
-                    require(snapshot(state, startup=True) == journal["preserved"],
+                    require(snapshot(state, startup=True, storage=storage) == journal["preserved"],
                             "predecessor identity or job files differ")
                 if target["status"] == "created":
                     require(snapshot(state) == journal["original"], "predecessor journal or floor differs")
@@ -127,7 +178,7 @@ def start(root, approval, signature):
             binding, _ = inspect_target(root)
             previous = None if grant["journal"] == {"new": True} and target["status"] == "created" else journal_floor(binding)
             policy = read(binding, "peer-policy.json")
-            start_approved(root, grant, raw, sig)
+            start_approved(root, grant, raw, sig, enrollment_check=revalidate)
             wait_for_published_floor(binding, previous, expected_floor(policy))
         _,target=measure()
         require(target["status"]=="running" and target["running"] is True,"replacement start not confirmed")

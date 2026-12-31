@@ -63,6 +63,12 @@ jobs:
           sudo chown -R root:root "$parent/product"
           sudo chmod -R go-w "$parent/product"
           test "$(sudo git -C "$parent/product" rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Verify the signed storage policy and journal on the disposable host
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          parent="/var/lib/sv-five-fleet-${{ github.run_id }}-${{ github.run_attempt }}"
+          sudo --preserve-env=PATH "$(command -v python)" -B -m pytest --noconftest -q --tb=short \
+            --junitxml=/tmp/fixed-storage.xml "$parent/product/tests/fixed_storage_host.py"
       - name: Interleave final start with isolation and retirement on disposable Docker
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
@@ -106,5 +112,6 @@ jobs:
           name: node-boot-junit
           path: |
             /tmp/node-boot.xml
+            /tmp/fixed-storage.xml
             /tmp/start-isolation.xml
           if-no-files-found: error

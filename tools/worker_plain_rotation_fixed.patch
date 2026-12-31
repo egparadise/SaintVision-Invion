@@ -85,16 +85,17 @@
                  or record.get("peerPhaseBinding") != phase.binding(manifest)):
              raise ValueError("Frozen publication intent differs; unknown state is blocked")
          _verify_record(record, manifest, files, raw)
-@@ -159,7 +160,7 @@
+@@ -159,7 +160,8 @@
              phase.match_floor(observed, manifest, "overlap")
              return record["receipt"]
          if record.get("phase") not in {"installing", "installed"}:
 -            raise ValueError("Unknown normal :3 state is blocked")
 +            raise ValueError("Unknown fixed :4 state is blocked")
          _target(root, record)
++        fixed.prepare_storage(target, manifest, files)
          kill("before-install")
          legacy._atomic(root / "node-cert.pem", files["node-cert.pem"])
-@@ -182,23 +183,31 @@
+@@ -182,23 +184,31 @@
                  "installedNodeCertificateSHA256": manifest["nextNodeCertificateSHA256"],
                  "installedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"), "restartObserved": True,
                  **phase.binding(manifest), "prePeerFloor": record["prePeerFloor"], "postPeerFloor": post}
@@ -130,7 +131,7 @@
          manifest, files = validated["manifest"], validated["files"]
          raw = legacy._regular(Path(bundle) / "rotation.json")
          expected = phase.commit_body(manifest, raw)
-@@ -220,12 +227,21 @@
+@@ -220,12 +228,21 @@
              raise ValueError("Actual floor is outside exact overlap/final phases")
          if record["phase"] == "finalized" and actual != final:
              raise ValueError("Finalized journal disagrees with actual final floor")
@@ -153,7 +154,7 @@
              _target(root, record)
              observed = _floor(root, manifest, files)
              phase.match_floor(observed, manifest, "final")
-@@ -239,6 +255,8 @@
+@@ -239,6 +256,8 @@
          final_floor = record.get("finalPeerFloor", observed)
          if record["phase"] != "finalized":
              frozen = {**record, "phase": "finalizing", "restartRequired": False, "finalPeerFloor": final_floor}
@@ -162,7 +163,7 @@
              legacy._atomic(root / "leaf-rotation.json", phase.canonical(frozen))
          record = {**record, "phase": "finalized", "restartRequired": False, "finalPeerFloor": final_floor}
          raw_record = (legacy._regular(root / "leaf-rotation.json") if _record(root).get("phase") == "finalized"
-@@ -254,15 +272,19 @@
+@@ -254,15 +273,19 @@
          archive_dir = root / "leaf-rotation-finalized"
          legacy._owned_directory(archive_dir)
          evidence = legacy._finalized_evidence(validated, raw, receipt_raw, record, raw_record)
@@ -183,7 +184,7 @@
  
  
  def _commit(raw, manifest, manifest_raw, files):
-@@ -281,9 +303,9 @@
+@@ -281,9 +304,9 @@
      from worker_config import no_migration
      no_migration(root)
      record = _record(root)
@@ -195,7 +196,7 @@
      journal_raw = legacy._history_bytes(root / "leaf-rotation.json")
      directory = root / "leaf-rotation-finalized"
      info = directory.lstat()
-@@ -294,7 +316,7 @@
+@@ -294,7 +317,7 @@
      archive_raw = legacy._history_bytes(directory / (record["rotationId"] + '.json'), limit=1024*1024)
      archive = phase.strict(archive_raw)
      keys = {"schemaVersion", "journal", "journalRaw", "rotationManifest", "files", "commitReceipt"}
@@ -204,7 +205,7 @@
              or archive['journalRaw'].encode() != journal_raw or phase.canonical(archive['journal']) != phase.canonical(record)):
          raise ValueError("SF1 original immutable history differs")
      manifest_raw = archive['rotationManifest'].encode()
-@@ -316,7 +338,7 @@
+@@ -316,7 +339,7 @@
      if actual['servingExecutableSHA256'] != record['finalPeerFloor']['servingExecutableSHA256']:
          raise ValueError('SF1 serving executable differs from settled history')
      phase.validate_policy(files['peer-policy-final.json'],manifest,'final',now=now,before_write=True)
@@ -213,7 +214,7 @@
      _, credentials = credential_archive(root)
      if (legacy._history_bytes(root/'leaf-rotation.json') != journal_raw
              or legacy._history_bytes(directory/(record['rotationId']+'.json'), limit=1024*1024) != archive_raw
-@@ -333,16 +355,15 @@
+@@ -333,16 +356,15 @@
      legacy, root = _legacy(), Path(worker_root)
      now = now or datetime.now(timezone.utc)
      from worker_config import no_migration
@@ -234,10 +235,11 @@
          manifest, files = validated['manifest'], validated['files']
          raw = legacy._regular(Path(bundle)/'rotation.json')
          _verify_record(record, manifest, files, raw)
-@@ -352,10 +373,10 @@
+@@ -352,10 +374,11 @@
                  raise ValueError('RS1 final start requires the exact signed CP commitment')
              _commit(legacy._regular(Path(commit_receipt)), manifest, raw, files)
          expected = _target(root, record)
++        fixed.prepare_storage(expected, manifest, files)
 -        _, _, container, _, _, _ = transport.target(root)
 +        binding, container = fixed.inspect_target(root)
          start_attempted = False
@@ -248,7 +250,7 @@
              actual_identity = phase.strict(entries['journal/identity.json'])
              if actual_identity != dict(Tenant=manifest['tenantId'],Node=manifest['nodeId'],Epoch=manifest['recoveryEpoch']):
                  raise ValueError('RS1 actual durable identity differs')
-@@ -368,27 +389,54 @@
+@@ -368,27 +391,54 @@
                  raise ValueError('RS1 actual durable floor is outside the frozen tuples')
              wanted = {'node-cert.pem':files['node-cert.pem'], 'peer-policy.json':files['peer-policy-'+phase_name+'.json'],
                        'ca.pem':files['ca.pem'], 'node-key.pem':legacy._regular(root/'node-key.pem'), 'signer.pub':legacy._regular(root/'signer.pub')}

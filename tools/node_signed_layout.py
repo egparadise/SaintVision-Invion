@@ -26,6 +26,73 @@ def source_path(text):
     return path
 
 
+STORAGE_BASE = PurePosixPath("/srv/saintvision-contributions")
+STORAGE_ARG = "/config/storage-by-cert"
+
+
+def check_storage_source(storage, *protected):
+    """Resolve only a dedicated, owner-controlled directory. Never follow a link."""
+    import re
+
+    require(isinstance(storage, dict) and set(storage) == {
+        "contributionId", "rootVersion", "source", "device", "inode", "endpoint"
+    }, "invalid signed storage fields")
+    cid = storage["contributionId"]
+    require(isinstance(cid, str) and re.fullmatch(r"stc_[0-9A-HJKMNP-TV-Z]{26}", cid)
+            and storage["source"] == str(STORAGE_BASE / cid), "invalid signed storage source")
+    require(all(type(storage[k]) is int and 0 < storage[k] <= 2**53-1
+                for k in ("device", "inode", "rootVersion")), "invalid storage identity")
+    path = STORAGE_BASE / cid
+    for item in protected:
+        other = source_path(str(item))
+        require(not path.is_relative_to(other) and not other.is_relative_to(path),
+                "storage overlaps protected directory")
+    inspect_storage_directory(path, storage)
+
+
+def inspect_storage_directory(path, storage):
+    from contextlib import ExitStack
+    import os
+    from pathlib import Path
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    with ExitStack() as stack:
+        fd = os.open("/", flags)
+        stack.callback(os.close, fd)
+        for part in path.parts[1:]:
+            fd = os.open(part, flags, dir_fd=fd)
+            stack.callback(os.close, fd)
+            info = os.fstat(fd)
+            require(info.st_uid == 0 and not info.st_mode & 0o022,
+                    "storage path must be controlled by host owner")
+        require((info.st_dev, info.st_ino) == (storage["device"], storage["inode"]),
+                "storage directory identity changed")
+        # Reject bind aliases, including nested mounts Docker would otherwise copy.
+        for line in Path("/proc/self/mountinfo").read_text("utf8").splitlines():
+            target = PurePosixPath(line.split()[4])
+            require(not target.is_relative_to(path) and target != STORAGE_BASE
+                    and target != STORAGE_BASE.parent, "unexpected storage mount")
+
+
+def storage_mount(layout, host, argv):
+    flags = [i for i, arg in enumerate(argv) if arg.lstrip("-").partition("=")[0] == "storage-policy"]
+    if "storage" not in layout:
+        require(not flags, "unsigned storage argument")
+        return {}
+    end = len(argv) - (2 if "--limits" in argv else 0)
+    require(flags == [end-2] and argv[end-2:end] == ["--storage-policy", STORAGE_ARG],
+            "signed storage argument differs")
+    storage = layout["storage"]
+    check_storage_source(storage, layout["configSource"], layout["stateSource"])
+    binding = next(iter(host["PortBindings"].values()))[0]
+    address = ip_address(binding["HostIp"])
+    port = binding["HostPort"]
+    require(address.version == 4 and isinstance(port, str) and port.isascii() and port.isdecimal()
+            and 1 <= int(port) <= 65535 and storage["endpoint"] == f"https://{address}:{int(port)}",
+            "signed storage endpoint differs")
+    return {"/contribution": (storage["source"], False)}
+
+
 def verify_host_limits(host, argv):
     masked = {"/proc/kcore", "/proc/keys", "/proc/timer_list", "/sys/firmware"}
     readonly = {"/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"}
@@ -58,7 +125,7 @@ def validate(raw, signature, trust, *, node, tenant, epoch, generation, containe
     layout = json.loads(raw, object_pairs_hook=unique)
     required = {"purpose", "tenant", "epoch", "node", "generation", "expires", "image",
                 "configSource", "stateSource", "containerSpec", "socket", "cpuArgs"}
-    require(isinstance(layout, dict) and set(layout) == required and layout["purpose"] == PURPOSE,
+    require(isinstance(layout, dict) and set(layout) in (required, required | {"storage"}) and layout["purpose"] == PURPOSE,
             "layout purpose or fields differ")
     require((layout["tenant"], layout["epoch"], layout["node"]) == (tenant, epoch, node)
             and str(UUID(tenant)) == tenant and str(UUID(epoch)) == epoch and NODE.fullmatch(node),
@@ -104,6 +171,9 @@ def validate(raw, signature, trust, *, node, tenant, epoch, generation, containe
     require(container.get("envNames") in ([], ["PATH"]), "unexpected node environment")
     mounts = container["Mounts"]
     wanted = {"/config": (str(config_source), False), "/state": (str(state_source), True)}
+    if "storage" in layout:
+        require(raw == canonical(layout), "signed storage layout must be canonical")
+    wanted.update(storage_mount(layout, host, argv))
     socket = layout["socket"]
     if socket is None:
         require(not host["GroupAdd"], "extra groups require an approved socket")

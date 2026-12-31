@@ -17,7 +17,7 @@ class PolicyRenameDuringScan(ValueError):
     pass
 
 
-def snapshot(directory, owner=1000, *, startup=False, publication=None):
+def snapshot(directory, owner=1000, *, startup=False, publication=None, storage=None):
     """Hash the journal contents and measure the actual state mount without following links."""
     require(directory.is_absolute() and ".." not in directory.parts, "unsafe state source")
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -87,7 +87,12 @@ def snapshot(directory, owner=1000, *, startup=False, publication=None):
             record = [name, kind, mode, item.st_uid, item.st_gid, value]
             if root and publication is not None:
                 all_records.append(record)
-            if startup and root and name in (".lock", ".peer-policy"):
+            if startup and root and storage and name == storage[0]:
+                require(kind == "file" and mode == 0o600 and item.st_gid == owner and value == storage[1],
+                        "initial storage floor differs")
+                if publication is not None:
+                    publication["storage"] = True
+            elif startup and root and name in (".lock", ".peer-policy"):
                 require(kind == "file", "invalid startup metadata")
                 if publication is not None and name == ".peer-policy":
                     publication["floor"] = (item.st_dev, item.st_ino, value, mode)
@@ -122,14 +127,14 @@ def snapshot(directory, owner=1000, *, startup=False, publication=None):
         return {"source": str(directory), "device": state.st_dev, "inode": state.st_ino, "journal": content}
 
 
-def preserved_after_start(directory, expected, floor_bytes, *, original=None, owner=1000):
+def preserved_after_start(directory, expected, floor_bytes, *, original=None, owner=1000, storage=None):
     """Permit one atomic floor rename. Every complete scan must match the signed job journal."""
     pending = None
     def sample():
         nonlocal pending
         publication = {"expected": floor_bytes}
         try:
-            measured = snapshot(directory, owner, startup=True, publication=publication)
+            measured = snapshot(directory, owner, startup=True, publication=publication, storage=storage)
         except PolicyRenameDuringScan:
             seen = publication.get("seen") or pending
             if seen is None:
@@ -148,6 +153,8 @@ def preserved_after_start(directory, expected, floor_bytes, *, original=None, ow
             raise PublicationPending("verified predecessor still serving during startup")
         if seen or measured is None:
             raise PublicationPending("unfinished policy publication; retain journal for inspection")
+        if storage and not publication.get("storage"):
+            raise PublicationPending("initial storage floor not committed")
         floor = publication["floor"]
         require(floor[2:] == (digest(floor_bytes), 0o600), "published floor differs")
         if pending:

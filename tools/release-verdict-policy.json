@@ -1992,6 +1992,12 @@
      "artifact": "node-boot-junit"
     },
     {
+     "file": "fixed\\-storage\\.xml",
+     "minimumPassed": 1,
+     "job": "boot",
+     "artifact": "node-boot-junit"
+    },
+    {
      "file": "start\\-isolation\\.xml",
      "minimumPassed": 7,
      "job": "boot",
@@ -2119,6 +2125,10 @@
   ]
  },
  "requiredTests": [
+  {
+   "test": "(?:tests\\.)?fixed_storage_host::test_fixed_storage_first_start_renewal_and_replay",
+   "reason": "Verify first activation, journal preservation and immutable renewal policies."
+  },
   {
    "test": "tests\\.pg_restore_rebind_repair::test_public_rebind_0089_and_mixed_restore",
    "reason": "Require public 0089 rebind and mixed restore rejection."

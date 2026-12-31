@@ -215,3 +215,51 @@ def test_inspection_mount_order_is_stable_without_losing_fields(monkeypatch):
     mounts[0]["Source"] = "/fixture/other"
     third, _ = inspect_projection(container)
     assert third != second
+
+
+def signed_storage(sample):
+    grant, container, sign, verify = sample
+    cid = "stc_" + "A" * 26
+    grant["storage"] = dict(contributionId=cid, rootVersion=1, device=4, inode=31,
+                            source="/srv/saintvision-contributions/" + cid, endpoint="https://127.0.0.2:8443")
+    container["Mounts"].append(dict(Type="bind", Source=grant["storage"]["source"],
+                                    Destination="/contribution", RW=False, Propagation="rprivate"))
+    container["Config"]["Cmd"].extend(["--storage-policy", "/config/storage-by-cert"])
+    return grant, container, sign, verify
+
+
+def test_signed_storage_requires_one_read_only_bind_and_exact_argv(sample, monkeypatch):
+    grant, container, sign, verify = signed_storage(sample)
+    monkeypatch.setattr(layout, "inspect_storage_directory", lambda *_: None)
+    assert verify(sign())["storage"] == grant["storage"]
+    container["Mounts"][-1]["RW"] = True
+    with pytest.raises(ValueError, match="signed bind mount"):
+        verify(sign())
+    container["Mounts"][-1]["RW"] = False
+    container["Config"]["Cmd"].append("--storage-policy=/other")
+    with pytest.raises(ValueError, match="storage argument"):
+        verify(sign())
+    del grant["storage"]
+    with pytest.raises(ValueError, match="unsigned storage"):
+        verify(sign())
+
+
+@pytest.mark.parametrize("key,value", [
+    ("source", "/"), ("source", "/srv/saintvision-contributions"), ("source", "/srv/synthetic/config/state"),
+    ("source", "/srv/saintvision-contributions/../other"), ("source", "/srv/saintvision-contributions/stc_"+"B"*26),
+    ("contributionId", "../state"), ("rootVersion", True), ("device", 0), ("inode", -1),
+    ("endpoint", "https://127.0.0.3:8443"), ("extra", "unapproved"),
+])
+def test_signed_storage_rejects_other_targets(sample, monkeypatch, key, value):
+    grant, _, sign, verify = signed_storage(sample)
+    monkeypatch.setattr(layout, "inspect_storage_directory", lambda *_: None)
+    grant["storage"][key] = value
+    with pytest.raises(ValueError, match="storage"):
+        verify(sign())
+
+
+def test_signed_storage_never_exposes_credential_tree(sample):
+    grant, _, _, _ = signed_storage(sample)
+    for path in (grant["storage"]["source"], grant["storage"]["source"]+"/state", "/srv/saintvision-contributions"):
+        with pytest.raises(ValueError, match="overlaps"):
+            layout.check_storage_source(grant["storage"], path)

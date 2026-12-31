@@ -150,6 +150,71 @@ def read(binding,name):
     return stable_read(sample)
 
 
+def storage_policy(layout, version, fingerprint):
+    """Only the channel version and DER fingerprint vary across leaf renewals."""
+    from node_signed_layout import canonical
+    from node_transition_approval import HEX
+    require(type(version) is int and 0 < version <= 2**53-1 and HEX.fullmatch(fingerprint),
+            "invalid storage channel")
+    storage = layout["storage"]
+    return canonical(dict(contribution_id=storage["contributionId"], root_version=storage["rootVersion"],
+                          root="/contribution", channel=dict(tenant_id=layout["tenant"], node_id=layout["node"],
+                          recovery_epoch=layout["epoch"], endpoint=storage["endpoint"],
+                          version=version, certificate_sha256=fingerprint)))
+
+
+def storage_floor(policy):
+    """Match Go's NodeStorageChannel and StoragePolicyPin struct field order."""
+    from node_transition_approval import digest
+    doc = json.loads(policy)
+    channel = doc["channel"]
+    ordered = {k: channel[k] for k in (
+        "tenant_id", "node_id", "recovery_epoch", "version", "endpoint", "certificate_sha256")}
+    wire = json.dumps(ordered, separators=(",", ":")).encode()
+    pin = dict(contributionId=doc["contribution_id"], rootVersion=doc["root_version"],
+               channelVersion=channel["version"], rootSha256=digest(doc["root"].encode()),
+               channelSha256=digest(wire), policySha256=digest(policy))
+    return ".storage-" + doc["contribution_id"], digest(json.dumps(pin, separators=(",", ":")).encode())
+
+
+def publish_storage_policy(binding, layout, version, fingerprint):
+    """Caller owns the host publication lock and has verified the signed layout."""
+    from node_signed_layout import canonical
+    from node_transition_approval import digest
+    require(binding["layout"] == digest(canonical(layout)), "storage layout digest differs")
+    raw = storage_policy(layout, version, fingerprint)
+    name = fingerprint + ".json"
+    with directory(binding, "config") as parent:
+        fd = os.open("storage-by-cert", os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY | os.O_CLOEXEC,
+                     dir_fd=parent)
+        try:
+            info = os.fstat(fd)
+            require((info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (0, 1000, 0o750),
+                    "unsafe fixed storage policy directory")
+            try:
+                os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                # An anonymous inode cannot leave a second link after a power loss.
+                import ctypes
+                with os.fdopen(os.open(".", os.O_TMPFILE | os.O_WRONLY, 0o400, dir_fd=fd), "wb") as f:
+                    f.write(raw)
+                    f.flush()
+                    os.fchown(f.fileno(), 1000, 1000)
+                    os.fchmod(f.fileno(), 0o400)
+                    os.fsync(f.fileno())
+                    libc = ctypes.CDLL(None, use_errno=True)
+                    if libc.linkat(f.fileno(), b"", fd, name.encode("ascii"), 0x1000) != 0:  # AT_EMPTY_PATH
+                        raise OSError(ctypes.get_errno(), "storage policy publication refused")
+            actual, item = checked_file(fd, name)
+            require(actual == raw and item.st_uid == 1000 and stat.S_IMODE(item.st_mode) == 0o400,
+                    "existing storage policy differs")
+            os.fsync(fd)
+            require(os.path.samestat(info, os.stat("storage-by-cert", dir_fd=parent, follow_symlinks=False)),
+                    "storage policy directory changed")
+        finally:
+            os.close(fd)
+
+
 def publish(binding,name,raw):
     require(name in ("node-cert.pem","peer-policy.json") and 0<len(raw)<=65536,"only public leaf or policy may be installed")
     role,filename=NAMES[name]

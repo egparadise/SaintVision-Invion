@@ -62,6 +62,25 @@ def verify_context(value,node,tenant,epoch,at):
     return host,layout
 
 
+def prepare_storage(target, manifest, files):
+    """Use only the verified fixed target and validated renewal bundle, under leaf-rotation.lock."""
+    layout = json.loads(target["layout"], object_pairs_hook=unique)
+    if "storage" not in layout:
+        return
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from node_fixed_files import publish_storage_policy
+    host = json.loads(target["host"], object_pairs_hook=unique)
+    fingerprint = x509.load_pem_x509_certificate(files["node-cert.pem"]).fingerprint(hashes.SHA256()).hex()
+    require((manifest["tenantId"], manifest["nodeId"], manifest["recoveryEpoch"]) ==
+            (layout["tenant"], layout["node"], layout["epoch"])
+            and fingerprint == manifest["nextNodeCertificateSHA256"]
+            and fingerprint != manifest["currentNodeCertificateSHA256"]
+            and manifest["targetChannelVersion"] == manifest["currentChannelVersion"] + 1,
+            "storage channel renewal differs")
+    publish_storage_policy(host, layout, manifest["targetChannelVersion"], fingerprint)
+
+
 def stable_context(value):
     # Only for comparing already verified archived and live authorities. A fresh
     # independent signature may extend the validity of the same device layout.
