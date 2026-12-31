@@ -3,13 +3,14 @@
 package runtime
 
 import (
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 )
 
 func TestImportReadSealsOnceAcrossRestart(t *testing.T) {
-	root := t.TempDir()
+	root := filepath.Join(t.TempDir(), "journal")
 	j, err := OpenJournal(root, Config{})
 	if err != nil {
 		t.Fatal(err)

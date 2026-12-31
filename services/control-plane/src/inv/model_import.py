@@ -203,16 +203,21 @@ class ModelImport:
             rid = plan["run"]
             bound = BoundDatabase(self.db, self.tenant, conn)
             run = lock_run(conn, rid, self.project)
-            require(conn.execute(
-                "SELECT 1 FROM inv.idempotency WHERE project_id=%s AND operation=%s AND key=%s",
+            marker = conn.execute(
+                "SELECT response FROM inv.idempotency WHERE project_id=%s AND operation=%s AND key=%s",
                 (self.project, READ, rid),
-            ).fetchone(), "Dedicated import run required")
+            ).fetchone()
+            require(marker and marker["response"] == {"keyHash": digest(self.key)},
+                    "Dedicated import run required")
             for node, record in records.items():
                 require(plan["records"].get(node, record) == record, "Conflicting stop receipt")
                 plan["records"][node] = record
             stopped, channels = [], []
-            healthy = publish and plan["status"] == "reading" and run["state"] == "running"
+            healthy = (publish and plan["status"] == "reading" and run["state"] == "running"
+                       and run["attempt"] == 1)
             for request in plan["requests"]:
+                require(request["attempt"] == 1 and request["challenge"]["run_id"] == rid
+                        and request["lease"]["runId"] == rid, "Import request scope changed")
                 channel = ChannelProof(**request["challenge"]["channel"])
                 channels.append(channel)
                 record = plan["records"].get(channel.node_id)
@@ -228,6 +233,8 @@ class ModelImport:
                 require([asdict(r) for r in rows] == plan["locations"], "Replica location changed")
                 recheck_replica_channels(conn, channels)
                 self._publish(bound, conn, run, plan)
+                require(all(verify_stop(q, plan["records"][q["challenge"]["channel"]["node_id"]])[1]
+                            for q in plan["requests"]), "Import sample expired during publication")
                 plan["status"] = "committed"
             else:
                 if run["state"] not in TERMINAL:
