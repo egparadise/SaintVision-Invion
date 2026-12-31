@@ -1567,6 +1567,9 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
         {/* Tab Content: 4. Release */}
         {activeTab === 'release' && (
           <form noValidate onSubmit={handleReleaseModel} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <p id="release-unavailable-note" role="note" data-testid="release-unavailable-note">
+              이번 판에서는 이 화면에서 등록한 모델 버전을 릴리스할 수 없습니다. 릴리스에는 데이터 버전, 실행 승인, Git 커밋, 평가 결과 기록이 모두 필요한데, 화면에는 Git 커밋과 평가 결과를 모델 버전에 연결하는 기능과 평가 묶음을 만드는 기능이 아직 없습니다. 저장 모델 확정까지는 할 수 있습니다. 릴리스를 요청하면 서버가 거절하고, 릴리스되지 않은 버전은 배포 기록도 남길 수 없습니다.
+            </p>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
               <div>
                 <label htmlFor="input-release-license" style={{ display: 'block', fontSize: '11px', color: 'var(--color-text-muted)', marginBottom: '4px' }}>
@@ -1623,6 +1626,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
                 variant="primary"
                 type="submit"
                 data-testid="btn-release-model"
+                aria-describedby="release-unavailable-note"
                 disabled={relLoading || !canApprove || !projectId.trim() || !modelId.trim() || !version.trim() || !relLicensePolicy.trim()}
                 aria-disabled={relLoading || !canApprove || !projectId.trim() || !modelId.trim() || !version.trim() || !relLicensePolicy.trim()}
               >

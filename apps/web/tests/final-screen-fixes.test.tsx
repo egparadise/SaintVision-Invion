@@ -139,6 +139,18 @@ describe('registering a model version with the Run that made it', () => {
     expect(new Set(sent.map((s) => s.key)).size).toBe(3);
   });
 
+  it('says before the release button that a version registered on this screen cannot be released', async () => {
+    await open();
+    expect(at('release-unavailable-note')).toBeNull();
+    await click('tab-release');
+    const note = at('release-unavailable-note')!, button = at('btn-release-model')!;
+    expect(note.textContent).toContain('릴리스할 수 없습니다');
+    expect(note.textContent).toContain('Git 커밋과 평가 결과');
+    expect(note.textContent).toContain('저장 모델 확정까지는 할 수 있습니다');
+    expect(note.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(button.getAttribute('aria-describedby')).toBe(note.id);
+  });
+
   it('does not send a Run of the project that was left', async () => {
     await open();
     await set('select-register-run', 'run_ok');
