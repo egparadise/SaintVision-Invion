@@ -1889,6 +1889,7 @@
       "tests/integration/test_live_workspace_browser.py": "product-browser.yml",
       "tests/integration/test_start_browser.py": "product-browser.yml",
       "tests/integration/test_run_detail_browser.py": "product-browser.yml",
+      "tests/integration/test_storage_sample_browser.py": "product-browser.yml",
       "tests/integration/test_business_resume_browser.py": "product-browser.yml",
       "tests/integration/test_next_core_resume_journey.py": "next-core-resume-journey.yml",
       "tests/integration/test_resume_disconnect_matrix.py": "next-core-resume-journey.yml",
@@ -3699,6 +3700,30 @@
   },
   {
    "test": "tests\\.integration\\.test_run_detail_browser::test_the_log_tab_tells_printed_silent_absent_and_failed_apart",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_storage_sample_browser::test_the_button_shows_a_match_and_then_a_changed_file",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_storage_sample_browser::test_a_file_over_1_mib_refuses_the_whole_check",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_storage_sample_browser::test_a_lost_answer_is_continued_with_the_same_request",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_storage_sample_browser::test_only_the_person_who_registered_the_folder_can_ask",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_storage_sample_browser::test_a_missing_setting_is_explained_and_records_nothing\\[server_not_set\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_storage_sample_browser::test_a_missing_setting_is_explained_and_records_nothing\\[node_not_set\\]",
    "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
   },
   {

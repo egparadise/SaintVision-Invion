@@ -46,6 +46,11 @@ jobs:
           cache-dependency-path: services/node-agent/go.sum
       - run: python -m pip install -e ./product ./product/services/control-plane pytest
       - run: python -m pytest -q --junitxml=/tmp/node-boot.xml tests/test_node_host_boot.py tests/test_node_fixed_host.py tests/test_node_signed_layout.py tests/test_node_five_fleet_harness.py
+      - name: Verify the read-only contribution mount across certificate rotation
+        working-directory: product/services/node-agent
+        run: |
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/node.test" ./cmd/inv-node
+          sudo unshare --mount --propagation private bash cmd/inv-node/testdata/fixed_storage_mount.sh "$RUNNER_TEMP/node.test"
       - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/inv-node" ./cmd/inv-node
         working-directory: product/services/node-agent
       - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/previous-inv-node" ./cmd/inv-node

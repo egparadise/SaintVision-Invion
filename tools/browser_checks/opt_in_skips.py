@@ -18,6 +18,12 @@ COMMON = (
     "test_ui_gaps_browser::test_expired_and_denied_model_deployment_approvals_show_korean_reasons",
 )
 CORE_ONLY = (
+    "test_storage_sample_browser::test_the_button_shows_a_match_and_then_a_changed_file",
+    "test_storage_sample_browser::test_a_file_over_1_mib_refuses_the_whole_check",
+    "test_storage_sample_browser::test_a_lost_answer_is_continued_with_the_same_request",
+    "test_storage_sample_browser::test_only_the_person_who_registered_the_folder_can_ask",
+    "test_storage_sample_browser::test_a_missing_setting_is_explained_and_records_nothing[server_not_set]",
+    "test_storage_sample_browser::test_a_missing_setting_is_explained_and_records_nothing[node_not_set]",
     "test_run_detail_browser::test_the_log_tab_tells_printed_silent_absent_and_failed_apart",
     "test_run_detail_browser::test_the_attempt_tab_matches_the_records_of_a_resumed_run[empty_resources]",
     "test_run_detail_browser::test_every_sealed_run_with_result_files_offers_the_check",
