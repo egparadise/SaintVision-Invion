@@ -1,0 +1,20 @@
+[Unit]
+Description=Move finished PostgreSQL WAL to the archive and off-site, then evaluate alarms
+After=docker.service
+RequiresMountsFor=/etc/saintvision
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/saintvision/current
+# A refused collection is written to the journal and the alarms are still evaluated.
+ExecStart=-/opt/saintvision/venv/bin/python -B tools/pitr_archive.py --config /etc/saintvision/pitr.json collect
+# 0: none, 1: alarm, 2: could not be read. Anything but 0 leaves this unit failed.
+ExecStart=/opt/saintvision/venv/bin/python -B tools/pitr_archive.py --config /etc/saintvision/pitr.json status
+TimeoutStartSec=600
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=true
+ProtectHome=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal

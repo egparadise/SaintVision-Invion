@@ -1,0 +1,115 @@
+"""The archive command and the arithmetic of ``tools/pitr_archive.py``; the servers are in tests/pg_pitr_archive.py."""
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import pitr_archive as tool  # noqa: E402
+
+ONE = "000000010000000000000001"
+SIZE = 16 * 1024 ** 2
+KEY = "age1" + "q" * 58
+
+
+@pytest.fixture
+def pgdata(tmp_path):
+    if os.name == "nt" or not shutil.which("sh"):
+        pytest.skip("the archive command needs a POSIX shell with df and sync; the Linux lanes run it")
+    (tmp_path / "pg_wal").mkdir()
+    (tmp_path / "pg_wal" / ONE).write_bytes(b"one")
+    return tmp_path
+
+
+def archive(pgdata, floor=0):
+    command = tool.archive_command(floor).replace("%p", "pg_wal/" + ONE).replace("%f", ONE)
+    return subprocess.run(["sh", "-c", command], cwd=pgdata, capture_output=True, timeout=60).returncode
+
+
+def test_the_command_keeps_a_file_once_and_never_overwrites_another(pgdata):
+    kept = pgdata / tool.SPOOL / ONE
+    assert archive(pgdata) == 0 and kept.read_bytes() == b"one"
+    assert archive(pgdata) == 0  # PostgreSQL asks again after a crash
+    kept.write_bytes(b"two")
+    assert archive(pgdata) != 0 and kept.read_bytes() == b"two"
+    assert sorted(p.name for p in kept.parent.iterdir()) == [ONE]
+
+
+def test_with_too_little_disk_the_file_is_let_go_and_named(pgdata):
+    assert archive(pgdata, floor=2 ** 60) == 0
+    assert [p.name for p in (pgdata / tool.SPOOL).iterdir()] == [ONE + ".gap"]
+
+
+def test_the_command_has_nothing_postgresql_would_expand():
+    command = tool.archive_command(5 * tool.GIB)
+    assert set(__import__("re").findall("%.", command)) == {"%p", "%f"} and "'" not in command
+    assert command.startswith(tool.MARK)
+
+
+def test_a_hole_is_found_across_the_end_of_a_log_file():
+    names = {"0000000100000000000000FE", "000000010000000100000000", "000000010000000100000001", "00000002.history",
+             "000000020000000100000005"}
+    assert tool.missing(names, "0000000100000000000000FE", SIZE) == [255]
+    assert tool.missing(names | {"0000000100000000000000FF"}, "0000000100000000000000FE", SIZE) == []
+    assert tool.missing(set(), ONE, SIZE) == []
+    assert tool.missing(names, "0000000100000000000000FD", SIZE) == [253, 255]
+
+
+def config(tmp_path, **changes):
+    for name in ("wal", "bases"):
+        (tmp_path / name).mkdir(mode=0o700, exist_ok=True)
+    path = tmp_path / "pitr.json"
+    path.write_text(json.dumps({"container": "db", "archive": str(tmp_path / "wal"), "backups": str(tmp_path / "bases"),
+                                "offsite": None, "recipient": None, "minFreeGiB": 5, **changes}))
+    return path
+
+
+@pytest.mark.parametrize("changes", [
+    {"extra": 1}, {"container": "a b"}, {"container": "--privileged"}, {"minFreeGiB": 0}, {"minFreeGiB": True}, {"archive": "wal"},
+    {"offsite": "/mnt/x"}, {"offsite": "/mnt/x", "recipient": "AGE-SECRET-KEY-1ABC"}, {"recipient": KEY}])
+def test_a_wrong_configuration_is_refused(tmp_path, changes):
+    with pytest.raises(tool.Refused):
+        tool.Site(config(tmp_path, **changes))
+
+
+def label(folder, name, start, when, encrypted=True):
+    (folder / name).mkdir()
+    (folder / name / "backup_label").write_text(
+        f"START WAL LOCATION: 0/1 (file {start})\nSTART TIME: {when:%Y-%m-%d %H:%M:%S} UTC\n")
+    if encrypted:
+        (folder / (name + ".tar.age")).write_bytes(b"x")
+
+
+def segment(n):
+    return f"00000001{0:08X}{n:08X}"
+
+
+def test_prune_deletes_only_wal_that_no_existing_kept_backup_needs(tmp_path, monkeypatch):
+    monkeypatch.setattr(tool, "only_one", lambda site: __import__("contextlib").nullcontext())
+    site, now = tool.Site(config(tmp_path)), dt.datetime.now(dt.timezone.utc)
+    for n in range(1, 9):
+        (site.archive / segment(n)).write_bytes(b"w")
+    label(site.backups, "old", segment(2), now - dt.timedelta(days=20))
+    label(site.backups, "kept", segment(4), now - dt.timedelta(days=6))
+    # A label whose encrypted file is gone is no backup: it must not move the boundary.
+    label(site.backups, "gone", segment(7), now - dt.timedelta(days=1), encrypted=False)
+    assert tool.prune(site, apply=False) == {"applied": False, "retainedBackups": 1, "deleteWal": 3, "deleteOffSite": 0, "keepFrom": segment(4)}
+    assert len(list(site.archive.iterdir())) == 8
+    tool.prune(site, apply=True)
+    assert sorted(p.name for p in site.archive.iterdir()) == [segment(n) for n in range(4, 9)]
+    assert {p.name for p in site.backups.iterdir()} == {"old", "old.tar.age", "kept", "kept.tar.age", "gone"}
+
+
+def test_an_unreadable_label_time_stops_prune(tmp_path, monkeypatch):
+    monkeypatch.setattr(tool, "only_one", lambda site: __import__("contextlib").nullcontext())
+    site = tool.Site(config(tmp_path))
+    label(site.backups, "kept", segment(4), dt.datetime.now())
+    text = site.backups / "kept" / "backup_label"
+    text.write_text(text.read_text().replace("UTC", "KST"))
+    with pytest.raises(tool.Refused, match="label"):
+        tool.prune(site, apply=True)
