@@ -11,7 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [baseline, absent, unresolved, late-cert, late-config, occupied]
+        mode: [late-cert, occupied, baseline]
+        instance: [1, 2]
     steps:
       - uses: actions/checkout@v4
         with:

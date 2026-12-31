@@ -39,6 +39,13 @@ start=time.monotonic()
 def state():
     print("STATE",mode,round(time.monotonic()-start,3),docker("inspect","-f","{{.State.Status}} {{.RestartCount}} {{.State.ExitCode}}","sv"))
     logs=subprocess.run(["docker","logs","sv"],capture_output=True,text=True)
+    print("PORT",mode,len(run("ss","-H","-lnt","sport = :443").splitlines()))
+    errors=set()
+    for line in logs.stderr.splitlines():
+        if "[emerg]" in line:
+            import re
+            errors.add(re.sub(r"^.*?\[emerg\] [0-9]+#[0-9]+: ","",line)[:200])
+    for line in sorted(errors)[:5]:print("NGINX",mode,line)
     print("ERRORS",mode,[(x,logs.stderr.count(x)) for x in ("host not found","cannot load certificate","Address already in use","Connection refused","emerg")])
 def probe():
     p=subprocess.run(["curl","--noproxy","*","-s","-w","%{response_code}","-o","/dev/null","--cacert",root/"cp.crt","--max-time","1","--resolve","cp.sv.lan:443:127.0.0.1","https://cp.sv.lan/readyz"],capture_output=True,text=True)
@@ -54,7 +61,7 @@ if mode=="late-config":config()
 if mode=="absent":cp()
 if mode=="unresolved":hosts.write_text("127.0.0.1 localhost late.invalid\n")
 if mode=="occupied":docker("stop","prior")
-for i in range(75):
+for i in range(135):
     if probe()==(0,"200"):break
     time.sleep(1)
 print("AFTER",mode,probe(),round(time.monotonic()-start,3))
