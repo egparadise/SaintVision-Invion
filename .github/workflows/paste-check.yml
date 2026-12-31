@@ -1,0 +1,19 @@
+name: Shell block paste check
+on:
+  push:
+    branches: ['ci/claude/paste-check-*']
+permissions:
+  contents: read
+jobs:
+  paste:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        parts: [values crlf stops terminal, confirm order env gateway db]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo DISPOSABLE=1 SOURCE_REPO="$GITHUB_WORKSPACE" python3 tests/fixtures/shell_blocks.py ${{ matrix.parts }}
