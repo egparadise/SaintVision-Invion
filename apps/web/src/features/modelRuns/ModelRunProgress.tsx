@@ -4,7 +4,7 @@ import { cancelKernelRun, cancelProblem } from '@/shared/api/kernelMutations';
 import { serverNow } from '@/shared/api/serverClock';
 import type { ModelRunRecord } from '@/shared/api/startRequestIds';
 import {
-  enqueueModelRun, fetchModelRunStatus, modelRunRefusal, type ModelRunRefusal, type ModelRunStatus,
+  enqueueModelRun, fetchModelRunStatus, modelRunRefusal, prepareAgainText, type ModelRunRefusal, type ModelRunStatus,
 } from '@/shared/api/modelRuns';
 import { ModelRunRefusalNotice } from './ModelRunRefusalNotice';
 
@@ -71,10 +71,13 @@ export const ModelRunProgress: React.FC<Props> = ({
   const reservationOver = waiting && past(record?.reservedUntil);
   const approvalOver = waiting && past(approval?.expiresAt);
 
+  const retry = record ? record.parentRunId !== null : undefined;
+  const again = prepareAgainText(retry);
+
   const cannotStart = !approval ? '이 실행의 승인 요청을 찾지 못했습니다.'
-    : approval.status === 'rejected' ? '승인이 거절됐습니다. 이 준비를 취소하고 새로 준비하세요.'
-      : approvalOver || approval.status === 'expired' ? '승인 시간이 지났습니다. 이 준비를 취소하고 새로 준비해 두 사람의 승인을 다시 받으세요.'
-        : reservationOver ? '예약 시간이 지났습니다. 이 준비를 취소하고 새로 준비해 두 사람의 승인을 다시 받으세요.'
+    : approval.status === 'rejected' ? `승인이 거절됐습니다. ${again}`
+      : approvalOver || approval.status === 'expired' ? `승인 시간이 지났습니다. ${again}`
+        : reservationOver ? `예약 시간이 지났습니다. ${again}`
           : approval.status !== 'approved' ? `두 사람의 승인을 기다립니다. 지금 ${votes}명이 승인했습니다.`
             : approval.requesterId !== accountId ? '두 사람이 승인했습니다. 시작은 준비한 사람만 누를 수 있습니다.' : null;
 
@@ -88,7 +91,7 @@ export const ModelRunProgress: React.FC<Props> = ({
       else await cancelKernelRun(projectId, runId);
       onChanged?.();
     } catch (error) {
-      if (kind === 'start') setRefusal(modelRunRefusal(error, 'enqueue'));
+      if (kind === 'start') setRefusal(modelRunRefusal(error, 'enqueue', retry));
       else setCancelError(cancelProblem(error));
     } finally {
       setBusy(null);
@@ -111,6 +114,7 @@ export const ModelRunProgress: React.FC<Props> = ({
       {refusal && !ended && <ModelRunRefusalNotice refusal={refusal} />}
       {cancelError && <p role="alert">{cancelError}</p>}
       {state === 'failed' && <p>저절로 다시 실행되지 않습니다. 재시도하려면 새로 준비하고 두 사람의 승인을 다시 받아야 합니다.</p>}
+      {state === 'cancelled' && retry && <p data-testid="model-run-cancelled-repeat">앞의 실패한 실행은 다시 재시도할 수 없습니다. 더 실행하려면 AI Model Studio의 ‘저장된 모델의 새 실행’으로 준비하세요.</p>}
       <div className="model-run-actions">
         {waiting && (
           <Button variant="primary" size="sm" data-testid="model-run-start" disabled={busy !== null || cannotStart !== null} onClick={() => void act('start')}>
