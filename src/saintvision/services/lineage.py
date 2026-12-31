@@ -27,6 +27,7 @@ from ..db.models import (
     Dataset,
     DatasetVersion,
     Deployment,
+    EvalResult,
     EvalRun,
     EvalSuite,
     Model,
@@ -465,12 +466,20 @@ def release_model_version(
     if row.retention_pinned_until is None:
         raise InvError(VAL_SCHEMA, "a model version must be retention pinned before release")
 
-    trace = trace_model(session, tenant_id=tenant_id, model_version_id=model_version_id)
+    # The evaluations are judged again here, under a lock held to the commit.
+    trace = trace_model(
+        session,
+        tenant_id=tenant_id,
+        model_version_id=model_version_id,
+        lock_evaluations=True,
+    )
     if trace["missing"]:
+        reason = describe_evaluation_problems(trace["evaluationProblems"])
         raise InvError(
             VAL_SCHEMA,
             "model version is not fully traceable: missing "
-            + ", ".join(trace["missing"]),
+            + ", ".join(trace["missing"])
+            + (f". {reason}" if reason else ""),
             cause_ref=model_version_id,
             extra={"missing": trace["missing"]},
         )
@@ -492,6 +501,114 @@ def release_model_version(
     return row
 
 
+def evaluation_problems(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    project_id: str | None,
+    eval_run_ids: list[str],
+    lock: bool = False,
+) -> list[str]:
+    """Why the linked evaluations do not support a release. Empty when they do.
+
+    A linked evaluation is evidence only when it finished, passed its gate and
+    belongs to the model's own project. **Every** linked one has to: accepting
+    "at least one" would let a failed evaluation ship beside an unrelated pass.
+
+    Columns are selected rather than entities, so each call sees the committed
+    rows and never an earlier identity-map copy. ``lock`` holds the runs until
+    the caller's transaction ends, so what was judged is what gets released.
+
+    An evaluation of another project, of no project, or with no row at all gets
+    one sentence without its identifier: telling them apart would confirm that
+    someone else's evaluation exists.
+    """
+    wanted = sorted(set(eval_run_ids))
+    if not wanted:
+        return ["No evaluation is linked."]
+    errored = (
+        select(func.count())
+        .select_from(EvalResult)
+        .where(
+            EvalResult.tenant_id == EvalRun.tenant_id,
+            EvalResult.eval_run_id == EvalRun.eval_run_id,
+            EvalResult.outcome == "errored",
+        )
+        .correlate(EvalRun)
+        .scalar_subquery()
+    )
+    query = (
+        select(
+            EvalRun.eval_run_id,
+            EvalRun.status,
+            EvalRun.ended_at,
+            EvalRun.total_cases,
+            EvalRun.passed_cases,
+            EvalRun.violations,
+            EvalRun.passed_gate,
+            errored.label("errored_cases"),
+        )
+        .join(
+            EvalSuite,
+            (EvalSuite.tenant_id == EvalRun.tenant_id)
+            & (EvalSuite.suite_id == EvalRun.suite_id),
+        )
+        .where(
+            EvalRun.tenant_id == tenant_id,
+            EvalRun.eval_run_id.in_(wanted),
+            EvalSuite.project_id == project_id,
+        )
+        .order_by(EvalRun.eval_run_id)
+    )
+    if lock:
+        query = query.with_for_update(read=True, of=EvalRun)
+    rows = session.execute(query).all()
+
+    problems = []
+    if len(rows) < len(wanted):
+        problems.append("A linked evaluation is not an evaluation of this project.")
+    for row in rows:
+        name = f"Evaluation {row.eval_run_id}"
+        if row.status != "completed" or row.ended_at is None:
+            problems.append(f"{name} did not finish (status {row.status}).")
+        elif row.errored_cases:
+            problems.append(
+                f"{name} has {row.errored_cases} of {row.total_cases} cases that errored."
+            )
+        elif row.violations:
+            problems.append(f"{name} has {row.violations} forbidden-behaviour violations.")
+        elif not row.passed_gate or not 0 < row.total_cases == row.passed_cases:
+            problems.append(
+                f"{name} did not pass: {row.passed_cases} of {row.total_cases} cases passed."
+            )
+    return problems
+
+
+#: How many evaluation reasons one refusal spells out before it only counts.
+REASON_LIMIT = 3
+
+
+def describe_evaluation_problems(problems: list[str]) -> str:
+    """The reasons as one bounded sentence list, for a refusal's detail."""
+    shown = " ".join(problems[:REASON_LIMIT])
+    rest = len(problems) - REASON_LIMIT
+    return f"{shown} {rest} more evaluations were refused." if rest > 0 else shown
+
+
+def _linked_evaluations(
+    session: Session, *, tenant_id: uuid.UUID, model_version_id: str
+) -> list[str]:
+    return list(
+        session.scalars(
+            select(ModelLineage.subject_id).where(
+                ModelLineage.tenant_id == tenant_id,
+                ModelLineage.model_version_id == model_version_id,
+                ModelLineage.kind == "eval_run",
+            )
+        ).all()
+    )
+
+
 def execution_confirmed(session: Session, version: ModelVersion) -> bool:
     return bool(version.produced_by_run_id and session.scalar(
         text("SELECT public.model_execution_confirmed(:v)"), {"v": version.model_version_id}
@@ -499,13 +616,20 @@ def execution_confirmed(session: Session, version: ModelVersion) -> bool:
 
 
 def trace_model(
-    session: Session, *, tenant_id: uuid.UUID, model_version_id: str
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    model_version_id: str,
+    lock_evaluations: bool = False,
 ) -> dict[str, Any]:
     """AC-10's traceback: data, code, evaluation and approval for one model.
 
     Reports what is **missing** alongside what was found. A traceback that
     returned only its hits would look complete for a model nobody recorded
     anything about, which is precisely the case worth catching.
+
+    ``eval_run`` is missing unless every linked evaluation supports a release;
+    ``evaluationProblems`` says why it does not.
     """
     version = _load_model_version(session, tenant_id=tenant_id, model_version_id=model_version_id)
     edges = list(
@@ -575,8 +699,16 @@ def trace_model(
         "approval": approvals,
     }
     confirmed = execution_confirmed(session, version)
-    missing = [kind for kind in REQUIRED_KINDS
-               if not (confirmed if kind == "approval" else found[kind])]
+    model = session.get(Model, version.model_id)
+    problems = evaluation_problems(
+        session,
+        tenant_id=tenant_id,
+        project_id=model.project_id if model is not None else None,
+        eval_run_ids=by_kind.get("eval_run", []),
+        lock=lock_evaluations,
+    )
+    satisfied = {**found, "approval": confirmed, "eval_run": not problems}
+    missing = [kind for kind in REQUIRED_KINDS if not satisfied[kind]]
 
     # A recorded edge whose subject row is gone is worse than a missing edge:
     # the trace claims a link it cannot substantiate.
@@ -604,6 +736,7 @@ def trace_model(
         "commits": commits,
         "images": images,
         "evaluations": evaluations,
+        "evaluationProblems": problems,
         "approvals": approvals,
         "executionConfirmed": confirmed,
         "missing": missing,
@@ -671,6 +804,23 @@ def locked_deployment_authority(
         raise InvError(
             VAL_SCHEMA,
             f"only a released model version can be deployed, not one in {version.stage}",
+            cause_ref=model_version_id,
+        )
+    # "released" may predate the evaluation check, so it is not taken as proof.
+    problems = evaluation_problems(
+        session,
+        tenant_id=tenant_id,
+        project_id=project_id,
+        eval_run_ids=_linked_evaluations(
+            session, tenant_id=tenant_id, model_version_id=model_version_id
+        ),
+        lock=True,
+    )
+    if problems:
+        raise InvError(
+            VAL_SCHEMA,
+            "a model version without passing evaluations cannot be deployed. "
+            + describe_evaluation_problems(problems),
             cause_ref=model_version_id,
         )
 
@@ -907,8 +1057,10 @@ def trace_model_for_project(
     distinguished. Separating them would confirm that a hidden identifier exists
     and belongs to someone else, which is an existence oracle over the tenant.
 
-    ``missing`` stays as it is: it says an edge is absent from *our* model
-    version and reveals nothing about anyone else's rows.
+    ``missing`` says what *our* model version lacks for a release and reveals
+    nothing about anyone else's rows. ``eval_run`` is missing when a linked
+    evaluation does not support a release, by the same rule the release applies;
+    which one and why is not said here.
     """
     version = _load_model_version(
         session, tenant_id=tenant_id, model_version_id=model_version_id
@@ -993,8 +1145,14 @@ def trace_model_for_project(
     ]
 
     confirmed = execution_confirmed(session, version)
-    missing = [kind for kind in REQUIRED_KINDS
-               if not (confirmed if kind == "approval" else by_kind.get(kind))]
+    evaluated = not evaluation_problems(
+        session,
+        tenant_id=tenant_id,
+        project_id=project_id,
+        eval_run_ids=by_kind.get("eval_run", []),
+    )
+    satisfied = {**by_kind, "approval": confirmed, "eval_run": evaluated}
+    missing = [kind for kind in REQUIRED_KINDS if not satisfied.get(kind)]
     unresolved_list = [
         {"kind": kind, "count": unresolved[kind]} for kind in sorted(unresolved)
     ]
@@ -1004,6 +1162,7 @@ def trace_model_for_project(
         "stage": version.stage,
         "contentSha256": version.content_sha256,
         "producedByRunId": version.produced_by_run_id,
+        "retentionPinnedUntil": version.retention_pinned_until,
         "datasets": datasets,
         "deployments": deployments,
         "missing": missing,

@@ -42,7 +42,7 @@ from sqlalchemy.orm import Session
 
 from ...adapters import agents
 from ...config import Settings
-from ...db.models.evaluation import EvalSuite
+from ...db.models.evaluation import EvalResult, EvalRun, EvalSuite
 from ...db.session import make_session_factory, tenant_scope
 from ...errors import AUTH_PROJECT_SCOPE, GRAPH_IDEMPOTENCY_CONFLICT, VAL_SCHEMA, InvError
 from ...identity.principal import Principal
@@ -69,6 +69,10 @@ from ..problem import (
     translate,
     validate_strict,
 )
+
+#: The project's runs, newest and oldest alike, passed or not.
+EVAL_RUNS_PATH = "/projects/{project_id}/eval/runs"
+MAX_PAGE = 100
 
 EVAL_RUN_PATH = "/projects/{project_id}/eval/suites/{suite_id}/runs"
 
@@ -364,6 +368,82 @@ async def start_eval_run(
     return body
 
 
+def _utc(value) -> str | None:
+    return value.astimezone(dt.timezone.utc).isoformat() if value is not None else None
+
+
+def list_eval_runs(
+    project_id: str,
+    request: Request,
+    principal: Principal = Depends(get_principal),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    """The project's evaluation runs, by ascending id, one bounded page at a time.
+
+    A failed, errored or unfinished run is listed like a passed one: a screen
+    that offered only passes could not say why a model cannot be released.
+    Reading takes project membership and nothing more. A suite with no project
+    belongs to none, so its runs are not listed. Case content and model output
+    are not returned.
+    """
+    query = _query(request, frozenset({"limit", "after"}))
+    limit = _limit(query.get("limit"), maximum=MAX_PAGE)
+    after = _cursor(query.get("after"))
+    tenant = principal.tenant_id
+    factory = make_session_factory(request.app.state.engine)
+    with factory.begin() as session, tenant_scope(session, tenant), bounded_lock_wait(
+        session, timeout_ms=settings.business_lock_timeout_ms
+    ):
+        _membership(session, principal=principal, project_id=project_id)
+        errored = (
+            select(func.count())
+            .select_from(EvalResult)
+            .where(
+                EvalResult.tenant_id == EvalRun.tenant_id,
+                EvalResult.eval_run_id == EvalRun.eval_run_id,
+                EvalResult.outcome == "errored",
+            )
+            .correlate(EvalRun)
+            .scalar_subquery()
+        )
+        statement = (
+            select(EvalRun, EvalSuite.name, EvalSuite.version, errored)
+            .join(
+                EvalSuite,
+                (EvalSuite.tenant_id == EvalRun.tenant_id)
+                & (EvalSuite.suite_id == EvalRun.suite_id),
+            )
+            .where(EvalRun.tenant_id == tenant, EvalSuite.project_id == project_id)
+        )
+        if after is not None:
+            statement = statement.where(EvalRun.eval_run_id > after)
+        rows = session.execute(
+            statement.order_by(EvalRun.eval_run_id).limit(limit + 1)
+        ).all()
+        return {
+            "items": [
+                {
+                    "projectId": project_id,
+                    "evalRunId": run.eval_run_id,
+                    "suiteId": run.suite_id,
+                    "suiteName": name,
+                    "suiteVersion": version,
+                    "adapter": (run.component_versions or {}).get("adapter"),
+                    "status": run.status,
+                    "totalCases": run.total_cases,
+                    "passedCases": run.passed_cases,
+                    "erroredCases": errors,
+                    "violations": run.violations,
+                    "passedGate": run.passed_gate,
+                    "startedAt": _utc(run.started_at),
+                    "endedAt": _utc(run.ended_at),
+                }
+                for run, name, version, errors in rows[:limit]
+            ],
+            "nextCursor": rows[limit - 1][0].eval_run_id if len(rows) > limit else None,
+        }
+
+
 def register(router: APIRouter) -> None:
     """Add the route to the projects router.
 
@@ -380,4 +460,11 @@ def register(router: APIRouter) -> None:
         response_model=schemas.EvalRunResponse,
         tags=["evaluation"],
         name="start_eval_run",
+    )
+    router.add_api_route(
+        EVAL_RUNS_PATH,
+        list_eval_runs,
+        methods=["GET"],
+        tags=["evaluation"],
+        name="list_eval_runs",
     )

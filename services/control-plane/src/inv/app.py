@@ -990,6 +990,19 @@ def create_app(
             key(request),
         )
 
+    @api.get("/v1/projects/{project}/git")
+    def list_git_pushes(
+        project: str,
+        after: str | None = None,
+        limit: int = 50,
+        identity=Depends(authenticated),
+    ):
+        from .workspace_git import WorkspaceGit
+
+        return WorkspaceGit(workspace_service()).list_pushes(
+            identity.principal, project, after=after, limit=limit
+        )
+
     @api.get("/v1/projects/{project}/git/{operation_id}")
     def get_git(project: str, operation_id: str, identity=Depends(authenticated)):
         from .workspace_git import WorkspaceGit

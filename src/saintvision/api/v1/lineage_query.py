@@ -100,15 +100,15 @@ def _query(request: Request, allowed: frozenset[str]) -> dict[str, str]:
     return seen
 
 
-def _limit(raw: str | None) -> int:
+def _limit(raw: str | None, *, maximum: int = MAX_LIMIT) -> int:
     if raw is None:
         return DEFAULT_LIMIT
     if not raw.isdecimal() or len(raw) > 4:
         raise CanonicalProblem(VAL_REQUEST, 422, "limit must be a decimal number.")
     value = int(raw)
-    if not (1 <= value <= MAX_LIMIT):
+    if not (1 <= value <= maximum):
         raise CanonicalProblem(
-            VAL_REQUEST, 422, f"limit must be between 1 and {MAX_LIMIT}."
+            VAL_REQUEST, 422, f"limit must be between 1 and {maximum}."
         )
     return value
 
@@ -207,6 +207,7 @@ async def read_model_lineage(
         stage=trace["stage"],
         contentSha256=trace["contentSha256"],
         producedByRunId=trace["producedByRunId"],
+        retentionPinnedUntil=trace["retentionPinnedUntil"],
         datasets=trace["datasets"],
         deployments=trace["deployments"],
         missing=trace["missing"],
