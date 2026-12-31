@@ -1238,7 +1238,7 @@ export interface NodeSlotsView {
 }
 
 export interface RunWaiting {
-  reason: "not_submitted" | "node_not_assigned" | "node_renewal" | "start_deadline_passed" | "node_long_run_unsupported" | "long_runs_closed" | "node_slots_full" | "node_short_run_active" | "no_recorded_blocker";
+  reason: "not_submitted" | "node_not_assigned" | "node_renewal" | "start_deadline_passed" | "node_long_run_unsupported" | "long_runs_closed" | "node_slots_full" | "node_busy" | "node_short_run_active" | "no_recorded_blocker";
   nodeId: (NodeId | null);
   slots: (NodeSlots | null);
   startNotAfter: (Timestamp | null);

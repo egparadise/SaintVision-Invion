@@ -41,12 +41,13 @@ describe('why a scheduled Run waits and how many slots its Node has', () => {
 
   it.each([
     ['not_submitted', '시작 접수가 아직 서버에 없습니다'],
-    ['node_not_assigned', '지금 이 프로젝트에 배정되어 있지 않습니다'],
+    ['node_not_assigned', '이 노드의 상태를 볼 수 없습니다'],
     ['node_renewal', '정기 갱신 절차가 끝나지 않아'],
     ['start_deadline_passed', '시작 기한이 지났습니다'],
     ['node_long_run_unsupported', '긴 작업을 받도록 설정되어 있지 않습니다'],
     ['long_runs_closed', '새 긴 작업의 시작을 닫아 두었습니다'],
-    ['node_slots_full', '동시 실행 자리가 모두 사용 중입니다'],
+    ['node_slots_full', '동시 실행 자리를 모두 쓰고 있습니다'],
+    ['node_busy', '지금 이 노드에 시작할 자리가 없습니다'],
     ['node_short_run_active', '먼저 보낸 짧은 실행이 아직 처리되고 있습니다'],
     ['no_recorded_blocker', '시작을 막는 사유는 없습니다'],
     ['something_new', '화면이 모르는 이유입니다 (something_new)'],
@@ -63,8 +64,9 @@ describe('why a scheduled Run waits and how many slots its Node has', () => {
       <RunWaitNotice waiting={{ ...waiting, reason: 'not_submitted', slots: null, startNotAfter: null }} testId="why" />));
     expect(text('why')).not.toMatch(/자리|기한/);
     await act(async () => root.render(
-      <RunWaitNotice waiting={{ ...waiting, slots: { nodeId: 'node-1', limit: 3, usedByProject: 1 } }} testId="why" />));
-    expect(text('why')).toContain('자리 1 / 노드 한도 3. 나머지 자리는 다른 작업이 사용 중입니다.');
+      <RunWaitNotice waiting={{ ...waiting, reason: 'node_busy', slots: null }} testId="why" />));
+    expect(text('why')).toContain('지금 이 노드에 시작할 자리가 없습니다.');
+    expect(text('why')).not.toMatch(/한도|나머지|다른|프로젝트/);
     await act(async () => root.render(<RunWaitNotice testId="why" />));
     expect(text('why')).toBeNull();
   });
@@ -82,7 +84,7 @@ describe('why a scheduled Run waits and how many slots its Node has', () => {
     const run = { id: 'run-1', projectId: 'p', state: 'scheduled', version: 1, createdAt: NOW, updatedAt: NOW, stages: [] };
     await act(async () => root.render(<RunDetail run={run as never} onBack={() => undefined} />));
     await wait(0);
-    expect(text('run-wait-reason')).toContain('동시 실행 자리가 모두 사용 중입니다');
+    expect(text('run-wait-reason')).toContain('동시 실행 자리를 모두 쓰고 있습니다');
     const read = result as object;
     result = new Error('network');
     await wait(2000);
@@ -110,7 +112,7 @@ describe('why a scheduled Run waits and how many slots its Node has', () => {
       <RunDetail run={{ ...run, ...next } as never} onBack={() => undefined} />));
     await show({});
     await wait(0);
-    expect(text('run-wait-reason')).toContain('동시 실행 자리가 모두 사용 중입니다');
+    expect(text('run-wait-reason')).toContain('동시 실행 자리를 모두 쓰고 있습니다');
     await show({ state: 'running', version: 2 });
     await wait(0);
     expect(reads).toBe(2);
