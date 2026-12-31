@@ -23,8 +23,8 @@ export const CONFLICT_STATUS_CONFIG: Record<UiConflictStatus, ConflictStatusConf
     borderVar: 'var(--color-risk-l3-border)',
     badgeBgVar: 'var(--color-status-offline)',
     badgeFgVar: 'var(--color-brand-primary-fg)',
-    label: '⚠️ 412 Precondition Failed — Concurrency Conflict',
-    badgeLabel: 'ETag Mismatch',
+    label: '⚠️ 저장 충돌 (412) — 다른 곳에서 먼저 저장했습니다',
+    badgeLabel: 'ETag 불일치',
   },
   concurrency_conflict: {
     colorVar: 'var(--color-status-degraded)',
@@ -32,8 +32,8 @@ export const CONFLICT_STATUS_CONFIG: Record<UiConflictStatus, ConflictStatusConf
     borderVar: 'var(--color-border-subtle)',
     badgeBgVar: 'var(--color-status-degraded)',
     badgeFgVar: 'var(--color-brand-primary-fg)',
-    label: '⚠️ Concurrency Revision Conflict',
-    badgeLabel: 'Conflict Detected',
+    label: '⚠️ 저장 충돌 — 파일의 버전이 다릅니다',
+    badgeLabel: '충돌 발견',
   },
 } as const satisfies Record<UiConflictStatus, ConflictStatusConfigItem>;
 
@@ -64,17 +64,17 @@ export const CONFLICT_RESOLUTION_ACTION_CONFIG: Record<UiConflictResolutionActio
   accept_remote: {
     colorVar: 'var(--color-text-secondary)',
     borderColorVar: 'var(--color-border-subtle)',
-    label: 'Discard Local (Accept Remote)',
+    label: '내 변경 버리기 (서버 내용 사용)',
   },
   keep_mine: {
     colorVar: 'var(--color-status-offline)',
     borderColorVar: 'var(--color-status-offline)',
-    label: 'Force Overwrite (Keep Mine)',
+    label: '내 내용으로 덮어쓰기',
   },
   merge: {
     colorVar: 'var(--color-brand-hover)',
     borderColorVar: 'var(--color-brand-primary)',
-    label: 'Merge & Save',
+    label: '합쳐서 저장',
   },
 } as const satisfies Record<UiConflictResolutionAction, ConflictResolutionActionConfigItem>;
 
@@ -183,11 +183,11 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
               </span>
             </div>
             <p style={{ margin: '4px 0 0 0', fontSize: '13px', color: 'var(--color-text-muted)' }}>
-              File <code style={{ color: 'var(--color-brand-hover)' }}>{filePath}</code> was modified by another agent or background process. Review the diff below before saving.
+              <code style={{ color: 'var(--color-brand-hover)' }}>{filePath}</code> 파일을 다른 곳에서 먼저 바꿨습니다. 저장하기 전에 아래에서 달라진 내용을 확인하세요.
             </p>
           </div>
           <Button size="sm" variant="secondary" onClick={onCancel}>
-            Cancel
+            취소
           </Button>
         </div>
 
@@ -209,11 +209,11 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
           }}
         >
           <div style={{ fontSize: '12px', color: 'var(--color-text-muted)' }}>
-            Choose an option to resolve this revision conflict safely:
+            충돌을 어떻게 처리할지 고르세요.
           </div>
           <div style={{ display: 'flex', gap: '10px' }}>
             <Button size="sm" variant="secondary" onClick={onAcceptRemote}>
-              Discard Local (Accept Remote)
+              내 변경 버리기 (서버 내용 사용)
             </Button>
             <Button
               size="sm"
@@ -222,10 +222,10 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
               onClick={onKeepMine}
               style={{ color: keepMineAction.colorVar, borderColor: keepMineAction.borderColorVar }}
             >
-              Force Overwrite (Keep Mine)
+              내 내용으로 덮어쓰기
             </Button>
             <Button size="sm" variant="primary" onClick={onMerge}>
-              Merge & Save
+              합쳐서 저장
             </Button>
           </div>
         </div>

@@ -1319,7 +1319,7 @@ describe('화면 결함 5대 부류 치유 트랙 2차 (Priority 4: 관리자 �
 
       const saveBtn = container.querySelector('[data-testid="editor-save-btn"]');
       expect(saveBtn).not.toBeNull();
-      expect(saveBtn?.textContent).toContain('Save File (Kernel)');
+      expect(saveBtn?.textContent).toContain('파일 저장');
       expect((saveBtn as HTMLButtonElement).disabled).toBe(true);
     });
   });

@@ -790,7 +790,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
 
       setLogs((prev) => [
         ...prev,
-        { timestamp: new Date().toLocaleTimeString(), level: 'SUCCESS', message: `[Artifact] Result manifest downloaded for run '${activeRunId}' (${artifactMeta.manifest.outputDigest.substring(0, 19)}...)` },
+        { timestamp: new Date().toLocaleTimeString(), level: 'SUCCESS', message: `[산출물] 실행 '${activeRunId}'의 결과 목록을 내려받았습니다 (${artifactMeta.manifest.outputDigest.substring(0, 19)}...)` },
       ]);
       setStudioActionNotice({
         type: 'status',
@@ -864,7 +864,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
           {
             timestamp: new Date().toLocaleTimeString(),
             level: 'SUCCESS',
-            message: `[Artifact File] Server wire transmission verified for '${filePath}' (${verification.blob.size.toLocaleString()} Bytes, wire SHA-256 matched, storage snapshot unverified)`,
+            message: `[산출물 파일] '${filePath}' 전송 확인 (${verification.blob.size.toLocaleString()} Bytes, 전송 SHA-256 일치, 저장소 원본은 대조하지 않음)`,
           },
         ]);
         setStudioActionNotice({
@@ -877,7 +877,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
           {
             timestamp: new Date().toLocaleTimeString(),
             level: 'ERROR',
-            message: `[Artifact File Transmission Mismatch] Checksum mismatch for '${filePath}': expected ${verification.expectedSha256}, got ${verification.calculatedSha256}`,
+            message: `[산출물 파일 전송 불일치] '${filePath}'의 체크섬이 다릅니다: 서버 값 ${verification.expectedSha256}, 받은 값 ${verification.calculatedSha256}`,
           },
         ]);
         setStudioActionNotice({
@@ -894,7 +894,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
           {
             timestamp: new Date().toLocaleTimeString(),
             level: 'ERROR',
-            message: `[Artifact File Transmission Failed] Mandatory X-Content-SHA256 header missing from server response for '${filePath}'`,
+            message: `[산출물 파일 전송 확인 실패] '${filePath}' 응답에 필수 헤더 X-Content-SHA256이 없습니다`,
           },
         ]);
         setStudioActionNotice({
@@ -932,7 +932,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       setStudioActionNotice({ type: 'error', message });
       setLogs((prev) => [
         ...prev,
-        { timestamp: new Date().toLocaleTimeString(), level: 'ERROR', message: `[Cancel Failed] ${message}` },
+        { timestamp: new Date().toLocaleTimeString(), level: 'ERROR', message: `[취소 실패] ${message}` },
       ]);
     } finally {
       setIsCancelling(false);
@@ -1963,7 +1963,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                   size="sm"
                   onClick={() => setEditorMode('diff')}
                 >
-                  🔍 Myers Diff 변경점 ({activeDiff.additionsCount > 0 || activeDiff.deletionsCount > 0 ? `+${activeDiff.additionsCount} -${activeDiff.deletionsCount}` : 'Clean'})
+                  🔍 Myers Diff 변경점 ({activeDiff.additionsCount > 0 || activeDiff.deletionsCount > 0 ? `+${activeDiff.additionsCount} -${activeDiff.deletionsCount}` : '변경 없음'})
                 </Button>
               </div>
             </div>
@@ -2072,7 +2072,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                 }}
               >
                 <div style={{ marginBottom: '8px', fontWeight: 600, color: 'var(--color-text-muted)' }}>
-                  Diff for {activeFile.path} (Myers LCS Algorithm):
+                  {activeFile.path}의 변경 비교 (Myers LCS):
                 </div>
                 {activeDiff.lines.map((l, idx) => (
                   <div

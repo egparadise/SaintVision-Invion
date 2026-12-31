@@ -693,7 +693,7 @@ export const IntranetDeploymentView: React.FC<IntranetDeploymentViewProps> = ({
                 </td>
                 <td style={{ padding: '10px 8px' }}>
                   <span
-                    aria-label={`Smoke status: ${node.liveStatus === 'online' && node.smokeStatus === 'passed' ? 'passed' : node.liveStatus === 'offline' || node.smokeStatus === 'failed' ? 'failed' : 'unmeasured'}`}
+                    aria-label={`점검 상태: ${node.liveStatus === 'online' && node.smokeStatus === 'passed' ? '통과' : node.liveStatus === 'offline' || node.smokeStatus === 'failed' ? '실패' : '미측정'}`}
                     style={{
                       padding: '2px 8px',
                       borderRadius: '4px',

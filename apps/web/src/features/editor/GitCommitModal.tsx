@@ -13,12 +13,12 @@ export const GIT_FILE_STATUS_CONFIG: Record<UiGitFileStatus, GitFileStatusConfig
   modified: {
     colorVar: 'var(--color-status-degraded)',
     badgeColorVar: 'var(--color-status-degraded)',
-    badgeText: 'modified',
+    badgeText: '수정됨',
   },
   clean: {
     colorVar: 'var(--color-text-secondary)',
     badgeColorVar: 'var(--color-text-muted)',
-    badgeText: 'clean',
+    badgeText: '변경 없음',
   },
 } as const satisfies Record<UiGitFileStatus, GitFileStatusConfigItem>;
 
@@ -153,7 +153,7 @@ export const GitCommitModal: React.FC<GitCommitModalProps> = ({
             </p>
           </div>
           <Button size="sm" variant="secondary" onClick={onCancel}>
-            Cancel
+            취소
           </Button>
         </div>
 
@@ -283,7 +283,7 @@ export const GitCommitModal: React.FC<GitCommitModalProps> = ({
             }}
           >
             <Button type="button" variant="secondary" onClick={onCancel} disabled={isSubmitting}>
-              Cancel
+              취소
             </Button>
             <Button
               type="submit"

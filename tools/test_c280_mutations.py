@@ -110,8 +110,8 @@ MUTANTS = [
         "id": "M11",
         "file": "conflict",
         "desc": "keep_mine borderColor literal regression: borderColorVar: '#f85149'",
-        "target": "    borderColorVar: 'var(--color-status-offline)',\n    label: 'Force Overwrite (Keep Mine)',",
-        "replacement": "    borderColorVar: '#f85149',\n    label: 'Force Overwrite (Keep Mine)',",
+        "target": "    borderColorVar: 'var(--color-status-offline)',\n    label: '내 내용으로 덮어쓰기',",
+        "replacement": "    borderColorVar: '#f85149',\n    label: '내 내용으로 덮어쓰기',",
     },
     {
         "id": "M12",

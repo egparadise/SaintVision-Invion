@@ -332,7 +332,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
     setTimeout(() => {
       const toggleBtn = document.querySelector('[data-testid="emergency-kill-switch-toggle-btn"]') as HTMLElement | null;
       const prevEl = previousActiveElementRef.current;
-      if (prevEl && document.body.contains(prevEl) && !prevEl.textContent?.includes('Deactivate Kill Switch')) {
+      if (prevEl && document.body.contains(prevEl) && !prevEl.textContent?.includes('Kill Switch 해제')) {
         prevEl.focus();
       } else if (toggleBtn) {
         toggleBtn.focus();
@@ -506,7 +506,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
               해제 승인 요청
             </Button>
             <Button variant="danger" size="sm" onClick={handleOpenKillSwitchModal}>
-              Deactivate Kill Switch
+              Kill Switch 해제
             </Button>
           </div>
         </div>

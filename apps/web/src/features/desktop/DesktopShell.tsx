@@ -874,7 +874,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
       >
         <div
           role="toolbar"
-          aria-label="Desktop Application Dock"
+          aria-label="앱 도크"
           data-testid="desktop-taskbar"
           style={{
             pointerEvents: 'auto',

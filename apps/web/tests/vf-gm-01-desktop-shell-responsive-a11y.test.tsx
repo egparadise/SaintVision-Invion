@@ -205,7 +205,7 @@ describe('VF-GM-01: Web Desktop Shell Responsive Layout & Accessibility Suite', 
     expect(container.querySelector('header')).not.toBeNull();
     expect(container.querySelector('main')).not.toBeNull();
     expect(container.querySelector('footer')).not.toBeNull();
-    expect(container.querySelector('[role="toolbar"][aria-label="Desktop Application Dock"]')).not.toBeNull();
+    expect(container.querySelector('[role="toolbar"][aria-label="앱 도크"]')).not.toBeNull();
 
     // Theme toggle has explicit accessible name & pressed state
     const themeBtn = container.querySelector('button[aria-label="테마 전환"]') as HTMLButtonElement;

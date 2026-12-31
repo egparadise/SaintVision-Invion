@@ -2706,7 +2706,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
           <input
             type="text"
             data-testid="lineage-search-input"
-            placeholder="Search by commit SHA (58cabd3...), deployment digest (sha256:...), dataset hash (dset_sha256...), or model name..."
+            placeholder="커밋 SHA(58cabd3...), 배포 다이제스트(sha256:...), 데이터셋 해시(dset_sha256...), 모델 이름으로 검색"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             style={{
@@ -3251,7 +3251,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
               type="text"
               data-testid="single-conformance-adapter-input"
               aria-label="어댑터 이름"
-              placeholder="Adapter Name (e.g. codex-cli)"
+              placeholder="어댑터 이름 (예: codex-cli)"
               value={singleAdapterName}
               onChange={(e) => {
                 setSingleAdapterName(e.target.value);
