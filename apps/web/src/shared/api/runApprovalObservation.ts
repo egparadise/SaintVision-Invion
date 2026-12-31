@@ -27,8 +27,11 @@ export async function fetchObservedRuns(projectId: string, options?: { signal?: 
   return items.map(run => {
     if (run.projectId !== projectId || !run.runId || !states.includes(run.state) ||
         !Number.isSafeInteger(run.version) || run.version < 1 ||
-        !Number.isSafeInteger(run.attempt) || run.attempt < 0) throw new Error('Run 관측 계약 불일치');
-    return { id: run.runId, projectId: run.projectId, state: run.state, version: run.version, attempt: run.attempt };
+        !Number.isSafeInteger(run.attempt) || run.attempt < 0 ||
+        (run.createdAt !== undefined && !Number.isFinite(Date.parse(run.createdAt))) ||
+        (run.retryOfRunId != null && !/^run_/.test(run.retryOfRunId))) throw new Error('Run 관측 계약 불일치');
+    return { id: run.runId, projectId: run.projectId, state: run.state, version: run.version, attempt: run.attempt,
+      createdAt: run.createdAt, retryOfRunId: run.retryOfRunId ?? undefined };
   });
 }
 export async function fetchObservedApprovals(projectId: string, options?: { signal?: AbortSignal }): Promise<ApprovalItem[]> {

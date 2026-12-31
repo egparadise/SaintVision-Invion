@@ -196,6 +196,8 @@ export interface RunItem {
   stateUpdatedAt?: string;
   completedAt?: string | null;
   parentId?: string;
+  /** The failed Run this one was prepared from by a retry. */
+  retryOfRunId?: string;
   childRunIds?: string[];
   resourceReleasePending?: boolean;
   attempt?: number;

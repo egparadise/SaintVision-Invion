@@ -28,6 +28,8 @@ export function observedRun(view: ControlRunView | ControlRunDetail): RunItem {
     state: view.state,
     version: view.version,
     attempt: view.attempt,
+    createdAt: view.createdAt,
+    retryOfRunId: view.retryOfRunId ?? undefined,
     resourceReleasePending: 'resourceReleasePending' in view ? Boolean(view.resourceReleasePending) : undefined,
   };
 }

@@ -864,6 +864,8 @@ type ControlRunView struct {
     State RunState `json:"state"`
     Version int64 `json:"version"`
     Attempt int64 `json:"attempt"`
+    CreatedAt *Timestamp `json:"createdAt,omitempty"`
+    RetryOfRunId **RunId `json:"retryOfRunId,omitempty"`
 }
 
 type ControlRunPage struct {
@@ -878,6 +880,8 @@ type ControlRunDetail struct {
     State RunState `json:"state"`
     Version int64 `json:"version"`
     Attempt int64 `json:"attempt"`
+    CreatedAt *Timestamp `json:"createdAt,omitempty"`
+    RetryOfRunId **RunId `json:"retryOfRunId,omitempty"`
     ResourceReleasePending bool `json:"resourceReleasePending"`
 }
 

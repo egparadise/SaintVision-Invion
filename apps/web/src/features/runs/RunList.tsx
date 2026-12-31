@@ -343,6 +343,11 @@ export const RunList: React.FC<RunListProps> = ({
                     ) : (
                       <div>{run.id}</div>
                     )}
+                    {run.retryOfRunId && (
+                      <div data-testid={`run-retry-of-${run.id}`} style={{ marginTop: '2px', fontSize: '0.75rem', fontWeight: 400, color: 'var(--color-text-secondary)' }}>
+                        ↳ 재시도 (원래 실행: {run.retryOfRunId})
+                      </div>
+                    )}
                     {run.parentId && (
                       <span
                         data-testid={`run-shard-badge-${run.id}`}
