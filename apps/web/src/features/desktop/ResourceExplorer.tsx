@@ -160,6 +160,7 @@ import {
 } from './fabricControlApi';
 import { countConnectedNodes, nodePlacement, nodePlacementText, nodeReportText, shownNodeStatus, unavailableReasonText } from '@/shared/api/nodeObservation';
 import { fetchStorageObservation } from '@/shared/api/storageObservation';
+import { storageSampleOutcome } from './storageSampleOutcome';
 import type { StorageObservationView } from '@/contracts/types';
 
 export interface ResourceExplorerProps {
@@ -242,21 +243,34 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   const [storageObservation, setStorageObservation] = useState<StorageObservationView | null>(null);
   const [isLoadingObservation, setIsLoadingObservation] = useState(false);
   const [observationError, setObservationError] = useState<string | null>(null);
+  const observationRequestRef = useRef(0);
+  const sampleOutcome = storageObservation?.observation ? storageSampleOutcome(storageObservation.observation) : null;
+
+  // An answer about another Run must not stay on screen, nor arrive late.
+  useEffect(() => {
+    observationRequestRef.current += 1;
+    setStorageObservation(null);
+    setObservationError(null);
+    setIsLoadingObservation(false);
+  }, [projectId, runId]);
 
   const handleFetchStorageObservation = async () => {
     if (!projectId?.trim() || !runId?.trim() || !sampleRequestId.trim()) {
       setObservationError('프로젝트 ID, Run ID 및 요청 ID가 필요합니다.');
       return;
     }
+    const request = ++observationRequestRef.current;
     setIsLoadingObservation(true);
     setObservationError(null);
+    // The earlier answer must not look like the answer to this read, above all when this read fails.
+    setStorageObservation(null);
     try {
       const obs = await fetchStorageObservation(projectId.trim(), runId.trim(), sampleRequestId.trim());
-      setStorageObservation(obs);
+      if (observationRequestRef.current === request) setStorageObservation(obs);
     } catch (err: any) {
-      setObservationError(err?.message || '스토리지 샘플 관측 조회 실패');
+      if (observationRequestRef.current === request) setObservationError(err?.message || '스토리지 샘플 관측 조회 실패');
     } finally {
-      setIsLoadingObservation(false);
+      if (observationRequestRef.current === request) setIsLoadingObservation(false);
     }
   };
 
@@ -842,17 +856,18 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
             기기 상태는 인증서로 확인된 하트비트만 사용합니다. 화면에서 전송하거나 스윕하지 않습니다.
           </span>
           <span
+            data-testid="online-node-count"
             style={{
               fontSize: '0.75rem',
               fontWeight: 600,
               padding: '4px 10px',
               borderRadius: '999px',
               backgroundColor: 'var(--color-bg-subtle)',
-              color: 'var(--color-status-online)',
-              border: '1px solid var(--color-status-online)',
+              color: nodesCurrent ? 'var(--color-status-online)' : 'var(--color-status-unknown)',
+              border: `1px solid ${nodesCurrent ? 'var(--color-status-online)' : 'var(--color-status-unknown)'}`,
             }}
           >
-            ● 온라인: {logicalSummary.onlineNodeCount} / {logicalSummary.totalNodeCount} Nodes
+            ● 온라인: {logicalSummary.onlineNodeCount} / {logicalSummary.totalNodeCount} Nodes{nodesCurrent ? '' : ' (지금 상태는 미확인 · Not current)'}
           </span>
           {(() => {
             const config = getTrustStatusConfig(trust?.state);
@@ -1877,6 +1892,17 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
               </div>
             )}
 
+            {/* Always mounted, so that a screen reader announces each new outcome. */}
+            <div role="status" aria-live="polite" data-testid="storage-observation-outcome" style={{ fontSize: '0.75rem' }}>
+              {storageObservation && (
+                <div style={{ marginBottom: '8px', fontWeight: 600, color: sampleOutcome ? sampleOutcome.color : 'var(--color-status-degraded)' }}>
+                  {sampleOutcome
+                    ? `표본 상태: ${sampleOutcome.sampleLabel} · 증거 기록: ${sampleOutcome.evidenceLabel}`
+                    : '표본 상태: 관측 결과가 없어 알 수 없음 (No sample result)'}
+                </div>
+              )}
+            </div>
+
             {storageObservation && (
               <div
                 data-testid="storage-observation-container"
@@ -1900,8 +1926,9 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                       padding: '2px 6px',
                       borderRadius: '4px',
                       backgroundColor: 'var(--color-bg-subtle)',
-                      border: storageObservation.status === 'recorded' ? '1px solid var(--color-status-online)' : '1px solid var(--color-status-degraded)',
-                      color: storageObservation.status === 'recorded' ? 'var(--color-status-online)' : 'var(--color-status-degraded)',
+                      // "recorded" only says that an answer is stored, not that the sample is good.
+                      border: storageObservation.status === 'recorded' ? '1px solid var(--color-text-muted)' : '1px solid var(--color-status-degraded)',
+                      color: storageObservation.status === 'recorded' ? 'var(--color-text-primary)' : 'var(--color-status-degraded)',
                     }}
                   >
                     상태: {storageObservation.status}
@@ -1951,7 +1978,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                   ⚠️ <strong>[건강 상태 단언 유보 고지]</strong>: 위 관측 시각은 스토리지 표본 무결성 검증 시점이며 현 시점 라이브 가용성을 보증하지 않습니다. ADR-028/041 계약에 따라 <code>currentHealth: &quot;unknown&quot;</code> 및 <code>operationalAcceptanceAssessed: false</code>로 유지되며, 분산 실행 시점 재검증이 필수적입니다.
                 </div>
 
-                {storageObservation.observation ? (
+                {storageObservation.observation && sampleOutcome ? (
                   <div
                     data-testid="storage-observation-detail"
                     style={{
@@ -1967,14 +1994,23 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                       <span>
-                        무결성 증명:{' '}
-                        <strong data-testid="storage-observation-integrity" style={{ color: 'var(--color-status-online)' }}>
-                          {storageObservation.observation.integrityVerified ? '무결성 확인됨 (VERIFIED)' : '미확인'}
+                        증거 기록:{' '}
+                        <strong
+                          data-testid="storage-observation-integrity"
+                          style={{ color: sampleOutcome.evidenceVerified ? 'var(--color-text-primary)' : 'var(--color-status-degraded)' }}
+                        >
+                          {sampleOutcome.evidenceLabel}
                         </strong>
                       </span>
                       <span>
                         증거 ID: <code data-testid="storage-observation-evidence">{storageObservation.observation.evidenceId}</code>
                       </span>
+                    </div>
+                    <div>
+                      표본 상태:{' '}
+                      <strong data-testid="storage-observation-sample" data-outcome={sampleOutcome.sample} style={{ color: sampleOutcome.color }}>
+                        {sampleOutcome.sampleLabel}
+                      </strong>
                     </div>
                     <div data-testid="storage-observation-counts" style={{ color: 'var(--color-text-muted)' }}>
                       표본수: {storageObservation.observation.sampled} · 검사: {storageObservation.observation.examined} · 불일치: {storageObservation.observation.mismatches} · 검증불가: {storageObservation.observation.unverifiable} · 미표본: {storageObservation.observation.unsampled}
