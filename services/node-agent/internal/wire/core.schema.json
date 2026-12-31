@@ -5585,6 +5585,119 @@
         "observedAt"
       ]
     },
+    "NodeSlots": {
+      "description": "Concurrent executions of one Node, counted over every project that shares it. Counts only: nothing here names another project or its work.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64,
+          "description": "Operator limit; 1 for a Node without one."
+        },
+        "used": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "Starts sent whose physical stop is not confirmed, including lost contact. May exceed a limit that was lowered later."
+        }
+      },
+      "required": [
+        "nodeId",
+        "limit",
+        "used"
+      ]
+    },
+    "NodeSlotsView": {
+      "description": "Slots of the enabled Nodes assigned to this project.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NodeSlots"
+          }
+        },
+        "observedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "projectId",
+        "nodes",
+        "observedAt"
+      ]
+    },
+    "RunWaiting": {
+      "description": "Why a scheduled Run has not been sent to its Node, from the rows the delivery queue decides on.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "type": "string",
+          "enum": [
+            "not_submitted",
+            "node_renewal",
+            "start_deadline_passed",
+            "node_long_run_unsupported",
+            "long_runs_closed",
+            "node_slots_full",
+            "node_short_run_active",
+            "no_recorded_blocker"
+          ],
+          "description": "no_recorded_blocker: the start is queued and the database records nothing that holds it. It is not an explanation."
+        },
+        "nodeId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "slots": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeSlots"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "startNotAfter": {
+          "description": "A start not sent by then is never sent and the Run ends.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "reason",
+        "nodeId",
+        "slots",
+        "startNotAfter",
+        "observedAt"
+      ]
+    },
     "RunLongExecution": {
       "description": "Contact with a renewable execution (ADR-101). Absent for every other execution.",
       "type": "object",
@@ -5684,6 +5797,9 @@
       "properties": {
         "longRun": {
           "$ref": "#/$defs/RunLongExecution"
+        },
+        "waiting": {
+          "$ref": "#/$defs/RunWaiting"
         },
         "source": {
           "type": "string",

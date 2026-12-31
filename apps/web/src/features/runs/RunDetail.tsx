@@ -15,6 +15,7 @@ import { fetchRunAttempts } from '@/shared/api/runAttemptObservation';
 import { prepareModelRetry, formatModelRetryProblem } from '@/shared/api/modelRetry';
 import { SealRecordPanel } from './SealRecordPanel';
 import { LongRunStatusPanel } from './LongRunStatusPanel';
+import { RunWaitNotice } from './RunWaitNotice';
 import { TimeLimitNotice } from './TimeLimitNotice';
 import { finishedRunText, readStopReceipt } from './stopReceipt';
 import { beforeExecutionReason } from './beforeExecution';
@@ -877,6 +878,9 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       )}
       {runResult?.runId === run.id && beforeExecutionReason(runResult.evidence?.action) && (
         <p role="status" data-testid="run-not-started-reason">시작하지 않은 이유: {beforeExecutionReason(runResult.evidence?.action)}</p>
+      )}
+      {runResult?.runId === run.id && !runResultError && (
+        <RunWaitNotice waiting={runResult.waiting} testId="run-wait-reason" />
       )}
       {runResult?.longRun && (
         <LongRunStatusPanel result={runResult} reconnectNotice={reconnectNotice} cancellationRequested={cancelRequested}

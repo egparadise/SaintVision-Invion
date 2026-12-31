@@ -15,6 +15,7 @@ from .errors import DomainError
 from .leases import lock_run
 from .node_transport import strict_json
 from .outcomes import recorded_failure
+from .run_waiting import waiting
 from .output_ingestion import output_bytes
 from .object_store import LocalObjectStore, ObjectStoreRegistry, object_store_session
 from .workspace_files import decode_snapshot, portable_path
@@ -219,6 +220,7 @@ class ResultView:
                 "RunResultView",
                 {
                     **self._long_run(conn, row),
+                    **waiting(conn, run),
                     "source": "execution-kernel",
                     "runId": run_id,
                     "projectId": run["project_id"],

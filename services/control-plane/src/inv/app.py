@@ -828,6 +828,15 @@ def create_app(
             return control.observed_nodes(identity, project)
         return control.nodes(identity.principal, project)
 
+    @api.get("/v1/projects/{project}/node-slots")
+    def node_slots(project: str, identity=Depends(authenticated)):
+        from .run_waiting import serve_node_slots
+
+        return JSONResponse(
+            serve_node_slots(control, identity.principal, project),
+            headers={"Cache-Control": "no-store"},
+        )
+
     @api.get("/v1/projects/{project}/node-certificates")
     def node_certificates(project: str, identity=Depends(authenticated)):
         from .node_certificates import serve

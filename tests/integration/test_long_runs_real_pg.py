@@ -25,6 +25,7 @@ from db_integrity import suspended_triggers
 from inv import terminal
 from inv.containment import ContainmentReconciler, require_idle_node
 from inv.contracts import validate_contract
+from inv.control import Control
 from inv.dispatch import DeliveryWorker
 from inv.errors import DomainError
 from inv.ids import new_id
@@ -34,6 +35,7 @@ from inv.long_runs import RenewalWorker
 from inv.node_execution import NodeReceiptStore
 from inv.node_transport import NodeDelivery
 from inv.result_view import ResultView
+from inv.run_waiting import serve_node_slots
 from inv.sessions import RenewalAuthority
 from inv.tooling import ToolGateway
 from inv.workspace_api import WorkspaceAPI
@@ -843,3 +845,61 @@ def test_an_attachment_never_outlives_its_renewal_run_or_login(attached, end):
     with pytest.raises(DomainError, match="AUTH-0070"):
         attach(a)
     assert a.fake.calls[before:] == [] and count(a, "terminal_frame_intents") == 0
+
+
+def test_a_waiting_start_names_only_what_the_server_recorded(long):
+    a = long
+    b = second_run(a)
+    seen = lambda x: ResultView(a.e.db).result(  # noqa: E731
+        a.people["requester"], x.run["runId"], a.e.project).get("waiting")
+    first = seen(b)
+    assert (first["reason"], first["nodeId"], first["slots"], first["startNotAfter"]) == (
+        "not_submitted", None, None, None)
+    queued(a), queued(b)
+    waits = seen(b)
+    assert (waits["reason"], waits["slots"]) == ("no_recorded_blocker", {"nodeId": a.e.node, "limit": 2, "used": 0})
+    assert waits["observedAt"] < waits["startNotAfter"]
+    own(a, "UPDATE inv.node_execution_limits SET max_concurrent=1")
+    assert a.worker.once(a.e.tenant, command_id=a.command["commandId"]) == "progress"
+    assert seen(a) is None  # Sent: whatever it is, it no longer waits to start.
+    # Each answer is the decision the queue takes on the same rows.
+    assert (seen(b)["reason"], seen(b)["slots"]["used"], seen(b)["slots"]["limit"]) == ("node_slots_full", 1, 1)
+    assert a.worker.once(a.e.tenant, command_id=b.command["commandId"]) == "idle"
+    gate = LongRunGate(a.e.db)
+    gate.close(a.e.tenant, "operator")
+    assert seen(b)["reason"] == "long_runs_closed"
+    own(a, "UPDATE inv.execution_deliveries SET next_attempt_at=clock_timestamp() WHERE phase='queued'")
+    assert a.worker.once(a.e.tenant, command_id=b.command["commandId"]) == "idle"
+    gate.open(a.e.tenant, "operator")
+    own(a, "UPDATE inv.node_execution_limits SET protocol_max=1,max_concurrent=1")
+    assert seen(b)["reason"] == "node_long_run_unsupported"
+    own(a, "UPDATE inv.node_execution_limits SET protocol_max=2,max_concurrent=2")
+    assert seen(b)["reason"] == "no_recorded_blocker"
+    own(a, "UPDATE inv.execution_deliveries SET next_attempt_at=clock_timestamp() WHERE phase='queued'")
+    assert a.worker.once(a.e.tenant, command_id=b.command["commandId"]) == "progress"
+    assert seen(b) is None
+
+
+def test_another_project_on_the_same_node_sees_counts_and_no_work(long):
+    a = long
+    control, other, neighbour = Control(a.e.db), new_id("prj"), replace(a.people["requester"], subject_id="neighbour")
+    own(a, "INSERT INTO inv.projects(tenant_id,project_id) VALUES(%s,%s)", (a.e.tenant, other))
+    own(a, "INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_approve) VALUES(%s,%s,%s,true)",
+        (a.e.tenant, other, "neighbour"))
+    assert serve_node_slots(control, neighbour, other)["nodes"] == []  # Not assigned: not even its count.
+    for project in (a.e.project, other):
+        own(a, "INSERT INTO inv.project_nodes(tenant_id,project_id,node_id,enabled) VALUES(%s,%s,%s,true) "
+               "ON CONFLICT DO NOTHING", (a.e.tenant, project, a.e.node))
+    running(a)
+    view = serve_node_slots(control, neighbour, other)
+    assert view["nodes"] == [{"nodeId": a.e.node, "limit": 2, "used": 1}]
+    for private in (a.run["runId"], a.command["commandId"], a.e.project):
+        assert private not in json.dumps(view)
+    for denied in (lambda: serve_node_slots(control, neighbour, a.e.project),
+                   lambda: ResultView(a.e.db).result(neighbour, a.run["runId"], a.e.project),
+                   lambda: ResultView(a.e.db).result(neighbour, a.run["runId"], other)):
+        with pytest.raises(DomainError) as refused:
+            denied()
+        assert refused.value.status in (403, 404)
+    own(a, "UPDATE inv.project_nodes SET enabled=false WHERE project_id=%s", (other,))
+    assert serve_node_slots(control, neighbour, other)["nodes"] == []

@@ -54,12 +54,15 @@ function describeCloseDetail(detail: TerminalCloseDetail, runEnded?: string | nu
       body: '네트워크 단절로 PTY 연결이 끊어졌습니다. 기존 실행은 재시작되지 않으며 새 일회용 티켓으로 재접속할 수 있습니다.',
     };
   }
+  // A normal close only ends the connection: a cancelled Run, or one that lost its Node, closes the same way.
+  // The program is called ended once the server says that its Run ended.
+  if (runEnded) return { isAlert: false, title: '프로그램이 끝났습니다', body: runEnded };
   return {
     isAlert: false,
-    title: '프로그램이 끝났습니다',
-    body: runEnded ?? (runEnded === null
-      ? '종료 코드를 서버에서 확인하는 중입니다.'
-      : '종료 코드는 실행 상세에서 확인하세요.'),
+    title: '터미널 연결이 닫혔습니다',
+    body: runEnded === null
+      ? '실행이 끝났는지와 종료 코드를 서버에서 확인하는 중입니다.'
+      : '실행이 끝났는지와 종료 코드는 실행 상세에서 확인하세요.',
   };
 }
 

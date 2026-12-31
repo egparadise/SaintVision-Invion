@@ -4,11 +4,13 @@ import { Button } from '@/shared/ui/Button';
 import type { ObservedNodeResourceUsage } from '@/contracts/kernel-observation';
 import { getClusterNodeStatusConfig } from '@/features/dashboard/ClusterOverview';
 import { nodePlacement, nodePlacementText, shownNodeStatus } from '@/shared/api/nodeObservation';
+import { nodeSlotsText, useNodeSlots } from './useNodeSlots';
 
 export interface NodeDetailProps {
   node: NodeItem;
   /** False when the list this Node came from no longer describes the present. */
   nodesCurrent?: boolean;
+  projectId?: string | null;
   resourceUsage?: ObservedNodeResourceUsage | null;
   resourceUsageState?: 'idle' | 'unselected' | 'loading' | 'success' | 'error';
   resourceUsageError?: string | null;
@@ -19,12 +21,14 @@ export interface NodeDetailProps {
 export const NodeDetail: React.FC<NodeDetailProps> = ({
   node,
   nodesCurrent = true,
+  projectId,
   resourceUsage,
   resourceUsageState,
   resourceUsageError,
   onBack,
   onOpenStudio,
 }) => {
+  const slots = useNodeSlots(projectId);
   const blocked = nodePlacement(node).state === 'blocked';
   const shownStatus = shownNodeStatus(node, nodesCurrent);
   const nodeStatusConfig = getClusterNodeStatusConfig(shownStatus);
@@ -102,6 +106,7 @@ export const NodeDetail: React.FC<NodeDetailProps> = ({
       </div>
 
       <p data-testid="node-detail-placement">{nodePlacementText(node)}</p>
+      <p data-testid="node-detail-slots">{nodeSlotsText(slots?.get(node.id))}</p>
 
       {/* Observation-Only Alert Callout */}
       {node.observationOnly && (

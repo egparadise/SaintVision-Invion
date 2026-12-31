@@ -1225,6 +1225,26 @@ export interface WorkspaceStartReadiness {
   observedAt: Timestamp;
 }
 
+export interface NodeSlots {
+  nodeId: NodeId;
+  limit: number;
+  used: number;
+}
+
+export interface NodeSlotsView {
+  projectId: ProjectId;
+  nodes: Array<NodeSlots>;
+  observedAt: Timestamp;
+}
+
+export interface RunWaiting {
+  reason: "not_submitted" | "node_renewal" | "start_deadline_passed" | "node_long_run_unsupported" | "long_runs_closed" | "node_slots_full" | "node_short_run_active" | "no_recorded_blocker";
+  nodeId: (NodeId | null);
+  slots: (NodeSlots | null);
+  startNotAfter: (Timestamp | null);
+  observedAt: Timestamp;
+}
+
 export interface RunLongExecution {
   instanceId: string;
   connectionState: "starting" | "connected" | "lost" | "ended";
@@ -1236,6 +1256,7 @@ export interface RunLongExecution {
 
 export interface RunResultView {
   longRun?: RunLongExecution;
+  waiting?: RunWaiting;
   source: "execution-kernel";
   runId: RunId;
   projectId: ProjectId;

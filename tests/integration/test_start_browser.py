@@ -5,6 +5,7 @@ from the product API and the operator's two commands; no business row is written
 """
 
 from contextlib import contextmanager
+import re
 import socket
 import sys
 from threading import Event, Thread
@@ -378,6 +379,17 @@ def test_a_lost_response_does_not_make_a_second_run(screen, lost, reload):
     assert rows(a) == (1, 1, 1)
 
 
+def keep_every_close_text(page):
+    """Every wording the closed terminal showed, also one that was replaced seconds later."""
+    page.evaluate("""() => {
+      window.closeTexts = [];
+      new MutationObserver(() => {
+        const text = document.querySelector('[data-testid="terminal-close-diagnostic"]')?.textContent;
+        if (text && window.closeTexts.at(-1) !== text) window.closeTexts.push(text);
+      }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    }""")
+
+
 @pytest.mark.parametrize("screen", ["terminal"], indirect=True, ids=["renewable"])
 def test_terminal_connects_to_the_approved_command(screen):
     from concurrent.futures import ThreadPoolExecutor
@@ -386,6 +398,7 @@ def test_terminal_connects_to_the_approved_command(screen):
 
     a, f = screen, screen.node
     run, command = start_approved(a)
+    keep_every_close_text(a.page)
 
     def serve():
         worker = DeliveryWorker(a.e.db, f.delivery, output_provider=f.storage.provider)
@@ -412,6 +425,9 @@ def test_terminal_connects_to_the_approved_command(screen):
     closed = a.page.get_by_test_id("terminal-close-diagnostic")
     expect(closed).to_contain_text("프로그램이 끝났습니다", timeout=20000)
     expect(closed).to_contain_text("종료 코드 0 ", timeout=20000)
+    # Nor is it called ended before the browser has read how the server ended it.
+    told = [text for text in a.page.evaluate("window.closeTexts") if "프로그램이 끝났습니다" in text]
+    assert told and all(re.search(r"종료 코드 (\d+ |미확인)", text) for text in told), told
     expect(a.page.get_by_test_id("terminal-raw-stream")).to_contain_text("terminal-final")
     expect(a.page.get_by_test_id("terminal-error-alert")).to_have_count(0)
     expect(a.page.get_by_test_id("studio-execution-status-badge")).to_contain_text("SUCCEEDED")

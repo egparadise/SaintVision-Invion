@@ -5,11 +5,14 @@ import { EmptyState } from '@/shared/ui/EmptyState';
 import { ErrorState } from '@/shared/ui/ErrorState';
 import { getClusterNodeStatusConfig } from '@/features/dashboard/ClusterOverview';
 import { nodePlacementText, shownNodeStatus } from '@/shared/api/nodeObservation';
+import { nodeSlotsText, useNodeSlots } from './useNodeSlots';
 
 export interface NodeListProps {
   nodes: NodeItem[];
   /** False when the list no longer describes the present; no Node is then called online. */
   nodesCurrent?: boolean;
+  /** The project whose slot counts are shown; without one they stay unknown. */
+  projectId?: string | null;
   isLoading: boolean;
   error: ProblemDetails | null;
   isForbidden?: boolean;
@@ -21,6 +24,7 @@ export interface NodeListProps {
 export const NodeList: React.FC<NodeListProps> = ({
   nodes,
   nodesCurrent = true,
+  projectId,
   isLoading,
   error,
   isForbidden = false,
@@ -28,6 +32,7 @@ export const NodeList: React.FC<NodeListProps> = ({
   onSelectNode,
   onOpenStudio,
 }) => {
+  const slots = useNodeSlots(projectId);
   const [showInstallGuide, setShowInstallGuide] = React.useState(false);
   const [copiedGuide, setCopiedGuide] = React.useState(false);
 
@@ -243,6 +248,9 @@ export const NodeList: React.FC<NodeListProps> = ({
                   ? 'ℹ️ 계약 상태: active (liveness 및 헬스 미확인).'
                   : `자원 정보 미관측 · ${nodePlacementText(node)}`}
               </p>
+              <div><small data-testid={`node-slots-${node.id}`}>
+                {nodeSlotsText(slots?.get(node.id))}
+              </small></div>
               {onSelectNode && (
                 <div style={{ marginTop: '12px', display: 'flex', justifyContent: 'flex-end' }}>
                   <button
@@ -319,6 +327,9 @@ export const NodeList: React.FC<NodeListProps> = ({
                 </span>
               </div>
 
+              <div><small data-testid={`node-slots-${node.id}`}>
+                {nodeSlotsText(slots?.get(node.id))}
+              </small></div>
               {/* Hardware specs */}
               <div style={{ fontSize: '0.8125rem', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 <div>
