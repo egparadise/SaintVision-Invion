@@ -131,7 +131,7 @@
    "junit": [
     {
      "file": "core-tests\\.xml",
-     "minimumPassed": 12267,
+     "minimumPassed": 12276,
      "artifact": "saintvision-core-evidence"
     },
     {
@@ -211,7 +211,7 @@
    "junit": [
     {
      "file": "backend-tests\\.xml",
-     "minimumPassed": 11783,
+     "minimumPassed": 11792,
      "count": 2
     },
     {
@@ -1998,7 +1998,7 @@
    "junit": [
     {
      "file": "node\\-boot\\.xml",
-     "minimumPassed": 202,
+     "minimumPassed": 208,
      "job": "boot",
      "artifact": "node-boot-junit"
     },
@@ -4111,6 +4111,42 @@
   {
    "test": "tests\\.backend_image_registries::test_api_image_loads_release_registries_as_runtime_user",
    "reason": "The deployed API must load the pinned acceptance registries."
+  },
+  {
+   "test": "tests\\.test_node_host_boot::test_waiting_stop_cannot_report_success_after_unit_handoff\\[old\\-new\\-isolate\\]",
+   "reason": "Check both supervisor handoff directions and the retained renewal history."
+  },
+  {
+   "test": "tests\\.test_node_host_boot::test_waiting_stop_cannot_report_success_after_unit_handoff\\[old\\-new\\-retire\\]",
+   "reason": "Check both supervisor handoff directions and the retained renewal history."
+  },
+  {
+   "test": "tests\\.test_node_host_boot::test_waiting_stop_cannot_report_success_after_unit_handoff\\[old\\-new\\-pause\\]",
+   "reason": "Check both supervisor handoff directions and the retained renewal history."
+  },
+  {
+   "test": "tests\\.test_node_host_boot::test_waiting_stop_cannot_report_success_after_unit_handoff\\[new\\-old\\-isolate\\]",
+   "reason": "Check both supervisor handoff directions and the retained renewal history."
+  },
+  {
+   "test": "tests\\.test_node_host_boot::test_waiting_stop_cannot_report_success_after_unit_handoff\\[new\\-old\\-retire\\]",
+   "reason": "Check both supervisor handoff directions and the retained renewal history."
+  },
+  {
+   "test": "tests\\.test_node_host_boot::test_waiting_stop_cannot_report_success_after_unit_handoff\\[new\\-old\\-pause\\]",
+   "reason": "Check both supervisor handoff directions and the retained renewal history."
+  },
+  {
+   "test": "tests\\.test_contribution_history::test_scope_bridge_needs_both_signatures_and_server_anchor",
+   "reason": "Check both supervisor handoff directions and the retained renewal history."
+  },
+  {
+   "test": "tests\\.test_contribution_history::test_retirement_matches_ledger_and_installed_bytes",
+   "reason": "Check both supervisor handoff directions and the retained renewal history."
+  },
+  {
+   "test": "tests\\.test_contribution_history::test_interrupted_copy_preserves_original",
+   "reason": "Check both supervisor handoff directions and the retained renewal history."
   }
  ],
  "exceptions": [
