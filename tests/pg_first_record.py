@@ -206,9 +206,19 @@ def test_scan_restart_requires_one_exact_standby_record(tmp_path, monkeypatch):
                    (pg_control_checkpoint()).timeline_id, extract(epoch FROM pg_postmaster_start_time())::text
             FROM pg_database WHERE datname=%s
         """, (cluster.db,)).fetchone())
+        # Use the insert fence immediately, without a prior flush or checkpoint.
+        # A competing record must still be refused, never trimmed to fit.
         start = cluster.admin.execute("SELECT pg_current_wal_insert_lsn()").fetchone()[0]
+        cluster.admin.execute("SELECT pg_log_standby_snapshot()")
+        inserted = cluster.admin.execute("SELECT pg_current_wal_insert_lsn()").fetchone()[0]
+        reviewed = command.single_standby_record(inspector, (db, start, inserted))
         cluster.admin.execute("CHECKPOINT")
         end = cluster.admin.execute("SELECT pg_current_wal_flush_lsn()").fetchone()[0]
+        inspector.execute("SET LOCAL search_path = pg_catalog, public")
+        records = inspector.execute("""
+            SELECT start_lsn,end_lsn,resource_manager,record_type FROM pg_get_wal_records_info(%s,%s)
+        """, (start, inserted)).fetchall()
+        assert records and reviewed == (records == [(start, inserted, "Standby", "RUNNING_XACTS")])
         row = inspector.execute("""
             SELECT start_lsn,end_lsn FROM pg_get_wal_records_info(%s,%s)
             WHERE resource_manager='Standby' AND record_type='RUNNING_XACTS' LIMIT 1
