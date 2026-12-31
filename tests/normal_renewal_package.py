@@ -79,6 +79,8 @@ def test_packaged_operator_commands(tmp_path):
 
 # Every packaged program with its own entry point. A new one must be added here on purpose.
 STARTS_WITH_HELP = {
+    "deploy/lan/node_contribution_enrollment.py", "deploy/lan/node_contribution_approval.py",
+    "deploy/lan/provision_node_execution.py",
     "tools/lan_pilot.py", "tools/node_first_record_command.py", "tools/node_fleet_handover.py",
     "tools/node_fleet_preflight.py", "tools/node_membership_cancel.py", "tools/node_membership_claim.py",
     "tools/node_preserved_registration.py", "tools/node_transition_closure.py", "tools/node_withdrawal_command.py",

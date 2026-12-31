@@ -19,10 +19,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from node_five_fleet_harness import Harness, STAGES
 
-CASES = ("write-before", "write-after", "stopped", "started", "db-before", "db-after", "response-lost", "issuer-two-hosts","overlap-publication","survivor-release","replacement-sequence","legacy-renewal","expiry-probe","renewal-continuity","renewal-installation","renewal-idle","renewal-work")
+CASES = ("storage-write-before", "storage-write-after", "write-before", "write-after", "stopped", "started", "db-before", "db-after", "response-lost", "issuer-two-hosts","overlap-publication","survivor-release","replacement-sequence","legacy-renewal","expiry-probe","renewal-continuity","renewal-installation","renewal-idle","renewal-work")
 
 
-def prepare(request):
+def prepare(request, *, storage=False):
     home = Path(request["workspace"]) / "operator"
     normal = home / "normal"
     workers = {request["nodes"][s]["nodeId"]: home / "workers" / s for s in ("node2", "node3", "node4")}
@@ -35,6 +35,9 @@ def prepare(request):
         node = request["nodes"][slot]["nodeId"]
         return node, checked_json(cycle.worker, "observe-floor", "--worker-root", workers[node], "--nonce", nonce)
     commands.close_three(initial, observe)
+    if storage:
+        from five_fleet_storage import replace
+        cycle.storage_fixture = replace(request, cycle)
     csrs = {request["nodes"][s]["nodeId"]: home / "initial-delivery" / s / "request.pem"
             for s in ("node2", "node3", "node4")}
     authority = {arg: home / "authority" / filename for arg, filename in (
@@ -56,6 +59,11 @@ def stage(case):
     if case == "overlap-publication":
         from fixed_overlap_publication import run
         run(request)
+        publish_json(Path(os.environ["NODE_FIVE_FLEET_OUTPUT"]), {"case":case,"result":"PASS"})
+        return
+    if case in ("storage-write-before", "storage-write-after"):
+        from five_fleet_storage import renew
+        renew(request, prepare(request, storage=True), case.removeprefix("storage-"))
         publish_json(Path(os.environ["NODE_FIVE_FLEET_OUTPUT"]), {"case":case,"result":"PASS"})
         return
     cycle = prepare(request)

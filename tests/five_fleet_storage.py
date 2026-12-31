@@ -1,0 +1,119 @@
+"""Hosted-only signed replacement and renewal using a real Go journal and PostgreSQL."""
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+import secrets
+import subprocess
+import sys
+from types import SimpleNamespace
+from uuid import UUID
+
+import psycopg
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from inv.db import Database
+from inv.node_transport import NodeTLSClient
+from inv.observation import NodeObservation
+from inv.tooling import NodePrincipal
+from saintvision.ids import new_id
+from saintvision.services.storage import ContributionInput, activate_contribution, register_contribution
+
+from five_fleet_measurements import measure
+from fixed_overlap_publication import voters
+from fixed_renewal_interruptions import Scenario, inspect, stable
+from node_contribution_approval import canonical, proposal, sign
+from node_contribution_enrollment import SOURCE, sample
+from node_created_start import record
+
+
+def replace(request, cycle):
+    # Scenario verifies the runner, workspace, run ID and disposable DB port first.
+    s = Scenario(request, "node2", cycle.bundle, cycle.output)
+    assert not os.path.samefile("/proc/self/ns/mnt", "/proc/1/ns/mnt")
+    state = cycle.state
+    client = NodeTLSClient(ca_file=state/"ca.pem", certificate_file=state/"control-cert.pem",
+                           key_file=state/"control-key.pem")
+    login, password = "fixture_sample_" + request["runId"], secrets.token_urlsafe(32)
+    with psycopg.connect(s.dsn) as conn:
+        conn.execute(sql.SQL("CREATE ROLE {} LOGIN IN ROLE inv_kernel PASSWORD {}").format(
+            sql.Identifier(login), sql.Literal(password)))
+    db = Database(make_conninfo(s.dsn, user=login, password=password), recovery_epoch=request["epoch"])
+    observer = NodeObservation(db, client)
+    node = NodePrincipal(s.tenant, s.identity)
+    engine = create_engine("postgresql+psycopg://", creator=lambda: psycopg.connect(s.dsn))
+    tenant, owner = UUID(s.tenant), new_id("user")
+    observer.poll_resources(node)
+    with Session(engine, info={"integrated": True}) as session, session.begin():
+        session.connection().exec_driver_sql("SELECT set_config('inv.tenant_id',%s,true)", (s.tenant,))
+        row = register_contribution(session, tenant_id=tenant, registered_by_user_id=owner,
+                                    payload=ContributionInput(s.identity, "/contribution"),
+                                    now=datetime.now(timezone.utc))
+        assert row.status == "pending"
+        cid = row.contribution_id
+    source = SOURCE/cid
+    SOURCE.mkdir(mode=0o755)
+    SOURCE.chmod(0o755)
+    source.mkdir(mode=0o755)
+    source.chmod(0o755)
+    data = secrets.token_bytes(256)
+    (source/"data.bin").write_bytes(data)
+    (source/"data.bin").chmod(0o444)
+    prior = s.root
+    root = prior.with_name("node2-storage")
+    root.mkdir(mode=0o700)
+    program = s.worker.with_name("node_contribution_enrollment.py")
+
+    def run(action, *args):
+        env = dict(os.environ, INV_PROVISION_DSN=s.dsn)
+        env.pop("PYTHONPATH", None)
+        result = subprocess.run([sys.executable, str(program), action, "--root", str(root), *map(str,args)],
+                                env=env, capture_output=True, timeout=120)
+        if result.returncode:
+            raise RuntimeError(f"packaged enrollment {action} failed")
+        return json.loads(result.stdout)
+
+    prepared = run("prepare", "--previous-root", prior, "--contribution", cid)
+    plan = proposal(root/"proposal.json")
+    assert prepared == {"stage":"prepared", "sha256":hashlib.sha256(canonical(plan)).hexdigest()}
+    confirmed = ["--confirm", prepared["sha256"]]
+    issuer = load_pem_private_key((s.home/"offline/approval.key").read_bytes(),
+                                  (s.home/"offline/approval.password").read_bytes())
+    record(root/"issuer.json", canonical(sign(plan, issuer)))
+    requester, keys = voters()
+    keys.pop(requester)
+    for index, (person, key) in enumerate(keys.items(), 1):
+        record(root/f"vote{index}.json", canonical(sign(plan, key, person)))
+    assert run("install", *confirmed)["stage"] == "awaiting-sample"
+    s.root = cycle.workers[s.identity] = root
+    s.name = plan["host"]["container"]
+    s.original = stable(inspect(s.name))
+    s.verify_preserved()
+    s.floor()
+    observer.poll_resources(node)
+    args = SimpleNamespace(project=new_id("project"), run=new_id("run"), path="data.bin", size=len(data),
+                           sha256=hashlib.sha256(data).hexdigest(), ca=state/"ca.pem",
+                           cert=state/"control-cert.pem", key=state/"control-key.pem")
+    flags = [v for k,x in vars(args).items() for v in ("--"+k,x)]
+    assert run("check", *confirmed, *flags)["stage"] == "sample-confirmed-pending"
+    with Session(engine, info={"integrated": True}) as session, session.begin():
+        session.connection().exec_driver_sql("SELECT set_config('inv.tenant_id',%s,true)", (s.tenant,))
+        active = activate_contribution(session, tenant_id=tenant, contribution_id=cid, owner_user_id=owner)
+        assert active.status == "active" and active.version == plan["registration"]["version"]
+    engine.dispose()
+    assert run("check", *confirmed, *flags)["stage"] == "active"
+    return s, plan, args
+
+
+def renew(request, cycle, case):
+    s, plan, args = cycle.storage_fixture
+    cycle.settle(request, interruption=(s, case))
+    s.verify_preserved()
+    current = measure(request)[0]["node2"]
+    assert current.version == plan["channel"]["version"] + 1
+    assert current.certificate_sha256 != plan["channel"]["certificate_sha256"]
+    sample(current, plan, args)
