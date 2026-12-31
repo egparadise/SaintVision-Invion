@@ -585,17 +585,22 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
     }
   }
 
+  /** Why a terminal cannot be opened on this Node, or null. Without a ready Workspace nothing could be asked. */
+  const terminalRefusal = (node: NodeItem): string | null => {
+    if (!isNodePtyEligible(node, openNodeId)) return nodePlacement(node).reason;
+    return hasWorkspaceCatalog && !findReadyWorkspaceForNode(node.id, workspaceList, defaultWorkspaceId, true)
+      ? '이 기기에서 쓸 준비된 워크스페이스가 없음' : null;
+  };
+
   const handleCreateSession = (mode: 'terminal' | 'ide', targetNodeId: string) => {
     const node = nodes.find((n) => n.id === targetNodeId) || nodes[0];
 
     // Observation-only / unschedulable node guard (ADR-028 & ADR-041)
-    if (
-      mode === 'terminal' &&
-      !isNodePtyEligible(node, openNodeId)
-    ) {
+    const refusal = mode === 'terminal' ? terminalRefusal(node) : null;
+    if (refusal) {
       const err = node.observationOnly
         ? `노드 ${node.hostname}은(는) 관측 전용 노드로 대화형 PTY 세션을 생성할 수 없습니다.`
-        : `노드 ${node.hostname}에는 터미널을 열 수 없습니다: ${nodePlacement(node).reason}`;
+        : `노드 ${node.hostname}에는 터미널을 열 수 없습니다: ${refusal}`;
       setSessionError(err);
       onCreateSessionError?.(err);
       return;
@@ -772,16 +777,16 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
               ➕ 새 세션 열기...
             </option>
             {nodes.map((n) => {
-              const isObs = !isNodePtyEligible(n, openNodeId);
+              const refusal = terminalRefusal(n);
               return (
                 <option
                   key={`term:${n.id}`}
                   value={`terminal:${n.id}`}
-                  disabled={isObs}
+                  disabled={refusal !== null}
                   data-testid={`option-node-${n.id}`}
                 >
                   ⌨️ 터미널: {n.hostname} ({n.os === 'windows' ? 'PowerShell' : 'Bash'})
-                  {isObs ? ` [연결 불가 - ${nodePlacement(n).reason}]` : ''}
+                  {refusal ? ` [연결 불가 - ${refusal}]` : ''}
                 </option>
               );
             })}

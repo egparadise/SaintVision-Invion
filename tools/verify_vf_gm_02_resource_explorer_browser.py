@@ -983,6 +983,15 @@ def run_verification(require_mobile_desktop_window_fit: bool = False, run_contex
             for key, tab_id, expected_text in tab_checks:
                 page1.keyboard.press(key)
                 page1.locator(f"#tabpanel-{tab_id}").wait_for(state="visible", timeout=10000)
+                if tab_id == "pools":
+                    # No pool is read before the person names one.
+                    page1.locator('[data-testid="pool-id-needed"]').wait_for(state="visible", timeout=10000)
+                    page1.wait_for_timeout(600)
+                    assert not [h for h in state1["api_hits"] if h.startswith("/v1/pools/")], state1["api_hits"]
+                    page1.locator('[data-testid="pool-id-input"]').fill("pool-default")
+                    page1.locator('[data-testid="pool-node-breakdown-table"]').wait_for(state="visible", timeout=10000)
+                    assert [h for h in state1["api_hits"] if h.startswith("/v1/pools/")] == ["/v1/pools/pool-default/capacity"]
+                    page1.locator("#tab-pools").focus()
                 page1.wait_for_function(
                     """([sel, txt]) => {
                       const el = document.querySelector(sel);

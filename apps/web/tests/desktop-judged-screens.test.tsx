@@ -88,13 +88,30 @@ describe('the terminal of the desktop', () => {
   it.each([
     ['quarantined', { availabilityReason: 'quarantined' }, '격리됨'],
     ['kill switch', { killSwitchEngaged: true }, '비상 정지'],
+    ['draining', { status: 'draining', isDraining: true, availabilityReason: undefined }, '작업을 비우는 중'],
+    ['observation only', { observationOnly: true, availabilityReason: undefined }, '관측 전용'],
+    ['not schedulable', { schedulable: false, availabilityReason: undefined }, '배정을 막음'],
     ['stale from the start', { availabilityReason: 'heartbeat-stale' }, '최근 15초'],
   ])('asks for nothing when the server blocked the Node: %s', async (_name, over, reason) => {
     await show([{ ...ready(), ...over }]);
     await open('terminal');
     expect(byId('terminal-binding-unavailable')?.textContent).toContain(reason);
     expect(byId(`option-node-${A}`)?.textContent).toContain(reason);
+    expect((byId(`option-node-${A}`) as HTMLOptionElement).disabled).toBe(true);
     expect(posts).toEqual([]);
+  });
+
+  it('offers only a Node that a ready Workspace can use, and asks for nothing on another', async () => {
+    await show([ready(A), listed(B)], { workspaces: [{ ...workspace, targetNodeId: A }] });
+    await open('terminal');
+    const option = (id: string) => byId(`option-node-${id}`) as HTMLOptionElement;
+    expect([option(A).disabled, option(B).disabled]).toEqual([false, true]);
+    expect(option(B).textContent).toContain('준비된 워크스페이스가 없음');
+    expect(posts).toEqual([TICKETS]);
+    await show([ready(A), listed(B)], { workspaces: [] });
+    expect([option(A).disabled, option(B).disabled]).toEqual([true, true]);
+    await show([ready(A), listed(B)]);
+    expect([option(A).disabled, option(B).disabled]).toEqual([false, false]);
   });
 
   it('shows the refusal of the server and opens no connection', async () => {
