@@ -182,9 +182,13 @@ scope["main"]()
     ps = "pwsh -NoLogo -NoProfile -NonInteractive -Command "
     terminal = Shell()
     paste(terminal, "110", 2, text=ps + shlex.quote(blocks["110"]))
-    values = iter([sys.executable, str(monitor), m["runId"], str(folder/"pc5.json"), "5"])
+    values = iter([sys.executable, str(monitor), m["runId"], str(private/"pc5.json"), "5"])
     command = re.sub(r"'<[^'>*]+>'", lambda _: "'" + next(values) + "'", blocks["110"])
     paste(terminal, "110", 0, text=ps + shlex.quote(command))
+    # Simulate the documented private transfer from PC5 to PC3.
+    sample = private/"pc5.json"
+    sample.chmod(0o600)
+    sample.replace(folder/"pc5.json")
     reading = json.loads((folder/"pc5.json").read_text())
     assert reading["runId"] == m["runId"] and reading["pc5MemoryFreeMiB"] == 511
     assert reading["pc5MemoryBelow512Seconds"] == 0
