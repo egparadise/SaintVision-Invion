@@ -98,6 +98,7 @@ def run(request, cycle, commits):
         node = request["nodes"][slot]["nodeId"]
         assert (cycle.workers[node] / "first-fixed-finalized.json").is_file()
         cycle.prepared_scopes[node, "finalize"] = provision_scope(cycle, request, node, "finalize")
+    interrupted = cycle.prepared_scopes[stopped.identity, "finalize"]
     record("regular-finalization-scopes-ready")
     with issuance_hosts(request,cycle,commits) as hosts:
         try:
@@ -115,6 +116,12 @@ def run(request, cycle, commits):
         record("revocation-only-refused")
         receipt = quarantine(stopped,request["epoch"])
         record("two-votes-and-quarantine-receipt")
+        # Complete the same handoff as node_renewal_control.py. A stopped
+        # container alone cannot release the active renewal for the fleet.
+        assert interrupted.status()["phase"] == "restarting"
+        assert interrupted.handoff() == "isolated"
+        assert interrupted.status()["phase"] == "isolated"
+        record("interrupted-renewal-handed-to-quarantine")
         docker(*cmd,"--isolated-receipt",str(uuid4()),reject=True)
         docker(*cmd,reject=True)
         for slot in ("node1","node3","node4","node5"):
@@ -128,6 +135,7 @@ def run(request, cycle, commits):
             assert proof["nodeId"]==survivor.identity and survivor.floor()["nodeId"]==survivor.identity
             survivor.verify_preserved()
             record(slot+"-finalized-signed-floor")
+        assert interrupted.status()["phase"] == "isolated"
         assert not cycle.prepared_scopes
         assert not inspect(stopped.name)["State"]["Running"]
         stopped.verify_preserved()
