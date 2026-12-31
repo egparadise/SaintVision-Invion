@@ -252,9 +252,11 @@ class ApprovalStore:
                 approved_start(conn, run, workload, self.db.recovery_epoch)
             from .model_runtime import require_model_reference, approved_model
 
-            require_model_reference(conn, run, workload)
             if "modelInput" in workload:
+                # approved_model checks the reference itself before the snapshot.
                 approved_model(conn, run, workload, self.db.recovery_epoch, database=self.db, requester=principal.subject_id)
+            else:
+                require_model_reference(conn, run, workload)
             changed = self.runs._transition(
                 conn, principal.tenant_id, run, "awaiting_approval", expected_version
             )
