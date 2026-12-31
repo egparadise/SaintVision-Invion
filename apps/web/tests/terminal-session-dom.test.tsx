@@ -677,7 +677,7 @@ describe('VF-GM-05: Terminal & Virtual IDE Web Session UX DOM Harness', () => {
 
       // While connecting / awaiting open, container MUST NOT show Connected or prompt
       expect(container.textContent).not.toContain('Connected via secure WebSocket');
-      expect(container.textContent).not.toContain('saintvision@wsp_0123456789ABCDEFGHJKMNPQRS:~$');
+      expect(container.textContent).not.toContain('승인된 프로그램에 연결됐습니다');
       expect(container.textContent).toContain('대기 중: 승인된 실행 명령(commandId) 및 30초 일회용 티켓 검증 대기...');
 
       // Trigger onopen: canonical inv-terminal-v1 MUST remain connecting until server confirms with TerminalBrowserOutput
@@ -706,10 +706,11 @@ describe('VF-GM-05: Terminal & Virtual IDE Web Session UX DOM Harness', () => {
         await new Promise((r) => setTimeout(r, 20));
       });
 
-      // NOW it must contain Connected and shell prompt
+      // NOW it must contain Connected and the guide, and never a shell prompt the server did not send
       expect(container.querySelector('[data-testid="terminal-connection-status"]')?.textContent).toBe('(connected)');
       expect(container.textContent).toContain('Connected via secure WebSocket with 30s one-time ticket.');
-      expect(container.textContent).toContain('saintvision@wsp_0123456789ABCDEFGHJKMNPQRS:~$');
+      expect(container.textContent).toContain('승인된 프로그램에 연결됐습니다. 명령 창(셸)이 아닙니다.');
+      expect(container.textContent).not.toMatch(/saintvision@|\$ /);
     } finally {
       globalThis.WebSocket = orig;
     }
