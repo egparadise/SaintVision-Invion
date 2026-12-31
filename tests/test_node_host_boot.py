@@ -11,6 +11,32 @@ import node_host_boot as boot
 import node_host_container as container
 
 
+@pytest.mark.parametrize("action", ["isolate", "retire", "pause"])
+@pytest.mark.parametrize("before,after", [("old", "new"), ("new", "old")])
+def test_waiting_stop_cannot_report_success_after_unit_handoff(tmp_path, monkeypatch, action, before, after):
+    from contextlib import contextmanager
+    unit = tmp_path / "service"
+    root = tmp_path / before
+    root.mkdir()
+    unit.write_bytes(before.encode())
+
+    @contextmanager
+    def delayed_lock(path):
+        assert path == root
+        unit.write_bytes(after.encode())
+        yield
+
+    monkeypatch.setattr(boot, "boot_lock", delayed_lock)
+    monkeypatch.setattr(boot, "secure", lambda path: path)
+    monkeypatch.setattr(boot, "UNIT_PATH", unit)
+    monkeypatch.setattr(boot, "unit", lambda path: path.name.encode())
+    monkeypatch.setattr(boot, "system", lambda *args: pytest.fail("stale service action"))
+    monkeypatch.setattr(sys, "argv", ["boot", action, "--worker-root", str(root)])
+    with pytest.raises(container.BootRefusal, match="stop not confirmed"):
+        boot.main()
+    assert not list(root.iterdir())
+
+
 @pytest.mark.parametrize("policy,size,count,driver,accepted", [
     ("no","5m","3","json-file",True), ("always","5m","3","json-file",False),
     ("unless-stopped","5m","3","json-file",False), ("no","50m","3","json-file",False),
