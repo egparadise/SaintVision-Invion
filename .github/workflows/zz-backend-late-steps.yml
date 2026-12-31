@@ -1,0 +1,323 @@
+name: Backend late steps only
+# Test-only. Runs the two Backend steps that a failed test had left out. Never part of a candidate.
+on:
+  push:
+    branches: [ci/claude/backend-late-steps-77bd5066]
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+
+    # Both sides of the 3.13 dataclass/slots change. The first CI run failed
+    # only on 3.12 while passing on the 3.14 development machine, so a single
+    # version is not enough to trust.
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.12', '3.14']
+
+    # A real PostgreSQL, because the properties under test — RLS under a
+    # non-owner role, NULLS NOT DISTINCT, partition routing — have no
+    # substitute. Without it the suite would skip and report a false green.
+    services:
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_USER: invowner
+          POSTGRES_PASSWORD: ci_local_only
+          POSTGRES_DB: invdev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U invowner -d invdev"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      INV_ENV: test
+      # INV_DATABASE_URL is deliberately NOT set job-wide. Test fixtures that
+      # provision their own database pass INV_MIGRATION_DSN, and an ambient
+      # default in scope for their subprocesses is how migrations end up
+      # applied to the wrong database. The migration steps below set it
+      # themselves.
+      INV_TEST_DATABASE_URL: postgresql+psycopg://invowner:ci_local_only@localhost:5432/invdev
+      # Codex's suites refuse to skip in CI and want an admin DSN of their own.
+      # Pointing it at this job's database is deliberate: running both halves
+      # against one PostgreSQL is the only way the integration is actually
+      # regression-tested rather than each side passing in its own container.
+      # invowner is this container's superuser, which is what their fixtures
+      # need to provision roles and schemas.
+      INV_TEST_ADMIN_DSN: postgresql://invowner:ci_local_only@localhost:5432/invdev
+      # Role-shape rejection tests mutate cluster-wide role flags. They own a
+      # separate disposable cluster instead of altering the shared service.
+      INV_TEST_ROLE_GUARD_IMAGE: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+      # G-02: the owned archiver for the live RPO cases runs the same image as
+      # this job's PostgreSQL service; the test refuses to guess one.
+      INV_TEST_ARCHIVER_IMAGE: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+
+    steps:
+      # Full history: tools/check_vf_cl_registry.py re-derives two rules from it -- whether
+      # verifiedAgainst.tree is an ancestor of HEAD, and which pull requests merged. With
+      # the default fetch-depth 1 neither is knowable, and the checker reports that rather
+      # than passing quietly, so this job would fail on a truncated checkout.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: |
+            requirements-backend.txt
+            requirements-test.txt
+            requirements-core.txt
+      - run: python -m pip install -r requirements-backend.txt -r requirements-docs.txt
+      # tests/integration/test_route_surface.py and the canonical-contract tests parse apps/web with its locked
+      # TypeScript compiler, so this job installs it as Core Build does.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install locked web parser for route coverage
+        run: npm ci --prefix apps/web --ignore-scripts --no-audit --no-fund
+
+      - name: Contract schemas match their models
+        run: python tools/export_schemas.py --check
+
+      - name: Migration renders offline
+        env:
+          # Offline rendering never connects, but alembic still requires a URL
+          # to pick a dialect. Named INV_MIGRATION_DSN like every other step
+          # that targets a specific database.
+          INV_MIGRATION_DSN: postgresql+psycopg://offline:offline@localhost:1/offline
+        run: python -m alembic upgrade head --sql > /dev/null
+
+      - name: Migration graph has a single integrated head
+        run: python tools/migration_graph.py
+
+      - name: Migration applies to an empty database
+        env:
+          INV_MIGRATION_DSN: postgresql+psycopg://invowner:ci_local_only@localhost:5432/invdev
+        run: python -m alembic upgrade head
+
+      - name: The reversible tail reverses
+        # Not a blind `downgrade base`. Some revisions are deliberately
+        # irreversible — PLAN-DB-001 says an irreversible migration states a
+        # verified restore and forward-fix plan instead of forcing a downgrade,
+        # and 0006_control_api does. Rolling past one is not a test to fix; it
+        # is the thing the plan says not to do. So only the tail above the
+        # newest irreversible revision is exercised, and when there is no such
+        # tail the step says so rather than passing quietly.
+        env:
+          INV_MIGRATION_DSN: postgresql+psycopg://invowner:ci_local_only@localhost:5432/invdev
+        run: |
+          TARGET=$(python tools/migration_graph.py --downgrade-target)
+          HEAD=$(python tools/migration_graph.py --head)
+          if [ "$TARGET" = "$HEAD" ]; then
+            echo "No reversible tail: head ($HEAD) is itself irreversible."
+            echo "Rollback for this chain is by verified restore, not downgrade."
+          else
+            python -m alembic downgrade "$TARGET"
+            python -m alembic upgrade head
+          fi
+
+      # Desktop browser tests execute in desktop-browser.yml with Chromium and Vite.
+      # pyproject defaults deselect docker_host mutations; Core Build runs that lane explicitly.
+      - name: Prove read-only cohort observation on disposable PostgreSQL
+        env:
+          SV_PREFLIGHT_PG_RECEIPT: '1'
+        run: |
+          mkdir -p dist/recovery-readonly-pg
+          python -m pytest -q --strict-markers tests/integration/test_recovery_cohort_preflight.py --junitxml=dist/recovery-readonly-pg/fixture.xml
+          test -s dist/recovery-readonly-pg/observations.json
+          test -s dist/recovery-readonly-pg/provisioned-reader.json
+      - name: Publish cohort database observations
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fleet5-readonly-pg-${{ matrix.python-version }}-${{ github.sha }}
+          path: dist/recovery-readonly-pg/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Tests
+        # -p no:randomly keeps ordering deterministic; the suite fails if any
+        # PostgreSQL-marked test is skipped, so a missing database cannot pass
+        # as a green build.
+        # tests/core and tests/integration are NOT excluded wholesale. Running
+        # the business surface and the execution core against one PostgreSQL is
+        # the only place their combined behaviour is exercised at all; excluding
+        # them leaves each half passing in its own container and the seam
+        # between them untested.
+        #
+        # The suites that need the Go agent binary and a built container image
+        # are left to Core Build, which provides both. Their three image-only
+        # acceptance files are likewise run by Core (workspace/storage) or the
+        # browser workflow (web container), not collected here without opt-ins.
+        # The Node-runtime list is computed,
+        # not typed: it was three files, then thirteen, and most are reached
+        # transitively through shared fixtures. A hardcoded list here goes stale
+        # silently, and the symptom of a stale ignore list is a test that stops
+        # running rather than an error.
+        run: |
+          IGNORES=$(python tools/node_dependent_tests.py --pytest-args)
+          echo "Left to Core Build (needs the Node runtime):"
+          python tools/node_dependent_tests.py | sed 's/^/  /'
+          mkdir -p "$RUNNER_TEMP/late"
+          cat > "$RUNNER_TEMP/late/late_steps.py" <<'PLUGIN'
+          import re
+          from pathlib import Path
+          import pytest
+          from _pytest.skipping import evaluate_skip_marks
+
+          CALL = re.compile(r"pytest\.skip\((?:[^()]|\([^()]*\))*\)|importorskip")
+          MANDATORY = ("INV_TEST_ADMIN_DSN", "requires disposable PostgreSQL")
+
+          def may_skip(path, seen={}):
+              if path not in seen:
+                  text = Path(path).read_text(encoding="utf-8-sig")
+                  calls = [c.group(0) for c in CALL.finditer(text)]
+                  seen[path] = "recovery_drill_prerequisites" in text or "pytest.skip(" in text and not calls or any(not any(m in c for m in MANDATORY) for c in calls)
+              return seen[path]
+
+          @pytest.hookimpl(trylast=True)
+          def pytest_collection_modifyitems(config, items):
+              keep, drop = [], []
+              for item in items:
+                  marked = evaluate_skip_marks(item) or item.get_closest_marker("xfail") or getattr(getattr(item, "obj", None), "__unittest_skip__", False)
+                  (keep if marked or may_skip(str(item.path)) else drop).append(item)
+              print(f"LATE-STEPS collected={len(items)} selected={len(keep)} files={len({str(i.path) for i in keep})}")
+              config.hook.pytest_deselected(items=drop)
+              items[:] = keep
+          PLUGIN
+          PYTHONPATH="$RUNNER_TEMP/late" python -m pytest -p late_steps -q --strict-markers --junitxml=backend-tests.xml --deselect=tests/test_vf_gm_healthz_fixture_scope.py::test_real_chromium_blocks_unexpected_healthz_against_successful_loopback_responders $IGNORES --ignore=tests/integration/test_lan_pilot_database_real_pg.py --ignore=tests/integration/test_desktop_browser.py --ignore=tests/integration/test_approval_browser.py --ignore=tests/integration/test_studio_browser.py --ignore=tests/integration/test_web_container.py --ignore=tests/integration/test_workspace_upgrade.py --ignore=tests/integration/test_lan_storage_install.py --ignore=tests/integration/test_s3_object_store_postgres.py
+
+      - name: Require executed evidence and declared platform skips
+        run: |
+          python - <<'PY'
+          from collections import Counter
+          import xml.etree.ElementTree as ET
+          root = ET.parse('backend-tests.xml').getroot()
+          assert root.findall('.//testcase'), 'No backend test evidence'
+          assert not any(root.findall('.//' + tag) for tag in ('failure', 'error')), 'Every executed backend test must pass'
+          # PostgreSQL is mandatory in this job.  The remaining skips require a
+          # different OS, an explicit image/container lane, or third-party
+          # agent CLIs.  Pin the exact reason/count map so skip remains visible
+          # evidence rather than being counted as success or allowed to grow.
+          expected_skips = Counter({
+              # Card 289 reviewer r2: the Docker-start case plus the behavioural launcher
+              # cases (external-mode, non-loopback and unidentified listener, invalid
+              # declared mode x4, invalid tunnel target, whitespace in the key path and in
+              # the state path, reuse without a target, the argv recorder) need the
+              # Windows csc.exe shim.
+              'PowerShell and csc.exe shim require Windows': 13,
+              'PowerShell parser requires Windows': 2,
+              # Intranet HTTPS CA CRLs: real Schannel handshakes (8 revocation scenarios, 3 name
+              # constraints) and one Windows file-sharing case. The OpenSSL cases run here.
+              'needs Windows Schannel': 11,
+              'Windows file sharing rules': 1,
+              # Helper-grammar and strict-gate cases driven directly: tunnel target, argv
+              # tokenizer, argv return contract, shortcut ownership marker, SSH key path
+              # option syntax, key path after resolution, positional owned forward, owned
+              # listener pid binding, registrar whitespace refusal.
+              'PowerShell required': 9,
+              # Card 262: two volume copy/cleanup cases plus the API namespace
+              # isolation case run with INV_TEST_CONFIG_IMAGE in hosted Core.
+              'Explicit pinned local candidate image required': 3,
+              'Actual Windows PowerShell launcher': 10,
+              # G-02: the two live archiver cases now run here (docker exec probe,
+              # image from INV_TEST_ARCHIVER_IMAGE); the other 17 still need CX01.
+              'CX01_CONTAINER is unset; container identity/ownership cannot be verified': 17,
+              'Explicit candidate image and disposable container DB address required': 8,
+              'claude is not installed on this machine': 1,
+              'codex is not installed on this machine': 1,
+              'gemini is not installed on this machine': 1,
+              'antigravity is not installed on this machine': 1,
+              # collect_container_evidence.py local Docker probe: the hosted runner has no
+              # python:3.12-slim image; the collector itself reports that lane as UNMEASURED.
+              'docker or local image python:3.12-slim unavailable': 1,
+              # S05 lock-wait evidence is a separately approved two-wave diagnostic.
+              # Normal Backend collection must expose, but never execute, that load.
+              'run only through tools/placement_lock_wait_diagnostic.py': 1,
+              # S05 c50 is a preregistered load measurement. Its dedicated CLI/lane
+              # owns the disposable DB, exact inputs, repeats, and evidence files.
+              'run only through tools/placement_benchmark.py': 1,
+              # S11 storage fault evidence owns MinIO/PostgreSQL/archive containers
+              # in its label-gated reference lane; default Backend only declares it.
+              'run only through S11 Storage Failure Hosted Reference opt-in lane': 1,
+              # S10-BE stage 2: the live MLflow conformance file runs only in the run-mlflow
+              # lane (INV_MLFLOW_LIVE_URI); in this job it skips, visibly, 3 cases.
+              'Set INV_MLFLOW_LIVE_URI (the run-mlflow lane starts the server)': 3,
+              # S02-FE Card 162: Intranet CA NSS DB live browser test runs in dedicated portal-login-harness job
+              'Intranet CA NSS DB live browser test requires Linux, certutil (libnss3-tools), and Playwright': 1,
+              # Node-dependent long-run and admin journeys are collected in Core and run in product-browser.yml.
+              # Screens over the real server 7, model evaluation 1 and approval expiry 1 run in product-browser.yml,
+              # screen actions 1 in screen-actions.yml, fabric screen 1 in fabric-screen-proof.yml,
+              # and supplement 1 in supplement-screen.yml.
+              'Explicit browser test opt-in required': 12,
+              'Browser lane with a disposable object store required': 4,
+          })
+          from tools.browser_checks.opt_in_skips import require_browser_skips
+          require_browser_skips(root, "backend")
+          actual_skips = Counter(
+              (skipped.get('message') or '').strip()
+              for skipped in root.findall('.//skipped')
+          )
+          assert actual_skips == expected_skips, (
+              f'backend skip distribution drifted: expected={expected_skips}, actual={actual_skips}'
+          )
+          PY
+
+      - name: Publish exact Backend test and skip distribution
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-distribution-${{ matrix.python-version }}-${{ github.sha }}
+          path: backend-tests.xml
+          if-no-files-found: error
+          retention-days: 30
+
+      # Keep the normal matrix and its exact skip accounting independent.
+      # The release collector also reads this isolated pass-only JUnit file.
+  cli:
+    runs-on: ubuntu-latest
+    env:
+      INV_ENV: test
+    strategy:
+      matrix:
+        python-version: ['3.12']
+    steps:
+      # Full history: tools/check_vf_cl_registry.py re-derives two rules from it -- whether
+      # verifiedAgainst.tree is an ancestor of HEAD, and which pull requests merged. With
+      # the default fetch-depth 1 neither is knowable, and the checker reports that rather
+      # than passing quietly, so this job would fail on a truncated checkout.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            requirements-backend.txt
+            requirements-test.txt
+            requirements-core.txt
+      - run: python -m pip install -r requirements-backend.txt -r requirements-docs.txt
+      # tests/integration/test_route_surface.py and the canonical-contract tests parse apps/web with its locked
+      # TypeScript compiler, so this job installs it as Core Build does.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install locked web parser for route coverage
+        run: npm ci --prefix apps/web --ignore-scripts --no-audit --no-fund
+
+      - name: Verify four pinned CLI distributions offline
+        if: matrix.python-version == '3.12'
+        run: bash tools/check_real_cli.sh
+      - uses: actions/upload-artifact@v4
+        if: matrix.python-version == '3.12'
+        with:
+          name: real-cli-${{ github.sha }}
+          path: real-cli.xml
+          if-no-files-found: error
+          retention-days: 30
