@@ -78,7 +78,7 @@ class Git(base.FakeGit):
 
 
 @pytest.fixture
-def sample(tmp_path, monkeypatch):
+def field_sample(tmp_path, monkeypatch):
     git = Git()
     monkeypatch.setattr(field.gate, "rls_table_census", lambda: frozenset(base.ANCHOR_TABLES))
     monkeypatch.setattr(field, "RECOVERY_TRIALS", 60)
@@ -101,14 +101,19 @@ def sample(tmp_path, monkeypatch):
         (tmp_path / (name + ".jsonl")).write_bytes(b"synthetic")
     axes[field.SOAK]["raw"] = dict(report=report, storage={}, hosted={"artifactExpiresAt": EXPIRES},
                                    samplesSha256=field.digest(b"synthetic"), progressSha256=field.digest(b"synthetic"))
-    # Existing soak importer tests cover physical receipts. Its pending window has no production bypass.
-    monkeypatch.setattr(field.soak, "import_report", lambda *args, **kwargs: base.envelope(field.SOAK))
     bundle = dict(axes=axes, signedAt="2026-10-02T00:50:00Z", expiresAt=EXPIRES)
 
     def rows():
         return field.field_rows(tmp_path, policy, bundle, SHA, git, field.digest(json_bytes(bundle)), NOW)
 
     return SimpleNamespace(axes=axes, policy=policy, bundle=bundle, git=git, rows=rows)
+
+
+@pytest.fixture
+def sample(field_sample, monkeypatch):
+    # Lightweight mutation tests. The signed-window test below uses the real importer.
+    monkeypatch.setattr(field.soak, "import_report", lambda *args, **kwargs: base.envelope(field.SOAK))
+    return field_sample
 
 
 @pytest.mark.parametrize("axis", field.FIELD)
@@ -326,3 +331,99 @@ def test_end_to_end_zip_manual_and_junit(sample, signed_input, tmp_path, monkeyp
     (tmp_path / "archives" / "1.zip").write_bytes(b"changed")
     with pytest.raises(verdict.Unreadable):
         verdict.judge(SHA, tmp_path, policy, ac11_field=tmp_path)
+
+
+def test_two_approvers_and_real_separate_window_import(tmp_path, field_sample, monkeypatch):
+    """Exercise the signed boundary and the actual 24-hour importer using only synthetic data."""
+    from datetime import timedelta
+    from cryptography.hazmat.primitives import serialization as fmt
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    import test_import_ac11_composite_long_soak as physical
+
+    class CombinedGit(physical.FakeGit):
+        def show(self, commit, path):
+            reg = json.loads(super().show(commit, path))
+            other = json.loads(field_sample.git.show(commit, path))
+            reg["targets"].extend(t for t in other["targets"] if t["axis"] == field.RECOVERY)
+            return json.dumps(reg)
+
+    # Only emulate installed root ownership. The public-key loader, pins and signatures are real.
+    monkeypatch.setattr(field, "TRUST", tmp_path)
+    monkeypatch.setattr(field, "secure", lambda path: path)
+    people = [str(field.UUID(int=i)) for i in (1, 2, 3)]
+    signer = Ed25519PrivateKey.generate()
+    first = field.utc("2026-09-03T00:00:00Z")
+    window = {"from": first.isoformat(), "through": (first + timedelta(hours=1)).isoformat()}
+    policy = dict(field_sample.policy, purpose="ac11-approval-v1", sourceHeadSha=SHA,
+                  requester=people[0], measurementKey=signer.public_key().public_bytes_raw().hex(),
+                  expiresAt=EXPIRES, oidc={}, jwksSha256=REV, faultWindow=window)
+    approval = json_bytes(policy)
+    (tmp_path / "approval.json").write_bytes(approval)
+    signatures = {}
+    for person in people[1:]:
+        folder = tmp_path / "ac11-approvers" / person
+        folder.mkdir(parents=True)
+        key = Ed25519PrivateKey.generate()
+        public = key.public_key()
+        form = fmt.PublicFormat.SubjectPublicKeyInfo
+        (folder / "approver.pub").write_bytes(public.public_bytes(fmt.Encoding.PEM, form))
+        pin = field.digest(public.public_bytes(fmt.Encoding.DER, form))
+        (folder / "approver.spki-sha256").write_text(pin, encoding="ascii")
+        signatures[person] = key.sign(b"ac11-approval-v1\0" + approval).hex()
+        del key
+    (tmp_path / "approval.signatures.json").write_bytes(json_bytes(signatures))
+    report, storage, hosted = physical._fixture(REV)
+    report["artifactExpiresAt"] = hosted["artifactExpiresAt"] = EXPIRES
+    report["hostedReferenceSha256"] = physical._canonical_sha(hosted)
+    samples, _, keepalive, progress = physical._observer_evidence(REV)
+    events = {}
+    for name in report["caseIdentities"]:
+        metric = field.soak.FAULT_TIMINGS.get(name.split("/")[0])
+        if metric:
+            events[name] = dict(injectedAt=first.isoformat(), recoveredAt=(
+                first + timedelta(seconds=report["metrics"][metric])).isoformat())
+    raw = dict(report=report, storage=storage, hosted=hosted, faultEvents=events)
+    for name, source in (("samples", samples), ("progress", progress)):
+        data = source.read_bytes()
+        (tmp_path / (name + ".jsonl")).write_bytes(data)
+        raw[name + "Sha256"] = field.digest(data)
+    row = field_sample.axes[field.SOAK]
+    row.update({key: report[key] for key in row if key in report})
+    row["raw"] = raw
+    bundle = dict(field_sample.bundle, purpose="ac11-measurement-v1", sourceHeadSha=SHA, hosted={},
+                  approvalSha256=field.digest(approval), manual=human._manual())
+
+    def seal():
+        data = json_bytes(bundle)
+        (tmp_path / "measurement.json").write_bytes(data)
+        (tmp_path / "measurement.sig").write_bytes(signer.sign(b"ac11-measurement-v1\0" + data))
+
+    def verify():
+        designation, measured, checksum = field.authenticate(tmp_path, SHA, NOW)
+        git = CombinedGit()
+        rows = field.field_rows(tmp_path, designation, measured, SHA, git, checksum, NOW)
+        imported, = [r for r in rows if r["axis"] == field.SOAK]
+        assert imported["externalObserverProgress"]["verifiedIntervals"] == 144
+        assert field.gate.evaluate_axis(imported, git, {}, NOW).verdict == field.gate.Verdict.MEASURED_PASS
+
+    seal()
+    verify()
+    (tmp_path / "approval.json").write_bytes(approval + b" ")
+    with pytest.raises(InvalidSignature):
+        verify()
+    (tmp_path / "approval.json").write_bytes(approval)
+    event = next(iter(events.values()))
+    event["injectedAt"] = START
+    seal()
+    with pytest.raises(field.soak.EvidenceImportError, match="outside"):
+        verify()
+    event["injectedAt"] = first.isoformat()
+    path = tmp_path / "progress.jsonl"
+    path.write_bytes(b"".join(path.read_bytes().splitlines(keepends=True)[1:]))
+    with pytest.raises(ValueError, match="contract mismatch"):
+        verify()
+    raw["progressSha256"] = field.digest(path.read_bytes())
+    seal()
+    del signer
+    with pytest.raises(field.soak.EvidenceImportError, match="ten-minute"):
+        verify()

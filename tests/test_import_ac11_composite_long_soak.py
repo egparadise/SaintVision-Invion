@@ -43,7 +43,7 @@ PATCH_PATH = (
 
 
 @lru_cache(maxsize=1)
-def _observer_evidence():
+def _observer_evidence(revision="inventory-five-node-r1"):
     temporary = tempfile.TemporaryDirectory(prefix="ac11-importer-observer-")
     path = Path(temporary.name) / "external.samples.jsonl"
 
@@ -66,7 +66,7 @@ def _observer_evidence():
         for index in range(1, 6)
     )
     plan = observer.Plan(
-        "inventory-five-node-r1",
+        revision,
         "OBS1",
         targets,
         service=observer.ServiceEndpoint("SVC", "portal.example", 443),
@@ -159,11 +159,11 @@ class FakeGit:
         return descendant == SOURCE and ancestor in {DOC_COMMIT, SOURCE}
 
 
-def _fixture() -> tuple[dict, dict, dict]:
+def _fixture(revision="inventory-five-node-r1") -> tuple[dict, dict, dict]:
     registry = json.loads((ROOT / REGISTRY_PATH).read_text(encoding="utf-8"))
     target = next(row for row in registry["targets"] if row["axis"] == "long-soak")
     metrics = {name: rule["value"] for name, rule in target["criteria"].items()}
-    observer_summary = _observer_evidence()[1]
+    observer_summary = _observer_evidence(revision)[1]
     metrics["externalObserverCoveragePpm"] = observer_summary["coveragePpm"]
     report = {
         "schemaVersion": "1.0.0",
@@ -177,7 +177,7 @@ def _fixture() -> tuple[dict, dict, dict]:
         "artifactSha256": ARTIFACT,
         "artifactObservedSha256": ARTIFACT,
         "artifactExpiresAt": "2026-10-02T00:00:00Z",
-        "inventoryRevision": "inventory-five-node-r1",
+        "inventoryRevision": revision,
         "environment": {**target["requiredEnvironment"], "comparableGroup": "physical-five-node-r1"},
         "operatorResources": ["G-19", "G-24"],
         "caseIdentities": list(CASE_IDENTITIES),
