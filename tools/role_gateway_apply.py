@@ -184,6 +184,14 @@ def _persistent(path: Path) -> None:
              in {"ext4", "xfs", "btrfs", "zfs", "ext3"}, "unconfirmed persistent filesystem")
 
 
+def _unit_file(name: str) -> Path:
+    unit = Path(name)
+    _require(unit.is_absolute() and unit.name == "nginx.service", "unexpected service path")
+    real = unit.resolve(strict=True)
+    _persistent(real)
+    return real
+
+
 def _service(unit: str) -> None:
     _require(_read("systemctl", "is-enabled", unit) == "enabled", "service not enabled at boot: " + unit)
     _require(_read("systemctl", "is-active", unit) == "active", "service not running: " + unit)
@@ -253,7 +261,7 @@ def inspect_manager(live: Path) -> dict[str, Any]:
         restart = "enabled"
         _listener(_read("systemctl", "show", "--property=MainPID", "--value", name), 443, (), address)
         _persistent(config.resolve(strict=True))
-        _persistent(Path(_read("systemctl", "show", "--property=FragmentPath", "--value", name)).resolve(strict=True))
+        _unit_file(_read("systemctl", "show", "--property=FragmentPath", "--value", name))
         _require(Path("/etc/nginx/conf.d").resolve(strict=True) == live and
                  assets.resolve(strict=False) == live / ASSETS and (assets.exists() or assets.is_symlink() or
                  assets.parent.resolve(strict=True) == live), "systemd live paths differ")

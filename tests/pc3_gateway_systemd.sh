@@ -16,14 +16,22 @@ fi
 # Ubuntu may already ship nginx, its vendor unit and the default configuration.
 unit=$(systemctl show --property=FragmentPath --value nginx.service)
 test -f "$unit"
-# Enable the vendor unit before introducing the extra link. systemctl refuses to enable a link.
+# Use the distribution's real boot link and merged-/usr link. A second same-name
+# alias in /etc/systemd/system would create a unit lookup cycle on Ubuntu.
 sudo systemctl enable nginx.service
-test -L /etc/systemd/system/multi-user.target.wants/nginx.service
-if [[ ! -e /etc/systemd/system/nginx.service ]]; then
-  sudo ln -s "$(realpath "$unit")" /etc/systemd/system/nginx.service
-fi
-test -L /etc/systemd/system/nginx.service
-sudo systemctl daemon-reload
+link=/etc/systemd/system/multi-user.target.wants/nginx.service
+test -L "$link"
+test "$link" -ef "$unit"
+test -L /lib
+test /lib/systemd/system/nginx.service -ef "$unit"
+sudo python3 - "$tool" "$link" "$unit" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).parent))
+from role_gateway_apply import _unit_file
+for name in (sys.argv[2], '/lib/systemd/system/nginx.service'):
+    assert _unit_file(name) == Path(sys.argv[3]).resolve(strict=True)
+PY
 live=$(realpath /etc/nginx/conf.d)
 test -d "$live"
 test ! -e "$live/cp-gateway.conf"
