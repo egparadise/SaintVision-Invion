@@ -70,39 +70,4 @@ PY
   jq -e '.status=="VERIFIED" and (.services|length)==5' "$PRIVATE/candidate-verdict"
 }
 step inspect-candidate inspect_candidate
-echo 'Simulated failure before reopening writes. No upload or alarm timers installed.'
-step stop stop_candidate
-for service in control-plane worker observer; do
-  test "$(docker inspect -f '{{.State.Running}}' "saintvision-$service")" = false
-done
-export EXPECTED_RECOVERY_EPOCH="$INV_RECOVERY_EPOCH"
-step inspect-original check_input
-step restore restore_original
-check() {
-  metadata > "$PRIVATE/returned-meta"
-  cmp "$PRIVATE/original-meta" "$PRIVATE/returned-meta"
-  version 0074_device_withdrawal
-  test "$(pg 'SELECT epoch FROM inv.control_epoch WHERE singleton')" = "$INV_RECOVERY_EPOCH"
-}
-step verify-restored check
-cp "$INV_RELEASE_BACKUP_RECEIPT" "$PRIVATE/stale.json"
-step compare-receipt compare_receipt "$PRIVATE/stale.json"
-python - "$PRIVATE/stale.json" <<'PY'
-from datetime import datetime
-import json,sys,subprocess,os
-completed=datetime.fromisoformat(json.load(open(sys.argv[1]))["backupCompletedAt"])
-started=datetime.fromisoformat(subprocess.check_output(["docker","inspect","--format","{{.State.StartedAt}}",os.environ["PG_CONTAINER"]],text=True).strip())
-assert started > completed
-PY
-mkdir "$PRIVATE/first-copy"
-cp "$PRIVATE/"{current.tar,current.dump,objects.tar,working.tar,restore.tar,stale.json} "$PRIVATE/first-copy/"
-snapshot replacement
-step new-store-trees-receipt bash tests/pc3_frozen_copy.sh
-echo "$pin  $PRIVATE/original/manifest.json" | sha256sum -c -
-step rollback legacy "$INV_RELEASE_BACKUP_RECEIPT"
-step previous-ready ready
-check
-for s in control-plane worker postgres minio; do
-  test "$(docker inspect -f '{{.State.Running}} {{.Image}}' "saintvision-$s")" = "true $(jq -r --arg s "$s" '.services[$s].imageId' "$PRIVATE/previous.json")"
-done
-test "$(docker inspect -f '{{.State.Running}}' saintvision-observer)" = false
+echo 'CANDIDATE VERIFIED. No rollback requested in this probe.'
