@@ -26,9 +26,26 @@ class LockedMembership:
     def __init__(self, conn):
         self.conn = conn
         self.members = {}
+        self.grants = {}
+        self.locked_resources = {}
+        self.locations = {}
 
     def __getattr__(self, key):
         return getattr(self.conn, key)
+
+
+def kernel_grant(conn, project, subject):
+    cache = conn.grants if isinstance(conn, LockedMembership) else {}
+    key = project, subject
+    if key not in cache:
+        row = conn.execute(
+            "SELECT * FROM inv.project_grants WHERE project_id=%s AND subject_id=%s FOR SHARE",
+            key,
+        ).fetchone()
+        if not row:
+            return None
+        cache[key] = row
+    return cache[key]
 
 
 def permission(conn, project, subject, required=None, *, linked=False):
