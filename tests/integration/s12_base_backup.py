@@ -26,8 +26,8 @@ class BaseBackup:
         for folder in (self.root, self.work, self.source, self.shims):
             folder.mkdir(mode=0o700)
         # Another device than the source: the off-site command compares them.
-        self.away = Path("/dev/shm/inv-s12-copy")
-        self.away.mkdir(mode=0o700)
+        self.away = work / "away"
+        assert self.away.stat().st_dev != self.source.stat().st_dev
         self.key = self.root / "identity"
         subprocess.run(["age-keygen", "-o", str(self.key)], check=True, capture_output=True)
         self.recipient = subprocess.run(["age-keygen", "-y", str(self.key)], check=True, capture_output=True, text=True).stdout.strip()
