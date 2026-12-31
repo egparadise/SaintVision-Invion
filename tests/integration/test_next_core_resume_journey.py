@@ -946,7 +946,132 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                         run1_stop_receipt_text = req_page.get_by_test_id("run-stop-receipt").inner_text()
 
                         record_check("run","PASS",{"run":run1_id,"receipt":run1_stop_receipt_text},take_shot(req_page,"success.png"))
-                        # Screen assertions
+                        page=req_page
+                        page.set_default_timeout(8000)
+                        tid=page.get_by_test_id
+                        button=lambda title: page.get_by_role("button",name=title)
+                        def click(label,locator,method,suffix):
+                            with page.expect_response(lambda r:r.request.method==method and urlsplit(r.url).path.endswith(suffix)) as pending:
+                                locator.click()
+                            r=pending.value
+                            data=r.json() if r.body() else {}
+                            report["responses"][label]=dict(method=method,path=urlsplit(r.url).path,status=r.status,
+                                code=data.get("code"),detail=data.get("detail"),keys=list(data))
+                            print("SCREEN",label,report["responses"][label],flush=True)
+                            return r.status,data
+
+                        report["responses"]={}
+                        def section(fn):
+                            try:
+                                details=fn()
+                                record_check(fn.__name__,"PASS",details or {},take_shot(page,fn.__name__+".png"))
+                            except Exception as exc:
+                                print("CHECK FAILED",fn.__name__,str(exc)[:600],flush=True)
+                                record_check(fn.__name__,"FAIL",{"error":str(exc)[:600]},take_shot(page,fn.__name__+".png"))
+
+                        @section
+                        def seal():
+                            status,d=click("record",tid("seal-record-refresh-btn"),"GET","/"+run1_id+"/record")
+                            if status==200:
+                                expect(tid("seal-record-id")).to_contain_text(d["recordId"])
+                                return {"recordId":d["recordId"]}
+                            banner=tid("seal-record-unsealed-notice" if d.get("detail")=="No sealed record for this run." else "seal-record-error-banner")
+                            expect(banner).to_be_visible()
+                            raise AssertionError((status,d.get("detail"),banner.inner_text()[:400]))
+
+                        @section
+                        def evidence():
+                            status,d=click("evidence",button("불변 증거 열람"),"GET","/"+run1_id+"/result")
+                            assert status==200 and d["state"]=="succeeded"
+                            eid=d["evidence"]["evidenceId"]
+                            expect(page.locator("body")).to_contain_text(eid)
+                            return {"evidenceId":eid,"action":d["evidence"]["action"],"run":run1_id}
+
+                        button("가상 패브릭").click()
+                        @section
+                        def storage():
+                            page.locator("#tab-storage").click()
+                            tid("storage-node-select").select_option(node_id)
+                            tid("storage-path-input").fill("/srv/screen-proof")
+                            tid("storage-capacity-input").fill("1")
+                            reg=tid("register-contribution-btn")
+                            status,d=click("register",reg,"POST","/storage/contributions")
+                            assert status in (200,201),d
+                            cid=d["contribution"]["contributionId"]
+                            expect(tid("storage-action-success")).to_contain_text(cid)
+                            take_shot(page,"registered.png")
+                            if d["contribution"]["status"]!="active":
+                                status,d=click("activate",button("활성화 (Activate)"),"POST","/"+cid+"/activation")
+                                assert status==200 and d["contribution"]["status"]=="active",d
+                            expect(button("해제 (Revoke)")).to_be_visible()
+                            status,d=click("withdraw",button("해제 (Revoke)"),"DELETE","/"+cid)
+                            assert status in (200,204),d
+                            expect(tid("storage-action-success")).to_contain_text(cid)
+                            expect(button("해제 (Revoke)")).to_have_count(0)
+                            items=api("GET","storage/contributions")["items"]
+                            assert not any(x["contributionId"]==cid and x["status"]=="active" for x in items)
+                            return {"id":cid,"after":[x["status"] for x in items if x["contributionId"]==cid]}
+
+                        @section
+                        def pool():
+                            pool_id=api("POST","pools",{"name":"screen","projectId":project_id})["poolId"]
+                            base="pools/"+pool_id
+                            page.locator("#tab-pools").click()
+                            page.locator('input[value="pool-default"]').fill(pool_id)
+                            tid("pool-member-select").select_option(node_id)
+                            member=base+"/members/"+node_id
+                            st,d=click("add",tid("add-pool-member-btn"),"PUT",member)
+                            assert st in (200,201,204),d
+                            expect(tid("pool-action-success")).to_contain_text(node_id)
+                            active=api("GET",base+"/capacity")["activeMemberCount"]
+                            assert active==1,active
+                            take_shot(page,"added.png")
+                            for index,v in enumerate(["100","1","0","1"]):
+                                page.locator('input[type="number"]:visible').nth(index).fill(v)
+                            page.locator("select:has(option[value=single_node])").select_option("single_node")
+                            st,d=click("preview",button("적격 노드 순위 조회"),"GET",base+"/placement-preview")
+                            assert st==200 and d["candidateCount"]==1,d
+                            expect(tid("placement-preview-results")).to_contain_text(node_id)
+                            tid("plan-run-id-input").fill(run1_id)
+                            st,d=click("plan",tid("create-plan-btn"),"POST",base+"/plans")
+                            if st==201:
+                                expect(tid("pool-action-success")).to_contain_text(d["planId"])
+                            else:
+                                expect(tid("pool-action-error")).to_contain_text(d["detail"])
+                                report["responses"]["plan"]["shown"]=tid("pool-action-error").inner_text()
+                                add_finding("plan","REJECTED","run plan",d["detail"])
+                            take_shot(page,"plan.png")
+                            st,d=click("remove",page.get_by_role("button",name="×",exact=True),"DELETE",member)
+                            assert st in (200,204),d
+                            expect(tid("pool-action-success")).to_contain_text(node_id)
+                            assert api("GET",base+"/capacity")["activeMemberCount"]==0
+                            return {"pool":pool_id,"members":[1,0]}
+
+                        @section
+                        def discovery():
+                            res=httpx.post(origin+"/v1/discovery/announcements",headers={"X-Inv-Tenant":tenant_id,"Authorization":"Bearer "+jwt_fix.token(),"Idempotency-Key":uuid4().hex},
+                                           json=dict(instanceId="screen-agent",hostname="screen-node",osType="linux",osVersion="1",agentVersion="1"))
+                            assert res.is_success,res.text
+                            cid=api("GET","discovery/candidates")["items"][0]["announcementId"]
+                            page.locator("#tab-discovery").click()
+                            st,d=click("decline",tid("decline-candidate-btn"),"DELETE","/candidates/"+cid)
+                            assert st==200 and d["state"]=="declined",d
+                            expect(tid("discovery-action-success")).to_contain_text(cid)
+                            expect(page.get_by_text("DECLINED",exact=True)).to_be_visible()
+                            assert all(x["state"]=="declined" for x in api("GET","discovery/candidates")["items"] if x["announcementId"]==cid)
+                            return {"candidate":cid,"state":"declined"}
+
+                        @section
+                        def repair():
+                            button("Web Desktop").click()
+                            tid("desktop-dock-tile-model-studio").click()
+                            tid("workbench-tab-repair-plan").click()
+                            st,d=click("repair",tid("fetch-repair-plan-btn"),"GET",f"/projects/{project_id}/storage/replica-repair-plan")
+                            assert st==200 and d["repairPerformed"] is False,d
+                            expect(tid("repair-plan-readonly-notice")).to_contain_text("repairPerformed: false")
+                            expect(tid("replica-repair-plan-result")).to_be_visible()
+                            return {"project":project_id,"summary":tid("repair-plan-summary").inner_text()}
+
                     finally:
                         for ctx in contexts.values():
                             ctx.close()
