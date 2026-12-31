@@ -14,6 +14,8 @@ export interface InvCatalogueUploadPanelProps {
   projectId: string;
   defaultRunId?: string;
   catalogueSyncedSeq?: number;
+  /** Called right before the file is sent, so that the answer can be told from what was chosen since. */
+  onSubmitting?: () => void;
   onCatalogued: (location: ProjectDataLocation) => Promise<{ refreshError?: string }>;
   onRetryCatalogueRefresh: (location: ProjectDataLocation) => Promise<{ refreshError?: string }>;
 }
@@ -41,6 +43,7 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
   projectId,
   defaultRunId = '',
   catalogueSyncedSeq = 0,
+  onSubmitting,
   onCatalogued,
   onRetryCatalogueRefresh,
 }) => {
@@ -232,6 +235,7 @@ export const InvCatalogueUploadPanel: React.FC<InvCatalogueUploadPanelProps> = (
     setLastSubmittedKey(keyToUse);
     setSubmitting(true);
 
+    onSubmitting?.();
     try {
       const created = await fabricObservation.catalogueProjectLocation(
         projectId,
