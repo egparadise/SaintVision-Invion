@@ -173,7 +173,11 @@ def start(root, approval, signature, *, revalidate=None):
                     "replacement already started without durable intent")
         record(claim,body)
         grant,target=measure()
-        require(not os.path.lexists(root/"leaf-rotation.json"), "rotation journal owns subsequent starts")
+        if os.path.lexists(root / "leaf-rotation.json"):
+            from node_contribution_history import admitted, decode, regular
+            require("storagePolicySHA256" in grant["journal"] and callable(revalidate),
+                    "rotation journal owns subsequent starts")
+            admitted(root, decode(regular(root / "leaf-rotation.json")))
         if target["status"] in ("created", "exited") and target["running"] is False:
             binding, _ = inspect_target(root)
             previous = None if grant["journal"] == {"new": True} and target["status"] == "created" else journal_floor(binding)
