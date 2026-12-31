@@ -60,12 +60,21 @@ def served(app):
 def watched(runtime):
     """The operator's observation loop: the server only trusts a Node seen within a minute."""
     stop = Event()
+    # Trial only: the kernel refuses one background observation because a newer one won.
+    from inv.errors import DomainError
+    turns = []
+
+    def observe():
+        turns.append(1)
+        if len(turns) == 2:
+            raise DomainError("NODE-0050", "Out-of-order heartbeat rejected", 409, retryable=True)
+        return runtime.observe()
 
     def loop():
         while not stop.wait(15):
-            runtime.observe()
+            observe()
 
-    runtime.observe()
+    observe()
     thread = Thread(target=loop, daemon=True)
     thread.start()
     try:
