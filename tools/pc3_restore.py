@@ -225,7 +225,10 @@ def isolated(image, size):
             env = dict(clean_env(), PGHOST=str(socket), PGDATABASE="postgres",
                        PGUSER="postgres", PGPORT="5432", PGCONNECT_TIMEOUT="3")
             for _ in range(150):
-                if (socket / ".s.PGSQL.5432").exists():
+                # initdb starts a temporary server using this same socket. Only
+                # accept the final postgres process after the entrypoint exec.
+                if ((socket / ".s.PGSQL.5432").exists()
+                        and run("docker", "exec", cid, "cat", "/proc/1/comm").stdout.strip() == b"postgres"):
                     try:
                         with psycopg.connect(host=str(socket), user="postgres", dbname="postgres",
                                              port=5432, connect_timeout=3, autocommit=True) as c:
@@ -259,10 +262,16 @@ def restore_acl(conn, acl):
 
 
 def restore(args):
+    # libpq also reads environment variables when connection arguments are
+    # explicit (in particular PGHOSTADDR and PGSERVICE). Never inherit a source.
+    for key in list(os.environ):
+        if key.startswith("PG"):
+            del os.environ[key]
     path = private(args.directory)
     with opened(path / "manifest.json") as stream:
-        require(digest(stream) == args.manifest_sha256, "manifest pin")
-        m = json.load(stream)
+        raw = stream.read()
+        require(hashlib.sha256(raw).hexdigest() == args.manifest_sha256, "manifest pin")
+        m = json.loads(raw)
     require(m["format"] == "pc3-pg16-v1" and m["owner"] == "postgres"
             and args.ledger_owner == m["ledgerOwner"], "manifest")
     oid = m["sourceOid"]
@@ -336,8 +345,10 @@ def main():
         print("Unlisted roles: " + json.dumps(error.names), file=sys.stderr)
     except Exception as error:
         import traceback
-        line = traceback.extract_tb(error.__traceback__)[-1]
-        print(f"Stopped: {type(error).__name__} {Path(line.filename).name}:{line.lineno}", file=sys.stderr)
+        frames = traceback.extract_tb(error.__traceback__)
+        line = next((f for f in reversed(frames) if f.filename == __file__ and f.name != "require"), frames[-1])
+        print(f"Stopped: {type(error).__name__} {line.name}:{line.lineno} "
+              f"{getattr(error, 'sqlstate', None)}", file=sys.stderr)
     return 2
 
 
