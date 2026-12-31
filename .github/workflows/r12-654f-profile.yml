@@ -1,0 +1,67 @@
+name: R12 654ff2ec published tar and profile rehearsal
+on:
+  push:
+    branches: [agent/codex/r12-654f-profile]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      REV: 654ff2ecdba07163c51546ab29233667fea23d8f
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REV }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -r requirements-backend.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52916404368
+          name: reviewed-node-linux-amd64
+          path: ${{ runner.temp }}/node
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52916412028
+          name: reviewed-workload-linux-amd64
+          path: ${{ runner.temp }}/workload
+      - name: Check and load released archives, compare runtime identity and profile
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REV"
+          for kind in node workload; do
+            cd "$RUNNER_TEMP/$kind"
+            test "$(jq -r .revision evidence.json)" = "$REV"
+            test "$(sha256sum "$kind-image.tar" | cut -d' ' -f1)" = "$(jq -r .archive evidence.json)"
+            docker load -i "$kind-image.tar"
+            tag="$(jq -r .tag evidence.json)"
+            id="$(docker image inspect --format '{{.Id}}' "$tag")"
+            test "$id" = "$(jq -r .imageId evidence.json)" || test "$id" = "$(jq -r .manifest evidence.json)"
+            docker image inspect "$tag" --format '{{.Id}} {{json .Config.Labels}} {{json .Config.Entrypoint}} {{.Config.User}} {{json .Config.Volumes}}'
+            jq '{archive,imageId,manifest,revision,executable,supervisor}' evidence.json
+            binary=/inv-node
+            if [ "$kind" = workload ]; then binary=/inv-supervisor; fi
+            if [ -n "$binary" ]; then
+              cid="$(docker create "$tag" -h)"
+              docker cp "$cid:$binary" "$RUNNER_TEMP/installed-$kind"
+              docker rm "$cid"
+              test "$(sha256sum "$RUNNER_TEMP/installed-$kind" | cut -d' ' -f1)" = "$(jq -r .executable evidence.json)"
+            fi
+          done
+          docker image inspect "$tag" | jq -e '.[0].Config | .User=="65532:65532" and .Entrypoint==["/inv-supervisor"] and ((.Volumes // {})=={}) and (.Labels | .["ai.saintvision.terminal"]=="pty-v1" and .["ai.saintvision.checkpoint"]=="workspace-v1" and .["ai.saintvision.workspace"]=="snapshot-tmpfs-v1" and .["ai.saintvision.supervisor"]=="deadline-v1" and .["ai.saintvision.output"]=="bounded-streams-v1")'
+          cd "$GITHUB_WORKSPACE"
+          jq --arg id "$id" '.images=[$id] | {workspace:{profile:.,destinations:[{profile:.}]}}' deploy/release/training-profile.example.json > "$RUNNER_TEMP/api.json"
+          jq '{renewal:{profileVersions:[.workspace.profile.version]}}' "$RUNNER_TEMP/api.json" > "$RUNNER_TEMP/worker.json"
+          jq -ce '.renewal.profileVersions | (type == "array") and (index("training:renewable:2") != null)' "$RUNNER_TEMP/worker.json"
+          profile() {
+            jq -ce '{default: .workspace.profile, destinations: ((.workspace | if has("destinations") then .destinations else [] end) | map(.profile))}' "$RUNNER_TEMP/api.json"
+          }
+          profile | python3 -B tools/node_workspace_profile_digest.py > "$RUNNER_TEMP/baseline.sha256"
+          profile | python3 -B tools/node_workspace_profile_digest.py --expect "$(tr -d '\r\n' < "$RUNNER_TEMP/baseline.sha256")"
