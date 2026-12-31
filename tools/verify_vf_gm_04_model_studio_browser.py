@@ -770,6 +770,8 @@ def run_verification(
             browser = _launch_browser(p)
             context = browser.new_context(viewport={"width": 1280, "height": 800})
             page = context.new_page()
+            no_run_url = f"{base_url}/v1/projects/{PROJECT_ID}/runs/{NO_RUN_ID}/model-retry-eligibility"
+
             def on_console(msg: Any) -> None:
                 nonlocal injected_http_error_console_count
                 if msg.type != "error":
@@ -779,9 +781,10 @@ def run_verification(
                     s in txt for s in ("403", "409", "503")
                 ):
                     injected_http_error_console_count += 1
-                elif "status of 404" in txt and urllib.parse.urlparse(
-                    (msg.location or {}).get("url", "")
-                ).path == f"/v1/projects/{PROJECT_ID}/runs/{NO_RUN_ID}/model-retry-eligibility":
+                elif (
+                    txt == "Failed to load resource: the server responded with a status of 404 (Not Found)"
+                    and (msg.location or {}).get("url") == no_run_url
+                ):
                     # The screen asks with a run that cannot exist whether this server runs models: 404 is the yes.
                     injected_http_error_console_count += 1
                 else:
@@ -1076,16 +1079,24 @@ def run_verification(
                     route.fulfill(status=200, content_type="application/json", body=json.dumps(fixtures["readiness"]))
                     return
 
-                if path.endswith("/model-retry-eligibility") and method == "GET":
-                    asked_run = path.split("/")[-2]
-                    assert asked_run in (NO_RUN_ID, RUN_PARENT_ID), path
-                    if asked_run == NO_RUN_ID:
-                        status, answer = 404, _problem(404, "RES-0004", "RES", "run not found", False)
-                    elif state["retryCalls"]:
-                        status, answer = 200, {"eligible": False, "reason": "MODEL-0003"}
-                    else:
-                        status, answer = 200, {"eligible": True, "reason": None}
-                    route.fulfill(status=status, content_type="application/json", body=json.dumps(answer))
+                if req.url == no_run_url and method == "GET":
+                    # Asked with a run that cannot exist: this server runs models.
+                    route.fulfill(
+                        status=404,
+                        content_type="application/problem+json",
+                        body=json.dumps(_problem(404, "RES-0004", "RES", "run not found", False)),
+                    )
+                    return
+
+                if path.endswith("/model-retry-eligibility"):
+                    parent_url = f"{base_url}/v1/projects/{PROJECT_ID}/runs/{RUN_PARENT_ID}/model-retry-eligibility"
+                    assert req.url == parent_url and method == "GET", (method, req.url)
+                    answer = (
+                        {"eligible": False, "reason": "MODEL-0003"}
+                        if state["retryCalls"]
+                        else {"eligible": True, "reason": None}
+                    )
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps(answer))
                     return
 
                 if path == f"/v1/projects/{PROJECT_ID}/model-runs/prepare" and method == "POST":
