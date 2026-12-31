@@ -35,6 +35,7 @@ import type { DistributedPlanResponse } from '@/contracts/distributed-plan-respo
 export type { DistributedPlanResponse };
 import type { PoolMemberResponse } from '@/contracts/pool-member-response';
 import type { PoolMemberRemovalResponse } from '@/contracts/pool-member-removal-response';
+import type { NodePageResponse } from '@/contracts/node-page-response';
 import type { NodeCapability as NodeCapabilityWire, NodeDetailResponse as NodeDetailWireResponse } from '@/contracts/node-detail-response';
 import {
   type NodeResourceUsageResponse,
@@ -219,6 +220,29 @@ export async function addPoolMember(
       body: JSON.stringify({}),
     }
   );
+}
+
+/**
+ * What the server currently decides about each Node, by Node id: `ready`, or why it gives no work.
+ * Adding a pool member is judged by the same rule. A Node the server gives no judgement for is
+ * absent, so a screen can say it does not know instead of assuming it is usable.
+ */
+export async function getNodeJudgements(): Promise<Map<string, string>> {
+  const judgements = new Map<string, string>();
+  let cursor: string | null = null;
+  do {
+    const page: NodePageResponse = await apiClient<NodePageResponse>(
+      `/v1/nodes?limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
+    );
+    for (const { nodeId, status, labels } of page.items) {
+      const reason = labels?.availabilityReason;
+      // The two fields describe one decision; a disagreement is not a judgement.
+      if (reason && (reason === 'ready') === (status === 'active')) judgements.set(nodeId, reason);
+    }
+    if (page.nextCursor !== null && page.nextCursor === cursor) throw new Error('노드 목록의 다음 쪽이 같습니다.');
+    cursor = page.nextCursor;
+  } while (cursor !== null);
+  return judgements;
 }
 
 export async function removePoolMember(
