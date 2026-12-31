@@ -313,7 +313,13 @@ def test_the_button_two_approvals_a_real_node_and_the_result(screen):
     a, page = screen, screen.page
     run, _ = start_approved(a)
     worker = DeliveryWorker(a.e.db, a.node.delivery, output_provider=a.node.storage.provider)
-    assert worker.once(a.e.tenant) == "stopped"
+    # The open page reads this Run too; a claim that meets such a read is skipped and asked again, as the worker does.
+    deadline = time.monotonic() + 8
+    outcome = worker.once(a.e.tenant)
+    while outcome == "idle" and time.monotonic() < deadline:
+        time.sleep(0.1)
+        outcome = worker.once(a.e.tenant)
+    assert outcome == "stopped"
     expect(page.get_by_test_id("studio-execution-status-badge")).to_contain_text("SUCCEEDED")
     expect(page.get_by_text("✓ 산출물 검증 완료 (Output Verified)")).to_be_visible()
     assert rows(a) == (1, 1, 1)
