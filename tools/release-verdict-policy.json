@@ -80,7 +80,7 @@
    "junit": [
     {
      "file": "core-tests\\.xml",
-     "minimumPassed": 11870,
+     "minimumPassed": 11895,
      "artifact": "saintvision-core-evidence"
     },
     {
@@ -155,7 +155,7 @@
    "junit": [
     {
      "file": "backend-tests\\.xml",
-     "minimumPassed": 11398,
+     "minimumPassed": 11423,
      "count": 2
     },
     {
@@ -1201,7 +1201,7 @@
    "junit": [
     {
      "file": "role\\-units\\.xml",
-     "minimumPassed": 60,
+     "minimumPassed": 80,
      "job": "role-smoke",
      "artifact": "role-release-junit"
     },
@@ -1957,6 +1957,106 @@
   ]
  },
  "requiredTests": [
+  {
+   "test": "tests\\.test_role_release_tools::test_release_manifest_image_binding\\[external\\]",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_release_manifest_image_binding\\[wrong\\-id\\]",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_release_manifest_image_binding\\[missing\\-digest\\]",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_release_manifest_image_binding\\[wrong\\-digest\\]",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_release_manifest_image_binding\\[product\\-revision\\]",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_release_manifest_image_binding\\[unmarked\\-minio\\]",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_external_only_on_expected_store\\[control\\-plane\\]",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_external_only_on_expected_store\\[worker\\]",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_external_only_on_expected_store\\[observer\\]",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_external_only_on_expected_store\\[minio\\]",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_external_only_on_expected_store\\[external\\-store\\]",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_candidate_requires_product_revision\\[control\\-plane\\]",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_candidate_requires_product_revision\\[worker\\]",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_candidate_requires_product_revision\\[observer\\]",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_legacy_is_explicit_and_partial_sets_refused",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_release_inspection_rejects_arbitrary_container\\[control\\-plane\\]",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_release_inspection_rejects_arbitrary_container\\[minio\\]",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_release_inspection_rejects_arbitrary_container\\[observer\\]",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_release_inspection_rejects_arbitrary_container\\[postgres\\]",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_release_inspection_rejects_arbitrary_container\\[worker\\]",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_on_site_evidence::test_site_rejects_external_product_container\\[control\\-plane\\]",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_on_site_evidence::test_site_rejects_external_product_container\\[worker\\]",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_on_site_evidence::test_site_rejects_external_product_container\\[observer\\]",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_on_site_evidence::test_site_rejects_external_product_container\\[minio\\]",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
+  {
+   "test": "tests\\.test_on_site_evidence::test_site_requires_observer",
+   "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."
+  },
   {
    "test": "tests\\.integration\\.pc3_release_rehearsal::test_pc3_gateway_systemd",
    "reason": "PC3 관문의 관리 방식, 거절 사유와 HTTPS 복귀를 확인해야 합니다"
