@@ -104,7 +104,9 @@ def provision(conn, data, prior, login, *, apply=False, confirm=None, reason=Non
             AND pg_has_role(oid,'inv_kernel','USAGE') AND pg_has_role(oid,'inv_renewal_worker','SET')
             AND NOT pg_has_role(oid,'inv_renewal_worker','USAGE')""", (login,)).fetchone()
         require(role, "DEDICATED_WORKER_REQUIRED")
-        values = dict(data, worker_oid=role["oid"])
+        from node_contribution_history import resolve
+        current = resolve(cur, tenant, node, data["epoch"], prior, data["container_id"])
+        values = dict(data, worker_oid=role["oid"], container_id=current)
         old = cur.execute("""SELECT * FROM inv.node_renewal_scopes WHERE tenant_id=%(tenant_id)s
             AND node_id=%(node_id)s AND epoch=%(epoch)s AND batch_sha256=%(batch_sha256)s
             AND publication=%(publication)s""", values).fetchone()

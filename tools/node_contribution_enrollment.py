@@ -14,6 +14,7 @@ from uuid import uuid4
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from node_contribution_approval import PURPOSE, canonical, load, proposal, verify
+import node_contribution_history as lineage
 from node_fixed_backup import signed_document
 from node_fixed_files import read
 from node_fixed_host import inspect_target, object_id
@@ -50,9 +51,13 @@ def registration(cur, host, contribution, *, checking=False, restoring=False):
             require(not cur.execute("""SELECT 1 FROM sv_transition.membership_additions
                 WHERE tenant=%s AND epoch=%s AND phase IN ('claimed','enrolled') LIMIT 1""",
                 (identity[0], host["epoch"])).fetchone(), "unfinished membership")
-        require(not cur.execute("""SELECT 1 FROM inv.node_renewal_scopes
-            WHERE tenant_id=%s AND node_id=%s AND epoch=%s LIMIT 1""",
-            (*identity, host["epoch"])).fetchone(), "renewal history present")
+            require(not cur.execute("""SELECT 1 FROM sv_transition.operations
+                WHERE scope=%s AND phase NOT IN ('complete','superseded') LIMIT 1""",
+                (identity[0] + "/" + host["epoch"],)).fetchone(), "unfinished transition")
+        require(not cur.execute("""SELECT 1 FROM inv.node_renewal_scopes s
+            LEFT JOIN inv.node_renewal_fences f USING(attempt_id,tenant_id,node_id)
+            WHERE tenant_id=%s AND node_id=%s AND s.epoch=%s AND f.phase IS DISTINCT FROM 'verified' LIMIT 1""",
+            (*identity, host["epoch"])).fetchone(), "unfinished renewal")
         check_pending_work(cur, identity[0], [identity[1]])
     proof, status = channel(cur, identity, True)
     require(proof.recovery_epoch == host["epoch"] and status in ("online", "offline")
@@ -83,7 +88,6 @@ def paths(host, prior, storage):
             "mount source changed")
     for directory in (root, prior):
         secure(directory)
-        require(not os.path.lexists(directory / "leaf-rotation.json"), "renewal already started")
     check_storage_source(storage, config, state, root, prior, TRUST)
     return config, state, root
 
@@ -123,6 +127,9 @@ def prepare(cur, args):
     require(cert.fingerprint(hashes.SHA256()).hex() == proof.certificate_sha256, "leaf differs")
     request = dict(contribution=args.contribution, previous=old["container"], root=str(root),
                    previousRoot=str(prior), channel=asdict(proof))
+    history = lineage.history(cur, old, asdict(proof), root, retirement=getattr(args, "retirement", None), partial=True)
+    if history:
+        request["history"] = history
     record(root / "intent.json", canonical(request))
     from node_fixed_runtime import docker_action, require_idle_adoption
     if previous["running"]:
@@ -160,6 +167,8 @@ def prepare(cur, args):
         record(root / ("previous." + suffix), secure(config / ("transition-layout/layout." + suffix)).read_bytes())
     plan = dict(previousSignature=digest(secure(root / "previous.sig").read_bytes()), purpose=PURPOSE, operation=operation, previousRoot=str(prior), previousHost=old,
                 registration=row, channel=asdict(proof), layout=layout, host=host, start=grant)
+    if history:
+        plan["history"] = history
     record(root / "proposal.json", canonical(plan))
     return plan
 
@@ -208,6 +217,9 @@ def recheck(cur, plan, *, checking=False):
     paths(host, Path(plan["previousRoot"]), storage)
     cert = x509.load_pem_x509_certificate(read(host, "node-cert.pem"))
     require(cert.fingerprint(hashes.SHA256()).hex() == proof.certificate_sha256, "leaf differs")
+    lineage.revalidate(cur, plan, partial=not checking)
+    if checking:
+        lineage.link(cur, plan)
     return proof, status
 
 
@@ -257,6 +269,7 @@ def install(cur, root, plan, issuer):
         record(root / "boot-paused", b"maintenance")
     require_paused(root)
     decision(root, plan, "install")
+    lineage.revalidate(cur, plan, copy=True)
     policy_directory(config)
     publish_storage_policy(host, layout, proof.version, proof.certificate_sha256)
     for name, path in (("host", root / "fixed-host"), ("start", root / "created-start"),
@@ -271,11 +284,15 @@ def install(cur, root, plan, issuer):
         stopped(grant["previous"])
         require_paused(prior)
         recheck(cur, plan)
+        lineage.revalidate(cur, plan)
         return True
 
-    start(root, root / "created-start.json", root / "created-start.sig", revalidate=current)
+    # Emergency isolation must already address the new ID before Docker can start it.
     if UNIT_PATH.exists():
+        record(root / "boot-container", host["container"].encode())
         replace(UNIT_PATH, unit(root), digest(unit(prior)), 0, 0o644)
+    start(root, root / "created-start.json", root / "created-start.sig", revalidate=current)
+    lineage.link(cur, plan, publish=True)
     return "awaiting-sample"
 
 
@@ -290,7 +307,7 @@ def restore(cur, root, plan, *, cancel):
     proof = registration(cur, old, None, restoring=True)
     require(asdict(proof) == plan["channel"], "channel changed")
     stopped(host["container"])
-    require(not any(os.path.lexists(p / "leaf-rotation.json") for p in (prior, root)), "rotation active")
+    lineage.revalidate(cur, plan, partial=True)
     require(load(root / "idle.json") == old and old["workerRoot"] == str(prior),
             "predecessor differs")
     if cancel:
@@ -390,11 +407,14 @@ def cancel_incomplete(cur, root, prior, contribution):
     require_paused(prior)
     old, entry = inspect_target(prior)
     proof = registration(cur, old, None, restoring=True)
-    require(request == dict(contribution=contribution, previous=old["container"], root=str(root),
-                            previousRoot=str(prior), channel=asdict(proof))
+    history = lineage.history(cur, old, asdict(proof), root, partial=True)
+    expected = dict(contribution=contribution, previous=old["container"], root=str(root),
+                    previousRoot=str(prior), channel=asdict(proof))
+    if history:
+        expected["history"] = history
+    require(request == expected
             and not any(os.path.lexists(root / name) for name in
-                        ("proposal.json", "decision.json", "fixed-host.json", "initial-created-start.json"))
-            and not os.path.lexists(prior / "leaf-rotation.json"), "unsafe cancellation")
+                        ("proposal.json", "decision.json", "fixed-host.json", "initial-created-start.json")), "unsafe cancellation")
     if not entry["running"]:
         require(load(root / "idle.json") == old, "missing prior stop authority")
     record(root / "cancelled.json", canonical(request))
@@ -462,6 +482,8 @@ def main():
     for name in ("prepare", "cancel", "install", "rollback", "check", "activate"):
         cmd = commands.add_parser(name, allow_abbrev=False)
         cmd.add_argument("--root", type=Path, required=True)
+        if name == "prepare":
+            cmd.add_argument("--retirement", type=Path)
         if name in ("prepare", "cancel"):
             cmd.add_argument("--previous-root", type=Path, required=name == "prepare")
             cmd.add_argument("--contribution", required=name == "prepare")
