@@ -1191,7 +1191,7 @@ def test_supplement_screen(monkeypatch, tmp_path):
                                 ("정상", "healthy"),
                                 ("복제 부족", "underReplicated"),
                                 ("위험", "atRisk"),
-                                ("무복제", "unreplicated"),
+                                ("사본 기록 없음", "unreplicated"),
                                 ("목표 계수", "replicaFactor"),
                             ]:
                                 expect(tid("repair-plan-summary")).to_contain_text(f"{label}: {d[key]}")
@@ -1199,7 +1199,7 @@ def test_supplement_screen(monkeypatch, tmp_path):
                             row = tid("repair-plan-row-" + lid)
                             for text in (
                                 lid,
-                                "무복제 (unreplicated)",
+                                "등록된 사본 기록 없음 (No replica records)",
                                 f"0 / {item['desired']} (부족 {item['deficit']})",
                             ):
                                 expect(row).to_contain_text(text)

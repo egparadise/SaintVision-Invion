@@ -49,9 +49,9 @@ function getRepairClassBadge(classification: string): {
 } {
   if (classification === 'unreplicated') {
     return {
-      label: '무복제 (unreplicated)',
-      color: 'var(--color-status-offline)',
-      border: 'var(--color-status-offline)',
+      label: '등록된 사본 기록 없음 (No replica records)',
+      color: 'var(--color-status-unknown)',
+      border: 'var(--color-status-unknown)',
     };
   }
   if (classification === 'at_risk') {
@@ -95,6 +95,8 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
   const [repairPlanError, setRepairPlanError] = useState<string | null>(null);
   const [repairPlanData, setRepairPlanData] = useState<ReplicaRepairPlanResponse | null>(null);
   const repairPlanControllerRef = useRef<AbortController | null>(null);
+  // An empty list says nothing by itself: there may be no location to look at.
+  const repairPlanMet = !!repairPlanData && repairPlanData.locations > 0 && repairPlanData.healthy === repairPlanData.locations;
 
   // ---------------------------------------------------------------------------
   // 3. VF-CL-03 Registry Import / Register / Verify / Pin / Release State
@@ -1195,10 +1197,19 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
                 <span>정상: {repairPlanData.healthy}</span>
                 <span>복제 부족: {repairPlanData.underReplicated}</span>
                 <span>위험: {repairPlanData.atRisk}</span>
-                <span>무복제: {repairPlanData.unreplicated}</span>
+                <span>사본 기록 없음: {repairPlanData.unreplicated}</span>
                 <span>목표 계수: {repairPlanData.replicaFactor}</span>
                 {repairPlanData.truncated && <span>(결과 일부 생략됨 · truncated: true)</span>}
               </div>
+
+              <p data-testid="repair-plan-basis" style={{ margin: 0, fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
+                이 수는 저장된 기록을 집계한 값이며, 지금 파일을 검사한 결과가 아닙니다 (Counts of stored records, not a check of the files).
+              </p>
+              {repairPlanData.unreplicated > 0 && (
+                <p role="status" data-testid="repair-plan-no-records-notice" style={{ margin: 0, fontSize: '0.75rem', color: 'var(--color-text-secondary)' }}>
+                  위치 {repairPlanData.unreplicated}건에는 등록된 사본 기록이 없습니다. 실제 사본이 없다는 뜻은 아닙니다 (No replica records; this does not mean that no copy exists).
+                </p>
+              )}
 
               {repairPlanData.items.length === 0 ? (
                 <div
@@ -1207,13 +1218,17 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
                   style={{
                     padding: '10px 12px',
                     backgroundColor: 'var(--color-bg-subtle)',
-                    border: '1px solid var(--color-status-online)',
+                    border: `1px solid ${repairPlanMet ? 'var(--color-status-online)' : 'var(--color-status-unknown)'}`,
                     borderRadius: '6px',
-                    color: 'var(--color-status-online)',
+                    color: repairPlanMet ? 'var(--color-status-online)' : 'var(--color-status-unknown)',
                     fontSize: '0.8125rem',
                   }}
                 >
-                  복구 대상 부족 위치가 없습니다 (모든 관측 위치가 목표 복제 계수를 충족함 · repairPerformed: false).
+                  {repairPlanMet
+                    ? '기록상 모든 위치가 목표 복제 계수를 충족합니다 (All recorded locations meet the target · repairPerformed: false).'
+                    : repairPlanData.locations === 0
+                    ? '확인할 위치가 등록되지 않았습니다 (No locations registered · repairPerformed: false).'
+                    : '목표에 못 미친 위치가 있지만 목록을 받지 못했습니다 (Locations below the target were not listed · repairPerformed: false).'}
                 </div>
               ) : (
                 <div style={{ overflowX: 'auto', maxWidth: '100%' }}>
@@ -1277,7 +1292,7 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
                             <td style={{ padding: '6px 8px', fontFamily: 'monospace' }}>
                               {item.sourceNodes && item.sourceNodes.length > 0
                                 ? item.sourceNodes.map((id) => nodeHostById.get(id) ?? id).join(', ')
-                                : '생존 소스 노드 없음'}
+                                : item.classification === 'unreplicated' ? '기록 없음' : '생존 소스 노드 없음'}
                             </td>
                             <td style={{ padding: '6px 8px', fontFamily: 'monospace' }}>
                               {unusableSummary || '-'}
