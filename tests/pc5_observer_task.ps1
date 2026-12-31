@@ -43,20 +43,27 @@ def diagnostic(args):
     args = args[:args.index("--heartbeat-reader")]
     observer.dns_resolver = lambda host: {"192.0.2.15" if host == "portal.example" else host}
     observer.socket.create_connection = lambda *a, **k: (_ for _ in ()).throw(TimeoutError())
-    return original(args + ["--duration-seconds","12","--cadence-seconds","2","--connect-timeout","1"])
+    return original(args + ["--duration-seconds",("60" if (ROOT / "long").exists() else "12"),"--cadence-seconds","2","--connect-timeout","1"])
 observer.main = diagnostic
 "@
     $code.Replace('if __name__ == "__main__":', $hook + [Environment]::NewLine + 'if __name__ == "__main__":') | Set-Content $file -Encoding utf8NoBOM
     New-Item "$root\sleep" -ItemType File | Out-Null
     Check-Refusal { & $cmd Start -Candidate $sha -ApproveStart }
     Remove-Item -LiteralPath "$root\sleep"
+    New-Item "$root\long" -ItemType File | Out-Null
     & $cmd Start -Candidate $sha -ApproveStart
     $first = Get-Observation
+    $result = & powershell.exe -NoProfile -File "$PSScriptRoot\..\deploy\release\pc5-preflight.ps1" -RequiredServices SaintVisionObserver -CrlBaseUrl http://127.0.0.1:1
+    $preflightExit = $LASTEXITCODE
+    if ($preflightExit -ne 1 -or ($result | ConvertFrom-Json).services[0].status -ne 'Running') {
+        throw 'Preflight did not identify the active window'
+    }
     Check-Refusal { & $cmd Start -Candidate $sha -ApproveStart }
     Check-Refusal { & $cmd Remove }
     if (!$first.active -or $first.id -ne (Get-Observation).id) { throw 'Duplicate request' }
     & $cmd Stop
     if ((Get-Observation).window -ne 'Stopped') { throw 'Missing stop' }
+    Remove-Item -LiteralPath "$root\long"
     & $cmd Start -Candidate $sha -ApproveStart
     $second = Get-Observation
     Wait-Idle
@@ -64,14 +71,16 @@ observer.main = diagnostic
     if ($second.id -eq $first.id -or (Get-Observation).window -ne 'Incomplete' -or
         !(Test-Path "$out\$sha.diagnostic.json") -or (Test-Path "$out\$sha.summary.json")) { throw 'Unexpected short window result' }
     $ticket = Get-Content "$root\request.json" -Raw | ConvertFrom-Json
+    # Simulate a reboot during a claimed window. Keep the original samples intact.
+    $before = (Get-FileHash "$out\$sha.samples.jsonl").Hash
+    '{"state":"Running"}' | Set-Content "$out\status.json" -Encoding ascii
     $ticket.boot = [guid]::NewGuid().ToString()
-    $ticket.id = [guid]::NewGuid().ToString('N')
     $ticket | ConvertTo-Json | Set-Content "$root\request.json" -Encoding utf8NoBOM
     Start-ScheduledTask -TaskPath '\' -TaskName SaintVisionObserver
     Start-Sleep -Seconds 2
     Wait-Idle
     if ((Get-Observation).window -ne 'InterruptedByReboot' -or
-        (Test-Path "$root\windows\$($ticket.id)\progress.jsonl")) { throw 'Resumed across boot' }
+        (Get-FileHash "$out\$sha.samples.jsonl").Hash -ne $before) { throw 'Resumed across boot' }
     'Diagnostic only. Task lifecycle and simulated reboot passed.'
 } finally {
     & $cmd Stop
