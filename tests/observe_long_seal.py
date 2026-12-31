@@ -101,7 +101,7 @@ with database() as c:
             creds=make_conninfo(c.reader.info.dsn,password=c.reader.info.password)
             c.reader.close()
             expiry=datetime.now(timezone.utc)+timedelta(seconds=900)
-            a.execute(sql.SQL("ALTER ROLE {} LOGIN VALID UNTIL {}").format(sql.Identifier(c.role),sql.Literal(expiry)))
+            a.execute(sql.SQL("ALTER ROLE {} LOGIN VALID UNTIL {}").format(sql.Identifier(c.role),sql.Literal(expiry.isoformat())))
             c.reader=psycopg.connect(creds,autocommit=True)
             assert quiet(a,c)
         start=lsn()

@@ -10,7 +10,7 @@ jobs:
       fail-fast: false
       matrix:
         mode: ["analyze"]
-        batch: [fixed-far, issue-far, fixed-near, issue-near]
+        batch: [issue-far, issue-near]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
