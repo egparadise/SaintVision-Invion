@@ -154,6 +154,9 @@ def test_the_guides_can_be_followed_as_written(monkeypatch, tmp_path):
             "training:renewable:2",
             frozenset({python_image}),
             frozenset({"/usr/local/bin/python3"}),
+            # What the Node takes for one execution; an operator gives the server the same values.
+            max_cpu_millis=500,
+            max_memory_bytes=128 * 1024 ** 2,
             max_timeout_seconds=300,
             allow_terminal=True,
             renewable=True,
@@ -444,6 +447,17 @@ def test_the_guides_can_be_followed_as_written(monkeypatch, tmp_path):
 
         stop_workers = Event()
 
+        def keep_uploads_open():
+            """deploy/intranet/user-file-uploads.md runs this every minute; without it uploads close after 3 minutes."""
+            while not stop_workers.wait(60):
+                try:
+                    run_cli(["tools/maintain_user_uploads.py", "--tenant", tenant_id, "--epoch", epoch_id,
+                             "--object-store", str(store_json_path)], env_extra=op_env, allowed_codes=(0, 1))
+                except Exception as exc:
+                    report["workerErrors"].append({"worker": "uploads", "error": str(exc)[:300]})
+
+        Thread(target=keep_uploads_open, daemon=True).start()
+
         def run_workers():
             last_obs = 0.0
             while not stop_workers.is_set():
@@ -543,6 +557,9 @@ def test_the_guides_can_be_followed_as_written(monkeypatch, tmp_path):
         (OUT_DIR / "environment.json").write_text(
             json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
+        log = tmp_path / "node" / "inv-node-stderr.log"
+        if log.exists():
+            (OUT_DIR / "node-stderr.txt").write_bytes(log.read_bytes()[-200_000:])
         proc = daemon_holder["proc"]
         if proc is not None and proc.poll() is None:
             proc.terminate()

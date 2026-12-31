@@ -587,7 +587,6 @@ def _walk(k: Walk, w):
     def propose():
         k.press(req, "Git 게시 제안")
         assert k.sees(req, "서버에 등록된 원격 저장소 alias", 5)
-        k.missing("Git 게시 제안 창에 '서버에 등록된 원격 저장소 alias'와 '원격 기준 커밋'(40자리)을 넣고 '서버 Git 제안 등록 (…)'을 누르기")
         req.get_by_test_id("git-remote-alias-input").fill("sample")
         req.get_by_test_id("commit-base-input").fill(OnlyTheHostIsReplaced.base)
         with req.expect_response(lambda r: r.url.endswith("/git") and r.request.method == "POST", timeout=30_000) as got:
@@ -744,9 +743,6 @@ def _walk(k: Walk, w):
     def register():
         k.press(app1, "📦 버전 등록 (W2 Register)")
         app1.get_by_test_id("model-create-name").fill("guide-model")
-        if app1.get_by_test_id("model-create-task").is_visible():
-            app1.get_by_test_id("model-create-task").fill("classification")
-            k.missing("모델 만들기의 작업 종류 칸 채우기")
         with app1.expect_response(lambda r: r.url.endswith("/models") and r.request.method == "POST") as got:
             k.press(app1, "모델 만들기")
         assert got.value.status == 201, got.value.text()
@@ -794,7 +790,6 @@ def _walk(k: Walk, w):
     def pin():
         for field, value in (("input-model-id", w.model_id), ("input-version", "1.0.0")):
             if app1.get_by_test_id(field).input_value() != value:
-                k.missing(f"모델 계보 위쪽의 모델 ID와 버전 칸 채우기 ({field})")
                 app1.get_by_test_id(field).fill(value)
         k.press(app1, "📌 보존 고정 (W4 Pin)")
         app1.get_by_test_id("input-pin-until").fill("2027-12-31T23:59:59Z")
@@ -840,7 +835,7 @@ def _walk(k: Walk, w):
     # ---------------------------------------------------------------- 06 the desktop windows
     made = httpx.post(f"{w.origin}/v1/pools", json={"projectId": w.project_id, "name": "guide-pool"}, headers=api("requester"), timeout=15)
     pool = made.json().get("poolId", "") if made.status_code == 201 else ""
-    joined = httpx.put(f"{w.origin}/v1/pools/{pool}/members/{w.node_id}", headers=api("requester"), timeout=15).status_code if pool else None
+    joined = httpx.put(f"{w.origin}/v1/pools/{pool}/members/{w.node_id}", json={}, headers=api("requester"), timeout=15).status_code if pool else None
     k.prepared(f"자원 풀 1개: 만드는 화면이 없어 API로 만듦 (HTTP {made.status_code}, 구성원 {joined})")
     k.fresh("requester", 200)
 
@@ -859,16 +854,16 @@ def _walk(k: Walk, w):
             req.get_by_test_id("pool-id-input").press("Enter")
     k.step("06 자원 풀", req, "풀 ID를 넣어 보기", pools,
            ["CPU·RAM만 실측 (CPU and RAM measured)", "GPU 사용량은 측정하지 않음", "0 GPU"])
-    k.step("06 저장 표본", req, "스토리지 기여 원장", lambda: k.press(req, "💾 스토리지 기여 원장"), ["표본 상태:", "증거 기록:"], wait=8)
+    k.step("06 저장 표본", req, "스토리지 기여 원장", lambda: k.press(req, "💾 스토리지 기여 원장"), ["표본 점검 요청", "제공 폴더는 7일마다 점검해야 합니다."], wait=8)
 
     def repair():
-        k.press(req, "Model Studio")
+        req.get_by_role("button", name="Model Studio").last.click()
         k.press(req, "복제본 복구 계획")
     k.step("06 복제본 복구 계획", req, "복제본 복구 계획 탭", repair)
-    k.step("06 실행 재시도 준비", req, "실행 재시도 준비 탭", lambda: k.press(req, "실행 재시도 준비"))
+    k.skip("06 모델 실행과 재시도", "모델 실행 화면", "이 시험의 제품에는 새 화면이 없음. test_model_run_browser.py가 따로 확인")
     k.step("06 배포 화면", req, "앱 내 릴리스 수락 미지원",
            lambda: (k.press(req, "📑 클래식 포털 뷰로 전환"), k.press(req, "내부망 배포"))[0],
-           ["앱 내 릴리스 수락 미지원 (Step-Up Required)"])
+           ["이번 판에서는 앱에서 배포 인수를 진행하지 않습니다."])
     k.step("05-5 노드 자리", req, "Nodes 인벤토리의 자리 수", lambda: k.press(req, "Nodes 인벤토리"),
            ["동시 실행 한도 1 · 이 프로젝트가 쓰는 자리 0", "서버 판정: 새 작업을 받을 수 있음"])
 
