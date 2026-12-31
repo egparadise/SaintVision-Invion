@@ -73,7 +73,7 @@ def check_loading_placeholder(page):
     from playwright.sync_api import expect
 
     held = []
-    page.route(NODES, held.append)  # Only delayed: the real server answers once released.
+    page.route(NODES, lambda route: held.append(route))  # Only delayed: the real server answers once released.
     page.goto(page.url)  # The token lives in memory, so this starts again at the sign-in.
     with page.expect_response(lambda r: r.url.endswith('/v1/projects')):
         page.get_by_role('button', name='조직 계정으로 로그인').click()
@@ -94,9 +94,8 @@ def check_loading_placeholder(page):
     page.wait_for_function(f'{count} === 1')
     page.emulate_media(reduced_motion='reduce')
     page.wait_for_function(f'{still} && {count} === 0', timeout=1_000)
-    page.unroute(NODES)
-    for route in held:
-        route.continue_()
+    assert held
+    page.unroute(NODES)  # This also lets the held requests go on.
     expect(placeholder).to_have_count(0)
 
 
