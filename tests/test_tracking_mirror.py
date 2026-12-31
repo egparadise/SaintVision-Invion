@@ -92,6 +92,22 @@ def _mirror_events(session):
     ).all()
 
 
+def _assert_lineage_mirrors(session, *, model_versions):
+    by_kind = _intents_by_kind(session)
+    assert {kind: len(rows) for kind, rows in by_kind.items()} == {
+        "experiment": 1, "eval_run": 1, "model_version": model_versions,
+    }
+    assert by_kind["eval_run"][0].eval_run_id == session.scalars(
+        select(eval_service.EvalRun.eval_run_id)
+    ).one()
+    event_ids = {i.outbox_event_id for rows in by_kind.values() for i in rows}
+    events = _mirror_events(session)
+    assert len(events) == len(event_ids) == 2 + model_versions
+    assert {e.event_id for e in events} == event_ids
+    assert all(e.status == "pending" and e.aggregate_type == "mirror_intent" for e in events)
+    return by_kind
+
+
 def _release(session, catalogue, version):
     tenant = catalogue["tenant_a"]
     _verify(session, catalogue, model_version_id=version.model_version_id, content_sha256=WEIGHTS_SHA)
@@ -118,17 +134,13 @@ def test_register_model_version_enqueues_experiment_and_version_intents_with_eve
             with tenant_scope(session, tenant):
                 version = _register(session, catalogue)
     with app_sessionmaker() as session, session.begin(), tenant_scope(session, tenant):
-        by_kind = _intents_by_kind(session)
-        assert set(by_kind) == {"experiment", "model_version"}        # first intent brings the experiment (§1)
+        by_kind = _assert_lineage_mirrors(session, model_versions=1)
         experiment = by_kind["experiment"][0]
         assert experiment.project_id == catalogue["project_id"] and experiment.payload["tags"]["inv.project_id"] == catalogue["project_id"]
         intent = by_kind["model_version"][0]
         assert intent.model_version_id == version.model_version_id and intent.project_id == catalogue["project_id"]
         assert intent.payload["tags"]["inv.content_sha256"] == WEIGHTS_SHA
         assert intent.payload["tags"]["inv.stage"] == "draft"
-        events = {e.event_id: e for e in _mirror_events(session)}
-        assert set(events) == {experiment.outbox_event_id, intent.outbox_event_id}
-        assert all(e.status == "pending" and e.aggregate_type == "mirror_intent" for e in events.values())
 
 
 def test_release_enqueues_a_stage_transition_intent(app_sessionmaker, catalogue, configured):
@@ -139,11 +151,11 @@ def test_release_enqueues_a_stage_transition_intent(app_sessionmaker, catalogue,
                 version = _register(session, catalogue)
                 _release(session, catalogue, version)
     with app_sessionmaker() as session, session.begin(), tenant_scope(session, tenant):
-        stages = sorted(i.payload["tags"]["inv.stage"] for i in _intents_by_kind(session)["model_version"])
+        versions = _assert_lineage_mirrors(session, model_versions=2)["model_version"]
+        stages = sorted(i.payload["tags"]["inv.stage"] for i in versions)
         assert stages == ["draft", "released"]                        # two intents, one per stage
-        released = next(i for i in _intents_by_kind(session)["model_version"] if i.payload["tags"]["inv.stage"] == "released")
+        released = next(i for i in versions if i.payload["tags"]["inv.stage"] == "released")
         assert released.payload["params"]["verified_at_ms"] is not None
-        assert len(_mirror_events(session)) == 3                       # experiment + draft + released
 
 
 def test_deployment_enqueues_its_intent(app_sessionmaker, catalogue, configured):
@@ -173,18 +185,25 @@ def test_finished_eval_run_enqueues_suite_identity_and_category_scores(app_sessi
     with app_sessionmaker() as session:
         with session.begin():
             with tenant_scope(session, tenant):
-                built = _full_lineage(session, catalogue)
-                eval_run = session.get(eval_service.EvalRun, built["eval_run_id"])
-                suite = session.get(eval_service.EvalSuite, eval_run.suite_id)
-                case = session.scalars(select(eval_service.EvalCase)).first()
+                suite = eval_service.create_suite(
+                    session, tenant_id=tenant, name="model-golden", version="1.0.0", now=NOW,
+                    cases=[eval_service.CaseDefinition("acc-01", "coding_task", {})],
+                )
+                run = eval_service.start_eval_run(
+                    session, tenant_id=tenant, suite_id=suite.suite_id, now=NOW,
+                )
+                run_id = run.eval_run_id
+                case = session.scalars(
+                    select(eval_service.EvalCase).where(eval_service.EvalCase.suite_id == suite.suite_id)
+                ).one()
                 eval_service.record_result(
-                    session, tenant_id=tenant, eval_run_id=built["eval_run_id"], case_id=case.case_id,
+                    session, tenant_id=tenant, eval_run_id=run_id, case_id=case.case_id,
                     outcome="passed", now=NOW, score=0.9,
                 )
-                eval_service.finish_eval_run(session, tenant_id=tenant, eval_run_id=built["eval_run_id"], now=NOW)
+                eval_service.finish_eval_run(session, tenant_id=tenant, eval_run_id=run_id, now=NOW)
     with app_sessionmaker() as session, session.begin(), tenant_scope(session, tenant):
-        intent = _intents_by_kind(session)["eval_run"][0]
-        assert intent.eval_run_id == built["eval_run_id"] and intent.project_id is None   # an eval run has no project
+        (intent,) = _intents_by_kind(session)["eval_run"]
+        assert intent.eval_run_id == run_id and intent.project_id is None   # an eval run has no project
         params = intent.payload["params"]
         assert (params["suite_name"], params["suite_version"], params["suite_definition_sha256"]) == (
             suite.name, suite.version, suite.definition_sha256
@@ -309,15 +328,20 @@ def test_canonicalization_failure_commits_the_change_with_a_defect_and_no_intent
     with app_sessionmaker() as session:
         with session.begin():
             with tenant_scope(session, tenant):
-                version = _register(session, catalogue)
+                built = _full_lineage(session, catalogue)
+                version = built["version"]
     with app_sessionmaker() as session, session.begin(), tenant_scope(session, tenant):
         assert session.get(ModelVersion, version.model_version_id) is not None
         assert _rows(session, MlflowMirrorIntent) == []
+        assert _mirror_events(session) == []
         defects = _rows(session, MlflowMirrorDefect)
-        assert len(defects) == 1
-        assert (defects[0].error_code, defects[0].reason_class) == ("TRACK-0005", "nan-or-infinity")
-        assert defects[0].model_version_id == version.model_version_id
-        assert not hasattr(defects[0], "payload")                  # the payload itself is never stored
+        assert len(defects) == 2
+        by_kind = {d.subject_kind: d for d in defects}
+        assert by_kind["model_version"].model_version_id == version.model_version_id
+        assert by_kind["eval_run"].eval_run_id == built["eval_run_id"]
+        for defect in defects:
+            assert (defect.error_code, defect.reason_class) == ("TRACK-0005", "nan-or-infinity")
+            assert not hasattr(defect, "payload")
 
 
 def test_a_blocked_defect_insert_fails_the_whole_canonical_transaction(
@@ -325,7 +349,14 @@ def test_a_blocked_defect_insert_fails_the_whole_canonical_transaction(
 ):
     """Only a database failure rolls the change back -- and then it rolls all of it back."""
 
+    canonical = tracking_service.canonical_payload
+    rejected_versions = []
+
     def refuse(payload):
+        version_id = payload.get("tags", {}).get("inv.model_version_id")
+        if version_id is None:
+            return canonical(payload)
+        rejected_versions.append(version_id)
         raise CanonicalizationError("key-collision", "injected")
 
     real_new_id = tracking_service.new_id
@@ -344,7 +375,11 @@ def test_a_blocked_defect_insert_fails_the_whole_canonical_transaction(
                 with tenant_scope(session, tenant):
                     _register(session, catalogue)
     with app_sessionmaker() as session, session.begin(), tenant_scope(session, tenant):
+        assert len(rejected_versions) == 1
         assert _rows(session, ModelVersion) == []
+        assert _rows(session, eval_service.EvalRun) == []
+        assert _rows(session, MlflowMirrorIntent) == []
+        assert _mirror_events(session) == []
         assert _rows(session, MlflowMirrorDefect) == []
 
 
@@ -369,8 +404,7 @@ def test_enqueue_is_idempotent_for_the_same_subject_and_payload(app_sessionmaker
     assert first.kind == "intent" and first.experiment_intent_id is None      # the experiment already existed
     assert again.kind == "existing" and again.intent_id == first.intent_id
     with app_sessionmaker() as session, session.begin(), tenant_scope(session, tenant):
-        # experiment + register's draft + the explicit one; the duplicate made none.
-        assert len(_rows(session, MlflowMirrorIntent)) == 3
+        _assert_lineage_mirrors(session, model_versions=2)
 
 
 # --------------------------------------------------------------------------
@@ -559,7 +593,7 @@ def test_intents_are_invisible_without_a_tenant_scope_and_to_another_tenant(app_
     with app_sessionmaker() as session, session.begin(), tenant_scope(session, tenant_b):
         assert _rows(session, MlflowMirrorIntent) == []
     with app_sessionmaker() as session, session.begin(), tenant_scope(session, tenant_a):
-        assert len(_rows(session, MlflowMirrorIntent)) == 2            # experiment + model version
+        _assert_lineage_mirrors(session, model_versions=1)
 
 
 # --------------------------------------------------------------------------

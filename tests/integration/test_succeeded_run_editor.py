@@ -231,6 +231,18 @@ def test_editing_and_publishing_leave_the_succeeded_result_untouched(succeeded):
 
     remote_git = git_people(a)
     url, applied = publish(a, checkout_id, changed.json())
+    collection = f"/v1/projects/{a.e.project}/git"
+    page = a.http.get(collection, params={"limit": 1}, headers=a.headers())
+    assert page.status_code == 200, page.text
+    item, = page.json()["items"]
+    assert item == {"projectId": a.e.project, "runId": a.run["runId"],
+                    "operationId": applied["operationId"], "branch": "review",
+                    "repository": "owner/repo", "commit": "c" * 40,
+                    "completedAt": item["completedAt"]}
+    assert datetime.fromisoformat(item["completedAt"]).tzinfo
+    assert a.http.get(collection, params={"after": item["operationId"]}, headers=a.headers()).json() == {
+        "items": [], "nextCursor": None}
+    assert a.http.get(collection, params={"after": "bad"}, headers=a.headers()).status_code == 422
     sent, = remote_git.published
     assert base64.b64decode(next(f["contents"] for f in sent["additions"] if f["path"] == "src/app.py")
                             ) == b"print('edited after success')\n"
@@ -308,6 +320,14 @@ def test_a_model_release_keeps_its_rows_and_commit_when_its_run_is_edited_again(
     assert (release_state(a), result_state(a)) == before
     _, later = publish(a, checkout_id, changed.json())
     assert later["result"]["commit"] == "d" * 40 and later["operationId"] != a.operation
+    path = f"/v1/projects/{a.e.project}/git"
+    page = a.http.get(path, params={"limit": 1}, headers=a.headers()).json()
+    low, high = sorted([later["operationId"], a.operation])
+    assert page["nextCursor"] == page["items"][0]["operationId"] == low
+    last = a.http.get(path, params={"limit": 1, "after": low}, headers=a.headers()).json()
+    assert last["nextCursor"] is None and [i["operationId"] for i in last["items"]] == [high]
+    assert a.http.get(path, params={"after": high}, headers=a.headers()).json() == {
+        "items": [], "nextCursor": None}
     assert (release_state(a), result_state(a)) == before
 
 

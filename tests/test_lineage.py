@@ -139,13 +139,17 @@ def _full_lineage(session, catalogue, *, now=NOW, with_approval=True):
         digest=IMAGE_DIGEST, now=now, tag="v1",
     )
     suite = eval_service.create_suite(
-        session, tenant_id=tenant, name="model-golden", version="1.0.0", now=now,
+        session, tenant_id=tenant, project_id=catalogue["project_id"], name="model-golden", version="1.0.0", now=now,
         cases=[eval_service.CaseDefinition("acc-01", "coding_task", {})],
     )
     eval_run = eval_service.start_eval_run(
         session, tenant_id=tenant, suite_id=suite.suite_id, now=now
     )
 
+    case_id = session.scalar(text("SELECT case_id FROM eval_cases WHERE suite_id=:s"), {"s": suite.suite_id})
+    eval_service.record_result(session, tenant_id=tenant, eval_run_id=eval_run.eval_run_id,
+                               case_id=case_id, outcome="passed", now=now)
+    eval_service.finish_eval_run(session, tenant_id=tenant, eval_run_id=eval_run.eval_run_id, now=now)
     edges = [
         lineage_service.LineageEdge("dataset_version", dsv.dataset_version_id, "trained_on"),
         lineage_service.LineageEdge("code_commit", commit.commit_id, "built_with"),
