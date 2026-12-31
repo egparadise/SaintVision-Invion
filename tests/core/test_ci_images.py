@@ -112,3 +112,10 @@ def test_digest_failure_does_not_retry(fake):
     with pytest.raises(ValueError, match="digest mismatch"):
         ci.fetch("postgres:16")
     assert len(calls) == 1
+
+
+def test_backend_helpers_use_the_same_image_as_the_service():
+    workflow = Path(__file__).resolve().parents[2] / ".github/workflows/backend.yml"
+    lines = {line.strip() for line in workflow.read_text(encoding="utf-8").splitlines()}
+    for key in ("image", "INV_TEST_ROLE_GUARD_IMAGE", "INV_TEST_ARCHIVER_IMAGE"):
+        assert f"{key}: postgres:16@sha256:" + ci.PINS["postgres:16"] in lines

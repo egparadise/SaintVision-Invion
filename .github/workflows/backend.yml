@@ -73,10 +73,10 @@ jobs:
       INV_TEST_ADMIN_DSN: postgresql://invowner:ci_local_only@localhost:5432/invdev
       # Role-shape rejection tests mutate cluster-wide role flags. They own a
       # separate disposable cluster instead of altering the shared service.
-      INV_TEST_ROLE_GUARD_IMAGE: postgres:16
+      INV_TEST_ROLE_GUARD_IMAGE: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
       # G-02: the owned archiver for the live RPO cases runs the same image as
       # this job's PostgreSQL service; the test refuses to guess one.
-      INV_TEST_ARCHIVER_IMAGE: postgres:16
+      INV_TEST_ARCHIVER_IMAGE: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
 
     steps:
       # Full history: tools/check_vf_cl_registry.py re-derives two rules from it -- whether
