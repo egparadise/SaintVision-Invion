@@ -667,7 +667,10 @@ def test_concurrent_model_preparation(model_node, monkeypatch, scenario):
             finally:
                 release.set()
         results = [future.result() for future in futures]
-        classes = [(r.status_code, r.json().get("code")) for r in results]
+        from collections import Counter
+        classes = dict(Counter((r.status_code, r.json().get("code"), r.json().get("detail"))
+                               for r in results))
+        print("Observation calls", len(calls), "HTTP classes", classes)
         if scenario == "kill":
             assert all(r.status_code == 409 for r in results), classes
             assert count(a, "model_run_inputs") == 0
@@ -676,7 +679,7 @@ def test_concurrent_model_preparation(model_node, monkeypatch, scenario):
         if scenario == "capacity":
             assert len(accepted) == 1 and any(r.status_code == 409 for r in results), classes
         else:
-            assert len({row["runId"] for row in accepted}) == size, classes
+            assert (len({row["runId"] for row in accepted}), classes) == (size, {(201, None, None): size})
         assert count(a, "approval_requests") == len(accepted)
         for row in accepted:
             cancelled = http.post(base + "/runs/" + row["runId"] + "/cancel",
