@@ -666,9 +666,10 @@ def test_concurrent_model_preparation(model_node, monkeypatch, scenario):
                 if scenario == "kill":
                     change(a, "kill")
                 else:
-                    from inv.node_channels import revoke_channel
+                    from inv.node_channels import NodeChannels, revoke_channel
+                    current = NodeChannels(a.e.db).snapshot(a.node)
                     with psycopg.connect(a.e.owner) as conn:
-                        revoke_channel(conn, a.node, expected_version=1)
+                        revoke_channel(conn, a.node, expected_version=current.version)
             finally:
                 release.set()
         results = [future.result() for future in futures]
