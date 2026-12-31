@@ -1321,3 +1321,34 @@ def test_status_rows_keep_partial_nodes_visible(monkeypatch):
     assert not {"tenantId", "recoveryEpoch", "nonce"} & set(rows[0]["snapshot"])
     assert rows[1]["node"] is None
     assert rows[1]["observed"] is False
+
+
+def test_observe_logs_only_counts_and_retries_failures(monkeypatch, capsys):
+    results = iter([RuntimeError("private-node"), {"observed": 0, "unavailable": 1, "overdueOnline": 1},
+                    {"observed": 1, "unavailable": 0, "overdueOnline": 0}])
+    waits = []
+
+    def once(_):
+        result = next(results)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def wait(seconds):
+        waits.append(seconds)
+        if len(waits) == 3:
+            raise StopIteration
+
+    monkeypatch.setattr(lan_pilot, "load", lambda _: {"tenantId": "private-tenant"})
+    monkeypatch.setattr(lan_pilot, "runtime", lambda _: None)
+    monkeypatch.setattr(lan_pilot, "NodeTLSClient", lambda **kwargs: None)
+    monkeypatch.setattr(lan_pilot, "ObservationWorker", lambda *args: Namespace(once=once))
+    monkeypatch.setattr(lan_pilot, "time", Namespace(sleep=wait))
+    with pytest.raises(StopIteration):
+        lan_pilot.observe(Namespace(state=Path("."), once=False))
+    assert waits == [1, 1, 5]
+    output = capsys.readouterr().out
+    assert "private" not in output
+    rows = [json.loads(line) for line in output.splitlines()]
+    assert [row["overdueOnline"] for row in rows] == [None, 1, 0]
+    assert all(set(row) <= {"time", "status", "observed", "unavailable", "overdueOnline"} for row in rows)

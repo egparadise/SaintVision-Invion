@@ -37,7 +37,7 @@ class ObservationWorker:
         with ThreadPoolExecutor(max_workers=5) as executor:
             results = list(executor.map(poll, rows))
         self.observer.mark_offline(tenant)
-        return {"observed": sum(results), "unavailable": len(results) - sum(results)}
+        return dict(observed=sum(results), unavailable=results.count(False), overdueOnline=self.observer.overdue_online(tenant))
 
 
 def main():
@@ -71,11 +71,16 @@ def main():
         signal.signal(sig, lambda *_: stop.set())
     while not stop.is_set():
         try:
-            worker.once(tenant)
+            result = worker.once(tenant)
         except Exception:
-            stop.wait(1)
-            continue
-        stop.wait(5)
+            result = {"status": "observation-unavailable", "overdueOnline": None}
+        print(result, flush=True)
+        stop.wait(observation_delay(result))
+
+
+def observation_delay(result):
+    """A failed sweep or missing probe is retried sooner than a healthy round."""
+    return 1 if result.get("unavailable", 1) or result.get("overdueOnline") else 5
 
 
 if __name__ == "__main__":
