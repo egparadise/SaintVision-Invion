@@ -35,9 +35,13 @@ MARGIN = 512 * 1024**2
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class Refused(ValueError):
+    pass
+
+
 def require(ok, reason):
     if not ok:
-        raise ValueError(reason)
+        raise Refused(reason)
 
 
 def digest(stream):
@@ -154,6 +158,78 @@ def add_db_operator(roles, operator, acl):
             roles[operator] = False
 
 
+def database_properties(conn):
+    row = conn.execute("""
+        SELECT pg_encoding_to_char(encoding), datcollate, datctype, datlocprovider,
+               daticulocale, daticurules, datcollversion, pg_get_userbyid(datdba)
+          FROM pg_database WHERE datname=current_database()
+    """).fetchone()
+    require(row[0] == "UTF8" and row[3] in ("c", "i") and row[5] is None
+            and row[7] == "postgres", "unsupported database settings")
+    return dict(zip(("encoding", "collate", "ctype", "provider", "icu", "rules",
+                     "collationVersion", "owner"), row))
+
+
+def create_database(conn, props):
+    query = sql.SQL("CREATE DATABASE pc3_verify WITH TEMPLATE template0 CONNECTION LIMIT 0 "
+                    "ENCODING {} LC_COLLATE {} LC_CTYPE {} ").format(
+                        *(sql.Literal(props[k]) for k in ("encoding", "collate", "ctype")))
+    if props["provider"] == "i":
+        query += sql.SQL("LOCALE_PROVIDER icu ICU_LOCALE {}").format(sql.Literal(props["icu"]))
+    else:
+        require(props["provider"] == "c", "locale provider")
+        query += sql.SQL("LOCALE_PROVIDER libc")
+    conn.execute(query)
+
+
+def operational_settings(conn):
+    limit, system = conn.execute("""
+        SELECT datconnlimit, system_identifier::text FROM pg_database, pg_control_system()
+         WHERE datname=current_database()""").fetchone()
+    settings = []
+    for role, values in conn.execute("""
+        SELECT CASE WHEN setrole=0 THEN NULL ELSE pg_get_userbyid(setrole) END, setconfig
+        FROM pg_db_role_setting WHERE setdatabase=(SELECT oid FROM pg_database
+          WHERE datname=current_database()) ORDER BY 1"""):
+        for value in values:
+            key, sep, setting = value.partition("=")
+            require(sep and key.lower() in {"search_path", "timezone", "statement_timeout",
+                    "lock_timeout", "idle_in_transaction_session_timeout", "work_mem",
+                    "default_transaction_read_only", "datestyle", "client_encoding"},
+                    "unsupported database setting")
+            settings.append([role, key, setting])
+    require(limit >= -1, "database connection limit")
+    return dict(connectionLimit=limit, settings=settings, systemIdentifier=system)
+
+
+def approval_binding(args, conn):
+    if not args.approval and not args.signature:
+        return None
+    from node_transition_approval import read_approval
+    require(args.approval and args.signature, "approval pair")
+    with opened(args.approval) as approval, opened(args.signature) as signature:
+        raw = approval.read(65537)
+        grant = read_approval(raw, signature.read(65))
+    require(conn.execute("SELECT epoch::text FROM inv.control_epoch WHERE singleton").fetchall()
+            == [(grant["epoch"],)] and conn.execute("SELECT 1 FROM inv.tenants WHERE tenant_id=%s",
+                                                  (grant["tenant"],)).fetchone(), "approval scope")
+    return dict(operation=grant["operation"], approvalSHA256=hashlib.sha256(raw).hexdigest())
+
+
+def write_report(path, manifest):
+    binding = manifest["approval"]
+    require(binding and manifest["transition"], "first record scope")
+    result = dict(purpose="pc3-independent-restore/v1", operation=binding["operation"],
+                  approvalSHA256=binding["approvalSHA256"], backupSHA256=manifest["archiveSha256"],
+                  restoreResult="verified", databaseOid=manifest["sourceOid"],
+                  systemIdentifier=manifest["operational"]["systemIdentifier"])
+    private(path.parent)
+    with path.open("xb") as stream:
+        stream.write(json.dumps(result, sort_keys=True).encode())
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
 def backup(args):
     parent = private(args.directory.parent)
     target = parent / args.directory.name
@@ -175,6 +251,10 @@ def backup(args):
         if transition:
             require(conn.execute("SELECT ledger_operator FROM sv_transition.installation_authority WHERE singleton")
                     .fetchall() == [(args.ledger_owner,)], "operator")
+        props = database_properties(conn)
+        operational = operational_settings(conn)
+        binding = approval_binding(args, conn)
+        require(not binding or transition, "first record scope")
         check_space(parent, size * 2)
         snapshot = conn.execute("SELECT pg_export_snapshot()").fetchone()[0]
         source_roles = sorted(row[0] for row in conn.execute("""
@@ -192,7 +272,8 @@ def backup(args):
             names, fingerprint = security(archive)
             require(names == source_roles, "archive roles")
             require(inventory(conn)["sequences"] == data["sequences"], "sequence moved")
-            manifest = dict(format="pc3-pg16-v1", revision=args.revision, sourceOid=oid,
+            manifest = dict(properties=props, operational=operational, approval=binding,
+                            format="pc3-pg16-v1", revision=args.revision, sourceOid=oid,
                             transition=transition, ledgerOwner=args.ledger_owner, databaseBytes=size, databaseACL=acl,
                             owner=owner, roles=names, security=fingerprint, inventory=data,
                             archiveSha256=digest(archive), archiveBytes=os.fstat(archive.fileno()).st_size)
@@ -217,6 +298,7 @@ def isolated(image, size):
         socket.chmod(0o777)  # parent 0700; container postgres owns a different uid
         args = ["docker", "run", "--pull=never", "--network=none", "--name", name,
                 "--mount", f"type=bind,src={socket},dst=/socket", "-d",
+                "--mount", f"type=volume,src={name},dst=/var/lib/postgresql/data",
                 "-e", "POSTGRES_HOST_AUTH_METHOD=trust", image,
                 "-c", "listen_addresses=", "-c", "unix_socket_directories=/var/run/postgresql,/socket"]
         try:
@@ -246,7 +328,11 @@ def isolated(image, size):
             yield env
         finally:
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
-            run("docker", "rm", "-fv", name)
+            try:
+                run("docker", "rm", "-fv", name)
+            finally:
+                run("docker", "volume", "rm", "-f", name)
+            require(not run("docker", "volume", "ls", "-q", "--filter", "name=" + name).stdout.strip(), "volume cleanup")
             require(not run("docker", "ps", "-aq", "--filter", "name=^/" + name + "$").stdout.strip(), "cleanup")
 
 
@@ -292,7 +378,7 @@ def restore(args):
             with connect(env) as c:
                 with c.transaction():
                     prepare(c, roles)
-                c.execute("CREATE DATABASE pc3_verify TEMPLATE template0 CONNECTION LIMIT 0")
+                create_database(c, m["properties"])
             env["PGDATABASE"] = "pc3_verify"
             if operator:
                 with connect(env) as c:
@@ -301,6 +387,7 @@ def restore(args):
             run("pg_restore", "-w", "--single-transaction", "--exit-on-error", "-d", "pc3_verify",
                 env=env, stdin=archive)
             with connect(env) as c:
+                require(database_properties(c) == m["properties"], "database properties mismatch")
                 require(c.execute("SELECT version_num FROM public.alembic_version").fetchall()
                         == [(m["revision"],)], "revision mismatch")
                 with c.transaction():
@@ -317,7 +404,10 @@ def restore(args):
                     "--expect", "transition", "--operator-role", operator,
                     env=dict(env, INV_AUDIT_DSN=psycopg.conninfo.make_conninfo(
                         host=env["PGHOST"], dbname="pc3_verify", user="postgres", port=5432)))
-    return dict(revision=m["revision"], roles=len(m["roles"]), rebind=bool(operator),
+    if args.restore_report:
+        write_report(args.restore_report, m)
+    return dict(databasePropertiesMatched=True, settingsAndLimitRecordedOnly=True,
+                revision=m["revision"], roles=len(m["roles"]), rebind=bool(operator),
                 tables=len(m["inventory"]["tables"]), sequences=len(m["inventory"]["sequences"]),
                 manifestSha256=args.manifest_sha256, archiveSha256=m["archiveSha256"],
                 ownerAclMatched=True, rowCountsMatched=True, writeFreezeVerified=False, sequencesMatched=True,
@@ -337,8 +427,11 @@ def main():
         p.add_argument("--ledger-owner")
         p.set_defaults(fn=fn)
         if name == "backup":
+            p.add_argument("--approval", type=Path)
+            p.add_argument("--signature", type=Path)
             p.add_argument("--revision", choices=REVISIONS, required=True)
         else:
+            p.add_argument("--restore-report", type=Path)
             p.add_argument("--image", required=True)
             p.add_argument("--manifest-sha256", required=True)
     args = parser.parse_args()
@@ -349,6 +442,8 @@ def main():
             require(b" 16." in run(cmd, "--version").stdout, "PG16 tools")
         print(json.dumps(args.fn(args)))
         return 0
+    except Refused as error:
+        print(f"Stopped: {error}", file=sys.stderr)
     except UnknownRoles as error:
         print("Unlisted roles: " + json.dumps(error.names), file=sys.stderr)
     except Exception as error:
