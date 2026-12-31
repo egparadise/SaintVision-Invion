@@ -65,6 +65,8 @@ export interface DeveloperStudioProps {
   initialRunId?: string | null;
   onNavigateTab?: (tab: string, entityId?: string) => void;
   onRefreshRuns?: () => void;
+  /** The Run prepared here is the one to show when the person comes back to this screen. */
+  onRunPrepared?: (runId: string) => void;
   onApprove?: (approvalId: string, nonce: string, shown?: ReviewedAction) => Promise<void>;
   onReject?: (approvalId: string, reason: string) => Promise<void>;
 }
@@ -83,6 +85,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   initialRunId = null,
   onNavigateTab,
   onRefreshRuns,
+  onRunPrepared,
   onReject,
 }) => {
   // Stepper state (1: Project & Workspace -> 2: Resources & Placement -> 3: Code & Execution -> 4: Results & Receipts)
@@ -230,12 +233,17 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     };
   }, [selectedWorkspaceId, selectedProjectId, projects]);
 
-  // Update selected run if initialRunId changes or runs arrive asynchronously
+  // Follow a Run opened from elsewhere once. The list is read again every few seconds,
+  // and by then the person may be at another step or on a Run prepared here.
   useEffect(() => {
-    if (initialRunId) {
-      setActiveRunId(initialRunId);
-      setCurrentStep(4);
-    } else if (!activeRunId && runs.length > 0 && runs[0].id) {
+    if (!initialRunId) return;
+    setActiveRunId(initialRunId);
+    setCurrentStep(4);
+  }, [initialRunId]);
+
+  // Runs may arrive after the screen opened
+  useEffect(() => {
+    if (!initialRunId && !activeRunId && runs.length > 0 && runs[0].id) {
       setActiveRunId(runs[0].id);
     }
   }, [initialRunId, runs, activeRunId]);
@@ -563,6 +571,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       const prepared = await submitWorkspaceStart(operation);
       forgetStartIds(owner);
       setActiveRunId(prepared.run.runId);
+      onRunPrepared?.(prepared.run.runId);
       setLiveRun(observedRun(prepared.run));
       setPreparedStart({
         startId: prepared.startId, workload: prepared.workload, run: prepared.run,

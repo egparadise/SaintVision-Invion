@@ -407,3 +407,24 @@ describe('the start of an approved Run is not accepted', () => {
     expect(error()!.textContent).toContain('실행이 하나 더 만들어지지 않습니다');
   });
 });
+
+describe('Studio opened on one Run', () => {
+  const PROJECT = 'prj_0123456789ABCDEFGHJKMNPQRS';
+  const row = (id: string, version = 1) => ({ id, projectId: PROJECT, state: 'failed', version, attempt: 1 }) as any;
+  const studio = (runs: any[], initialRunId: string) => show(<DeveloperStudio project={{ id: PROJECT, name: 'P', createdAt: '2026-12-31T00:00:00Z' }}
+    nodes={[]} runs={runs} currentUser={{ id: 'u', name: 'U', role: 'requester', tenantId: 't' }} initialStep={4} initialRunId={initialRunId} />);
+  const step = () => host.querySelector('[role="tab"][aria-selected="true"]')!.getAttribute('data-testid');
+
+  it('leaves the person at the step they chose when the Run list is read again', async () => {
+    vi.spyOn(client, 'apiClient').mockResolvedValue({ shards: [], items: [], artifacts: [] } as never);
+    await studio([row('run_old')], 'run_old');
+    expect(step()).toBe('studio-stepper-step-4');
+    await click('studio-stepper-step-1');
+    await studio([row('run_old', 2)], 'run_old');
+    expect(step()).toBe('studio-stepper-step-1');
+    // Another Run opened from its page is still followed.
+    await studio([row('run_old', 2), row('run_other')], 'run_other');
+    expect(step()).toBe('studio-stepper-step-4');
+    expect(host.textContent).toContain('run_other');
+  });
+});

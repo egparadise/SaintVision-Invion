@@ -50,7 +50,10 @@ describe('DeveloperStudio actual start API sequence', () => {
     vi.restoreAllMocks();
   });
 
-  it('prepares without executing, resumes approval, and enqueues only after approval', async () => {
+  it.each([
+    ['', null], [' after an earlier Run was opened in Studio', 'run_OLD'],
+  ])('prepares without executing, resumes approval, and enqueues only after approval%s', async (_name, opened) => {
+    const earlier = { id: 'run_OLD', projectId, state: 'failed', version: 7, attempt: 1 } as any;
     const run = { runId, tenantId, projectId, state: 'draft', version: 1, attempt: 0 };
     const approval = {
       approvalId: 'apr_0123456789ABCDEFGHJKMNPQRS', status: 'pending', actionDigest: 'a'.repeat(64),
@@ -95,14 +98,16 @@ describe('DeveloperStudio actual start API sequence', () => {
       root.render(<DeveloperStudio
         project={{ id: projectId, name: 'Start', createdAt: '2026-12-30T00:00:00Z' }}
         nodes={[{ id: nodeId, hostname: 'node', status: 'online', observationOnly: false } as any]}
-        runs={[]}
+        runs={opened ? [earlier] : []}
         currentUser={{ id: 'user', name: 'Requester', role: 'requester', tenantId }}
         initialStep={3}
         initialWorkspaceId={workspaceId}
+        initialRunId={opened}
       />);
       await Promise.resolve();
       await Promise.resolve();
     });
+    if (opened) await act(async () => { button('studio-stepper-step-3').click(); });
     expect(button('studio-run-prepare-button').disabled).toBe(true);
     await provideWork();
     expect(button('studio-run-prepare-button').disabled).toBe(false);
@@ -130,6 +135,7 @@ describe('DeveloperStudio actual start API sequence', () => {
       workload: { timeoutSeconds: 60, imageDigest: profile.imageDigests[0] },
     });
     expect(prepareBody.workload).not.toHaveProperty('objective');
+    expect(container.textContent).toContain(`실행 세션: ${runId}`);
     expect(button('studio-start-approval-status').textContent).toContain('pending');
     expect(document.querySelector('[data-testid="studio-start-enqueue-button"]')).toBeNull();
     expect(calls.some((call) => call.url.endsWith('/start/enqueue'))).toBe(false);
