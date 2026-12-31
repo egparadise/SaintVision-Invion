@@ -16,7 +16,7 @@ ABORT_SUFFIX="${ABORT_SUFFIX:-$(date -u +%Y%m%d_%H%M%S)}"
 ABORT_DB="${TARGET_DB}_aborted_restore_${ABORT_SUFFIX}"
 
 [[ "$TARGET_DB" =~ ^[a-z0-9_]+$ && "$PRESERVE_DB" =~ ^[a-z0-9_]+$ && "$ABORT_DB" =~ ^[a-z0-9_]+$ ]] || { echo "invalid db identifier" >&2; exit 2; }
-[[ "$ORIG_CONNLIMIT" =~ ^-?[0-9]+$ ]] || { echo "invalid ORIG_CONNLIMIT: $ORIG_CONNLIMIT" >&2; exit 2; }
+[[ "$ORIG_CONNLIMIT" == "-1" || "$ORIG_CONNLIMIT" =~ ^[0-9]+$ ]] || { echo "invalid ORIG_CONNLIMIT: $ORIG_CONNLIMIT" >&2; exit 2; }
 test "$PRESERVE_DB" != "$TARGET_DB"
 
 printf '%s\n' "SELECT count(*) FROM pg_database WHERE datname IN (:'target_db', :'preserve_db');" \
@@ -30,8 +30,8 @@ printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
   'ALTER DATABASE :"target_db" RENAME TO :"abort_db";' \
   'ALTER DATABASE :"abort_db" CONNECTION LIMIT 0;' \
   'ALTER DATABASE :"preserve_db" RENAME TO :"target_db";' \
-  "ALTER DATABASE :"target_db" CONNECTION LIMIT ${ORIG_CONNLIMIT};" \
+  'ALTER DATABASE :"target_db" CONNECTION LIMIT :orig_limit;' \
   'COMMIT;' \
   | docker exec -i "$PG_CONTAINER" psql -U postgres -d postgres -X -v ON_ERROR_STOP=1 \
-    -v target_db="$TARGET_DB" -v preserve_db="$PRESERVE_DB" -v abort_db="$ABORT_DB"
+    -v target_db="$TARGET_DB" -v preserve_db="$PRESERVE_DB" -v abort_db="$ABORT_DB" -v orig_limit="$ORIG_CONNLIMIT"
 echo "ROLLBACK_SWAPBACK_OK target=${TARGET_DB} aborted=${ABORT_DB} connectionLimit=${ORIG_CONNLIMIT}"

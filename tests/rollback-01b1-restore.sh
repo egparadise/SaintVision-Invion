@@ -21,8 +21,10 @@ STAGE_CREATED=0
 
 [[ "$EXPECTED_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid EXPECTED_MANIFEST_SHA256" >&2; exit 2; }
 [[ "$TARGET_DB" =~ ^[a-z0-9_]+$ && "$PRESERVE_DB" =~ ^[a-z0-9_]+$ && "$STAGE_DB" =~ ^[a-z0-9_]+$ ]] || { echo "invalid db identifier" >&2; exit 2; }
-test -f "$BACKUP_DIR/manifest.json" && test ! -L "$BACKUP_DIR/manifest.json"
-test -f "$BACKUP_DIR/snapshot.dump" && test ! -L "$BACKUP_DIR/snapshot.dump"
+test -f "$BACKUP_DIR/manifest.json"
+test ! -L "$BACKUP_DIR/manifest.json"
+test -f "$BACKUP_DIR/snapshot.dump"
+test ! -L "$BACKUP_DIR/snapshot.dump"
 
 # (1) 세 가지 백업 무결성·가독성 확인 (하나라도 실패하면 운영 DB 무변경 즉시 중단)
 printf '%s  %s\n' "$EXPECTED_MANIFEST_SHA256" "$BACKUP_DIR/manifest.json" | sha256sum -c -
@@ -70,7 +72,9 @@ cleanup_stage() {
       | docker exec -i "$PG_CONTAINER" psql -U postgres -d postgres -X -v stage_db="$STAGE_DB" >/dev/null 2>&1 || true
   fi
 }
-trap cleanup_stage EXIT INT TERM
+trap cleanup_stage EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # (5) manifest.json properties로 임시 DB 생성 후 pg_restore 전 properties 8개 필드 완전 일치 확인
 ENC="$(jq -er '.properties.encoding' "$BACKUP_DIR/manifest.json")"
@@ -80,7 +84,9 @@ PROV="$(jq -er '.properties.provider' "$BACKUP_DIR/manifest.json")"
 ICU="$(jq -r '.properties.icu // ""' "$BACKUP_DIR/manifest.json")"
 RULES="$(jq -r '.properties.rules // ""' "$BACKUP_DIR/manifest.json")"
 COLLVER="$(jq -r '.properties.collationVersion // ""' "$BACKUP_DIR/manifest.json")"
-test "$ENC" = "UTF8" && test -z "$RULES"
+test "$ENC" = "UTF8"
+test -z "$RULES"
+STAGE_CREATED=1
 case "$PROV" in
   i)
     test -n "$ICU"
@@ -97,7 +103,6 @@ case "$PROV" in
     echo "unsupported locale provider: $PROV" >&2; exit 2
     ;;
 esac
-STAGE_CREATED=1
 
 EXPECTED_PROPS="${ENC}|${COL}|${CTY}|${PROV}|${ICU}|${RULES}|${COLLVER}|postgres"
 ACTUAL_PROPS="$(printf '%s\n' "SELECT pg_encoding_to_char(encoding) || '|' || datcollate || '|' || datctype || '|' || datlocprovider::text || '|' || coalesce(daticulocale, '') || '|' || coalesce(daticurules, '') || '|' || coalesce(datcollversion, '') || '|' || pg_get_userbyid(datdba) FROM pg_database WHERE datname = :'stage_db';" \

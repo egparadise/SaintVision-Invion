@@ -1,3 +1,2 @@
-printf '%s  %s\n' 'b11b88733ff62657647e0d885f1d5f299e6458eb7e5eae7cb77dd1e039177e24' 'tests/rollback-01b1-swapback.sh' | sha256sum -c -
-# 위 출력이 OK일 때만 실행한다. (export PRESERVE_DB=<2번출력값> ORIG_CONNLIMIT=<2번출력값>)
-bash 'tests/rollback-01b1-swapback.sh'
+printf '%s  %s\n' '8fc0fab42b9b483d600aff8265b4a3a4e8f3f517bf1d6e2c7e57f92098862c65' 'tests/rollback-01b1-swapback.sh' | sha256sum -c - \
+  && bash 'tests/rollback-01b1-swapback.sh'
