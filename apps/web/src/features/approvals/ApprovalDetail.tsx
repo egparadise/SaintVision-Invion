@@ -178,7 +178,7 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
       </div>
 
       <div style={{ padding: '24px' }}>
-        {(!approval.riskLevel || !approval.command) && <p role="status">승인할 작업 내용과 위험도를 확인하지 못해 승인이 보류됩니다.</p>}
+        {approval.status === 'pending' && (!approval.riskLevel || !approval.command) && <p role="status">승인할 작업 내용과 위험도를 확인하지 못해 승인이 보류됩니다.</p>}
         <p>작업 다이제스트: <code>{approval.actionDigest ?? '미관측'}</code> · 필요 승인 수: {approval.requiredApprovals ?? '미관측'}</p>
         {/* Key Execution Metadata Grid */}
         <div
@@ -227,10 +227,11 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
             data-testid="rollback-warning-banner"
             style={{
               padding: '12px 16px',
-              backgroundColor: 'var(--color-risk-l3-bg)',
-              border: '1px solid var(--color-risk-l3-border)',
+              // Ordinary approvals carry no rollback plan; only a high-risk one without it is a warning.
+              backgroundColor: approval.riskLevel === 'L3' ? 'var(--color-risk-l3-bg)' : 'var(--color-bg-subtle)',
+              border: `1px solid ${approval.riskLevel === 'L3' ? 'var(--color-risk-l3-border)' : 'var(--color-border-subtle)'}`,
               borderRadius: 'var(--radius-md)',
-              color: 'var(--color-risk-l3-text)',
+              color: approval.riskLevel === 'L3' ? 'var(--color-risk-l3-text)' : 'var(--color-text-secondary)',
               fontSize: '0.875rem',
               fontWeight: 500,
               marginBottom: '20px',
@@ -239,7 +240,7 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
               gap: '8px',
             }}
           >
-            <span>⚠️</span>
+            <span>{approval.riskLevel === 'L3' ? '⚠️' : 'ℹ️'}</span>
             <span>롤백 계획이 이 응답에 포함되어 있지 않습니다.</span>
           </div>
         )}
@@ -297,7 +298,7 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
               ? `현재 ${approval.secondApprovedBy ? 2 : approval.firstApprovedBy ? 1 : 0}/2 승인.`
               : '현재 투표 내역은 이 응답에 포함되지 않습니다.'}
           </p>}
-          {isRequester && (
+          {isRequester && approval.status === 'pending' && (
             <div style={{ marginTop: '8px', color: 'var(--color-status-offline)', fontWeight: 600 }}>
               요청자 승인 차단: 요청자 본인({currentUserId})은 2인 승인 원칙(Two-Person Rule)에 따라 자체 승인할 수 없습니다.
             </div>

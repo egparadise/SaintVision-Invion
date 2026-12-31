@@ -60,7 +60,7 @@ afterEach(async () => {
 
 describe('choosing a pool member', () => {
   it('follows the server judgement, not the metrics the list leaves out', async () => {
-    expect(nodes.every((n) => n.observationOnly)).toBe(true);
+    expect(nodes.every((n) => n.telemetryUnavailable && n.schedulable === undefined)).toBe(true);
     await open();
     const shown = options();
     expect(shown[WORKS]).toEqual({ off: false, text: `${WORKS} (${WORKS})` });

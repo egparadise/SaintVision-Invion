@@ -368,7 +368,7 @@ describe('Accessibility Status Roles, Screen Reader Guards & Disabled Button Des
       expect(statusText?.getAttribute('aria-live')).toBe('polite');
 
       const cmdNotice = container.querySelector('[data-testid="terminal-command-required-notice"]');
-      expect(cmdNotice?.getAttribute('role')).toBe('alert');
+      expect(cmdNotice?.getAttribute('role')).toBe('status');
       expect(cmdNotice?.getAttribute('id')).toBe('terminal-command-required-notice');
 
       const reconnectBtn = container.querySelector('[data-testid="terminal-reconnect-btn"]');

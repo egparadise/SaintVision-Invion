@@ -1,4 +1,5 @@
 import { NodeItem, PlacementRequirement, PlacementExplainResult, CandidateEvaluation } from '@/contracts/types';
+import { nodePlacement, unavailableReasonText } from '@/shared/api/nodeObservation';
 
 export function evaluatePlacement(
   nodes: NodeItem[],
@@ -7,6 +8,7 @@ export function evaluatePlacement(
 ): PlacementExplainResult {
   const evaluations: CandidateEvaluation[] = nodes.map((node) => {
     const reasons: string[] = [];
+    const unknowns: string[] = [];
 
     // Check 1: Node status
     if (node.status !== 'online') {
@@ -21,6 +23,12 @@ export function evaluatePlacement(
       reasons.push('비상 Kill Switch 발동으로 신규 워크로드 실행 차단됨');
     }
 
+    if (node.availabilityReason && node.availabilityReason !== 'ready') {
+      reasons.push(unavailableReasonText(node.availabilityReason));
+    }
+    const placement = nodePlacement(node);
+    if (placement.state === 'unknown') unknowns.push(placement.reason);
+
     // Check 3: Schedulability and Observation-Only
     if (node.observationOnly) {
       reasons.push('원격 실행 프로필 미설치 (관측 전용 노드 - 업무 제출 비활성)');
@@ -33,16 +41,20 @@ export function evaluatePlacement(
     }
 
     // Check 4: OS preference
-    if (req.preferredOs && node.os !== req.preferredOs) {
+    if (req.preferredOs && node.os === 'unknown') {
+      unknowns.push('운영체제를 확인하지 못함');
+    } else if (req.preferredOs && node.os !== req.preferredOs) {
       reasons.push(`운영체제 불일치 (요청: ${req.preferredOs}, 노드: ${node.os})`);
     }
 
     // Check 5: CPU Cores Headroom vs Allocatable
-    if (node.allocatableCores === undefined || node.allocatableMemoryBytes === undefined) {
-      reasons.push('서버의 예약 가능량(allocatable) 미확인으로 작업 배치 차단됨');
+    const capacityKnown = node.allocatableCores !== undefined && node.allocatableMemoryBytes !== undefined &&
+      [node.cpuCores, node.cpuUsagePercent, node.memoryTotalBytes, node.memoryUsedBytes].every(Number.isFinite);
+    if (!capacityKnown) {
+      unknowns.push('예약 가능한 용량을 확인하지 못함');
     } else {
       const observedAvailCores = node.cpuCores * (1 - node.cpuUsagePercent / 100);
-      const maxSchedCores = Math.min(observedAvailCores, node.allocatableCores);
+      const maxSchedCores = Math.min(observedAvailCores, node.allocatableCores!);
       if (maxSchedCores < req.requiredCores) {
         reasons.push(
           `가용 CPU 코어 부족 (필요: ${req.requiredCores} 코어, 예약가능: ${maxSchedCores.toFixed(1)} 코어, 관측여유: ${observedAvailCores.toFixed(1)} 코어)`
@@ -51,7 +63,7 @@ export function evaluatePlacement(
 
       // Check 6: Memory Headroom vs Allocatable
       const observedAvailMemory = node.memoryTotalBytes - node.memoryUsedBytes;
-      const maxSchedMemory = Math.min(observedAvailMemory, node.allocatableMemoryBytes);
+      const maxSchedMemory = Math.min(observedAvailMemory, node.allocatableMemoryBytes!);
       if (maxSchedMemory < req.requiredMemoryBytes) {
         const availGb = (maxSchedMemory / 1024 ** 3).toFixed(1);
         const reqGb = (req.requiredMemoryBytes / 1024 ** 3).toFixed(1);
@@ -64,7 +76,11 @@ export function evaluatePlacement(
       reasons.push('가속 GPU 부재 (GPU 워크로드 요구)');
     }
 
-    const hardFilterPassed = reasons.length === 0;
+    const gpuUnknown = Boolean(req.requiresGpu) && !Number.isFinite(node.gpuCount);
+    if (gpuUnknown) unknowns.push('GPU를 확인하지 못함');
+    const osUnknown = Boolean(req.preferredOs) && node.os === 'unknown';
+    const undetermined = reasons.length === 0 && (!capacityKnown || gpuUnknown || osUnknown);
+    const hardFilterPassed = reasons.length === 0 && !undetermined;
 
     let scores: CandidateEvaluation['scores'] | undefined = undefined;
     if (hardFilterPassed) {
@@ -96,6 +112,8 @@ export function evaluatePlacement(
       os: node.os,
       hardFilterPassed,
       rejectionReasons: reasons,
+      unknowns,
+      undetermined,
       scores,
     };
   });

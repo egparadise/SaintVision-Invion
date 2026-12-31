@@ -555,8 +555,8 @@ describe('VF-GM-05: Terminal & Virtual IDE Web Session UX DOM Harness', () => {
     expect(apiSpy).not.toHaveBeenCalled();
     const notice = container.querySelector('[data-testid="terminal-command-required-notice"]');
     expect(notice).not.toBeNull();
-    expect(notice?.getAttribute('role')).toBe('alert');
-    expect(notice?.textContent).toContain('승인 명령 부재');
+    expect(notice?.getAttribute('role')).toBe('status');
+    expect(notice?.textContent).toContain('연결할 실행을 아직 고르지 않았습니다');
     expect(container.querySelector('[data-testid="terminal-connection-status"]')?.textContent).toBe('(disconnected)');
 
     // Reconnect click without commandId MUST NOT issue network calls

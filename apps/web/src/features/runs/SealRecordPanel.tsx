@@ -459,7 +459,7 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
           style={{
             padding: '16px 20px',
             backgroundColor: 'var(--color-bg-subtle)',
-            border: '1px solid var(--color-status-degraded)',
+            border: '1px solid var(--color-border-subtle)',
             borderRadius: '6px',
             color: 'var(--color-text-primary)',
             marginBottom: '20px',
@@ -467,13 +467,13 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
             <span style={{ fontSize: '1.125rem' }}>ℹ️</span>
-            <span style={{ fontWeight: 600, color: 'var(--color-status-degraded)', fontSize: '0.9375rem' }}>
-              미봉인 실행 (Run Not Sealed)
+            <span style={{ fontWeight: 600, color: 'var(--color-text-primary)', fontSize: '0.9375rem' }}>
+              봉인 기록 없음 (Run Not Sealed)
             </span>
           </div>
           <p style={{ margin: 0, fontSize: '0.8125rem', color: 'var(--color-text-secondary)', lineHeight: 1.5 }}>
-            이 실행(Run)은 아직 봉인(Seal)되지 않은 실행입니다. 원장 불변 고정 기록(RunRecord)이
-            생성되지 않았으므로 봉인 다이제스트 및 핀 아티팩트 목록이 비어 있습니다. (404 RES-0004)
+            이 실행(Run)은 아직 봉인(Seal)되지 않은 실행입니다. 봉인은 실행이 끝난 뒤 따로 만드는 기록이라, 없어도 실행 결과가
+            잘못된 것은 아닙니다. 증거 화면의 &lsquo;불변 봉인&rsquo;은 출력 증거가 바뀌지 않게 저장됐다는 뜻이며 이 기록과 다릅니다. (404 RES-0004)
           </p>
         </div>
       )}

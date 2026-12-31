@@ -227,12 +227,13 @@ export async function addPoolMember(
  * Adding a pool member is judged by the same rule. A Node the server gives no judgement for is
  * absent, so a screen can say it does not know instead of assuming it is usable.
  */
-export async function getNodeJudgements(): Promise<Map<string, string>> {
+export async function getNodeJudgements(signal?: AbortSignal): Promise<Map<string, string>> {
   const judgements = new Map<string, string>();
   let cursor: string | null = null;
   do {
     const page: NodePageResponse = await apiClient<NodePageResponse>(
-      `/v1/nodes?limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
+      `/v1/nodes?limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
+      { signal }
     );
     for (const { nodeId, status, labels } of page.items) {
       const reason = labels?.availabilityReason;

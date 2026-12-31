@@ -10,6 +10,7 @@ export const PlacementExplainView: React.FC<PlacementExplainViewProps> = ({
 }) => {
   const { selectedNodeId, evaluations, policyVersion, snapshotVersion, decidedAt } =
     explainResult;
+  const undecided = !selectedNodeId && evaluations.some((e) => e.undetermined);
 
   return (
     <div
@@ -58,7 +59,7 @@ export const PlacementExplainView: React.FC<PlacementExplainViewProps> = ({
           padding: '16px 20px',
           borderRadius: 'var(--radius-md)',
           backgroundColor: 'var(--color-bg-subtle)',
-          border: `1px solid ${selectedNodeId ? 'var(--color-status-online)' : 'var(--color-status-lost)'}`,
+          border: `1px solid ${selectedNodeId ? 'var(--color-status-online)' : undecided || evaluations.length === 0 ? 'var(--color-border-subtle)' : 'var(--color-status-lost)'}`,
           marginBottom: '24px',
           display: 'flex',
           alignItems: 'center',
@@ -66,15 +67,15 @@ export const PlacementExplainView: React.FC<PlacementExplainViewProps> = ({
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <span style={{ fontSize: '1.5rem' }}>{selectedNodeId ? '🎯' : '⚠️'}</span>
+          <span style={{ fontSize: '1.5rem' }}>{selectedNodeId ? '🎯' : undecided || evaluations.length === 0 ? 'ℹ️' : '⚠️'}</span>
           <div>
             <div style={{ fontWeight: 700, fontSize: '1rem' }}>
-              {selectedNodeId ? `최적 배치 노드 선정: ${selectedNodeId}` : '배치 가능한 노드가 없습니다 (전원 탈락)'}
+              {selectedNodeId ? `최적 배치 노드 선정: ${selectedNodeId}` : evaluations.length === 0 ? '평가할 노드가 없습니다' : undecided ? '이 화면에서는 배치할 노드를 계산할 수 없습니다' : '배치 가능한 노드가 없습니다 (전원 탈락)'}
             </div>
             <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-muted)', marginTop: '2px' }}>
               {selectedNodeId
                 ? '모든 Hard Filter를 통과하고 가중 종합 점수가 가장 높은 노드가 초과 예약 없이 선정되었습니다.'
-                : '요구 자원량 또는 제약 조건이 5개 노드의 가용 한도를 초과했습니다. 요구사항을 완화하십시오.'}
+                : evaluations.length === 0 ? '노드 목록에 표시할 노드가 없습니다.' : undecided ? '서버가 노드의 용량을 보내지 않아 점수를 매기지 못했습니다. 실제 배치는 실행을 요청할 때 서버가 정합니다.' : `노드 ${evaluations.length}대가 모두 조건에 맞지 않습니다. 아래 이유를 확인하세요.`}
             </p>
           </div>
         </div>
@@ -112,11 +113,11 @@ export const PlacementExplainView: React.FC<PlacementExplainViewProps> = ({
                       fontSize: '0.6875rem',
                       fontWeight: 600,
                       backgroundColor: 'var(--color-bg-subtle)',
-                      color: passed ? 'var(--color-status-online)' : 'var(--color-status-lost)',
-                      border: `1px solid ${passed ? 'var(--color-status-online)' : 'var(--color-status-lost)'}`,
+                      color: passed ? 'var(--color-status-online)' : cand.undetermined ? 'var(--color-text-secondary)' : 'var(--color-status-lost)',
+                      border: `1px solid ${passed ? 'var(--color-status-online)' : cand.undetermined ? 'var(--color-border-strong)' : 'var(--color-status-lost)'}`,
                     }}
                   >
-                    {passed ? '통과 (PASSED)' : '탈락 (REJECTED)'}
+                    {passed ? '통과 (PASSED)' : cand.undetermined ? '판정 못 함' : '탈락 (REJECTED)'}
                   </span>
                 </div>
                 <code style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)' }}>
@@ -159,6 +160,11 @@ export const PlacementExplainView: React.FC<PlacementExplainViewProps> = ({
                     </div>
                   </div>
                 )}
+                {(cand.unknowns ?? []).map((unknown) => (
+                  <div key={unknown} data-testid="placement-explain-unknown" style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)', marginTop: '4px' }}>
+                    {unknown}
+                  </div>
+                ))}
               </div>
 
               {/* Right: Total Score */}

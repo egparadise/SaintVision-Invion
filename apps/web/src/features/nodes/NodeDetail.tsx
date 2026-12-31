@@ -3,7 +3,7 @@ import { NodeItem } from '@/contracts/types';
 import { Button } from '@/shared/ui/Button';
 import type { ObservedNodeResourceUsage } from '@/contracts/kernel-observation';
 import { getClusterNodeStatusConfig } from '@/features/dashboard/ClusterOverview';
-import { shownNodeStatus } from '@/shared/api/nodeObservation';
+import { nodePlacement, nodePlacementText, shownNodeStatus } from '@/shared/api/nodeObservation';
 
 export interface NodeDetailProps {
   node: NodeItem;
@@ -25,6 +25,7 @@ export const NodeDetail: React.FC<NodeDetailProps> = ({
   onBack,
   onOpenStudio,
 }) => {
+  const blocked = nodePlacement(node).state === 'blocked';
   const shownStatus = shownNodeStatus(node, nodesCurrent);
   const nodeStatusConfig = getClusterNodeStatusConfig(shownStatus);
   const hasTelemetry =
@@ -81,24 +82,26 @@ export const NodeDetail: React.FC<NodeDetailProps> = ({
         </div>
         {onOpenStudio && (
           <Button
-            variant={node.observationOnly ? 'secondary' : 'primary'}
+            variant={blocked ? 'secondary' : 'primary'}
             size="sm"
             onClick={() => {
-              if (!node.observationOnly) {
+              if (!blocked) {
                 onOpenStudio(node.id);
               }
             }}
-            disabled={node.observationOnly}
+            disabled={blocked}
             title={
               node.observationOnly
                 ? '관측 전용 노드는 원격 실행 프로필이 미설치되어 Studio 배치가 비활성화되어 있습니다.'
-                : '이 노드로 Studio 열기'
+                : blocked ? nodePlacementText(node) : '이 노드로 Studio 열기'
             }
           >
-            {node.observationOnly ? '⚠️ 관측 전용 (Studio 배치 차단)' : '⚡ 이 노드에서 Studio 열기'}
+            {node.observationOnly ? '⚠️ 관측 전용 (Studio 배치 차단)' : blocked ? '새 작업을 받지 않는 노드' : '⚡ 이 노드에서 Studio 열기'}
           </Button>
         )}
       </div>
+
+      <p data-testid="node-detail-placement">{nodePlacementText(node)}</p>
 
       {/* Observation-Only Alert Callout */}
       {node.observationOnly && (
@@ -401,14 +404,14 @@ export const NodeDetail: React.FC<NodeDetailProps> = ({
               style={{
                 padding: '10px',
                 backgroundColor: 'var(--color-bg-subtle)',
-                border: `1px solid ${node.observationOnly ? 'var(--color-status-unknown)' : 'var(--color-status-online)'}`,
+                border: `1px solid ${node.observationOnly ? 'var(--color-status-unknown)' : node.allocatableCores === undefined ? 'var(--color-border-subtle)' : 'var(--color-status-online)'}`,
                 borderRadius: 'var(--radius-sm)',
                 fontSize: '0.75rem',
               }}
             >
               <div
                 data-testid="node-detail-schedulable-label"
-                style={{ color: node.observationOnly ? 'var(--color-status-unknown)' : 'var(--color-status-online)', marginBottom: '2px', fontWeight: 600 }}
+                style={{ color: node.observationOnly ? 'var(--color-status-unknown)' : node.allocatableCores === undefined ? 'var(--color-text-muted)' : 'var(--color-status-online)', marginBottom: '2px', fontWeight: 600 }}
               >
                 예약 가능량 (Schedulable)
               </div>
@@ -434,7 +437,7 @@ export const NodeDetail: React.FC<NodeDetailProps> = ({
               lineHeight: 1.6,
             }}
           >
-            <div><strong>현재 할당된 Workspace:</strong> {node.observationOnly ? '없음 (원격 배치 차단)' : '미할당 (유휴 상태 대기)'}</div>
+            <div><strong>현재 할당된 Workspace:</strong> {node.observationOnly ? '없음 (원격 배치 차단)' : node.telemetryUnavailable ? '미확인' : '미할당 (유휴 상태 대기)'}</div>
             <div><strong>실측 부하 (Observed Usage):</strong> {hasTelemetry && typeof node.cpuCores === 'number' && Number.isFinite(node.cpuCores) ? `${node.cpuUsagePercent}% (${(node.cpuCores * (node.cpuUsagePercent || 0) / 100).toFixed(1)}C) / ${((node.memoryUsedBytes / 1024 ** 3)).toFixed(1)} GiB` : '동적 텔레메트리 미관측'}</div>
             {node.gpuCount > 0 && <div><strong>GPU VRAM 사용량:</strong> {hasTelemetry && node.gpuVramUsedBytes && node.gpuVramTotalBytes ? `${((node.gpuVramUsedBytes) / (1024 ** 3)).toFixed(1)} / ${((node.gpuVramTotalBytes) / (1024 ** 3)).toFixed(1)} GiB` : '미측정'}</div>}
             <div style={{ marginTop: '8px', color: 'var(--color-text-muted)' }}>

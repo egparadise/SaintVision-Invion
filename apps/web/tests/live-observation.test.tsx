@@ -25,14 +25,15 @@ it.each([
   { cpuUsagePercent: 101 }, { memoryUsedBytes: 9000 }, { storageUsedBytes: 20000 },
   { lastHeartbeatAt: undefined }, { status: 'invented' }, { gpuCount: 1 }, { nodeId: '' },
 ])('does not admit incomplete or inconsistent telemetry %o', patch => {
-  expect(observedNode({ ...metrics, ...patch })).toMatchObject({ telemetryUnavailable: true, schedulable: false });
+  expect(observedNode({ ...metrics, ...patch })).toMatchObject({ telemetryUnavailable: true });
+  expect(observedNode({ ...metrics, ...patch }).schedulable).not.toBe(true);
 });
 it('never substitutes current time for a missing heartbeat', () => {
   expect(observedNode({ nodeId: 'node' }).heartbeatAt).toBe('');
 });
 it.each([{ allocatableCores: undefined }, { killSwitchEngaged: undefined }, { isDraining: true },
   { observationOnly: true }, { status: 'offline' }])('requires explicit admission observations %o', patch => {
-  expect(observedNode({ ...metrics, ...patch }).schedulable).toBe(false);
+  expect(observedNode({ ...metrics, ...patch }).schedulable).not.toBe(true);
 });
 it('renders missing telemetry without NaN or fabricated resource totals', () => {
   const node = observedNode({ nodeId: 'node', hostname: 'PC', status: 'online' });
