@@ -615,7 +615,7 @@ def test_normal_failed_workspace_is_not_a_model_retry(first, tmp_path):
 
 
 @pytest.mark.parametrize("model_node", ["http"], indirect=True)
-@pytest.mark.parametrize("scenario", ["pair", "fifty", "kill", "capacity"])
+@pytest.mark.parametrize("scenario", ["pair", "fifty", "kill", "revoke", "capacity"])
 def test_concurrent_model_preparation(model_node, monkeypatch, scenario):
     from fastapi.testclient import TestClient
     from inv.app import create_app
@@ -633,7 +633,7 @@ def test_concurrent_model_preparation(model_node, monkeypatch, scenario):
     def controlled(*args, **kwargs):
         calls.append(1)
         entered.set()
-        if scenario == "kill":
+        if scenario in ("kill", "revoke"):
             assert release.wait(3)
         return original(*args, **kwargs)
 
@@ -660,10 +660,15 @@ def test_concurrent_model_preparation(model_node, monkeypatch, scenario):
             return http.post(base+"/model-runs/prepare", json=body, headers=headers())
 
         futures = [pool.submit(send) for _ in range(size)]
-        if scenario == "kill":
+        if scenario in ("kill", "revoke"):
             try:
                 assert entered.wait(2)
-                change(a, "kill")
+                if scenario == "kill":
+                    change(a, "kill")
+                else:
+                    from inv.node_channels import revoke_channel
+                    with psycopg.connect(a.e.owner) as conn:
+                        revoke_channel(conn, a.node, expected_version=1)
             finally:
                 release.set()
         results = [future.result() for future in futures]
@@ -671,6 +676,11 @@ def test_concurrent_model_preparation(model_node, monkeypatch, scenario):
         classes = dict(Counter((r.status_code, r.json().get("code"), r.json().get("detail"))
                                for r in results))
         print("Observation calls", len(calls), "HTTP classes", classes)
+        if scenario == "revoke":
+            assert all(r.status_code == 403 and r.json()["code"] == "NODE-0033"
+                       for r in results), classes
+            assert count(a, "model_run_inputs") == count(a, "approval_requests") == 0
+            return
         if scenario == "kill":
             assert all(r.status_code == 409 for r in results), classes
             assert count(a, "model_run_inputs") == 0
