@@ -108,13 +108,13 @@ PC5의 관리자 PowerShell에서 승인된 배포본을 사용한다. `$PythonE
 & .\deploy\release\pc5-observer.ps1 Start -Candidate $CandidateSha -ApproveStart
 ```
 
-4. 아래 명령으로 `active`와 후보, 창 번호를 확인한다. 이미 실행 중이면 추가 시작을 거절한다. 예약 작업의 부팅 트리거는 이전 창을 `InterruptedByReboot`로 기록한다. 이어 붙이지 않고, 새 승인으로 다른 창을 시작한다. 작업이 멈췄는데 `Pending` 또는 `Running`이 남으면 원인을 조사하고 Stop으로 정리한다.
+4. 아래 명령으로 `active`와 후보, 창 번호를 확인한다. 이미 실행 중이면 추가 시작을 거절한다. Start는 해당 창 전용 휘발성 레지스트리 키에 임의 값을 기록한다. 작업은 요청과 키가 일치할 때만 시작한다. 재부팅이나 키 삭제로 값이 없어지거나 달라지면, 아직 표본이 없는 시작 요청도 실행하지 않는다. 예약 작업의 부팅 트리거는 이전 창을 `InterruptedByReboot`로 기록한다. 이어 붙이지 않고, 새 승인으로 다른 창을 시작한다. 작업이 멈췄는데 `Pending` 또는 `Running`이 남으면 원인을 조사하고 Stop으로 정리한다.
 
 ```powershell
 & .\deploy\release\pc5-observer.ps1 Status
 ```
 
-`windows\<창 번호>` 아래의 `request.json`, 원본 samples, 10분마다 기록하는 `progress.jsonl`, 요약과 `status.json`을 함께 보존한다. 종료 시 기존 관측기가 원본으로 재검증한다. 예상·기록·제때 검증된 구간이 각각 144개이고 기존 판정도 성공해야 `Passed`다. `Failed`, `Incomplete`, `Refused` 및 중단 상태는 통과로 세지 않는다. 전송과 카드 기록은 자동화하지 않는다. GitHub의 단축 시험과 모의 재부팅은 24시간 증거에서 제외한다.
+`windows\<창 번호>` 아래의 `request.json`, 원본 samples, 10분마다 기록하는 `progress.jsonl`, 요약과 `status.json`을 함께 보존한다. 종료 시 기존 관측기가 원본으로 재검증한다. 예상·기록·제때 검증된 구간이 각각 144개이고 기존 판정도 성공해야 `Passed`다. `Failed`, `Incomplete`, `Refused` 및 중단 상태는 통과로 세지 않는다. 시계가 느려 구간이 145개가 되어도 Incomplete로 처리한다. 거절 사유는 status.json의 고정 문구로만 확인한다. 전송과 카드 기록은 자동화하지 않는다. GitHub의 단축 시험과 모의 재부팅은 24시간 증거에서 제외한다.
 
 5. 필요할 때만 다음 명령으로 중단한다. 중단한 창은 재개하지 않는다.
 

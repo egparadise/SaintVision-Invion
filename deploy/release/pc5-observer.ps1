@@ -106,6 +106,9 @@ try {
     }
     if ($active -or $state -in 'Pending','Running') { throw 'Active or unresolved observation. Check Status first.' }
     if ($Action -eq 'Remove') {
+        $hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine','Registry64')
+        try { if ($ticket) { $hive.DeleteSubKey("SOFTWARE\SaintVisionObserverBoot-$($ticket.id)", $false) } }
+        finally { $hive.Dispose() }
         Unregister-ScheduledTask -TaskName $name -TaskPath '\' -Confirm:$false
         return
     }
@@ -113,10 +116,20 @@ try {
     foreach ($file in 'targets.json','reader.json') {
         if (!(Test-Path -LiteralPath "$root\$file" -PathType Leaf)) { throw 'Private observer configuration missing' }
     }
-    $boot = & $task.Actions[0].Execute -I -B "$PSScriptRoot\..\..\tools\pc5_observer_task.py" --check
+    $power = & $task.Actions[0].Execute -I -B "$PSScriptRoot\..\..\tools\pc5_observer_task.py" --check
     $rc = $LASTEXITCODE
-    if ($rc -ne 0 -or $boot -notmatch '^[a-f0-9-]{36}$') { throw 'Check AC/DC sleep and hibernation policies and boot identity' }
+    if ($rc -ne 0 -or $power -cne 'PowerReady') { throw 'Check AC/DC sleep and hibernation policies' }
+    # Never reuse a pre-existing nonvolatile key. The request is published last.
+    $hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine','Registry64')
     $id = [guid]::NewGuid().ToString('N')
+    $subkey = "SOFTWARE\SaintVisionObserverBoot-$id"
+    $boot = [guid]::NewGuid().ToString('N')
+    try {
+        if ($ticket) { $hive.DeleteSubKey("SOFTWARE\SaintVisionObserverBoot-$($ticket.id)", $false) }
+        $volatile = $hive.CreateSubKey($subkey, $true, [Microsoft.Win32.RegistryOptions]::Volatile)
+        try { $volatile.SetValue('Approval', $boot, [Microsoft.Win32.RegistryValueKind]::String) }
+        finally { $volatile.Dispose() }
+    } finally { $hive.Dispose() }
     $new = "$root\$id.tmp"
     @{ id=$id; candidate=$Candidate; approved=$true; boot=$boot; selfAlias=$ApprovedSelfAlias } |
         ConvertTo-Json -Compress | Set-Content -LiteralPath $new -Encoding UTF8

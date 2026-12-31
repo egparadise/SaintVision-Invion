@@ -1,6 +1,7 @@
 """Windows scheduled task entry. No targets, tokens or private exceptions on stdout."""
 import contextlib
 import ctypes
+import io
 import json
 import os
 import re
@@ -13,12 +14,33 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import external_monotonic_observer as observer
 
 
-def boot_id():
-    # SystemBootEnvironmentInformation starts with the boot identifier GUID.
-    data = ctypes.create_string_buffer(64)
-    if ctypes.windll.ntdll.NtQuerySystemInformation(90, data, len(data), None):
-        raise OSError("boot identity unavailable")
-    return str(uuid.UUID(bytes_le=data.raw[:16]))
+def current_boot(req):
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\SaintVisionObserverBoot-" + req["id"],
+                            0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+            value, kind = winreg.QueryValueEx(key, "Approval")
+        return (kind == winreg.REG_SZ and re.fullmatch("[0-9a-f]{32}", value)
+                and value == req.get("boot"))
+    except OSError:
+        return False
+
+
+# Never persist arbitrary exception text (including names from the private targets file).
+REFUSALS = {
+    "clientSecretFile must be under this user's profile",
+    "clientSecretFile is not readable",
+    "clientSecretFile must be an absolute path",
+    "clientSecretFile has an implausible size",
+    "clientSecretFile must live outside the repository",
+    "clientSecretFile must be a regular file, not a link",
+    "reader nodes must map exactly the registered target aliases",
+    "inventoryRevision is missing or malformed",
+    "self-observation requires the observer and target aliases to match",
+    "reader file needs exactly tokenUrl, apiBaseUrl, projectId, clientId, clientSecretFile, caFile and nodes",
+    "JSONDecodeError", "PermissionError", "FileNotFoundError",
+}
 
 
 def power_check():
@@ -51,9 +73,13 @@ def observe(folder, request):
             "--targets", str(ROOT / "targets.json"), "--heartbeat-reader", str(ROOT / "reader.json")]
     if request.get("selfAlias"):
         args.extend(["--allow-self-target", request["selfAlias"]])
-    code = observer.main(args)
+    diagnostic = io.StringIO()
+    with contextlib.redirect_stderr(diagnostic):
+        code = observer.main(args)
     if code not in (0, 1, 3, 4):
-        write(folder, "Refused", exitCode=code)
+        text = diagnostic.getvalue().strip().removeprefix("observer refused: ")
+        write(folder, "Refused", exitCode=code,
+              reason=text if text in REFUSALS else "Observer input or output refused")
         return 2
     result = observer.verify_progress(folder / (label + ".samples.jsonl"), progress)
     full = result["verified"] and all(result[key] == 144 for key in
@@ -80,18 +106,22 @@ def run():
     except FileExistsError:
         status = folder / "status.json"
         if not status.exists() or json.loads(status.read_text())["state"] == "Running":
-            write(folder, "InterruptedByReboot" if req["boot"] != boot_id() else "Interrupted")
+            write(folder, "InterruptedByReboot" if not current_boot(req) else "Interrupted")
         return 0
     try:
         (folder / "request.json").write_bytes(path.read_bytes())
-        if req["boot"] != boot_id():
+        if not current_boot(req):
             write(folder, "InterruptedByReboot")
             return 3
-        power_check()
+        try:
+            power_check()
+        except OSError:
+            write(folder, "Refused", reason="Sleep or hibernation enabled or unknown")
+            return 2
         write(folder, "Running")
         return observe(folder, req)
     except Exception:
-        write(folder, "Refused")
+        write(folder, "Refused", reason="Observer task or verification failed")
         return 2
 
 
@@ -99,7 +129,7 @@ if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["--check"]:
             power_check()
-            print(boot_id())
+            print("PowerReady")
         elif not sys.argv[1:]:
             with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
                 sys.exit(run())

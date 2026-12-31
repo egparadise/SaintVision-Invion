@@ -35,11 +35,27 @@ try {
     $code = Get-Content $file -Raw
     # Only this disposable copy has synthetic probes and simulated power settings.
     $hook = @"
+real_power = power_check
 def power_check():
     if (ROOT / "sleep").exists():
         raise OSError()
 original = observer.main
 def diagnostic(args):
+    import tempfile
+    try:
+        real_power()
+        policy = "timers disabled"
+    except OSError:
+        policy = "timers enabled or unknown"
+    with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
+        secret = Path(tmp) / "client.txt"
+        sample = os.urandom(32)
+        secret.write_bytes(sample)
+        assert observer.check_secret_file(secret).read_bytes() == sample
+    (ROOT / "windows" / "account-check").write_text(policy)
+    if (ROOT / "reject").exists():
+        print("observer refused: clientSecretFile is not readable", file=sys.stderr)
+        return 2
     args = args[:args.index("--heartbeat-reader")]
     observer.dns_resolver = lambda host: {"192.0.2.15" if host == "portal.example" else host}
     observer.socket.create_connection = lambda *a, **k: (_ for _ in ()).throw(TimeoutError())
@@ -60,6 +76,10 @@ observer.main = diagnostic
     New-Item "$root\long" -ItemType File | Out-Null
     & $cmd Start -Candidate $sha -ApproveStart
     $first = Get-Observation
+    $identity = (Get-ScheduledTask -TaskName SaintVisionObserver).Principal.UserId
+    if ($identity -notin 'LOCAL SERVICE','S-1-5-19','NT AUTHORITY\LOCAL SERVICE','LocalService') { throw 'Wrong task identity' }
+    $policy = Get-Content "$root\windows\account-check" -Raw
+    Write-Output "Local Service synthetic secret read. Actual power check result $policy"
     $result = & powershell.exe -NoProfile -File "$PSScriptRoot\..\deploy\release\pc5-preflight.ps1" -RequiredServices SaintVisionObserver -CrlBaseUrl http://127.0.0.1:1
     $preflightExit = $LASTEXITCODE
     if ($preflightExit -ne 1 -or ($result | ConvertFrom-Json).services[0].status -ne 'Running') {
@@ -81,14 +101,39 @@ observer.main = diagnostic
     # Simulate a reboot during a claimed window. Keep the original samples intact.
     $before = (Get-FileHash "$out\$sha.samples.jsonl").Hash
     '{"state":"Running"}' | Set-Content "$out\status.json" -Encoding ascii
-    $ticket.boot = [guid]::NewGuid().ToString()
+    $key = "HKLM:\SOFTWARE\SaintVisionObserverBoot-$($ticket.id)"
+    if (!(Test-Path -LiteralPath $key)) { throw 'Missing volatile activation' }
+    Remove-Item -LiteralPath $key
     $ticket | ConvertTo-Json | Set-Content "$root\request.json" -Encoding utf8NoBOM
     Start-ScheduledTask -TaskPath '\' -TaskName SaintVisionObserver
     Start-Sleep -Seconds 2
     Wait-Idle
     if ((Get-Observation).window -ne 'InterruptedByReboot' -or
         (Get-FileHash "$out\$sha.samples.jsonl").Hash -ne $before) { throw 'Resumed across boot' }
+    # A pending request from a previous boot has no claim directory yet.
+    foreach ($case in 'missing','different') {
+        $ticket.id = [guid]::NewGuid().ToString('N')
+        $ticket | ConvertTo-Json | Set-Content "$root\request.json" -Encoding utf8NoBOM
+        if ($case -eq 'different') {
+            $key = "HKLM:\SOFTWARE\SaintVisionObserverBoot-$($ticket.id)"
+            New-Item -Path $key | Out-Null
+            New-ItemProperty -Path $key -Name Approval -Value ([guid]::NewGuid().ToString('N')) | Out-Null
+        }
+        Start-ScheduledTask -TaskPath '\' -TaskName SaintVisionObserver
+        Start-Sleep -Seconds 2
+        Wait-Idle
+        if ((Get-Observation).window -ne 'InterruptedByReboot' -or
+            (Test-Path "$root\windows\$($ticket.id)\progress.jsonl")) { throw 'Started pending request across boot' }
+    }
+    New-Item "$root\reject" -ItemType File | Out-Null
+    Check-Refusal { & $cmd Start -Candidate $sha -ApproveStart }
+    $refused = Get-Observation
+    if ($refused.window -ne 'Refused' -or
+        (Get-Content "$root\windows\$($refused.id)\status.json" -Raw | ConvertFrom-Json).reason -ne 'clientSecretFile is not readable') {
+        throw 'Missing safe refusal'
+    }
     'Diagnostic only. Task lifecycle and simulated reboot passed.'
+
 } finally {
     & $cmd Stop
     & $cmd Remove
