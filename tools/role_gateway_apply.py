@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
+import socket
+import ssl
 import json
 import os
 from pathlib import Path
@@ -121,9 +124,128 @@ def _copy_managed(source: Path, target: Path) -> None:
     _swap_assets(source / ASSETS, target / ASSETS)
 
 
+def _read(*args: str) -> str:
+    result = subprocess.run(args, capture_output=True, text=True, timeout=10, check=False)
+    _require(result.returncode == 0, "cannot confirm gateway metadata: " + args[0])
+    return result.stdout.strip()
+
+
+def _persistent(path: Path) -> None:
+    _require(path.is_absolute() and path.resolve(strict=True) == path, "expected real absolute path")
+    _require(not any(path.is_relative_to(root) for root in ("/tmp", "/run", "/var/tmp", "/dev")),
+             "temporary gateway path")
+    _require(_read("findmnt", "-n", "-o", "FSTYPE", "-T", str(path))
+             in {"ext4", "xfs", "btrfs", "zfs", "ext3"}, "unconfirmed persistent filesystem")
+
+
+def _service(unit: str) -> None:
+    _require(_read("systemctl", "is-enabled", unit) == "enabled"
+             and _read("systemctl", "is-active", unit) == "active", "service not enabled and active")
+
+
+def _listener(pid: str, port: int, prefix: tuple[str, ...]) -> None:
+    # Match the master's open socket to a LISTEN inode in its own network namespace.
+    _require(pid.isdecimal() and int(pid) > 0, "missing master PID")
+    proc = "/proc/" + pid
+    _require(_read(*prefix, "cat", proc + "/comm") == "nginx", "not nginx")
+    _require(Path(_read(*prefix, "readlink", proc + "/exe")).name == "nginx", "unknown executable")
+    command = _read(*prefix, "cat", proc + "/cmdline").replace("\0", " ")
+    _require("nginx: master process" in command and not re.search(r"\s-[cp]", command),
+             "cannot confirm default nginx configuration")
+    fds = _read(*prefix, "sh", "-c", f"for f in {proc}/fd/*; do readlink \"$f\" || :; done")
+    sockets = set(re.findall(r"socket:\[(\d+)\]", fds))
+    for line in _read(*prefix, "cat", proc + "/net/tcp").splitlines()[1:]:
+        fields = line.split()
+        if (len(fields) >= 10 and fields[3] == "0A" and fields[9] in sockets
+                and fields[1] in {f"00000000:{port:04X}", f"0100007F:{port:04X}"}):
+            return
+    raise ApplyError("gateway listener ownership not confirmed")
+
+
+def inspect_manager(live: Path) -> dict[str, Any]:
+    manager = os.environ.get("INV_GATEWAY_MANAGER", "")
+    kind, _, name = manager.partition(":")
+    _require(kind in {"container", "systemd"} and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", name),
+             "set INV_GATEWAY_MANAGER to container:NAME or systemd:nginx.service")
+    _persistent(live)
+    for path in live.rglob("*"):
+        _require(not path.is_symlink() and not path.is_mount(), "unexpected live link or mount")
+    for item in (*MANAGED_FILES, "cp-gateway.conf", "portal-assets/index.html", "portal-assets/auth-config.js"):
+        _require((live / item).is_file(), "missing live " + item)
+    config = Path("/etc/nginx/nginx.conf")
+    assets = Path("/usr/share/nginx/portal-assets")
+    if kind == "container":
+        _service("docker.service")
+        info = json.loads(_read("docker", "container", "inspect", name))[0]
+        host = info["HostConfig"]
+        restart = host["RestartPolicy"]["Name"]
+        _require(info["Name"] == "/" + name and info["State"]["Running"] is True
+                 and restart in {"always", "unless-stopped"}, "container not running or restart disabled")
+        mounts = {m["Destination"]: m for m in info["Mounts"]}
+        for dest in ("/etc/nginx/conf.d", "/usr/share/nginx", str(config), "/etc/nginx/certs"):
+            mount = mounts.get(dest, {})
+            _require(mount.get("Type") == "bind" and not any(d.startswith(dest + "/") for d in mounts),
+                     "missing or shadowed persistent bind: " + dest)
+            source = Path(mount["Source"])
+            _persistent(source)
+            if dest == str(config):
+                config = source
+            elif dest != "/etc/nginx/certs":
+                _require(source == live, "live path mismatch")
+        port = 443
+        if host["NetworkMode"] != "host":
+            ports = [key for key, bindings in info["NetworkSettings"]["Ports"].items()
+                     if key.endswith("/tcp") and any(b["HostPort"] == "443" and b["HostIp"] in
+                     {"0.0.0.0", "127.0.0.1"} for b in bindings or [])]
+            _require(len(ports) == 1, "expected one published HTTPS port")
+            port = int(ports[0].split("/")[0])
+        _listener("1", port, ("docker", "exec", info["Id"]))
+    else:
+        _require(name == "nginx.service", "unknown service")
+        _service(name)
+        restart = "enabled"
+        _listener(_read("systemctl", "show", "--property=MainPID", "--value", name), 443, ())
+        _persistent(config)
+        _persistent(Path(_read("systemctl", "show", "--property=FragmentPath", "--value", name)))
+        _require(Path("/etc/nginx/conf.d").resolve(strict=True) == live and
+                 assets.resolve(strict=True) == live / ASSETS, "systemd live paths differ")
+    _require(re.search(r"(?m)^\s*include\s+/etc/nginx/conf\.d/\*\.conf\s*;", config.read_text()),
+             "missing live configuration include")
+    _require(re.search(r"(?m)^\s*root\s+/usr/share/nginx/portal-assets\s*;",
+                       (live / "portal-gateway.conf").read_text()), "portal root differs")
+    return {"manager": manager, "restart": restart, "persistent": True, "status": "INSPECTED"}
+
+
+def verify(live: Path, ca: Path, portal_cert: Path, api_cert: Path) -> dict[str, Any]:
+    result = inspect_manager(live)
+    context = ssl.create_default_context(cafile=str(ca))
+
+    def fetch(host: str, cert: Path, path: str) -> bytes:
+        expected = ssl.PEM_cert_to_DER_cert(cert.read_text(encoding="ascii"))
+        with socket.create_connection(("127.0.0.1", 443), timeout=5) as raw:
+            with context.wrap_socket(raw, server_hostname=host) as tls:
+                _require(tls.getpeercert(binary_form=True) == expected, "certificate mismatch " + host)
+                tls.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+                with http.client.HTTPResponse(tls) as response:
+                    response.begin()
+                    _require(response.status == 200, f"unexpected HTTP status {response.status} on {host}{path}")
+                    body = response.read(4194305)
+                    _require(0 < len(body) <= 4194304, "unexpected response size")
+                    return body
+
+    for asset in REQUIRED_ASSETS:
+        body = fetch("portal.sv.lan", portal_cert, "/" if asset == "index.html" else "/" + asset)
+        _require(body == (live / ASSETS / asset).read_bytes(), "portal content differs")
+    ready = json.loads(fetch("cp.sv.lan", api_cert, "/readyz"))
+    _require(isinstance(ready, dict) and ready.get("scope") == "authenticated-control-api"
+             and ready.get("status") == "ready", "unexpected API readiness")
+    return {**result, "status": "VERIFIED", "portal": True, "api": True}
+
+
 def apply(candidate: Path, live: Path, backup: Path, *, validate: str, postcheck: str,
           rollback: str, heartbeat: str) -> dict[str, Any]:
     _candidate(candidate)
+    inspect_manager(live)
     _require(not backup.exists(), "backup path must not already exist")
     before_unmanaged = _unmanaged_digest(live)
     backup.mkdir(parents=True)
@@ -205,8 +327,18 @@ def main(argv: list[str] | None = None) -> int:
     apply_parser.add_argument("--postcheck", required=True)
     rollback_parser = subparsers.add_parser("rollback")
     _approval_arguments(rollback_parser)
+    check = subparsers.add_parser("inspect")
+    check.add_argument("--live", type=Path, required=True)
+    probe = subparsers.add_parser("verify")
+    for option in ("live", "ca", "portal-cert", "api-cert"):
+        probe.add_argument("--" + option, type=Path, required=True)
     args = parser.parse_args(argv)
     try:
+        if args.command in {"inspect", "verify"}:
+            result = (inspect_manager(args.live) if args.command == "inspect" else
+                      verify(args.live, args.ca, args.portal_cert, args.api_cert))
+            print(json.dumps(result, sort_keys=True))
+            return 0
         _require(args.execute, "--execute is required")
         _require(SHA.fullmatch(args.source_sha) is not None and args.approved_sha == args.source_sha,
                  "approved source SHA differs")
@@ -219,6 +351,8 @@ def main(argv: list[str] | None = None) -> int:
         result["operationalAcceptance"] = False
     except (ApplyError, OSError, subprocess.SubprocessError) as error:
         result = {"status": "REJECTED", "reason": str(error), "operationalAcceptance": False}
+    except (ValueError, IndexError, TypeError, KeyError, http.client.HTTPException):
+        result = {"status": "REJECTED", "reason": "invalid gateway metadata or response"}
     print(json.dumps(result, sort_keys=True))
     return 0 if result["status"] in {"APPLIED", "ROLLED_BACK"} else 1
 

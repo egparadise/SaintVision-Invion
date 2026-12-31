@@ -116,3 +116,26 @@ TCP 80은 `Caddyfile.crl`의 `/crl/sv-https-root-g2.crl`, `/crl/sv-https-issuing
 ## 합성 검증
 
 `role-release-smoke.yml`은 실제 Compose 렌더링, disposable PostgreSQL, HTTPS uvicorn upstream, 실제 Nginx 설정·포털 파일, RS256 서명 토큰, live gateway apply/rollback, 실제 `docker inspect`와 DB revision/epoch 대조를 실행한다. direct SQL heartbeat는 시험 fixture로만 `databaseHeartbeatFixturePersisted`에 표시하고 인증된 Node heartbeat로 승격하지 않는다. 결과는 항상 합성 `UNMEASURED`이며 운영 인수가 아니다.
+
+### 기존 PC3 HTTPS 관문 확인
+
+기존 Nginx의 관리 주체를 운영 기록에서 확인한 뒤 PC3에서 아래 명령을 실행한다. 이 명령은 관문을 설치하거나 시작하지 않는다. 관리자가 불명확하거나 검사에 실패하면 적용하지 않는다. `LIVE`는 두 가상 호스트 설정과 `portal-assets`가 있는 영구 디렉터리의 절대 실경로다.
+
+```bash
+export INV_GATEWAY_MANAGER="container:${EXISTING_GATEWAY:?}"
+# systemd가 관리하는 경우에는 위 한 줄 대신 다음 줄을 사용한다.
+# export INV_GATEWAY_MANAGER=systemd:nginx.service
+python tools/role_gateway_apply.py inspect --live "${LIVE:?}"
+```
+
+- Linux에서 기본 설정으로 실행 중인 Nginx의 마스터 프로세스와 IPv4 수신 소켓을 확인한다. Docker 서비스는 부팅 등록과 실행 상태, 기존 컨테이너는 `always` 또는 `unless-stopped`가 필요하다. 수동으로 중지한 `unless-stopped` 컨테이너는 자동 복귀를 기대할 수 없다. 호스트 네트워크 또는 호스트 443을 게시한 컨테이너만 지원한다.
+- 컨테이너의 `/etc/nginx/conf.d`와 `/usr/share/nginx`는 같은 LIVE에, `/etc/nginx/nginx.conf`와 `/etc/nginx/certs`도 지속되는 호스트 경로에 바인드해야 한다. systemd의 경우 부팅 등록된 활성 `nginx.service`와 기본 설정 파일, LIVE를 가리키는 설정 디렉터리, LIVE 아래의 웹 자산으로 연결되는 루트를 확인한다. 검사 대상 파일 시스템은 ext3, ext4, xfs, btrfs, zfs다. 임시 경로, 임의 설정 경로, 중첩 마운트 등 확인할 수 없는 구성에서는 중단한다.
+- 기존 승인 절차의 `apply`도 백업 생성 전에 이 검사를 반복한다. 적용 직후와 계획된 재시작 뒤에 각각 아래 명령으로 `VERIFIED`를 확인한다. 두 주소 모두 로컬 443에 SNI로 연결하므로 외부 기기에서의 DNS와 통신은 별도로 확인한다. CA와 두 단일 PEM 서버 인증서는 별도 승인본을 사용한다. 검증 실패 시 배정을 열지 않는다.
+
+```bash
+python tools/role_gateway_apply.py verify --live "${LIVE:?}" \
+  --ca "${APPROVED_CA:?}" --portal-cert "${APPROVED_PORTAL_CERT:?}" \
+  --api-cert "${APPROVED_API_CERT:?}"
+```
+
+`portal.sv.lan`의 첫 페이지와 인증 설정을 LIVE 파일과 바이트별로 대조한다. `cp.sv.lan/readyz`의 응답은 HTTP 200이며 `status=ready`, `scope=authenticated-control-api`여야 한다. 두 주소 모두 신뢰 경로, 호스트 이름, 유효 기간과 서버 인증서 일치를 확인한다.
