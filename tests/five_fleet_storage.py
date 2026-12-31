@@ -486,7 +486,7 @@ def renew(request, case):
         for who in keys.keys() - {person}:
             shutil.copytree(TRUST/"overlap-approvers"/who, TRUST/"withdrawal-approvers"/who)
         prior = RegularCycle(pilot=cycle.pilot,worker=cycle.worker,state=cycle.state,
-                             worker_roots=cycle.workers,output=home/"rounds/isolated",
+                             worker_roots=cycle.workers,output=home/"rounds/five-renew",
                              bundle=home/"batches/five-renew")
         s.bundle = prior.bundle/"nodes"/s.identity
         last = archive(prior)

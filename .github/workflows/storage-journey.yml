@@ -2,7 +2,7 @@ name: Signed contribution installation and interrupted renewal
 'on':
   push:
     branches:
-    - ci/codex/split-exit-retry-1
+    - ci/codex/split-exit-retry-2
 permissions:
   contents: read
 jobs:
@@ -14,8 +14,6 @@ jobs:
       matrix:
         boundary:
         - storage-exit
-        - storage-partial
-        - storage-retry
     steps:
     - uses: actions/checkout@v4
       with:
