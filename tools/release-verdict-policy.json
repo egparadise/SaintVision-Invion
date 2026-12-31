@@ -1880,6 +1880,7 @@
      },
      "filesRunElsewhere": {
       "tests/integration/test_admin_containment_browser.py": "product-browser.yml",
+      "tests/integration/test_long_run_browser.py": "product-browser.yml",
       "tests/integration/test_live_workspace_browser.py": "product-browser.yml",
       "tests/integration/test_start_browser.py": "product-browser.yml",
       "tests/integration/test_business_resume_browser.py": "product-browser.yml",
@@ -2112,6 +2113,18 @@
   ]
  },
  "requiredTests": [
+  {
+   "test": "tests\\.integration\\.test_long_run_browser::test_actual_browser_keeps_started_work_running_through_a_drain",
+   "reason": "Require the live long-run browser journey by name."
+  },
+  {
+   "test": "tests\\.integration\\.test_long_run_browser::test_actual_browser_distinguishes_kill_switch_from_user_cancellation",
+   "reason": "Require the live long-run browser journey by name."
+  },
+  {
+   "test": "tests\\.integration\\.test_long_run_browser::test_actual_browser_long_run_status_gate_timeout_and_reconnect",
+   "reason": "Require the live long-run browser journey by name."
+  },
   {
    "test": "tests\\.integration\\.test_long_run_browser::test_actual_browser_shows_the_unknown_outcome_of_a_revoked_node\\[cancelled\\]",
    "reason": "회수 뒤 결과 모름 표시와 조회 종료를 확인합니다."

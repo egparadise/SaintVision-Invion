@@ -37,7 +37,7 @@ CORE_ONLY = (
 def require_browser_skips(root, suite):
     _require(root, suite, REASON, {"backend": COMMON, "core": COMMON + CORE_ONLY}[suite])
     _require(root, suite, "Explicit browser acceptance lane required",
-             {"backend": ACCEPTANCE, "core": ACCEPTANCE + ADMIN}[suite])
+             {"backend": (), "core": ACCEPTANCE + ADMIN}[suite])
 
 
 def _require(root, suite, reason, names):
