@@ -79,7 +79,13 @@ def main():
     stop = Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
-    observe_until_stopped(worker, tenant, stop)
+    from .observer_release import singleton
+
+    try:
+        with singleton(os.environ["INV_RUNTIME_DSN"], tenant) as lock:
+            observe_until_stopped(worker, tenant, stop, lock=lock)
+    except Exception:
+        raise SystemExit("Observer unavailable") from None
 
 
 def release(args):

@@ -34,6 +34,8 @@ def test_release_observer(node_runtime, postgres, tmp_path, monkeypatch):
     compose = ("compose", "-p", "observercheck", "-f", "docker-compose.prod.yml")
     volume = os.environ["INV_WORKER_CONFIG_VOLUME"] + "-observer"
     image = docker("image", "inspect", "-f", "{{.Id}}", "observercheck-observer")
+    for name in ("INV_POSTGRES_VOLUME", "INV_MINIO_VOLUME", "INV_CONFIG_VOLUME", "INV_WORKER_CONFIG_VOLUME"):
+        docker("volume", "create", os.environ[name])
     docker("volume", "create", volume)
     run = (*compose, "run", "--rm", "--no-deps", "-T", "--pull", "never", "observer")
     command = ("python", "-B", "-m", "inv.observer_worker", "--release")
@@ -106,7 +108,26 @@ def test_release_observer(node_runtime, postgres, tmp_path, monkeypatch):
             assert min(offline.values()) >= 45
             a.daemon.send_signal(signal.SIGCONT)
             restored = wait_for("online", 12)
-            assert sample()[2] > stamp
+            newer = sample()[2]
+            assert newer > stamp
+            # Rotate the existing client identity into a new immutable volume.
+            rotated = issue(a.ca, f"spiffe://saintvision.ai/tenant/{a.e.tenant}/control-plane/epoch/{a.e.epoch}")
+            payload.update({"client.pem": rotated.pem, "key.pem": rotated.private})
+            monkeypatch.setenv("INV_WORKER_CONFIG_VOLUME", "rotated-worker")
+            docker("volume", "create", "rotated-worker")
+            docker("volume", "create", "rotated-worker-observer")
+            config._write_and_verify("rotated-worker-observer", image, payload, {"runtime.dsn", "key.pem"},
+                                     target=config.OBSERVER_ROOT, verify=config.VERIFY_OBSERVER)
+            policy(a, 2, [control.fingerprint, rotated.fingerprint])
+            docker(*run, *command, "--check")
+            docker(*compose, "up", "-d", "--no-build", "--pull=never", "--no-deps", "--force-recreate",
+                   "--wait", "--wait-timeout", "35", "observer")
+            policy(a, 3, [rotated.fingerprint])
+            after = sample()[2]
+            until = time.monotonic() + 16
+            while sample()[2] <= after:
+                assert time.monotonic() < until
+                time.sleep(.2)
             print("PC3 observer", json.dumps(dict(fromHeartbeatSeconds=offline, restoredSeconds=restored)))
         finally:
             a.daemon.send_signal(signal.SIGCONT)

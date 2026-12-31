@@ -1,10 +1,13 @@
 """PC3 observer configuration and process health. Never log connection data."""
 
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 from time import monotonic
 from uuid import UUID
 
+from cryptography import x509
+from cryptography.x509.oid import ExtendedKeyUsageOID
 import psycopg
 
 from .db import Database
@@ -33,7 +36,17 @@ def configured():
     tenant, tls = client()
     dsn = trusted_file(ROOT / "runtime.dsn").decode().strip()
     db = Database(dsn, recovery_epoch=os.environ["INV_RECOVERY_EPOCH"])
+    leaf = x509.load_pem_x509_certificate(trusted_file(ROOT / "client.pem"))
+    names = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    usages = leaf.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+    if (names.get_values_for_type(x509.UniformResourceIdentifier) !=
+            [f"spiffe://saintvision.ai/tenant/{tenant}/control-plane/epoch/{db.recovery_epoch}"]
+            or ExtendedKeyUsageOID.CLIENT_AUTH not in usages
+            or not leaf.not_valid_before_utc <= datetime.now(timezone.utc) < leaf.not_valid_after_utc):
+        raise ValueError()
     with db.transaction(tenant) as conn:
+        if not conn.execute("SELECT 1 FROM inv.tenants WHERE tenant_id=%s", (tenant,)).fetchone():
+            raise ValueError()
         if not conn.execute("SELECT pg_has_role(current_user,'inv_kernel','USAGE') AS ok").fetchone()["ok"]:
             raise ValueError()
         for table in ("nodes", "node_resource_snapshots", "node_channels", "node_probes"):
@@ -46,7 +59,7 @@ def singleton(dsn, tenant):
     conn = psycopg.connect(dsn, autocommit=True, connect_timeout=5)
     try:
         if not conn.execute(
-            "SELECT pg_try_advisory_lock(hashtextextended(%s,0))", ("inv.observer:" + tenant,)
+            "SELECT pg_try_advisory_lock(hashtextextended(%s,0))", ("inv.observer:" + str(UUID(tenant)),)
         ).fetchone()[0]:
             raise RuntimeError()
         return conn

@@ -3565,10 +3565,12 @@ def status(args):
     print(json.dumps(result, default=str, ensure_ascii=False))
 
 
-def observe(args):
+def observe(args, *, lock=None):
     state = load(args.state)
     observer = ObservationWorker(runtime(state), NodeTLSClient(**tls(args.state)))
     while True:
+        if lock is not None:
+            lock.execute("SELECT 1")
         try:
             result = observer.once(state["tenantId"])
             # Only an explicit one-shot inventory includes individual rows.
@@ -3852,7 +3854,14 @@ def main():
     args = parser.parse_args()
     args.state = args.state.resolve()
     try:
-        globals()[args.command.replace("-", "_")](args)
+        if args.command == "observe" and not args.once:
+            from inv.observer_release import singleton
+
+            state = load(args.state)
+            with singleton(state["runtimeDSN"], state["tenantId"]) as lock:
+                observe(args, lock=lock)
+        else:
+            globals()[args.command.replace("-", "_")](args)
     except KeyboardInterrupt:
         pass
     except Exception as error:
