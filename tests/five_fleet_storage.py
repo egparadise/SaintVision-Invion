@@ -227,6 +227,25 @@ def enroll(request, cycle, slot, cohort, s, connection):
     assert plan["registration"]["registered_by_user_id"] == owner
     signed_files(evidence, plan, issuer, cohort.keys)
     assert run("install", *confirmed)["stage"] == "awaiting-sample"
+    if slot == "node4" and cohort.case == "write-after":
+        # Model loss of power after install, before the owner activates the folder.
+        from node_fixed_runtime import docker_action
+        from node_host_container import stopped
+        new = plan["host"]["container"]
+        stopped(original_container)
+        live = inspect(new)
+        assert live["State"]["Running"]
+        docker_action("stop", new)
+        stopped(new)
+        assert run("status", *confirmed) == {"stage": "restart-required", "sha256": prepared["sha256"]}
+        stopped(original_container)
+        stopped(new)
+        assert run("resume", *confirmed)["stage"] == "awaiting-sample"
+        stopped(original_container)
+        again = inspect(new)
+        assert again["State"]["Running"] and again["State"]["StartedAt"] != live["State"]["StartedAt"]
+        assert stable(again) == stable(live)
+        checkpoint("restarted-before-activation")
     assert retirement.read_bytes() == archived
     assert plan["previousHost"]["container"] == original_container
     assert plan["host"]["container"] != original_container
@@ -384,7 +403,7 @@ def renew(request, case):
     assert os.environ.get("GITHUB_ACTIONS") == "true" and os.geteuid() == 0
     assert home.resolve().is_relative_to("/var/lib") and not os.path.samefile("/proc/self/ns/mnt", "/proc/1/ns/mnt")
     source = home / "synthetic-model.bin"
-    cohort = SimpleNamespace(owner=new_id("user"), source=source, ready=False, worker_config=None)
+    cohort = SimpleNamespace(case=case, owner=new_id("user"), source=source, ready=False, worker_config=None)
     hosts = {slot: replace(request, cycle, slot, cohort)
              for slot in ("node2", "node4", "node1", "node5")}
     assert len({plan["registration"]["contribution_id"] for _, plan, *_ in hosts.values()}) == 4
