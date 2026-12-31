@@ -135,7 +135,7 @@ class Walk:
                     row["note"] = note
         except Exception as exc:
             row["result"] = "다름"
-            row["error"] = str(exc)[:1200]
+            row["error"] = (str(exc) or type(exc).__name__)[:1200]
             row["trace"] = traceback.format_exc()[-1500:]
         for text in expect:
             row["seen"][text] = self.sees(page, text, wait if row["result"] == "정상" else 1.0)
@@ -580,7 +580,12 @@ def _walk(k: Walk, w):
         req.get_by_text("main.py", exact=True).first.click()
         text = req.get_by_test_id("workspace-buffer")
         text.fill(MAIN + "# edited\n")
-        assert k.off(req, "Git 게시 제안") or k.sees(req, "저장하지 않은", 1), "저장 전 Git 게시 제안이 막힌다는 안내가 없음"
+        k.press(req, "Git 게시 제안")
+        req.get_by_test_id("git-remote-alias-input").fill("sample")
+        req.get_by_test_id("commit-base-input").fill(OnlyTheHostIsReplaced.base)
+        assert k.sees(req, "저장하지 않은 변경이 있으면 먼저 저장하세요.", 5), "저장하라는 안내가 없음"
+        assert k.off(req, "서버 Git 제안 등록"), "저장하지 않았는데 등록 단추가 켜짐"
+        k.press(req, "취소")
     k.step("05-4-3", req, "파일을 고치고 저장 전 상태 보기", edit)
     k.step("05-4-4", req, "저장", lambda: k.press(req, "Save File (Kernel)"), ["✔ 커널 체크아웃 파일 저장 완료 (Revision:"])
 
@@ -670,8 +675,8 @@ def _walk(k: Walk, w):
             start(req)
             assert k.sees(req, "이름을 넣으세요", 70), "안내가 나오지 않음"
             k.press(req, "♿ 스크린리더 텍스트 뷰")
-            assert k.sees(req, "💻 xterm 터미널 보기", 5)
-            k.press(req, "💻 xterm 터미널 보기")
+            assert k.sees(req, "💻 터미널 보기", 5)
+            k.press(req, "💻 터미널 보기")
             entry = req.get_by_test_id("terminal-command-input")
             entry.fill("Alice")
             entry.press("Enter")
@@ -827,10 +832,8 @@ def _walk(k: Walk, w):
     def viewer_check():
         login("viewer")
         k.press(viewer, "Runs 실행")
-        open_run(viewer, w.run1)
-        k.press(viewer, "7. 봉인 기록 (Seal Record)")
-        k.press(viewer, "🔍 무결성 검증", 20)
-    k.step("06 보기 전용", viewer, "보기 전용 구성원의 파일 대조", viewer_check, ["Project permission unavailable."])
+    k.step("06 보기 전용", viewer, "보기 전용 구성원은 실행 목록을 열 수 없음", viewer_check,
+           ["[AUTH-0030] Project permission is unavailable", "Run 작업 목록 동기화 실패"])
 
     # ---------------------------------------------------------------- 06 the desktop windows
     made = httpx.post(f"{w.origin}/v1/pools", json={"projectId": w.project_id, "name": "guide-pool"}, headers=api("requester"), timeout=15)
@@ -891,9 +894,9 @@ def _walk(k: Walk, w):
         remove_files(req)
         set_file(req, "inv-checkpoint-v1.enabled", "1")
         set_file(req, "main.py", code.replace("여기에-작업공간-번호", w.workspace_id))
-        req.get_by_text("inv-checkpoint-v1.enabled", exact=True).first.click()
+        k.press(req, "📄 inv-checkpoint-v1.enabled")
         w.marker_warning = k.sees(req, "실행할 수 있는 파일을 선택하세요", 5)
-        req.get_by_text("main.py", exact=True).first.click()
+        k.press(req, "📄 main.py")
         if seconds:
             k.field(req, "최대 실행 시간 (초)", seconds, "long-run-timeout-input")
         req.get_by_test_id("studio-run-objective-input").fill(goal)
