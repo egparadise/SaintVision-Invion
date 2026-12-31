@@ -28,6 +28,14 @@ import type { ModelVerifyResponse } from '@/contracts/model-verify-response';
 import type { EvalRunStartRequest } from '@/contracts/eval-run-start-request';
 import type { EvalRunResponse } from '@/contracts/eval-run-response';
 
+/** What the server adds when the version was released from its stored file (contracts/stored-release-response). */
+export interface StoredReleaseResponse extends ModelReleaseResponse {
+  evidenceKind: 'stored-object-v1';
+  provesNodeReadiness: false;
+  executionVerified: false;
+  manifestHash: string;
+}
+
 const HEX_64_REGEX = /^[0-9a-f]{64}$/;
 const MEASUREMENT_ID_REGEX = /^mvm_[0-9A-HJKMNP-TV-Z]{26}$/;
 const EVAL_RUN_ID_REGEX = /^evr_[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -334,12 +342,18 @@ const MODEL_RELEASE_RESPONSE_KEYS = new Set([
   'contentSha256',
 ]);
 
-export function isModelReleaseResponse(data: unknown): data is ModelReleaseResponse {
+const STORED_RELEASE_KEYS = ['evidenceKind', 'provesNodeReadiness', 'executionVerified', 'manifestHash'];
+
+/** The four stored-file keys come together or not at all. */
+export function isModelReleaseResponse(data: unknown): data is ModelReleaseResponse | StoredReleaseResponse {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
   const r = data as Record<string, unknown>;
   const keys = Object.keys(r);
-  if (keys.length !== MODEL_RELEASE_RESPONSE_KEYS.size) return false;
-  if (!keys.every((k) => MODEL_RELEASE_RESPONSE_KEYS.has(k))) return false;
+  const stored = STORED_RELEASE_KEYS.some((k) => k in r);
+  if (keys.length !== MODEL_RELEASE_RESPONSE_KEYS.size + (stored ? STORED_RELEASE_KEYS.length : 0)) return false;
+  if (!keys.every((k) => MODEL_RELEASE_RESPONSE_KEYS.has(k) || STORED_RELEASE_KEYS.includes(k))) return false;
+  if (stored && !(r.evidenceKind === 'stored-object-v1' && r.provesNodeReadiness === false &&
+    r.executionVerified === false && typeof r.manifestHash === 'string' && HEX_64_REGEX.test(r.manifestHash))) return false;
 
   return (
     typeof r.modelVersionId === 'string' &&
@@ -449,7 +463,7 @@ export async function releaseModelVersion(
   version: string,
   payload: ModelReleaseRequest,
   options?: { idempotencyKey?: string; signal?: AbortSignal }
-): Promise<ModelReleaseResponse> {
+): Promise<ModelReleaseResponse | StoredReleaseResponse> {
   if (!projectId || !modelId || !version) {
     throw new Error('프로젝트 ID, 모델 ID, 버전을 확인하세요.');
   }
@@ -460,7 +474,7 @@ export async function releaseModelVersion(
   const key = options?.idempotencyKey || generateIdempotencyKey('rel');
   const path = [projectId, modelId, version].map(encodeURIComponent);
 
-  const result = await apiClient<ModelReleaseResponse>(
+  const result = await apiClient<unknown>(
     `/v1/projects/${path[0]}/models/${path[1]}/versions/${path[2]}/release`,
     {
       method: 'POST',
