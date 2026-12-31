@@ -1,6 +1,6 @@
 """Prepare, approve, issue, apply or resume one fixed-device post-overlap grant."""
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -71,22 +71,28 @@ def cp_lock(state):
         require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o600,
                 "invalid CP lock anchor")
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        try:
-            os.link(anchor, target, follow_symlinks=False)
-        except FileExistsError:
-            require(os.path.samestat(info, target.lstat()), "another CP writer holds rotation lock")
-        require(os.path.samestat(info, target.lstat()) and os.fstat(fd).st_nlink == 2, "CP lock identity differs")
-        try:
-            yield
-        finally:
-            require(os.path.samestat(info, target.lstat()), "CP lock replaced")
-            target.unlink()
+        # Only competing recovery commands take this lease. A revocation
+        # writer uses the short-lived rotation link, never this anchor.
+        @contextmanager
+        def rotation():
+            require(os.path.samestat(info, anchor.lstat()), "CP lock anchor replaced")
+            try:
+                os.link(anchor, target, follow_symlinks=False)
+            except FileExistsError:
+                require(os.path.samestat(info, target.lstat()), "another CP writer holds rotation lock")
+            require(os.path.samestat(info, target.lstat()) and os.fstat(fd).st_nlink == 2, "CP lock identity differs")
+            try:
+                yield
+            finally:
+                require(os.path.samestat(info, target.lstat()), "CP lock replaced")
+                target.unlink()
+        yield rotation
     finally:
         os.close(fd)
 
 
 def require_idle(conn, tenant, epoch, node):
-    # Do not release these locks until the synchronous worker command returns.
+    # Recheck the same gate and approval after every network round trip.
     require(not conn.autocommit, "idle proof requires a live transaction")
     proof = conn.execute("SELECT * FROM sv_transition.overlap_require_idle(%s,%s,%s)",
                          (tenant,epoch,node)).fetchall()
@@ -116,19 +122,30 @@ def measure(conn, cfg, node, *, settling=False):
     batch_raw, batch, bundles = pilot._batch_material(batch_dir)
     journal = pilot._load_batch_journal(state_dir)
     pilot._assert_batch_journal(journal, manifest_raw=batch_raw, manifest=batch, bundle=batch_dir)
-    require(journal["phase"] == "switched" and sorted(journal["stagedNodeIds"]) == sorted(bundles),
+    require(journal["phase"] == "switched" and set(journal["stagedNodeIds"]) <= set(bundles),
             "original commit is not complete")
     tenant, epoch = state["tenantId"], state["epoch"]
     require((tenant, epoch) == (batch["tenantId"], batch["recoveryEpoch"]) and NODE.fullmatch(node),
             "CP scope mismatch")
     conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (tenant,))
-    if not settling:
-        require_idle(conn,tenant,epoch,node)
+    idle = None if settling else require_idle(conn,tenant,epoch,node)
     control = read(state_dir/"control-cert.pem")
     commits = {n:read(Path(cfg["commits"])/(n+".json")) for n in bundles}
     origin, versions = committed_fleet(batch_raw, bundles, commits, control)
     remaining, tip = remaining_fleet(conn, tenant, epoch, origin, versions, recovery_login=True)
-    require(node in remaining, "target has permanently departed")
+    ancestors = ()
+    if remaining == versions and set(versions) != {n["nodeId"] for n in pilot.active_configured_nodes(state)}:
+        from node_renewal_survivors import recovery_members
+        # Only the fully verified projection can advance this membership.
+        ancestors = (tip,)
+        remaining, tip = recovery_members(conn, pilot, state, origin, batch_raw, bundles, journal, versions)
+    require(set(remaining) <= set(journal["stagedNodeIds"]) and
+            (set(journal["stagedNodeIds"]) == set(bundles) or tip is not None),
+            "incomplete staged recovery fleet")
+    require(node in remaining, "target has departed")
+    active = conn.execute("""SELECT node_id,version FROM sv_transition.overlap_lock_fleet(%s,%s)
+        ORDER BY node_id""",(tenant,epoch)).fetchall()
+    require(active == sorted(remaining.items()), "active recovery fleet changed")
     for n, version in remaining.items():
         _, proposal, _ = bundles[n]
         row = conn.execute("""SELECT version,certificate_sha256,certificate_not_after FROM sv_transition.overlap_lock_fleet(%s,%s)
@@ -141,7 +158,10 @@ def measure(conn, cfg, node, *, settling=False):
     phase.validate_policy(files["peer-policy-final.json"], manifest, "final", before_write=not settling)
     if not settling:
         require_unfinished(conn,tenant,epoch,node,remaining[node],manifest["nextNodeCertificateSHA256"])
-    return origin, tip, raw, manifest, files, commits[node], control, remaining
+    # Do not retain or print the underlying private state in diagnostics.
+    stamp = (idle, digest(canonical(journal)), digest(canonical(pilot.configured_nodes(state))),
+             digest(batch_raw), {n:digest(value) for n,value in commits.items()}, ancestors)
+    return origin, tip, raw, manifest, files, commits[node], control, remaining, stamp
 
 
 class MissingServingFloor(ValueError):
@@ -187,11 +207,11 @@ def floor_at_node(cfg, node, manifest, files):
     return answer
 
 
-def lock_parent(conn, attempt, node, origin, tip, tenant, epoch):
+def lock_parent(conn, attempt, node, origin, tip, tenant, epoch, ancestors=()):
     row = conn.execute("""SELECT grant_bytes,signatures,archive_sha,superseded_by
         FROM sv_transition.overlap_attempts WHERE attempt_id=%s AND tenant=%s AND epoch=%s
-        AND node_id=%s AND original_commit=%s AND tip IS NOT DISTINCT FROM %s AND predecessor IS NULL AND NOT EXISTS (SELECT FROM sv_transition.overlap_withdrawal_closures c WHERE c.attempt_id=overlap_attempts.attempt_id) FOR UPDATE NOWAIT""",
-        (attempt,tenant,epoch,node,origin,tip)).fetchone()
+        AND node_id=%s AND original_commit=%s AND array_position(%s::text[],tip) IS NOT NULL AND predecessor IS NULL AND NOT EXISTS (SELECT FROM sv_transition.overlap_withdrawal_closures c WHERE c.attempt_id=overlap_attempts.attempt_id) FOR UPDATE NOWAIT""",
+        (attempt,tenant,epoch,node,origin,[tip,*ancestors])).fetchone()
     require(row and row[2:] == (None,None), "parent missing, settled or already superseded")
     raw, sig = bytes(row[0]), bytes(row[1])
     prior,_ = authorized(raw,sig,TRUST)
@@ -199,19 +219,22 @@ def lock_parent(conn, attempt, node, origin, tip, tenant, epoch):
     return attempt_record_sha256(raw,sig)
 
 
-def settled(cfg, conn, grant, raw, sig, m, files, node):
+def settled(cfg, conn, grant, raw, sig, m, files, node, exchange):
     def inspect_attempt(nonce):
-        return remote(cfg,node,dict(action="settle",attemptId=grant["attemptId"],grantSha256=digest(raw),nonce=nonce))
+        return exchange(lambda: remote(cfg,node,dict(action="settle",attemptId=grant["attemptId"],grantSha256=digest(raw),nonce=nonce)))
     return record_settlement(conn, grant, raw, sig, m, files, inspect_attempt)
 
 
 def record_settlement(conn, grant, raw, sig, m, files, inspect_attempt):
     key = grant["attemptId"]
-    row = conn.execute("""SELECT grant_bytes,signatures,archive_sha FROM sv_transition.overlap_attempts
+    def current():
+        return conn.execute("""SELECT grant_bytes,signatures,archive_sha FROM sv_transition.overlap_attempts
         WHERE attempt_id=%s AND superseded_by IS NULL AND NOT EXISTS (SELECT FROM sv_transition.overlap_withdrawal_closures c WHERE c.attempt_id=overlap_attempts.attempt_id) FOR UPDATE NOWAIT""",(key,)).fetchone()
+    row = current()
     require(row and bytes(row[0])==raw and bytes(row[1])==sig,"settlement input differs")
     nonce = secrets.token_hex(32)
     result = inspect_attempt(nonce)
+    require(current() == row, "settlement attempt changed during inspection")
     require(result.get("attemptId")==key and result.get("grantSha256")==digest(raw)
             and HEX.fullmatch(result.get("archiveSHA256","")), "no matching host completion")
     journal=result["journal"]
@@ -237,13 +260,7 @@ def cp_command(args):
     cfg = phase.strict(read(TRUST/"overlap-cp.json"))
     require(digest(read(pilot.__file__)) == REVIEWED_PILOT, "unreviewed CP pilot")
     state = secure(Path(cfg["state"]))
-    with cp_lock(state), psycopg.connect(cfg["recoveryDSN"]) as conn:
-        require(conn.execute("""SELECT session_user=current_user AND
-            current_user='sv_overlap_operator_'||d.oid::text AND NOT r.rolsuper
-            AND NOT r.rolbypassrls AND NOT r.rolinherit AND NOT r.rolcreaterole
-            AND NOT EXISTS(SELECT FROM pg_auth_members m WHERE m.member=r.oid)
-            FROM pg_roles r, pg_database d WHERE r.rolname=current_user AND d.datname=current_database()""")
-            .fetchone() == (True,), "dedicated recovery login required")
+    with cp_lock(state) as rotation, psycopg.connect(cfg["recoveryDSN"]) as conn, ExitStack() as locks:
         if args.command=="confirm":
             require(os.environ.get("SSH_ORIGINAL_COMMAND")=="overlap-confirm","restricted issuer query required")
             req=sys.stdin.buffer.read(LIMIT+1)
@@ -255,18 +272,52 @@ def cp_command(args):
             node=grant["nodeId"]
         else:
             node=args.node
-        conn.execute("SET LOCAL lock_timeout='2s'")
+        def acquire():
+            locks.enter_context(rotation())
+            conn.execute("SET LOCAL lock_timeout='2s'")
+            require(conn.execute("""SELECT session_user=current_user AND
+                current_user='sv_overlap_operator_'||d.oid::text AND NOT r.rolsuper
+                AND NOT r.rolbypassrls AND NOT r.rolinherit AND NOT r.rolcreaterole
+                AND NOT EXISTS(SELECT FROM pg_auth_members m WHERE m.member=r.oid)
+                FROM pg_roles r, pg_database d WHERE r.rolname=current_user AND d.datname=current_database()""")
+                .fetchone() == (True,), "dedicated recovery login required")
+            require(phase.strict(read(TRUST/"overlap-cp.json")) == cfg, "CP configuration changed")
+
+        acquire()
         read_only = args.command == "settle"
         if args.command in ("apply", "resume", "settle"):
             grant_raw, sig = read(args.grant), read(args.signature)
             grant,_ = authorized(grant_raw,sig,TRUST)
             if args.command == "resume" and database_time(conn) >= utc(grant["expiresAt"]):
                 read_only = True
-        origin, tip, raw, m, files, commit, cp, members = measure(conn,cfg,node,settling=read_only)
+        def snapshot():
+            return measure(conn,cfg,node,settling=read_only)
+
+        baseline = snapshot()
+        origin, tip, raw, m, files, commit, cp, members, stamp = baseline
+        ancestors = stamp[-1]
+
+        def exchange(call):
+            # End even SELECT transactions: the fleet and idle proofs take
+            # transaction locks. No pending write may leak into this wait.
+            conn.rollback()
+            locks.close()
+            answer = call()
+            acquire()
+            require(snapshot() == baseline, "recovery scope changed during SSH")
+            if args.command in ("apply", "resume", "settle"):
+                require((read(args.grant), read(args.signature)) == (grant_raw, sig),
+                        "recovery inputs changed during SSH")
+                authorized(grant_raw, sig, TRUST)
+            return answer
+
+        def observe():
+            return exchange(lambda: floor_at_node(cfg,node,m,files))
+
         if args.command=="confirm":
             require((origin,tip,digest(raw),digest(commit))==(grant["originalCommitSha256"],grant["withdrawalTip"],
                     grant["proposalSha256"],grant["commitSha256"]), "CP state changed since approval")
-            obs=floor_at_node(cfg,node,m,files)
+            obs=observe()
             require(digest(phase.canonical(obs["journal"]["receipt"]))==grant["installationSha256"],
                     "installation changed since approval")
             from node_overlap_authorization import verify_observation
@@ -276,7 +327,7 @@ def cp_command(args):
                                floor=obs["floor"], node_certificate=files["node-cert.pem"], control_certificate=cp)
             if grant["supersedes"]:
                 prior=grant["supersedes"]
-                require(lock_parent(conn,prior["attemptId"],node,origin,tip,m["tenantId"],m["recoveryEpoch"])==prior["recordSha256"]
+                require(lock_parent(conn,prior["attemptId"],node,origin,tip,m["tenantId"],m["recoveryEpoch"],ancestors)==prior["recordSha256"]
                         and host_state_sha256(obs["journal"],obs["floor"])==prior["hostStateSha256"],"superseded state changed")
             else:
                 require(obs["journal"]["phase"]=="restarted","target no longer unfinalized")
@@ -284,11 +335,11 @@ def cp_command(args):
             print(json.dumps(dict(nonce=request["nonce"],grantSha256=digest(grant_raw))))
             return
         if args.command == "prepare":
-            obs = floor_at_node(cfg,node,m,files)
+            obs = observe()
             predecessor=None
             if args.supersedes:
                 uuid_text(args.supersedes)
-                parent_hash=lock_parent(conn,args.supersedes,node,origin,tip,m["tenantId"],m["recoveryEpoch"])
+                parent_hash=lock_parent(conn,args.supersedes,node,origin,tip,m["tenantId"],m["recoveryEpoch"],ancestors)
                 require(obs["journal"]["phase"] in ("restarted","finalizing"),"settle completed work first")
                 observed_phase="overlap" if obs["floor"]["peerPolicyVersion"]==m["overlapPeerPolicyVersion"] else "final"
                 phase.match_floor(obs["floor"],m,observed_phase)
@@ -312,37 +363,45 @@ def cp_command(args):
                     issuedAt=now.isoformat(),expiresAt=expiry.isoformat(),approvalFloor=obs["floor"])
             publish(args.out,canonical(grant))
             return
-        require((grant["nodeId"],grant["originalCommitSha256"],grant["withdrawalTip"]) == (node,origin,tip),
+        require((grant["nodeId"],grant["originalCommitSha256"]) == (node,origin)
+                and (grant["withdrawalTip"] == tip or
+                     (args.command in ("settle", "resume") and grant["withdrawalTip"] in ancestors)),
                 "target or current withdrawal lineage differs")
         if read_only:
-            result = settled(cfg,conn,grant,grant_raw,sig,m,files,node)
+            result = settled(cfg,conn,grant,grant_raw,sig,m,files,node,exchange)
             conn.commit()
             print(json.dumps(result))
             return
         def check():
-            obs = floor_at_node(cfg,node,m,files)
+            obs = observe()
             verify_host(grant_raw,sig,manifest_raw=raw,commit_raw=commit,journal=obs["journal"],
                 floor=obs["floor"],node_certificate=files["node-cert.pem"],control_certificate=cp)
             return obs
         key = grant["attemptId"]
         if args.command == "apply":
             obs=check()
-            admit(conn,grant_raw,sig,TRUST,node=node,tenant=m["tenantId"],epoch=m["recoveryEpoch"],
-                  origin=origin,tip=tip,members=members,observed_state=host_state_sha256(obs["journal"],obs["floor"]))
-            # The transaction holds the parent and scope locks until the predecessor
-            # can no longer mutate the worker. An uncertain fence remains closed.
-            ack = remote(cfg,node,dict(action="fence",grant=grant_raw.hex(),signature=sig.hex()))
+            def admission():
+                admit(conn,grant_raw,sig,TRUST,node=node,tenant=m["tenantId"],epoch=m["recoveryEpoch"],
+                      origin=origin,tip=tip,members=members,ancestors=ancestors,observed_state=host_state_sha256(obs["journal"],obs["floor"]))
+
+            # Validate the entire admission first. exchange rolls this trial
+            # transaction back. Fence is idempotent for the exact signed grant.
+            admission()
+            ack = exchange(lambda: remote(cfg,node,dict(action="fence",grant=grant_raw.hex(),signature=sig.hex())))
             require(ack == dict(attemptId=key,grantSha256=digest(grant_raw)), "worker fence differs")
-            conn.commit()  # A lost SSH or CP session must leave the withdrawal fence installed.
-        origin2,tip2,*_ = measure(conn,cfg,node)
-        require((origin2,tip2)==(origin,tip),"lineage changed")
+            admission()
+            conn.commit()  # Keep the durable gate closed before issuing an idle proof.
+            conn.execute("SET LOCAL lock_timeout='2s'")
+        require(snapshot() == baseline, "lineage changed")
         resume_live(conn,grant,grant_raw,sig)
         check()
+        resume_live(conn,grant,grant_raw,sig)
         proof = idle_proof(conn,grant_raw,state/"control-key.pem")
-        result = remote(cfg,node,dict(action=args.command,grant=grant_raw.hex(),signature=sig.hex(),idle=proof))
+        result = exchange(lambda: remote(cfg,node,dict(action=args.command,grant=grant_raw.hex(),signature=sig.hex(),idle=proof)))
+        resume_live(conn,grant,grant_raw,sig)
         require(result.get("attemptId")==key and HEX.fullmatch(result.get("archiveSHA256","")),
                 "host has not settled the exact attempt")
-        proof = settled(cfg,conn,grant,grant_raw,sig,m,files,node)
+        proof = settled(cfg,conn,grant,grant_raw,sig,m,files,node,exchange)
         require(proof["archiveSHA256"] == result["archiveSHA256"], "reobserved archive differs")
         conn.commit()
         print(json.dumps(proof))

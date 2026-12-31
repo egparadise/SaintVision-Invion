@@ -35,12 +35,34 @@ CORE_ONLY = (
 
 
 def require_browser_skips(root, suite):
-    names = {"backend": COMMON, "core": COMMON + CORE_ONLY}[suite]
+    _require(root, suite, REASON, {"backend": COMMON, "core": COMMON + CORE_ONLY}[suite])
+    _require(root, suite, "Explicit browser acceptance lane required",
+             {"backend": ACCEPTANCE, "core": ACCEPTANCE + ADMIN}[suite])
+
+
+def _require(root, suite, reason, names):
     expected = Counter("tests.integration." + name for name in names)
     actual = Counter(
         f"{case.get('classname')}::{case.get('name')}"
         for case in root.iter("testcase")
-        if any((skip.get("message") or "").strip() == REASON for skip in case.findall("skipped"))
+        if any((skip.get("message") or "").strip() == reason for skip in case.findall("skipped"))
     )
     if actual != expected:
         raise SystemExit(f"{suite} browser skip drift: missing={expected-actual}, unexpected={actual-expected}")
+
+
+ACCEPTANCE = (
+    "test_long_run_browser::test_actual_browser_long_run_status_gate_timeout_and_reconnect",
+    "test_long_run_browser::test_actual_browser_distinguishes_kill_switch_from_user_cancellation",
+    "test_long_run_browser::test_actual_browser_tells_a_cancelled_record_from_the_confirmed_stop",
+    "test_long_run_browser::test_actual_browser_keeps_started_work_running_through_a_drain",
+    "test_long_run_browser::test_actual_browser_shows_the_unknown_outcome_of_a_revoked_node[cancelled]",
+    "test_long_run_browser::test_actual_browser_shows_the_unknown_outcome_of_a_revoked_node[failed]",
+    "test_long_run_browser::test_actual_browser_shows_the_unknown_outcome_of_a_revoked_node[unrenewed]",
+)
+ADMIN = (
+    "test_admin_containment_browser::test_people_request_approve_and_execute_every_control",
+    "test_admin_containment_browser::test_rejected_or_outdated_approval_cannot_be_used",
+    "test_admin_containment_browser::test_people_quarantine_a_node_and_release_it",
+    "test_admin_containment_browser::test_installer_authority_in_portal",
+)

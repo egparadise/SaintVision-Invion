@@ -1,6 +1,7 @@
 """Disposable PostgreSQL 16, installed operator keys, real delivery and lease rows."""
 import os
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
@@ -19,6 +20,7 @@ sys.path.insert(0,str(ROOT/"tools"))
 sys.path.insert(0,str(ROOT/"services/control-plane/src"))
 import node_departure_receipt as receipt
 import node_device_withdrawal as tool
+import withdrawal_departure_fixture as departures
 
 
 def test_committed_chain_and_unknown_work():
@@ -84,6 +86,7 @@ def test_committed_chain_and_unknown_work():
         setup.execute("GRANT SELECT(withdrawal_id,grant_id,node_id,certificate) ON sv_transition.replacement_enrollments TO withdrawal_fixture_operator")
         setup.execute("GRANT SELECT(grant_id,floor_sha) ON sv_transition.replacement_readiness TO withdrawal_fixture_operator")
         setup.execute("GRANT SELECT ON sv_transition.overlap_withdrawal_closures TO withdrawal_fixture_operator")
+        departures.allow_reading(setup,"withdrawal_fixture_operator")
         setup.execute("GRANT EXECUTE ON FUNCTION sv_transition.withdrawal_now() TO withdrawal_fixture_operator")
         setup.execute("GRANT INSERT, UPDATE ON inv.node_channels TO withdrawal_fixture_operator")
         setup.execute("GRANT INSERT ON inv.node_channel_audit TO withdrawal_fixture_operator")
@@ -153,6 +156,16 @@ def test_committed_chain_and_unknown_work():
                  lastHeartbeat=beat.isoformat(),isolatedAt=(now-timedelta(hours=3)).isoformat(),
                  original=fleet,previouslyRemoved={},workDigest=receipt.digest(receipt.canonical(tool.snapshot(db,tenant,node))),
                  **{k:receipt.digest(v) for k,v in records.items()})
+        db.commit()  # The helpers below write on their own connections.
+        # The interrupted scenario ends in its own withdrawal and has no regular departure.
+        interrupted = departures.installed(db) and os.environ.get("OVERLAP_ISOLATION_ONLY") == "1"
+        checks = departures.without_departure(dsn) if interrupted else nullcontext()
+        if departures.installed(db) and not interrupted:
+            doc["departure"] = departures.close_departure(dsn, departures.record_departure(
+                dsn, tenant=tenant, epoch=epoch, node=node, version=2, certificate="a"*64,
+                remaining={n:2 for n in fleet.values() if n!=node}, batch=batch, requester=requester,
+                keys={requester:requester_key, **keys}))
+        checks.__enter__()
         raw=receipt.canonical(doc)
         signatures=sign(raw)
         args=dict(tenant=tenant,epoch=epoch,original_commit_sha256=origin,original_members=fleet,records=records)
@@ -214,6 +227,7 @@ def test_committed_chain_and_unknown_work():
         tool.apply(db,raw,signatures,**args)
         db.rollback()
         assert db.execute("SELECT count(*) FROM sv_transition.membership_withdrawals").fetchone()==(0,)
+        checks.__exit__(None,None,None)
         if os.environ.get("OVERLAP_ISOLATION_ONLY") == "1":
             from pg_overlap_isolation import check_isolated_replacement
             row = check_isolated_replacement(db, dsn, doc, raw, signatures, args, versions, sign)

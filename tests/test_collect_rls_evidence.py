@@ -863,3 +863,30 @@ def test_real_pg_the_slo_reader_sees_its_own_tenant_and_no_other(rls_db):
             conn.execute(sql.SQL("CREATE POLICY slo_reader_tenant ON inv.runs AS RESTRICTIVE FOR SELECT "
                                  "TO inv_slo_reader USING ({})").format(sql.SQL(definition)))
     assert tool.evaluate(tool.collect(rls_db["owner"], role, tenant)) == []
+
+@pytest.mark.postgres
+def test_renewal_ledgers_with_populated_audit_comparison(rls_db, tmp_path):
+    """Observe the full role set without modifying the empty-table negative control."""
+    import psycopg
+
+    owner, tenant = rls_db["owner"], rls_db["tenant_a"]
+    with psycopg.connect(owner) as conn:
+        other, = conn.execute("SELECT tenant_id FROM public.tenants WHERE tenant_id<>%s", (tenant,)).fetchone()
+    ids = seed_audit_rows(owner, tenant, str(other))
+    try:
+        observation = tool.collect(owner, tool.DEFAULT_ROLES, tenant)
+        assert tool.main(["--dsn", owner, "--tenant", tenant, "--out-dir", str(tmp_path),
+                          "--label", "renewal-0090"]) == 0
+    finally:
+        drop_audit_rows(owner, ids)
+    assert {"inv.renewal_departures", "inv.renewal_departure_closures"} <= set(observation["ground_truth"])
+    truth = observation["ground_truth"]["public.audit_events"]
+    assert truth["tenant_a"]["rows"] == truth["other_tenants"]["rows"] == 2
+    visible = observation["roles"]["inv_cancel_bridge_owner"]["tables"]["public.audit_events"]["visible"]
+    assert visible["identity"]["match"] and visible["identity"]["role_a"]["rows"] == 2
+    assert visible["guc_tenant_a_foreign_rows"]["rows"] == 0
+    assert not tool.unverified_identities(observation)
+    violations, accepted = tool.apply_baseline(tool.evaluate(observation), tool.load_baseline())
+    assert not violations
+    assert all(v.get("table") not in {"inv.renewal_departures", "inv.renewal_departure_closures",
+                                      "public.audit_events"} for v in accepted)

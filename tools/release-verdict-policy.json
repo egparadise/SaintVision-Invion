@@ -498,6 +498,22 @@
     {
      "name": "recovery (clear-succession)",
      "minimumPassed": 1
+    },
+    {
+     "name": "recovery (clear-verified)",
+     "minimumPassed": 24
+    },
+    {
+     "name": "recovery (withdrawal-command)",
+     "minimumPassed": 67
+    },
+    {
+     "name": "recovery (departure-ledger)",
+     "minimumPassed": 6
+    },
+    {
+     "name": "recovery (replacement-evidence)",
+     "minimumPassed": 24
     }
    ]
   },
@@ -535,7 +551,7 @@
      "minimumPassed": 17
     },
     {
-     "name": "independent-restore (0089_project_authority)",
+     "name": "independent-restore (0090_renewal_survivors)",
      "minimumPassed": 17
     }
    ]
@@ -762,7 +778,7 @@
     },
     {
      "name": "long-run-browser",
-     "minimumPassed": 4
+     "minimumPassed": 7
     },
     {
      "name": "production-bundle-browser",
@@ -788,7 +804,7 @@
     },
     {
      "file": "long-run-browser\\.xml",
-     "minimumPassed": 4
+     "minimumPassed": 7
     },
     {
      "file": "production-bundle-browser\\.xml",
@@ -2032,6 +2048,18 @@
   ]
  },
  "requiredTests": [
+  {
+   "test": "tests\\.integration\\.test_long_run_browser::test_actual_browser_shows_the_unknown_outcome_of_a_revoked_node\\[cancelled\\]",
+   "reason": "회수 뒤 결과 모름 표시와 조회 종료를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_long_run_browser::test_actual_browser_shows_the_unknown_outcome_of_a_revoked_node\\[failed\\]",
+   "reason": "회수 뒤 결과 모름 표시와 조회 종료를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_long_run_browser::test_actual_browser_shows_the_unknown_outcome_of_a_revoked_node\\[unrenewed\\]",
+   "reason": "회수 뒤 결과 모름 표시와 조회 종료를 확인합니다."
+  },
   {
    "test": "tests\\.integration\\.test_long_run_browser::test_actual_browser_tells_a_cancelled_record_from_the_confirmed_stop",
    "reason": "취소 기록과 실제 정지 확인을 구분하는 화면을 검증합니다."

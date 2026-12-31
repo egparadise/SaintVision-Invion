@@ -11,7 +11,7 @@ import psycopg
 import pytest
 
 from inv.approvals import ApprovalStore, Principal
-from inv.build_execution import BuildExecutionResult, PRODUCT_ENABLE_SETTING
+from inv.build_execution import BuildExecutionResult, BuildExecutionService, PRODUCT_ENABLE_SETTING
 from inv.build_execution_worker import BuildExecutionIntentQueue, BuildExecutionWorker
 from inv.build_governance import canonical_build_action
 from inv.build_product_runtime import (
@@ -20,9 +20,13 @@ from inv.build_product_runtime import (
     BuildProductRuntime,
     TrustedBuildAdmissionEntry,
 )
+from inv.buildkit_transport import NodeAgentReceipts
 from inv.errors import DomainError
 from inv.ids import new_id
+from inv.node_channels import NodeChannels, node_uri, provision_channel, revoke_channel
 from inv.policy import action_digest
+from inv.tooling import NodePrincipal
+from pki_support import authority, issue
 
 pytestmark = pytest.mark.postgres
 ULID = "01M3PTP800EEMWMDYKEZZ3CWNP"
@@ -52,6 +56,16 @@ def _authority(env, *, grant=True, node_id=None):
             """UPDATE inv.nodes SET heartbeat_at=clock_timestamp()
             WHERE tenant_id=%s AND node_id=%s""",
             (env.tenant, selected_node),
+        )
+        # A build is accepted only for a Node whose channel is open.
+        conn.execute(
+            """INSERT INTO inv.node_channels(
+            tenant_id,node_id,recovery_epoch,version,endpoint,certificate_sha256,
+            certificate_not_after,enabled
+            ) VALUES (%s,%s,%s,1,'https://node.invalid:8443',%s,
+                      clock_timestamp()+interval '1 day',true)
+            ON CONFLICT (tenant_id,node_id) DO NOTHING""",
+            (env.tenant, selected_node, env.epoch, "c" * 64),
         )
         if grant:
             conn.execute(
@@ -461,6 +475,139 @@ def test_two_product_loops_promote_and_dispatch_exactly_once(env):
             ).fetchone()[0]
             == "completed"
         )
+
+
+class _NodeClient:
+    """Counts every attempt to reach the Node; none of them succeeds."""
+
+    def __init__(self):
+        self.calls = []
+
+    def _refuse(self, kind):
+        self.calls.append(kind)
+        raise DomainError("NODE-0030", "synthetic unreachable Node", 503, retryable=True)
+
+    def probe(self, _channel, _request):
+        self._refuse("probe")
+
+    def quarantine(self, _channel, _request):
+        self._refuse("quarantine")
+
+
+class _NoBuild:
+    def execute(self, *_args, **_kwargs):
+        raise AssertionError("no build may start in this test")
+
+
+def _pinned_channel(env):
+    """Provision the channel the way an operator does and pin it as the worker does at start."""
+
+    node = NodePrincipal(env.tenant, env.node)
+    certificate = issue(authority(), node_uri(node, env.epoch), server=True)
+    with psycopg.connect(env.owner) as conn:
+        provision_channel(conn, node, epoch=env.epoch, endpoint="https://127.0.0.1:8443",
+                          certificate_der=certificate.der, expected_version=0)
+    return node, NodeChannels(env.db).snapshot(node)
+
+
+def _product_runtime(env, client, channel, directory):
+    service = BuildExecutionService(
+        env.db,
+        _NoBuild(),
+        NodeAgentReceipts(directory, quarantine_client=client, quarantine_channel=channel),
+        environment={PRODUCT_ENABLE_SETTING: "1"},
+    )
+    worker = BuildExecutionWorker(
+        BuildExecutionIntentQueue(env.db), service, environment={PRODUCT_ENABLE_SETTING: "1"}
+    )
+    return BuildProductRuntime(
+        BuildExecutionAdmissionStore(env.db), worker, environment={PRODUCT_ENABLE_SETTING: "1"}
+    )
+
+
+def _build_state(env, run_id):
+    with psycopg.connect(env.owner) as conn:
+        intent = conn.execute(
+            "SELECT status,last_error_code FROM inv.build_execution_intents WHERE run_id=%s",
+            (run_id,),
+        ).fetchone()
+        reasons = [
+            row[0]
+            for row in conn.execute(
+                """SELECT payload->>'reasonCode' FROM inv.outbox WHERE run_id=%s
+                AND event_type='inv.build.quarantine_preflight_unavailable'""",
+                (run_id,),
+            ).fetchall()
+        ]
+        status = conn.execute(
+            "SELECT status FROM inv.nodes WHERE tenant_id=%s AND node_id=%s", (env.tenant, env.node)
+        ).fetchone()[0]
+    return intent, reasons, status
+
+
+@pytest.mark.parametrize("revoked", [True, False])
+def test_a_queued_build_never_reaches_a_node_revoked_afterwards(env, tmp_path, revoked):
+    """The control is the same queued build with the channel still open: the Node is contacted."""
+
+    node, channel = _pinned_channel(env)
+    admission = _record(env)
+    assert BuildExecutionAdmissionStore(env.db).promote_next(env.tenant) == admission
+    if revoked:
+        with psycopg.connect(env.owner) as conn:
+            revoke_channel(conn, node, expected_version=1)
+    client = _NodeClient()
+    with pytest.raises(DomainError) as refused:
+        _product_runtime(env, client, channel, tmp_path).once(env.tenant)
+    code = "NODE-0033" if revoked else "RES-0006"
+    assert refused.value.code == code
+    assert client.calls == ([] if revoked else ["probe"])
+    # A closed channel ends this build; an unreachable Node leaves it waiting. Neither fences the Node.
+    expected = ("quarantined" if revoked else "pending", code)
+    assert _build_state(env, admission.run_id) == (expected, [code], "online")
+
+
+def test_a_build_does_not_use_the_channel_replaced_since_the_worker_started(env, tmp_path):
+    node, channel = _pinned_channel(env)
+    admission = _record(env)
+    replacement = issue(authority(), node_uri(node, env.epoch), server=True)
+    with psycopg.connect(env.owner) as conn:
+        provision_channel(conn, node, epoch=env.epoch, endpoint="https://127.0.0.1:8443",
+                          certificate_der=replacement.der, expected_version=1)
+    client = _NodeClient()
+    with pytest.raises(DomainError) as refused:
+        _product_runtime(env, client, channel, tmp_path).once(env.tenant)
+    assert refused.value.code == "RES-0006" and client.calls == []
+    assert _build_state(env, admission.run_id) == (("pending", "RES-0006"), ["RES-0006"], "online")
+
+
+def test_a_revoked_node_receives_no_new_build_at_either_earlier_step(env):
+    node, _channel = _pinned_channel(env)
+    waiting = _record(env)
+    principal, _approver, run, request, plan, _decision, row, evidence_id = _approved_build(
+        env, grant=False
+    )
+    with psycopg.connect(env.owner) as conn:
+        revoke_channel(conn, node, expected_version=1)
+    with pytest.raises(DomainError) as refused:
+        ApprovalStore(env.db).dispatch(
+            principal,
+            env.project,
+            row["approvalId"],
+            request,
+            key="revoked-node:" + run["runId"],
+            build_plan=plan,
+            build_evidence_id=evidence_id,
+        )
+    assert refused.value.code == "NODE-0033"
+    assert BuildExecutionAdmissionStore(env.db).promote_next(env.tenant) is None
+    with psycopg.connect(env.owner) as conn:
+        assert conn.execute(
+            "SELECT run_id,status,last_error_code FROM inv.build_execution_admissions WHERE tenant_id=%s",
+            (env.tenant,),
+        ).fetchall() == [(waiting.run_id, "quarantined", "NODE-0033")]
+        assert conn.execute(
+            "SELECT count(*) FROM inv.build_execution_intents WHERE tenant_id=%s", (env.tenant,)
+        ).fetchone()[0] == 0
 
 
 def test_flag_off_preserves_admission_without_intent_or_dispatch(env):

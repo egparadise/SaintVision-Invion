@@ -33,6 +33,9 @@ def test_signed_orders(evidence):
     ("revokedAt", "2026-01-10T00:01:00+00:00"),
     ("device", node("A")),
     ("interval", "unknown"),
+    # An operator may state these to quarantine a device, but neither says that it stopped.
+    ("interval", "no-renewal-in-progress"),
+    ("interval", "stop-not-confirmed"),
     ("certificate", "invalid"),
     ("revocationVersion", 1),
 ])

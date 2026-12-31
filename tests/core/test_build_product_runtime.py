@@ -276,6 +276,7 @@ def test_product_service_passes_fencing_token_epoch_to_quarantine_preflight(monk
         Database(), object(), Boundary(), environment={PRODUCT_ENABLE_SETTING: "1"}
     )
     monkeypatch.setattr(service, "_leased_node_id", lambda *_args: "nod_" + "0" * 26)
+    monkeypatch.setattr(service, "_require_node_channel", lambda *_args: None)
     monkeypatch.setattr(service, "_record_preflight_unavailable", lambda **_kwargs: None)
     with pytest.raises(DomainError, match="stop after epoch assertion"):
         service.execute(

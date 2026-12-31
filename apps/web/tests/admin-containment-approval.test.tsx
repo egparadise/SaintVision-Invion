@@ -309,6 +309,10 @@ describe('운영 조작 2인 승인', () => {
     expect(text('quarantine-guide')).toContain('푸는 방법');
     expect(text('quarantine-certificate')).toBe(CERTIFICATE);
     expect(text('quarantine-channel-version')).toBe('2');
+    // 미리 골라 둔 값이 없다. 사람이 고르기 전에는 요청하지 못한다.
+    expect(at<HTMLSelectElement>('quarantine-interval')!.value).toBe('');
+    expect(at<HTMLButtonElement>('containment-propose')!.disabled).toBe(true);
+    await fill('quarantine-interval', 'after-container-stop-without-floor');
     await click('containment-propose');
     expect(sent[0].body).toEqual({ operation: 'quarantine', nodeId: NODE, expectedVersion: 7, reasonCode: 'maintenance', quarantine });
 
@@ -327,6 +331,50 @@ describe('운영 조작 2인 승인', () => {
     expect(text('quarantine-receipt')).toContain(REQUEST);
   });
 
+  it.each([
+    ['no-renewal-in-progress', '멈췄다는 뜻은 아님'],
+    ['stop-not-confirmed', '멈춤을 확인하지 못함'],
+  ])('멈춤을 말하지 않는 값(%s)도 바로 격리되고, 승인자와 접수 기록에 멈춘 것처럼 보이지 않는다', async (stoppedInterval, shownAs) => {
+    const quarantine = { mode: 'quarantine-before-revoke', certificate: CERTIFICATE, channelVersion: 2, stoppedInterval };
+    const fixed = approval({ operation: 'quarantine', nodeId: NODE, expectedVersion: 7, quarantine });
+    routes[`POST ${LIST}`] = { status: 201, body: fixed };
+    await mount();
+    await openNodes();
+    await click(`request-quarantine-btn-${NODE}`);
+    expect(text('quarantine-interval-note')).toContain('바로 요청하세요');
+    await fill('quarantine-interval', stoppedInterval);
+    await click('containment-propose');
+    expect(sent[0].body.quarantine).toEqual(quarantine);
+    expect(at('containment-stop')!.dataset.value).toBe(stoppedInterval);
+    expect(text('containment-stop')).toContain(shownAs);
+    expect(text('containment-stop')).not.toContain('멈춘 뒤');
+
+    routes[`GET ${PATH}`] = { status: 200, body: { ...fixed, status: 'approved' } };
+    routes[`POST /v1/nodes/${NODE}/quarantine`] = { status: 202, body: {
+      requestId: REQUEST, operation: 'quarantine', approvalId: APPROVAL,
+      control: nodeView({ version: 8, nodeStatus: 'quarantined' }),
+      quarantineReceipt: {
+        receiptId: REQUEST, recordedAt: '2026-12-31T00:00:00+00:00', approvalDigest: DIGEST,
+        previousStatus: 'online', nodeId: NODE, reasonCode: 'maintenance', evidence: quarantine,
+      },
+    } };
+    await load();
+    await click('containment-execute');
+    expect(posts('/quarantine')[0].body.quarantine).toEqual(quarantine);
+    expect(text('quarantine-receipt')).toContain(shownAs);
+  });
+
+  it('조작을 바꾸면 고른 멈춤 값이 남지 않는다', async () => {
+    await mount();
+    await fill('containment-operation', 'quarantine');
+    await fill('containment-node', NODE);
+    await fill('quarantine-interval', 'after-container-stop-without-floor');
+    await fill('containment-operation', 'drain');
+    await fill('containment-operation', 'quarantine');
+    expect(at<HTMLSelectElement>('quarantine-interval')!.value).toBe('');
+    expect(at<HTMLButtonElement>('containment-propose')!.disabled).toBe(true);
+  });
+
   it('격리에 필요한 값을 서버 기록에서 읽어 그대로 보내고, 읽지 못하면 요청하지 못한다', async () => {
     const revokedAt = '2026-12-30T01:02:03.456789+00:00';
     const facts = { mode: 'already-revoked', certificate: CERTIFICATE, channelVersion: 3, revokedAt };
@@ -342,8 +390,9 @@ describe('운영 조작 2인 승인', () => {
 
     // The record moved on: the server refuses the old values and the screen shows the new ones.
     routes[SOURCE] = { status: 200, body: { nodeId: NODE, mode: 'quarantine-before-revoke', certificate: 'b'.repeat(64), channelVersion: 4 } };
+    await fill('quarantine-interval', 'stop-not-confirmed');
     await click('containment-propose');
-    expect(sent[0].body.quarantine).toEqual({ ...facts, stoppedInterval: 'after-container-stop-without-floor' });
+    expect(sent[0].body.quarantine).toEqual({ ...facts, stoppedInterval: 'stop-not-confirmed' });
     expect(text('containment-error')).toContain('[AUTH-0063 (409)]');
     expect(text('quarantine-channel-version')).toBe('4');
     expect(text('quarantine-certificate')).toBe('b'.repeat(64));

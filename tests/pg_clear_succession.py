@@ -9,6 +9,7 @@ from psycopg.types.json import Jsonb
 from pg_full_schema import upgrade
 from install_transition_guards import install
 from five_fleet_containment import change_gate
+from withdrawal_departure_fixture import departure_guard
 
 
 def test_succession_clear(capsys):
@@ -21,6 +22,7 @@ def test_succession_clear(capsys):
         q("CREATE ROLE withdrawal_ledger NOLOGIN NOINHERIT")
         q("GRANT CREATE ON DATABASE postgres TO withdrawal_ledger")
         install(db, "withdrawal_ledger")
+        departure_guard(db, enabled=False)
         q("INSERT INTO inv.control_epoch VALUES(true,%s)", (epoch,))
         q("INSERT INTO inv.tenants VALUES(%s,'fixture')", (tenant,))
         change_gate(dsn, tenant, epoch, "kill")

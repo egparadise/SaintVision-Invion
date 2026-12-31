@@ -35,6 +35,7 @@ from .build_governance import (
 )
 from .contracts import validate_contract
 from .errors import DomainError
+from .node_channels import require_open_channel
 from .leases import fence, lock_resources, lock_run
 from .policy import action_digest
 
@@ -155,6 +156,9 @@ def _lock_live_build_authority(
         or not skew_is_current
     ):
         raise DomainError("RES-0003", "Build node observation is stale", 409)
+    # The builder runs on this Node, so a revoked Node receives no build and its result
+    # is not accepted. Revocation locks Node before channel; the Node is held already.
+    require_open_channel(conn, resource["node_id"], database_recovery_epoch)
     return str(resource["node_id"])
 
 
