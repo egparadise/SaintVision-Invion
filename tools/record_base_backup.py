@@ -74,6 +74,9 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
 #: What pg_basebackup writes after or outside its manifest (pg_verifybackup's own exceptions).
 UNLISTED = ("backup_manifest", "pg_wal/")
 AUDIT = "backup.base_recorded"
+#: What the command prints, first time and when repeated; the audit event holds the same values.
+RESULT = ("systemIdentifier", "timeline", "startLsn", "stopLsn", "startedAt", "completedAt", "backupLabel", "manifestSha256",
+          "plaintextSha256", "plaintextBytes", "sha256", "bytes")
 FACTS = """SELECT (SELECT system_identifier::text FROM pg_control_system()), pg_postmaster_start_time()::text,
     ('x'||left(pg_walfile_name(pg_current_wal_lsn()),8))::bit(32)::int, pg_is_in_recovery()"""
 
@@ -438,7 +441,7 @@ def replay(ledger: Ledger, session, out: Path) -> dict | None:
         AuditEvent.tenant_id == ledger.tenant, AuditEvent.action == AUDIT, AuditEvent.target_id == row.backup_id)).all()
     need(len(details) == 1 and details[0]["sha256"] == row.checksum_sha256, "that backup was not recorded by this command")
     keep_label(out, details[0]["backupLabel"])
-    return {"status": "replayed", "backupId": row.backup_id, "sha256": seen.sha256, "bytes": seen.byte_size}
+    return {"status": "replayed", "backupId": row.backup_id, **{name: details[0][name] for name in RESULT}}
 
 
 def run(args) -> dict:

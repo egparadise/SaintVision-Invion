@@ -163,7 +163,7 @@ class BaseBackup:
 
         # Repeated: the same record, unchanged. A changed file is not adopted, and neither is one without a record.
         code, body = self.take()
-        assert (code, body["status"], body["backupId"]) == (0, "replayed", self.taken["backupId"]) and self.rows() == kept
+        assert code == 0 and body == self.taken | {"status": "replayed"} and self.rows() == kept
         text = self.label(NAME).read_text()
         self.label(NAME).unlink()  # lost after the commit: repeating the command brings it back
         assert self.take()[1]["status"] == "replayed" and self.label(NAME).read_text() == text and self.rows() == kept
