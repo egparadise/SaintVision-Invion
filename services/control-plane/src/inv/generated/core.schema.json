@@ -5586,7 +5586,7 @@
       ]
     },
     "NodeSlots": {
-      "description": "Concurrent executions of one Node, counted over every project that shares it. Counts only: nothing here names another project or its work.",
+      "description": "Operator limit of one Node and what the reading project uses of it. The use of other projects is never given.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -5599,17 +5599,17 @@
           "maximum": 64,
           "description": "Operator limit; 1 for a Node without one."
         },
-        "used": {
+        "usedByProject": {
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991,
-          "description": "Starts sent whose physical stop is not confirmed, including lost contact. May exceed a limit that was lowered later."
+          "description": "Starts of this project whose physical stop is not confirmed, including lost contact. May exceed a limit that was lowered later."
         }
       },
       "required": [
         "nodeId",
         "limit",
-        "used"
+        "usedByProject"
       ]
     },
     "NodeSlotsView": {
@@ -5645,6 +5645,7 @@
           "type": "string",
           "enum": [
             "not_submitted",
+            "node_not_assigned",
             "node_renewal",
             "start_deadline_passed",
             "node_long_run_unsupported",
@@ -5653,7 +5654,7 @@
             "node_short_run_active",
             "no_recorded_blocker"
           ],
-          "description": "no_recorded_blocker: the start is queued and the database records nothing that holds it. It is not an explanation."
+          "description": "no_recorded_blocker: the start is queued and the database records nothing that holds it. It is not an explanation. node_slots_full: no place is left for this start, whoever holds them. node_short_run_active: only when the active run belongs to this project."
         },
         "nodeId": {
           "anyOf": [

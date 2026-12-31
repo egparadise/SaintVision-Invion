@@ -21,7 +21,7 @@ export function useNodeSlots(projectId: string | null | undefined): NodeSlotMap 
         const view = await apiClient<NodeSlotsView>(`/v1/projects/${encodeURIComponent(projectId)}/node-slots`);
         if (!active) return;
         if (view?.projectId !== projectId || !Array.isArray(view.nodes) ||
-            !view.nodes.every((node) => count(node.limit, 1) && count(node.used, 0))) throw new Error('scope');
+            !view.nodes.every((node) => count(node.limit, 1) && count(node.usedByProject, 0))) throw new Error('scope');
         setState({ projectId, slots: new Map(view.nodes.map((node) => [node.nodeId, node])) });
       } catch (error) {
         if (!active) return;
@@ -39,6 +39,6 @@ export function useNodeSlots(projectId: string | null | undefined): NodeSlotMap 
 
 export function nodeSlotsText(slots: NodeSlots | undefined): string {
   return slots
-    ? `동시 실행 자리: ${slots.used} 사용 중 / 한도 ${slots.limit} (이 노드를 쓰는 모든 프로젝트 합계)`
-    : '동시 실행 자리: 미확인';
+    ? `동시 실행 한도 ${slots.limit} · 이 프로젝트가 쓰는 자리 ${slots.usedByProject}`
+    : '동시 실행 한도와 이 프로젝트가 쓰는 자리: 미확인';
 }
