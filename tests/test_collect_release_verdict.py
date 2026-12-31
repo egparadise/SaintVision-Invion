@@ -102,11 +102,46 @@ def test_ac07_checks_raw_samples_even_when_the_report_claims_success(saved, dela
         "title": "AC-07", "file": r"s07-recovery\.json", "pass": {"detectionSloMet": [True]},
     })
     saved.put(1, "s07-recovery.json", {
-        "detectionSloMet": True, "maxDetectionSeconds": limit, "repetitions": 2,
+        "detectionSloMet": True, "maxDetectionSeconds": limit, "repetitions": 3,
+        "livenessTimeoutSeconds": 45, "nodesPerRound": 5, "acceptanceShapeRequested": True,
         "detectionDelaySeconds": {"max": 60.0},
-        "rounds": [{"detected": True, "detectionDelaySeconds": d} for d in (60.0, delay)],
+        "rounds": [{"detected": True, "detectionDelaySeconds": d} for d in (60.0, 59.0, delay)],
     })
     assert saved.judge()["verdict"] == expected
+
+
+@pytest.mark.parametrize("key,value", [
+    ("livenessTimeoutSeconds", 1), ("nodesPerRound", 3), ("repetitions", 2),
+    ("acceptanceShapeRequested", False), ("acceptanceShapeRequested", 1),
+])
+def test_ac07_refuses_reduced_measurement(key, value):
+    doc = dict(livenessTimeoutSeconds=45, nodesPerRound=5, repetitions=3,
+               acceptanceShapeRequested=True, maxDetectionSeconds=60,
+               detectionDelaySeconds={"max": 46},
+               rounds=[{"detected": True, "detectionDelaySeconds": 46}] * 3)
+    assert verdict.ac07_within_limit(doc)
+    doc[key] = value
+    if key == "repetitions":
+        doc["rounds"] = doc["rounds"][:value]
+    assert not verdict.ac07_within_limit(doc)
+
+
+@pytest.mark.parametrize("surface", ["db", "api"])
+def test_ac07_journey_counts_pre_kill_age_and_requires_all_observations(surface):
+    timing = {
+        "limitSeconds": 60, "heartbeatAgeAtKillSeconds": 2,
+        "firstOfflineSeconds": dict.fromkeys(("db", "api", "ui"), 58),
+        "fromHeartbeatSeconds": dict.fromkeys(("db", "api", "ui"), 60),
+    }
+    doc = {"cases": {"70s": {"status": "PASS", "ac07": timing}}}
+    assert verdict.ac07_journey_within_limit(doc, "70s")
+    assert not verdict.ac07_journey_within_limit(doc, "300s")
+    timing["firstOfflineSeconds"][surface] = 58.001
+    assert not verdict.ac07_journey_within_limit(doc, "70s")
+    timing["fromHeartbeatSeconds"][surface] = 60.001
+    assert not verdict.ac07_journey_within_limit(doc, "70s")
+    del timing["firstOfflineSeconds"][surface]
+    assert not verdict.ac07_journey_within_limit(doc, "70s")
 
 
 def test_everything_observed_passes(saved):

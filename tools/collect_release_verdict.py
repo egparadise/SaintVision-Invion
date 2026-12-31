@@ -321,7 +321,10 @@ def ac07_within_limit(document) -> bool:
     if not isinstance(document, dict):
         return False
     rows = document.get("rounds")
-    if not isinstance(rows, list) or not rows or len(rows) != document.get("repetitions"):
+    if (document.get("livenessTimeoutSeconds") != 45 or document.get("nodesPerRound") != 5
+            or document.get("acceptanceShapeRequested") is not True
+            or type(document.get("repetitions")) is not int
+            or not isinstance(rows, list) or len(rows) < 3 or len(rows) != document["repetitions"]):
         return False
     limit = document.get("maxDetectionSeconds")
     if type(limit) not in (int, float) or not 0 < limit <= 60:
@@ -336,6 +339,22 @@ def ac07_within_limit(document) -> bool:
         delays.append(delay)
     peak = field(document, "detectionDelaySeconds.max")
     return type(peak) in (int, float) and peak == max(delays)
+
+
+def ac07_journey_within_limit(document, label: str) -> bool:
+    timing = field(document, f"cases.{label}.ac07")
+    if not isinstance(timing, dict) or timing.get("limitSeconds") != 60:
+        return False
+    age = timing.get("heartbeatAgeAtKillSeconds")
+    if type(age) not in (int, float) or not 0 <= age <= 60:
+        return False
+    for surface in ("db", "api"):
+        elapsed = field(timing, f"firstOfflineSeconds.{surface}")
+        total = field(timing, f"fromHeartbeatSeconds.{surface}")
+        if (type(elapsed) not in (int, float) or type(total) not in (int, float)
+                or not 0 <= elapsed <= total <= 60 or total != age + elapsed):
+            return False
+    return True
 
 
 def field(document, path: str):
@@ -550,6 +569,8 @@ def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None, aga
                 except ValueError:
                     differs("report", subject, "not JSON", "unreadable")
                     continue
+                if "departureCase" in wanted and not ac07_journey_within_limit(document, wanted["departureCase"]):
+                    differs("report", subject, "AC-07 requires DB and API offline within 60 seconds", "AC-07")
                 if path.name == "s07-recovery.json" and not ac07_within_limit(document):
                     differs("report", subject, "AC-07 requires every detection within 60 seconds", "AC-07")
                 if others := other_commits(document, sha):

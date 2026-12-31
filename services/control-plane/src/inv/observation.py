@@ -184,7 +184,12 @@ class NodeObservation:
     def mark_offline(self, tenant_id):
         with self.db.transaction(tenant_id) as conn:
             rows = conn.execute(
-                "SELECT node_id FROM inv.nodes WHERE status='online' ORDER BY node_id FOR UPDATE"
+                # A locked row must not delay any other node. Each sweep
+                # starts from all stale rows again, including skipped ones.
+                "SELECT node_id FROM inv.nodes WHERE status='online' "
+                "AND heartbeat_at < clock_timestamp()-make_interval(secs => %s) "
+                "ORDER BY node_id FOR UPDATE SKIP LOCKED",
+                (HEARTBEAT_SILENCE_SECONDS,),
             ).fetchall()
             changed = []
             for row in rows:

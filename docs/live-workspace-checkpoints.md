@@ -8,7 +8,7 @@
 
 | 관측 | 기존 처리 | 저장점 참여 작업 |
 |---|---|---|
-| 60초간 하트비트 없음 | observation.py mark_offline이 노드만 offline 처리한다. dispatch.py는 이미 전송했을 수 있는 명령을 다시 시작하지 않고 관측한다. | 동일하다. 통신 단절은 정지 증거가 아니다. |
+| 마지막 하트비트 이후 45초 초과 | observation.py mark_offline이 노드만 offline 처리한다. dispatch.py는 이미 전송했을 수 있는 명령을 다시 시작하지 않고 관측한다. | 동일하다. 통신 단절은 정지 증거가 아니다. |
 | 시작 전 임대 만료 | containment.py와 reservations.py reclaim_unclaimed는 claim과 시도가 없는 취소 건만 반납한다. | 진척이 없어 재개하지 않는다. |
 | 시작 후 임대 만료 | leases.py assert_fences가 새 확정을 막는다. 만료만으로 자원을 반환하지 않는다. | 늦게 온 저장점은 거절한다. |
 | 갱신 단절 | sessions.py는 첫 응답이 없으면 start_unconfirmed로 실패한다. 확인 후에는 마지막 유효 시각 뒤 최대 600초까지 영수증을 기다리고 증거가 없으면 실패한다. | 시작 확인 뒤에는 600초가 지나도 정지 영수증을 기다린다. 사용자가 취소할 수 있으며, 취소 뒤에는 재개하지 않는다. |

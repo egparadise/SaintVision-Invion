@@ -27,6 +27,7 @@ import os
 from pathlib import Path
 import secrets
 import subprocess
+import sys
 from threading import Event, Lock, Thread
 import time
 import traceback
@@ -48,7 +49,6 @@ from inv.long_runs import RenewalWorker
 from inv.node_channels import node_uri, provision_channel
 from inv.node_transport import NodeDelivery, NodeTLSClient
 from inv.object_store import LocalObjects
-from inv.observation import NodeObservation
 from inv.sandbox import SandboxProfile
 from inv.sessions import RenewalAuthority
 from inv.snapshots import SnapshotStore
@@ -95,8 +95,8 @@ def _watch_departure(*, client, url, badge, node_id, owner_dsn, run_id, kill_at,
     case["ac07"] = {"limitSeconds": 60, "firstOfflineSeconds": first}
     query_start = time.monotonic()
     with psycopg.connect(owner_dsn) as conn:
-        status, age = conn.execute(
-            "SELECT status, extract(epoch from (clock_timestamp()-heartbeat_at)) "
+        status, age, heartbeat = conn.execute(
+            "SELECT status, extract(epoch from (clock_timestamp()-heartbeat_at)), heartbeat_at "
             "FROM inv.nodes WHERE node_id=%s", (node_id,),
         ).fetchone()
     assert status == "online" and age >= 0
@@ -124,13 +124,36 @@ def _watch_departure(*, client, url, badge, node_id, owner_dsn, run_id, kill_at,
         if remaining <= 0:
             break
         time.sleep(min(0.5 if elapsed <= 61 else sample_interval, remaining))
-    if duration == 30:
-        assert "db" not in first and "api" not in first, first
-        return
-    assert set(first) == {"db", "api", "ui"}, first
     delays = {key: value + age_at_kill for key, value in first.items()}
     case["ac07"]["fromHeartbeatSeconds"] = delays
-    assert max(delays.values()) <= 60.0, delays
+    if duration == 30:
+        assert "db" not in first and "api" not in first, first
+        return heartbeat
+    assert {"db", "api"} <= first.keys(), first
+    assert max(delays["db"], delays["api"]) <= 60.0, delays
+    return heartbeat
+
+
+def _verify_short_reconnect(url, headers, node_id, previous, owner_dsn, case):
+    # A new heartbeat within 45s also excludes an unobserved offline pulse
+    # while the browser captures the down state and inv-node starts again.
+    deadline = time.monotonic() + 15
+    with httpx.Client(headers=headers, timeout=3) as reader, psycopg.connect(owner_dsn, autocommit=True) as conn:
+        while time.monotonic() < deadline:
+            state, current = conn.execute(
+                "SELECT status, heartbeat_at FROM inv.nodes WHERE node_id=%s", (node_id,),
+            ).fetchone()
+            response = reader.get(url)
+            assert response.status_code == 200, response.status_code
+            row, = (item for item in response.json()["items"] if item["nodeId"] == node_id)
+            assert state == row["status"] == "online", (state, row["status"])
+            if current > previous and datetime.fromisoformat(row["lastHeartbeatAt"]) > previous:
+                gap = (current - previous).total_seconds()
+                case["ac07"]["reconnectedHeartbeatGapSeconds"] = gap
+                assert gap <= 45, gap
+                return
+            time.sleep(0.25)
+    raise AssertionError("No fresh heartbeat after 30s disconnect")
 
 
 def _sample_db_state(owner_dsn: str, node_id: str, run_id: str, elapsed_s: float) -> dict:
@@ -518,13 +541,11 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
         delivery = NodeDelivery(db_kernel, tls_client, authority=renewal_auth)
         delivery_worker = DeliveryWorker(db_kernel, delivery, output_provider=LocalObjects(snapshot_root))
         renewal_worker = RenewalWorker(db_kernel, tls_client, delivery.channels, renewal_auth)
-        observer = NodeObservation(db_kernel, tls_client)
 
         stop_workers = Event()
         node_down = Event()
 
         def run_workers():
-            last_obs = 0.0
             while not stop_workers.is_set():
                 try:
                     delivery_worker.once(tenant_id)
@@ -538,20 +559,15 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                             _record_worker_exception(report, report_lock, "renewal", exc, node_down=node_down)
                 except Exception as exc:
                     _record_worker_exception(report, report_lock, "renewal_sweep", exc, node_down=node_down)
-                if time.monotonic() - last_obs >= 4.0:
-                    try:
-                        if not node_down.is_set():
-                            observer.poll_resources(node_principal)
-                    except Exception as exc:
-                        _record_worker_exception(report, report_lock, "obs_poll", exc, node_down=node_down)
-                    try:
-                        observer.mark_offline(tenant_id)
-                    except Exception as exc:
-                        _record_worker_exception(report, report_lock, "obs_offline", exc, node_down=None)
-                    last_obs = time.monotonic()
                 stop_workers.wait(0.25)
 
         worker_thread = Thread(target=run_workers, daemon=True)
+        # Use the production observer's own five-second probe deadline,
+        # pre/post sweeps and wait even when the node is down.
+        observer_process = subprocess.Popen(
+            [sys.executable, "-m", "inv.observer_worker"],
+            env={**os.environ, "INV_OBSERVER_CONFIG": str(observer_cfg_path)},
+        )
         worker_thread.start()
 
         try:
@@ -665,7 +681,7 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                             timeline: list[dict] = []
                             case_rec: dict = {"label": label, "targetDisconnectSeconds": disc_sec, "timeline": timeline}
                             try:
-                                observer.poll_resources(node_principal)
+                                assert observer_process.poll() is None
                                 req_page.get_by_role("button", name="Workspaces (S03)", exact=True).click()
                                 time.sleep(0.3)
                                 req_page.get_by_role("button", name="🚀 개발 Studio (통합)", exact=True).click()
@@ -743,7 +759,7 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                     daemon_holder["proc"].kill()
                                     daemon_holder["proc"].communicate(timeout=5)
                                     daemon_holder["proc"] = None
-                                    _watch_departure(
+                                    previous = _watch_departure(
                                         client=reader, url=nodes_url, badge=badge, node_id=node_id,
                                         owner_dsn=owner_dsn, run_id=run_id, kill_at=kill_at,
                                         duration=disc_sec, sample_interval=sample_int,
@@ -781,6 +797,9 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                 )
                                 assert restarted_ep == node_endpoint
                                 node_down.clear()
+                                assert observer_process.poll() is None
+                                if disc_sec == 30:
+                                    _verify_short_reconnect(nodes_url, headers, node_id, previous, owner_dsn, case_rec)
 
                                 settle_dl = time.monotonic() + 90.0
                                 post_state = "running"
@@ -944,6 +963,13 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                         browser.close()
         finally:
             stop_workers.set()
+            observer_process.terminate()
+            try:
+                observer_process.wait(timeout=12)
+            except subprocess.TimeoutExpired:
+                observer_process.kill()
+                observer_process.wait()
+                raise
             worker_thread.join(timeout=15)
             renewal_worker.close()
 
