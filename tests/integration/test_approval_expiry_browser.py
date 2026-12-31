@@ -18,7 +18,13 @@ BLOCKED = '서버에서 시간을 확인하지 못해 승인을 막아 두었습
 # The PC's two clocks and its network, which the test can move or stop. The server and its answers stay real.
 PC = """() => {
   const mono = performance.now.bind(performance), wall = Date.now, send = window.fetch;
-  const pc = window.pc = { ahead: 0, stopped: null, silent: false };
+  const pc = window.pc = { ahead: 0, stopped: null, silent: false, ticks: 0, later: window.setTimeout.bind(window) };
+  let inside = false;
+  // The countdown is the timer that sets itself again; the page also draws the time for other reasons.
+  window.setTimeout = (run, ...rest) => {
+    if (inside) pc.ticks += 1;
+    return pc.later((...args) => { inside = true; try { run(...args); } finally { inside = false; } }, ...rest);
+  };
   performance.now = () => pc.stopped ?? mono();
   // Ten minutes fast all the time: the page must not take over the PC's date.
   Date.now = () => wall() + 600000 + pc.ahead + (pc.stopped === null ? 0 : pc.stopped - mono());
@@ -205,10 +211,11 @@ def step_to(page, left):
       const timer = document.querySelector('.approval-time-left').children[1];
       const read = () => { const [m, s] = timer.textContent.split(':').map(Number); return m * 60 + s; };
       while (read() > left) {
-        const before = timer.textContent;
-        // Less than a timer may be late, or the page would rightly doubt its clock.
+        if (timer.textContent.length !== 5) break;  // Not a time: the assertion below says what it is.
+        const before = timer.textContent, { ticks } = window.pc;
+        // Less than a timer may be late, or the page would rightly doubt its clock. So each step waits for the timer.
         window.pc.stopped += Math.min(2000, (read() - left) * 1000);
-        while (timer.textContent === before) await new Promise((next) => setTimeout(next, 5));
+        while (timer.textContent === before || window.pc.ticks === ticks) await new Promise((next) => window.pc.later(next, 5));
       }
       return timer.textContent;
     }""", left)
