@@ -75,7 +75,7 @@ jobs:
       - name: Exercise real release files HTTPS apply rollback and inspection
         run: python -m pytest -q --junitxml=/tmp/role-gateway.xml tests/integration/test_role_gateway_live.py
       - name: Inspect linked nginx.service on an isolated IPv4 address
-        run: bash tests/pc3_gateway_systemd.sh
+        run: python -m pytest -q -s --tb=short --junitxml=/tmp/gateway-systemd.xml tests/integration/pc3_release_rehearsal.py::test_pc3_gateway_systemd
       - name: Verify the redacted role smoke result
         if: success()
         run: >-
@@ -137,6 +137,7 @@ jobs:
           path: |
             /tmp/role-units.xml
             /tmp/role-gateway.xml
+            /tmp/gateway-systemd.xml
             /tmp/pc3-observer.xml
           if-no-files-found: error
   pc3-rollback:

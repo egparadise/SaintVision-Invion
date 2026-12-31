@@ -130,6 +130,8 @@ def _read(*args: str) -> str:
     output = result.stdout.strip()
     if result.returncode:
         reason = (output + " " + result.stderr).lower()
+        if args[:2] == ("docker", "exec") and "executable file not found" in reason:
+            raise ApplyError("cannot inspect gateway container: required executable missing")
         if any(word in reason for word in ("permission denied", "access denied", "authentication required",
                                             "operation not permitted")):
             raise ApplyError("insufficient permission for " + args[0])

@@ -1201,7 +1201,7 @@
    "junit": [
     {
      "file": "role\\-units\\.xml",
-     "minimumPassed": 25,
+     "minimumPassed": 60,
      "job": "role-smoke",
      "artifact": "role-release-junit"
     },
@@ -1214,6 +1214,12 @@
     {
      "file": "pc3\\-observer\\.xml",
      "minimumPassed": 3,
+     "job": "role-smoke",
+     "artifact": "role-release-junit"
+    },
+    {
+     "file": "gateway\\-systemd\\.xml",
+     "minimumPassed": 1,
      "job": "role-smoke",
      "artifact": "role-release-junit"
     }
@@ -1920,6 +1926,34 @@
   ]
  },
  "requiredTests": [
+  {
+   "test": "tests\\.integration\\.pc3_release_rehearsal::test_pc3_gateway_systemd",
+   "reason": "PC3 관문의 관리 방식, 거절 사유와 HTTPS 복귀를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_role_gateway_live::test_role_gateway_real_uvicorn_nginx_signed_tokens_and_release_tools",
+   "reason": "PC3 관문의 관리 방식, 거절 사유와 HTTPS 복귀를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_gateway_unknown_manager_refused_before_backup",
+   "reason": "PC3 관문의 관리 방식, 거절 사유와 HTTPS 복귀를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_gateway_type_before_files",
+   "reason": "PC3 관문의 관리 방식, 거절 사유와 HTTPS 복귀를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_empty_backup_cannot_remove_portal",
+   "reason": "PC3 관문의 관리 방식, 거절 사유와 HTTPS 복귀를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_gateway_exec_diagnostics\\[missing\\-tool\\]",
+   "reason": "PC3 관문의 관리 방식, 거절 사유와 HTTPS 복귀를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_role_release_tools::test_gateway_exec_diagnostics\\[missing\\-container\\]",
+   "reason": "PC3 관문의 관리 방식, 거절 사유와 HTTPS 복귀를 확인해야 합니다"
+  },
   {
    "test": "tests\\.integration\\.test_approval_expiry_browser::test_approval_expiry_warning_starts_at_60_seconds",
    "reason": "승인 만료 60초 경계와 점멸은 제품 브라우저에서 확인해야 합니다"

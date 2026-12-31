@@ -70,6 +70,18 @@ def test_gateway_service_must_survive_boot(monkeypatch, action, rc, out, err, re
         gateway._service("nginx.service")
 
 
+@pytest.mark.parametrize("message,expected", [
+    ('exec: "cat": executable file not found in $PATH', "cannot inspect gateway container"),
+    ("No such container: portal", "container name not found"),
+], ids=["missing-tool", "missing-container"])
+def test_gateway_exec_diagnostics(monkeypatch, message, expected):
+    def run(args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, "", message)
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(gateway.ApplyError, match=expected):
+        gateway._read("docker", "exec", "portal", "cat", "/proc/1/comm")
+
+
 def test_gateway_type_before_files(monkeypatch, tmp_path):
     monkeypatch.setenv("INV_GATEWAY_MANAGER", "systemd:other.service")
     with pytest.raises(gateway.ApplyError, match="only Nginx"):
