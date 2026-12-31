@@ -195,8 +195,6 @@ class RegularCycle:
         for identity, root in workers:
             permit = self.install_check(identity)
             def install(*extra):
-                if interruption is not None and identity == interruption[0].identity:
-                    return interruption[0].install(interruption[1], *extra)
                 return checked_json(self.worker, "install", "--worker-root", root,
                                     "--bundle", self.bundle / "nodes" / identity,"--fleet-check",permit,*extra)
             def stage(installed):
@@ -204,7 +202,7 @@ class RegularCycle:
                 publish_json(receipt, installed)
                 self.cp("stage-leaf-rotation-batch", "--bundle", self.bundle, "--node-receipt", receipt)
             publication(self,request,identity,"install",install,stage,
-                        interrupted=interruption is not None and identity == interruption[0].identity)
+                        interrupted=False)
         commits = self.output / "commits"
         retain_control_certificate(self.state, self.state.parent / "retired-control")
         self.cp("commit-leaf-rotation-batch", "--bundle", self.bundle, "--output", commits)
@@ -225,10 +223,34 @@ class RegularCycle:
         with permits as flags:
             for identity, root in self.workers.items():
                 node_bundle = self.bundle / "nodes" / identity
+                scenario = None
+                if interruption is not None:
+                    slot = next(k for k,v in request["nodes"].items() if v["nodeId"]==identity)
+                    if slot in {"node2","node3"}:
+                        from fixed_renewal_interruptions import Scenario
+                        scenario = Scenario(request,slot,self.bundle,self.output)
                 def finalize(*extra):
+                    if scenario is not None:
+                        from five_fleet_storage import checkpoint
+                        case = "final-policy-replaced" if slot=="node2" else "final-before"
+                        opts = ("--commit-receipt",commits/(identity+".json"),*extra)
+                        scenario.worker_call("finalize",*opts,case=case)
+                        scenario.verify_preserved()
+                        checkpoint("interrupted-"+case)
+                        import time
+                        first, = Path(extra[-1]).glob("*.reply.json")
+                        expiry = json.loads(first.read_bytes())["body"]["expiresAt"]
+                        scenario.worker_call("finalize",*opts,reject=True)
+                        assert time.time()<expiry
+                        checkpoint("early-refused-"+case)
+                        time.sleep(max(0,expiry-time.time()+0.2))
+                        value = scenario.worker_call("finalize",*opts)
+                        scenario.verify_preserved()
+                        checkpoint("resumed-"+case)
+                        return value
                     return checked_json(self.worker, "finalize", "--worker-root", root, "--bundle", node_bundle,
                              "--commit-receipt", commits / (identity + ".json"), *flags(identity),*extra)
-                publication(self,request,identity,"finalize",finalize,lambda value:value)
+                publication(self,request,identity,"finalize",finalize,lambda value:value, interrupted=scenario is not None)
                 proof = checked_json(self.worker, "attest-finalized", "--worker-root", root, "--bundle", node_bundle)
                 receipt = self.output / "settled" / (identity + ".json")
                 publish_json(receipt, proof)

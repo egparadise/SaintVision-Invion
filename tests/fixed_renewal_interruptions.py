@@ -30,6 +30,10 @@ def at_boundary(frame, event, case, program):
     name = frame.f_code.co_name
     if file.parent != program.parent:
         return False
+    if case == "final-before":
+        return file.name=="node_fixed_files.py" and name=="publish" and frame.f_locals.get("name")=="peer-policy.json" and event=="call"
+    if case == "installed":
+        return file.name == "node_fixed_runtime.py" and name == "restart" and event == "call"
     if case in {"write-before", "write-after"}:
         return (file.name == "node_fixed_files.py" and name == "publish" and
                 frame.f_locals.get("name") == "node-cert.pem" and
@@ -279,12 +283,15 @@ class Scenario:
         if permit:
             # A killed worker cannot reuse its first nonce or its stop reply.
             import time
-            assert case in {"write-before", "write-after"} and permit[-2] == "--stop-exchange"
+            assert case in {"write-before", "write-after", "final-policy-replaced","installed"} and permit[-2] == "--stop-exchange"
             from five_fleet_storage import checkpoint
             checkpoint("interrupted-" + case)
             first, = Path(permit[-1]).glob("*.reply.json")
             expiry = json.loads(first.read_bytes())["body"]["expiresAt"]
             assert 0 < expiry <= time.time() + 22
+            self.worker_call("install", *permit, reject=True)
+            assert time.time()<expiry
+            checkpoint("early-refused-"+case)
             time.sleep(max(0, expiry - time.time() + 0.2))
         receipt = self.worker_call("install", *permit)
         if permit:
