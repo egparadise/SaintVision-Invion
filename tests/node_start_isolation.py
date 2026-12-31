@@ -1,0 +1,107 @@
+"""Real Docker and systemd race controls, only in a disposable GitHub runner."""
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from threading import Event
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import node_host_boot as boot
+import node_host_container as host
+from node_fixed_runtime import docker_action
+
+
+@pytest.fixture
+def target(monkeypatch):
+    assert os.environ["SV_ISOLATION_FIXTURE"] == "github-hosted" and os.geteuid() == 0
+    parent = Path(__file__).resolve().parents[2]
+    assert parent.parent == Path("/var/lib") and parent.name.startswith("sv-five-fleet-")
+    assert not os.path.lexists(boot.UNIT_PATH)
+    root = parent / ("race-" + os.urandom(8).hex())
+    root.mkdir(mode=0o700)
+    cid = host.docker("create", "--network", "none", "--restart=no", "--stop-timeout=1",
+                      "--pull=never", "alpine:3.21", "sleep", "180")
+    try:
+        boot.save(root / "boot-container", cid.encode())
+        boot.save(root / "boot-paused", b"maintenance")
+        boot.save(boot.UNIT_PATH, boot.unit(root), 0o644)
+        boot.system("daemon-reload")
+        host.require_paused(root)
+        yield root, cid
+    finally:
+        host.docker("rm", "-f", cid)
+        if boot.UNIT_PATH.exists():
+            assert boot.UNIT_PATH.read_bytes() == boot.unit(root)
+            boot.UNIT_PATH.unlink()
+        boot.system("daemon-reload")
+
+
+@pytest.mark.parametrize("action", ["isolate", "retire"])
+@pytest.mark.parametrize("first", ["start", "contain"])
+def test_serialized_start(target, action, first, monkeypatch, capsys):
+    root, cid = target
+    monkeypatch.setattr(sys, "argv", ["node_host_boot.py", action, "--worker-root", str(root)])
+    entered, proceed, contended = Event(), Event(), Event()
+    original = fcntl.flock
+
+    def observe_lock(fd, mode):
+        try:
+            return original(fd, mode)
+        except BlockingIOError:
+            contended.set()
+            raise
+
+    monkeypatch.setattr(fcntl, "flock", observe_lock)
+
+    def launch(op, container):
+        assert first == "start"
+        entered.set()
+        assert proceed.wait(15)
+        docker_action(op, container)
+
+    def start():
+        host.require_paused(root)
+        if first == "contain":
+            entered.set()
+            assert proceed.wait(30)
+        host.start_paused(root, cid, launch)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = pool.submit(start)
+        assert entered.wait(15)
+        stop = pool.submit(boot.main)
+        try:
+            if first == "start":
+                assert contended.wait(4) and not stop.done()
+            else:
+                stop.result(timeout=25)
+        finally:
+            proceed.set()
+        if first == "start":
+            pending.result(timeout=10)
+        else:
+            with pytest.raises(host.BootRefusal, match="boot-isolated|boot-retired"):
+                pending.result(timeout=5)
+        stop.result(timeout=30)
+    assert json.loads(capsys.readouterr().out)["containerStopped"] is True
+    host.stopped(cid)
+    status = host.docker("inspect", "-f", "{{.State.Status}}", cid)
+    assert status == ("created" if first == "contain" else "exited")
+
+
+def test_busy_cannot_claim_stopped(target, monkeypatch, capsys):
+    root, cid = target
+    monkeypatch.setattr(sys, "argv", ["node_host_boot.py", "isolate", "--worker-root", str(root)])
+    docker_action("start", cid)
+    with host.boot_lock(root):
+        with pytest.raises(host.BootRefusal, match="stop not confirmed"):
+            boot.main()
+    assert capsys.readouterr().out == ""
+    assert host.docker("inspect", "-f", "{{.State.Running}}", cid) == "true"
+    boot.main()
+    host.stopped(cid)

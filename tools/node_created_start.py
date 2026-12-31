@@ -48,7 +48,7 @@ def record(path, raw):
 
 def start(root, approval, signature):
     root = secure(root)
-    from node_host_container import require_paused
+    from node_host_container import require_paused, start_paused
     require_paused(root)
     lock=os.open(root/"created-start.lock",os.O_NOFOLLOW|os.O_RDWR|os.O_CREAT,0o600)
     try:
@@ -118,7 +118,7 @@ def start(root, approval, signature):
             binding, _ = inspect_target(root)
             previous = None if grant["journal"] == {"new": True} and target["status"] == "created" else journal_floor(binding)
             policy = read(binding, "peer-policy.json")
-            docker_action("start",grant["container"])
+            start_paused(root, grant["container"], docker_action)
             wait_for_published_floor(binding, previous, expected_floor(policy))
         _,target=measure()
         require(target["status"]=="running" and target["running"] is True,"replacement start not confirmed")

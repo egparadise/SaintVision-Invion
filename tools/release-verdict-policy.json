@@ -1852,6 +1852,12 @@
      "minimumPassed": 189,
      "job": "boot",
      "artifact": "node-boot-junit"
+    },
+    {
+     "file": "start\\-isolation\\.xml",
+     "minimumPassed": 5,
+     "job": "boot",
+     "artifact": "node-boot-junit"
     }
    ]
   }
