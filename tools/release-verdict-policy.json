@@ -4111,33 +4111,25 @@
   {
    "test": "tests\\.backend_image_registries::test_api_image_loads_release_registries_as_runtime_user",
    "reason": "The deployed API must load the pinned acceptance registries."
+  },
+  {
+   "test": "tests\\.test_cli_adapters::test_the_tool_definitions_match_what_the_tools_actually_offer\\[antigravity\\]",
+   "reason": "Require the pinned executable to report its version offline."
+  },
+  {
+   "test": "tests\\.test_cli_adapters::test_the_tool_definitions_match_what_the_tools_actually_offer\\[claude\\-code\\]",
+   "reason": "Require the pinned CLI version and offline signed-out status."
+  },
+  {
+   "test": "tests\\.test_cli_adapters::test_the_tool_definitions_match_what_the_tools_actually_offer\\[codex\\-cli\\]",
+   "reason": "Require the pinned CLI version and offline signed-out status."
+  },
+  {
+   "test": "tests\\.test_cli_adapters::test_the_tool_definitions_match_what_the_tools_actually_offer\\[gemini\\-cli\\]",
+   "reason": "Require the pinned executable to report its version offline."
   }
  ],
  "exceptions": [
-  {
-   "kind": "test",
-   "subject": "tests.test_cli_adapters::test_the_tool_definitions_match_what_the_tools_actually_offer[antigravity]",
-   "value": "never ran",
-   "reason": "외부 CLI가 GitHub 실행기에 없습니다. 그 CLI의 실제 옵션과 맞는지는 이 판정에서 확인되지 않습니다."
-  },
-  {
-   "kind": "test",
-   "subject": "tests.test_cli_adapters::test_the_tool_definitions_match_what_the_tools_actually_offer[claude-code]",
-   "value": "never ran",
-   "reason": "외부 CLI가 GitHub 실행기에 없습니다. 그 CLI의 실제 옵션과 맞는지는 이 판정에서 확인되지 않습니다."
-  },
-  {
-   "kind": "test",
-   "subject": "tests.test_cli_adapters::test_the_tool_definitions_match_what_the_tools_actually_offer[codex-cli]",
-   "value": "never ran",
-   "reason": "외부 CLI가 GitHub 실행기에 없습니다. 그 CLI의 실제 옵션과 맞는지는 이 판정에서 확인되지 않습니다."
-  },
-  {
-   "kind": "test",
-   "subject": "tests.test_cli_adapters::test_the_tool_definitions_match_what_the_tools_actually_offer[gemini-cli]",
-   "value": "never ran",
-   "reason": "외부 CLI가 GitHub 실행기에 없습니다. 그 CLI의 실제 옵션과 맞는지는 이 판정에서 확인되지 않습니다."
-  },
   {
    "kind": "report",
    "subject": "five-node-release-load-smoke.yml / 다섯 노드 부하 모의",
