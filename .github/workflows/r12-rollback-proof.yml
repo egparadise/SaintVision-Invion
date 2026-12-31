@@ -1,0 +1,45 @@
+name: R12 documented 01b-1 rollback proof
+on:
+  push:
+    branches: [agent/codex/r12-rollback-proof]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 8609d4e04e4ba26533f3381ef3d0f9d7fc2ed924
+          path: separate-tools
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          set -eu
+          python -m pip install -q -r requirements-test.txt
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+          docker run --name saintvision-postgres -d -p 127.0.0.1:55432:5432 -e POSTGRES_DB=saintvision -e POSTGRES_PASSWORD=fixture postgres:16
+          for i in {1..60}; do
+            if docker exec saintvision-postgres pg_isready -h 127.0.0.1 -U postgres; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Execute verbatim r12 shell on throwaway databases
+        run: python -u tests/r12_rollback_proof.py
+        env:
+          PYTHONPATH: src:services/control-plane/src:tools
+          PGPASSWORD: fixture
+          PGHOST: 127.0.0.1
+          PGPORT: 55432
+          PGUSER: postgres
+          PGDATABASE: saintvision
+          INV_MIGRATION_DSN: postgresql+psycopg://postgres:fixture@127.0.0.1:55432/saintvision
+          INV_DATABASE_URL: postgresql+psycopg://postgres:fixture@127.0.0.1:55432/saintvision
+      - if: always()
+        run: docker rm -fv saintvision-postgres
