@@ -1903,6 +1903,12 @@
      "minimumPassed": 189,
      "job": "boot",
      "artifact": "node-boot-junit"
+    },
+    {
+     "file": "start\\-isolation\\.xml",
+     "minimumPassed": 7,
+     "job": "boot",
+     "artifact": "node-boot-junit"
     }
    ]
   }
@@ -2026,6 +2032,34 @@
   ]
  },
  "requiredTests": [
+  {
+   "test": "tests\\.node_start_isolation::test_serialized_start\\[start\\-isolate\\]",
+   "reason": "격리·퇴역과 시작의 순서, 잠금 경합과 대기 중 승인 만료를 확인합니다."
+  },
+  {
+   "test": "tests\\.node_start_isolation::test_serialized_start\\[start\\-retire\\]",
+   "reason": "격리·퇴역과 시작의 순서, 잠금 경합과 대기 중 승인 만료를 확인합니다."
+  },
+  {
+   "test": "tests\\.node_start_isolation::test_serialized_start\\[contain\\-isolate\\]",
+   "reason": "격리·퇴역과 시작의 순서, 잠금 경합과 대기 중 승인 만료를 확인합니다."
+  },
+  {
+   "test": "tests\\.node_start_isolation::test_serialized_start\\[contain\\-retire\\]",
+   "reason": "격리·퇴역과 시작의 순서, 잠금 경합과 대기 중 승인 만료를 확인합니다."
+  },
+  {
+   "test": "tests\\.node_start_isolation::test_busy_cannot_claim_stopped",
+   "reason": "격리·퇴역과 시작의 순서, 잠금 경합과 대기 중 승인 만료를 확인합니다."
+  },
+  {
+   "test": "tests\\.node_start_isolation::test_expired_while_waiting_never_starts\\[initial\\]",
+   "reason": "격리·퇴역과 시작의 순서, 잠금 경합과 대기 중 승인 만료를 확인합니다."
+  },
+  {
+   "test": "tests\\.node_start_isolation::test_expired_while_waiting_never_starts\\[renewal\\]",
+   "reason": "격리·퇴역과 시작의 순서, 잠금 경합과 대기 중 승인 만료를 확인합니다."
+  },
   {
    "test": "tests\\.test_card150_current::test_remote_recipe_stays_pinned_without_claiming_a_remote_build",
    "reason": "원격 빌드 명세와 과거 기록의 일치를 확인합니다."
