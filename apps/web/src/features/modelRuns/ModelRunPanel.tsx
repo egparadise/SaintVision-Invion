@@ -8,7 +8,7 @@ import {
   forgetStartIds, modelRunRecords, recallStartIds, rememberModelRun, rememberStartIds, type ModelRunRecord,
 } from '@/shared/api/startRequestIds';
 import {
-  createModelRunOperation, fetchModelRunBlock, fetchRetryEligibility, isRunId, modelRunBlock, modelRunRefusal,
+  createModelRunOperation, ModelRunInputError, fetchModelRunBlock, fetchRetryEligibility, isRunId, modelRunBlock, modelRunRefusal,
   prepareModelRun, retryBlockText, type ModelRunForm, type ModelRunRefusal,
 } from '@/shared/api/modelRuns';
 import { StartBlockReasons } from '@/features/studio/StartBlockReasons';
@@ -65,7 +65,7 @@ export const ModelRunPanel: React.FC<ModelRunPanelProps> = ({
   const [form, setForm] = useState<ModelRunForm>({ ...EMPTY, modelId, modelVersion });
   const [argsText, setArgsText] = useState('');
   const change = (values: Partial<ModelRunForm>) => setForm((now) => ({ ...now, ...values }));
-  const [block, setBlock] = useState<{ checking: boolean; reason: string | null; notModel?: boolean }>({ checking: true, reason: null });
+  const [block, setBlock] = useState<{ checking: boolean; reason: string | null; code?: string | null }>({ checking: true, reason: null });
   const [workspaces, setWorkspaces] = useState<ProjectWorkspace[]>([]);
   const [readiness, setReadiness] = useState<WorkspaceStartReadiness | null>(null);
   const [setupError, setSetupError] = useState<string | null>(null);
@@ -88,11 +88,11 @@ export const ModelRunPanel: React.FC<ModelRunPanelProps> = ({
   const check = useCallback(async () => {
     const request = ++checks.current;
     setBlock({ checking: true, reason: null });
-    let answer: { checking: boolean; reason: string | null; notModel?: boolean };
+    let answer: { checking: boolean; reason: string | null; code?: string | null };
     try {
       if (parent) {
         const { eligible, reason } = await fetchRetryEligibility(projectId, parent, retryNode || undefined);
-        answer = { checking: false, reason: eligible ? null : retryBlockText(reason), notModel: reason === 'MODEL-0004' };
+        answer = { checking: false, reason: eligible ? null : retryBlockText(reason), code: eligible ? null : reason };
       } else {
         answer = { checking: false, reason: await fetchModelRunBlock(projectId) };
       }
@@ -103,7 +103,13 @@ export const ModelRunPanel: React.FC<ModelRunPanelProps> = ({
   }, [projectId, parent, retryNode]);
   useEffect(() => { void check(); return () => { checks.current += 1; }; }, [check]);
 
-  const usable = !block.checking && block.reason === null;
+  // The IDs of a preparation sent from here. If its answer was lost, the repeat the server speaks of may be that one.
+  const pendingFor = (workspaceId: string) => scope && {
+    ...scope, workspaceId: `model-run:${parent ? '' : workspaceId}:${parent ?? ''}`,
+  };
+  const hasRepeat = !!parent && block.code === 'MODEL-0003';
+  const recheck = hasRepeat && !!scope && recallStartIds(pendingFor('')!) !== null;
+  const usable = !block.checking && (block.reason === null || recheck);
   useEffect(() => {
     if (!usable) return;
     let current = true;
@@ -150,7 +156,7 @@ export const ModelRunPanel: React.FC<ModelRunPanelProps> = ({
   const stopped = readiness?.blockedBy.filter((code) => STOPS_EVERY_RUN.includes(code)) ?? [];
   const cannotPrepare = !scope ? '로그인한 계정을 확인하지 못했습니다. 다시 로그인하세요.'
     : block.checking ? '이 서버에서 할 수 있는지 확인하고 있습니다.'
-      : block.reason ?? (isRetry && !parent ? '실패한 실행의 ID를 적어 주세요.'
+      : (recheck ? null : block.reason) ?? (isRetry && !parent ? '실패한 실행의 ID를 적어 주세요.'
         : setupError ?? (!readiness ? '서버의 실행 한도를 읽고 있습니다.' : null));
 
   const prepare = async () => {
@@ -158,12 +164,18 @@ export const ModelRunPanel: React.FC<ModelRunPanelProps> = ({
     setBusy(true);
     setRefusal(null);
     const input = { ...form, args: argsText.split('\n').map((line) => line.replace(/\r$/, '')).filter((line) => line !== '') };
-    const pending = { ...scope, workspaceId: `model-run:${input.workspaceId}:${parent ?? ''}` };
+    const pending = pendingFor(input.workspaceId)!;
+    const earlier = recallStartIds(pending);
+    const askedName = `${scope.tenantId}:${scope.accountId}:${parent}`;
+    const askedBefore = asked.get(askedName);
     try {
-      const earlier = recallStartIds(pending);
       const operation = await createModelRunOperation(
         { projectId, tenantId: scope.tenantId, parentRunId: parent }, input, readiness.profile, earlier);
       const { ids } = operation;
+      if (recheck && ids.prepareKey !== earlier?.prepareKey) {
+        throw new ModelRunInputError('앞서 보낸 재시도 준비와 값이 다릅니다. 그때와 똑같이 적어야 결과를 확인할 수 있습니다.');
+      }
+      if (parent) asked.set(askedName, input);
       rememberStartIds(pending, { ...ids, createKey: ids.prepareKey, startId: ids.workloadId });
       const prepared = await prepareModelRun(operation);
       forgetStartIds(pending);
@@ -177,7 +189,15 @@ export const ModelRunPanel: React.FC<ModelRunPanelProps> = ({
       onChanged?.();
       if (mounted.current) setShown(prepared.run.runId);
     } catch (error) {
-      if (mounted.current) setRefusal(modelRunRefusal(error, 'prepare'));
+      if (parent && (error as { problem?: { code?: string } } | null)?.problem?.code === 'MODEL-0003') {
+        // A repeat exists already. It may be the earlier request whose answer was lost, so keep that one's IDs.
+        if (earlier) {
+          rememberStartIds(pending, earlier);
+          if (askedBefore) asked.set(askedName, askedBefore);
+        }
+        if (mounted.current) void check();
+      }
+      if (mounted.current) setRefusal(modelRunRefusal(error, 'prepare', !!parent));
     } finally {
       if (mounted.current) setBusy(false);
     }
@@ -191,7 +211,7 @@ export const ModelRunPanel: React.FC<ModelRunPanelProps> = ({
   };
 
   // Most failed runs are not model runs; this section has nothing to say about them.
-  if (parentRunId && block.notModel) return null;
+  if (parentRunId && block.code === 'MODEL-0004') return null;
   const record: ModelRunRecord | undefined = records.find((item) => item.runId === visibleRun);
   const nodeName = (id: string) => nodes.find((node) => node.id === id)?.hostname ?? id;
 
@@ -279,12 +299,18 @@ export const ModelRunPanel: React.FC<ModelRunPanelProps> = ({
                 json-linear-v1 형식의 작은 예제 모델용입니다. 입력 3의 결과만 계산하며 AI 모델의 성능 평가가 아닙니다.
               </p>
             )}
-            {stopped.length > 0 && (
+            {stopped.length > 0 && !recheck && (
               <div role="status" data-testid="model-run-blocked">지금은 준비할 수 없습니다.<StartBlockReasons codes={stopped} /></div>
             )}
           </>}
 
-          {isRetry && usable && (
+          {recheck && (
+            <p role="status" data-testid="model-run-recheck-note">
+              이 실행에는 이미 재시도가 하나 있습니다. 이 화면에서 보낸 준비의 응답을 받지 못했다면 그때와 똑같은 값을 적고
+              ‘보낸 재시도 준비 확인’을 누르세요. 값이 같을 때만 앞 요청의 결과를 확인하며, 새 재시도는 만들지 않습니다.
+            </p>
+          )}
+          {isRetry && usable && !recheck && (
             <p>실행 하나에는 재시도를 하나만 붙일 수 있습니다. 준비한 뒤 취소하거나 시간이 지나도 한 번으로 셉니다. 처음 실행을 포함해 세 번까지입니다.</p>
           )}
           {cannotPrepare && (
@@ -296,14 +322,20 @@ export const ModelRunPanel: React.FC<ModelRunPanelProps> = ({
             </p>
           )}
           <Button type="submit" variant="primary" data-testid="model-run-prepare"
-            disabled={busy || cannotPrepare !== null || stopped.length > 0}>
-            {busy ? '준비 요청 중…' : isRetry ? '재시도 실행 준비' : '실행 준비'}
+            disabled={busy || cannotPrepare !== null || (stopped.length > 0 && !recheck)}>
+            {busy ? '준비 요청 중…' : recheck ? '보낸 재시도 준비 확인' : isRetry ? '재시도 실행 준비' : '실행 준비'}
           </Button>
           {refusal && <ModelRunRefusalNotice refusal={refusal} />}
         </form>
       )}
 
-      {!parentRunId && (
+      {hasRepeat && !visibleRun && (
+        <p data-testid="model-run-find-repeat">
+          이미 있는 재시도로 이어 가려면 ‘Runs 실행’ 목록에서 그 실행의 번호를 찾아 아래에 적고 여세요. 서버는 어느 실행이 재시도인지 목록에 알려 주지 않습니다.
+          그 재시도가 취소됐거나 시간이 지났으면 AI Model Studio의 ‘저장된 모델의 새 실행’으로 준비하세요.
+        </p>
+      )}
+      {(!parentRunId || (hasRepeat && !childRecord)) && (
         <form className="model-run-open" onSubmit={(event) => { event.preventDefault(); if (isRunId(opened.trim())) setShown(opened.trim()); }}>
           <label>이미 준비한 실행 이어서 보기<input data-testid="model-run-open-id" value={opened} maxLength={30} placeholder="run_…"
             onChange={(event) => setOpened(event.target.value)} /></label>

@@ -238,7 +238,26 @@ def test_two_people_approve_a_model_run_and_again_its_repeat_after_a_failure(scr
     expect(page.get_by_test_id("model-run-panel")).to_contain_text("두 사람의 승인을 새로 받습니다")
     shot(a, "failed")
     fill(a)
-    repeated = prepare(a)
+    # The server takes the repeat, but its answer is lost on the way. After a new page load the same input asks
+    # for that answer again, and the failed run keeps exactly one repeat.
+    lost = []
+
+    def lose(route):
+        answer = route.fetch()
+        lost.append((answer.status, answer.json()["run"]["runId"], route.request.headers["idempotency-key"]))
+        route.abort()
+
+    page.route("**/model-runs/prepare", lose)
+    page.get_by_test_id("model-run-prepare").click()
+    expect(page.get_by_test_id("model-run-refusal")).to_have_attribute("data-kind", "unknown")
+    page.unroute("**/model-runs/prepare")
+    open_run(a, run)
+    expect(page.get_by_test_id("model-run-recheck-note")).to_be_visible()
+    shot(a, "repeat-answer-lost")
+    fill(a)
+    with page.expect_request(lambda r: r.url.endswith("/model-runs/prepare")) as again:
+        repeated = prepare(a)
+    assert lost == [(201, repeated["run"]["runId"], again.value.headers["idempotency-key"])]
     child = repeated["run"]["runId"]
     assert repeated["generation"] == 2 and child != run
     assert own(a, "SELECT child_run_id FROM inv.model_retry_lineage WHERE parent_run_id=%s", (run,)) == [(child,)]

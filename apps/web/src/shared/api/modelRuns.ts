@@ -54,6 +54,9 @@ const runPath = (projectId: string, runId: string) => `${projectPath(projectId)}
 
 export const isRunId = (value: string): boolean => /^run_[0-9A-HJKMNP-TV-Z]{26}$/.test(value);
 
+/** Refused in this browser before anything was sent. Any other error may have come after the server took the request. */
+export class ModelRunInputError extends Error {}
+
 /** The same input keeps the IDs of an attempt whose answer was lost, so the server answers that one again. */
 export async function createModelRunOperation(
   scope: { projectId: string; tenantId: string; parentRunId?: string },
@@ -63,21 +66,21 @@ export async function createModelRunOperation(
 ): Promise<ModelRunOperation> {
   const { parentRunId, projectId, tenantId } = scope;
   if (!parentRunId && (!form.modelId.trim() || !form.modelVersion.trim())) {
-    throw new Error('모델 ID와 버전을 적어 주세요.');
+    throw new ModelRunInputError('모델 ID와 버전을 적어 주세요.');
   }
-  if (!form.workspaceId) throw new Error('작업 공간을 골라 주세요.');
-  if (!profile.imageDigests.length) throw new Error('서버 실행 설정에 승인된 이미지가 없습니다.');
-  if (!profile.commands.includes(form.program)) throw new Error('서버가 허용한 프로그램을 골라 주세요.');
+  if (!form.workspaceId) throw new ModelRunInputError('작업 공간을 골라 주세요.');
+  if (!profile.imageDigests.length) throw new ModelRunInputError('서버 실행 설정에 승인된 이미지가 없습니다.');
+  if (!profile.commands.includes(form.program)) throw new ModelRunInputError('서버가 허용한 프로그램을 골라 주세요.');
   if (form.args.length === 0 || form.args.length > 127 || form.args.some((arg) => !arg || arg.length > 4096)) {
-    throw new Error('명령 인수는 한 칸에 하나씩, 빈칸 없이 127개까지, 인수 하나는 4096자까지 적을 수 있습니다.');
+    throw new ModelRunInputError('명령 인수는 한 칸에 하나씩, 빈칸 없이 127개까지, 인수 하나는 4096자까지 적을 수 있습니다.');
   }
   const within = (value: number, limit: number) => Number.isSafeInteger(value) && value > 0 && value <= limit;
-  if (!within(form.cpuMillis, profile.maxCpuMillis)) throw new Error(`CPU는 1~${profile.maxCpuMillis} mCPU로 적어 주세요.`);
+  if (!within(form.cpuMillis, profile.maxCpuMillis)) throw new ModelRunInputError(`CPU는 1~${profile.maxCpuMillis} mCPU로 적어 주세요.`);
   if (!within(form.memoryBytes, profile.maxMemoryBytes)) {
-    throw new Error(`메모리는 ${Math.floor(profile.maxMemoryBytes / 1024 ** 2)} MiB까지 적을 수 있습니다.`);
+    throw new ModelRunInputError(`메모리는 ${Math.floor(profile.maxMemoryBytes / 1024 ** 2)} MiB까지 적을 수 있습니다.`);
   }
   if (!within(form.timeoutSeconds, profile.maxTimeoutSeconds)) {
-    throw new Error(`실행 시간은 1~${profile.maxTimeoutSeconds}초로 적어 주세요.`);
+    throw new ModelRunInputError(`실행 시간은 1~${profile.maxTimeoutSeconds}초로 적어 주세요.`);
   }
   const intent: Omit<WorkloadSpec, 'workloadId'> = {
     apiVersion: 'inv.saintvision.ai/v1alpha1', kind: 'Workload',
@@ -177,7 +180,7 @@ export function retryBlockText(code: string | null): string {
   const text: Record<string, string> = {
     'MODEL-0001': '모델 파일을 확인하지 못했습니다. 파일이 바뀌었거나, 고른 노드에 확인된 파일이 없습니다.',
     'MODEL-0002': '이 모델은 이 서버가 정한 입력 크기나 형식에 맞지 않습니다.',
-    'MODEL-0003': '이 실행에는 이미 재시도가 하나 있습니다. 실행 목록에서 그 재시도를 확인하세요.',
+    'MODEL-0003': '이 실행에는 이미 재시도가 하나 있어 더 붙일 수 없습니다. 그 재시도를 취소했거나 시간이 지났어도 마찬가지입니다.',
     'MODEL-0004': '모델 실행이 아니어서 이 방법으로 재시도할 수 없습니다.',
     'MODEL-0005': '모델 파일의 최근 상태를 확인하지 못했습니다. 잠시 뒤 다시 확인하세요.',
     'MODEL-0007': '실패로 끝난 실행이 아니거나, 처음 실행을 포함해 세 번까지인 한도를 다 썼습니다.',
@@ -196,12 +199,23 @@ export interface ModelRunRefusal {
 
 /** The Node has no room for it. */
 const NO_SLOT = ['RES-0001', 'RES-0003'];
-/** Too many requests at the same moment: the server gave up waiting and reserved nothing. */
+/** Refused for the moment, with nothing reserved: too many requests at once, or a Node that answered too late. */
 const BUSY = ['RES-0007', 'NODE-0050'];
 const SAME_REQUEST = '같은 요청으로 처리되므로 실행이 하나 더 만들어지지 않습니다.';
 
+/**
+ * What to do with a preparation that ran out or was refused. A failed run takes one repeat for good, so for a
+ * repeat the way on is a new run. `retry` is undefined for a run opened by its ID, which may be either.
+ */
+export function prepareAgainText(retry: boolean | undefined): string {
+  const fresh = "AI Model Studio의 '저장된 모델의 새 실행'으로 준비해 두 사람의 승인을 새로 받으세요.";
+  if (retry === false) return '이 준비를 취소하고 새로 준비해 두 사람의 승인을 다시 받으세요.';
+  if (retry) return `이 준비를 취소하세요. 취소해도 앞의 실패한 실행은 다시 재시도할 수 없습니다. 더 실행하려면 ${fresh}`;
+  return `이 준비를 취소하고 새로 준비하세요. 이 실행이 재시도였다면 앞의 실패한 실행은 다시 재시도할 수 없으니, ${fresh}`;
+}
+
 /** What the user is told when a preparation or a start was not accepted. */
-export function modelRunRefusal(error: unknown, action: 'prepare' | 'enqueue'): ModelRunRefusal {
+export function modelRunRefusal(error: unknown, action: 'prepare' | 'enqueue', retry?: boolean): ModelRunRefusal {
   const problem = problemOf(error);
   const button = action === 'prepare' ? '실행 준비' : '모델 실행 시작';
   const code = problem?.code ?? '';
@@ -211,30 +225,30 @@ export function modelRunRefusal(error: unknown, action: 'prepare' | 'enqueue'): 
     : (error as Error | null)?.message || '응답 없음';
   const say = (kind: ModelRunRefusal['kind'], title: string, advice: string) => ({ kind, title, advice, detail });
 
-  // Raised in this browser before anything was sent.
-  if (error instanceof Error && !problem && !(error instanceof TypeError)) return say('invalid', `${button} 요청을 보내지 않았습니다`, '적은 값을 고친 뒤 다시 누르세요.');
+  if (error instanceof ModelRunInputError) return say('invalid', `${button} 요청을 보내지 않았습니다`, '적은 값을 고친 뒤 다시 누르세요.');
   const block = modelRunBlock(error);
   if (block) return say('unavailable', '이 서버에서는 모델을 실행할 수 없습니다', block);
   if (code === 'AUTH-0061') return say('unavailable', '운영자가 새 실행을 멈춰 두었습니다', '운영자가 다시 연 뒤에 누르세요.');
   if (code === 'AUTH-0031') return say('approval-expired', '승인이 끝나지 않았거나 승인 시간이 지났습니다',
-    '승인 상태를 다시 확인하세요. 시간이 지났으면 이 준비를 취소하고 새로 준비해 두 사람의 승인을 다시 받아야 합니다.');
+    '승인 상태를 다시 확인하세요. 시간이 지났으면 ' + prepareAgainText(retry));
   if (['LEASE-0001', 'LEASE-0002'].includes(code)) return say('reservation-expired', '예약 시간이 지났습니다',
-    '준비한 자리는 5분 동안만 잡아 둡니다. 이 준비를 취소하고 새로 준비해 두 사람의 승인을 다시 받아야 합니다.');
+    `준비한 자리는 5분 동안만 잡아 둡니다. ${prepareAgainText(retry)}`);
   if (code === 'RES-0008') return say('unavailable', '프로젝트에 허용된 자원 한도가 정해져 있지 않습니다', '운영자가 한도를 정한 뒤에 누르세요.');
   if (code === 'MODEL-0008') return say('invalid', '등록된 모델 버전을 확인하지 못했습니다',
     "이 서버는 등록된 모델만 실행합니다. '등록 버전 ID'에 이 모델의 등록 버전을 적었는지 확인하세요.");
   if (status === 401 || status === 403) return say('forbidden', '이 요청을 할 권한이 없습니다', action === 'enqueue'
     ? '시작은 준비한 사람만, 두 사람이 승인한 뒤에 할 수 있습니다. 프로젝트 관리자에게 권한을 확인하세요.'
     : '이 계정의 실행 요청 권한과 고른 노드, 서버가 허용한 이미지와 자원 한도를 프로젝트 관리자에게 확인하세요.');
-  if (BUSY.includes(code)) return say('busy', '동시에 들어온 요청이 많아 처리하지 못했습니다',
-    `이 요청으로 예약되거나 실행된 것은 없습니다. 잠시 뒤 '${button}' 단추를 직접 다시 누르세요. ${SAME_REQUEST}`);
+  if (BUSY.includes(code)) return say('busy', '서버가 잠시 처리하지 못했습니다',
+    `동시에 들어온 요청이 많거나 노드의 응답이 늦을 때 나옵니다. 이 요청으로 예약되거나 실행된 것은 없습니다. 잠시 뒤 '${button}' 단추를 직접 다시 누르세요. ${SAME_REQUEST}`);
   if (NO_SLOT.includes(code)) return say('no-slot', '지금은 실행할 자리가 없습니다',
     `이 요청으로 예약되거나 실행된 것은 없습니다. 다른 실행이 끝난 뒤 '${button}' 단추를 직접 다시 누르세요. ${SAME_REQUEST}`);
   if (code.startsWith('MODEL-') && code !== 'MODEL-0003' && status < 500) return say('conflict', '모델을 확인하지 못해 거절됐습니다', retryBlockText(code));
   if (status === 409) return say('conflict', '다른 요청이 먼저 처리되어 거절됐습니다', code === 'MODEL-0003'
-    ? '이 실행에는 이미 재시도가 하나 있습니다. 실행 목록에서 그 재시도를 확인하세요.'
+    ? retryBlockText(code)
     : '현재 상태를 다시 확인한 뒤 필요하면 직접 다시 누르세요.');
   if (status === 503) return say('unavailable', '서버가 지금은 처리하지 못했습니다', `잠시 뒤 '${button}' 단추를 직접 다시 누르세요. ${SAME_REQUEST}`);
   if (status && status < 500) return say('invalid', '적은 값을 서버가 받지 않았습니다', '적은 값을 고친 뒤 다시 누르세요.');
-  return say('unknown', '요청이 접수됐는지 확인하지 못했습니다', `'${button}' 단추를 다시 눌러도 됩니다. ${SAME_REQUEST}`);
+  return say('unknown', '요청이 접수됐는지 확인하지 못했습니다', 
+    `적은 값을 바꾸지 말고 같은 단추를 다시 누르면 앞 요청의 결과를 확인합니다. ${SAME_REQUEST}`);
 }

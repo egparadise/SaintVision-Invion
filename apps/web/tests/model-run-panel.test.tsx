@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelRunPanel } from '../src/features/modelRuns/ModelRunPanel';
 import { RunDetail } from '../src/features/runs/RunDetail';
-import { modelRunRefusal, retryBlockText } from '../src/shared/api/modelRuns';
+import { ModelRunInputError, modelRunRefusal, prepareAgainText, retryBlockText } from '../src/shared/api/modelRuns';
 import { setSessionOwner } from '../src/shared/api/sessionOwner';
 import { forgetAllStartIds } from '../src/shared/api/startRequestIds';
 
@@ -85,7 +85,7 @@ beforeEach(() => {
                 : url === `${base}/runs/${childId}` ? [200, run()]
                   : [404, problem(404, 'RES-0004')];
     if (answer instanceof Error) throw answer;
-    return new Response(JSON.stringify(answer[1]), {
+    return new Response(typeof answer[1] === 'string' ? answer[1] : JSON.stringify(answer[1]), {
       status: answer[0], headers: { 'Content-Type': answer[0] >= 400 ? 'application/problem+json' : 'application/json' },
     });
   });
@@ -156,6 +156,21 @@ describe('preparing a model run', () => {
     expect(second.key).toBe(first.key);
     expect(second.body).toEqual(first.body);
     expect(third.key).not.toBe(first.key);
+  });
+
+  it.each<[string, unknown]>([
+    ['has no run in it', { approval: {} }], ['is not JSON', '<html>'], ['names another run for the approval', { run: { runId: childId }, approval: { runId: parentId }, nodeId }],
+  ])('does not say that nothing was sent when the 201 answer %s', async (_name, answer) => {
+    await show();
+    answers.prepare = () => [201, answer];
+    await prepareSample();
+    expect(at('model-run-refusal')!.dataset.kind).toBe('unknown');
+    expect(at('model-run-refusal')!.textContent).toContain('접수됐는지 확인하지 못했습니다');
+    expect(at('model-run-refusal')!.textContent).not.toContain('보내지 않았습니다');
+    await click('model-run-prepare');
+    const [first, second] = posts('/model-runs/prepare');
+    expect(second.key).toBe(first.key);
+    expect(second.body).toEqual(first.body);
   });
 
   it('sends nothing for values the server would refuse', async () => {
@@ -313,6 +328,91 @@ describe('repeating a failed model run by hand', () => {
     expect(prepared).toBe(1);
   });
 
+  /** The server took the repeat but its answer never came; then the page is opened anew. */
+  const loseTheAnswer = async () => {
+    answers.eligibility = () => [200, { eligible: true, reason: null }];
+    const taken = answers.prepare;
+    answers.prepare = () => { taken(); return new TypeError('connection lost'); };
+    await openDetail();
+    await type('model-run-cpu', '400');
+    await prepareSample();
+    expect(at('model-run-refusal')!.dataset.kind).toBe('unknown');
+    answers.prepare = taken;
+    answers.eligibility = () => [200, { eligible: false, reason: 'MODEL-0003' }];
+    await act(async () => { root.render(<div />); });
+    await openDetail();
+  };
+
+  it('asks for the lost answer again with the same key and exactly the same input', async () => {
+    await loseTheAnswer();
+    expect(at('model-run-recheck-note')!.textContent).toContain('새 재시도는 만들지 않습니다');
+    expect(button('model-run-prepare').textContent).toBe('보낸 재시도 준비 확인');
+    await type('model-run-cpu', '401');
+    await click('model-run-prepare');
+    expect(posts('/model-runs/prepare')).toHaveLength(1);
+    expect(at('model-run-refusal')!.textContent).toContain('앞서 보낸 재시도 준비와 값이 다릅니다');
+    await type('model-run-cpu', '400');
+    await click('model-run-prepare');
+    const [first, second] = posts('/model-runs/prepare');
+    expect(second.key).toBe(first.key);
+    expect(second.body).toEqual(first.body);
+    expect(at('model-run-progress')!.dataset.runId).toBe(childId);
+  });
+
+  it('goes on with the repeat by its ID when its input is not known any more', async () => {
+    await loseTheAnswer();
+    expect(at('model-run-find-repeat')!.textContent).toContain('Runs 실행');
+    approvedBy = ['alice', 'bob']; approvalStatus = 'approved';
+    await type('model-run-open-id', childId);
+    await click('model-run-open');
+    expect(at('model-run-progress')!.dataset.runId).toBe(childId);
+    expect(button('model-run-start').disabled).toBe(false);
+    expect(posts('/model-runs/prepare')).toHaveLength(1);
+  });
+
+  it('keeps the first request when a changed one learns that a repeat exists', async () => {
+    answers.eligibility = () => [200, { eligible: true, reason: null }];
+    const taken = answers.prepare;
+    answers.prepare = () => new TypeError('connection lost');
+    await openDetail();
+    await type('model-run-cpu', '500');
+    await prepareSample();
+    answers.prepare = () => [409, problem(409, 'MODEL-0003')];
+    answers.eligibility = () => [200, { eligible: false, reason: 'MODEL-0003' }];
+    await type('model-run-cpu', '400');
+    await click('model-run-prepare');
+    expect(at('model-run-refusal')!.dataset.kind).toBe('conflict');
+    answers.prepare = taken;
+    await type('model-run-cpu', '500');
+    await click('model-run-prepare');
+    const [first, changed, again] = posts('/model-runs/prepare');
+    expect(changed.key).not.toBe(first.key);
+    expect(again.key).toBe(first.key);
+    expect(again.body).toEqual(first.body);
+  });
+
+  it('offers no request but the way by ID when the repeat was not asked for here', async () => {
+    answers.eligibility = () => [200, { eligible: false, reason: 'MODEL-0003' }];
+    await openDetail();
+    expect(button('model-run-prepare').disabled).toBe(true);
+    expect(at('model-run-args')).toBeNull();
+    expect(at('model-run-find-repeat')).not.toBeNull();
+    expect(at('model-run-open')).not.toBeNull();
+  });
+
+  it('sends a repeat that ran out to a new run, not to another repeat', async () => {
+    answers.eligibility = () => [200, { eligible: true, reason: null }];
+    await openDetail();
+    await prepareSample();
+    approvalExpires = new Date(Date.now() - 1000).toISOString();
+    await click('model-run-refresh');
+    expect(at('model-run-cannot-start')!.textContent).toContain('앞의 실패한 실행은 다시 재시도할 수 없습니다');
+    expect(at('model-run-cannot-start')!.textContent).toContain('저장된 모델의 새 실행');
+    runState = 'cancelled';
+    await click('model-run-refresh');
+    expect(at('model-run-cancelled-repeat')!.textContent).toContain('저장된 모델의 새 실행');
+  });
+
   it('says nothing about models on the detail of another kind of run', async () => {
     answers.eligibility = () => [200, { eligible: false, reason: 'MODEL-0004' }];
     await openDetail();
@@ -363,6 +463,25 @@ describe('what a refusal says', () => {
   it('asks the user, not the screen, to press again when there is no place', () => {
     expect(refusal(409, 'RES-0003').advice).toContain("'실행 준비' 단추를 직접 다시 누르세요");
     expect(refusal(503, 'NODE-0050', 'enqueue').advice).toContain("'모델 실행 시작' 단추를 직접 다시 누르세요");
+  });
+
+  it('says that nothing was sent only for what this browser refused', () => {
+    expect(modelRunRefusal(new ModelRunInputError('x'), 'prepare').title).toContain('보내지 않았습니다');
+    for (const error of [new Error('x'), new SyntaxError('x'), new TypeError('x'), null]) {
+      expect(modelRunRefusal(error, 'prepare').kind).toBe('unknown');
+    }
+  });
+
+  it('does not blame other requests alone for a Node that answered late', () => {
+    expect(refusal(503, 'NODE-0050').advice).toContain('노드의 응답이 늦을 때');
+    expect(refusal(503, 'NODE-0050').title).not.toContain('동시에');
+  });
+
+  it.each(['AUTH-0031', 'LEASE-0002'])('tells how to go on after %s for a first run, a repeat and either', (code) => {
+    const said = (retry?: boolean) => modelRunRefusal({ problem: problem(409, code) }, 'enqueue', retry).advice;
+    expect(said(false)).not.toContain('재시도');
+    expect(said(true)).toContain('취소해도 앞의 실패한 실행은 다시 재시도할 수 없습니다');
+    expect(said()).toContain(prepareAgainText(undefined));
   });
 
   it('keeps an unknown reason code readable for the operator', () => {
