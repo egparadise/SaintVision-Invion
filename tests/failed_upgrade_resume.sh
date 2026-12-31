@@ -21,23 +21,8 @@ save_held() {
 }
 step held-backup save_held
 step held-independent isolated
-remove_fixture() {
-  test "$RUNNER_ENVIRONMENT" = github-hosted && test "$GITHUB_ACTIONS" = true || exit 2
-  test "$INV_RELEASE_COMPOSE_PROJECT" = pc3fixture
-  test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$PG_CONTAINER")" = pc3fixture
-  jq -e '.pinConfirmed and .contentMatched and .ownerAclMatched and .sequencesMatched and .rowCountsMatched and .databasePropertiesMatched and .removed and .revision=="0089_project_authority"' "$BACKUP_DIR.checked" >/dev/null
-  for pair in manifest.json:manifestSha256 snapshot.dump:archiveSha256; do
-    test "$(sha256sum "$BACKUP_DIR/${pair%:*}" | cut -d' ' -f1)" = "$(jq -er ".${pair#*:}" "$BACKUP_DIR.checked")"
-  done
-  local oid system
-  oid=$(jq -er '.sourceOid' "$PRIVATE/original/manifest.json")
-  system=$(jq -er '.operational.systemIdentifier' "$PRIVATE/original/manifest.json")
-  test "$(jq -er '.sourceOid' "$BACKUP_DIR/manifest.json")" = "$oid"
-  test "$(jq -er '.operational.systemIdentifier' "$BACKUP_DIR/manifest.json")" = "$system"
-  test "$(pg "SELECT oid,system_identifier FROM pg_database,pg_control_system() WHERE datname='$held' AND datconnlimit=0 AND datdba='postgres'::regrole")" = "$oid|$system"
-  docker exec "$PG_CONTAINER" dropdb -U postgres saintvision_preserved_20000101_000000
-}
-step retire-fixture remove_fixture
+cp "$RUNNER_TEMP/restore/tools/pc3_restore.py" tools/pc3_restore.py
+step retire-fixture python tests/retire_fixture.py
 step roles-clear roles_ready
 step rerun-revision version 0074_device_withdrawal
 snapshot rerun
