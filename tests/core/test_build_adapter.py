@@ -631,6 +631,7 @@ class _LockOrderConnection:
         normalized = " ".join(sql.split())
         self.statements.append(normalized)
         if "FROM inv.runs" in normalized:
+            assert _params == ("run-1",)
             return _One(
                 {
                     "run_id": "run-1",
@@ -638,13 +639,23 @@ class _LockOrderConnection:
                     "state": "scheduled",
                 }
             )
-        if "FROM inv.resources WHERE resource_id=ANY" in normalized:
+        if normalized == "SELECT resource_id,node_id FROM inv.resources WHERE resource_id=ANY(%s)":
+            assert _params == (["resource-1"],)
             return _One([{"resource_id": "resource-1", "node_id": "node-1"}])
-        if "FROM inv.nodes WHERE node_id=%s FOR UPDATE" in normalized:
-            return _One({"node_id": "node-1"})
-        if "FROM inv.resources WHERE resource_id=%s FOR UPDATE" in normalized:
-            return _One({"resource_id": "resource-1", "node_id": "node-1"})
+        if normalized == (
+            'SELECT node_id FROM inv.nodes WHERE node_id=ANY(%s) '
+            'ORDER BY node_id COLLATE "C" FOR UPDATE'
+        ):
+            assert _params == (["node-1"],)
+            return _One([{"node_id": "node-1"}])
+        if normalized == (
+            'SELECT * FROM inv.resources WHERE resource_id=ANY(%s) '
+            'ORDER BY resource_id COLLATE "C" FOR UPDATE'
+        ):
+            assert _params == (["resource-1"],)
+            return _One([{"resource_id": "resource-1", "node_id": "node-1"}])
         if "FROM inv.resource_leases" in normalized:
+            assert _params == ("lease-1", "run-1", "resource-1")
             return _One(self.lease)
         if "SELECT status,recovery_epoch,heartbeat_at,clock_skew_seconds" in normalized:
             return _One(self.node)
@@ -668,8 +679,10 @@ def test_live_build_authority_uses_run_node_resource_lease_lock_order():
         )
         == "node-1"
     )
-    assert "FROM inv.runs" in conn.statements[0]
+    assert len(conn.statements) == 7
+    assert "FROM inv.runs" in conn.statements[0] and "FOR UPDATE" in conn.statements[0]
     assert "resource_id=ANY" in conn.statements[1]
+    assert "FOR UPDATE" not in conn.statements[1]
     assert "FROM inv.nodes" in conn.statements[2] and "FOR UPDATE" in conn.statements[2]
     assert "FROM inv.resources" in conn.statements[3] and "FOR UPDATE" in conn.statements[3]
     assert "FROM inv.resource_leases" in conn.statements[4] and "FOR UPDATE" in conn.statements[4]
