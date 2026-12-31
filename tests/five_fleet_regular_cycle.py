@@ -182,7 +182,7 @@ class RegularCycle:
             self.cp("prepare-authorized-batch", "--bridge-kind", "closure", "--authorization", approval,
                     "--authorization-signature", signature, *args)
 
-    def settle(self, request):
+    def settle(self, request, *, interruption=None):
         # Each command below verifies the previous signed receipt in the real pilot or worker.
         if not (request.get("extra") or {}).get("cpuStart"):
             self.preflight()
@@ -195,6 +195,9 @@ class RegularCycle:
         for identity, root in workers:
             permit = self.install_check(identity)
             def install(*extra):
+                if interruption is not None and identity == interruption[0].identity:
+                    assert not extra
+                    return interruption[0].install(interruption[1])
                 return checked_json(self.worker, "install", "--worker-root", root,
                                     "--bundle", self.bundle / "nodes" / identity,"--fleet-check",permit,*extra)
             def stage(installed):
