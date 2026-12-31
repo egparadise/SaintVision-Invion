@@ -87,12 +87,13 @@ def check_loading_placeholder(page):
     page.wait_for_function(f'{place} !== {first!r}')
     page.wait_for_function(f'{count} === 0', timeout=5_000)
     expect(placeholder).to_have_count(20)
+    still = "getComputedStyle(document.querySelector('.skeleton')).animationName === 'none'"
     page.emulate_media(reduced_motion='reduce')
+    page.wait_for_function(still)
     page.emulate_media(reduced_motion='no-preference')
     page.wait_for_function(f'{count} === 1')
     page.emulate_media(reduced_motion='reduce')
-    page.wait_for_function(f'{count} === 0', timeout=1_000)
-    assert page.evaluate("getComputedStyle(document.querySelector('.skeleton')).animationName") == 'none'
+    page.wait_for_function(f'{still} && {count} === 0', timeout=1_000)
     page.unroute(NODES)
     for route in held:
         route.continue_()
@@ -149,8 +150,10 @@ def test_approval_expiry_warning_starts_at_60_seconds(studio_business, tmp_path)
             assert contrast(digits, back) >= 4.5 and contrast(words, back) >= 4.5, (theme, digits, back, words)
 
         # Asking for less motion also stops flashes that have already begun.
+        style = "getComputedStyle(document.querySelector('.approval-time-left').children[1])"
         running = "document.querySelector('.approval-time-left').children[1].getAnimations().length === 1"
         page.emulate_media(reduced_motion='reduce')
+        page.wait_for_function(f'{style}.animationName === "none"')
         page.emulate_media(reduced_motion='no-preference')
         page.wait_for_function(running)
         page.emulate_media(reduced_motion='reduce')
