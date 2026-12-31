@@ -132,6 +132,7 @@ def test_case(root, phase):
         grant = approval(root, tenant, epoch)
         backup.extend(["--approval", root/"grant", "--signature", root/"signature"])
     run = call(*backup, "--directory", dest)
+    assert not run["pinConfirmed"] and "manifestSha256" not in run and "archiveSha256" not in run
     if phase == "0089":
         assert run["archiveBytes"] > 256 * 1024**2
     assert run["roles"] == {"0074":7,"0089":15,"transition":25}[phase]
@@ -143,8 +144,10 @@ def test_case(root, phase):
     if phase == "transition":
         restore.extend(["--restore-report", root/"verified.json"])
     if phase == "0089":
-        interrupt_restore(restore, run["manifestSha256"])
-    result = call(*restore, "--manifest-sha256", run["manifestSha256"])
+        interrupt_restore(restore, run["transferSha256"])
+    result = call(*restore, "--manifest-sha256", run["transferSha256"])
+    assert result["pinConfirmed"] and result["manifestSha256"] == run["transferSha256"]
+    assert result["contentMatched"]
     assert result["sequences"] >= 2 and result["tables"] > 0
     assert result["rebind"] == (phase == "transition")
     assert result["removed"] and result["network"] == "none"
@@ -152,19 +155,39 @@ def test_case(root, phase):
         report = json.loads((root/"verified.json").read_bytes())
         assert report == dict(purpose="pc3-independent-restore/v1", operation=grant["operation"],
                               approvalSHA256=hashlib.sha256((root/"grant").read_bytes()).hexdigest(),
-                              backupSHA256=run["archiveSha256"], restoreResult="verified",
+                              backupSHA256=result["archiveSha256"], restoreResult="verified",
                               databaseOid=m["sourceOid"], systemIdentifier=m["operational"]["systemIdentifier"])
-        assert "report exists" in call(*restore, "--manifest-sha256", run["manifestSha256"], expected=2)
+        assert "report exists" in call(*restore, "--manifest-sha256", run["transferSha256"], expected=2)
     if phase == "0074":
-        assert "first record scope" in call(*restore, "--manifest-sha256", run["manifestSha256"],
+        assert "first record scope" in call(*restore, "--manifest-sha256", run["transferSha256"],
                                              "--restore-report", root/"no-report.json", expected=2)
         malformed_manifests(dest, restore)
+        path = dest/"manifest.json"
+        raw = dest/"snapshot.dump"
+        original = raw.read_bytes()
+        metadata = path.read_bytes()
+        for kind in ("content", "truncated"):
+            if kind == "content":
+                modified = dict(m, contentSha256="0"*64)
+            else:
+                raw.write_bytes(original[:len(original)*9//10])
+                modified = dict(m, archiveSha256=hashlib.sha256(raw.read_bytes()).hexdigest(),
+                                archiveBytes=raw.stat().st_size)
+            changed = json.dumps(modified).encode()
+            path.write_bytes(changed)
+            error = call(*restore, "--manifest-sha256", hashlib.sha256(changed).hexdigest(), expected=2)
+            if kind == "content":
+                assert "content mismatch" in error
+            print("REFUSED", kind, error.strip(), flush=True)
+            path.write_bytes(metadata)
+            raw.write_bytes(original)
+            assert_clean()
     if phase == "transition":
         restore = restore[:-2]
     raw = dest / "snapshot.dump"
     with raw.open("ab") as f:
         f.write(b"X")
-    assert "archive size" in call(*restore, "--manifest-sha256", run["manifestSha256"], expected=2)
+    assert "archive size" in call(*restore, "--manifest-sha256", run["transferSha256"], expected=2)
     with psycopg.connect("", autocommit=True) as c:
         c.execute('CREATE ROLE unlisted_fixture')
         c.execute('GRANT SELECT ON inv.nodes TO unlisted_fixture')

@@ -1,8 +1,8 @@
 """PC3 logical backup and isolated PG16 restore verification (Linux, frozen writes).
 
 Use a private parent outside Git. Source uses libpq PGSERVICE, never a command-line
-DSN. Retain the printed manifest digest independently before transferring the
-directory. Restore uses a fresh Docker container with no network or host ports.
+DSN. Keep the provisional transfer digest independently. Only successful isolated
+restore emits a confirmed manifest pin. Restore uses a fresh Docker container with no network or host ports.
 No restored services are started. The verification container is removed on exit.
 This is not a WAL backup or point-in-time recovery measurement.
 """
@@ -129,6 +129,26 @@ def inventory(conn):
             count = conn.execute(sql.SQL("SELECT count(*) FROM ONLY {}").format(target)).fetchone()[0]
             tables.append([schema, name, count])
     return {"tables": tables, "sequences": sequences}
+
+
+def content_digest(conn, data):
+    """Stream sorted, fixed-size row fingerprints. No application rows leave PostgreSQL."""
+    for setting in ("TimeZone='UTC'", "DateStyle='ISO, YMD'", "IntervalStyle='postgres'",
+                    "extra_float_digits=3", "bytea_output='hex'", "search_path=pg_catalog"):
+        conn.execute("SET LOCAL " + setting)
+    result = hashlib.sha256()
+    require(not conn.execute("SELECT EXISTS (SELECT FROM pg_largeobject_metadata)").fetchone()[0],
+            "unsupported large objects")
+    for schema, name, count in data["tables"]:
+        result.update(json.dumps([schema, name, count]).encode())
+        query = sql.SQL("""
+            COPY (SELECT sha256(convert_to(row_to_json(t)::text, 'UTF8')) AS fingerprint
+                  FROM ONLY {} AS t ORDER BY fingerprint) TO STDOUT (FORMAT BINARY)
+        """).format(sql.Identifier(schema, name))
+        with conn.cursor().copy(query) as stream:
+            for chunk in stream:
+                result.update(chunk)
+    return result.hexdigest()
 
 
 def db_acl(conn):
@@ -266,13 +286,15 @@ def backup(args):
         add_db_operator(roles, args.ledger_owner, acl)
         acl_plan(acl, roles, args.ledger_owner)
         data = inventory(conn)
-        with (Path(tmp) / "snapshot.dump").open("x+b") as archive:
-            run("pg_dump", "-w", "-Fc", "--snapshot", snapshot, env=env, stdout=archive)
+        archive_path = Path(tmp) / "snapshot.dump"
+        run("pg_dump", "-w", "-Fc", "--snapshot", snapshot, "--file", str(archive_path), env=env)
+        with archive_path.open("rb") as archive:
             os.fsync(archive.fileno())
             names, fingerprint = security(archive)
             require(names == source_roles, "archive roles")
             require(inventory(conn)["sequences"] == data["sequences"], "sequence moved")
             manifest = dict(properties=props, operational=operational, approval=binding,
+                            contentSha256=content_digest(conn, data),
                             format="pc3-pg16-v1", revision=args.revision, sourceOid=oid,
                             transition=transition, ledgerOwner=args.ledger_owner, databaseBytes=size, databaseACL=acl,
                             owner=owner, roles=names, security=fingerprint, inventory=data,
@@ -284,7 +306,7 @@ def backup(args):
             pin = digest(stream)
         conn.rollback()
         os.rename(tmp, target)
-    return {"manifestSha256": pin, "archiveSha256": manifest["archiveSha256"],
+    return {"transferSha256": pin, "pinConfirmed": False,
             "archiveBytes": manifest["archiveBytes"], "roles": len(names), "revision": args.revision}
 
 
@@ -397,6 +419,8 @@ def restore(args):
                 with c.transaction():
                     restore_acl(c, m["databaseACL"])
                 require(inventory(c) == m["inventory"], "data mismatch")
+                with c.transaction():
+                    require(content_digest(c, m["inventory"]) == m["contentSha256"], "content mismatch")
             with tempfile.TemporaryFile(dir=path.parent) as schema:
                 run("pg_dump", "-w", "-Fc", "--schema-only", env=env, stdout=schema)
                 require(security(schema) == (m["roles"], m["security"]), "restored security mismatch")
@@ -410,7 +434,7 @@ def restore(args):
                         host=env["PGHOST"], dbname="pc3_verify", user="postgres", port=5432)))
     if args.restore_report:
         write_report(args.restore_report, m)
-    return dict(databasePropertiesMatched=True, settingsAndLimitRecordedOnly=True,
+    return dict(pinConfirmed=True, contentMatched=True, databasePropertiesMatched=True, settingsAndLimitRecordedOnly=True,
                 revision=m["revision"], roles=len(m["roles"]), rebind=bool(operator),
                 tables=len(m["inventory"]["tables"]), sequences=len(m["inventory"]["sequences"]),
                 manifestSha256=args.manifest_sha256, archiveSha256=m["archiveSha256"],
