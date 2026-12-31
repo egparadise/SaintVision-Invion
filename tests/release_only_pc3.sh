@@ -65,7 +65,33 @@ done
 snapshot() { docker inspect -f '{{.Id}} {{.State.StartedAt}}' "${services[@]}"; }
 before=$(snapshot)
 record 'Docker service restart with running data services, not a host power cut'
-sudo systemctl restart docker
+restart_fixture_docker() {
+  local since rc=0
+  since=$(date +%s)
+  record "$1 before"
+  # Hosted runners can have consumed the unit's start budget before this test.
+  # Never clear a failed unit or retry a failed restart.
+  local state
+  state=$(docker_state)
+  printf '%s\n' "$state"
+  grep -Fxq 'ActiveState=active' <<<"$state"
+  grep -Fxq 'SubState=running' <<<"$state"
+  grep -Fxq 'Result=success' <<<"$state"
+  grep -Fxq 'NRestarts=0' <<<"$state"
+  sudo systemctl reset-failed docker.service
+  sudo systemctl restart docker || rc=$?
+  record "$1 after rc=$rc"
+  docker_state || true
+  sudo journalctl --no-pager --since "@$since" -u docker.service -u docker.socket -o cat |
+    awk '/[Ss]tart request repeated too quickly/{fast++} /start-limit-hit/{limit++} /Failed to start/{failed++} /[Ss]tarted docker.service/{started++} /[Tt]imed out/{timeout++} /[Mm]ain process exited/{exited++} END {printf "journal repeated=%d start-limit-hit=%d failed=%d started=%d timeout=%d exited=%d\n",fast,limit,failed,started,timeout,exited}' |
+    tee -a "$report" || true
+  return "$rc"
+}
+docker_state() {
+  systemctl show docker.service --property=ActiveState,SubState,Result,NRestarts,StartLimitBurst,StartLimitIntervalUSec,ExecMainStatus |
+    tee -a "$report"
+}
+restart_fixture_docker running
 if ready; then
   after=$(snapshot)
   for name in "${services[@]}"; do
@@ -104,7 +130,7 @@ check_stopped() {
   done
 }
 check_stopped manual-stop
-sudo systemctl restart docker
+restart_fixture_docker stopped
 sleep 12
 check_stopped daemon-after-stop
 cd "$GITHUB_WORKSPACE"
