@@ -50,7 +50,7 @@ def credentials(site, raw):
     return archive, step, journal["targetChannelVersion"], anchor, leaf, key
 
 
-def bootstrap(cur, site, archive):
+def bootstrap(cur, site, archive, *, restoring=False):
     # Each membership addition first publishes without a renewal scope. The
     # fifth device is covered by its own signed close, as are the four renewals.
     batch = digest(archive["batchManifest"].encode())
@@ -68,14 +68,22 @@ def bootstrap(cur, site, archive):
             (site["tenant"], site["epoch"], site["tenant"]+"/"+site["epoch"], node)).fetchone()
         require(row and tuple(row.values()) == (manifest["targetChannelVersion"],
                 manifest["nextNodeCertificateSHA256"], digest(step.encode())), "different fleet closure")
-    row = cur.execute("""SELECT count(DISTINCT s.node_id) AS members,
+    group = cur.execute("""SELECT m.before_nodes, m.added_node FROM sv_transition.membership_additions m
+        JOIN sv_transition.successor_batches b ON b.kind='membership' AND b.authority_id=m.grant_id
+        WHERE m.tenant=%s AND m.epoch=%s AND m.phase='handed-over' AND cardinality(m.after_nodes)=5
+        AND b.phase='accepted' AND b.candidate_digest=%s FOR SHARE OF m,b""",
+        (site["tenant"], site["epoch"], batch)).fetchone()
+    require(group and len(set(group["before_nodes"])) == 4
+            and set(group["before_nodes"]) | {group["added_node"]} == set(steps), "different initial group")
+    row = cur.execute("""SELECT array_agg(DISTINCT s.node_id) AS members,
           max(f.ended_at) <= clock_timestamp() AND
           clock_timestamp() < max(f.ended_at) + interval '120 hours' AS fresh
         FROM inv.node_renewal_scopes s JOIN inv.node_renewal_fences f USING(attempt_id,tenant_id,node_id)
         WHERE s.tenant_id=%s AND s.epoch=%s AND s.batch_sha256=%s
         AND s.node_id=ANY(%s) AND s.publication='finalize' AND f.phase='verified'""",
         (site["tenant"],site["epoch"],batch,list(steps))).fetchone()
-    require(row["members"] == 4 and row["fresh"] is True, "five-day enrollment window closed")
+    require(set(row["members"] or ()) == set(group["before_nodes"])
+            and (restoring or row["fresh"] is True), "five-day enrollment window closed")
     require(not cur.execute("""SELECT 1 FROM inv.node_renewal_scopes s
         LEFT JOIN inv.node_renewal_fences f USING(attempt_id,tenant_id,node_id)
         JOIN inv.node_channels c USING(tenant_id,node_id)
@@ -84,13 +92,20 @@ def bootstrap(cur, site, archive):
         (site["tenant"],site["epoch"])).fetchone(), "renewal in progress")
 
 
-def current(cur, site, credentials_, operation, *, checking=False):
+def current(cur, site, credentials_, operation, *, checking=False, restoring=None):
     archive, step, version, anchor, leaf, _ = credentials_
-    row, proof, status = host.registration(cur, site, site["contribution"], checking=checking)
+    if restoring is None:
+        row, proof, status = host.registration(cur, site, site["contribution"], checking=checking)
+    else:
+        proof = host.registration(cur, site, None, restoring=True)
+        row, status = restoring["registration"], None
+    gate = cur.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s FOR SHARE",
+                       (site["tenant"],)).fetchone()
+    require(gate and gate["kill_switch"] is True, "close assignments first")
     require(row["registered_by_user_id"] == site["owner"] and proof.version == version
             and proof.certificate_sha256 == leaf.fingerprint(hashes.SHA256()).hex(), "owner or channel differs")
     history.server_closure(cur, site, asdict(proof), archive, step)
-    bootstrap(cur, site, archive)
+    bootstrap(cur, site, archive, restoring=restoring is not None)
     return dict(purpose=STAGE, operation=operation, scope=wire.scope(site),
                 registration=row, channel=asdict(proof), closure=anchor), proof, status
 
@@ -166,8 +181,10 @@ def fleet(site, stage, action):
         pending = home / "pending.json"
         data = canonical(dict(node=site["node"], operation=stage["operation"]))
         if action == "prepare":
-            record(home / "owner.json", canonical(dict(owner=site["owner"], retirement=stage["closure"]["retirement"])))
-            record(pending, data)
+            def claim():
+                require(stage["scope"] == wire.scope(site), "wrong pending scope")
+                record(home / "owner.json", canonical(dict(owner=site["owner"], retirement=stage["closure"]["retirement"])))
+                record(pending, data)
         else:
             require((action in ("check", "status", "activate") and not os.path.lexists(pending))
                     or history.regular(pending) == data, "another node is pending")
@@ -180,7 +197,7 @@ def fleet(site, stage, action):
                     os.fsync(fd)
                 finally:
                     os.close(fd)
-        yield finish
+        yield (claim if action == "prepare" else finish)
 
 
 def execute_control(conn, args):
@@ -222,8 +239,9 @@ def execute_control(conn, args):
         def transact(verb):
             checking = verb == "check"
             with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
-                def check():
-                    actual, proof, status = current(cur, site, material, stage["operation"], checking=checking)
+                def check(*, recovery=verb in ("cancel", "rollback", "status")):
+                    actual, proof, status = current(cur, site, material, stage["operation"], checking=checking,
+                                                    restoring=stage if recovery else None)
                     require(actual == stage, "stale enrollment")
                     return proof, status
 
@@ -232,9 +250,15 @@ def execute_control(conn, args):
                     return int(cur.execute("SELECT extract(epoch FROM clock_timestamp()) AS t").fetchone()["t"])
 
                 proof, status = check()
+                if verb == "prepare":
+                    claim_or_finish()
                 with connect(site) as (source, sink):
                     result = exchange(source, sink, verb, stage_bundle, approval, leaf, key, recheck, plan)
-                check()
+                check(recovery=verb in ("cancel", "rollback") or
+                      (verb == "status" and result["stage"] != "awaiting-sample"))
+                if result["stage"] in ("not-prepared", "interrupted"):
+                    require(verb == "status" and not plan, "invalid interruption")
+                    return dict(stage=result["stage"]), proof, status
                 if result["stage"] in ("prepared","incomplete"):
                     require(verb in ("prepare","status"), "unexpected stage")
                     wire.check_plan(result["proposal"],stage)
@@ -260,11 +284,11 @@ def execute_control(conn, args):
                             "unexpected completion")
                 return dict(stage=result["stage"]), proof, status
 
-        with fleet(site, stage, action) as finish:
+        with fleet(site, stage, action) as claim_or_finish:
             if action not in ("check","activate"):
                 result = transact(action)[0]
                 if result["stage"] in ("cancelled", "rolled-back"):
-                    finish()
+                    claim_or_finish()
                 return result
             _, proof, _ = transact("check")
             host.sample(proof, plan, args)
@@ -274,5 +298,5 @@ def execute_control(conn, args):
                 _, _, status = transact("check")
                 require(status == "active", "activation unconfirmed")
             if status == "active":
-                finish()
+                claim_or_finish()
             return dict(stage="active" if status == "active" else "sample-confirmed-pending")

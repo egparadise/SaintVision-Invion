@@ -149,19 +149,23 @@ def test_four_nodes_crash_owner_and_serialization(tmp_path, monkeypatch):
     for i in range(4):
         s = stage()
         site = dict(s["scope"], node=str(i))
+        s["scope"] = site
         with cp.fleet(site, s, "prepare"):
-            pass  # process dies before recording the result
+            pass  # refused by current() before delivery
+        assert not list(tmp_path.rglob("pending.json"))
+        with cp.fleet(site, s, "prepare") as claim:
+            claim()  # process dies before recording the result
         with pytest.raises(ValueError):
-            with cp.fleet(dict(site,node="other"), stage(), "prepare"):
-                pytest.fail()
+            with cp.fleet(dict(site,node="other"), dict(stage(),scope=dict(site,node="other")), "prepare") as claim:
+                claim()
         with cp.fleet(site, s, "status") as finish:
             finish()
         with pytest.raises((FileNotFoundError, ValueError)):
             with cp.fleet(site, s, "install"):
                 pytest.fail()
     with pytest.raises(ValueError):
-        with cp.fleet(dict(site,owner="other"), stage(), "prepare"):
-            pytest.fail()
+        with cp.fleet(dict(site,owner="other"), dict(stage(),scope=dict(site,owner="other")), "prepare") as claim:
+            claim()
 
 
 def test_response_loss_resume_and_isolation(tmp_path, monkeypatch):
@@ -223,10 +227,14 @@ def test_all_five_closures_and_first_renewal(fault):
                 row = dict(version=2, pin="pin", evidence=auth.digest(step.encode()))
                 if params[-1] == "4" and fault == "fifth-channel":
                     row["version"] += 1
-            elif "count(DISTINCT" in sql:
-                row = dict(members=3 if fault == "missing" else 4, fresh=fault != "expired")
+            elif "m.before_nodes" in sql:
+                row = dict(before_nodes=list("0123"), added_node="4")
+            elif "array_agg" in sql:
+                row = dict(members=list("0124" if fault == "missing" else "0123"), fresh=fault != "expired")
             else:
                 row = fault == "fifth-renewing"
             return SimpleNamespace(fetchone=lambda:row)
     with nullcontext() if fault == "ok" else pytest.raises(ValueError):
         cp.bootstrap(Cursor(), stage()["scope"], archive)
+    with nullcontext() if fault in ("ok", "expired") else pytest.raises(ValueError):
+        cp.bootstrap(Cursor(), stage()["scope"], archive, restoring=True)

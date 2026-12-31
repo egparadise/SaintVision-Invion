@@ -93,6 +93,7 @@ STARTS_OTHERWISE = {
     "tools/install_renewal_departures.py": "KeyError: 'INV_PROVISION_DSN'",
     "tools/node_replacement_key.py": "not supported in this release",
     "tools/node_replacement_registration.py": "not supported in this release",
+    "deploy/lan/node_contribution_receiver.py": "Contribution refused (ValueError).",
     "deploy/lan/node_overlap_receiver.py": "Worker recovery refused (ValueError).",
     "deploy/lan/worker_config.py": "Node configuration rejected: list index out of range",
 }

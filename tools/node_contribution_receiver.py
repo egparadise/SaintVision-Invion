@@ -109,7 +109,11 @@ def completed(device, root, plan):
 def apply(device, root, prior, bundle):
     action = device.action
     site = device.stage["scope"]
-    require_paused(prior)
+    if action == "check":
+        require(not any(os.path.lexists(root/name) for name in ("boot-isolated", "boot-retired")),
+                "isolated device")
+    else:
+        require_paused(prior)
     terminal = root / "restored.json"
     if os.path.lexists(terminal):
         require(action == "status", "already restored")
@@ -128,7 +132,16 @@ def apply(device, root, prior, bundle):
                                                       contribution=site["contribution"]))
         wire.check_plan(plan, device.stage)
         return dict(stage="prepared", proposal=plan)
-    if not plan and action == "cancel":
+    if not plan and action in ("cancel", "status"):
+        if not os.path.lexists(root/"intent.json"):
+            old, entry = inspect_target(prior)
+            require(old["container"] == device.stage["closure"]["previous"] and entry["running"]
+                    and not any(os.path.lexists(root/name) for name in
+                                ("decision.json", "idle.json", "fixed-host.json", "initial-created-start.json")),
+                    "unconfirmed prior state")
+            return dict(stage="cancelled" if action == "cancel" else "not-prepared")
+        if action == "status":
+            return dict(stage="interrupted")
         return dict(stage=host.cancel_incomplete(device, root, prior, site["contribution"]))
     require(plan, "missing prepared replacement")
     wire.check_plan(plan, device.stage)
