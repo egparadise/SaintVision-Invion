@@ -8,14 +8,8 @@ attested operators, not withdrawn, pinning the composition the release currently
 with its references resolvable. Each clause gets a test that removes exactly that
 clause and watches the answer go false.
 
-The second is honesty about the present. ``AUTHORITATIVE_REFS_BOUND`` is false in this
-build -- there is no target registry and no canonical Evidence digest -- so the real
-answer is false for every release that exists. The read surface says the same thing
-with ``Literal[False]`` and ``Literal[0]``, and
-``test_the_pinned_contract_literals_agree_with_the_projection`` is what makes that a
-checked agreement rather than two places hoping to match. The satisfied path is still
-tested, by passing ``refs_bound=True``: that is testing the rule, not claiming the
-deployment has the registries.
+The decision matrix isolates reference resolution with a test double.
+The unmeasured default remains closed.
 """
 
 from __future__ import annotations
@@ -238,9 +232,11 @@ def accept(
 
 
 def answer(session, *, tenant_id, release, refs_bound=True):
-    return release_sign_off.evaluate(
-        session, tenant_id=tenant_id, release=release, now=NOW, refs_bound=refs_bound
-    )
+    from unittest.mock import patch
+    if not refs_bound:
+        return release_sign_off.evaluate(session, tenant_id=tenant_id, release=release, now=NOW)
+    with patch.object(release_sign_off.release_observation, "refusal", return_value=None):
+        return release_sign_off.evaluate(session, tenant_id=tenant_id, release=release, now=NOW)
 
 
 # --------------------------------------------------------------------- the satisfied path

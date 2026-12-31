@@ -555,6 +555,7 @@ def _acceptance_evidence(session, args, result):
         tenant_id=uuid.UUID(args.tenant),
         now=dt.datetime.fromisoformat(result["observedAt"]),
         release_id=getattr(args, "release", None),
+        observation=getattr(args, "observation", None),
     )
 
 
