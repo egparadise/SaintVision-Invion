@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ApprovalDetail, type ApprovalDetailProps } from './ApprovalDetail';
+import { ApprovalTimeError } from '@/shared/api/serverClock';
 import { ResumeChanges } from './ResumeChanges';
 import type { ResumeApprovalChanges } from '../../../../../packages/contracts-ts/src';
 import { fetchApprovalReview, fetchResumeChanges, isBuildReviewSummary, reviewIdentity, reviewedAction, type ApprovalReview } from '@/shared/api/approvalReview';
@@ -32,6 +33,14 @@ export function ApprovalReviewPanel(props: ApprovalDetailProps) {
     : { ...props.approval, command: JSON.stringify(workload.command), riskLevel: review.riskLevel,
         workspaceId: workload.workspaceId, target: workload.workspaceId })
     : { ...props.approval, command: undefined, riskLevel: undefined };
+  const approve: ApprovalDetailProps['onApprove'] = async (...decision) => {
+    try {
+      await props.onApprove(...decision);
+    } catch (problem) {
+      if (!(problem instanceof ApprovalTimeError)) throw problem;
+      setLoaded(null); setReload(n => n + 1); // Nothing was sent: the review starts again.
+    }
+  };
   return <section>
     {error && SETTLED.has(props.approval.status)
       ? <p role="status" data-testid="approval-settled-notice">처리가 끝난 승인 요청이라 더 결정할 것이 없습니다. 검토 내용은 불러오지 못했습니다.</p>
@@ -54,6 +63,6 @@ export function ApprovalReviewPanel(props: ApprovalDetailProps) {
       {loaded?.changes && <ResumeChanges changes={loaded.changes} />}
       <p>정책 다이제스트: <code>{review.policyDigest}</code></p>
     </div>}
-    <ApprovalDetail {...props} changesShownAbove={Boolean(review && loaded?.changes)} approval={approval} reviewedAction={review ? reviewedAction(review) : undefined} />
+    <ApprovalDetail {...props} onApprove={approve} changesShownAbove={Boolean(review && loaded?.changes)} approval={approval} reviewedAction={review ? reviewedAction(review) : undefined} />
   </section>;
 }

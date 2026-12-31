@@ -4,11 +4,15 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import type { ApprovalItem } from '../src/contracts/types';
 import { apiClient } from '../src/shared/api/client';
 import { approveReviewed, fetchApprovalReview, reviewedAction, reviewIdentity, type ApprovalReview } from '../src/shared/api/approvalReview';
+import { beginServerRead, doubtServerClock, noteServerDate } from '../src/shared/api/serverClock';
 import { ApprovalDetail } from '../src/features/approvals/ApprovalDetail';
 import { approvalReviewFixture, buildApprovalReviewFixture } from './fixtures/approval-review';
 vi.mock('../src/shared/api/client', () => ({ apiClient: vi.fn(), generateTraceId: () => 'unique-test-key' }));
 const api = vi.mocked(apiClient);
-beforeEach(() => { api.mockReset(); });
+beforeEach(() => {
+  api.mockReset();
+  noteServerDate(new Date().toUTCString(), beginServerRead(true)); // A server has told the time.
+});
 const item = (): ApprovalItem => ({ id: approvalReviewFixture.approval.approvalId,
   projectId: approvalReviewFixture.approval.projectId, runId: approvalReviewFixture.approval.runId,
   actionDigest: approvalReviewFixture.approval.actionDigest, boundRunVersion: approvalReviewFixture.approval.runVersion,
@@ -18,7 +22,10 @@ const item = (): ApprovalItem => ({ id: approvalReviewFixture.approval.approvalI
   expiresAt: approvalReviewFixture.approval.expiresAt, status: approvalReviewFixture.approval.status });
 it.each([61, 60])('shows the expiry warning starting at 60 seconds (%i left)', seconds => {
   const now = vi.spyOn(Date, 'now').mockReturnValue(1700000000000);
+  const mono = vi.spyOn(performance, 'now').mockReturnValue(1000);
   try {
+    doubtServerClock();
+    noteServerDate(new Date(Date.now() - 1000).toUTCString(), beginServerRead(true)); // Read as the end of that second.
     const expiresAt = new Date(Date.now() + seconds * 1000).toISOString();
     const html = renderToStaticMarkup(<ApprovalDetail approval={{ ...item(), expiresAt }}
       currentUserId="reviewer" onApprove={async () => {}} onReject={async () => {}} />);
@@ -27,6 +34,7 @@ it.each([61, 60])('shows the expiry warning starting at 60 seconds (%i left)', s
     expect(style).toContain(seconds === 60 ? 'color:var(--color-status-offline)' : 'color:var(--color-text-primary)');
   } finally {
     now.mockRestore();
+    mono.mockRestore();
   }
 });
 const review = (): ApprovalReview => structuredClone(approvalReviewFixture);
