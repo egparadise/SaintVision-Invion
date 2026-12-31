@@ -58,7 +58,8 @@ def capture_attempts(state, home, initial, trust, execute, capture, limit, revie
             if number == limit or any((state/"attempts").iterdir()):
                 raise
             if error.code != "INTERVENING_WAL":
-                if error.code != "DURING_SCAN_CHANGE" or review is None:
+                handoff = error.action == "insert" and error.code == "HANDOFF_CHANGED"
+                if review is None or not (handoff or error.code == "DURING_SCAN_CHANGE"):
                     raise
                 review(attempt)
                 if any((state/"attempts").iterdir()):

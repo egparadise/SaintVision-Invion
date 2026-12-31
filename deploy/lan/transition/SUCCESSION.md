@@ -282,8 +282,14 @@ For attempts N=1 and 2 use fresh mode 0700 STATE/capture-N and supply
 attempts including INTERVENING_WAL. Keep the same STATE, approval and key.
 On the third capture omit --capture-dir and stop on any refusal.
 
-Only immediately after a confirmed DURING_SCAN_CHANGE refusal with a fresh
-private refused-scan file, have the DBA run this command against a separate
+The same limit applies to HANDOFF_CHANGED only at the final pre-marker
+insert check, after the sealed state matched and the sequences were rechecked.
+The insert is refused. There is no review for a changed database identity,
+a missing protected interval or a failure after the attempt marker.
+
+Only immediately after a confirmed DURING_SCAN_CHANGE or eligible insert
+HANDOFF_CHANGED refusal with a fresh private refused-scan file from that
+invocation, have the DBA run this command against a separate
 maintenance database on the same running primary. Use a protected libpq
 service with read access to an already installed, trusted pg_walinspect.
 Keep the inspection login unchanged and writers fenced. Never install the

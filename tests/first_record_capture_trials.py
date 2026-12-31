@@ -14,6 +14,9 @@ from node_transition_approval import digest
 @pytest.mark.parametrize("failures,marker,expected", [
     (["INTERVENING_WAL"] * 2, False, True),
     (["DURING_SCAN_CHANGE"], False, False),
+    (["HANDOFF_CHANGED"], False, False),
+    (["HANDOFF_CHANGED"], True, False),
+    (["HANDOFF_CHANGED"], False, True),
     (["INTERVENING_WAL"] * 3, False, False),
     (["INTERVENING_WAL"], True, False),
     (["DATA_CHANGED"], False, False),
@@ -47,7 +50,8 @@ def test_capture_boundaries(tmp_path, monkeypatch, failures, marker, expected):
         raise FixtureGuardRefusal(action, failures[len(captures) - 1])
 
     def run():
-        capture_attempts(state, tmp_path, tmp_path, tmp_path, execute, capture, 3)
+        review = (lambda _: None) if expected or marker else None
+        capture_attempts(state, tmp_path, tmp_path, tmp_path, execute, capture, 3, review=review)
 
     if expected:
         run()
@@ -65,8 +69,11 @@ def test_capture_boundaries(tmp_path, monkeypatch, failures, marker, expected):
     assert sum("outcome=RECORDED" in line for line in lines) == int(expected)
 
 
-@pytest.mark.parametrize("action", ["baseline", "seal", "insert"])
-def test_new_capture_discards_every_stage(tmp_path, action):
+@pytest.mark.parametrize(("action", "code"), [
+    ("baseline", "DURING_SCAN_CHANGE"), ("seal", "DURING_SCAN_CHANGE"),
+    ("insert", "DURING_SCAN_CHANGE"), ("insert", "HANDOFF_CHANGED"),
+])
+def test_new_capture_discards_every_stage(tmp_path, action, code):
     state = tmp_path / "state"
     (state / "attempts").mkdir(parents=True)
     seen = []
@@ -75,7 +82,7 @@ def test_new_capture_discards_every_stage(tmp_path, action):
     def execute(step, *args):
         seen.append(step)
         if step == action:
-            raise FixtureGuardRefusal(step, "DURING_SCAN_CHANGE")
+            raise FixtureGuardRefusal(step, code)
 
     with pytest.raises(FixtureGuardRefusal):
         capture_attempts(state, tmp_path, tmp_path, tmp_path, execute,

@@ -118,7 +118,14 @@ def insert(conn, inventory, generation, key, sealed, archive, raw, signature, *,
         guard.compare(record["state"],state)
         guard.require(read_approval(raw,signature,trust=trust)==approval,"APPROVAL_CHANGED")
         identity,wal,_=in_window(conn,names[0])
-        guard.require(identity==state["db"] and wal==state["wal"],"HANDOFF_CHANGED")
+        guard.require(identity == state["db"], "HANDOFF_CHANGED")
+        if wal != state["wal"]:
+            # Only this pre-marker boundary may emit a handoff review window.
+            # The sealed sample already matched, including its starting WAL.
+            guard.recheck_sequences(conn, state, key)
+            refusal = guard.Refused("HANDOFF_CHANGED")
+            refusal.scan_window = (identity, state["wal"], wal)
+            raise refusal
         # Persist an attempt before sending the INSERT. A lost response or process
         # death always requires reconciliation, even if the connection later closes.
         directory=secure(Path(attempts))
