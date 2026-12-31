@@ -78,10 +78,11 @@ def insert_position(admin):
 
 
 def follow_background_snapshot(admin):
-    """Start a test just after the background writer's RUNNING_XACTS record.
+    """Help a test start early in a quiet interval. This proves nothing about the interval itself.
 
-    PostgreSQL writes one at most every 15 seconds, and only after other WAL. Waiting for it here
-    leaves a test the rest of that interval. A record inside a guarded interval is still refused.
+    The background writer adds a RUNNING_XACTS record at most every 15 seconds, and only after other
+    WAL. This waits for any WAL after its own record, normally that one, without identifying it.
+    A record inside a guarded interval is still possible, and is still refused.
     """
     if time.monotonic() - SNAPSHOT["seen"] < 7:
         return
