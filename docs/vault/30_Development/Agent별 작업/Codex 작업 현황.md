@@ -11,6 +11,8 @@ active_card_status: "Train79 pre/post exact lanes passed; independent PG16 tool 
 active_card_next: "Validate candidate migration and Docs at exact head, land with a normal fast-forward and verify all lanes; finish reviewed attended renewal context while preserving OS/physical blockers"
 ---
 
+2027-01-01 05:41 KST · [[2027-01-01-contribution-enrollment]] · 최초 등록 87084449 로컬 72 통과·Linux 전용 2 제외, Codex 1 코드 승인. 최종 Linux 53035006920에서 76개 통과, Codex 3 합본 교체·화면·현장 확인 대기.
+
 2027-01-01 00:24 KST · [[2026-12-31-next-renewal-survivors]] · 갱신 52983161927과 복원 52988844960 통과. Codex 3은 예전 중단 뒤 네 대 갱신을 별도 확인한다. Claude B 합본 검토와 현장 인수 대기.
 
 ## 2026-11-04 AC11 client 호환 후속과 운영 차단 분리
