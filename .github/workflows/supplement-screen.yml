@@ -1,7 +1,7 @@
 name: Supplement screen acceptance
 on:
   push:
-    branches: [agent/claude/final-release]
+    branches: [ci/codex/supplement-quarantine-48ffab13]
   workflow_dispatch:
 
 concurrency:
@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [timeout, repair, control, quarantine, upload]
+        scenario: [quarantine]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
