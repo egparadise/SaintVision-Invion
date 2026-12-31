@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Button } from '@/shared/ui/Button';
 import { NodeItem } from '@/contracts/types';
 import { DeploymentManager } from './deploymentEngine';
@@ -61,6 +61,9 @@ export const IntranetDeploymentView: React.FC<IntranetDeploymentViewProps> = ({
     () => Boolean(initialManifests || initialDetail)
   );
 
+  // Only the last chosen release may write its detail to the screen; an earlier answer is dropped.
+  const detailRequest = useRef(0);
+
   useEffect(() => {
     const shouldFetch = autoFetch ?? true;
     if (!shouldFetch) return;
@@ -82,13 +85,14 @@ export const IntranetDeploymentView: React.FC<IntranetDeploymentViewProps> = ({
         if (items.length > 0) {
           const firstId = items[0].releaseId;
           setSelectedReleaseId(firstId);
+          const request = ++detailRequest.current;
           setIsLoadingDetail(true);
           try {
             const detail = await fetchReleaseManifestDetail(firstId, controller.signal);
-            if (!isMounted) return;
+            if (!isMounted || request !== detailRequest.current) return;
             setServerManifestDetail(detail);
           } catch (detailErr: any) {
-            if (!isMounted) return;
+            if (!isMounted || request !== detailRequest.current) return;
             const isContractViolation = Boolean(detailErr?.isContractViolation || detailErr?.name === 'ContractViolationError');
             const prob = detailErr?.problem;
             const status = isContractViolation ? 0 : prob?.status || detailErr.status || 0;
@@ -99,7 +103,7 @@ export const IntranetDeploymentView: React.FC<IntranetDeploymentViewProps> = ({
             });
             setServerManifestDetail(null);
           } finally {
-            if (isMounted) {
+            if (isMounted && request === detailRequest.current) {
               setIsLoadingDetail(false);
             }
           }
@@ -137,13 +141,17 @@ export const IntranetDeploymentView: React.FC<IntranetDeploymentViewProps> = ({
   }, [autoFetch]);
 
   const handleSelectServerRelease = async (releaseId: string) => {
+    const request = ++detailRequest.current;
     setSelectedReleaseId(releaseId);
+    setServerManifestDetail(null);
     setIsLoadingDetail(true);
     setServerManifestError(null);
     try {
       const detail = await fetchReleaseManifestDetail(releaseId);
+      if (request !== detailRequest.current) return;
       setServerManifestDetail(detail);
     } catch (err: any) {
+      if (request !== detailRequest.current) return;
       const isContractViolation = Boolean(err?.isContractViolation || err?.name === 'ContractViolationError');
       const prob = err?.problem;
       const status = isContractViolation ? 0 : prob?.status || err.status || 0;
@@ -152,9 +160,8 @@ export const IntranetDeploymentView: React.FC<IntranetDeploymentViewProps> = ({
         code: isContractViolation ? 'CONTRACT-VIOLATION' : prob?.code || (status === 403 ? 'AUTH-0030' : status === 404 ? 'RES-0004' : 'NET-ERROR'),
         message: isContractViolation ? err.message : prob?.detail || err.message || '릴리스 상세 조회 실패',
       });
-      setServerManifestDetail(null);
     } finally {
-      setIsLoadingDetail(false);
+      if (request === detailRequest.current) setIsLoadingDetail(false);
     }
   };
 

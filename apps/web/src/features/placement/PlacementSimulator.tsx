@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { NodeItem, PlacementRequirement, PlacementExplainResult } from '@/contracts/types';
 import {
   getPoolList,
@@ -45,6 +45,10 @@ export function getDiscoveryCandidateStateConfig(state?: string | null): Discove
     label: state ? `UNKNOWN (${state})` : 'UNKNOWN',
   };
 }
+
+/** Cut to two decimals, never rounded up: what is shown is not more than there is. */
+const cores = (millicores: number) => Math.floor(millicores / 10) / 100;
+const gigabytes = (bytes: number) => Math.floor((bytes * 100) / 1024 ** 3) / 100;
 
 export interface PlacementSimulatorProps {
   nodes: NodeItem[];
@@ -110,6 +114,10 @@ export const PlacementSimulator: React.FC<PlacementSimulatorProps> = ({
   );
   const [previewError, setPreviewError] = useState<string | null>(initialPreviewError || null);
 
+  // Only the last request of each kind may write to the screen; an answer for an earlier choice is dropped.
+  const capacityRequest = useRef(0);
+  const previewRequest = useRef(0);
+
   const loadPools = () => {
     setPoolsState('loading');
     setPoolsError(null);
@@ -129,8 +137,9 @@ export const PlacementSimulator: React.FC<PlacementSimulatorProps> = ({
   };
 
   const loadPoolCapacity = (poolId: string) => {
+    const request = ++capacityRequest.current;
+    setPoolCapacity(null);
     if (!poolId || !poolId.trim()) {
-      setPoolCapacity(null);
       setPoolCapacityState('idle');
       setPoolCapacityError(null);
       return;
@@ -139,11 +148,12 @@ export const PlacementSimulator: React.FC<PlacementSimulatorProps> = ({
     setPoolCapacityError(null);
     getPoolCapacity(poolId)
       .then((res) => {
+        if (request !== capacityRequest.current) return;
         setPoolCapacity(res);
         setPoolCapacityState('success');
       })
       .catch((err) => {
-        setPoolCapacity(null);
+        if (request !== capacityRequest.current) return;
         setPoolCapacityError(err?.message || `풀 '${poolId}'의 실시간 용량을 조회할 수 없습니다.`);
         setPoolCapacityState('error');
       });
@@ -177,12 +187,7 @@ export const PlacementSimulator: React.FC<PlacementSimulatorProps> = ({
   // Fetch live pool capacity whenever selectedPoolId changes
   useEffect(() => {
     if (initialPoolCapacity === undefined && initialPoolCapacityState === undefined) {
-      if (selectedPoolId && selectedPoolId.trim()) {
-        loadPoolCapacity(selectedPoolId);
-      } else {
-        setPoolCapacity(null);
-        setPoolCapacityState('idle');
-      }
+      loadPoolCapacity(selectedPoolId);
     }
   }, [selectedPoolId]);
 
@@ -203,8 +208,9 @@ export const PlacementSimulator: React.FC<PlacementSimulatorProps> = ({
   );
 
   const loadPlacementPreview = () => {
+    const request = ++previewRequest.current;
+    setServerExplanation(null);
     if (!selectedPoolId || !selectedPoolId.trim()) {
-      setServerExplanation(null);
       setPreviewState('idle');
       setPreviewError(null);
       return;
@@ -217,6 +223,7 @@ export const PlacementSimulator: React.FC<PlacementSimulatorProps> = ({
       gpuDevices: requirement.requiresGpu ? 1 : 0,
     })
       .then((res) => {
+        if (request !== previewRequest.current) return;
         setServerExplanation(`적격 노드 ${res.candidateCount}대 확인 (풀: ${res.poolId})`);
         // Canonical PlacementPreviewResponse wire contract returns candidates, candidateCount, poolId, units.
         // It does NOT return registered shards (registered shards exist only in committed plans/runs).
@@ -224,7 +231,7 @@ export const PlacementSimulator: React.FC<PlacementSimulatorProps> = ({
         setPreviewState('success');
       })
       .catch((err) => {
-        setServerExplanation(null);
+        if (request !== previewRequest.current) return;
         setPreviewError(err?.message || `서버 배치 미리보기 실패: 풀 '${selectedPoolId}' 연결 불가`);
         setPreviewState('error');
       });
@@ -358,7 +365,7 @@ export const PlacementSimulator: React.FC<PlacementSimulatorProps> = ({
               <div style={{ padding: '10px', backgroundColor: 'var(--color-bg-subtle)', borderRadius: 'var(--radius-sm)' }}>
                 <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>풀 할당 가용 코어</div>
                 <div style={{ fontSize: '1.125rem', fontWeight: 700, color: 'var(--color-text-primary)' }}>
-                  {Math.round(poolCapacity.spareNow.cpuMillicores / 1000)} / {Math.round(poolCapacity.totalOffered.cpuMillicores / 1000)} Cores
+                  {cores(poolCapacity.spareNow.cpuMillicores)} / {cores(poolCapacity.totalOffered.cpuMillicores)} Cores
                 </div>
                 <div style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)', marginTop: '2px' }}>
                   활성 멤버: {poolCapacity.activeMemberCount}/{poolCapacity.memberCount} 노드
@@ -367,7 +374,7 @@ export const PlacementSimulator: React.FC<PlacementSimulatorProps> = ({
               <div style={{ padding: '10px', backgroundColor: 'var(--color-bg-subtle)', borderRadius: 'var(--radius-sm)' }}>
                 <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>풀 가용 메모리</div>
                 <div style={{ fontSize: '1.125rem', fontWeight: 700, color: 'var(--color-text-primary)' }}>
-                  {Math.round(poolCapacity.spareNow.ramBytes / 1024 ** 3)} / {Math.round(poolCapacity.totalOffered.ramBytes / 1024 ** 3)} GB
+                  {gigabytes(poolCapacity.spareNow.ramBytes)} / {gigabytes(poolCapacity.totalOffered.ramBytes)} GB
                 </div>
               </div>
               <div style={{ padding: '10px', backgroundColor: 'var(--color-bg-subtle)', borderRadius: 'var(--radius-sm)' }}>
