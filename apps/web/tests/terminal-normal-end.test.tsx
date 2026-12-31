@@ -96,6 +96,20 @@ describe('how an open terminal ends', () => {
       expect(box.textContent).not.toContain('프로그램이 끝났습니다');
     });
 
+  it.each([1000, 1011, 4403])('names a cancelled Run after a close with %i, but never hides a refusal', async (code) => {
+    await open();
+    await end(code);
+    result = { ...result, state: 'cancelled', stopReceipt: { ...receipt(137), reason: 'cancelled' } };
+    await wait(5000);
+    const refused = code === 4403;
+    expect(at('terminal-close-diagnostic')?.getAttribute('role')).toBe(refused ? 'alert' : 'status');
+    expect(at('terminal-close-diagnostic')?.textContent).toContain(refused ? '인증 거부 / 만료' : '실행이 취소되었습니다');
+    expect(at('terminal-close-diagnostic')?.textContent).toContain('멈춘 이유: 취소');
+    expect(at('terminal-error-alert') !== null).toBe(refused);
+    expect(at('terminal-raw-stream')?.textContent).toContain('last line');
+    expect(box.textContent).not.toContain('프로그램이 끝났습니다');
+  });
+
   it('points to the Run when it does not know which Run the command belongs to', async () => {
     await act(async () => root.render(<WebTerminal workspaceId={WORKSPACE} commandId={COMMAND} />));
     await wait(0);

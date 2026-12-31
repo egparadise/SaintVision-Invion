@@ -32,6 +32,7 @@ export interface WebTerminalProps {
   onStatusChange?: (status: WebTerminalConnectionStatus) => void;
   /** How the Run ended, null while the server has not said so, undefined when this screen does not know the Run. */
   runEnded?: string | null;
+  runCancelled?: boolean;
 }
 
 
@@ -117,6 +118,7 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
   disableAutoConnect,
   onStatusChange,
   runEnded,
+  runCancelled,
 }) => {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(sessionId || null);
   const [terminalOutput, setTerminalOutput] = useState<string[]>([
@@ -362,9 +364,8 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
             } else if (detail.category === 'server_error') {
               setLastError('WebSocket 1011: 터미널 출력을 끝까지 전달하지 못해 연결이 끊겼습니다.');
             } else if (detail.category === 'normal') {
-              // The server sends the last output before it closes with 1000, so the lines above are complete.
               setLastError(null);
-              setTerminalOutput((prev) => [...prev, '프로그램이 끝나 연결을 닫았습니다. 위 출력은 그대로 남습니다.']);
+              setTerminalOutput((prev) => [...prev, '서버가 연결을 닫았습니다. 위 출력은 그대로 남습니다.']);
             }
           },
         }
@@ -568,6 +569,7 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
         ticketExpired={ticketExpired}
         closeDetail={closeDetail}
         runEnded={runEnded}
+        runCancelled={runCancelled}
         ptyTelemetry={ptyTelemetry}
         canReconnect={isAuthorizedCommandId(commandId)}
         onReconnect={() => void handleReconnect()}
@@ -600,7 +602,7 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
       )}
 
       {/* Ticket / Connection Error Alert Banner */}
-      {connectionStatus === 'error' && (
+      {connectionStatus === 'error' && !(runCancelled && closeDetail?.category === 'server_error') && (
         <div
           role="alert"
           data-testid="terminal-error-alert"

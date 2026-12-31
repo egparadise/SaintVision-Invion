@@ -7,16 +7,25 @@ export interface TerminalSessionStatusPanelProps {
   ticketExpired: boolean;
   closeDetail: TerminalCloseDetail | null;
   runEnded?: string | null;
+  runCancelled?: boolean;
   ptyTelemetry: TerminalBrowserOutputFrame | null;
   canReconnect: boolean;
   onReconnect: () => void;
 }
 
-function describeCloseDetail(detail: TerminalCloseDetail, runEnded?: string | null): {
+function describeCloseDetail(detail: TerminalCloseDetail, runEnded?: string | null, runCancelled?: boolean): {
   isAlert: boolean;
   title: string;
   body: string;
 } {
+  // A cancelled Run closes without its last output. A refusal stays a refusal: a withdrawn permission can also cancel.
+  if (runCancelled && (detail.category === 'normal' || detail.category === 'server_error')) {
+    return {
+      isAlert: false,
+      title: '실행이 취소되었습니다',
+      body: `취소 직전의 출력은 빠졌을 수 있습니다. ${runEnded ?? ''}`,
+    };
+  }
   if (detail.category === 'auth_or_expired') {
     return {
       isAlert: true,
@@ -60,6 +69,7 @@ export const TerminalSessionStatusPanel: React.FC<TerminalSessionStatusPanelProp
   ticketExpired,
   closeDetail,
   runEnded,
+  runCancelled,
   ptyTelemetry,
   canReconnect,
   onReconnect,
@@ -68,7 +78,7 @@ export const TerminalSessionStatusPanel: React.FC<TerminalSessionStatusPanelProp
     return null;
   }
 
-  const closeInfo = closeDetail ? describeCloseDetail(closeDetail, runEnded) : null;
+  const closeInfo = closeDetail ? describeCloseDetail(closeDetail, runEnded, runCancelled) : null;
 
   return (
     <div
