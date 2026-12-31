@@ -70,8 +70,6 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [isLoadingShards, setIsLoadingShards] = useState(false);
   /** The server confirmed that this Run was never split into shards. */
   const [isUnsplitRun, setIsUnsplitRun] = useState(false);
-  const [isReclaiming, setIsReclaiming] = useState(false);
-  const [isBulkCancelling, setIsBulkCancelling] = useState(false);
   const [reclaimNotice, setReclaimNotice] = useState<{ type: 'success' | 'info' | 'error'; message: string } | null>(null);
   // This screen stays when another Run is opened, but the server goes on with what was asked for the
   // earlier one. A request is kept under its own Run: it is busy there only, and its answer waits there.
@@ -84,6 +82,8 @@ export const RunDetail: React.FC<RunDetailProps> = ({
     if (runIdentity.current === owner) return showAnswer();
     answersRef.current.set(owner, [...(answersRef.current.get(owner) ?? []), showAnswer]);
   };
+  const isReclaiming = busy[`reclaim:${identity}`] !== undefined;
+  const isBulkCancelling = busy[`cancel-shards:${identity}`] !== undefined;
   const isPreparingResume = busy[`resume:${identity}`] !== undefined;
   const resumeOperationRef = useRef<WorkspaceResumeOperation | null>(null);
   const [resumeNotice, setResumeNotice] = useState<string | null>(null);
@@ -303,6 +303,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
     setShardObservation(null);
     resumeOperationRef.current = null;
     setResumeNotice(null);
+    setActionNotice(null);
     setShowCancelModal(false);
     // What ended for this Run while another one was open.
     const owner = `${run.projectId}:${run.id}`;
@@ -513,27 +514,31 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   };
 
   const handleBulkCancelShards = async () => {
-    setIsBulkCancelling(true);
+    const task = `cancel-shards:${identity}`;
+    setBusy((now) => ({ ...now, [task]: 'cancelling' }));
     try {
       await cancelKernelRun(run.projectId, run.id);
       await refreshShardState();
       onRefreshRun?.();
     } catch (e: any) {
-      setActionNotice({ type: 'error', message: `❌ 샤드 취소 또는 상태 확인 실패: ${e.message || '서버 응답 오류'}` });
+      answerFor(identity, () => setActionNotice({ type: 'error', message: `❌ 샤드 취소 또는 상태 확인 실패: ${e.message || '서버 응답 오류'}` }));
     } finally {
-      setIsBulkCancelling(false);
+      setBusy((now) => ({ ...now, [task]: undefined }));
     }
   };
 
   const handleReclaimResources = async () => {
-    setIsReclaiming(true);
+    const task = `reclaim:${identity}`;
+    setBusy((now) => ({ ...now, [task]: 'reading' }));
     try {
       await refreshShardState();
       await onRefreshRun?.();
     } catch {
+      // Only a reading: the Run opened since reads its own shards, and this one is read again when opened.
+      if (runIdentity.current !== identity) return;
       setReclaimNotice({ type: 'error', message: '샤드 상태 새로고침에 실패했습니다. 마지막 확인 상태를 표시합니다.' });
     } finally {
-      setIsReclaiming(false);
+      setBusy((now) => ({ ...now, [task]: undefined }));
     }
   };
 

@@ -162,6 +162,23 @@ describe('the file explorer', () => {
       expect(at('inv-canonical-detail')!.textContent).toContain('inv://models/recorded@1');
     });
 
+    for (const ended of ['answer', 'failure']) {
+      it(`keeps the list of the kind chosen since when the ${ended} for the earlier list is late`, async () => {
+        await show(<InvFileExplorer projectId="prj_1" />);
+        vi.mocked(fabricObservation.projectLocations).mockImplementationOnce(() => wait('list'));
+        let outcome: any;
+        await act(async () => { void catalogued(place('recorded')).then((value) => { outcome = value; }); });
+        vi.mocked(fabricObservation.projectLocations).mockResolvedValue({ items: [place('of-the-kind')], nextCursor: null } as any);
+        await click('inv-kind-filter-model');
+        if (ended === 'answer') await answer('list', { items: [place('of-all-kinds')], nextCursor: null });
+        else await refuse('list', 'no answer');
+        await answer('recorded', seen(place('recorded')));
+        expect(at('inv-catalogue-list')!.textContent).toContain('of-the-kind');
+        expect(at('inv-catalogue-list')!.textContent).not.toContain('of-all-kinds');
+        expect(outcome).toEqual({});
+      });
+    }
+
     it('does not cover the file opened in the meantime', async () => {
       await show(<InvFileExplorer projectId="prj_1" />);
       await record();
@@ -226,6 +243,22 @@ describe('the pools on the resources screen', () => {
     expect(at('placement-preview-results')).toBeNull();
     expect(message()).toBeNull();
   });
+
+  for (const ended of ['answer', 'failure']) {
+    it(`keeps the preview asked for last when the ${ended} of an earlier one is late`, async () => {
+      await press('적격 노드 순위 조회');
+      const first = waiting.get('preview pool-a')!;
+      await press('적격 노드 순위 조회');
+      await answer('preview pool-a', { ...preview('pool-a'), candidateCount: 2 });
+      expect(message()).toContain('2대');
+      await act(async () => {
+        if (ended === 'answer') first.done({ ...preview('pool-a'), candidateCount: 9, candidates: [] });
+        else first.fail(new Error('too late'));
+      });
+      expect(message()).toContain('2대');
+      expect(host.textContent).toContain('candidate-of-pool-a');
+    });
+  }
 
   it('keeps a plan with its own pool, where it can still be found', async () => {
     await type('plan-run-id-input', 'run_1');
@@ -315,6 +348,26 @@ describe('the model screen', () => {
     await answer('conformance prj_a', conformance);
     expect(at<HTMLInputElement>('conformance-project-input')!.value).toBe('prj_b');
     expect(at('conformance-result-container')).toBeNull();
+  });
+
+  it('takes the answer for one adapter away when the screen moves to another project', async () => {
+    const single = { ...conformance, adapter: 'codex-cli' };
+    vi.spyOn(adapters, 'fetchAdapterConformance').mockImplementation((project) => wait(`adapter ${project}`));
+    await click('single-conformance-fetch-btn');
+    await answer('adapter prj_a', single);
+    expect(at('single-conformance-result-container')).not.toBeNull();
+    await show(<ModelLineageView projectId="prj_b" />);
+    expect(at('single-conformance-result-container')).toBeNull();
+  });
+
+  it('drops the late answer for one adapter of the earlier project', async () => {
+    const single = { ...conformance, adapter: 'codex-cli' };
+    vi.spyOn(adapters, 'fetchAdapterConformance').mockImplementation((project) => wait(`adapter ${project}`));
+    await click('single-conformance-fetch-btn');
+    await show(<ModelLineageView projectId="prj_b" />);
+    expect(fetchButton('single-conformance-fetch-btn').disabled).toBe(false);
+    await answer('adapter prj_a', single);
+    expect(at('single-conformance-result-container')).toBeNull();
   });
 
   const fill = async (model = 'mdl_a', version = '1') => {

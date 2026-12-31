@@ -8,6 +8,8 @@ import { IntranetDeploymentView } from '@/features/deployment/IntranetDeployment
 import { ResourceExplorer } from '@/features/desktop/ResourceExplorer';
 import { PlacementSimulator } from '@/features/placement/PlacementSimulator';
 import { RunDetail } from '@/features/runs/RunDetail';
+import * as kernel from '@/shared/api/kernelMutations';
+import * as shards from '@/shared/api/shardObservation';
 import * as resume from '@/shared/api/workspaceResume';
 
 const GIB = 1024 ** 3;
@@ -375,6 +377,41 @@ describe('a request that ends after another Run was opened', () => {
       expect(button().disabled).toBe(false);
       expect(host.textContent).toContain('apr_of_run_2');
       expect(host.textContent).not.toContain('apr_of_run_1');
+    });
+  });
+
+  describe('the shards', () => {
+    const observed = (parentRunId: string) => ({ planId: `pln_${parentRunId}`, parentRunId, shards: [], allPhysicallyStopped: false }) as any;
+    let refuse: (reason: Error) => void;
+    beforeEach(() => {
+      vi.spyOn(shards, 'fetchShardObservationIfSplit').mockImplementation(async (_project, runId) => observed(runId));
+      vi.spyOn(kernel, 'cancelKernelRun').mockImplementation(() => new Promise((_done, fail) => { refuse = fail; }));
+    });
+    const named = (name: string) => [...host.querySelectorAll('button')].find((button) => button.textContent!.includes(name))!;
+
+    it('reports a failed cancel of all shards on the Run it was asked for only', async () => {
+      await open('run_1', 'running');
+      await click('tab-shards');
+      await press('전체 샤드 일괄 취소');
+      await open('run_2', 'running');
+      expect(named('일괄 취소').disabled).toBe(false);
+      await act(async () => { refuse(new Error('refused for run_1')); });
+      expect(host.textContent).not.toContain('refused for run_1');
+      await open('run_1', 'running');
+      expect(host.textContent).toContain('refused for run_1');
+      await open('run_2', 'running');
+      expect(host.textContent).not.toContain('refused for run_1');
+    });
+
+    it('does not report a failed shard refresh of the earlier Run', async () => {
+      const pending = (id: string) => show(<RunDetail run={{ ...run(id, 'cancelled'), resourceReleasePending: true }} onBack={() => {}} />);
+      await pending('run_1');
+      vi.mocked(shards.fetchShardObservationIfSplit).mockImplementationOnce(() => new Promise((_done, fail) => { refuse = fail; }));
+      await press('자원 회수 상태 동기화');
+      await pending('run_2');
+      expect(named('동기화').disabled).toBe(false);
+      await act(async () => { refuse(new Error('no answer')); });
+      expect(at('run-reclaim-notice')).toBeNull();
     });
   });
 

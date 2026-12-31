@@ -64,6 +64,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
   const [refresh, setRefresh] = useState(0);
   const [catalogueSyncedSeq, setCatalogueSyncedSeq] = useState(0);
   const request = useRef<AbortController | null>(null);
+  const listRequestRef = useRef(0);
   const detailRequestRef = useRef(0);
   const checkoutRequestRef = useRef(0);
   const scopedProjectId = projectId?.trim() || '';
@@ -93,6 +94,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
 
   useEffect(() => {
     const controller = begin();
+    listRequestRef.current++;
     detailRequestRef.current++;
     setItems([]);
     setCursor(null);
@@ -233,10 +235,13 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
 
   const refreshCatalogueAfterCommit = useCallback(
     async (created: ProjectDataLocation): Promise<{ refreshError?: string }> => {
+      // Another project or kind chosen since reads its own list and reports its own failure.
+      const list = listRequestRef.current;
       try {
         const page = await api.projectLocations(scopedProjectId, {
           kind: kindFilter === 'all' ? undefined : kindFilter,
         });
+        if (list !== listRequestRef.current) return {};
         const merged = page.items.some((item) => item.locationId === created.locationId)
           ? page.items
           : [created, ...page.items];
@@ -246,6 +251,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
         setCatalogueSyncedSeq((n) => n + 1);
         return {};
       } catch (err) {
+        if (list !== listRequestRef.current) return {};
         return {
           refreshError: formatStorageProblemMessage(
             err,
