@@ -29,3 +29,26 @@ jobs:
           name: release-only-results
           path: dist/release-only.txt
           if-no-files-found: error
+  configuration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PRODUCT: 654ff2ecdba07163c51546ab29233667fea23d8f
+      PRIOR: 72af3e4257462a98f6af2e7c55ddae05adbcefed
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -q -r requirements-backend.txt
+      - name: Check deployment inputs
+        run: bash tests/release_config_probe.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-config-results
+          path: dist/config.txt
+          if-no-files-found: error
