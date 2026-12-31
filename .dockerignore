@@ -2,6 +2,8 @@
 !requirements*.txt
 !pyproject.toml
 !alembic.ini
+!contracts/release-acceptance-policy-registry-v1.json
+!contracts/release-acceptance-target-registry-v1.json
 !src/
 !src/**
 !services/

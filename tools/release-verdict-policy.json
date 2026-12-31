@@ -173,6 +173,11 @@
     {
      "file": "verifier-tests\\.xml",
      "minimumPassed": 47
+    },
+    {
+     "file": "backend-image-registries\\.xml",
+     "minimumPassed": 1,
+     "artifact": "saintvision-core-evidence"
     }
    ],
    "split": {
@@ -3713,6 +3718,10 @@
   {
    "test": "tests\\.integration\\.s12_acceptance_case::test_the_deployment_is_prepared_recovered_and_measured",
    "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.backend_image_registries::test_api_image_loads_release_registries_as_runtime_user",
+   "reason": "The deployed API must load the pinned acceptance registries."
   }
  ],
  "exceptions": [
