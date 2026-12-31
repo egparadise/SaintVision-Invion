@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - agent/claude/final-release
+      - ci/claude/run-slots-check
       - agent/claude/next-release
   workflow_dispatch:
 concurrency:

@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - agent/claude/final-release
+      - ci/claude/run-slots-check
   pull_request:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
