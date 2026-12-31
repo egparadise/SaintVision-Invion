@@ -267,6 +267,19 @@ def test_renewal_refusal_redacts_untrusted_fields(tmp_path, capsys):
         "child-stage four-renew ValueError",
     ]
 
+    # A failed replacement renewal used to drop the entire child traceback.
+    # Keep only repository coordinates and the public exception class.
+    source = root / "tests" / "five_fleet_stop.py"
+    private.write_text(
+        f'Traceback (most recent call last):\n  File "{source}", line 151, in publication\n'
+        '  File "/private/secret.py", line 22, in unrelated\n'
+        'ValueError: private deployment information\n', encoding="utf-8")
+    child_location("five-rerenew", private, root)
+    locations(capsys.readouterr().err.splitlines(), root)
+    assert capsys.readouterr().out.splitlines() == [
+        "child-stage five-rerenew ValueError", "five_fleet_stop.py:151",
+    ]
+
 
 
 @pytest.mark.parametrize("case", ["approved", "lower", "higher", "wrong-hash", "second", "old-content", "ctime", "length"])
