@@ -173,7 +173,7 @@ class ModelRuntimeStore:
         registry = current_registry(conn, self.db, principal, binding, registry_version_id)
         return (run["version"], binding, body, locations, channels, registry)
 
-    def prepare(self, principal, project, run_id, workload, proofs, *, key, registry_version_id=None, _verified=None):
+    def prepare(self, principal, project, run_id, workload, proofs, *, key, registry_version_id=None, _verified=None, _staged=None):
         workload = deepcopy(workload)
         validate_contract("WorkloadSpec", workload)
         proofs = json.loads(canonical(proofs))
@@ -195,15 +195,16 @@ class ModelRuntimeStore:
             # A local commitment cannot be replayed as remote verification merely
             # by changing the configured provider while retaining the same key.
             payload["sourceMode"] = "node-mtls-v1"
-        local = (_verified is not None and isinstance(self.db, BoundDatabase)
+        local = (_staged is not None and isinstance(self.db, BoundDatabase)
                  and isinstance(self.verifier, ConfiguredModelVerifier)
                  and self.db.registry_binding_policy is None and registry_version_id is None)
         if local:
-            # No external read and no second transaction. The full locked scope
-            # is checked immediately before insertion against this exact image.
-            with self.db.transaction(principal.tenant_id) as conn:
-                binding = bound_input(conn, project, run_id)
-                captured = (None, binding, manifest(conn, binding), _verified[0], (), None)
+            frozen, raw, records, body, locations = _staged
+            ref = frozen["modelInput"]
+            if (ref["runId"] != run_id or frozen != {
+                    **workload, "modelInput": ref, "targetNodeId": ref["nodeId"]}
+                    or ref["inputSha256"] != hashlib.sha256(raw).hexdigest()):
+                rejected()
         else:
             with self.db.transaction(principal.tenant_id) as conn:
                 prior = self.auth._ledger(conn, principal, project, OPERATION, key, payload)
@@ -217,20 +218,70 @@ class ModelRuntimeStore:
                 ).fetchone():
                     raise DomainError("MODEL-0003", "Model runtime input already frozen", 409)
                 captured = self._scope(conn, principal, project, run_id, workload, proofs, registry_version_id)
-        _, binding, body, locations, channels, registry = captured
-        if isinstance(self.verifier, ConfiguredRemoteModelReader):
-            remote = self.verifier.read(body, locations, channels,
-                tenant_id=principal.tenant_id, recovery_epoch=self.db.recovery_epoch)
-            if remote.locations != locations or remote.channels != channels:
-                rejected()
-            verified, chunks = remote.manifest_hash, dict(enumerate(remote.shards))
-        elif _verified is not None:
-            # Local HTTP admission read bytes before acquiring reservation locks.
-            previous, (verified, chunks) = _verified
-            if previous != locations:
-                rejected()
-        else:
-            verified, chunks = self.verifier.freeze(body, locations)
+            _, binding, body, locations, channels, registry = captured
+            if isinstance(self.verifier, ConfiguredRemoteModelReader):
+                remote = self.verifier.read(body, locations, channels,
+                    tenant_id=principal.tenant_id, recovery_epoch=self.db.recovery_epoch)
+                if remote.locations != locations or remote.channels != channels:
+                    rejected()
+                verified, chunks = remote.manifest_hash, dict(enumerate(remote.shards))
+            elif _verified is not None:
+                # Local HTTP admission read bytes before acquiring reservation locks.
+                previous, (verified, chunks) = _verified
+                if previous != locations:
+                    rejected()
+            else:
+                verified, chunks = self.verifier.freeze(body, locations)
+            frozen, raw, records = self._encode(
+                run_id, workload, binding, body, locations, channels, registry, verified, chunks
+            )
+        try:
+            with self.db.transaction(principal.tenant_id) as conn:
+                prior = self.auth._ledger(conn, principal, project, OPERATION, key, payload)
+                self.auth._grant(conn, project, principal.subject_id, "can_request")
+                if prior is not None:
+                    permission(conn, project, principal.subject_id, "can_request", linked=True)
+                    self._registry_replay(conn, principal, project, run_id, prior)
+                    return prior
+                current = self._scope(conn, principal, project, run_id, workload, proofs, registry_version_id)
+                if local:
+                    _, binding, manifest_body, sources, channels, registry = current
+                    if (binding["node_id"] != ref["nodeId"] or binding["manifest_sha256"] != ref["manifestHash"]
+                            or manifest_body != body or sources != locations or channels or registry is not None):
+                        rejected()
+                elif current != captured:
+                    rejected()
+                conn.execute(
+                    """INSERT INTO inv.model_runtime_inputs
+                    (tenant_id,project_id,run_id,input_id,recovery_epoch,requester_id,workload,snapshot,locations)
+                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (
+                        principal.tenant_id,
+                        project,
+                        run_id,
+                        frozen["modelInput"]["inputId"],
+                        self.db.recovery_epoch,
+                        principal.subject_id,
+                        Jsonb(frozen),
+                        raw,
+                        Jsonb(records),
+                    ),
+                )
+                result = {"runId": run_id, "workload": frozen, "requiresApproval": True}
+                event(
+                    conn,
+                    principal.tenant_id,
+                    run_id,
+                    "inv.model.runtime_input_frozen",
+                    frozen["modelInput"],
+                )
+                assert_fences(conn, run_id, proofs)
+                return self.auth._save(conn, project, OPERATION, key, result)
+        except psycopg.errors.UniqueViolation:
+            raise DomainError("MODEL-0003", "Model runtime input already frozen", 409) from None
+
+    @staticmethod
+    def _encode(run_id, workload, binding, body, locations, channels, registry, verified, chunks):
         if (
             verified != hashlib.sha256(canonical(body)).hexdigest()
             or set(chunks) != set(range(len(body["shards"])))
@@ -296,42 +347,4 @@ class ModelRuntimeStore:
             },
         }
         validate_contract("WorkloadSpec", frozen)
-        try:
-            with self.db.transaction(principal.tenant_id) as conn:
-                prior = self.auth._ledger(conn, principal, project, OPERATION, key, payload)
-                self.auth._grant(conn, project, principal.subject_id, "can_request")
-                if prior is not None:
-                    permission(conn, project, principal.subject_id, "can_request", linked=True)
-                    self._registry_replay(conn, principal, project, run_id, prior)
-                    return prior
-                current = self._scope(conn, principal, project, run_id, workload, proofs, registry_version_id)
-                if (current[1:] != captured[1:] if local else current != captured):
-                    rejected()
-                conn.execute(
-                    """INSERT INTO inv.model_runtime_inputs
-                    (tenant_id,project_id,run_id,input_id,recovery_epoch,requester_id,workload,snapshot,locations)
-                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                    (
-                        principal.tenant_id,
-                        project,
-                        run_id,
-                        frozen["modelInput"]["inputId"],
-                        self.db.recovery_epoch,
-                        principal.subject_id,
-                        Jsonb(frozen),
-                        raw,
-                        Jsonb(records),
-                    ),
-                )
-                result = {"runId": run_id, "workload": frozen, "requiresApproval": True}
-                event(
-                    conn,
-                    principal.tenant_id,
-                    run_id,
-                    "inv.model.runtime_input_frozen",
-                    frozen["modelInput"],
-                )
-                assert_fences(conn, run_id, proofs)
-                return self.auth._save(conn, project, OPERATION, key, result)
-        except psycopg.errors.UniqueViolation:
-            raise DomainError("MODEL-0003", "Model runtime input already frozen", 409) from None
+        return frozen, raw, records

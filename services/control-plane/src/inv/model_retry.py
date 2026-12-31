@@ -137,10 +137,10 @@ class ModelRetryStore:
         return result
 
     def reserve_run(self, conn, principal, project, request, key, policy_version,
-                    node_ids, ttl_seconds, observation, parent=None):
+                    node_ids, ttl_seconds, observation, parent=None, *, run_id=None):
         bound = BoundDatabase(self.db, principal.tenant_id, conn)
         runs = RunStore(bound)
-        child = runs.create(principal.tenant_id, project)
+        child = runs.create(principal.tenant_id, project, run_id=run_id)
         for state in ("validated", "planned"):
             child = runs.transition(
                 principal.tenant_id, child["runId"], state, expected_version=child["version"]
