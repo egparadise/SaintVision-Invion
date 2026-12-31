@@ -73,7 +73,7 @@ def authorized(raw, signatures, trust):
     return grant, seen | {issuer_pin, requester_pin}
 
 
-def verify_votes(grant, raw, votes, trust):
+def verify_votes(grant, raw, votes, trust, *, domain=VOTE):
     require(isinstance(votes,dict) and len(votes)==2,"two distinct votes required")
     requester=uuid_text(grant["requester"])
     seen = set()
@@ -83,7 +83,7 @@ def verify_votes(grant, raw, votes, trust):
         key, pin = public_key(directory, "approver.pub", "approver.spki-sha256")
         require(pin not in seen and secure(directory / "custody").read_text("ascii").strip() == "offline-independent",
                 "distinct offline approvers required")
-        key.verify(bytes.fromhex(signature), VOTE.encode() + b"\0" + raw)
+        key.verify(bytes.fromhex(signature), domain.encode() + b"\0" + raw)
         seen.add(pin)
     return seen
 

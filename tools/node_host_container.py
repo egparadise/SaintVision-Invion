@@ -112,7 +112,7 @@ def local_image(image):
             "approved local image required")
 
 
-def create(*, name, hostname, config, address, port, reference, image, command, previous):
+def create(*, name, hostname, config, address, port, reference, image, command, previous, storage=None):
     require_paused()
     stopped(previous)
     config = secure(Path(config))
@@ -129,6 +129,14 @@ def create(*, name, hostname, config, address, port, reference, image, command, 
     local_image(command[command.index("--image") + 1])
     require(docker("image", "inspect", "--format", "{{.Id}}", reference) == image, "image differs")
     gid = os.stat("/var/run/docker.sock").st_gid
+    mounts = []
+    if storage is not None:
+        from node_signed_layout import check_storage_source
+        check_storage_source(storage, config, state)
+        require(storage["endpoint"] == f"https://{ip}:{port}", "storage listener differs")
+        mounts = ["--mount", f"type=bind,src={storage['source']},dst=/contribution,readonly,bind-propagation=rprivate"]
+        index = command.index("--limits") if "--limits" in command else len(command)
+        command = [*command[:index], "--storage-policy", "/config/storage-by-cert", *command[index:]]
     cid = docker("create", "--pull=never", "--name", name, "--hostname", hostname, "--network", "bridge",
                  "--user", "1000:1000", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                  "--restart=no", "--log-driver=json-file", "--log-opt=max-size=5m", "--log-opt=max-file=3",
@@ -136,7 +144,7 @@ def create(*, name, hostname, config, address, port, reference, image, command, 
                  "--mount", f"type=bind,src={config},dst=/config,readonly",
                  "--mount", f"type=bind,src={state},dst=/state",
                  "--mount", "type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock",
-                 "-p", f"{ip}:{port}:8443", reference, *command)
+                 *mounts, "-p", f"{ip}:{port}:8443", reference, *command)
     check_policy(cid)
     require(docker("inspect", "--format", "{{.Image}} {{.State.Status}} {{json .Config.Entrypoint}}", cid)
             == image + ' created ["/inv-node"]', "created image, state or entrypoint differs")

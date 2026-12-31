@@ -1,0 +1,405 @@
+"""Initial read-only contribution replacement on a paused, pre-renewal Linux node."""
+import argparse
+from contextlib import contextmanager
+from dataclasses import asdict
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from node_contribution_approval import PURPOSE, canonical, load, proposal, verify
+from node_fixed_backup import signed_document
+from node_fixed_files import read
+from node_fixed_host import inspect_target, object_id
+from node_fixed_relocation import snapshot
+from node_host_container import create, docker, require_paused, stopped
+from node_signed_layout import inspect_projection, validate
+from node_transition_approval import TRUST, digest, require, secure
+
+SOURCE = Path("/srv/saintvision-contributions")
+ID = re.compile(r"stc_[0-9A-HJKMNP-TV-Z]{26}\Z")
+
+
+@contextmanager
+def exclusive(root):
+    import fcntl
+    fd = os.open(secure(root), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def registration(cur, host, contribution, *, checking=False):
+    from provision_node_execution import installer, channel, busy
+    identity = host["tenant"], host["node"]
+    installer(cur, identity[0], True)
+    if not checking:
+        from node_work_preflight import check_pending_work
+        for key in (host["tenant"] + "/" + host["epoch"], "inv.node-renewal:" + ":".join(identity)):
+            require(cur.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS ok",
+                                (key,)).fetchone()["ok"], "concurrent writer")
+        if cur.execute("SELECT to_regclass('sv_transition.membership_additions') AS tab").fetchone()["tab"]:
+            require(not cur.execute("""SELECT 1 FROM sv_transition.membership_additions
+                WHERE tenant=%s AND epoch=%s AND phase IN ('claimed','enrolled') LIMIT 1""",
+                (identity[0], host["epoch"])).fetchone(), "unfinished membership")
+        require(not cur.execute("""SELECT 1 FROM inv.node_renewal_scopes
+            WHERE tenant_id=%s AND node_id=%s AND epoch=%s LIMIT 1""",
+            (*identity, host["epoch"])).fetchone(), "renewal history present")
+        check_pending_work(cur, identity[0], [identity[1]])
+    proof, status = channel(cur, identity, True)
+    require(proof.recovery_epoch == host["epoch"] and status in ("online", "offline")
+            and (not checking or status == "online"), "node unavailable")
+    require(checking or not busy(cur, identity), "node busy")
+    rows = cur.execute("""SELECT contribution_id, registered_by_user_id, declared_path,
+        normalized_path, version, mode, status, node_id FROM public.storage_contributions
+        WHERE tenant_id=%s AND node_id=%s AND (contribution_id=%s OR status='active')
+        FOR UPDATE""", (*identity, contribution)).fetchall()
+    require(len(rows) == 1, "single contribution required")
+    row = dict(rows[0])
+    status = row.pop("status")
+    require(row["contribution_id"] == contribution and row["node_id"] == identity[1]
+            and row["declared_path"] == row["normalized_path"] == "/contribution"
+            and row["registered_by_user_id"] and row["mode"] == "read_only"
+            and (status == "pending" or checking and status == "active"), "registration differs")
+    return row, proof, status
+
+
+def paths(host, prior, storage):
+    from node_signed_layout import check_storage_source
+    config, state, root = (Path(host[k]) for k in ("configSource", "stateSource", "workerRoot"))
+    require(object_id(config, 0) == host["configObject"] and object_id(state, 1000) == host["stateObject"],
+            "mount source changed")
+    for directory in (root, prior):
+        secure(directory)
+        require(not os.path.lexists(directory / "leaf-rotation.json"), "renewal already started")
+    check_storage_source(storage, config, state, root, prior, TRUST)
+    return config, state, root
+
+
+def prepare(cur, args):
+    from node_created_start import MATERIAL, PURPOSE as START, record
+    from node_fixed_files import storage_policy
+    prior, root = args.previous_root, args.root
+    require_paused(prior)
+    old, previous = inspect_target(prior)
+
+    config = Path(old["configSource"])
+    layout = load(config / "transition-layout/layout.json")
+    require("storage" not in layout and layout["socket"] is not None and root != prior
+            and not os.path.lexists(root / "fixed-host.json"), "fresh target required")
+    row, proof, _ = registration(cur, old, args.contribution)
+    source = SOURCE / args.contribution
+    info = source.lstat()
+    storage = dict(contributionId=args.contribution, rootVersion=row["version"],
+                   source=str(source), device=info.st_dev, inode=info.st_ino, endpoint=proof.endpoint)
+    host = dict(old, workerRoot=str(root))
+    _, state, _ = paths(host, prior, storage)
+    require(not any((state / "journal").glob(".storage-*")), "storage floor already exists")
+    cert = x509.load_pem_x509_certificate(read(old, "node-cert.pem"))
+    require(cert.fingerprint(hashes.SHA256()).hex() == proof.certificate_sha256, "leaf differs")
+    request = dict(contribution=args.contribution, previous=old["container"], root=str(root))
+    record(root / "intent.json", canonical(request))
+    from node_fixed_runtime import docker_action, require_idle_adoption
+    if previous["running"]:
+        require_idle_adoption(prior)
+        record(root / "idle.json", canonical(old))
+        docker_action("stop", old["container"])
+    require(load(root / "idle.json") == old, "missing idle observation")
+    stopped(old["container"])
+    name = "sv-contribution-" + digest(canonical(request))[:32]
+    endpoint = urlsplit(proof.endpoint)
+    # Recover a create whose reply was lost. Only an unstarted, measured ID can be proposed.
+    cid = docker("ps", "-aq", "--no-trunc", "--filter", f"name=^/{name}$")
+    if not cid:
+        hostname = docker("inspect", "--format", "{{.Config.Hostname}}", old["container"])
+        cid = create(name=name, hostname=hostname, config=config, address=endpoint.hostname,
+                     port=endpoint.port, reference=layout["image"], image=layout["image"],
+                     command=previous["Config"]["Cmd"], previous=old["container"], storage=storage)
+    entry, _ = inspect_projection(cid)
+    require(entry["status"] == "created" and entry["Image"] == layout["image"], "unexpected candidate")
+    measured = dict(image=entry["Image"], config=entry["Config"], host=entry["HostConfig"],
+                    mounts=entry["Mounts"])
+    layout = dict(layout, storage=storage, containerSpec=digest(canonical(measured)))
+    host.update(container=cid, layout=digest(canonical(layout)))
+    operation = str(uuid4())
+    policy = storage_policy(layout, proof.version, proof.certificate_sha256)
+    grant = {k: host[k] for k in ("tenant", "epoch", "node", "generation", "container", "expires")}
+    grant.update(purpose=START, operation=operation, previous=old["container"],
+                 material={k: digest(read(old, k)) for k in MATERIAL}, host=digest(canonical(host)),
+                 journal=dict(original=snapshot(state), preserved=snapshot(state, startup=True),
+                              storagePolicySHA256=digest(policy)))
+    for suffix in ("json", "sig"):
+        record(root / ("previous." + suffix), secure(config / ("transition-layout/layout." + suffix)).read_bytes())
+    plan = dict(previousSignature=digest(secure(root / "previous.sig").read_bytes()), purpose=PURPOSE, operation=operation, previousRoot=str(prior), previousHost=old,
+                registration=row, channel=asdict(proof), layout=layout, host=host, start=grant)
+    record(root / "proposal.json", canonical(plan))
+    return plan
+
+
+def decision(root, plan, action):
+    from node_created_start import record
+    # A copied proposal cannot move the decision away from its signed root.
+    require(str(root) == plan["host"]["workerRoot"], "wrong target")
+    record(root / "decision.json", canonical(dict(action=action, proposal=digest(canonical(plan)))))
+
+
+def replace(path, value, old, group, mode):
+    secure(path.parent)
+    if os.path.lexists(path):
+        data = secure(path).read_bytes()
+        if data == value:
+            return
+        require(old is not None and digest(data) == old, "unexpected installed document")
+    else:
+        require(old is None, "missing previous document")
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        temp = Path(f.name)
+        os.fchown(f.fileno(), 0, group)
+        os.fchmod(f.fileno(), mode)
+        f.write(value)
+        f.flush()
+        os.fsync(f.fileno())
+    try:
+        os.replace(temp, path)
+        fd = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def recheck(cur, plan, *, checking=False):
+    layout, host = plan["layout"], plan["host"]
+    storage = layout["storage"]
+    row, proof, status = registration(cur, host, storage["contributionId"], checking=checking)
+    require(row == plan["registration"] and asdict(proof) == plan["channel"]
+            and row["version"] == storage["rootVersion"] and proof.endpoint == storage["endpoint"],
+            "stale approval")
+    paths(host, Path(plan["previousRoot"]), storage)
+    cert = x509.load_pem_x509_certificate(read(host, "node-cert.pem"))
+    require(cert.fingerprint(hashes.SHA256()).hex() == proof.certificate_sha256, "leaf differs")
+    return proof, status
+
+
+def install(cur, root, plan, issuer):
+    from node_created_start import record, start
+    from node_fixed_files import publish_storage_policy
+    from node_host_boot import UNIT_PATH, unit
+    host, layout, grant = plan["host"], plan["layout"], plan["start"]
+    prior = Path(plan["previousRoot"])
+    old = plan["previousHost"]
+    require_paused(prior)
+    stopped(grant["previous"])
+    proof, _ = recheck(cur, plan)
+    config = Path(host["configSource"])
+    entry, gid = inspect_projection(host["container"])
+    signatures = {k: bytes.fromhex(issuer[k]) for k in ("layout", "host", "start")}
+    validate(canonical(layout), signatures["layout"], TRUST, node=host["node"], tenant=host["tenant"],
+             epoch=host["epoch"], generation=host["generation"], container=entry, socket_gid=gid)
+    for name in ("host", "start"):
+        signed_document(canonical(plan[name]), signatures[name], plan[name]["purpose"], TRUST)
+    require(not os.path.lexists(root / "rollback.json"), "rolled back")
+    if not os.path.lexists(root / "decision.json"):
+        require(entry["status"] == "created" and inspect_target(prior)[0] == old
+                and snapshot(Path(host["stateSource"])) == grant["journal"]["original"],
+                "predecessor changed")
+    decision(root, plan, "install")
+    # A paused systemd unit must stay disabled until independent heartbeat admission.
+    if UNIT_PATH.exists():
+        require(secure(prior / "boot-paused").read_bytes() == b"maintenance", "pause required")
+        record(root / "boot-paused", b"maintenance")
+    policy = config / "storage-by-cert"
+    if not os.path.lexists(policy):
+        policy.mkdir(mode=0o700)
+    secure(policy)
+    require(policy.is_dir() and policy.stat().st_gid in (0, 1000), "unsafe policy directory")
+    os.chown(policy, 0, 1000)
+    policy.chmod(0o750)
+    publish_storage_policy(host, layout, proof.version, proof.certificate_sha256)
+    for name, path in (("host", root / "fixed-host"), ("start", root / "created-start"),
+                       ("layout", config / "transition-layout/layout")):
+        previous = (old["layout"], plan["previousSignature"]) if name == "layout" else (None, None)
+        group, mode = (1000, 0o440) if name == "layout" else (0, 0o400)
+        replace(path.with_suffix(".json"), canonical(plan[name]), previous[0], group, mode)
+        replace(path.with_suffix(".sig"), signatures[name], previous[1], group, mode)
+    require(inspect_target(root)[0] == host, "installed target differs")
+
+    def current():
+        stopped(grant["previous"])
+        require_paused(prior)
+        recheck(cur, plan)
+        return True
+
+    start(root, root / "created-start.json", root / "created-start.sig", revalidate=current)
+    if UNIT_PATH.exists():
+        replace(UNIT_PATH, unit(root), digest(unit(prior)), 0, 0o644)
+    return "awaiting-sample"
+
+
+def restore(cur, root, plan, *, cancel):
+    from node_created_start import record
+    from node_fixed_runtime import docker_action
+    from node_host_boot import UNIT_PATH, unit
+    from node_host_container import start_paused
+    old, host = plan["previousHost"], plan["host"]
+    prior = Path(plan["previousRoot"])
+    require_paused(prior)
+    registration(cur, old, plan["registration"]["contribution_id"])
+    stopped(host["container"])
+    if cancel:
+        decision(root, plan, "cancel")
+    else:
+        decision(root, plan, "install")
+        require(not os.path.lexists(root / "initial-created-start.done"), "serving target cannot roll back")
+        record(root / "rollback.json", canonical(plan["operation"]))
+        config = Path(old["configSource"]) / "transition-layout"
+        for suffix, expected, current in (("json", old["layout"], host["layout"]),
+                                          ("sig", plan["previousSignature"],
+                                           digest(bytes.fromhex(load(root / "issuer.json")["layout"])))):
+            raw = secure(root / ("previous." + suffix)).read_bytes()
+            require(digest(raw) == expected, "backup changed")
+            replace(config / ("layout." + suffix), raw, current, 1000, 0o440)
+        if UNIT_PATH.exists():
+            replace(UNIT_PATH, unit(prior), digest(unit(root)), 0, 0o644)
+    binding, entry = inspect_target(prior)
+    require(binding == old, "predecessor changed")
+    if not entry["running"]:
+        start_paused(prior, old["container"], docker_action, check=lambda: stopped(host["container"]))
+    require(inspect_target(prior)[1]["running"], "predecessor unavailable")
+    return "cancelled" if cancel else "rolled-back"
+
+
+def sample(proof, plan, args):
+    from inv.node_transport import NodeTLSClient
+    from inv.storage_sampling import SampleItem, new_challenge, verify_sample
+    from saintvision.ids import new_id
+    client = NodeTLSClient(ca_file=args.ca, certificate_file=args.cert, key_file=args.key)
+    row = plan["registration"]
+    challenge = new_challenge(channel=proof, project_id=args.project, run_id=args.run,
+                              contribution_id=row["contribution_id"], root_version=row["version"],
+                              catalogued=1, items=(SampleItem(new_id("data_location"), 1, args.path,
+                                                             args.size, args.sha256),))
+    envelope, der = client.storage_sample(proof, challenge)
+    observation = verify_sample(challenge, envelope, certificate_der=der)
+    require(observation.sample_healthy and observation.sampled == observation.examined == 1,
+            "signed sample differs")
+    return observation
+
+
+def confirm(conn, root, plan, args):
+    from node_contribution_approval import verify_installed
+    from psycopg.rows import dict_row
+
+    def current():
+        verify_installed(root, plan["start"])
+        require(secure(root / "initial-created-start.done").is_file(), "start not confirmed")
+        host, entry = inspect_target(root)
+        require(host == plan["host"] and entry["running"] and not entry["restarting"], "node not serving")
+        with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+            return recheck(cur, plan, checking=True)
+
+    proof, _ = current()
+    sample(proof, plan, args)
+    _, status = current()
+    if args.action == "activate" and status == "pending":
+        import http.client
+        import ssl
+        api = urlsplit(args.api)
+        require(api.scheme == "https" and api.netloc and not api.username
+                and api.path in ("", "/") and not api.query and not api.fragment, "invalid API origin")
+        client = http.client.HTTPSConnection(api.hostname, api.port, context=ssl.create_default_context(
+            cafile=args.api_ca), timeout=40)
+        try:
+            cid = plan["registration"]["contribution_id"]
+            client.request("POST", f"/v1/storage/contributions/{cid}/activation",
+                           headers={"Authorization": "Bearer " + os.environ["INV_CONTRIBUTOR_TOKEN"]})
+            response = client.getresponse()
+            require(response.status == 200, "owner activation refused")
+        finally:
+            client.close()
+        _, status = current()
+        require(status == "active", "activation unconfirmed")
+    return "active" if status == "active" else "sample-confirmed-pending"
+
+
+def execute(conn, args):
+    from psycopg.rows import dict_row
+    from node_fixed_runtime import exclusive as rotation_lock
+    from node_host_container import boot_lock
+    root = args.root
+    with exclusive(root):
+        file = root / "proposal.json"
+        plan = proposal(file) if os.path.lexists(file) else None
+        if args.action == "prepare":
+            require(ID.fullmatch(args.contribution), "invalid contribution")
+            if plan is None:
+                prior = args.previous_root
+                with rotation_lock(secure(prior) / "leaf-rotation.lock"), boot_lock(prior), \
+                        conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+                    plan = prepare(cur, args)
+            require(str(args.previous_root) == plan["previousRoot"]
+                    and args.contribution == plan["registration"]["contribution_id"]
+                    and not os.path.lexists(root / "decision.json"), "wrong preparation")
+            return {"stage": "prepared", "sha256": digest(canonical(plan))}
+        require(plan and str(root) == plan["host"]["workerRoot"]
+                and args.confirm == digest(canonical(plan)), "different proposal")
+        prior = secure(Path(plan["previousRoot"]))
+        with rotation_lock(prior / "leaf-rotation.lock"), rotation_lock(root / "leaf-rotation.lock"):
+            if args.action in ("check", "activate"):
+                return {"stage": confirm(conn, root, plan, args)}
+            with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+                if args.action == "cancel":
+                    return {"stage": restore(cur, root, plan, cancel=True)}
+                issuer = load(root / "issuer.json")
+                verify(plan, issuer, [load(root / f"vote{i}.json") for i in (1, 2)])
+                if args.action == "rollback":
+                    return {"stage": restore(cur, root, plan, cancel=False)}
+                with boot_lock(prior):
+                    return {"stage": install(cur, root, plan, issuer)}
+
+
+def main():
+    import psycopg
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    commands = parser.add_subparsers(dest="action", required=True)
+    for name in ("prepare", "cancel", "install", "rollback", "check", "activate"):
+        cmd = commands.add_parser(name, allow_abbrev=False)
+        cmd.add_argument("--root", type=Path, required=True)
+        if name == "prepare":
+            cmd.add_argument("--previous-root", type=Path, required=True)
+            cmd.add_argument("--contribution", required=True)
+        else:
+            cmd.add_argument("--confirm", required=True)
+        if name in ("check", "activate"):
+            for option in ("project", "run", "path", "sha256"):
+                cmd.add_argument("--" + option, required=True)
+            for option in ("ca", "cert", "key"):
+                cmd.add_argument("--" + option, required=True, type=Path)
+            cmd.add_argument("--size", type=int, required=True)
+        if name == "activate":
+            cmd.add_argument("--api", required=True)
+            cmd.add_argument("--api-ca", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        require(os.geteuid() == 0, "protected Linux host required")
+        with psycopg.connect(os.environ["INV_PROVISION_DSN"], autocommit=True) as conn:
+            result = execute(conn, args)
+        print(json.dumps(result))
+        return 0
+    except Exception as exc:
+        print(json.dumps({"stage": "unconfirmed", "kind": type(exc).__name__}), file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
