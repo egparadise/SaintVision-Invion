@@ -1,0 +1,26 @@
+name: Disposable field commands
+on:
+  push:
+    branches: [ci/codex/sequence-s5]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          set -euo pipefail
+          pip install -q -r requirements-test.txt
+          sudo systemctl start postgresql
+          sudo -u postgres createuser -s "$USER"
+          createdb fixture
+          export INV_MIGRATION_DSN="postgresql+psycopg:///fixture" INV_DATABASE_URL="postgresql+psycopg:///fixture" PYTHONPATH=src:services/control-plane/src:tools
+          python -m alembic upgrade head > /tmp/fixture-log 2>&1 || echo FIXTURE_SETUP_FAILED
+          python -u audit.py

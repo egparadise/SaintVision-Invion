@@ -1,0 +1,9 @@
+bash -euo pipefail -c '
+  expected_sha="${1:?최종 SHA 미지정}"
+  test -f evidence.json
+  test ! -L evidence.json
+  test -f workload-image.tar
+  test ! -L workload-image.tar
+  test "$(jq -er .revision evidence.json)" = "$expected_sha"
+  printf "%s  %s\n" "$(jq -er .archive evidence.json)" "workload-image.tar" | sha256sum -c -
+' _ 'testsha'
