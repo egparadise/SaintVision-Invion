@@ -84,7 +84,7 @@ jobs:
               for name in names:
                   mode = os.lstat(os.path.join(folder, name)).st_mode
                   assert not mode & (stat.S_ISUID | stat.S_ISGID)
-                  if stat.S_ISREG(mode) and mode & 0o111 and ".so" not in name:
+                  if stat.S_ISREG(mode) and mode & 0o111 and ".so" not in name and name != ".dockerenv":
                       programs.append(os.path.join(folder, name))
           assert sorted(programs) == ["/inv-supervisor", "/usr/local/bin/python3.12"], programs
           print("modules", len(contents["modules"]), "libraries", contents["libraries"])
