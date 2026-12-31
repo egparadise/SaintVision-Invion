@@ -1,4 +1,4 @@
-"""Plan and orchestrate an approved five-node release load without a built-in live adapter."""
+"""Plan and orchestrate an approved five-node release load with an opt-in reservation-only field driver."""
 
 from __future__ import annotations
 
@@ -850,6 +850,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--approval-file", type=Path)
     parser.add_argument("--approval-public-key", type=Path)
     parser.add_argument("--journal", type=Path)
+    parser.add_argument("--placement-field", type=Path, help="private S05 operator input directory")
+    parser.add_argument("--recover-only", action="store_true", help="reconcile interrupted reservations only")
+    parser.add_argument("--confirm-run", help="exact approved runId for reservation-only execution")
     args = parser.parse_args(argv)
     try:
         if args.manifest.resolve() == args.output.resolve():
@@ -857,10 +860,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.execute and (args.approval_file is None or args.approval_public_key is None or args.journal is None):
             raise ManifestError("execute requires approval file, approval public key and resource journal")
         manifest = _read_json(args.manifest)
-        result = execute(
-            manifest, approval_path=args.approval_file, approval_public_key=args.approval_public_key,
-            journal_path=args.journal,
-        ) if args.execute else plan(manifest)
+        if args.placement_field and args.execute:
+            from tools.placement_load import run
+            result = run(manifest, args)
+        elif args.execute:
+            result = execute(
+                manifest, approval_path=args.approval_file, approval_public_key=args.approval_public_key,
+                journal_path=args.journal,
+            )
+        else:
+            result = plan(manifest)
         _write_json(args.output, result)
     except (ManifestError, OSError) as error:
         result = {"schemaVersion": RESULT_SCHEMA, "status": "REJECTED", "reason": str(error)}
@@ -869,7 +878,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, sort_keys=True))
         return 2
     print(json.dumps(result, sort_keys=True))
-    if result["status"] == "MEETS_TARGET":
+    if result["status"] in {"MEETS_TARGET", "COLLECTED"}:
         return 0
     return 3 if result["status"] == "UNMEASURED" else 1
 

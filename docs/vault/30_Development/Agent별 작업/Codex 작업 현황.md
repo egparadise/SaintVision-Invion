@@ -955,6 +955,9 @@ Codex 운영 worker `ctx_81cc0efa0eea`가 source03의 기존 r5 observer/serve/w
 
 # Codex 작업 현황
 
+- 2027-01-01 05:36 KST · AC-11 배치 예약 측정 연결 착수 · Codex / 검토 Codex 1 · egparadise/five-node-load-adapter @ d772d07c · 현장 미실행.
+
+
 ## 2026-09-30 Card154 사내망 자체 구축 독립 검증
 
 - Card 150 PR #249와 Card 153 PR #247에 보안·계약 수정 요청을 게시했고, Card 152 PR #250의 기존 F-R1~F-R5는 head가 바뀌지 않아 유지한다. Card 151 PR #248은 자기 작성 범위라 독립 승인으로 세지 않고 Claude 검토를 대기한다.

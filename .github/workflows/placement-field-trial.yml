@@ -1,0 +1,63 @@
+name: Disposable placement reservation trial
+on:
+  push:
+    branches: [egparadise/five-node-load-adapter]
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      PYTHONPATH: .:src:services/control-plane/src:tools:tests:tests/integration
+    steps:
+      - uses: actions/checkout@v4
+      - name: Overlay only pinned product and verifier dependencies for this disposable trial
+        run: |
+          git fetch --no-tags --depth=1 origin 735f06a506c168d7fabd1b0ffb7505b0338a9986
+          git restore --source=FETCH_HEAD --worktree -- services/control-plane/src/inv/{app,model_locality,model_retry,model_runs,model_runtime,workspace_api}.py tests/integration/test_model_node.py
+          git fetch --no-tags --depth=1 origin 5a4be908c6348b2484492f90a063f3629f974236
+          git restore --source=FETCH_HEAD --worktree -- tools/ac11_field_input.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.6'
+          cache: false
+      - run: |
+          mkdir -p dist
+          python -m pip install -q -r requirements-test.txt
+          python tools/ci_images.py python@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd
+      - &node
+        name: Build Node and isolated synthetic workload image
+        working-directory: services/node-agent
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.work/node-image"
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/dist/inv-node" ./cmd/inv-node
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/dist/inv-discover" ./cmd/inv-discover
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/.work/node-image/probe" ./tests/probe
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/.work/node-image/inv-supervisor" ./cmd/inv-supervisor
+          cp tests/probe/Dockerfile "$GITHUB_WORKSPACE/.work/node-image/Dockerfile"
+          python "$GITHUB_WORKSPACE/tools/prepare_git_probe.py" "$GITHUB_WORKSPACE/.work/node-image"
+          docker build --network=none --pull=false -t "inv-node-test:$GITHUB_SHA" "$GITHUB_WORKSPACE/.work/node-image"
+          echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-node-test:$GITHUB_SHA")" >> "$GITHUB_ENV"
+          echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node" >> "$GITHUB_ENV"
+          echo "INV_RUN_NODE_TESTS=1" >> "$GITHUB_ENV"
+      - &python-node
+        name: Build pinned Python workload image for kernel integration
+        run: |
+          python_base=$(python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --ref python:3.12-slim)
+          docker build --pull=false --build-arg "PYTHON_IMAGE=$python_base" -f deploy/testing/Dockerfile.python-node -t "inv-python-node:$GITHUB_SHA" .work/node-image
+          echo "INV_PYTHON_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-python-node:$GITHUB_SHA")" >> "$GITHUB_ENV"
+      - run: |
+          python -m pytest -q --tb=short tests/test_placement_load.py tests/test_run_five_node_release_load.py tests/test_five_node_http_adapter.py tests/integration/placement_field_trial.py --junitxml=dist/trial.xml
+          python -c "import xml.etree.ElementTree as E; root=E.parse('dist/trial.xml'); assert not root.findall('.//skipped') and any(t.get('name') == 'test_reserve_and_cancel' for t in root.iter('testcase'))"
