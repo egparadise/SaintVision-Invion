@@ -139,7 +139,9 @@ jobs:
         # read from the file an operator would compose, so this lane measures that file. Data,
         # archive and backups are host folders owned by the runner, because the recovery reads them.
         run: |
-          mkdir -p .work/s12/data .work/s12/archive .work/s12/backups "$OUT_DIR"
+          mkdir -p .work/s12/data .work/s12/archive .work/s12/backups .work/s12/away "$OUT_DIR"
+          # The off-site copy has to be on another device than its source.
+          sudo mount -t tmpfs -o "size=1g,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs .work/s12/away
           chmod 700 .work/s12/data
           python - <<'PY'
           import os, subprocess, yaml
