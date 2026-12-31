@@ -1,7 +1,7 @@
 name: PC5 observer diagnostic
 on:
   push:
-    branches: [agent/claude/final-release]
+    branches: [agent/claude/final-release, ci/codex/pc5-required-checks]
   workflow_dispatch:
 permissions:
   contents: read
