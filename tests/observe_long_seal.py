@@ -23,7 +23,7 @@ seconds=int(os.environ["SECONDS_TEST"])
 case=os.environ["CASE_TEST"]
 assert seconds in (120,240,300,600) and case in ('scan','gap')
 timing=os.environ["TIMING"]
-if timing=="near":
+if timing.endswith("near"):
     time.sleep(205)
 t0=time.monotonic()
 with database() as c:
@@ -45,6 +45,9 @@ with database() as c:
         count,failed,done=a.execute("select archived_count,failed_count,last_archived_wal from pg_stat_archiver").fetchone()
         assert not failed
         return count,done
+    issue=timing.startswith("issue")
+    if issue:
+        a.execute(sql.SQL("ALTER ROLE {} NOLOGIN").format(sql.Identifier(c.role)))
     for n in range(1,2):
         targets=[r[0] for r in a.execute("SELECT datname FROM pg_database WHERE datallowconn ORDER BY datname")]
         assert set(targets)=={"postgres","template1",c.db}
@@ -65,23 +68,44 @@ with database() as c:
         # Observe before any baseline, with writers still fenced. Never shift a captured boundary.
         expected=a.execute("SELECT pg_walfile_name(pg_current_wal_insert_lsn())").fetchone()[0]
         old=archived()[0]
-        if timing=="switch":
-            assert a.execute("SELECT pg_walfile_name(pg_switch_wal())").fetchone()==(expected,)
-        if timing in ("switch","natural"):
-            limit=time.monotonic()+335
-            while archived()[1]!=expected:
-                assert time.monotonic()<limit
-                time.sleep(1)
-            assert archived()[0]>old
+        cycle=a.execute("select checkpoints_timed from pg_stat_bgwriter").fetchone()[0]
+        cp=a.execute("select checkpoint_lsn from pg_control_checkpoint()").fetchone()[0]
+        limit=t0+1250
+        while True:
+            tick=a.execute("select checkpoints_timed from pg_stat_bgwriter").fetchone()[0]
+            count,latest=archived()
+            if count>old and tick>cycle:
+                break
+            assert time.monotonic()<limit,"no complete timed cycle"
+            time.sleep(2)
         ready=time.monotonic()-t0
-        pre=lsn()
-        for tries in range(1,4):
-            time.sleep(30)
-            settled=lsn()
-            time.sleep(10)
-            if quiet(a,c) and lsn()==settled:break
-        else:raise AssertionError("no quiet interval")
+        pre=settled=lsn()
+        stable=time.monotonic()
+        tries=1
+        while time.monotonic()-stable<330:
+            time.sleep(2)
+            now=lsn()
+            if now!=settled or not quiet(a,c):
+                tries+=1
+                settled=now
+                stable=time.monotonic()
+            assert time.monotonic()<limit,"not stable"
+        drain(a,c)
+        assert lsn()==settled and archived()[0]>old
+        changed=a.execute("select checkpoint_lsn from pg_control_checkpoint()").fetchone()[0]!=cp
+        print("quiet",timing,case,seconds,round(time.monotonic()-t0,1),tries,"checkpoint_changed",changed,"archived",archived()[0]-old,flush=True)
+        issued=time.monotonic()
+        if issue:
+            from psycopg.conninfo import make_conninfo
+            from datetime import datetime,timedelta,timezone
+            creds=make_conninfo(c.reader.info.dsn,password=c.reader.info.password)
+            c.reader.close()
+            expiry=datetime.now(timezone.utc)+timedelta(seconds=900)
+            a.execute(sql.SQL("ALTER ROLE {} LOGIN VALID UNTIL {}").format(sql.Identifier(c.role),sql.Literal(expiry)))
+            c.reader=psycopg.connect(creds,autocommit=True)
+            assert quiet(a,c)
         start=lsn()
+        time.sleep(.4)
         def classify(x,y):
             if x==y:return []
             with a.transaction():
@@ -133,4 +157,5 @@ with database() as c:
         assert archived()[0]>old
         print("trial",case,seconds,n,phase,outcome,"single",single,"elapsed",round(time.monotonic()-t0,1),kinds,flush=True)
         if outcome=='PASS' or not (outcome=='INTERVENING_WAL' or single):break
-    print("result",case,seconds,n,outcome,"within900",time.monotonic()-t0<900)
+    print("result",case,seconds,n,outcome,"within900",time.monotonic()-issued<900,flush=True)
+    if issue:c.reader.close()

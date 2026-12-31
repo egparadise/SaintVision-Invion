@@ -10,9 +10,9 @@ jobs:
       fail-fast: false
       matrix:
         mode: ["analyze"]
-        batch: [far, near, natural, switch]
+        batch: [fixed-far, issue-far, fixed-near, issue-near]
     runs-on: ubuntu-latest
-    timeout-minutes: 38
+    timeout-minutes: 40
     env:
       TIMING: ${{ matrix.batch }}
       MODE: ${{ matrix.mode }}
