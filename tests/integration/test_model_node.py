@@ -121,7 +121,7 @@ def model_extra(first, request):
 
 
 @pytest.fixture
-def model_node(first, tmp_path, model_extra):
+def model_node(first, tmp_path, model_extra, request):
     a = first
     a.root = tmp_path / "model-source"
     a.root.mkdir(mode=0o700)
@@ -143,7 +143,7 @@ def model_node(first, tmp_path, model_extra):
     roots = [RootBinding(a.e.node, a.contribution, 1, ReadRoot(a.root))]
     import_allocations = [Allocation(a.e.resource, 1)]
     a.extra_node = model_extra
-    if model_extra is not None:
+    if model_extra is not None and getattr(request, "param", None) != "missing":
         b = model_extra
         second_root = b.path / "model-source"
         second_root.mkdir(mode=0o700)
@@ -218,26 +218,27 @@ def model_node(first, tmp_path, model_extra):
             ),
             stop_receipt=str(uuid4()),
         )
-    for state in ("validated", "planned"):
-        a.run = a.e.runs.transition(
-            a.e.tenant, a.run["runId"], state, expected_version=a.run["version"]
+    if getattr(request, "param", None) not in ("http", "missing"):
+        for state in ("validated", "planned"):
+            a.run = a.e.runs.transition(
+                a.e.tenant, a.run["runId"], state, expected_version=a.run["version"]
+            )
+        NodeObservation(a.e.db, a.client).poll_resources(a.node)
+        observed = ModelLocalityStore(a.e.db, a.verifier).observe(
+            a.principal, a.e.project, a.body["modelId"], a.body["version"]
         )
-    NodeObservation(a.e.db, a.client).poll_resources(a.node)
-    observed = ModelLocalityStore(a.e.db, a.verifier).observe(
-        a.principal, a.e.project, a.body["modelId"], a.body["version"]
-    )
-    placement = PlacementStore(a.e.db).reserve(
-        a.principal,
-        a.e.project,
-        a.run["runId"],
-        Request(500, 67108864, required_bytes=len(weights), max_host_load=Decimal(1)),
-        key="model-place",
-        policy_version="model-node:1",
-        model_observation=observed,
-        node_ids=[a.e.node],
-    )
-    a.leases = placement["leases"]
-    a.proofs = {l["leaseId"]: l["fencingToken"] for l in a.leases}
+        placement = PlacementStore(a.e.db).reserve(
+            a.principal,
+            a.e.project,
+            a.run["runId"],
+            Request(500, 67108864, required_bytes=len(weights), max_host_load=Decimal(1)),
+            key="model-place",
+            policy_version="model-node:1",
+            model_observation=observed,
+            node_ids=[a.e.node],
+        )
+        a.leases = placement["leases"]
+        a.proofs = {l["leaseId"]: l["fencingToken"] for l in a.leases}
     a.workload["command"] = [
         "/usr/local/bin/python3",
         "-B",
@@ -456,3 +457,131 @@ def test_failed_model_retries_on_second_real_node_with_new_approval(model_node):
     )
 
     record(a, "replacement-node")
+
+@pytest.mark.parametrize("model_node,model_extra,case", [
+    ("http", False, "same"), ("http", True, "replacement"), ("http", False, "limit"),
+    ("http", False, "changed"), ("http", True, "pool"), ("missing", True, "missing"),
+], indirect=["model_node", "model_extra"])
+def test_model_product_http(model_node, case):
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+    from inv.app import create_app
+    from inv.workspace_api import WorkspaceAPI
+    from tools.on_site_evidence import Site
+
+    a = model_node
+    if a.extra_node:
+        a.runtime.destinations[a.extra_node.e.node] = a.extra_node.runtime
+
+    class Tokens:
+        tenant_id = a.e.tenant
+
+        @staticmethod
+        def verify(actor):
+            return SimpleNamespace(principal=a.people[actor], expires_at="2030-01-01T00:00:00Z")
+
+        @staticmethod
+        def _keys():
+            return None
+
+    app = create_app(a.e.db, Tokens(), workspace=WorkspaceAPI(a.e.db, a.working, a.runtime),
+                     model_retry=ModelRetryStore(a.e.db, a.verifier))
+    base = f"/v1/projects/{a.e.project}"
+    worker = DeliveryWorker(a.e.db, a.delivery, output_provider=a.storage.provider)
+    site = Site(a.e.owner, a.e.tenant)
+    parent = None
+    approvals, hashes = set(), set()
+    with TestClient(app) as http:
+        def post(path, body, status, actor="requester", key=None):
+            headers = {"Authorization": "Bearer " + actor, "Idempotency-Key": key or str(uuid4())}
+            response = http.post(base + path, json=body, headers=headers)
+            assert response.status_code in (status if isinstance(status, tuple) else (status,)), (
+                path, response.status_code, response.json().get("code"))
+            return response.json()
+
+        def eligibility(run_id, node):
+            response = http.get(base + f"/runs/{run_id}/model-retry-eligibility",
+                                params={"nodeId": node}, headers={"Authorization": "Bearer requester"})
+            assert response.status_code == 200
+            return response.json()
+
+        assert not eligibility(a.run["runId"], a.e.node)["eligible"]
+        for generation in range(1, 4):
+            target = a.extra_node.e.node if case == "replacement" and parent else a.e.node
+            workload = deepcopy(a.workload)
+            workload["targetNodeId"] = target
+            fail = case == "limit" or not parent
+            if fail:
+                workload["command"][-1] += "; raise SystemExit(7)"
+            body = dict(parentRunId=parent) if parent else dict(
+                modelId=a.body["modelId"], modelVersion=a.body["version"])
+            body["workload"] = workload
+            if case == "pool":
+                del workload["targetNodeId"]
+                body["nodeIds"] = [a.e.node, a.extra_node.e.node]
+            path = "/model-runs/prepare"
+            key = str(uuid4())
+            result = post(path, body, 201, key=key)
+            assert post(path, body, 201, key=key) == result
+            assert result["generation"] == generation and result["leases"] and result["snapshotId"]
+            assert result["nodeId"] in (body["nodeIds"] if case == "pool" else [target])
+            a.run = result["run"]
+            run_id = a.run["runId"]
+            url = f"/runs/{run_id}"
+            row = result["approval"]
+            approval = row["approvalId"]
+            assert approval not in approvals and row["requiredApprovals"] == 2
+            approvals.add(approval)
+            if case == "pool":
+                cancelled = post(url + "/cancel", {"expectedVersion": a.run["version"]}, 200)
+                assert not cancelled["resourceReleasePending"] and active(a) == 0
+                post(f"/approvals/{approval}/challenge", {}, (403, 409), "alice")
+                return
+            if parent:
+                post(path, body, 409)
+            with a.e.db.transaction(a.e.tenant) as conn:
+                frozen = conn.execute("SELECT workload FROM inv.model_runtime_inputs WHERE run_id=%s",
+                                      (run_id,)).fetchone()["workload"]["modelInput"]
+            hashes.add(frozen["inputSha256"])
+            assert len(hashes) == 1
+            a.input_id = frozen["inputId"]
+            enqueue = url + "/model-enqueue"
+            payload = {"approvalId": approval}
+            for actor in ("alice", "bob"):
+                vote = f"/approvals/{approval}"
+                challenge = post(vote + "/challenge", {}, 200, actor)
+                post(vote + "/decision", dict(decision="approve", nonce=challenge["nonce"],
+                                             actionDigest=row["actionDigest"]), 200, actor)
+                if actor == "alice":
+                    post(enqueue, payload, (403, 409))
+            if case == "changed":
+                (a.root / "data.bin").write_bytes(b"[9,9]")
+                post(enqueue, payload, 409)
+                assert count(a, "tool_claims") == 0
+                return
+            key = str(uuid4())
+            queued = post(enqueue, payload, 202, key=key)
+            assert post(enqueue, payload, 202, key=key) == queued
+            assert worker.once(a.e.tenant) == "stopped"
+            assert active(a) == 0
+            assert_program_exit(a, queued["commandId"], 7 if fail else 0)
+            assert run(a)["state"] == ("failed" if fail else "succeeded")
+            if not fail:
+                assert prediction(a) == 7 and site.retried(parent, run_id)
+                assert not site.retried(run_id, parent)
+                assert count(a, "approval_votes") == 4
+                return
+            if case == "missing":
+                other = a.extra_node.e.node
+                assert not eligibility(run_id, other)["eligible"]
+                workload["targetNodeId"] = other
+                post(path, dict(parentRunId=run_id, workload=workload), 409)
+                assert active(a) == 0
+                return
+            parent = run_id
+            eligible = eligibility(parent, a.extra_node.e.node if a.extra_node else a.e.node)
+            if generation == 3:
+                assert eligible == {"eligible": False, "reason": "MODEL-0007"}
+                post(path, dict(parentRunId=parent, workload=workload), 409)
+                return
+            assert eligible == {"eligible": True, "reason": None}

@@ -111,37 +111,49 @@ class ModelRetryStore:
                 return prior
             if self._scope(conn, principal, project, parent) != captured:
                 raise DomainError("MODEL-0007", "Parent model retry authority changed", 409)
-            bound = BoundDatabase(self.db, principal.tenant_id, conn)
-            runs = RunStore(bound)
-            child = runs.create(principal.tenant_id, project)
-            for state in ("validated", "planned"):
-                child = runs.transition(
-                    principal.tenant_id, child["runId"], state, expected_version=child["version"]
-                )
-            reserved = PlacementStore(bound).reserve(
-                principal,
-                project,
-                child["runId"],
-                request,
-                key="model-retry:" + digest({"parent": parent, "key": key}),
-                policy_version=policy_version,
-                node_ids=node_ids,
-                ttl_seconds=ttl_seconds,
-                model_observation=observation,
-            )
-            conn.execute(
-                """INSERT INTO inv.model_retry_lineage
-                (tenant_id,project_id,root_run_id,parent_run_id,child_run_id,generation)
-                VALUES(%s,%s,%s,%s,%s,%s)""",
-                (principal.tenant_id, project, captured[1], parent, child["runId"], captured[2]),
-            )
-            result = {
-                "rootRunId": captured[1],
-                "parentRunId": parent,
-                "generation": captured[2],
-                "run": child,
-                "reservation": reserved,
-                "requiresFrozenInputAndApproval": True,
-            }
-            event(conn, principal.tenant_id, child["runId"], "inv.model.retry_prepared", result)
+            result = self._reserve(conn, principal, project, captured, parent, request,
+                                 key, policy_version, node_ids, ttl_seconds, observation)
             return self.auth._save(conn, project, OPERATION, key, result)
+
+    def _reserve(self, conn, principal, project, captured, parent, request, key,
+                 policy_version, node_ids, ttl_seconds, observation):
+        child, reserved = self.reserve_run(conn, principal, project, request, key, policy_version,
+                                          node_ids, ttl_seconds, observation, parent)
+        conn.execute(
+            """INSERT INTO inv.model_retry_lineage
+            (tenant_id,project_id,root_run_id,parent_run_id,child_run_id,generation)
+            VALUES(%s,%s,%s,%s,%s,%s)""",
+            (principal.tenant_id, project, captured[1], parent, child["runId"], captured[2]),
+        )
+        result = {
+            "rootRunId": captured[1],
+            "parentRunId": parent,
+            "generation": captured[2],
+            "run": child,
+            "reservation": reserved,
+            "requiresFrozenInputAndApproval": True,
+        }
+        event(conn, principal.tenant_id, child["runId"], "inv.model.retry_prepared", result)
+        return result
+
+    def reserve_run(self, conn, principal, project, request, key, policy_version,
+                    node_ids, ttl_seconds, observation, parent=None):
+        bound = BoundDatabase(self.db, principal.tenant_id, conn)
+        runs = RunStore(bound)
+        child = runs.create(principal.tenant_id, project)
+        for state in ("validated", "planned"):
+            child = runs.transition(
+                principal.tenant_id, child["runId"], state, expected_version=child["version"]
+            )
+        reserved = PlacementStore(bound).reserve(
+            principal,
+            project,
+            child["runId"],
+            request,
+            key="model-retry:" + digest({"parent": parent, "key": key}),
+            policy_version=policy_version,
+            node_ids=node_ids,
+            ttl_seconds=ttl_seconds,
+            model_observation=observation,
+        )
+        return child, reserved
