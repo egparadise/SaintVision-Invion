@@ -398,7 +398,10 @@ def test_another_member_ends_a_run_whose_holder_left_an_edit_lock(portal, tmp_pa
 
     # Bob may now request work here, but did not take the lock.
     own(a, "UPDATE public.project_members SET role_code='operator' WHERE user_id=%s", (a.users["bob"],))
-    own(a, "UPDATE inv.project_grants SET can_request=true WHERE subject_id=%s", (a.jwt.subject("bob"),))
+    # A role that no longer allows what was granted turns the grant off, so the operator grants again.
+    granted = "SELECT enabled, can_request, can_approve FROM inv.project_grants WHERE subject_id=%s"
+    assert own(a, granted, (a.jwt.subject("bob"),)) == [(False, False, False)]
+    own(a, "UPDATE inv.project_grants SET enabled=true, can_request=true WHERE subject_id=%s", (a.jwt.subject("bob"),))
     with person(a, "bob"):
         open_run(a, run)
         page.get_by_test_id("resume-prepare").click()
