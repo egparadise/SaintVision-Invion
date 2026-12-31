@@ -22,7 +22,6 @@ import select
 import shutil
 import subprocess
 import sys
-import tarfile
 import threading
 import time
 from urllib.parse import urlsplit
@@ -50,8 +49,8 @@ from inv.workspace_api import RestrictedWorkspaceRuntime, WorkspaceAPI
 from inv.workspace_files import WorkingGenerations
 from jwt_support import jwt_fixture
 from saintvision.db.session import tenant_scope
-from saintvision.services import pilot, verification
-from saintvision.storage.readroot import ReadRoot
+from saintvision.services import pilot
+from s12_base_backup import BaseBackup
 from test_approvals import approval  # noqa: F401 -- fixture
 from test_node_delivery import remote  # noqa: F401 -- fixture
 import test_node_runtime
@@ -343,12 +342,24 @@ def exercise_the_assignment_gate(a):
 
 # ------------------------------------------------------------------ backup and recovery
 
-def base_backup():
-    target = WORK / "backups" / "base-1"
-    docker("exec", POSTGRES, "pg_basebackup", "-U", os.environ["INV_S12_POSTGRES_USER"], "-D", "/backups/base-1",
-           "-F", "p", "-X", "stream", "-c", "fast")
-    assert (target / "backup_label").is_file()
-    return target
+def base_backup(a):
+    """The operator's commands: take, verify, encrypt, record, copy away and record the copy."""
+    made = BaseBackup(a, WORK, POSTGRES, lambda query, values: own(a, query, values), wait)
+    made.record_and_copy()
+    # The recovery below starts from the copy, opened with the key.
+    made.opened = made.open_the_copy(WORK / "backups" / "base-1")
+    return made
+
+
+def refuse_every_other_backup(made):
+    other = POSTGRES + "-other"
+    docker("run", "-d", "--name", other, "-e", "POSTGRES_PASSWORD=ci_local_only", "-e", f"POSTGRES_USER={os.environ['INV_S12_POSTGRES_USER']}",
+           os.environ["INV_S12_POSTGRES_IMAGE"])
+    try:
+        wait("the other cluster", lambda: subprocess.run(["docker", "exec", other, "pg_isready", "-h", "127.0.0.1"], capture_output=True).returncode == 0)
+        made.refusals(other)
+    finally:
+        subprocess.run(["docker", "rm", "-f", "-v", other], capture_output=True, timeout=60)
 
 
 def observed(dsn):
@@ -360,7 +371,7 @@ def source_clock(a):
     return own(a, "SELECT clock_timestamp()")[0][0]
 
 
-def recover_to_a_time(a, backup):
+def recover_to_a_time(a, made, files):
     """Lose everything after T, restore the base backup, replay the archive to T and compare."""
     before, fencing_before = observed(a.e.owner), recovery_drill._fencing_state(a.e.owner)
     began, shots = source_clock(a), {"before": on_site_evidence.snapshot(a.e.owner)}
@@ -378,7 +389,7 @@ def recover_to_a_time(a, backup):
     shots["after"] = on_site_evidence.snapshot(a.e.owner)
     failed_at, started = source_clock(a), time.monotonic()
     data, name, port = WORK / "restore", POSTGRES + "-restored", 55433
-    shutil.copytree(backup, data)
+    shutil.copytree(made.opened, data)
     (data / "recovery.signal").touch()
     dsn = make_conninfo(a.e.owner, host="127.0.0.1", port=port)
     try:
@@ -406,7 +417,7 @@ def recover_to_a_time(a, backup):
         assert recovered_to <= target_time
         shots["target"] = on_site_evidence.snapshot(dsn)
         shots["still"] = on_site_evidence.snapshot(a.e.owner)
-        judge_like_the_site(a, shots, began, target_time)
+        judge_like_the_site(a, shots, began, target_time, made, files)
         measured = pilot.DrillMeasurement(rpo_seconds=math.ceil((failed_at - recovered_to).total_seconds()),
                                           rto_seconds=math.ceil(time.monotonic() - started))
     finally:
@@ -418,8 +429,8 @@ def recover_to_a_time(a, backup):
         "scope": "one disposable CI host with synthetic data; not an operational recovery"}
 
 
-def judge_like_the_site(a, shots, began, target_time):
-    """The judge of on-site evidence reads this real recovery and refuses it only for what CI lacks."""
+def judge_like_the_site(a, shots, began, target_time, made, files):
+    """The judge of on-site evidence accepts this real recovery; only its refusal of a CI host and database remains."""
     site, name, ended = on_site_evidence.Site(a.e.owner, str(a.e.tenant)), on_site_evidence.RECOVERY, source_clock(a)
     # The Node has been silent since the source had to hold still, so it is not a connected one now.
     wait("the silent Node leaving", lambda: site.nodes() == set(), 30)
@@ -432,44 +443,52 @@ def judge_like_the_site(a, shots, began, target_time):
     assert database["disposable"] and database["timeline"] == 1 and not database["recovering"]
     folder = WORK / "on-site"
     folder.mkdir()
-    facts = {"targetTime": target_time.isoformat(), "backup": "none"}
-    for shot, value in shots.items():
+    inventory = on_site_evidence.objects(files)
+    copied = WORK / "objects-copy"
+    shutil.copytree(files, copied)
+    # The answers of the restored service are written by this case, not measured: this lane restores the database only.
+    facts = {"targetTime": target_time.isoformat(), "backup": made.copy,
+             "service": [{"check": check, "status": status, "at": (ended - dt.timedelta(milliseconds=1)).isoformat()}
+                         for check, status in on_site_evidence.SERVICE.items()]}
+    for shot, value in (shots | {"objectsSource": inventory, "objectsTarget": on_site_evidence.objects(copied)}).items():
         raw = json.dumps(value).encode()
         (folder / f"{shot}.json").write_bytes(raw)
         facts[shot] = {"file": f"{shot}.json", "sha256": hashlib.sha256(raw).hexdigest()}
     sha = os.environ["SOURCE_HEAD_SHA"]
-    (folder / f"{name}.json").write_text(json.dumps({
-        "schemaVersion": on_site_evidence.SCHEMA, "item": name, "codeSha": sha, "images": {}, "environment": "production",
-        "syntheticData": False, "systemIdSha256": database["system"], "startedAt": began.isoformat(), "finishedAt": ended.isoformat(),
-        "facts": facts}), encoding="utf-8")
-    evidence = on_site_evidence.Evidence(folder, name, code_sha=sha, images={}, database=database, committed=began, now=ended)
-    # Every comparison of the two servers holds; there is no off-site backup here, and that is where it stops.
-    with pytest.raises(on_site_evidence.Refused, match="사용한 백업이 운영 DB의 기록에 없음"):
-        on_site_evidence.recovery(evidence, site, database)
+
+    def evidence(item, **changes):
+        chosen = {key: value for key, value in (facts | changes).items()
+                  if item == on_site_evidence.OPERATIONAL or key not in ("service", "objectsSource", "objectsTarget")}
+        (folder / f"{item}.json").write_text(json.dumps({
+            "schemaVersion": on_site_evidence.SCHEMA, "item": item, "codeSha": sha, "images": {}, "environment": "production",
+            "syntheticData": False, "systemIdSha256": database["system"], "startedAt": began.isoformat(), "finishedAt": ended.isoformat(),
+            "facts": chosen}), encoding="utf-8")
+        return on_site_evidence.Evidence(folder, item, code_sha=sha, images={}, database=database, committed=began, now=ended)
+
+    judges = {name: on_site_evidence.recovery, on_site_evidence.OPERATIONAL: on_site_evidence.operational}
+    for item, judge in judges.items():
+        # Everything the two servers and the backup's record have to show holds with the off-site copy, and only with it.
+        answer = judge(evidence(item), site, database)["automatic"]
+        assert answer["rpoSeconds"] <= on_site_evidence.TARGET_RPO_SECONDS
+        print("on-site judge:", item, json.dumps(answer), flush=True)
+        with pytest.raises(on_site_evidence.Refused, match="장비 밖에 있고 검증된 기준 백업이 아님"):
+            judge(evidence(item, backup=made.taken["backupId"]), site, database)
+        with pytest.raises(on_site_evidence.Refused, match="사용한 백업이 운영 DB의 기록에 없음"):
+            judge(evidence(item, backup="none"), site, database)
+        evidence(item)
     for hosted in (True, False):  # neither a runner nor a disposable database can answer for the site
         judged = on_site_evidence.judge(folder, manifest=None, site=site, code_sha=sha, committed=began, now=ended, hosted=hosted)
-        assert judged[name]["status"] == "FAIL"
+        assert all(judged[item]["status"] == "FAIL" for item in judges)
 
 
-def record_backup_and_drill(a, backup, measured, fencing, facts):
-    """Written only after the comparison, by the services that compute the verdict themselves."""
-    folder = WORK / "verified"
-    folder.mkdir()
-    archive = folder / "base-1.tar"
-    with tarfile.open(archive, "w") as tar:
-        tar.add(backup, arcname="base-1")
-    tenant, now = UUID(str(a.e.tenant)), dt.datetime.now(UTC)
+def record_drill(a, made, measured, fencing, facts):
+    """Written only after the comparison, by the service that computes the verdict itself."""
     with records(a) as session:
-        # Same host as the database: not off-site, and the off-site item stays unmet.
-        row = pilot.record_backup(session, tenant_id=tenant, kind="base", location_ref="s12-ci/base-1.tar", now=now,
-                                  off_site=False, byte_size=archive.stat().st_size)
-        verification.verify_backup_bytes(session, tenant_id=tenant, backup_id=row.backup_id, path=archive, now=now,
-                                         allowed_root=ReadRoot(folder))
         drill = pilot.record_recovery_drill(
-            session, tenant_id=tenant, scope="database", outcome="passed", performed_by_user_id=a.users["requester"],
-            now=now, measurement=measured, backup_id=row.backup_id, integrity_verified=True,
+            session, tenant_id=UUID(str(a.e.tenant)), scope="database", outcome="passed", performed_by_user_id=a.users["requester"],
+            now=dt.datetime.now(UTC), measurement=measured, backup_id=made.taken["backupId"], integrity_verified=True,
             fencing_verified=fencing["fencingVerified"], fencing_note=fencing["fencingNote"], notes=facts)
-        assert row.verified and drill.met_targets
+        assert drill.met_targets
 
 
 # ------------------------------------------------------------------ the measurement
@@ -494,14 +513,15 @@ def test_the_deployment_is_prepared_recovered_and_measured(deployment, tmp_path)
     a = deployment
     register_node_and_offer(a)
     contribution = contribute_folder(a, tmp_path / "contributed")
-    backup = base_backup()
+    made = base_backup(a)
+    refuse_every_other_backup(made)
     # Everything from here to T exists only in the archive.
     with heartbeats(a):
         run_real_work(a)
         check_folder(a, contribution)
         exercise_the_assignment_gate(a)
-    measured, fencing, facts = recover_to_a_time(a, backup)
-    record_backup_and_drill(a, backup, measured, fencing, facts)
+    measured, fencing, facts = recover_to_a_time(a, made, tmp_path / "objects")
+    record_drill(a, made, measured, fencing, facts)
     with heartbeats(a):
         assert admission(a)["observedGatesOpen"] is True
         assert on_site_evidence.Site(a.e.owner, str(a.e.tenant)).nodes() == {a.e.node}
