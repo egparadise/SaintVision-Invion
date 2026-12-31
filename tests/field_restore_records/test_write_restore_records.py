@@ -5,6 +5,7 @@
 암호, 백업, 복원, 서명 검증은 후보의 코드 그대로다.
 """
 from datetime import datetime, timedelta, timezone
+import io
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
-from types import SimpleNamespace
+import tarfile
 from uuid import uuid4
 
 import psycopg
@@ -62,20 +63,39 @@ def replica(dsn, *statements):
             db.execute(statement, values)
 
 
+class Site(fixture.Renewed):
+    """남은 노드는 실제 인증서와 실제 모양의 정책을 가진 채 묶음과 마감에 들어간다."""
+
+    def issue(self, nodes, **options):
+        import peer_policy_phase as phase
+        ca, self.certificates, self.policies = ca_pair(), {}, {}
+        for node in nodes:
+            if node == self.node:
+                continue
+            cert = issue(*ca, Ed25519PrivateKey.generate().public_key(), f"spiffe://fixture/{node}", address="127.0.0.1")
+            self.certificates[node], self.versions[node] = pem(cert), (2, fingerprint(cert))
+            self.policies[node] = canonical(dict(
+                version=8, tenantId=self.tenant, nodeId=node, recoveryEpoch=self.epoch,
+                expiresAt=(self.now+timedelta(days=5)).isoformat(), clientFingerprints=["d"*64]))
+            replica(self.dsn, ("UPDATE inv.node_channels SET certificate_sha256=%s WHERE node_id=%s", (fingerprint(cert), node)))
+        plain = phase.canonical
+
+        def with_policy(value):
+            if isinstance(value, dict) and value.get("nodeId") in self.policies and "finalPeerPolicySHA256" in value:
+                value["finalPeerPolicySHA256"] = digest(self.policies[value["nodeId"]])
+            return plain(value)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(phase, "canonical", with_policy)
+            return super().issue(nodes, **options)
+
+
 class Field:
     def __init__(self, base, dsn, epoch, monkeypatch):
         for module in (receipt, requester):
             monkeypatch.setattr(module, "TRUST", base/"trust", raising=False)
         self.base, self.dsn = base, dsn
-        self.site = site = fixture.Renewed(base, dsn, epoch, monkeypatch)
+        self.site = site = Site(base, dsn, epoch, monkeypatch)
         self.nodes = sorted(row["nodeId"] for row in site.stored["remaining"])
-        ca = ca_pair()
-        self.certificates = {}
-        for node in self.nodes:
-            cert = issue(*ca, Ed25519PrivateKey.generate().public_key(), f"spiffe://fixture/{node}", address="127.0.0.1")
-            self.certificates[node] = pem(cert)
-            replica(dsn, ("UPDATE inv.node_channels SET certificate_sha256=%s WHERE node_id=%s", (fingerprint(cert), node)),
-                    ("UPDATE sv_transition.closed_node_steps SET certificate_sha256=%s WHERE node_id=%s", (fingerprint(cert), node)))
         with psycopg.connect(dsn, autocommit=True) as db:
             departure_guard(db, enabled=True)
         self.key = base/"recovery-key"
@@ -100,10 +120,10 @@ class Field:
         root = self.base/("worker-"+node)
         config, state = root/"config", root/"config/state"
         (state/"journal").mkdir(parents=True)
-        (config/"node-cert.pem").write_bytes(self.certificates[node])
+        (config/"node-cert.pem").write_bytes(self.site.certificates[node])
         (config/"node-key.pem").write_text("PLAINTEXT-FIXTURE-KEY")
         (state/"journal/allocation.json").write_text("{}")
-        (state/"peer-policy.json").write_text("{}")
+        (state/"peer-policy.json").write_bytes(self.site.policies[node])
         (root/"fixed-host.json").write_text(json.dumps(dict(node=node, configSource=str(config), stateSource=str(state))))
         documented("node", WORKER_ROOT=root, RECIPIENT=self.recipient, OUT=root/"out")
         for item in (root/"out").iterdir():
@@ -190,6 +210,63 @@ def test_unusable_node_archives(field, copy, tmp_path):
     refused(field, "암호를 복구 키로 풀 수 없습니다", backups=copy)
     state.write_bytes(kept[:-1]+bytes([kept[-1] ^ 1]))  # 마지막 조각만 상한 파일
     refused(field, "암호를 복구 키로 풀 수 없습니다", backups=copy)
+
+
+def test_state_archives_of_two_nodes_swapped(field, copy):
+    first, second = (copy/(node+"-state.tar.age") for node in field.nodes[:2])
+    kept = first.read_bytes()
+    first.write_bytes(second.read_bytes())
+    second.write_bytes(kept)
+    refused(field, first.name+"이 이 노드의 상태가 아닙니다", backups=copy)
+
+
+@pytest.mark.parametrize("change,match", [
+    (dict(tenantId=str(uuid4())), "이 노드의 상태가 아닙니다"),
+    (dict(recoveryEpoch=str(uuid4())), "이 노드의 상태가 아닙니다"),
+    (dict(version=7), "마지막 갱신의 마감과 다릅니다"),
+    (None, "이 노드의 상태가 아닙니다"),
+])
+def test_state_of_another_scope_or_before_the_last_close(field, copy, change, match):
+    node = field.nodes[0]
+    raw = b"{}" if change is None else canonical(json.loads(field.site.policies[node]) | change)
+    encrypt(field, copy/(node+"-state.tar.age"), archive({"journal/a.json": b"{}", "peer-policy.json": raw}))
+    refused(field, match, backups=copy)
+
+
+def archive(files):
+    with io.BytesIO() as out:
+        with tarfile.open(fileobj=out, mode="w") as tar:
+            for name, data in files.items():
+                entry = tarfile.TarInfo(name)
+                entry.size = len(data)
+                tar.addfile(entry, io.BytesIO(data))
+        return out.getvalue()
+
+
+def test_truncated_node_archives(field, copy, tmp_path):
+    """tar가 도중에 죽어도 age는 받은 만큼을 온전한 암호 파일로 만든다."""
+    node = field.nodes[0]
+    path = copy/(node+"-state.tar.age")
+    policy = field.site.policies[node]
+    blocks = 512+512*-(-len(policy)//512)
+    files = {"peer-policy.json": policy, "journal/a.json": b"{}", "journal/zeros": bytes(2048), "journal/b.json": b"{}"}
+    whole = archive(files)
+    encrypt(field, path, whole)
+    field.write(tmp_path/"whole", backups=copy)  # 자르지 않은 것은 받는다.
+    third = blocks+1024+512+2048
+    # 두 번째 파일 뒤, 0으로 끝나는 세 번째 파일 뒤, 다음 머리글 중간, 마지막 파일 뒤, 끝 표시 중간
+    for cut in (blocks+1024, third, third+200, third+1024, third+1024+512, third+1024+700):
+        encrypt(field, path, whole[:cut])
+        refused(field, "온전한 tar가 아닙니다", backups=copy)
+
+
+def test_live_channel_must_come_from_the_last_batch(field):
+    members = [dict(nodeId=node, certificate=field.site.versions[node][1], channelVersion=2) for node in field.nodes]
+    assert tool.policies(field.site.bundles, members) == {
+        node: digest(field.site.policies[node]) for node in field.nodes}
+    for change in (dict(channelVersion=3), dict(certificate="e"*64), dict(nodeId=new_id("nod"))):
+        with pytest.raises(ValueError, match="마지막 묶음과 다릅니다"):
+            tool.policies(field.site.bundles, [members[0] | change])
 
 
 def test_encrypted_database_is_not_the_restored_one(field, copy):

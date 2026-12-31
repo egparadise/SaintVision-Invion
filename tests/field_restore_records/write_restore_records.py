@@ -47,34 +47,63 @@ def reviewed_candidate():
             raise SystemExit(f"만들지 않았습니다: {name}.py가 검토한 후보와 다릅니다.")
 
 
+class Plaintext:
+    """푼 내용의 길이와 마지막 1024바이트를 센다."""
+
+    def __init__(self, stream):
+        self.stream, self.size, self.tail = stream, 0, b""
+
+    def read(self, size):
+        data = self.stream.read(size)
+        self.size += len(data)
+        self.tail = (self.tail+data)[-1024:]
+        return data
+
+
 def read_archive(identity, stream, wanted):
     """암호를 풀어 이름만 훑는다. 푼 내용은 디스크에 쓰지 않는다. 고른 파일 하나만 메모리로 읽는다."""
     from node_transition_approval import require, secure
-    names, found = set(), None
+    names, found, end = set(), None, 0
     with subprocess.Popen(["/usr/bin/age", "--decrypt", "--identity", str(secure(identity))], stdin=stream,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"}) as process:
+        plain = Plaintext(process.stdout)
         try:
-            with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
+            with tarfile.open(fileobj=plain, mode="r|") as archive:
                 for entry in archive:
                     name = entry.name.removeprefix("./")
                     names.add(name)
                     if name == wanted and entry.isfile() and entry.size <= 65536:
                         found = archive.extractfile(entry).read()
+                end = archive.offset
         except tarfile.TarError:
             names = None
-        while process.stdout.read(1024 * 1024):  # 끝까지 읽어야 age가 마지막 조각까지 인증한다.
+        while plain.read(1024 * 1024):  # 끝까지 읽어야 age가 마지막 조각까지 인증한다.
             pass
     require(process.returncode == 0, "노드 백업의 암호를 복구 키로 풀 수 없습니다")
-    require(names, "노드 백업이 온전한 tar가 아닙니다")
+    # 파일 경계에서 잘린 tar를 tarfile은 정상으로 본다. 마지막 파일 뒤에 끝 표시(0으로 찬 1024바이트)가 있어야 한다.
+    require(names and plain.size % 512 == 0 and plain.size >= end+1024 and plain.tail == bytes(1024),
+            "노드 백업이 온전한 tar가 아닙니다")
     return names, found
 
 
-def check_node_archive(identity, name, stream, certificates):
-    """설정 백업은 그 노드가 지금 쓰는 인증서를, 상태 백업은 노드의 기록 폴더를 담고 있어야 한다."""
+def policies(bundles, members):
+    """현재 통로를 만든 묶음에서 노드마다 마감 뒤에 남는 peer-policy.json의 sha256을 읽는다."""
+    from node_transition_approval import require
+    found = {}
+    for row in members:
+        proposal = bundles[row["nodeId"]][1] if row["nodeId"] in bundles else {}
+        require((proposal.get("nextNodeCertificateSHA256"), proposal.get("targetChannelVersion"))
+                == (row["certificate"], row["channelVersion"]), f"{row['nodeId']}의 현재 통로가 마지막 묶음과 다릅니다")
+        found[row["nodeId"]] = proposal["finalPeerPolicySHA256"]
+    return found
+
+
+def check_node_archive(identity, name, stream, certificates, final, tenant, epoch):
+    """설정 백업은 그 노드의 현재 인증서를, 상태 백업은 그 노드의 마감 뒤 정책과 기록 폴더를 담고 있어야 한다."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes
-    from node_transition_approval import require
+    from node_transition_approval import digest, require, unique
     node, _, role = name.removesuffix(".tar.age").rpartition("-")
     names, found = read_archive(identity, stream, "node-cert.pem" if role == "config" else "peer-policy.json")
     if role == "config":
@@ -87,6 +116,13 @@ def check_node_archive(identity, name, stream, certificates):
     else:
         require(found is not None and any(item.startswith("journal/") for item in names),
                 f"{name}에 노드 상태가 없습니다")
+        try:
+            policy = json.loads(found, object_pairs_hook=unique)
+        except ValueError:
+            policy = None
+        require(isinstance(policy, dict) and (policy.get("nodeId"), policy.get("tenantId"), policy.get("recoveryEpoch"))
+                == (node, str(tenant), str(epoch)), f"{name}이 이 노드의 상태가 아닙니다")
+        require(digest(found) == final[node], f"{name}의 peer-policy.json이 마지막 갱신의 마감과 다릅니다")
 
 
 def survivors(conn, tenant, epoch, latest):
@@ -133,14 +169,14 @@ def inventory(directory, names, confirmed):
     return found
 
 
-def build(conn, state, origin, args):
+def build(conn, state, fleet, args):
     """record-restore가 확인하는 것을 같은 함수로 먼저 확인하고 두 문서를 돌려준다."""
     from node_departure_receipt import canonical, digest, read_chain
     from node_fixed_backup import retained_backups, verify_private_backup
     from node_transition_approval import require, unique
     from node_withdrawal_command import read
     import node_withdrawal_release as release
-    tenant, epoch = state["tenantId"], state["epoch"]
+    tenant, epoch, origin = state["tenantId"], state["epoch"], fleet.origin
     chain = read_chain(conn, tenant=tenant, epoch=epoch, original_commit_sha256=origin)
     require(chain, "확정된 영구 퇴역이 없습니다")
     latest = chain[-1]
@@ -149,6 +185,7 @@ def build(conn, state, origin, args):
     require(gate is not None, "배정이 닫혀 있지 않습니다")
     members = survivors(conn, tenant, epoch, latest)
     release.check_live_members(conn, members, tenant=tenant, epoch=epoch)
+    final = policies(fleet.bundles, members)
 
     manifest_raw, result_raw = read(args.manifest, MANIFEST_LIMIT), read(args.restore_result)
     manifest = json.loads(manifest_raw, object_pairs_hook=unique)
@@ -175,7 +212,7 @@ def build(conn, state, origin, args):
     def authenticate(name, stream):
         if name == release.DATABASE:
             return database(name, stream)
-        return check_node_archive(args.recovery_identity, name, stream, certificates)
+        return check_node_archive(args.recovery_identity, name, stream, certificates, final, tenant, epoch)
     with retained_backups(args.backups, backups) as unchanged:
         for name, expected in sorted(backups.items()):
             verify_private_backup(args.backups, name, expected, authenticate=authenticate)
@@ -226,7 +263,7 @@ def run(pilot, args):
             conn.execute("SET LOCAL TimeZone='UTC'")
             conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (state["tenantId"],))
             fleet = checkpoint(conn, pilot, root, state, args.commits)
-            backup_raw, restore_raw = build(conn, state, fleet.origin, args)
+            backup_raw, restore_raw = build(conn, state, fleet, args)
             conn.rollback()
     documents = {}
     for name, raw in (("backup", backup_raw), ("restore", restore_raw)):
