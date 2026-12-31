@@ -17,10 +17,10 @@ version 0074_device_withdrawal
 sed "s/^dbname=saintvision$/dbname=$held/" "$PRIVATE/service" > "$PRIVATE/held.service"
 export BACKUP_DIR="$PRIVATE/held"
 save_held() {
-  PGSERVICE=source PGSERVICEFILE="$PRIVATE/held.service" python "$tool" backup --revision 0090_renewal_survivors --directory "$BACKUP_DIR" > "$BACKUP_DIR.transfer"
+  PGSERVICE=source PGSERVICEFILE="$PRIVATE/held.service" python "$tool" backup --revision 0090_renewal_survivors --expect-renewal no-ledger --directory "$BACKUP_DIR" > "$BACKUP_DIR.transfer"
 }
 step held-backup save_held
-step held-independent isolated
+step held-independent isolated --expect-renewal no-ledger
 remove_fixture() {
   test "$RUNNER_ENVIRONMENT" = github-hosted && test "$GITHUB_ACTIONS" = true || exit 2
   test "$INV_RELEASE_COMPOSE_PROJECT" = pc3fixture

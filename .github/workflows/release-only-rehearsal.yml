@@ -47,9 +47,11 @@ jobs:
       - name: Fetch pinned rollback inputs and build the previous portal
         run: |
           python3 "$GITHUB_WORKSPACE/tools/ci_images.py" pgvector/pgvector:pg16
-          git fetch origin 82184b9cf8fcec60e8d5c2568ce8cfc48ca2a6ab caaf7b692bd828b22bc2f09a146ae7d32dbb3616
+          git fetch origin caaf7b692bd828b22bc2f09a146ae7d32dbb3616
           git worktree add --detach "$RUNNER_TEMP/old74" 31e466c45ef7c79658b5448b1c03844f0084b49a
-          git worktree add --detach "$RUNNER_TEMP/restore" 82184b9cf8fcec60e8d5c2568ce8cfc48ca2a6ab
+          test "$(git rev-parse HEAD)" = "$PRODUCT"
+          git worktree add --detach "$RUNNER_TEMP/restore" "$PRODUCT"
+          (cd "$RUNNER_TEMP/restore" && echo '98df4263beb460bf2597e2d503ef084a8e61539eab163d2e590a60a78ba7b115  tools/pc3_restore.py' | sha256sum -c -)
           git show caaf7b692bd828b22bc2f09a146ae7d32dbb3616:tests/rollback-01b1-restore.sh > "$RUNNER_TEMP/rollback-01b1-restore.sh"
           cd "$RUNNER_TEMP/old74/apps/web"
           npm ci --ignore-scripts

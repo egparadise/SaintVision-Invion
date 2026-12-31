@@ -704,7 +704,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
 
     try:
         # =====================================================================
-        # PRE-UPGRADE 0074 STATE (existing DB before 0074 -> 0089 upgrade)
+        # PRE-UPGRADE 0074 STATE (existing DB before 0074 -> 0090 upgrade)
         # =====================================================================
         with psycopg.connect(admin_base_dsn, autocommit=True) as conn:
             conn.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(db_name)))
@@ -854,7 +854,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         role_chk = json.loads(run_cli(["tools/check_migration_roles.py"], env_extra=alembic_env).stdout)
         assert role_chk["ready"] is True, role_chk
         run_cli(["-m", "alembic", "upgrade", "head"], env_extra=alembic_env, timeout=180)
-        record_cli("00_upgrade_0074_to_0089", "alembic upgrade head", {"pendingRoles": role_chk["pendingRoles"]})
+        record_cli("00_upgrade_0074_to_0090", "alembic upgrade head", {"pendingRoles": role_chk["pendingRoles"]})
 
         # Instrument psycopg.connect for owner/admin DSNs from this exact point onward so every
         # post-upgrade test-harness SQL statement is genuinely counted and any unexpected write fails.

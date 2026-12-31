@@ -33,7 +33,7 @@ backup() {
   PGSERVICE=source PGSERVICEFILE="$PRIVATE/service" python "$tool" backup --revision 0074_device_withdrawal --directory "$BACKUP_DIR" > "$BACKUP_DIR.transfer"
 }
 isolated() {
-  python "$tool" restore --image "$INV_POSTGRES_IMAGE_ID" --directory "$BACKUP_DIR" --manifest-sha256 "$(jq -er '.transferSha256' "$BACKUP_DIR.transfer")" > "$BACKUP_DIR.checked"
+  python "$tool" restore "$@" --image "$INV_POSTGRES_IMAGE_ID" --directory "$BACKUP_DIR" --manifest-sha256 "$(jq -er '.transferSha256' "$BACKUP_DIR.transfer")" > "$BACKUP_DIR.checked"
 }
 ready() { curl -fsS --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/readyz; }
 inspect_candidate() {
