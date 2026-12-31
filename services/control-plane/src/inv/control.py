@@ -23,13 +23,10 @@ class Control:
         self.runs = RunStore(database)
 
     def grant(self, conn, principal, project, permission=None):
-        from .business_auth import permission as business_permission
+        from .business_auth import permission as business_permission, kernel_grant
 
         validate_contract("ProjectId", project)
-        row = conn.execute(
-            "SELECT * FROM inv.project_grants WHERE project_id=%s AND subject_id=%s FOR SHARE",
-            (project, principal.subject_id),
-        ).fetchone()
+        row = kernel_grant(conn, project, principal.subject_id)
         if (
             not row
             or not row["enabled"]

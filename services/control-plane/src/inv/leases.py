@@ -32,6 +32,11 @@ def lock_run(conn, run_id, project_id=None):
 def lock_resources(conn, ids):
     if not ids:
         return {}
+    from .business_auth import LockedMembership
+
+    held = conn.locked_resources if isinstance(conn, LockedMembership) else {}
+    if len(set(ids)) == len(ids) and all(r in held for r in ids):
+        return {r: held[r].copy() for r in sorted(ids)}
     rows = conn.execute(
         "SELECT resource_id,node_id FROM inv.resources WHERE resource_id=ANY(%s)",
         (sorted(ids),),
@@ -50,6 +55,7 @@ def lock_resources(conn, ids):
     ).fetchall()
     if len(locked) != len(ids):
         raise DomainError("RES-0004", "Resource not found", 404)
+    held.update({row["resource_id"]: row.copy() for row in locked})
     return {row["resource_id"]: row for row in locked}
 
 
