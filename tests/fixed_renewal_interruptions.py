@@ -75,6 +75,14 @@ def db_location(frame):
 
 def traced(case, marker, program, args):
     def trace(frame, event, value):
+        if case == "stopped" and event == "exception" and frame.f_code.co_name == "main":
+            tb = value[2]
+            while tb:
+                source = Path(tb.tb_frame.f_code.co_filename)
+                if source.parent == program.parent and re.fullmatch(r"[a-z_]+[.]py", source.name):
+                    with Path("/var/tmp/sv-survivor-checkpoints").open("a", encoding="ascii") as out:
+                        print("operator-location", source.name, tb.tb_lineno, file=out)
+                tb = tb.tb_next
         if at_boundary(frame, event, case, program):
             with marker.open("xb") as out:
                 out.write(case.encode("ascii"))
@@ -151,6 +159,8 @@ def command(program, args, *, case=None, output=None, reject=False, coordinates=
             print("recovery-refusal",category,file=stream)
     if case is not None:
         if result.returncode != -signal.SIGKILL or not marker.is_file() or marker.read_bytes() != case.encode():
+            with Path("/var/tmp/sv-survivor-checkpoints").open("a", encoding="ascii") as out:
+                print("stop-result", result.returncode, marker.is_file(), marker.is_file() and marker.read_bytes()==case.encode(), file=out)
             raise AssertionError(f"{case} interruption not reached; operator exit {result.returncode}")
         return
     if reject:
