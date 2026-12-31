@@ -1,0 +1,896 @@
+"""Real-browser + real-Node 30s / 70s / 300s (5-minute) disconnect & resume matrix test.
+
+Verifies that a live-checkpoint-participating Workspace Run survives real SIGKILL node
+disconnection without accidental timing passes:
+  - 30s disconnect (< 50s lease window, < 60s offline threshold): either continues & succeeds
+    or cleanly enters RECOVERING and resumes to SUCCEEDED (never FAILED / authority_lost).
+  - 70s disconnect (> 50s lease window, > 60s offline threshold): node MUST be observed
+    'offline' during disconnect while Run stays 'running', then upon reconnect MUST enter
+    RECOVERING (checkpoint #2), allow Editor fix + 2-approver diff approval, and reach
+    Attempt #2 SUCCEEDED.
+  - 300s (5-minute) disconnect (>> 60s offline, across 20+ renewal ticks, < 600s
+    LOST_CONTACT_SECONDS): node MUST remain 'offline' while Run stays 'running', then upon
+    reconnect MUST enter RECOVERING (checkpoint #2), allow Editor fix + 2-approver diff
+    approval, and reach Attempt #2 SUCCEEDED.
+
+Records exact disconnect duration and periodic DB state transitions (timeline) in
+`.work/next-core-resume-journey/disconnect-matrix-report.json`.
+"""
+
+from __future__ import annotations
+
+import base64
+from dataclasses import asdict
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+from threading import Event, Thread
+import time
+import traceback
+from uuid import uuid4
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+import httpx
+import psycopg
+from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict
+import pytest
+from sqlalchemy.engine import URL
+
+from inv.db import Database
+from inv.dispatch import DeliveryWorker
+from inv.ids import new_id
+from inv.long_runs import RenewalWorker
+from inv.node_channels import node_uri, provision_channel
+from inv.node_transport import NodeDelivery, NodeTLSClient
+from inv.object_store import LocalObjects
+from inv.observation import NodeObservation
+from inv.sandbox import SandboxProfile
+from inv.sessions import RenewalAuthority
+from inv.snapshots import SnapshotStore
+from inv.tooling import NodePrincipal
+from inv.workspace_files import decode_snapshot
+from jwt_support import jwt_fixture
+from pki_support import authority, credentials, issue
+from saintvision.ids import new_id as business_id
+from saintvision.server import create_app
+
+from test_next_core_resume_journey import (
+    CHECKPOINT_PROGRAM,
+    OUT_DIR,
+    SHOT_DIR,
+    extract_run_id,
+    free_port,
+    mount_prod_spa,
+    multi_actor_synthetic_idp,
+    run_cli,
+    served_prod_app,
+    start_inv_node,
+)
+
+
+def _make_checkpoint_program(workspace_id: str, sleep_at_200_seconds: int) -> str:
+    return (
+        CHECKPOINT_PROGRAM
+        .replace("여기에-작업공간-번호", workspace_id)
+        .replace("time.sleep(80)", f"time.sleep({sleep_at_200_seconds})")
+    )
+
+
+def _sample_db_state(owner_dsn: str, node_id: str, run_id: str, elapsed_s: float) -> dict:
+    with psycopg.connect(owner_dsn) as conn:
+        node_status = conn.execute(
+            "SELECT status FROM inv.nodes WHERE node_id=%s", (node_id,)
+        ).fetchone()[0]
+        run_row = conn.execute(
+            "SELECT state, attempt, version FROM inv.runs WHERE run_id=%s", (run_id,)
+        ).fetchone()
+        leases = conn.execute(
+            "SELECT count(*) FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL",
+            (run_id,),
+        ).fetchone()[0]
+        sess = conn.execute(
+            "SELECT node_state, acked_sequence, stop_cause, ended_reason, "
+            "EXTRACT(EPOCH FROM (last_not_after - clock_timestamp())), "
+            "EXTRACT(EPOCH FROM (total_not_after - clock_timestamp())) "
+            "FROM inv.execution_sessions WHERE run_id=%s ORDER BY created_at DESC LIMIT 1",
+            (run_id,),
+        ).fetchone()
+        deliv = conn.execute(
+            "SELECT phase, operation, last_error_code FROM inv.execution_deliveries "
+            "WHERE run_id=%s ORDER BY created_at DESC LIMIT 1",
+            (run_id,),
+        ).fetchone()
+    return {
+        "elapsedSec": round(elapsed_s, 2),
+        "nodeStatus": node_status,
+        "runState": run_row[0] if run_row else None,
+        "attempt": run_row[1] if run_row else None,
+        "leasesHeld": leases,
+        "sessionNodeState": sess[0] if sess else None,
+        "ackedSequence": sess[1] if sess else None,
+        "stopCause": sess[2] if sess else None,
+        "endedReason": sess[3] if sess else None,
+        "lastNotAfterRemainingSec": round(float(sess[4]), 1) if sess and sess[4] is not None else None,
+        "totalNotAfterRemainingSec": round(float(sess[5]), 1) if sess and sess[5] is not None else None,
+        "deliveryPhase": deliv[0] if deliv else None,
+        "deliveryOp": deliv[1] if deliv else None,
+        "lastErrorCode": deliv[2] if deliv else None,
+    }
+
+
+@pytest.mark.skipif(
+    os.environ.get("INV_RUN_RESUME_DISCONNECT_MATRIX") != "1",
+    reason="Set INV_RUN_RESUME_DISCONNECT_MATRIX=1 to run 30s / 70s / 300s disconnect resume matrix",
+)
+def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Run real-node SIGKILL disconnect & resume checks for 30s, 70s, and/or 300s (5 minutes)."""
+    from playwright.sync_api import expect, sync_playwright
+
+    assert os.environ.get("INV_TEST_ADMIN_DSN"), "INV_TEST_ADMIN_DSN required"
+    assert os.environ.get("INV_NODE_BINARY"), "INV_NODE_BINARY required"
+    assert os.environ.get("INV_PYTHON_NODE_IMAGE"), "INV_PYTHON_NODE_IMAGE required"
+
+    durations = [
+        {"label": "30s", "disconnectSeconds": 30, "sampleInterval": 5, "sleepAt200": 45, "timeoutSeconds": 300, "mustObserveOffline": False},
+        {"label": "70s", "disconnectSeconds": 70, "sampleInterval": 5, "sleepAt200": 180, "timeoutSeconds": 600, "mustObserveOffline": True},
+        {"label": "300s", "disconnectSeconds": 300, "sampleInterval": 15, "sleepAt200": 420, "timeoutSeconds": 900, "mustObserveOffline": True},
+    ]
+    only_dur = os.environ.get("INV_DISCONNECT_ONLY_DURATION", "").strip()
+    if only_dur:
+        durations = [d for d in durations if str(d["disconnectSeconds"]) == only_dur]
+        assert durations, f"Unknown INV_DISCONNECT_ONLY_DURATION={only_dur!r}"
+
+    SHOT_DIR.mkdir(parents=True, exist_ok=True)
+    report: dict = {
+        "schemaVersion": "resume-disconnect-matrix:1",
+        "sourceSha": os.environ.get("GITHUB_SHA", "local"),
+        "baseFinalReleaseSha": os.environ.get("BASE_FINAL_RELEASE_SHA", "unknown"),
+        "operationalAcceptance": False,
+        "cases": {},
+        "findings": [],
+        "pageErrors": [],
+        "workerErrors": [],
+    }
+
+    def take_shot(page, filename: str) -> str:
+        try:
+            page.evaluate("window.scrollTo(0, 0)")
+            page.screenshot(path=str(SHOT_DIR / filename), full_page=True)
+            return f"screenshots/{filename}"
+        except Exception as exc:
+            return f"screenshot_error:{exc}"
+
+    admin_base_dsn = os.environ["INV_TEST_ADMIN_DSN"]
+    admin_info = conninfo_to_dict(admin_base_dsn)
+    db_name = f"ui_disc_{uuid4().hex[:12]}"
+    runtime_role = f"inv_dc_rt_{uuid4().hex[:10]}"
+    runtime_pass = secrets.token_hex(12)
+    biz_role = f"inv_dc_bz_{uuid4().hex[:10]}"
+    biz_pass = secrets.token_hex(12)
+
+    owner_dsn = URL.create(
+        "postgresql",
+        username=admin_info["user"],
+        password=admin_info.get("password"),
+        host=admin_info["host"],
+        port=int(admin_info.get("port", 5432)),
+        database=db_name,
+    ).render_as_string(hide_password=False)
+    owner_alembic_dsn = owner_dsn.replace("postgresql://", "postgresql+psycopg://", 1)
+    runtime_dsn = URL.create(
+        "postgresql",
+        username=runtime_role,
+        password=runtime_pass,
+        host=admin_info["host"],
+        port=int(admin_info.get("port", 5432)),
+        database=db_name,
+    ).render_as_string(hide_password=False)
+    biz_dsn = URL.create(
+        "postgresql+psycopg",
+        username=biz_role,
+        password=biz_pass,
+        host=admin_info["host"],
+        port=int(admin_info.get("port", 5432)),
+        database=db_name,
+    ).render_as_string(hide_password=False)
+
+    daemon_holder: dict[str, subprocess.Popen[str] | None] = {"proc": None}
+
+    try:
+        with psycopg.connect(admin_base_dsn, autocommit=True) as conn:
+            conn.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(db_name)))
+
+        alembic_env = {"INV_MIGRATION_DSN": owner_alembic_dsn, "INV_DATABASE_URL": owner_alembic_dsn}
+        run_cli(["-m", "alembic", "upgrade", "0074_device_withdrawal"], env_extra=alembic_env, timeout=180)
+
+        tenant_id = str(uuid4())
+        epoch_id = str(uuid4())
+        node_id = new_id("nod")
+        cpu_res_id = new_id("res")
+        mem_res_id = new_id("res")
+        issuer = f"https://synthetic-idp.invalid/{tenant_id}"
+
+        node_port = free_port()
+        node_listen = f"127.0.0.1:{node_port}"
+        node_dir = tmp_path / "node_disc"
+        node_dir.mkdir(mode=0o700)
+        state_dir = node_dir / "state"
+        state_dir.mkdir(mode=0o700)
+        signing_key = Ed25519PrivateKey.generate()
+        renewal_key = Ed25519PrivateKey.generate()
+        pub_key_file = node_dir / "public.key"
+        pub_key_file.write_bytes(signing_key.public_key().public_bytes_raw())
+
+        ca = authority()
+        node_principal = NodePrincipal(tenant_id, node_id)
+        server_cert = issue(ca, node_uri(node_principal, epoch_id), server=True)
+        control_uri = f"spiffe://saintvision.ai/tenant/{tenant_id}/control-plane/epoch/{epoch_id}"
+        control_cert = issue(ca, control_uri)
+        server_files = credentials(node_dir, ca, server_cert, prefix="server")
+        client_files = credentials(node_dir, ca, control_cert, prefix="control")
+        peer_policy = node_dir / "peer-policy.json"
+        peer_policy.write_text(
+            json.dumps({
+                "version": 1,
+                "tenantId": tenant_id,
+                "nodeId": node_id,
+                "recoveryEpoch": epoch_id,
+                "expiresAt": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(),
+                "clientFingerprints": [control_cert.fingerprint],
+            }),
+            encoding="utf-8",
+        )
+        peer_policy.chmod(0o600)
+
+        limits_doc = {
+            "protocols": [1, 2],
+            "maxConcurrent": 1,
+            "totalCpuMillis": 1000,
+            "maxCpuMillisPerExecution": 500,
+            "totalMemoryBytes": 1024 ** 3,
+            "maxMemoryBytesPerExecution": 128 * 1024 ** 2,
+            "maxWallSeconds": 1200,
+            "maxLeaseWindowSeconds": 50,
+            "renewalPublicKeys": [
+                {
+                    "state": "active",
+                    "publicKey": base64.b64encode(renewal_key.public_key().public_bytes_raw()).decode(),
+                }
+            ],
+        }
+        limits_file = node_dir / "limits.json"
+        limits_file.write_text(json.dumps(limits_doc), encoding="utf-8")
+        limits_file.chmod(0o644)
+        subprocess.run(["sudo", "chown", "root:root", str(limits_file)], check=True)
+        limits_copy = tmp_path / "limits-disc-copy.json"
+        limits_copy.write_text(json.dumps(limits_doc), encoding="utf-8")
+
+        python_image = os.environ["INV_PYTHON_NODE_IMAGE"]
+        profile = SandboxProfile(
+            "training:renewable:2",
+            frozenset({python_image}),
+            frozenset({"/usr/local/bin/python3"}),
+            max_timeout_seconds=900,
+            allow_terminal=True,
+            renewable=True,
+        )
+        stderr_log = node_dir / "inv-node-disc-stderr.log"
+        daemon_holder["proc"], node_endpoint = start_inv_node(
+            listen_addr=node_listen,
+            tenant_id=tenant_id,
+            node_id=node_id,
+            epoch_id=epoch_id,
+            profile_version=profile.version,
+            python_image=python_image,
+            state_dir=state_dir,
+            pub_key_file=pub_key_file,
+            limits_file=limits_file,
+            server_files=server_files,
+            peer_policy=peer_policy,
+            stderr_log=stderr_log,
+        )
+
+        with psycopg.connect(owner_dsn, autocommit=True) as conn:
+            conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOBYPASSRLS IN ROLE inv_kernel").format(
+                sql.Identifier(runtime_role), sql.Literal(runtime_pass)))
+            conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOBYPASSRLS IN ROLE inv_app").format(
+                sql.Identifier(biz_role), sql.Literal(biz_pass)))
+            conn.execute(
+                "INSERT INTO inv.control_epoch(singleton,epoch) VALUES(true,%s) "
+                "ON CONFLICT(singleton) DO UPDATE SET epoch=excluded.epoch",
+                (epoch_id,),
+            )
+            conn.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,'disc-pilot','Disconnect Pilot Tenant')", (tenant_id,))
+            conn.execute("INSERT INTO inv.tenants(tenant_id,name) VALUES(%s,'disc-pilot')", (tenant_id,))
+            conn.execute(
+                "INSERT INTO public.nodes(tenant_id,node_id,hostname,os_type,os_version,agent_version,status,heartbeat_sequence,version) "
+                "VALUES(%s,%s,'pc3-disc-node','linux','24.04','0.1.0','active',0,1)",
+                (tenant_id, node_id),
+            )
+            conn.execute(
+                "INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch,clock_skew_seconds) VALUES(%s,%s,'offline',%s,0)",
+                (tenant_id, node_id, epoch_id),
+            )
+            provision_channel(
+                conn,
+                node_principal,
+                epoch=epoch_id,
+                endpoint=node_endpoint,
+                certificate_der=server_cert.der,
+                expected_version=0,
+            )
+
+        run_cli(["-m", "alembic", "upgrade", "head"], env_extra=alembic_env, timeout=180)
+
+        port = free_port()
+        origin = f"http://127.0.0.1:{port}"
+        realm = tmp_path / "realm_dc"
+        realm.mkdir(mode=0o700)
+        jwt_fix = jwt_fixture(realm, tenant_id, issuer=issuer)
+
+        key_file = tmp_path / "ws-dc-signer.pem"
+        key_file.write_bytes(signing_key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+        key_file.chmod(0o600)
+        working_root = tmp_path / "working_dc"
+        working_root.mkdir(mode=0o700)
+        restore_root = tmp_path / "restores_dc"
+        restore_root.mkdir(mode=0o700)
+        snapshot_root = tmp_path / "snapshots_dc"
+        snapshot_root.mkdir(mode=0o700)
+
+        profile_dict = asdict(profile)
+        for field in ("images", "executables"):
+            profile_dict[field] = sorted(profile_dict[field])
+        api_config_path = tmp_path / "api_dc.json"
+        api_config_path.write_text(
+            json.dumps({
+                "identity": {
+                    "tenant_id": tenant_id,
+                    "issuer": jwt_fix.issuer,
+                    "audience": jwt_fix.audience,
+                    "client_ids": ["synthetic-web"],
+                    "jwks_file": str(jwt_fix.path),
+                },
+                "allowedOrigins": [origin],
+                "business": True,
+                "userUploads": False,
+                "workspace": {
+                    "workingRoot": str(working_root),
+                    "nodeId": node_id,
+                    "resources": {"cpu": cpu_res_id, "memory": mem_res_id},
+                    "profile": profile_dict,
+                    "policyVersion": "journey-policy:1",
+                    "signingKeyFile": str(key_file),
+                    "tls": {k: str(v) for k, v in client_files.items()},
+                    "snapshotObjectRoot": str(snapshot_root),
+                    "restoreRoot": str(restore_root),
+                    "gitRepositories": [],
+                },
+            }),
+            encoding="utf-8",
+        )
+        api_config_path.chmod(0o600)
+        observer_cfg_path = tmp_path / "observer_dc.json"
+        observer_cfg_path.write_text(
+            json.dumps({"tenantId": tenant_id, "tls": {k: str(v) for k, v in client_files.items()}}),
+            encoding="utf-8",
+        )
+        observer_cfg_path.chmod(0o600)
+
+        op_env = {
+            "INV_PROVISION_DSN": owner_dsn,
+            "INV_NODE_OPERATOR_DSN": owner_dsn,
+            "INV_READINESS_DSN": owner_dsn,
+            "INV_API_CONFIG": str(api_config_path),
+            "INV_OBSERVER_CONFIG": str(observer_cfg_path),
+            "INV_RUNTIME_DSN": runtime_dsn,
+            "INV_DATABASE_URL": runtime_dsn,
+            "INV_RECOVERY_EPOCH": epoch_id,
+            "INV_BUSINESS_DSN": biz_dsn,
+        }
+
+        actors = ("requester", "approver1", "approver2")
+        user_ids = {actor: business_id("user") for actor in actors}
+        for actor in actors:
+            run_cli(
+                ["tools/provision_account.py", "--tenant", tenant_id, "--user", user_ids[actor],
+                 "--issuer", jwt_fix.issuer, "--sub", actor, "--account-only", "--apply",
+                 "--reason", "Official CLI disconnect matrix bootstrap"],
+                env_extra=op_env,
+            )
+        for actor, perm, pid in (
+            ("requester", "users.manage", None),
+            ("requester", "resources.manage", None),
+            ("approver1", "can_approve", str(uuid4())),
+            ("approver2", "can_approve", str(uuid4())),
+        ):
+            base = ["tools/provision_operator_grants.py", "--tenant", tenant_id, "--user-id", user_ids[actor], "--grant", perm]
+            if pid:
+                base.extend(["--person-id", pid])
+            chk = json.loads(run_cli([*base, "--check"], env_extra=op_env).stdout)
+            run_cli([*base, "--apply", "--confirm", chk["confirm"], "--reason", f"Official CLI grant {perm}"], env_extra=op_env)
+
+        run_cli(["-m", "inv.observer_worker", "--once"], env_extra=op_env)
+        lk = json.loads(run_cli(["tools/link_business_node.py", "--tenant", tenant_id, "--node", node_id], env_extra=op_env).stdout)
+        run_cli(["tools/link_business_node.py", "--tenant", tenant_id, "--node", node_id, "--confirm", lk["confirmation"]], env_extra=op_env)
+        ne_base = [
+            "tools/provision_node_execution.py",
+            "--tenant", tenant_id, "--node", node_id,
+            "--ca", str(client_files["ca_file"]), "--cert", str(client_files["certificate_file"]), "--key", str(client_files["key_file"]),
+        ]
+        res_args = ["--cpu-id", cpu_res_id, "--cpu", "1000", "--memory-id", mem_res_id, "--memory", str(1024 ** 3)]
+        rc = json.loads(run_cli([*ne_base, *res_args, "--check"], env_extra=op_env).stdout)
+        run_cli([*ne_base, *res_args, "--apply", "--confirm", rc["confirm"], "--reason", "Official CLI resources"], env_extra=op_env)
+        lc = json.loads(run_cli([*ne_base, "--limits", str(limits_copy), "--check"], env_extra=op_env).stdout)
+        run_cli([*ne_base, "--limits", str(limits_copy), "--apply", "--confirm", lc["confirm"], "--reason", "Official CLI limits"], env_extra=op_env)
+
+        monkeypatch.setenv("INV_API_CONFIG", str(api_config_path))
+        monkeypatch.setenv("INV_RUNTIME_DSN", runtime_dsn)
+        monkeypatch.setenv("INV_RECOVERY_EPOCH", epoch_id)
+        monkeypatch.setenv("INV_BUSINESS_DSN", biz_dsn)
+
+        app = create_app()
+        mount_prod_spa(app)
+
+        db_kernel = Database(runtime_dsn, recovery_epoch=epoch_id)
+        tls_client = NodeTLSClient(**{k: str(v) for k, v in client_files.items()})
+        renewal_auth = RenewalAuthority((renewal_key,), frozenset({"journey-policy:1"}), frozenset({profile.version}))
+        delivery = NodeDelivery(db_kernel, tls_client, authority=renewal_auth)
+        delivery_worker = DeliveryWorker(db_kernel, delivery, output_provider=LocalObjects(snapshot_root))
+        renewal_worker = RenewalWorker(db_kernel, tls_client, delivery.channels, renewal_auth)
+        observer = NodeObservation(db_kernel, tls_client)
+
+        stop_workers = Event()
+        node_down = Event()
+
+        def run_workers():
+            last_obs = 0.0
+            while not stop_workers.is_set():
+                try:
+                    delivery_worker.once(tenant_id)
+                except Exception as exc:
+                    if not node_down.is_set():
+                        report["workerErrors"].append(f"delivery:{type(exc).__name__}:{exc}")
+                try:
+                    for fut in renewal_worker.sweep(tenant_id):
+                        try:
+                            fut.result(timeout=3)
+                        except Exception as exc:
+                            if not node_down.is_set():
+                                report["workerErrors"].append(f"renewal:{type(exc).__name__}:{exc}")
+                except Exception as exc:
+                    if not node_down.is_set():
+                        report["workerErrors"].append(f"renewal_sweep:{type(exc).__name__}:{exc}")
+                if time.monotonic() - last_obs >= 4.0:
+                    try:
+                        if not node_down.is_set():
+                            observer.poll_resources(node_principal)
+                    except Exception as exc:
+                        if not node_down.is_set():
+                            report["workerErrors"].append(f"obs_poll:{type(exc).__name__}:{exc}")
+                    try:
+                        observer.mark_offline(tenant_id)
+                    except Exception as exc:
+                        report["workerErrors"].append(f"obs_offline:{type(exc).__name__}:{exc}")
+                    last_obs = time.monotonic()
+                stop_workers.wait(0.25)
+
+        worker_thread = Thread(target=run_workers, daemon=True)
+        worker_thread.start()
+
+        try:
+            with served_prod_app(app, port), multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
+                with sync_playwright() as p:
+                    browser = p.chromium.launch(headless=True)
+                    contexts, pages = {}, {}
+                    for actor in actors:
+                        ctx = browser.new_context(viewport={"width": 1520, "height": 980})
+                        page = ctx.new_page()
+                        page.set_default_timeout(25_000)
+                        page.on("pageerror", lambda err, a=actor: report["pageErrors"].append({"actor": a, "error": str(err)}))
+                        contexts[actor], pages[actor] = ctx, page
+                        cfg = idp_for(actor)
+                        page.add_init_script(f"window.__SAINTVISION_CONFIG__ = {json.dumps(cfg)};")
+                        page.goto(origin + "/", wait_until="domcontentloaded")
+                        page.get_by_role("button", name="조직 계정으로 로그인").click()
+                        expect(page.get_by_role("button", name="로그아웃")).to_be_visible(timeout=20_000)
+
+                    req_page, app1_page, app2_page = pages["requester"], pages["approver1"], pages["approver2"]
+                    try:
+                        req_page.get_by_role("button", name="+ 새 프로젝트").click()
+                        modal = req_page.locator("[role='dialog'], form").last
+                        inputs = modal.locator("input[type='text'], input:not([type])")
+                        inputs.nth(0).fill("disc-matrix-proj")
+                        inputs.nth(1).fill("재개 끊김 시간 검증 프로젝트")
+                        with req_page.expect_response(lambda r: r.url.endswith("/v1/projects") and r.request.method == "POST") as cp:
+                            req_page.get_by_role("button", name="프로젝트 생성", exact=True).click()
+                        assert cp.value.status == 201, cp.value.text()
+                        project_id = cp.value.json()["projectId"]
+
+                        for actor, role_code in (("approver1", "approver"), ("approver2", "approver")):
+                            r = httpx.put(
+                                f"{origin}/v1/projects/{project_id}/members/{user_ids[actor]}",
+                                json={"roleCode": role_code},
+                                headers={"Authorization": "Bearer " + jwt_fix.token("requester"), "Idempotency-Key": uuid4().hex},
+                                timeout=15,
+                            )
+                            assert r.status_code == 200, r.text
+                        for actor, grant in (("requester", "request"), ("approver1", "approve"), ("approver2", "approve")):
+                            run_cli(
+                                ["tools/provision_account.py", "--tenant", tenant_id, "--project", project_id,
+                                 "--user", user_ids[actor], "--issuer", jwt_fix.issuer, "--sub", actor,
+                                 "--grant", grant, "--apply", "--reason", f"Official CLI matrix {grant}"],
+                                env_extra=op_env,
+                            )
+                        pe_base = [
+                            "tools/provision_project_execution.py", "--tenant", tenant_id, "--project", project_id,
+                            "--assign-node", node_id, "--quota-bytes", str(128 * 1024 * 1024),
+                            "--cpu-millis", "1000", "--memory-bytes", str(512 * 1024 * 1024),
+                        ]
+                        pe_chk = json.loads(run_cli([*pe_base, "--check"], env_extra=op_env, allowed_codes=(0, 1)).stdout)
+                        run_cli([*pe_base, "--apply", "--confirm", pe_chk["confirm"], "--reason", "Official CLI matrix node"], env_extra=op_env)
+
+                        for actor in ("approver1", "approver2"):
+                            pages[actor].goto(origin + "/", wait_until="domcontentloaded")
+                            time.sleep(0.5)
+                            lb = pages[actor].get_by_role("button", name="조직 계정으로 로그인")
+                            if lb.count() > 0 and lb.first.is_visible():
+                                lb.first.click()
+                            expect(pages[actor].get_by_role("button", name="로그아웃")).to_be_visible(timeout=20_000)
+
+                        req_page.get_by_role("button", name="Workspaces (S03)", exact=True).click()
+                        time.sleep(0.8)
+                        ws_btn = req_page.get_by_role("button", name="+ 새 Workspace 생성하기")
+                        if ws_btn.count() == 0:
+                            ws_btn = req_page.get_by_role("button", name="+ 새 Workspace 생성")
+                        ws_btn.first.click()
+                        req_page.locator("[role='dialog'], form").last.locator("input").first.fill("work-disc-matrix")
+                        with req_page.expect_response(lambda r: r.url.endswith("/workspaces") and r.request.method == "POST") as wr:
+                            req_page.get_by_role("button", name="Workspace 생성", exact=True).click()
+                        assert wr.value.status == 201, wr.value.text()
+                        workspace_id = wr.value.json()["workspaceId"]
+                        expect(req_page.get_by_text("상태: 준비 완료(ready)")).to_be_visible(timeout=15_000)
+
+                        def ensure_logged_in(page):
+                            if page.get_by_role("button", name="Runs 실행", exact=True).count() == 0:
+                                page.goto(origin + "/", wait_until="domcontentloaded")
+                                time.sleep(0.5)
+                            login_btn = page.get_by_role("button", name="조직 계정으로 로그인")
+                            if login_btn.count() > 0 and login_btn.first.is_visible():
+                                login_btn.first.click()
+                                expect(page.get_by_role("button", name="로그아웃")).to_be_visible(timeout=20_000)
+
+                        def approve_two(approval_id: str, *, expect_diff: bool = False):
+                            for idx, ap_p in enumerate((app1_page, app2_page), 1):
+                                ensure_logged_in(ap_p)
+                                ap_p.get_by_role("button", name="승인 센터", exact=True).click()
+                                time.sleep(0.6)
+                                rf = ap_p.get_by_role("button", name="🔄 새로고침")
+                                if rf.count() > 0:
+                                    rf.first.click()
+                                    time.sleep(0.6)
+                                ap_p.get_by_test_id(f"approval-item-{approval_id}").first.click()
+                                if expect_diff:
+                                    expect(ap_p.get_by_test_id("resume-changes")).to_contain_text("저장점과 달라진 파일 1개", timeout=15_000)
+                                b = (
+                                    ap_p.get_by_role("button", name="2차 최종 승인 확정", exact=True)
+                                    if idx == 2
+                                    else ap_p.get_by_role("button", name="승인 확정", exact=True)
+                                )
+                                expect(b).to_be_enabled(timeout=15_000)
+                                with ap_p.expect_response(lambda r: r.url.endswith("/decision")) as dr:
+                                    b.click()
+                                assert dr.value.status == 200, dr.value.text()
+
+                        for spec in durations:
+                            label = spec["label"]
+                            disc_sec = spec["disconnectSeconds"]
+                            sample_int = spec["sampleInterval"]
+                            timeline: list[dict] = []
+                            case_rec: dict = {"label": label, "targetDisconnectSeconds": disc_sec, "timeline": timeline}
+                            try:
+                                observer.poll_resources(node_principal)
+                                req_page.get_by_role("button", name="Workspaces (S03)", exact=True).click()
+                                time.sleep(0.3)
+                                req_page.get_by_role("button", name="🚀 개발 Studio (통합)", exact=True).click()
+                                time.sleep(0.3)
+                                ws_pick = req_page.get_by_role("button", name="워크스페이스 work-disc-matrix 선택")
+                                if ws_pick.count() == 0:
+                                    req_page.get_by_test_id("studio-stepper-step-1").first.click()
+                                    time.sleep(0.4)
+                                with req_page.expect_response(lambda r: "/start-readiness" in r.url) as sr:
+                                    ws_pick.click()
+                                assert sr.value.status == 200 and sr.value.json()["canPrepare"] is True, sr.value.text()
+                                req_page.get_by_role("button", name="다음: 자원 배치 & 노드 검토 →").click()
+                                req_page.get_by_test_id("studio-cpu-size").select_option("0.5")
+                                req_page.get_by_test_id("studio-memory-size").select_option("0.125")
+                                req_page.get_by_role("button", name="다음: 코드 편집 & 실행 설정 →").click()
+                                while req_page.get_by_test_id("studio-remove-file").count() > 0:
+                                    req_page.get_by_test_id("studio-remove-file").first.click()
+                                req_page.get_by_test_id("studio-new-file-path").fill("inv-checkpoint-v1.enabled")
+                                req_page.get_by_role("button", name="파일 만들기", exact=True).click()
+                                req_page.locator("textarea").first.fill("1")
+                                req_page.get_by_test_id("studio-new-file-path").fill("main.py")
+                                req_page.get_by_role("button", name="파일 만들기", exact=True).click()
+                                req_page.locator("textarea").first.fill(_make_checkpoint_program(workspace_id, spec["sleepAt200"]))
+                                req_page.get_by_test_id("studio-run-objective-input").fill(f"노드 {label} 끊김 재개 검증")
+                                timeout_inp = req_page.get_by_test_id("long-run-timeout-input")
+                                expect(timeout_inp).to_be_enabled(timeout=10_000)
+                                timeout_inp.fill(str(spec["timeoutSeconds"]))
+                                with req_page.expect_response(lambda r: r.url.endswith("/start/prepare")) as pr:
+                                    req_page.get_by_role("button", name="⚡ 실행 준비 요청 (Create + Prepare)").click()
+                                assert pr.value.status == 201, pr.value.text()
+                                pj = pr.value.json()
+                                run_id = extract_run_id(pr.value, pj)
+                                appr_id = pj["approval"]["approvalId"]
+                                case_rec["runId"] = run_id
+
+                                approve_two(appr_id)
+                                req_page.get_by_role("button", name="승인 상태 다시 확인", exact=True).click()
+                                expect(req_page.get_by_test_id("studio-start-approval-status")).to_contain_text("approved", timeout=15_000)
+                                with req_page.expect_response(lambda r: r.url.endswith("/start/enqueue")) as eq:
+                                    req_page.get_by_role("button", name="승인된 작업 시작 접수", exact=True).click()
+                                assert eq.value.status == 202, eq.value.text()
+
+                                # Wait until 2 live checkpoints are pinned!
+                                ckpt_dl = time.monotonic() + 45.0
+                                ckpt_cnt = 0
+                                while time.monotonic() < ckpt_dl:
+                                    with psycopg.connect(owner_dsn) as conn:
+                                        row = conn.execute(
+                                            "SELECT r.state, COALESCE(s.acked_sequence, 0), "
+                                            "(SELECT count(*) FROM inv.checkpoints c WHERE c.run_id=r.run_id AND c.attempt=1) "
+                                            "FROM inv.runs r LEFT JOIN inv.execution_sessions s ON s.run_id=r.run_id WHERE r.run_id=%s",
+                                            (run_id,),
+                                        ).fetchone()
+                                    if row and row[0] == "running" and row[1] >= 1 and row[2] >= 2:
+                                        ckpt_cnt = row[2]
+                                        break
+                                    time.sleep(0.5)
+                                assert ckpt_cnt >= 2, f"{label}: expected >=2 checkpoints before kill, got {row}"
+                                case_rec["checkpointsPinnedBeforeKill"] = ckpt_cnt
+
+                                # SIGKILL node and hold down for the EXACT target disconnect duration!
+                                node_down.set()
+                                time.sleep(0.4)
+                                kill_at = time.monotonic()
+                                daemon_holder["proc"].kill()
+                                daemon_holder["proc"].communicate(timeout=5)
+                                daemon_holder["proc"] = None
+
+                                timeline.append(_sample_db_state(owner_dsn, node_id, run_id, 0.0))
+                                while True:
+                                    elapsed = time.monotonic() - kill_at
+                                    if elapsed >= disc_sec:
+                                        break
+                                    time.sleep(min(sample_int, max(0.2, disc_sec - elapsed)))
+                                    timeline.append(_sample_db_state(owner_dsn, node_id, run_id, time.monotonic() - kill_at))
+
+                                actual_disc = round(time.monotonic() - kill_at, 2)
+                                case_rec["actualDisconnectSeconds"] = actual_disc
+                                saw_offline = any(t["nodeStatus"] == "offline" for t in timeline)
+                                stayed_running = all(t["runState"] == "running" and t["endedReason"] is None for t in timeline)
+                                case_rec["sawOfflineDuringDisconnect"] = saw_offline
+                                case_rec["stayedRunningDuringDisconnect"] = stayed_running
+
+                                ensure_logged_in(req_page)
+                                req_page.get_by_role("button", name="Runs 실행", exact=True).click()
+                                time.sleep(0.6)
+                                req_page.get_by_text(run_id).first.click()
+                                time.sleep(0.6)
+                                case_rec["downShot"] = take_shot(req_page, f"disc_{label}_down.png")
+
+                                # Restart inv-node on same port & state_dir!
+                                daemon_holder["proc"], restarted_ep = start_inv_node(
+                                    listen_addr=node_listen,
+                                    tenant_id=tenant_id,
+                                    node_id=node_id,
+                                    epoch_id=epoch_id,
+                                    profile_version=profile.version,
+                                    python_image=python_image,
+                                    state_dir=state_dir,
+                                    pub_key_file=pub_key_file,
+                                    limits_file=limits_file,
+                                    server_files=server_files,
+                                    peer_policy=peer_policy,
+                                    stderr_log=stderr_log,
+                                )
+                                assert restarted_ep == node_endpoint
+                                node_down.clear()
+
+                                settle_dl = time.monotonic() + 90.0
+                                post_state = "running"
+                                while time.monotonic() < settle_dl:
+                                    snap = _sample_db_state(owner_dsn, node_id, run_id, time.monotonic() - kill_at)
+                                    post_state = snap["runState"]
+                                    if post_state in ("recovering", "succeeded", "failed", "cancelled") and snap["leasesHeld"] == 0 and snap["nodeStatus"] == "online":
+                                        timeline.append(snap)
+                                        break
+                                    time.sleep(2.0)
+                                case_rec["postReconnectState"] = post_state
+
+                                ensure_logged_in(req_page)
+
+                                if post_state == "succeeded" and not spec["mustObserveOffline"]:
+                                    case_rec["outcome"] = "continued_and_succeeded_attempt1"
+                                    req_page.get_by_role("button", name="Runs 실행", exact=True).click()
+                                    time.sleep(0.8)
+                                    req_page.get_by_text(run_id).first.click()
+                                    expect(req_page.get_by_test_id("run-detail-status-badge")).to_contain_text("SUCCEEDED", timeout=15_000)
+                                    case_rec["finalShot"] = take_shot(req_page, f"disc_{label}_succeeded.png")
+                                    ok = stayed_running and actual_disc >= disc_sec
+                                    case_rec["status"] = "PASS" if ok else "FAIL"
+                                elif post_state == "recovering":
+                                    req_page.get_by_role("button", name="Runs 실행", exact=True).click()
+                                    time.sleep(0.8)
+                                    req_page.get_by_text(run_id).first.click()
+                                    expect(req_page.get_by_test_id("run-detail-status-badge")).to_contain_text("RECOVERING", timeout=15_000)
+                                    expect(req_page.get_by_test_id("resume-live-checkpoint")).to_contain_text("마지막으로 확정한 2번 저장점부터", timeout=15_000)
+                                    rec_main_txt = req_page.locator("main").inner_text()
+                                    case_rec["recoveringStaleCheckingTextAbsent"] = (
+                                        "장비는 멈췄고 결과를 확인하는 중입니다." not in rec_main_txt
+                                    )
+                                    case_rec["recoveringShot"] = take_shot(req_page, f"disc_{label}_recovering.png")
+
+                                    req_page.get_by_test_id("run-open-editor").click()
+                                    open_btn = req_page.get_by_role("button", name="현재 차수의 파일 열기")
+                                    expect(open_btn).to_be_enabled(timeout=15_000)
+                                    with req_page.expect_response(lambda r: r.url.endswith("/files")) as of:
+                                        open_btn.click()
+                                    assert of.value.status == 200
+                                    ck_id = of.value.json()["checkoutId"]
+                                    req_page.get_by_text("main.py", exact=True).first.click()
+                                    buf = req_page.get_by_test_id("workspace-buffer")
+                                    buf.fill(buf.input_value() + '\nPath("corrected.txt").write_text("yes")\n')
+                                    with req_page.expect_response(lambda r: r.url.endswith(f"/checkouts/{ck_id}/files") and r.request.method == "POST") as sv:
+                                        req_page.get_by_test_id("editor-save-btn").click()
+                                    assert sv.value.status == 200
+
+                                    # Return from Editor to RunDetail where resume-prepare lives
+                                    req_page.get_by_role("button", name="Runs 실행", exact=True).click()
+                                    time.sleep(0.8)
+                                    req_page.get_by_text(run_id).first.click()
+                                    expect(req_page.get_by_test_id("resume-prepare")).to_be_enabled(timeout=15_000)
+
+                                    with req_page.expect_response(lambda r: r.url.endswith(f"/v1/runs/{run_id}/bindings") and r.request.method == "POST") as rp:
+                                        req_page.get_by_test_id("resume-prepare").click()
+                                    assert rp.value.status == 201, rp.value.text()
+                                    bind_json = rp.value.json()
+                                    res_binding_id = bind_json["bindingId"]
+                                    res_appr_id = bind_json["approval"]["approvalId"]
+                                    approve_two(res_appr_id, expect_diff=True)
+
+                                    ensure_logged_in(req_page)
+                                    req_page.get_by_role("button", name="Runs 실행", exact=True).click()
+                                    time.sleep(0.6)
+                                    req_page.get_by_text(run_id).first.click()
+                                    enq_btn = req_page.get_by_test_id("resume-enqueue")
+                                    enq_wait_t0 = time.monotonic()
+                                    expect(enq_btn).to_be_enabled(timeout=15_000)
+                                    case_rec["resumeEnqueueEnableSeconds"] = round(time.monotonic() - enq_wait_t0, 2)
+                                    with req_page.expect_response(lambda r: r.url.endswith("/enqueue") and r.request.method == "POST") as re_q:
+                                        enq_btn.click()
+                                    assert re_q.value.url.endswith(f"/v1/bindings/{res_binding_id}/enqueue"), re_q.value.url
+                                    assert re_q.value.status == 202, re_q.value.text()
+
+                                    a2_dl = time.monotonic() + 60.0
+                                    a2_state, a2_attempt = "scheduled", 1
+                                    while time.monotonic() < a2_dl:
+                                        with psycopg.connect(owner_dsn) as conn:
+                                            a2_state, a2_attempt = conn.execute(
+                                                "SELECT state, attempt FROM inv.runs WHERE run_id=%s", (run_id,)
+                                            ).fetchone()
+                                        if a2_state in ("succeeded", "failed", "cancelled"):
+                                            break
+                                        time.sleep(1.0)
+                                    with psycopg.connect(owner_dsn) as conn:
+                                        s2_row = conn.execute(
+                                            "SELECT step_id FROM inv.checkpoint_objects WHERE run_id=%s AND attempt=2 ORDER BY step_id DESC LIMIT 1",
+                                            (run_id,),
+                                        ).fetchone()
+                                        rem_leases = conn.execute(
+                                            "SELECT count(*) FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL", (run_id,)
+                                        ).fetchone()[0]
+                                        rem_locks = conn.execute(
+                                            "SELECT count(*) FROM public.workspace_edit_locks WHERE run_id=%s AND released_at IS NULL", (run_id,)
+                                        ).fetchone()[0]
+                                    files2 = {}
+                                    if s2_row:
+                                        raw2 = SnapshotStore(db_kernel, LocalObjects(snapshot_root)).restore(
+                                            tenant_id, project_id, run_id, 2, s2_row[0]
+                                        )
+                                        files2 = {
+                                            k: v.decode("utf-8", errors="replace")
+                                            for k, v in decode_snapshot(raw2, workspace_id)[1].items()
+                                            if k in ("started_from.txt", "result.txt", "corrected.txt", "progress.txt")
+                                        }
+                                    req_page.get_by_role("button", name="Runs 실행", exact=True).click()
+                                    time.sleep(0.8)
+                                    req_page.get_by_text(run_id).first.click()
+                                    expect(req_page.get_by_test_id("run-detail-status-badge")).to_contain_text("SUCCEEDED", timeout=15_000)
+                                    case_rec["finalShot"] = take_shot(req_page, f"disc_{label}_succeeded.png")
+                                    case_rec["attempt2Files"] = files2
+                                    case_rec["attempt2Leases"] = rem_leases
+                                    case_rec["attempt2Locks"] = rem_locks
+                                    case_rec["outcome"] = "recovered_and_resumed_succeeded"
+                                    ok = (
+                                        actual_disc >= disc_sec
+                                        and (not spec["mustObserveOffline"] or saw_offline)
+                                        and stayed_running
+                                        and case_rec["recoveringStaleCheckingTextAbsent"]
+                                        and a2_state == "succeeded"
+                                        and a2_attempt == 2
+                                        and files2.get("started_from.txt") == "200"
+                                        and files2.get("result.txt") == "500500"
+                                        and files2.get("corrected.txt") == "yes"
+                                        and rem_leases == 0
+                                        and rem_locks == 0
+                                    )
+                                    case_rec["status"] = "PASS" if ok else "FAIL"
+                                    if not ok:
+                                        report["findings"].append({
+                                            "step": f"disconnect_{label}",
+                                            "kind": "PRODUCT_BUG",
+                                            "summary": f"{label} 끊김 뒤 재개 검증 실패",
+                                            "detail": f"disc={actual_disc}s, saw_offline={saw_offline}, stayed_running={stayed_running}, stale_absent={case_rec['recoveringStaleCheckingTextAbsent']}, a2=({a2_state},{a2_attempt},{files2},leases={rem_leases},locks={rem_locks})",
+                                        })
+                                else:
+                                    case_rec["outcome"] = f"unexpected_{post_state}"
+                                    case_rec["status"] = "FAIL"
+                                    report["findings"].append({
+                                        "step": f"disconnect_{label}",
+                                        "kind": "PRODUCT_BUG",
+                                        "summary": f"{label} 끊김 뒤 기대 상태(RECOVERING) 대신 {post_state}로 종료됨",
+                                        "detail": f"disc={actual_disc}s, saw_offline={saw_offline}, stayed_running={stayed_running}, last_timeline={timeline[-1] if timeline else None}",
+                                    })
+                            except Exception as exc:
+                                node_down.clear()
+                                case_rec["status"] = "FAIL"
+                                case_rec["error"] = traceback.format_exc()[-800:]
+                                report["findings"].append({
+                                    "step": f"disconnect_{label}",
+                                    "kind": "TEST_OR_RUNTIME_EXCEPTION",
+                                    "summary": f"{label} 끊김 검증 예외",
+                                    "detail": str(exc),
+                                })
+                            report["cases"][label] = case_rec
+                    finally:
+                        for ctx in contexts.values():
+                            ctx.close()
+                        browser.close()
+        finally:
+            stop_workers.set()
+            worker_thread.join(timeout=15)
+            renewal_worker.close()
+
+        failed = {k: v["status"] for k, v in report["cases"].items() if v.get("status") != "PASS"}
+        report["status"] = "PASS" if not failed and not report["findings"] and not report["pageErrors"] and not report["workerErrors"] else "FAIL"
+        assert not report["pageErrors"], report["pageErrors"]
+        assert not report["workerErrors"], report["workerErrors"]
+        assert not failed and not report["findings"], f"failed={failed}, findings={report['findings']}"
+    finally:
+        OUT_DIR.mkdir(parents=True, exist_ok=True)
+        (OUT_DIR / "disconnect-matrix-report.json").write_text(
+            json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        proc = daemon_holder["proc"]
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate(timeout=5)
+        with psycopg.connect(admin_base_dsn, autocommit=True) as conn:
+            conn.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=%s AND pid<>pg_backend_pid()",
+                (db_name,),
+            )
+            conn.execute(sql.SQL("DROP DATABASE IF EXISTS {}").format(sql.Identifier(db_name)))
+            conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(runtime_role)))
+            conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(biz_role)))
