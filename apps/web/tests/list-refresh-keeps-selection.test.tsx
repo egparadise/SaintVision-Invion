@@ -18,10 +18,11 @@ vi.mock('@/features/terminal/RunTerminal', () => ({
 }));
 vi.mock('@/features/studio/DeveloperStudio', () => ({
   DeveloperStudio: ({ initialRunId, initialNodeId, onRunPrepared }: any) => (
-    <button data-testid="studio" onClick={() => onRunPrepared('run_new')}>{`${initialRunId}/${initialNodeId}`}</button>
+    <button data-testid="studio" onClick={() => { prepared = onRunPrepared; onRunPrepared('run_new'); }}>{`${initialRunId}/${initialNodeId}`}</button>
   ),
 }));
 
+let prepared: (runId: string) => void;
 let host: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
@@ -83,6 +84,7 @@ describe('Terminal tabs', () => {
 
 describe('App', () => {
   const projectId = 'prj_01ARZ3NDEKTSV4RRFFQ69G5FAV';
+  const otherId = 'prj_01ARZ3NDEKTSV4RRFFQ69G5FAW';
   const workspace = (name: string) => ({ workspaceId: `wsp_${name}`, projectId, name, nodeId: null, status: 'ready', allowedNext: [], createdAt: '2026-12-31T00:00:00Z' }) as any;
   const later = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
   let list: any[];
@@ -97,7 +99,7 @@ describe('App', () => {
     }) as any);
     vi.spyOn(session, 'commitSession').mockImplementation(() => {});
     vi.spyOn(client, 'onUnauthorized').mockImplementation((() => {}) as any);
-    vi.spyOn(projects, 'fetchProjects').mockResolvedValue([{ id: projectId, name: 'P', tenantId: 'ten', createdAt: '2026-12-31T00:00:00Z' }] as any);
+    vi.spyOn(projects, 'fetchProjects').mockResolvedValue([projectId, otherId].map((id) => ({ id, name: id, tenantId: 'ten', createdAt: '2026-12-31T00:00:00Z' })) as any);
     vi.spyOn(projects, 'fetchProjectWorkspaces').mockImplementation(async () => list);
     vi.spyOn(observed, 'fetchObservedRuns').mockResolvedValue([]);
     vi.spyOn(observed, 'fetchObservedApprovals').mockResolvedValue([]);
@@ -125,5 +127,19 @@ describe('App', () => {
     await click('header-tab-terminal');
     await click('header-tab-studio');
     expect(at('studio')!.textContent).toBe('run_new/null');
+  });
+
+  it('does not open in the next project a Run whose preparation ended after the change', async () => {
+    await click('header-tab-studio');
+    await click('studio');
+    await act(async () => {
+      const selector = at('project-selector') as HTMLSelectElement;
+      selector.value = otherId;
+      selector.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await act(async () => { prepared('run_late'); });
+    await click('header-tab-terminal');
+    await click('header-tab-studio');
+    expect(at('studio')!.textContent).toBe('null/null');
   });
 });
