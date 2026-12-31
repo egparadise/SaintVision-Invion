@@ -1568,6 +1568,68 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             record_check("check1_bug3_terminal_autoconnect", "FAIL", {"error": str(exc)},
                                          take_shot(req_page, "07_web_terminal_fail.png"))
 
+                        # The terminal of the Web Desktop is the first and only one to attach to this Run.
+                        try:
+                            desk_run_id, desk_appr_id, _, _ = studio_prepare_run(
+                                "scripts/run_desk.py", TERMINAL_PROGRAM, "Web Desktop 터미널 연결 확인", enable_terminal=True)
+                            approve_two_people_strict(desk_appr_id, "07_desk")
+                            req_page.get_by_role("button", name="승인 상태 다시 확인", exact=True).click()
+                            expect(req_page.get_by_test_id("studio-start-approval-status")).to_contain_text("approved", timeout=15_000)
+                            with req_page.expect_response(lambda r: r.url.endswith("/start/enqueue")) as enq_d:
+                                req_page.get_by_role("button", name="승인된 작업 시작 접수", exact=True).click()
+                            assert enq_d.value.status == 202, enq_d.value.text()
+                            desk_cmd_id = enq_d.value.json()["commandId"]
+                            req_page.get_by_role("button", name=re.compile(r"Web Desktop")).click()
+                            req_page.get_by_test_id("desktop-dock-tile-terminal").click()
+                            picker = req_page.get_by_test_id("terminal-run-select")
+                            expect(picker.locator(f"option[value='{desk_run_id}']")).to_have_count(1, timeout=20_000)
+                            if picker.input_value() != desk_run_id:
+                                picker.select_option(desk_run_id)
+                            box = req_page.get_by_test_id("web-terminal-container")
+                            expect(box).to_contain_text("이름을 넣으세요", timeout=60_000)
+                            take_shot(req_page, "07d_desktop_terminal_prompt.png")
+                            req_page.get_by_test_id("terminal-command-input").fill("DesktopOK")
+                            req_page.get_by_test_id("terminal-command-input").press("Enter")
+                            expect(box).to_contain_text("받은 글자: DesktopOK", timeout=30_000)
+                            shot_desk = take_shot(req_page, "07e_desktop_terminal_echo.png")
+                            desk_host = req_page.get_by_test_id("active-node-hostname").inner_text()
+                            with psycopg.connect(owner_dsn) as conn:
+                                desk_used = conn.execute(
+                                    "SELECT count(*) FROM inv.terminal_tickets WHERE command_id=%s AND run_id=%s AND consumed_at IS NOT NULL",
+                                    (desk_cmd_id, desk_run_id)).fetchone()[0]
+                            assert desk_used >= 1
+                            record_check("desktop_terminal_on_real_node", "PASS",
+                                         {"runId": desk_run_id, "node": desk_host, "consumedTickets": desk_used}, shot_desk)
+                        except Exception as exc:
+                            add_finding("desktop_terminal_on_real_node", "UI_BUG", "Web Desktop 터미널 연결·출력 실패", str(exc))
+                            record_check("desktop_terminal_on_real_node", "FAIL", {"error": str(exc)},
+                                         take_shot(req_page, "07e_desktop_terminal_fail.png"))
+                        try:
+                            if req_page.get_by_test_id("desktop-mode-switcher").count():
+                                for close in req_page.get_by_role("button", name=re.compile("^창 닫기")).all():
+                                    close.click(timeout=2000)
+                                req_page.get_by_test_id("desktop-dock-tile-cluster-overview").click()
+                                badge = req_page.locator("[data-testid^='node-status-badge-']").first
+                                expect(badge).to_contain_text("ONLINE", timeout=15_000)
+                                record_check("desktop_overview_status", "PASS", {"badge": badge.inner_text()},
+                                             take_shot(req_page, "07f_desktop_overview.png"))
+                                req_page.get_by_test_id("desktop-mode-switcher").click()
+                            req_page.get_by_test_id("header-tab-fabric").click()
+                            req_page.get_by_role("tab", name=re.compile("자원 풀")).first.click()
+                            expect(req_page.get_by_test_id("pool-id-needed")).to_be_visible(timeout=10_000)
+                            time.sleep(1.5)
+                            assert req_page.get_by_test_id("pool-capacity-error").count() == 0
+                            record_check("pool_tab_asks_for_id", "PASS", {}, take_shot(req_page, "07g_pool_tab.png"))
+                        except Exception as exc:
+                            add_finding("desktop_overview_or_pool_tab", "UI_BUG", "데스크톱 개요 또는 자원 풀 첫 화면 확인 실패", str(exc))
+                            record_check("desktop_overview_or_pool_tab", "FAIL", {"error": str(exc)},
+                                         take_shot(req_page, "07f_fail.png"))
+                        desk_done = time.monotonic() + 60.0
+                        with psycopg.connect(owner_dsn, autocommit=True) as conn:
+                            while time.monotonic() < desk_done and conn.execute(
+                                "SELECT 1 FROM inv.runs WHERE run_id=%s AND state='running'", (desk_run_id,)).fetchone():
+                                time.sleep(1.5)
+
                         # =====================================================================
                         # STEP E: Check 1 #2 — File Upload -> Dataset -> Model Create -> Version ->
                         #         Measure -> Storage Commitment -> 0083 2-Person Deploy Approval
