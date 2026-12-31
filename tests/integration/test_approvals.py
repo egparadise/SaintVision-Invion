@@ -258,6 +258,20 @@ def test_expired_nonce_does_not_consume_vote(approval):
     assert decide(a, row, "alice", challenge(a, row))["status"] == "pending"
 
 
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+def test_decision_on_an_expired_approval_is_refused(approval, decision):
+    a = approval
+    a.policy["expiresAt"] = (datetime.now(timezone.utc) + timedelta(seconds=2)).isoformat()
+    row = request(a)
+    nonce = challenge(a, row)  # Received in time, as by a PC that then sleeps past the expiry.
+    wait = datetime.fromisoformat(row["expiresAt"]) - datetime.now(timezone.utc)
+    time.sleep(max(0, wait.total_seconds()) + 0.05)
+    with pytest.raises(DomainError, match="AUTH-0031"):
+        decide(a, row, "alice", nonce, decision=decision)
+    assert count(a, "approval_votes") == 0
+    assert a.e.runs.get(a.e.tenant, a.run["runId"])["state"] == "awaiting_approval"
+
+
 def test_same_decision_race_is_exactly_once_and_survives_store_restart(approval):
     a = approval
     row = request(a)

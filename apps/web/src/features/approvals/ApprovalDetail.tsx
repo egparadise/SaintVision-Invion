@@ -1,10 +1,18 @@
 import type { ReviewedAction } from '@/shared/api/approvalReview';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useReducer, useRef } from 'react';
 import { ApprovalItem } from '@/contracts/types';
 import { RiskBadge } from '@/shared/ui/RiskBadge';
 import { Button } from '@/shared/ui/Button';
 import { useModalA11y } from '@/shared/ui/useModalA11y';
+import { checkServerClock, doubtServerClock, serverNow } from '@/shared/api/serverClock';
+import { useServerClock } from './useServerClock';
 import { getApprovalStatusConfig } from './ApprovalCenter';
+
+/** A timer this late means that the page or the PC stood still. */
+const MAX_LATE_MS = 3000;
+
+/** Approvals that have flashed: each does it once, also when it is opened again. */
+const flashed = new Set<string>();
 
 export interface ApprovalDetailProps {
   approval: ApprovalItem;
@@ -24,10 +32,11 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
   onApprove,
   onReject,
 }) => {
-  const [secondsRemaining, setSecondsRemaining] = useState<number>(() => {
-    const diff = Math.floor((new Date(approval.expiresAt).getTime() - Date.now()) / 1000);
-    return Math.max(0, diff);
-  });
+  // Always worked out again, never counted down: a hidden window's timers run late or not at all.
+  const { trusted, failed, retry } = useServerClock(approval.projectId);
+  const [, refresh] = useReducer((n: number) => n + 1, 0);
+  const expiresAtMs = Date.parse(approval.expiresAt) || 0;
+  const secondsRemaining = Math.max(0, Math.floor((expiresAtMs - serverNow()) / 1000));
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showRejectModal, setShowRejectModal] = useState(false);
 
@@ -36,16 +45,41 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
     onClose: () => setShowRejectModal(false),
   });
 
-  // Countdown timer effect
   useEffect(() => {
-    if (secondsRemaining <= 0) return;
-    const timer = setInterval(() => {
-      setSecondsRemaining((prev) => Math.max(0, prev - 1));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [secondsRemaining]);
+    let timer: ReturnType<typeof setTimeout>;
+    let due = performance.now();
+    const update = () => {
+      if (checkServerClock() && performance.now() - due > MAX_LATE_MS) doubtServerClock();
+      refresh();
+      const left = expiresAtMs - serverNow();
+      const wait = left > 0 ? (left % 1000) + 5 : 1000; // Just after the digits change.
+      due = performance.now() + wait;
+      timer = setTimeout(update, wait);
+    };
+    update();
+    return () => clearTimeout(timer);
+  }, [expiresAtMs]);
 
-  const isExpired = secondsRemaining === 0 || approval.status === 'expired';
+  const isExpired = approval.status === 'expired' || (trusted && secondsRemaining === 0);
+  const isEnding = trusted && !isExpired && secondsRemaining <= 60;
+  // Changing the reduced-motion setting would otherwise start the five flashes again.
+  const timeRef = useRef<HTMLSpanElement>(null);
+  const [isFlashing, setIsFlashing] = useState(false);
+  useEffect(() => {
+    const element = timeRef.current;
+    if (!element) return;
+    const started = () => { flashed.add(approval.id); setIsFlashing(true); };
+    const stopped = () => setIsFlashing(false);
+    element.addEventListener('animationstart', started);
+    element.addEventListener('animationend', stopped);
+    element.addEventListener('animationcancel', stopped);
+    return () => {
+      element.removeEventListener('animationstart', started);
+      element.removeEventListener('animationend', stopped);
+      element.removeEventListener('animationcancel', stopped);
+    };
+  }, [approval.id]);
+  const mayFlash = isEnding && (isFlashing || !flashed.has(approval.id));
   const hasDiff = Boolean(approval.unifiedDiff && approval.unifiedDiff.trim().length > 0);
   const diffRequired = approval.riskLevel === 'L3';
   const isDiffLoadFailed = diffRequired && !hasDiff;
@@ -58,6 +92,7 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
   const isSelfApprovalBlocked = (isWaitingSecondApproval && isFirstApprover) || isRequester;
 
   const canApprove =
+    trusted &&
     !isExpired &&
     Boolean(currentUserId && reviewedAction && reviewedAction.actionDigest === approval.actionDigest && approval.riskLevel && approval.command) &&
     !isSubmitting &&
@@ -72,7 +107,7 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
   };
 
   const handleConfirmApprove = async () => {
-    if (!canApprove) return;
+    if (!canApprove || !checkServerClock()) return;
     setIsSubmitting(true);
     try {
       await onApprove(approval.id, approval.nonce ?? '', reviewedAction);
@@ -161,23 +196,25 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
         <div className="approval-time-left" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <span style={{ fontSize: '0.8125rem', color: 'var(--color-text-muted)' }}>남은 시간:</span>
           <span
+            ref={timeRef}
             style={{
               fontSize: '1rem',
               fontWeight: 700,
               fontFamily: 'monospace',
               color:
-                secondsRemaining <= 60
+                isExpired || isEnding
                   ? 'var(--color-status-offline)'
                   : 'var(--color-text-primary)',
-              animation: secondsRemaining <= 60 && secondsRemaining > 0 ? 'pulse 1s 5' : 'none',
+              animation: mayFlash ? 'pulse 1s 5' : 'none',
             }}
           >
-            {isExpired ? '만료됨 (00:00)' : formatTimer(secondsRemaining)}
+            {isExpired ? '만료됨 (00:00)' : trusted ? formatTimer(secondsRemaining) : '시간을 다시 확인하는 중'}
           </span>
           {/* Always present, so a screen reader announces the words once when they appear. */}
           <strong role="status" data-testid="approval-expiry-warning">
-            {!isExpired && secondsRemaining <= 60 ? '곧 만료됩니다' : ''}
+            {isEnding ? '곧 만료됩니다' : failed ? '서버에서 시간을 확인하지 못해 승인을 막아 두었습니다.' : ''}
           </strong>
+          {failed && <button type="button" onClick={retry}>시간 다시 확인</button>}
         </div>
       </div>
 

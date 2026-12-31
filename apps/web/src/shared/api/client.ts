@@ -1,4 +1,5 @@
 import { ProblemDetails } from '@/contracts/types';
+import { beginServerRead, noteServerDate } from './serverClock';
 
 /**
  * Generate a 32-character lowercase hex string for W3C trace-id
@@ -164,6 +165,8 @@ export interface RequestOptions extends RequestInit {
   traceId?: string;
   idempotencyKey?: string;
   expectedStatus?: number | number[];
+  /** Sent only to learn the server's time, past every cache. */
+  asksTime?: boolean;
 }
 
 /**
@@ -214,10 +217,13 @@ export async function apiClient<T>(endpoint: string, options: RequestOptions = {
     headers.set('Idempotency-Key', options.idempotencyKey);
   }
 
+  const read = beginServerRead(options.asksTime);
   const response = await fetch(endpoint, {
     ...options,
+    ...(options.asksTime && { cache: 'no-store' as const }),
     headers,
   });
+  if (response.ok) noteServerDate(response.headers?.get('date'), read);
 
   if (!response.ok) {
     let problem: ProblemDetails;

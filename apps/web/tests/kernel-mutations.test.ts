@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiClient, clearAuthToken } from '@/shared/api/client';
+import { beginServerRead, noteServerDate } from '@/shared/api/serverClock';
 import { cancelKernelRun, decideApproval, _resetKernelMutationCache } from '@/shared/api/kernelMutations';
 import { approvalReviewFixture } from './fixtures/approval-review';
 import { approvalChallengeFixture } from './fixtures/approval-challenge';
@@ -17,7 +18,9 @@ beforeEach(() => {
   api.mockReset();
   _resetKernelMutationCache();
   traceCount = 0;
+  noteServerDate(new Date().toUTCString(), beginServerRead(true)); // A server has told the time.
 });
+const expiresAt = '2099-01-01T00:00:00Z';
 
 describe('kernel mutation contracts', () => {
   it.each(['approve', 'reject'] as const)('%s obtains a challenge before deciding', async decision => {
@@ -26,6 +29,7 @@ describe('kernel mutation contracts', () => {
       id: approvalChallengeFixture.approvalId,
       projectId: approvalReviewFixture.approval.projectId,
       actionDigest: approvalReviewFixture.approval.actionDigest,
+      expiresAt,
     }, decision);
     expect(result).toEqual(approvalReviewFixture.approval);
     expect(api.mock.calls).toEqual([
@@ -42,7 +46,7 @@ describe('kernel mutation contracts', () => {
   });
 
   it('preserves the reviewed digest while the challenge is outstanding', async () => {
-    const intent = { id: 'approval', projectId: 'project', actionDigest: 'reviewed' };
+    const intent = { id: 'approval', projectId: 'project', actionDigest: 'reviewed', expiresAt };
     api.mockImplementationOnce(async () => {
       intent.actionDigest = 'changed';
       return approvalChallengeFixture;
@@ -54,13 +58,22 @@ describe('kernel mutation contracts', () => {
   });
 
   it.each([undefined, ''])('refuses missing action digest %s before requesting a challenge', async actionDigest => {
-    await expect(decideApproval({ id: 'approval', projectId: 'project', actionDigest }, 'approve')).rejects.toThrow();
+    await expect(decideApproval({ id: 'approval', projectId: 'project', actionDigest, expiresAt }, 'approve')).rejects.toThrow();
     expect(api).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 'invalid', '2001-01-01T00:00:00Z'])('approves nothing that expires %s, but rejects it', async expiry => {
+    const intent = { id: 'approval', projectId: 'project', actionDigest: 'digest', expiresAt: expiry };
+    await expect(decideApproval(intent, 'approve')).rejects.toThrow('승인을 보내지 않았습니다');
+    expect(api).not.toHaveBeenCalled();
+    api.mockResolvedValueOnce(approvalChallengeFixture).mockResolvedValueOnce(approvalReviewFixture.approval);
+    await decideApproval(intent, 'reject');
+    expect(api).toHaveBeenCalledTimes(2);
   });
 
   it('does not send a decision after challenge failure', async () => {
     api.mockRejectedValueOnce(new Error('403'));
-    await expect(decideApproval({ id: 'approval', projectId: 'project', actionDigest: 'digest' }, 'approve')).rejects.toThrow('403');
+    await expect(decideApproval({ id: 'approval', projectId: 'project', actionDigest: 'digest', expiresAt }, 'approve')).rejects.toThrow('403');
     expect(api).toHaveBeenCalledTimes(1);
   });
 
@@ -126,6 +139,7 @@ describe('kernel mutation contracts', () => {
       id: approvalChallengeFixture.approvalId,
       projectId: approvalReviewFixture.approval.projectId,
       actionDigest: approvalReviewFixture.approval.actionDigest,
+      expiresAt,
     };
 
     await expect(decideApproval(intent, 'approve')).rejects.toThrow('500 Internal Error');
@@ -189,6 +203,7 @@ describe('kernel mutation contracts', () => {
       id: 'apr-403',
       projectId: 'prj-1',
       actionDigest: 'act-digest-1',
+      expiresAt,
     };
 
     api
