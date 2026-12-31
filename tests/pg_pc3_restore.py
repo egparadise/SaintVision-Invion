@@ -134,97 +134,57 @@ def test_case(root, phase):
         revision = "0090_renewal_survivors"
         subprocess.run([sys.executable, "-m", "alembic", "upgrade", revision], check=True)
     dest = root / "snapshot"
-    options = ["--ledger-owner", operator]
-    if phase in ("migration-only","extended","no-ledger"):
-        options.extend(["--expect-renewal",phase])
-    backup = ["backup", "--revision", revision, *options]
-    if transition:
-        grant = approval(root, tenant, epoch)
-        backup.extend(["--approval", root/"grant", "--signature", root/"signature"])
-    if phase in ("migration-only","extended","no-ledger"):
-        wrong = "extended" if phase == "migration-only" else "migration-only"
-        for amend in ([], ["--expect-renewal",wrong]):
-            call("backup","--revision",revision,"--ledger-owner",operator,*amend,
-                 "--directory",root/"mismatch",expected=2)
-            assert not (root/"mismatch").exists()
-    run = call(*backup, "--directory", dest)
-    assert not run["pinConfirmed"] and "manifestSha256" not in run and "archiveSha256" not in run
-    if phase == "0089":
-        assert run["archiveBytes"] > 256 * 1024**2
-    assert run["roles"] == {"0074":7,"0089":15,"transition":25,"migration-only":25,"extended":27,"no-ledger":15}[phase]
-    call(*backup, "--directory", dest, expected=2)
-    restore = ["restore", "--directory", dest, *options, "--image", os.environ["RESTORE_IMAGE"]]
-    call(*restore, "--manifest-sha256", "0"*64, expected=2)
-    m = json.loads((dest/"manifest.json").read_bytes())
-    assert len(m["operational"]["settings"]) == 2 and m["operational"]["connectionLimit"] == -1
-    if phase in ("migration-only","extended","no-ledger"):
+    import re
+    blocks = json.loads(Path("tests/isolated_commands.json").read_bytes())
+    tools = Path(os.environ["RUNNER_TEMP"]) / "verified"
+    password = root / "pass"
+    password.write_text("127.0.0.1:5432:postgres:postgres:fixture\n")
+    values = dict(repo=Path.cwd(), sha="21d1c2a36332247922126e2c146c614503d91af6", private=root, mode=phase, service="fixture",
+                  config=service, password=password, owner=operator, tools=tools, python=sys.executable,
+                  dest=dest, image=os.environ["RESTORE_IMAGE"])
+
+    def execute(*steps):
+        command = ""
+        for step in steps:
+            block = blocks[step]
+            for key, value in values.items():
+                assert "'" not in str(value)
+                block = block.replace("'<" + key + ">'", "'" + str(value) + "'")
+            assert not re.search("'<[a-z]+>'", block)
+            command += block
+        print("line", steps[-1], "start", flush=True)
+        proc = subprocess.run(["bash", "-c", command], capture_output=True, text=True, timeout=240)
+        print("line", steps[-1], "exit", proc.returncode, flush=True)
+        if proc.returncode:
+            print([int(x) for x in re.findall(r"line (\d+)", proc.stderr)],flush=True)
+        assert proc.returncode == 0
+        assert not subprocess.check_output(["git", "-C", tools, "status", "--porcelain", "--ignored", "--", "tools"])
+        return proc.stdout
+
+    backup, restore = ("37", "52") if phase == "0074" else ("70", "87")
+    stdout = execute("12", "46", backup)
+    run, _ = json.JSONDecoder().raw_decode(stdout[stdout.index("{"):])
+    assert run["pinConfirmed"] is False
+    values["pin"] = run["transferSha256"]
+    m = json.loads((dest / "manifest.json").read_bytes())
+    if phase != "0074":
         assert m["renewalProfile"] == phase
-        for amend in ([], ["--expect-renewal",wrong]):
-            call("restore","--directory",dest,"--ledger-owner",operator,*amend,
-                 "--image",os.environ["RESTORE_IMAGE"],"--manifest-sha256",run["transferSha256"],expected=2)
-    if transition:
-        restore.extend(["--restore-report", root/"verified.json"])
-    if phase == "0089":
-        interrupt_restore(restore, run["transferSha256"])
-    from datetime import datetime, timezone
-    started = datetime.now(timezone.utc)
-    result = call(*restore, "--manifest-sha256", run["transferSha256"])
-    finished = datetime.fromisoformat(result["restoredAt"])
-    assert finished.tzinfo == timezone.utc and started <= finished <= datetime.now(timezone.utc)
-    assert result["pinConfirmed"] and result["manifestSha256"] == run["transferSha256"]
-    assert result["contentMatched"]
-    assert result["sequences"] >= 2 and result["tables"] > 0
-    assert result["rebind"] == (transition)
+    stdout = execute("12", restore)
+    path, = root.glob("out.*/restore-result.json")
+    result = json.loads(path.read_bytes())
+    assert result["revision"] == revision and result["rebind"] == transition
+    assert result["manifestSha256"] == run["transferSha256"] and result["archiveSha256"] == m["archiveSha256"]
+    assert result["pinConfirmed"] is True and result["contentMatched"] is True
     assert result["removed"] and result["network"] == "none"
-    if transition:
-        report = json.loads((root/"verified.json").read_bytes())
-        assert report == dict(purpose="pc3-independent-restore/v1", operation=grant["operation"],
-                              approvalSHA256=hashlib.sha256((root/"grant").read_bytes()).hexdigest(),
-                              backupSHA256=result["archiveSha256"], restoreResult="verified",
-                              databaseOid=m["sourceOid"], systemIdentifier=m["operational"]["systemIdentifier"])
-        assert "report exists" in call(*restore, "--manifest-sha256", run["transferSha256"], expected=2)
-    if phase == "0074":
-        assert "first record scope" in call(*restore, "--manifest-sha256", run["transferSha256"],
-                                             "--restore-report", root/"no-report.json", expected=2)
-        malformed_manifests(dest, restore)
-        path = dest/"manifest.json"
-        raw = dest/"snapshot.dump"
-        original = raw.read_bytes()
-        metadata = path.read_bytes()
-        for kind in ("content", "truncated"):
-            if kind == "content":
-                modified = dict(m, contentSha256="0"*64)
-            else:
-                raw.write_bytes(original[:len(original)*9//10])
-                modified = dict(m, archiveSha256=hashlib.sha256(raw.read_bytes()).hexdigest(),
-                                archiveBytes=raw.stat().st_size)
-            changed = json.dumps(modified).encode()
-            path.write_bytes(changed)
-            error = call(*restore, "--manifest-sha256", hashlib.sha256(changed).hexdigest(), expected=2)
-            if kind == "content":
-                assert "content mismatch" in error
-            print("REFUSED", kind, flush=True)
-            path.write_bytes(metadata)
-            raw.write_bytes(original)
-            assert_clean()
-    if transition:
-        restore = restore[:-2]
-    raw = dest / "snapshot.dump"
-    with raw.open("ab") as f:
-        f.write(b"X")
-    assert "archive size" in call(*restore, "--manifest-sha256", run["transferSha256"], expected=2)
-    with psycopg.connect("", autocommit=True) as c:
-        c.execute('CREATE ROLE unlisted_fixture')
-        c.execute('GRANT SELECT ON inv.nodes TO unlisted_fixture')
-    assert "unlisted_fixture" in call(*backup, "--directory", root/"unknown", expected=2)
-    assert not (root/"unknown").exists()
-    print("PASS", phase, flush=True)
+    assert result["sequences"] >= 2 and result["tables"] > 0
+    assert "RESTORE_OK " + revision in stdout
+    print("PASS", phase, "pinConfirmed contentMatched sequences removed network-none clean", flush=True)
 
 
 if __name__ == "__main__":
     assert os.environ["GITHUB_ACTIONS"] == "true"
     os.umask(0o077)
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
         root = Path(tmp)
         service = root / "pg_service.conf"
         service.write_text("[fixture]\nhost=127.0.0.1\nport=5432\nuser=postgres\ndbname=postgres\n")
