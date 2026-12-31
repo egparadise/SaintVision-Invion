@@ -1,5 +1,8 @@
 """Create a stopped final Node. Never enroll, sign or start it here."""
 import argparse
+from contextlib import contextmanager
+import stat
+import time
 import json
 import os
 from ipaddress import ip_address
@@ -13,11 +16,54 @@ from node_transition_approval import HEX, require, secure, unique
 UNIT = "saintvision-node.service"
 
 
+class BootRefusal(ValueError):
+    """Only fixed public reasons may cross the operator CLI boundary."""
+
+
+@contextmanager
+def boot_lock(root, *, timeout=5):
+    """Innermost lock. No rotation or created-start locks may be taken inside."""
+    import fcntl
+    path = root / "boot.lock"
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                and info.st_nlink == 1 and not info.st_mode & 0o022, "unsafe boot lock")
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise BootRefusal("boot lock busy; stop not confirmed") from None
+                time.sleep(min(remaining, 0.05))
+        require(os.path.samestat(info, path.lstat()), "boot lock changed")
+        yield
+    finally:
+        os.close(fd)
+
+
+def start_paused(root, cid, action, *, check=None):
+    # Do not hold the lock while waiting for publication or checking live state.
+    with boot_lock(root):
+        require_paused(root)
+        admitted = root / "boot-container"
+        if os.path.lexists(admitted):
+            require(secure(admitted).read_text("ascii") == cid, "supervision target differs")
+        if check is not None:
+            check()
+        action("start", cid)
+
+
 def require_paused(root=None):
     if root is not None:
         require(not os.path.lexists(root/"boot-pin.json"), "pause node supervision first")
-        require(not any(os.path.lexists(root/name) for name in ("boot-retired","boot-isolated")),
-                "blocked node cannot transition")
+        for marker in ("boot-retired", "boot-isolated"):
+            if os.path.lexists(root / marker):
+                raise BootRefusal("blocked node cannot transition: " + marker)
     if Path("/run/systemd/system").is_dir():
         state = subprocess.run(["/usr/bin/systemctl","show",UNIT,"-p","LoadState",
                                          "-p","ActiveState","-p","UnitFileState"], timeout=10, text=True, capture_output=True)

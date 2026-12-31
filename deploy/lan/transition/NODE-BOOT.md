@@ -138,7 +138,14 @@ the old root. Never copy them to a replacement. Use a separate approved root
 and identity for permanent replacement. A remote DB change cannot mark an
 unreachable machine. Immediately deny its channel on PC3 and keep it physically
 isolated until local supervision has been blocked before reconnecting.
-Never delay emergency containment to wait for a host. For a new remote
+Never delay emergency containment to wait for a host.
+The PC3 emergency channel denial does not acquire the worker's boot lock.
+Initial and renewal starts recheck disabled supervision and local blocks under
+the same boot.lock as isolation and retirement, through the Docker start only.
+A busy lock after five seconds means the stop is unconfirmed. Keep the channel
+denied, check the local process and container, and repeat containment after the
+in-flight action ends. Never report a successful stop without the local receipt.
+ For a new remote
 withdrawal the independent onsite witness must include hostBoot in the signed
 onsiteEvidence. Use inactive-disabled only after checking the local result,
 or powered-off-physically-isolated only for an inaccessible powered-off machine
