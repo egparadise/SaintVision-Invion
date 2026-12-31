@@ -33,7 +33,7 @@ jobs:
       - name: Install Python test dependencies and Chromium
         run: |
           python -m pip install -q -r requirements-backend.txt -r requirements-test.txt playwright==1.62.0
-          python -m playwright install --with-deps chromium
+          python -m playwright install chromium
       - name: Build real production web bundle (apps/web/dist)
         working-directory: apps/web
         run: |

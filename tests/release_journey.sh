@@ -80,6 +80,12 @@ sudo bash deploy/release/prepare-workspace-data.sh
 openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=localhost -days 1 -keyout "$private/saintvision.key" -out "$private/saintvision.crt" 2>/dev/null
 echo '// Disposable PKCE IdP configured per browser' > "$INV_WEB_AUTH_CONFIG"
 chmod 644 "$INV_WEB_AUTH_CONFIG"
-compose build control-plane worker observer web > "$private/build.log" 2>&1 || { tail -12 "$private/build.log"; exit 1; }
+echo '127.0.0.1 portal.sv.lan idp.sv.lan' | sudo tee -a /etc/hosts >/dev/null
+mkdir "$private/nginx"
+cp "$INV_WEB_AUTH_CONFIG" apps/web/dist/auth-config.js
+sed -e 's/@HTTPS_PORT@/443/g;s/@UPSTREAM_SCHEME@/http/g;s/@UPSTREAM_HOST@/127.0.0.1/g;s/@UPSTREAM_PORT@/8080/g;s/@UPSTREAM_TLS_NAME@/cp.sv.lan/g' \
+    -e 's|@PORTAL_CERTIFICATE@|/cert.pem|g;s|@PORTAL_CERTIFICATE_KEY@|/key.pem|g;s|@UPSTREAM_CA@|/cert.pem|g' \
+    deploy/release/nginx/portal-gateway.conf.template > "$private/nginx/portal.conf"
+compose build control-plane worker observer > "$private/build.log" 2>&1 || { tail -12 "$private/build.log"; exit 1; }
 export BACKEND=$(docker image inspect -f '{{.Id}}' pc3fixture-control-plane)
 python -u tests/release_journey.py

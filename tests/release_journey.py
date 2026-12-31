@@ -55,7 +55,7 @@ addr=data['nodeIP']
 tenant_id,epoch_id,node_id=data['tenantId'],data['epoch'],data['nodeId']
 owner_dsn,runtime_dsn=data['adminDSN'],data['runtimeDSN']
 biz_dsn=os.environ['INV_BUSINESS_DSN'].replace('@postgres/', '@127.0.0.1:5432/')
-origin='https://127.0.0.1:8443'
+origin='https://portal.sv.lan'
 report=dict(pageErrors=[],checks={},findings=[])
 daemon_holder={}
 node_listen = f"{addr}:{data['nodePort']}"
@@ -164,7 +164,7 @@ def launch():
     pc3('preflight')
     pc3('up')
     command('curl','-fsS','--retry','30','--retry-all-errors','--retry-delay','1','http://127.0.0.1:8080/readyz')
-    command('docker','compose','-p','pc3fixture','-f','docker-compose.prod.yml','up','-d','--no-deps','--no-build','web')
+
 launch()
 mark('Release services started, enrolling')
 run_cli([*pilot, "enroll", "--csr", str(state / "csr.pem")], env_extra={})
@@ -301,6 +301,13 @@ run_cli(
 record_cli("06_node_resources_and_limits", "tools/provision_node_execution.py", {"maxLeaseWindowSeconds": 50})
 
 with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
+    base=idp_for("requester")["idpTokenUrl"].removesuffix("/token")
+    (tmp_path/"nginx/idp.conf").write_text("server { listen 443 ssl; server_name idp.sv.lan; ssl_certificate /cert.pem; ssl_certificate_key /key.pem; location / { proxy_pass "+base+"; } }")
+    command("docker","run","-d","--name","saintvision-web","--network","host",
+        "-v",f"{Path.cwd()}/deploy/release/nginx/nginx.conf:/etc/nginx/nginx.conf:ro",
+        "-v",f"{Path.cwd()}/apps/web/dist:/usr/share/nginx/portal-assets:ro",
+        "-v",f"{tmp_path}/nginx:/etc/nginx/conf.d:ro","-v",f"{tmp_path}/saintvision.crt:/cert.pem:ro",
+        "-v",f"{tmp_path}/saintvision.key:/key.pem:ro","nginx:1.27-alpine")
     def api(method, path, body=None, actor="requester"):
         r = httpx.request(
             method,
@@ -335,7 +342,7 @@ with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
             pages[actor] = page
 
         def login_actor(actor: str, page):
-            cfg = idp_for(actor)
+            cfg = {k:v.replace(base,'https://idp.sv.lan') for k,v in idp_for(actor).items()}
             page.add_init_script(f"window.__SAINTVISION_CONFIG__ = {json.dumps(cfg)};")
             page.goto(origin + "/", wait_until="domcontentloaded")
             btn = page.get_by_role("button", name="조직 계정으로 로그인")
@@ -721,6 +728,7 @@ with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
             pc3('recover-data')
             command('curl','-fsS','--retry','30','--retry-all-errors','--retry-delay','1','http://127.0.0.1:9000/minio/health/live')
             launch()
+            command('docker','start','saintvision-web')
             for page in pages.values(): page.reload()
         assert not report["pageErrors"]
         browser.close()
