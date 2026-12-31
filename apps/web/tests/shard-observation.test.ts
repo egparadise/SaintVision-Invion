@@ -69,7 +69,7 @@ it.each([
   { problem: { status: 403, code: 'AUTH-0030', detail: 'Shard parent not found' } },
   { problem: { status: 500, code: 'SYS-0001', detail: 'Shard parent not found' } },
   { problem: { status: 404, code: 'RES-0004', detail: 'Shard plan not found' } },
-  { problem: { status: 404, code: 'HTTP-404', detail: 'Not Found' } },
+  { problem: { status: 404, code: 'NET-0404', detail: 'Not Found' } },
   new TypeError('Failed to fetch'),
 ])('never excuses another shard failure (%#)', async (error) => {
   api.mockRejectedValue(error);
