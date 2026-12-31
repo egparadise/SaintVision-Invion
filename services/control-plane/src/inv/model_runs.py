@@ -30,6 +30,7 @@ class ResourceObservations:
         self.pending = {}
         self.projects = WeakValueDictionary()
         self.readers = WeakValueDictionary()
+        self.windows = WeakValueDictionary()
 
     @staticmethod
     def unavailable():
@@ -130,7 +131,8 @@ class ModelRuns:
         scope = (loop, principal.tenant_id, project)
         # Bound concurrent manifest reads before they consume all HTTP workers
         # and PostgreSQL connections. The caller has a five-second HTTP budget.
-        request_deadline = monotonic() + 5.0
+        started = monotonic()
+        request_deadline = started + 5.0
         readers = observations.readers.setdefault(scope, asyncio.Semaphore(4))
         try:
             await asyncio.wait_for(readers.acquire(), timeout=3.0)
@@ -143,8 +145,29 @@ class ModelRuns:
         if isinstance(pending, dict):
             return pending
         runtimes, commit = pending
-        deadline = min(request_deadline, monotonic() + 3.0)
-        await observations.measure(runtimes, disconnected)
+        # Backpressure before measuring: do not start the freshness clock for
+        # another wave while prior observations are queued behind DB writers.
+        # A different candidate set must not wait behind a silent node.
+        pool = tuple(runtime.node.node_id for runtime in runtimes)
+        window = observations.windows.setdefault((scope, pool), asyncio.Semaphore(24))
+        try:
+            await asyncio.wait_for(window.acquire(), timeout=started + 3.0 - monotonic())
+        except asyncio.TimeoutError:
+            raise DomainError("RES-0007", "Model observation window full", 503, True) from None
+        try:
+            deadline = min(request_deadline, monotonic() + 3.0)
+            return await self._admit(scope, observations, runtimes, commit, disconnected, deadline)
+        finally:
+            window.release()
+
+    async def _admit(self, scope, observations, runtimes, commit, disconnected, deadline):
+        if await disconnected() or monotonic() >= deadline:
+            raise DomainError("RES-0007", "Model admission interrupted", 503, True)
+        try:
+            await asyncio.wait_for(observations.measure(runtimes, disconnected),
+                                   timeout=deadline - monotonic())
+        except asyncio.TimeoutError:
+            raise observations.unavailable() from None
         # The DB already serializes placement on this project. Queue before
         # opening its transaction, without occupying a worker or a DB lock.
         # One transaction can connect and validate its requester while the
