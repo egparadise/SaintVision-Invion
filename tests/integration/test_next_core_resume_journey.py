@@ -317,7 +317,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         owner_dsn, runtime_dsn = data["adminDSN"],data["runtimeDSN"]
         pwd = secrets.token_hex(20)
         subprocess.run(["docker","exec","-i",data["container"],"createuser","-U","postgres","-P","--role=postgres","-g","inv_app","screen_business"],input=(pwd+"\n")*2,text=True,check=True)
-        biz_dsn = "postgresql://screen_business:"+pwd+"@127.0.0.1:55440/saintvision_lan"
+        biz_dsn = "postgresql+psycopg://screen_business:"+pwd+"@127.0.0.1:55440/saintvision_lan"
         record_cli("pilot","lan_pilot init + createuser",{"head":True})
         node_listen = f"{addr}:{data['nodePort']}"
         cpu_res_id = new_id("res")
@@ -560,7 +560,13 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         monkeypatch.setenv("INV_RECOVERY_EPOCH", epoch_id)
         monkeypatch.setenv("INV_BUSINESS_DSN", biz_dsn)
 
-        app = create_app()
+        try:
+            app = create_app()
+        except RuntimeError as exc:
+            why=exc.__context__
+            if why:
+                print("configuration stage",type(why).__name__,[(Path(f.filename).name,f.lineno) for f in traceback.extract_tb(why.__traceback__)][-6:])
+            raise
         mount_prod_spa(app)
 
         db_kernel = Database(runtime_dsn, recovery_epoch=epoch_id)
