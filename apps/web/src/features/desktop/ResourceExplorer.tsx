@@ -293,12 +293,22 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
     ? [...new Set([...(shownCapacity.nodes ?? []).map((n) => n.nodeId), ...Object.keys(excludedMembers)])]
     : [];
   const [placementReq, setPlacementReq] = useState({ cpuMillicores: 2000, ramBytes: 4 * 1024 ** 3, gpuDevices: 1 });
-  const [placementPreview, setPlacementPreview] = useState<PlacementPreviewResponse | null>(null);
   const [planRunId, setPlanRunId] = useState('');
   const [planStrategy, setPlanStrategy] = useState<'single_node' | 'data_parallel' | 'sharded'>('sharded');
   const [planShardCount, setPlanShardCount] = useState(2);
-  const [planResult, setPlanResult] = useState<DistributedPlanResponse | null>(initialPlanResult ?? null);
-  const [poolMessage, setPoolMessage] = useState<string | null>(null);
+  // The server goes on with a request after the pool is changed, so what it answers is kept under the
+  // pool it was asked for and shown only while that pool is chosen.
+  type PoolAnswer = { preview?: PlacementPreviewResponse; plan?: DistributedPlanResponse; message?: string };
+  const [poolAnswers, setPoolAnswers] = useState<Record<string, PoolAnswer>>(
+    initialPlanResult ? { [selectedPoolId]: { plan: initialPlanResult } } : {});
+  const addPoolAnswer = (poolId: string, answer: PoolAnswer) =>
+    setPoolAnswers((all) => ({ ...all, [poolId]: { ...all[poolId], ...answer } }));
+  const placementPreview = poolAnswers[selectedPoolId]?.preview ?? null;
+  const planResult = poolAnswers[selectedPoolId]?.plan ?? null;
+  const poolMessage = poolAnswers[selectedPoolId]?.message ?? null;
+  const setPoolMessage = (message: string) => addPoolAnswer(selectedPoolId, { message });
+  const chosenPoolRef = useRef(selectedPoolId);
+  chosenPoolRef.current = selectedPoolId;
 
   // ---------------------------------------------------------------------------
   // 3. Nodes Telemetry & Liveness State
@@ -675,7 +685,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   const handlePlacementPreview = async () => {
     try {
       const res = await getPoolPlacementPreview(selectedPoolId, placementReq);
-      setPlacementPreview(res);
+      addPoolAnswer(selectedPoolId, { preview: res });
       setPoolMessage(`✔ 배치 미리보기 완료 (적격 노드: ${res.candidateCount}대)`);
     } catch (err: any) {
       const msg = err?.problem?.detail || err?.detail || err?.message || '배치 미리보기 조회 실패';
@@ -698,7 +708,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
         shardGpuDevices: placementReq.gpuDevices,
         splittableDeclared: true,
       });
-      setPlanResult(res);
+      addPoolAnswer(selectedPoolId, { plan: res });
       setPoolMessage(`✔ 분산 배치 계획 수립 완료 (${res.planId})`);
     } catch (err: any) {
       const msg = err?.problem?.detail || err?.detail || err?.message || '분산 배치 계획 수립 실패';
@@ -716,7 +726,8 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
     try {
       await addPoolMember(selectedPoolId, memberChoice.id);
       setPoolMessage(`✔ 노드 풀 멤버 추가 완료 (${memberChoice.id})`);
-      await loadPoolData(selectedPoolId);
+      // Another pool chosen since is being read; reading this one now would cancel that.
+      if (chosenPoolRef.current === selectedPoolId) await loadPoolData(selectedPoolId);
     } catch (err: any) {
       const msg = err?.problem?.detail || err?.detail || err?.message || '멤버 추가 실패';
       setPoolMessage(`❌ 멤버 추가 실패: ${msg}`);
@@ -727,7 +738,8 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
     try {
       await removePoolMember(selectedPoolId, nodeId);
       setPoolMessage(`✔ 노드 풀 멤버 제거 완료 (${nodeId})`);
-      await loadPoolData(selectedPoolId);
+      // Another pool chosen since is being read; reading this one now would cancel that.
+      if (chosenPoolRef.current === selectedPoolId) await loadPoolData(selectedPoolId);
     } catch (err: any) {
       const msg = err?.problem?.detail || err?.detail || err?.message || '멤버 제거 실패';
       setPoolMessage(`❌ 멤버 제거 실패: ${msg}`);

@@ -64,6 +64,8 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
   const [refresh, setRefresh] = useState(0);
   const [catalogueSyncedSeq, setCatalogueSyncedSeq] = useState(0);
   const request = useRef<AbortController | null>(null);
+  const detailRequestRef = useRef(0);
+  const checkoutRequestRef = useRef(0);
   const scopedProjectId = projectId?.trim() || '';
 
   const begin = useCallback(() => {
@@ -91,6 +93,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
 
   useEffect(() => {
     const controller = begin();
+    detailRequestRef.current++;
     setItems([]);
     setCursor(null);
     setDetail(null);
@@ -137,6 +140,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
       const trimmed = value.trim();
       if (!trimmed) return;
       const controller = begin();
+      detailRequestRef.current++;
       setUri(trimmed);
       setDetail(null);
       setFoundUserFile(null);
@@ -255,6 +259,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
 
   const handleCatalogued = useCallback(
     async (created: ProjectDataLocation): Promise<{ refreshError?: string }> => {
+      const shown = ++detailRequestRef.current;
       // Immediately retain the confirmed 201 location in the visible list even if refresh fails
       setItems((prev) => [created, ...prev.filter((item) => item.locationId !== created.locationId)]);
       setUri(created.uri);
@@ -265,8 +270,11 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
       // Also attempt replica observation without discarding the newly created location on partial failure
       try {
         const observation = await api.projectReplicas(scopedProjectId, created);
+        // The file is recorded either way; another one was opened since, so it stays open.
+        if (shown !== detailRequestRef.current) return refreshOutcome;
         setDetail({ location: created, observation, replicaError: null });
       } catch (err) {
+        if (shown !== detailRequestRef.current) return refreshOutcome;
         setDetail({
           location: created,
           observation: null,
@@ -302,27 +310,62 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
     }
   }, [begin, cursor, fetchCataloguePage]);
 
+  // ---------------------------------------------------------------------------
+  // Integrity Verification State (Strict Tri-State: unverified | verified | mismatch | error)
+  // ---------------------------------------------------------------------------
+  const [integrityState, setIntegrityState] = useState<{
+    status: 'unverified' | 'verifying' | 'verified' | 'mismatch' | 'error';
+    expectedHash: string | null;
+    calculatedHash: string | null;
+    lastVerifiedAt: string | null;
+    integrityError: string | null;
+  }>({
+    status: 'unverified',
+    expectedHash: initialFiles[0]?.contentHash || null,
+    calculatedHash: null,
+    lastVerifiedAt: null,
+    integrityError: null,
+  });
+  // A check that ends after another file was chosen says nothing about that file.
+  const integrityRequestRef = useRef(0);
+
+  // Select file handler
+  const handleSelectFile = useCallback((file: InvFileItem) => {
+    integrityRequestRef.current++;
+    setSelectedFile(file);
+    setCurrentUri(file.uri);
+    setIntegrityState({
+      status: 'unverified',
+      expectedHash: file.contentHash,
+      calculatedHash: null,
+      lastVerifiedAt: null,
+      integrityError: null,
+    });
+  }, []);
+
   const loadCheckoutFiles = useCallback(async (pId: string, rId: string, cId: string) => {
+    const request = ++checkoutRequestRef.current;
     setCheckoutLoading(true);
     setCheckoutError(null);
     try {
       const view = await fetchWorkspaceEditView(pId, rId, cId);
+      if (request !== checkoutRequestRef.current) return;
       const invFiles = mapWorkspaceFilesToInvItems(view);
       setFiles((prev) => {
         const nonWorkspace = prev.filter((f) => f.namespace !== 'workspaces');
         return [...nonWorkspace, ...invFiles];
       });
       if (invFiles.length > 0) {
-        setSelectedFile(invFiles[0]);
-        setCurrentUri(invFiles[0].uri);
+        handleSelectFile(invFiles[0]);
         setActiveNamespace('workspaces');
       }
     } catch (err: any) {
+      if (request !== checkoutRequestRef.current) return;
       setCheckoutError(err?.message || '체크아웃 파일 조회 실패');
     } finally {
-      setCheckoutLoading(false);
+      if (request === checkoutRequestRef.current) setCheckoutLoading(false);
     }
-  }, []);
+  }, [handleSelectFile]);
 
   useEffect(() => {
     if (checkoutId) {
@@ -341,23 +384,6 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
     if (!projectId?.trim() || !runId?.trim() || !cid) return;
     loadCheckoutFiles(projectId.trim(), runId.trim(), cid);
   }, [projectId, runId, inputCheckoutId, loadCheckoutFiles]);
-
-  // ---------------------------------------------------------------------------
-  // Integrity Verification State (Strict Tri-State: unverified | verified | mismatch | error)
-  // ---------------------------------------------------------------------------
-  const [integrityState, setIntegrityState] = useState<{
-    status: 'unverified' | 'verifying' | 'verified' | 'mismatch' | 'error';
-    expectedHash: string | null;
-    calculatedHash: string | null;
-    lastVerifiedAt: string | null;
-    integrityError: string | null;
-  }>({
-    status: 'unverified',
-    expectedHash: initialFiles[0]?.contentHash || null,
-    calculatedHash: null,
-    lastVerifiedAt: null,
-    integrityError: null,
-  });
 
   const formatBytes = (bytes: number | null | undefined) => {
     if (bytes === null || bytes === undefined) return '0 B';
@@ -379,19 +405,6 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
       return true;
     });
   }, [files, activeNamespace, currentUri]);
-
-  // Select file handler
-  const handleSelectFile = useCallback((file: InvFileItem) => {
-    setSelectedFile(file);
-    setCurrentUri(file.uri);
-    setIntegrityState({
-      status: 'unverified',
-      expectedHash: file.contentHash,
-      calculatedHash: null,
-      lastVerifiedAt: null,
-      integrityError: null,
-    });
-  }, []);
 
   // Namespace navigation
   const navigateToNamespace = (ns: InvNamespace) => {
@@ -425,6 +438,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
   const handleVerifyIntegrity = async () => {
     if (!selectedFile) return;
 
+    const request = ++integrityRequestRef.current;
     setIntegrityState((prev) => ({
       ...prev,
       status: 'verifying',
@@ -491,6 +505,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
         return;
       }
 
+      if (request !== integrityRequestRef.current) return;
       // Requirement 1 & 2: Mismatch must NEVER be marked verified
       if (isMatch) {
         setIntegrityState({
@@ -510,6 +525,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
         });
       }
     } catch (err: any) {
+      if (request !== integrityRequestRef.current) return;
       // Requirement 3: Fresh failure MUST wipe out previous verified state
       setIntegrityState({
         status: 'error',
