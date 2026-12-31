@@ -13,8 +13,14 @@ from datetime import timedelta
 import json
 import os
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 from uuid import UUID, uuid4
+
+# The package keeps shared modules in deploy/lan. Both folders come only from this file's own
+# location and go first, so neither PYTHONPATH nor the current folder can supply another copy.
+_tools = Path(__file__).resolve().parent
+sys.path[:0] = [str(_tools), str(_tools.parent/"deploy/lan")]
 
 import psycopg
 from cryptography import x509

@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
@@ -74,6 +75,77 @@ def test_packaged_operator_commands(tmp_path):
                                 cwd=installed, text=True, capture_output=True)
         assert result.returncode == 1 and not result.stdout and "Traceback" not in result.stderr
         assert "remaining nodes" in result.stderr and "next release" in result.stderr
+
+
+# Every packaged program with its own entry point. A new one must be added here on purpose.
+STARTS_WITH_HELP = {
+    "tools/lan_pilot.py", "tools/node_first_record_command.py", "tools/node_fleet_handover.py",
+    "tools/node_fleet_preflight.py", "tools/node_membership_cancel.py", "tools/node_membership_claim.py",
+    "tools/node_preserved_registration.py", "tools/node_transition_closure.py", "tools/node_withdrawal_command.py",
+    "deploy/lan/node_created_start.py", "deploy/lan/node_first_release_cli.py", "deploy/lan/node_fleet_preflight.py",
+    "deploy/lan/node_host_boot.py", "deploy/lan/node_host_container.py", "deploy/lan/node_overlap_command.py",
+    "deploy/lan/node_signed_layout.py", "deploy/lan/worker_leaf_rotation.py",
+}
+# These answer without help text. Each exact answer comes after all of the program's own imports.
+STARTS_OTHERWISE = {
+    "tools/install_renewal_departures.py": "KeyError: 'INV_PROVISION_DSN'",
+    "tools/node_replacement_key.py": "not supported in this release",
+    "tools/node_replacement_registration.py": "not supported in this release",
+    "deploy/lan/node_overlap_receiver.py": "Worker recovery refused (ValueError).",
+    "deploy/lan/worker_config.py": "Node configuration rejected: list index out of range",
+}
+
+
+def start(program, *args, cwd, **extra):
+    env = {key: value for key, value in os.environ.items()
+           if key not in ("PYTHONPATH", "INV_PROVISION_DSN")} | extra
+    return subprocess.run([sys.executable, str(program), *map(str, args)], cwd=cwd, env=env, text=True,
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+
+
+def test_every_packaged_command_starts_without_pythonpath(tmp_path):
+    repo = Path(os.getenv("TRANSITION_OPERATING_CHECKOUT", ROOT)).resolve()
+    package(repo, tmp_path / "package.tar")
+    installed, elsewhere = tmp_path / "installed", tmp_path / "elsewhere"
+    with tarfile.open(tmp_path / "package.tar") as bundle:
+        bundle.extractall(installed, filter="data")
+    elsewhere.mkdir()
+    programs = {path.relative_to(installed).as_posix() for path in installed.rglob("*.py")
+                if re.search(r"""^if __name__ *== *["']__main__["']""", path.read_text(encoding="utf-8"), re.M)}
+    assert programs == STARTS_WITH_HELP | set(STARTS_OTHERWISE)
+    failed = {}
+    for name in sorted(programs):
+        result = start(installed / name, "--help", cwd=elsewhere)
+        wanted = STARTS_OTHERWISE.get(name)
+        if ((result.returncode != 0 or "usage:" not in result.stdout) if wanted is None
+                else (result.returncode == 0 or wanted not in result.stderr)):
+            failed[name] = (result.returncode, result.stderr[-300:])
+    assert not failed
+
+    # The withdrawal command loads the rest after its own checks. Use only the installed copies,
+    # even when the current folder and PYTHONPATH offer other files with the same names.
+    program = installed / "tools/node_withdrawal_command.py"
+    shared = ("node_departure_receipt", "node_withdrawal_membership", "node_transition_approval",
+              "node_withdrawal_lineage", "node_device_withdrawal", "node_overlap_recovery")
+    for name in shared:
+        (elsewhere / (name + ".py")).write_text("raise RuntimeError('another copy was loaded')\n")
+    result = start(program, "--help", cwd=elsewhere, PYTHONPATH=str(elsewhere))
+    assert result.returncode == 0, result.stderr[-300:]
+    probe = ("import importlib, runpy, sys; from pathlib import Path; program = Path(sys.argv[1]); "
+             "runpy.run_path(str(program), run_name='installed_command'); "
+             "wrong = [name for name in sys.argv[2:] if not Path(importlib.import_module(name).__file__)"
+             ".resolve().is_relative_to(program.parents[1].resolve())]; assert not wrong, wrong")
+    result = subprocess.run([sys.executable, "-c", probe, str(program), *shared], cwd=elsewhere, text=True,
+                            env=dict(os.environ, PYTHONPATH=str(elsewhere)), capture_output=True, timeout=60)
+    assert result.returncode == 0, result.stderr[-300:]
+    # The documented call reaches the command's own checks instead of stopping in an import.
+    paths = {name: tmp_path / name for name in ("state", "commits", "roster", "first-probe", "second-probe",
+                                                "onsite-evidence", "output")}
+    arguments = [item for name, path in paths.items() for item in ("--" + name, path)]
+    result = start(program, "prepare", *arguments, "--node", "unused", "--requester", "unused",
+                   "--isolated-at", "unused", cwd=elsewhere)
+    assert result.returncode == 1 and not result.stdout and not paths["output"].exists()
+    assert result.stderr.startswith("Device withdrawal refused") and "ModuleNotFoundError" not in result.stderr
 
 
 def test_fixed_worker_package_interface(tmp_path):
