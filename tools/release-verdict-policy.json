@@ -131,7 +131,7 @@
    "junit": [
     {
      "file": "core-tests\\.xml",
-     "minimumPassed": 12363,
+     "minimumPassed": 12384,
      "artifact": "saintvision-core-evidence"
     },
     {
@@ -221,7 +221,7 @@
    "junit": [
     {
      "file": "backend-tests\\.xml",
-     "minimumPassed": 11874,
+     "minimumPassed": 11895,
      "count": 2
     },
     {
@@ -242,7 +242,7 @@
    "jobs": [
     {
      "name": "frontend",
-     "minimumPassed": 1916
+     "minimumPassed": 1974
     },
     {
      "name": "Portal Container Build & Hardened Runtime Smoke"
@@ -736,6 +736,26 @@
     {
      "name": "postgres",
      "minimumPassed": 40
+    },
+    {
+     "name": "contribution-split"
+    }
+   ],
+   "junit": [
+    {
+     "file": "split-unit\\.xml",
+     "minimumPassed": 21,
+     "artifact": "split-enrollment"
+    },
+    {
+     "file": "split-live\\.xml",
+     "minimumPassed": 18,
+     "artifact": "split-enrollment"
+    },
+    {
+     "file": "split-crash\\.xml",
+     "minimumPassed": 9,
+     "artifact": "split-enrollment"
     }
    ]
   },
@@ -4650,6 +4670,198 @@
   {
    "test": "tests\\.integration\\.test_model_run_browser::test_a_person_who_may_only_view_is_told_about_permission_and_not_the_connection",
    "reason": "Require the real model run browser journey and refusal messages."
+  },
+  {
+   "test": "tests\\.test_contribution_split::test_split_process_permit",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.test_contribution_split::test_single_use_and_scope\\[node\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.test_contribution_split::test_single_use_and_scope\\[proposal\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.test_contribution_split::test_single_use_and_scope\\[publication\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.test_contribution_split::test_single_use_and_scope\\[session\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.test_contribution_split::test_single_use_and_scope\\[container\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.test_contribution_split::test_single_use_and_scope\\[epoch\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.test_contribution_split::test_single_use_and_scope\\[nonce\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.test_contribution_split::test_bad_frame\\[duplicate\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.test_contribution_split::test_bad_frame\\[truncated\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.test_contribution_split::test_bad_frame\\[oversized\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.test_contribution_split::test_no_control_environment",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.test_contribution_split::test_four_nodes_crash_owner_and_serialization",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.test_contribution_split::test_response_loss_resume_and_isolation",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.test_contribution_split::test_all_five_closures_and_first_renewal\\[ok\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.test_contribution_split::test_all_five_closures_and_first_renewal\\[expired\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.test_contribution_split::test_all_five_closures_and_first_renewal\\[fifth\\-channel\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.test_contribution_split::test_all_five_closures_and_first_renewal\\[fifth\\-renewing\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.test_contribution_split::test_all_five_closures_and_first_renewal\\[missing\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.test_contribution_split::test_withdrawn_registration_can_only_restore",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.test_contribution_split::test_cancel_before_intent_and_lost_cancel_reply",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_live::test_reject_before_record\\[node\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_live::test_reject_before_record\\[epoch\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_live::test_reject_before_record\\[workerRoot\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_live::test_reject_before_record\\[contribution\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_live::test_reject_before_record\\[session\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_live::test_reject_before_record\\[extra\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_live::test_reject_before_record\\[vote\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_live::test_reject_before_record\\[unit\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_live::test_serve_and_rotation_collision",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_live::test_lost_prepare_cancel_through_serve_and_exchange",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_live::test_done_after_power_loss",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_live::test_deadline_and_wrong_signature",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_live::test_delayed_transport_does_not_hold_fleet_locks",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_live::test_approval_substitution\\[duplicate\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_live::test_approval_substitution\\[wrong\\-stage\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_live::test_approval_substitution\\[changed\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_live::test_approval_substitution\\[issuer\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_live::test_renewal_signature_and_delayed_container_start",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_crash::test_resume_after_crash\\[layout\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_crash::test_resume_after_crash\\[unit\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_crash::test_resume_after_crash\\[start\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_crash::test_rollback_after_crash",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_crash::test_exchange_mount_during_permit\\[inode\\-prepare\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_crash::test_exchange_mount_during_permit\\[inode\\-install\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_crash::test_exchange_mount_during_permit\\[symlink\\-prepare\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_crash::test_exchange_mount_during_permit\\[symlink\\-install\\]",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.contribution_split_crash::test_isolate_during_unanswered_start",
+   "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
   }
  ],
  "exceptions": [
