@@ -13,6 +13,7 @@ import {
   modelRegistryObservation,
   isValidIsoDateTime,
   type ModelDeploymentRecordResponse,
+  type StoredReleaseResponse,
 } from '@/shared/api/modelRegistryObservation';
 import { ApiError } from '@/shared/api/client';
 import { isDevSimulationEnabled } from '@/shared/config/simulationMode';
@@ -422,7 +423,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   const [relLicensePolicy, setRelLicensePolicy] = useState('Apache-2.0');
   const [relClassification, setRelClassification] = useState<'public' | 'internal' | 'restricted'>('internal');
   const [relLoading, setRelLoading] = useState(false);
-  const [relResult, setRelResult] = useState<ModelReleaseResponse | null>(null);
+  const [relResult, setRelResult] = useState<ModelReleaseResponse | StoredReleaseResponse | null>(null);
   const [relIsReplay, setRelIsReplay] = useState(false);
 
   // Idempotency keys preserved per submission intent
@@ -1639,7 +1640,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
                   ? `평가 목록을 불러오지 못했습니다. ${evalRuns.error}`
                   : evalRuns.items && passedEvalRuns.length === 0
                     ? '이 프로젝트에는 통과한 평가가 없습니다. 평가 실행 탭에서 먼저 평가하세요.'
-                    : '릴리스하려면 통과한 평가가 연결되어 있어야 합니다.'}
+                    : '릴리스하려면 통과한 평가가 연결되어 있어야 합니다. 서버는 그 평가가 이 모델 파일로 돌린 것인지까지 확인하지 않으니, 고르는 사람이 확인하세요.'}
               </p>
               {refusedEvalRuns.length > 0 && (
                 <details open data-testid="register-eval-refused">
@@ -2300,6 +2301,11 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
             <div>Version: <strong>{relResult.version}</strong></div>
             <div>Stage: <strong style={{ color: 'var(--color-brand-primary)' }}>{relResult.stage}</strong></div>
             <div>Content Digest: <code>{relResult.contentSha256.slice(0, 16)}...</code></div>
+            {'evidenceKind' in relResult && (
+              <div data-testid="release-stored-evidence">
+                저장된 파일의 해시로 확인한 릴리스입니다. 노드에 준비됐거나 실행해 봤다는 뜻은 아닙니다.
+              </div>
+            )}
           </div>
         </div>
       )}
