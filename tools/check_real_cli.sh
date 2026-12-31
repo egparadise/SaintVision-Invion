@@ -53,6 +53,7 @@ touch real-cli.xml
 sudo chown nobody:nogroup real-cli.xml
 sudo unshare --net -- setpriv --reuid=nobody --regid=nogroup --clear-groups --no-new-privs \
     env -i PATH="$stage/bin:/usr/bin:/bin" LANG=C.UTF-8 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 "$python" -B - <<'PY'
+import json
 import os
 import re
 import shutil
@@ -64,19 +65,17 @@ from pathlib import Path
 with tempfile.TemporaryDirectory() as home:
     os.environ["HOME"] = home
     for tool, version in (("claude", "2.1.358"), ("codex", "0.180.0"),
-                          ("gemini", "0.74.1"), ("antigravity", "1.23.2")):
+                          ("gemini", "0.74.1"), ("antigravity", "1.107.0")):
         if shutil.which(tool) != str(Path.cwd() / "bin" / tool):
             raise SystemExit(f"{tool} missing from verified bundle")
         result = subprocess.run([tool, "--version"], stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=15)
         if tool == "antigravity":
-            import json
-            app = Path("ide/usr/share/antigravity/resources/app")
-            for meta in ("package.json", "product.json"):
-                data = json.loads((app / meta).read_text())
-                print(meta, {k: v for k, v in data.items() if "version" in k.lower()
-                             and isinstance(v, str) and re.fullmatch(r"[0-9.]+", v)})
-            print("IDE version lines", re.findall(r"(?m)^\d+\.\d+\.\d+$", result.stdout))
+            # The IDE prints its editor base version, not the Debian release.
+            product = json.loads(Path("ide/usr/share/antigravity/resources/app/product.json").read_text())
+            if product["ideVersion"] != "1.23.2" or product["version"] != version:
+                raise SystemExit("Antigravity IDE version mismatch")
+            print("Antigravity IDE", product["ideVersion"], flush=True)
         if result.returncode or not re.search(r"(?<![\d.])" + re.escape(version) + r"(?![\d.])", result.stdout):
             raise SystemExit(f"{tool} version check failed (exit {result.returncode})")
         print(tool, version, flush=True)
