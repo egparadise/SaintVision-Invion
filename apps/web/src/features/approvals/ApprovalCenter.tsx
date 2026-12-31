@@ -1,5 +1,5 @@
 import type { ReviewedAction } from '@/shared/api/approvalReview';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { ApprovalItem } from '@/contracts/types';
 import { ApprovalReviewPanel } from './ApprovalReviewPanel';
 import { reviewIdentity } from '@/shared/api/approvalReview';
@@ -87,8 +87,14 @@ export const ApprovalCenter: React.FC<ApprovalCenterProps> = ({
     approvals[0]?.id || ''
   );
 
+  // The list is read again every few seconds. The item under review never changes by itself:
+  // the first one is kept once it arrived, and one that left the list is not replaced.
+  const firstApprovalId = approvals[0]?.id;
+  useEffect(() => {
+    if (!selectedApprovalId && firstApprovalId) setSelectedApprovalId(firstApprovalId);
+  }, [selectedApprovalId, firstApprovalId]);
   const selectedApproval =
-    approvals.find((a) => a.id === selectedApprovalId) || approvals[0];
+    approvals.find((a) => a.id === selectedApprovalId) || (selectedApprovalId ? undefined : approvals[0]);
 
   const pendingCount = approvals.filter((a) => a.status === 'pending').length;
   const approvedCount = approvals.filter((a) => a.status === 'approved').length;
@@ -396,7 +402,7 @@ export const ApprovalCenter: React.FC<ApprovalCenterProps> = ({
               />
             ) : (
               <div style={{ padding: '48px', textAlign: 'center', color: 'var(--color-text-muted)' }}>
-                선택된 승인 안건이 없습니다.
+                보고 있던 승인 안건이 목록에서 빠졌습니다. 왼쪽 목록에서 확인할 안건을 선택하세요.
               </div>
             )}
           </div>

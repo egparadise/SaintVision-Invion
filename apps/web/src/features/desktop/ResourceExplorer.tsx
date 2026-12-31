@@ -216,6 +216,11 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(nodes[0]?.id || null);
   const selectedNode = useMemo(() => nodes.find((n) => n.id === selectedNodeId) || nodes[0] || null, [nodes, selectedNodeId]);
   const activeNodeId = selectedNode?.id ?? selectedNodeId;
+  // Keep the first Node shown when the list arrived after this screen opened.
+  const firstNodeId = nodes[0]?.id;
+  useEffect(() => {
+    if (!selectedNodeId && firstNodeId) setSelectedNodeId(firstNodeId);
+  }, [selectedNodeId, firstNodeId]);
 
   // ---------------------------------------------------------------------------
   // 1. Storage State

@@ -25,6 +25,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 from alarm_check import (  # noqa: E402
+    backup_alarm,
+    checksum_alarm,
+    exit_code,
     CLOCK_SKEW_LIMIT_SECONDS,
     GOVERNANCE_GATED,
     NOT_EVALUABLE,
@@ -280,6 +283,174 @@ def test_real_pg_tc07_recovery_clears_the_alarm_without_latching(skew_db, skew_n
         conn.execute("UPDATE inv.nodes SET clock_skew_seconds = 0.2 WHERE node_id = %s", (node,))
     cleared = _skew_alarm(skew_db["url"])
     assert cleared["firing"] is False, cleared["detail"]
+
+
+# --- "I saw nothing" is not "there is nothing" ---
+
+@pytest.mark.parametrize("counts,status", [
+    ((0, 0, 0, 0), "unknown"),  # nothing recorded at all
+    ((0, 0, 1, 0), "unknown"),  # a drill, but no backup
+    ((1, 0, 0, 0), "unknown"),  # a backup nobody has restored
+    ((1, 0, 1, 0), "ok"),
+    ((1, 1, 0, 0), "firing"),  # a known failure outranks a missing record
+    ((0, 0, 1, 1), "firing"),
+])
+def test_missing_backup_records_are_not_ok(counts, status):
+    alarm = backup_alarm(*counts)
+    assert alarm["status"] == status and alarm["firing"] is (status == "firing")
+
+
+@pytest.mark.parametrize("counts,status", [
+    ((0, 0), "ok"), ((0, 1), "unknown"), ((2, 0), "firing"), ((2, 1), "firing"),
+])
+def test_an_unchecked_folder_is_not_ok(counts, status):
+    assert checksum_alarm(*counts)["status"] == status
+
+
+def test_exit_code_is_zero_only_when_everything_was_determined():
+    assert exit_code({"firing": [], "unknown": []}) == 0
+    assert exit_code({"firing": [], "unknown": [{}]}) == 2
+    assert exit_code({"firing": [{}], "unknown": [{}]}) == 1
+
+
+NODE_ALARMS = {"Node 이탈 감지 지연", SKEW_ALARM}
+BACKUP_ALARM = "백업 실패 또는 복원 스모크 실패"
+CHECKSUM_ALARM = "체크섬 불일치"
+
+
+@pytest.fixture(scope="module")
+def accounts(skew_db):
+    """Ordinary logins holding the product's own group roles, and no others."""
+    import psycopg
+    from psycopg import sql
+    from sqlalchemy.engine import make_url
+
+    urls, names = {}, []
+    with psycopg.connect(skew_db["owner"], autocommit=True) as conn:
+        try:
+            for label, groups in {
+                "both": ["inv_kernel", "inv_app"], "kernel": ["inv_kernel"], "app": ["inv_app"], "none": [],
+            }.items():
+                name, password = "inv_alarm_" + uuid4().hex[:20], uuid4().hex
+                conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOBYPASSRLS").format(
+                    sql.Identifier(name), sql.Literal(password)))
+                names.append(name)
+                for group in groups:
+                    conn.execute(sql.SQL("GRANT {} TO {}").format(sql.Identifier(group), sql.Identifier(name)))
+                urls[label] = make_url(skew_db["url"]).set(username=name, password=password).render_as_string(
+                    hide_password=False)
+            yield urls
+        finally:
+            for name in names:
+                conn.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(name)))
+
+
+def _statuses(url: str, tenant: str | None) -> dict[str, str]:
+    report = evaluate(url, tenant, dt.datetime.now(dt.timezone.utc))
+    return {a["alarm"]: a["status"] for a in report["alarms"]}
+
+
+def _nodes(statuses: dict[str, str]) -> set[str]:
+    return {statuses[name] for name in NODE_ALARMS}
+
+
+def test_real_pg_hidden_nodes_are_unknown_and_visible_ones_fire(skew_db, skew_nodes, accounts):
+    import psycopg
+
+    (node,) = skew_nodes([("online", Decimal("9"))])
+    with psycopg.connect(skew_db["owner"]) as conn:
+        conn.execute("UPDATE inv.nodes SET heartbeat_at = now() - interval '1 hour' WHERE node_id = %s", (node,))
+    tenant = skew_db["tenant"]
+    assert _nodes(_statuses(skew_db["url"], None)) == {"firing"}
+    assert _nodes(_statuses(accounts["both"], tenant)) == {"firing"}
+    assert _nodes(_statuses(accounts["kernel"], tenant)) == {"firing"}
+    # Row security hides the rows, or the table is not readable at all.
+    assert _nodes(_statuses(accounts["both"], None)) == {"unknown"}
+    assert _nodes(_statuses(accounts["app"], tenant)) == {"unknown"}
+    assert _nodes(_statuses(accounts["none"], tenant)) == {"unknown"}
+    # A tenant that does not exist has no rows either, for any account.
+    for url in (accounts["both"], skew_db["url"]):
+        found = _statuses(url, str(uuid4()))
+        assert _nodes(found) == {"unknown"} == {found[BACKUP_ALARM], found[CHECKSUM_ALARM]}
+
+
+def test_real_pg_a_tenant_that_really_has_no_nodes_is_ok(skew_db, accounts):
+    import psycopg
+
+    empty = str(uuid4())
+    with psycopg.connect(skew_db["owner"]) as conn:
+        conn.execute("INSERT INTO inv.tenants VALUES (%s,'empty-synthetic')", (empty,))
+    for url in (accounts["both"], accounts["kernel"], skew_db["url"]):
+        assert _nodes(_statuses(url, empty)) == {"ok"}
+
+
+@pytest.mark.parametrize("policy", [
+    "AS RESTRICTIVE FOR SELECT USING (status <> 'online')",
+    None,
+])
+def test_real_pg_a_policy_that_hides_rows_is_unknown(skew_db, accounts, policy):
+    """A narrower policy returns fewer rows without an error, exactly like an empty table."""
+    import psycopg
+
+    with psycopg.connect(skew_db["owner"], autocommit=True) as conn:
+        try:
+            if policy:
+                conn.execute("CREATE POLICY alarm_test ON inv.nodes " + policy)
+            else:
+                conn.execute("ALTER POLICY tenant_isolation ON inv.nodes USING (false)")
+            assert _nodes(_statuses(accounts["both"], skew_db["tenant"])) == {"unknown"}
+        finally:
+            conn.execute("DROP POLICY IF EXISTS alarm_test ON inv.nodes")
+            conn.execute("ALTER POLICY tenant_isolation ON inv.nodes USING "
+                         "(tenant_id = nullif(current_setting('inv.tenant_id', true), '')::uuid)")
+    assert _nodes(_statuses(accounts["both"], skew_db["tenant"])) == {"ok"}
+
+
+def test_real_pg_backup_needs_a_record_the_account_can_see(skew_db, accounts):
+    import psycopg
+    from inv.ids import new_id
+
+    tenant = skew_db["tenant"]
+
+    def status(url=accounts["both"]):
+        return _statuses(url, tenant)[BACKUP_ALARM]
+
+    assert status() == status(skew_db["url"]) == "unknown"
+    with psycopg.connect(skew_db["owner"], autocommit=True) as conn:
+        conn.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES (%s,'alarm','alarm')", (tenant,))
+        backup, person = new_id("bkp"), new_id("usr")
+        conn.execute("INSERT INTO public.users(user_id,tenant_id,display_name,external_subject) "
+                     "VALUES (%s,%s,'alarm','alarm')", (person, tenant))
+        try:
+            conn.execute(
+                "INSERT INTO public.backup_records(backup_id,tenant_id,kind,location_ref,verified,checksum_sha256,"
+                "verified_at) VALUES (%s,%s,'logical','synthetic',true,%s,now())", (backup, tenant, "0" * 64))
+            assert status() == "unknown"  # never restored
+            conn.execute(
+                "INSERT INTO public.recovery_drills(drill_id,tenant_id,scope,outcome,measured_rpo_seconds,"
+                "measured_rto_seconds,met_targets,integrity_verified,fencing_verified,performed_by_user_id) "
+                "VALUES (%s,%s,'database','passed',1,1,true,true,true,%s)", (new_id("drl"), tenant, person))
+            assert status() == status(skew_db["url"]) == "ok"
+            assert status(accounts["kernel"]) == "unknown"  # this account may not read the records
+            conn.execute("UPDATE public.backup_records SET verified = false WHERE backup_id = %s", (backup,))
+            assert status() == "firing"
+        finally:
+            conn.execute("DELETE FROM public.recovery_drills WHERE tenant_id = %s", (tenant,))
+            conn.execute("DELETE FROM public.backup_records WHERE tenant_id = %s", (tenant,))
+
+
+def test_real_pg_command_exit_code_and_unreadable_database(skew_db, accounts):
+    def run(url, *extra):
+        return subprocess.run(
+            [sys.executable, str(ROOT / "tools" / "alarm_check.py"), "--dsn", url, *extra],
+            capture_output=True, text=True, encoding="utf-8", env={**os.environ, "PYTHONUTF8": "1"})
+
+    hidden = run(accounts["both"])
+    assert hidden.returncode == 2, hidden.stderr
+    assert "UNKNOWN" in hidden.stdout and "FIRING" not in hidden.stdout
+    broken = run(skew_db["url"].rsplit("/", 1)[0] + "/inv_test_absent")
+    assert broken.returncode == 2 and broken.stdout == ""
+    assert "could not be read" in broken.stderr and "inv_test_absent" not in broken.stderr
 
 
 # --- The alarm is an INDEPENDENT mirror of the kernel guard: pin both boundaries ---
