@@ -256,7 +256,7 @@ def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch, si
     keys = load.request_keys(m, "wave", size)
     with probe.reader() as conn:
         ledger = conn.execute(
-            """SELECT i.key, r.state, count(l.lease_id) AS leases,
+            """SELECT i.key, r.run_id, r.state, count(l.lease_id) AS leases,
                       count(l.lease_id) FILTER (WHERE l.released_at IS NULL) AS held
                FROM inv.idempotency i
                LEFT JOIN inv.runs r ON r.tenant_id=i.tenant_id AND r.project_id=i.project_id
@@ -264,7 +264,7 @@ def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch, si
                LEFT JOIN inv.resource_leases l ON l.tenant_id=r.tenant_id AND l.run_id=r.run_id
                WHERE i.tenant_id=%s AND i.project_id=%s AND i.operation='model.run.prepare'
                  AND i.key=ANY(%s) AND i.response IS NOT NULL
-               GROUP BY i.key, r.state""",
+               GROUP BY i.key, r.run_id, r.state""",
             (probe.tenant, probe.project, keys),
         ).fetchall()
         outstanding = conn.execute(
@@ -277,9 +277,11 @@ def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch, si
                 if key in saved and raw["requests"][i]["status"] != "success"]
     cancelled = sum(item["state"] == "cancelled" and item["leases"] > 0 and not item["held"]
                     for item in ledger)
-    print("server ledger", len(saved), "cancelled and released", cancelled,
+    distinct = len({item["run_id"] for item in ledger if item["run_id"]})
+    print("server ledger", len(saved), "distinct runs", distinct, "cancelled and released", cancelled,
           "held leases", outstanding, "no saved response indices", missing,
           "recovered response indices", restored, "unconfirmed", len(residue), flush=True)
+    assert len(saved) == distinct == size
     assert not outstanding and cancelled == size and not missing and not restored
     assert not residue, residue
     assert not raw["interruptions"], ([r["error"] for r in raw["requests"]], raw["interruptions"])
@@ -288,7 +290,8 @@ def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch, si
     assert all(before[k] == v for k, v in raw["workers"].items())
     measured = verifier.placement(dict(raw, workers=before), (load.now() - start) // timedelta(microseconds=1),
                                   nodes, start)
+    assert measured["requestP95Ms"] <= 2000
     assert measured["concurrency"] == size
     assert measured["determinismMismatchCount"] == measured["reservationOverflowCount"] == 0
     probe.idle()
-    print("verified", size, "overflow", measured["reservationOverflowCount"], "residue", len(residue))
+    print("verified", size, "P95 ms", measured["requestP95Ms"], "overflow", measured["reservationOverflowCount"], "residue", len(residue))
