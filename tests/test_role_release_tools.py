@@ -159,6 +159,7 @@ case "${1:-}" in
     ;;
   inspect)
     if [[ "$*" == *"config-hash"* ]]; then printf '%064d\n' 0; exit 0; fi
+    if [[ "$*" == *"State.StartedAt"* ]]; then echo 2020-01-01T00:00:00+00:00; exit 0; fi
     container="${!#}"
     if [[ "$*" == *'{{.Image}}'* ]]; then
       case "$container" in
@@ -215,6 +216,7 @@ def pc3_environment(tmp_path: Path, docker_dir: Path, log: Path, mode: str = "")
     receipt.write_text(json.dumps({
         "schemaVersion": "role-release-backup:1", "status": "completed", "sourceSha": SOURCE_SHA,
         "database": "saintvision", "postgresVolume": "pg-existing", "minioVolume": "minio-existing",
+        "backupCompletedAt": "2021-01-01T00:00:00+00:00",
         "workspaceData": {n: {"state": "backed-up", "archiveSha256": "e"*64}
                           for n in ("objects", "working", "restore")},
     }), encoding="utf-8")
@@ -348,3 +350,35 @@ def test_pc5_preflight_covers_login_14_crl_observer_and_missing_services() -> No
     assert "sv-https-root-g2.crl" in source and "sv-https-issuing-g2.crl" in source
     assert "sv-https-crls-g2.pem" in source and "ErrorAction SilentlyContinue" in source
     assert "'Missing'" in source and "operationalAcceptance = $false" in source
+
+
+@pytest.mark.parametrize("missing", ["INV_RELEASE_EXECUTE", "INV_RELEASE_APPROVED_SHA", "INV_RELEASE_BACKUP_RECEIPT"])
+def test_recovery_helper_cannot_start_without_approval(tmp_path, missing):
+    directory, log = fake_docker(tmp_path)
+    env = pc3_environment(tmp_path, directory, log)
+    env.pop(missing)
+    outcome = subprocess.run([sys.executable, ROOT / "tools/recover_pc3_data.py"], env=env, capture_output=True)
+    assert outcome.returncode != 0 and b"PC3 refused" in outcome.stderr
+    assert not log.exists()
+
+
+@pytest.mark.parametrize("case", ["absent", "stale", "different", "unavailable"])
+def test_backup_evidence_before_up(tmp_path, case):
+    directory, log = fake_docker(tmp_path)
+    env = pc3_environment(tmp_path, directory, log)
+    env["INV_WORKSPACE_BACKUP_DIR"] = str(tmp_path)
+    receipt = Path(env["INV_RELEASE_BACKUP_RECEIPT"])
+    data = json.loads(receipt.read_text())
+    if case == "absent":
+        data["workspaceData"]["working"] = {"state": "absent-before-first-upgrade"}
+    elif case == "stale":
+        data["backupCompletedAt"] = "2019-01-01T00:00:00Z"
+    elif case == "different":
+        (tmp_path / "objects.tar").write_bytes(b"wrong")
+    receipt.write_text(json.dumps(data))
+    outcome = subprocess.run([BASH, pc3_script(), "up"], env=env, capture_output=True)
+    if case == "unavailable":
+        assert outcome.returncode == 0 and b"SHA-256 NOT verified" in outcome.stderr
+    else:
+        assert outcome.returncode != 0
+        assert not log.exists() or " up " not in log.read_text()

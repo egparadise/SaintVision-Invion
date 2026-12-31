@@ -47,7 +47,9 @@ docker image inspect --format '{{.Id}} {{json .RepoDigests}}' "$(docker inspect 
 
 - `working`에는 편집 중인 파일, `objects`에는 로컬 결과와 저장점이 있다. `restore`의 세대도 `inv.workspace_restores` 영수증이 참조하므로 함께 보관한다.
 - 암호화한 별도 저장소에 새 비공개 디렉터리를 만들고 폴더별로 `sudo tar --numeric-owner -C /var/lib/saintvision -cf - working > "$BACKUP/working.tar"`를 실행한다. objects와 restore도 각각 같은 방식으로 보관한다. 파일 생성 실패, tar 비정상 종료, 목록 검사 실패 시 중단한다. `sha256sum "$BACKUP/working.tar"` 등으로 각 아카이브 바이트의 해시를 계산해 별도 보관하고 이송 후 다시 대조한다.
-- 기존 영수증에 `workspaceData` 객체를 추가한다. 키는 `working`, `objects`, `restore` 세 개다. 각각 `{"state":"backed-up","archiveSha256":"<소문자 64자리>"}`를 넣는다. 첫 갱신 직전 경로가 실제로 없었고 이전 저장 자료도 없던 항목만 `{"state":"absent-before-first-upgrade"}`로 기록한다. 읽기 실패, 비어 있는 디렉터리, 누락된 백업에는 쓸 수 없다. 영수증 형식 검사는 실제 파일 확인을 대신하지 않는다.
+- 기존 영수증에 `workspaceData` 객체를 추가한다. 키는 `working`, `objects`, `restore` 세 개다. 각각 `{"state":"backed-up","archiveSha256":"<소문자 64자리>"}`를 넣는다. 첫 갱신 직전 경로가 실제로 없었고 이전 저장 자료도 없던 항목만 `{"state":"absent-before-first-upgrade"}`로 기록한다. 읽기 실패, 비어 있는 디렉터리, 누락된 백업에는 쓸 수 없다. 이 표기는 과거 기록으로 보존하며 `recover-data`에서만 허용한다. 첫 갱신도 폴더 준비 후에는 빈 상태까지 포함해 세 폴더를 백업하고 영수증을 갱신한다.
+- DB와 두 저장소 서비스의 최근 기동 후 같은 동결 구간에서 모든 백업이 끝난 UTC 시각을 `backupCompletedAt`에 기록한다. 예를 들어 `date -u +%FT%T.%6NZ` 출력을 쓴다. `up`과 `rollback`은 데이터 서비스의 최근 시작보다 이른 영수증을 거절한다. 정전이나 stop 직후에는 마지막 정상 영수증으로 `recover-data`까지만 실행하고, 두 서비스가 준비되면 쓰기를 계속 차단한 채 DB, MinIO, 세 폴더의 새 백업을 만들어 영수증을 교체한다.
+- 로컬 아카이브는 영수증과 같은 폴더 또는 명시한 `INV_WORKSPACE_BACKUP_DIR`의 working.tar, objects.tar, restore.tar다. 파일이 있으면 해시가 일치해야 한다. 파일이 없으면 미대조 경고가 나오며 별도 보관처에서 직접 대조한 뒤 진행한다.
 - 자료 복원이 필요하면 서비스 쓰기를 계속 차단한 채 같은 시점 DB와 MinIO를 복원하고, 해시가 일치한 세 아카이브를 별도의 빈 경로에 `sudo tar --numeric-owner -xpf "$BACKUP/working.tar" -C "$STAGING"` 등으로 풀어 대조한다. 다른 시점 파일과 섞지 말고 현 자료를 따로 보존한 뒤 확인된 트리로 교체한다. 처음부터 없던 항목은 빈 폴더로 준비한다. 이미지 rollback 자체는 데이터를 복원하지 않는다.
 
 백업 후 설정 준비 전에 `sudo bash deploy/release/prepare-workspace-data.sh`를 실행한다. 루트는 root 소유 0711, 세 하위 폴더는 65532:65532 소유 0700이다. API에 세 폴더, worker에 objects만 쓰기 가능하며 설정은 읽기 전용이다. `workingRoot`는 `/var/lib/saintvision/working`이다.
@@ -57,7 +59,12 @@ docker image inspect --format '{{.Id}} {{json .RepoDigests}}' "$(docker inspect 
 ```bash
 bash deploy/release/pc3-services.sh recover-data &&
 docker exec saintvision-postgres pg_isready -U postgres -d saintvision &&
-curl -fsS http://127.0.0.1:9000/minio/health/live &&
+curl -fsS http://127.0.0.1:9000/minio/health/live
+```
+
+위 확인이 모두 성공한 뒤에만 새 백업과 영수증을 준비하고 다음 명령을 실행한다.
+
+```bash
 bash deploy/release/pc3-services.sh preflight &&
 bash deploy/release/pc3-services.sh up
 ```

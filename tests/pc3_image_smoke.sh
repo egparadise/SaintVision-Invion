@@ -29,6 +29,21 @@ docker exec saintvision-postgres psql -v ON_ERROR_STOP=1 -U postgres -d saintvis
 curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:9000/minio/health/live
 printf '{"schemaVersion":"role-release-backup:1","status":"completed","workspaceData":{"working":{"state":"absent-before-first-upgrade"},"objects":{"state":"absent-before-first-upgrade"},"restore":{"state":"absent-before-first-upgrade"}},"sourceSha":"%s","database":"saintvision","postgresVolume":"pincheck-db","minioVolume":"pincheck-store"}' "$GITHUB_SHA" > "$INV_RELEASE_BACKUP_RECEIPT"
 sudo bash deploy/release/prepare-workspace-data.sh
+backup_trees() {
+  local name digest next
+  export INV_WORKSPACE_BACKUP_DIR
+  INV_WORKSPACE_BACKUP_DIR=$(mktemp -d)
+  for name in working objects restore; do
+    sudo tar --numeric-owner -C /var/lib/saintvision -cf - "$name" > "$INV_WORKSPACE_BACKUP_DIR/$name.tar"
+    digest=$(sha256sum "$INV_WORKSPACE_BACKUP_DIR/$name.tar" | cut -d' ' -f1)
+    next="$INV_WORKSPACE_BACKUP_DIR/new.json"
+    jq --arg n "$name" --arg d "$digest" '.workspaceData[$n]={state:"backed-up",archiveSha256:$d}' "$INV_RELEASE_BACKUP_RECEIPT" > "$next"
+    mv "$next" "$INV_RELEASE_BACKUP_RECEIPT"
+  done
+  jq --arg now "$(date -u +%FT%T.%6NZ)" '.backupCompletedAt=$now' "$INV_RELEASE_BACKUP_RECEIPT" > "$next"
+  mv "$next" "$INV_RELEASE_BACKUP_RECEIPT"
+}
+backup_trees
 # This test only exercises image pinning. The role smoke uses the actual
 # observer credentials and process, including its preflight and health check.
 docker build -q -t pincheck-observer - <<'EOF'
