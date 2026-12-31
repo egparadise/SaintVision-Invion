@@ -14,6 +14,7 @@ on:
   push:
     branches:
       - ci/gemini/next-final-a711c154
+      - ci/gemini/next-final-a711c154-t15
   workflow_dispatch:
 
 concurrency:
