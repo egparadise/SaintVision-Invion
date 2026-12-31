@@ -187,6 +187,24 @@ def test_the_newest_execution_counts_and_older_failures_stay_visible(saved):
     saved.runs[-1]["createdAt"] = "2026-01-02T00:00:00Z"
     assert ("job", "live.yml / live") in saved.problems()
 
+    # Product browser publication is stricter. Only a push counts, and both
+    # trial and publication must have passed on their first attempt.
+    saved.policy["runs"][1]["workflow"] = "product-browser.yml"
+    for item in saved.runs[1:]:
+        item.update(workflow="product-browser.yml", event="push")
+    saved.runs[-1]["createdAt"] = "2025-12-31T00:00:00Z"
+    assert ("attempt", "product-browser.yml") in saved.problems()
+    saved.runs.pop()
+    saved.runs[1]["event"] = "pull_request"
+    assert ("job", "product-browser.yml / live") in saved.problems()
+    saved.runs[1].update(event="push", attempt=2)
+    assert ("attempt", "product-browser.yml") in saved.problems()
+    saved.runs[1]["attempt"] = 1
+    saved.runs.append(dict(run(4, "product-browser.yml", "live"), event="push"))
+    saved.log(4, LIVE)
+    result = saved.judge()
+    assert result["verdict"] == "PASS" and result["jobs"][1]["run"] == 4
+
 
 def test_too_few_tests_fail(saved):
     saved.log(1, "1 passed, 1 skipped in 1.00s\n")

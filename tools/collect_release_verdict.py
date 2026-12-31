@@ -542,10 +542,26 @@ def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None, aga
                 return
         problems.append({"kind": kind, "subject": subject, "detail": detail})
 
+    # A later publication of this SHA must not mask a failed trial push.
+    # A rerun only retains the latest attempt in this bundle, so it cannot prove the first.
+    for run in runs:
+        if run["workflow"] == "product-browser.yml" and (
+            run["conclusion"] != "success" or run["attempt"] != 1
+            or any(job["conclusion"] != "success" for job in run["jobs"])
+        ):
+            differs("attempt", run["workflow"], f"run {run['id']} was not a clean first attempt")
     listed = [(entry, job) for entry in policy["runs"] for job in entry["jobs"]]
     for entry, wanted in listed:
         name = f"{entry['workflow']} / {wanted['name']}"
-        found = _newest(runs, entry["workflow"], wanted["name"])
+        eligible = runs
+        if entry["workflow"] == "product-browser.yml":
+            eligible = [r for r in runs if r.get("event") == "push"]
+            for candidate in eligible:
+                if candidate["workflow"] == entry["workflow"] and not any(
+                    job["name"] == wanted["name"] for job in candidate["jobs"]
+                ):
+                    differs("job", name, f"missing in push {candidate['id']}")
+        found = _newest(eligible, entry["workflow"], wanted["name"])
         row = {"title": entry["title"], "job": name, "run": None, "state": "not run", "tests": {}, "stepsNotRun": [],
                "earlierFailures": [run["id"] for run, job in found[1:] if job["conclusion"] == "failure"]}
         rows.append(row)

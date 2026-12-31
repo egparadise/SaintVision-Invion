@@ -80,7 +80,7 @@
    "junit": [
     {
      "file": "core-tests\\.xml",
-     "minimumPassed": 11898,
+     "minimumPassed": 12043,
      "artifact": "saintvision-core-evidence"
     },
     {
@@ -155,7 +155,7 @@
    "junit": [
     {
      "file": "backend-tests\\.xml",
-     "minimumPassed": 11426,
+     "minimumPassed": 11575,
      "count": 2
     },
     {
@@ -176,7 +176,7 @@
    "jobs": [
     {
      "name": "frontend",
-     "minimumPassed": 1757
+     "minimumPassed": 1786
     },
     {
      "name": "Portal Container Build & Hardened Runtime Smoke"
@@ -1975,6 +1975,26 @@
   ]
  },
  "requiredTests": [
+  {
+   "test": "tests\\.test_pc3_gateway_start::test_initial_gateway_failure_keeps_original_error_and_filters_logs",
+   "reason": "PC3 관문 기동 실패와 443 포트 선점 시 원인 보존 및 중단을 확인합니다."
+  },
+  {
+   "test": "tests\\.test_pc3_gateway_start::test_missing_docker_cannot_hide_gateway_timeout",
+   "reason": "PC3 관문 기동 실패와 443 포트 선점 시 원인 보존 및 중단을 확인합니다."
+  },
+  {
+   "test": "tests\\.test_pc3_gateway_start::test_preexisting_listener_blocks_gateway_without_retry\\[127\\.0\\.0\\.2:443\\]",
+   "reason": "PC3 관문 기동 실패와 443 포트 선점 시 원인 보존 및 중단을 확인합니다."
+  },
+  {
+   "test": "tests\\.test_pc3_gateway_start::test_preexisting_listener_blocks_gateway_without_retry\\[0\\.0\\.0\\.0:443\\]",
+   "reason": "PC3 관문 기동 실패와 443 포트 선점 시 원인 보존 및 중단을 확인합니다."
+  },
+  {
+   "test": "tests\\.test_pc3_gateway_start::test_preexisting_listener_blocks_gateway_without_retry\\[\\[::\\]:443\\]",
+   "reason": "PC3 관문 기동 실패와 443 포트 선점 시 원인 보존 및 중단을 확인합니다."
+  },
   {
    "test": "tests\\.integration\\.test_approvals::test_decision_on_an_expired_approval_is_refused\\[reject\\]",
    "reason": "유효한 시각에 확인을 받았어도 기한이 지난 결정은 기록하면 안 됩니다."
