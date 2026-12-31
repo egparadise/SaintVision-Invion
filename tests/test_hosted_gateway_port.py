@@ -31,6 +31,10 @@ def runner(monkeypatch):
     (ROW.replace("127.0.0.2", "192.0.2.1"), SERVICE),
     (ROW + ROW, SERVICE),
     (ROW.replace("fd=4))", 'fd=4),("other",pid=124,fd=4))'), SERVICE),
+], ids=[
+    "other-process", "wrong-main-pid", "other-unit", "inactive-unit",
+    "ipv4-wildcard", "ipv6-wildcard", "target-loopback", "non-loopback",
+    "two-listeners", "shared-socket",
 ])
 def test_unknown_owner_refused(runner, row, unit):
     runner.side_effect = [row, unit]
