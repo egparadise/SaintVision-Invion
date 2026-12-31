@@ -1187,7 +1187,7 @@ def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
                         refusal = httpx.post(f"{origin}/v1/{path}/record", json={"roles": {}},
                             headers={"Authorization":"Bearer "+jwt_fix.token(),"Idempotency-Key":uuid4().hex})
                         assert refusal.status_code == 409 and refusal.json()["code"] == "GRAPH-0002", refusal.text
-                        record_check("recovering_refused","PASS",dict(status=409,cause="renewal_expired",exitCode=123))
+                        record_check("recovering_refused","PASS",dict(httpStatus=409,cause="renewal_expired",exitCode=123))
                     finally:
                         for ctx in contexts.values():
                             ctx.close()
