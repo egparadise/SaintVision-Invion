@@ -19,8 +19,12 @@ from test_node_runtime import node_runtime
 from tools import prepare_server_config as config
 
 
-def docker(*args, check=True):
+def docker(*args, check=True, expected=None):
     result = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=80)
+    if expected is not None:
+        assert result.returncode != 0
+        assert expected in result.stderr.splitlines()
+        return
     if check and result.returncode:
         pytest.fail("Docker operation failed: " + args[0] + " " + result.stderr[-420:])
     return result.stdout.strip() if check else result.returncode
@@ -39,7 +43,7 @@ def test_release_observer(node_runtime, postgres, tmp_path, monkeypatch):
     docker("volume", "create", volume)
     run = (*compose, "run", "--rm", "--no-deps", "-T", "--pull", "never", "observer")
     command = ("python", "-B", "-m", "inv.observer_worker", "--release")
-    assert docker(*run, *command, "--check", check=False) != 0
+    docker(*run, *command, "--check", expected="observer-db")
     network = "observercheck_saintvision-net"
     docker("network", "connect", "--alias", "postgres", network, os.environ["PG_SERVICE"])
     address = docker("network", "inspect", "-f", "{{(index .IPAM.Config 0).Gateway}}", network)
@@ -58,6 +62,13 @@ def test_release_observer(node_runtime, postgres, tmp_path, monkeypatch):
                                      **{p.name:p.read_bytes() for p in files.values()}}, dsn)
     config._write_and_verify(volume, image, payload, {"runtime.dsn", "key.pem"},
                              target=config.OBSERVER_ROOT, verify=config.VERIFY_OBSERVER)
+    docker("volume", "create", "missing-client")
+    config._write_and_verify("missing-client", image, {k:v for k,v in payload.items() if k != "client.pem"},
+                             {"runtime.dsn", "key.pem"}, target=config.OBSERVER_ROOT,
+                             verify="from pathlib import Path; assert not Path('/run/saintvision-observer/client.pem').exists()")
+    docker("run", "--rm", "--network", "none", "--read-only", "-v",
+           "missing-client:/run/saintvision-observer:ro", "-e", "INV_RECOVERY_EPOCH",
+           image, *command, "--check", expected="observer-certificate")
     identity = jwt_fixture(tmp_path, a.e.tenant)
     with psycopg.connect(postgres.owner, autocommit=True) as db, TestClient(create_app(a.e.db, identity.auth)) as api:
         db.execute("INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request) VALUES(%s,%s,%s,true)",
@@ -100,7 +111,7 @@ def test_release_observer(node_runtime, postgres, tmp_path, monkeypatch):
             docker(*run, *command, "--check")
             docker(*compose, "up", "-d", "--no-build", "--pull=never", "--no-deps", "--wait", "--wait-timeout", "35", "observer")
             wait_for("online", 12)
-            assert docker(*run, *command, check=False) != 0
+            docker(*run, *command, expected="observer-duplicate")
             a.daemon.send_signal(signal.SIGSTOP)
             began = time.monotonic()
             _, _, stamp, age = sample()
@@ -200,6 +211,8 @@ def test_pc3_alarm_roles(env, tmp_path, monkeypatch, capsys):
                     conn.execute(text("SELECT count(*) FROM " + table))
                 if role == "inv_kernel":
                     assert set(allowed) == set(tables[:2])
+                else:
+                    assert set(allowed) == set(tables[2:])
         finally:
             engine.dispose()
     (tmp_path / "dsn").write_text(url.render_as_string(hide_password=False))
@@ -209,7 +222,7 @@ def test_pc3_alarm_roles(env, tmp_path, monkeypatch, capsys):
     code = pc3_alarm.main()
     result = json.loads(capsys.readouterr().out)
     print(previous, "PC3 alarm verdict", result)
-    assert code in (0, 1, 2)
+    assert code in (0, 1, 2) and len(result["dailyNotEvaluated"]) == 2
     assert [row["status"] for row in result["alarms"][-2:]] == ["ok", "ok"]
 
 

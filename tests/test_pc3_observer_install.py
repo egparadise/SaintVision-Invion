@@ -56,7 +56,8 @@ def test_local_alarm_has_no_dsn_tenant_or_details(monkeypatch, tmp_path, capsys,
     (tmp_path / "dsn").write_text("private-value")
     monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(tmp_path))
 
-    def evaluate(url, scope, now):
+    def evaluate(url, scope, now, *, kernel_only):
+        assert kernel_only
         assert url == "private-value" and scope == tenant
         if status == "error":
             raise RuntimeError(url)
@@ -72,3 +73,62 @@ def test_local_alarm_has_no_dsn_tenant_or_details(monkeypatch, tmp_path, capsys,
         assert json.loads(output) == {"status": "unknown"}
     else:
         assert json.loads(output)["alarms"][0]["status"] == status
+
+
+def test_observer_reclaims_before_first_probe(monkeypatch, capsys):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from inv import observer_release, observer_worker
+
+    waits, probes = [], []
+
+    @contextmanager
+    def singleton(*args):
+        if not waits:
+            raise OSError("connection-data")
+        def ping(sql):
+            if len(waits) == 1:
+                raise OSError("private-error")
+        yield SimpleNamespace(execute=ping)
+
+    def observe(tenant):
+        probes.append(len(waits))
+        return dict(observed=1, unavailable=0, unavailableOnline=0, overdueOnline=0)
+
+    monkeypatch.setattr(observer_release, "singleton", singleton)
+    stop = SimpleNamespace(is_set=lambda: len(waits) == 3, wait=waits.append)
+    observer_worker.supervise(SimpleNamespace(once=observe), "tenant", stop, "private")
+    assert waits == [1, 1, 5] and probes == [2]
+    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()[:2]] == [
+        {"status": "observer-db", "overdueOnline": None}
+    ] * 2
+
+
+def test_observer_duplicate_and_expired_are_terminal(monkeypatch):
+    from datetime import datetime, timezone
+    from threading import Event
+    from inv import observer_release, observer_worker
+
+    def duplicate(*args):
+        raise observer_release.DuplicateObserver("private")
+
+    monkeypatch.setattr(observer_release, "singleton", duplicate)
+    with pytest.raises(SystemExit, match="^observer-duplicate$"):
+        observer_worker.supervise(None, "tenant", Event(), "private")
+    with pytest.raises(SystemExit, match="^observer-certificate$"):
+        observer_worker.supervise(None, "tenant", Event(), "private", expiry=datetime.now(timezone.utc))
+
+
+@pytest.mark.parametrize("source,code", [("database", "observer-db"), ("credentials", "observer-certificate")])
+def test_preflight_fixed_failure_codes(monkeypatch, source, code):
+    from types import SimpleNamespace
+    from inv import observer_release, observer_worker
+
+    def invalid(*args):
+        raise ValueError("private-data")
+
+    monkeypatch.setattr(observer_release, "database", lambda: (None, None))
+    monkeypatch.setattr(observer_release, source, invalid)
+    with pytest.raises(SystemExit) as error:
+        observer_worker.release(SimpleNamespace(check=True))
+    assert error.value.code == code

@@ -66,8 +66,9 @@ def main():
             recovery_epoch=os.environ["INV_RECOVERY_EPOCH"],
         )
         worker = ObservationWorker(db, NodeTLSClient(**tls))
-        with db.transaction(tenant) as conn:
-            conn.execute("SELECT node_id FROM inv.node_resource_snapshots LIMIT 0")
+        if args.once:
+            with db.transaction(tenant) as conn:
+                conn.execute("SELECT node_id FROM inv.node_resource_snapshots LIMIT 0")
     except Exception:
         raise SystemExit("Explicit observer configuration unavailable") from None
     if args.once:
@@ -83,10 +84,14 @@ def main():
 
 
 def release(args):
-    from .observer_release import credentials, heartbeat, verify_database
+    from .observer_release import credentials, database, heartbeat, verify_database
 
     try:
-        tenant, db, client, dsn, expiry = credentials()
+        db, dsn = database()
+    except Exception:
+        raise SystemExit("observer-db") from None
+    try:
+        tenant, client, expiry = credentials(db)
     except Exception:
         raise SystemExit("observer-certificate") from None
     if args.check:
@@ -107,7 +112,11 @@ def release(args):
 def supervise(worker, tenant, stop, dsn, *, pulse=None, expiry=None):
     from .observer_release import DuplicateObserver, singleton, verify_database
 
+    from datetime import datetime, timezone
+
     while not stop.is_set():
+        if expiry is not None and datetime.now(timezone.utc) >= expiry:
+            raise SystemExit("observer-certificate")
         try:
             with singleton(dsn, tenant) as lock:
                 if expiry is not None:

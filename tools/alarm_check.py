@@ -276,7 +276,7 @@ def tenant_problem(connection: Any, tenant: str | None) -> str | None:
     ).scalar_one()
     return None if known else "the named tenant does not exist"
 
-def evaluate(dsn: str, tenant: str | None, now: dt.datetime) -> dict[str, Any]:
+def evaluate(dsn: str, tenant: str | None, now: dt.datetime, *, kernel_only=False) -> dict[str, Any]:
     from sqlalchemy import create_engine, text
 
     from saintvision.db.partitions import partition_status
@@ -298,6 +298,8 @@ def evaluate(dsn: str, tenant: str | None, now: dt.datetime) -> dict[str, Any]:
             no_tenant = tenant_problem(connection, tenant)
 
             def blocked(*tables: str) -> str | None:
+                if kernel_only and all(table.startswith("public.") for table in tables):
+                    return "daily-business-check"
                 return no_tenant or next(
                     filter(None, (row_access(connection, table, tenant) for table in tables)), None
                 )

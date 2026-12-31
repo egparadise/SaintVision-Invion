@@ -21,7 +21,7 @@ def client(root=ROOT):
     config = strict_object(trusted_file(root / "observer.json"))
     if set(config) != {"tenantId"}:
         raise ValueError()
-    for name in ("runtime.dsn", "key.pem", "ca.pem", "client.pem", "observer.json"):
+    for name in ("key.pem", "ca.pem", "client.pem", "observer.json"):
         info = (root / name).lstat()
         if info.st_uid != os.geteuid() or info.st_mode & 0o777 != 0o600 or not trusted_file(root / name):
             raise ValueError()
@@ -31,10 +31,20 @@ def client(root=ROOT):
     )
 
 
-def credentials():
+def database():
+    path = ROOT / "runtime.dsn"
+    info = path.lstat()
+    if info.st_uid != os.geteuid() or info.st_mode & 0o777 != 0o600:
+        raise ValueError()
+    raw = trusted_file(path).decode().strip()
+    if not raw:
+        raise ValueError()
+    dsn = psycopg.conninfo.make_conninfo(raw, connect_timeout=2, tcp_user_timeout=2000)
+    return Database(dsn, recovery_epoch=os.environ["INV_RECOVERY_EPOCH"]), dsn
+
+
+def credentials(db):
     tenant, tls = client()
-    dsn = trusted_file(ROOT / "runtime.dsn").decode().strip()
-    db = Database(dsn, recovery_epoch=os.environ["INV_RECOVERY_EPOCH"])
     leaf = x509.load_pem_x509_certificate(trusted_file(ROOT / "client.pem"))
     names = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     usages = leaf.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
@@ -43,7 +53,7 @@ def credentials():
             or ExtendedKeyUsageOID.CLIENT_AUTH not in usages
             or not leaf.not_valid_before_utc <= datetime.now(timezone.utc) < leaf.not_valid_after_utc):
         raise ValueError()
-    return tenant, db, tls, dsn, leaf.not_valid_after_utc
+    return tenant, tls, leaf.not_valid_after_utc
 
 
 def verify_database(db, tenant):
