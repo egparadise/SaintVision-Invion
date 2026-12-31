@@ -143,6 +143,22 @@ root=/var/lib/saintvision
 if pc3 preflight 2>"$private/missing"; then exit 1; fi
 grep -q 'Missing or unsafe' "$private/missing"
 sudo bash deploy/release/prepare-workspace-data.sh
+backup_trees() {
+  local name digest next
+  export INV_WORKSPACE_BACKUP_DIR
+  INV_WORKSPACE_BACKUP_DIR=$(mktemp -d)
+  for name in working objects restore; do
+    sudo tar --numeric-owner -C /var/lib/saintvision -cf - "$name" > "$INV_WORKSPACE_BACKUP_DIR/$name.tar"
+    digest=$(sha256sum "$INV_WORKSPACE_BACKUP_DIR/$name.tar" | cut -d' ' -f1)
+    next="$INV_WORKSPACE_BACKUP_DIR/new.json"
+    jq --arg n "$name" --arg d "$digest" '.workspaceData[$n]={state:"backed-up",archiveSha256:$d}' "$INV_RELEASE_BACKUP_RECEIPT" > "$next"
+    mv "$next" "$INV_RELEASE_BACKUP_RECEIPT"
+  done
+  jq --arg now "$(date -u +%FT%T.%6NZ)" '.backupCompletedAt=$now' "$INV_RELEASE_BACKUP_RECEIPT" > "$next"
+  mv "$next" "$INV_RELEASE_BACKUP_RECEIPT"
+}
+cp "$INV_RELEASE_BACKUP_RECEIPT" "$private/absent"
+backup_trees
 sudo chmod 0755 "$root/working"
 if pc3 preflight 2>"$private/wrong"; then exit 1; fi
 grep -q 'Missing or unsafe' "$private/wrong"
@@ -247,6 +263,16 @@ pc3 stop
 pc3 recover-data
 ready
 pc3 preflight
+if pc3 up 2>"$private/reason"; then exit 1; fi
+grep -q 'workspace backup' "$private/reason"
+if INV_RELEASE_BACKUP_RECEIPT="$private/absent" pc3 up 2>"$private/reason"; then exit 1; fi
+grep -q 'workspace backup' "$private/reason"
+backup_trees
+echo broken >> "$INV_WORKSPACE_BACKUP_DIR/working.tar"
+if pc3 up 2>"$private/reason"; then exit 1; fi
+grep -q 'workspace backup' "$private/reason"
+backup_trees
+record 'stale backup, first-install absence with existing files and changed local tar refused'
 pc3 up
 app_ready
 record 'explicit stop + recover-data + preflight + up OK'
@@ -266,12 +292,7 @@ services = {s: dict(imageId=subprocess.check_output(["docker","inspect","-f","{{
             for s in ("postgres","minio","control-plane","worker")}
 p.write_text(json.dumps(dict(schemaVersion='role-release-inspection:1',composeProject='pc3fixture',services=services)))
 PY
-for name in working objects restore; do
-  sudo tar -C "$root" -cf - "$name" > "$private/$name.tar"
-  digest=$(sha256sum "$private/$name.tar" | cut -d' ' -f1)
-  jq --arg n "$name" --arg d "$digest" '.workspaceData[$n]={state:"backed-up",archiveSha256:$d}' "$INV_RELEASE_BACKUP_RECEIPT" > "$private/updated"
-  mv "$private/updated" "$INV_RELEASE_BACKUP_RECEIPT"
-done
+backup_trees
 for expr in 'del(.workspaceData)' 'del(.workspaceData.working)' '.workspaceData.objects.archiveSha256=""' '.workspaceData.restore.state=""'; do
   jq "$expr" "$INV_RELEASE_BACKUP_RECEIPT" > "$private/incomplete"
   if INV_RELEASE_BACKUP_RECEIPT="$private/incomplete" pc3 rollback 2>"$private/reason"; then exit 1; fi
