@@ -10,4 +10,3 @@ Unit=sv-upload-writer.service
 
 [Install]
 WantedBy=timers.target
-

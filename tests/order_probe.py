@@ -262,7 +262,7 @@ def probe(certs, dsn, node, api):
                             docker("inspect", "-f", "{{.State.Pid}}", "saintvision-worker"),
                         )
                     )
-                    >= 8,
+                    >= 9,  # main + two execution + five control + renewal
                 )
                 for n in ("control-plane", "observer"):
                     check(

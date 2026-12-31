@@ -13,4 +13,3 @@ ExecStart=/usr/bin/python3 -B tools/attest_part_writer.py
 TimeoutStartSec=28
 UMask=0077
 LimitCORE=0
-

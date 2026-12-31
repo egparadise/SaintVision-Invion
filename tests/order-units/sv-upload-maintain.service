@@ -11,4 +11,3 @@ ExecStart=/bin/bash /etc/saintvision/upload/maintain.sh
 TimeoutStartSec=150
 UMask=0077
 LimitCORE=0
-

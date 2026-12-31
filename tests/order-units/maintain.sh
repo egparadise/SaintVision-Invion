@@ -32,4 +32,3 @@ try:
 except Exception:
     sys.exit("Upload maintenance unavailable")
 PY
-
