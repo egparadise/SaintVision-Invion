@@ -116,7 +116,8 @@ def dispatch(a, continuous=False):
 def until(a, env, path, target, seconds):
     # Each invocation is a new control-plane worker process. No renewal sweeper
     # remains alive across process exits. The Node must stop on its own.
-    end = time.monotonic() + seconds
+    end = time.monotonic() + seconds + 90
+    paused = False
     while time.monotonic() < end:
         a.node.runtime.observe()
         outcome = subprocess.run(
@@ -128,7 +129,26 @@ def until(a, env, path, target, seconds):
             text=True,
         )
         current = call(a, "GET", path, status=200).json()
+        if target == "recovering" and not paused and own(a, "SELECT count(*) FROM inv.checkpoints WHERE run_id=%s", (path.split("/")[-1],)) == [(2,)]:
+            from inv.observation import NodeObservation
+            from inv.sessions import RenewalAuthority, SessionStore
+            f = a.node
+            authority = RenewalAuthority((a.key,), frozenset({f.runtime.policy_version}), frozenset({f.profile.version}))
+            store = SessionStore(a.e.db, authority)
+            run = path.split("/")[-1]
+            def snapshot():
+                return own(a, "SELECT last_sequence,last_not_after,ended_reason FROM inv.execution_sessions WHERE run_id=%s", (run,))
+            before = snapshot()
+            time.sleep(70)
+            assert a.e.node in NodeObservation(a.e.db, f.client).mark_offline(a.e.tenant)
+            due = store.renew(a.e.tenant)
+            assert due and due[1] is None and snapshot() == before
+            assert call(a, "GET", path, status=200).json()["state"] == "running"
+            assert own(a, "SELECT count(*) FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL", (run,))[0][0] > 0
+            print("OFFLINE_70S_NO_EXTENSION_PENDING_RECEIPT")
+            paused = True
         if current["state"] == target:
+            assert target != "recovering" or paused
             return current
         assert current["state"] in {"running", "scheduled", "verifying"}, (current, outcome.stdout)
         time.sleep(1)
@@ -143,7 +163,8 @@ def result(a, run, attempt, step):
 @pytest.mark.parametrize("env", ["empty_resources"], indirect=True)
 def test_two_published_checkpoints_restart_and_fresh_approval(operated, tmp_path):
     a = operated
-    env = worker_env(a, renewable_node(a), tmp_path)
+    a.key = renewable_node(a)
+    env = worker_env(a, a.key, tmp_path)
     run, path, workload = dispatch(a)
     state = until(a, env, path, "recovering", 95)
     assert state["attempt"] == 1
