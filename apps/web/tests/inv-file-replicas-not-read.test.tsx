@@ -47,7 +47,7 @@ describe('copies of a file in the explorer', () => {
   it('still shows copies that were read and are too few', async () => {
     const row = await show({ replicas: [copy('a', 'healthy'), copy('b', 'unreachable')], requiredReplicas: 2, isPinned: false });
     expect(row.textContent).toContain('1/2 복제본 (저하)');
-    expect(byId('replica-degradation-badge')!.textContent).toContain('1/2 Replicas Available (Degraded)');
+    expect(byId('replica-degradation-badge')!.textContent).toContain('1/2 복제본만 사용 가능');
     expect(byId('file-detail-pane')!.textContent).toContain('임시 저장');
   });
 
@@ -58,7 +58,7 @@ describe('copies of a file in the explorer', () => {
   it('still shows copies that were read and are enough', async () => {
     const row = await show({ replicas: [copy('a', 'healthy'), copy('b', 'healthy')], requiredReplicas: 2, isPinned: true });
     expect(row.textContent).toContain('2/2 복제본 (정상)');
-    expect(byId('replica-healthy-badge')!.textContent).toContain('2/2 Replicas Healthy');
+    expect(byId('replica-healthy-badge')!.textContent).toContain('2/2 복제본 정상');
     expect(byId('file-detail-pane')!.textContent).toContain('고정(Pinned');
   });
 });

@@ -549,9 +549,9 @@ describe('AdminSecurityConsole Emergency Kill Switch Real Backend Wiring Tests (
       confirmBtn.click();
     });
 
-    // 에러 배너에 Unexpected status code 표시 단언
+    // 에러 배너에 예상하지 못한 응답 코드 표시 단언
     const errorBanner = container.querySelector('[data-testid="kill-switch-error-banner"]');
-    expect(errorBanner?.textContent).toContain('Unexpected status code');
+    expect(errorBanner?.textContent).toContain('예상하지 못한 응답 코드');
 
     // 상태 미변경 유지
     const backendStatus = container.querySelector('[data-testid="backend-kill-switch-status"]');

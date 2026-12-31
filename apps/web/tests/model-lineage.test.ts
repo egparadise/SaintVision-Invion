@@ -1017,10 +1017,10 @@ describe('S10-FE: Model Lineage, Multi-Provider Conformance & Gated Deployment (
 
           errorBanner = container.querySelector('[data-testid="conformance-error-banner"]');
           expect(errorBanner).not.toBeNull();
-          // client.ts rejects legacy problem -> localProblem classifies as NET-0401 Request rejected
+          // client.ts rejects legacy problem -> localProblem classifies as NET-0401 요청이 거절되었습니다
           expect(errorBanner?.textContent).toContain('NET-0401');
           expect(errorBanner?.textContent).toContain('401');
-          expect(errorBanner?.textContent).toContain('Request rejected');
+          expect(errorBanner?.textContent).toContain('요청이 거절되었습니다');
           expect(errorBanner?.textContent).toContain('a bearer credential is required');
           expect(container.querySelector('[data-testid="conformance-result-container"]')).toBeNull();
 

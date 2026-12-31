@@ -103,7 +103,7 @@ describe('S12-FE Products Defect Fixes (DEF-S12-01 ~ DEF-S12-18)', () => {
       // Without live status match, none of the rows must show PASSED or numerical latency
       expect(container.textContent).not.toContain('PASSED ✔');
       nodeRows.forEach((row) => {
-        const badge = row.querySelector('[aria-label="Smoke status: unmeasured"]');
+        const badge = row.querySelector('[aria-label="점검 상태: 미측정"]');
         expect(badge).not.toBeNull();
         expect(badge?.textContent).toContain('미측정');
       });
@@ -139,7 +139,7 @@ describe('S12-FE Products Defect Fixes (DEF-S12-01 ~ DEF-S12-18)', () => {
       const row1 = container.querySelector('[data-testid="node-row-nod_01JABCDEF01"]');
       expect(row1).not.toBeNull();
 
-      const failedBadge = row1?.querySelector('[aria-label="Smoke status: failed"]');
+      const failedBadge = row1?.querySelector('[aria-label="점검 상태: 실패"]');
       expect(failedBadge).not.toBeNull();
       expect(failedBadge?.textContent).toContain('FAILED ✘');
     });
@@ -174,7 +174,7 @@ describe('S12-FE Products Defect Fixes (DEF-S12-01 ~ DEF-S12-18)', () => {
       const row1 = container.querySelector('[data-testid="node-row-nod_01JABCDEF01"]');
       expect(row1).not.toBeNull();
 
-      const passedBadge = row1?.querySelector('[aria-label="Smoke status: passed"]');
+      const passedBadge = row1?.querySelector('[aria-label="점검 상태: 통과"]');
       expect(passedBadge).not.toBeNull();
       expect(passedBadge?.textContent).toContain('PASSED ✔');
       expect(row1?.textContent).toContain('11 ms');

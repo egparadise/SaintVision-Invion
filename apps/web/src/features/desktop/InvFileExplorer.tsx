@@ -1404,7 +1404,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
                       border: '1px solid var(--color-status-lost)',
                     }}
                   >
-                    ⚠️ {selectedReplicas.healthy}/{selectedReplicas.required} Replicas Available (Degraded)
+                    ⚠️ {selectedReplicas.healthy}/{selectedReplicas.required} 복제본만 사용 가능
                   </div>
                 ) : (
                   <div
@@ -1419,7 +1419,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
                       border: '1px solid var(--color-status-online)',
                     }}
                   >
-                    ✔ {selectedReplicas.healthy}/{selectedReplicas.required} Replicas Healthy
+                    ✔ {selectedReplicas.healthy}/{selectedReplicas.required} 복제본 정상
                   </div>
                 )}
               </div>

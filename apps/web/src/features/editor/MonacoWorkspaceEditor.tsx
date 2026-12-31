@@ -337,14 +337,14 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
               variant={viewMode === 'editor' ? 'primary' : 'secondary'}
               onClick={() => setViewMode('editor')}
             >
-              Code Editor
+              코드 편집
             </Button>
             <Button
               size="sm"
               variant={viewMode === 'diff' ? 'primary' : 'secondary'}
               onClick={() => setViewMode('diff')}
             >
-              Diff View {activeFile.isDirty && `(+${activeDiff.additionsCount}/-${activeDiff.deletionsCount})`}
+              변경 비교 {activeFile.isDirty && `(+${activeDiff.additionsCount}/-${activeDiff.deletionsCount})`}
             </Button>
           </div>
         </div>
@@ -358,8 +358,8 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
             data-testid="editor-save-btn"
           >
             {isSaving
-              ? 'Saving...'
-              : 'Save File (Kernel)'}
+              ? '저장 중…'
+              : '파일 저장'}
           </Button>
 
           <Button size="sm" variant="primary" disabled={!activeFile.path || isSaving} data-testid="git-propose" onClick={() => setShowCommitModal(true)}>
@@ -456,7 +456,7 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
                     <span style={{ fontFamily: 'var(--font-mono, monospace)', color: 'var(--color-text-primary)' }}>
                       {activeFile.path}
                     </span>
-                    {activeFile.isDirty && <span style={{ color: 'var(--color-status-degraded)' }}>(modified)</span>}
+                    {activeFile.isDirty && <span style={{ color: 'var(--color-status-degraded)' }}>(수정됨)</span>}
                   </div>
                   <span style={{ color: 'var(--color-text-muted)', fontSize: '11px' }}>
                     ETag: {activeFile.etag.slice(0, 16)}... • {activeFile.language} • UTF-8

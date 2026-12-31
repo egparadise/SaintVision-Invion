@@ -317,7 +317,7 @@ describe('VF-GM-03: inv:// File Explorer DOM Harness & Defensive Guarantees', ()
     const degradedBadge = container.querySelector('[data-testid="replica-degradation-badge"]');
     expect(degradedBadge).not.toBeNull();
     expect(degradedBadge?.getAttribute('role')).toBe('alert');
-    expect(degradedBadge?.textContent).toContain('1/2 Replicas Available (Degraded)');
+    expect(degradedBadge?.textContent).toContain('1/2 복제본만 사용 가능');
     expect(container.querySelector('[data-testid="replica-healthy-badge"]')).toBeNull();
     // The server cannot run a repair, so the screen offers no button for one.
     expect([...container.querySelectorAll('button')].filter((b) => b.textContent?.includes('복구'))).toEqual([]);

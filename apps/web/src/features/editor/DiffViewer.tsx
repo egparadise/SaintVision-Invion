@@ -18,21 +18,21 @@ export const DIFF_LINE_TYPE_CONFIG: Record<UiDiffLineType, DiffLineTypeConfigIte
     bgVar: 'var(--color-diff-added-bg)',
     borderVar: 'var(--color-diff-added-border)',
     prefix: '+',
-    label: 'Added',
+    label: '추가됨',
   },
   removed: {
     colorVar: 'var(--color-diff-removed-text)',
     bgVar: 'var(--color-diff-removed-bg)',
     borderVar: 'var(--color-diff-removed-border)',
     prefix: '-',
-    label: 'Removed',
+    label: '삭제됨',
   },
   unchanged: {
     colorVar: 'var(--color-text-secondary)',
     bgVar: 'transparent',
     borderVar: 'transparent',
     prefix: ' ',
-    label: 'Unchanged',
+    label: '변경 없음',
   },
 } as const satisfies Record<UiDiffLineType, DiffLineTypeConfigItem>;
 
@@ -101,17 +101,17 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
         <div style={{ display: 'flex', gap: '8px' }}>
           {onRevert && (
             <Button size="sm" variant="secondary" onClick={onRevert}>
-              Revert Changes
+              변경 되돌리기
             </Button>
           )}
           {onApply && (
             <Button size="sm" variant="primary" onClick={onApply}>
-              Keep & Save
+              유지하고 저장
             </Button>
           )}
           {onClose && (
             <Button size="sm" variant="secondary" onClick={onClose}>
-              Close Diff
+              비교 닫기
             </Button>
           )}
         </div>

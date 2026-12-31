@@ -753,7 +753,7 @@ def run_verification(output_path: Path | None = None) -> dict[str, Any]:
                     document.querySelector('header') &&
                     document.querySelector('main') &&
                     document.querySelector('footer') &&
-                    document.querySelector('[role="toolbar"][aria-label="Desktop Application Dock"]')
+                    document.querySelector('[role="toolbar"][aria-label="앱 도크"]')
                 )"""
             )
             keyboard_checks["landmarksPresent"] = bool(landmarks_ok)

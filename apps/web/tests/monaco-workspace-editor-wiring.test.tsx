@@ -107,10 +107,10 @@ describe('화면 결함 5대 부류 치유 트랙 3차: MonacoWorkspaceEditor �
       expect(topNotice?.textContent).toContain('커널 체크아웃 실배선 모드');
       expect(topNotice?.textContent).toContain('/v1/projects/prj_test/runs/run_test_01/checkouts/chk_test_01/files');
 
-      // 2. 저장 버튼 라벨이 'Save File (Kernel)'이어야 함
+      // 2. 저장 버튼 라벨이 '파일 저장'이어야 함
       const saveBtn = container.querySelector('[data-testid="editor-save-btn"]') as HTMLButtonElement;
       expect(saveBtn).not.toBeNull();
-      expect(saveBtn.textContent?.trim()).toBe('Save File (Kernel)');
+      expect(saveBtn.textContent?.trim()).toBe('파일 저장');
 
       // 3. 파일 내용 변경 (Dirty 상태 유도)
       const textarea = container.querySelector('textarea') as HTMLTextAreaElement;

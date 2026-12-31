@@ -33,7 +33,7 @@ function localProblem(
   const safeStatus = Number.isInteger(status) && status >= 400 && status <= 599 ? status : 500;
   return {
     type: 'about:blank',
-    title: title.slice(0, 200) || 'Request rejected',
+    title: title.slice(0, 200) || '요청이 거절되었습니다',
     status: safeStatus,
     code: `NET-${String(safeStatus).padStart(4, '0')}`,
     category: 'NET',
@@ -238,10 +238,10 @@ export async function apiClient<T>(endpoint: string, options: RequestOptions = {
             payload && typeof payload === 'object' &&
             typeof (payload as Record<string, unknown>).detail === 'string'
               ? (payload as Record<string, string>).detail
-              : response.statusText || 'Server returned an invalid error response.';
+              : response.statusText || '서버의 오류 응답을 읽지 못했습니다.';
           problem = localProblem(
             response.status,
-            'Request rejected',
+            '요청이 거절되었습니다',
             detail,
             traceId,
             response.status >= 500,
@@ -250,7 +250,7 @@ export async function apiClient<T>(endpoint: string, options: RequestOptions = {
       } else {
         problem = localProblem(
           response.status,
-          response.statusText || 'HTTP Error',
+          response.statusText || 'HTTP 오류',
           await response.text(),
           traceId,
           response.status >= 500,
@@ -259,8 +259,8 @@ export async function apiClient<T>(endpoint: string, options: RequestOptions = {
     } catch {
       problem = localProblem(
         response.status,
-        'Communication Failure',
-        'Failed to parse error response from server.',
+        '오류 응답을 읽지 못함',
+        '서버의 오류 응답을 읽지 못했습니다.',
         traceId,
         true,
       );
@@ -276,8 +276,8 @@ export async function apiClient<T>(endpoint: string, options: RequestOptions = {
     if (!expected.includes(response.status)) {
       const problem = localProblem(
         response.status,
-        'Unexpected status code',
-        `Unexpected status code: Server returned status ${response.status}, expected ${expected.join(' or ')}`,
+        '예상하지 못한 응답 코드',
+        `예상하지 못한 응답 코드: 서버 응답 ${response.status}, 기대한 값 ${expected.join(' 또는 ')}`,
         traceId,
         false
       );
