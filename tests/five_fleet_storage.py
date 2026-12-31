@@ -3,6 +3,8 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import os
+from pathlib import Path
+import re
 import secrets
 import subprocess
 import sys
@@ -31,6 +33,12 @@ from node_contribution_enrollment import SOURCE, sample
 from node_created_start import record
 
 
+def checkpoint(label):
+    assert re.fullmatch(r"[A-Za-z0-9_.:-]{1,90}", label)
+    with Path("/var/tmp/sv-survivor-checkpoints").open("a", encoding="ascii") as log:
+        print("storage", label, file=log)
+
+
 def replace(request, cycle):
     # Scenario verifies the runner, workspace, run ID and disposable DB port first.
     s = Scenario(request, "node2", cycle.bundle, cycle.output)
@@ -50,9 +58,22 @@ def replace(request, cycle):
     observer.poll_resources(node)
     with Session(engine, info={"integrated": True}) as session, session.begin():
         session.connection().exec_driver_sql("SELECT set_config('inv.tenant_id',%s,true)", (s.tenant,))
-        row = register_contribution(session, tenant_id=tenant, registered_by_user_id=owner,
-                                    payload=ContributionInput(s.identity, "/contribution"),
-                                    now=datetime.now(timezone.utc))
+        from saintvision.services.authenticated_nodes import state as business_state
+        reason = business_state(session, tenant, s.identity, lock=True)["reason"]
+        if reason in ("ready", "ledger-unavailable", "confirmation-required", "observation-required",
+                      "transition-pending", "operator-confirmation", "heartbeat-stale", "offline",
+                      "draining", "quarantined", "channel-disabled", "unregistered"):
+            checkpoint(reason)
+        try:
+            row = register_contribution(session, tenant_id=tenant, registered_by_user_id=owner,
+                                        payload=ContributionInput(s.identity, "/contribution"),
+                                        now=datetime.now(timezone.utc))
+        except Exception as exc:
+            checkpoint(type(exc).__name__)
+            code = getattr(getattr(exc, "orig", exc), "sqlstate", None)
+            if code and re.fullmatch(r"[A-Z0-9]{5}", code):
+                checkpoint(code)
+            raise
         assert row.status == "pending"
         cid = row.contribution_id
     source = SOURCE/cid
@@ -74,6 +95,7 @@ def replace(request, cycle):
         result = subprocess.run([sys.executable, str(program), action, "--root", str(root), *map(str,args)],
                                 env=env, capture_output=True, timeout=120)
         if result.returncode:
+            checkpoint(action)
             raise RuntimeError(f"packaged enrollment {action} failed")
         return json.loads(result.stdout)
 
