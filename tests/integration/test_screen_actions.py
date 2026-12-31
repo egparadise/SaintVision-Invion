@@ -1046,6 +1046,19 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                         )
 
                         # Helper to prepare a Studio run
+                        def enter_program(file_path, code_text, objective):
+                            while req_page.get_by_test_id("studio-remove-file").count() > 0:
+                                req_page.get_by_test_id("studio-remove-file").first.click()
+
+                            req_page.get_by_test_id("studio-new-file-path").fill(file_path)
+                            req_page.get_by_role("button", name="파일 만들기", exact=True).click()
+                            req_page.locator("textarea").first.fill(code_text)
+                            req_page.get_by_test_id("studio-run-objective-input").fill(objective)
+                            term_cb = req_page.get_by_test_id("studio-start-terminal")
+
+                            if term_cb.is_checked():
+                                term_cb.uncheck()
+
                         def studio_prepare_run(
                             file_path: str,
                             code_text: str,
@@ -1072,17 +1085,7 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                             req_page.get_by_test_id("studio-cpu-size").select_option("0.5")
                             req_page.get_by_test_id("studio-memory-size").select_option("0.125")
                             req_page.get_by_role("button", name="다음: 코드 편집 & 실행 설정 →").click()
-                            while req_page.get_by_test_id("studio-remove-file").count() > 0:
-                                req_page.get_by_test_id("studio-remove-file").first.click()
-
-                            req_page.get_by_test_id("studio-new-file-path").fill(file_path)
-                            req_page.get_by_role("button", name="파일 만들기", exact=True).click()
-                            req_page.locator("textarea").first.fill(code_text)
-                            req_page.get_by_test_id("studio-run-objective-input").fill(objective)
-                            term_cb = req_page.get_by_test_id("studio-start-terminal")
-
-                            if term_cb.is_checked():
-                                term_cb.uncheck()
+                            enter_program(file_path, code_text, objective)
 
                             with req_page.expect_response(
                                 lambda r: r.url.endswith("/start/prepare")
@@ -1378,6 +1381,11 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                             take_shot(req_page, "fourth-resource.png")
 
                             step.click()
+                            # A missing file or an unsupported program also disables preparation.
+                            source = "print('fourth')\n"
+                            enter_program("scripts/run_demo.py", source, "UI fourth")
+                            expect(req_page.locator("textarea").first).to_have_value(source)
+                            expect(req_page.get_by_test_id("studio-start-program-missing")).to_have_count(0)
                             reason = req_page.get_by_test_id("studio-start-readiness-blocked")
                             expect(reason).to_be_visible()
                             expect(reason).to_contain_text(
