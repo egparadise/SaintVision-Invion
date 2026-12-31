@@ -1,0 +1,90 @@
+name: Terminal output trial
+on:
+  push:
+    branches: [ci/codex/terminal-output-verified]
+permissions:
+  contents: read
+jobs:
+  terminal:
+    strategy:
+      fail-fast: false
+      matrix:
+        exit: [0, 1]
+
+    # The start button, two people's approvals on screen, a real Node and its result. One response is
+    # lost on purpose to prove that pressing again, also after a reload, makes no second Run.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      INV_BROWSER_TEST: '1'
+      PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: python -m pip install -q -r requirements-test.txt playwright==1.62.0
+      - run: python -m playwright install --with-deps chromium
+      - run: npm ci --ignore-scripts
+        working-directory: apps/web
+      - name: Build the Node and the isolated Python workload image
+        working-directory: services/node-agent
+        run: |
+          image="$GITHUB_WORKSPACE/.work/node-image"
+          mkdir -p "$image" "$GITHUB_WORKSPACE/dist"
+          export CGO_ENABLED=0
+          go build -trimpath -o "$GITHUB_WORKSPACE/dist/inv-node" ./cmd/inv-node
+          go build -trimpath -o "$GITHUB_WORKSPACE/dist/inv-discover" ./cmd/inv-discover
+          go build -trimpath -o "$image/probe" ./tests/probe
+          go build -trimpath -o "$image/inv-supervisor" ./cmd/inv-supervisor
+          cp tests/probe/Dockerfile "$image/Dockerfile"
+          python "$GITHUB_WORKSPACE/tools/prepare_git_probe.py" "$image"
+          docker build --network=none --pull=false -t "inv-node-test:$GITHUB_SHA" "$image"
+          docker pull python:3.12-slim
+          base=$(docker image inspect --format '{{index .RepoDigests 0}}' python:3.12-slim)
+          docker build --pull=false --build-arg "PYTHON_IMAGE=$base" \
+            -f "$GITHUB_WORKSPACE/deploy/testing/Dockerfile.python-node" -t "inv-python-node:$GITHUB_SHA" "$image"
+          {
+            echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-node-test:$GITHUB_SHA")"
+            echo "INV_PYTHON_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-python-node:$GITHUB_SHA")"
+            echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node"
+            echo "INV_RUN_NODE_TESTS=1"
+          } >> "$GITHUB_ENV"
+      - name: Check the complete PTY suite on the real Node
+        if: matrix.exit == 0
+        run: python -m pytest -v -s --tb=short tests/integration/test_workspace_terminal.py --junitxml=.work/pty.xml
+      - name: Use a Python failure as the final browser line
+        if: matrix.exit == 1
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p = Path('tests/integration/test_start_browser.py')
+          s = p.read_text()
+          assert s.count("print('terminal-final', end='')")==1
+          s = s.replace("print('terminal-final', end='')", "raise RuntimeError('terminal-final')")
+          s = s.replace("종료 코드 0 ", "종료 코드 1 ").replace('to_contain_text("SUCCEEDED")','to_contain_text("FAILED")')
+          p.write_text(s)
+          PY
+      - run: python -m pytest -v -s --tb=short tests/integration/test_start_browser.py::test_terminal_connects_to_the_approved_command --junitxml=.work/terminal.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: terminal-output-${{ matrix.exit }}
+          path: .work/*.xml

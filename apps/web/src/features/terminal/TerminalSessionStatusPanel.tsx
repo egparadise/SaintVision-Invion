@@ -6,16 +6,26 @@ export interface TerminalSessionStatusPanelProps {
   remainingSeconds: number | null;
   ticketExpired: boolean;
   closeDetail: TerminalCloseDetail | null;
+  runEnded?: string | null;
+  runCancelled?: boolean;
   ptyTelemetry: TerminalBrowserOutputFrame | null;
   canReconnect: boolean;
   onReconnect: () => void;
 }
 
-function describeCloseDetail(detail: TerminalCloseDetail): {
+function describeCloseDetail(detail: TerminalCloseDetail, runEnded?: string | null, runCancelled?: boolean): {
   isAlert: boolean;
   title: string;
   body: string;
 } {
+  // A cancelled Run closes without its last output. A refusal stays a refusal: a withdrawn permission can also cancel.
+  if (runCancelled && (detail.category === 'normal' || detail.category === 'server_error')) {
+    return {
+      isAlert: false,
+      title: '실행이 취소되었습니다',
+      body: `취소 직전의 출력은 빠졌을 수 있습니다. ${runEnded ?? ''}`,
+    };
+  }
   if (detail.category === 'auth_or_expired') {
     return {
       isAlert: true,
@@ -34,7 +44,7 @@ function describeCloseDetail(detail: TerminalCloseDetail): {
     return {
       isAlert: true,
       title: `WebSocket ${detail.code} 내부 오류`,
-      body: '제어 평면 PTY 브리지 내부 오류로 연결이 중단되었습니다. 새 티켓으로 재접속을 시도하십시오.',
+      body: '서버가 터미널 출력을 전달하지 못했거나 출력 상한을 넘어 연결이 끊겼습니다. 마지막 출력이 빠졌을 수 있습니다. 프로그램이 끝났다는 뜻은 아니므로 실행 상태를 확인한 뒤 다시 연결하세요.',
     };
   }
   if (detail.category === 'network_drop') {
@@ -46,8 +56,10 @@ function describeCloseDetail(detail: TerminalCloseDetail): {
   }
   return {
     isAlert: false,
-    title: `WebSocket ${detail.code} 정상 종료`,
-    body: '터미널 연결이 종료되었습니다.',
+    title: '프로그램이 끝났습니다',
+    body: runEnded ?? (runEnded === null
+      ? '종료 코드를 서버에서 확인하는 중입니다.'
+      : '종료 코드는 실행 상세에서 확인하세요.'),
   };
 }
 
@@ -56,6 +68,8 @@ export const TerminalSessionStatusPanel: React.FC<TerminalSessionStatusPanelProp
   remainingSeconds,
   ticketExpired,
   closeDetail,
+  runEnded,
+  runCancelled,
   ptyTelemetry,
   canReconnect,
   onReconnect,
@@ -64,7 +78,7 @@ export const TerminalSessionStatusPanel: React.FC<TerminalSessionStatusPanelProp
     return null;
   }
 
-  const closeInfo = closeDetail ? describeCloseDetail(closeDetail) : null;
+  const closeInfo = closeDetail ? describeCloseDetail(closeDetail, runEnded, runCancelled) : null;
 
   return (
     <div
@@ -188,6 +202,7 @@ export const TerminalSessionStatusPanel: React.FC<TerminalSessionStatusPanelProp
         >
           <span>
             <strong>[{closeInfo.title}]</strong> {closeInfo.body}
+            {closeInfo.isAlert && runEnded && ` 서버 기록으로는 이 실행이 이미 끝났습니다. ${runEnded}`}
           </span>
           {closeInfo.isAlert && (
             <button
