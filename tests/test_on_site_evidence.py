@@ -413,3 +413,13 @@ def test_site_rejects_external_product_container(folder, name):
     path.write_text(json.dumps(data))
     with pytest.raises(tool.Refused):
         tool.approved_images(path, SHA, {"revision": REVISION, "epoch": EPOCH})
+
+
+def test_site_requires_observer(folder):
+    folder.judge()
+    path = folder.path / "release.manifest"
+    data = json.loads(path.read_text())
+    del data["services"]["observer"]
+    path.write_text(json.dumps(data))
+    with pytest.raises(tool.Refused):
+        tool.approved_images(path, SHA, {"revision": REVISION, "epoch": EPOCH})
