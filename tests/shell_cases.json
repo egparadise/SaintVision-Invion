@@ -1,0 +1,308 @@
+{
+  "helpers": {
+    "step": 0,
+    "block": 11,
+    "line": 12,
+    "text": "filled() { local a; for a; do case \"$a\" in \"\") echo \"중단: 빈 값이 있습니다\" >&2; return 2;; *\"<\"*\">\"*) echo \"중단: 채우지 않은 값: $a\" >&2; return 2;; esac; done; }\nfiles() { local f; filled \"$@\" || return; for f; do [[ $f = /* && -f $f && ! -L $f ]] || { echo \"중단: 절대 경로의 파일이 아닙니다: $f\" >&2; return 2; }; done; }\nready() { local n v ok; for n; do v=\"${!n-}\"; ok=0; case \"$n\" in\n    *SHA) [[ $v =~ ^[0-9a-f]{40}$ ]] && ok=1;; PY|*PYTHON*) [[ $v = /* && -x $v ]] && ok=1;; *NODE) filled \"$v\" && ok=1;;\n    *) [[ $v = /* && $v != /tmp && $v != /tmp/* && -d $v && ! -L $v ]] && ok=1;; esac\n  if [ $ok = 1 ]; then echo \"$n=$v\"; else echo \"중단: $n 값을 고쳐 다시 붙이세요: $v\" >&2; unset \"$n\"; fi; done; }\nstart() { set -euo pipefail; exec </dev/null; trap 'echo \"종료 코드 $?\"' EXIT; }\nreadenv() { local f=\"$1\"; shift; files \"$f\"; readonly REPO APPROVED_SHA \"$@\"; exec 3>&2; trap 'echo \"중단: 환경 파일을 읽지 못했습니다. 종료 코드 $?\" >&3' EXIT; set -a; . \"$f\" >/dev/null 2>&1; set +a; exec 3>&-; trap 'echo \"종료 코드 $?\"' EXIT; }\ntooldir() { filled \"$@\" \"${APPROVED_SHA-}\" || return; unset PYTHONPATH; export PYTHONDONTWRITEBYTECODE=1\n  cd -P -- \"$1\" && [ -O . ] && [ -O tools/pc3_restore.py ] && [ \"$(git rev-parse HEAD)\" = \"$APPROVED_SHA\" ] && [ -z \"$(git status --porcelain --untracked-files=all --ignored -- tools || echo x)\" ] && [ -z \"$(git ls-files -v -- tools | grep -v '^H ')\" ] || { echo '중단: 복원 도구 폴더가 이 계정이 소유한 승인 커밋의 깨끗한 체크아웃이 아닙니다' >&2; return 2; }\n  [ -z \"${2-}\" ] || [[ $PWD/ != \"$(cd -P -- \"$2\" && pwd)\"/* ]] || { echo '중단: 복원 도구 폴더가 운영 폴더와 분리되지 않았습니다' >&2; return 2; }; }\nrestored() { \"$1\" -I -c 'import json, sys\nr = json.load(open(sys.argv[1]))\nif r.get(\"pinConfirmed\") is not True or r.get(\"contentMatched\") is not True: raise SystemExit(\"중단: 복원 확인 값이 true가 아닙니다\")\nprint(\"RESTORE_OK\", r[\"revision\"], \"manifestSha256=\" + r[\"manifestSha256\"], \"archiveSha256=\" + r[\"archiveSha256\"])' \"$2\"; }\nrun() { filled \"$@\" || return; \"$@\"; }\nsave() { local name=\"$1\" dir rc=0; filled \"$@\" || return; shift\n  case \"$name\" in */*|.*|-*) echo \"중단: 파일 이름이 잘못됨: $name\" >&2; return 2;; esac\n  dir=\"$(mktemp -d \"${PRIVATE:?}/out.XXXXXX\")\" || return; (umask 077; \"$@\" >\"$dir/$name\") || rc=$?\n  [ $rc != 0 ] || [ -s \"$dir/$name\" ] || rc=1\n  if [ $rc = 0 ]; then echo \"저장: $dir/$name\"; else mv \"$dir/$name\" \"$dir/$name.failed\"; echo \"실패: 저장하지 않았습니다\" >&2; fi; return $rc; }\nsure() { local what=\"$1\" target=\"$2\" why=\"$3\" again code; filled \"$@\" || return; shift 3\n  printf '%s\\n  대상: %s\\n  사유: %s\\n' \"$what\" \"$target\" \"$why\"\n  while read -r -s -t 0.2 -N 4096 again </dev/tty; do :; done\n  code=\"$(od -An -N4 -tu4 /dev/urandom)\"; code=$(( code % 9000 + 1000 ))\n  read -r -p \"대상 이름과 번호를 한 칸 띄어 적으세요. 번호 $code: \" again </dev/tty\n  [ \"$again\" = \"$target $code\" ] || { echo \"중단: 대상이나 번호가 다릅니다. 실행하지 않았습니다\" >&2; return 2; }; \"$@\"; }\naskdsn() { read -r -s -p 'DSN(화면에 나오지 않음): ' INV_PROVISION_DSN </dev/tty; echo\n  [ -n \"$INV_PROVISION_DSN\" ] || { echo '중단: DSN이 비었습니다' >&2; return 2; }; }\n",
+    "fields": []
+  },
+  "repo": {
+    "step": 0,
+    "block": 45,
+    "line": 46,
+    "text": "export REPO='<REPO>'\nexport PYTHON_BIN='/opt/saintvision/venv/bin/python'\nexport APPROVED_SHA='<SHA>'\nexport PRIVATE='<PRIVATE>'\nready REPO PYTHON_BIN APPROVED_SHA PRIVATE\n",
+    "fields": [
+      "REPO",
+      "SHA",
+      "PRIVATE"
+    ]
+  },
+  "normal": {
+    "step": 0,
+    "block": 55,
+    "line": 56,
+    "text": "export NORMAL='<NORMAL>'\nexport STATE='<STATE>'\nexport BUNDLE='<BUNDLE>'\nready NORMAL STATE BUNDLE\nexport PYTHONPATH=\"$NORMAL/deploy/lan:$NORMAL/tools:$REPO:$REPO/src:$REPO/services/control-plane/src\"\n",
+    "fields": [
+      "NORMAL",
+      "STATE",
+      "BUNDLE"
+    ]
+  },
+  "guard": {
+    "step": 0,
+    "block": 67,
+    "line": 68,
+    "text": "( start || exit\nrun \"$PYTHON_BIN\" - \"${REPO:?}/services/control-plane/src/inv\" <<'PY'\nimport hashlib, pathlib, sys\nimport cryptography, psycopg, inv\ndef tree(root):\n    return {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()\n            for p in root.rglob(\"*.py\") if \"__pycache__\" not in p.parts}\nwant, got = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(inv.__file__).resolve().parent\nif not tree(want) or tree(want) != tree(got):\n    raise SystemExit(f\"inv 패키지가 후보와 다름: {got}\")\nprint(\"GUARD_P_OK\", sys.executable, got, len(tree(got)))\nPY\n)\n",
+    "fields": []
+  },
+  "inputs": {
+    "step": 0,
+    "block": 7,
+    "line": 8,
+    "text": "export DIR='<DIR>'\nexport REG='<REG>'\nready DIR\nfiles \"$REG\" && echo \"REG=$REG\" || unset REG\n",
+    "fields": [
+      "DIR",
+      "REG"
+    ]
+  },
+  "revoke": {
+    "step": 1,
+    "block": 22,
+    "line": 23,
+    "text": "( start || exit\nREVOKE_NODE='<NODE>'\nREVOKE_REASON='<REASON>'\nsure '인증서 회수. 되돌릴 수 없음' \"$REVOKE_NODE\" \"$REVOKE_REASON\" \"${PYTHON_BIN:?}\" \"${NORMAL:?}/tools/lan_pilot.py\" --state \"${STATE:?}\" revoke-node-certificate --node-id \"$REVOKE_NODE\" --reason \"$REVOKE_REASON\"\n)\n",
+    "fields": [
+      "NODE",
+      "REASON"
+    ]
+  },
+  "handoff": {
+    "step": 2,
+    "block": 36,
+    "line": 37,
+    "text": "( start || exit\nrun \"$PYTHON_BIN\" \"${REPO:?}/tools/node_renewal_control.py\" handoff --dsn-file '<connection>' --tenant '<tenant>' --epoch '<epoch>' --attempt '<attempt>' --node '<NODE>' --batch '<batch>' --publication '<publication>'\n)\n",
+    "fields": [
+      "connection",
+      "tenant",
+      "epoch",
+      "attempt",
+      "NODE",
+      "batch",
+      "publication"
+    ]
+  },
+  "inspect": {
+    "step": 3,
+    "block": 50,
+    "line": 51,
+    "text": "( start || exit; umask 077; set -o noclobber\nEXTRA=('<EMPTY>')\nfilled \"${EXTRA[@]}\"; echo \"추가 인자: ${EXTRA[*]:-없음}\"\ndoc=\"$(run \"$PYTHON_BIN\" \"${NORMAL:?}/tools/lan_pilot.py\" --state \"${STATE:?}\" authorize-renewal-departure --bundle \"${BUNDLE:?}\" --departure \"${DIR:?}\" --revocations \"${REG:?}\" --inspect --requester '<REQUESTER>' \"${EXTRA[@]}\")\"\n\"$PYTHON_BIN\" -I -c 'import json,sys; print(\"이탈 노드:\", json.loads(sys.argv[1])[\"removedNodeId\"])' \"$doc\"\nprintf '%s' \"$doc\" > \"$DIR/approval.json\"\nsha256sum \"$DIR/approval.json\"\n)\n",
+    "fields": [
+      "EMPTY",
+      "REQUESTER"
+    ]
+  },
+  "retry": {
+    "step": 3,
+    "block": 63,
+    "line": 64,
+    "text": "( start || exit\nold=\"$(mktemp -d \"${PRIVATE:?}/old-approval.XXXXXX\")\"\nfor f in approval.json signatures.json; do [ ! -e \"${DIR:?}/$f\" ] || mv \"$DIR/$f\" \"$old/\"; done\necho \"옮긴 곳: $old\"\n)\n",
+    "fields": []
+  },
+  "check": {
+    "step": 3,
+    "block": 73,
+    "line": 74,
+    "text": "( start || exit\nEXTRA=('<EMPTY>')\nfilled \"${EXTRA[@]}\"; echo \"추가 인자: ${EXTRA[*]:-없음}\"\nrun \"$PYTHON_BIN\" \"${NORMAL:?}/tools/lan_pilot.py\" --state \"${STATE:?}\" authorize-renewal-departure --bundle \"${BUNDLE:?}\" --departure \"${DIR:?}\" --revocations \"${REG:?}\" --check \"${EXTRA[@]}\"\n)\n",
+    "fields": [
+      "EMPTY"
+    ]
+  },
+  "apply": {
+    "step": 3,
+    "block": 83,
+    "line": 84,
+    "text": "( start || exit\nEXTRA=('<EMPTY>')\nfilled \"${EXTRA[@]}\"; echo \"추가 인자: ${EXTRA[*]:-없음}\"\nrun \"$PYTHON_BIN\" \"${NORMAL:?}/tools/lan_pilot.py\" --state \"${STATE:?}\" authorize-renewal-departure --bundle \"${BUNDLE:?}\" --departure \"${DIR:?}\" --revocations \"${REG:?}\" --apply --confirm '<confirm>' \"${EXTRA[@]}\"\n)\n",
+    "fields": [
+      "EMPTY",
+      "confirm"
+    ]
+  },
+  "fleet": {
+    "step": 4,
+    "block": 95,
+    "line": 96,
+    "text": "( start || exit\nsave checked.json \"$PYTHON_BIN\" \"${NORMAL:?}/tools/node_fleet_preflight.py\" --state \"${STATE:?}\" --bundle \"${BUNDLE:?}\" --proofs '<PROOFS>' --nonce '<NONCE>' --departure \"${DIR:?}\" --revocations \"${REG:?}\"\n)\n",
+    "fields": [
+      "PROOFS",
+      "NONCE"
+    ]
+  },
+  "permit": {
+    "step": 4,
+    "block": 105,
+    "line": 106,
+    "text": "( start || exit\nNODE='<SURVIVOR_NODE>'\nCHECKED='<CHECKED>'\nfiles \"$CHECKED\"\nsave \"$NODE.permit\" \"$PYTHON_BIN\" \"${NORMAL:?}/tools/node_fleet_preflight.py\" --state \"${STATE:?}\" --bundle \"${BUNDLE:?}\" --checked \"$CHECKED\" --node \"$NODE\" --departure \"${DIR:?}\" --revocations \"${REG:?}\"\n)\n",
+    "fields": [
+      "SURVIVOR_NODE",
+      "CHECKED"
+    ]
+  },
+  "scope": {
+    "step": 4,
+    "block": 118,
+    "line": 119,
+    "text": "( start || exit\nNODE='<SURVIVOR_NODE>'\nACTION=('<ACTION>')\necho \"노드: $NODE  동작: ${ACTION[*]}\"; askdsn\nINV_PROVISION_DSN=\"$INV_PROVISION_DSN\" run \"$PYTHON_BIN\" \"${REPO:?}/tools/provision_renewal_scope.py\" --package \"${NORMAL:?}\" --state \"${STATE:?}\" --previous '<PREV_BUNDLE>' --node \"$NODE\" --worker '<worker>' --departure \"${DIR:?}\" --revocations \"${REG:?}\" \"${ACTION[@]}\"\n)\n",
+    "fields": [
+      "SURVIVOR_NODE",
+      "ACTION",
+      "PREV_BUNDLE",
+      "worker"
+    ]
+  },
+  "stage": {
+    "step": 4,
+    "block": 129,
+    "line": 130,
+    "text": "( start || exit\nrun \"$PYTHON_BIN\" \"${NORMAL:?}/tools/lan_pilot.py\" --state \"${STATE:?}\" stage-leaf-rotation-batch --bundle \"${BUNDLE:?}\" --node-receipt '<installed>' --departure \"${DIR:?}\" --revocations \"${REG:?}\"\n)\n",
+    "fields": [
+      "installed"
+    ]
+  },
+  "commit": {
+    "step": 4,
+    "block": 135,
+    "line": 136,
+    "text": "( start || exit\nrun \"$PYTHON_BIN\" \"${NORMAL:?}/tools/lan_pilot.py\" --state \"${STATE:?}\" commit-leaf-rotation-batch --bundle \"${BUNDLE:?}\" --output '<commits>' --departure \"${DIR:?}\" --revocations \"${REG:?}\"\n)\n",
+    "fields": [
+      "commits"
+    ]
+  },
+  "settle": {
+    "step": 4,
+    "block": 143,
+    "line": 144,
+    "text": "( start || exit\nrun \"$PYTHON_BIN\" \"${NORMAL:?}/deploy/lan/node_overlap_command.py\" settle --node '<SURVIVOR_NODE>' --grant '<grant>' --signature '<signature>'\n)\n",
+    "fields": [
+      "SURVIVOR_NODE",
+      "grant",
+      "signature"
+    ]
+  },
+  "retire": {
+    "step": 4,
+    "block": 153,
+    "line": 154,
+    "text": "( start || exit\nRECEIPTS=(\n'<first>'\n'<two>'\n'<three>'\n'<four>'\n)\necho \"남은 노드 영수증 ${#RECEIPTS[@]}개\"; files \"${RECEIPTS[@]}\"; ARGS=(); for r in \"${RECEIPTS[@]}\"; do ARGS+=(--finalized-receipt \"$r\"); done\nrun \"$PYTHON_BIN\" \"${NORMAL:?}/tools/lan_pilot.py\" --state \"${STATE:?}\" retire-leaf-rotation-batch --bundle \"${BUNDLE:?}\" \"${ARGS[@]}\" --departure \"${DIR:?}\" --revocations \"${REG:?}\"\n)\n",
+    "fields": [
+      "first",
+      "two",
+      "three",
+      "four"
+    ]
+  },
+  "prepare": {
+    "step": 5,
+    "block": 172,
+    "line": 173,
+    "text": "( start || exit\nWITHDRAW_NODE='<NODE>'\necho \"퇴역 문서를 만들 노드: $WITHDRAW_NODE\"\nrun \"$PYTHON_BIN\" \"${NORMAL:?}/tools/node_withdrawal_command.py\" prepare --state \"${STATE:?}\" --commits '<COMMITS>' --roster '<ROSTER>' --node \"$WITHDRAW_NODE\" --requester '<REQUESTER>' --isolated-at '<ISOLATED_AT_UTC>' --first-probe '<FIRST>' --second-probe '<SECOND>' --onsite-evidence '<ONSITE>' --output '<DOCUMENT>'\n)\n",
+    "fields": [
+      "NODE",
+      "COMMITS",
+      "ROSTER",
+      "REQUESTER",
+      "ISOLATED_AT_UTC",
+      "FIRST",
+      "SECOND",
+      "ONSITE",
+      "DOCUMENT"
+    ]
+  },
+  "record": {
+    "step": 5,
+    "block": 184,
+    "line": 185,
+    "text": "( start || exit\nDOCUMENT='<DOCUMENT>'\nfiles \"$DOCUMENT\"\nnode=\"$(\"$PYTHON_BIN\" -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[\"receipt\"][\"removedNodeId\"])' \"$DOCUMENT\")\"\nsure '영구 퇴역 기록. 되돌릴 수 없음' \"$node\" \"서명한 문서 $DOCUMENT\" \"${PYTHON_BIN:?}\" \"${NORMAL:?}/tools/node_withdrawal_command.py\" record --state \"${STATE:?}\" --commits '<COMMITS>' --approval \"$DOCUMENT\" --signatures '<SIGNATURES>' --first-probe '<FIRST>' --second-probe '<SECOND>' --onsite-evidence '<ONSITE>'\n)\n",
+    "fields": [
+      "DOCUMENT",
+      "COMMITS",
+      "SIGNATURES",
+      "FIRST",
+      "SECOND",
+      "ONSITE"
+    ]
+  },
+  "backup": {
+    "step": 6,
+    "block": 199,
+    "line": 200,
+    "text": "( start || exit\ntooldir '<CHECKOUT>' \"${REPO:?}\"\necho '98df4263beb460bf2597e2d503ef084a8e61539eab163d2e590a60a78ba7b115  tools/pc3_restore.py' | sha256sum -c\nPGSERVICE='<SERVICE>'; filled \"$PGSERVICE\"; echo \"백업할 서비스: $PGSERVICE\"\nPGSERVICE=\"$PGSERVICE\" run '<PY>' tools/pc3_restore.py backup --directory '<snapshot>' --revision 0090_renewal_survivors --expect-renewal extended --ledger-owner '<operator>'\n)\n",
+    "fields": [
+      "CHECKOUT",
+      "SERVICE",
+      "PY",
+      "snapshot",
+      "operator"
+    ]
+  },
+  "restore": {
+    "step": 6,
+    "block": 210,
+    "line": 211,
+    "text": "( start || exit\nPRIVATE='<TMP>'; APPROVED_SHA='<SHA>'; ready PRIVATE APPROVED_SHA\ntooldir '<CHECKOUT>'\necho '98df4263beb460bf2597e2d503ef084a8e61539eab163d2e590a60a78ba7b115  tools/pc3_restore.py' | sha256sum -c\nsave restore-result.json '<PY>' tools/pc3_restore.py restore --directory '<copy>' --image '<image>' --manifest-sha256 '<transfer>' --expect-renewal extended --ledger-owner '<operator>'\n)\n",
+    "fields": [
+      "TMP",
+      "SHA",
+      "CHECKOUT",
+      "PY",
+      "copy",
+      "image",
+      "transfer",
+      "operator"
+    ]
+  },
+  "author": {
+    "step": 6,
+    "block": 223,
+    "line": 224,
+    "text": "( start || exit\ncd '<AUTHOR>'\necho '1696b1d9c2a23c00ee9f6e6f707c4ac20071a4e26cd152bcc58439128e9c4f41  write_restore_records.py' | sha256sum -c\nrun \"$PYTHON_BIN\" -B write_restore_records.py --state \"${STATE:?}\" --commits '<COMMITS>' --backups '<BACKUPS_DIR>' --recovery-identity '<KEY>' --manifest '<MANIFEST>' --restore-result '<RESULT>' --output '<OUT>'\n)\n",
+    "fields": [
+      "AUTHOR",
+      "COMMITS",
+      "BACKUPS_DIR",
+      "KEY",
+      "MANIFEST",
+      "RESULT",
+      "OUT"
+    ]
+  },
+  "record_restore": {
+    "step": 6,
+    "block": 233,
+    "line": 234,
+    "text": "( start || exit\nrun \"$PYTHON_BIN\" \"${NORMAL:?}/tools/node_withdrawal_command.py\" record-restore --state \"${STATE:?}\" --commits '<COMMITS>' --backup '<BACKUP>' --backup-signature '<BACKUP_SIG>' --restore '<RESTORE>' --restore-signature '<RESTORE_SIG>' --backups '<BACKUPS_DIR>' --recovery-identity '<KEY>' --manifest '<MANIFEST>' --restore-result '<RESULT>'\n)\n",
+    "fields": [
+      "COMMITS",
+      "BACKUP",
+      "BACKUP_SIG",
+      "RESTORE",
+      "RESTORE_SIG",
+      "BACKUPS_DIR",
+      "KEY",
+      "MANIFEST",
+      "RESULT"
+    ]
+  },
+  "initial_backup": {
+    "step": 0,
+    "block": 104,
+    "line": 105,
+    "text": "( start || exit\n[ \"$(id -u)\" = 0 ] || { echo '중단: root 셸에서 NB-T0과 NB-T1부터 다시 붙입니다' >&2; exit 2; }\nSERVICE='<SERVICE>' SERVICE_FILE='<CONFIG>' PASS_FILE='<PASSFILE>'\nAPPROVAL='<APPROVAL>' SIGNATURE='<SIGNATURE>'\nfilled \"$SERVICE\"; files \"$SERVICE_FILE\" \"$PASS_FILE\" \"$APPROVAL\" \"$SIGNATURE\"; tooldir '<CHECKOUT>' \"${REPO:?}\"\necho '98df4263beb460bf2597e2d503ef084a8e61539eab163d2e590a60a78ba7b115  tools/pc3_restore.py' | sha256sum -c\nunset \"${!PG@}\"; echo \"백업할 서비스: $SERVICE\"\nPGSERVICE=\"$SERVICE\" PGSERVICEFILE=\"$SERVICE_FILE\" PGPASSFILE=\"$PASS_FILE\" run '<PY>' tools/pc3_restore.py backup --directory '<snapshot>' --revision 0090_renewal_survivors --expect-renewal extended --ledger-owner '<operator>' --approval \"$APPROVAL\" --signature \"$SIGNATURE\"\n)\n",
+    "fields": [
+      "SERVICE",
+      "CONFIG",
+      "PASSFILE",
+      "APPROVAL",
+      "SIGNATURE",
+      "CHECKOUT",
+      "PY",
+      "snapshot",
+      "operator"
+    ]
+  },
+  "initial_restore": {
+    "step": 0,
+    "block": 118,
+    "line": 119,
+    "text": "( start || exit\nPRIVATE='<TMP>'; APPROVED_SHA='<SHA>'; ready PRIVATE APPROVED_SHA\nPIN='<transfer>' IMAGE='<image>' TOOL_PYTHON='<PY>' REPORT='<REPORT>'\ntooldir '<CHECKOUT>'\necho '98df4263beb460bf2597e2d503ef084a8e61539eab163d2e590a60a78ba7b115  tools/pc3_restore.py' | sha256sum -c\nout=\"$(save restore-result.json \"$TOOL_PYTHON\" tools/pc3_restore.py restore --directory '<copy>' --image \"$IMAGE\" --manifest-sha256 \"$PIN\" --expect-renewal extended --ledger-owner '<operator>' --restore-report \"$REPORT\")\"; echo \"$out\"\nrestored \"$TOOL_PYTHON\" \"${out#저장: }\"; sha256sum \"$REPORT\"\n)\n",
+    "fields": [
+      "TMP",
+      "SHA",
+      "transfer",
+      "image",
+      "PY",
+      "REPORT",
+      "CHECKOUT",
+      "copy",
+      "operator"
+    ]
+  }
+}
