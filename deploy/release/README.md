@@ -77,27 +77,32 @@ bash deploy/release/pc3-services.sh up
 - `INV_RELEASE_SOURCE_SHA`와 `INV_RELEASE_APPROVED_SHA`가 같은 전체 소문자 SHA
 - `role-release-backup:1` JSON `INV_RELEASE_BACKUP_RECEIPT`: `status=completed`, 승인 SHA, `database=saintvision`, 두 기존 볼륨 이름이 모두 일치
 
-후보 체크아웃에서 실행한다. 이전 네 서비스용 manifest와 상시 재생성 동의를 해제한다. 첫 갱신은 사전 점검 출력이 정확히 `INV_RECREATE_DATA='postgres'`이고 백업 및 중단 승인을 확인한 경우에만 아래처럼 **up 한 번에만** 지정한다. 출력이 다르면 중단한다. 재생성이 필요 없는 일반 기동은 `Data recreation not required.`를 확인하고 동의 변수 없이 기동한다.
+후보 체크아웃에서 이전 네 서비스용 명세와 상시 재생성 동의를 해제한다. **DB 이전 전에** 아래 사전 검사를 실행해 한 줄로 나온 재생성 목록과 변경 이유를 확인한다. 첫 갱신은 `postgres`, 이전 네 서비스로 되돌린 뒤 재진행은 `postgres minio`가 예행에서 확인된 값이다. 다른 목록이나 출력이 없으면 이전을 시작하지 않는다.
+
+```bash
+unset INV_RELEASE_ROLLBACK_MANIFEST INV_RELEASE_LEGACY_FOUR INV_RECREATE_DATA
+bash deploy/release/pc3-services.sh preflight
+```
+
+백업과 중단 승인을 확인하고 책임자가 위에서 확인한 목록을 같은 셸의 `APPROVED_RECREATE`에 기록한다. 첫 갱신은 `APPROVED_RECREATE=postgres`, 재진행은 `APPROVED_RECREATE='postgres minio'`다. DB 이전 후에도 이 값을 바꾸지 않는다. 아래 기동 블록은 같은 목록을 다시 확인한 경우에만 up 한 번에 적용한다. 재생성이 필요 없는 일반 기동은 이 절차 밖에서 `Data recreation not required.`를 확인하고 동의 변수 없이 실행한다.
 
 ```bash
 bash -euo pipefail -c "$(cat <<'CANDIDATE'
 unset INV_RELEASE_ROLLBACK_MANIFEST INV_RELEASE_LEGACY_FOUR INV_RECREATE_DATA
+expected="${1:?approved pre-migration list required}"
+case "$expected" in postgres|"postgres minio") ;; *) exit 2 ;; esac
 bash deploy/release/pc3-services.sh config
 preview=$(bash deploy/release/pc3-services.sh preflight 2>&1) || { echo "$preview" >&2; exit 2; }
 echo "$preview"
+test "$(grep '^Data recreation ' <<< "$preview")" = "Data recreation required. Review backup and outage before INV_RECREATE_DATA='$expected'." || exit 2
 bash deploy/release/pc3-services.sh ps
-case "$(grep '^Data recreation ' <<< "$preview")" in
-  "Data recreation required. Review backup and outage before INV_RECREATE_DATA='postgres'.")
-    INV_RECREATE_DATA=postgres bash deploy/release/pc3-services.sh up ;;
-  "Data recreation not required.") bash deploy/release/pc3-services.sh up ;;
-  *) exit 2 ;;
-esac
+INV_RECREATE_DATA="$expected" bash deploy/release/pc3-services.sh up
 for service in postgres minio control-plane worker observer; do
   test "$(docker inspect --format '{{.State.Running}}' "saintvision-$service")" = true
 done
 echo CANDIDATE_UP_CONFIRMED
 CANDIDATE
-)" </dev/null
+)" _ "${APPROVED_RECREATE:?DB 이전 전 승인 목록 필요}" </dev/null
 ```
 
 마지막 줄에 `CANDIDATE_UP_CONFIRMED`가 없으면 실패로 처리한다. 이후 준비 상태와 명세를 별도로 대조한다.

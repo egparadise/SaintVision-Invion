@@ -65,16 +65,19 @@ snapshot original
 pin=$EXPECTED_MANIFEST_SHA256
 export INV_WORKSPACE_BACKUP_DIR=$PRIVATE
 step frozen-copy bash tests/pc3_frozen_copy.sh
-step preview bash deploy/release/pc3-services.sh preflight
+approved=postgres
+step preview before_migration "$approved"
 step role-recheck roles_ready
 step revision-recheck version 0074_device_withdrawal
 step upgrade python -m alembic upgrade head
 version 0089_project_authority
 id=$(docker inspect -f '{{.Id}}' saintvision-postgres)
-# Keep the synthetic Compose inputs private.
-declare -p INV_CONFIG_VOLUME INV_WORKER_CONFIG_VOLUME INV_RELEASE_COMPOSE_PROJECT INV_POSTGRES_VOLUME INV_MINIO_VOLUME INV_MINIO_IMAGE INV_RUNTIME_DSN INV_BUSINESS_DSN INV_RECOVERY_EPOCH POSTGRES_PASSWORD MINIO_ROOT_USER MINIO_ROOT_PASSWORD > "$PRIVATE/candidate.env"
-step candidate-up start_candidate | tee "$PRIVATE/up.log"
-grep -Fxq "01b-1 ⑨ up 완료" "$PRIVATE/up.log"
+for invalid in "postgres minio" "minio postgres" minio; do
+  if start_candidate "$invalid" > "$PRIVATE/refusal.log" 2>&1; then exit 1; else test "$?" = 2; fi
+  test "$id" = "$(docker inspect -f '{{.Id}}' saintvision-postgres)"
+done
+step candidate-up start_candidate "$approved" | tee "$PRIVATE/up.log"
+grep -Fxq CANDIDATE_UP_CONFIRMED "$PRIVATE/up.log"
 test "$id" != "$(docker inspect -f '{{.Id}}' saintvision-postgres)"
 step candidate-ready ready
 step inspect-candidate inspect_candidate

@@ -89,26 +89,17 @@ legacy() {
   ' _ "$GITHUB_WORKSPACE" "$PRODUCT" "$1" "$PRIVATE/previous.json" "$2"
 }
 
-swapback() {
-  printf '%s  %s\n' '8fc0fab42b9b483d600aff8265b4a3a4e8f3f517bf1d6e2c7e57f92098862c65' "$RUNNER_TEMP/rollback-01b1-swapback.sh" | sha256sum -c - \
-    && bash "$RUNNER_TEMP/rollback-01b1-swapback.sh"
+# Extract the complete operator block, including stdin isolation and final marker.
+start_candidate() {
+  local block
+  block=$(sed -n '/^bash -euo pipefail -c .*CANDIDATE.$/,/^)" _ .*<\/dev\/null$/p' deploy/release/README.md)
+  test -n "$block"
+  APPROVED_RECREATE="$1" INV_UPLOAD_TLS=0 bash -euo pipefail -c "$block" </dev/null
 }
 
-# SEQUENCE c66d3a3fbd7b31cc02b16d26fab49d99e84f8108f2e6d61737b9aeec64abb3da
-start_candidate() {
-  bash -euo pipefail -c '
-    cd "${1:?후보 저장소 폴더 미지정}"
-    set -a; . "${2:?01b-1용 후보 환경 파일 미지정}"; set +a
-    export INV_UPLOAD_TLS=0
-    export INV_RELEASE_EXECUTE=1 INV_RELEASE_SOURCE_SHA="${3:?}" INV_RELEASE_APPROVED_SHA="${3:?}"
-    export INV_RELEASE_BACKUP_RECEIPT="${4:?}"
-    unset INV_RELEASE_ROLLBACK_MANIFEST INV_RELEASE_LEGACY_FOUR INV_RECREATE_DATA
-    bash deploy/release/pc3-services.sh config
-    pf_out="$(bash deploy/release/pc3-services.sh preflight 2>&1)" || { printf "%s\n" "$pf_out" >&2; exit 2; }
-    printf "%s\n" "$pf_out"
-    grep -Fq "INV_RECREATE_DATA='\''postgres'\''" <<< "$pf_out" || { echo "preflight 재생성 목록이 postgres와 다름 — up 중단" >&2; exit 2; }
-    bash deploy/release/pc3-services.sh ps
-    INV_RECREATE_DATA=postgres bash deploy/release/pc3-services.sh up
-    echo "01b-1 ⑨ up 완료"
-  ' _ "$GITHUB_WORKSPACE" "$PRIVATE/candidate.env" "$PRODUCT" "$INV_RELEASE_BACKUP_RECEIPT"
+before_migration() {
+  local preview
+  preview=$(bash deploy/release/pc3-services.sh preflight 2>&1) || { echo "$preview" >&2; exit 2; }
+  echo "$preview"
+  test "$(grep '^Data recreation ' <<< "$preview")" = "Data recreation required. Review backup and outage before INV_RECREATE_DATA='$1'." || exit 2
 }

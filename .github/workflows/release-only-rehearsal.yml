@@ -7,9 +7,19 @@ permissions:
   contents: read
 jobs:
   failed-upgrade:
+    name: ${{ matrix.job }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - job: failed-upgrade
+            retry: '0'
+          - job: failed-upgrade-retry
+            retry: '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
+      REHEARSE_RETRY: ${{ matrix.retry }}
       PYTHONPATH: .:src:services/control-plane/src:tools:tests:tests/integration
       PRODUCT: ${{ github.sha }}
       PRIOR: 72af3e4257462a98f6af2e7c55ddae05adbcefed
@@ -35,7 +45,7 @@ jobs:
       - name: Fetch pinned rollback inputs and build the previous portal
         run: |
           docker pull pgvector/pgvector:pg16
-          git fetch origin agent/codex/pc3-restore-tools agent/codex/r12-rollback-proof
+          git fetch origin 82184b9cf8fcec60e8d5c2568ce8cfc48ca2a6ab caaf7b692bd828b22bc2f09a146ae7d32dbb3616
           git worktree add --detach "$RUNNER_TEMP/old74" 31e466c45ef7c79658b5448b1c03844f0084b49a
           git worktree add --detach "$RUNNER_TEMP/restore" 82184b9cf8fcec60e8d5c2568ce8cfc48ca2a6ab
           git show caaf7b692bd828b22bc2f09a146ae7d32dbb3616:tests/rollback-01b1-restore.sh > "$RUNNER_TEMP/rollback-01b1-restore.sh"
@@ -51,7 +61,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: pc3-failed-upgrade
+          name: pc3-${{ matrix.job }}
+          if-no-files-found: error
           path: |
             /tmp/failed-upgrade.xml
             dist/failed-upgrade.json
