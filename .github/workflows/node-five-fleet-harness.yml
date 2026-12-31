@@ -55,6 +55,12 @@ jobs:
           if not cases or any(case.find("skipped") is not None for case in cases):
               raise SystemExit("The fleet contract requires every collected case to execute")
           PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: five-fleet-contract-${{ github.run_id }}
+          path: ${{ runner.temp }}/contract.xml
+          if-no-files-found: error
+
   disposable-fleet:
     strategy:
       fail-fast: false

@@ -71,7 +71,7 @@ jobs:
         working-directory: apps/web
         run: |
           npm ci --ignore-scripts
-          npx vitest run tests/list-refresh-keeps-selection.test.tsx tests/business-resume.test.tsx tests/resume-changes.test.tsx tests/next-screen-fixes.test.tsx tests/final-screen-fixes.test.tsx tests/terminal-session-dom.test.tsx tests/long-run-observation.test.ts
+          npx vitest run --reporter=verbose tests/list-refresh-keeps-selection.test.tsx tests/business-resume.test.tsx tests/resume-changes.test.tsx tests/next-screen-fixes.test.tsx tests/final-screen-fixes.test.tsx tests/terminal-session-dom.test.tsx tests/long-run-observation.test.ts
           npm run build
           test -f dist/index.html
       - name: Build inv-node, packaged product workload image (docs/workload-image.md), and unlabeled counterpart

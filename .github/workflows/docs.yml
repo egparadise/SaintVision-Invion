@@ -136,7 +136,7 @@ jobs:
               assert data["measurement"] == "configured-factory"
               assert data["assessment"] == "compared" and data["unserved"] == []
           PY
-          python -m pytest -q --tb=short "$probe"
+          python -m pytest -q -rp --tb=short "$probe"
           test -s route-coverage.json
           test -s route-coverage.txt
       - name: Summarize client route coverage

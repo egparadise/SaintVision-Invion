@@ -43,7 +43,7 @@ jobs:
           python -m pip install -q -r requirements-backend.txt -r requirements-test.txt playwright==1.62.0
           python -m playwright install chromium
       - name: Check manifest and site evidence
-        run: python -m pytest -q tests/test_on_site_evidence.py tests/test_role_release_tools.py -k "on_site_evidence or release_manifest_image_binding or release_inspection"
+        run: python -m pytest -q -rp tests/test_on_site_evidence.py tests/test_role_release_tools.py -k "on_site_evidence or release_manifest_image_binding or release_inspection"
       - name: Fetch pinned rollback inputs and build the previous portal
         run: |
           python3 "$GITHUB_WORKSPACE/tools/ci_images.py" pgvector/pgvector:pg16

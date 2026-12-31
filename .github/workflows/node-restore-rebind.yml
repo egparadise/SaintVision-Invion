@@ -111,6 +111,6 @@ jobs:
         env:
           PYTHONPATH: src:services/control-plane/src:tools
 
-      - run: python -m pytest -q tests/test_independent_restore.py
+      - run: python -m pytest -q -rp tests/test_independent_restore.py
         env:
           PYTHONPATH: src:services/control-plane/src:tools

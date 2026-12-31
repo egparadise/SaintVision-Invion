@@ -43,5 +43,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: card150-synthetic
-          path: card150-synthetic.json
+          path: |
+            card150-synthetic.json
+            card150.xml
           if-no-files-found: error

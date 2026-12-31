@@ -60,7 +60,7 @@ jobs:
       - name: Run candidate connector and collector tests without live connections
         working-directory: product
         run: >-
-          python -m pytest -q tests/test_five_node_http_adapter.py
+          python -m pytest -q -rp tests/test_five_node_http_adapter.py
           tests/test_run_five_node_release_load.py tests/test_collect_release_slo_denominators.py
       - name: Apply the disposable candidate schema
         working-directory: product
@@ -70,7 +70,7 @@ jobs:
         run: python -m alembic upgrade head
       - name: Exercise one synthetic run through uvicorn and PostgreSQL
         working-directory: product
-        run: python -m pytest -q tests/integration/test_five_node_http_adapter_live.py
+        run: python -m pytest -q -rp tests/integration/test_five_node_http_adapter_live.py
       - name: Verify the synthetic result exists and is nonempty
         if: success()
         run: >-
