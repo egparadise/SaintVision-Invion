@@ -40,9 +40,75 @@ jobs:
           assert pytest.main(['-q','--junitxml=browser.xml',*args],plugins=[Browser()])==0
           cases=ET.parse('browser.xml').findall('.//testcase')
           assert cases and all(c.find('skipped').get('message')==reason for c in cases)
+          from tools.browser_checks.opt_in_skips import require_browser_skips
+          root=ET.parse("browser.xml").getroot()
+          require_browser_skips(root,lane)
+          root.find('.//testcase').set('name','wrong-case')
+          try: require_browser_skips(root,lane)
+          except SystemExit: print("Same count with wrong identity refused")
+          else: raise AssertionError("wrong identity passed")
           for c in cases: print('SKIP-ID '+c.get('classname')+'::'+c.get('name'))
           PY
       - uses: actions/upload-artifact@v4
         with:
           name: browser-${{ matrix.suite }}
           path: browser.xml
+
+  production-bundle-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      INV_BROWSER_TEST: '1'
+      EXPECTED: >-
+          test_prod_bundle_hides_simulation_tabs_and_routes
+          test_idempotent_project_create_after_lost_response
+          test_workspace_create_and_503_without_storage
+          test_workspace_ready_recovery_with_configured_storage
+          test_unauthorized_user_sees_auth_project_scope_korean_and_disabled_model_deploy
+          test_three_account_model_deployment_approval_and_idempotent_record_in_postgres
+          test_expired_and_denied_model_deployment_approvals_show_korean_reasons
+          test_suite_creation_and_missing_conditions_before_the_buttons
+          test_approval_expiry_warning_starts_at_60_seconds
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: python -m pip install -q -r requirements-backend.txt playwright==1.62.0
+      - run: python -m playwright install --with-deps chromium
+      - run: npm ci --ignore-scripts
+        working-directory: apps/web
+      - run: npm run build
+        working-directory: apps/web
+      - name: Use the built portal bundle
+        run: >-
+          python -m pytest -q -ra --strict-markers -o faulthandler_timeout=300
+          tests/integration/test_ui_gaps_browser.py tests/integration/test_model_evaluation_browser.py
+          tests/integration/test_approval_expiry_browser.py
+          --junitxml=.work/production-bundle-browser.xml
+      - name: Require exactly these journeys, none skipped
+        run: python tools/browser_checks/require_journeys.py .work/production-bundle-browser.xml $EXPECTED
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: production-bundle-browser
+          path: |
+            .work/production-bundle-browser.xml
+            .work/model-evaluation-*.png
+            .work/approval-expiry-*.png
+          include-hidden-files: true
+          retention-days: 14
+
