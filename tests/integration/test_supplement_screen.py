@@ -16,7 +16,7 @@ import select
 import socket
 import subprocess
 import sys
-from threading import Event, Lock, Thread
+from threading import Event, Lock, Thread, current_thread
 import time
 import traceback
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -647,6 +647,18 @@ def test_supplement_screen(monkeypatch, tmp_path):
                 stop_workers.wait(0.25)
 
         worker_thread = Thread(target=run_workers, daemon=True)
+        # Trial only: keep one poll of the worker open until the test itself has polled the same Node.
+        armed, held, polled = Event(), Event(), Event()
+        read_snapshot = tls_client.resource_snapshot
+
+        def overlapping_snapshot(channel, request, **options):
+            snapshot = read_snapshot(channel, request, **options)
+            if armed.is_set() and not held.is_set() and current_thread() is worker_thread:
+                held.set()
+                report["heldUntilPolled"] = polled.wait(2)
+            return snapshot
+
+        tls_client.resource_snapshot = overlapping_snapshot
         worker_thread.start()
 
         try:
@@ -1216,7 +1228,11 @@ def test_supplement_screen(monkeypatch, tmp_path):
                             if scenario == "control":
                                 apply_action("drain", "/drain", 202, node_id)
                                 assert details["drain"] == "draining"
+                                if os.environ.get("OBSERVER_OVERLAP") == "1":
+                                    armed.set()
+                                    assert held.wait(15)
                                 observe()
+                                polled.set()
                                 apply_action("resume", "/resume", 200, node_id)
                                 assert details["resume"] == "online"
                                 apply_action("kill", "/kill-switch", 202)
