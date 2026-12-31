@@ -717,6 +717,10 @@
     {
      "name": "user-files",
      "minimumPassed": 3
+    },
+    {
+     "name": "upload-tls",
+     "minimumPassed": 3
     }
    ],
    "reports": [
@@ -766,6 +770,10 @@
     },
     {
      "file": "measure-user-files\\.xml",
+     "minimumPassed": 3
+    },
+    {
+     "file": "measure-upload-tls\\.xml",
      "minimumPassed": 3
     }
    ]
