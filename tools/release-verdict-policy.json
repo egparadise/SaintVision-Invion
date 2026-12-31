@@ -80,7 +80,7 @@
    "junit": [
     {
      "file": "core-tests\\.xml",
-     "minimumPassed": 10512,
+     "minimumPassed": 11870,
      "artifact": "saintvision-core-evidence"
     },
     {
@@ -155,7 +155,7 @@
    "junit": [
     {
      "file": "backend-tests\\.xml",
-     "minimumPassed": 10512,
+     "minimumPassed": 11398,
      "count": 2
     },
     {
@@ -176,7 +176,7 @@
    "jobs": [
     {
      "name": "frontend",
-     "minimumPassed": 1413
+     "minimumPassed": 1719
     },
     {
      "name": "Portal Container Build & Hardened Runtime Smoke"
