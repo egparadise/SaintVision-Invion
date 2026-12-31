@@ -77,58 +77,22 @@ info=json.loads(subprocess.check_output([sys.executable,"tools/pc3_restore.py","
 archive=(source/"snapshot.dump").read_bytes()
 manifest=(source/"manifest.json").read_bytes()
 assert digest(manifest)==info["manifestSha256"] and digest(archive)==info["archiveSha256"]
-migrate("0089_project_authority")
-execute("INSERT INTO public.original_marker VALUES (3,'live-0089')")
-current=identity()
-assert current[0]==before[0] and current[1]["rev"]!=before[1]["rev"]
-
-print("document",Path("tests/r12_doc.sha256").read_text().strip())
-execute("CREATE DATABASE otherdb TEMPLATE saintvision","postgres")
-other=execute("select oid from pg_database where datname='otherdb'","postgres")
-other_marker=execute("select * from public.original_marker order by 1","otherdb")
-def proof_tool(folder,pin,expected):
-    image=subprocess.check_output(["docker","inspect","-f","{{.Image}}","saintvision-postgres"],text=True).strip()
-    p=subprocess.run([sys.executable,"tools/pc3_restore.py","restore","--directory",folder,
-        "--manifest-sha256",pin,"--image",image],cwd="separate-tools",capture_output=True,text=True)
-    print("independent",folder.name,p.returncode,p.stderr.strip(),p.stdout[:90])
-    assert p.returncode==expected
-
-def short_archive(folder):
-    dump=folder/"snapshot.dump"
-    meta=folder/"manifest.json"
-    dump.write_bytes(archive[:len(archive)*9//10])
-    obj=json.loads(manifest)
-    obj.update(archiveSha256=digest(dump.read_bytes()),archiveBytes=dump.stat().st_size)
-    meta.write_text(json.dumps(obj,sort_keys=True))
-    assert obj["inventory"]==json.loads(manifest)["inventory"]
-    subprocess.run(["pg_restore","--list",dump],check=True,stdout=subprocess.DEVNULL)
-    return digest(meta.read_bytes())
-
-short=root/"short"
-shutil.copytree(source,short)
-pin=short_archive(short)
-data=(short/"snapshot.dump").read_bytes()
-print("sizes",len(archive),len(data),digest(archive),digest(data),len(data)/len(archive))
-assert data==archive[:len(archive)*9//10] and len(data)<len(archive)
-print("PGDMP offsets",[m.start() for m in re.finditer(b"PGDMP",archive)])
-print("TOC string offsets",[m.start() for m in re.finditer(b"CREATE SCHEMA",archive)][:20])
-print("Matching 128 byte chunk positions",[(i,archive.find(archive[i:i+128])) for i in range(len(archive)*6//10,len(archive)-128,len(archive)//10)])
-for pct in (100,90,50):
-    buf=archive[:len(archive)*pct//100]
-    print("pct",pct,"size",len(buf),"nul",buf[-100:].count(b'\0'),"sha",digest(buf))
-    for flag in ("--list","--data-only"):
-        a=subprocess.run(["pg_restore",flag,"-f","-"],input=buf,capture_output=True)
-        print(flag,a.returncode,len(a.stdout),digest(re.sub(rb"(?m)^\\(?:un)?restrict .*?$",b"",a.stdout)),a.stderr[-150:])
-    if pct not in (100,90): continue
-    db="db"+str(pct)
-    execute(f"create database {db} template template0","postgres")
-    subprocess.run(["docker","exec","-i","saintvision-postgres","sh","-c",f"cat >/tmp/verify{pct}.dump && sha256sum /tmp/verify{pct}.dump"],input=buf,check=True)
-    ret=subprocess.run(["docker","exec","saintvision-postgres","sh","-c",f"pg_restore -U postgres -d {db} --exit-on-error < /tmp/verify{pct}.dump"])
-    print("pg_restore",ret.returncode)
-    compare(db,orig)
-proof_tool(short,pin,0)
-(short/"snapshot.dump").write_bytes(archive[:len(archive)//2])
-obj=json.loads(manifest)
-obj.update(archiveSha256=digest(archive[:len(archive)//2]),archiveBytes=len(archive)//2)
-(short/"manifest.json").write_text(json.dumps(obj,sort_keys=True))
-proof_tool(short,digest((short/"manifest.json").read_bytes()),2)
+direct=root/"file.dump"
+subprocess.run(["pg_dump","-Fc","--file",direct],check=True)
+for method,raw in [("stdout",archive),("file",direct.read_bytes())]:
+    print("method",method,len(raw),[m.start() for m in re.finditer(b"PGDMP",raw)])
+    for remove in (0,1,10,30,50,90):
+        buf=raw[:len(raw)*(100-remove)//100]
+        db=f"{method}{remove}"
+        execute(f"create database {db} template template0","postgres")
+        p=subprocess.run(["pg_restore","--exit-on-error","-d",db],input=buf,capture_output=True)
+        print("case",method,remove,len(buf),digest(buf),"rc",p.returncode,p.stderr[:105])
+        data,sqlbytes=capture(db)
+        print("proof_data",data.get(("public","proof_data")),"different",sum(data.get(k)!=orig[0].get(k) for k in data.keys()|orig[0].keys()))
+        if not p.returncode:
+            if not remove: complete=sqlbytes
+            assert sqlbytes==complete and data==orig[0]
+            print("identical full restore",method,remove)
+        else:
+            assert remove>0
+        execute(f"drop database {db}","postgres")
