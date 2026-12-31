@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - agent/claude/final-release
+      - ci/codex/pc3-gateway-required
 
 permissions:
   contents: read
@@ -43,6 +44,7 @@ jobs:
           cache-dependency-path: requirements-backend.txt
       - name: Install synthetic dependencies
         run: python -m pip install -r requirements-backend.txt PyYAML
+      - run: python -m pytest -q tests/test_collect_release_verdict.py
       - name: Validate local alarm timer and service syntax
         run: |
           cp deploy/release/sv-alarm-check.timer "$RUNNER_TEMP/"
