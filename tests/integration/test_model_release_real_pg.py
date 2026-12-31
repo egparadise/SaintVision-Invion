@@ -918,7 +918,7 @@ def test_mixed_evaluations_and_scoped_pages(owner_engine, app_engine, two_tenant
     with owner_engine.begin() as c:
         mine = _seed(c, tenant_id=tenant, now=frozen_now, project_code="ev-page")
         other = _seed(c, tenant_id=other_tenant, now=frozen_now, project_code="outside")
-        second = _seed_subjects(c, tenant_id=tenant, project_id=mine["project_id"],
+        _, second = _seed_subjects(c, tenant_id=tenant, project_id=mine["project_id"],
                                 user_id=mine["user_id"], now=frozen_now, label="second-page")
         c.execute(text("UPDATE eval_runs SET passed_gate=false WHERE eval_run_id=:e"),
                   {"e": second["eval_run"]})
