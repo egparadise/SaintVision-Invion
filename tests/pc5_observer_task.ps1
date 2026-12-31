@@ -1,0 +1,79 @@
+$ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+    $env:RUNNER_OS -ne 'Windows') { throw 'Hosted Windows required' }
+$root = "$env:ProgramData\SaintVisionObserver"
+if (Test-Path $root) { throw 'Fresh host required' }
+$cmd = "$PSScriptRoot\..\deploy\release\pc5-observer.ps1"
+$sha = $env:GITHUB_SHA
+function Check-Refusal([scriptblock]$Call) {
+    $failed = $false
+    try { & $Call } catch { $failed = $true }
+    if (!$failed) { throw 'Expected refusal' }
+}
+function Get-Observation { & $cmd Status | ConvertFrom-Json }
+function Wait-Idle {
+    for ($i=0; $i -lt 90; $i++) {
+        if ((Get-Observation).task -eq 'Ready') { return }
+        Start-Sleep -Milliseconds 500
+    }
+    throw 'Task did not finish'
+}
+& $cmd Register -Python (Get-Command python.exe).Source
+try {
+    if ((Get-Observation).window -ne 'Idle') { throw 'Registration started observer' }
+    Start-ScheduledTask -TaskPath '\' -TaskName SaintVisionObserver
+    Start-Sleep -Seconds 2
+    Wait-Idle
+    if ((Get-Observation).window -ne 'Idle') { throw 'Unapproved launch' }
+    $config = Get-Content "$PSScriptRoot\..\tools\external_monotonic_observer.targets.example.json" -Raw | ConvertFrom-Json
+    $config.service.host = '192.0.2.15'
+    $config | ConvertTo-Json -Depth 6 | Set-Content "$root\targets.json" -Encoding utf8NoBOM
+    '{}' | Set-Content "$root\reader.json" -Encoding utf8NoBOM
+    Check-Refusal { & $cmd Start -Candidate $sha }
+    Check-Refusal { & $cmd Start -ApproveStart }
+    $file = "$root\pc5_observer_task.py"
+    $code = Get-Content $file -Raw
+    # Only this disposable copy has synthetic probes and simulated power settings.
+    $hook = @"
+def power_check():
+    if (ROOT / "sleep").exists():
+        raise OSError()
+original = observer.main
+def diagnostic(args):
+    args = args[:args.index("--heartbeat-reader")]
+    observer.socket.create_connection = lambda *a, **k: (_ for _ in ()).throw(TimeoutError())
+    return original(args + ["--duration-seconds","12","--cadence-seconds","2","--connect-timeout","1"])
+observer.main = diagnostic
+"@
+    $code.Replace('if __name__ == "__main__":', $hook + [Environment]::NewLine + 'if __name__ == "__main__":') | Set-Content $file -Encoding utf8NoBOM
+    New-Item "$root\sleep" -ItemType File | Out-Null
+    Check-Refusal { & $cmd Start -Candidate $sha -ApproveStart }
+    Remove-Item -LiteralPath "$root\sleep"
+    & $cmd Start -Candidate $sha -ApproveStart
+    $first = Get-Observation
+    Check-Refusal { & $cmd Start -Candidate $sha -ApproveStart }
+    Check-Refusal { & $cmd Remove }
+    if (!$first.active -or $first.id -ne (Get-Observation).id) { throw 'Duplicate request' }
+    & $cmd Stop
+    if ((Get-Observation).window -ne 'Stopped') { throw 'Missing stop' }
+    & $cmd Start -Candidate $sha -ApproveStart
+    $second = Get-Observation
+    Wait-Idle
+    $out = "$root\windows\$($second.id)"
+    if ($second.id -eq $first.id -or (Get-Observation).window -ne 'Incomplete' -or
+        !(Test-Path "$out\$sha.diagnostic.json") -or (Test-Path "$out\$sha.summary.json")) { throw 'Unexpected short window result' }
+    $ticket = Get-Content "$root\request.json" -Raw | ConvertFrom-Json
+    $ticket.boot = [guid]::NewGuid().ToString()
+    $ticket.id = [guid]::NewGuid().ToString('N')
+    $ticket | ConvertTo-Json | Set-Content "$root\request.json" -Encoding utf8NoBOM
+    Start-ScheduledTask -TaskPath '\' -TaskName SaintVisionObserver
+    Start-Sleep -Seconds 2
+    Wait-Idle
+    if ((Get-Observation).window -ne 'InterruptedByReboot' -or
+        (Test-Path "$root\windows\$($ticket.id)\progress.jsonl")) { throw 'Resumed across boot' }
+    'Diagnostic only. Task lifecycle and simulated reboot passed.'
+} finally {
+    & $cmd Stop
+    & $cmd Remove
+}
+if (Get-ScheduledTask -TaskName SaintVisionObserver -ErrorAction SilentlyContinue) { throw 'Removal failed' }

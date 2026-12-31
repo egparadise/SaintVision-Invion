@@ -1,0 +1,116 @@
+#Requires -RunAsAdministrator
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidateSet('Register','Status','Start','Stop','Remove')] [string]$Action,
+    [string]$Python,
+    [string]$Candidate,
+    [switch]$ApproveStart,
+    [ValidatePattern('^[A-Za-z0-9._-]{1,64}$')] [string]$ApprovedSelfAlias
+)
+$ErrorActionPreference = 'Stop'
+$name = 'SaintVisionObserver'
+$root = Join-Path $env:ProgramData $name
+$request = Join-Path $root 'request.json'
+$windows = Join-Path $root 'windows'
+$runner = Join-Path $root 'pc5_observer_task.py'
+$arguments = '-I -B "' + $runner + '"'
+$marker = 'SaintVision PC5 external-monotonic-v1 managed task'
+function Find-ObserverTask {
+    Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object TaskName -eq $name
+}
+function Set-ObserverAcl($Path, $Rights) {
+    & icacls.exe $Path /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "*S-1-5-19:(OI)(CI)$Rights" | Out-Null
+    $rc = $LASTEXITCODE
+    if ($rc -ne 0) { throw 'Observer directory permissions failed' }
+}
+function Read-ObserverState {
+    if (!(Test-Path -LiteralPath $request)) { return 'Idle' }
+    $script:ticket = Get-Content -LiteralPath $request -Raw | ConvertFrom-Json
+    if ($ticket.id -cnotmatch '^[a-f0-9]{32}$') { throw 'Invalid observation id' }
+    $script:folder = Join-Path $windows $ticket.id
+    $script:statusPath = Join-Path $folder 'status.json'
+    if (!(Test-Path -LiteralPath $statusPath)) { return 'Pending' }
+    (Get-Content -LiteralPath $statusPath -Raw | ConvertFrom-Json).state
+}
+$mutex = [Threading.Mutex]::new($false,'Global\SaintVisionObserverManagement')
+$locked = $mutex.WaitOne(0)
+if (!$locked) { throw 'Observer management busy' }
+try {
+    $task = Find-ObserverTask
+    if ($Action -eq 'Register') {
+        if ($task -or (Get-Service -Name $name -ErrorAction SilentlyContinue)) { throw 'Observer already installed' }
+        if (!$Python -or ![IO.Path]::IsPathRooted($Python) -or !(Test-Path -LiteralPath $Python -PathType Leaf)) {
+            throw 'Specify an absolute machine Python path'
+        }
+        if (!(Test-Path -LiteralPath $root)) {
+            New-Item -ItemType Directory -Path $root | Out-Null
+            Set-ObserverAcl $root 'RX'
+            New-Item -ItemType Directory -Path $windows | Out-Null
+            Set-ObserverAcl $windows 'M'
+            Set-Content -LiteralPath "$root\managed" -Value $marker -Encoding Ascii
+        } elseif ((Get-Content -LiteralPath "$root\managed" -Raw).Trim() -ne $marker) {
+            throw 'Unmanaged observer directory'
+        }
+        foreach ($file in 'pc5_observer_task.py','external_monotonic_observer.py') {
+            Copy-Item -LiteralPath "$PSScriptRoot\..\..\tools\$file" -Destination $root -Force
+        }
+        $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-19' -LogonType ServiceAccount -RunLevel Limited
+        $exec = New-ScheduledTaskAction -Execute $Python -Argument $arguments
+        $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 26) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        $trigger = New-ScheduledTaskTrigger -AtStartup
+        Register-ScheduledTask -TaskName $name -TaskPath '\' -Description $marker -Action $exec -Principal $principal -Settings $settings -Trigger $trigger | Out-Null
+        'Registered. No observation started.'
+        return
+    }
+    if (!$task -or $task.Description -ne $marker -or $task.Actions.Count -ne 1 -or
+        $task.Actions[0].Arguments -cne $arguments) { throw 'Managed observer task required' }
+    $state = Read-ObserverState
+    $active = $task.State -in 'Running','Queued'
+    if ($Action -eq 'Status') {
+        [ordered]@{ task=$task.State.ToString(); window=$state; candidate=$ticket.candidate; id=$ticket.id
+            active=($active -and $state -eq 'Running'); operationalAcceptance=$false } | ConvertTo-Json -Compress
+        return
+    }
+    if ($Action -eq 'Stop') {
+        if ($active) {
+            Stop-ScheduledTask -TaskName $name -TaskPath '\'
+            for ($i=0; $i -lt 40 -and (Find-ObserverTask).State -in 'Running','Queued'; $i++) { Start-Sleep -Milliseconds 250 }
+            if ((Find-ObserverTask).State -in 'Running','Queued') { throw 'Stop unconfirmed' }
+        }
+        $state = Read-ObserverState
+        if ($state -in 'Running','Pending') {
+            if (!(Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder | Out-Null }
+            Copy-Item -LiteralPath $request -Destination "$folder\request.json" -Force
+            Set-Content -LiteralPath $statusPath -Value '{"state":"Stopped"}' -Encoding Ascii
+        }
+        return
+    }
+    if ($active -or $state -in 'Pending','Running') { throw 'Active or unresolved observation. Check Status first.' }
+    if ($Action -eq 'Remove') {
+        Unregister-ScheduledTask -TaskName $name -TaskPath '\' -Confirm:$false
+        return
+    }
+    if (!$ApproveStart -or $Candidate -cnotmatch '^[a-f0-9]{40}$') { throw 'Explicit approval and full candidate SHA required' }
+    foreach ($file in 'targets.json','reader.json') {
+        if (!(Test-Path -LiteralPath "$root\$file" -PathType Leaf)) { throw 'Private observer configuration missing' }
+    }
+    $boot = & $task.Actions[0].Execute -I -B $runner --check
+    $rc = $LASTEXITCODE
+    if ($rc -ne 0 -or $boot -notmatch '^[a-f0-9-]{36}$') { throw 'Check AC/DC sleep and hibernation policies and boot identity' }
+    $id = [guid]::NewGuid().ToString('N')
+    $new = "$root\$id.tmp"
+    @{ id=$id; candidate=$Candidate; approved=$true; boot=$boot; selfAlias=$ApprovedSelfAlias } |
+        ConvertTo-Json -Compress | Set-Content -LiteralPath $new -Encoding UTF8
+    Move-Item -LiteralPath $new -Destination $request -Force
+    Start-ScheduledTask -TaskName $name -TaskPath '\'
+    for ($i=0; $i -lt 60; $i++) {
+        Start-Sleep -Milliseconds 250
+        $state = Read-ObserverState
+        if ($state -eq 'Running' -and (Find-ObserverTask).State -eq 'Running') { "Running $id"; return }
+        if ($state -ne 'Pending' -and $state -ne 'Running') { break }
+    }
+    throw 'Start not confirmed. Check Status and local configuration.'
+} finally {
+    $mutex.ReleaseMutex()
+    $mutex.Dispose()
+}
