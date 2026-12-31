@@ -215,11 +215,12 @@ def test_pasted_blocks(gateway, outside):  # noqa: F811
         assert "STOP" not in shown.split("PRIVATE=")[-1] and f"PRIVATE={private}" in shown and f"REPO={repo}" in shown, shown
         return s
 
-    def run(s, key, answer=database, crlf=False, **changes):
+    def run(s, key, answer=database, crlf=False, limit=240, **changes):
         text = fill(key, **changes)
-        rc, out = s.paste(text.replace("\n", "\r\n") if crlf else text, answer if key == "58" else None, limit=240)
+        rc, out = s.paste(text.replace("\n", "\r\n") if crlf else text, answer if key == "58" else None, limit=limit)
         check("  no secret shown", detail["password"] not in out and "password=" not in out[out.find("RETYPE"):], out)
-        return rc, out
+        # The terminal shows the pasted text too; what the block itself printed follows the answered question.
+        return rc, out[out.rindex("RETYPE"):] if "RETYPE" in out else out
 
     def drills():
         return query(source, "SELECT outcome,met_targets,integrity_verified,fencing_verified FROM public.recovery_drills ORDER BY performed_at")
@@ -263,8 +264,8 @@ def test_pasted_blocks(gateway, outside):  # noqa: F811
             time.sleep(.1)
         time.sleep(4); os.write(sh.fd, b"\x03")
     thread = threading.Thread(target=interrupt); thread.start()
-    rc, out = run(sh, "58"); thread.join()
-    check("58 interrupted leaves no server and no record", rc not in (0, None) and not containers() and drills() == [], (rc, out))
+    rc, out = run(sh, "58", limit=60); thread.join()
+    check("58 interrupted leaves no server and no record", "EXIT 130" in out and "DRILL_" not in out and not containers() and drills() == [], (rc, out))
 
     print("== the recorded attempt fails after a passing rehearsal")
     wrapper = private / "python"
@@ -274,7 +275,7 @@ def test_pasted_blocks(gateway, outside):  # noqa: F811
           and drills() == [("failed", False, False, True)], (rc, out, drills()))
 
     print("== the whole block")
-    rc, out = run(sh, "58"); print(out[out.rindex("RETYPE"):])
+    rc, out = run(sh, "58"); print(out)
     check("58 passes and records", rc == 0 and out.count("DRILL_OK") == 2 and "DRILL_RECORDED drl_" in out and len(drills()) == 2
           and drills()[-1] == ("passed", True, True, True), (rc, out, drills()))
     check("58 satisfies the readiness item", not [b for b in readiness(a) if "recovery drill" in b], readiness(a))
