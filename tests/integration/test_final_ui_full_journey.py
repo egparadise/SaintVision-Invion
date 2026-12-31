@@ -939,10 +939,10 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             time.sleep(0.3)
                             ws_pick_btn = req_page.get_by_role("button", name="워크스페이스 work-journey-01 선택")
                             if ws_pick_btn.count() == 0:
-                                step1_btn = req_page.get_by_role("button", name=re.compile(r"1\.\s*프로젝트"))
-                                if step1_btn.count() > 0:
-                                    step1_btn.first.click()
-                                    time.sleep(0.3)
+                                step1_tab = req_page.get_by_test_id("studio-stepper-step-1")
+                                if step1_tab.count() > 0:
+                                    step1_tab.first.click()
+                                    time.sleep(0.4)
                             with req_page.expect_response(lambda r: "/start-readiness" in r.url) as sr:
                                 ws_pick_btn.click()
                             assert sr.value.status == 200 and sr.value.json()["canPrepare"] is True, sr.value.text()
