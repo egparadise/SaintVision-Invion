@@ -27,6 +27,12 @@ an error or a termination signal. After a kill or a power loss they stay; the ne
 ``--work`` removes them first, or remove the ``plain-*`` directories there by hand. Removing a file does
 not erase the disk blocks: use a tmpfs for ``--work`` when the database fits in memory.
 
+**What stays.** ``<name>.tar.age`` and, next to it, ``<name>/backup_label``: PostgreSQL's label with the WAL
+position and the start time, and no data. The directory of ``--out`` is therefore what
+``pitr_archive_retention.py --backups`` and the S12 collector's ``--pitr-backups`` read. The label is written
+only after the record exists, because WAL is kept or dropped by it; a missing one keeps more WAL, and
+repeating the command writes it again.
+
 **Repeating.** With the same tenant, ``--location-ref`` and ``--out`` the recorded file is read again and
 the existing record is returned unchanged (``replayed``). A file at ``--out`` without a record is what an
 interrupted run left; it is refused, never adopted. The record, its verification and the audit
@@ -58,7 +64,9 @@ import threading
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
+sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tools")]
+
+from pitr_archive_retention import parse_backup_label  # noqa: E402
 
 CHUNK = 1024 * 1024
 RECIPIENT = re.compile(r"age1[02-9ac-hj-np-z]{58}")
@@ -218,6 +226,27 @@ def fields(text: str) -> dict[str, str]:
     return dict(line.split(": ", 1) for line in text.splitlines() if ": " in line)
 
 
+def label_of(out: Path) -> Path:
+    return out.with_name(out.name.removesuffix(".tar.age")) / "backup_label"
+
+
+def keep_label(out: Path, text: str) -> None:
+    """Leave PostgreSQL's label where the WAL retention tool looks for a base backup."""
+    label = label_of(out)
+    if os.path.lexists(label):
+        need(label.is_file() and not label.is_symlink() and label.read_text(encoding="utf-8") == text, "the kept backup label is of another backup")
+        return
+    try:
+        label.parent.mkdir(mode=0o700, exist_ok=True)
+        fresh = label.with_name(".backup_label.partial")
+        fresh.write_text(text, encoding="utf-8", newline="\n")
+        os.replace(fresh, label)
+        sync(label.parent)
+        sync(out.parent)
+    except OSError:
+        raise Unavailable("the backup is recorded, but its label could not be written; repeat the same command") from None
+
+
 def examine(server: Server, plain: Path, label: str, before: dict) -> dict:
     """What PostgreSQL says about this backup, from four places that have to agree."""
     raw = (plain / "backup_manifest").read_bytes()
@@ -230,7 +259,12 @@ def examine(server: Server, plain: Path, label: str, before: dict) -> dict:
     need(control["Database system identifier"] == before["system"], "the backup is of another cluster")
     need(timeline == before["timeline"], "the backup is of another timeline")
 
-    named = fields((plain / "backup_label").read_text(encoding="utf-8"))
+    text = (plain / "backup_label").read_text(encoding="utf-8")
+    named = fields(text)
+    try:
+        parse_backup_label(text)
+    except ValueError:
+        raise Refused("the start time in the backup label is not in UTC or a numeric offset: see log_timezone") from None
     segment = int(control["Bytes per WAL segment"])
     history_name = (f"{timeline:08X}{lsn(start) // segment // (0x100000000 // segment):08X}"
                     f"{lsn(start) // segment % (0x100000000 // segment):08X}.{lsn(start) % segment:08X}.backup")
@@ -253,7 +287,7 @@ def examine(server: Server, plain: Path, label: str, before: dict) -> dict:
     return {"systemIdentifier": before["system"], "timeline": timeline, "startLsn": start, "stopLsn": stop,
             "startedAt": dt.datetime.fromtimestamp(int(begun), dt.timezone.utc),
             "completedAt": dt.datetime.fromtimestamp(int(ended), dt.timezone.utc),
-            "manifestSha256": hashlib.sha256(raw).hexdigest(), "manifest": manifest}
+            "backupLabel": text, "manifestSha256": hashlib.sha256(raw).hexdigest(), "manifest": manifest}
 
 
 # ------------------------------------------------------------------ encryption
@@ -386,17 +420,24 @@ class Ledger:
 
 def replay(ledger: Ledger, session, out: Path) -> dict | None:
     """An earlier record of this location, checked against the file again and never changed."""
+    from sqlalchemy import select
+    from saintvision.db.models import AuditEvent
     from saintvision.services import verification
     from saintvision.storage.readroot import ReadRoot
 
     row = ledger.existing(session)
     if row is None:
+        need(not os.path.lexists(label_of(out).parent), "a directory of that backup's name is already next to --out")
         need(not os.path.lexists(out), "a file without a record is at --out: an interrupted run left it. Remove it and run again")
         return None
     need(row.kind == "base" and not row.off_site and row.verified, "that location is recorded as another kind of backup")
     need(os.path.lexists(out), "that location is recorded but its file is missing")
     seen = verification.hash_file(out, allowed_root=ReadRoot(out.parent))
     need(seen.matches(expected_sha256=row.checksum_sha256, expected_size=row.byte_size), "the file is not the recorded one")
+    details = session.scalars(select(AuditEvent.detail).where(
+        AuditEvent.tenant_id == ledger.tenant, AuditEvent.action == AUDIT, AuditEvent.target_id == row.backup_id)).all()
+    need(len(details) == 1 and details[0]["sha256"] == row.checksum_sha256, "that backup was not recorded by this command")
+    keep_label(out, details[0]["backupLabel"])
     return {"status": "replayed", "backupId": row.backup_id, "sha256": seen.sha256, "bytes": seen.byte_size}
 
 
@@ -503,6 +544,7 @@ def record(args, ledger: Ledger, before: dict, facts: dict, sealed: dict, label:
         if published:
             out.unlink(missing_ok=True)
         raise
+    keep_label(out, body["backupLabel"])
     return {"status": "recorded", "backupId": row.backup_id, **body}
 
 

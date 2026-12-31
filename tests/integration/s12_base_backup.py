@@ -15,6 +15,8 @@ import subprocess
 import sys
 import time
 
+from pitr_archive_retention import load_backups
+
 NAME, SOURCE, COPY = "base-1.tar.age", "ci-source/", "ci-copy/"
 
 
@@ -79,6 +81,10 @@ class BaseBackup:
 
     def nothing_left(self, name):
         assert not list(self.work.glob("plain-*")) and not (self.source / name).exists() and not (self.source / f".{name}.partial").exists()
+        assert not self.label(name).parent.exists()
+
+    def label(self, name):
+        return self.source / name.removesuffix(".tar.age") / "backup_label"
 
     # -------------------------------------------------------------- one good backup
 
@@ -93,8 +99,10 @@ class BaseBackup:
         assert row[:7] == (taken["backupId"], "base", False, True, taken["sha256"], taken["bytes"], SOURCE + NAME)
         assert before <= row[8] <= row[7] and row[8] == dt.datetime.fromisoformat(taken["completedAt"])
         event, = self.query("SELECT detail FROM public.audit_events WHERE tenant_id=%s AND action='backup.base_recorded'", (self.a.e.tenant,))
-        for name in ("plaintextSha256", "plaintextBytes", "sha256", "bytes", "manifestSha256", "systemIdentifier", "startLsn", "stopLsn"):
+        for name in ("plaintextSha256", "plaintextBytes", "sha256", "bytes", "manifestSha256", "systemIdentifier", "startLsn", "stopLsn", "backupLabel"):
             assert event[0][name] == taken[name], name
+        kept, = load_backups(self.source)  # what decides which WAL is kept
+        assert (kept.name, kept.taken_at) == ("base-1", dt.datetime.fromisoformat(taken["startedAt"])) and self.label(NAME).read_text() == taken["backupLabel"]
         shutil.copyfile(self.source / NAME, self.away / NAME)
         code, away = self.off_site(taken["backupId"])
         assert code == 0 and away["status"] == "recorded" and away["observedSha256"] == taken["sha256"], away
@@ -156,6 +164,9 @@ class BaseBackup:
         # Repeated: the same record, unchanged. A changed file is not adopted, and neither is one without a record.
         code, body = self.take()
         assert (code, body["status"], body["backupId"]) == (0, "replayed", self.taken["backupId"]) and self.rows() == kept
+        text = self.label(NAME).read_text()
+        self.label(NAME).unlink()  # lost after the commit: repeating the command brings it back
+        assert self.take()[1]["status"] == "replayed" and self.label(NAME).read_text() == text and self.rows() == kept
         for file, again in ((self.source / NAME, self.take), (self.away / NAME, lambda: self.off_site(self.taken["backupId"]))):
             good = file.read_bytes()
             file.write_bytes(good[:-1] + bytes([good[-1] ^ 1]))
