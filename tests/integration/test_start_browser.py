@@ -60,19 +60,28 @@ def served(app):
 def watched(runtime):
     """The operator's observation loop: the server only trusts a Node seen within a minute."""
     stop = Event()
+    # Trial only: the kernel refuses one background observation because a newer one won.
+    from inv.errors import DomainError
+    turns = []
+
+    def observe():
+        turns.append(1)
+        if len(turns) == 2:
+            raise DomainError("NODE-0050", "Out-of-order heartbeat rejected", 409, retryable=True)
+        return runtime.observe()
 
     def loop():
         wait = 15
         while not stop.wait(wait):
             try:
-                runtime.observe()
+                observe()
                 wait = 15
             except Exception as error:
                 # The operator's loop asks again a second later. Ending here would leave the Node unseen in silence.
                 print("Node observation failed:", type(error).__name__, error, flush=True)
                 wait = 1
 
-    runtime.observe()
+    observe()
     thread = Thread(target=loop, daemon=True)
     thread.start()
     try:
