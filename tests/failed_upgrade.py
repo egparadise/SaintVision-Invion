@@ -6,7 +6,10 @@ import shutil
 import subprocess
 import sys
 import time
+import select
+import socket
 
+import httpx
 import psycopg
 from playwright.sync_api import sync_playwright, expect
 from test_fabric_screen_proof import multi_actor_synthetic_idp
@@ -113,11 +116,31 @@ def rehearse(private, bundle, jwt, dsn):
     old = Path(os.environ["RUNNER_TEMP"])/"old74"
     previous(private, bundle, jwt, dsn, old)
     run("bash", "tests/failed_upgrade.sh")
-    start = time.monotonic()
-    browser(old, private, jwt)
     report = Path("dist/failed-upgrade.json")
     data = json.loads(report.read_text())
-    data["browserLoginAndProjectSeconds"] = time.monotonic()-start
+    start = time.monotonic()
+    env = dict(os.environ, PYTHONPATH=".:src:services/control-plane/src:tools")
+    with subprocess.Popen([sys.executable, "tools/lan_pilot.py", "--state", private/"pilot", "observe"],
+                          cwd=old, env=env, stdout=subprocess.PIPE, text=True) as observer:
+        try:
+            for _ in range(2):
+                assert select.select([observer.stdout], [], [], 20)[0]
+                event = json.loads(observer.stdout.readline())
+                assert event.get("time") and event["nodes"] and observer.poll() is None
+            data["seconds"]["previous-observer"] = time.monotonic()-start
+            start = time.monotonic()
+            with httpx.Client(base_url="http://127.0.0.1:8080") as client:
+                assert client.get("/healthz").status_code == client.get("/readyz").status_code == 200
+                assert client.get("/v1/session").status_code == 401
+                session = client.get("/v1/session", headers={"Authorization": "Bearer "+jwt.token("requester")})
+                assert session.status_code == 200 and session.json()["subjectId"] == jwt.subject("requester")
+            data["seconds"]["previous-session"] = time.monotonic()-start
+            start = time.monotonic()
+            browser(old, private, jwt)
+            data["seconds"]["browser-login-project"] = time.monotonic()-start
+        finally:
+            observer.terminate()
+    run(sys.executable, "tools/check_migration_roles.py")
     data["syntheticIdP"] = True
     data["previousBackendAndPortal"] = subprocess.check_output(["git","rev-parse","HEAD"],cwd=old,text=True).strip()
     report.write_text(json.dumps(data, indent=2))

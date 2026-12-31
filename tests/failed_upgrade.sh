@@ -101,12 +101,49 @@ completed=datetime.fromisoformat(json.load(open(sys.argv[1]))["backupCompletedAt
 started=datetime.fromisoformat(subprocess.check_output(["docker","inspect","--format","{{.State.StartedAt}}",os.environ["PG_CONTAINER"]],text=True).strip())
 assert started > completed
 PY
-mkdir "$PRIVATE/first-copy"
-cp "$PRIVATE/"{current.tar,current.dump,objects.tar,working.tar,restore.tar,stale.json} "$PRIVATE/first-copy/"
-snapshot replacement
-step new-store-trees-receipt bash tests/pc3_frozen_copy.sh
-echo "$pin  $PRIVATE/original/manifest.json" | sha256sum -c -
-step rollback legacy "$INV_RELEASE_BACKUP_RECEIPT"
+fresh_receipt() {
+  local label=$1
+  snapshot "$label"
+  test "$(jq -er .sourceOid "$BACKUP_DIR/manifest.json")" != "$(jq -er .sourceOid "$PRIVATE/original/manifest.json")"
+  export INV_WORKSPACE_BACKUP_DIR="$PRIVATE/$label-copy"
+  mkdir -m 700 "$INV_WORKSPACE_BACKUP_DIR"
+  export INV_RELEASE_BACKUP_RECEIPT="$INV_WORKSPACE_BACKUP_DIR/receipt.json"
+  cp "$PRIVATE/stale.json" "$INV_RELEASE_BACKUP_RECEIPT"
+  step "$label-store-trees-receipt" env PRIVATE="$INV_WORKSPACE_BACKUP_DIR" bash tests/pc3_frozen_copy.sh
+  echo "$pin  $PRIVATE/original/manifest.json" | sha256sum -c -
+  test "$(jq -r .archiveSha256 "$PRIVATE/original/manifest.json")" = "$(sha256sum "$PRIVATE/original/snapshot.dump" | cut -d' ' -f1)"
+}
+data_ids() { docker inspect -f '{{.Id}}' "$PG_CONTAINER" "$STORE_CONTAINER"; }
+fresh_receipt replacement
+before=$(data_ids)
+if [[ ${REHEARSE_RETRY:-1} == 1 ]]; then
+  interrupted() {
+    # Reserve only the disposable fixture's loopback listener while Compose
+    # replaces the data services. Release it before repeating the stop step.
+    python - <<'PY'
+import os, socket, subprocess
+with socket.create_server(("127.0.0.1", 8080)):
+    proc = subprocess.run(["bash", "-euo", "pipefail", "-c",
+        'source tests/failed_upgrade_commands.sh; legacy "$INV_RELEASE_BACKUP_RECEIPT" "postgres minio"'],
+        capture_output=True, text=True)
+    assert proc.returncode and any(msg in (proc.stdout+proc.stderr).lower()
+        for msg in ("address already in use", "port is already allocated")), proc.returncode
+PY
+    test "$(data_ids | head -1)" != "$(head -1 <<< "$before")"
+    test "$(data_ids | tail -1)" != "$(tail -1 <<< "$before")"
+  }
+  step failed-rollback interrupted
+  step retry-stop stop_candidate
+  check
+  step retry-starts compare_receipt "$INV_RELEASE_BACKUP_RECEIPT"
+  fresh_receipt retry
+  before=$(data_ids)
+  step rollback legacy "$INV_RELEASE_BACKUP_RECEIPT" none
+  test "$(data_ids)" = "$before"
+else
+  step rollback legacy "$INV_RELEASE_BACKUP_RECEIPT" "postgres minio"
+  test "$(data_ids)" != "$before"
+fi
 step previous-ready ready
 check
 for s in control-plane worker postgres minio; do
