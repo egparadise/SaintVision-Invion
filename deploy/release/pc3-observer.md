@@ -14,7 +14,8 @@ python tools/prepare_server_config.py --directory "$PRIVATE_CONFIG_DIR" \
 ```
 
 3. worker 볼륨 이름 뒤에 `-observer`를 붙인 별도 볼륨에 테넌트 설정, CA, 클라이언트 인증서, 키, 접속 파일만 복사한다. UID 65532 전용이며 읽기 전용으로 연결한다. 기존 계정은 관찰에 필요한 범위보다 권한이 넓다. 전용 최소 권한 역할은 다음 판 과제다.
-4. DB 이관과 복구 번호 확인 뒤 [일반 절차](README.md)의 preflight와 up을 수행한다. preflight가 관찰 서비스, 구성 볼륨, 인증서와 키, 테넌트, 복구 번호 또는 DB 확인에 실패하면 중단한다. 노드가 꺼져 있어도 사전 확인은 가능하다. 기동 후 아래 상태, JSON 집계와 프로젝트 API에서 대상 노드의 실제 신호 갱신까지 확인한 뒤 배정을 연다.
+4. DB 이관 전에 쓰기 폴더와 세 설정 볼륨을 준비하고 후보의 `bash deploy/release/pc3-services.sh preflight`를 실행한다. 실패하면 이관을 중단하고, 데이터 컨테이너 재생성이 필요하면 백업과 중단 시간을 먼저 검토한다.
+   DB 이관과 복구 번호 확인 뒤 [일반 절차](README.md)의 preflight와 up을 수행한다. preflight가 관찰 서비스, 구성 볼륨, 인증서와 키, 테넌트, 복구 번호 또는 DB 확인에 실패하면 중단한다. 노드가 꺼져 있어도 사전 확인은 가능하다. 기동 후 아래 상태, JSON 집계와 프로젝트 API에서 대상 노드의 실제 신호 갱신까지 확인한 뒤 배정을 연다.
 
 ```bash
 bash deploy/release/pc3-services.sh ps

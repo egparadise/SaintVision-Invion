@@ -40,7 +40,74 @@ def command(code: str = "pass") -> str:
     return f'"{sys.executable}" -c "{code}"'
 
 
-def test_gateway_apply_preserves_cp_and_mtls(tmp_path: Path) -> None:
+def test_gateway_unknown_manager_refused_before_backup(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("INV_GATEWAY_MANAGER", raising=False)
+    current = live(tmp_path / "live")
+    before = gateway._tree_digest(current)
+    with pytest.raises(gateway.ApplyError, match="INV_GATEWAY_MANAGER"):
+        gateway.apply(candidate(tmp_path / "candidate"), current, tmp_path / "backup",
+                      validate=command(), postcheck=command(), rollback=command(), heartbeat=command())
+    assert gateway._tree_digest(current) == before
+    assert not (tmp_path / "backup").exists()
+
+
+@pytest.mark.parametrize("action,rc,out,err,reason", [
+    ("is-enabled", 1, "disabled", "", "not enabled at boot"),
+    ("is-enabled", 0, "enabled-runtime", "", "not enabled at boot"),
+    ("is-active", 3, "inactive", "", "not running"),
+    ("is-active", 3, "failed", "", "not running"),
+    ("is-enabled", 1, "not-found", "", "name not found"),
+    ("is-enabled", 1, "", "Failed to get unit file state: No such file or directory", "name not found"),
+    ("is-active", 1, "", "Access denied", "insufficient permission"),
+])
+def test_gateway_service_must_survive_boot(monkeypatch, action, rc, out, err, reason):
+    def run(args, **kwargs):
+        if args[1] == action:
+            return subprocess.CompletedProcess(args, rc, out, err)
+        return subprocess.CompletedProcess(args, 0, "enabled", "")
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(gateway.ApplyError, match=reason):
+        gateway._service("nginx.service")
+
+
+def test_gateway_type_before_files(monkeypatch, tmp_path):
+    monkeypatch.setenv("INV_GATEWAY_MANAGER", "systemd:other.service")
+    with pytest.raises(gateway.ApplyError, match="only Nginx"):
+        gateway.inspect_manager(tmp_path / "missing")
+
+
+def test_empty_backup_cannot_remove_portal(tmp_path):
+    current = live(tmp_path / "live")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(gateway.ApplyError):
+        gateway.rollback_portal(current, empty, rollback=command(), heartbeat=command())
+    assert (current / "portal-assets/index.html").read_text() == "old"
+
+
+@pytest.mark.parametrize("fault", ["restart", "stopped", "wrong-root", "shadow", "missing-config"])
+def test_gateway_container_refuses_unconfirmed_lifecycle(tmp_path: Path, monkeypatch, fault):
+    current = live(tmp_path / "live")
+    monkeypatch.setenv("INV_GATEWAY_MANAGER", "container:portal")
+    monkeypatch.setattr(gateway, "_persistent", lambda path: None)
+    monkeypatch.setattr(gateway, "_service", lambda unit: None)
+    mounts = [{"Destination": name, "Type": "bind", "Source": str(current)}
+              for name in ("/etc/nginx/conf.d", "/usr/share/nginx", "/etc/nginx/nginx.conf", "/etc/nginx/certs")]
+    if fault == "wrong-root":
+        mounts[1]["Source"] = str(tmp_path)
+    if fault == "shadow":
+        mounts.append({"Destination": "/usr/share/nginx/portal-assets"})
+    if fault == "missing-config":
+        del mounts[2]
+    info = {"Id": "test", "Name": "/portal", "State": {"Running": fault != "stopped"}, "Mounts": mounts,
+            "HostConfig": {"RestartPolicy": {"Name": "no" if fault == "restart" else "always"}}}
+    monkeypatch.setattr(gateway, "_read", lambda *args: "nginx" if args[-1] == "/proc/1/comm" else json.dumps([info]))
+    with pytest.raises(gateway.ApplyError):
+        gateway.inspect_manager(current)
+
+
+def test_gateway_apply_preserves_cp_and_mtls(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(gateway, "inspect_manager", lambda live: {})
     current = live(tmp_path / "live")
     result = gateway.apply(candidate(tmp_path / "candidate"), current, tmp_path / "backup",
                            validate=command(), postcheck=command(), rollback=command(), heartbeat=command())
@@ -51,7 +118,8 @@ def test_gateway_apply_preserves_cp_and_mtls(tmp_path: Path) -> None:
     assert (tmp_path / "backup" / "portal-gateway.conf").read_text() == "portal old"
 
 
-def test_gateway_postcheck_failure_restores_only_portal(tmp_path: Path) -> None:
+def test_gateway_postcheck_failure_restores_only_portal(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(gateway, "inspect_manager", lambda live: {})
     current = live(tmp_path / "live")
     before_cp = (current / "cp-gateway.conf").read_bytes()
     before_mtls = (current / "node-mtls.conf").read_bytes()
@@ -73,7 +141,8 @@ def test_candidate_cannot_replace_cp_or_node_paths(tmp_path: Path) -> None:
                       validate=command(), postcheck=command(), rollback=command(), heartbeat=command())
 
 
-def test_manual_portal_rollback_restores_backup_without_touching_cp(tmp_path: Path) -> None:
+def test_manual_portal_rollback_restores_backup_without_touching_cp(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(gateway, "inspect_manager", lambda live: {})
     current = live(tmp_path / "live")
     backup = tmp_path / "backup"
     assert gateway.apply(candidate(tmp_path / "candidate"), current, backup,

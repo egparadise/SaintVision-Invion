@@ -158,7 +158,9 @@ def test_role_gateway_real_uvicorn_nginx_signed_tokens_and_release_tools(api, tm
     global CERTS
     a = api
     upstream_port = free_port()
-    gateway_port = free_port()
+    gateway_port = 443
+    tmp_path = ROOT / ".work" / uuid4().hex
+    tmp_path.mkdir(parents=True)
     internal_port = 8443
     CERTS = tmp_path / "certs"
     certificates(CERTS)
@@ -192,17 +194,23 @@ def test_role_gateway_real_uvicorn_nginx_signed_tokens_and_release_tools(api, tm
     render(ROOT / "deploy/release/nginx/portal-gateway.conf.template", live_root / "portal-gateway.conf",
            upstream_port, internal_port)
     container = "role-gateway-" + uuid4().hex[:12]
+    monkeypatch.setenv("INV_GATEWAY_MANAGER", "container:" + container)
+    manifest_path = tmp_path / "compose.json"
+    manifest_path.write_text(json.dumps({"services": {"gateway": {
+        "container_name": container, "image": "nginx:1.27-alpine", "restart": "unless-stopped",
+        "extra_hosts": ["host.docker.internal:host-gateway"],
+        "labels": {"org.opencontainers.image.revision": SOURCE_SHA},
+        "ports": [f"127.0.0.1:{gateway_port}:{internal_port}"],
+        "volumes": [
+            f"{ROOT / 'deploy/release/nginx/nginx.conf'}:/etc/nginx/nginx.conf:ro",
+            f"{live_root}:/etc/nginx/conf.d:ro", f"{CERTS}:/etc/nginx/certs:ro",
+            f"{live_root}:/usr/share/nginx:ro",
+        ],
+    }}}))
+    compose = ["docker", "compose", "-p", "synthetic-role-release", "-f", str(manifest_path)]
     live.start()
     try:
-        subprocess.run([
-            "docker", "run", "-d", "--name", container, "--add-host", "host.docker.internal:host-gateway",
-            "--label", "com.docker.compose.project=synthetic-role-release",
-            "--label", f"org.opencontainers.image.revision={SOURCE_SHA}",
-            "-p", f"127.0.0.1:{gateway_port}:{internal_port}",
-            "-v", f"{ROOT / 'deploy/release/nginx/nginx.conf'}:/etc/nginx/nginx.conf:ro",
-            "-v", f"{live_root}:/etc/nginx/conf.d", "-v", f"{CERTS}:/etc/nginx/certs:ro",
-            "-v", f"{live_root}:/usr/share/nginx", "nginx:1.27-alpine",
-        ], check=True, capture_output=True, text=True, timeout=60)
+        subprocess.run([*compose, "up", "-d"], check=True, capture_output=True, timeout=90)
         deadline = time.monotonic() + 20
         while True:
             try:
@@ -304,5 +312,6 @@ def test_role_gateway_real_uvicorn_nginx_signed_tokens_and_release_tools(api, tm
         if output:
             Path(output).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     finally:
-        subprocess.run(["docker", "rm", "-f", container], capture_output=True, timeout=30)
+        subprocess.run([*compose, "down"], capture_output=True, timeout=30)
+        shutil.rmtree(tmp_path)
         live.stop()
