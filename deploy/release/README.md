@@ -77,16 +77,30 @@ bash deploy/release/pc3-services.sh up
 - `INV_RELEASE_SOURCE_SHA`와 `INV_RELEASE_APPROVED_SHA`가 같은 전체 소문자 SHA
 - `role-release-backup:1` JSON `INV_RELEASE_BACKUP_RECEIPT`: `status=completed`, 승인 SHA, `database=saintvision`, 두 기존 볼륨 이름이 모두 일치
 
-앞 단계(`config` 또는 `preflight`)가 실패하면 뒤의 `ps`와 `up`이 실행되지 않도록 별도 `bash -euo pipefail -c`로 실행한다.
+후보 체크아웃에서 실행한다. 이전 네 서비스용 manifest와 상시 재생성 동의를 해제한다. 첫 갱신은 사전 점검 출력이 정확히 `INV_RECREATE_DATA='postgres'`이고 백업 및 중단 승인을 확인한 경우에만 아래처럼 **up 한 번에만** 지정한다. 출력이 다르면 중단한다. 재생성이 필요 없는 일반 기동은 `Data recreation not required.`를 확인하고 동의 변수 없이 기동한다.
 
 ```bash
-bash -euo pipefail -c '
-  bash deploy/release/pc3-services.sh config
-  bash deploy/release/pc3-services.sh preflight
-  bash deploy/release/pc3-services.sh ps
-  bash deploy/release/pc3-services.sh up
-'
+bash -euo pipefail -c "$(cat <<'CANDIDATE'
+unset INV_RELEASE_ROLLBACK_MANIFEST INV_RELEASE_LEGACY_FOUR INV_RECREATE_DATA
+bash deploy/release/pc3-services.sh config
+preview=$(bash deploy/release/pc3-services.sh preflight 2>&1) || { echo "$preview" >&2; exit 2; }
+echo "$preview"
+bash deploy/release/pc3-services.sh ps
+case "$(grep '^Data recreation ' <<< "$preview")" in
+  "Data recreation required. Review backup and outage before INV_RECREATE_DATA='postgres'.")
+    INV_RECREATE_DATA=postgres bash deploy/release/pc3-services.sh up ;;
+  "Data recreation not required.") bash deploy/release/pc3-services.sh up ;;
+  *) exit 2 ;;
+esac
+for service in postgres minio control-plane worker observer; do
+  test "$(docker inspect --format '{{.State.Running}}' "saintvision-$service")" = true
+done
+echo CANDIDATE_UP_CONFIRMED
+CANDIDATE
+)" </dev/null
 ```
+
+마지막 줄에 `CANDIDATE_UP_CONFIRMED`가 없으면 실패로 처리한다. 이후 준비 상태와 명세를 별도로 대조한다.
 
 이미지 rebuild와 pull은 `--no-build --pull=never`로 차단한다. migration, DB 생성, volume 생성·삭제는 실행하지 않는다. migration은 별도 백업 확인과 명시적 `INV_MIGRATION_DSN`이 있는 운영자 명령으로만 실행한다.
 
@@ -151,6 +165,8 @@ TCP 80은 `Caddyfile.crl`의 `/crl/sv-https-root-g2.crl`, `/crl/sv-https-issuing
 
 ## 실행 중 release 식별
 
+이전 판과 후보의 명세에서 외부 이미지에만 `"external": true`와 `"repoDigest": "저장소@sha256:64자리"`를 함께 넣는다. MinIO는 승인된 `INV_MINIO_IMAGE`를 사용한다. 실행 컨테이너의 이미지 ID, 명세의 `imageId`, 로컬에서 해당 digest로 조회한 ID가 모두 일치해야 한다. 외부 이미지에만 공급자 revision과 제품 SHA 대조를 생략한다.
+
 `tools/role_release_manifest.py inspect --manifest <manifest>`는 container ID·Compose project·image ID·config file SHA-256과 DB의 `public.alembic_version`, `inv.control_epoch`를 읽기 전용으로 대조한다. DB 접속은 `INV_RELEASE_INSPECTION_DSN`으로 받고 읽기 전용 트랜잭션을 사용한다. container environment, DSN, 토큰, 비밀 파일 내용은 출력하지 않는다.
 
 ## 합성 검증
@@ -183,7 +199,16 @@ python tools/role_gateway_apply.py verify --live "${LIVE:?}" \
 
 `portal.sv.lan`의 첫 페이지와 인증 설정을 LIVE 파일과 바이트별로 대조한다. `cp.sv.lan/readyz`의 응답은 HTTP 200이며 `status=ready`, `scope=authenticated-control-api`여야 한다. 두 주소 모두 신뢰 경로, 호스트 이름, 유효 기간과 서버 인증서 일치를 확인한다.
 
-`verify`가 실패하면 배정을 닫은 채 해당 적용의 **같은 백업**과 승인된 명령으로 `rollback`을 실행한다. 결과가 `ROLLED_BACK`인지 확인한다. 기존 포털이 있었으면 이전 인증서로 위 `verify`를 다시 실행한다. 첫 적용을 되돌렸으면 포털 파일이 다시 없어졌는지 확인하고 다음 명령으로 API만 검사한다. 복귀나 재검사에 실패하면 작업을 중단하고 보고한다.
+`verify`가 실패하면 배정을 닫은 채 해당 적용의 **같은 백업**과 승인된 명령으로 `rollback`을 실행한다. 두 명령 변수에는 적용 때 승인한 재적용 명령과 신호 확인 명령을 그대로 넣는다.
+
+```bash
+python tools/role_gateway_apply.py rollback \
+  --live "${LIVE:?}" --backup "${BACKUP:?}" \
+  --rollback "${ROLLBACK_COMMAND:?}" --heartbeat "${HEARTBEAT_COMMAND:?}" \
+  --source-sha "${INV_RELEASE_SOURCE_SHA:?}" --approved-sha "${INV_RELEASE_APPROVED_SHA:?}" --execute
+```
+
+결과가 `ROLLED_BACK`인지 확인한다. 기존 포털이 있었으면 이전 인증서로 위 `verify`를 다시 실행한다. 첫 적용을 되돌렸으면 포털 파일이 다시 없어졌는지 확인하고 다음 명령으로 API만 검사한다. 복귀나 재검사에 실패하면 작업을 중단하고 보고한다.
 
 ```bash
 python tools/role_gateway_apply.py verify-api --live "${LIVE:?}" \
