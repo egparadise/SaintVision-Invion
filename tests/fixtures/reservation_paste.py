@@ -6,6 +6,7 @@ from pathlib import Path
 import pty
 import re
 import select
+import shlex
 import signal
 import struct
 import subprocess
@@ -168,6 +169,26 @@ def run():
         sh=Shell(blocks["T0"],t1)
         paste(sh,"111",0)
         return sh
+
+    # PowerShell runs inside the interactive Linux terminal. Substitute only
+    # Windows memory sampling and stop after one real atomic file replacement.
+    monitor = private/"monitor.py"
+    monitor.write_text("""import runpy
+scope = runpy.run_path("tools/pc5_load_memory.py")
+scope["main"].__globals__["sample"] = lambda: 511
+scope["time"].sleep = lambda _: exit(0)
+scope["main"]()
+""")
+    ps = "pwsh -NoLogo -NoProfile -NonInteractive -Command "
+    terminal = Shell()
+    paste(terminal, "110", 2, text=ps + shlex.quote(blocks["110"]))
+    values = iter([sys.executable, str(monitor), m["runId"], str(folder/"pc5.json"), "5"])
+    command = re.sub(r"'<[^'>]+>'", lambda _: "'" + next(values) + "'", blocks["110"])
+    paste(terminal, "110", 0, text=ps + shlex.quote(command))
+    reading = json.loads((folder/"pc5.json").read_text())
+    assert reading["runId"] == m["runId"] and reading["pc5MemoryFreeMiB"] == 511
+    assert reading["pc5MemoryBelow512Seconds"] == 0
+    os.close(terminal.fd)
 
     sh=init()
     paste(sh,"112",0)
