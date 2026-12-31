@@ -1,5 +1,6 @@
 """Isolated Linux pipe, receiver, and disposable PostgreSQL contention exercises."""
 from contextlib import contextmanager
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
@@ -38,7 +39,7 @@ def certificate(key):
 
 @pytest.fixture
 def rig(tmp_path, monkeypatch):
-    for module in (node, cp, auth, votes, start, boot, node.host, node.history):
+    for module in (node, cp, auth, votes, start, boot, container, node.host, node.history):
         monkeypatch.setattr(module, "secure", lambda p:p)
     trust, prior, root = (tmp_path/x for x in ("trust", "old", "new"))
     for path in (trust, prior, root):
@@ -153,6 +154,14 @@ def test_serve_and_rotation_collision(rig, monkeypatch):
 def test_lost_prepare_cancel_through_serve_and_exchange(rig, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     plan = rig.prepare()
+    captured = []
+    send = wire.send
+    def capture(stream, doc):
+        captured.append(auth.canonical(doc))
+        send(stream, doc)
+    monkeypatch.setattr(wire, "send", capture)
+    monkeypatch.setenv("INV_CONTRIBUTOR_TOKEN", "private-contributor-fixture")
+    monkeypatch.setenv("INV_PROVISION_DSN", "private-provision-fixture")
     monkeypatch.setattr(node.history, "revalidate", lambda *a, **k:None)
     monkeypatch.setattr(container, "require_paused", lambda p:None)
     import node_fixed_runtime
@@ -167,12 +176,22 @@ def test_lost_prepare_cancel_through_serve_and_exchange(rig, monkeypatch):
     r2,w2 = os.pipe()
     with os.fdopen(r1,"rb") as a, os.fdopen(w1,"wb") as b, os.fdopen(r2,"rb") as c, os.fdopen(w2,"wb") as d:
         with ThreadPoolExecutor(1) as pool:
-            task = pool.submit(node.serve, rig.site, a, d)
+            def respond():
+                with d:
+                    node.serve(rig.site, a, d)
+            task = pool.submit(respond)
             answer = cp.exchange(c, b, "cancel", rig.stage, None, rig.cert, rig.ctl, lambda:int(time.time()), None)
             task.result(timeout=5)
     assert answer == {"stage":"cancelled"} and rig.running[rig.old["container"]]
     assert request(rig, monkeypatch) == answer
     assert not rig.running[plan["host"]["container"]]
+    for k in (rig.ctl, rig.leaf):
+        raw = k.private_bytes(fmt.Encoding.Raw, fmt.PrivateFormat.Raw, fmt.NoEncryption())
+        assert all(raw not in row and raw.hex().encode() not in row for row in captured)
+    files = [p.read_bytes() for p in rig.root.iterdir() if p.is_file()]
+    for row in captured + files:
+        assert not any(secret in row for secret in (b"private-contributor-fixture", b"private-provision-fixture",
+                                                   b"PRIVATE KEY", b"batchManifest"))
 
 
 def test_done_after_power_loss(rig, monkeypatch):
@@ -242,3 +261,36 @@ def test_delayed_transport_does_not_hold_fleet_locks(rig, monkeypatch, tmp_path)
         args = NS(site=root/"site", root=root, action="status")
         assert cp.execute_control(db, args) == dict(stage="not-prepared")
         assert other.execute("SELECT sum(value) FROM split_fixture").fetchone() == (3,)
+
+
+@pytest.mark.parametrize("kind", ["duplicate", "wrong-stage", "changed", "issuer"])
+def test_approval_substitution(rig, monkeypatch, kind):
+    plan = rig.prepare()
+    if kind == "duplicate":
+        rig.stage["votes"] = [rig.stage["votes"][0]]*2
+    if kind == "wrong-stage":
+        rig.stage = rig.sign(plan)
+    if kind == "changed":
+        rig.stage["proposal"]["channel"]["version"] += 1
+    if kind == "issuer":
+        rig.stage["issuer"] = rig.sign(plan)["issuer"]
+    with pytest.raises((ValueError, InvalidSignature)):
+        request(rig, monkeypatch)
+    assert not (rig.root/"contribution-stage.json").exists()
+
+
+def test_renewal_signature_and_delayed_container_start(rig, monkeypatch):
+    import node_renewal_stop as renewal
+    scope = wire.challenge_scope(rig.stage["proposal"], "stop", "a"*64, "b"*64, "c"*64)
+    grant = wire.challenge(scope)
+    now = grant.request["requestedAt"]
+    reply = wire.issue(grant.request, scope, rig.ctl, now)
+    wrong = deepcopy(reply)
+    wrong["signature"] = rig.ctl.sign(renewal.DOMAIN+auth.canonical(reply["body"])).hex()
+    with pytest.raises(ValueError):
+        grant.consume(wrong, wire.Control(rig.ctl.public_key()))
+    grant = wire.challenge(scope)
+    grant.consume(wire.issue(grant.request, scope, rig.ctl, now), wire.Control(rig.ctl.public_key()))
+    monkeypatch.setattr(renewal.time, "monotonic", lambda:grant.started+renewal.TTL)
+    with pytest.raises(ValueError):
+        grant.before_stop("a"*64)
