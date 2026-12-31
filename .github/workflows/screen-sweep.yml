@@ -1,4 +1,4 @@
-name: Screen sweep (disposable)
+name: Desktop terminal on a real Node (disposable)
 
 # Temporary CI-only workflow on ci/claude/screen-sweep; the journey test is from 8b958feb.
 # Do NOT merge into product branches.
@@ -7,7 +7,7 @@ name: Screen sweep (disposable)
 on:
   push:
     branches:
-      - ci/claude/screen-sweep-2
+      - ci/claude/desktop-terminal-check
   workflow_dispatch:
 
 concurrency:
@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   journey-and-nolabel:
-    name: Full UI Journey + Unlabeled Refusal (72af3e42)
+    name: Desktop terminal, overview and pool tab (dc15d548)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
