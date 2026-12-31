@@ -37,7 +37,7 @@ def exclusive(root):
         os.close(fd)
 
 
-def registration(cur, host, contribution, *, checking=False):
+def registration(cur, host, contribution, *, checking=False, restoring=False):
     from provision_node_execution import installer, channel, busy
     identity = host["tenant"], host["node"]
     installer(cur, identity[0], True)
@@ -58,6 +58,10 @@ def registration(cur, host, contribution, *, checking=False):
     require(proof.recovery_epoch == host["epoch"] and status in ("online", "offline")
             and (not checking or status == "online"), "node unavailable")
     require(checking or not busy(cur, identity), "node busy")
+    require(cur.execute("""SELECT 1 FROM inv.business_node_links
+        WHERE tenant_id=%s AND node_id=%s FOR SHARE""", identity).fetchone(), "node link missing")
+    if restoring:
+        return proof
     rows = cur.execute("""SELECT contribution_id, registered_by_user_id, declared_path,
         normalized_path, version, mode, status, node_id FROM public.storage_contributions
         WHERE tenant_id=%s AND node_id=%s AND (contribution_id=%s OR status='active')
@@ -84,6 +88,18 @@ def paths(host, prior, storage):
     return config, state, root
 
 
+def check_command(previous, candidate):
+    command = previous["Config"]["Cmd"]
+    index = command.index("--limits") if "--limits" in command else len(command)
+    expected = [*command[:index], "--storage-policy", "/config/storage-by-cert", *command[index:]]
+    require(candidate["Config"]["Cmd"] == expected and candidate["Image"] == previous["Image"],
+            "unexpected replacement command")
+
+
+def candidate_name(request):
+    return "sv-contribution-" + digest(canonical(request))[:32]
+
+
 def prepare(cur, args):
     from node_created_start import MATERIAL, PURPOSE as START, record
     from node_fixed_files import storage_policy
@@ -105,7 +121,8 @@ def prepare(cur, args):
     require(not any((state / "journal").glob(".storage-*")), "storage floor already exists")
     cert = x509.load_pem_x509_certificate(read(old, "node-cert.pem"))
     require(cert.fingerprint(hashes.SHA256()).hex() == proof.certificate_sha256, "leaf differs")
-    request = dict(contribution=args.contribution, previous=old["container"], root=str(root))
+    request = dict(contribution=args.contribution, previous=old["container"], root=str(root),
+                   previousRoot=str(prior), channel=asdict(proof))
     record(root / "intent.json", canonical(request))
     from node_fixed_runtime import docker_action, require_idle_adoption
     if previous["running"]:
@@ -113,8 +130,10 @@ def prepare(cur, args):
         record(root / "idle.json", canonical(old))
         docker_action("stop", old["container"])
     require(load(root / "idle.json") == old, "missing idle observation")
+    require(inspect_target(prior)[0] == old, "prior binding changed")
+    paths(host, prior, storage)
     stopped(old["container"])
-    name = "sv-contribution-" + digest(canonical(request))[:32]
+    name = candidate_name(request)
     endpoint = urlsplit(proof.endpoint)
     # Recover a create whose reply was lost. Only an unstarted, measured ID can be proposed.
     cid = docker("ps", "-aq", "--no-trunc", "--filter", f"name=^/{name}$")
@@ -125,6 +144,7 @@ def prepare(cur, args):
                      command=previous["Config"]["Cmd"], previous=old["container"], storage=storage)
     entry, _ = inspect_projection(cid)
     require(entry["status"] == "created" and entry["Image"] == layout["image"], "unexpected candidate")
+    check_command(previous, entry)
     measured = dict(image=entry["Image"], config=entry["Config"], host=entry["HostConfig"],
                     mounts=entry["Mounts"])
     layout = dict(layout, storage=storage, containerSpec=digest(canonical(measured)))
@@ -191,6 +211,16 @@ def recheck(cur, plan, *, checking=False):
     return proof, status
 
 
+def policy_directory(config):
+    policy = config / "storage-by-cert"
+    if not os.path.lexists(policy):
+        policy.mkdir(mode=0o700)
+    secure(policy)
+    require(policy.is_dir() and policy.stat().st_gid in (0, 1000), "unsafe policy directory")
+    os.chown(policy, 0, 1000)
+    policy.chmod(0o750)
+
+
 def install(cur, root, plan, issuer):
     from node_created_start import record, start
     from node_fixed_files import publish_storage_policy
@@ -203,12 +233,20 @@ def install(cur, root, plan, issuer):
     proof, _ = recheck(cur, plan)
     config = Path(host["configSource"])
     entry, gid = inspect_projection(host["container"])
+    predecessor, _ = inspect_projection(grant["previous"])
+    check_command(predecessor, entry)
+    require(old["container"] == grant["previous"] and prior == Path(old["workerRoot"])
+            and host == dict(old, container=entry["Id"], workerRoot=str(root), layout=host["layout"])
+            and digest(secure(root / "previous.json").read_bytes()) == old["layout"]
+            and layout == dict(load(root / "previous.json"), storage=layout["storage"],
+                               containerSpec=layout["containerSpec"]), "lineage changed")
     signatures = {k: bytes.fromhex(issuer[k]) for k in ("layout", "host", "start")}
     validate(canonical(layout), signatures["layout"], TRUST, node=host["node"], tenant=host["tenant"],
              epoch=host["epoch"], generation=host["generation"], container=entry, socket_gid=gid)
     for name in ("host", "start"):
         signed_document(canonical(plan[name]), signatures[name], plan[name]["purpose"], TRUST)
     require(not os.path.lexists(root / "rollback.json"), "rolled back")
+    require_paused(root)
     if not os.path.lexists(root / "decision.json"):
         require(entry["status"] == "created" and inspect_target(prior)[0] == old
                 and snapshot(Path(host["stateSource"])) == grant["journal"]["original"],
@@ -218,13 +256,7 @@ def install(cur, root, plan, issuer):
     if UNIT_PATH.exists():
         require(secure(prior / "boot-paused").read_bytes() == b"maintenance", "pause required")
         record(root / "boot-paused", b"maintenance")
-    policy = config / "storage-by-cert"
-    if not os.path.lexists(policy):
-        policy.mkdir(mode=0o700)
-    secure(policy)
-    require(policy.is_dir() and policy.stat().st_gid in (0, 1000), "unsafe policy directory")
-    os.chown(policy, 0, 1000)
-    policy.chmod(0o750)
+    policy_directory(config)
     publish_storage_policy(host, layout, proof.version, proof.certificate_sha256)
     for name, path in (("host", root / "fixed-host"), ("start", root / "created-start"),
                        ("layout", config / "transition-layout/layout")):
@@ -254,13 +286,23 @@ def restore(cur, root, plan, *, cancel):
     old, host = plan["previousHost"], plan["host"]
     prior = Path(plan["previousRoot"])
     require_paused(prior)
-    registration(cur, old, plan["registration"]["contribution_id"])
+    proof = registration(cur, old, None, restoring=True)
+    require(asdict(proof) == plan["channel"], "channel changed")
     stopped(host["container"])
+    require(not any(os.path.lexists(p / "leaf-rotation.json") for p in (prior, root)), "rotation active")
+    require(load(root / "idle.json") == old and old["workerRoot"] == str(prior),
+            "predecessor differs")
     if cancel:
+        require(inspect_target(prior)[0] == old, "predecessor changed")
         decision(root, plan, "cancel")
     else:
         decision(root, plan, "install")
         require(not os.path.lexists(root / "initial-created-start.done"), "serving target cannot roll back")
+        from node_fixed_files import storage_floor, storage_policy
+        channel = plan["channel"]
+        floor = storage_floor(storage_policy(plan["layout"], channel["version"], channel["certificate_sha256"]))
+        require(snapshot(Path(old["stateSource"]), startup=True, storage=floor)
+                == plan["start"]["journal"]["preserved"], "journal diverged")
         record(root / "rollback.json", canonical(plan["operation"]))
         config = Path(old["configSource"]) / "transition-layout"
         for suffix, expected, current in (("json", old["layout"], host["layout"]),
@@ -296,15 +338,35 @@ def sample(proof, plan, args):
     return observation
 
 
+def activate_owner(plan, args):
+    import http.client
+    import ssl
+    api = urlsplit(args.api)
+    require(api.scheme == "https" and api.netloc and not api.username
+            and api.path in ("", "/") and not api.query and not api.fragment, "invalid API origin")
+    client = http.client.HTTPSConnection(api.hostname, api.port, context=ssl.create_default_context(
+        cafile=args.api_ca), timeout=40)
+    try:
+        cid = plan["registration"]["contribution_id"]
+        client.request("POST", f"/v1/storage/contributions/{cid}/activation",
+                       headers={"Authorization": "Bearer " + os.environ["INV_CONTRIBUTOR_TOKEN"]})
+        response = client.getresponse()
+        require(response.status == 200, "owner activation refused")
+    finally:
+        client.close()
+
+
 def confirm(conn, root, plan, args):
     from node_contribution_approval import verify_installed
     from psycopg.rows import dict_row
 
     def current():
         verify_installed(root, plan["start"])
-        require(secure(root / "initial-created-start.done").is_file(), "start not confirmed")
+        expected = {k: v for k, v in plan["start"].items() if k != "expires"}
+        require(load(root / "initial-created-start.done") == expected, "start not confirmed")
         host, entry = inspect_target(root)
         require(host == plan["host"] and entry["running"] and not entry["restarting"], "node not serving")
+        stopped(plan["start"]["previous"])
         with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
             return recheck(cur, plan, checking=True)
 
@@ -312,24 +374,41 @@ def confirm(conn, root, plan, args):
     sample(proof, plan, args)
     _, status = current()
     if args.action == "activate" and status == "pending":
-        import http.client
-        import ssl
-        api = urlsplit(args.api)
-        require(api.scheme == "https" and api.netloc and not api.username
-                and api.path in ("", "/") and not api.query and not api.fragment, "invalid API origin")
-        client = http.client.HTTPSConnection(api.hostname, api.port, context=ssl.create_default_context(
-            cafile=args.api_ca), timeout=40)
-        try:
-            cid = plan["registration"]["contribution_id"]
-            client.request("POST", f"/v1/storage/contributions/{cid}/activation",
-                           headers={"Authorization": "Bearer " + os.environ["INV_CONTRIBUTOR_TOKEN"]})
-            response = client.getresponse()
-            require(response.status == 200, "owner activation refused")
-        finally:
-            client.close()
+        activate_owner(plan, args)
         _, status = current()
         require(status == "active", "activation unconfirmed")
     return "active" if status == "active" else "sample-confirmed-pending"
+
+
+def cancel_incomplete(cur, root, prior, contribution):
+    """Recover after the old stop but before the proposal or any policy write."""
+    from node_created_start import record
+    from node_fixed_runtime import docker_action
+    from node_host_container import start_paused
+    request = load(root / "intent.json")
+    require_paused(prior)
+    old, entry = inspect_target(prior)
+    proof = registration(cur, old, None, restoring=True)
+    require(request == dict(contribution=contribution, previous=old["container"], root=str(root),
+                            previousRoot=str(prior), channel=asdict(proof))
+            and not any(os.path.lexists(root / name) for name in
+                        ("proposal.json", "decision.json", "fixed-host.json", "initial-created-start.json"))
+            and not os.path.lexists(prior / "leaf-rotation.json"), "unsafe cancellation")
+    if not entry["running"]:
+        require(load(root / "idle.json") == old, "missing prior stop authority")
+    record(root / "cancelled.json", canonical(request))
+
+    def check():
+        require(inspect_target(prior)[0] == old, "predecessor changed")
+        cid = docker("ps", "-aq", "--no-trunc", "--filter", "name=^/" + candidate_name(request) + "$")
+        if cid:
+            stopped(cid)
+
+    check()
+    if not entry["running"]:
+        start_paused(prior, old["container"], docker_action, check=check)
+    require(inspect_target(prior)[1]["running"], "predecessor unavailable")
+    return "cancelled"
 
 
 def execute(conn, args):
@@ -340,6 +419,13 @@ def execute(conn, args):
     with exclusive(root):
         file = root / "proposal.json"
         plan = proposal(file) if os.path.lexists(file) else None
+        if args.action == "cancel" and plan is None:
+            require(args.previous_root and args.contribution and ID.fullmatch(args.contribution)
+                    and not args.confirm, "identify interrupted preparation")
+            prior = secure(args.previous_root)
+            with rotation_lock(prior / "leaf-rotation.lock"), conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+                return {"stage": cancel_incomplete(cur, root, prior, args.contribution)}
+        require(not os.path.lexists(root / "cancelled.json"), "cancelled operation")
         if args.action == "prepare":
             require(ID.fullmatch(args.contribution), "invalid contribution")
             if plan is None:
@@ -375,11 +461,11 @@ def main():
     for name in ("prepare", "cancel", "install", "rollback", "check", "activate"):
         cmd = commands.add_parser(name, allow_abbrev=False)
         cmd.add_argument("--root", type=Path, required=True)
-        if name == "prepare":
-            cmd.add_argument("--previous-root", type=Path, required=True)
-            cmd.add_argument("--contribution", required=True)
-        else:
-            cmd.add_argument("--confirm", required=True)
+        if name in ("prepare", "cancel"):
+            cmd.add_argument("--previous-root", type=Path, required=name == "prepare")
+            cmd.add_argument("--contribution", required=name == "prepare")
+        if name != "prepare":
+            cmd.add_argument("--confirm", required=name != "cancel")
         if name in ("check", "activate"):
             for option in ("project", "run", "path", "sha256"):
                 cmd.add_argument("--" + option, required=True)
