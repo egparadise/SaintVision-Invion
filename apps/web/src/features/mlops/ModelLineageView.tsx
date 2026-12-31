@@ -13,6 +13,7 @@ import {
   modelRegistryObservation,
   isValidIsoDateTime,
   type ModelDeploymentRecordResponse,
+  type StoredReleaseResponse,
 } from '@/shared/api/modelRegistryObservation';
 import { ApiError } from '@/shared/api/client';
 import { isDevSimulationEnabled } from '@/shared/config/simulationMode';
@@ -20,6 +21,16 @@ import { MlopsManager } from './mlopsEngine';
 import { ModelDeploymentApprovalPanel } from './ModelDeploymentApprovalPanel';
 import { ModelCreatePanel } from './ModelCreatePanel';
 import { DatasetAndStorageCommitmentPanel } from './DatasetAndStorageCommitmentPanel';
+import { EvalSuiteCreatePanel } from './EvalSuiteCreatePanel';
+import { ConditionNotice } from './ConditionNotice';
+import { declarationMismatch, useVersionConditions } from './releaseConditions';
+import { useProjectList } from './useProjectList';
+import {
+  evalRunRefusal, evalToolBlocker, fetchDatasetVersions, fetchEvalRuns, fetchEvalSuites, fetchEvalTools, fetchGitPublishes,
+  type EvalSuiteItem,
+} from '@/shared/api/modelEvidence';
+
+const loadEvalTools = (_projectId: string, signal: AbortSignal) => fetchEvalTools(signal);
 
 /** Per-check tally across the recorded adapters, from the server's outcomes only. */
 function outcomeSummary(
@@ -48,6 +59,8 @@ function registerConflictText(problem: ProblemDetails): string | null {
     return '이 모델에 같은 이름의 버전이 이미 있습니다. 다른 버전 이름을 쓰세요.';
   return null;
 }
+
+const EVIDENCE_REFUSED = '서버가 이 등록에 고른 Git 게시, 평가, 실행, 데이터 버전, 모델 중 하나를 확인하지 못해 등록하지 않았습니다. 고른 뒤에 승인이나 권한이 바뀌었을 수 있으니 이 탭을 다시 열어 목록에서 고르세요.';
 
 const SERVER_KIND_LABELS: Record<string, string> = {
   dataset_version: '데이터셋 버전 (Dataset Version)',
@@ -333,7 +346,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
 
   // W5 Eval Run form state
   const [evalSuiteId, setEvalSuiteId] = useState('');
-  const [evalAdapter, setEvalAdapter] = useState('codex-cli');
+  const [evalAdapter, setEvalAdapter] = useState('claude-code');
   const [evalPromptVer, setEvalPromptVer] = useState('');
   const [evalCtxVer, setEvalCtxVer] = useState('');
   const [evalRequirePinning, setEvalRequirePinning] = useState(true);
@@ -345,6 +358,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   );
   const evalAbortControllerRef = useRef<AbortController | null>(null);
   const evalGenerationRef = useRef(0);
+  const [createdSuite, setCreatedSuite] = useState<EvalSuiteItem | null>(null);
   const [queryLoading, setQueryLoading] = useState(false);
   const [realTrace, setRealTrace] = useState<ModelLineageTraceResponse | null>(null);
 
@@ -361,6 +375,38 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   const regTarget = JSON.stringify([projectId.trim(), modelId.trim(), regSha256.trim()]);
   const regSourceDecided = producerRuns.some((run) => run.id === regRunId) || regWithoutRun === regTarget;
   const producedByRunId = producerRuns.some((run) => run.id === regRunId) ? regRunId : '';
+  const [regGitOperationId, setRegGitOperationId] = useState('');
+  const [regEvalRunId, setRegEvalRunId] = useState('');
+  const evidenceProject = effectiveCanApprove ? projectId.trim() : '';
+  const onEvalTab = activeTab === 'eval-run' ? evidenceProject : '';
+  const onRegisterTab = activeTab === 'register' ? evidenceProject : '';
+  const evalRuns = useProjectList(onEvalTab || onRegisterTab, fetchEvalRuns, evalResult);
+  const evalSuiteList = useProjectList(onEvalTab, fetchEvalSuites, createdSuite);
+  const evalTools = useProjectList(onEvalTab, loadEvalTools);
+  const gitPublishes = useProjectList(onRegisterTab, fetchGitPublishes);
+  const datasetVersions = useProjectList(onRegisterTab, fetchDatasetVersions);
+  // Typing stays possible only while the list cannot be read; a list that was read is the only source.
+  const datasetVersionId = datasetVersions.items
+    ? (datasetVersions.items.some((item) => item.datasetVersionId === regDatasetVersionId) ? regDatasetVersionId : '')
+    : regDatasetVersionId.trim();
+  const evalSuites = [
+    ...(evalSuiteList.items ?? []),
+    ...(createdSuite?.projectId === evidenceProject && !evalSuiteList.items?.some((item) => item.suiteId === createdSuite.suiteId)
+      ? [createdSuite] : []),
+  ];
+  const chosenSuiteId = evalSuites.some((item) => item.suiteId === evalSuiteId) ? evalSuiteId : '';
+  const evalBlocker = effectiveCanApprove ? evalToolBlocker(evalTools.items, evalAdapter, evalRequirePinning) : '';
+  // Only what the current lists still offer is ever sent.
+  const passedEvalRuns = (evalRuns.items ?? []).filter((run) => !evalRunRefusal(run));
+  const refusedEvalRuns = (evalRuns.items ?? []).filter((run) => evalRunRefusal(run));
+  const evidenceEvalRunId = passedEvalRuns.some((run) => run.evalRunId === regEvalRunId) ? regEvalRunId : '';
+  const gitOperationId = gitPublishes.items?.some((item) => item.operationId === regGitOperationId) ? regGitOperationId : '';
+  const evidenceMissing = [
+    ...(!producedByRunId ? ['버전을 만든 실행'] : []),
+    ...(!datasetVersionId ? ['데이터 버전'] : []),
+    ...(!gitOperationId ? ['Git 게시'] : []),
+    ...(!evidenceEvalRunId ? ['통과한 평가'] : []),
+  ];
   const [regLoading, setRegLoading] = useState(false);
   const [regResult, setRegResult] = useState<ModelVersionResponse | null>(null);
 
@@ -377,7 +423,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   const [relLicensePolicy, setRelLicensePolicy] = useState('Apache-2.0');
   const [relClassification, setRelClassification] = useState<'public' | 'internal' | 'restricted'>('internal');
   const [relLoading, setRelLoading] = useState(false);
-  const [relResult, setRelResult] = useState<ModelReleaseResponse | null>(null);
+  const [relResult, setRelResult] = useState<ModelReleaseResponse | StoredReleaseResponse | null>(null);
   const [relIsReplay, setRelIsReplay] = useState(false);
 
   // Idempotency keys preserved per submission intent
@@ -390,6 +436,13 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   const [relIdempotencyKey, setRelIdempotencyKey] = useState<string>(() =>
     modelRegistryObservation.generateIdempotencyKey('rel')
   );
+  const conditions = useVersionConditions(
+    projectId.trim(), modelId.trim(), version.trim(),
+    activeTab === 'deploy' || (activeTab === 'release' && effectiveCanApprove) ? activeTab : '', relResult,
+  );
+  const releaseMissing = [...conditions.releaseMissing, ...declarationMismatch(conditions, relLicensePolicy, relClassification)];
+  const releaseDone = conditions.stage === 'released' ? '이미 릴리스된 버전입니다. 이어서 배포 기록 탭에서 두 사람의 승인을 받으세요.' : '';
+  const releaseWaits = conditions.state === 'checking' || !!releaseDone || releaseMissing.length > 0;
   const submittedRelKeysRef = useRef<Set<string>>(new Set());
 
   // ProblemDetails error and Live Region
@@ -479,6 +532,8 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     setProjectId(val);
     setRegRunId('');
     setRegDatasetVersionId('');
+    setRegGitOperationId('');
+    setRegEvalRunId('');
     setVerifyResult(null);
     setVerifyTarget(null);
     setEvalResult(null);
@@ -772,6 +827,11 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
       }
     }
 
+    const lineage = [
+      ...(datasetVersionId ? [{ kind: 'dataset_version' as const, subjectId: datasetVersionId }] : []),
+      ...(evidenceEvalRunId ? [{ kind: 'eval_run' as const, subjectId: evidenceEvalRunId }] : []),
+    ];
+
     regAbortControllerRef.current?.abort();
     const ctrl = new AbortController();
     regAbortControllerRef.current = ctrl;
@@ -788,9 +848,8 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
           contentSha256: regSha256.trim(),
           byteSize: byteSizeNum,
           ...(producedByRunId ? { producedByRunId } : {}),
-          ...(regDatasetVersionId.trim()
-            ? { lineage: [{ kind: 'dataset_version' as const, subjectId: regDatasetVersionId.trim() }] }
-            : {}),
+          ...(gitOperationId ? { gitOperationId } : {}),
+          ...(lineage.length ? { lineage } : {}),
         },
         { signal: ctrl.signal, idempotencyKey: regIdempotencyKey }
       );
@@ -801,6 +860,9 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     } catch (err: unknown) {
       if (regGenerationRef.current !== currentGen || ctrl.signal.aborted) return;
       handleApiError(err, '모델 버전 등록 실패');
+      if ((gitOperationId || evidenceEvalRunId) && err instanceof ApiError && err.problem.status === 404) {
+        setGeneralError(EVIDENCE_REFUSED);
+      }
     } finally {
       if (regAbortControllerRef.current === ctrl || regGenerationRef.current === currentGen) {
         setRegLoading(false);
@@ -979,8 +1041,12 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
       return;
     }
     if (evalLoading) return;
-    if (!projectId.trim() || !evalSuiteId.trim()) {
-      setGeneralError('프로젝트 ID와 평가 스위트 ID를 확인하세요.');
+    if (!projectId.trim() || !chosenSuiteId) {
+      setGeneralError('프로젝트를 확인하고 평가 묶음을 목록에서 고르세요.');
+      return;
+    }
+    if (evalBlocker) {
+      setGeneralError(evalBlocker);
       return;
     }
     const adapterTrimmed = evalAdapter.trim();
@@ -1490,14 +1556,110 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
                   위 내용을 확인했고, 이 파일을 실행 없이 등록합니다.
                 </label>
               )}
-              <label htmlFor="input-register-dataset-version">학습에 쓴 데이터 버전 번호 (선택 · 데이터 탭에서 등록한 뒤 표시되는 번호)</label>
-              <input
-                id="input-register-dataset-version"
-                data-testid="input-register-dataset-version"
-                type="text"
-                value={regDatasetVersionId}
-                onChange={(e) => handleRegSourceChange(setRegDatasetVersionId, e.target.value)}
-              />
+              {datasetVersions.items ? (
+                <>
+                  <label htmlFor="select-register-dataset-version">학습에 쓴 데이터 버전 (이 프로젝트)</label>
+                  <select
+                    id="select-register-dataset-version"
+                    data-testid="select-register-dataset-version"
+                    value={datasetVersionId}
+                    onChange={(e) => handleRegSourceChange(setRegDatasetVersionId, e.target.value)}
+                  >
+                    <option value="">고르지 않음</option>
+                    {datasetVersions.items.map((item) => (
+                      <option key={item.datasetVersionId} value={item.datasetVersionId}>
+                        {item.datasetName} {item.version} · {item.contentSha256.slice(0, 12)} · {item.datasetVersionId}
+                      </option>
+                    ))}
+                  </select>
+                  {datasetVersions.items.length === 0 && (
+                    <p data-testid="register-dataset-empty">이 프로젝트에는 데이터 버전이 없습니다. 데이터셋 · 저장 모델 확정 탭에서 먼저 등록하세요.</p>
+                  )}
+                </>
+              ) : (
+                <>
+                  <label htmlFor="input-register-dataset-version">학습에 쓴 데이터 버전 번호 (선택 · 데이터 탭에서 등록한 뒤 표시되는 번호)</label>
+                  <input
+                    id="input-register-dataset-version"
+                    data-testid="input-register-dataset-version"
+                    type="text"
+                    value={regDatasetVersionId}
+                    onChange={(e) => handleRegSourceChange(setRegDatasetVersionId, e.target.value)}
+                  />
+                  {datasetVersions.error && (
+                    <p data-testid="register-dataset-unread">
+                      데이터 버전 목록을 확인하지 못했습니다. {datasetVersions.error} 번호를 직접 넣으면 서버가 등록할 때 확인합니다.
+                    </p>
+                  )}
+                </>
+              )}
+              <br />
+              <label htmlFor="select-register-git-operation">
+                모델을 만든 코드의 Git 게시 (이 프로젝트에서 원격 적용까지 끝난 것만)
+              </label>
+              <select
+                id="select-register-git-operation"
+                data-testid="select-register-git-operation"
+                value={gitOperationId}
+                onChange={(e) => handleRegSourceChange(setRegGitOperationId, e.target.value)}
+                aria-describedby="register-git-note"
+              >
+                <option value="">고르지 않음</option>
+                {gitPublishes.items?.map((item) => (
+                  <option key={item.operationId} value={item.operationId}>
+                    {item.repository} · {item.branch} · {item.commit.slice(0, 12)} · {item.completedAt ?? '끝난 시각 모름'} · {item.runId}
+                  </option>
+                ))}
+              </select>
+              <p id="register-git-note" data-testid="register-git-note">
+                {gitPublishes.error
+                  ? `Git 게시 목록을 불러오지 못했습니다. ${gitPublishes.error}`
+                  : gitPublishes.items?.length === 0
+                    ? '이 프로젝트에는 끝난 Git 게시가 없습니다. 개발 에디터에서 Git 제안을 만들고 두 사람의 승인을 받아 게시하세요.'
+                    : '저장소와 커밋은 서버가 게시 기록에서 확인합니다.'}
+              </p>
+              <label htmlFor="select-register-eval-run">
+                평가 (이 프로젝트에서 통과한 평가만)
+              </label>
+              <select
+                id="select-register-eval-run"
+                data-testid="select-register-eval-run"
+                value={evidenceEvalRunId}
+                onChange={(e) => handleRegSourceChange(setRegEvalRunId, e.target.value)}
+                aria-describedby="register-eval-note"
+              >
+                <option value="">고르지 않음</option>
+                {passedEvalRuns.map((run) => (
+                  <option key={run.evalRunId} value={run.evalRunId}>
+                    {run.suiteName} {run.suiteVersion} · {run.passedCases}/{run.totalCases} 통과 · {run.evalRunId}
+                  </option>
+                ))}
+              </select>
+              <p id="register-eval-note" data-testid="register-eval-note">
+                {evalRuns.error
+                  ? `평가 목록을 불러오지 못했습니다. ${evalRuns.error}`
+                  : evalRuns.items && passedEvalRuns.length === 0
+                    ? '이 프로젝트에는 통과한 평가가 없습니다. 평가 실행 탭에서 먼저 평가하세요.'
+                    : '릴리스하려면 통과한 평가가 연결되어 있어야 합니다. 서버는 그 평가가 이 모델 파일로 돌린 것인지까지 확인하지 않으니, 고르는 사람이 확인하세요.'}
+              </p>
+              {refusedEvalRuns.length > 0 && (
+                <details open data-testid="register-eval-refused">
+                  <summary>고를 수 없는 평가 {refusedEvalRuns.length}건</summary>
+                  <ul>
+                    {refusedEvalRuns.map((run) => (
+                      <li key={run.evalRunId}>
+                        {run.suiteName} {run.suiteVersion} · <code>{run.evalRunId}</code>: {evalRunRefusal(run)}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+              {canApprove && evidenceMissing.length > 0 && (
+                <p role="note" data-testid="register-evidence-missing">
+                  이대로 등록하면 릴리스할 수 없습니다. 빠진 것: {evidenceMissing.join(', ')}. 이 기록은 등록할 때만 연결할 수
+                  있고, 같은 파일은 이 모델에 다시 등록할 수 없습니다.
+                </p>
+              )}
             </div>
             <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
               <Button
@@ -1617,14 +1779,17 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
                 </select>
               </div>
             </div>
+            <ConditionNotice id="release-conditions" testId="release-missing-conditions" action="릴리스"
+              conditions={conditions} missing={releaseMissing} done={releaseDone} />
             <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
               <Button
                 size="sm"
                 variant="primary"
                 type="submit"
                 data-testid="btn-release-model"
-                disabled={relLoading || !canApprove || !projectId.trim() || !modelId.trim() || !version.trim() || !relLicensePolicy.trim()}
-                aria-disabled={relLoading || !canApprove || !projectId.trim() || !modelId.trim() || !version.trim() || !relLicensePolicy.trim()}
+                disabled={relLoading || !canApprove || !projectId.trim() || !modelId.trim() || !version.trim() || !relLicensePolicy.trim() || releaseWaits}
+                aria-disabled={relLoading || !canApprove || !projectId.trim() || !modelId.trim() || !version.trim() || !relLicensePolicy.trim() || releaseWaits}
+                aria-describedby="release-conditions"
               >
                 {relLoading ? '릴리스 중...' : '모델 릴리스 (POST /release)'}
               </Button>
@@ -1690,18 +1855,21 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
         )}
         {/* Tab Content: 6. W5 Eval Run */}
         {activeTab === 'eval-run' && (
+          <EvalSuiteCreatePanel key={`suite-${projectId}`} projectId={projectId.trim()} canApprove={canApprove}
+            onCreated={(suite) => { setCreatedSuite(suite); handleEvalSuiteIdChange(suite.suiteId); }} />
+        )}
+        {activeTab === 'eval-run' && <h4>2. 평가 실행</h4>}
+        {activeTab === 'eval-run' && (
           <form noValidate onSubmit={handleStartEvalRun} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
               <div>
                 <label htmlFor="eval-suite-id" style={{ display: 'block', fontSize: '11px', color: 'var(--color-text-muted)', marginBottom: '4px' }}>
-                  평가 스위트 ID (suiteId) *
+                  평가 묶음 (이 프로젝트) *
                 </label>
-                <input
+                <select
                   id="eval-suite-id"
-                  data-testid="input-eval-suite-id"
-                  type="text"
-                  placeholder="evs_01JABCDEF1234567890ABCDEFG"
-                  value={evalSuiteId}
+                  data-testid="select-eval-suite"
+                  value={chosenSuiteId}
                   onChange={(e) => handleEvalSuiteIdChange(e.target.value)}
                   style={{
                     width: '100%',
@@ -1713,7 +1881,20 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
                     fontSize: '12px',
                     boxSizing: 'border-box',
                   }}
-                />
+                >
+                  <option value="">고르세요</option>
+                  {evalSuites.map((suite) => (
+                    <option key={suite.suiteId} value={suite.suiteId}>
+                      {suite.name} {suite.version} · 문항 {suite.caseCount}개 · {suite.suiteId}
+                    </option>
+                  ))}
+                </select>
+                {evalSuiteList.error && (
+                  <p data-testid="eval-suite-list-error">평가 묶음 목록을 불러오지 못했습니다. {evalSuiteList.error}</p>
+                )}
+                {evalSuites.length === 0 && evalSuiteList.items && (
+                  <p data-testid="eval-suite-list-empty">이 프로젝트에는 평가 묶음이 없습니다. 위에서 먼저 만드세요.</p>
+                )}
               </div>
               <div>
                 <label htmlFor="eval-adapter" style={{ display: 'block', fontSize: '11px', color: 'var(--color-text-muted)', marginBottom: '4px' }}>
@@ -1809,14 +1990,28 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
               ℹ️ W5 평가는 지정된 어댑터 CLI를 통해 테스트 스위트를 실행하고 엄격한 게이트 판정 결과를 반환합니다.
             </div>
 
+            {canApprove && (
+              <p id="eval-tool-state" role="status" data-testid={evalBlocker ? 'eval-start-blocked' : 'eval-tool-state'}>
+                {evalBlocker
+                  ? `평가를 시작할 수 없습니다. ${evalBlocker}`
+                  : evalTools.error
+                    ? `서버의 평가 도구 상태를 확인하지 못했습니다. ${evalTools.error}`
+                    : !evalTools.items
+                      ? '서버의 평가 도구 상태를 확인하는 중입니다.'
+                      : evalTools.items.find((tool) => tool.adapter === evalAdapter)?.loginState === 'logged_in'
+                        ? `서버의 ${evalAdapter} 도구를 쓸 수 있습니다. 문항마다 이 도구를 실행하므로 서버에 로그인된 계정의 사용량과 비용이 들 수 있습니다.`
+                        : `서버의 ${evalAdapter} 도구가 로그인되어 있는지 확인할 수 없습니다. 로그인되어 있지 않으면 모든 문항이 실행 오류로 끝날 수 있습니다.`}
+              </p>
+            )}
             <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
               <Button
                 size="sm"
                 variant="primary"
                 type="submit"
                 data-testid="btn-start-eval-run"
-                disabled={evalLoading || !canApprove || !projectId || !evalSuiteId || !evalAdapter}
-                aria-disabled={evalLoading || !canApprove || !projectId || !evalSuiteId || !evalAdapter}
+                aria-describedby="eval-tool-state"
+                disabled={evalLoading || !canApprove || !projectId || !chosenSuiteId || !evalAdapter || !!evalBlocker}
+                aria-disabled={evalLoading || !canApprove || !projectId || !chosenSuiteId || !evalAdapter || !!evalBlocker}
               >
                 {evalLoading ? '평가 실행 중...' : 'W5 평가 실행 시작 (POST /eval/suites/.../runs)'}
               </Button>
@@ -1828,6 +2023,21 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
             </div>
           </form>
         )}
+        {activeTab === 'eval-run' && canApprove && (
+          <section aria-label="평가 결과" data-testid="eval-run-history">
+            <h4>3. 이 프로젝트의 평가 결과</h4>
+            {evalRuns.error && <p>평가 목록을 불러오지 못했습니다. {evalRuns.error}</p>}
+            {evalRuns.items?.length === 0 && <p>아직 실행한 평가가 없습니다.</p>}
+            <ul>
+              {evalRuns.items?.map((run) => (
+                <li key={run.evalRunId}>
+                  {run.suiteName} {run.suiteVersion} · {run.adapter ?? '도구 기록 없음'} · <code>{run.evalRunId}</code>:{' '}
+                  {evalRunRefusal(run) || `통과했습니다(${run.passedCases}/${run.totalCases}). 버전 등록 탭에서 고를 수 있습니다.`}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
         {/* Tab Content: 7. Real Model Deployment 2-Person Approval & Record (0083) */}
         {activeTab === 'deploy' && (
           <ModelDeploymentApprovalPanel
@@ -1838,8 +2048,10 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
             canRequest={effectiveCanRequest}
             canApprove={canApprove}
             suggestedContentSha256={
-              realTrace && realTrace.version === version.trim() ? realTrace.contentSha256 : undefined
+              conditions.contentSha256 ||
+              (realTrace && realTrace.version === version.trim() ? realTrace.contentSha256 : undefined)
             }
+            conditions={conditions}
             onRecorded={(res) => {
               setDeployResult(res);
               setDeployTarget({
@@ -1890,6 +2102,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
             {registerConflictText(problemDetails) && (
               <p data-testid="register-conflict-help">{registerConflictText(problemDetails)}</p>
             )}
+            {generalError === EVIDENCE_REFUSED && <p data-testid="register-evidence-help">{generalError}</p>}
           </div>
           <div style={{ marginTop: '4px', fontSize: '11px', color: 'var(--color-text-muted)', fontFamily: 'var(--font-mono, monospace)' }}>
             Trace ID: <span data-testid="problem-trace-id">{problemDetails.traceId}</span>
@@ -1992,7 +2205,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
           <div style={{ marginTop: '6px', fontSize: '12px', color: 'var(--color-text-secondary)' }}>
             <div>통과: {evalResult.passedCases} / {evalResult.totalCases} 케이스 (위반 {evalResult.violations}건)</div>
             <div style={{ marginTop: '4px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '8px' }}>
-              <div>Run ID: <code>{evalResult.evalRunId}</code></div>
+              <div>Run ID: <code data-testid="eval-run-id">{evalResult.evalRunId}</code></div>
               <div>Suite ID: <code>{evalResult.suiteId}</code></div>
               <div>Started: {evalResult.startedAt}</div>
               <div>Ended: <span data-testid="eval-ended-at">{evalResult.endedAt ? evalResult.endedAt : 'NOT_OBSERVED'}</span></div>
@@ -2088,6 +2301,11 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
             <div>Version: <strong>{relResult.version}</strong></div>
             <div>Stage: <strong style={{ color: 'var(--color-brand-primary)' }}>{relResult.stage}</strong></div>
             <div>Content Digest: <code>{relResult.contentSha256.slice(0, 16)}...</code></div>
+            {'evidenceKind' in relResult && (
+              <div data-testid="release-stored-evidence">
+                저장된 파일의 해시로 확인한 릴리스입니다. 노드에 준비됐거나 실행해 봤다는 뜻은 아닙니다.
+              </div>
+            )}
           </div>
         </div>
       )}

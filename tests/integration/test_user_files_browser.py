@@ -397,7 +397,7 @@ def test_dataset_and_stored_commitment_in_browser(studio_business, tmp_path):  #
         # Another model takes the same file, now with its Run and data version.
         field("input-model-id").fill(model)
         field("input-register-version").fill("1.0.0")
-        field("input-register-dataset-version").fill(registered["datasetVersionId"])
+        field("select-register-dataset-version").select_option(registered["datasetVersionId"])
         version = submit(page, "btn-register-version", "/versions", 201)["modelVersionId"]
         expect(field("registry-register-success")).to_contain_text(version)
         assert rows(a, "SELECT model_id,version,produced_by_run_id FROM public.model_versions WHERE tenant_id=%s"
