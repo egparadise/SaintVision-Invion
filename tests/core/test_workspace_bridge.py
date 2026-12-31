@@ -133,3 +133,29 @@ def test_remote_reconcile_refuses_different_parent_message_or_content():
         repository.snapshot = lambda *_: (content, info)
         with pytest.raises(DomainError):
             repository.reconcile(operation, expected, raw, WORKSPACE, candidate="c" * 40)
+
+
+@pytest.mark.parametrize("tail, expected", [
+    (b"partial", "partial"),
+    (b"token=hidden", "[redacted]"),
+    (b"-----BEGIN PRIVATE KEY-----\nprivate", "[redacted]\n[redacted]"),
+    (b"\xf0\x9f\x8c\x8a", "🌊"),
+    (b"\xff", "[invalid terminal encoding]"),
+    (b"", ""),
+])
+def test_terminal_eof_preserves_cursor_and_redaction(tail, expected):
+    text = TerminalText()
+    prefix = b"sent\n" + tail[:2]
+    assert text.accept(frame(0, prefix)) == "sent\n"
+    transcript = b"sent\n" + tail
+    assert text.finish(transcript) == expected
+    assert text.cursor == len(transcript)
+
+
+def test_terminal_eof_requires_same_bounded_stream():
+    text = TerminalText()
+    assert text.accept(frame(0, b"abc")) == ""
+    for bad in (b"a", b"abd", b"abc" + bytes(65534)):
+        with pytest.raises(ValueError):
+            text.finish(bad)
+    assert text.finish(b"abc" + b"x" * 65533) == "abc" + "x" * 65533
