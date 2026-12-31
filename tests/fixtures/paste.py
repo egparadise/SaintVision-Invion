@@ -69,6 +69,9 @@ sh = Shell('T0')
 rev=subprocess.check_output(['git','-C',str(root/'tools-copy'),'rev-parse','HEAD'],text=True).strip()
 def paste(text,answer=None,**options):
     rc,out=sh.paste(text,answer,limit=12,**options)
+    if rc is None:
+        import re
+        print('diagnostic',repr(re.sub(r'[^A-Za-z0-9 .:$()_-]', '.',out[-260:].replace('hidden-input','MASKED'))),flush=True)
     assert rc is not None and 'hidden-input' not in out, ('prompt or disclosure',rc)
     return rc,out
 assert paste(f'export PATH={root}:$PATH REPO={root}/repo PYTHON_BIN={wrapper} APPROVED_SHA={rev}')[0]==0
@@ -84,6 +87,7 @@ for field in re.findall(r"'<([A-Z]+)>'", B['60']):
     helpers(body('60',**{field:''}))
     reject(body('61'))
 for change in (dict(DB='/srv/saintvision-contributions'),dict(PC='not-this-host'),dict(PIN='0'*64)):
+    print('change',list(change),flush=True)
     helpers(body('60',**change))
     reject(body('61'))
 helpers(body('60'))
