@@ -274,14 +274,14 @@ MUTANTS = [
     {
         "id": "W39",
         "desc": "error heading text: mutated to '클러스터 에러 발생'",
-        "target": "        <h1 style={{ fontSize: '1.25rem', fontWeight: 600, color: 'var(--color-status-offline)', margin: '0 0 8px 0' }}>\n          클러스터 노드 동기화 실패\n        </h1>",
-        "replacement": "        <h1 style={{ fontSize: '1.25rem', fontWeight: 600, color: 'var(--color-status-offline)', margin: '0 0 8px 0' }}>\n          클러스터 에러 발생\n        </h1>",
+        "target": "        <h1 style={{ fontSize: '1.25rem', fontWeight: 600, color: 'var(--color-status-offline)', margin: '0 0 8px 0' }}>\n          {nodeFailure === 'forbidden' ? '클러스터 노드를 볼 권한 없음' : '클러스터 노드 동기화 실패'}\n        </h1>",
+        "replacement": "        <h1 style={{ fontSize: '1.25rem', fontWeight: 600, color: 'var(--color-status-offline)', margin: '0 0 8px 0' }}>\n          {nodeFailure === 'forbidden' ? '클러스터 노드를 볼 권한 없음' : '클러스터 에러 발생'}\n        </h1>",
     },
     {
         "id": "W40",
         "desc": "stale warning: remove '⚠️' icon",
-        "target": "        >\n          ⚠️ [동기화 실패] 클러스터 노드 동기화에 실패했습니다 ({nodeError || '통신 오류'}).",
-        "replacement": "        >\n          [동기화 실패] 클러스터 노드 동기화에 실패했습니다 ({nodeError || '통신 오류'}).",
+        "target": "        >\n          ⚠️ [동기화 실패] 클러스터 노드 동기화에 실패했습니다 ({nodeError || '이유 미확인'}).",
+        "replacement": "        >\n          [동기화 실패] 클러스터 노드 동기화에 실패했습니다 ({nodeError || '이유 미확인'}).",
     },
 ]
 
