@@ -44,10 +44,19 @@ def test_one_place_changes_run_state_and_every_failed_transition_names_its_failu
         for node in ast.walk(ast.parse(text)):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                     and node.func.attr in {"_transition", "transition"}
-                    and any(isinstance(v, ast.Constant) and v.value == "failed" for v in node.args)):
-                failed.append((path.name, any(k.arg == "failure" for k in node.keywords)))
+                    and any(isinstance(v, ast.Constant) and v.value == "failed"
+                            for v in [*node.args, *(k.value for k in node.keywords if k.arg == "target")])):
+                reason = next((k.value for k in node.keywords if k.arg == "failure"), None)
+                assert reason is not None and not isinstance(reason, ast.Constant), (path.name, node.lineno)
+                failed.append(path.name)
     assert writers == ["runs.py"]
-    assert len(failed) == 8 and all(named for _file, named in failed)
+    # Import reads have no executable command or approval refusal. They pass
+    # their own request/receipt digests to RunStore.transition, the same writer.
+    # Pin each caller so losing one cannot hide an unrelated new transition.
+    assert sorted(failed) == [
+        "approvals.py", "approvals.py", "build_preparations.py", "dispatch.py",
+        "model_import.py", "output_ingestion.py", "sessions.py", "shard_completion.py", "shards.py",
+    ]
 
 
 def test_envelope_is_contract_valid_and_carries_only_digests():
