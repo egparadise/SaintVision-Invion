@@ -336,7 +336,7 @@ def encrypt(age: str, recipient: str, plain: Path, verified: dict, partial: Path
 
 
 class Ledger:
-    def __init__(self, dsn: str, tenant: uuid.UUID, location: str):
+    def __init__(self, dsn: str, tenant: uuid.UUID, location: str, actor: str):
         from psycopg.conninfo import conninfo_to_dict
         from sqlalchemy import create_engine
         from sqlalchemy.engine import URL
@@ -345,16 +345,19 @@ class Ledger:
         self.engine = (create_engine(dsn, future=True) if dsn.startswith("postgresql+psycopg://") else
                        create_engine(URL.create("postgresql+psycopg"), connect_args=conninfo_to_dict(dsn), future=True))
         self.factory = sessionmaker(self.engine, future=True, expire_on_commit=False)
-        self.tenant, self.location = tenant, location
+        self.tenant, self.location, self.actor = tenant, location, actor
 
     def begin(self, session):
         """The tenant and location locks of the off-site records, so that neither tool sees half of the other."""
-        from sqlalchemy import text
+        from sqlalchemy import select, text
+        from saintvision.db.models import User
         from saintvision.services import off_site_backup as shared
 
         need(session.execute(text("SHOW transaction_isolation")).scalar_one() == "read committed", "a READ COMMITTED connection is required")
         session.execute(text("SELECT pg_advisory_xact_lock_shared(:key)"), {"key": shared.tenant_lock_key(self.tenant)})
         session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": shared.location_lock_key(self.tenant, self.location)})
+        need(session.scalar(select(User.user_id).where(User.tenant_id == self.tenant, User.user_id == self.actor, User.status == "active")),
+             "--actor is not an active user of --tenant")
 
     def same_server(self, session, facts: dict) -> None:
         from sqlalchemy import text
@@ -400,7 +403,6 @@ def run(args) -> dict:
     need(NAME.fullmatch(out.name) and out.name.endswith(".tar.age"), "--out must be a file name ending in .tar.age")
     need(re.fullmatch(r"[A-Za-z0-9._:/-]{3,1024}", location) and location.endswith("/" + out.name),
          "--location-ref must be a plain reference ending in /<file name of --out>")
-    need(0 < len(args.actor.strip()) <= 200 and args.actor.isprintable(), "--actor is required")
     try:
         tenant = uuid.UUID(args.tenant)
     except ValueError:
@@ -410,7 +412,7 @@ def run(args) -> dict:
         raise Unavailable(f"{args.dsn_env} is not set")
     work, parent = private(args.work), private(out.parent)
     locks = [lock(directory) for directory in sorted({work, parent})]
-    ledger = Ledger(dsn, tenant, location)
+    ledger = Ledger(dsn, tenant, location, args.actor)
     partial = parent / f".{out.name}.partial"
     try:
         # Under the lock these belong to a run that is over.
@@ -481,7 +483,7 @@ def record(args, ledger: Ledger, before: dict, facts: dict, sealed: dict, label:
                                                  allowed_root=ReadRoot(out.parent), expected_sha256=sealed["sha256"])
                 body = {**facts, **sealed, "startedAt": facts["startedAt"].isoformat(), "completedAt": facts["completedAt"].isoformat()}
                 audit_service.record_event(
-                    session, now=now, actor_type="user", actor_id=args.actor.strip(), action=AUDIT, outcome="allow", tenant_id=tenant,
+                    session, now=now, actor_type="user", actor_id=args.actor, action=AUDIT, outcome="allow", tenant_id=tenant,
                     target_type="backup_record", target_id=row.backup_id,
                     detail={**body, "locationRef": ledger.location, "label": label, "entries": entries, "postgresImage": image,
                             "verifiedWith": "pg_verifybackup", "encryptedWith": "age",

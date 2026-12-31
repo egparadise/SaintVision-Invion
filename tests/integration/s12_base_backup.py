@@ -138,16 +138,18 @@ class BaseBackup:
             "age stops early": dict(age=self.shim("age", "head -c 1000; exit 1")),
             "an identity for a recipient": dict(recipient="AGE-SECRET-KEY-1" + "Q" * 58),
             "unknown tenant": dict(tenant="00000000-0000-4000-8000-000000000000"),
+            "unknown actor": dict(actor="nobody"),
             "location of another name": {"location-ref": SOURCE + "else.tar.age"},
         }
         expected = {"damaged file": "pg_verifybackup failed", "missing file": "pg_verifybackup failed", "damaged WAL": "pg_verifybackup failed",
                     "changed after the check": "the backup changed after PostgreSQL verified it", "WAL changed after the check": "the backup changed after PostgreSQL verified it",
                     "added after the check": "the backup changed after PostgreSQL verified it", "backup of another cluster": "the backup is of another cluster",
-                    "container of another cluster": "the DSN is not the server of that container", "age fails late": "age failed", "age stops early": "age failed"}
+                    "container of another cluster": "the DSN is not the server of that container", "age fails late": "age failed", "age stops early": "age failed",
+                    "unknown tenant": "--actor is not an active user of --tenant", "unknown actor": "--actor is not an active user of --tenant"}
         for number, (what, change) in enumerate(cases.items()):
             name = f"bad-{number}.tar.age"
             code, body = self.take(name, **change)
-            assert code == (2 if what == "unknown tenant" else 1) and body["reason"] == expected.get(what, body["reason"]), (what, body)
+            assert code == 1 and body["reason"] == expected.get(what, body["reason"]), (what, body)
             self.nothing_left(name)
             assert self.rows() == kept, what
 
