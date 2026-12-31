@@ -176,6 +176,9 @@ def test_actual_browser_tells_a_cancelled_record_from_the_confirmed_stop(long, t
 
     a = long
     c = second_run(a)
+    c.leases = a.e.leases.reserve(
+        a.e.tenant, a.e.project, c.run['runId'], [Allocation(a.e.resource, 1), Allocation(a.memory, 1)],
+        key='leases-2', ttl_seconds=60)
     c.profile = replace(a.profile, renewable=False, max_timeout_seconds=30)
     c.gateway = ToolGateway(a.e.db, c.profile)
     started(c)
