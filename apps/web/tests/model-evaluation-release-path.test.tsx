@@ -18,7 +18,9 @@ const evalRun = (evalRunId: string, changes: Partial<EvalRunItem> = {}): EvalRun
 });
 const FAILED = { passedCases: 0, erroredCases: 2, passedGate: false };
 const git = { projectId: PROJECT, operationId: GIT, runId: RUN, repository: 'team/app', branch: 'main',
-  commit: 'c'.repeat(40), completedAt: '2026-12-31T00:00:00Z' };
+  commit: 'c'.repeat(40), completedAt: null };
+const dataset = { projectId: PROJECT, datasetVersionId: 'dsv_1', datasetName: '사진', version: '3', contentSha256: DIGEST,
+  createdAt: '2026-12-31T00:00:00Z' };
 const tool = (adapter: string, changes = {}) => ({ adapter, installed: true, headless: true, loginState: 'logged_in', ...changes });
 const trace = (changes = {}) => ({
   modelVersionId: 'mdv_1', version: '1.0.0', stage: 'draft', contentSha256: DIGEST, datasets: [], deployments: [],
@@ -73,7 +75,7 @@ describe('evaluation to release on the screen', () => {
     root = createRoot(container);
     writes = [];
     answers = {
-      'eval/suites': page([]), 'eval/runs': page([]), git: page([]), adapters: { adapters: [tool('claude-code')] },
+      'eval/suites': page([]), 'eval/runs': page([]), git: page([]), 'dataset-versions': page([dataset]), adapters: { adapters: [tool('claude-code')] },
       lineage: trace(), commitment,
     };
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -148,7 +150,7 @@ describe('evaluation to release on the screen', () => {
     await fill('input-register-version', '1.0.0');
     await fill('input-register-sha256', DIGEST);
     await fill('select-register-run', RUN);
-    await fill('input-register-dataset-version', 'dsv_1');
+    await fill('select-register-dataset-version', 'dsv_1');
     await fill('select-register-git-operation', GIT);
     await fill('select-register-eval-run', 'evr_good');
     expect(find('register-evidence-missing')).toBeNull();
@@ -156,6 +158,22 @@ describe('evaluation to release on the screen', () => {
     expect(writes[0].body).toMatchObject({ producedByRunId: RUN, gitOperationId: GIT, lineage: [
       { kind: 'dataset_version', subjectId: 'dsv_1' }, { kind: 'eval_run', subjectId: 'evr_good' }] });
     expect(find('register-evidence-help')!.textContent).toContain('목록에서 고르세요');
+  });
+
+  it('keeps typing the data version only while its list cannot be read', async () => {
+    answers['dataset-versions'] = null;
+    await show();
+    await tab('버전 등록');
+    expect(find('select-register-dataset-version')).toBeNull();
+    expect(find('register-dataset-unread')!.textContent).toContain('확인하지 못했습니다');
+    await fill('input-register-dataset-version', 'dsv_typed');
+    expect(find('register-evidence-missing')!.textContent).not.toContain('데이터 버전,');
+    answers['dataset-versions'] = page([dataset]);
+    await tab('보존 고정');
+    await tab('버전 등록');
+    expect(find('input-register-dataset-version')).toBeNull();
+    expect(find<HTMLSelectElement>('select-register-dataset-version')!.value).toBe('');
+    expect(find('register-evidence-missing')!.textContent).toContain('데이터 버전,');
   });
 
   it('refuses a list that holds another project, and drops the choices when the project changes', async () => {
@@ -225,6 +243,8 @@ describe('evaluation to release on the screen', () => {
     expect(evalRunRefusal(evalRun('a'))).toBe('');
     expect(evalRunRefusal(evalRun('a', { status: 'running' }))).toContain('아직 끝나지');
     expect(evalRunRefusal(evalRun('a', { status: 'aborted' }))).toContain('aborted');
+    expect(evalRunRefusal(evalRun('a', { erroredCases: 1 }))).toContain('실행 오류');
+    expect(evalRunRefusal(evalRun('a', { passedCases: 1 }))).toContain('2건 중 1건만');
     expect(evalRunRefusal(evalRun('a', { violations: 1, passedGate: false }))).toContain('금지한 내용이 1건');
     expect(evalToolBlocker(null, 'claude-code', true)).toBe('');
     expect(evalToolBlocker([tool('claude-code', { loginState: 'logged_out' }) as any], 'claude-code', true)).toContain('로그인');

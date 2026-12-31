@@ -34,7 +34,17 @@ export interface GitPublishItem {
   repository: string;
   branch: string;
   commit: string;
-  completedAt: string;
+  /** Null when the server has no completion event for the publish. */
+  completedAt: string | null;
+}
+
+export interface DatasetVersionItem {
+  projectId: string;
+  datasetVersionId: string;
+  datasetName: string;
+  version: string;
+  contentSha256: string;
+  createdAt: string;
 }
 
 export interface EvalToolStatus {
@@ -72,7 +82,12 @@ const isEvalRun = (row: Row) =>
   typeof row.passedGate === 'boolean' && text(row.startedAt) && (row.endedAt === null || text(row.endedAt));
 const isGitPublish = (row: Row) =>
   text(row.operationId) && text(row.runId) && text(row.repository) && text(row.branch) &&
-  typeof row.commit === 'string' && /^[0-9a-f]{40}$/.test(row.commit) && text(row.completedAt);
+  typeof row.commit === 'string' && /^[0-9a-f]{40}$/.test(row.commit) &&
+  (row.completedAt === null || text(row.completedAt));
+
+const isDatasetVersion = (row: Row) =>
+  text(row.datasetVersionId) && text(row.datasetName) && text(row.version) &&
+  typeof row.contentSha256 === 'string' && /^[0-9a-f]{64}$/.test(row.contentSha256) && text(row.createdAt);
 
 const projectUrl = (projectId: string, path: string) => `/v1/projects/${encodeURIComponent(projectId)}/${path}`;
 
@@ -103,6 +118,9 @@ export const fetchEvalRuns = (projectId: string, signal?: AbortSignal) =>
 
 export const fetchGitPublishes = (projectId: string, signal?: AbortSignal) =>
   fetchAll<GitPublishItem>(projectId, 'git', 'Git 게시 목록', isGitPublish, signal);
+
+export const fetchDatasetVersions = (projectId: string, signal?: AbortSignal) =>
+  fetchAll<DatasetVersionItem>(projectId, 'dataset-versions', '데이터 버전 목록', isDatasetVersion, signal);
 
 export async function createEvalSuite(
   projectId: string, input: EvalSuiteInput, idempotencyKey: string,
@@ -149,12 +167,13 @@ export function evalToolBlocker(tools: EvalToolStatus[] | null, adapter: string,
   return '';
 }
 
-/** Why a release would not accept this evaluation, or '' when it passed. */
+/** Why a release would not accept this evaluation, or '' when it would. The same rule as the server's evaluation_problems. */
 export function evalRunRefusal(run: EvalRunItem): string {
   if (run.status === 'running') return '아직 끝나지 않았습니다.';
-  if (run.status === 'completed' && run.passedGate) return '';
+  if (run.status === 'completed' && run.endedAt && run.passedGate && !run.erroredCases && !run.violations &&
+    run.totalCases > 0 && run.passedCases === run.totalCases) return '';
   const reasons = [
-    ...(run.status !== 'completed' ? [`완료되지 않았습니다(${run.status}).`] : []),
+    ...(run.status !== 'completed' || !run.endedAt ? [`완료되지 않았습니다(${run.status}).`] : []),
     ...(run.erroredCases ? [`${run.totalCases}건 중 ${run.erroredCases}건이 실행 오류로 답을 받지 못했습니다.`] : []),
     ...(run.violations ? [`금지한 내용이 ${run.violations}건 나왔습니다.`] : []),
   ];

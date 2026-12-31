@@ -25,7 +25,7 @@ import { ConditionNotice } from './ConditionNotice';
 import { declarationMismatch, useVersionConditions } from './releaseConditions';
 import { useProjectList } from './useProjectList';
 import {
-  evalRunRefusal, evalToolBlocker, fetchEvalRuns, fetchEvalSuites, fetchEvalTools, fetchGitPublishes,
+  evalRunRefusal, evalToolBlocker, fetchDatasetVersions, fetchEvalRuns, fetchEvalSuites, fetchEvalTools, fetchGitPublishes,
   type EvalSuiteItem,
 } from '@/shared/api/modelEvidence';
 
@@ -383,6 +383,11 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   const evalSuiteList = useProjectList(onEvalTab, fetchEvalSuites, createdSuite);
   const evalTools = useProjectList(onEvalTab, loadEvalTools);
   const gitPublishes = useProjectList(onRegisterTab, fetchGitPublishes);
+  const datasetVersions = useProjectList(onRegisterTab, fetchDatasetVersions);
+  // Typing stays possible only while the list cannot be read; a list that was read is the only source.
+  const datasetVersionId = datasetVersions.items
+    ? (datasetVersions.items.some((item) => item.datasetVersionId === regDatasetVersionId) ? regDatasetVersionId : '')
+    : regDatasetVersionId.trim();
   const evalSuites = [
     ...(evalSuiteList.items ?? []),
     ...(createdSuite?.projectId === evidenceProject && !evalSuiteList.items?.some((item) => item.suiteId === createdSuite.suiteId)
@@ -397,7 +402,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   const gitOperationId = gitPublishes.items?.some((item) => item.operationId === regGitOperationId) ? regGitOperationId : '';
   const evidenceMissing = [
     ...(!producedByRunId ? ['버전을 만든 실행'] : []),
-    ...(!regDatasetVersionId.trim() ? ['데이터 버전'] : []),
+    ...(!datasetVersionId ? ['데이터 버전'] : []),
     ...(!gitOperationId ? ['Git 게시'] : []),
     ...(!evidenceEvalRunId ? ['통과한 평가'] : []),
   ];
@@ -822,7 +827,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     }
 
     const lineage = [
-      ...(regDatasetVersionId.trim() ? [{ kind: 'dataset_version' as const, subjectId: regDatasetVersionId.trim() }] : []),
+      ...(datasetVersionId ? [{ kind: 'dataset_version' as const, subjectId: datasetVersionId }] : []),
       ...(evidenceEvalRunId ? [{ kind: 'eval_run' as const, subjectId: evidenceEvalRunId }] : []),
     ];
 
@@ -1550,14 +1555,43 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
                   위 내용을 확인했고, 이 파일을 실행 없이 등록합니다.
                 </label>
               )}
-              <label htmlFor="input-register-dataset-version">학습에 쓴 데이터 버전 번호 (선택 · 데이터 탭에서 등록한 뒤 표시되는 번호)</label>
-              <input
-                id="input-register-dataset-version"
-                data-testid="input-register-dataset-version"
-                type="text"
-                value={regDatasetVersionId}
-                onChange={(e) => handleRegSourceChange(setRegDatasetVersionId, e.target.value)}
-              />
+              {datasetVersions.items ? (
+                <>
+                  <label htmlFor="select-register-dataset-version">학습에 쓴 데이터 버전 (이 프로젝트)</label>
+                  <select
+                    id="select-register-dataset-version"
+                    data-testid="select-register-dataset-version"
+                    value={datasetVersionId}
+                    onChange={(e) => handleRegSourceChange(setRegDatasetVersionId, e.target.value)}
+                  >
+                    <option value="">고르지 않음</option>
+                    {datasetVersions.items.map((item) => (
+                      <option key={item.datasetVersionId} value={item.datasetVersionId}>
+                        {item.datasetName} {item.version} · {item.contentSha256.slice(0, 12)} · {item.datasetVersionId}
+                      </option>
+                    ))}
+                  </select>
+                  {datasetVersions.items.length === 0 && (
+                    <p data-testid="register-dataset-empty">이 프로젝트에는 데이터 버전이 없습니다. 데이터셋 · 저장 모델 확정 탭에서 먼저 등록하세요.</p>
+                  )}
+                </>
+              ) : (
+                <>
+                  <label htmlFor="input-register-dataset-version">학습에 쓴 데이터 버전 번호 (선택 · 데이터 탭에서 등록한 뒤 표시되는 번호)</label>
+                  <input
+                    id="input-register-dataset-version"
+                    data-testid="input-register-dataset-version"
+                    type="text"
+                    value={regDatasetVersionId}
+                    onChange={(e) => handleRegSourceChange(setRegDatasetVersionId, e.target.value)}
+                  />
+                  {datasetVersions.error && (
+                    <p data-testid="register-dataset-unread">
+                      데이터 버전 목록을 확인하지 못했습니다. {datasetVersions.error} 번호를 직접 넣으면 서버가 등록할 때 확인합니다.
+                    </p>
+                  )}
+                </>
+              )}
               <br />
               <label htmlFor="select-register-git-operation">
                 모델을 만든 코드의 Git 게시 (이 프로젝트에서 원격 적용까지 끝난 것만)

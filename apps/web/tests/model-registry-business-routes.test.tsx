@@ -27,7 +27,7 @@ async function acceptNoRun(container: HTMLElement) {
 
 /** These cases count writes; what the screen reads beforehand (evidence lists, conditions) fails here and blocks nothing. */
 const failingEvidenceReads = (write: typeof globalThis.fetch) =>
-  ((url: string, init?: RequestInit) => /\/(eval\/runs|git)\?|\/(lineage|commitment)$/.test(url)
+  ((url: string, init?: RequestInit) => /\/(eval\/runs|git|dataset-versions)\?|\/(lineage|commitment)$/.test(url)
     ? Promise.reject(new Error('evidence is not read in this case'))
     : write(url, init)) as typeof globalThis.fetch;
 
