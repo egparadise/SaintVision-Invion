@@ -123,6 +123,7 @@ describe('naming the pool first', () => {
     expect(byId('pool-members-notice')).toBeNull();
     expect(byId<HTMLButtonElement>('add-pool-member-btn')!.disabled).toBe(true);
     await typePool('   ');
+    await click('pool-manual-refresh-btn');
     expect(pools()).toEqual([]);
   });
 

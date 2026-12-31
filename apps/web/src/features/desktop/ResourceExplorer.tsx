@@ -503,6 +503,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   }, []);
 
   const loadPoolData = useCallback(async (poolId: string) => {
+    if (!poolId) return;
     const request = ++poolRequestRef.current;
     setPoolCapacityState('loading');
     setPoolCapacityError(null);
