@@ -330,12 +330,13 @@ def test_prepare_refuses_a_live_or_unknown_device(site):
 def test_interrupted_publication_needs_its_recorded_attempt(site):
     stop = dict(attemptId=str(uuid4()), grantSha256="4"*64, stoppedInterval="after-container-stop-without-floor")
     path = site.write("termination", stop)
-    site.departed.clear()
-    site.refused("prepare", match="onsite interruption evidence differs", termination=path)
-    site.observe("onsite-evidence", 2, overlapTermination=stop, result="isolated-interrupted-publication")
-    # The database guard finds no such attempt. The rehearsal shows that before anyone signs.
-    site.refused("prepare", error=psycopg.Error, termination=path)
+    site.refused("prepare", match="authorize-renewal-departure", termination=path)
     assert not (site.home/"document.json").exists()
+    site.run("prepare")
+    document = json.loads((site.home/"document.json").read_bytes())
+    document.update(purpose=receipt.INTERRUPTED_PURPOSE, overlapTermination=stop)
+    site.sign(canonical(document))
+    site.refused("record", match="authorize-renewal-departure")
 
 
 class Renewed(Site):

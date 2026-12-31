@@ -179,13 +179,13 @@ def run(request, cycle, commits):
                 continue
             flags.extend(permit)
             target.worker_call("recover-final-publication",*flags,coordinates=(slot=="node5"))
-            from node_overlap_command import record_settlement
+            from fleet_settlement import settle_on_new_connection
             doc=json.loads(raw)
             def observed(nonce):
                 return target.worker_call("inspect-recovery-settlement","--attempt-id",doc["attemptId"],
                                           "--grant-sha256",digest(raw),"--nonce",nonce)
             with psycopg.connect(make_conninfo(s.dsn,user=login,password=password)) as ledger:
-                record_settlement(ledger,doc,raw,sig.read_bytes(),json.loads((target.bundle/"rotation.json").read_bytes()),
+                settle_on_new_connection(ledger,doc,raw,sig.read_bytes(),json.loads((target.bundle/"rotation.json").read_bytes()),
                                   {"node-cert.pem":(target.bundle/"node-cert.pem").read_bytes()},observed)
             proof=target.worker_call("attest-finalized")
             path=cycle.output/"settled"/(node+".json")

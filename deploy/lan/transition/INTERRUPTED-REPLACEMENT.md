@@ -6,7 +6,11 @@ Retire the old host service before stopping its container. Require Docker restar
 
 This is a candidate procedure for an isolated rehearsal. The signed deployment, transition SQL and the matching control-service migration must be installed together. A test installation with an abbreviated migration history does not qualify for production.
 
-## Keep the assignment gate closed
+## Existing interrupted records only
+
+Do not initiate a v3 interrupted withdrawal. The operator command refuses both new preparation and first recording, including a previously signed but unrecorded request. Existing records remain readable and verifiable. Keep assignment closed, revoke the lost device, follow [operator quarantine](OPERATOR-QUARANTINE.md), and use the installed pilot's `authorize-renewal-departure` with two approvals. Settle pending survivor recoveries before closure. During installation the overlap must still be valid. Stop and escalate if the deadline passed or another device left before closure.
+
+The following four steps describe evidence retained from earlier rehearsals. They are not instructions to start a new withdrawal.
 
 1. Record the original batch, five original commit receipts, affected slot, recovery attempt ID and grant SHA-256. Keep the original container, journal, policy and control ledger intact. After a stop without a current signed floor or a policy replacement without a matching signed floor, neither an in-place restart nor a successor is authorized. Record the exact interruption interval. Isolate that host and follow [operator quarantine](OPERATOR-QUARANTINE.md). Do not edit the old state to manufacture a matching floor.
 2. Complete the other four peers with their own approvals. When a first finalization is required, the backup operator must supply the measured quarantine receipt using `--isolated-receipt`. Confirm its device, fingerprint, channel generation, order of revocation and isolation, timestamp and approval digest. A disabled channel without this receipt is insufficient. Retain the four signed final attestations.
@@ -15,7 +19,7 @@ This is a candidate procedure for an isolated rehearsal. The signed deployment, 
 
 ## Record a permanent withdrawal
 
-Revoke and isolate the device first. Keep assignments closed. Then record its regular departure with `authorize-renewal-departure` and close it. An ordinary withdrawal is refused with `DEPARTURE_NOT_CLOSED` until that is done. The interrupted publication described above is the only exception. After the departure is closed, the withdrawal can be recorded before or after the remaining devices renew.
+Revoke and isolate the device first. Keep assignments closed. Then record its regular departure with `authorize-renewal-departure` and close it. An ordinary withdrawal is refused with `DEPARTURE_NOT_CLOSED` until that is done. After the departure is closed, the withdrawal can be recorded before or after the remaining devices renew.
 
 Place the original commit receipts of every device in the latest batch in one protected directory, named by device ID with a .json extension. Put the slot to device map in ROSTER. It names the devices still in service, the device to withdraw and any device already withdrawn from the same batch. Leave out other departed devices.
 
@@ -32,7 +36,7 @@ Use the second row for a broken device which cannot start. The stopped interval 
 python tools/node_withdrawal_command.py prepare --state STATE --commits COMMITS --roster ROSTER --node NODE --requester REQUESTER --isolated-at UTC --first-probe FIRST --second-probe SECOND --onsite-evidence ONSITE --output DOCUMENT
 ```
 
-For an interrupted publication add `--termination FILE` with the attempt ID, grant SHA-256 and stopped interval. `prepare` runs every check of `record`, including the database guards, and rolls it back. A refused document is not written, so nobody signs it. The document expires 15 minutes after the second probe at the latest and is invalid after a restart of the control host. The registered requester and two offline approvers sign its exact bytes. Then run:
+`prepare` runs every check of `record`, including the database guards, and rolls it back. A refused document is not written, so nobody signs it. The document expires 15 minutes after the second probe at the latest and is invalid after a restart of the control host. The registered requester and two offline approvers sign its exact bytes. Then run:
 
 ```sh
 python tools/node_withdrawal_command.py record --state STATE --commits COMMITS --approval DOCUMENT --signatures SIGNATURES --first-probe FIRST --second-probe SECOND --onsite-evidence ONSITE
