@@ -266,6 +266,8 @@ class Pipe:
         self.stream, self.digest, self.size = stream, hashlib.sha256(), 0
 
     def write(self, data: bytes) -> int:
+        if self.stream is None:  # given up: tarfile still flushes when it is closed after an error
+            return len(data)
         self.stream.write(data)
         self.digest.update(data)
         self.size += len(data)
@@ -296,19 +298,24 @@ def encrypt(age: str, recipient: str, plain: Path, verified: dict, partial: Path
         pipe, code = Pipe(process.stdin), None
         try:
             with tarfile.open(fileobj=pipe, mode="w|", format=tarfile.PAX_FORMAT, bufsize=CHUNK) as archive:
-                for name in sorted(verified):
-                    size, digest = verified[name]
-                    path = plain / name
-                    entry = tarfile.TarInfo(name.rstrip("/"))
-                    info = path.lstat()
-                    entry.mode, entry.mtime = stat.S_IMODE(info.st_mode), int(info.st_mtime)
-                    if name.endswith("/"):
-                        entry.type = tarfile.DIRTYPE
-                        archive.addfile(entry)
-                        continue
-                    entry.size, reader = size, Reader(path)
-                    archive.addfile(entry, reader)
-                    need(reader.finish() == digest and reader.size == size, "the backup changed after PostgreSQL verified it")
+                try:
+                    for name in sorted(verified):
+                        size, digest = verified[name]
+                        path = plain / name
+                        entry = tarfile.TarInfo(name.rstrip("/"))
+                        info = path.lstat()
+                        entry.mode, entry.mtime = stat.S_IMODE(info.st_mode), int(info.st_mtime)
+                        if name.endswith("/"):
+                            entry.type = tarfile.DIRTYPE
+                            archive.addfile(entry)
+                            continue
+                        entry.size, reader = size, Reader(path)
+                        archive.addfile(entry, reader)
+                        need(reader.finish() == digest and reader.size == size, "the backup changed after PostgreSQL verified it")
+                except BaseException:
+                    pipe.stream = None
+                    process.kill()
+                    raise
             process.stdin.close()
             code = process.wait()
         except BrokenPipeError:
