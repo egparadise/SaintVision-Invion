@@ -83,6 +83,7 @@ export const ModelRunPanel: React.FC<ModelRunPanelProps> = ({
   useEffect(() => { change({ modelId, modelVersion }); }, [modelId, modelVersion]);
 
   // Whether the server can do it at all, and whether this run may be repeated. Reading reserves nothing.
+  const retryNode = parent ? form.nodeId : '';
   const checks = useRef(0);
   const check = useCallback(async () => {
     const request = ++checks.current;
@@ -90,7 +91,7 @@ export const ModelRunPanel: React.FC<ModelRunPanelProps> = ({
     let answer: { checking: boolean; reason: string | null; notModel?: boolean };
     try {
       if (parent) {
-        const { eligible, reason } = await fetchRetryEligibility(projectId, parent, form.nodeId || undefined);
+        const { eligible, reason } = await fetchRetryEligibility(projectId, parent, retryNode || undefined);
         answer = { checking: false, reason: eligible ? null : retryBlockText(reason), notModel: reason === 'MODEL-0004' };
       } else {
         answer = { checking: false, reason: await fetchModelRunBlock(projectId) };
@@ -99,7 +100,7 @@ export const ModelRunPanel: React.FC<ModelRunPanelProps> = ({
       answer = { checking: false, reason: modelRunBlock(error) ?? checkFailure(error) };
     }
     if (request === checks.current) setBlock(answer);
-  }, [projectId, parent, form.nodeId]);
+  }, [projectId, parent, retryNode]);
   useEffect(() => { void check(); return () => { checks.current += 1; }; }, [check]);
 
   const usable = !block.checking && block.reason === null;
