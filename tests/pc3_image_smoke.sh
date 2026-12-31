@@ -99,6 +99,7 @@ done
 "${pc3[@]}" preflight
 echo 'All five IDs restored, original tags preserved and MinIO verified'
 
+backup_trees
 # The previous worker volume exists, but it never had an observer companion.
 docker volume create pincheck-legacy-worker >/dev/null
 export INV_WORKER_CONFIG_VOLUME=pincheck-legacy-worker

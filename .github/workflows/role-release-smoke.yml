@@ -107,6 +107,8 @@ jobs:
           CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/dist/inv-node" ./cmd/inv-node
           echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node" >> "$GITHUB_ENV"
           echo "INV_NODE_IMAGE=$(docker image inspect -f '{{.Id}}' observercheck-observer)" >> "$GITHUB_ENV"
+      - name: Prepare private PC3 paths before the daily storage check
+        run: sudo bash deploy/release/prepare-workspace-data.sh
       - name: Require autonomous PC3 observation loss and recovery
         env:
           PG_SERVICE: ${{ job.services.postgres.id }}

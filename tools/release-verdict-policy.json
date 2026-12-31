@@ -1180,6 +1180,9 @@
    "jobs": [
     {
      "name": "role-smoke"
+    },
+    {
+     "name": "pc3-rollback"
     }
    ],
    "reports": [
@@ -1191,6 +1194,57 @@
        "PASS"
       ]
      }
+    }
+   ],
+   "junit": [
+    {
+     "file": "role\\-units\\.xml",
+     "minimumPassed": 25,
+     "job": "role-smoke",
+     "artifact": "role-release-junit"
+    },
+    {
+     "file": "role\\-gateway\\.xml",
+     "minimumPassed": 1,
+     "job": "role-smoke",
+     "artifact": "role-release-junit"
+    },
+    {
+     "file": "pc3\\-observer\\.xml",
+     "minimumPassed": 3,
+     "job": "role-smoke",
+     "artifact": "role-release-junit"
+    }
+   ]
+  },
+  {
+   "title": "PC3 정식 구성 예행",
+   "workflow": "release-only-rehearsal.yml",
+   "start": [
+    {
+     "event": "push"
+    }
+   ],
+   "jobs": [
+    {
+     "name": "first-job"
+    },
+    {
+     "name": "data-recovery"
+    }
+   ],
+   "junit": [
+    {
+     "file": "pc3\\-first\\-job\\.xml",
+     "minimumPassed": 1,
+     "job": "first-job",
+     "artifact": "pc3-first-job-junit"
+    },
+    {
+     "file": "pc3\\-data\\-recovery\\.xml",
+     "minimumPassed": 1,
+     "job": "data-recovery",
+     "artifact": "pc3-data-recovery-junit"
     }
    ]
   },
@@ -1835,6 +1889,26 @@
   ]
  },
  "requiredTests": [
+  {
+   "test": "tests\\.integration\\.pc3_release_rehearsal::test_pc3_data_recovery",
+   "reason": "PC3 관찰, 복구 및 첫 실행 예행은 해당 이름으로 통과해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.pc3_release_rehearsal::test_pc3_first_job",
+   "reason": "PC3 관찰, 복구 및 첫 실행 예행은 해당 이름으로 통과해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.pc3_observer_release::test_pc3_daily_inventory",
+   "reason": "PC3 관찰, 복구 및 첫 실행 예행은 해당 이름으로 통과해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.pc3_observer_release::test_pc3_alarm_roles",
+   "reason": "PC3 관찰, 복구 및 첫 실행 예행은 해당 이름으로 통과해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.pc3_observer_release::test_release_observer",
+   "reason": "PC3 관찰, 복구 및 첫 실행 예행은 해당 이름으로 통과해야 합니다"
+  },
   {
    "test": "tests\\.integration\\.test_node_control::test_lan_silent_node_ac07",
    "reason": "LAN observe에서 무응답 노드의 마지막 상태 보고부터 DB와 API 모두 60초 이내에 offline을 확인해야 합니다"
