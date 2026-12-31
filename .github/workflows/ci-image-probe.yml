@@ -1,0 +1,33 @@
+name: Image mirror evidence
+on:
+  push:
+    branches: [agent/codex/ci-image-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          docker info --format '{{.Driver}} {{json .DriverStatus}}'
+          python -u - <<'PY'
+          import re,subprocess,hashlib
+          def get(ref):
+              p=subprocess.run(["docker","buildx","imagetools","inspect","--raw",ref],capture_output=True,timeout=35)
+              return "sha256:"+hashlib.sha256(p.stdout).hexdigest() if not p.returncode else "missing"
+          for tag in 'postgres:16 postgres:16-alpine pgvector/pgvector:pg16 alpine:3 alpine:3.21 python:3.12-slim python:3.12-alpine python:3.12-bookworm nginx:1.27-alpine docker/dockerfile:1 curlimages/curl:8.12.1 node:22-alpine'.split():
+              path=tag if "/" in tag else "library/"+tag
+              digest=get("docker.io/"+path)
+              ref="mirror.gcr.io/"+path.split(":")[0]
+              print("TAG",tag,digest,get(ref+"@"+digest) if digest!="missing" else get("mirror.gcr.io/"+path))
+          for ref in sorted(set(re.findall(r'(?:docker.io/)?([a-z0-9./-]+(?:[:][\w.-]+)?@sha256:[a-f0-9]{64})',subprocess.check_output(["git","grep","-h","@sha256:","--",".github/workflows","deploy"],text=True)))):
+              name,digest=ref.split("@")
+              name=name.split(":")[0]
+              if name in ("coollabsio/minio","moby/buildkit","nginx","node","python","golang","postgres"):
+                  path=name if "/" in name else "library/"+name
+                  print("PIN",name,digest,get("mirror.gcr.io/"+path+"@"+digest))
+          PY
