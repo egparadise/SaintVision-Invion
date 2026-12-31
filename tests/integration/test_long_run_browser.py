@@ -331,7 +331,7 @@ def test_actual_browser_shows_the_unknown_outcome_of_a_revoked_node(long, tmp_pa
             expect(badge).to_have_text(before.upper(), timeout=15_000)
             expect(stop).to_have_text('정지 확인 중')
             # Two people sign after the revocation; by then the last permission to run is over.
-            age(a, 40)
+            age(a, session(a)['lease_window_seconds'])
         first = served()
         assert 'outcomeUnknownEvidence' not in first
 
