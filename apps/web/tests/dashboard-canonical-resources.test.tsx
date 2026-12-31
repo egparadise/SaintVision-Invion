@@ -28,7 +28,7 @@ const render = async (value = nodes(), state: 'success' | 'error' = 'success') =
 describe('DASH-RESOURCE-01 recorded canonical three-field identities and two-resource usage', () => {
   it('shows real500m/64MiB each and1500m/192MiB aggregate, independently of missing legacy telemetry', async () => {
     expect(Object.keys(nodePage().items[0]).sort()).toEqual(['lastHeartbeatAt', 'nodeId', 'status']);
-    expect(observedNode(nodePage().items[0])).toMatchObject({ os: 'unknown', observationOnly: true, killSwitchEngaged: true, schedulable: false });
+    expect(observedNode(nodePage().items[0])).toMatchObject({ os: 'unknown', observationOnly: undefined, killSwitchEngaged: undefined, schedulable: undefined });
     await render();
     expect(host.querySelector('[data-testid="shared-total-cpu"]')?.textContent).toContain('제공 1500m');
     expect(host.querySelector('[data-testid="shared-total-memory"]')?.textContent).toContain('제공 192 MiB');

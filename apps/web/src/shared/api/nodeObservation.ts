@@ -25,6 +25,10 @@ export function observedNode(value: object, observedAt?: unknown): NodeItem {
     // 계약에도 없고 뷰에도 없는 진정한 미확인 상태를 조용히 합류/정상으로 꾸미지 않고 unknown으로 명시
     mappedStatus = 'unknown';
   }
+  const flag = (key: string) => typeof raw[key] === 'boolean' ? raw[key] as boolean : undefined;
+  const refused = flag('schedulable') === false || flag('observationOnly') === true ||
+    flag('killSwitchEngaged') === true || flag('isDraining') === true ||
+    ['offline', 'lost', 'draining', 'quarantined', 'retired'].includes(rawStatus);
   const valid = metrics.every(key => Number.isFinite(number(key))) &&
     typeof heartbeat === 'string' && Number.isFinite(Date.parse(heartbeat)) &&
     (os === 'windows' || os === 'linux') && (knownStatuses.includes(rawStatus) || rawStatus === 'lost') && !!(raw.nodeId ?? raw.id) &&
@@ -44,12 +48,15 @@ export function observedNode(value: object, observedAt?: unknown): NodeItem {
     heartbeatAt: typeof heartbeat === 'string' ? heartbeat : '',
     heartbeatAuthenticated: raw.heartbeatAuthenticated === true,
     heartbeatAgeSeconds: heartbeatAge >= 0 ? heartbeatAge : undefined,
+    // A missing value is neither a permission nor a refusal.
     schedulable: valid && raw.status === 'online' && raw.schedulable === true &&
       raw.observationOnly === false && raw.killSwitchEngaged === false && raw.isDraining === false &&
-      Number.isFinite(number('allocatableCores')) && Number.isFinite(number('allocatableMemoryBytes')), observationOnly: !valid || raw.observationOnly !== false,
+      Number.isFinite(number('allocatableCores')) && Number.isFinite(number('allocatableMemoryBytes'))
+      ? true : refused ? false : undefined,
+    observationOnly: flag('observationOnly'),
     allocatableCores: Number.isFinite(number('allocatableCores')) ? number('allocatableCores') : undefined,
     allocatableMemoryBytes: Number.isFinite(number('allocatableMemoryBytes')) ? number('allocatableMemoryBytes') : undefined,
-    isDraining: raw.isDraining === true, killSwitchEngaged: raw.killSwitchEngaged !== false,
+    isDraining: raw.isDraining === true, killSwitchEngaged: flag('killSwitchEngaged'),
     ipAddress: typeof raw.ipAddress === 'string' ? raw.ipAddress : undefined,
     certificateNotAfter:
       raw.certificateNotAfter === null || raw.certificate_not_after === null
@@ -115,6 +122,48 @@ const UNAVAILABLE_REASONS: Record<string, string> = {
 
 export const unavailableReasonText = (reason: string): string =>
   Object.hasOwn(UNAVAILABLE_REASONS, reason) ? UNAVAILABLE_REASONS[reason]! : `알 수 없는 이유 (${reason})`;
+
+export interface NodePlacement { state: 'ready' | 'blocked' | 'unknown'; reason: string }
+
+/**
+ * Whether the server gives this Node new work. Only a value the server sent can block or allow;
+ * without one the answer is unknown, and the server still decides when the work is requested.
+ */
+export function nodePlacement(node: NodeItem): NodePlacement {
+  const blocked = (reason: string): NodePlacement => ({ state: 'blocked', reason });
+  if (node.killSwitchEngaged === true) return blocked('비상 정지가 켜져 있어 새 작업을 시작하지 않음');
+  if (node.availabilityReason && node.availabilityReason !== 'ready') return blocked(unavailableReasonText(node.availabilityReason));
+  if (node.isDraining || node.status === 'draining') return blocked(UNAVAILABLE_REASONS.draining!);
+  if (node.observationOnly) return blocked('관측 전용 기기 (원격 실행 프로필 없음)');
+  if (node.status === 'quarantined') return blocked(UNAVAILABLE_REASONS.quarantined!);
+  if (node.status === 'offline' || node.status === 'lost') return blocked(UNAVAILABLE_REASONS.offline!);
+  if (node.status === 'retired') return blocked(UNAVAILABLE_REASONS.withdrawn!);
+  if (node.schedulable === false) return blocked('서버가 새 작업 배정을 막음');
+  if (node.availabilityReason !== 'ready' && node.schedulable !== true)
+    return { state: 'unknown', reason: '서버 판정을 확인하지 못함' };
+  if (node.availabilityReason === 'ready' && node.killSwitchEngaged === undefined)
+    return { state: 'unknown', reason: '비상 정지 상태를 확인하지 못함' };
+  return { state: 'ready', reason: '' };
+}
+
+export function nodePlacementText(node: NodeItem): string {
+  const { state, reason } = nodePlacement(node);
+  return state === 'ready' ? '서버 판정: 새 작업을 받을 수 있음'
+    : state === 'blocked' ? `새 작업을 받지 않음: ${reason}` : `새 작업을 받을 수 있는지 모름: ${reason}`;
+}
+
+/** Why no work can start on any Node, from server values only; null when that is not established. */
+export function placementStopReason(nodes: NodeItem[], listRead: boolean): string | null {
+  if (nodes.length === 0) return listRead ? '이 프로젝트에서 쓸 수 있는 노드가 없습니다.' : null;
+  if (nodes.some(node => node.killSwitchEngaged === true)) return '비상 정지가 켜져 있어 새 작업을 시작할 수 없습니다.';
+  const placements = nodes.map(nodePlacement);
+  if (placements.some(({ state }) => state !== 'blocked')) return null;
+  return `쓸 수 있는 노드가 없습니다: ${[...new Set(placements.map(({ reason }) => reason))].join(', ')}`;
+}
+
+/** A capacity the server did not report is never shown as a number. */
+export const measured = (value: number | undefined, digits: number, unit: string): string =>
+  typeof value === 'number' && Number.isFinite(value) ? `${value.toFixed(digits)}${unit}` : '미확인';
 
 /** `current` is false when the list this Node came from no longer describes the present. */
 export function nodeReportText(node: NodeItem, current: boolean): string {

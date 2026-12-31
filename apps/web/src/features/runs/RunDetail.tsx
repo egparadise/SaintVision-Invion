@@ -1357,6 +1357,12 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               );
             })}
           </div>
+          {['recovering', 'failed', 'cancelled'].includes(run.state) && (
+            <p data-testid="run-step-outside-notice">
+              {run.state === 'recovering' ? '지금은 복구를 기다리는 중' : run.state === 'failed' ? '이 실행은 실패로 끝났으며' : '이 실행은 취소로 끝났으며'}
+              {run.state === 'recovering' ? '이며 ' : ' '}위 순서에 들지 않는 상태입니다. 어느 단계까지 진행했는지는 이 그림에 표시하지 않습니다.
+            </p>
+          )}
         </div>
       )}
 
@@ -1711,8 +1717,9 @@ export const RunDetail: React.FC<RunDetailProps> = ({
             </div>
           </div>
 
-          {/* Aggregate Manifest Card */}
-          <div
+          {/* Aggregate Manifest Card: a Run that was not split has no shards to add up. */}
+          {!isUnsplitRun && <div
+            data-testid="shard-aggregate-card"
             style={{
               padding: '16px 20px',
               backgroundColor: 'var(--color-bg-subtle)',
@@ -1780,7 +1787,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                 )}
               </div>
             </div>
-          </div>
+          </div>}
 
           {/* Shards Table */}
           <div style={{ overflowX: 'auto' }}>

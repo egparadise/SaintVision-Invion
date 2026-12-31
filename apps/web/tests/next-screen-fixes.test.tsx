@@ -55,6 +55,8 @@ describe('a Run that was never split into shards', () => {
     await press(at('tab-shards'));
     expect(host.textContent).toContain('샤드로 나누지 않은 실행입니다.');
     expect(host.textContent).not.toContain('샤드 상태가 확인되지 않았습니다.');
+    expect(at('shard-aggregate-card')).toBeNull();
+    expect(host.textContent).not.toMatch(/동작 중인 샤드 존재|실행\/수집 중/);
   });
 
   it.each([

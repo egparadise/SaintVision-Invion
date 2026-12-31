@@ -805,7 +805,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
                   <TerminalSessionView
                     nodes={nodes}
                     workspaces={workspaces}
-                    defaultNodeId={nodes.find((n) => !n.observationOnly && n.schedulable !== false)?.id}
+                    defaultNodeId={nodes.find((n) => !n.telemetryUnavailable && !n.observationOnly && n.schedulable !== false)?.id}
                     defaultWorkspaceId={workspaces.find((w) => w.status === 'ready')?.id || ''}
                     projectId={projectId}
                     runs={runs}

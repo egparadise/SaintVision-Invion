@@ -4,6 +4,9 @@ import { ResumeChanges } from './ResumeChanges';
 import type { ResumeApprovalChanges } from '../../../../../packages/contracts-ts/src';
 import { fetchApprovalReview, fetchResumeChanges, isBuildReviewSummary, reviewIdentity, reviewedAction, type ApprovalReview } from '@/shared/api/approvalReview';
 
+/** Nobody votes on these any more, so nothing is being held back when the review is not served. */
+const SETTLED: ReadonlySet<unknown> = new Set(['approved', 'dispatched', 'expired', 'rejected']);
+
 export function ApprovalReviewPanel(props: ApprovalDetailProps) {
   const identity = reviewIdentity(props.approval);
   const [loaded, setLoaded] = useState<{ identity: string; review: ApprovalReview; changes: ResumeApprovalChanges | null } | null>(null);
@@ -30,7 +33,9 @@ export function ApprovalReviewPanel(props: ApprovalDetailProps) {
         workspaceId: workload.workspaceId, target: workload.workspaceId })
     : { ...props.approval, command: undefined, riskLevel: undefined };
   return <section>
-    {error ? <p role="alert">{error} <button onClick={() => { setLoaded(null); setReload(n => n + 1); }}>다시 조회</button></p>
+    {error && SETTLED.has(props.approval.status)
+      ? <p role="status" data-testid="approval-settled-notice">처리가 끝난 승인 요청이라 더 결정할 것이 없습니다. 검토 내용은 불러오지 못했습니다.</p>
+      : error ? <p role="alert">{error} <button onClick={() => { setLoaded(null); setReload(n => n + 1); }}>다시 조회</button></p>
       : !review && <p role="status">승인할 작업 내용을 조회하고 있습니다.</p>}
     {review && <div>
       <h3>승인할 작업 스냅샷</h3>

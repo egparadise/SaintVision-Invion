@@ -365,6 +365,7 @@ describe('ACC-01~09 Interactive Navigation & Tablist WAI-ARIA Suite', () => {
         cpuUsagePercent: 10,
         memoryTotalBytes: 32 * 1024 ** 3,
         memoryUsedBytes: 8 * 1024 ** 3,
+        schedulable: true,
         allocatableCores: 8,
         allocatableMemoryBytes: 16 * 1024 ** 3,
         storageTotalBytes: 500 * 1024 ** 3,

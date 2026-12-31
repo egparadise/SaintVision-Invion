@@ -4,7 +4,7 @@ import { Skeleton } from '@/shared/ui/Skeleton';
 import { EmptyState } from '@/shared/ui/EmptyState';
 import { ErrorState } from '@/shared/ui/ErrorState';
 import { getClusterNodeStatusConfig } from '@/features/dashboard/ClusterOverview';
-import { shownNodeStatus } from '@/shared/api/nodeObservation';
+import { nodePlacementText, shownNodeStatus } from '@/shared/api/nodeObservation';
 
 export interface NodeListProps {
   nodes: NodeItem[];
@@ -241,7 +241,7 @@ export const NodeList: React.FC<NodeListProps> = ({
                   ? '운영자가 격리한 기기입니다. 새 작업을 배정하지 않습니다.'
                   : node.status === 'active'
                   ? 'ℹ️ 계약 상태: active (liveness 및 헬스 미확인).'
-                  : '자원 정보 미관측 · 실행 대상에서 제외'}
+                  : `자원 정보 미관측 · ${nodePlacementText(node)}`}
               </p>
               {onSelectNode && (
                 <div style={{ marginTop: '12px', display: 'flex', justifyContent: 'flex-end' }}>

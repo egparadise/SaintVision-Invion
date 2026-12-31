@@ -243,9 +243,7 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
       } else {
         setTerminalOutput((prev) => [
           ...prev,
-          '⚠️ [승인 실행 필요]: 유효한 승인 명령 신원(commandId)이 지정되지 않았습니다.',
-          '보안 정책: 백엔드 티켓 발급 요청(POST /terminal-tickets) 및 WebSocket 연결을 수행하지 않고 중단했습니다.',
-          '상위 파이프라인에서 승인된 실행(Approved Execution)을 선택하십시오. (위조 식별자 합성 방지)',
+          '아직 연결할 실행이 정해지지 않았습니다. 승인된 실행을 고르면 연결합니다.',
         ]);
       }
       return;
@@ -577,14 +575,14 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
       {!isAuthorizedCommandId(commandId) && (
         <div
           id="terminal-command-required-notice"
-          role="alert"
+          role="status"
           data-testid="terminal-command-required-notice"
           style={{
             padding: '8px 16px',
             backgroundColor: 'var(--color-bg-subtle)',
-            color: 'var(--color-status-degraded)',
+            color: 'var(--color-text-primary)',
             fontSize: '0.8125rem',
-            borderBottom: '1px solid var(--color-status-degraded)',
+            borderBottom: '1px solid var(--color-border-subtle)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -592,10 +590,10 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
           }}
         >
           <span>
-            ⚠️ <strong>[승인 명령 부재]</strong> 유효한 승인 명령 신원(commandId)이 없어 30초 일회용 PTY 티켓을 발급하지 않았습니다. (위조 식별자 합성 방지)
+            ℹ️ 연결할 실행을 아직 고르지 않았습니다. 승인된 실행을 고르기 전에는 터미널 연결을 요청하지 않습니다.
             <br />
             <span style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)' }}>
-              👉 <strong>[사용자 조치 필요]</strong>: 상단 '승인 실행(Run)' 드롭다운에서 실행을 선택하거나 '승인 명령 ID' 입력창에 유효한 commandId(예: cmd_...)를 입력하십시오.
+              상단 '승인 실행(Run)' 드롭다운에서 실행을 선택하거나 '승인 명령 ID' 입력창에 유효한 commandId(예: cmd_...)를 입력하십시오.
             </span>
           </span>
         </div>

@@ -83,7 +83,10 @@ export interface NodeItem {
   observationOnly?: boolean;
   schedulable?: boolean;
   isDraining?: boolean;
+  /** Absent when the server did not say; absence is neither on nor off. */
   killSwitchEngaged?: boolean;
+  /** The server's own judgement (`ready` or why not). Absent when it was not read. */
+  availabilityReason?: string;
   allocatableCores?: number;
   allocatableMemoryBytes?: number;
   ipAddress?: string;
@@ -303,6 +306,10 @@ export interface CandidateEvaluation {
   os: NodeItem['os'];
   hardFilterPassed: boolean;
   rejectionReasons: string[];
+  /** What the server did not report. It is not a reason to reject the Node. */
+  unknowns?: string[];
+  /** Nothing rejects the Node, but too little is known to compute a score. */
+  undetermined?: boolean;
   scores?: {
     localityScore: number;
     headroomScore: number;

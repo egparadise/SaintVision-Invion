@@ -158,7 +158,7 @@ import {
   getDiscoveryCandidates,
   declineDiscoveryCandidate,
 } from './fabricControlApi';
-import { countConnectedNodes, nodeReportText, shownNodeStatus, unavailableReasonText } from '@/shared/api/nodeObservation';
+import { countConnectedNodes, nodePlacement, nodePlacementText, nodeReportText, shownNodeStatus, unavailableReasonText } from '@/shared/api/nodeObservation';
 import { fetchStorageObservation } from '@/shared/api/storageObservation';
 import type { StorageObservationView } from '@/contracts/types';
 
@@ -359,6 +359,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
 
     for (const node of nodes) {
       const isSchedulableForAllocation =
+        !node.telemetryUnavailable &&
         !node.observationOnly &&
         node.schedulable !== false &&
         node.status !== 'offline' &&
@@ -459,7 +460,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
 
   const filteredNodes = useMemo(() => {
     return nodes.filter((n) => {
-      if (filterMode === 'schedulable') return n.schedulable;
+      if (filterMode === 'schedulable') return nodePlacement(n).state === 'ready';
       if (filterMode === 'gpu') return (n.gpuCount || 0) > 0;
       if (filterMode === 'observe') return n.observationOnly;
       return true;
@@ -1121,7 +1122,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                 {(
                   [
                     { id: 'all', label: `전체 (${nodes.length})` },
-                    { id: 'schedulable', label: `스케줄 가능 (${nodes.filter((n) => n.schedulable).length})` },
+                    { id: 'schedulable', label: `스케줄 가능 (${nodes.filter((n) => nodePlacement(n).state === 'ready').length})` },
                     { id: 'gpu', label: `GPU 탑재 (${nodes.filter((n) => (n.gpuCount || 0) > 0).length})` },
                     { id: 'observe', label: `관측 전용 (${nodes.filter((n) => n.observationOnly).length})` },
                   ] as const
@@ -1287,6 +1288,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                 {filteredNodes.map((node) => {
                   const isSelected = selectedNodeId === node.id;
                   const isSchedulableForAllocation =
+                    !node.telemetryUnavailable &&
                     !node.observationOnly &&
                     node.schedulable !== false &&
                     node.status !== 'offline' &&
@@ -1387,6 +1389,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                         </div>
                       </div>
 
+                      <div data-testid={`node-placement-${node.id}`} style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)', marginTop: '8px' }}>{nodePlacementText(node)}</div>
                       <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginTop: '8px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 120px), 1fr))', gap: '4px' }}>
                         <div data-testid={`node-cpu-${node.id}`}>CPU: {typeof node.cpuCores === 'number' && Number.isFinite(node.cpuCores) ? `${node.cpuCores}C` : '용량 미확인'} ({nodeAllocatableLabel})</div>
                         <div data-testid={`node-ram-${node.id}`}>RAM: {formatBytes(node.memoryTotalBytes)}</div>

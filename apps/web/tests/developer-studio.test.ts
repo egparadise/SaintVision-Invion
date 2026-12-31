@@ -244,9 +244,10 @@ describe('Developer Studio: Unified 4-Step Workflow & Governance Verification', 
 
     const result = evaluatePlacement([unverifiedNode], req);
     expect(result.evaluations[0].hardFilterPassed).toBe(false);
-    expect(result.evaluations[0].rejectionReasons).toContain(
-      '서버의 예약 가능량(allocatable) 미확인으로 작업 배치 차단됨'
-    );
+    expect(result.selectedNodeId).toBeNull();
+    expect(result.evaluations[0].undetermined).toBe(true);
+    expect(result.evaluations[0].rejectionReasons).toEqual([]);
+    expect(result.evaluations[0].unknowns).toContain('예약 가능한 용량을 확인하지 못함');
     expect(result.selectedNodeId).toBeNull();
   });
 

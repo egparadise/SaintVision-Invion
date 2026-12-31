@@ -115,7 +115,7 @@ function isNodePtyEligible(
   workspaces: WorkspaceItem[]
 ): boolean {
   if (node.isDraining) return false;
-  if (!node.observationOnly && node.schedulable !== false) {
+  if (!node.telemetryUnavailable && !node.observationOnly && node.schedulable !== false) {
     return true;
   }
   if (
@@ -178,7 +178,7 @@ function findReadyWorkspaceForNode(
 }
 
 function isExplicitlySchedulableNode(node: NodeItem): boolean {
-  return !node.isDraining && !node.observationOnly && node.schedulable !== false;
+  return !node.isDraining && !node.telemetryUnavailable && !node.observationOnly && node.schedulable !== false;
 }
 
 export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({

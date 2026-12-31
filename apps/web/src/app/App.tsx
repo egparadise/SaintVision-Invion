@@ -53,8 +53,9 @@ import { setSessionOwner } from '@/shared/api/sessionOwner';
 import { assertDashboardIdentities, joinDashboardResources } from '@/shared/api/dashboardResources';
 import type { DashboardNodeResourceObservation } from '@/contracts/dashboard-resources';
 import { deriveEffectiveClusterTrust, fetchProjectNodeCertificates, isCurrentNodeCertificateObservation, nextNodeCertificateTransition } from '@/shared/api/nodeCertificateObservation';
+import { isValidContainmentView } from '@/shared/api/containment';
 import { decideApproval, cancelKernelRun, cancelProblem } from '@/shared/api/kernelMutations';
-import { getNodeResourceUsage } from '@/features/desktop/fabricControlApi';
+import { getNodeJudgements, getNodeResourceUsage } from '@/features/desktop/fabricControlApi';
 import type { ObservedNodeResourceUsage } from '@/contracts/kernel-observation';
 
 function toWorkspaceItem(w: WorkspaceSummaryResponse): WorkspaceItem {
@@ -81,6 +82,9 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
   const [activeTab, setActiveTab] = useState('login');
   const [blockedSimulationTab, setBlockedSimulationTab] = useState<DevOnlySimulationTab | null>(null);
   const [observedNodes, setNodes] = useState<NodeItem[]>([]);
+  // What the server decided about new work. Each part stays unknown when its own read fails.
+  const judgementAppliedRef = useRef(0);
+  const [serverJudgement, setServerJudgement] = useState<{ reasons?: Map<string, string>; killSwitch?: boolean }>({});
   const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isProjectCreateOpen, setIsProjectCreateOpen] = useState(false);
@@ -147,8 +151,10 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
     const certificateItems = certificateIsCurrent && certificateObservation ? certificateObservation.items : [];
     const certificateMap = new Map(certificateItems.map(item => [item.nodeId, item.certificateNotAfter]));
     // NodePage certificate fields have not passed the canonical observation verifier.
-    return observedNodes.map(node => ({ ...node, certificateNotAfter: certificateMap.get(node.id) }));
-  }, [observedNodes, certificateObservation, certificateIsCurrent]);
+    return observedNodes.map(node => ({ ...node, certificateNotAfter: certificateMap.get(node.id),
+      availabilityReason: serverJudgement.reasons?.get(node.id),
+      killSwitchEngaged: serverJudgement.killSwitch ?? node.killSwitchEngaged }));
+  }, [observedNodes, certificateObservation, certificateIsCurrent, serverJudgement]);
 
   useEffect(() => {
     if (!certificateObservation) return;
@@ -233,7 +239,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
     setNodeError(null);
     setLastNodesFetchedAt(null);
     setSelectedNodeId(null);
-    setCertificateObservation(null);
+    setCertificateObservation(null); setServerJudgement({});
 
     setNodeResourceUsage(null);
     setNodeResourceUsageState('idle');
@@ -306,7 +312,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
     dashboardResources.current.clear();
     setRunError(null); setApprovalError(null); setWorkspaceError(null); setNodeError(null);
     setProjectId(id); setRuns([]); setApprovals([]); setWorkspaces([]);
-    setNodes([]); setCertificateObservation(null);
+    setNodes([]); setCertificateObservation(null); setServerJudgement({});
     setNodesState('idle'); setRunsState('idle'); setApprovalsState('idle'); setWorkspacesState('idle');
     setLastNodesFetchedAt(null); setLastRunsFetchedAt(null); setLastApprovalsFetchedAt(null);
     setSelectedNodeId(null); setNodeResourceUsage(null); setNodeResourceUsageState('idle'); setNodeResourceUsageError(null);
@@ -479,6 +485,20 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
       setNodeError(null);
     }
     let identityPublished = false;
+    void Promise.allSettled([
+      getNodeJudgements(controller.signal),
+      apiClient<unknown>('/v1/operations/kill-switch', { signal: controller.signal }),
+    ]).then(([reasons, control]) => {
+      const superseded = controller.signal.aborted && controller.signal.reason?.message !== 'REQUEST_TIMEOUT';
+      if (superseded || getAuthToken() !== nodeCredential || sessionRef.current !== currentSession ||
+          scopeRef.current !== currentScope || request <= judgementAppliedRef.current) return;
+      judgementAppliedRef.current = request;
+      setServerJudgement({
+        reasons: reasons.status === 'fulfilled' ? reasons.value : undefined,
+        killSwitch: control.status === 'fulfilled' && isValidContainmentView(control.value) && control.value.nodeId === null
+          ? control.value.killSwitchActive : undefined,
+      });
+    });
     try {
       let basePath = `/v1/projects/${encodeURIComponent(targetPrj)}/nodes`;
       let firstPage: NodePageResponse;
@@ -1108,6 +1128,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
             key={projectId}
             project={selectedProject}
             nodes={nodes}
+            nodesRead={nodesState === 'success'}
             runs={runs}
             approvals={approvals}
             currentUser={currentUser}

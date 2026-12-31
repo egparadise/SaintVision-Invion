@@ -24,6 +24,7 @@ import { useModalA11y } from '@/shared/ui/useModalA11y';
 import { RiskBadge } from '@/shared/ui/RiskBadge';
 import { apiClient, getAuthToken, isRouteNotFoundError } from '@/shared/api/client';
 import { cancelKernelRun, cancelProblem } from '@/shared/api/kernelMutations';
+import { measured, nodePlacement, nodePlacementText, placementStopReason } from '@/shared/api/nodeObservation';
 import { evaluatePlacement } from '@/features/placement/placementEngine';
 import { computeDiff } from '@/features/editor/diffEngine';
 import { downloadAndVerifyArtifact, fetchRunArtifacts } from '@/shared/api/runArtifactObservation';
@@ -61,6 +62,8 @@ import {
 export interface DeveloperStudioProps {
   project: ProjectItem;
   nodes: NodeItem[];
+  /** False while the Node list has not been read, or its last read failed. */
+  nodesRead?: boolean;
   runs: RunItem[];
   approvals?: ApprovalItem[];
   currentUser?: { id: string; name: string; role: string; tenantId?: string } | null;
@@ -81,6 +84,7 @@ interface StudioFile { path: string; name: string; content: string }
 export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   project,
   nodes,
+  nodesRead = false,
   runs,
   approvals = [],
   currentUser,
@@ -1648,28 +1652,23 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
 
               // Physical Hardware Totals
               const totalCores = node.cpuCores;
-              const totalRamGb = (node.memoryTotalBytes / 1024 ** 3).toFixed(1);
+              const totalRamGb = measured(node.memoryTotalBytes / 1024 ** 3, 1, 'G');
               const totalVramGb = node.gpuVramTotalBytes ? (node.gpuVramTotalBytes / 1024 ** 3).toFixed(1) : '0';
 
               // Observed Usage (Telemetry snapshot)
               const cpuUsagePct = node.cpuUsagePercent;
-              const ramUsedGb = (node.memoryUsedBytes / 1024 ** 3).toFixed(1);
+              const ramUsedGb = measured(node.memoryUsedBytes / 1024 ** 3, 1, 'G');
               const vramUsedGb = node.gpuVramUsedBytes ? (node.gpuVramUsedBytes / 1024 ** 3).toFixed(1) : '0';
 
               // Available Headroom (Schedulable capacity)
-              const availCores = (totalCores * (1 - cpuUsagePct / 100)).toFixed(1);
-              const availRamGb = ((node.memoryTotalBytes - node.memoryUsedBytes) / 1024 ** 3).toFixed(1);
+              const availCores = measured(totalCores * (1 - cpuUsagePct / 100), 1, 'C');
+              const availRamGb = measured((node.memoryTotalBytes - node.memoryUsedBytes) / 1024 ** 3, 1, 'G');
               const availVramGb = node.gpuVramTotalBytes
                 ? ((node.gpuVramTotalBytes - (node.gpuVramUsedBytes || 0)) / 1024 ** 3).toFixed(1)
                 : '0';
 
-              const isNodeSchedulable =
-                !node.observationOnly &&
-                node.schedulable !== false &&
-                !node.isDraining &&
-                !node.killSwitchEngaged &&
-                node.allocatableCores !== undefined &&
-                node.allocatableMemoryBytes !== undefined;
+              const placement = nodePlacement(node);
+              const isNodeSchedulable = placement.state === 'ready';
 
               return (
                 <div
@@ -1733,11 +1732,11 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                         borderRadius: 'var(--radius-sm)',
                         fontWeight: 600,
                         backgroundColor: 'var(--color-bg-subtle)',
-                        border: `1px solid ${evalInfo?.hardFilterPassed ? 'var(--color-status-online)' : 'var(--color-status-offline)'}`,
-                        color: evalInfo?.hardFilterPassed ? 'var(--color-status-online)' : 'var(--color-status-offline)',
+                        border: `1px solid ${evalInfo?.hardFilterPassed ? 'var(--color-status-online)' : evalInfo?.undetermined ? 'var(--color-border-strong)' : 'var(--color-status-offline)'}`,
+                        color: evalInfo?.hardFilterPassed ? 'var(--color-status-online)' : evalInfo?.undetermined ? 'var(--color-text-secondary)' : 'var(--color-status-offline)',
                       }}
                     >
-                      {evalInfo?.hardFilterPassed ? '하드 필터 통과' : '배치 부적합'}
+                      {evalInfo?.hardFilterPassed ? '하드 필터 통과' : evalInfo?.undetermined ? '용량 미확인' : '배치 부적합'}
                     </span>
                   </div>
 
@@ -1758,6 +1757,8 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                     </div>
                   )}
 
+                  <p data-testid={`studio-node-placement-${node.id}`}>{nodePlacementText(node)}</p>
+
                   {/* 4-Tier Metric Comparison (Physical vs Observed vs Headroom vs Schedulable) */}
                   <div
                     style={{
@@ -1774,24 +1775,24 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                   >
                     <div>
                       <div style={{ color: 'var(--color-text-muted)', marginBottom: '2px' }}>물리 총량</div>
-                      <div style={{ fontWeight: 600 }}>{totalCores}C</div>
-                      <div style={{ color: 'var(--color-text-secondary)', fontSize: '0.6875rem' }}>{totalRamGb}G RAM</div>
+                      <div style={{ fontWeight: 600 }}>{measured(totalCores, 0, 'C')}</div>
+                      <div style={{ color: 'var(--color-text-secondary)', fontSize: '0.6875rem' }}>{totalRamGb} RAM</div>
                       {node.gpuCount > 0 && <div style={{ color: 'var(--color-brand-hover)', fontSize: '0.6875rem' }}>{totalVramGb}G VRAM</div>}
                     </div>
 
                     <div style={{ borderLeft: '1px solid var(--color-border-subtle)' }}>
                       <div style={{ color: 'var(--color-text-muted)', marginBottom: '2px' }}>관측 사용</div>
                       <div style={{ fontWeight: 600, color: cpuUsagePct > 60 ? 'var(--color-status-offline)' : 'var(--color-text-primary)' }}>
-                        {cpuUsagePct}%
+                        {Number.isFinite(cpuUsagePct) ? `${cpuUsagePct}%` : '미확인'}
                       </div>
-                      <div style={{ color: 'var(--color-text-secondary)', fontSize: '0.6875rem' }}>{ramUsedGb}G</div>
+                      <div style={{ color: 'var(--color-text-secondary)', fontSize: '0.6875rem' }}>{ramUsedGb}</div>
                       {node.gpuCount > 0 && <div style={{ color: 'var(--color-brand-hover)', fontSize: '0.6875rem' }}>{vramUsedGb}G</div>}
                     </div>
 
                     <div style={{ borderLeft: '1px solid var(--color-border-subtle)' }}>
                       <div style={{ color: 'var(--color-text-muted)', marginBottom: '2px' }}>관측 여유</div>
-                      <div style={{ fontWeight: 600, color: 'var(--color-status-online)' }}>{availCores}C</div>
-                      <div style={{ color: 'var(--color-status-online)', fontSize: '0.6875rem' }}>{availRamGb}G</div>
+                      <div style={{ fontWeight: 600, color: 'var(--color-status-online)' }}>{availCores}</div>
+                      <div style={{ color: 'var(--color-status-online)', fontSize: '0.6875rem' }}>{availRamGb}</div>
                       {node.gpuCount > 0 && <div style={{ color: 'var(--color-brand-hover)', fontSize: '0.6875rem' }}>{availVramGb}G</div>}
                     </div>
 
@@ -1804,7 +1805,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                           ? '0 C (배치불가)'
                           : node.allocatableCores !== undefined
                           ? `${node.allocatableCores}C`
-                          : '미확인 (선택 불가)'}
+                          : '미확인'}
                       </div>
                       <div style={{ fontSize: '0.6875rem', color: !isNodeSchedulable ? 'var(--color-status-degraded)' : 'var(--color-status-online)', fontWeight: 600 }}>
                         {node.observationOnly
@@ -1813,7 +1814,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                           ? '배치비활성'
                           : node.allocatableMemoryBytes !== undefined
                           ? `${(node.allocatableMemoryBytes / 1024 ** 3).toFixed(1)}G`
-                          : '미확인 (선택 불가)'}
+                          : '미확인'}
                       </div>
                     </div>
                   </div>
@@ -1850,6 +1851,10 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                         </span>
                       </div>
                     </div>
+                  ) : evalInfo?.undetermined ? (
+                    <div>
+                      {evalInfo.unknowns?.join(', ')}
+                    </div>
                   ) : (
                     <div style={{ fontSize: '0.75rem', color: 'var(--color-status-offline)', marginTop: '6px' }}>
                       <strong>탈락 사유:</strong> {evalInfo?.rejectionReasons.join(', ') || '요구조건 미달'}
@@ -1872,8 +1877,8 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                         ? '관측전용 (선택불가)'
                         : node.schedulable === false || node.isDraining || node.killSwitchEngaged
                         ? '배치불가'
-                        : node.allocatableCores === undefined
-                        ? '미확인 (선택 불가)'
+                        : !isNodeSchedulable
+                        ? '확인되지 않아 선택 불가'
                         : isSelected
                         ? '✓ 선택됨'
                         : '이 노드 선택'}
@@ -1884,26 +1889,35 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
             })}
           </div>
 
+          {(() => {
+            const stop = placementStopReason(nodes, nodesRead);
+            const chosen = nodes.find((n) => n.id === selectedNodeId);
+            const text = stop ?? (chosen && nodePlacement(chosen).state === 'ready' ? null
+              : `노드는 실행을 요청할 때 서버가 고릅니다.${chosen ? ` 고른 노드: ${nodePlacementText(chosen)}.` : ''}`);
+            return text && <p role={stop ? 'alert' : 'status'} data-testid="studio-placement-notice">{text}</p>;
+          })()}
           <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid var(--color-border-subtle)', paddingTop: '16px' }}>
             <Button variant="secondary" onClick={() => setCurrentStep(1)}>
               ← 이전: 프로젝트 선택
             </Button>
             {(() => {
               const selectedNode = nodes.find((n) => n.id === selectedNodeId);
-              const canProceed = Boolean(
-                // The server chose this Node for the start; otherwise judge by what the list reports.
-                (startReadiness?.canPrepare && startReadiness.profile.nodeId === selectedNodeId) ||
-                (selectedNode &&
-                !selectedNode.observationOnly &&
-                selectedNode.schedulable !== false &&
-                selectedNode.allocatableCores !== undefined)
-              );
+              // The server places the work. Only what it reported may stop the person here; an unread
+              // capacity may not, and the server still refuses the request itself when it has to.
+              const stop = placementStopReason(nodes, nodesRead);
+              const serverChose = Boolean(startReadiness?.canPrepare && startReadiness.profile.nodeId === selectedNodeId) &&
+                !nodes.some((n) => n.killSwitchEngaged === true);
+              const canProceed = serverChose || stop === null;
               return (
                 <Button
                   variant="primary"
                   disabled={!canProceed}
-                  title={!canProceed ? '예약 가능량이 확인된 유효 노드를 선택해야 진행할 수 있습니다' : undefined}
-                  onClick={() => setCurrentStep(3)}
+                  title={!canProceed ? stop ?? undefined : undefined}
+                  onClick={() => {
+                    // A Node that takes no work is not the target; the server picks another.
+                    if (!serverChose && selectedNode && nodePlacement(selectedNode).state === 'blocked') setSelectedNodeId(null);
+                    setCurrentStep(3);
+                  }}
                 >
                   다음: 코드 편집 & 실행 설정 →
                 </Button>
@@ -2355,7 +2369,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                     </span>
                   )}
                   <span style={{ color: boundNode?.observationOnly ? 'var(--color-status-degraded)' : (boundNode?.allocatableCores !== undefined ? 'var(--color-status-online)' : 'var(--color-text-muted)'), fontWeight: 600 }}>
-                    ⚡ 노드 예약가능량: {boundNode?.observationOnly ? '0C (차단)' : (boundNode?.allocatableCores !== undefined ? `${boundNode.allocatableCores}C` : '미확인 (선택 불가)')}
+                    ⚡ 노드 예약가능량: {boundNode?.observationOnly ? '0C (차단)' : (boundNode?.allocatableCores !== undefined ? `${boundNode.allocatableCores}C` : '미확인')}
                   </span>
                 </div>
               </div>
@@ -2714,7 +2728,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                   ) : currentRun?.state === 'running' ? (
                     <span style={{ color: 'var(--color-brand-hover)' }}>⏳ 생성 대기 중 (실행 진행 중)</span>
                   ) : (
-                    <span style={{ color: 'var(--color-text-muted)' }}>미확인 (서버 응답 대기)</span>
+                    <span style={{ color: 'var(--color-text-muted)' }}>{currentRun && ['cancelled', 'failed'].includes(currentRun.state) ? '확인된 산출물 없음 (끝난 실행)' : '미확인 (서버 응답 대기)'}</span>
                   )}
                 </div>
               </div>
