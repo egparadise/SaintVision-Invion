@@ -213,5 +213,37 @@ def run(request, cycle, commits):
     archive=cycle.state/"leaf-rotation-finalized"/(json.loads(batch)["batchId"]+".json")
     assert json.loads(archive.read_bytes())["interruptedWithdrawal"]["withdrawalReceiptSha256"]==withdrawal["receiptSha256"]
     record("four-plus-one-retired")
+    if request["extra"].get("legacyRenewal"):
+        renew_remaining(request, cycle, s, archive)
+        return
     from five_fleet_replacement_boot import replace
     replace(request,cycle,s,archive,withdrawal,keys,person,observer)
+
+
+def renew_remaining(request, prior, stopped, archive):
+    from five_fleet_regular_cycle import RegularCycle
+    from renewal_continuity import prepare, read, archive as final_archive
+
+    home = prior.state.parent
+    before = archive.read_bytes()
+    survivors = {n: root for n, root in prior.workers.items() if n != stopped.identity}
+    assert len(survivors) == 4 and set(read(archive)["nodeFinalizations"]) == set(survivors)
+    csrs = {entry["nodeId"]: home / "initial-delivery" / slot / "request.pem"
+            for slot, entry in request["nodes"].items() if entry["nodeId"] in survivors}
+    authority = {key: home / "authority" / name for key, name in (
+        ("ca-key", "issuer.key"), ("ca-key-password-file", "issuer.password"),
+        ("ca-chain", "ca.pem"), ("revocations", "revocations.json"))}
+    cycle = RegularCycle(pilot=prior.pilot, worker=prior.worker, state=prior.state,
+                         output=home / "rounds/legacy-next", bundle=home / "batches/legacy-next",
+                         worker_roots=survivors)
+    cycle.previous_bundle = prior.bundle
+    prepare(cycle, csrs, authority, 3600)
+    record("legacy-four-prepared")
+    cycle.settle(dict(request, command="five-rerenew", extra={}))
+    proofs = read(final_archive(cycle))["nodeFinalizations"]
+    assert set(proofs) == set(survivors) and archive.read_bytes() == before
+    for node, proof in proofs.items():
+        assert proof.encode() == (cycle.output / "settled" / (node + ".json")).read_bytes()
+        assert json.loads(proof)["schemaVersion"] == "saintvision-node-finalized-attestation:4"
+    assert not inspect(stopped.name)["State"]["Running"]
+    record("legacy-four-renewed")

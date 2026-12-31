@@ -42,7 +42,7 @@ import json,os,subprocess,sys
 from pathlib import Path
 root=Path(sys.argv[1])
 m=json.loads((root/"previous.json").read_text())
-m.update(sourceSha=os.environ["PRODUCT"], alembicVersion="0089_project_authority")
+m.update(sourceSha=os.environ["PRODUCT"], alembicVersion="0090_renewal_survivors")
 for service in ["control-plane","worker","observer"]:
     image=os.environ["INV_RELEASE_COMPOSE_PROJECT"]+"-"+service
     expected=subprocess.check_output(["docker","image","inspect","-f","{{.Id}}",image],text=True).strip()
@@ -71,7 +71,7 @@ step preview before_migration "$approved"
 step role-recheck roles_ready
 step revision-recheck version 0074_device_withdrawal
 step upgrade python -m alembic upgrade head
-version 0089_project_authority
+version 0090_renewal_survivors
 id=$(docker inspect -f '{{.Id}}' saintvision-postgres)
 for invalid in "postgres minio" "minio postgres" minio; do
   if start_candidate "$invalid" > "$PRIVATE/refusal.log" 2>&1; then exit 1; else test "$?" = 2; fi

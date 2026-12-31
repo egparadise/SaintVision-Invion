@@ -4,6 +4,19 @@ from pathlib import Path
 import subprocess
 import sys
 
+REPLACEMENT_REFUSED = ("Replacing a withdrawn device is not supported in this release. "
+                       "Keep the slot vacant and continue operating with the remaining nodes. "
+                       "Replacement is planned for the next release. Nothing was changed.")
+
+
+def refuse_replacement():
+    if {arg.partition("=")[0] for arg in sys.argv[1:]} & {"--generate-replacement-csr", "--possession"}:
+        raise SystemExit(REPLACEMENT_REFUSED)
+
+
+if __name__ == "__main__":
+    refuse_replacement()
+
 import psycopg
 
 from node_membership_approval import verify
@@ -23,7 +36,7 @@ def run(args, renewal):
     state_dir = secure(args.state)
     state = pilot.load(state_dir)
     normal = secure(Path(__file__).resolve().with_name("lan_pilot.py"))
-    require(digest(normal.read_bytes()) == "3f5eff5cfbfaea729cf0d9d39a81dcef1529b4c6c266afdeedd69cb7eb426988",
+    require(digest(normal.read_bytes()) == "1624309f086f7c64bfbfae747d64c9e20b0ca302d262d1ac0a8567b488d7056c",
             "installed normal pilot differs")
     signature = secure(args.membership_signature).read_bytes()
     if getattr(args, "possession", None):
@@ -98,7 +111,8 @@ def run(args, renewal):
     print("handed-over")
 
 
-def main():
+def replacement_steps():
+    """The replacement steps, kept for the next release. Only the disposable rehearsal calls them."""
     parser = argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
     if "--generate-replacement-csr" in sys.argv[1:]:
         from node_replacement_key import generate
@@ -117,6 +131,12 @@ def main():
         parser.add_argument("--resume",action="store_true")
         run(parser.parse_args(), [])
         return
+    parser.error("a replacement step is required")
+
+
+def main():
+    refuse_replacement()
+    parser = argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
     for name in ("state","adapter","membership","membership-signature","approval","signature","bundle","csr","leaf","delivery"):
         parser.add_argument("--"+name,type=Path,required=True)
     parser.add_argument("--slot",required=True,choices=("node1","node5"))

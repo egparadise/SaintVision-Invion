@@ -515,16 +515,35 @@ def test_unpersisted_quarantine_audit_is_a_cleanup_failure(monkeypatch):
         _execute(BuildExecutionAdapter(database, transport))
 
 
+def _channel():
+    return {
+        "tenant_id": UUID(TENANT),
+        "node_id": "node-1",
+        "recovery_epoch": UUID(EPOCH),
+        "version": 1,
+        "endpoint": "https://node.invalid:8443",
+        "certificate_sha256": "c" * 64,
+        "enabled": True,
+        "current": True,
+    }
+
+
+_OPEN = object()
+
+
 class _LeaseConnection:
-    def __init__(self, lease, node):
+    def __init__(self, lease, node, channel=_OPEN):
         self.lease = lease
         self.node = node
+        self.channel = _channel() if channel is _OPEN else channel
 
     def execute(self, sql, _params=None):
         if "FROM inv.resource_leases" in sql:
             return _One(self.lease)
         if "FROM inv.nodes" in sql:
             return _One(self.node)
+        if "FROM inv.node_channels" in sql:
+            return _One(self.channel)
         raise AssertionError(sql)
 
 
@@ -629,6 +648,8 @@ class _LockOrderConnection:
             return _One(self.lease)
         if "SELECT status,recovery_epoch,heartbeat_at,clock_skew_seconds" in normalized:
             return _One(self.node)
+        if "FROM inv.node_channels" in normalized:
+            return _One(_channel())
         raise AssertionError(normalized)
 
 
@@ -653,6 +674,33 @@ def test_live_build_authority_uses_run_node_resource_lease_lock_order():
     assert "FROM inv.resources" in conn.statements[3] and "FOR UPDATE" in conn.statements[3]
     assert "FROM inv.resource_leases" in conn.statements[4] and "FOR UPDATE" in conn.statements[4]
     assert "SELECT status,recovery_epoch,heartbeat_at,clock_skew_seconds" in conn.statements[5]
+    assert "FROM inv.node_channels" in conn.statements[6] and "FOR SHARE" in conn.statements[6]
+
+
+@pytest.mark.parametrize(
+    "channel,retryable",
+    [
+        (None, False),
+        ({"enabled": False}, False),
+        ({"recovery_epoch": UUID("523e4567-e89b-12d3-a456-426614174000")}, False),
+        ({"current": False}, True),
+    ],
+    ids=["missing", "revoked", "other-epoch", "expired"],
+)
+def test_live_build_authority_rejects_a_node_without_an_open_channel(monkeypatch, channel, retryable):
+    _patch_locks(monkeypatch)
+    lease, node, request, plan = _live_rows()
+    row = None if channel is None else {**_channel(), **channel}
+    with pytest.raises(DomainError, match="NODE-0033") as refused:
+        _lock_live_build_authority(
+            _LeaseConnection(lease, node, row),
+            request,
+            plan,
+            "run-1",
+            database_recovery_epoch=EPOCH,
+            now=NOW,
+        )
+    assert refused.value.retryable is retryable
 
 
 @pytest.mark.parametrize("state", ["planned", "cancelled", "failed", "succeeded", "recovering"])

@@ -164,9 +164,15 @@ def catalog_cursor(database):
         yield conn
 
 
-def audit(dsn) -> list[dict]:
+def audit(dsn, *, restore_0089=False) -> list[dict]:
     """Never execute audited functions; all observations share a snapshot."""
     policy = _policy()
+    if restore_0089:
+        # Only the independent archive verifier selects this exact historical policy.
+        policy = dict(policy, revision="0089_project_authority")
+        raw = json.dumps(policy, sort_keys=True, separators=(",", ":")).encode()
+        if hashlib.sha256(raw).hexdigest() != "8673498797f3681f3da0681c2c54d16f29cb4d2800451d8082346949992981da":
+            raise ValueError("0089 archive policy differs")
     expected = policy["functions"]
     findings = []
     with catalog_cursor(dsn) as conn:

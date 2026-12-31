@@ -90,11 +90,13 @@ def portal(a, tmp_path, *, provisioned=False):
         assert not errors
 
 
-def ask(page, operation, node=None):
+def ask(page, operation, node=None, interval='stop-not-confirmed'):
     from playwright.sync_api import expect
     page.get_by_test_id('containment-operation').select_option(operation)
     if node:
         page.get_by_test_id('containment-node').select_option(node)
+    if operation == 'quarantine':
+        page.get_by_test_id('quarantine-interval').select_option(interval)
     with page.expect_response(lambda r: r.request.method == 'POST' and r.url.endswith('/containment-approvals')) as response:
         page.get_by_test_id('containment-propose').click()
     assert response.value.status == 201, response.value.text()
@@ -303,6 +305,10 @@ def test_people_quarantine_a_node_and_release_it(studio_business, tmp_path):  # 
         requester.get_by_test_id(f'request-quarantine-btn-{a.e.node}').click()
         expect(requester.get_by_test_id('quarantine-certificate')).to_have_text(certificate.fingerprint)
         expect(requester.get_by_test_id('quarantine-channel-version')).to_have_text('1')
+        # What is known about the stop has no default; a person states it before asking.
+        expect(requester.get_by_test_id('quarantine-interval')).to_have_value('')
+        expect(requester.get_by_test_id('containment-propose')).to_be_disabled()
+        requester.get_by_test_id('quarantine-interval').select_option('stop-not-confirmed')
         # The certificate is replaced while the page is open: the old evidence is refused, then reread.
         certificate = issue(authority(), node_uri(node, a.e.epoch), server=True)
         with psycopg.connect(a.e.owner) as conn:
@@ -317,10 +323,11 @@ def test_people_quarantine_a_node_and_release_it(studio_business, tmp_path):  # 
         quarantine = ask(requester, 'quarantine', a.e.node)
         pick(alice, quarantine)
         expect(alice.get_by_test_id('containment-review')).to_contain_text(certificate.fingerprint)
+        expect(alice.get_by_test_id('containment-stop')).to_have_text('요청자가 적은 값: 멈춤을 확인하지 못함')
         vote(alice, quarantine)
         vote(bob, quarantine)
         execute(requester, '/quarantine', 202)
-        expect(requester.get_by_test_id('quarantine-receipt')).to_be_visible()
+        expect(requester.get_by_test_id('quarantine-receipt')).to_contain_text('멈춤 확인: 멈춤을 확인하지 못함')
         progress(requester, 'done')
         assert node_status(a) == 'quarantined'
         # Someone who has not opened this Node's control still sees that it is quarantined.

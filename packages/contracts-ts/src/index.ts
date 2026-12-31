@@ -1026,7 +1026,7 @@ export interface OperatorQuarantineEvidence {
   mode: "quarantine-before-revoke" | "already-revoked";
   certificate: string;
   channelVersion: number;
-  stoppedInterval: "after-policy-replacement-without-floor" | "after-container-stop-without-floor";
+  stoppedInterval: "after-policy-replacement-without-floor" | "after-container-stop-without-floor" | "no-renewal-in-progress" | "stop-not-confirmed";
   revokedAt?: string;
 }
 
@@ -1256,6 +1256,7 @@ export interface RunLongExecution {
 
 export interface RunResultView {
   longRun?: RunLongExecution;
+  outcomeUnknownEvidence?: EvidenceEnvelope;
   waiting?: RunWaiting;
   source: "execution-kernel";
   runId: RunId;

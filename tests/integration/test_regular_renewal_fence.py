@@ -26,24 +26,7 @@ pytestmark = pytest.mark.postgres
 def scope(e, node=None, *, prior_version=0):
     n = NodePrincipal(e.tenant, node or e.node)
     key = Ed25519PrivateKey.generate()
-    now = datetime.now(timezone.utc)
-    subject = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "fixture")])
-    cert = (
-        x509.CertificateBuilder()
-        .subject_name(subject)
-        .issuer_name(subject)
-        .public_key(key.public_key())
-        .serial_number(123)
-        .not_valid_before(now - timedelta(minutes=2))
-        .not_valid_after(now + timedelta(hours=1))
-        .add_extension(x509.BasicConstraints(False, None), True)
-        .add_extension(
-            x509.SubjectAlternativeName([x509.UniformResourceIdentifier(node_uri(n, e.epoch))]),
-            False,
-        )
-        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), False)
-        .sign(key, None)
-    )
+    cert = fixture_leaf(e, n, key, 123)
     digest = cert.fingerprint(hashes.SHA256()).hex()
     attempt = uuid4()
     with psycopg.connect(e.owner) as c:
@@ -172,6 +155,27 @@ def test_quarantine_frees_tenant_slot_but_never_opens_device(env):
     assert blocked(env)
     with pytest.raises(ValueError):
         r.begin_restart()
+
+
+def test_revoked_restart_requires_handoff_before_survivor_hold(env):
+    from inv.node_channels import NodeChannels, revoke_channel
+
+    removed, _ = scope(env)
+    survivor, _ = scope(env, new_id("nod"))
+    removed.hold()
+    removed.begin_restart()
+    with psycopg.connect(env.owner) as conn:
+        conn.execute("UPDATE inv.nodes SET status='quarantined' WHERE tenant_id=%s AND node_id=%s",
+                     (env.tenant, env.node))
+        assert revoke_channel(conn, removed.node, expected_version=1) == 2
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        survivor.hold()
+    assert removed.status()["phase"] == "restarting"
+    assert removed.handoff() == "isolated"
+    assert survivor.hold() == "waiting"
+    assert blocked(env)
+    with pytest.raises(DomainError, match="NODE-0033"):
+        NodeChannels(env.db).snapshot(removed.node, observation_only=True)
 
 
 def test_concurrent_renewals(env):
@@ -419,3 +423,25 @@ def test_offline_during_authenticated_probe(env):
         r.publish(lambda *_: pytest.fail("stop"), client=Lost())
     assert _observation(env) == dict(before, status="offline")
     assert not blocked(env) and r.status()["phase"] is None
+
+
+def fixture_leaf(e, n, key, serial):
+    now = datetime.now(timezone.utc)
+    subject = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "fixture")])
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(serial)
+        .not_valid_before(now - timedelta(minutes=2))
+        .not_valid_after(now + timedelta(hours=1))
+        .add_extension(x509.BasicConstraints(False, None), True)
+        .add_extension(
+            x509.SubjectAlternativeName([x509.UniformResourceIdentifier(node_uri(n, e.epoch))]),
+            False,
+        )
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), False)
+        .sign(key, None)
+    )
+    return cert

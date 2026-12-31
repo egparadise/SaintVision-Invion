@@ -831,6 +831,12 @@ class NodeAgentReceipts:
         self._quarantine_lock = Lock()
         self.records_durable_quarantine = quarantine_client is not None
 
+    @property
+    def quarantine_channel(self):
+        """The pinned channel, which the caller compares with the database before each use."""
+
+        return self._quarantine_channel
+
     def preflight_quarantine(self, node_id: str, recovery_epoch: str) -> None:
         """Prove the configured mTLS channel is live before an external dispatch.
 
