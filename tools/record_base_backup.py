@@ -23,15 +23,17 @@ file decrypts to ``plaintextSha256`` is shown where the key is, at the restore.
 
 **Plaintext on disk.** ``pg_verifybackup`` needs the files, so they exist under ``--work`` in
 ``plain-<id>`` from step 1 to the end of step 3 and are removed before anything is recorded, also after
-an error or a termination signal. After a kill or a power loss they stay; the next run with the same
+an error or after termination signals, however many arrive. After a kill or a power loss they stay; the next run with the same
 ``--work`` removes them first, or remove the ``plain-*`` directories there by hand. Removing a file does
 not erase the disk blocks: use a tmpfs for ``--work`` when the database fits in memory.
 
 **What stays.** ``<name>.tar.age`` and, next to it, ``<name>/backup_label``: PostgreSQL's label with the WAL
-position and the start time, and no data. The directory of ``--out`` is therefore what
+position and the start time, and no data. WAL archiving has to be on already: without it PostgreSQL drops the history file this command compares, and
+the backup could not be recovered to a later time. The directory of ``--out`` is therefore what
 ``pitr_archive_retention.py --backups`` and the S12 collector's ``--pitr-backups`` read. The label is written
 only after the record exists, because WAL is kept or dropped by it; a missing one keeps more WAL, and
-repeating the command writes it again.
+repeating the command writes it again. When the retention tool removes an old backup it removes that
+directory only; ``<name>.tar.age``, its off-site copy and the records stay and are a separate decision.
 
 **Repeating.** With the same tenant, ``--location-ref`` and ``--out`` the recorded file is read again and
 the existing record is returned unchanged (``replayed``). A file at ``--out`` without a record is what an
@@ -40,8 +42,9 @@ event are one transaction.
 
 Linux, as the owner of ``--work`` and of the directory of ``--out`` (both private, 0700), with access to
 Docker. The DSN comes from an environment variable (``--dsn-env``). Exit 0: recorded or replayed. 1:
-refused. 2: could not run. Neither 1 nor 2 leaves a record, unless the connection was lost during the
-commit itself: the message then says to repeat the same command, which shows whether it was recorded.
+refused. 2: could not run. Neither 1 nor 2 leaves a record, except when the connection was lost during the
+commit itself or the label could not be written after it: the message then says to repeat the same command,
+which shows whether it was recorded. From the commit on, termination signals are ignored; the run ends by itself.
 """
 
 from __future__ import annotations
@@ -125,12 +128,21 @@ def sync(directory: Path) -> None:
 
 
 def docker(*arguments: str, what: str, check: bool = True) -> str:
-    done = subprocess.run(["docker", *arguments], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    # Its own session: a Ctrl-C or a closed terminal reaches this command only, which then cleans up.
+    done = subprocess.run(["docker", *arguments], stdin=subprocess.DEVNULL, capture_output=True, text=True, start_new_session=True)
     if check and done.returncode:
         # File names and PostgreSQL's reason; no password is ever given to these programs.
         print(done.stderr[-1500:], file=sys.stderr)
         raise Refused(f"{what} failed")
     return done.stdout
+
+
+def helper(work: Path) -> str:
+    return "sv-base-backup-" + hashlib.sha256(str(work).encode()).hexdigest()[:16]
+
+
+def stop_helper(work: Path) -> None:
+    docker("rm", "-f", helper(work), what="removing the helper", check=False)
 
 
 class Server:
@@ -146,7 +158,6 @@ class Server:
                              self.id, what="reading the database container").splitlines()
         self.user = next((e.split("=", 1)[1] for e in environment if e.startswith("POSTGRES_USER=")), "postgres")
         self.work = work
-        self.helper = "sv-base-backup-" + hashlib.sha256(str(work).encode()).hexdigest()[:16]
 
     def sql(self, query: str) -> list[str]:
         out = docker("exec", self.id, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-U", self.user, "-d", "postgres", "-c", query,
@@ -154,16 +165,10 @@ class Server:
         return out.rstrip("\n").split("|")
 
     def program(self, *command: str, network: bool = False) -> str:
-        self.stop()
-        try:
-            return docker("run", "--rm", "--name", self.helper, "--pull", "never", "--user", f"{os.geteuid()}:{os.getegid()}",
-                          "--network", f"container:{self.id}" if network else "none", "-v", f"{self.work}:/work",
-                          "-e", "LC_ALL=C", self.image, *command, what=command[0])
-        finally:
-            self.stop()
-
-    def stop(self) -> None:
-        docker("rm", "-f", self.helper, what="removing the helper", check=False)
+        stop_helper(self.work)
+        return docker("run", "--rm", "--name", helper(self.work), "--pull", "never", "--user", f"{os.geteuid()}:{os.getegid()}",
+                      "--network", f"container:{self.id}" if network else "none", "-v", f"{self.work}:/work",
+                      "-e", "LC_ALL=C", self.image, *command, what=command[0])
 
 
 # ------------------------------------------------------------------ the backup's files
@@ -242,7 +247,10 @@ def keep_label(out: Path, text: str) -> None:
     try:
         label.parent.mkdir(mode=0o700, exist_ok=True)
         fresh = label.with_name(".backup_label.partial")
-        fresh.write_text(text, encoding="utf-8", newline="\n")
+        with open(fresh, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
         os.replace(fresh, label)
         sync(label.parent)
         sync(out.parent)
@@ -315,7 +323,8 @@ def encrypt(age: str, recipient: str, plain: Path, verified: dict, partial: Path
     """Stream exactly the verified files through ``age`` into ``partial``."""
     need(tree(plain) == {name: size for name, (size, _sha) in verified.items()}, "the backup changed after PostgreSQL verified it")
     output = os.fdopen(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb")
-    with output, subprocess.Popen([age, "-r", recipient], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+    with output, subprocess.Popen([age, "-r", recipient], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  start_new_session=True) as process:
         sealed = {"digest": hashlib.sha256(), "size": 0, "error": None}
 
         def drain():
@@ -444,6 +453,41 @@ def replay(ledger: Ledger, session, out: Path) -> dict | None:
     return {"status": "replayed", "backupId": row.backup_id, **{name: details[0][name] for name in RESULT}}
 
 
+class Leftovers:
+    """What an unfinished run has on disk.
+
+    A termination signal raises once and the later ones are ignored (``Stop``), so it can break off one call of
+    ``clean`` and no more. Every use is therefore two nested ``finally`` clauses: one of them completes.
+    """
+
+    def __init__(self, work: Path, partial: Path, out: Path):
+        self.work, self.partial, self.out = work, partial, out
+        #: The inode of a file that was published but is not recorded yet.
+        self.published: tuple[int, int] | None = None
+
+    def plaintext(self) -> None:
+        # The helper first: it could still be writing there.
+        try:
+            stop_helper(self.work)
+        except OSError:
+            pass
+        for left in self.work.glob("plain-*"):
+            shutil.rmtree(left, ignore_errors=True)
+        if any(self.work.glob("plain-*")):
+            print("plaintext is left: remove the plain-* directories in --work", file=sys.stderr)
+
+    def clean(self) -> None:
+        self.plaintext()
+        if self.published and os.path.lexists(self.out) and identity(self.out) == self.published:
+            self.out.unlink()
+        self.partial.unlink(missing_ok=True)
+
+
+def identity(path: Path) -> tuple[int, int]:
+    info = path.lstat()
+    return info.st_dev, info.st_ino
+
+
 def run(args) -> dict:
     from saintvision.db.session import tenant_scope
     from saintvision.services import off_site_backup
@@ -464,67 +508,72 @@ def run(args) -> dict:
     work, parent = private(args.work), private(out.parent)
     locks = [lock(directory) for directory in sorted({work, parent})]
     ledger = Ledger(dsn, tenant, location, args.actor)
-    partial = parent / f".{out.name}.partial"
+    left = Leftovers(work, parent / f".{out.name}.partial", out)
     try:
-        # Under the lock these belong to a run that is over.
-        for left in work.glob("plain-*"):
-            shutil.rmtree(left)
-        partial.unlink(missing_ok=True)
-        with ledger.factory() as session, session.begin(), tenant_scope(session, tenant):
-            ledger.begin(session)
-            if found := replay(ledger, session, out):
-                return found
-
-        server = Server(args.container, work)
-        system, started, timeline, recovering = server.sql(FACTS)
-        clock, size = server.sql("SELECT extract(epoch FROM date_trunc('second',clock_timestamp()))::bigint, sum(pg_database_size(oid)) FROM pg_database")
-        before = {"system": system, "started": started, "timeline": int(timeline), "clock": clock}
-        need(recovering == "f", "the container is a standby")
-        with ledger.factory() as session, session.begin():
-            ledger.same_server(session, before)
-        for directory in (work, parent):
-            need(shutil.disk_usage(directory).free > 2 * int(size) + 1024 ** 3, "less than twice the database size plus 1 GiB is free")
-
-        token = uuid.uuid4().hex
-        plain, label = work / f"plain-{token}", f"saintvision-base-{token}"
         try:
-            plain.mkdir(mode=0o700)
-            server.program("pg_basebackup", "-h", "127.0.0.1", "-U", server.user, "--no-password", "-D", f"/work/{plain.name}",
-                           "-F", "p", "-X", "stream", "-c", "fast", "--manifest-checksums=SHA256", "-l", label, network=True)
-            verified = fingerprint(plain)
-            server.program("pg_verifybackup", "--quiet", "--exit-on-error", f"/work/{plain.name}")
-            facts = examine(server, plain, label, before)
-            listed(facts.pop("manifest"), verified)
-            sealed = encrypt(args.age, args.recipient, plain, verified, partial)
+            # Under the lock these belong to a run that is over.
+            left.clean()
+            with ledger.factory() as session, session.begin(), tenant_scope(session, tenant):
+                ledger.begin(session)
+                if found := replay(ledger, session, out):
+                    return found
+            return take(args, ledger, left)
         finally:
-            server.stop()
-            shutil.rmtree(plain, ignore_errors=True)
-        need(not plain.exists(), "the plaintext could not be removed; remove the plain-* directory in --work")
-        return record(args, ledger, before, facts, sealed, label, len(verified), partial, server.image)
+            left.clean()
     finally:
-        partial.unlink(missing_ok=True)
+        left.clean()
         ledger.engine.dispose()
         for handle in locks:
             os.close(handle)
 
 
-def record(args, ledger: Ledger, before: dict, facts: dict, sealed: dict, label: str, entries: int, partial: Path, image: str) -> dict:
+def take(args, ledger: Ledger, left: Leftovers) -> dict:
+    work, parent = left.work, left.out.parent
+    server = Server(args.container, work)
+    system, started, timeline, recovering = server.sql(FACTS)
+    clock, size = server.sql("SELECT extract(epoch FROM date_trunc('second',clock_timestamp()))::bigint, sum(pg_database_size(oid)) FROM pg_database")
+    before = {"system": system, "started": started, "timeline": int(timeline), "clock": clock}
+    need(recovering == "f", "the container is a standby")
+    with ledger.factory() as session, session.begin():
+        ledger.same_server(session, before)
+    need(server.sql("SELECT current_setting('archive_mode')") != ["off"], "archive_mode is off: turn on WAL archiving before taking a base backup")
+    for directory in (work, parent):
+        need(shutil.disk_usage(directory).free > 2 * int(size) + 1024 ** 3, "less than twice the database size plus 1 GiB is free")
+
+    token = uuid.uuid4().hex
+    plain, label = work / f"plain-{token}", f"saintvision-base-{token}"
+    try:
+        plain.mkdir(mode=0o700)
+        server.program("pg_basebackup", "-h", "127.0.0.1", "-U", server.user, "--no-password", "-D", f"/work/{plain.name}",
+                       "-F", "p", "-X", "stream", "-c", "fast", "--manifest-checksums=SHA256", "-l", label, network=True)
+        verified = fingerprint(plain)
+        server.program("pg_verifybackup", "--quiet", "--exit-on-error", f"/work/{plain.name}")
+        facts = examine(server, plain, label, before)
+        listed(facts.pop("manifest"), verified)
+        sealed = encrypt(args.age, args.recipient, plain, verified, left.partial)
+    finally:
+        left.plaintext()  # and again in run()
+    need(not plain.exists(), "the plaintext could not be removed; remove the plain-* directory in --work")
+    return record(args, ledger, before, facts, sealed, label, len(verified), left, server.image)
+
+
+def record(args, ledger: Ledger, before: dict, facts: dict, sealed: dict, label: str, entries: int, left: Leftovers, image: str) -> dict:
     """Publish the file and write the row, its verification and the audit event together."""
     from saintvision.db.session import tenant_scope
     from saintvision.services import audit as audit_service
     from saintvision.services import pilot, verification
     from saintvision.storage.readroot import ReadRoot
 
-    out, tenant, published, committing = args.out, ledger.tenant, False, False
+    out, tenant, committing = args.out, ledger.tenant, False
     try:
         with ledger.factory() as session:
             with session.begin(), tenant_scope(session, tenant):
                 ledger.begin(session)
                 ledger.same_server(session, before)
                 need(ledger.existing(session) is None, "that location was recorded meanwhile")
-                os.link(partial, out, follow_symlinks=False)
-                published = True
-                partial.unlink()
+                left.published = identity(left.partial)
+                os.link(left.partial, out, follow_symlinks=False)
+                left.partial.unlink()
                 sync(out.parent)
                 now = dt.datetime.now(dt.timezone.utc)
                 row = pilot.record_backup(session, tenant_id=tenant, kind="base", location_ref=ledger.location, now=facts["startedAt"],
@@ -540,19 +589,26 @@ def record(args, ledger: Ledger, before: dict, facts: dict, sealed: dict, label:
                             "verifiedWith": "pg_verifybackup", "encryptedWith": "age",
                             "recipientSha256": hashlib.sha256(args.recipient.encode()).hexdigest()})
                 session.flush()
-                committing = True
-    except BaseException as error:
-        if committing and not isinstance(error, Refused):
+                Stop.ignored = True  # the few steps left are the commit and the label
+                committing, left.published = True, None
+    except Exception:
+        if committing:
             raise Unavailable("the connection ended during the commit; repeat the same command to see whether it was recorded") from None
-        if published:
-            out.unlink(missing_ok=True)
         raise
     keep_label(out, body["backupLabel"])
     return {"status": "recorded", "backupId": row.backup_id, **body}
 
 
-def stop(_signal, _frame):
-    raise Unavailable("stopped by a signal")
+class Stop:
+    """Termination signals: the first one ends the run, the later ones must not end its cleaning."""
+
+    ignored = False
+
+    @classmethod
+    def handle(cls, _signal, _frame) -> None:
+        if not cls.ignored:
+            cls.ignored = True
+            raise Unavailable("stopped by a signal")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -569,7 +625,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dsn-env", default="INV_BASE_BACKUP_DSN")
     args = parser.parse_args(argv)
     for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-        signal.signal(number, stop)
+        signal.signal(number, Stop.handle)
     from sqlalchemy.exc import SQLAlchemyError
     from saintvision.errors import InvError
     try:

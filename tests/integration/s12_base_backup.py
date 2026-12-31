@@ -142,6 +142,7 @@ class BaseBackup:
             "backup of another cluster": dict(docker=f'args=("$@"); [[ " $* " != *" pg_basebackup "* ]] || for i in "${{!args[@]}}"; do '
                                                      f'[[ ${{args[i]}} != container:* ]] || args[i]=container:{other}; done\nexec "$real" "${{args[@]}}"'),
             "container of another cluster": dict(container=other),
+            "WAL archiving off": dict(docker='[[ "$*" != *archive_mode* ]] || { echo off; exit; }\nexec "$real" "$@"'),
             "age fails late": dict(age=self.shim("age", '"$real" "$@"; exit 1')),
             "age stops early": dict(age=self.shim("age", "head -c 1000; exit 1")),
             "an identity for a recipient": dict(recipient="AGE-SECRET-KEY-1" + "Q" * 58),
@@ -153,6 +154,7 @@ class BaseBackup:
                     "changed after the check": "the backup changed after PostgreSQL verified it", "WAL changed after the check": "the backup changed after PostgreSQL verified it",
                     "added after the check": "the backup changed after PostgreSQL verified it", "backup of another cluster": "the backup is of another cluster",
                     "container of another cluster": "the DSN is not the server of that container", "age fails late": "age failed", "age stops early": "age failed",
+                    "WAL archiving off": "archive_mode is off: turn on WAL archiving before taking a base backup",
                     "unknown tenant": "--actor is not an active user of --tenant", "unknown actor": "--actor is not an active user of --tenant"}
         for number, (what, change) in enumerate(cases.items()):
             name = f"bad-{number}.tar.age"
@@ -179,24 +181,89 @@ class BaseBackup:
         assert code == 1 and "without a record" in body["reason"] and loose.exists() and self.rows() == kept
         loose.unlink()
 
-        # Stopped while age runs: a signal cleans up, a kill leaves plaintext that the next run removes.
-        for sent in (signal.SIGTERM, signal.SIGKILL):
-            name, mark = f"stopped-{sent}.tar.age", self.root / f"mark-{sent}"
-            age = self.shim("age", f'echo $$ > {mark}.new; mv {mark}.new {mark}; exec sleep 120')
-            process = subprocess.Popen(self.arguments(name, age=age), env=self.environment(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.interruptions()
+
+    # -------------------------------------------------------------- stopped at the worst moments
+
+    def start(self, name, docker=None, **changes):
+        # Its own session, as from a terminal; the signals are sent to the command alone.
+        return subprocess.Popen(self.arguments(name, **changes), env=self.environment(docker), stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+
+    def stopped(self, what, name, process):
+        """Ended by a signal: nothing is left, nothing is recorded, and the same command then works."""
+        kept = self.rows()
+        out, err = process.communicate(timeout=60)
+        print("stopped:", what, process.returncode, out.decode().strip(), flush=True)
+        assert process.returncode == 2 and json.loads(out)["reason"] == "stopped by a signal" and b"Traceback" not in err, err
+        self.nothing_left(name)
+        assert not self.helpers() and self.rows() == kept
+        self.again(name)
+
+    def again(self, name):
+        kept = self.rows()
+        code, body = self.take(name)
+        assert code == 0 and body["status"] == "recorded" and not list(self.work.glob("plain-*")) and not self.helpers()
+        assert len(self.rows()) == len(kept) + 1
+
+    def helpers(self):
+        return subprocess.run(["docker", "ps", "-aq", "--filter", "name=sv-base-backup-"], check=True, capture_output=True, text=True).stdout.split()
+
+    def interruptions(self):
+        def stuck_age(mark):
+            return self.shim("age", f"echo $$ > {mark}.new; mv {mark}.new {mark}; exec sleep 120")
+
+        # One signal, and two in a row, while age does not read.
+        for what, signals in (("once", [signal.SIGTERM]), ("twice", [signal.SIGHUP, signal.SIGHUP, signal.SIGINT, signal.SIGTERM])):
+            name, mark = f"stop-{what}.tar.age", self.root / f"mark-{what}"
+            process = self.start(name, age=stuck_age(mark))
             self.wait("age starting", mark.exists)
             time.sleep(.5)
             assert list(self.work.glob("plain-*"))
-            process.send_signal(sent)
-            process.communicate(timeout=30)
-            if sent == signal.SIGKILL:
-                os.kill(int(mark.read_text()), signal.SIGKILL)
-                assert process.returncode == -signal.SIGKILL and list(self.work.glob("plain-*")) and not (self.source / name).exists()
+            for number in signals:
+                process.send_signal(number)
+            self.stopped(what, name, process)
+
+        # A second signal while a slow ``docker rm`` holds up the cleaning that the first one started.
+        slow, mark, busy = self.root / "slow", self.root / "mark-slow", self.root / "busy"
+        rm = f'[[ $1 != rm || ! -e {slow} ]] || {{ touch {busy}; sleep 2; }}\nexec "$real" "$@"'
+        process = self.start("stop-slow.tar.age", docker=rm, age=stuck_age(mark))
+        self.wait("age starting", mark.exists)
+        slow.touch()
+        process.send_signal(signal.SIGTERM)
+        self.wait("the cleaning", busy.exists)
+        process.send_signal(signal.SIGHUP)
+        assert list(self.work.glob("plain-*"))
+        self.stopped("second signal while cleaning", "stop-slow.tar.age", process)
+
+        # The first signal while a run without any fault removes its plaintext.
+        slow.unlink(), busy.unlink()
+        process = self.start("stop-clean.tar.age", docker=rm, age=self.shim("age", f'"$real" "$@" || exit; touch {slow}'))
+        self.wait("the cleaning", busy.exists)
+        assert list(self.work.glob("plain-*"))
+        process.send_signal(signal.SIGTERM)
+        self.stopped("first signal while cleaning", "stop-clean.tar.age", process)
+
+        # Killed while age runs: the plaintext stays until the next run.
+        name, mark = "kill-age.tar.age", self.root / "mark-kill"
+        process = self.start(name, age=stuck_age(mark))
+        self.wait("age starting", mark.exists)
+        process.kill()
+        process.communicate(timeout=30)
+        os.kill(int(mark.read_text()), signal.SIGKILL)
+        assert list(self.work.glob("plain-*")) and not (self.source / name).exists()
+        self.again(name)
+
+        # Killed while pg_basebackup runs: its container goes on writing until the next run, a repeated one included.
+        for repeated in (False, True):
+            name, kept = f"kill-backup-{repeated}.tar.age", self.rows()
+            process = self.start(name, docker='[[ " $* " != *" pg_basebackup "* ]] || set -- "$@" --max-rate=1M\nexec "$real" "$@"')
+            self.wait("pg_basebackup writing", lambda: list(self.work.glob("plain-*/base/*/*")))
+            process.kill()
+            process.wait(timeout=30)
+            assert self.helpers() and list(self.work.glob("plain-*")) and self.rows() == kept
+            if repeated:
+                code, body = self.take()
+                assert code == 0 and body["status"] == "replayed" and self.rows() == kept
+                assert not list(self.work.glob("plain-*")) and not self.helpers()
             else:
-                assert process.returncode == 2
-                self.nothing_left(name)
-            assert self.rows() == kept
-            code, body = self.take(name)
-            assert code == 0 and body["status"] == "recorded" and not list(self.work.glob("plain-*"))
-            assert len(self.rows()) == len(kept) + 1
-            kept = self.rows()
+                self.again(name)
