@@ -1,4 +1,4 @@
-"""The 60-second expiry warning on the built screen: what Chromium really computes, on the real clock."""
+"""The 60-second expiry warning on the built screen: what Chromium really computes, and what a sleep changes."""
 from datetime import datetime, timedelta, timezone
 import re
 import socket
@@ -12,19 +12,55 @@ from test_ui_gaps_browser import prod_bundle_page, running_business_server, synt
 
 NODES = re.compile(r'/v1/(projects/[^/]+/)?nodes(\?|$)')
 
-# Read the style in the same turn in which the digits change, so no second is missed or mixed up.
+CHECKING = '시간을 다시 확인하는 중'
+BLOCKED = '서버에서 시간을 확인하지 못해 승인을 막아 두었습니다.'
+
+# The PC's two clocks and its network, which the test can move or stop. The server and its answers stay real.
+PC = """() => {
+  const mono = performance.now.bind(performance), wall = Date.now, send = window.fetch;
+  const pc = window.pc = { ahead: 0, stopped: null, silent: false };
+  performance.now = () => pc.stopped ?? mono();
+  // Ten minutes fast all the time: the page must not take over the PC's date.
+  Date.now = () => wall() + 600000 + pc.ahead + (pc.stopped === null ? 0 : pc.stopped - mono());
+  window.fetch = async (...request) => {
+    if (pc.silent) return new Promise((_, stop) =>
+      request[1]?.signal?.addEventListener('abort', () => stop(new DOMException('aborted', 'AbortError'))));
+    const answer = await send(...request);
+    if (pc.stopped === null || !answer.headers.has('date')) return answer;
+    const headers = new Headers(answer.headers);  // A stopped clock must not be set right by the running server.
+    headers.delete('date');
+    return new Response(answer.body, { status: answer.status, headers });
+  };
+}"""
+
+# Read the style in the same turn in which the digits change, so a slow test runner mixes nothing up.
 WATCH = """() => {
   const box = document.querySelector('.approval-time-left');
   const timer = box.children[1];
+  const state = window.expiry = { seen: [], started: [], ended: [], frames: [], timing: null };
   const read = () => {
-    const style = getComputedStyle(timer);
-    const [m, s] = timer.textContent.split(':').map(Number);
-    window.expirySeen.push({
-      left: m * 60 + s, name: style.animationName, running: timer.getAnimations().length,
+    const style = getComputedStyle(timer), running = timer.getAnimations(), text = timer.textContent;
+    const [m, s] = text.split(':').map(Number);
+    if (running.length && !state.timing) {
+      const { duration, iterations, endTime } = running[0].effect.getComputedTiming();
+      state.timing = { duration, iterations, endTime };
+    }
+    state.seen.push({
+      text, left: Number.isNaN(m * 60 + s) ? null : m * 60 + s, name: style.animationName, running: running.length,
       color: style.color, words: box.querySelector('[role=status]').textContent,
     });
   };
-  window.expirySeen = [];
+  timer.addEventListener('animationstart', (e) => {
+    state.started.push(e.animationName);
+    const step = () => {
+      if (state.ended.length || state.frames.length > 5000) return;
+      const style = getComputedStyle(timer);
+      state.frames.push({ ring: style.boxShadow, color: style.color, opacity: style.opacity });
+      requestAnimationFrame(step);
+    };
+    step();
+  });
+  timer.addEventListener('animationend', (e) => state.ended.push(e.elapsedTime));
   read();
   new MutationObserver(read).observe(timer, { characterData: true, childList: true, subtree: true });
 }"""
@@ -32,11 +68,11 @@ WATCH = """() => {
 # Every frame of a little more than two periods.
 FRAMES = """() => new Promise((done) => {
   const timer = document.querySelector('.approval-time-left').children[1];
-  const seen = [], start = performance.now();
-  const step = (now) => {
+  const seen = [], start = document.timeline.currentTime;
+  const step = () => {
     const style = getComputedStyle(timer);
     seen.push({ ring: style.boxShadow, color: style.color, opacity: style.opacity });
-    if (now - start < 2100) requestAnimationFrame(step); else done(seen);
+    if (document.timeline.currentTime - start < 2100) requestAnimationFrame(step); else done(seen);
   };
   requestAnimationFrame(step);
 })"""
@@ -99,18 +135,68 @@ def check_loading_placeholder(page):
     expect(placeholder).to_have_count(0)
 
 
-def check_time_after_stopped_timers(page, expires):
-    """The page's only thread is really held for eight seconds, so none of its timers can run."""
-    last, count = page.evaluate("""() => {
-      const seen = [window.expirySeen.at(-1).left, window.expirySeen.length];
-      for (const end = performance.now() + 8000; performance.now() < end;);
-      return seen;
-    }""")
-    page.wait_for_function('(n) => window.expirySeen.length > n', arg=count, timeout=1_000)
-    shown = page.evaluate('window.expirySeen.at(-1).left')
+def last_row(page):
+    return page.evaluate('window.expiry.seen.at(-1)')
+
+
+def check_right_again(page, expires):
+    """The digits are back and are the server's time, within the second or two that the header leaves open."""
+    page.wait_for_function('window.expiry.seen.at(-1).left !== null', timeout=15_000)
+    shown = page.evaluate("document.querySelector('.approval-time-left').children[1].textContent")
     real = (expires - datetime.now(timezone.utc)).total_seconds()
-    assert page.evaluate('(n) => window.expirySeen[n].left', count) <= last - 8, 'It went on from where it stood'
-    assert abs(shown - real) <= 3, (shown, real)
+    minutes, seconds = shown.split(':')
+    assert abs(int(minutes) * 60 + int(seconds) - real) <= 3, (shown, real)
+
+
+def check_clock_in_doubt(page, expires):
+    """A page that stood still, and a sleep that stopped the monotonic clock, while the server does not answer."""
+    from playwright.sync_api import expect
+
+    approve = page.get_by_role('button', name='승인 확정', exact=True)
+    expect(approve).to_be_enabled()
+    # The page's only thread is really held, so none of its timers can run.
+    count = page.evaluate("""() => {
+      const n = window.expiry.seen.length;
+      for (const end = performance.now() + 8000; performance.now() < end;);
+      return n;
+    }""")
+    page.wait_for_function('(n) => window.expiry.seen.length > n', arg=count)
+    assert page.evaluate('(n) => window.expiry.seen[n].text', count) == CHECKING
+    check_right_again(page, expires)
+
+    votes = []
+    page.on('request', lambda r: votes.append(r.url) if r.method == 'POST' and '/approvals/' in r.url else None)
+    # In one turn: the PC sleeps for two minutes, loses the network, and somebody clicks before anything else runs.
+    page.evaluate("""() => {
+      window.pc.silent = true;
+      window.pc.ahead += 120000;
+      [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '승인 확정').click();
+    }""")
+    page.wait_for_function('(t) => window.expiry.seen.at(-1).text === t', arg=CHECKING)
+    expect(approve).to_be_disabled()
+    expect(page.get_by_role('button', name='반려', exact=True)).to_be_enabled()
+    expect(page.get_by_test_id('approval-expiry-warning')).to_have_text(BLOCKED, timeout=20_000)
+    expect(approve).to_be_disabled()
+    assert last_row(page)['text'] == CHECKING and votes == []
+    page.evaluate("""() => {
+      window.pc.silent = false;
+      [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '시간 다시 확인').click();
+    }""")
+    check_right_again(page, expires)
+    expect(approve).to_be_enabled()
+    assert votes == []
+
+
+def step_to(page, left):
+    """Moves both stopped clocks until exactly this many seconds are shown, however long the runner takes."""
+    for _ in range(200):
+        shown = last_row(page)['left']
+        assert shown is not None, last_row(page)
+        if shown == left:
+            return
+        page.evaluate('(ms) => { window.pc.stopped += ms }', max(-2000, min(2000, (shown - left) * 1000)))
+        page.wait_for_function('(n) => window.expiry.seen.at(-1).left !== n', arg=shown)
+    raise AssertionError(f'{left} seconds never appeared')
 
 
 def test_approval_expiry_warning_starts_at_60_seconds(studio_business, tmp_path):  # noqa: F811
@@ -126,38 +212,55 @@ def test_approval_expiry_warning_starts_at_60_seconds(studio_business, tmp_path)
          synthetic_idp_for(a.jwt, origin, actor='alice') as (config, _seen), \
          prod_bundle_page(server.base_url, port, entry='/studio', config=config) as (page, _proxy):
         page.on('pageerror', lambda error: errors.append(str(error)))
-        a.policy['expiresAt'] = (datetime.now(timezone.utc) + timedelta(seconds=100)).isoformat()
-        request(a)
         with page.expect_response(lambda r: r.url.endswith('/v1/projects')):
             page.get_by_role('button', name='조직 계정으로 로그인').click()
-        # A wrong PC clock must not matter: ten minutes fast, and this approval would long be over.
-        page.evaluate('() => { const now = Date.now; Date.now = () => now() + 600000 }')
+        page.evaluate(PC)
+        page.context.new_cdp_session(page).send('Emulation.setCPUThrottlingRate', {'rate': 6})
         page.get_by_test_id('header-tab-approvals').click()
-        expect(page.get_by_role('heading', name='승인할 작업 스냅샷')).to_be_visible()
+        # Only now, so that a slow start of the page takes nothing from this time.
+        expires = datetime.now(timezone.utc) + timedelta(seconds=120)
+        a.policy['expiresAt'] = expires.isoformat()
+        request(a)
+        expect(page.get_by_role('heading', name='승인할 작업 스냅샷')).to_be_visible(timeout=20_000)
         page.evaluate(WATCH)
-        assert page.evaluate('window.expirySeen[0].left') > 61, 'The page opened too late to see 61 seconds'
+        check_clock_in_doubt(page, expires)
 
-        page.wait_for_function('window.expirySeen.at(-1).left <= 60', timeout=60_000)
-        timing = page.evaluate(TIMING, '.approval-time-left > span:nth-child(2)')
-        assert timing == {'duration': 1000, 'iterations': 5, 'endTime': 5000}
-        frames = page.evaluate(FRAMES)
-        assert len({f['ring'] for f in frames}) > 2, 'Nothing visibly changes'
-        assert len({(f['color'], f['opacity']) for f in frames}) == 1 and frames[0]['opacity'] == '1'
-
-        page.wait_for_function('window.expirySeen.at(-1).left <= 53', timeout=20_000)
-        seen = page.evaluate('window.expirySeen')
-        assert set(range(53, 62)) <= {row['left'] for row in seen}, seen
-        before = [row for row in seen if row['left'] > 60]
-        after = [row for row in seen if row['left'] <= 60]
+        # The page itself stops its clocks just before the boundary, and the test then moves them second by second.
+        page.wait_for_function("""() => {
+          const left = window.expiry.seen.at(-1).left;
+          if (left === null || left > 64) return false;
+          window.pc.stopped = performance.now();
+          return true;
+        }""", timeout=120_000)
+        step_to(page, 62)
+        page.evaluate(WATCH)
+        step_to(page, 61)
+        page.evaluate(FRAMES)
+        before = page.evaluate('window.expiry.seen')
+        assert [row['left'] for row in before] == [62, 61]
         # An animation without its @keyframes has a computed name but never runs, so both are checked.
         assert all((r['name'], r['running'], r['words']) == ('none', 0, '') for r in before), before
-        assert all((r['name'], r['words']) == ('pulse', '곧 만료됩니다') for r in after), after
-        # Five flashes end as 55 appears, so that second may show either; the colour and words stay.
-        assert all(r['running'] == 1 for r in after if r['left'] > 55), after
-        assert all(r['running'] == 0 for r in after if r['left'] < 55), after
+        assert page.evaluate('window.expiry.started') == []
+
+        step_to(page, 60)
+        first = last_row(page)
+        assert (first['left'], first['name'], first['running'], first['words']) == (60, 'pulse', 1, '곧 만료됩니다')
+        page.wait_for_function('window.expiry.ended.length > 0', timeout=30_000)
+        state = page.evaluate('window.expiry')
+        assert state['timing'] == {'duration': 1000, 'iterations': 5, 'endTime': 5000}
+        assert (state['started'], state['ended']) == (['pulse'], [5])
+        assert len({f['ring'] for f in state['frames']}) > 2, 'Nothing visibly changes'
+        assert {(f['color'], f['opacity']) for f in state['frames']} == {(first['color'], '1')}
+        # The five flashes are over for good; the colour and the words stay.
+        for left in (59, 55, 54):
+            step_to(page, left)
         assert {f['ring'] for f in page.evaluate(FRAMES)} == {'none'}
-        assert len({r['color'] for r in after}) == 1
-        assert not {r['color'] for r in before} & {r['color'] for r in after}
+        state = page.evaluate('window.expiry')
+        after = [row for row in state['seen'] if row['left'] < 60]
+        assert after and all((r['running'], r['words']) == (0, '곧 만료됩니다') for r in after), after
+        assert state['started'] == ['pulse']
+        assert {r['color'] for r in after} == {first['color']}
+        assert first['color'] not in {r['color'] for r in before}
 
         for theme in ('light', 'dark'):
             page.evaluate("(t) => document.documentElement.setAttribute('data-theme', t)", theme)
@@ -174,12 +277,11 @@ def test_approval_expiry_warning_starts_at_60_seconds(studio_business, tmp_path)
         page.emulate_media(reduced_motion='reduce')
         still = page.evaluate(FRAMES)
         assert {f['ring'] for f in still} == {'none'}
-        last = page.evaluate('window.expirySeen.at(-1)')
-        assert 0 < last['left'] < 60
+        step_to(page, 53)
+        last = last_row(page)
         assert (last['name'], last['running'], last['words']) == ('none', 0, '곧 만료됩니다')
         assert contrast(page.evaluate(COLOURS)[0], back) >= 4.5
         page.locator('.approval-time-left').screenshot(path=str(ROOT / '.work/approval-expiry-reduced-motion.png'))
         page.emulate_media(reduced_motion='no-preference')
-        check_time_after_stopped_timers(page, datetime.fromisoformat(a.policy['expiresAt']))
         check_loading_placeholder(page)
     assert not errors

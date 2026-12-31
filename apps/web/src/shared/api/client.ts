@@ -1,5 +1,5 @@
 import { ProblemDetails } from '@/contracts/types';
-import { noteServerDate } from './serverClock';
+import { beginServerRead, noteServerDate } from './serverClock';
 
 /**
  * Generate a 32-character lowercase hex string for W3C trace-id
@@ -215,11 +215,12 @@ export async function apiClient<T>(endpoint: string, options: RequestOptions = {
     headers.set('Idempotency-Key', options.idempotencyKey);
   }
 
+  const read = beginServerRead();
   const response = await fetch(endpoint, {
     ...options,
     headers,
   });
-  noteServerDate(response.headers?.get('date'));
+  if (response.ok) noteServerDate(response.headers?.get('date'), read);
 
   if (!response.ok) {
     let problem: ProblemDetails;
