@@ -1,83 +1,17 @@
 name: Release-only PC3 rehearsal
 on:
   push:
-    branches: [agent/claude/final-release]
+    branches: [ci/codex/pc3-port-check-1]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  failed-upgrade:
-    name: ${{ matrix.job }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - job: failed-upgrade
-            retry: '0'
-          - job: failed-upgrade-retry
-            retry: '1'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    env:
-      REHEARSE_RETRY: ${{ matrix.retry }}
-      PYTHONPATH: .:src:services/control-plane/src:tools:tests:tests/integration
-      PRODUCT: ${{ github.sha }}
-      PRIOR: 72af3e4257462a98f6af2e7c55ddae05adbcefed
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Fetch digest-locked CI images
-        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" nginx:alpine postgres:16-alpine python:3.12-slim docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: apps/web/package-lock.json
-      - name: Install Python test dependencies and Chromium
-        run: |
-          python -m pip install -q -r requirements-backend.txt -r requirements-test.txt playwright==1.62.0
-          python -m playwright install chromium
-      - name: Check manifest and site evidence
-        run: python -m pytest -q -rp tests/test_on_site_evidence.py tests/test_role_release_tools.py -k "on_site_evidence or release_manifest_image_binding or release_inspection"
-      - name: Fetch pinned rollback inputs and build the previous portal
-        run: |
-          python3 "$GITHUB_WORKSPACE/tools/ci_images.py" pgvector/pgvector:pg16
-          git fetch origin caaf7b692bd828b22bc2f09a146ae7d32dbb3616
-          git worktree add --detach "$RUNNER_TEMP/old74" 31e466c45ef7c79658b5448b1c03844f0084b49a
-          test "$(git rev-parse HEAD)" = "$PRODUCT"
-          git worktree add --detach "$RUNNER_TEMP/restore" "$PRODUCT"
-          (cd "$RUNNER_TEMP/restore" && echo '98df4263beb460bf2597e2d503ef084a8e61539eab163d2e590a60a78ba7b115  tools/pc3_restore.py' | sha256sum -c -)
-          git show caaf7b692bd828b22bc2f09a146ae7d32dbb3616:tests/rollback-01b1-restore.sh > "$RUNNER_TEMP/rollback-01b1-restore.sh"
-          cd "$RUNNER_TEMP/old74/apps/web"
-          npm ci --ignore-scripts
-          npm run build
-      - name: Return to 0074 after candidate data recreation
-        run: |
-          export PATH="/usr/lib/postgresql/16/bin:$PATH"
-          export INV_PYTHON_NODE_IMAGE="sha256:$(printf '%064d' 1)"
-          mkdir -p apps/web/dist
-          python -m pytest -q -s --tb=short --junitxml=/tmp/failed-upgrade.xml tests/integration/pc3_release_rehearsal.py::test_failed_upgrade
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: pc3-${{ matrix.job }}
-          if-no-files-found: error
-          path: |
-            /tmp/failed-upgrade.xml
-            dist/failed-upgrade.json
   first-job:
     name: ${{ matrix.job }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - job: first-job
-            test: test_pc3_first_job
           - job: start-order
             test: test_pc3_start_order
     runs-on: ubuntu-24.04
@@ -87,6 +21,22 @@ jobs:
       PRODUCT: ${{ github.sha }}
       PRIOR: 72af3e4257462a98f6af2e7c55ddae05adbcefed
     steps:
+      - name: Identify hosted port owners before checkout
+        run: |
+          cat > "$RUNNER_TEMP/port-owner" <<'SH'
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          echo "port-check $1 $(date -u +%FT%TZ)"
+          sudo ss -H -lntp 'sport = :443' | python3 -c '
+          import re,subprocess,sys
+          rows = sys.stdin.read()
+          print("listener-count",len(rows.splitlines()))
+          for pid in sorted(set(re.findall(r"pid=(\d+)", rows))):
+              fields=subprocess.run(["sudo","ps","-p",pid,"-o","comm=,lstart="],capture_output=True,text=True)
+              print("listener-program-utc",fields.stdout.strip() if fields.returncode==0 else "gone")'
+          docker ps --quiet | wc -l
+          SH
+          bash "$RUNNER_TEMP/port-owner" before-checkout
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -146,6 +96,7 @@ jobs:
             echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node"
             echo "INV_RUN_NODE_TESTS=1"
           } >> "$GITHUB_ENV"
+      - run: bash "$RUNNER_TEMP/port-owner" before-rehearsal
       - name: Run pc3-${{ matrix.job }} on isolated hosted services
         run: python -m pytest -q -s --tb=short --junitxml=/tmp/pc3-${{ matrix.job }}.xml tests/integration/pc3_release_rehearsal.py::${{ matrix.test }}
       - uses: actions/upload-artifact@v4
@@ -161,29 +112,3 @@ jobs:
           name: first-job-events
           path: ${{ runner.temp }}/first-job-events.jsonl
           if-no-files-found: warn
-  data-recovery:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    env:
-      PYTHONPATH: .:src:services/control-plane/src:tools:tests:tests/integration
-      PRODUCT: ${{ github.sha }}
-      PRIOR: 72af3e4257462a98f6af2e7c55ddae05adbcefed
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Fetch digest-locked CI images
-        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" postgres:16-alpine python:3.12-slim docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: python -m pip install -q -r requirements-test.txt -r requirements-backend.txt
-      - name: Run pc3-data-recovery on isolated hosted services
-        run: python -m pytest -q -s --tb=short --junitxml=/tmp/pc3-data-recovery.xml tests/integration/pc3_release_rehearsal.py::test_pc3_data_recovery
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: pc3-data-recovery-junit
-          path: /tmp/pc3-data-recovery.xml
-          if-no-files-found: error
