@@ -31,7 +31,7 @@ sha = lambda b: hashlib.sha256(b).hexdigest()
 layout = dict(purpose="saintvision/node-nonroot-bind-layout/v1")
 host = dict(purpose="saintvision/node-fixed-host-target/v4", layout=sha(canon(layout)))
 op = str(uuid4())
-plan = dict(purpose=approval.PURPOSE,operation=op,host=host,layout=layout,
+plan = dict(registration=dict(contribution_id=cid),purpose=approval.PURPOSE,operation=op,host=host,layout=layout,
             start=dict(purpose="saintvision/fixed-created-start/v2",host=sha(canon(host)),operation=op))
 (root/'new/proposal.json').write_bytes(canon(plan))
 log = root/'calls'
@@ -74,9 +74,10 @@ def paste(text,answer=None,**options):
 assert paste(f'export PATH={root}:$PATH REPO={root}/repo PYTHON_BIN={wrapper} APPROVED_SHA={rev}')[0]==0
 def helpers(text):
     assert paste(text)[0]==0
-def reject(text, answer='wrong', **kw):
+def reject(text, answer=None, **kw):
     before=log.read_bytes()
-    rc,_=paste(text,answer,**kw)
+    rc,out=paste(text,answer,**kw)
+    if answer is None: assert not re.search(r'RETYPE [0-9]{4}:',out)
     assert rc != 0 and before==log.read_bytes()
 helpers(body('60'))
 for field in re.findall(r"'<([A-Z]+)>'", B['60']):
@@ -84,6 +85,7 @@ for field in re.findall(r"'<([A-Z]+)>'", B['60']):
     helpers(body('60',**{field:''}))
     reject(body('61'))
 for change in (dict(DB='/srv/saintvision-contributions'),dict(PC='not-this-host'),dict(PIN='0'*64)):
+    print('change',list(change),flush=True)
     helpers(body('60',**change))
     reject(body('61'))
 helpers(body('60'))
