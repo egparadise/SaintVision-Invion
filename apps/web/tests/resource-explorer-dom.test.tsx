@@ -864,7 +864,8 @@ describe('VF-GM-02: My Computer / Resource Explorer Fabric & Topology Harness', 
 
       // Integrity verified is PASS
       const integrityElem = container.querySelector('[data-testid="storage-observation-integrity"]');
-      expect(integrityElem?.textContent).toContain('무결성 확인됨 (VERIFIED)');
+      expect(integrityElem?.textContent).toContain('확인됨 (Evidence verified)');
+      expect(container.querySelector('[data-testid="storage-observation-sample"]')?.textContent).toContain('표본 정상 (Sample matches)');
 
       // Counts rendered accurately
       const countsElem = container.querySelector('[data-testid="storage-observation-counts"]');
