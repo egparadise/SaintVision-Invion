@@ -179,20 +179,27 @@ launch(first=True)
 mark('Release services started, enrolling')
 run_cli([*pilot, "enroll", "--csr", str(state / "csr.pem")], env_extra={})
 stderr_log = node_dir / "inv-node-stderr.log"
-daemon_holder["proc"], node_endpoint = start_inv_node(
-    listen_addr=node_listen,
-    tenant_id=tenant_id,
-    node_id=node_id,
-    epoch_id=epoch_id,
-    profile_version=profile.version,
-    python_image=python_image,
-    state_dir=state_dir,
-    pub_key_file=pub_key_file,
-    limits_file=limits_file,
-    server_files=server_files,
-    peer_policy=peer_policy,
-    stderr_log=stderr_log,
-)
+start_order = sys.argv[1:] == ["start-order"]
+if start_order:
+    import order_probe
+
+    order_probe.setup(tmp_path, tenant_id, node_id, epoch_id, profile.version,
+                      python_image, addr, data["nodePort"], runtime_dsn)
+else:
+    daemon_holder["proc"], node_endpoint = start_inv_node(
+        listen_addr=node_listen,
+        tenant_id=tenant_id,
+        node_id=node_id,
+        epoch_id=epoch_id,
+        profile_version=profile.version,
+        python_image=python_image,
+        state_dir=state_dir,
+        pub_key_file=pub_key_file,
+        limits_file=limits_file,
+        server_files=server_files,
+        peer_policy=peer_policy,
+        stderr_log=stderr_log,
+    )
 
 mark('Node enrolled and started')
 op_env = {
@@ -394,6 +401,9 @@ with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
         challenge = api("POST", root + "/" + aid + "/challenge", {}, voter)
         api("POST", root + "/" + aid + "/decision", dict(**challenge, decision="approve"), voter)
     api("POST", "operations/kill-switch/clear", dict(**intent, approvalId=aid))
+    if start_order:
+        order_probe.probe(certs, runtime_dsn, node_id, api)
+        verify_gateway()
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         contexts = {}
@@ -781,7 +791,6 @@ with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
             card=req_page.get_by_test_id('node-card-'+node_id)
             expect(card).to_be_visible()
             expect(card).to_contain_text('새 작업을 받을 수 있음',timeout=30000)
-            proc=daemon_holder['proc']
             observed = {}
             def note_response(response):
                 if urlsplit(response.url).path != "/v1/nodes" or response.status != 200:
@@ -796,7 +805,10 @@ with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
             started = time.monotonic()
             utc_start = datetime.now(timezone.utc)
             req_page.on("response", note_response)
-            proc.send_signal(__import__("signal").SIGSTOP)
+            if start_order:
+                command("docker", "pause", "order-node")
+            else:
+                daemon_holder["proc"].send_signal(__import__("signal").SIGSTOP)
             expect(card).to_contain_text("OFFLINE", timeout=60000)
             badge_at = datetime.now(timezone.utc)
             expect(card).to_contain_text("서버가 오프라인으로 판정함", timeout=max(1, (60 - (time.monotonic() - started)) * 1000))
@@ -811,9 +823,14 @@ with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
             mark(f'Loss: lastHeartbeatAt={last.isoformat()} automatic badge={badge:.6f}s, '
                  f'server={server:.6f}s, reason={reason:.6f}s')
             assert all(0 <= elapsed <= 60 for elapsed in (badge, server, reason))
-            proc.send_signal(__import__("signal").SIGCONT)
+            if start_order:
+                command("docker", "unpause", "order-node")
+            else:
+                daemon_holder["proc"].send_signal(__import__("signal").SIGCONT)
             expect(card).to_contain_text('새 작업을 받을 수 있음',timeout=30000)
             mark('Recovery shown')
+            if start_order:
+                break  # The full stack already restarted three times before this job.
             before = web_state()
             pc3('stop')
             gateway_start = time.monotonic()

@@ -7,6 +7,15 @@ permissions:
   contents: read
 jobs:
   first-job:
+    name: ${{ matrix.job }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - job: first-job
+            test: test_pc3_first_job
+          - job: start-order
+            test: test_pc3_start_order
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -71,13 +80,13 @@ jobs:
             echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node"
             echo "INV_RUN_NODE_TESTS=1"
           } >> "$GITHUB_ENV"
-      - name: Run pc3-first-job on isolated hosted services
-        run: python -m pytest -q -s --tb=short --junitxml=/tmp/pc3-first-job.xml tests/integration/pc3_release_rehearsal.py::test_pc3_first_job
+      - name: Run pc3-${{ matrix.job }} on isolated hosted services
+        run: python -m pytest -q -s --tb=short --junitxml=/tmp/pc3-${{ matrix.job }}.xml tests/integration/pc3_release_rehearsal.py::${{ matrix.test }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: pc3-first-job-junit
-          path: /tmp/pc3-first-job.xml
+          name: pc3-${{ matrix.job }}-junit
+          path: /tmp/pc3-${{ matrix.job }}.xml
           if-no-files-found: error
   data-recovery:
     runs-on: ubuntu-24.04
