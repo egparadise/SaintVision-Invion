@@ -163,6 +163,7 @@ def fetch(sha: str, out: Path, policy: dict) -> None:
     runs = []
     for run in _pages(repository, f"actions/runs?head_sha={sha}&per_page=100", "workflow_runs"):
         runs.append({"id": run["id"], "workflow": Path(run["path"].split("@")[0]).name, "sha": run["head_sha"],
+                     "repository": repository, "path": run["path"],
                      "event": run["event"], "attempt": run["run_attempt"], "createdAt": run["created_at"],
                      "startedAt": run["run_started_at"], "status": run["status"], "conclusion": run["conclusion"]})
 
@@ -171,7 +172,7 @@ def fetch(sha: str, out: Path, policy: dict) -> None:
                        | {"steps": [{key: step[key] for key in ("name", "status", "conclusion")} for step in job["steps"]]}
                        for job in _pages(repository, f"actions/runs/{run['id']}/jobs?per_page=100", "jobs")]
         run["artifacts"] = [{"id": a["id"], "name": a["name"], "digest": a["digest"], "createdAt": a["created_at"],
-                             "expired": a["expired"]}
+                             "expired": a["expired"], "expiresAt": a.get("expires_at")}
                             for a in _pages(repository, f"actions/runs/{run['id']}/artifacts?per_page=100", "artifacts")]
 
     def artifact(run: dict, item: dict) -> None:
@@ -514,7 +515,8 @@ def _log(folder: Path, job: dict) -> str | None:
     return path.read_text(encoding="utf-8", errors="replace") if path.is_file() and _hash(path) == job.get("logSha256") else None
 
 
-def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None, again: dict | None = None) -> dict:
+def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None, again: dict | None = None,
+          ac11_field: Path | None = None) -> dict:
     try:
         saved = json.loads((folder / "runs.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -607,6 +609,20 @@ def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None, aga
 
     # ---- reports and tests of the chosen runs only
     chosen_runs = {run["id"]: run for run, _job in chosen.values()}
+    replacements = {}
+    if ac11_field is not None:
+        try:
+            if str(ROOT) not in sys.path:
+                sys.path.insert(0, str(ROOT))
+            from tools.ac11_field_input import Pending, evaluate
+            try:
+                replacements = evaluate(ac11_field, folder, sha, list(chosen_runs.values()), files)
+            except Pending as exc:
+                raise Unreadable(str(exc)) from None
+        except Unreadable:
+            raise
+        except Exception:
+            raise Unreadable("AC-11 field verification refused") from None
     outcomes: dict[str, dict[str, list]] = {key: defaultdict(list) for key in ("passed", "failed", "skipped")}
     reports, junit_rows, handed_over, acceptance, lane_only, copies = [], [], [], [], set(), set()
     for entry in policy["runs"]:
@@ -639,7 +655,13 @@ def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None, aga
                 if others := other_commits(document, sha):
                     differs("report", subject, f"the report belongs to another SHA: {', '.join(sorted(others))}", "other SHA")
                 else:
-                    documents.append(document)
+                    if path in replacements:
+                        checksum, combined = replacements[path]
+                        if _hash(path) != checksum:
+                            raise Unreadable("AC-11 original changed")
+                        documents.append(combined)
+                    else:
+                        documents.append(document)
                 if isinstance(document, dict) and isinstance(document.get("laneOnlyFiles"), list):
                     lane_only.update(document["laneOnlyFiles"])
                 for where, workflow in wanted.get("filesRunIn", {}).items():
@@ -668,7 +690,8 @@ def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None, aga
                 values = [field(document, row["field"]) for document in documents]
                 acceptance.append({"report": subject, "field": row["field"], "value": values[0] if len(values) == 1 else values or None,
                                    "needs": row["needs"], "reason": row["reason"],
-                                   "met": len(values) >= wanted.get("count", 1) and all(
+                                   "met": (entry["workflow"] not in ("ac11-accessibility-e2e.yml", "ac11-aggregate.yml")
+                                           or bool(replacements)) and len(values) >= wanted.get("count", 1) and all(
                                        same(value, row["accepted"][0]) for value in values)})
         for wanted in entry.get("junit", []):
             subject = f"{entry['workflow']} / {wanted['file']}"
@@ -711,6 +734,15 @@ def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None, aga
         paths = [path for _name, path in files[run["id"]]]
         for path in [path for path in paths if path.suffix == ".xml"]:
             found = junit(path)
+            if path in replacements:
+                checksum, _ = replacements[path]
+                if _hash(path) != checksum:
+                    raise Unreadable("AC-11 JUnit changed")
+                # The importer reproduced this exact XML from the original automatic report.
+                # Only its missing-session placeholder is now counted in the combined report.
+                placeholder = "ac11.accessibility::manualAcceptanceMissingCount"
+                if found["failed"].get(placeholder) == "manual-acceptance-not-supplied":
+                    del found["failed"][placeholder]
             relative = path.relative_to(base).as_posix().replace(sha, "SHA")
             if not any(found.values()):
                 continue
@@ -908,6 +940,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sha", default="")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--policy", type=Path, default=POLICY)
+    parser.add_argument("--ac11-field", type=Path, help="judge: private signed AC-11 folder; human token on stdin")
     parser.add_argument("--on-site", type=Path, help="judge: folder with the S12 bundle written on PC3 for this SHA")
     parser.add_argument("--on-site-evidence", type=Path, help="judge: the raw files behind that bundle (docs/on-site-evidence.md); "
                         "without them its on-site items are held. Needs --release-manifest, --tenant and INV_READINESS_DSN")
@@ -937,7 +970,7 @@ def main(argv: list[str] | None = None) -> int:
             from collect_s12_acceptance_evidence import judge_on_site
             args.readiness_dsn_env, args.executor = "INV_READINESS_DSN", "release-verdict"
             again = judge_on_site(args, args.sha)
-        result = judge(args.sha, args.out, policy, args.on_site, again)
+        result = judge(args.sha, args.out, policy, args.on_site, again, args.ac11_field)
     except (Unreadable, OSError, ValueError, KeyError) as error:
         print(f"release verdict could not be read: {type(error).__name__}: {error}", file=sys.stderr)
         return 2
