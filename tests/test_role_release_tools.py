@@ -192,6 +192,8 @@ case "${1:-}" in
     fi
     ;;
   compose)
+    if [[ "$*" == *"config --services"* && "$FAKE_DOCKER_MODE" != missing-observer ]]; then echo observer; fi
+    if [[ "$*" == *"inv.observer_worker --release --check"* && "$FAKE_DOCKER_MODE" == missing-cert ]]; then exit 1; fi
     if [[ "$*" == *"ps -q "* ]]; then echo "${!#}"; fi
     if [[ "$*" == *" up "* && "$*" == *" -f "*" -f "* ]]; then
       for arg in "$@"; do
@@ -248,11 +250,11 @@ def test_pc3_up_from_different_directory_uses_fixed_project_existing_volumes_and
     assert result.returncode == 0, result.stderr
     assert "--project-name synthetic" in log
     assert "volume inspect pg-existing" in log and "volume inspect minio-existing" in log
-    assert "up -d --no-build --pull=never postgres minio control-plane worker" in log
+    assert "up -d --no-build --pull=never postgres minio control-plane worker observer" in log
 
 
 @pytest.mark.parametrize("mode", ["missing-volume", "wrong-volume", "empty-db", "wrong-db",
-                                   "missing-server", "wrong-image", "missing-mc"])
+                                   "missing-server", "wrong-image", "missing-mc", "missing-observer", "missing-cert"])
 def test_pc3_up_rejects_missing_or_unexpected_storage_before_starting(tmp_path: Path, mode: str) -> None:
     result, log = run_pc3(tmp_path, mode=mode)
     assert result.returncode != 0
@@ -278,6 +280,7 @@ def test_pc3_full_rollback_pins_all_previous_images_without_build_or_pull(tmp_pa
     )
     assert result.returncode == 0, result.stderr
     log = log_path.read_text(encoding="utf-8")
+    assert "stop observer" in log
     assert "tag sha256:" not in log
     for name, service in services.items():
         assert f'{name}:\n    image: "{service["imageId"]}"' in log
@@ -304,7 +307,7 @@ def test_mc_preflight_uses_audit_pin():
 def test_pc3_and_compose_lock_storage_and_never_migrate_or_destroy() -> None:
     source = (ROOT / "deploy/release/pc3-services.sh").read_text(encoding="utf-8")
     compose = (ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8")
-    assert "SERVICES=(postgres minio control-plane worker)" in source
+    assert "SERVICES=(postgres minio control-plane worker observer)" in source
     assert "alembic upgrade" not in source and " down " not in source and "volume rm" not in source
     assert "INV_RELEASE_BACKUP_RECEIPT" in source and "INV_RELEASE_APPROVED_SHA" in source
     assert compose.count("external: true") >= 4

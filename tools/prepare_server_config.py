@@ -303,7 +303,30 @@ def _write_and_verify(volume, image, files, private, *, target, verify):
     )
 
 
-def prepare(directory, volume, image, worker_volume=None):
+OBSERVER_ROOT = "/run/saintvision-observer"
+VERIFY_OBSERVER = """
+import hashlib,json,sys
+from inv.observer_release import ROOT,client
+data=json.load(sys.stdin)
+assert {p.name for p in ROOT.iterdir()} == set(data["hashes"])
+for name,digest in data["hashes"].items():
+    assert hashlib.sha256((ROOT/name).read_bytes()).hexdigest()==digest
+client()
+"""
+
+
+def observer_files(worker_files, dsn_path):
+    worker = strict_json(worker_files["worker.json"])
+    files = {"observer.json": json.dumps({"tenantId": worker["tenantId"]}).encode(),
+             "runtime.dsn": read_regular(Path(dsn_path))}
+    if not files["runtime.dsn"].strip() or Path(dsn_path).stat().st_mode & 0o077:
+        raise ValueError("Private runtime DSN file required")
+    for field, name in (("ca_file", "ca.pem"), ("certificate_file", "client.pem"), ("key_file", "key.pem")):
+        files[name] = worker_files[worker["tls"][field].rsplit("/", 1)[1]]
+    return files
+
+
+def prepare(directory, volume, image, worker_volume=None, observer_dsn_file=None):
     volume = _volume_name(volume)
     if worker_volume is not None:
         worker_volume = _volume_name(worker_volume)
@@ -329,6 +352,11 @@ def prepare(directory, volume, image, worker_volume=None):
                 VERIFY_WORKER,
             )
         )
+    if observer_dsn_file is not None:
+        if not worker_volume or worker_volume + "-observer" == volume:
+            raise ValueError("Separate observer volume required")
+        plans.append((_volume_name(worker_volume + "-observer"), observer_files(worker_files, observer_dsn_file),
+                      {"key.pem", "runtime.dsn"}, OBSERVER_ROOT, VERIFY_OBSERVER))
     existing = set(docker("volume", "ls", "--format", "{{.Name}}").splitlines())
     if any(name in existing for name, *_ in plans):
         raise ValueError("Existing volume must never be overwritten")
@@ -383,7 +411,7 @@ def prepare(directory, volume, image, worker_volume=None):
         "volume": volume,
         "workerVolume": worker_volume,
         "imageId": image,
-        "filesVerified": len(api_files) + len(worker_files),
+        "filesVerified": sum(len(plan[1]) for plan in plans),
         "apiFilesVerified": len(api_files),
         "workerFilesVerified": len(worker_files),
         "uid": 65532,
@@ -397,6 +425,7 @@ if __name__ == "__main__":
     parser.add_argument("--directory", required=True)
     parser.add_argument("--volume", required=True)
     parser.add_argument("--worker-volume")
+    parser.add_argument("--observer-dsn-file")
     parser.add_argument("--image", required=True)
     args = parser.parse_args()
     try:
@@ -407,6 +436,7 @@ if __name__ == "__main__":
                     args.volume,
                     args.image,
                     worker_volume=args.worker_volume,
+                    observer_dsn_file=args.observer_dsn_file,
                 )
             )
         )

@@ -111,6 +111,45 @@ services:
     networks:
       - saintvision-net
 
+  observer:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.backend
+    container_name: saintvision-observer
+    command: ["python", "-B", "-m", "inv.observer_worker", "--release"]
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      - INV_RECOVERY_EPOCH=${INV_RECOVERY_EPOCH:?Set the reconciled database recovery epoch}
+    volumes:
+      - type: volume
+        source: observer_config
+        target: /run/saintvision-observer
+        read_only: true
+        volume:
+          nocopy: true
+    tmpfs:
+      - /run/observer-health:rw,noexec,nosuid,nodev,size=64k,uid=65532,gid=65532,mode=0700
+    healthcheck:
+      test: ["CMD", "python", "-B", "-c", "from inv.observer_release import healthy; raise SystemExit(0 if healthy() else 1)"]
+      interval: 5s
+      timeout: 3s
+      retries: 2
+      start_period: 15s
+    logging:
+      driver: local
+      options:
+        max-size: "5m"
+        max-file: "4"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - saintvision-net
+
   postgres:
     image: postgres:16-alpine
     container_name: saintvision-postgres
@@ -155,6 +194,9 @@ volumes:
   worker_config:
     external: true
     name: ${INV_WORKER_CONFIG_VOLUME:?Prepare a private worker configuration volume first}
+  observer_config:
+    external: true
+    name: ${INV_WORKER_CONFIG_VOLUME:?Prepare a private worker configuration volume first}-observer
   postgres_data:
     external: true
     name: ${INV_POSTGRES_VOLUME:?Set the existing PC3 PostgreSQL volume; creation is forbidden}

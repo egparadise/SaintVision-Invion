@@ -47,7 +47,13 @@ class ObservationWorker:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--release", action="store_true")
+    parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
+    if args.release:
+        return release(args)
+    if args.check:
+        parser.error("--check requires --release")
     try:
         config = strict_object(trusted_file(os.environ["INV_OBSERVER_CONFIG"]))
         if set(config) != {"tenantId", "tls"}:
@@ -76,10 +82,33 @@ def main():
     observe_until_stopped(worker, tenant, stop)
 
 
-def observe_until_stopped(worker, tenant, stop):
+def release(args):
+    from .observer_release import configured, heartbeat, singleton
+
+    try:
+        tenant, db, client, dsn = configured()
+        if args.check:
+            return
+        if args.once:
+            raise ValueError()
+        worker = ObservationWorker(db, client)
+        stop = Event()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, lambda *_: stop.set())
+        with singleton(dsn, tenant) as lock:
+            observe_until_stopped(worker, tenant, stop, lock=lock, pulse=heartbeat)
+    except Exception:
+        raise SystemExit("Release observer unavailable") from None
+
+
+def observe_until_stopped(worker, tenant, stop, *, lock=None, pulse=None):
     while not stop.is_set():
+        if lock is not None:
+            lock.execute("SELECT 1")
         try:
             result = worker.once(tenant)
+            if pulse is not None:
+                pulse()
         except Exception:
             result = {"status": "observation-unavailable", "overdueOnline": None}
         print(json.dumps(result), flush=True)

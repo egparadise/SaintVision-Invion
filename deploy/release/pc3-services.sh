@@ -11,7 +11,7 @@ case "${INV_UPLOAD_TLS:-0}" in
   1) COMPOSE+=(-f "$ROOT/deploy/release/pc3-upload-client.compose.yml") ;;
   *) echo "INV_UPLOAD_TLS must be 0 or 1" >&2; exit 2 ;;
 esac
-SERVICES=(postgres minio control-plane worker)
+SERVICES=(postgres minio control-plane worker observer)
 POSTGRES_CONTAINER=saintvision-postgres
 MINIO_CONTAINER=saintvision-minio
 # Independent of the server version. Keep in sync with attest_part_writer.py.
@@ -74,6 +74,15 @@ require_local_images() {
     { echo "pinned mc audit image is missing locally: $MC_IMAGE" >&2; exit 2; }
 }
 
+require_observer() {
+  "${COMPOSE[@]}" config --services | grep -Fx observer >/dev/null ||
+    { echo "observer service required" >&2; exit 2; }
+  docker volume inspect "${INV_WORKER_CONFIG_VOLUME:?}-observer" >/dev/null 2>&1 ||
+    { echo "observer configuration missing" >&2; exit 2; }
+  "${COMPOSE[@]}" run --rm --no-deps -T --pull never observer python -B -m inv.observer_worker --release --check ||
+    { echo "observer credentials or database unavailable" >&2; exit 2; }
+}
+
 verify_rollback() {
   local service image container actual
   while IFS='|' read -r service image; do
@@ -97,7 +106,7 @@ if manifest.get("schemaVersion") != "role-release-inspection:1" or manifest.get(
     raise SystemExit("rollback manifest project differs")
 services = manifest.get("services")
 expected = {"postgres", "minio", "control-plane", "worker"}
-if not isinstance(services, dict) or set(services) != expected:
+if not isinstance(services, dict) or set(services) not in (expected, expected | {"observer"}):
     raise SystemExit("rollback manifest must pin every PC3 service")
 for name, service in services.items():
     image = service.get("imageId", "") if isinstance(service, dict) else ""
@@ -133,6 +142,7 @@ case "$ACTION" in
     "${COMPOSE[@]}" config --quiet
     require_existing_environment
     require_local_images
+    require_observer
     ;;
   ps)
     "${COMPOSE[@]}" ps "${SERVICES[@]}"
@@ -142,6 +152,7 @@ case "$ACTION" in
     require_existing_environment
     require_local_images
     "${COMPOSE[@]}" config --quiet
+    require_observer
     "${COMPOSE[@]}" up -d --no-build --pull=never "${SERVICES[@]}"
     ;;
   rollback)
@@ -150,6 +161,12 @@ case "$ACTION" in
     require_local_images
     "${COMPOSE[@]}" config --quiet
     rollback_images
+    if grep -q '^observer|' <<< "$ROLLBACK_ROWS"; then
+      require_observer
+    else
+      SERVICES=(postgres minio control-plane worker)
+    fi
+    "${COMPOSE[@]}" stop observer
     "${COMPOSE[@]}" up -d --no-build --pull=never "${SERVICES[@]}"
     verify_rollback
     ;;
