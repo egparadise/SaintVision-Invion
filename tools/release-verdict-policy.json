@@ -1249,6 +1249,35 @@
    ]
   },
   {
+   "title": "PC5 예약 관측 단축 진단 (현장 24시간 증거 제외)",
+   "workflow": "pc5-observer.yml",
+   "start": [
+    {
+     "event": "push"
+    }
+   ],
+   "jobs": [
+    {
+     "name": "scheduled-task",
+     "minimumPassed": 197
+    }
+   ],
+   "junit": [
+    {
+     "file": "pc5\\-diagnostic\\.xml",
+     "minimumPassed": 4,
+     "job": "scheduled-task",
+     "artifact": "pc5-observer-junit"
+    },
+    {
+     "file": "pc5\\-observer\\.xml",
+     "minimumPassed": 193,
+     "job": "scheduled-task",
+     "artifact": "pc5-observer-junit"
+    }
+   ]
+  },
+  {
    "title": "AC-11 마이그레이션",
    "workflow": "ac11-migration-rehearsal.yml",
    "start": [
@@ -1889,6 +1918,34 @@
   ]
  },
  "requiredTests": [
+  {
+   "test": "tests\\.pc5_observer_release::test_pc5_scheduled_task_lifecycle",
+   "reason": "PC5 관측 진단은 예약 작업과 구간 수, 연속성 시험의 통과 기록이 필요합니다"
+  },
+  {
+   "test": "tests\\.pc5_observer_release::test_pc5_synthetic_interval_count\\[143\\]",
+   "reason": "PC5 관측 진단은 예약 작업과 구간 수, 연속성 시험의 통과 기록이 필요합니다"
+  },
+  {
+   "test": "tests\\.pc5_observer_release::test_pc5_synthetic_interval_count\\[144\\]",
+   "reason": "PC5 관측 진단은 예약 작업과 구간 수, 연속성 시험의 통과 기록이 필요합니다"
+  },
+  {
+   "test": "tests\\.pc5_observer_release::test_pc5_synthetic_interval_count\\[145\\]",
+   "reason": "PC5 관측 진단은 예약 작업과 구간 수, 연속성 시험의 통과 기록이 필요합니다"
+  },
+  {
+   "test": "tests\\.test_external_monotonic_observer::test_a_continuous_24h_window_yields_a_receipt_the_importer_accepts",
+   "reason": "PC5 관측 진단은 예약 작업과 구간 수, 연속성 시험의 통과 기록이 필요합니다"
+  },
+  {
+   "test": "tests\\.test_external_monotonic_observer::test_restarts_are_refused_not_stitched",
+   "reason": "PC5 관측 진단은 예약 작업과 구간 수, 연속성 시험의 통과 기록이 필요합니다"
+  },
+  {
+   "test": "tests\\.test_external_monotonic_observer::test_a_suspended_observer_is_a_telemetry_gap_and_fails_the_criterion",
+   "reason": "PC5 관측 진단은 예약 작업과 구간 수, 연속성 시험의 통과 기록이 필요합니다"
+  },
   {
    "test": "tests\\.integration\\.pc3_release_rehearsal::test_pc3_data_recovery",
    "reason": "PC3 관찰, 복구 및 첫 실행 예행은 해당 이름으로 통과해야 합니다"
