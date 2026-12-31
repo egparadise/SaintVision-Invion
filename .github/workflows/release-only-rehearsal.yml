@@ -1,7 +1,7 @@
 name: Release-only PC3 rehearsal
 on:
   push:
-    branches: [agent/codex/release-only-rehearsal-654f]
+    branches: [ci/codex/pc3-data-31584f11]
   workflow_dispatch:
 permissions:
   contents: read
