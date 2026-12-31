@@ -28,57 +28,71 @@ GitHub 52810438796은 격리된 테스트용 인증서로 정상 경로와 동�
 
 current.env에는 INV_UPLOAD_TLS=1, INV_UPLOAD_CA_BUNDLE에 기존 신뢰 루트와 공개 CA를 합친 파일 경로, INV_UPLOAD_PROOF_DIR에 authority.json을 담는 디렉터리 경로를 지정한다. previous.env에는 이전 값(처음 전환이라면 INV_UPLOAD_TLS=0)을 명시한다. pc3-services.sh는 1일 때만 기본 구성에 deploy/release/pc3-upload-client.compose.yml을 더한다. 매번 같은 파일로 실행한다. 저장소 이미지와 데이터 볼륨이 현재 것과 다르면 중지한다.
 
+먼저 관문을 켜고 새 설정을 확인한다. 이 단계는 서비스를 바꾸지 않는다.
+
 ```bash
-set -eu
-gateway() { docker compose --env-file /etc/saintvision/upload/tls.env -p sv-upload-tls -f deploy/intranet/storage/upload-tls.compose.yml "$@"; }
-release() (
-  set -a
-  . "/etc/saintvision/upload/$1.env"
-  set +a
-  bash deploy/release/pc3-services.sh "$2"
-)
-gateway config --quiet
-gateway up -d
-release current config
-# 인증서와 쓰기 증거 및 정리 타이머를 검증한 뒤에만 적용
-release current up
-release current ps
+bash -euo pipefail -c '
+  gateway() { docker compose --env-file /etc/saintvision/upload/tls.env -p sv-upload-tls -f deploy/intranet/storage/upload-tls.compose.yml "$@"; }
+  gateway config --quiet
+  gateway up -d
+  set -a; . /etc/saintvision/upload/current.env; set +a
+  bash deploy/release/pc3-services.sh config
+'
+```
+
+위 블록이 0으로 끝나고 인증서와 쓰기 증거 및 정리 타이머를 검증한 뒤에만 다음 블록으로 적용한다.
+
+```bash
+bash -euo pipefail -c '
+  set -a; . /etc/saintvision/upload/current.env; set +a
+  bash deploy/release/pc3-services.sh up
+  bash deploy/release/pc3-services.sh ps
+'
 ```
 
 인증서 만료를 매일 검사한다. 동일 CA 갱신 시 별도 보호 디렉터리 NEXT에 새 쌍을 두고 빈 보호 디렉터리 OLD를 확보한다. CA 교체라면 양쪽 CA를 먼저 신뢰하게 하고 클라이언트를 재생성한다. 파일 바인드에는 이전 inode가 남을 수 있다. 검사 전에는 기존 쌍을 보존한다. nginx가 새 쌍을 읽은 뒤 호스트와 컨테이너에서 일련번호와 실제 읽기를 대조한다.
 
+만료 확인은 읽기만 한다. 남은 기간이 14일 미만이면 0이 아닌 코드로 끝난다.
+
 ```bash
-set -a
-. /etc/saintvision/upload/tls.env
-set +a
-cert="$INV_UPLOAD_TLS_DIR"
-openssl x509 -in "$cert/fullchain.pem" -noout -enddate -checkend 1209600
-# 갱신 작업 창에서만 아래 수행
-openssl x509 -in "$NEXT/fullchain.pem" -noout -checkend 1209600 || exit 1
-openssl x509 -in "$NEXT/fullchain.pem" -noout -checkhost storage.sv.internal | grep -F " does match certificate" || exit 1
-cp -p "$cert/fullchain.pem" "$cert/key.pem" "$OLD/"
-rotate() {
-  install -m 0600 "$1/key.pem" "$cert/key.pem" &&
-  install -m 0644 "$1/fullchain.pem" "$cert/fullchain.pem" &&
-  gateway exec -T upload-tls nginx -t &&
-  gateway exec -T upload-tls nginx -s reload
-}
-probe() {
-  curl --noproxy '*' --resolve storage.sv.internal:9444:127.0.0.1 --cacert "$INV_UPLOAD_CA" --fail --silent --show-error https://storage.sv.internal:9444/minio/health/live &&
-  openssl s_client -connect 127.0.0.1:9444 -servername storage.sv.internal </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256 | grep -Fx "$(openssl x509 -in "$1/fullchain.pem" -noout -fingerprint -sha256)"
-}
-if ! (rotate "$NEXT" && sleep 2 && probe "$NEXT"); then
-  rotate "$OLD" && sleep 2 && probe "$OLD"
-  exit 1
-fi
+bash -euo pipefail -c '
+  set -a; . /etc/saintvision/upload/tls.env; set +a
+  openssl x509 -in "${INV_UPLOAD_TLS_DIR:?}/fullchain.pem" -noout -enddate -checkend 1209600
+'
 ```
 
-위 INV_UPLOAD_CA는 2단계 공개 CA 경로다. 컨테이너 대조나 기존 파일 읽기가 실패해도 같은 셸에서 `rotate "$OLD" && sleep 2 && probe "$OLD"`로 복귀한다. 전체 복귀는 7단계의 중단과 배출 후 이전 설정 볼륨의 해시와 이미지 목록을 확인하고 다음 순서로 한다.
+교체는 갱신 작업 창에서만 [rotate-upload-tls.sh](rotate-upload-tls.sh)로 한다. 명령을 셸에 나누어 붙여 넣지 않는다. NEXT나 OLD가 없거나, OLD에 이미 인증서가 있거나, 새 인증서의 기간이나 이름이 맞지 않으면 아무것도 바꾸지 않고 멈춘다. 기존 쌍은 OLD에 복사해 원본과 대조한 뒤에만 바꾼다. 새 쌍의 확인이 실패하면 OLD로 되돌리고 0이 아닌 코드로 끝난다.
 
 ```bash
-release previous config
-release previous rollback
-release previous ps
-# 이전 주소에서 기존 파일과 체크포인트 읽기 성공 및 관문 의존성 0건 확인 후에만 별도 실행
-docker compose --env-file /etc/saintvision/upload/tls.env -p sv-upload-tls -f deploy/intranet/storage/upload-tls.compose.yml stop upload-tls
+NEXT=/새/인증서/디렉터리 OLD=/빈/보호/디렉터리 bash deploy/intranet/storage/rotate-upload-tls.sh
+```
+
+마지막 줄이 `UPLOAD_TLS_ROTATE_OK`이고 종료 코드가 0일 때만 교체가 끝난 것이다. 그 뒤 컨테이너 대조나 기존 파일 읽기가 실패하면 OLD의 쌍을 NEXT로, 새 빈 디렉터리를 OLD로 지정해 같은 스크립트를 다시 실행한다. 이전 인증서의 남은 기간이 14일 미만이면 스크립트가 거절하므로 교체 창은 만료 14일보다 먼저 잡는다. 스크립트가 실패로 끝났으면 지금 제공 중인 인증서의 지문을 확인하기 전에 다시 실행하지 않는다.
+
+전체 복귀는 7단계의 중단과 배출 후 이전 설정 볼륨의 해시와 이미지 목록을 확인하고 두 단계로 나누어 한다. 1단계가 하나라도 실패하면 멈추고 관문을 그대로 둔다.
+
+```bash
+# 1단계: 이전 설정으로 서비스 복귀
+bash -euo pipefail -c '
+  set -a; . /etc/saintvision/upload/previous.env; set +a
+  : "${INV_RELEASE_ROLLBACK_MANIFEST:?}" "${INV_RELEASE_BACKUP_RECEIPT:?}"
+  bash deploy/release/pc3-services.sh config
+  bash deploy/release/pc3-services.sh rollback
+  bash deploy/release/pc3-services.sh ps
+'
+```
+
+2단계는 1단계가 0으로 끝나고, 이전 주소에서 기존 파일과 체크포인트를 읽었고, 관문에 의존하는 서비스가 0건임을 확인한 뒤에만 실행한다. 업로드 타이머와 서비스 네 개를 먼저 멈춘다. 하나라도 inactive가 아니거나 상태를 읽지 못하면 관문을 멈추지 않는다.
+
+```bash
+# 2단계: 관문 중지
+bash -euo pipefail -c '
+  TLS_ENV_FILE="${TLS_ENV_FILE:-/etc/saintvision/upload/tls.env}"
+  test -f "$TLS_ENV_FILE"
+  for unit in sv-upload-maintain.timer sv-upload-writer.timer sv-upload-maintain.service sv-upload-writer.service; do
+    state="$(systemctl show --property=ActiveState --value "$unit")"
+    test "$state" = inactive || { echo "$unit: $state" >&2; exit 2; }
+  done
+  docker compose --env-file "$TLS_ENV_FILE" -p sv-upload-tls -f deploy/intranet/storage/upload-tls.compose.yml stop upload-tls
+'
 ```
