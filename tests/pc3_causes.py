@@ -31,9 +31,13 @@ hosts.write_text("127.0.0.1 localhost\n")
 def config():
     (live/"cp-gateway.conf").write_text("server { listen 443 ssl; server_name cp.sv.lan; ssl_certificate /etc/nginx/certs/cp.crt; ssl_certificate_key /etc/nginx/certs/cp.key; location / { proxy_pass http://"+host+":8080; } }")
 if mode!="late-config":config()
-if mode=="occupied":
-    docker("run","-d","--network","host","--name","prior","nginx:1.27-alpine","sh","-c","echo 'server { listen 443; return 200; }' >/etc/nginx/conf.d/default.conf; exec nginx -g 'daemon off;'")
+if mode in ("wildcard","loopback"):
+    docker("run","-d","--network","host","--name","prior","nginx:1.27-alpine","sh","-c","echo 'server { listen 127.0.0.2:443; return 200; }' >/etc/nginx/conf.d/default.conf; exec nginx -g 'daemon off;'")
     time.sleep(1)
+    assert run("curl","--noproxy","*","-fsS","http://127.0.0.2:443/")==""
+    if mode=="loopback":
+        f=live/"cp-gateway.conf"
+        f.write_text(f.read_text().replace("listen 443 ssl","listen 127.0.0.1:443 ssl"))
 docker("run","-d","--network","host","--name","sv","--restart","unless-stopped","-v",f"{Path.cwd()}/deploy/release/nginx/nginx.conf:/etc/nginx/nginx.conf:ro","-v",f"{live}:/etc/nginx/conf.d:ro","-v",f"{live}:/usr/share/nginx:ro","-v",f"{certs}:/etc/nginx/certs:ro","-v",f"{hosts}:/etc/hosts:ro","nginx:1.27-alpine")
 start=time.monotonic()
 def state():
@@ -60,7 +64,12 @@ if mode=="late-cert":cert()
 if mode=="late-config":config()
 if mode=="absent":cp()
 if mode=="unresolved":hosts.write_text("127.0.0.1 localhost late.invalid\n")
-if mode=="occupied":docker("stop","prior")
+if mode=="wildcard":
+    assert counts[(7,"000")]==21
+    docker("stop","prior")
+if mode=="loopback":
+    assert counts[(0,"200")]>=19
+    assert docker("inspect","-f","{{.RestartCount}}","sv")=="0"
 for i in range(135):
     if probe()==(0,"200"):break
     time.sleep(1)
