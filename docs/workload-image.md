@@ -63,10 +63,10 @@ Go 버전, `collect_runtime.py`, Dockerfile과 묶는 도구도 같아야 하며
    `profile`은 다음 단계에서 쓸 프로필의 `version`과 같아야 합니다.
 4. 같은 ID를 `deploy/release/training-profile.example.json` 형식의 프로필 `images`에 넣습니다. 승인할 해시는 이 프로필
    하나가 아니라 서버 설정의 기본 프로필과 목적지별 프로필 전체로 계산합니다. 목적지의 순서도 해시에 들어가므로
-   바꾸지 않습니다.
+   바꾸지 않습니다. `API_JSON`은 새 서버 설정 파일의 경로입니다.
 
    ```sh
-   jq -ce '{default: .workspace.profile, destinations: ((.workspace | if has("destinations") then .destinations else [] end) | map(.profile))}' <새 api.json> \
+   jq -ce '{default: .workspace.profile, destinations: ((.workspace | if has("destinations") then .destinations else [] end) | map(.profile))}' "$API_JSON" \
      | python3 -B tools/node_workspace_profile_digest.py
    ```
 
