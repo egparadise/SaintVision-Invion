@@ -157,6 +157,16 @@ def replace(request, cycle, slot, cohort):
     assert len(json.loads(archived)["nodeFinalizations"]) == 5
     with psycopg.connect(s.dsn) as conn:
         conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (s.tenant,))
+        manifest = json.loads(archived)["batchManifest"].encode()
+        closed = conn.execute("""
+            SELECT s.node_id FROM inv.node_renewal_scopes s
+            JOIN inv.node_renewal_fences f USING (tenant_id,node_id,attempt_id)
+            WHERE s.tenant_id=%s AND s.epoch=%s AND s.batch_sha256=%s
+              AND s.publication='finalize' AND f.phase='verified'
+        """, (s.tenant, request["epoch"], hashlib.sha256(manifest).hexdigest())).fetchall()
+        checkpoint("five-finalizations-verified-fences-" + str(len(closed)))
+        assert sorted(row[0] for row in closed) == sorted(
+            item["nodeId"] for name, item in request["nodes"].items() if name != "node5")
         scopes = conn.execute("""
             SELECT s.publication,f.phase FROM inv.node_renewal_scopes s
             LEFT JOIN inv.node_renewal_fences f USING (tenant_id,node_id,attempt_id)
@@ -169,8 +179,10 @@ def replace(request, cycle, slot, cohort):
     options = ["--previous-root", prior, "--contribution", cid, "--retirement", retirement]
     issuer = load_pem_private_key((s.home/"offline/approval.key").read_bytes(),
                                   (s.home/"offline/approval.password").read_bytes())
-    run("authorize", *options)
-    stage = json.loads((evidence/"stage.json").read_bytes())
+    authorized = run("authorize", *options)
+    raw_stage = (evidence/"stage.json").read_bytes()
+    assert authorized == {"stage": "authorization-required", "sha256": hashlib.sha256(raw_stage).hexdigest()}
+    stage = json.loads(raw_stage)
     assert inspect(s.name)["State"]["Running"]
     s.verify_preserved()
     signed_files(evidence, stage, issuer, cohort.keys, "stage-")
