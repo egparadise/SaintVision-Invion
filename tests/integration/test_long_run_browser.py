@@ -288,9 +288,8 @@ def test_actual_browser_shows_the_unknown_outcome_of_a_revoked_node(long, tmp_pa
 
     a = long
     if before == 'unrenewed':
-        queued(a)
-        assert a.worker.once(a.e.tenant) == 'progress'
-        assert session(a)['acked_sequence'] == 0
+        queued(a)  # The execution is fixed, and its first permission to run is not issued yet.
+        assert (session(a)['last_sequence'], session(a)['last_not_after']) == (0, None)
     else:
         running(a)
     identity = jwt_fixture(tmp_path, a.e.tenant)
@@ -331,6 +330,8 @@ def test_actual_browser_shows_the_unknown_outcome_of_a_revoked_node(long, tmp_pa
             # Closed by its own cause. Nothing says yet that the outcome is unknown.
             expect(badge).to_have_text(before.upper(), timeout=15_000)
             expect(stop).to_have_text('정지 확인 중')
+            # Two people sign after the revocation; by then the last permission to run is over.
+            age(a, 40)
         first = served()
         assert 'outcomeUnknownEvidence' not in first
 
@@ -353,6 +354,7 @@ def test_actual_browser_shows_the_unknown_outcome_of_a_revoked_node(long, tmp_pa
             assert (result['evidence'] or {}).get('action') != unknown.ACTION
             assert result['outcomeUnknownEvidence']['action'] == unknown.ACTION
             assert result['outcomeUnknownEvidence']['policyDecisionId'] == digest
+        expect(page.get_by_test_id('long-run-connection')).to_have_text('제어 서버와 장비 연결 끊김')
         # An open observation is read every two seconds, a missing receipt every five.
         count = len(reads)
         page.wait_for_timeout(12_000)
