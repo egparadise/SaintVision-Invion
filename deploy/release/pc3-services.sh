@@ -134,6 +134,10 @@ case "$ACTION" in
     require_existing_environment
     require_local_images
     ;;
+  recover-data)
+    require_execution_approval
+    python "$ROOT/tools/recover_pc3_data.py"
+    ;;
   ps)
     "${COMPOSE[@]}" ps "${SERVICES[@]}"
     ;;
@@ -158,7 +162,7 @@ case "$ACTION" in
     "${COMPOSE[@]}" stop "${SERVICES[@]}"
     ;;
   *)
-    echo "usage: $0 {config|preflight|ps|up|rollback|stop}" >&2
+    echo "usage: $0 {config|preflight|recover-data|ps|up|rollback|stop}" >&2
     exit 2
     ;;
 esac

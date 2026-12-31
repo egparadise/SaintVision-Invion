@@ -71,6 +71,15 @@ else
   record 'automatic recovery not confirmed'
   exit 1
 fi
+export INV_POSTGRES_IMAGE_ID="$(docker inspect --format '{{.Image}}' saintvision-postgres)"
+record "before controlled stop: both services ready"
+fingerprint() {
+  docker exec saintvision-postgres psql -U postgres -d saintvision -XAtqc "select (pg_control_system()).system_identifier,version_num,epoch from public.alembic_version cross join inv.control_epoch" | sha256sum
+  docker exec saintvision-postgres pg_dump -U postgres -a saintvision | sed '/^\\restrict /d;/^\\unrestrict /d' | sha256sum
+  docker run --rm -v "$INV_MINIO_VOLUME:/data:ro" postgres:16-alpine sh -c 'cd /data && sha256sum .minio.sys/format.json'
+}
+marker=$(fingerprint)
+ids=$(docker inspect -f '{{.Id}}' "${services[@]}")
 pc3 stop
 check_stopped() {
   for name in "${services[@]}"; do
@@ -89,4 +98,34 @@ check_stopped manual-stop
 sudo systemctl restart docker
 sleep 12
 check_stopped daemon-after-stop
-record 'diagnostic complete; manual stop recovery blocked, not a release acceptance pass'
+cd "$GITHUB_WORKSPACE"
+reject_recovery() {
+  if pc3 recover-data > "$private/reject" 2>&1; then exit 1; fi
+  [[ $(docker inspect -f '{{.State.Running}}' "${services[@]}"|sort -u) == false ]]
+  record "refused before either start: $1"
+}
+receipt() {
+  printf '{"schemaVersion":"role-release-backup:1","status":"completed","sourceSha":"%s","database":"saintvision","postgresVolume":"%s","minioVolume":"%s"}' "$PRODUCT" "$INV_POSTGRES_VOLUME" "$1" > "$INV_RELEASE_BACKUP_RECEIPT"
+}
+receipt missing-store
+INV_MINIO_VOLUME=missing-store reject_recovery missing
+! docker volume inspect missing-store >/dev/null 2>&1
+receipt "$INV_WORKER_CONFIG_VOLUME"
+INV_MINIO_VOLUME="$INV_WORKER_CONFIG_VOLUME" reject_recovery wrong-volume
+receipt "$INV_MINIO_VOLUME"
+INV_POSTGRES_IMAGE_ID="sha256:$(printf '%064d' 0)" reject_recovery wrong-image
+INV_RELEASE_COMPOSE_PROJECT=other reject_recovery wrong-owner
+pc3 recover-data
+ready
+pc3 recover-data
+[[ "$ids" == "$(docker inspect -f '{{.Id}}' "${services[@]}")" && "$marker" == "$(fingerprint)" ]]
+record 'recovered twice with original IDs and DB + MinIO fingerprints'
+for one in "${services[@]}"; do
+  docker stop "$one" >/dev/null
+  pc3 recover-data
+  ready
+  [[ "$ids" == "$(docker inspect -f '{{.Id}}' "${services[@]}")" && "$marker" == "$(fingerprint)" ]]
+  record "one stopped and recovered: $one"
+done
+pc3 preflight
+record 'recovery preflight OK'
