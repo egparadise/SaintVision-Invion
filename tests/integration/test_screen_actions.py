@@ -1267,19 +1267,19 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                             """The waiting screen, a reader's Node screen and a neighbour's answer."""
                             why = req_page.get_by_test_id("studio-wait-reason")
                             expect(why).to_have_attribute("data-reason", "node_slots_full", timeout=10_000)
-                            expect(why).to_contain_text("이 노드의 동시 실행 자리가 모두 사용 중입니다.")
-                            expect(why).to_contain_text("사용 중인 자리 2 / 한도 2")
+                            expect(why).to_contain_text("동시 실행 자리가 모두 사용 중입니다.")
+                            expect(why).to_contain_text("이 프로젝트가 쓰는 자리 2 / 노드 한도 2")
                             take_shot(req_page, "overflow-reason.png")
 
                             app2_page.get_by_role("button", name="Nodes 인벤토리", exact=True).click()
                             expect(app2_page.get_by_test_id(f"node-slots-{node_id}")).to_contain_text(
-                                "2 사용 중 / 한도 2", timeout=10_000
+                                "동시 실행 한도 2 · 이 프로젝트가 쓰는 자리 2", timeout=10_000
                             )
                             take_shot(app2_page, "node-slots.png")
 
                             seen = api(neighbour, "GET", f"/v1/projects/{neighbour_project}/node-slots")
                             assert seen.status_code == 200, seen.text
-                            assert seen.json()["nodes"] == [{"nodeId": node_id, "limit": 2, "used": 2}]
+                            assert seen.json()["nodes"] == [{"nodeId": node_id, "limit": 2, "usedByProject": 0}]
                             private = [project_id, workspace_id, "UI "]
                             for known in query("SELECT run_id,command_id FROM inv.execution_deliveries"):
                                 private += [str(value) for value in known]
@@ -1293,7 +1293,7 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                             record_check(
                                 "waiting_reason_and_slots",
                                 "PASS",
-                                dict(reason="node_slots_full", used=2, limit=2, neighbourSeesCountsOnly=True),
+                                dict(reason="node_slots_full", usedByProject=2, limit=2, neighbourSeesNoOtherUse=True),
                             )
 
                         def cancelled_terminal():

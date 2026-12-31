@@ -1230,7 +1230,7 @@ type WorkspaceStartReadiness struct {
 type NodeSlots struct {
     NodeId NodeId `json:"nodeId"`
     Limit int64 `json:"limit"`
-    Used int64 `json:"used"`
+    UsedByProject int64 `json:"usedByProject"`
 }
 
 type NodeSlotsView struct {

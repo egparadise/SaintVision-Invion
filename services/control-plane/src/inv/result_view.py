@@ -9,13 +9,13 @@ import base64
 import hashlib
 from contextlib import contextmanager
 
+from . import run_waiting
 from .contracts import validate_contract
 from .control import Control
 from .errors import DomainError
 from .leases import lock_run
 from .node_transport import strict_json
 from .outcomes import recorded_failure
-from .run_waiting import waiting
 from .output_ingestion import output_bytes
 from .object_store import LocalObjectStore, ObjectStoreRegistry, object_store_session
 from .workspace_files import decode_snapshot, portable_path
@@ -206,6 +206,9 @@ class ResultView:
             raise DomainError("STORE-0001", "Object provider unavailable", 503, True) from None
 
     def result(self, principal, run_id, project=None):
+        validate_contract("RunId", run_id)
+        # Before, and never inside, the transaction that locks the Run and the grant.
+        waits = run_waiting.read(self.db, principal.tenant_id, run_id)
         with self.db.transaction(principal.tenant_id) as conn:
             run = self._scope(conn, principal, project, run_id)
             row = self._current(conn, run)
@@ -220,7 +223,11 @@ class ResultView:
                 "RunResultView",
                 {
                     **self._long_run(conn, row),
-                    **waiting(conn, run),
+                    **(
+                        {"waiting": waits[1]}
+                        if waits and (run["state"], run["version"]) == ("scheduled", waits[0])
+                        else {}
+                    ),
                     "source": "execution-kernel",
                     "runId": run_id,
                     "projectId": run["project_id"],

@@ -7,6 +7,7 @@ PID 1 are covered by the Node suites.
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -22,7 +23,7 @@ import psycopg
 import pytest
 
 from db_integrity import suspended_triggers
-from inv import terminal
+from inv import run_waiting, terminal
 from inv.containment import ContainmentReconciler, require_idle_node
 from inv.contracts import validate_contract
 from inv.control import Control
@@ -34,6 +35,7 @@ from inv.long_run_gate import LongRunGate, release
 from inv.long_runs import RenewalWorker
 from inv.node_execution import NodeReceiptStore
 from inv.node_transport import NodeDelivery
+from inv.policy import action_digest
 from inv.result_view import ResultView
 from inv.run_waiting import serve_node_slots
 from inv.sessions import RenewalAuthority
@@ -850,6 +852,7 @@ def test_an_attachment_never_outlives_its_renewal_run_or_login(attached, end):
 def test_a_waiting_start_names_only_what_the_server_recorded(long):
     a = long
     b = second_run(a)
+    assign(a, a.e.project)
     seen = lambda x: ResultView(a.e.db).result(  # noqa: E731
         a.people["requester"], x.run["runId"], a.e.project).get("waiting")
     first = seen(b)
@@ -857,13 +860,13 @@ def test_a_waiting_start_names_only_what_the_server_recorded(long):
         "not_submitted", None, None, None)
     queued(a), queued(b)
     waits = seen(b)
-    assert (waits["reason"], waits["slots"]) == ("no_recorded_blocker", {"nodeId": a.e.node, "limit": 2, "used": 0})
+    assert (waits["reason"], waits["slots"]) == ("no_recorded_blocker", {"nodeId": a.e.node, "limit": 2, "usedByProject": 0})
     assert waits["observedAt"] < waits["startNotAfter"]
     own(a, "UPDATE inv.node_execution_limits SET max_concurrent=1")
     assert a.worker.once(a.e.tenant, command_id=a.command["commandId"]) == "progress"
     assert seen(a) is None  # Sent: whatever it is, it no longer waits to start.
     # Each answer is the decision the queue takes on the same rows.
-    assert (seen(b)["reason"], seen(b)["slots"]["used"], seen(b)["slots"]["limit"]) == ("node_slots_full", 1, 1)
+    assert (seen(b)["reason"], seen(b)["slots"]["usedByProject"], seen(b)["slots"]["limit"]) == ("node_slots_full", 1, 1)
     assert a.worker.once(a.e.tenant, command_id=b.command["commandId"]) == "idle"
     gate = LongRunGate(a.e.db)
     gate.close(a.e.tenant, "operator")
@@ -880,26 +883,125 @@ def test_a_waiting_start_names_only_what_the_server_recorded(long):
     assert seen(b) is None
 
 
-def test_another_project_on_the_same_node_sees_counts_and_no_work(long):
-    a = long
-    control, other, neighbour = Control(a.e.db), new_id("prj"), replace(a.people["requester"], subject_id="neighbour")
-    own(a, "INSERT INTO inv.projects(tenant_id,project_id) VALUES(%s,%s)", (a.e.tenant, other))
-    own(a, "INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_approve) VALUES(%s,%s,%s,true)",
-        (a.e.tenant, other, "neighbour"))
-    assert serve_node_slots(control, neighbour, other)["nodes"] == []  # Not assigned: not even its count.
-    for project in (a.e.project, other):
+def assign(a, *projects):
+    for project in projects:
         own(a, "INSERT INTO inv.project_nodes(tenant_id,project_id,node_id,enabled) VALUES(%s,%s,%s,true) "
                "ON CONFLICT DO NOTHING", (a.e.tenant, project, a.e.node))
+
+
+def neighbour(a):
+    """The same people, Node and limits in a second project, with its own approved Run."""
+    other = new_id("prj")
+    own(a, "INSERT INTO inv.projects(tenant_id,project_id) VALUES(%s,%s)", (a.e.tenant, other))
+    for name in ("requester", "alice", "bob"):
+        own(a, """INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request,can_approve)
+            VALUES(%s,%s,%s,%s,true)""", (a.e.tenant, other, name, name == "requester"))
+    n = SimpleNamespace(**vars(a))
+    n.e = SimpleNamespace(**{**vars(a.e), "project": other})
+    n.workload = {**deepcopy(a.workload), "projectId": other}
+    n.policy = {**a.policy, "decisionId": str(uuid4()), "projectId": other, "actionDigest": action_digest(n.workload)}
+    return second_run(n, 9)
+
+
+def seen(a, x):
+    return ResultView(a.e.db).result(a.people["requester"], x.run["runId"], x.e.project).get("waiting")
+
+
+def test_another_project_on_the_same_node_learns_no_use_and_no_kind(long):
+    a, n = long, neighbour(long)
+    control, reader = Control(a.e.db), a.people["requester"]
+    only_there = replace(reader, subject_id="only-there")
+    own(a, "INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_approve) VALUES(%s,%s,%s,true)",
+        (a.e.tenant, n.e.project, "only-there"))
+    slots = lambda: serve_node_slots(control, only_there, n.e.project)["nodes"]  # noqa: E731
+    assert slots() == []  # Not assigned.
+    assign(a, a.e.project, n.e.project)
+    idle = slots()
+    assert idle == [{"nodeId": a.e.node, "limit": 2, "usedByProject": 0}]
+    queued(n)
+    waits = seen(a, n)
+    assert waits["reason"] == "no_recorded_blocker"
     running(a)
-    view = serve_node_slots(control, neighbour, other)
-    assert view["nodes"] == [{"nodeId": a.e.node, "limit": 2, "used": 1}]
+    # One of two places taken by the other project: nothing a reader here gets has changed.
+    steady = lambda w: {k: v for k, v in w.items() if k != "observedAt"}  # noqa: E731
+    assert slots() == idle and steady(seen(a, n)) == steady(waits)
+    own(a, "UPDATE inv.node_execution_limits SET max_concurrent=1")
+    full = seen(a, n)
+    assert (full["reason"], full["slots"]) == (
+        "node_slots_full", {"nodeId": a.e.node, "limit": 1, "usedByProject": 0})
+    assert slots() == [{"nodeId": a.e.node, "limit": 1, "usedByProject": 0}]
+    assert serve_node_slots(control, reader, a.e.project)["nodes"] == [
+        {"nodeId": a.e.node, "limit": 1, "usedByProject": 1}]
     for private in (a.run["runId"], a.command["commandId"], a.e.project):
-        assert private not in json.dumps(view)
-    for denied in (lambda: serve_node_slots(control, neighbour, a.e.project),
-                   lambda: ResultView(a.e.db).result(neighbour, a.run["runId"], a.e.project),
-                   lambda: ResultView(a.e.db).result(neighbour, a.run["runId"], other)):
+        assert private not in json.dumps([full, slots()])
+    for denied in (lambda: serve_node_slots(control, only_there, a.e.project),
+                   lambda: ResultView(a.e.db).result(only_there, a.run["runId"], a.e.project),
+                   lambda: ResultView(a.e.db).result(only_there, a.run["runId"], n.e.project)):
         with pytest.raises(DomainError) as refused:
             denied()
         assert refused.value.status in (403, 404)
-    own(a, "UPDATE inv.project_nodes SET enabled=false WHERE project_id=%s", (other,))
-    assert serve_node_slots(control, neighbour, other)["nodes"] == []
+    # Unassigned while it waits: neither endpoint shows this Node's numbers or its state any more.
+    own(a, "UPDATE inv.project_nodes SET enabled=false WHERE project_id=%s", (n.e.project,))
+    gone = seen(a, n)
+    assert slots() == [] and (gone["reason"], gone["slots"]) == ("node_not_assigned", None)
+
+
+def test_a_short_run_is_named_only_to_its_own_project(gateway):  # noqa: F811
+    a, n = gateway, neighbour(gateway)
+    assign(a, a.e.project, n.e.project)
+    b = second_run(a)
+    queued(a), queued(b), queued(n)
+    assert seen(a, b)["reason"] == seen(a, n)["reason"] == "no_recorded_blocker"
+    assert a.queue.acquire(a.e.tenant, command_id=a.command["commandId"]) is not None
+    for waiting_run, reason, used in ((b, "node_short_run_active", 1), (n, "node_slots_full", 0)):
+        assert a.queue.acquire(a.e.tenant, command_id=waiting_run.command["commandId"]) is None
+        found = seen(a, waiting_run)
+        assert (found["reason"], found["slots"]) == (
+            reason, {"nodeId": a.e.node, "limit": 1, "usedByProject": used})
+
+
+def test_reading_why_a_run_waits_blocks_no_admission_cancel_or_renewal(long, monkeypatch):
+    a, b, c = long, second_run(long), second_run(long, 3)
+    running(a)
+    queued(b)
+    assign(a, a.e.project)
+    statements = []
+
+    def computing(run, work):
+        """Do ``work`` while the answer has been computed and its transaction is still open."""
+        class Held:
+            @staticmethod
+            @contextmanager
+            def transaction(tenant):
+                with a.e.db.transaction(tenant) as conn:
+                    yield conn
+                    statements.append(work())
+        return run_waiting.read(Held, a.e.tenant, run.run["runId"])
+
+    age(a, 11)
+    # Admission of c, start of b, renewal of a and cancellation of c, each under an open read.
+    assert computing(c, lambda: queued(c))[1]["reason"] == "not_submitted"
+    assert computing(b, lambda: a.worker.once(a.e.tenant, command_id=b.command["commandId"]))
+    assert computing(c, lambda: sweep(a))[1]["reason"] == "node_slots_full"
+    assert computing(c, lambda: cancel(c))
+    assert statements[1:3] == ["progress", [1]]
+    assert (state(b), state(c)) == ("running", "cancelled")
+
+    # The other way round: rows held by a writer do not delay the calculation, and the
+    # transaction that locks the Run and the grant starts only after it is finished.
+    d = second_run(a, 4)
+    with psycopg.connect(a.e.owner) as held:
+        held.execute("SELECT 1 FROM inv.runs WHERE run_id=%s FOR UPDATE", (d.run["runId"],))
+        held.execute("SELECT 1 FROM inv.project_grants WHERE tenant_id=%s FOR UPDATE", (a.e.tenant,))
+        assert run_waiting.read(a.e.db, a.e.tenant, d.run["runId"])[1]["reason"] == "not_submitted"
+    real, free = run_waiting.read, []
+
+    def unlocked(*args):
+        with psycopg.connect(a.e.owner) as conn:
+            conn.execute("SELECT 1 FROM inv.runs WHERE run_id=%s FOR UPDATE NOWAIT", (d.run["runId"],))
+            conn.execute("SELECT 1 FROM inv.project_grants WHERE tenant_id=%s FOR UPDATE NOWAIT", (a.e.tenant,))
+            free.append(True)
+        return real(*args)
+
+    monkeypatch.setattr(run_waiting, "read", unlocked)
+    assert seen(a, d)["reason"] == "not_submitted" and free == [True]

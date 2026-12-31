@@ -1693,9 +1693,9 @@ class NodeSlots(BaseModel):
     )
     nodeId: NodeId
     limit: conint(ge=1, le=64) = Field(..., description='Operator limit; 1 for a Node without one.')
-    used: conint(ge=0, le=9007199254740991) = Field(
+    usedByProject: conint(ge=0, le=9007199254740991) = Field(
         ...,
-        description='Starts sent whose physical stop is not confirmed, including lost contact. May exceed a limit that was lowered later.',
+        description='Starts of this project whose physical stop is not confirmed, including lost contact. May exceed a limit that was lowered later.',
     )
 
 
@@ -1710,6 +1710,7 @@ class NodeSlotsView(BaseModel):
 
 class Reason1(StrEnum):
     not_submitted = 'not_submitted'
+    node_not_assigned = 'node_not_assigned'
     node_renewal = 'node_renewal'
     start_deadline_passed = 'start_deadline_passed'
     node_long_run_unsupported = 'node_long_run_unsupported'
@@ -1725,7 +1726,7 @@ class RunWaiting(BaseModel):
     )
     reason: Reason1 = Field(
         ...,
-        description='no_recorded_blocker: the start is queued and the database records nothing that holds it. It is not an explanation.',
+        description='no_recorded_blocker: the start is queued and the database records nothing that holds it. It is not an explanation. node_slots_full: no place is left for this start, whoever holds them. node_short_run_active: only when the active run belongs to this project.',
     )
     nodeId: NodeId | None
     slots: NodeSlots | None

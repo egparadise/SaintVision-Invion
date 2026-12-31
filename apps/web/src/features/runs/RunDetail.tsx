@@ -879,7 +879,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       {runResult?.runId === run.id && beforeExecutionReason(runResult.evidence?.action) && (
         <p role="status" data-testid="run-not-started-reason">시작하지 않은 이유: {beforeExecutionReason(runResult.evidence?.action)}</p>
       )}
-      {runResult?.runId === run.id && !runResultError && (
+      {runResult?.runId === run.id && !runResultError && run.state === 'scheduled' && runResult.state === 'scheduled' && (
         <RunWaitNotice waiting={runResult.waiting} testId="run-wait-reason" />
       )}
       {runResult?.longRun && (
