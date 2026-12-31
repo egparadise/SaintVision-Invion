@@ -51,6 +51,10 @@ def credentials(site, raw):
 
 
 def bootstrap(cur, site, archive, *, restoring=False):
+    if restoring:
+        # registration(restoring=True) locks the target and rejects its own
+        # unfinished renewal. server_closure also pins its exact signed close.
+        return
     # Each membership addition first publishes without a renewal scope. The
     # fifth device is covered by its own signed close, as are the four renewals.
     batch = digest(archive["batchManifest"].encode())
@@ -83,7 +87,7 @@ def bootstrap(cur, site, archive, *, restoring=False):
         AND s.node_id=ANY(%s) AND s.publication='finalize' AND f.phase='verified'""",
         (site["tenant"],site["epoch"],batch,list(steps))).fetchone()
     require(set(row["members"] or ()) == set(group["before_nodes"])
-            and (restoring or row["fresh"] is True), "five-day enrollment window closed")
+            and row["fresh"] is True, "five-day enrollment window closed")
     require(not cur.execute("""SELECT 1 FROM inv.node_renewal_scopes s
         LEFT JOIN inv.node_renewal_fences f USING(attempt_id,tenant_id,node_id)
         JOIN inv.node_channels c USING(tenant_id,node_id)
@@ -161,7 +165,7 @@ def exchange(source, sink, action, stage_bundle, approval, leaf, key, recheck, p
         operation = {"prepare":"stop","install":"start","resume":"start",
                      "cancel":"restore","rollback":"restore"}[action]
         target = plan["host"]["container"] if operation == "start" else stage["closure"]["previous"]
-        expected = wire.challenge_scope(stage, operation, target, digest(canonical(plan or stage)), session)
+        expected = wire.challenge_scope(stage, operation, target, digest(canonical(stage if action == "cancel" else plan or stage)), session)
         now = recheck()
         wire.send(sink, wire.issue(query, expected, key, now))
         reply = wire.receive(source)
@@ -238,51 +242,60 @@ def execute_control(conn, args):
 
         def transact(verb):
             checking = verb == "check"
-            with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+            with conn.cursor(row_factory=dict_row) as cur:
                 def check(*, recovery=verb in ("cancel", "rollback", "status")):
                     actual, proof, status = current(cur, site, material, stage["operation"], checking=checking,
                                                     restoring=stage if recovery else None)
                     require(actual == stage, "stale enrollment")
                     return proof, status
 
-                def recheck():
-                    check()
-                    return int(cur.execute("SELECT extract(epoch FROM clock_timestamp()) AS t").fetchone()["t"])
-
-                proof, status = check()
+                # No DB locks during SSH setup or the initial device inspection.
+                with conn.transaction():
+                    proof, status = check()
                 if verb == "prepare":
                     claim_or_finish()
-                with connect(site) as (source, sink):
-                    result = exchange(source, sink, verb, stage_bundle, approval, leaf, key, recheck, plan)
-                check(recovery=verb in ("cancel", "rollback") or
-                      (verb == "status" and result["stage"] != "awaiting-sample"))
-                if result["stage"] in ("not-prepared", "interrupted"):
-                    require(verb == "status" and not plan, "invalid interruption")
-                    return dict(stage=result["stage"]), proof, status
-                if result["stage"] in ("prepared","incomplete"):
-                    require(verb in ("prepare","status"), "unexpected stage")
-                    wire.check_plan(result["proposal"],stage)
-                    record(root/"proposal.json",canonical(result["proposal"]))
-                    return dict(stage=result["stage"],sha256=digest(canonical(result["proposal"]))), proof, status
-                if result["stage"] == "awaiting-sample":
-                    require(verb in ("install","status","resume","check") and plan
-                            and wire.checked(leaf.public_key(),"installed",result["receipt"]) == wire.receipt(plan),
-                            "missing signed completion")
-                    receipt = bundle(root)
-                    require(wire.votes(receipt) == plan, "different proposal")
-                    receipt.update(device=result["receipt"], stage=stage_bundle,
-                                   certificate=leaf.public_bytes(Encoding.PEM).decode("ascii"))
-                    old = plan["previousHost"]
-                    prior = proof.version, proof.certificate_sha256, plan["history"]["attestation"]
-                    require(history.resolve(cur, old["tenant"], old["node"], old["epoch"], prior,
-                                            old["container"], publish=None if checking else receipt)
-                            == plan["host"]["container"], "uncommitted replacement")
-                    record(root/"installed.json",canonical(receipt))
-                else:
-                    require(verb in ("status", "rollback" if result["stage"] == "rolled-back" else "cancel")
-                            and result["stage"] in ("cancelled", "rolled-back"),
-                            "unexpected completion")
+                from contextlib import ExitStack
+                with ExitStack() as custody:
+                    def recheck():
+                        custody.enter_context(conn.transaction())
+                        check()
+                        return int(cur.execute("SELECT extract(epoch FROM clock_timestamp()) AS t").fetchone()["t"])
+
+                    with connect(site) as (source, sink):
+                        result = exchange(source, sink, verb, stage_bundle, approval, leaf, key, recheck, plan)
+                with conn.transaction():
+                    return reconcile(cur, result, check, proof, status, verb, checking)
+
+        def reconcile(cur, result, check, proof, status, verb, checking):
+            proof, status = check(recovery=verb in ("cancel", "rollback") or
+                  (verb == "status" and result["stage"] != "awaiting-sample"))
+            if result["stage"] in ("not-prepared", "interrupted"):
+                require(verb == "status" and not plan, "invalid interruption")
                 return dict(stage=result["stage"]), proof, status
+            if result["stage"] in ("prepared","incomplete","restart-required","cancel-pending","rollback-pending"):
+                require(verb in ("prepare","status"), "unexpected stage")
+                wire.check_plan(result["proposal"],stage)
+                record(root/"proposal.json",canonical(result["proposal"]))
+                return dict(stage=result["stage"],sha256=digest(canonical(result["proposal"]))), proof, status
+            if result["stage"] == "awaiting-sample":
+                require(verb in ("install","status","resume","check") and plan
+                        and wire.checked(leaf.public_key(),"installed",result["receipt"]) == wire.receipt(plan),
+                        "missing signed completion")
+                receipt = bundle(root)
+                require(wire.votes(receipt) == plan, "different proposal")
+                receipt.update(device=result["receipt"], stage=stage_bundle,
+                               certificate=leaf.public_bytes(Encoding.PEM).decode("ascii"))
+                old = plan["previousHost"]
+                prior = proof.version, proof.certificate_sha256, plan["history"]["attestation"]
+                require(history.resolve(cur, old["tenant"], old["node"], old["epoch"], prior,
+                                        old["container"], publish=None if checking else receipt)
+                        == plan["host"]["container"], "uncommitted replacement")
+                record(root/"installed.json",canonical(receipt))
+            else:
+                require(verb in ("status", "rollback" if result["stage"] == "rolled-back" else "cancel")
+                        and result["stage"] in ("cancelled", "rolled-back"),
+                        "unexpected completion")
+            return dict(stage=result["stage"]), proof, status
 
         with fleet(site, stage, action) as claim_or_finish:
             if action not in ("check","activate"):

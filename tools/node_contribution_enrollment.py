@@ -138,7 +138,13 @@ def prepare(cur, args):
         require_idle_adoption(prior)
         record(root / "idle.json", canonical(old))
         if hasattr(cur, "permit"):
-            cur.permit("stop", old["container"])
+            def before_stop():
+                from node_host_boot import UNIT_PATH, unit
+                require(secure(UNIT_PATH).read_bytes() == unit(prior), "supervision changed")
+                require_paused(prior)
+                paths(host, prior, storage)
+                require(inspect_target(prior)[0] == old, "prior changed during permit")
+            cur.permit("stop", old["container"], revalidate=before_stop)
         docker_action("stop", old["container"])
     require(load(root / "idle.json") == old, "missing idle observation")
     require(inspect_target(prior)[0] == old, "prior binding changed")
@@ -269,7 +275,7 @@ def install(cur, root, plan, issuer):
                 and snapshot(Path(host["stateSource"])) == grant["journal"]["original"],
                 "predecessor changed")
     # A paused systemd unit must stay disabled until independent heartbeat admission.
-    if UNIT_PATH.exists():
+    if hasattr(cur, "permit") or UNIT_PATH.exists():
         require(secure(prior / "boot-paused").read_bytes() == b"maintenance", "pause required")
         require(secure(UNIT_PATH).read_bytes() in (unit(prior), unit(root)), "unexpected host unit")
         record(root / "boot-paused", b"maintenance")
@@ -294,11 +300,25 @@ def install(cur, root, plan, issuer):
         return True
 
     # Emergency isolation must already address the new ID before Docker can start it.
-    if UNIT_PATH.exists():
+    if hasattr(cur, "permit") or UNIT_PATH.exists():
         record(root / "boot-container", host["container"].encode())
-        replace(UNIT_PATH, unit(root), digest(unit(prior)), 0, 0o644)
+        if hasattr(cur, "permit"):
+            from node_host_container import boot_lock
+            with boot_lock(prior):
+                require_paused(prior)
+                replace(UNIT_PATH, unit(root), digest(unit(prior)), 0, 0o644)
+        else:
+            replace(UNIT_PATH, unit(root), digest(unit(prior)), 0, 0o644)
     if hasattr(cur, "permit"):
-        current.before_start = lambda: cur.permit("start", host["container"])
+        def final_measurement():
+            require(secure(UNIT_PATH).read_bytes() == unit(root), "supervision changed")
+            require_paused(root)
+            current()
+            binding, target = inspect_target(root)
+            require(binding == host and not target["running"], "target changed during permit")
+            from node_created_start import initial_storage_floor
+            initial_storage_floor(binding, grant["journal"])
+        current.before_start = lambda: cur.permit("start", host["container"], revalidate=final_measurement)
     start(root, root / "created-start.json", root / "created-start.sig", revalidate=current)
     lineage.link(cur, plan, publish=True)
     return "awaiting-sample"
