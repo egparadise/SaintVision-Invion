@@ -64,8 +64,18 @@ def previous(private, bundle, jwt, dsn, old):
                "-f", "docker-compose.prod.yml", "-f", override]
     run(*compose, "up", "-d", "--no-deps", "--no-build", "--wait", "--wait-timeout", "90",
         "control-plane","worker", cwd=private/"previous", env=env)
-    run(sys.executable, "tools/role_release_manifest.py", "inspect", "--manifest", private/"previous.json",
-        cwd=private/"previous", env=dict(env, INV_RELEASE_INSPECTION_DSN=dsn), stdout=subprocess.DEVNULL)
+    inspected = subprocess.run([sys.executable, "tools/role_release_manifest.py", "inspect", "--manifest", private/"previous.json"],
+        cwd=private/"previous", env=dict(env, INV_RELEASE_INSPECTION_DSN=dsn), capture_output=True, text=True)
+    observation = json.loads(inspected.stdout)
+    print(observation, flush=True)
+    assert observation["database"]["matches"]
+    for name, observed in observation["services"].items():
+        assert observed["running"] and observed["imageId"] == services[name]["imageId"]
+        assert observed["composeProject"] == env["INV_RELEASE_COMPOSE_PROJECT"]
+        if name in ("control-plane", "worker"):
+            assert observed["matches"]
+    # Also record external image source labels, separately from the actual IDs.
+    (private/"inspection").write_text(observation["status"])
     run(*compose, "stop", "control-plane", "worker", cwd=private/"previous", env=env)
 
 
@@ -110,3 +120,4 @@ def rehearse(private, bundle, jwt, dsn):
     data["previousBackendAndPortal"] = subprocess.check_output(["git","rev-parse","HEAD"],cwd=old,text=True).strip()
     report.write_text(json.dumps(data, indent=2))
     print(report.read_text())
+    assert (private/"inspection").read_text() == "VERIFIED"
