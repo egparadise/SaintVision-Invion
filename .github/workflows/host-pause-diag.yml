@@ -31,7 +31,15 @@ jobs:
           b.system("enable","--now",b.UNIT)
           import time
           time.sleep(3)
-          sys.argv=[str(path),"pause","--worker-root",str(root)]
+          drop=b.Path("/run/systemd/system",b.UNIT+".d")
+          drop.mkdir()
+          (drop/"failure.conf").write_text("[Service]\nRestart=no\n")
+          b.system("daemon-reload")
+          b.system("kill","--kill-who=main","--signal=SIGKILL",b.UNIT)
+          time.sleep(2)
+          b.system("is-failed",b.UNIT)
+          b.system("show",b.UNIT,"-p","ActiveState","-p","UnitFileState","-p","SubState","-p","MainPID","-p","ControlPID")
+          sys.argv=[str(path),"isolate","--worker-root",str(root)]
           b.main()
           PY
       - if: always()
