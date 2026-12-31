@@ -1,0 +1,165 @@
+name: Model screen with its server lists (disposable)
+on:
+  push:
+    branches: [ci/claude/model-eval-screen]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  user-files-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      INV_BROWSER_TEST: '1'
+      MINIO_IMAGE: docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
+      MINIO_ROOT_USER: user-files-ci
+      MINIO_ROOT_PASSWORD: user-files-ci-only
+      INV_OBJECT_STORE_ENDPOINT: http://127.0.0.1:9000
+      INV_OBJECT_STORE_BUCKET: saintvision-objects
+      INV_OBJECT_STORE_PREFIX: saintvision/product
+      INV_PART_WRITER_PROOF: /run/user-files-proof/authority.json
+      EXPECTED: >-
+          test_dataset_and_stored_commitment_in_browser
+          test_file_is_uploaded_resumed_after_a_new_login_listed_and_downloaded
+          test_file_over_the_server_limit_is_refused_without_a_request
+          test_cancel_and_lost_permission_end_an_unfinished_upload
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: python -m pip install -q -r requirements-backend.txt playwright==1.62.0
+      - run: python -m playwright install --with-deps chromium
+      - run: npm ci --ignore-scripts
+        working-directory: apps/web
+      - name: Start a disposable MinIO with the product's writer account
+        run: |
+          docker run --detach --rm --name user-files-minio --publish 127.0.0.1:9000:9000 \
+            --env MINIO_ROOT_USER --env MINIO_ROOT_PASSWORD "$MINIO_IMAGE" server /data --address ':9000'
+          curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:9000/minio/health/live
+          writer=$(openssl rand -hex 10); password=$(openssl rand -hex 24)
+          echo "::add-mask::$writer"; echo "::add-mask::$password"
+          docker cp deploy/intranet/storage/product-policy.json user-files-minio:/tmp/product.json
+          printf '%s\n%s\n' "$writer" "$password" | docker exec -i user-files-minio sh -ec '
+            export MC_HOST_local="http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@127.0.0.1:9000"
+            read -r user; read -r pass
+            mc mb "local/$1" >/dev/null
+            mc admin policy create local saintvision-product /tmp/product.json >/dev/null
+            printf "%s\n%s\n" "$user" "$pass" | mc admin user add local >/dev/null
+            mc admin policy attach local saintvision-product --user "$user" >/dev/null
+          ' sh "$INV_OBJECT_STORE_BUCKET"
+          sudo install -d -m 700 -o "$(id -un)" /run/saintvision
+          sudo install -d -m 755 /run/user-files-proof
+          echo "INV_OBJECT_STORE_ACCESS_KEY_ID=$writer" >> "$GITHUB_ENV"
+          WRITER="$writer" PASSWORD="$password" python - <<'PY'
+          import json, os
+          from pathlib import Path
+          path = Path('/run/saintvision/object-store.json')
+          path.touch(mode=0o600)
+          path.write_text(json.dumps({'accessKeyId': os.environ['WRITER'], 'secretAccessKey': os.environ['PASSWORD']}))
+          value = {'providerId': 'browser-ci', 'endpoint': os.environ['INV_OBJECT_STORE_ENDPOINT'],
+                   'bucket': os.environ['INV_OBJECT_STORE_BUCKET'], 'region': 'us-east-1',
+                   'credentialFile': str(path), 'prefix': os.environ['INV_OBJECT_STORE_PREFIX']}
+          with open(os.environ['GITHUB_ENV'], 'a') as env:
+              env.write('INV_TEST_OBJECT_STORE=' + json.dumps(value) + '\n')
+          PY
+      - name: Keep the real storage-writer proof fresh
+        # The tool removes the old proof before auditing, so each audit writes beside the live file
+        # and replaces it afterwards. Otherwise new uploads would be refused during every audit.
+        run: |
+          cat > "$RUNNER_TEMP/attest.sh" <<'SH'
+          while :; do
+            INV_PART_WRITER_PROOF="$LIVE.next" python3 tools/attest_part_writer.py && mv "$LIVE.next" "$LIVE"
+            sleep 10
+          done
+          SH
+          sudo --preserve-env=MINIO_ROOT_USER,MINIO_ROOT_PASSWORD,INV_OBJECT_STORE_ENDPOINT,INV_OBJECT_STORE_BUCKET,INV_OBJECT_STORE_PREFIX,INV_OBJECT_STORE_ACCESS_KEY_ID \
+            LIVE="$INV_PART_WRITER_PROOF" nohup sh "$RUNNER_TEMP/attest.sh" > "$RUNNER_TEMP/attest.log" 2>&1 &
+          for _ in $(seq 1 60); do test -s "$INV_PART_WRITER_PROOF" && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/attest.log"; exit 1
+      - name: Upload files, check datasets and confirm a measured model
+        run: >-
+          python -m pytest -q -ra --strict-markers -o faulthandler_timeout=300
+          tests/integration/test_user_files_browser.py --junitxml=.work/user-files-browser.xml
+      - name: Require exactly these 4 journeys, none skipped
+        run: python tools/browser_checks/require_journeys.py .work/user-files-browser.xml $EXPECTED
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: user-files-browser
+          path: |
+            .work/user-files-browser.xml
+            .work/user-files-browser.png
+          include-hidden-files: true
+          retention-days: 14
+
+  production-bundle-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      INV_BROWSER_TEST: '1'
+      EXPECTED: >-
+          test_prod_bundle_hides_simulation_tabs_and_routes
+          test_idempotent_project_create_after_lost_response
+          test_workspace_create_and_503_without_storage
+          test_workspace_ready_recovery_with_configured_storage
+          test_unauthorized_user_sees_auth_project_scope_korean_and_disabled_model_deploy
+          test_three_account_model_deployment_approval_and_idempotent_record_in_postgres
+          test_expired_and_denied_model_deployment_approvals_show_korean_reasons
+          test_suite_creation_and_missing_conditions_before_the_buttons
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: python -m pip install -q -r requirements-backend.txt playwright==1.62.0
+      - run: python -m playwright install --with-deps chromium
+      - run: npm ci --ignore-scripts
+        working-directory: apps/web
+      - run: npm run build
+        working-directory: apps/web
+      - name: Use the built portal bundle
+        run: >-
+          python -m pytest -q -ra --strict-markers -o faulthandler_timeout=300
+          tests/integration/test_ui_gaps_browser.py tests/integration/test_model_evaluation_browser.py
+          --junitxml=.work/production-bundle-browser.xml
+      - name: Require exactly these journeys, none skipped
+        run: python tools/browser_checks/require_journeys.py .work/production-bundle-browser.xml $EXPECTED
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: production-bundle-browser
+          path: |
+            .work/production-bundle-browser.xml
+            .work/model-evaluation-*.png
+          include-hidden-files: true
+          retention-days: 14
+
