@@ -1,0 +1,275 @@
+name: Collect names only and check hosted boot and supplement
+'on':
+  push:
+    branches:
+    - ci/codex/c11-collect-host-86b6f824
+permissions:
+  contents: read
+jobs:
+  boot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 42
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - name: Fetch digest-locked CI images
+      run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" postgres:16 alpine:3.21 python:3.12-bookworm golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0
+    - name: Read immutable product revision
+      id: product
+      shell: bash
+      run: 'revision="$GITHUB_SHA"
+
+        printf "%s\n" "$revision" > "$RUNNER_TEMP/product.sha"
+
+        [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+
+        echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+        '
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ steps.product.outputs.revision }}
+        path: product
+        persist-credentials: false
+    - name: Verify product checkout
+      env:
+        EXPECTED: ${{ steps.product.outputs.revision }}
+      run: test "$(git -C product rev-parse HEAD)" = "$EXPECTED"
+    - uses: actions/checkout@v4
+      with:
+        ref: 1efea494f026e932360c35ae811b6423d874a2e7
+        path: previous-node
+        persist-credentials: false
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - uses: actions/setup-go@v5
+      with:
+        go-version-file: services/node-agent/go.mod
+        cache-dependency-path: services/node-agent/go.sum
+    - run: python -m pip install -e ./product ./product/services/control-plane pytest
+    - run: python -m pytest -q --junitxml=/tmp/node-boot.xml tests/test_node_host_boot.py tests/test_node_fixed_host.py tests/test_node_signed_layout.py tests/test_node_five_fleet_harness.py
+    - name: Verify the read-only contribution mount across certificate rotation
+      working-directory: product/services/node-agent
+      run: 'CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/node.test" ./cmd/inv-node
+
+        sudo unshare --mount --propagation private bash cmd/inv-node/testdata/fixed_storage_mount.sh "$RUNNER_TEMP/node.test"
+
+        '
+    - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/inv-node" ./cmd/inv-node
+      working-directory: product/services/node-agent
+    - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/previous-inv-node" ./cmd/inv-node
+      working-directory: previous-node/services/node-agent
+    - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age
+    - name: Create the root-owned protected harness parent
+      run: 'parent="/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+        sudo install -d -o root -g root -m 0755 "$parent"
+
+        sudo cp -R previous-node "$parent/previous-node"
+
+        sudo chown -R root:root "$parent/previous-node"
+
+        sudo chmod -R go-w "$parent/previous-node"
+
+        test "$(sudo git -C "$parent/previous-node" rev-parse HEAD)" = "1efea494f026e932360c35ae811b6423d874a2e7"
+
+        sudo cp -R product "$parent/product"
+
+        sudo chown -R root:root "$parent/product"
+
+        sudo chmod -R go-w "$parent/product"
+
+        test "$(sudo git -C "$parent/product" rev-parse HEAD)" = "$GITHUB_SHA"
+
+        '
+    - name: Verify the signed storage policy and journal on the disposable host
+      run: "test \"$RUNNER_ENVIRONMENT\" = github-hosted\nparent=\"/var/lib/sv-five-fleet-${{ github.run_id }}-${{ github.run_attempt }}\"\nsudo --preserve-env=PATH \"$(command -v python)\" -B -m pytest --noconftest -q --tb=short \\\n  --junitxml=/tmp/fixed-storage.xml \"$parent/product/tests/fixed_storage_host.py\"\n"
+    - name: Interleave final start with isolation and retirement on disposable Docker
+      run: "test \"$RUNNER_ENVIRONMENT\" = github-hosted\nparent=\"/var/lib/sv-five-fleet-${{ github.run_id }}-${{ github.run_attempt }}\"\nsudo --preserve-env=PATH env SV_ISOLATION_FIXTURE=github-hosted \"$(command -v python)\" -B -m pytest \\\n  --noconftest -q --tb=short --junitxml=/tmp/start-isolation.xml \"$parent/product/tests/node_start_isolation.py\"\n"
+    - name: Run bootstrap-only or all eight stages
+      env:
+        BOOTSTRAP_ONLY: 'false'
+      run: "PYTHON_BIN=$(command -v python)\nargs=(\n  --root \"/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/product\"\n  --work \"/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/work\"\n  --output \"$RUNNER_TEMP/private-fleet-result.json\"\n  --scenario \"rollout\"\n  --old-node-binary \"$RUNNER_TEMP/previous-inv-node\"\n  --node-binary \"$RUNNER_TEMP/inv-node\"\n)\nif [ \"$BOOTSTRAP_ONLY\" = \"true\" ]; then\n  args+=(--bootstrap-only)\nelse\n  args+=(--commands \"$GITHUB_WORKSPACE/tools/node_five_fleet_commands.json\")\nfi\nsudo --preserve-env=PATH unshare --mount --propagation private env SV_DISPOSABLE_BOOT=hosted-only GITHUB_ACTIONS=true \"BOOT_EVIDENCE=$RUNNER_TEMP/boot-evidence\" \"TRANSITION_ADMISSION_LOG=$RUNNER_TEMP/first-record-attempts\" \"HARNESS_FAILURE_LINES=$RUNNER_TEMP/harness-failure-lines.json\" \"TRANSITION_OPERATING_CHECKOUT=/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/previous-node\" \"$PYTHON_BIN\" tests/five_fleet_systemd.py\
+        \ \"${args[@]}\" > \"$RUNNER_TEMP/private-harness-output\" 2>&1\n\nsudo grep -Fx retired-stopped \"$RUNNER_TEMP/boot-evidence\"\n"
+    - name: Report fixed stage indicators
+      if: always()
+      run: "if sudo test -e \"$RUNNER_TEMP/private-harness-output\"; then\n  sudo grep -E '^fleet-child [a-z-]+ [a-z-]+$|^Renewal stage failed [(][a-zA-Z]+[)]$' \"$RUNNER_TEMP/private-harness-output\" || true\nfi\ntimedatectl show -p NTPSynchronized\nsudo test ! -e \"$RUNNER_TEMP/boot-evidence\" || sudo cat \"$RUNNER_TEMP/boot-evidence\"\nsudo journalctl -u saintvision-node.service -n 30 --no-pager | grep -c node-boot-refused || true\n"
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: node-boot-junit
+        path: '/tmp/node-boot.xml
+
+          /tmp/fixed-storage.xml
+
+          /tmp/start-isolation.xml
+
+          '
+        if-no-files-found: error
+  screen-proof:
+    name: Supplement screen (${{ matrix.scenario }})
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario:
+        - timeout
+        - repair
+        - control
+        - quarantine
+        - upload
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      SUPPLEMENT_SCENARIO: ${{ matrix.scenario }}
+      INV_BROWSER_TEST: '1'
+      INV_SUPPLEMENT_SCREEN_PROOF: '1'
+      PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration
+      MINIO_IMAGE: docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
+      MINIO_ROOT_USER: journey-ci
+      MINIO_ROOT_PASSWORD: journey-ci-only
+      INV_OBJECT_STORE_ENDPOINT: http://127.0.0.1:9000
+      INV_OBJECT_STORE_BUCKET: saintvision-objects
+      INV_OBJECT_STORE_PREFIX: saintvision/product
+      INV_PART_WRITER_PROOF: /run/user-files-proof/authority.json
+    steps:
+    - uses: actions/checkout@v4
+    - name: Fetch digest-locked CI images
+      run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" python@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd "$MINIO_IMAGE"
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - uses: actions/setup-go@v5
+      with:
+        go-version: 1.25.6
+        cache: false
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+        cache-dependency-path: apps/web/package-lock.json
+    - name: Install Python test dependencies and Chromium
+      run: 'python -m pip install -q -r requirements-test.txt playwright==1.62.0
+
+        python -m playwright install --with-deps chromium
+
+        '
+    - name: Build real production web bundle (apps/web/dist)
+      working-directory: apps/web
+      run: 'npm ci --ignore-scripts
+
+        python3 "$GITHUB_WORKSPACE/tools/ci_images.py" pgvector/pgvector:pg16
+
+        npm run build
+
+        test -f dist/index.html
+
+        '
+    - name: Build inv-node, packaged product workload image (docs/workload-image.md)
+      run: "set -euo pipefail\nexport CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local\nimage=\"$GITHUB_WORKSPACE/.work/node-image\"\nmkdir -p \"$image\" \"$GITHUB_WORKSPACE/dist\" \"$GITHUB_WORKSPACE/.work/supplement-screen\"\n\n(cd services/node-agent && go build -mod=readonly -trimpath -o \"$GITHUB_WORKSPACE/dist/inv-node\" ./cmd/inv-node)\nwctx=\"$RUNNER_TEMP/workload-ctx\"\nrm -rf \"$wctx\" \"$RUNNER_TEMP/workload-pkg\"\ncp -r deploy/workload \"$wctx\"\n(cd services/node-agent && go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o \"$wctx/inv-supervisor\" ./cmd/inv-supervisor)\ndocker build --no-cache --network=none -t \"workload-build:1\" \"$wctx\"\npython3 tools/package_workload_candidate.py \"workload-build:1\" \"$wctx/inv-supervisor\" \"$GITHUB_SHA\" \"$RUNNER_TEMP/workload-pkg\"\ndocker load -i \"$RUNNER_TEMP/workload-pkg/workload-image.tar\"\nwtag=\"$(jq -r .tag \"$RUNNER_TEMP/workload-pkg/evidence.json\")\"\nwobs=\"$(docker image inspect --format\
+        \ '{{.Id}}' \"$wtag\")\"\ntest \"$wobs\" = \"$(jq -r .imageId \"$RUNNER_TEMP/workload-pkg/evidence.json\")\" || test \"$wobs\" = \"$(jq -r .manifest \"$RUNNER_TEMP/workload-pkg/evidence.json\")\"\ncp \"$RUNNER_TEMP/workload-pkg/evidence.json\" \"$GITHUB_WORKSPACE/.work/supplement-screen/workload-image-evidence.json\"\ndocker run --rm --network none --read-only --tmpfs /tmp --tmpfs /workspace --workdir /workspace \\\n  --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \\\n  --entrypoint /usr/local/bin/python3 \"$wtag\" -I -c \\\n  \"import shutil; assert all(shutil.which(x, path='/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/') is None for x in ('sh','bash','git','pip')); print('product-workload-shell-free-ok')\"\n\n\n{\n  echo \"INV_PYTHON_NODE_IMAGE=$wobs\"\n  echo \"INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node\"\n  echo \"INV_RUN_NODE_TESTS=1\"\n} >> \"$GITHUB_ENV\"\n"
+    - name: Start disposable MinIO and product writer account
+      run: "docker run --detach --rm --name user-files-minio --publish 127.0.0.1:9000:9000 \\\n  --env MINIO_ROOT_USER --env MINIO_ROOT_PASSWORD \"$MINIO_IMAGE\" server /data --address ':9000'\ncurl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:9000/minio/health/live\nwriter=$(openssl rand -hex 10); password=$(openssl rand -hex 24)\necho \"::add-mask::$writer\"; echo \"::add-mask::$password\"\ndocker cp deploy/intranet/storage/product-policy.json user-files-minio:/tmp/product.json\nprintf '%s\\n%s\\n' \"$writer\" \"$password\" | docker exec -i user-files-minio sh -ec '\n  export MC_HOST_local=\"http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@127.0.0.1:9000\"\n  read -r user; read -r pass\n  mc mb \"local/$1\" >/dev/null\n  mc admin policy create local saintvision-product /tmp/product.json >/dev/null\n  printf \"%s\\n%s\\n\" \"$user\" \"$pass\" | mc admin user add local >/dev/null\n  mc admin policy attach local saintvision-product --user \"$user\"\
+        \ >/dev/null\n' sh \"$INV_OBJECT_STORE_BUCKET\"\nsudo install -d -m 700 -o \"$(id -un)\" /run/saintvision\nsudo install -d -m 755 /run/user-files-proof\necho \"INV_OBJECT_STORE_ACCESS_KEY_ID=$writer\" >> \"$GITHUB_ENV\"\nWRITER=\"$writer\" PASSWORD=\"$password\" python - <<'PY'\nimport json, os\nfrom pathlib import Path\npath = Path('/run/saintvision/object-store.json')\npath.touch(mode=0o600)\npath.write_text(json.dumps({'accessKeyId': os.environ['WRITER'], 'secretAccessKey': os.environ['PASSWORD']}))\nvalue = {'providerId': 'browser-ci', 'endpoint': os.environ['INV_OBJECT_STORE_ENDPOINT'],\n         'bucket': os.environ['INV_OBJECT_STORE_BUCKET'], 'region': 'us-east-1',\n         'credentialFile': str(path), 'prefix': os.environ['INV_OBJECT_STORE_PREFIX']}\nwith open(os.environ['GITHUB_ENV'], 'a') as env:\n    env.write('INV_TEST_OBJECT_STORE=' + json.dumps(value) + '\\n')\nPY\n"
+    - name: Keep real storage-writer proof fresh (attest_part_writer.py)
+      run: "cat > \"$RUNNER_TEMP/attest.sh\" <<'SH'\nwhile :; do\n  INV_PART_WRITER_PROOF=\"$LIVE.next\" python3 tools/attest_part_writer.py && mv \"$LIVE.next\" \"$LIVE\"\n  sleep 10\ndone\nSH\nsudo --preserve-env=MINIO_ROOT_USER,MINIO_ROOT_PASSWORD,INV_OBJECT_STORE_ENDPOINT,INV_OBJECT_STORE_BUCKET,INV_OBJECT_STORE_PREFIX,INV_OBJECT_STORE_ACCESS_KEY_ID \\\n  LIVE=\"$INV_PART_WRITER_PROOF\" nohup sh \"$RUNNER_TEMP/attest.sh\" > \"$RUNNER_TEMP/attest.log\" 2>&1 &\nfor _ in $(seq 1 60); do test -s \"$INV_PART_WRITER_PROOF\" && exit 0; sleep 1; done\ncat \"$RUNNER_TEMP/attest.log\"; exit 1\n"
+    - name: Run official provisioning and real browser
+      run: python -m pytest -q --tb=no --strict-markers -o faulthandler_timeout=500 tests/integration/test_supplement_screen.py --junitxml=.work/supplement-screen/journey.xml
+    - name: Require one executed browser case
+      run: 'python - <<''PY''
+
+        import xml.etree.ElementTree as ET
+
+        cases = ET.parse(''.work/supplement-screen/journey.xml'').findall(''.//testcase'')
+
+        assert len(cases) == 1 and cases[0].get(''name'') == ''test_supplement_screen''
+
+        assert not any(cases[0].find(tag) is not None for tag in (''failure'',''error'',''skipped''))
+
+        PY
+
+        '
+    - name: Upload screen proof artifacts
+      uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: supplement-screen-${{ matrix.scenario }}
+        path: .work/supplement-screen/
+        include-hidden-files: true
+        retention-days: 14
+  core:
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: 86b6f824104c2848ac217b42e96f940bc403d188
+        fetch-depth: 0
+        persist-credentials: false
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+        cache: pip
+        cache-dependency-path: 'requirements-test.txt
+
+          requirements-docs.txt
+
+          '
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+    - run: python -m pip install -r requirements-test.txt -r requirements-docs.txt
+    - name: Install locked web parser for method and route coverage
+      run: 'npm ci --prefix apps/web --ignore-scripts --no-audit --no-fund
+
+        echo "INV_CHECK_BROWSER_ROUTES=1" >> "$GITHUB_ENV"
+
+        '
+    - run: 'python -m pytest --collect-only -q --strict-markers --deselect=tests/test_vf_gm_healthz_fixture_scope.py::test_real_chromium_blocks_unexpected_healthz_against_successful_loopback_responders --ignore=tests/integration/test_build_product_runtime_real_pg.py --ignore=tests/integration/test_lan_pilot_database_real_pg.py --ignore=tests/integration/test_desktop_browser.py --ignore=tests/integration/test_approval_browser.py --ignore=tests/integration/test_studio_browser.py --ignore=tests/integration/test_web_container.py --ignore=tests/integration/test_workspace_upgrade.py --ignore=tests/integration/test_lan_storage_install.py --ignore=tests/integration/test_s3_object_store_postgres.py --ignore=tests/integration/test_recovery_drill.py > core-3.12.txt || { tail -60 core-3.12.txt; exit 1; }
+
+        tail -5 core-3.12.txt'
+    - uses: actions/upload-artifact@v4
+      with:
+        name: core-3.12
+        path: core-3.12.txt
+  backend:
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: 86b6f824104c2848ac217b42e96f940bc403d188
+        fetch-depth: 0
+        persist-credentials: false
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.python-version }}
+        cache: pip
+        cache-dependency-path: 'requirements-backend.txt
+
+          requirements-test.txt
+
+          requirements-core.txt
+
+          '
+    - run: python -m pip install -r requirements-backend.txt -r requirements-docs.txt
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+    - name: Install locked web parser for route coverage
+      run: npm ci --prefix apps/web --ignore-scripts --no-audit --no-fund
+    - run: 'IGNORES=$(python tools/node_dependent_tests.py --pytest-args)
+
+        python -m pytest --collect-only -q --strict-markers --deselect=tests/test_vf_gm_healthz_fixture_scope.py::test_real_chromium_blocks_unexpected_healthz_against_successful_loopback_responders $IGNORES --ignore=tests/integration/test_lan_pilot_database_real_pg.py --ignore=tests/integration/test_desktop_browser.py --ignore=tests/integration/test_approval_browser.py --ignore=tests/integration/test_studio_browser.py --ignore=tests/integration/test_web_container.py --ignore=tests/integration/test_workspace_upgrade.py --ignore=tests/integration/test_lan_storage_install.py --ignore=tests/integration/test_s3_object_store_postgres.py > backend-${{ matrix.python-version }}.txt || { tail -60 backend-${{ matrix.python-version }}.txt; exit 1; }
+
+        tail -5 backend-${{ matrix.python-version }}.txt'
+    - uses: actions/upload-artifact@v4
+      with:
+        name: backend-${{ matrix.python-version }}
+        path: backend-${{ matrix.python-version }}.txt
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version:
+        - '3.12'
+        - '3.14'
