@@ -174,3 +174,39 @@ def test_shared_file_read_limit_survives_caller_cancellation():
         assert not group.reads and not group.waiters
 
     asyncio.run(exercise())
+
+
+def test_last_caller_cancels_before_verification_worker_starts():
+    import anyio
+    from inv.model_runs import ModelRuns
+    from time import monotonic
+
+    async def exercise():
+        service = object.__new__(ModelRuns)
+        service.db = SimpleNamespace(recovery_epoch="epoch")
+        group = ResourceObservations(service.db)
+        calls = []
+        service._read = lambda *args: calls.append(1)
+        actor = SimpleNamespace(tenant_id="t", subject_id="requester")
+        tokens = anyio.to_thread.current_default_thread_limiter()
+        previous = tokens.total_tokens
+        tokens.total_tokens = 1
+        await tokens.acquire()
+        try:
+            caller = asyncio.create_task(service._verified(
+                actor, "p", "m", "1", None, {"a": runtime("a")}, {}, "k", "op", None,
+                group, monotonic() + 3))
+            with anyio.fail_after(1):
+                while not tokens.statistics().tasks_waiting:
+                    await asyncio.sleep(0)
+            reads = list(group.reads.values())
+            caller.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await caller
+        finally:
+            tokens.release()
+            tokens.total_tokens = previous
+        await asyncio.gather(*reads, return_exceptions=True)
+        assert not calls and not group.interest
+
+    asyncio.run(exercise())
