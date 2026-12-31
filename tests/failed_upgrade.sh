@@ -5,7 +5,9 @@ umask 077
 source tests/failed_upgrade_commands.sh
 export PG_CONTAINER=saintvision-postgres STORE_CONTAINER=saintvision-minio TARGET_DB=saintvision
 report=dist/failed-upgrade.json
-jq -n --arg sha "$PRODUCT" '{product:$sha,seconds:{}}' > "$report"
+if [[ ${1:-} != resume ]]; then
+  jq -n --arg sha "$PRODUCT" '{product:$sha,seconds:{}}' > "$report"
+fi
 step() {
   local label=$1 start
   shift
@@ -33,26 +35,7 @@ backup() {
 isolated() {
   python "$tool" restore --image "$INV_POSTGRES_IMAGE_ID" --directory "$BACKUP_DIR" --manifest-sha256 "$(jq -er '.transferSha256' "$BACKUP_DIR.transfer")" > "$BACKUP_DIR.checked"
 }
-step initial-role-check python tools/check_migration_roles.py
-step initial-revision version 0074_device_withdrawal
-metadata > "$PRIVATE/original-meta"
-snapshot original
-pin=$EXPECTED_MANIFEST_SHA256
-export INV_WORKSPACE_BACKUP_DIR=$PRIVATE
-step frozen-copy bash tests/pc3_frozen_copy.sh
-step preview bash deploy/release/pc3-services.sh preflight
-step role-recheck python tools/check_migration_roles.py
-step revision-recheck version 0074_device_withdrawal
-step upgrade python -m alembic upgrade head
-version 0089_project_authority
-id=$(docker inspect -f '{{.Id}}' saintvision-postgres)
-# Keep the synthetic Compose inputs private.
-declare -p INV_CONFIG_VOLUME INV_WORKER_CONFIG_VOLUME INV_RELEASE_COMPOSE_PROJECT INV_POSTGRES_VOLUME INV_MINIO_VOLUME INV_MINIO_IMAGE INV_RUNTIME_DSN INV_BUSINESS_DSN INV_RECOVERY_EPOCH POSTGRES_PASSWORD MINIO_ROOT_USER MINIO_ROOT_PASSWORD > "$PRIVATE/candidate.env"
-step candidate-up start_candidate | tee "$PRIVATE/up.log"
-grep -Fxq "01b-1 ⑨ up 완료" "$PRIVATE/up.log"
-test "$id" != "$(docker inspect -f '{{.Id}}' saintvision-postgres)"
 ready() { curl -fsS --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/readyz; }
-step candidate-ready ready
 inspect_candidate() {
   python - "$PRIVATE" <<'PY'
 import json,os,subprocess,sys
@@ -66,9 +49,34 @@ for service in ["control-plane","worker","observer"]:
     m["services"][service]=dict(container="saintvision-"+service,imageId=expected)
 (root/"candidate.json").write_text(json.dumps(m))
 PY
-  INV_RELEASE_INSPECTION_DSN="${INV_MIGRATION_DSN/+psycopg/}" python tools/role_release_manifest.py inspect --manifest "$PRIVATE/candidate.json" > "$PRIVATE/candidate-verdict"
-  jq -e '.status=="VERIFIED" and (.services|length)==5' "$PRIVATE/candidate-verdict"
+  INV_RELEASE_INSPECTION_DSN="${INV_MIGRATION_DSN/+psycopg/}" python tools/role_release_manifest.py inspect --expect candidate-five --manifest "$PRIVATE/candidate.json" > "$PRIVATE/candidate-verdict"
+  jq -e '.status=="VERIFIED" and .configuration=="candidate-five" and (.services|length)==5' "$PRIVATE/candidate-verdict"
 }
+roles_ready() { python tools/check_migration_roles.py > "$PRIVATE/ready-roles.json"; }
+if [[ ${1:-} == resume ]]; then
+  source tests/failed_upgrade_resume.sh
+  exit 0
+fi
+export PRESERVE_SUFFIX=20000101_000000
+step initial-role-check roles_ready
+step initial-revision version 0074_device_withdrawal
+metadata > "$PRIVATE/original-meta"
+snapshot original
+pin=$EXPECTED_MANIFEST_SHA256
+export INV_WORKSPACE_BACKUP_DIR=$PRIVATE
+step frozen-copy bash tests/pc3_frozen_copy.sh
+step preview bash deploy/release/pc3-services.sh preflight
+step role-recheck roles_ready
+step revision-recheck version 0074_device_withdrawal
+step upgrade python -m alembic upgrade head
+version 0089_project_authority
+id=$(docker inspect -f '{{.Id}}' saintvision-postgres)
+# Keep the synthetic Compose inputs private.
+declare -p INV_CONFIG_VOLUME INV_WORKER_CONFIG_VOLUME INV_RELEASE_COMPOSE_PROJECT INV_POSTGRES_VOLUME INV_MINIO_VOLUME INV_MINIO_IMAGE INV_RUNTIME_DSN INV_BUSINESS_DSN INV_RECOVERY_EPOCH POSTGRES_PASSWORD MINIO_ROOT_USER MINIO_ROOT_PASSWORD > "$PRIVATE/candidate.env"
+step candidate-up start_candidate | tee "$PRIVATE/up.log"
+grep -Fxq "01b-1 ⑨ up 완료" "$PRIVATE/up.log"
+test "$id" != "$(docker inspect -f '{{.Id}}' saintvision-postgres)"
+step candidate-ready ready
 step inspect-candidate inspect_candidate
 echo 'Simulated failure before reopening writes. No upload or alarm timers installed.'
 step stop stop_candidate
@@ -126,7 +134,7 @@ if [[ ${REHEARSE_RETRY:-1} == 1 ]]; then
     # Reserve only the disposable fixture's loopback listener while Compose
     # replaces the data services. Release it before repeating the stop step.
     python - <<'PY'
-import os, socket, subprocess
+import socket, subprocess
 with socket.create_server(("127.0.0.1", 8080)):
     proc = subprocess.run(["bash", "-euo", "pipefail", "-c",
         'source tests/failed_upgrade_commands.sh; legacy "$INV_RELEASE_BACKUP_RECEIPT" "postgres minio"'],

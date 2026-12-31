@@ -7,7 +7,6 @@ import subprocess
 import sys
 import time
 import select
-import socket
 
 import httpx
 import psycopg
@@ -68,12 +67,12 @@ def previous(private, bundle, jwt, dsn, old):
                "-f", "docker-compose.prod.yml", "-f", override]
     run(*compose, "up", "-d", "--no-deps", "--no-build", "--wait", "--wait-timeout", "90",
         "control-plane","worker", cwd=private/"previous", env=env)
-    inspected = subprocess.run([sys.executable, "tools/role_release_manifest.py", "inspect", "--manifest", private/"previous.json"],
+    inspected = subprocess.run([sys.executable, "tools/role_release_manifest.py", "inspect", "--expect", "legacy-four", "--manifest", private/"previous.json"],
         cwd=Path.cwd(), env=dict(env, INV_RELEASE_INSPECTION_DSN=dsn), capture_output=True, text=True)
     observation = json.loads(inspected.stdout)
     assert inspected.returncode == 0 and observation["status"] == "VERIFIED", observation
     print("Previous four services VERIFIED", flush=True)
-    assert observation["database"]["matches"]
+    assert observation["configuration"] == "legacy-four" and observation["database"]["matches"]
     for name, observed in observation["services"].items():
         assert observed["running"] and observed["imageId"] == services[name]["imageId"]
         assert observed["composeProject"] == env["INV_RELEASE_COMPOSE_PROJECT"]
@@ -140,9 +139,9 @@ def rehearse(private, bundle, jwt, dsn):
             data["seconds"]["browser-login-project"] = time.monotonic()-start
         finally:
             observer.terminate()
-    run(sys.executable, "tools/check_migration_roles.py")
     data["syntheticIdP"] = True
     data["previousBackendAndPortal"] = subprocess.check_output(["git","rev-parse","HEAD"],cwd=old,text=True).strip()
     report.write_text(json.dumps(data, indent=2))
+    run("bash", "tests/failed_upgrade.sh", "resume")
     print(report.read_text())
     assert (private/"inspection").read_text() == "VERIFIED"
