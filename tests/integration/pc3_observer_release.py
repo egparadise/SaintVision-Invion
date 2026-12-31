@@ -210,7 +210,9 @@ def test_pc3_alarm_roles(env, tmp_path, monkeypatch, capsys):
                 for table in allowed:
                     conn.execute(text("SELECT count(*) FROM " + table))
                 if role == "inv_kernel":
-                    assert set(allowed) == set(tables[:2])
+                    assert set(allowed) == set(tables[:3])
+                    assert alarm_check.row_access(conn, tables[3], env.tenant, contribution_counts=True) is None
+                    conn.execute(text("SELECT tenant_id, contribution_id, status FROM public.storage_contributions"))
                 else:
                     assert set(allowed) == set(tables[2:])
         finally:
@@ -222,8 +224,8 @@ def test_pc3_alarm_roles(env, tmp_path, monkeypatch, capsys):
     code = pc3_alarm.main()
     result = json.loads(capsys.readouterr().out)
     print(previous, "PC3 alarm verdict", result)
-    assert code in (0, 1, 2) and len(result["dailyNotEvaluated"]) == 2
-    assert [row["status"] for row in result["alarms"][-2:]] == ["ok", "ok"]
+    assert code in (0, 1, 2) and len(result["dailyNotEvaluated"]) == 1
+    assert [row["status"] for row in result["alarms"][-3:]] == ["ok", "ok", "ok"]
 
 
 def test_pc3_daily_inventory(env, monkeypatch):

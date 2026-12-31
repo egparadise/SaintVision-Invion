@@ -47,9 +47,9 @@ sudo journalctl -u sv-alarm-check.service --since '3 minutes ago' --no-pager
 
 2분 뒤 서로 다른 분의 JSON 결과가 두 개 이상인지 확인한다. 0은 평가한 범위의 정상, 1은 경보, 2는 미확인이다. 실패, 누락, unknown과 평가 불가 항목을 정상으로 계산하지 않는다. 로컬 저널의 보존 한도와 접근 권한을 확인한다. 외부 전달은 없다. 되돌리기 전 `sudo systemctl disable --now sv-alarm-check.timer`와 `sudo systemctl stop sv-alarm-check.service`로 멈춘다.
 
-매분 검사에 쓰는 inv_kernel은 inv.tenants와 inv.nodes를 읽는다. 파티션 잔여 기간, 노드 이탈 지연과 시계 오차만 자동 판정한다. 업무 표 네 개는 읽을 수 없어 `dailyNotEvaluated`로 따로 표시한다. inv_app은 public.storage_checks, storage_contributions, backup_records, recovery_drills를 읽지만 inv.tenants와 inv.nodes는 읽지 못한다. 두 역할을 합치거나 새 권한을 부여하지 않는다.
+매분 검사에 쓰는 inv_kernel은 inv.tenants, inv.nodes, public.storage_checks를 읽고 0037에서 부여한 public.storage_contributions의 tenant_id, contribution_id, status 열을 사용한다. 조직 격리와 세 열의 읽기 권한을 모두 확인한 뒤 체크섬과 검사 누락을 판정한다. 파티션 잔여 기간, 노드 이탈 지연과 시계 오차도 자동 판정한다. 백업과 복원은 이 계정이 읽지 못해 `dailyNotEvaluated`로 표시한다. inv_app은 public.storage_checks, storage_contributions, backup_records, recovery_drills를 읽지만 inv.tenants와 inv.nodes는 읽지 못한다. 두 역할을 합치거나 새 권한을 부여하지 않는다.
 
-PC3 일일 점검에서는 운영자가 대상 조직을 확인한 뒤 기존 업무 계정으로 같은 조직 범위의 최근 7일 저장소 체크섬 불일치와 활성 제공 폴더 검사 누락, 백업 검증 실패와 복원 훈련 미통과를 대조한다. 검사 기록이 없거나 조직을 확인하지 못했으면 미확인으로 기록한다. 자동 검사 결과 0만으로 일일 점검을 대체하지 않는다.
+PC3 일일 점검에서는 운영자가 대상 조직을 확인한 뒤 기존 업무 계정으로 같은 조직의 백업 검증 실패와 복원 훈련 미통과를 대조한다. 매분 검사에서 체크섬이 미확인이면 최근 7일 저장소 체크섬 불일치와 활성 제공 폴더 검사 누락도 대조한다. 검사 기록이 없거나 조직을 확인하지 못했으면 미확인으로 기록한다. 자동 검사 결과 0만으로 일일 점검을 대체하지 않는다.
 
 하루 한 번 PC3에서 승인 저장소 루트로 이동하고 기동 때의 Compose 환경과 `INV_RELEASE_COMPOSE_PROJECT`, `INV_RECOVERY_EPOCH`, `INV_RUNTIME_DSN`을 불러온다. 대상 조직 UUID를 `TENANT_ID`로 export한다. 아래 명령은 API 볼륨의 /run/saintvision/api.json에서 objectStore만 비공개 임시 파일로 추출한다. credentialFile은 같은 읽기 전용 볼륨 안의 경로여야 한다. /app에서 도구에 필요한 INV_DATABASE_URL을 커널 접속값으로 지정한다. 아래 조회만 한다. remaining이 양수이거나 조회가 실패하면 담당자가 게시와 저장소 상태를 조사한다. 자동 재처리는 하지 않는다. 업로드의 30초 증거 및 1분 정리는 [별도 절차](../intranet/user-file-uploads.md)를 따른다.
 

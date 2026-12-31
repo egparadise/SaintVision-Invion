@@ -227,7 +227,7 @@ def coverage_summary(evaluated: int, not_evaluable: int, gated: int) -> str:
 TENANT_POLICY = "(tenant_id = (NULLIF(current_setting('inv.tenant_id'::text, true), ''::text))::uuid)"
 
 
-def row_access(connection: Any, table: str, tenant: str | None) -> str | None:
+def row_access(connection: Any, table: str, tenant: str | None, *, contribution_counts=False) -> str | None:
     """Why this account cannot be trusted to see ``table``'s rows; None if it can."""
     from sqlalchemy import text
 
@@ -243,7 +243,15 @@ def row_access(connection: Any, table: str, tenant: str | None) -> str | None:
     if found is None:
         return f"{table} does not exist"
     if not found.readable:
-        return f"this account may not read {table}"
+        # 0037 grants the kernel just the columns used by the unchecked-folder
+        # count. Require every one and retain the full tenant policy check.
+        if not (contribution_counts and table == "public.storage_contributions" and all(
+            connection.execute(
+                text("SELECT has_column_privilege(:oid, :column, 'SELECT')"),
+                {"oid": found.oid, "column": column},
+            ).scalar_one() for column in ("tenant_id", "contribution_id", "status")
+        )):
+            return f"this account may not read {table}"
     if not connection.execute(text("SELECT row_security_active(:oid)"), {"oid": found.oid}).scalar_one():
         return None
     if not tenant:
@@ -298,10 +306,10 @@ def evaluate(dsn: str, tenant: str | None, now: dt.datetime, *, kernel_only=Fals
             no_tenant = tenant_problem(connection, tenant)
 
             def blocked(*tables: str) -> str | None:
-                if kernel_only and all(table.startswith("public.") for table in tables):
+                if kernel_only and tables == ("public.backup_records", "public.recovery_drills"):
                     return "daily-business-check"
                 return no_tenant or next(
-                    filter(None, (row_access(connection, table, tenant) for table in tables)), None
+                    filter(None, (row_access(connection, table, tenant, contribution_counts=kernel_only) for table in tables)), None
                 )
 
             scope = "AND tenant_id = :tenant" if tenant else ""
