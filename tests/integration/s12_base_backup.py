@@ -181,6 +181,17 @@ class BaseBackup:
         assert code == 1 and "without a record" in body["reason"] and loose.exists() and self.rows() == kept
         loose.unlink()
 
+        # Plaintext that cannot be removed: neither a new record nor a repeated command may look finished.
+        stuck = self.work / "plain-stuck/base"
+        stuck.mkdir(parents=True)
+        (stuck / "1").touch()
+        stuck.chmod(0o500)
+        for name in ("stuck.tar.age", NAME):
+            code, body = self.take(name)
+            assert code == 1 and body["reason"].startswith("plaintext could not be removed") and self.rows() == kept
+        assert (stuck / "1").exists() and not (self.source / "stuck.tar.age").exists()
+        stuck.chmod(0o700)
+        assert self.take()[1]["status"] == "replayed" and not list(self.work.glob("plain-*"))
         self.interruptions()
 
     # -------------------------------------------------------------- stopped at the worst moments

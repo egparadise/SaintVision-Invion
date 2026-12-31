@@ -44,7 +44,8 @@ Linux, as the owner of ``--work`` and of the directory of ``--out`` (both privat
 Docker. The DSN comes from an environment variable (``--dsn-env``). Exit 0: recorded or replayed. 1:
 refused. 2: could not run. Neither 1 nor 2 leaves a record, except when the connection was lost during the
 commit itself or the label could not be written after it: the message then says to repeat the same command,
-which shows whether it was recorded. From the commit on, termination signals are ignored; the run ends by itself.
+which shows whether it was recorded. From the commit on, termination signals are ignored and the run ends by itself; if the
+database never answers the commit, only a kill ends it. The plaintext is gone by then.
 """
 
 from __future__ import annotations
@@ -476,6 +477,9 @@ class Leftovers:
         if any(self.work.glob("plain-*")):
             print("plaintext is left: remove the plain-* directories in --work", file=sys.stderr)
 
+    def none(self) -> None:
+        need(not any(self.work.glob("plain-*")), "plaintext could not be removed: remove the plain-* directories in --work")
+
     def clean(self) -> None:
         self.plaintext()
         if self.published and os.path.lexists(self.out) and identity(self.out) == self.published:
@@ -513,6 +517,7 @@ def run(args) -> dict:
         try:
             # Under the lock these belong to a run that is over.
             left.clean()
+            left.none()
             with ledger.factory() as session, session.begin(), tenant_scope(session, tenant):
                 ledger.begin(session)
                 if found := replay(ledger, session, out):
@@ -553,7 +558,7 @@ def take(args, ledger: Ledger, left: Leftovers) -> dict:
         sealed = encrypt(args.age, args.recipient, plain, verified, left.partial)
     finally:
         left.plaintext()  # and again in run()
-    need(not plain.exists(), "the plaintext could not be removed; remove the plain-* directory in --work")
+    left.none()
     return record(args, ledger, before, facts, sealed, label, len(verified), left, server.image)
 
 
