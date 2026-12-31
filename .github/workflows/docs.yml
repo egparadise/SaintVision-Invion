@@ -31,6 +31,13 @@ env:
 jobs:
   docs:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -82,33 +89,6 @@ jobs:
         run: |
           python tools/check_fixture_reachability.py | tee fixture-reachability.txt
           cat fixture-reachability.txt >> "$GITHUB_STEP_SUMMARY"
-      - name: Report client route coverage (report-only; promote per 검증검사도구_목록)
-        # Which /v1 paths the SPA asks for and which nothing serves. Introduced
-        # 2026-09-22 as report-only: exit code is recorded, never blocks the job.
-        # Promotion to ratchet requires one week green and backlog 0.
-        continue-on-error: true
-        shell: bash
-        run: |
-          set +e
-          python tools/route_coverage.py --served src --served services/control-plane/src             --client apps/web/src --json > route-coverage.json
-          rc=$?
-          python tools/route_coverage.py --served src --served services/control-plane/src             --client apps/web/src > route-coverage.txt
-          {
-            echo "## Client route coverage (report-only, exit=$rc)"
-            echo '```'
-            cat route-coverage.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "route_coverage exit=$rc (0=all served, 1=unserved paths, 2=no client paths)"
-          exit 0
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: route-coverage-report
-          path: |
-            route-coverage.json
-            route-coverage.txt
-          retention-days: 30
       - run: python tools/test_sync.py
       - run: python tools/check_ontology_generation.py
       - run: python tools/check_ontology.py
@@ -118,4 +98,58 @@ jobs:
         with:
           name: saintvision-guidelines
           path: dist/saintvision-guidelines.zip
+          retention-days: 30
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Measure browser calls against the configured business and kernel routes
+        env:
+          INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+          PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install -q -r requirements-test.txt
+          npm ci --prefix apps/web --ignore-scripts --no-audit --no-fund
+          # Reuse the integrated PostgreSQL roles and disposable identity. The
+          # configured CLI must run before the catalogue fixture tears them down.
+          probe=$(mktemp tests/integration/route_report_XXXXXXXX.py)
+          trap 'rm -f -- "$probe"' EXIT
+          cat > "$probe" <<'PY'
+          import json
+          import subprocess
+          import sys
+          from pathlib import Path
+          from test_storage_catalog_api import business_login, catalogue
+
+          def test_report(catalogue):
+              with Path("route-coverage.json").open("w") as report:
+                  result = subprocess.run(
+                      [sys.executable, "tools/route_coverage.py", "--configured-surface",
+                       "--client", "apps/web/src", "--json"], stdout=report, timeout=90)
+              data = json.loads(Path("route-coverage.json").read_text())
+              Path("route-coverage.txt").write_text(
+                  f"{data['measurement']}: {len(data['clientOperations'])} client operations, "
+                  f"{len(data['servedOperations'])} registered, {len(data['unserved'])} unserved\n"
+                  + "".join(f"{item}\n" for item in data["unserved"]) + data["limitations"] + "\n")
+              assert result.returncode == 0
+              assert data["measurement"] == "configured-factory"
+              assert data["assessment"] == "compared" and data["unserved"] == []
+          PY
+          python -m pytest -q --tb=short "$probe"
+          test -s route-coverage.json
+          test -s route-coverage.txt
+      - name: Summarize client route coverage
+        if: always() && hashFiles('route-coverage.txt') != ''
+        run: |
+          echo "## Client route coverage" >> "$GITHUB_STEP_SUMMARY"
+          cat route-coverage.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: route-coverage-report
+          if-no-files-found: error
+          path: |
+            route-coverage.json
+            route-coverage.txt
           retention-days: 30

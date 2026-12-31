@@ -319,6 +319,31 @@ def test_a_changed_log_does_not_count(saved):
     assert ("count", "suite.yml / suite") in [(p["kind"], p["subject"]) for p in problems]
 
 
+def test_a_file_the_other_suite_skips_must_pass_in_its_own_named_workflow(saved):
+    report = saved.policy["runs"][0]["reports"][0]
+    report["filesRunIn"], report["filesRunElsewhere"] = {"left": "suite.yml"}, {"tests/own.py": "live.yml"}
+    saved.put(1, "report.json", {"verdict": "PASS", "unmeasured": [], "left": ["tests/own.py"]})
+    # A pass in the general suite or an unnamed count is not a pass in the named workflow.
+    saved.put(1, "more.xml", '<testsuite><testcase classname="tests.own" name="two"/></testsuite>')
+    assert ("test file", "tests/own.py") in saved.problems()
+    saved.put(2, "own.xml", '<testsuite><testcase classname="tests.own" name="two"/></testsuite>')
+    assert ("test file", "tests/own.py") not in saved.problems()
+    report["filesRunElsewhere"]["tests/gone.py"] = "live.yml"
+    assert ("report", "suite.yml / report") in saved.problems()
+
+
+def test_passed_names_of_a_report_count_and_must_exist(saved):
+    report = saved.policy["runs"][0]["reports"][0]
+    report["passedNames"] = "names"
+    saved.files = ["tests/hidden.py"]
+    body = {"verdict": "PASS", "unmeasured": []}
+    for names in (None, [], "tests.hidden::one", [1], ["tests.hidden"]):
+        saved.put(1, "report.json", {**body, "names": names})
+        assert {("report", "suite.yml / report"), ("test file", "tests/hidden.py")} <= set(saved.problems()), names
+    saved.put(1, "report.json", {**body, "names": ["tests.hidden::one"]})
+    assert not {("report", "suite.yml / report"), ("test file", "tests/hidden.py")} & set(saved.problems())
+
+
 def test_a_lane_file_must_have_run_not_only_be_listed(saved):
     lane = "tests/pg_never.py"
     saved.put(1, "report.json", {"verdict": "PASS", "unmeasured": [], "laneOnlyFiles": [lane]})

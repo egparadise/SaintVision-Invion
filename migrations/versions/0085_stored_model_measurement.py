@@ -137,4 +137,6 @@ def downgrade():
         (stage <> 'released' OR (verified_at IS NOT NULL AND retention_pinned_until IS NOT NULL));
     DROP TABLE public.stored_model_measurements;
     ALTER TABLE public.models DROP COLUMN stored_model_lock;
+    REVOKE UPDATE(name,task,description) ON public.models FROM inv_app;
+    GRANT UPDATE ON public.models TO inv_app;
     """)

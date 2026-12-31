@@ -2087,8 +2087,8 @@ def test_historical_vf_receipt_uses_only_its_source_policy(allowlist, monkeypatc
     assert axis_result(historical, allowlist, reader).verdict is tool.Verdict.INVALID_RUN
     monkeypatch.setitem(TOOL_BLOBS, historical_path, policy_blob)
     monkeypatch.setitem(TOOL_BLOBS, workflow["path"], workflow["blob"])
-    # The source commit of an old receipt also holds the browser tests of its time.
-    for row in previous["secVf001"]["testFiles"]:
+    # The source commit of an old receipt also holds the runner and the browser tests of its time.
+    for row in [previous["secVf001"]["runner"], *previous["secVf001"]["testFiles"]]:
         monkeypatch.setitem(TOOL_BLOBS, row["path"], row["blob"])
     assert axis_result(historical, allowlist, reader).verdict is tool.Verdict.MEASURED_PASS
     assert axis_result(current, allowlist, reader).verdict is tool.Verdict.INVALID_RUN
@@ -2096,6 +2096,22 @@ def test_historical_vf_receipt_uses_only_its_source_policy(allowlist, monkeypatc
     assert axis_result(historical, allowlist, reader).verdict is tool.Verdict.INVALID_RUN
     monkeypatch.setitem(TOOL_BLOBS, workflow["path"], "0" * 40)
     assert axis_result(current, allowlist, reader).verdict is tool.Verdict.INVALID_RUN
+
+def test_the_policy_before_the_passed_names_still_judges_with_its_own_runner(allowlist):
+    """The policy of 18e293d0 differs from this one only in the runner and the review time."""
+    from write_ac11_security_allowlist import git_blob, render
+    previous = copy.deepcopy(allowlist)
+    previous["verifiedAt"] = "2026-12-31T06:13:19+09:00"
+    previous["secVf001"]["runner"]["blob"] = "df9a3f964f07b8f966d2df2afef72b655a94391f"
+    blob = git_blob(render(previous).encode("utf-8"))
+    assert blob == "5a2480e7a29eaa73c4376101b0a78d4fbf471f38"  # the exact file of that commit
+    assert tool.REVIEWED_POLICY_DIGESTS[blob] == tool._policy_digest(previous)
+    tool.validate_allowlist(previous)
+    old, new = security_reports(previous)[2], security_reports(allowlist)[2]
+    assert tool.evaluate_vf(old, previous) is tool.Verdict.MEASURED_PASS
+    assert tool.evaluate_vf(new, previous) is tool.Verdict.INVALID_RUN
+    assert tool.evaluate_vf(old, allowlist) is tool.Verdict.INVALID_RUN
+
 
 def test_unknown_browser_workflow_is_rejected_before_policy_lookup(allowlist):
     class UnknownWorkflowGit(FakeGit):

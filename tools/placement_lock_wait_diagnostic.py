@@ -6,6 +6,7 @@ import argparse
 from datetime import datetime, timezone
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -108,6 +109,74 @@ def _run_phase(args: argparse.Namespace) -> int:
     return completed.returncode
 
 
+# PostgreSQL 16 container defaults (%m [%p], UTC). Only the server clock is used.
+_SERVER_LINE = re.compile(
+    r"^(?P<stamp>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}) UTC \[(?P<pid>\d+)\] "
+    r"(?P<severity>LOG|ERROR|FATAL|PANIC):\s+(?P<message>.*)$"
+)
+_LOCK = re.compile(
+    r"process (?P<pid>\d+) (?P<event>still waiting for|acquired) "
+    r"(?P<lock>.+?) after (?P<ms>\d+(?:\.\d+)?) ms$"
+)
+
+
+def lock_events(lines, pid_aliases, xid_aliases):
+    """Pair one uninterrupted wait per observed backend, never whole SQL latency."""
+    pending = {}
+    events = []
+    for line in lines:
+        entry = _SERVER_LINE.match(line)
+        if not entry:
+            continue
+        pid = int(entry["pid"])
+        if pid not in pid_aliases:
+            continue
+        message = entry["message"]
+        stamp = datetime.fromisoformat(entry["stamp"])
+        if entry["severity"] != "LOG":
+            start = pending.pop(pid, None)
+            if not (start and entry["severity"] == "ERROR"
+                    and message == "canceling statement due to lock timeout"):
+                continue
+            began, waiting = start
+            if stamp < began:
+                continue
+            # The initial LOG already measures the wait up to deadlock_timeout.
+            # Add only the interval from that log to this backend's lock timeout.
+            elapsed = (stamp - began).total_seconds() * 1000
+            events.append({
+                **waiting,
+                "event": "timed-out",
+                "initialWaitMs": waiting["reportedWaitMs"],
+                "serverIntervalMs": round(elapsed, 3),
+                "reportedWaitMs": round(waiting["reportedWaitMs"] + elapsed, 3),
+            })
+            continue
+
+        matched = _LOCK.fullmatch(message)
+        if not matched:
+            continue
+        pending.pop(pid, None)
+        if int(matched["pid"]) != pid:
+            continue
+        lock = matched["lock"]
+        xid = re.search(r"on transaction (\d+)", lock)
+        if not xid and "on tuple " not in lock:
+            continue
+        waiting = matched["event"] == "still waiting for"
+        event = {
+            "backendId": pid_aliases[pid],
+            "event": "still-waiting" if waiting else "acquired",
+            "lockKind": "transactionid" if xid else "tuple",
+            "holderAlias": (xid_aliases.get(xid[1]) if xid else None) or "unresolved-holder",
+            "reportedWaitMs": round(float(matched["ms"]), 3),
+        }
+        events.append(event)
+        if waiting:
+            pending[pid] = stamp, event
+    return events
+
+
 def classify(legacy: dict, control: dict) -> tuple[str, list[str]]:
     reasons = []
     legacy_queue = legacy["queueObservation"]
@@ -129,12 +198,14 @@ def classify(legacy: dict, control: dict) -> tuple[str, list[str]]:
         and control_queue["maxBlockingChainDepth"] >= 2
         and int(control["errorsBySqlstate"].get("55P03", 0)) > 0
         and any(
-            450 <= event["reportedWaitMs"] <= 650
+            event["event"] in {"acquired", "timed-out"}
+            and 450 <= event["reportedWaitMs"] <= 650
             for event in control_log["events"]
         )
     )
     contradicted = (
-        control_queue["maxBlockingChainDepth"] <= 1
+        control_log["transactionSegmentCount"] > 0
+        and control_queue["maxBlockingChainDepth"] <= 1
         and control_log["tupleSegmentCount"] == 0
         and int(control["errorsBySqlstate"].get("55P03", 0)) == 0
     )
