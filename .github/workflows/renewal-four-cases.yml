@@ -1,0 +1,115 @@
+name: Four renewal departures on candidate ba5b798e
+# Test only. Everything except this file is the candidate commit.
+on:
+  push:
+    branches: [ci/claude/renewal-four-ba5b798e]
+permissions:
+  contents: read
+env:
+  CANDIDATE: ba5b798e66c251ae914a6a46e2d4bd048a06425e
+jobs:
+  renewal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        boundary: [renewal-installation, renewal-continuity, renewal-idle, renewal-work]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the candidate tree plus this workflow only
+        run: |
+          test "$(git rev-parse HEAD^)" = "$CANDIDATE"
+          test "$(git diff --name-status "$CANDIDATE" HEAD)" = "$(printf 'A\t.github/workflows/renewal-four-cases.yml')"
+          test -z "$(git status --porcelain)"
+      - name: Fetch digest-locked CI images
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" postgres:16 alpine:3.21 python:3.12-bookworm golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+          cache-dependency-path: services/node-agent/go.sum
+      - name: Prepare isolated package and binaries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age
+          python -m pip install . ./services/control-plane pytest
+          (cd services/node-agent && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/current-node" ./cmd/inv-node)
+          git worktree add --detach "$RUNNER_TEMP/previous" 1efea494f026e932360c35ae811b6423d874a2e7
+          (cd "$RUNNER_TEMP/previous/services/node-agent" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/old-node" ./cmd/inv-node)
+      - name: Build the expected command package from the candidate commit
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/candidate" "$CANDIDATE"
+          python "$RUNNER_TEMP/candidate/tools/package_normal_renewal.py" --repository "$RUNNER_TEMP/candidate" --output "$RUNNER_TEMP/expected.tar"
+          mkdir "$RUNNER_TEMP/expected"
+          tar -xf "$RUNNER_TEMP/expected.tar" -C "$RUNNER_TEMP/expected"
+      - name: Exercise renewal on a disposable fleet
+        env:
+          BOUNDARY: ${{ matrix.boundary }}
+        run: |
+          parent="/var/lib/transition-interruption"
+          sudo install -d -o root -g root -m 0755 "$parent/product"
+          sudo cp -R "$GITHUB_WORKSPACE/." "$parent/product/"
+          sudo chmod -R go-w "$parent/product"
+          sudo git -C "$parent/product" worktree add --detach "$parent/previous" 1efea494f026e932360c35ae811b6423d874a2e7
+          sudo --preserve-env=PATH unshare --mount --propagation private env GITHUB_ACTIONS=true TRANSITION_HARNESS_DIR="$parent/product/tools" TRANSITION_OPERATING_CHECKOUT="$parent/previous" "$(command -v python)" "$parent/product/tests/fixed_renewal_runner.py" --case "$BOUNDARY" --work "$parent/work" --node-binary "$RUNNER_TEMP/current-node" --old-node-binary "$RUNNER_TEMP/old-node" > "$RUNNER_TEMP/private-interruption.log" 2>&1 || {
+            result=$?
+            python tests/transition_failure_location.py "$RUNNER_TEMP/private-interruption.log"
+            exit "$result"
+          }
+          echo "$BOUNDARY passed through two subsequent renewals"
+      - name: Compare the installed commands with the candidate by SHA-256
+        if: ${{ !cancelled() }}
+        run: |
+          cat > "$RUNNER_TEMP/compare.py" <<'PY'
+          # Prints names and digests of public source files only.
+          import hashlib, json, sys
+          from pathlib import Path
+          expected, candidate, node, site = map(Path, sys.argv[1:])
+          parent = Path("/var/lib/transition-interruption")
+          sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+          bad = []
+          def check(label, want, have):
+              a, b = sha(want), sha(have) if have.is_file() else "missing"
+              print(a, "same" if a == b else "DIFFERENT " + b, label)
+              if a != b:
+                  bad.append(label)
+          installed = parent / "work/operator/normal"
+          names = sorted(json.loads((expected / "manifest.json").read_text())["files"]) + ["manifest.json"]
+          for name in names:
+              check("installed " + name, expected / name, installed / name)
+          extra = {str(p.relative_to(installed)) for p in installed.rglob("*")
+                   if p.is_file() and "__pycache__" not in p.parts} - set(names)
+          print("extra installed files:", sorted(extra))
+          for folder in ("tools", "tests", "deploy/lan", "migrations"):
+              for want in sorted((candidate / folder).rglob("*")):
+                  if want.is_file() and "__pycache__" not in want.parts:
+                      name = str(want.relative_to(candidate))
+                      if sha(want) != (sha(parent / "product" / name) if (parent / "product" / name).is_file() else ""):
+                          bad.append("used " + name)
+          source = candidate / "services/control-plane/src/inv"
+          for want in sorted(source.rglob("*.py")):
+              have = site / "inv" / want.relative_to(source)
+              if not have.is_file() or sha(want) != sha(have):
+                  bad.append("server package " + want.name)
+          for want in ("tools/node_transition.py", "tests/renewal_continuity.py", "tests/fixed_renewal_runner.py",
+                       "deploy/lan/transition/0090_renewal_departures.sql"):
+              check("used " + want, candidate / want, parent / "product" / want)
+          check("node binary built from the candidate", node, parent / "work/bin/current/inv-node")
+          print("differences:", bad)
+          sys.exit(bool(bad))
+          PY
+          site="$(cd / && python -c 'import inv, pathlib; print(pathlib.Path(inv.__file__).parents[1])')"
+          sudo "$(command -v python)" "$RUNNER_TEMP/compare.py" "$RUNNER_TEMP/expected" "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/current-node" "$site" | tee "$RUNNER_TEMP/installed-sha256.txt"
+          exit "${PIPESTATUS[0]}"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: installed-sha256-${{ matrix.boundary }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/installed-sha256.txt
+          if-no-files-found: error
