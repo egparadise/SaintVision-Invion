@@ -89,3 +89,38 @@ def test_capacity_and_supersession_are_bounded_and_auth_is_final(monkeypatch, st
         asyncio.run(group.measure([runtime("busy")], connected))
     assert error.value.status == (503 if retryable else 403)
     assert len(calls) == count and len(set(calls)) == 1
+
+
+def test_expired_worker_queue_never_enters_reservation():
+    import anyio
+    from inv.model_runs import ModelRuns
+    from time import monotonic
+
+    async def exercise():
+        limiter = anyio.to_thread.current_default_thread_limiter()
+        original = limiter.total_tokens
+        limiter.total_tokens = 1
+        held = object()
+        writes = []
+        group = ResourceObservations(SimpleNamespace(recovery_epoch="epoch"))
+        service = object.__new__(ModelRuns)
+        service._preflight = lambda *args: ([], lambda deadline: writes.append(deadline))
+
+        async def saturate(*args):
+            await limiter.acquire_on_behalf_of(held)
+
+        group.measure = saturate
+        try:
+            start = monotonic()
+            with pytest.raises(DomainError) as err:
+                await asyncio.wait_for(service.prepare(SimpleNamespace(tenant_id="one"), "p", {},
+                                                       "key", group, connected), 4)
+            assert err.value.status == 503 and err.value.code == "RES-0007"
+            assert monotonic() - start >= 2.9
+        finally:
+            limiter.release_on_behalf_of(held)
+            limiter.total_tokens = original
+        await asyncio.sleep(0)
+        assert not writes
+
+    asyncio.run(exercise())

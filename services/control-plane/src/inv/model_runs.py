@@ -5,6 +5,7 @@ from functools import partial
 from time import monotonic
 from weakref import WeakValueDictionary
 
+import anyio
 from starlette.concurrency import run_in_threadpool
 
 from .approvals import ApprovalStore
@@ -129,20 +130,32 @@ class ModelRuns:
             return pending
         runtimes, commit = pending
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + 3.0
+        deadline = monotonic() + 3.0
         await observations.measure(runtimes, disconnected)
         # The DB already serializes placement on this project. Queue before
         # opening its transaction, without occupying a worker or a DB lock.
         scope = (loop, principal.tenant_id, project)
         lock = observations.projects.setdefault(scope, asyncio.Lock())
         try:
-            await asyncio.wait_for(lock.acquire(), timeout=deadline - loop.time())
+            await asyncio.wait_for(lock.acquire(), timeout=deadline - monotonic())
         except asyncio.TimeoutError:
             raise DomainError("RES-0007", "Model placement capacity reached", 503, True) from None
         try:
-            if await disconnected() or loop.time() >= deadline:
-                raise DomainError("RES-0007", "Model admission interrupted", 503, True)
-            return await run_in_threadpool(commit)
+            # Borrow exactly one default pool token with a deadline. Never
+            # time out or abandon a transaction once its worker has entered.
+            slots = anyio.to_thread.current_default_thread_limiter()
+            try:
+                with anyio.fail_after(max(0, deadline - monotonic())):
+                    await slots.acquire()
+            except TimeoutError:
+                raise DomainError("RES-0007", "Model worker capacity reached", 503, True) from None
+            try:
+                if await disconnected() or monotonic() >= deadline:
+                    raise DomainError("RES-0007", "Model admission interrupted", 503, True)
+                # The default token is already held above. Do not borrow it twice.
+                return await anyio.to_thread.run_sync(commit, deadline, limiter=anyio.CapacityLimiter(1))
+            finally:
+                slots.release()
         finally:
             lock.release()
 
@@ -198,12 +211,16 @@ class ModelRuns:
             verified, captured if parent else None,
         )
 
-    def _commit(self, principal, project, data, key, op, targets, pool, observed, verified, captured):
+    def _commit(self, principal, project, data, key, op, targets, pool, observed, verified, captured, deadline):
         parent, workload = data.get("parentRunId"), data["workload"]
         resources = workload["resources"]
         request = Request(resources["cpuMillis"], resources["memoryBytes"],
                           required_bytes=observed.total_bytes, max_host_load=Decimal(1))
+        if monotonic() >= deadline:
+            raise DomainError("RES-0007", "Model admission expired", 503, True)
         with self.db.transaction(principal.tenant_id) as conn:
+            if monotonic() >= deadline:
+                raise DomainError("RES-0007", "Model admission expired", 503, True)
             prior = self._prior(conn, principal, project, op, key, data)
             if prior is not None:
                 return prior
