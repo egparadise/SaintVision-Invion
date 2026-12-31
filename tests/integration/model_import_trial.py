@@ -21,7 +21,7 @@ from psycopg.conninfo import conninfo_to_dict
 import pytest
 from sqlalchemy import URL, create_engine
 from inv.errors import DomainError
-from inv.model_import import ModelImport, ImportIncomplete
+from inv.model_import import ModelImport, ImportIncomplete, proofs
 from inv.model_import_proof import fetch, verify_stop
 from test_node_storage_transport import restart_storage
 
@@ -239,6 +239,14 @@ def test_recovery_and_fencing(first, business, tmp_path, request, monkeypatch):
     # Crash after durable requests and actual reads, before publication.
     stale = registration("expired")
     plan = stale._start(stale._manifest())
+    command = dict(commandId=str(uuid4()), approvalId=new_id("apr"), runId=plan["run"],
+                   tenantId=a.e.tenant, projectId=a.e.project, actionDigest="0" * 64,
+                   policyVersion="trial", recoveryEpoch=a.e.epoch,
+                   expiresAt=plan["requests"][0]["lease"]["expiresAt"])
+    with pytest.raises(DomainError, match="Import runs cannot execute commands"):
+        model.ToolGateway(a.e.db, a.profile).claim(
+            a.node, command, a.workload, proofs(plan), policy=None, runtime=None,
+        )
     for query in plan["requests"]:
         assert verify_stop(query, fetch(a.client, query))[1]
     assert len(outstanding()) == 2
