@@ -148,7 +148,8 @@ with tempfile.TemporaryDirectory() as tmp:
             for db, target, permission, expected in (
                     (side,"TABLE public.fixture","SELECT","checked"),
                     (c,"TABLE public.fixture","SELECT","objects"),
-                    (c,"DATABASE postgres","TEMPORARY","database")):
+                    (c,"DATABASE postgres","TEMPORARY","profile" if mode=="0090" else "database"),
+                    (c,"DATABASE postgres","CONNECT","database")):
                 for action in ("GRANT","REVOKE"):
                     stmt = f"{action} {permission} ON {target} {'TO' if action=='GRANT' else 'FROM'} {{}}"
                     db.execute(sql.SQL(stmt).format(identifier(sample)))
