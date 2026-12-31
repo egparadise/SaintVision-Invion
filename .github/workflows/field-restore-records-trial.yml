@@ -1,0 +1,43 @@
+name: Field restore records tool trial
+on:
+  push:
+    branches: [ci/codex/records-check10]
+permissions:
+  contents: read
+concurrency:
+  group: field-restore-records-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y age
+          python3 -m venv "$RUNNER_TEMP/env"
+          "$RUNNER_TEMP/env/bin/pip" install -q -e services/control-plane sqlalchemy alembic pytest
+          pg_dump --version
+          sha256sum tests/field_restore_records/*
+      - run: |
+          set -eu
+          umask 077
+          printf '[fixture]\nhost=127.0.0.1\nport=5432\nuser=postgres\npassword=fixture\ndbname=postgres\n' > "$RUNNER_TEMP/service"
+          sudo chown root:root "$RUNNER_TEMP/service"
+          image=$(docker image inspect -f '{{.Id}}' postgres@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084)
+          sudo env WITHDRAWAL_DISPOSABLE=1 RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+            PGSERVICE=fixture PGSERVICEFILE="$RUNNER_TEMP/service" RESTORE_IMAGE="$image" \
+            TRANSITION_FIXTURE_DSN=postgresql://postgres:fixture@127.0.0.1/postgres \
+            PYTHONPATH="$GITHUB_WORKSPACE/tests/field_restore_records:$GITHUB_WORKSPACE/tools:$GITHUB_WORKSPACE/deploy/lan:$GITHUB_WORKSPACE/tests" \
+            "$RUNNER_TEMP/env/bin/python" -B -m pytest -v -rs --durations=8 --basetemp=/root/records tests/field_restore_records
