@@ -29,6 +29,7 @@ from inv.build_execution import (
 from inv.buildkit_transport import NodeAgentReceipts
 from inv.contracts import validate_contract
 from inv.errors import DomainError
+from inv.node_channels import proof
 
 TENANT = "123e4567-e89b-12d3-a456-426614174000"
 PROJECT = "prj_c214"
@@ -46,6 +47,22 @@ NOW = datetime(2026, 10, 2, 9, 0, tzinfo=timezone.utc)
 FRESH = "2026-10-02T08:59:52Z"  # 8s old against NOW
 STALE = "2026-10-02T08:59:30Z"  # 30s old, beyond the 15s window
 FUTURE = "2026-10-02T09:00:30Z"  # ahead of the database clock
+
+
+def channel_row(**overrides):
+    """The Node's channel as the database holds it: open and pinned to one certificate."""
+
+    return {
+        "tenant_id": TENANT,
+        "node_id": NODE,
+        "recovery_epoch": EPOCH,
+        "version": 1,
+        "endpoint": "https://node.invalid:8443",
+        "certificate_sha256": "c" * 64,
+        "enabled": True,
+        "current": True,
+        **overrides,
+    }
 
 
 def health(**overrides):
@@ -119,6 +136,8 @@ class _Connection:
             self._result = {"now": self.db.now}
         elif "FROM inv.resources" in text:
             self._result = {"node_id": self.db.resource_node_id}
+        elif "FROM inv.node_channels" in text and "FOR SHARE" in text:
+            self._result = deepcopy(self.db.channel)
         elif "FROM inv.nodes" in text and "FOR UPDATE" in text:
             self._result = {"status": self.db.node_status, "recovery_epoch": EPOCH}
         elif "FROM inv.resource_leases" in text and "FOR UPDATE" in text:
@@ -155,6 +174,7 @@ class _Database:
         self.resource_node_id = resource_node_id
         self.release_succeeds = release_succeeds
         self.node_status = "online"
+        self.channel = channel_row()
         self.writes = []
         self.committed = []
         self.rolled_back = []
@@ -223,6 +243,8 @@ class _Boundary:
     #: keeps the marker and the tests read it.  The production collector declares the
     #: opposite, which is the whole of N2.
     records_durable_quarantine = True
+    #: The channel this transport was started with.
+    quarantine_channel = proof(channel_row())
 
     def __init__(
         self,
@@ -316,14 +338,14 @@ def assert_only_quarantine_was_committed(database, reason_code):
     assert database.node_status == "quarantined"
 
 
-def assert_only_preflight_observation_was_committed(database):
+def assert_only_preflight_observation_was_committed(database, reason_code="RES-0006"):
     """A pre-dispatch outage is observed, but never permanently fences the Node."""
 
     writes = [(kind, params) for batch in database.committed for kind, params in batch]
     assert [kind for kind, _ in writes] == ["outbox"]
     event = writes[0][1]
     assert event[3] == "inv.build.quarantine_preflight_unavailable"
-    assert event[4]["reasonCode"] == "RES-0006"
+    assert event[4]["reasonCode"] == reason_code
     assert event[4]["nodeId"] == NODE
     assert database.node_status == "online"
 
@@ -421,6 +443,80 @@ def test_an_unreachable_runtime_channel_is_observed_without_permanent_quarantine
     assert refused.value.code == "RES-0006" and refused.value.retryable is True
     assert adapter.calls == 0
     assert_only_preflight_observation_was_committed(database)
+
+
+# --- the Node's channel ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "channel,code,retryable",
+    [
+        (None, "NODE-0033", False),
+        (channel_row(enabled=False, version=2), "NODE-0033", False),
+        (channel_row(recovery_epoch="333e4567-e89b-12d3-a456-426614174000"), "NODE-0033", False),
+        (channel_row(current=False), "NODE-0033", True),
+        # Renewed while this transport still holds the certificate it was started with.
+        (channel_row(version=2, certificate_sha256="d" * 64), "RES-0006", True),
+    ],
+    ids=["missing", "revoked", "other-epoch", "expired", "renewed"],
+)
+def test_a_node_whose_channel_is_not_the_pinned_open_one_is_never_contacted(
+    channel, code, retryable
+):
+    service, database, adapter, boundary = build()
+    database.channel = channel
+    with pytest.raises(DomainError) as refused:
+        run(service)
+    assert refused.value.code == code and refused.value.retryable is retryable
+    assert boundary.preflight_calls == [] and adapter.calls == 0
+    assert boundary.quarantined_nodes == [] and boundary.cancelled_sessions == []
+    assert_only_preflight_observation_was_committed(database, code)
+
+
+@pytest.mark.parametrize("scope", ["build-session", "node"])
+def test_a_node_revoked_while_its_build_ran_is_fenced_without_being_contacted(scope):
+    database = _Database(release_succeeds=scope == "build-session")
+
+    class _Revoked(_Adapter):
+        def execute(self, *args, **kwargs):
+            result = super().execute(*args, **kwargs)
+            database.channel = channel_row(enabled=False, version=2)
+            return result
+
+    after = {**DAEMON, "pid": 99} if scope == "build-session" else None
+    service, database, adapter, boundary = build(
+        database=database, adapter=_Revoked(), boundary=_Boundary(daemon_after=after)
+    )
+    with pytest.raises(DomainError) as refused:
+        run(service)
+    code = "VERIFY-0002" if scope == "build-session" else "LEASE-0002"
+    assert refused.value.code == code and adapter.calls == 1
+    assert boundary.quarantined_nodes == [] and boundary.cancelled_sessions == []
+    assert_only_quarantine_was_committed(database, code)
+
+
+@pytest.mark.parametrize("revoked", [True, False])
+def test_the_production_transport_opens_no_connection_to_a_revoked_node(tmp_path, revoked):
+    """The control is the same transport with the channel still open: it does connect."""
+
+    class _Client:
+        calls = 0
+
+        def probe(self, _channel, _request):
+            self.calls += 1
+            raise DomainError("NODE-0030", "synthetic", 503)
+
+    client = _Client()
+    transport = NodeAgentReceipts(
+        tmp_path, quarantine_client=client, quarantine_channel=proof(channel_row())
+    )
+    service, database, adapter, _boundary = build(boundary=transport)
+    if revoked:
+        database.channel = channel_row(enabled=False, version=2)
+    with pytest.raises(DomainError) as refused:
+        run(service)
+    assert refused.value.code == ("NODE-0033" if revoked else "RES-0006")
+    assert client.calls == (0 if revoked else 1) and adapter.calls == 0
 
 
 # --- health authority --------------------------------------------------------------------

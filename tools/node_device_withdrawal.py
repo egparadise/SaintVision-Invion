@@ -13,8 +13,12 @@ from uuid import UUID, uuid5
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from inv.runs import event, public
+from node_withdrawal_lineage import verify_origin
 from node_withdrawal_membership import verify_recovery_binding
-from node_departure_receipt import canonical, digest, read_chain, receipt_for, require, stamp, unique
+from node_departure_receipt import (PURPOSE, canonical, digest, read_withdrawals, receipt_for, referenced_departures,
+                                    require, stamp, unique, unsigned_receipt)
+
+NOT_CLOSED = "DEPARTURE_NOT_CLOSED: record and close the regular departure of this device first"
 
 
 def clock_anchor(conn):
@@ -147,10 +151,36 @@ def apply(conn,raw,signatures,*,tenant,epoch,original_commit_sha256,original_mem
         return _apply(conn, raw, signatures, tenant, epoch, original_commit_sha256, original_members, records)
 
 
+def rehearse(conn, raw, *, tenant, epoch, original_commit_sha256, original_members, records):
+    """Run the whole admission, including the database guards, and always roll it back.
+
+    The document is not signed yet, so nothing from here can be kept.
+    """
+    require(not conn.autocommit, "transaction required")
+    with conn.transaction(force_rollback=True):
+        _apply(conn, raw, None, tenant, epoch, original_commit_sha256, original_members, records)
+
+
+def require_departure(conn, doc):
+    """An ordinary withdrawal follows the closed regular departure once that ledger is installed."""
+    from node_withdrawal_lineage import closed, regular_departures
+    found = regular_departures(conn, dict(tenantId=doc["tenant"], epoch=doc["epoch"]))
+    if found is None:
+        require("departure" not in doc, "regular departure ledger is not installed")
+        return
+    row = found.get(doc["receipt"]["removedNodeId"])
+    if doc["purpose"] == PURPOSE:
+        require(row is not None and row["archiveSha256"] is not None and "departure" in doc, NOT_CLOSED)
+        closed(found, doc["departure"])
+    else:
+        require(row is None, "a departed device requires an ordinary withdrawal")
+
+
 def _apply(conn, raw, signatures, tenant, epoch, original_commit_sha256, original_members, records):
-    chain=read_chain(conn,tenant=tenant,epoch=epoch,original_commit_sha256=original_commit_sha256)
+    facts=[]
+    chain=read_withdrawals(conn,tenant=tenant,epoch=epoch,facts=facts)
     for old in chain:
-        if old["approvalSha256"]==digest(raw):
+        if old["approvalSha256"]==digest(raw) and old["originalCommitSha256"]==original_commit_sha256:
             stored=conn.execute("""SELECT signatures,evidence_records FROM sv_transition.membership_withdrawals
                 WHERE tenant=%s AND epoch=%s AND original_commit=%s AND generation=%s""",
                 (tenant,epoch,original_commit_sha256,old["generation"])).fetchone()
@@ -162,20 +192,28 @@ def _apply(conn, raw, signatures, tenant, epoch, original_commit_sha256, origina
                          (tenant,)).fetchone()
     require(control==(True,), "closed assignment required")
     now=conn.execute("SELECT sv_transition.withdrawal_now()").fetchone()[0]
-    doc,row=receipt_for(raw,signatures,now)
+    # Only rehearse() passes no signatures, inside a transaction which cannot commit.
+    doc,row=unsigned_receipt(raw,now) if signatures is None else receipt_for(raw,signatures,now)
     check_clock(conn, doc)
     require(row["originalCommitSha256"]==original_commit_sha256 and doc["original"]==original_members
             and row["tenant"]==str(tenant) and row["epoch"]==str(epoch), "trusted CP checkpoint differs")
+    # Withdrawals of this batch share its roster. An earlier batch is connected by its lineage.
+    segment=[r for r in chain if r["originalCommitSha256"]==original_commit_sha256]
     require(row["previousReceiptSha256"]==(chain[-1]["receiptSha256"] if chain else None)
-            and row["generation"]==len(chain)+1 and doc["previouslyRemoved"]==
-            {r["removedSlot"]:r["removedNodeId"] for r in chain}, "different withdrawal predecessor")
+            and row["generation"]==len(chain)+1 and chain[len(chain)-len(segment):]==segment
+            and doc["previouslyRemoved"]==
+            {r["removedSlot"]:r["removedNodeId"] for r in segment}, "different withdrawal predecessor")
+    require_departure(conn,doc)
+    verify_origin(conn,doc,row,records,chain,{old["receiptSha256"]:item["authorization"]
+                  for old,item in zip(chain,facts,strict=True)},
+                  referenced_departures(conn,tenant,epoch,[(doc,records)]))
     require(conn.execute("SELECT epoch::text FROM inv.control_epoch WHERE singleton FOR SHARE").fetchone()==(str(epoch),),
             "current epoch required")
     node=row["removedNodeId"]
-    facts=conn.execute("""SELECT n.status,n.heartbeat_at,c.enabled,c.version,c.certificate_sha256,c.recovery_epoch::text
+    channel=conn.execute("""SELECT n.status,n.heartbeat_at,c.enabled,c.version,c.certificate_sha256,c.recovery_epoch::text
         FROM inv.nodes n JOIN inv.node_channels c USING(tenant_id,node_id)
         WHERE n.tenant_id=%s AND n.node_id=%s FOR UPDATE""",(tenant,node)).fetchone()
-    require(facts==("quarantined",stamp(doc["lastHeartbeat"]),False,doc["channelVersion"],doc["certificate"],str(epoch)),
+    require(channel==("quarantined",stamp(doc["lastHeartbeat"]),False,doc["channelVersion"],doc["certificate"],str(epoch)),
             "isolated device changed")
     observations(doc,records,now)
     # Only new withdrawals require this observation. Stored approvals remain
@@ -189,14 +227,15 @@ def _apply(conn, raw, signatures, tenant, epoch, original_commit_sha256, origina
             AND recovery_epoch=%s FOR SHARE""",(tenant,member["nodeId"],epoch)).fetchone()
         require(current is not None and current[1] is True, "survivor channel inactive")
         live_versions[member["nodeId"]]=current[0]
-    verify_recovery_binding([*chain,row],original_members,live_versions)
+    verify_recovery_binding([row],{slot:member for slot,member in original_members.items()
+                            if slot not in doc["previouslyRemoved"]},live_versions,previous=chain[-1] if chain else None)
     work=snapshot(conn,tenant,node)
     require(digest(canonical(work))==doc["workDigest"], "approved work changed")
     conn.execute("""INSERT INTO sv_transition.membership_withdrawals
         (authorization_id,tenant,epoch,original_commit,generation,removed_node,removed_slot,approval,signatures,
          confirmed_at,receipt,work_snapshot,evidence_records) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
         (doc["authorization"],tenant,epoch,original_commit_sha256,row["generation"],node,row["removedSlot"],raw,
-         Jsonb(signatures),now,Jsonb(row),Jsonb(work),Jsonb({k:v.hex() for k,v in records.items()})))
+         Jsonb(signatures if signatures is not None else {}),now,Jsonb(row),Jsonb(work),Jsonb({k:v.hex() for k,v in records.items()})))
     if "overlapTermination" in doc:
         stop = doc["overlapTermination"]
         closed = conn.execute("""SELECT attempt_id::text,grant_sha FROM sv_transition.overlap_withdrawal_closures

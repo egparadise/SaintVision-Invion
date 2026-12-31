@@ -38,7 +38,13 @@ def replace(request,cycle,s,archive,withdrawal,keys,person,observer):
     dest=s.home/"replacement"
     dest.mkdir(mode=0o700)
     keys_dir=dest/"local"
-    fleet_child.run("csr", [sys.executable,handover,"--generate-replacement-csr",keys_dir,"--node-id",node,
+    # Operators cannot start this in the current release. The steps below rehearse the next one.
+    refused=fleet_child.run("csr", [sys.executable,handover,"--generate-replacement-csr",keys_dir,"--node-id",node,
+                            "--nonce",nonce],expected=1,capture_output=True,stdin=subprocess.DEVNULL,timeout=30)
+    assert refused.returncode==1 and b"not supported in this release" in refused.stderr and not keys_dir.exists()
+    record("operator-replacement-refused")
+    rehearsal=Path(__file__).with_name("replacement_handover_rehearsal.py")
+    fleet_child.run("csr", [sys.executable,rehearsal,handover,"--generate-replacement-csr",keys_dir,"--node-id",node,
                     "--nonce",nonce],check=True,stdin=subprocess.DEVNULL,timeout=30)
     csr=(keys_dir/"node.csr").read_bytes()
     ca=s.home/"authority"
@@ -63,13 +69,13 @@ def replace(request,cycle,s,archive,withdrawal,keys,person,observer):
     for name,data in (("leaf.pem",pem(cert)+chain),("grant.json",raw),("grant.sig",canonical(signed(raw,person,keys)))):
         (dest/name).write_bytes(data)
     delivery=dest/"delivery"
-    args=["--state",cycle.state,"--membership",dest/"grant.json","--membership-signature",dest/"grant.sig",
+    args=[handover,"--state",cycle.state,"--membership",dest/"grant.json","--membership-signature",dest/"grant.sig",
           "--slot","node2","--csr",keys_dir/"node.csr","--leaf",dest/"leaf.pem",
           "--possession",keys_dir/"possession.sig","--delivery",delivery]
-    receipt=checked_json(handover,*args,"--until","enrolled")
+    receipt=checked_json(rehearsal,*args,"--until","enrolled")
     assert receipt["nodeId"]==node and receipt["uncheckedFingerprints"]==len(history-known)
-    assert checked_json(handover,*args,"--until","enrolled","--resume")==receipt
-    replay=fleet_child.run("replay", [sys.executable,handover,*args,"--until","enrolled"],expected=1,capture_output=True,timeout=30)
+    assert checked_json(rehearsal,*args,"--until","enrolled","--resume")==receipt
+    replay=fleet_child.run("replay", [sys.executable,rehearsal,*args,"--until","enrolled"],expected=1,capture_output=True,timeout=30)
     assert replay.returncode==1
     record("new-key-and-registered-slot")
     root=s.work
@@ -124,7 +130,7 @@ def replace(request,cycle,s,archive,withdrawal,keys,person,observer):
                     raise
                 time.sleep(0.3)
         (dest/"floor.json").write_bytes(canonical(floor))
-        command=[sys.executable,handover,*args,"--resume","--until","handed-over"]
+        command=[sys.executable,rehearsal,*args,"--resume","--until","handed-over"]
         proof=["--floor",dest/"floor.json"]
         def denied(label,*extra):
             refused=fleet_child.run("readiness", [*command,*extra],expected=1,capture_output=True,timeout=30)
@@ -138,7 +144,7 @@ def replace(request,cycle,s,archive,withdrawal,keys,person,observer):
         denied("missing-authenticated-heartbeat-refused",*proof)
         observer.poll_resources(account)
         denied("missing-signed-floor-refused")
-        assert checked_json(handover,*args,"--resume","--until","handed-over",*proof)["phase"]=="handed-over"
+        assert checked_json(rehearsal,*args,"--resume","--until","handed-over",*proof)["phase"]=="handed-over"
         record("new-identity-authenticated-heartbeat")
         from five_fleet_replacement_restore import open_and_execute
         open_and_execute(revised,cycle,s,withdrawal,observer)

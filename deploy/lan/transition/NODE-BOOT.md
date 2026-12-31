@@ -4,6 +4,9 @@
 Docker stop alone may be undone after ten seconds. Stopping only the systemd
 unit leaves it enabled for the next boot. Neither action is an official pause.
 
+Before regular renewal, reserve both approvers for the full overlap window.
+Read the [deadline and recovery limits](OPERATOR-QUARANTINE.md#before-starting-regular-renewal).
+
 Use the reviewed normal-renewal package on a root-controlled local filesystem.
 Each host runs one final Node. Use the Linux namespace owning the Docker daemon,
 socket and signed bind sources. A Windows login or Docker Desktop starting does

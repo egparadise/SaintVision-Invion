@@ -191,6 +191,14 @@ def run(args):
     pilot._assert_batch_journal(journal, manifest_raw=raw, manifest=batch, bundle=args.bundle)
     roster = {n["nodeId"] for n in pilot.active_configured_nodes(state)}
     staged = set(journal["stagedNodeIds"])
+    if getattr(args, "departure", None) or getattr(args, "revocations", None):
+        require(args.departure and args.revocations, "incomplete departure evidence")
+        with pilot.leaf_writer(path / "leaf-rotation.lock"), pilot.psycopg.connect(state["adminDSN"]) as conn:
+            require(pilot.load(path) == state and pilot._load_batch_journal(path) == journal,
+                    "installation changed during preflight")
+            pilot._authorized_installation(conn, args, path, state, journal, raw, batch, bundles, roster)
+        bundles = {node: bundles[node] for node in roster}
+        staged &= roster
     require(set(bundles) == roster and staged < roster and journal["phase"] in ("prepared", "staging"),
             "fleet journal differs")
     count, remaining = len(roster), len(roster - staged)
@@ -216,7 +224,7 @@ def run(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    for name in ("state", "bundle", "proofs", "checked"):
+    for name in ("state", "bundle", "proofs", "checked", "departure", "revocations"):
         parser.add_argument("--" + name, type=Path, required=name in ("state", "bundle"))
     parser.add_argument("--node")
     parser.add_argument("--nonce")

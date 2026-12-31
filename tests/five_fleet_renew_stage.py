@@ -108,7 +108,7 @@ def run(request):
         cycle.prepare(csr, authority, closure=closure, cpu_start=cpu_start, request=request)
     cycle.settle(request)
     if stage == "five-renew" and extra.get("survivorProbe"):
-        return {"case":"expiry-probe" if extra.get("expiryProbe") else "replacement-sequence" if extra.get("replacement") else "survivor-release", "result":"PASS"}
+        return {"case":"legacy-renewal" if extra.get("legacyRenewal") else "expiry-probe" if extra.get("expiryProbe") else "replacement-sequence" if extra.get("replacement") else "survivor-release", "result":"PASS"}
     publish_control_view(home, workspace)
     continuity(request, home / "state")
     _, nodes = measure(request)

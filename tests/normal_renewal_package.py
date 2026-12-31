@@ -43,6 +43,8 @@ def test_packaged_operator_commands(tmp_path):
     env["PYTHONPATH"] = os.pathsep.join(str(ROOT / path) for path in
                                        ("tests", "tools", "services/control-plane/src", "deploy/lan"))
     subprocess.run([sys.executable, "-c", assignment_probe, str(operator)], env=env, check=True)
+    subprocess.run([sys.executable, str(ROOT / "tests/renewal_predecessor_probe.py"), str(operator)],
+                   env=env, check=True)
     manifest = json.loads((installed / "manifest.json").read_bytes())
     assert manifest["files"] == {
         name: hashlib.sha256((installed / name).read_bytes()).hexdigest()
@@ -52,6 +54,7 @@ def test_packaged_operator_commands(tmp_path):
     env = dict(os.environ, PYTHONPATH=str(ROOT / "services/control-plane/src"))
     for name, args, option in (
         ("lan_pilot", ["--state", "unused", "prepare-authorized-batch"], "--bridge-kind"),
+        ("lan_pilot", ["--state", "unused", "authorize-renewal-departure"], "--previous-archive"),
         ("node_first_record_command", ["insert"], "--confirm"),
         ("node_transition_closure", [], "--observations"),
         ("node_fleet_handover", [], "--until"),
@@ -61,6 +64,16 @@ def test_packaged_operator_commands(tmp_path):
         result = subprocess.run(command, cwd=installed, env=env, check=True,
                                 text=True, capture_output=True)
         assert option in result.stdout
+    for flag in ("--generate-replacement-csr", "--possession"):
+        result = subprocess.run([sys.executable, str(installed / "tools/node_fleet_handover.py"), flag, "unused"],
+                                cwd=installed, env=env, text=True, capture_output=True)
+        assert result.returncode == 1 and "not supported in this release" in result.stderr
+        assert "remaining nodes" in result.stderr and "next release" in result.stderr
+    for name in ("node_replacement_key.py", "node_replacement_registration.py"):
+        result = subprocess.run([sys.executable, "-I", str(installed / "tools" / name), "--help"],
+                                cwd=installed, text=True, capture_output=True)
+        assert result.returncode == 1 and not result.stdout and "Traceback" not in result.stderr
+        assert "remaining nodes" in result.stderr and "next release" in result.stderr
 
 
 def test_fixed_worker_package_interface(tmp_path):

@@ -9,11 +9,18 @@ import { ApiError, apiClient, generateTraceId } from './client';
 export type ContainmentOperation = 'kill' | 'clear' | 'drain' | 'resume' | 'quarantine';
 export type ContainmentReason = ContainmentInput['reasonCode'];
 
+/** What the requester states about the stop. Only the first two say that something was stopped. */
+export const STOPPED_INTERVALS = [
+  'after-policy-replacement-without-floor', 'after-container-stop-without-floor',
+  'no-renewal-in-progress', 'stop-not-confirmed',
+] as const;
+export type StoppedInterval = typeof STOPPED_INTERVALS[number];
+
 export interface QuarantineEvidence {
   mode: 'quarantine-before-revoke' | 'already-revoked';
   certificate: string;
   channelVersion: number;
-  stoppedInterval: 'after-policy-replacement-without-floor' | 'after-container-stop-without-floor';
+  stoppedInterval: StoppedInterval;
   revokedAt?: string;
 }
 
@@ -76,7 +83,6 @@ const SHA256 = /^[0-9a-f]{64}$/;
 const OPERATIONS = ['kill', 'clear', 'drain', 'resume', 'quarantine'];
 const REASONS = ['maintenance', 'incident', 'operator_request'];
 const APPROVAL_STATES = ['pending', 'approved', 'rejected', 'consumed'];
-const INTERVALS = ['after-policy-replacement-without-floor', 'after-container-stop-without-floor'];
 
 export const isSha256 = (value: unknown): value is string => typeof value === 'string' && SHA256.test(value);
 
@@ -97,7 +103,7 @@ export function isQuarantineEvidence(value: unknown): value is QuarantineEvidenc
     (value.mode === 'quarantine-before-revoke' || value.mode === 'already-revoked') &&
     (value.mode === 'already-revoked' ? isInstant(value.revokedAt) : !('revokedAt' in value)) &&
     isSha256(value.certificate) && isCount(value.channelVersion, 1) &&
-    INTERVALS.includes(value.stoppedInterval as string);
+    (STOPPED_INTERVALS as readonly unknown[]).includes(value.stoppedInterval);
 }
 
 export function isQuarantineReceipt(value: unknown): value is QuarantineReceipt {
@@ -369,7 +375,7 @@ export async function fetchQuarantineSource(nodeId: string): Promise<QuarantineS
   const value = await apiClient<unknown>(`/v1/nodes/${encodeURIComponent(nodeId)}/quarantine-source`, { expectedStatus: 200 });
   if (isObject(value) && value.nodeId === nodeId) {
     const { nodeId: _node, ...facts } = value;
-    if (!('stoppedInterval' in facts) && isQuarantineEvidence({ ...facts, stoppedInterval: INTERVALS[0] })) {
+    if (!('stoppedInterval' in facts) && isQuarantineEvidence({ ...facts, stoppedInterval: STOPPED_INTERVALS[0] })) {
       return facts as unknown as QuarantineSource;
     }
   }

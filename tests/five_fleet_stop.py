@@ -52,6 +52,8 @@ def provision_scope(cycle, request, node, action):
 
     previous = {"four-renew": "three-renew", "five-renew": "four-renew",
                 "five-rerenew": "five-renew"}[request["command"]]
+    previous = getattr(cycle, "previous_bundle", cycle.bundle.parent / previous)
+    options = getattr(cycle, "departure_options", ())
     receipt = cycle.output / (node + "-" + action + "-scope.json")
     receipt.parent.mkdir(exist_ok=True, parents=True)
 
@@ -59,7 +61,7 @@ def provision_scope(cycle, request, node, action):
         proc = subprocess.run(
             [sys.executable, str(ROOT / "tools/provision_renewal_scope.py"),
              "--package", cycle.pilot.parents[1], "--state", cycle.state,
-             "--previous", cycle.bundle.parent / previous, "--node", node, "--worker", login, *flags],
+             "--previous", previous, "--node", node, "--worker", login, *options, *flags],
             env=dict(os.environ, INV_PROVISION_DSN=dsn), capture_output=True, timeout=30,
         )
         if proc.returncode:

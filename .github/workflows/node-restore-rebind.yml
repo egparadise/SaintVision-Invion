@@ -97,7 +97,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        revision: [0074_device_withdrawal, 0089_project_authority]
+        revision: [0074_device_withdrawal, 0090_renewal_survivors]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

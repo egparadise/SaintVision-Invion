@@ -11,6 +11,8 @@ active_card_status: "Train79 pre/post exact lanes passed; independent PG16 tool 
 active_card_next: "Validate candidate migration and Docs at exact head, land with a normal fast-forward and verify all lanes; finish reviewed attended renewal context while preserving OS/physical blockers"
 ---
 
+2027-01-01 00:24 KST · [[2026-12-31-next-renewal-survivors]] · 갱신 52983161927과 복원 52988844960 통과. Codex 3은 예전 중단 뒤 네 대 갱신을 별도 확인한다. Claude B 합본 검토와 현장 인수 대기.
+
 ## 2026-11-04 AC11 client 호환 후속과 운영 차단 분리
 
 - 작업한 것: train79 전후8lane PASS 수신, PG16 client 수정38a1을 독립 수락. 새 candidate branch `agent/codex/supervision-final-integration-20261104`, basecc1de3b3, source parentFD. 실제 source38 delta와 fixture/importer/conformance207 tests exit0.
