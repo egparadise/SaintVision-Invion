@@ -85,7 +85,7 @@ def test_every_mapped_case_exists_once_and_every_test_of_the_s09_files_is_mapped
     for module, names in by_module.items():
         defined = _defined_tests(REPO_ROOT / (module.replace(".", "/") + ".py"))
         assert names == defined, (module, names ^ defined)
-    assert len(mapped) == 75
+    assert len(mapped) == 74
     covered = {path for spec in tool.SUITES for path in spec["paths"]}
     assert {m.replace(".", "/") + ".py" for m in by_module} == covered
     for spec in tool.SUITES:

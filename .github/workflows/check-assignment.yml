@@ -1,0 +1,38 @@
+name: Check release inventories
+on:
+  push:
+    branches: [ci/codex/check-assignment-cdba642e]
+permissions:
+  contents: read
+jobs:
+  mapping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: inv_test_only
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:inv_test_only@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cdba642e09af922e4c39e09c356f1cd49bd8e7b0
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -r requirements-test.txt -r requirements-docs.txt
+      - name: Evidence mappings and release registration
+        run: |
+          python -m pytest -q --tb=short --junitxml=/tmp/mapping.xml tests/test_collect_s0{2,3,9}_acceptance_evidence.py tests/test_collect_s10_acceptance_evidence.py tests/test_collect_release_verdict.py tests/test_pc3_gateway_start.py tests/test_cleanup_owned_docker_label_inventory.py tests/integration/test_approvals.py::test_decision_on_an_expired_approval_is_refused
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mapping
+          path: /tmp/mapping.xml
+          if-no-files-found: error
