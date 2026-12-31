@@ -596,7 +596,7 @@
     },
     {
      "name": "archive (pg_restore_rebind_repair.py)",
-     "minimumPassed": 72
+     "minimumPassed": 73
     },
     {
      "name": "archive (pg_restore_rebind_review.py)",
@@ -2113,6 +2113,14 @@
   ]
  },
  "requiredTests": [
+  {
+   "test": "tests\\.pg_restore_rebind_repair::test_public_rebind_0089_and_mixed_restore",
+   "reason": "Require public 0089 rebind and mixed restore rejection."
+  },
+  {
+   "test": "tests\\.normal_renewal_package::test_every_packaged_command_starts_without_pythonpath",
+   "reason": "Require every packaged command to start without PYTHONPATH."
+  },
   {
    "test": "tests\\.integration\\.test_long_run_browser::test_actual_browser_keeps_started_work_running_through_a_drain",
    "reason": "Require the live long-run browser journey by name."
