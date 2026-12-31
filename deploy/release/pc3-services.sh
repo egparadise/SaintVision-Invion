@@ -25,38 +25,8 @@ require_execution_approval() {
   [[ "${INV_RELEASE_EXECUTE:-}" == "1" ]] || { echo "INV_RELEASE_EXECUTE=1 is required" >&2; exit 2; }
   [[ "${INV_RELEASE_SOURCE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || { echo "source SHA is required" >&2; exit 2; }
   [[ "${INV_RELEASE_APPROVED_SHA:-}" == "$INV_RELEASE_SOURCE_SHA" ]] || { echo "approved SHA differs" >&2; exit 2; }
-  python - "${INV_RELEASE_BACKUP_RECEIPT:-}" "$INV_RELEASE_SOURCE_SHA" "${INV_POSTGRES_VOLUME:-}" "${INV_MINIO_VOLUME:-}" <<'PY'
-import json
-from pathlib import Path
-import re
-import sys
-
-path, source_sha, postgres_volume, minio_volume = sys.argv[1:]
-try:
-    receipt = json.loads(Path(path).read_text(encoding="utf-8"))
-except (OSError, json.JSONDecodeError) as error:
-    raise SystemExit("a readable JSON backup receipt is required") from error
-expected = {
-    "schemaVersion": "role-release-backup:1",
-    "status": "completed",
-    "sourceSha": source_sha,
-    "database": "saintvision",
-    "postgresVolume": postgres_volume,
-    "minioVolume": minio_volume,
-}
-if not postgres_volume or not minio_volume or any(receipt.get(key) != value for key, value in expected.items()):
-    raise SystemExit("backup receipt does not match the approved source and existing volumes")
-trees = receipt.get("workspaceData")
-if not isinstance(trees, dict) or set(trees) != {"working", "objects", "restore"}:
-    raise SystemExit("workspace backup inventory required")
-for entry in trees.values():
-    if entry == {"state": "absent-before-first-upgrade"}:
-        continue
-    if (not isinstance(entry, dict) or set(entry) != {"state", "archiveSha256"}
-            or entry["state"] != "backed-up" or not isinstance(entry["archiveSha256"], str)
-            or not re.fullmatch("[0-9a-f]{64}", entry["archiveSha256"])):
-        raise SystemExit("workspace backup state or SHA-256 missing")
-PY
+  : "${INV_RELEASE_BACKUP_RECEIPT:?backup receipt required}"
+  python "$ROOT/tools/recover_pc3_data.py" --approve "$ACTION" || exit 2
 }
 
 require_existing_environment() {
