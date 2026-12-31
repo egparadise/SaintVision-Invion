@@ -195,20 +195,20 @@ def test_real_pytest_execution_guard(tmp_path, source):
 def test_passed_names_hold_no_parameter_path_or_message(harness):
     state, invoke, root = harness
     state['xml'] = """<testsuites><testsuite>
-      <testcase classname="tests.browser" name="test_open[param-private/dir/key.pem]" file="dir-private/a.py"/>
-      <testcase classname="tests.browser" name="test_open[second-private]"><system-out>output-private</system-out></testcase>
-      <testcase classname="dir-private/tests" name="test_path"/>
-      <testcase classname="tests.browser" name="test_name private value"/>
-      <testcase classname="tests.browser" name="test_mixed[one-private]"/>
-      <testcase classname="tests.browser" name="test_mixed[two-private]"><skipped message="reason-private"/></testcase>
-      <testcase classname="tests.browser" name="test_skipped"><skipped message="reason-private"/></testcase>
+      <testcase classname="tests.browser" name="test_open[param-zq7leak/dir/key.pem]" file="dir-zq7leak/a.py"/>
+      <testcase classname="tests.browser" name="test_open[second-zq7leak]"><system-out>output-zq7leak</system-out></testcase>
+      <testcase classname="dir-zq7leak/tests" name="test_path"/>
+      <testcase classname="tests.browser" name="test_name zq7leak value"/>
+      <testcase classname="tests.browser" name="test_mixed[one-zq7leak]"/>
+      <testcase classname="tests.browser" name="test_mixed[two-zq7leak]"><skipped message="reason-zq7leak"/></testcase>
+      <testcase classname="tests.browser" name="test_skipped"><skipped message="reason-zq7leak"/></testcase>
     </testsuite></testsuites>"""
     code, proof = invoke()
     text = (root / '.work/same-prefix.json').read_text()
     assert code == 0
     assert proof['passedCaseIds'] == ['tests.browser::test_open']
     assert proof['failedCaseIds'] == [] and proof['tests'] == {'failure': 0, 'error': 0, 'skipped': 2, 'passed': 5}
-    assert 'private' not in text.replace('case-identities-private', '')
+    assert 'zq7leak' not in text  # only the synthetic report above holds this mark
 
 
 def test_a_failed_parameter_keeps_the_name_out_of_the_passed_list(harness):

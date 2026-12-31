@@ -48,6 +48,7 @@ ALLOWLIST_CANONICAL_SHA256 = "222e709eb1d84ae85dd02826467960da9fd6240cb7223dacf3
 # policies independently reproducible when a release includes older receipts.
 REVIEWED_POLICY_DIGESTS = {
     ALLOWLIST_BLOB: ALLOWLIST_CANONICAL_SHA256,
+    "5a2480e7a29eaa73c4376101b0a78d4fbf471f38": "77be5141d2dbd9d161e02541f873698d99eb4cb251b24d489e87a7deedd88ba5",
     "a0701ce8c8bea806bec310b2119f990b7faf2742": "8a86599441da17b9b2f5a47cdd91f47d515cd9684c96ace4d3fe4b34cb79b508",
     "19f6ddc51c1a6b575ac3965e6f6264a3b4f6633f": "874ac8b39291a5996ae77ac73edf027ec164074f0bbf7772140039d5beb60209",
     "b5f6094a055388e3ab81685a8fa48e571b93bfdd": "26ca9750bd02108e8cd89fdda84fce9d89d00abcf191407a7dc4ae6ba070d7fc",
@@ -60,6 +61,7 @@ REVIEWED_POLICY_DIGESTS = {
 # Each count belongs to one reviewed policy; every policy before 0077 lists exactly 15 functions.
 DEFINER_SIGNATURES = {
     ALLOWLIST_CANONICAL_SHA256: 24,
+    "77be5141d2dbd9d161e02541f873698d99eb4cb251b24d489e87a7deedd88ba5": 24,
     "d59ccd67d3650244497ad033107466b757e81930b6ce8e36d0e3f08b0aac2c03": 23,
     "26ca9750bd02108e8cd89fdda84fce9d89d00abcf191407a7dc4ae6ba070d7fc": 22,
     "874ac8b39291a5996ae77ac73edf027ec164074f0bbf7772140039d5beb60209": 21,
