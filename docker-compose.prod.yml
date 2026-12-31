@@ -41,6 +41,8 @@ services:
     build:
       context: .
       dockerfile: deploy/Dockerfile.backend
+      args:
+        INV_RELEASE_SOURCE_SHA: ${INV_RELEASE_SOURCE_SHA:-}
     container_name: saintvision-control-plane
     ports:
       - "127.0.0.1:8080:8080"
@@ -96,6 +98,8 @@ services:
     build:
       context: .
       dockerfile: deploy/Dockerfile.backend
+      args:
+        INV_RELEASE_SOURCE_SHA: ${INV_RELEASE_SOURCE_SHA:-}
     container_name: saintvision-worker
     command: ["python", "-m", "inv.worker"]
     environment:
@@ -135,6 +139,8 @@ services:
     build:
       context: .
       dockerfile: deploy/Dockerfile.backend
+      args:
+        INV_RELEASE_SOURCE_SHA: ${INV_RELEASE_SOURCE_SHA:-}
     container_name: saintvision-observer
     command: ["python", "-B", "-m", "inv.observer_worker", "--release"]
     user: "65532:65532"

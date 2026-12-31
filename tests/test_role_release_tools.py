@@ -173,7 +173,8 @@ def inspection_manifest(tmp_path: Path, image_id: str) -> dict:
     return {
         "schemaVersion": release.SCHEMA, "sourceSha": SOURCE_SHA, "composeProject": "synthetic",
         "alembicVersion": "0057_release_acceptance_quorum", "controlEpoch": EPOCH,
-        "services": {"control-plane": {"container": "cp", "imageId": image_id}},
+        "services": {name: {"container": "saintvision-"+name, "imageId": image_id}
+                     for name in sorted(release.CANDIDATE)},
         "configFiles": {"api": {"path": str(config), "sha256": hashlib.sha256(config.read_bytes()).hexdigest()}},
     }
 
@@ -189,9 +190,7 @@ def test_release_manifest_image_binding(tmp_path, monkeypatch, case):
     image = "sha256:" + "b" * 64
     digest = "example/store@sha256:" + "c" * 64
     manifest = inspection_manifest(tmp_path, image)
-    service = manifest["services"].pop("control-plane")
-    name = {"unmarked-minio": "minio", "product-revision": "control-plane"}.get(case, "external-store")
-    manifest["services"][name] = service
+    service = manifest["services"]["minio"]
     if case not in ("product-revision", "unmarked-minio"):
         service.update(external=True, repoDigest="docker.io/" + digest)
     if case == "missing-digest":
@@ -205,17 +204,65 @@ def test_release_manifest_image_binding(tmp_path, monkeypatch, case):
     monkeypatch.setattr(release, "_database", observed_database)
     monkeypatch.setattr(release, "_container", lambda container: {
         "container": container, "observed": True, "running": True, "composeProject": "synthetic",
-        "imageId": "sha256:" + "d" * 64 if case == "wrong-id" else image, "revision": "f" * 40,
+        "imageId": "sha256:" + "d" * 64 if case == "wrong-id" and container == "saintvision-minio" else image,
+        "revision": "f" * 40 if container == ("saintvision-worker" if case == "product-revision"
+                                             else "saintvision-minio") else SOURCE_SHA,
     })
 
     def inspect_image(args, **kwargs):
         assert args == ["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", image]
         assert case in ("external", "wrong-digest")
-        return subprocess.CompletedProcess(args, 0, json.dumps([digest[:-1]+"0" if case == "wrong-digest" else digest]))
+        return subprocess.CompletedProcess(args, 0, json.dumps(["other/store@sha256:" + "d"*64, digest[:-1]+"0" if case == "wrong-digest" else digest]))
 
     monkeypatch.setattr(subprocess, "run", inspect_image)
     result = release.inspect(release._manifest(path))
     assert result["status"] == ("VERIFIED" if case == "external" else "DIFFERS")
+
+
+@pytest.mark.parametrize("service", ["control-plane", "worker", "observer", "minio", "external-store"])
+def test_external_only_on_expected_store(tmp_path, service):
+    manifest = inspection_manifest(tmp_path, "sha256:"+"b"*64)
+    if service == "external-store":
+        manifest["services"][service] = manifest["services"].pop("minio")
+    item = manifest["services"][service]
+    item.update(external=True, repoDigest="example/store@sha256:"+"c"*64)
+    if service == "minio":
+        item["container"] = "saintvision-control-plane"
+    path = tmp_path / "release.json"
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(release.InspectionError):
+        release._manifest(path)
+
+
+@pytest.mark.parametrize("name", ["control-plane", "worker", "observer"])
+def test_candidate_requires_product_revision(tmp_path, monkeypatch, name):
+    image = "sha256:"+"d"*64
+    manifest = inspection_manifest(tmp_path, image)
+    monkeypatch.setattr(release, "_database", observed_database)
+    monkeypatch.setattr(release, "_container", lambda container: {
+        "container": container, "observed": True, "running": True, "imageId": image,
+        "composeProject": "synthetic", "revision": None if container == "saintvision-"+name else SOURCE_SHA,
+    })
+    result = release.inspect(manifest)
+    assert result["configuration"] == "candidate-five" and result["status"] == "DIFFERS"
+    assert not result["services"][name]["matches"]
+
+
+def test_legacy_is_explicit_and_partial_sets_refused(tmp_path, monkeypatch):
+    image = "sha256:"+"d"*64
+    manifest = inspection_manifest(tmp_path, image)
+    monkeypatch.setattr(release, "_database", observed_database)
+    monkeypatch.setattr(release, "_container", lambda container: {
+        "container": container, "observed": True, "running": True, "imageId": image,
+        "composeProject": "synthetic", "revision": None,
+    })
+    del manifest["services"]["observer"]
+    result = release.inspect(manifest)
+    assert result["configuration"] == "legacy-four" and result["status"] == "VERIFIED"
+    assert result["services"]["worker"]["sourceShaBinding"] == "REVISION_UNVERIFIED_IMAGE_ID_ONLY"
+    del manifest["services"]["worker"]
+    with pytest.raises(release.InspectionError):
+        release.inspect(manifest)
 
 
 def test_release_inspection_binds_image_project_revision_database_and_config(monkeypatch, tmp_path: Path) -> None:

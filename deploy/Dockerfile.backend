@@ -24,6 +24,9 @@ COPY tools/ tools/
 ENV PYTHONPATH=/app/src:/app/services/control-plane/src
 ENV PORT=8080
 
+ARG INV_RELEASE_SOURCE_SHA
+LABEL org.opencontainers.image.revision="${INV_RELEASE_SOURCE_SHA}"
+
 USER 65532:65532
 
 EXPOSE 8080
