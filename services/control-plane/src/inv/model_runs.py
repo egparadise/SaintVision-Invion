@@ -1,6 +1,5 @@
 """Manual local model runs. All external reads precede the atomic write."""
 from decimal import Decimal
-import json
 
 from .approvals import ApprovalStore
 from .contracts import validate_contract
@@ -8,6 +7,7 @@ from .db import BoundDatabase
 from .errors import DomainError
 from .model_locality import _capture
 from .model_manifest import rejected
+from .model_view import _validate_identity
 from .model_runtime import ModelRuntimeStore, bound_input, manifest
 from .observation import NodeObservation
 from .scheduler import Request
@@ -26,13 +26,13 @@ class ModelRuns:
         return self.auth._ledger(conn, principal, project, op, key, payload)
 
     def _read(self, principal, project, model, version, node):
-        observed = self.retry.locality.observe(principal, project, model, version)
+        frozen = {}
+        observed = self.retry.locality.observe(
+            principal, project, model, version, frozen_by_node=frozen
+        )
         if node and node not in observed.verified_nodes:
             rejected()
-        body = json.loads(observed.manifest_json)
-        with self.db.transaction(principal.tenant_id) as conn:
-            locations = _capture(conn, self.db, principal, project, body)
-        return observed, (locations, self.verifier.freeze(body, locations))
+        return observed, frozen
 
     def eligibility(self, principal, project, parent, node):
         validate_contract("RunId", parent)
@@ -53,7 +53,7 @@ class ModelRuns:
 
     def prepare(self, principal, project, data, key):
         op = "model.run.prepare"
-        if not isinstance(data, dict) or set(data) - {"nodeIds"} not in (
+        if not isinstance(data, dict) or set(data) - {"nodeIds", "registryVersionId"} not in (
             {"modelId", "modelVersion", "workload"}, {"parentRunId", "workload"}
         ):
             raise DomainError("VAL-0003", "Model or failed parent required", 422)
@@ -87,6 +87,7 @@ class ModelRuns:
                 model, version = captured[3]["model_id"], captured[3]["model_version"]
             else:
                 model, version = data["modelId"], data["modelVersion"]
+                _validate_identity(model, version)
             targets = {}
             for candidate in sorted(nodes):
                 runtime = root.for_workload({"targetNodeId": candidate})
@@ -121,7 +122,8 @@ class ModelRuns:
             proofs = {r["leaseId"]: r["fencingToken"] for r in reservation["leases"]}
             run_id = run["runId"]
             frozen = ModelRuntimeStore(bound, self.verifier).prepare(
-                principal, project, run_id, workload, proofs, key=run_id, _verified=verified
+                principal, project, run_id, workload, proofs, key=run_id, _verified=verified[node],
+                registry_version_id=data.get("registryVersionId")
             )["workload"]
             policy = runtime.policy(principal, frozen, for_approval=True)
             approval = ApprovalStore(bound).request(

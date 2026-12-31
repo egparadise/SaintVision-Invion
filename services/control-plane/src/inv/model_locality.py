@@ -153,6 +153,7 @@ class ModelLocalityStore:
         adapter="python-files",
         adapter_version="1",
         mode="single-node",
+        frozen_by_node=None,
     ):
         if (adapter, adapter_version, mode) != ("python-files", "1", "single-node"):
             raise DomainError("MODEL-0002", "Measured model execution mode is unavailable", 422)
@@ -182,7 +183,10 @@ class ModelLocalityStore:
             try:
                 with self.db.transaction(principal.tenant_id) as conn:
                     captured = _capture(conn, self.db, principal, project, subset)
-                self.verifier.verify(subset, captured)
+                if frozen_by_node is None:
+                    self.verifier.verify(subset, captured)
+                else:
+                    frozen_by_node[node] = (captured, self.verifier.freeze(subset, captured))
                 snapshots.extend(captured)
                 verified.append(node)
             except DomainError:
