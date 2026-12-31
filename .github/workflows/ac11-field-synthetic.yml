@@ -1,0 +1,26 @@
+name: AC11 private input synthetic check
+on:
+  push:
+    branches: [egparadise/ac11-field-evidence-input]
+    paths:
+      - .github/workflows/ac11-field-synthetic.yml
+      - tools/ac11_field_input.py
+      - tests/test_ac11_field_input.py
+      - tools/import_ac11_composite_long_soak.py
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: python -m pip install -r requirements-test.txt
+      - run: >-
+          python -m pytest -q --tb=short
+          tests/test_ac11_field_input.py tests/test_import_ac11_composite_long_soak.py
