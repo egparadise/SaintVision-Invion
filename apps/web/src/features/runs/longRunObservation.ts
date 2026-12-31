@@ -1,4 +1,5 @@
 import type { RunResultView } from '@/contracts/types';
+import { OUTCOME_UNKNOWN_TEXT, stopConfirmation } from './stopReceipt';
 
 export type LongRunView = NonNullable<RunResultView['longRun']> & { observedAt?: string };
 
@@ -46,6 +47,7 @@ export function longRunStopNotice(result: RunResultView): LongRunNotice | null {
   const value = result.longRun as LongRunView | undefined;
   if (!value) return null;
   const action = result.evidence?.action;
+  if (stopConfirmation(result)?.state === 'unknown') return { kind: 'error', text: OUTCOME_UNKNOWN_TEXT };
   if (action?.startsWith('before-execution.') && value.connectionState !== 'ended') {
     return { kind: 'info', text: '실행 전에 종료되어 장비 정지를 확인하는 중입니다.' };
   }
