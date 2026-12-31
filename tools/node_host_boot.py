@@ -105,6 +105,9 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 ExecStart={paths[0]} -E -s {paths[1]} watch --worker-root {root}
+# docker wait maps systemd's SIGTERM to exit 143 on an intentional stop.
+# Restart=always still restarts a client that exits outside a stop job.
+SuccessExitStatus=143
 Restart=always
 RestartSec=10
 NoNewPrivileges=yes
