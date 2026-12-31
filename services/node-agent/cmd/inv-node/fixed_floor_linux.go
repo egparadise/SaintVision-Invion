@@ -132,6 +132,10 @@ func checkFixedArgs(raw []byte, c node.Config, cpu map[string]string) error {
 			return badFixed
 		}
 		switch k {
+		case "--storage-policy":
+			if expected[k] != fixedPolicyPath || args[i] != fixedPolicyPath || (i != len(args)-1 && args[i+1] != "--limits") {
+				return badFixed
+			}
 		case "--socket":
 			if args[i] != "/var/run/docker.sock" {
 				return badFixed
@@ -213,47 +217,56 @@ func (v *fixedView) process(proc, config *os.File, c node.Config, cpu map[string
 	return hashBytes(raw), hex.EncodeToString(h.Sum(nil)), nil
 }
 
+func (v *fixedView) signedLayout(root, config *os.File, c node.Config, generation int64) (map[string]string, *contribution, error) {
+	layout, err := v.directory(config, "transition-layout", 0, 0750)
+	if err != nil {
+		return nil, nil, err
+	}
+	rule := fixedFileRule{0, []uint32{0440}, true, 16384}
+	raw, err := v.read(layout, "layout.json", rule)
+	if err != nil {
+		return nil, nil, err
+	}
+	sig, err := v.read(layout, "layout.sig", rule)
+	if err != nil {
+		return nil, nil, err
+	}
+	pub, err := readTransitionInput(transitionTrust+"/operator.pub", true)
+	if err != nil {
+		return nil, nil, err
+	}
+	pin, err := readTransitionInput(transitionTrust+"/operator.spki-sha256", true)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Keep the independently installed target descriptors in this snapshot too.
+	trust, err := v.directory(config, "transition-approval", 0, 0750)
+	if err != nil {
+		return nil, nil, err
+	}
+	trustRule := fixedFileRule{0, []uint32{0440}, true, 4096}
+	pinnedPub, err := v.read(trust, "operator.pub", trustRule)
+	if err != nil || !bytes.Equal(pub, pinnedPub) {
+		return nil, nil, badFixed
+	}
+	pinnedHash, err := v.read(trust, "operator.spki-sha256", trustRule)
+	if err != nil || !bytes.Equal(pin, pinnedHash) {
+		return nil, nil, badFixed
+	}
+	// Serving has no generation argument. The observer independently pins it.
+	cpu, binding, err := verifyFixedLayout(raw, sig, pub, pin, c, generation, time.Now())
+	if err != nil || binding != nil && v.checkContribution(root, binding) != nil {
+		return nil, nil, badFixed
+	}
+	return cpu, binding, nil
+}
+
 func (v *fixedView) observe(root, proc *os.File, c node.Config, generation int64) (o fixedObservation, err error) {
 	config, err := v.directory(root, "config", 0, 0)
 	if err != nil {
 		return o, err
 	}
-	layout, err := v.directory(config, "transition-layout", 0, 0750)
-	if err != nil {
-		return o, err
-	}
-	rule := fixedFileRule{0, []uint32{0440}, true, 16384}
-	raw, err := v.read(layout, "layout.json", rule)
-	if err != nil {
-		return o, err
-	}
-	sig, err := v.read(layout, "layout.sig", rule)
-	if err != nil {
-		return o, err
-	}
-	pub, err := readTransitionInput(transitionTrust+"/operator.pub", true)
-	if err != nil {
-		return o, err
-	}
-	pin, err := readTransitionInput(transitionTrust+"/operator.spki-sha256", true)
-	if err != nil {
-		return o, err
-	}
-	// Keep the independently installed target descriptors in this snapshot too.
-	trust, err := v.directory(config, "transition-approval", 0, 0750)
-	if err != nil {
-		return o, err
-	}
-	trustRule := fixedFileRule{0, []uint32{0440}, true, 4096}
-	pinnedPub, err := v.read(trust, "operator.pub", trustRule)
-	if err != nil || !bytes.Equal(pub, pinnedPub) {
-		return o, badFixed
-	}
-	pinnedHash, err := v.read(trust, "operator.spki-sha256", trustRule)
-	if err != nil || !bytes.Equal(pin, pinnedHash) {
-		return o, badFixed
-	}
-	cpu, err := parseFixedLayout(raw, sig, pub, pin, c, generation, time.Now())
+	cpu, _, err := v.signedLayout(root, config, c, generation)
 	if err != nil {
 		return o, err
 	}
@@ -300,7 +313,7 @@ func (v *fixedView) observe(root, proc *os.File, c node.Config, generation int64
 }
 
 func observeFixedFloor(c node.Config, state, policy, cert, key, nonce string, pid int, generation int64) (map[string]any, error) {
-	if pid < 1 || state != "/state/journal" || policy != "/state/peer-policy.json" || cert != "/config/node-cert.pem" || key != "/config/node-key.pem" {
+	if generation < 1 || pid < 1 || state != "/state/journal" || policy != "/state/peer-policy.json" || cert != "/config/node-cert.pem" || key != "/config/node-key.pem" {
 		return nil, badFixed
 	}
 	root, err := os.Open("/")
