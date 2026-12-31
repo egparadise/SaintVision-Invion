@@ -189,7 +189,7 @@ def recheck_sequences(conn, state, key, reason="SEQUENCE_CHANGED"):
         require(sequence_value(conn, sql.Identifier(namespace, relation), key) == expected, reason)
 
 
-def _sample_tables(conn, inventory, generation, key, check_fence):
+def _sample_tables(conn, inventory, generation, key, check_fence, *, first_record=False, prior=None):
     """Compare the same relation set in the caller's already isolated transaction."""
     require(type(generation) is int and generation > 0, "GENERATION")
     require(isinstance(inventory, dict) and CATEGORIES - {"other"} <= set(inventory.values())
@@ -234,8 +234,19 @@ def _sample_tables(conn, inventory, generation, key, check_fence):
         else:
             contents = rows(conn, relation, oid, key)
         tables[ns+"."+name] = [inventory[ns+"."+name], oid, kind, contents]
-    require(check_fence(conn) == (db, wal, open_slot), "DURING_SCAN_CHANGE")
+    after = check_fence(conn)
     state=dict(db=db, wal=wal, generation=generation, tables=tables)
+    if after != (db, wal, open_slot):
+        refusal = Refused("DURING_SCAN_CHANGE")
+        # Only first-record callers may request a diagnosis. Never return a
+        # changed sample, even if a subsequent independent inspection succeeds.
+        if first_record and open_slot and after[0] == db and after[2] is True:
+            recheck_sequences(conn, state, key)
+            if prior is not None:
+                require(prior["wal"] == wal, "DURING_SCAN_CHANGE")
+                compare(prior, state)
+            refusal.scan_window = (db, wal, after[1])
+        raise refusal
     recheck_sequences(conn,state,key)
     return state
 
