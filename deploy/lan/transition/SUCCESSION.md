@@ -367,11 +367,17 @@ A table created by another owner, or in a new schema, is not covered. Neither is
 installation made before this rule existed.
 
 Run the profile check on the source periodically and immediately before every backup. It fails
-and names what the reader lacks. Do not take the backup until it passes. `sync-reader` adds
-exactly the missing rights and prints them:
+and names what the reader lacks. Do not take the backup until it passes.
 
 ```sh
 INV_AUDIT_DSN="$SOURCE_DSN" INV_TRANSITION_OPERATOR="$OPERATOR" python tools/check_transition_definer_profile.py --expect transition
+```
+
+Only when the check names missing SELECT rights, and after reviewing that list, run `sync-reader`
+as a separate step. It adds exactly the missing rights and prints them. Then run the check above
+again and take the backup only when it passes:
+
+```sh
 python tools/install_transition_guards.py sync-reader --ledger-owner "$OPERATOR"
 ```
 
@@ -388,13 +394,31 @@ Keep the original database and its role memberships intact.
 
 Point libpq at the new target. On another cluster, prepare archive grantees
 before running `pg_restore --exit-on-error`. Use the database OID from the
-verified source inventory and the operator from the installation record:
+verified source inventory and the operator from the installation record.
+
+Run the three steps as one block, so that a failed step stops the ones after it. `TARGET_SERVICE`
+is the name of a libpq service for the new target, and both tools use only that service. Set
+`EXPECTED_TARGET_DB` and `EXPECTED_TARGET_SYSTEM_ID` from the record made when the target was
+created. Never fill them in from the connection that this block is about to check. Export all
+six variables first:
 
 ```sh
-python tools/install_transition_guards.py rebind --ledger-owner "$OPERATOR" --prepare-source-oid "$SOURCE_OID"
-pg_restore --exit-on-error --dbname "$TARGET_SERVICE" "$VERIFIED_ARCHIVE"
-python tools/install_transition_guards.py rebind --ledger-owner "$OPERATOR"
+bash -euo pipefail -c '
+  : "${OPERATOR:?}" "${SOURCE_OID:?}" "${TARGET_SERVICE:?}" "${VERIFIED_ARCHIVE:?}" "${EXPECTED_TARGET_DB:?}" "${EXPECTED_TARGET_SYSTEM_ID:?}"
+  test -f "$VERIFIED_ARCHIVE"
+  test ! -L "$VERIFIED_ARCHIVE"
+  unset PGHOST PGHOSTADDR PGPORT PGDATABASE PGUSER PGPASSWORD
+  export PGSERVICE="$TARGET_SERVICE"
+  actual="$(psql -X -v ON_ERROR_STOP=1 -Atqc "SELECT current_database() || chr(124) || system_identifier::text FROM pg_control_system()")"
+  test "$actual" = "$EXPECTED_TARGET_DB|$EXPECTED_TARGET_SYSTEM_ID"
+  python tools/install_transition_guards.py rebind --ledger-owner "$OPERATOR" --prepare-source-oid "$SOURCE_OID"
+  pg_restore --exit-on-error --dbname "service=$TARGET_SERVICE" "$VERIFIED_ARCHIVE"
+  python tools/install_transition_guards.py rebind --ledger-owner "$OPERATOR"
+'
 ```
+
+If any step fails, do not use that target database again. Find the cause, create a new empty
+target and start from the beginning.
 
 Preparation on an empty target creates inaccessible old-name roles for every role an
 installation can have, including the overlap roles. `--archive-has-overlap` is still accepted
