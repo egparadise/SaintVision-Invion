@@ -1,0 +1,21 @@
+name: Hosted gateway startup controls
+on:
+  push:
+    branches: [agent/codex/pc3-gateway-causes]
+permissions:
+  contents: read
+jobs:
+  cause:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [baseline, absent, unresolved, late-cert, late-config, occupied]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          docker pull nginx:1.27-alpine
+          python3 -u tests/pc3_causes.py "${{ matrix.mode }}"
