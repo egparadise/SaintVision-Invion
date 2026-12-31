@@ -55,6 +55,15 @@ def replace(request, cycle):
     node = NodePrincipal(s.tenant, s.identity)
     engine = create_engine("postgresql+psycopg://", creator=lambda: psycopg.connect(s.dsn))
     tenant, owner = UUID(s.tenant), new_id("user")
+    # The fleet bootstrap provisions the kernel tenant only. As in the real
+    # account onboarding flow, its business tenant must exist before discovery.
+    # Never seed a node or a link: only the authenticated observer can add them.
+    with psycopg.connect(s.dsn) as conn:
+        conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (s.tenant,))
+        conn.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,%s,'sample') "
+                     "ON CONFLICT (tenant_id) DO NOTHING", (tenant, login))
+        conn.execute("INSERT INTO public.users(tenant_id,user_id,external_subject,display_name) "
+                     "VALUES(%s,%s,%s,'sample owner')", (tenant, owner, login))
     observer.poll_resources(node)
     with Session(engine, info={"integrated": True}) as session, session.begin():
         session.connection().exec_driver_sql("SELECT set_config('inv.tenant_id',%s,true)", (s.tenant,))
