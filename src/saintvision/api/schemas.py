@@ -1528,6 +1528,10 @@ class ModelLineageTraceResponse(Strict):
     stage: str = Field(pattern="^(draft|candidate|released|retired)$")
     content_sha256: str = Field(pattern="^[0-9a-f]{64}$", alias="contentSha256")
     produced_by_run_id: str | None = Field(default=None, alias="producedByRunId")
+    #: When the retention pin ends, or null when the version is not pinned.
+    retention_pinned_until: dt.datetime | None = Field(
+        default=None, alias="retentionPinnedUntil"
+    )
     datasets: list[LineageDatasetVersion] = Field(max_length=200)
     deployments: list[LineageDeployment] = Field(max_length=200)
     missing: list[str] = Field(max_length=16)

@@ -30,7 +30,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ...db.models.lineage import Model, ModelVersion
+from ...db.models.lineage import Dataset, DatasetVersion, Model, ModelVersion
 from ...errors import (
     AUTH_PROJECT_SCOPE,
     RES_ARTIFACT_NOT_FOUND,
@@ -100,15 +100,15 @@ def _query(request: Request, allowed: frozenset[str]) -> dict[str, str]:
     return seen
 
 
-def _limit(raw: str | None) -> int:
+def _limit(raw: str | None, *, maximum: int = MAX_LIMIT) -> int:
     if raw is None:
         return DEFAULT_LIMIT
     if not raw.isdecimal() or len(raw) > 4:
         raise CanonicalProblem(VAL_REQUEST, 422, "limit must be a decimal number.")
     value = int(raw)
-    if not (1 <= value <= MAX_LIMIT):
+    if not (1 <= value <= maximum):
         raise CanonicalProblem(
-            VAL_REQUEST, 422, f"limit must be between 1 and {MAX_LIMIT}."
+            VAL_REQUEST, 422, f"limit must be between 1 and {maximum}."
         )
     return value
 
@@ -207,6 +207,7 @@ async def read_model_lineage(
         stage=trace["stage"],
         contentSha256=trace["contentSha256"],
         producedByRunId=trace["producedByRunId"],
+        retentionPinnedUntil=trace["retentionPinnedUntil"],
         datasets=trace["datasets"],
         deployments=trace["deployments"],
         missing=trace["missing"],
@@ -264,13 +265,49 @@ async def read_model_versions_by_dataset_digest(
     )
 
 
+async def list_dataset_versions(
+    project_id: str,
+    request: Request,
+    principal: Principal = Depends(get_principal),
+    session: Session = Depends(get_session, scope="function"),
+) -> dict[str, Any]:
+    """Return only project-owned versions eligible as dataset lineage edges."""
+    require_absent_body(await read_bounded_body(request))
+    query = _query(request, frozenset({"limit", "after"}))
+    limit = _limit(query.get("limit"), maximum=100)
+    after = _cursor(query.get("after"))
+    _membership(session, principal=principal, project_id=project_id)
+    v = DatasetVersion
+    statement = (
+        select(v.dataset_version_id, Dataset.name, v.version, v.content_sha256, v.created_at)
+        .join(Dataset, (Dataset.tenant_id == v.tenant_id) & (Dataset.dataset_id == v.dataset_id))
+        .where(v.tenant_id == principal.tenant_id, Dataset.project_id == project_id)
+    )
+    if after is not None:
+        statement = statement.where(v.dataset_version_id > after)
+    rows = session.execute(statement.order_by(v.dataset_version_id).limit(limit + 1)).all()
+    return {
+        "items": [
+            {"projectId": project_id, "datasetVersionId": row.dataset_version_id,
+             "datasetName": row.name, "version": row.version, "contentSha256": row.content_sha256,
+             "createdAt": row.created_at.isoformat()}
+            for row in rows[:limit]
+        ],
+        "nextCursor": rows[limit - 1].dataset_version_id if len(rows) > limit else None,
+    }
+
+
 def register(router: APIRouter) -> None:
-    """Add both routes to an existing router.
+    """Add the routes to an existing router.
 
     Same reason as the release route: ``BusinessDispatch`` reads
     ``projects.router.routes``, and a nested ``include_router`` leaves only a
     lazy placeholder there.
     """
+    router.add_api_route(
+        "/projects/{project_id}/dataset-versions", list_dataset_versions, methods=["GET"],
+        tags=["lineage"], name="list_dataset_versions",
+    )
     router.add_api_route(
         TRACE_PATH,
         read_model_lineage,

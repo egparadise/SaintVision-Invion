@@ -9,7 +9,7 @@ from contextlib import contextmanager
 import hashlib
 import re
 import json
-from datetime import timedelta
+from datetime import timedelta, timezone
 from uuid import uuid4
 from psycopg.types.json import Jsonb
 
@@ -142,6 +142,55 @@ class WorkspaceGit:
     def get(self, principal, project, operation_id):
         with self.db.transaction(principal.tenant_id) as conn:
             return self._view(conn, self._locked(conn, principal, project, operation_id))
+
+    def list_pushes(self, principal, project, *, after=None, limit=50):
+        """Completed pushes of one project, by ascending operation id.
+
+        A candidate list only: whether a push may back a model version is decided
+        by model_source at registration. The proposal, snapshot, votes and
+        repository alias are not returned.
+        """
+        if after is not None:
+            try:
+                after = identity(after)
+            except ValueError:
+                raise DomainError("VAL-0003", "Invalid operation cursor", 422) from None
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise DomainError("VAL-0003", "Invalid page size", 422)
+        with self.db.transaction(principal.tenant_id) as conn:
+            Control(self.db).grant(conn, principal, project)
+            # The operation row has no completion time. Its event is written in
+            # the same transaction and the outbox trigger keeps it unchanged.
+            rows = conn.execute(
+                """SELECT g.operation_id,g.run_id,g.payload->>'repository' AS repository,
+                          g.payload->>'branch' AS branch,g.result->>'commit' AS commit,
+                          (SELECT min(o.created_at) FROM inv.outbox o
+                           WHERE o.tenant_id=g.tenant_id AND o.run_id=g.run_id
+                             AND o.event_type='inv.git.completed'
+                             AND o.payload->>'operationId'=g.operation_id::text) AS completed_at
+                   FROM inv.git_operations g
+                   WHERE g.tenant_id=%s AND g.project_id=%s AND g.phase='completed' AND g.payload->>'mode'='push'
+                     AND (%s::uuid IS NULL OR g.operation_id>%s::uuid)
+                   ORDER BY g.operation_id LIMIT %s""",
+                (principal.tenant_id, project, after, after, limit + 1),
+            ).fetchall()
+        return {
+            "items": [
+                {
+                    "projectId": project,
+                    "operationId": str(row["operation_id"]),
+                    "runId": row["run_id"],
+                    "repository": row["repository"],
+                    "branch": row["branch"],
+                    "commit": row["commit"],
+                    "completedAt": row["completed_at"].astimezone(timezone.utc).isoformat()
+                    if row["completed_at"]
+                    else None,
+                }
+                for row in rows[:limit]
+            ],
+            "nextCursor": str(rows[limit - 1]["operation_id"]) if len(rows) > limit else None,
+        }
 
     def propose(self, principal, project, run_id, checkout_id, data, key):
         validate_contract("RemoteGitProposalInput", data)

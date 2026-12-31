@@ -231,6 +231,18 @@ def test_editing_and_publishing_leave_the_succeeded_result_untouched(succeeded):
 
     remote_git = git_people(a)
     url, applied = publish(a, checkout_id, changed.json())
+    collection = f"/v1/projects/{a.e.project}/git"
+    page = a.http.get(collection, params={"limit": 1}, headers=a.headers())
+    assert page.status_code == 200, page.text
+    item, = page.json()["items"]
+    assert item == {"projectId": a.e.project, "runId": a.run["runId"],
+                    "operationId": applied["operationId"], "branch": "review",
+                    "repository": "owner/repo", "commit": "c" * 40,
+                    "completedAt": item["completedAt"]}
+    assert datetime.fromisoformat(item["completedAt"]).tzinfo
+    assert a.http.get(collection, params={"after": item["operationId"]}, headers=a.headers()).json() == {
+        "items": [], "nextCursor": None}
+    assert a.http.get(collection, params={"after": "bad"}, headers=a.headers()).status_code == 422
     sent, = remote_git.published
     assert base64.b64decode(next(f["contents"] for f in sent["additions"] if f["path"] == "src/app.py")
                             ) == b"print('edited after success')\n"

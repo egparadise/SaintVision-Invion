@@ -202,6 +202,19 @@
       "default": null,
       "title": "Producedbyrunid"
     },
+    "retentionPinnedUntil": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Retentionpinneduntil"
+    },
     "stage": {
       "pattern": "^(draft|candidate|released|retired)$",
       "title": "Stage",

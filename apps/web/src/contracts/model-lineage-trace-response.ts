@@ -186,6 +186,7 @@ export type Missing =
     ];
 export type Modelversionid = string;
 export type Producedbyrunid = string | null;
+export type Retentionpinneduntil = string | null;
 export type Stage = string;
 export type Traceabilitylimitedbyscope = boolean;
 /**
@@ -361,6 +362,7 @@ export interface ModelLineageTraceResponse {
   missing: Missing;
   modelVersionId: Modelversionid;
   producedByRunId?: Producedbyrunid;
+  retentionPinnedUntil?: Retentionpinneduntil;
   stage: Stage;
   traceabilityLimitedByScope: Traceabilitylimitedbyscope;
   truncated?: Truncated;
