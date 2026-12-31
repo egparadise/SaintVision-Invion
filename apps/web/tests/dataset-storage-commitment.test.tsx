@@ -73,6 +73,16 @@ describe('Dataset registration and stored model commitment UI (a3308066 contract
     vi.restoreAllMocks();
   });
 
+  it('says that the storage comparison covers recorded metadata, not the stored file', async () => {
+    globalThis.fetch = vi.fn(async () => jsonResponse({ items: [], nextCursor: null }, 200)) as unknown as typeof fetch;
+    await act(async () => {
+      root.render(<DatasetAndStorageCommitmentPanel projectId={PROJECT_ID} canRequest canApprove />);
+    });
+    const guidance = container.querySelector('[data-testid="dataset-declared-guidance"]')!.textContent;
+    expect(guidance).toContain('저장소에 기록된 해시·크기와 일치하는지만 나타내며, 저장된 파일을 읽어 확인한 결과가 아닙니다');
+    expect(guidance).not.toContain('실물 일치');
+  });
+
   it('validates strict fail-closed response guards and rejects extra or falsified fields', () => {
     const validDataset = {
       datasetId: DATASET_ID,
