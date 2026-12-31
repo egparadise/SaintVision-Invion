@@ -14,7 +14,15 @@ interface Request { runId: string; key: string }
  * pressing twice, must continue the same request instead of starting another check.
  */
 const unanswered = new Map<string, Request>();
-onAuthTeardown(() => unanswered.clear());
+let forgottenOnLogout = false;
+
+function remember(key: string, request: Request) {
+  if (!forgottenOnLogout) {
+    onAuthTeardown(() => unanswered.clear());
+    forgottenOnLogout = true;
+  }
+  unanswered.set(key, request);
+}
 
 const ENDED = ['succeeded', 'failed', 'cancelled', 'recovering'];
 const ANSWER_WAIT_MS = 45_000;
@@ -134,7 +142,7 @@ export const StorageSampleRequest: React.FC<StorageSampleRequestProps> = ({ proj
       const repeated = unanswered.has(pendingKey);
       const request = unanswered.get(pendingKey) ?? { runId: run, key: newKey() };
       const settle = () => { if (unanswered.get(pendingKey) === request) unanswered.delete(pendingKey); };
-      unanswered.set(pendingKey, request);
+      remember(pendingKey, request);
       show(target, { step: 'waiting' });
       const wait = new AbortController();
       const timer = setTimeout(() => wait.abort(), ANSWER_WAIT_MS);

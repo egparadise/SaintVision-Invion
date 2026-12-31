@@ -24,17 +24,17 @@ from inv.object_store import LocalObjectStore, ObjectStoreRegistry
 from inv.observation import NodeObservation
 from inv.storage_check_collect import StorageCheckCollector
 from inv.storage_sampling import canonical
-from inv.workspace_api import WorkspaceAPI
+from inv.workspace_api import RestrictedWorkspaceRuntime, WorkspaceAPI
+from inv.workspace_files import WorkingGenerations
 from jwt_support import jwt_fixture
-from s12_acceptance_case import Catalogue
+# This Node starts once with the Python profile: a folder is only accepted from a first or confirmed channel.
+from s12_acceptance_case import Catalogue, node_runtime  # noqa: F401
 from test_approval_browser import ROOT, browser_page, pytestmark as browser_marks
 from test_approvals import approval  # noqa: F401
 from test_node_delivery import remote  # noqa: F401
-from test_node_runtime import node_runtime  # noqa: F401
 from test_snapshots import storage  # noqa: F401
 from test_start_browser import served, sign_in
 from test_studio_browser import synthetic_idp
-from test_workspace_start import first  # noqa: F401
 
 pytestmark = [*browser_marks, pytest.mark.skipif(sys.platform != "linux", reason="Linux Node")]
 MIB = 1024 ** 2
@@ -42,8 +42,13 @@ ORIGINAL = b"synthetic contributed bytes\n" * 64
 
 
 @pytest.fixture
-def screen(first, monkeypatch, tmp_path, request):  # noqa: F811
-    f = first
+def screen(remote, storage, monkeypatch, tmp_path, request):  # noqa: F811
+    f = remote
+    f.runtime = RestrictedWorkspaceRuntime(
+        f.e.db, profile=f.profile, node=f.node, resources={"cpu": f.e.resource, "memory": f.memory},
+        signing_key=f.key, policy_version="first-workspace:1", client=f.client)
+    working = tmp_path / "working"
+    working.mkdir(mode=0o700)
     mode = getattr(request, "param", "configured")
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -57,8 +62,8 @@ def screen(first, monkeypatch, tmp_path, request):  # noqa: F811
     collector = None if mode == "server_not_set" else StorageCheckCollector(f.e.db, f.client, Catalogue())
     f.runtime.observe()
     with linked_project(
-        f.e, jwt, monkeypatch, WorkspaceAPI(f.e.db, f.working, f.runtime), allowed_origins=[origin],
-        object_stores=ObjectStoreRegistry([LocalObjectStore(f.storage.provider)]), storage_sample_collector=collector,
+        f.e, jwt, monkeypatch, WorkspaceAPI(f.e.db, WorkingGenerations(working), f.runtime), allowed_origins=[origin],
+        object_stores=ObjectStoreRegistry([LocalObjectStore(storage.provider)]), storage_sample_collector=collector,
     ) as a:
         a.node, a.origin, a.who = f, origin, who
         contribute(a, tmp_path / "contributed", policy=mode != "node_not_set")
@@ -82,6 +87,7 @@ def shot(a, name):
 
 
 def catalogue(a, name, content):
+    a.node.runtime.observe()
     (a.folder / name).write_bytes(content)
     return call(a, "POST", a.base + "/storage/locations", {
         "contributionId": a.contribution, "kind": "dataset", "relativePath": name, "byteSize": len(content),
