@@ -87,6 +87,8 @@ def table_guards(conn, operator=None, *, installed=True):
 
 
 def check_attempt_access(cur, role):
+    require(cur.execute("SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=%s", (role,)).fetchone(),
+            "attempt reader role missing")
     rows = cur.execute("""SELECT a.attname FROM pg_attribute a
         WHERE a.attrelid='sv_transition.overlap_attempts'::regclass AND a.attnum>0 AND NOT a.attisdropped
           AND has_column_privilege(%s,a.attrelid,a.attnum,'SELECT')""", (role,)).fetchall()

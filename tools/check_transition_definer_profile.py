@@ -459,7 +459,14 @@ def audit(dsn: str, profile: dict | None = None, operator: str | None = None, *,
             from install_renewal_departures import table_guards
             with full_audit.catalog_cursor(dsn) as cur:
                 try:
-                    table_guards(cur.connection,operator)
+                    if not cur.execute("""SELECT to_regclass('inv.renewal_departures') IS NOT NULL
+                            AND to_regclass('inv.renewal_departure_closures') IS NOT NULL AS complete"""
+                            ).fetchone()["complete"]:
+                        findings.append({"function": "<renewal evidence>", "problems": ["renewal_tables_missing"]})
+                    elif seen["owners"]["departureGuard"] is None:
+                        findings.append({"function": "<renewal evidence>", "problems": ["renewal_guard_role_missing"]})
+                    else:
+                        table_guards(cur.connection,operator)
                 except ValueError:
                     findings.append({"function":"<renewal evidence>", "problems":["renewal_protection_differs"]})
     return findings

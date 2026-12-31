@@ -168,19 +168,23 @@ def own_databases():
 
 
 @pytest.mark.parametrize("installation", ["current", "before the default privileges"])
-def test_later_migrations_keep_the_installation_restorable(operator_role, monkeypatch, installation, own_databases):
+def test_later_migrations_keep_the_installation_restorable(operator_role, installation, own_databases):
     # 0075 is the oldest revision that can be installed on. Its policy is the one released with that
     # migration (b5ecba28), never inferred from the observed DB.
     source = installed("0075_long_running_executions")
-    with monkeypatch.context() as old:
-        old.setattr(base_audit, "POLICY_PATH", Path(__file__).with_name("definer-policy-0075.json"))
-        # The release of that revision had no path rule; its policy pins the definitions it had.
-        old.setattr(base_audit, "path_is_fixed", lambda config: True)
-        assert run(source, "SELECT version_num FROM alembic_version") == [("0075_long_running_executions",)]
-        assert finding(source)["problems"] == []
-        dsn = copy_of(dump(source))
-        assert finding(dsn)["problems"] == []
-        assert drill._definer_verdict(dsn, "transition", OPERATOR)["status"] == "matches_reviewed_policy"
+    assert run(source, "SELECT version_num FROM alembic_version") == [("0075_long_running_executions",)]
+    assert finding(source)["problems"] == []
+    dsn = copy_of(dump(source))  # public rebind, without a policy override
+    assert finding(dsn)["problems"] == []
+    baseline = json.loads(Path(__file__).with_name("definer-policy-0075.json").read_text(encoding="utf-8"))
+    assert tool.catalogue_hash({name: [spec["definitionSHA256"], sorted(spec["executeRoles"])]
+                                for name, spec in baseline["functions"].items()}) == (
+        "bfc22acf568e4eaf65b13a6450a1a10ac6c2911bfefb98f68b7f39d44eb96ae2")
+    result = drill._definer_verdict(dsn, "transition", OPERATOR, rebound=True)
+    assert result["status"] == "matches_reviewed_policy" and result["renewalProfile"] == "pre-0090"
+    assert drill._definer_verdict(dsn, "transition", OPERATOR)["status"] == "requires_review"
+    assert any(item["problems"] == ["renewal_tables_missing"]
+               for item in profile_audit.audit_declared(dsn, "transition", OPERATOR))
     run(dsn, "ALTER DATABASE %s CONNECTION LIMIT -1" % name_of(dsn))
     legacy = installation != "current"
     if legacy:
@@ -222,7 +226,44 @@ def test_later_migrations_keep_the_installation_restorable(operator_role, monkey
         restore(again, dump(dsn))
         assert call(again, tool.rebind, OPERATOR) == oid(again)
     assert finding(target)["problems"] == []
-    assert drill._definer_verdict(target, "transition", OPERATOR)["status"] == "matches_reviewed_policy"
+    # The migration created the tables. The optional extension has not yet been installed.
+    result = drill._definer_verdict(target, "transition", OPERATOR, rebound=True)
+    assert result["status"] == "matches_reviewed_policy" and result["renewalProfile"] == "migration-only"
+    assert drill._definer_verdict(target, "transition", OPERATOR)["status"] == "requires_review"
+
+
+def test_public_rebind_0089_and_mixed_restore(operator_role, own_databases):
+    source = installed("0089_project_authority")
+    target = fresh(A)
+    restore(target, dump(source))
+    details = conninfo_to_dict(target)
+    env = dict(os.environ, **{"PG" + ("DATABASE" if k == "dbname" else k.upper()): str(v)
+                              for k, v in details.items()})
+    cmd = [sys.executable, str(Path(tool.__file__).with_name("install_transition_guards.py")),
+           "rebind", "--ledger-owner", OPERATOR]
+
+    def invoke():
+        return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=120)
+
+    for revision, reason in (("0090_renewal_survivors", "missing 0090 tables"),
+                             ("0075_long_running_executions", "restored migration schema differs"),
+                             ("0088_account_only", "unsupported restore revision 0088")):
+        run(target, "UPDATE alembic_version SET version_num=%s", (revision,))
+        before = catalog(target), scoped(A)
+        refused = invoke()
+        assert refused.returncode == 1 and refused.stderr.strip() == f"Transition installation refused ({reason})."
+        assert before == (catalog(target), scoped(A))
+    run(target, "UPDATE alembic_version SET version_num='0089_project_authority'")
+    run(target, "CREATE TABLE inv.renewal_departures(id int)")
+    with pytest.raises(ValueError, match="unexpected 0090 objects"):
+        call(target, tool.rebind, OPERATOR)
+    run(target, "DROP TABLE inv.renewal_departures")
+    result = invoke()
+    assert result.returncode == 0, result.stderr
+    checked = drill._definer_verdict(target, "transition", OPERATOR, rebound=True)
+    assert checked["status"] == "matches_reviewed_policy" and checked["restoreRevision"] == tool.REV89
+    assert run(target, "SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE "
+                       "oid='sv_transition.approved_kill(uuid,uuid)'::regprocedure") == [("sv_kill_proof_" + str(oid(target)),)]
 
 
 def test_a_0074_database_is_migrated_before_the_installation(operator_role, monkeypatch, own_databases):

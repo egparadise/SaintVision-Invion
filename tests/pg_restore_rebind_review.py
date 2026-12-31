@@ -66,7 +66,7 @@ SELECT 'proc',p.oid::text,p.proowner::text,p.proacl::text FROM pg_proc p
 UNION ALL SELECT 'class',oid::text,relowner::text,relacl::text FROM pg_class
 UNION ALL SELECT 'column',attrelid::text||'.'||attnum,NULL,attacl::text FROM pg_attribute WHERE attacl IS NOT NULL
 UNION ALL SELECT 'schema',oid::text,nspowner::text,nspacl::text FROM pg_namespace
-UNION ALL SELECT 'role',oid::text,rolname||rolconnlimit,concat(rolcanlogin,rolbypassrls,rolsuper,rolinherit) FROM pg_roles
+UNION ALL SELECT 'role',oid::text,rolname,concat(rolconnlimit,'|',rolcanlogin,rolbypassrls,rolsuper,rolinherit) FROM pg_roles
 UNION ALL SELECT 'member',roleid::text,member::text,concat(admin_option,inherit_option,set_option) FROM pg_auth_members
 UNION ALL SELECT 'setting',setdatabase::text,setrole::text,setconfig::text FROM pg_db_role_setting
 UNION ALL SELECT 'database',oid::text,datconnlimit::text,datacl::text FROM pg_database WHERE datname NOT LIKE 'other%'
@@ -123,7 +123,11 @@ def test_success_leaves_the_source_and_its_roles_exactly_as_they_were(source, re
     after = [r for r in snapshot(source)]
     new = str(oid(restored))
     names = {r[2] for r in after if r[0] == "role"} - {r[2] for r in before if r[0] == "role"}
-    assert len(names) == 8 and all(new in n for n in names)
+    assert names == {prefix + new for prefix in (
+        "sv_cutover_login_", "sv_cutover_read_", "sv_cutover_first_", "sv_kill_proof_",
+        "sv_overlap_operator_", "sv_overlap_clock_", "sv_overlap_fence_", "sv_overlap_fleet_",
+        "sv_overlap_departure_", "sv_overlap_departure_guard_",
+    )}
     ids = {r[1] for r in after if r[0] == "role" and r[2] in names}
     rest = [r for r in after if not (r[0] == "role" and r[1] in ids) and not (r[0] == "member" and r[1] in ids)]
     # The one other change: the restored database itself no longer gives everybody TEMPORARY.

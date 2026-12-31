@@ -391,6 +391,18 @@ def main():
                         raise
     except (OSError, ValueError, psycopg.Error) as exc:
         reason = (exc.sqlstate or "database") if isinstance(exc, psycopg.Error) else type(exc).__name__
+        if args.action == "rebind" and isinstance(exc, ValueError):
+            # Do not forward object names, connection details or arbitrary exception text.
+            safe = {
+                "restored migration schema differs", "unknown restore revision", "expected one restored migration revision",
+                "unexpected 0090 objects before migration", "missing 0090 tables",
+                "incomplete renewal extension", "restored transition profile differs",
+                "restored function or EXECUTE ACL differs", "missing protected routine",
+                "restored operator differs", "0075 catalogue differs",
+                "restored application schema is older than 0075; this release cannot rebind it",
+                *(f"unsupported restore revision {i:04}" for i in range(76, 89)),
+            }
+            reason = str(exc) if str(exc) in safe else "restore prerequisites or privileges differ"
         print(f"Transition installation refused ({reason}).", file=sys.stderr)
         return 1
     return 0
