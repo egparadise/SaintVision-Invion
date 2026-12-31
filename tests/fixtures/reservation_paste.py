@@ -151,6 +151,30 @@ def run():
     (folder/"manifest.json").write_text(json.dumps(m))
     for name in ("read.dsn","release.dsn","inventory.json","token.json","pc5.json","health.json","release.json"):
         (folder/name).write_text(secret)
+    receipt = dict(modelId="m", version="v", manifestHash="b"*64, sourceRunId="run_"+"A"*26,
+                   nodeIds=["node1","node2","node3","node4"], verified=True)
+    (folder/"registration.json").write_text(json.dumps(receipt))
+    (folder/"registration.key").write_text("trial-key")
+    (folder/"model.token").write_text(secret)
+    docker = private/"docker"
+    docker.write_text("#!"+sys.executable+" -B\n"+r"""
+import sys,os,json
+from pathlib import Path
+root=Path(__file__).parent
+assert sys.argv[1:]==["exec","-i","saintvision-control-plane","python","/app/tools/register_model_replicas.py",
+                      "--config","/run/saintvision/api.json","--project","project","--model","m",
+                      "--version","v","--key","trial-key","--check"]
+assert sys.stdin.read()==(root/"reservation/model.token").read_text()+"\n"
+assert not any(k in os.environ for k in ("INV_MODEL_TOKEN","INV_PLACEMENT_READ_DSN","INV_RELEASE_INSPECTION_DSN"))
+result=json.loads((root/"reservation/registration.json").read_text())
+mode=(root/"mode").read_text()
+if mode=="missing": result["nodeIds"].pop()
+if mode=="hash": result["manifestHash"]="a"*64
+if mode=="unverified": result["verified"]=False
+if mode=="check-error": sys.exit(1)
+print(json.dumps(result))
+""")
+    docker.chmod(0o700)
     for item in folder.iterdir():
         item.chmod(0o600)
     t1 = blocks["T1"].replace("<후보 저장소 폴더>",str(repo)).replace("<비공개 작업 폴더>",str(private))
@@ -166,7 +190,7 @@ def run():
         return output
 
     def init():
-        sh=Shell(blocks["T0"],t1)
+        sh=Shell(blocks["T0"],t1, f'export PATH="{private}:$PATH"')
         paste(sh,"111",0)
         return sh
 
@@ -196,6 +220,12 @@ scope["main"]()
 
     sh=init()
     paste(sh,"112",0)
+    for bad in ("missing","hash","unverified","check-error"):
+        mode.write_text(bad)
+        paste(sh,"112",1)
+    paste(sh,"113",2,m["runId"])
+    assert not list(private.glob("load.*/journal"))
+    mode.write_text("normal")
     paste(sh,"114",2)
     paste(sh,"113",2,"wrong")
     out=paste(sh,"113",0,m["runId"])
@@ -234,10 +264,10 @@ scope["main"]()
             time.sleep(1)
             assert not (set(private.glob("load.*/journal/active"))-old)
             print("double interrupt cleaned",flush=True)
-    for name in ("pc5.json","health.json","release.json","release.dsn"):
+    for name in ("pc5.json","health.json","release.json","release.dsn","registration.json","registration.key","model.token"):
         (folder/name).unlink()
     mode.write_text("recover")
-    sh=Shell(blocks["T0"],t1)
+    sh=Shell(blocks["T0"],t1, f'export PATH="{private}:$PATH"')
     paste(sh,"111",0,text=blocks["111"].replace("\nreservation_env\n","\nreservation_env recover\n"))
     for item in private.glob("load.*/journal/active"):
         paste(sh,"114",0,m["runId"],blocks["114"].replace("<중단한 작업 폴더 절대 경로>",str(item.parent.parent)))
