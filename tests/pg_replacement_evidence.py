@@ -1,5 +1,6 @@
 """Disposable PostgreSQL only. Registration evidence of a replaced slot, and the lineage through it."""
 from datetime import timedelta
+from unittest.mock import patch
 import json
 from uuid import uuid4
 
@@ -30,14 +31,28 @@ class Replaced(fixture.Renewed):
         super().__init__(tmp_path, dsn, epoch, monkeypatch)
 
     def run(self, action, **changes):
-        if action == "prepare" and not hasattr(self, "stored"):
-            self.departed.clear()  # an interrupted publication ends in this withdrawal instead
-            stop = self.interrupt()
-            return super().run(action, termination=self.write("termination", stop), **changes)
-        result = super().run(action, **changes)
-        if action == "record" and self.enroll and not hasattr(self, "added"):
-            self.stored = result
-            self.register()
+        if hasattr(self, "stored"):
+            return super().run(action, **changes)
+
+        # Recreate a historical record only. All signature and database
+        # checks stay active, and the normal CLI guard applies on replay.
+        command = fixture.command
+        original = command.require
+
+        def historical_check(condition, message):
+            if message != command.LEGACY_REFUSAL:
+                original(condition, message)
+
+        if action == "prepare":
+            self.departed.clear()
+            changes["termination"] = self.write("termination", self.interrupt())
+        with patch.object(command, "require", historical_check):
+            result = super().run(action, **changes)
+        if action == "record":
+            assert super().run("record", **changes) == result
+            if self.enroll:
+                self.stored = result
+                self.register()
         return result
 
     def interrupt(self):
