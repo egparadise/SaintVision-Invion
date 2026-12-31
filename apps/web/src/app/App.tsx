@@ -367,20 +367,32 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
     const currentSession = sessionRef.current;
     // A slow first answer must not replace the list read after creating a project.
     const request = ++projectRequest.current;
+    const isCurrent = () => active && sessionRef.current === currentSession && projectRequest.current === request;
+    let again: ReturnType<typeof setTimeout> | undefined;
+    let controller: AbortController | undefined;
+    // Every other list waits for a project, so one failed or unanswered read must not end the reading.
+    const read = async () => {
+      const current = new AbortController();
+      controller = current;
+      const limit = setTimeout(() => current.abort(new Error('REQUEST_TIMEOUT')), 10000);
+      try {
+        const items = await fetchProjects({ signal: current.signal });
+        if (!isCurrent()) return;
+        setProjects(items);
+        setProjectError(null);
+        // A project typed in while the list was missing stays chosen.
+        if (!activeProject.current) chooseProject(items[0]?.id ?? '');
+      } catch {
+        if (!isCurrent()) return;
+        setProjectError('프로젝트 목록을 확인하지 못했습니다. 잠시 뒤 다시 확인합니다.');
+        again = setTimeout(() => void read(), 5000);
+      } finally {
+        clearTimeout(limit);
+      }
+    };
     setProjects([]); chooseProject(''); setProjectError(null);
-    if (currentUser) {
-      fetchProjects().then(items => {
-        if (active && sessionRef.current === currentSession && projectRequest.current === request) {
-          setProjects(items);
-          chooseProject(items[0]?.id ?? '');
-        }
-      }).catch(() => {
-        if (active && sessionRef.current === currentSession && projectRequest.current === request) {
-          setProjectError('프로젝트 목록을 확인하지 못했습니다.');
-        }
-      });
-    }
-    return () => { active = false; };
+    if (currentUser) void read();
+    return () => { active = false; clearTimeout(again); controller?.abort(); };
   }, [currentUser]);
 
   useEffect(() => {

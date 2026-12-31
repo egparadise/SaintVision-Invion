@@ -108,6 +108,42 @@ describe('App', () => {
     await later(0);
   });
 
+  // Without a project no other list is read, so the page would stay empty until it is loaded again.
+  it.each(['refused', 'unanswered'])('reads the projects again when the first read is %s', async (first) => {
+    act(() => root.unmount());
+    root = createRoot(host);
+    const items = [{ id: projectId, name: projectId, createdAt: '2026-12-31T00:00:00Z' }] as any;
+    const read = vi.mocked(projects.fetchProjects).mockReset().mockResolvedValue(items);
+    read.mockImplementationOnce((options) => first === 'refused' ? Promise.reject(new Error('503'))
+      : new Promise((_, reject) => { options!.signal!.addEventListener('abort', () => reject(new Error('aborted'))); }));
+    vi.mocked(observed.fetchObservedRuns).mockClear();
+    await show(<App />);
+    await later(first === 'refused' ? 0 : 10000);
+    expect(host.textContent).toContain('프로젝트 목록을 확인하지 못했습니다');
+    expect(observed.fetchObservedRuns).not.toHaveBeenCalled();
+    await later(5000);
+    expect(host.textContent).not.toContain('프로젝트 목록을 확인하지 못했습니다');
+    expect(vi.mocked(observed.fetchObservedRuns).mock.calls[0]?.[0]).toBe(projectId);
+    expect(read).toHaveBeenCalledTimes(2);
+    await later(20000);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the project the person typed in while the list was missing', async () => {
+    act(() => root.unmount());
+    root = createRoot(host);
+    vi.mocked(projects.fetchProjects).mockRejectedValueOnce(new Error('503'));
+    await show(<App />);
+    await later(0);
+    const input = at('direct-project-input') as HTMLInputElement;
+    await act(async () => {
+      input.value = otherId;
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    await later(5000);
+    expect(vi.mocked(observed.fetchObservedRuns).mock.lastCall?.[0]).toBe(otherId);
+  });
+
   it('keeps the terminal on its Workspace when another one sorts before it', async () => {
     await click('header-tab-terminal');
     await later(0);
