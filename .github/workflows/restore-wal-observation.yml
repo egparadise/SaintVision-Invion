@@ -1,0 +1,35 @@
+name: Restore seal observation
+on:
+  push:
+    branches: [agent/codex/restore-wal-observation]
+permissions:
+  contents: read
+jobs:
+  observe:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ["on", "off"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      MODE: ${{ matrix.mode }}
+      TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'psycopg[binary]' pytest
+      - run: |
+          set -eu
+          docker run -d --name db -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=fixture -e POSTGRES_INITDB_ARGS='--auth-local=scram-sha-256 --auth-host=scram-sha-256' postgres:16 -c autovacuum="$MODE" -c log_autovacuum_min_duration=0
+          for i in {1..45}; do
+            if docker exec db pg_isready -h 127.0.0.1 -U postgres; then break; fi
+            sleep 1
+          done
+          PYTHONPATH=tools:tests python tests/observe_restore_wal.py
+      - if: always()
+        run: docker logs db 2>&1 | grep -E 'automatic (analyze|vacuum) of table "(postgres|template1).pg_catalog.[a-z_]+"' || true
