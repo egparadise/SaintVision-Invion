@@ -242,8 +242,13 @@ def verify(a, artifact):
     with a.page.expect_response(lambda r: r.url.endswith(f"/artifacts/{artifact}/verify")) as answer:
         a.page.get_by_test_id(f"seal-verify-btn-{artifact}").click()
     if answer.value.status != 200:
-        a.page.get_by_test_id("seal-artifacts-section").get_by_text("오류:").first.wait_for()
-        return {"status": answer.value.status, "verified": None, "tone": "error", "text": ""}
+        row = a.page.get_by_test_id(f"seal-artifact-row-{artifact}")
+        error = row.get_by_text("오류:").first
+        error.wait_for()
+        assert row.locator("[data-tone]").count() == 0
+        assert "일치" not in row.inner_text()
+        assert "파일이 없거나 저장소를 읽을 수 없어 확인하지 못했습니다" in error.inner_text()
+        return {"status": answer.value.status, "verified": None, "tone": "error", "text": "unavailable"}
     mark = a.page.locator(f'[data-testid="seal-artifact-verify-status-{artifact}"][data-tone]')
     mark.wait_for()
     return {"status": 200, "verified": answer.value.json()["verified"],
@@ -325,8 +330,7 @@ def test_a_stored_file_changed_after_sealing_is_not_shown_as_a_match(portal):  #
 
 def test_a_stored_file_gone_after_sealing_is_not_shown_as_a_match(portal):  # noqa: F811
     after = check_before_and_after(portal, "missing-file", lambda file: file.unlink())
-    # A mismatch or a failed check are both honest; a match is not.
-    assert all(row["tone"] in ("mismatch", "error") for row in after), after
+    assert all(row["status"] == 503 and row["tone"] == "error" for row in after), after
 
 
 def test_a_checksum_changed_in_the_records_is_shown_as_a_mismatch(portal):  # noqa: F811
