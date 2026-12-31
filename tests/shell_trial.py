@@ -96,7 +96,7 @@ def begin(cycle, target, registry, person):
 
 
 def complete():
-    skipped = {"handoff", "settle", "fleet", "permit", "stage", "commit"}
+    skipped = {"settle"}
     if set(rows) - seen != skipped:
         raise RuntimeError("unexpected coverage")
     for key in sorted(skipped):

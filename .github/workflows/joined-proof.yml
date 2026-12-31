@@ -1,7 +1,7 @@
 name: Synthetic shell journey
 on:
   push:
-    branches: [ci/codex/shell-journey-01]
+    branches: [ci/codex/shell-journey-02]
 permissions:
   contents: read
 jobs:

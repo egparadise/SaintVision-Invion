@@ -52,6 +52,19 @@ def revoke_and_close(request, cycle, slot, people, registry, api, retirement, be
     result = vote(api, "quarantine", target.identity, data)
     assert result["control"]["nodeStatus"] == "quarantined"
     receipt = result["quarantineReceipt"]["receiptId"]
+    renewal = cycle.interrupted
+    attempt, tenant, identity, epoch, batch, phase = renewal.key
+    assert identity == target.identity and phase == "install"
+    connection = cycle.output / "handoff.private"
+    with connection.open("x") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        stream.write(renewal.db._dsn)
+    try:
+        result = shell.execute("handoff", connection=connection, tenant=tenant, epoch=epoch,
+                               attempt=attempt, batch=batch, publication=phase)
+        assert result["result"] == "isolated" and renewal.status()["phase"] == "isolated"
+    finally:
+        connection.unlink()
     del cycle.workers[target.identity]
     rows = read(registry)
     for name in ("previous-node-cert.pem", "node-cert.pem"):
@@ -109,7 +122,11 @@ class Retirement:
         roster = {k: v["nodeId"] for k, v in request["nodes"].items() if v["nodeId"] in members}
         assert set(roster.values()) == members
         publish_json(self.root / "roster.json", roster)
-        for member in members:
+        self.members = members
+
+    def copy_commits(self):
+        cycle = self.cycle
+        for member in self.members:
             name = member + ".json"
             shutil.copyfile(cycle.output / "commits" / name, self.commits / name)
             (self.commits / name).chmod(0o600)
@@ -218,22 +235,56 @@ def pins(request, cycle, node):
             for key in ("currentNodeCertificateSHA256", "nextNodeCertificateSHA256")}
 
 
-def install_and_commit(request, cycle):
+def install_one(request, cycle, node, permit, before=False):
+    root = cycle.workers[node]
+
+    def install(*extra):
+        return checked_json(cycle.worker, "install", "--worker-root", root, "--bundle",
+                            cycle.bundle / "nodes" / node, "--fleet-check", permit, *extra)
+
+    def stage(result):
+        receipt = cycle.output / "installed" / (node + ".json")
+        publish_json(receipt, result)
+        if before:
+            return cycle.cp("stage-leaf-rotation-batch", "--bundle", cycle.bundle, "--node-receipt", receipt)
+        return shell.execute("stage", installed=receipt)
+
+    publication(cycle, request, node, "install", install, stage)
+
+
+def interrupt_install(request, cycle, slot):
+    from five_fleet_stop import provision_scope, NodeTLSClient
+    target = request["nodes"][slot]["nodeId"]
     cycle.preflight()
+    first = next(n for n in cycle.workers if n != target)
+    install_one(request, cycle, first, cycle.install_check(first), before=True)
+    assert read(cycle.state / "leaf-rotation-batch.json")["phase"] == "staging"
+    cycle.interrupted = provision_scope(cycle, request, target, "install")
+    client = NodeTLSClient(ca_file=cycle.state / "ca.pem", certificate_file=cycle.state / "control-cert.pem",
+                           key_file=cycle.state / "control-key.pem")
+    assert cycle.interrupted.publish(lambda *_: None, client=client, seconds=90) == "restarting"
+    return first
+
+
+def resume_install(request, cycle, first):
+    from five_fleet_regular_cycle import retain_control_certificate
+    nonce = secrets.token_hex(32)
+    folder = cycle.output / "remaining"
+    private = cycle.output / "permits"
+    private.mkdir(mode=0o700)
     for node, root in cycle.workers.items():
-        permit = cycle.install_check(node)
-
-        def install(*extra):
-            return checked_json(cycle.worker, "install", "--worker-root", root, "--bundle",
-                                cycle.bundle / "nodes" / node, "--fleet-check", permit, *extra)
-
-        def stage(result):
-            receipt = cycle.output / "installed" / (node + ".json")
-            publish_json(receipt, result)
-            cycle.cp("stage-leaf-rotation-batch", "--bundle", cycle.bundle, "--node-receipt", receipt)
-
-        publication(cycle, request, node, "install", install, stage)
-    cycle.cp("commit-leaf-rotation-batch", "--bundle", cycle.bundle, "--output", cycle.output / "commits")
+        proof = checked_json(cycle.worker, "inspect-install", "--worker-root", root,
+                             "--bundle", cycle.bundle / "nodes" / node, "--nonce", nonce)
+        publish_json(folder / (node + ".json"), proof)
+    shell.bind(PRIVATE=private, PROOFS=folder, NONCE=nonce)
+    shell.execute("fleet")
+    for node in cycle.workers:
+        if node != first:
+            shell.bind(SURVIVOR_NODE=node)
+            shell.execute("permit")
+            install_one(request, cycle, node, private / (node + ".permit"))
+    retain_control_certificate(cycle.state, cycle.state.parent / "retired-control")
+    shell.execute("commit", commits=cycle.output / "commits")
 
 
 def finish(request, cycle):
@@ -448,7 +499,7 @@ def run(request, order, people, api, signers):
     for slot in ORDERS[order]:
         cycle = new_cycle("joined-" + slot)
         between = False
-        install_and_commit(request, cycle)
+        first = interrupt_install(request, cycle, slot)
         retirement = Retirement(request, cycle, slot, people)
         node = retirement.node
         revoked[node] = pins(request, cycle, node)
@@ -456,6 +507,8 @@ def run(request, order, people, api, signers):
             request, cycle, slot, people, authority["revocations"], api, retirement, between)
         workers = dict(cycle.workers)
         check_members(request, workers, revoked)
+        resume_install(request, cycle, first)
+        retirement.copy_commits()
         finish(request, cycle)
         retirement.evidence()
         with psycopg.connect(request["database"]["dsn"]) as db:
