@@ -145,8 +145,8 @@ def _require_idempotency_key(raw: str | None) -> str:
 
 
 def _locked_run(
-    session: Session, *, principal: Principal, project_id: str, run_id: str, read_success
-) -> tuple[Run, record_service.KernelSuccess | None]:
+    session: Session, *, principal: Principal, project_id: str, run_id: str, read_outcome
+) -> tuple[Run, record_service.KernelOutcome | None]:
     """The run row, locked and refreshed, bound to the path's project (step 3).
 
     ``FOR UPDATE`` on the run is the serialisation of every sealer: a second
@@ -166,10 +166,10 @@ def _locked_run(
         raise CanonicalProblem(RES_NOT_FOUND, 404, NO_SUCH_RUN)
     # The integrated first start records an immutable business identity in
     # draft. Its execution outcome is owned by the kernel, never the request.
-    if run.state == "draft" and read_success is not None:
-        success = read_success(principal, project_id, run)
-        if success is not None:
-            return run, success
+    if run.state == "draft" and read_outcome is not None:
+        outcome = read_outcome(principal, project_id, run)
+        if outcome is not None:
+            return run, outcome
     if not is_terminal(run.state) or not run.termination_reason:
         raise CanonicalProblem(
             GRAPH_PRECONDITION, 409, "Only a finished run can be sealed."
@@ -330,9 +330,9 @@ async def seal_run_record(
                     ) from None
                 if replayed is not None:
                     return replayed
-                run, success = _locked_run(
+                run, outcome = _locked_run(
                     session, principal=principal, project_id=project_id, run_id=run_id,
-                    read_success=getattr(request.app.state, "confirmed_run_success", None),
+                    read_outcome=getattr(request.app.state, "confirmed_run_outcome", None),
                 )
                 _require_approval(session, principal=principal, project_id=project_id)
                 workload = session.get(Workload, run.workload_id)
@@ -354,9 +354,9 @@ async def seal_run_record(
                         raise translate(error, table=TRANSLATION) from None
                 if existing is not None:
                     stored = _stored_intent(session, tenant_id=principal.tenant_id, record=existing)
-                    if stored != intent or (success is not None and (
+                    if stored != intent or (outcome is not None and (
                         existing.final_state, existing.termination_reason, existing.attempt_count, existing.evidence_id
-                    ) != ("succeeded", "completed", success.attempt_count, success.evidence_id)):
+                    ) != (outcome.state, outcome.reason, outcome.attempt_count, outcome.evidence_id)):
                         raise CanonicalProblem(
                             GRAPH_PRECONDITION,
                             409,
@@ -371,7 +371,7 @@ async def seal_run_record(
                             tenant_id=principal.tenant_id,
                             run_id=run.run_id,
                             now=now,
-                            success=success,
+                            outcome=outcome,
                             component_versions=intent["componentVersions"],
                             artifacts=[
                                 record_service.ArtifactPin(artifact.artifact_id, roles[artifact.artifact_id])
