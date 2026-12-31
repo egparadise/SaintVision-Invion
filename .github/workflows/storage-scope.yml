@@ -1,0 +1,38 @@
+name: Verify legacy and departure scopes alongside storage replacement
+'on':
+  push:
+    branches:
+    - ci/codex/storage-scope-a600b7e4
+permissions:
+  contents: read
+jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_USER: invowner
+          POSTGRES_PASSWORD: ci_local_only
+          POSTGRES_DB: invdev
+        ports:
+        - 5432:5432
+        options: --health-cmd "pg_isready -U invowner -d invdev" --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      INV_ENV: test
+      INV_TEST_ADMIN_DSN: postgresql://invowner:ci_local_only@localhost:5432/invdev
+      INV_TEST_DATABASE_URL: postgresql+psycopg://invowner:ci_local_only@localhost:5432/invdev
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+        ref: a600b7e490c163a3a531446165d8d2abe01dbd2d
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - run: python -m pip install -q -r requirements-backend.txt
+    - run: 'python -m pytest -q -rA --tb=short --strict-markers tests/integration/test_second_departure_scope.py tests/integration/test_provision_renewal_scope.py tests/integration/test_departure_cut.py tests/test_renewal_survivors.py tests/test_renewal_scope_refusal.py --junitxml=scope.xml
+
+        python -c "import xml.etree.ElementTree as ET; t=ET.parse(''scope.xml''); assert len(t.findall(''.//testcase''))==34 and not t.findall(''.//skipped'')"'
