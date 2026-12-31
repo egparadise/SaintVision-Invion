@@ -183,7 +183,7 @@ scope["main"]()
     terminal = Shell()
     paste(terminal, "110", 2, text=ps + shlex.quote(blocks["110"]))
     values = iter([sys.executable, str(monitor), m["runId"], str(folder/"pc5.json"), "5"])
-    command = re.sub(r"'<[^'>]+>'", lambda _: "'" + next(values) + "'", blocks["110"])
+    command = re.sub(r"'<[^'>*]+>'", lambda _: "'" + next(values) + "'", blocks["110"])
     paste(terminal, "110", 0, text=ps + shlex.quote(command))
     reading = json.loads((folder/"pc5.json").read_text())
     assert reading["runId"] == m["runId"] and reading["pc5MemoryFreeMiB"] == 511
