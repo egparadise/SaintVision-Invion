@@ -1,6 +1,8 @@
 """JSON Schema is authoritative. Generated types never replace boundary validation."""
 
+from contextvars import ContextVar
 from functools import lru_cache
+import hashlib
 from importlib.resources import files
 import json
 from jsonschema import Draft202012Validator, FormatChecker
@@ -20,7 +22,29 @@ def catalog() -> dict:
     return schema
 
 
+# Opt-in, scoped to concurrent model requests only. Never memoize an
+# authorization, a time comparison, an observation, or the payload itself.
+schema_checks = ContextVar("schema_checks", default=None)
+
+
+def _plain(value):
+    if type(value) is dict:
+        return all(type(k) is str and _plain(v) for k, v in value.items())
+    if type(value) is list:
+        return all(_plain(v) for v in value)
+    return type(value) in (str, int, bool, type(None))
+
+
 def validate_contract(name: str, value: object) -> None:
+    checks = schema_checks.get()
+    key = None
+    if checks is not None and name in {
+        "WorkloadSpec", "SandboxLaunchSpec", "NodeResourceSnapshot", "ModelManifest", "NodeId"
+    } and _plain(value):
+        raw = json.dumps(value, ensure_ascii=True, separators=(",", ":")).encode()
+        key = name, hashlib.sha256(raw).digest()
+        if key in checks:
+            return
     schema = catalog()
     if name not in schema["$defs"]:
         raise DomainError("VAL-0001", "Unknown contract", 400)
@@ -34,3 +58,5 @@ def validate_contract(name: str, value: object) -> None:
     if errors:
         # Do not interpolate input values or validator errors, which can include secrets.
         raise DomainError("VAL-0002", f"{name}: invalid contract", 422)
+    if key is not None and len(checks) < 512:
+        checks.add(key)

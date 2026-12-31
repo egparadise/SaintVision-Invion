@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .approvals import ApprovalStore
 from .business_auth import LockedMembership
-from .contracts import validate_contract
+from .contracts import schema_checks, validate_contract
 from .db import BoundDatabase
 from .errors import DomainError
 from .model_locality import _capture
@@ -32,6 +32,8 @@ class ResourceObservations:
         self.projects = WeakValueDictionary()
         self.readers = WeakValueDictionary()
         self.windows = WeakValueDictionary()
+        self.checks = WeakValueDictionary()
+        self.reads = {}
 
     @staticmethod
     def unavailable():
@@ -128,6 +130,15 @@ class ModelRuns:
         return {"eligible": True, "reason": None}
 
     async def prepare(self, principal, project, data, key, observations, disconnected):
+        scope = (asyncio.get_running_loop(), principal.tenant_id, project)
+        checks = observations.checks.setdefault(scope, set())
+        token = schema_checks.set(checks)
+        try:
+            return await self._prepare(principal, project, data, key, observations, disconnected)
+        finally:
+            schema_checks.reset(token)
+
+    async def _prepare(self, principal, project, data, key, observations, disconnected):
         loop = asyncio.get_running_loop()
         scope = (loop, principal.tenant_id, project)
         # Bound concurrent manifest reads before they consume all HTTP workers
@@ -145,7 +156,10 @@ class ModelRuns:
             readers.release()
         if isinstance(pending, dict):
             return pending
-        runtimes, commit = pending
+        if callable(pending):
+            runtimes, commit = await pending(observations, request_deadline)
+        else:
+            runtimes, commit = pending
         # Backpressure before measuring: do not start the freshness clock for
         # another wave while prior observations are queued behind DB writers.
         # A different candidate set must not wait behind a silent node.
@@ -241,16 +255,37 @@ class ModelRuns:
                 self.workspace._node_membership(conn, project, runtime=runtime)
                 runtime.policy(principal, workload, for_approval=True)
                 targets[candidate] = runtime
-            locality = self.retry.locality
-            metadata = locality.capture_metadata(conn, principal, project, model, version)
-        verified = {}
-        observed = locality.verify_metadata(principal, project, metadata, verified)
+        return partial(self._verified, principal, project, model, version, node, targets,
+                       data, key, op, captured if parent else None)
+
+    async def _verified(self, principal, project, model, version, node, targets, data, key, op,
+                        captured, observations, deadline):
+        # Every caller has its own grant and membership checks above and at commit.
+        # Share only an in-progress read, never completed bytes or an older epoch.
+        scope = (asyncio.get_running_loop(), self.db.recovery_epoch, principal.tenant_id,
+                 project, principal.subject_id, model, version)
+        task = observations.reads.get(scope)
+        if task is None or task.done():
+            task = asyncio.create_task(run_in_threadpool(self._read, principal, project, model,
+                                                         version, None))
+            observations.reads[scope] = task
+
+            def finished(done):
+                if observations.reads.get(scope) is done:
+                    del observations.reads[scope]
+                if not done.cancelled():
+                    done.exception()
+            task.add_done_callback(finished)
+        try:
+            observed, verified = await asyncio.wait_for(asyncio.shield(task), deadline - monotonic())
+        except asyncio.TimeoutError:
+            raise DomainError("RES-0007", "Model verification expired", 503, True) from None
         pool = sorted(set(targets).intersection(observed.verified_nodes))
         if not pool:
             rejected()
         return [targets[n] for n in pool], partial(
             self._commit, principal, project, data, key, op, targets, pool, observed,
-            verified, captured if parent else None,
+            verified, captured,
         )
 
     def _commit(self, principal, project, data, key, op, targets, pool, observed, verified, captured, deadline):
