@@ -182,6 +182,42 @@ def observed_database() -> dict:
     return {"observed": True, "alembicVersion": "0057_release_acceptance_quorum", "controlEpoch": EPOCH}
 
 
+@pytest.mark.parametrize("case", [
+    "external", "wrong-id", "missing-digest", "wrong-digest", "product-revision", "unmarked-minio",
+])
+def test_release_manifest_image_binding(tmp_path, monkeypatch, case):
+    image = "sha256:" + "b" * 64
+    digest = "example/store@sha256:" + "c" * 64
+    manifest = inspection_manifest(tmp_path, image)
+    service = manifest["services"].pop("control-plane")
+    name = {"unmarked-minio": "minio", "product-revision": "control-plane"}.get(case, "external-store")
+    manifest["services"][name] = service
+    if case not in ("product-revision", "unmarked-minio"):
+        service.update(external=True, repoDigest="docker.io/" + digest)
+    if case == "missing-digest":
+        del service["repoDigest"]
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(manifest))
+    if case == "missing-digest":
+        with pytest.raises(release.InspectionError, match="repoDigest"):
+            release._manifest(path)
+        return
+    monkeypatch.setattr(release, "_database", observed_database)
+    monkeypatch.setattr(release, "_container", lambda container: {
+        "container": container, "observed": True, "running": True, "composeProject": "synthetic",
+        "imageId": "sha256:" + "d" * 64 if case == "wrong-id" else image, "revision": "f" * 40,
+    })
+
+    def inspect_image(args, **kwargs):
+        assert args == ["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", image]
+        assert case in ("external", "wrong-digest")
+        return subprocess.CompletedProcess(args, 0, json.dumps([digest[:-1]+"0" if case == "wrong-digest" else digest]))
+
+    monkeypatch.setattr(subprocess, "run", inspect_image)
+    result = release.inspect(release._manifest(path))
+    assert result["status"] == ("VERIFIED" if case == "external" else "DIFFERS")
+
+
 def test_release_inspection_binds_image_project_revision_database_and_config(monkeypatch, tmp_path: Path) -> None:
     image_id = "sha256:" + "b" * 64
     monkeypatch.setattr(release, "_container", lambda container: {

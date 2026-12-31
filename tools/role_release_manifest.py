@@ -89,12 +89,22 @@ def _container(container: str) -> dict[str, Any]:
 
 
 def _external_matches(image_id: str, pin: str) -> bool:
-    # Resolve the approved repository digest locally without pulling or using tags.
+    """Look up the actual immutable image, never a tag or a network registry."""
     result = subprocess.run(
-        ["docker", "image", "inspect", "--format", "{{.Id}}", pin],
+        ["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", image_id],
         capture_output=True, text=True, timeout=15, check=False,
     )
-    return result.returncode == 0 and result.stdout.strip() == image_id
+    if result.returncode:
+        return False
+    try:
+        digests = json.loads(result.stdout)
+    except ValueError:
+        return False
+    # Docker Hub is sometimes omitted in local RepoDigests.
+    return isinstance(digests, list) and any(
+        isinstance(item, str) and item.removeprefix("docker.io/") == pin.removeprefix("docker.io/")
+        for item in digests
+    )
 
 
 def _database() -> dict[str, Any]:
