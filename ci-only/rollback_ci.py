@@ -68,6 +68,11 @@ def restore(here):
     return preserved[1]
 
 
+def drop(name):
+    with psycopg.connect(lab.DSN, autocommit=True) as conn:
+        conn.execute(f'DROP DATABASE "{name}"')
+
+
 def units():
     return subprocess.run(["systemctl", "is-active", "sv-pitr-collect.timer", "sv-pitr-offsite.service"], capture_output=True, text=True).stdout.split()
 
@@ -102,7 +107,7 @@ check("A the database was not restarted and the first receipt stays valid", star
 gone = restore(here)
 recreate()
 check("A off after step 4 replaces the container", state() == "off" and spool() is None)
-lab.query(f'DROP DATABASE "{gone}"')
+drop(gone)
 
 print("== B: archiving on, NB-93 not done, step 4 replaces PostgreSQL")
 on_later()
@@ -125,7 +130,7 @@ gone = restore(here)
 check("B the restore leaves no WAL behind", spool() is None and len([p for p in WAL.iterdir() if lab.tool.SEGMENT.fullmatch(p.name)]) == kept)
 recreate()
 check("B off after step 4 replaces the container", state() == "off" and revision() == OLD)
-lab.query(f'DROP DATABASE "{gone}"')
+drop(gone)
 
 print("== C: once more, this time through NB-93 and a base backup; step 4 does not replace PostgreSQL")
 connect()
@@ -143,7 +148,7 @@ check("C NB-96 stopped the timer itself", "active" not in units(), units())
 gone = restore(here)
 time.sleep(70)
 check("C no timer comes back and archiving stays off without a replacement", state() == "off" and spool() is None and "active" not in units())
-lab.query(f'DROP DATABASE "{gone}"')
+drop(gone)
 
 print("== D: 01b-1 again when an earlier base backup exists")
 connect()
