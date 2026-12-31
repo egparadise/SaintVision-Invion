@@ -97,7 +97,8 @@ export const ApprovalCenter: React.FC<ApprovalCenterProps> = ({
     approvals.find((a) => a.id === selectedApprovalId) || (selectedApprovalId ? undefined : approvals[0]);
 
   const pendingCount = approvals.filter((a) => a.status === 'pending').length;
-  const approvedCount = approvals.filter((a) => a.status === 'approved').length;
+  // A dispatched request was approved, and its Run has started since.
+  const approvedCount = approvals.filter((a) => a.status === 'approved' || a.status === 'dispatched').length;
   const rejectedCount = approvals.filter((a) => a.status === 'rejected').length;
 
   return (
@@ -225,7 +226,7 @@ export const ApprovalCenter: React.FC<ApprovalCenterProps> = ({
         >
           <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>승인 완료</div>
           <div style={{ fontSize: '1.5rem', fontWeight: 700, color: 'var(--color-status-online)', marginTop: '4px' }}>
-            {approvedCount}건
+            <span data-testid="approved-count">{approvedCount}건</span>
           </div>
         </div>
         <div

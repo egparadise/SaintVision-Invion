@@ -164,6 +164,16 @@ describe('the terminal of the desktop', () => {
   });
 });
 
+describe('the approval counts', () => {
+  it.each([[['approved', 'dispatched', 'pending'], '2건'], [['pending', 'rejected', 'expired'], '0건'], [[], '0건']])(
+    'counts an approval whose Run has started as approved: %j', async (statuses, shown) => {
+      await show([ready()], { approvals: statuses.map((status, n) => ({ id: `apr_${n}`, runId: RUN, projectId: 'prj_1', status,
+        requestedBy: 'someone', requiredApprovals: 2, expiresAt: '2026-12-31T00:10:00Z' })) });
+      await open('approvals');
+      expect(byId('approved-count')?.textContent).toBe(shown);
+    });
+});
+
 describe('the cluster overview of the desktop', () => {
   // The portal reads the resources of each Node separately; here nothing was measured.
   const seen = (secondsAgo = 2): NodeItem => ({ ...listed(A, secondsAgo),
