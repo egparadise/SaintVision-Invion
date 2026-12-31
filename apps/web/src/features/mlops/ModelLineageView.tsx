@@ -1606,7 +1606,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
                 <option value="">고르지 않음</option>
                 {gitPublishes.items?.map((item) => (
                   <option key={item.operationId} value={item.operationId}>
-                    {item.repository} · {item.branch} · {item.commit.slice(0, 12)} · {item.runId}
+                    {item.repository} · {item.branch} · {item.commit.slice(0, 12)} · {item.completedAt ?? '끝난 시각 모름'} · {item.runId}
                   </option>
                 ))}
               </select>

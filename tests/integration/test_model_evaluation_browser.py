@@ -10,6 +10,7 @@ import psycopg
 from test_approval_browser import pytestmark  # noqa: F401
 from test_approvals import approval  # noqa: F401
 from test_control_api import api  # noqa: F401
+from test_server_container import business_login  # noqa: F401
 from test_studio_browser import studio_business  # noqa: F401
 from test_ui_gaps_browser import prod_bundle_page, running_business_server, synthetic_idp_for
 
