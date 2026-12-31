@@ -1,7 +1,7 @@
 name: PC3 first record window
 on:
   push:
-    branches: [agent/claude/final-release]
+    branches: [ci/codex/first-record-flush-ci]
   # No other lane runs pc3_capture_window.py; a release candidate runs this one.
   workflow_dispatch:
 permissions:
@@ -61,3 +61,23 @@ jobs:
             }
           echo "Real PC3 service health and authenticated heartbeat require field confirmation. Expired fixtures stay blocked." >> "$GITHUB_STEP_SUMMARY"
           echo "$MUTATION admission checks passed on PostgreSQL 16" >> "$GITHUB_STEP_SUMMARY"
+  scan-check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install . ./services/control-plane pytest
+      - run: python tests/run_required_transition.py tests/pg_restore_guard.py tests/pg_first_record.py tests/first_record_capture_trials.py
+        env:
+          TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/postgres
