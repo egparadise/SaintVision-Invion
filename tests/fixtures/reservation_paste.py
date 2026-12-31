@@ -76,6 +76,16 @@ folder=Path(__file__).parent
 mode=(folder/"mode").read_text()
 assert os.environ.get("INV_PLACEMENT_READ_DSN") and not any(
     os.environ["INV_PLACEMENT_READ_DSN"] in arg for arg in sys.argv)
+import psycopg
+original_execute=psycopg.Connection.execute
+def audit(conn, query, *args, **kwargs):
+    if query in ("BEGIN READ ONLY","SELECT 1","ROLLBACK"):
+        with (folder/"sql").open("a") as file:
+            print(query,file=file)
+        if query=="SELECT 1" and mode=="read-error":
+            raise RuntimeError("synthetic read interruption")
+    return original_execute(conn,query,*args,**kwargs)
+psycopg.Connection.execute=audit
 f=Fixture()
 f.backup={"completedAt":"synthetic","ageSeconds":1}
 f.preflight=lambda: ("b"*40,{"api":"a"*64})
@@ -151,6 +161,16 @@ def run():
     (folder/"manifest.json").write_text(json.dumps(m))
     for name in ("read.dsn","release.dsn","inventory.json","token.json","pc5.json","health.json","release.json"):
         (folder/name).write_text(secret)
+    import psycopg
+    from psycopg import sql
+    from psycopg.conninfo import make_conninfo
+    admin = os.environ.pop("INV_TEST_ADMIN_DSN")
+    password = os.urandom(24).hex()
+    with psycopg.connect(admin) as conn:
+        conn.execute(sql.SQL("CREATE ROLE load_reader LOGIN PASSWORD {}").format(sql.Literal(password)))
+        conn.execute("ALTER ROLE load_reader SET default_transaction_read_only=on")
+    dsn = make_conninfo(admin, user="load_reader", password=password)
+    (folder/"read.dsn").write_text(dsn)
     receipt = dict(modelId="m", version="v", manifestHash="b"*64, sourceRunId="run_"+"A"*26,
                    nodeIds=["node1","node2","node3","node4"], verified=True)
     (folder/"registration.json").write_text(json.dumps(receipt))
@@ -184,7 +204,7 @@ print(json.dumps(result))
 
     def paste(sh, name, expected, answer=None, text=None):
         code, output = sh.paste(text or blocks[name],answer=answer,limit=55)
-        assert secret not in output
+        assert secret not in output and password not in output and dsn not in output
         assert code == expected, (name,code,expected,output[-250:])
         print("checked",name,expected,flush=True)
         return output
@@ -219,7 +239,14 @@ scope["main"]()
     os.close(terminal.fd)
 
     sh=init()
-    paste(sh,"112",0)
+    output=paste(sh,"112",0)
+    assert "DB 읽기 왕복 중앙값" in output and "참고용입니다" in output
+    assert (private/"sql").read_text().splitlines()==["BEGIN READ ONLY"]+["SELECT 1"]*21+["ROLLBACK"]
+    (private/"sql").unlink()
+    mode.write_text("read-error")
+    assert "DB 읽기 왕복 미측정" in paste(sh,"112",0)
+    assert (private/"sql").read_text().splitlines()==["BEGIN READ ONLY","SELECT 1","ROLLBACK"]
+    print("read-only round trips and rollback verified",flush=True)
     for bad in ("missing","hash","unverified","check-error"):
         mode.write_text(bad)
         paste(sh,"112",1)
