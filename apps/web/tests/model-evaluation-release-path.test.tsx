@@ -145,6 +145,7 @@ describe('evaluation to release on the screen', () => {
     await show();
     await tab('버전 등록');
     expect(options('select-register-eval-run')).toEqual(['evr_good']);
+    expect(find('register-eval-note')!.textContent).toContain('이 모델 파일로 돌린 것인지까지 확인하지 않으니');
     expect(find('register-eval-refused')!.textContent).toContain('2건 중 2건이 실행 오류로');
     expect(find('register-evidence-missing')!.textContent).toContain('Git 게시, 통과한 평가');
     await fill('input-register-version', '1.0.0');
