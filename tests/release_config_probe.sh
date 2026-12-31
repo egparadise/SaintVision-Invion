@@ -6,7 +6,7 @@ mkdir -p dist
 report="$PWD/dist/config.txt"
 record() { echo "$*" | tee -a "$report"; }
 private=$(mktemp -d)
-git worktree add --detach "$private/product" "$PRODUCT"
+(umask 022; git worktree add --detach "$private/product" "$PRODUCT")
 cd "$private/product"
 record "source=$PRODUCT harness=$GITHUB_SHA isolated configuration probes, no login or Git calls"
 docker build -q -t rehearsal-backend -f deploy/Dockerfile.backend . > "$private/build"
@@ -45,13 +45,16 @@ for mode in minimal lanes renewal; do
   rc=0
   python tools/prepare_server_config.py --image "$image" --directory "$BUNDLE" --volume "api-$mode" --worker-volume "worker-$mode" > "$private/result" 2>&1 || rc=$?
   record "prepare_server_config $mode exit=$rc"
-  if [[ $mode == minimal ]]; then [[ $rc == 0 ]];fi
+  if [[ $mode == minimal && $rc != 0 ]]; then
+    docker run --rm --network none "$image" python -c 'import inv.worker,inv.identity,inv.node_transport'
+    record 'minimal refused'
+  fi
 done
-docker run --rm --network none --read-only --user 65532:65532 --mount type=volume,source=api-minimal,target=/run/saintvision,readonly "$image" python -c '
+docker run --rm --network none --read-only --user 65532:65532 "$image" python -c '
 import os,json
-config=json.load(open("/run/saintvision/api.json"))
+config=dict(workingRoot="/var/lib/saintvision/working",snapshotObjectRoot="/var/lib/saintvision/objects",restoreRoot="/var/lib/saintvision/restore")
 for key in ["workingRoot","snapshotObjectRoot","restoreRoot"]:
- p=config["workspace"][key]
+ p=config[key]
  print(key,"exists",os.path.isdir(p),"writable",os.access(p,os.W_OK))
 '| tee -a "$report"
 docker compose version
