@@ -1,0 +1,277 @@
+"""Paste operator shell blocks into a real interactive bash and record what happens."""
+import fcntl, hashlib, json, os, pathlib, pty, re, select, shutil, struct, subprocess, sys, termios, time
+
+HERE = pathlib.Path(__file__).resolve().parent
+T = pathlib.Path("/srv/shelltest"); t = str(T)
+LOG = T / "calls"
+D = json.loads((HERE / "blocks.json").read_text())
+TOOL = b"# stand-in\n"
+DOC = b"text\n```bash\n( echo first $ENV_F $ENV_E; exit 0 )\n```\n```bash\n( echo second $ENV_F; exit 0 )\n```\n"
+SUM = lambda b: hashlib.sha256(b).hexdigest()
+B = {k: re.sub("OBSHASH|RESHASH|PREHASH|RECHASH", SUM(TOOL), v).replace("DOCHASH", SUM(DOC)) for k, v in D["blocks"].items()}
+STUB = r'''#!/bin/bash
+[ "$1 $2" = "-I -c" ] && exec /usr/bin/python3 "$@"
+[ "$1" = - ] && exec /usr/bin/python3 "$@"
+echo "$(basename "$0") $* | service=${PGSERVICE-} dsn=${INV_PROVISION_DSN:+given} path=${PYTHONPATH:+set} b=${ENV_B-} a=${ENV_A-}" >> /srv/shelltest/calls
+[[ -s /srv/shelltest/fail && "$*" == *"$(cat /srv/shelltest/fail)"* ]] && { echo partial; exit 3; }
+echo '{"removedNodeId":"node2"}'
+'''
+bad = []
+
+
+def check(name, ok, detail=""):
+    print(("ok   " if ok else "FAIL ") + name, "" if ok else str(detail)[-900:], flush=True)
+    if not ok: bad.append(name)
+
+
+class Shell:
+    def __init__(self, *setup):
+        self.pid, self.fd = pty.fork()
+        if not self.pid:
+            os.environ.update(TERM="xterm", LC_ALL="C.UTF-8", PS1="$ ", HISTFILE="/dev/null", HOME="/root")
+            for k in list(os.environ):
+                if k.startswith(("GITHUB", "RUNNER", "ACTIONS", "INV_", "PG")): del os.environ[k]
+            os.execv("/bin/bash", ["bash", "--noprofile", "--norc", "-i"])
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
+        self.n = 0
+        self.paste("bind 'set enable-bracketed-paste on'; umask 022")
+        for s in setup: self.paste(fill(s))
+
+    def paste(self, text, answer=None, limit=100):
+        """Returns (code printed by the block or by the shell, output after the pasted text)."""
+        self.n += 1; mark = f"END{self.n}"
+        data = ("\x1b[200~" + text.rstrip("\n") + "\x1b[201~\r").encode()
+        tail = f"printf '\\n{mark}=%s=\\n' \"$?\"\r".encode()
+        got, end, state = b"", time.time() + limit, "answer" if answer is not None else "mark"
+        while time.time() < end:
+            r, w, _ = select.select([self.fd], [self.fd] if data else [], [], 0.2)
+            if w: data = data[os.write(self.fd, data[:512]):]
+            if r:
+                try: got += os.read(self.fd, 65536)
+                except OSError: return None, "SHELL CLOSED"
+            if not data and not r:
+                if state == "answer":
+                    if re.search(rb"(RETYPE|TYPE) $", got): data, state = (answer + "\r").encode(), "mark"
+                    elif re.search(rb"\nEXIT \d+", got): state = "mark"
+                elif state == "mark": data, state = tail, "done"
+            m = re.search(rf"\n{mark}=(\d+)=".encode(), got)
+            if m:
+                out = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", got[:m.start()].decode("utf-8", "replace")).replace("\r", "")
+                e = re.findall(r"EXIT (\d+)", out)
+                return int(e[-1]) if e else int(m[1]), out.split("\n)\n")[-1] if "\n)\n" in out else out
+        return None, "TIMEOUT " + got[-400:].decode("utf-8", "replace")
+
+
+def fill(key, **kw):
+    s = B[key]
+    for a, b in kw.pop("sub", []):
+        assert a in s, (key, a); s = s.replace(a, b)
+    for n, v in D["whole"].items(): s = s.replace(f"'<{n}>'", v)
+    return re.sub(r"<(p\d+)>", lambda m: D["fill"].get(m[1], m[0]), s)
+
+
+def calls():
+    x = LOG.read_text().strip().splitlines(); LOG.write_text(""); return x
+
+
+def fresh():
+    shutil.rmtree(T, ignore_errors=True)
+    for d in "state batch/nodes proofs private root out obs dir live ws/working ws/objects ws/restore staging lan pre rec id restore/tools normal/tools repo/tools repo/src repo/deploy/release repo/services/control-plane/src/inv f".split():
+        (T / d).mkdir(parents=True)
+    for f in "receipt manifest ca ac pc request dsn grant sig dbf apif checked reg roster p1 p2 on doc b r key rr svc pw".split(): (T / "f" / f).write_text("x")
+    (T/"f/request").write_text('{"node":"node1"}'); (T/"f/doc").write_text('{"receipt":{"removedNodeId":"node2"}}'); (T/"id/approved").write_text("x")
+    (T/"obs/observe.py").write_bytes(TOOL); (T/"restore/tools/pc3_restore.py").write_bytes(TOOL); (T/"pre/pre.py").write_bytes(TOOL); (T/"rec/records.py").write_bytes(TOOL); (T/"pre/README.md").write_bytes(DOC)
+    for f in "ws/working/a ws/objects/b ws/restore/c".split(): (T / f).write_text("x")
+    (T/"repo/services/control-plane/src/inv/__init__.py").write_text("a=1\n"); (T/"repo/src/psycopg.py").write_text(""); (T/"repo/src/cryptography.py").write_text("")
+    (T/"repo/deploy/release/pc3-services.sh").write_text(
+        'echo "services $1 tls=${INV_UPLOAD_TLS-unset} project=$INV_RELEASE_COMPOSE_PROJECT recreate=${INV_RECREATE_DATA-unset} four=${INV_RELEASE_LEGACY_FOUR-unset} sha=${INV_RELEASE_SOURCE_SHA-unset}" >> /srv/shelltest/calls\n'
+        '[ "$1" = preflight ] && echo "INV_RECREATE_DATA=\'postgres minio\'"\nexit 0\n')
+    pathlib.Path("/opt/app/venv/bin").mkdir(parents=True, exist_ok=True)
+    for p in ("/opt/app/venv/bin/python", t+"/python", t+"/python2"): pathlib.Path(p).unlink(missing_ok=True); pathlib.Path(p).write_text(STUB); os.chmod(p, 0o755)
+    LOG.write_text("")
+    env = "INV_RELEASE_COMPOSE_PROJECT=shelltest\nINV_MINIO_IMAGE=a\nINV_POSTGRES_VOLUME=b\nINV_MINIO_VOLUME=c\n"
+    E = pathlib.Path("/etc/app/env"); E.mkdir(parents=True, exist_ok=True)
+    (E/"previous.env").write_text(env + "INV_UPLOAD_TLS=1\nINV_WORKSPACE_BACKUP_DIR=/old\n"); (E/"first.env").write_text(env + "INV_UPLOAD_TLS=0\n"); (E/"current.env").write_text(env + "INV_UPLOAD_TLS=1\n")
+
+
+CP = ["T0", "T1"]; RN = CP + ["T2", "41"]; ND = ["T0", "T4"]; GW = CP + ["T3"]
+SETUP = {k: v for ks, v in (("00a 00b 00c 05 06 11c 51b", ["T0"]), ("01 02 03 04 07 10b 11a 12e", CP), ("08 08a 08b 09", GW), ("10a 10c 12a 12b 12d", ND),
+         ("P 12c-1 12c-2 42 43 44 44r 45a 45b 46a-1 46a-2 46b 46c 46cx 47 48 49 50 51a 51c 52 53", RN)) for k in ks.split()}
+ANSWER = {"07": "SENTINEL", "46b": "SENTINEL", "53": "SENTINEL", "42": "node2", "50": "node2", "05": "rev"}
+SYSTEM = {"01", "02", "03", "04", "05", "06", "10c"}   # need a service; tested in their own parts
+
+
+def part_values():
+    missing = [k for k in B if k not in SETUP and k not in ("T0", "T1", "T2", "T3", "T4", "41")]
+    check("every block is covered", not missing, missing)
+    fresh(); sh = Shell(); shown = {}
+    for k in ("T0", "T1", "T2", "41"): rc, out = sh.paste(fill(k)); check(f"{k} accepted", "STOP" not in out, out)
+    for k in SETUP:
+        if k in SYSTEM: continue
+        fresh(); sh = Shell(*SETUP[k]); rc, out = sh.paste(fill(k), ANSWER.get(k)); c = calls()
+        check(f"{k} runs with prepared values", rc == 0, (rc, out))
+        check(f"{k} shows no secret", "SENTINEL" not in out, out)
+        print("       ", (c or [out.strip().splitlines()[0] if out.strip() else ""])[-1][:330])
+        rc2, left = sh.paste('echo "umask=$(umask) opts=$- left=${NODE-}${CHECKED-}${PGSERVICE-}${INV_PROVISION_DSN-}${REVOKE_NODE-}${DOCUMENT-}${ENV_A-}${ENV_E-}${EXTRA-}"')
+        check(f"{k} leaves nothing behind", "umask=0022" in left and re.search(r"left=\s*$", left.strip().splitlines()[-1] + "") is not None and "e" not in re.search(r"opts=(\w+)", left.split("left=${")[-1])[1], left)
+
+
+def part_stops():
+    print("== values not filled in: nothing may be called")
+    for k in SETUP:
+        fresh(); sh = Shell(*SETUP[k]); rc, out = sh.paste(B[k], ANSWER.get(k)); c = calls()
+        if "<p" not in B[k]: continue
+        check(f"{k} unedited", rc not in (0, None) and not c, (rc, c, out))
+    print("== one placeholder left, the others correct")
+    for k in SETUP:
+        ps = sorted(set(re.findall(r"<p\d+>", B[k])))
+        for p in ps:
+            if len(ps) < 2: continue
+            fresh(); sh = SHELLS.setdefault(tuple(SETUP[k]), None) or Shell(*SETUP[k]); SHELLS[tuple(SETUP[k])] = sh
+            s = fill(k, sub=[(p, "<KEEP>")]).replace("<KEEP>", p); rc, out = sh.paste(s, ANSWER.get(k)); c = calls()
+            check(f"{k} with {p} left", rc not in (0, None) and not c, (rc, c, out))
+
+
+SHELLS = {}
+
+
+def part_terminal():
+    print("== terminal without the shared lines")
+    for k in SETUP:
+        if k in ("01", "02", "03", "04"): pass
+        fresh(); sh = SHELLS.setdefault("empty", None) or Shell(); SHELLS["empty"] = sh
+        rc, out = sh.paste(fill(k)); c = calls(); check(f"{k} without T0", rc not in (0, None) and not c, (rc, c, out))
+    print("== T0 only")
+    for k, s in SETUP.items():
+        if s == ["T0"]: continue
+        fresh(); sh = SHELLS.setdefault("t0", None) or Shell("T0"); SHELLS["t0"] = sh
+        rc, out = sh.paste(fill(k), ANSWER.get(k)); c = calls(); check(f"{k} with T0 only", rc not in (0, None) and not c, (rc, c, out))
+    fresh(); sh = Shell("T0")
+    for bad_value, why in ((t+"/none", "missing"), ("/tmp", "/tmp"), ("relative", "relative"), ("", "empty")):
+        sh.paste(fill("T1")); rc, out = sh.paste(f"PRIVATE='{bad_value}'; ready PRIVATE; echo \"now=${{PRIVATE-gone}}\""); check(f"folder {why} is dropped", "now=gone" in out.splitlines()[-1] + out, out)
+    (T/"link").symlink_to(T/"private"); rc, out = sh.paste(f"PRIVATE={t}/link; ready PRIVATE; echo \"now=${{PRIVATE-gone}}\""); check("linked folder is dropped", "now=gone" in out, out)
+    rc, out = sh.paste("APPROVED_SHA=abc; ready APPROVED_SHA; echo \"now=${APPROVED_SHA-gone}\""); check("short SHA is dropped", "now=gone" in out, out)
+    fresh(); sh = Shell(*RN); (T/"normal/tools/inv").mkdir(); (T/"normal/tools/inv/__init__.py").write_text("a=2\n")
+    rc, out = sh.paste(fill("P")); check("another inv package is refused", rc == 1 and "GUARD_P_OK" not in out, out)
+
+
+def part_confirm():
+    fresh(); sh = Shell(*RN)
+    for k, right in (("42", "node2"), ("50", "node2")):
+        for a in ("node1", "", "node2 ", "y"):
+            rc, out = sh.paste(fill(k), a); c = calls()
+            if a == "node2 ": print(f"       {k} trailing blank: rc={rc} called={bool(c)}"); continue
+            check(f"{k} answer {a!r} stops", rc == 2 and not c, (rc, c, out))
+        rc, out = sh.paste(fill(k), right); c = calls()
+        check(f"{k} right answer runs once on node2", rc == 0 and len(c) == 1 and "node2" in out and "TARGET" in out and "WHY" in out, (rc, c, out))
+    sh.paste("export NODE=node3 REVOKE_NODE=node3"); rc, out = sh.paste(fill("42"), "node3"); check("42 ignores a leftover node", rc == 2 and not calls(), out)
+    rc, out = sh.paste(fill("42").replace("\n", "\r\n"), "node2"); print("       pasted with CRLF: rc", rc, "calls", len(calls()))
+    (T/"f/doc").write_text("{}"); rc, out = sh.paste(fill("50"), "node2"); check("50 unreadable document stops", rc not in (0, None) and not calls(), out)
+    for k in ("07", "46b", "53"):
+        rc, out = sh.paste(fill(k), ""); check(f"{k} empty DSN stops", rc == 2 and not calls(), out)
+        rc, out = sh.paste(fill(k), "SENTINEL"); c = calls(); check(f"{k} DSN reaches only the tool", rc == 0 and "dsn=given" in c[-1] and "SENTINEL" not in out + str(c), (out, c))
+    rc, out = sh.paste("history | grep -c SENTINEL; env | grep -c SENTINEL"); check("DSN not in history or environment", re.search(r"\n0\n0", "\n" + out), out)
+
+
+def part_order():
+    files = lambda: sorted(p.relative_to(T/"private").as_posix() for p in (T/"private").rglob("*") if p.is_file())
+    fresh(); sh = Shell(*RN)
+    rc, out = sh.paste(fill("46a-1")); made = re.search(r"SAVED (/\S+checked.json)", out); check("46a-1 saves", rc == 0 and made, out)
+    use = lambda node, path=None: fill("46a-2").replace("NODE='node1'", f"NODE='{node}'").replace(t+"/f/checked", path or made[1])
+    for n in ("node1", "node2", "node3", "node2"):
+        rc, out = sh.paste(use(n)); c = calls(); check(f"46a-2 {n}", rc == 0 and f"--node {n} " in c[-1] and f"/{n}.permit" in out, (out, c))
+    check("four permits in four folders", len({f.split("/")[0] for f in files() if f.endswith(".permit")}) == 4, files())
+    check("saved files are private", all((T/"private"/f).stat().st_mode & 0o77 == 0 for f in files()), files())
+    (T/"fail").write_text("--nonce"); rc, out = sh.paste(fill("46a-1")); check("46a-1 failure keeps no usable file", rc == 3 and "SAVED" not in out and any(f.endswith("checked.json.failed") for f in files()), (rc, out, files()))
+    (T/"fail").write_text("--node "); rc, out = sh.paste(use("node4")); check("46a-2 failure keeps no permit", rc == 3 and not any(f.endswith("node4.permit") for f in files()), files()); (T/"fail").write_text(""); calls()
+    rc, out = sh.paste(use("node1", t+"/none/checked.json")); check("missing proof stops", rc == 2 and not calls(), out)
+    rc, out = sh.paste(use("../x")); check("node with a slash stops", rc == 2 and not calls(), out)
+    rc, out = sh.paste(fill("44")); a = T/"dir/approval.json"; check("44 has no trailing newline", rc == 0 and a.read_bytes() == b'{"removedNodeId":"node2"}' and "NODE node2" in out, out)
+    (T/"dir/signatures.json").write_text("s"); a.write_text("old"); rc, out = sh.paste(fill("44")); check("44 again keeps the old file", rc not in (0, None) and a.read_text() == "old", out)
+    rc, out = sh.paste(fill("44r")); check("44r moves both", rc == 0 and not list((T/"dir").iterdir()) and sum("old-approval" in f for f in files()) == 2, (out, files()))
+    calls(); rc, out = sh.paste(fill("44", sub=[("EXTRA=('", "EXTRA=(--previous-archive '/x y' '")]).replace("'/x y' )", "'/x y')")); print("       44 with an option:", calls()[-1][:260], rc)
+    (T/"fail").write_text("--inspect"); sh.paste(fill("44r")); rc, out = sh.paste(fill("44")); check("44 failure writes nothing", rc not in (0, None) and not a.exists(), out); (T/"fail").write_text("")
+    calls(); rc, out = sh.paste(re.sub(r"  --finalized-receipt 'r4' \\\n", "", fill("48"))); check("48 with three nodes", rc == 0 and calls()[-1].count("--finalized-receipt") == 3, out)
+    sh.paste(fill("51a")); c51 = calls(); sh.paste(fill("52")); c52 = calls(); check("restore python only in 51a", c51[-1].startswith("python2 ") and "service=src" in c51[-1] and "path= " in c51[-1] and c52[-1].startswith("python ") and "service= " in c52[-1], (c51, c52))
+    (T/"restore/tools/pc3_restore.py").write_text("changed"); rc, out = sh.paste(fill("51a")); check("changed restore tool stops", rc == 1 and not calls(), out)
+    fresh(); sh = Shell(*CP); shutil.rmtree(T/"ws/objects"); rc, out = sh.paste(fill("12e")); check("12e missing folder fails", rc not in (0, None), out)
+    (T/"ws/objects").mkdir(); rc, out = sh.paste(fill("12e")); check("12e again makes three", rc == 0 and len(re.findall(r"[0-9a-f]{64}  ", out)) == 3, out)
+    fresh(); sh = Shell("T0"); rc, out = sh.paste(fill("00c")); c = calls(); check("00c gives values only to the tool", rc == 0 and "service=src" in c[-1] and "b=src" in c[-1], (out, c))
+    rc, out = sh.paste("env | grep -E '^(PG|ENV_|INV_)' ; echo done"); check("00c leaves no connection setting", out.strip().splitlines()[-1] == "done" and "PGSERVICE" not in out.split("echo done")[-1], out)
+    rc, out = sh.paste(fill("00c", sub=[("OWNER='", "OWNER='' #")])); check("00c without an owner", rc == 0, out)
+    for code in (1, 2):
+        (T/"python2").write_text(f"#!/bin/bash\necho RESULT\nexit {code}\n"); rc, out = sh.paste(fill("00c")); check(f"00c passes code {code}", rc == code and "RESULT" in out, out)
+    (T/"id/approved").unlink(); rc, out = sh.paste(fill("00c")); check("00c without the approved file stops", rc == 2 and "RESULT" not in out, out)
+    rc, out = sh.paste(fill("00a")); check("00a runs the first command of the document", rc == 0 and f"first first {t}/id" in out, out)
+    rc, out = sh.paste(fill("00b")); check("00b runs the second", rc == 0 and "second second" in out, out)
+
+
+def part_env():
+    print("== environment files with invented secrets")
+    pathlib.Path("/usr/local/bin/curl").write_text(STUB); os.chmod("/usr/local/bin/curl", 0o755)
+    cases = {"space": "DB_PASSWORD=SENTINEL with-space\n", "word": "DB_PASSWORD=x SENTINEL\n", "quote": "DB_PASSWORD='SENTINEL\nX=1\n", "dquote": 'DB_PASSWORD="SENTINEL\nX=1\n', "paren": "DB_PASSWORD=SENTINEL(1\n", "unset": "DB_PASSWORD=${SENTINEL_X}\n", "divide": "DB_PASSWORD=$((SENTINEL/0))\n", "semicolon": "DB_PASSWORD=a;SENTINEL\n"}
+    for name, line in cases.items():
+        fresh()
+        for f in ("previous.env", "current.env"):
+            with open("/etc/app/env/" + f, "a") as g: g.write(line)
+        for k in ("01", "02", "04"):
+            sh = SHELLS.setdefault("cp", None) or Shell(*CP); SHELLS["cp"] = sh
+            rc, out = sh.paste(fill(k)); check(f"{k} env {name}: stops without the value", rc not in (0, None) and "SENTINEL" not in out and not calls(), (rc, out))
+    fresh(); sh = Shell(*CP); rc, out = sh.paste(fill("01")); c = calls(); print("\n".join("        " + x for x in c))
+    check("01 order and settings", rc == 0 and [x.split()[1] for x in c] == ["preflight", "rollback", "ps"] and "tls=0" in c[1] and "recreate=postgres minio" in c[1] and "four=1" in c[1] and "four=unset" in c[2], (rc, out))
+    rc, out = sh.paste(fill("01").replace("RECREATE='postgres minio'", "RECREATE='none'")); c = calls(); check("01 wrong list never rolls back", rc == 2 and [x.split()[1] for x in c] == ["preflight"], (rc, c))
+    rc, out = sh.paste("env | grep -c -E 'INV_(RELEASE|UPLOAD|MINIO)'"); check("01 leaves no release setting", out.strip().endswith("0"), out)
+    (T/"repo/docker-compose.prod.yml").write_text('services:\n  observer:\n    image: busybox\n    container_name: saintvision-observer\n    command: ["sleep","900"]\n    healthcheck: {test: ["CMD","true"], interval: 1s, retries: 3}\n')
+    subprocess.run(["docker", "compose", "--project-name", "shelltest", "-f", t+"/repo/docker-compose.prod.yml", "create"], check=True, capture_output=True)
+    U = ("sv-alarm-check", "sv-upload-writer", "sv-upload-maintain")
+    for u in U:
+        for ext, body in (("service", "[Service]\nType=oneshot\nExecStart=/bin/true\n"), ("timer", "[Timer]\nOnCalendar=daily\n[Install]\nWantedBy=timers.target\n")): pathlib.Path(f"/etc/systemd/system/{u}.{ext}").write_text(body)
+    subprocess.run(["systemctl", "daemon-reload"], check=True)
+    on = lambda: [subprocess.run(["systemctl", "is-active", u + ".timer"], capture_output=True, text=True).stdout.strip() for u in U]
+    rc, out = sh.paste(fill("02").replace("WANT_TLS='1'", "WANT_TLS='0'")); check("02 wrong stage stops", rc == 2 and on()[0] == "inactive", (rc, out, on()))
+    rc, out = sh.paste(fill("02").replace("WANT_TLS='1'", "WANT_TLS='0'").replace("current.env", "first.env")); check("02 first stage shows upload timers off", rc == 0 and on() == ["active", "inactive", "inactive"] and "sv-upload-writer.timer: inactive" in out, (rc, out, on()))
+    rc, out = sh.paste(fill("02")); check("02 later stage", rc == 0 and on() == ["active"] * 3, (rc, out, on()))
+    subprocess.run(["systemctl", "disable", "--now"] + [u + ".timer" for u in U], capture_output=True)
+    st = T/"staging"; (st/"maintain.sh").write_text("#!/bin/sh\n"); (st/"proof.conf").write_text("d /run/sv-proof 0700 root root -\n")
+    rc, out = sh.paste(fill("03")); check("03 missing files stop", rc == 2, (rc, out))
+    for u in U[1:]:
+        for ext in ("service", "timer"): shutil.copy(f"/etc/systemd/system/{u}.{ext}", st)
+    for n in ("03", "03 again"): rc, out = sh.paste(fill("03")); check(n + " finishes", rc == 0 and on()[1:] == ["active"] * 2 and "2 timers listed" in out, (rc, out, on()))
+    rc, out = sh.paste(fill("04")); check("04 without a database fails", rc not in (0, None) and "services recover-data" in calls()[-1], (rc, out))
+    subprocess.run(["docker", "run", "-d", "--name", "saintvision-postgres", "-e", "POSTGRES_PASSWORD=x", "-e", "POSTGRES_DB=saintvision", "postgres:16-alpine"], check=True, capture_output=True)
+    for _ in range(60):
+        if subprocess.run(["docker", "exec", "saintvision-postgres", "psql", "-h", "127.0.0.1", "-U", "postgres", "-d", "saintvision", "-c", "select 1"], capture_output=True).returncode == 0: break
+        time.sleep(1)
+    rc, out = sh.paste(fill("04")); c = calls(); check("04 correct values", rc == 0 and "sha=" + "a"*40 in c[0] and "accepting connections" in out and "live" in c[-1], (rc, out, c))
+
+
+def part_gateway():
+    fresh(); shutil.copy(os.environ["SOURCE_REPO"] + "/tools/role_gateway_apply.py", T/"repo/tools/")
+    pathlib.Path("/opt/app/venv/bin/python").unlink(); os.symlink("/usr/bin/python3", "/opt/app/venv/bin/python")
+    for k in ("08", "08a", "08b", "09"):
+        sh = Shell(*GW); rc, out = sh.paste(fill(k)); check(f"{k} passes the manager check", rc not in (0, None) and "set INV_GATEWAY_MANAGER" not in out and "unrecognized" not in out and "usage" not in out, out); print("       ", " | ".join(out.strip().splitlines()[-2:])[:200])
+        sh.paste("unset INV_GATEWAY_IPV4"); rc, out = sh.paste(fill(k)); check(f"{k} without an address stops", rc not in (0, None) and "INV_GATEWAY_IPV4" in out, out)
+
+
+def part_db():
+    subprocess.run(["systemctl", "start", "postgresql"], check=True)
+    q = lambda s: subprocess.run(["sudo", "-u", "postgres", "psql", "-qAtc", s], check=True, capture_output=True, text=True, cwd="/").stdout.strip()
+    print("server", q("SHOW server_version_num"))
+    q("CREATE ROLE root SUPERUSER LOGIN"); q("CREATE DATABASE srcdb"); q("CREATE DATABASE revdb")
+    pathlib.Path("/root/.pg_service.conf").write_text("".join(f"[{s}]\ndbname={d}\nhost=/var/run/postgresql\nuser=root\n" for s, d in (("src", "srcdb"), ("rev", "revdb"), ("rev2", "srcdb"))))
+    ext = lambda: [subprocess.run(["psql", "-qAt", "-d", d, "-c", "SELECT count(*) FROM pg_extension WHERE extname='pg_walinspect'"], capture_output=True, text=True).stdout.strip() for d in ("srcdb", "revdb")]
+    fresh(); sh = Shell("T0")
+    rc, out = sh.paste(fill("06")); check("06 before", rc == 1, out)
+    rc, out = sh.paste(fill("05").replace("REVIEW='rev'", "REVIEW='rev2'"), "srcdb"); check("05 same database stops", rc == 2 and ext() == ["0", "0"], out)
+    rc, out = sh.paste(fill("05").replace("REVIEW='rev'", "REVIEW='src'").replace("SOURCE='src'", "SOURCE='rev'"), "revdb"); check("05 swapped names stop at the question", rc == 2 and ext() == ["0", "0"], out)
+    rc, out = sh.paste(fill("05"), "revdb"); check("05 installs in the review database only", rc == 0 and ext() == ["0", "1"], (out, ext()))
+    rc, out = sh.paste(fill("06")); check("06 after", rc == 0 and "READY" in out, out)
+    rc, out = sh.paste(fill("05"), "revdb"); check("05 again fails without harm", rc not in (0, None) and ext() == ["0", "1"], out)
+    rc, out = sh.paste('echo "S=${PGSERVICE-gone}"'); check("no service left", "S=gone" in out, out)
+
+
+if __name__ == "__main__":
+    assert os.geteuid() == 0 and os.environ.get("DISPOSABLE") == "1"
+    print(subprocess.run(["bash", "--version"], capture_output=True, text=True).stdout.splitlines()[0])
+    for part in sys.argv[1:]: print("=====", part, flush=True); globals()["part_" + part]()
+    print("failed:", bad); sys.exit(bool(bad))
