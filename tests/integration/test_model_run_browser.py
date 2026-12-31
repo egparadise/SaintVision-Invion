@@ -351,8 +351,18 @@ def test_a_person_who_may_only_view_is_told_about_permission_and_not_the_connect
         expect(page.get_by_text("통신할 수 없")).to_have_count(0)
         shot(a, tab)
     # A request that gets no answer at all is still a connection problem.
+    # Opening the tab asks nothing: the list is read every five seconds or when the person presses the button.
+    runs, blocked = a.base + "/runs", []
+
+    def block(route):
+        blocked.append(route.request.url)
+        route.abort()
+
+    page.route("**" + runs + "*", block)
     page.get_by_test_id("header-tab-runs").click()
-    page.route("**" + a.base + "/runs*", lambda route: route.abort())
+    with page.expect_event("requestfailed", lambda r: r.url.split("?")[0].endswith(runs)):
+        page.get_by_role("button", name="다시 시도", exact=True).click()
+    assert blocked
     expect(page.get_by_text("서버와 통신할 수 없어 Run 작업 목록을 조회하지 못했습니다")).to_be_visible()
     expect(page.get_by_text("Run 작업 목록을 볼 권한 없음", exact=True)).to_have_count(0)
     shot(a, "no-answer")
