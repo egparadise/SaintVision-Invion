@@ -9,6 +9,9 @@ import {
   type ModelDeploymentRecordResponse,
 } from '@/shared/api/modelRegistryObservation';
 
+import { ConditionNotice } from './ConditionNotice';
+import type { VersionConditions } from './releaseConditions';
+
 const HEX_64_REGEX = /^[0-9a-f]{64}$/;
 
 export interface ModelDeploymentApprovalPanelProps {
@@ -19,6 +22,8 @@ export interface ModelDeploymentApprovalPanelProps {
   canRequest: boolean;
   canApprove: boolean;
   suggestedContentSha256?: string;
+  /** What the server records about this version; a deployment record needs a released one. */
+  conditions: VersionConditions;
   onRecorded: (record: ModelDeploymentRecordResponse) => void;
   onAnnounce?: (message: string) => void;
 }
@@ -55,6 +60,7 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
   canRequest,
   canApprove,
   suggestedContentSha256,
+  conditions,
   onRecorded,
   onAnnounce,
 }) => {
@@ -140,8 +146,13 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
       activeApproval.voteCount < 2
   );
 
+  const deployMissing = conditions.state === 'read' && conditions.stage !== 'released'
+    ? ['아직 릴리스되지 않은 버전입니다. 모델 릴리스 탭에서 먼저 릴리스하세요.', ...conditions.releaseMissing] : [];
+  const versionReady = deployMissing.length === 0 && conditions.state !== 'checking';
+
   const canRecordDeployment = Boolean(
     activeApproval &&
+      versionReady &&
       targetMatchesApproval &&
       canApprove &&
       activeApproval.voteCount >= 2 &&
@@ -375,6 +386,9 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
       <div style={{ fontSize: '12px', color: 'var(--color-text-muted)', lineHeight: 1.5 }}>
         ℹ️ 모델 배포 기록은 <strong>1) 배포 승인 요청 → 2) 번호로 요청 열기 → 3) 요청자와 다른 승인자 2명의 승인 → 4) 배포 기록</strong> 순서로 진행하며, 요청 시점부터 <strong>5분</strong> 안에 완료해야 합니다. 실행 승인 ID는 사용할 수 없습니다.
       </div>
+
+      <ConditionNotice id="deploy-conditions" testId="deploy-missing-conditions" action="배포를 기록"
+        conditions={conditions} missing={deployMissing} />
 
       {/* Step 1: Request Deployment Approval */}
       <form
@@ -675,6 +689,7 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
             data-testid="btn-record-deployment"
             disabled={!canRecordDeployment}
             aria-disabled={!canRecordDeployment}
+            aria-describedby="deploy-conditions"
           >
             {recordLoading ? '기록 중...' : '모델 배포 기록 (POST /deployments)'}
           </Button>

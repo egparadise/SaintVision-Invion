@@ -106,7 +106,11 @@ from ...errors import AUTH_PROJECT_SCOPE, GRAPH_IDEMPOTENCY_CONFLICT, VAL_SCHEMA
 from ...identity.principal import Principal
 from ...services import projects as project_service
 from ...services.audit import record_event
-from ...services.lineage import release_model_version, trace_model
+from ...services.lineage import (
+    describe_evaluation_problems,
+    release_model_version,
+    trace_model,
+)
 from .. import schemas
 from ..deps import (
     get_principal,
@@ -367,11 +371,13 @@ def _require_release_preconditions(session: Session, row: ModelVersion) -> None:
     trace = trace_model(
         session, tenant_id=row.tenant_id, model_version_id=row.model_version_id
     )
+    reason = describe_evaluation_problems(trace["evaluationProblems"])
+    reason = f". {reason}" if reason else ""
     if "approval" in trace["missing"]:
         raise CanonicalProblem(
             GRAPH_PRECONDITION, 409,
             "Release on hold. A successful project run with a consumed execution approval is required. "
-            + "Missing: " + ", ".join(trace["missing"]),
+            + "Missing: " + ", ".join(trace["missing"]) + reason,
             cause_ref=row.model_version_id,
         )
     if trace["missing"]:
@@ -379,7 +385,8 @@ def _require_release_preconditions(session: Session, row: ModelVersion) -> None:
             GRAPH_PRECONDITION,
             409,
             "The model version is not fully traceable: missing "
-            + ", ".join(trace["missing"]),
+            + ", ".join(trace["missing"])
+            + reason,
             cause_ref=row.model_version_id,
         )
 

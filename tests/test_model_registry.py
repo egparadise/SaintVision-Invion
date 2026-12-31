@@ -348,16 +348,16 @@ def _seed_traceable_subjects(owner_engine, registry, user_id):
         )
         c.execute(
             text(
-                "INSERT INTO eval_suites (suite_id, tenant_id, name, version, definition_sha256) "
-                "VALUES (:s, :t, 'suite', '1', :sh)"
+                "INSERT INTO eval_suites (suite_id, tenant_id, project_id, name, version, definition_sha256) "
+                "VALUES (:s, :t, :p, 'suite', '1', :sh)"
             ),
-            {"s": ids["suite_id"], "t": t, "sh": "b" * 64},
+            {"s": ids["suite_id"], "t": t, "p": registry["project_id"], "sh": "b" * 64},
         )
         c.execute(
             text(
                 "INSERT INTO eval_runs (eval_run_id, tenant_id, suite_id, status, total_cases, "
-                "passed_cases, violations, passed_gate) "
-                "VALUES (:e, :t, :s, 'completed', 10, 10, 0, true)"
+                "passed_cases, violations, passed_gate, ended_at) "
+                "VALUES (:e, :t, :s, 'completed', 10, 10, 0, true, now())"
             ),
             {"e": ids["eval_run_id"], "t": t, "s": ids["suite_id"]},
         )

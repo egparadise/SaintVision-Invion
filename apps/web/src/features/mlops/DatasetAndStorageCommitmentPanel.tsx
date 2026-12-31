@@ -409,8 +409,8 @@ const ProjectForm: React.FC<DatasetAndStorageCommitmentPanelProps> = ({
               padding: '8px 10px',
               borderRadius: '6px',
               backgroundColor: 'var(--color-bg-subtle)',
-              border: '1px solid var(--color-status-offline)',
-              color: 'var(--color-status-offline)',
+              border: '1px solid var(--color-border-strong)',
+              color: 'var(--color-text-secondary)',
             }}
           >
             요청 권한(canRequest)이 없어 데이터셋 및 버전 등록을 실행할 수 없습니다.

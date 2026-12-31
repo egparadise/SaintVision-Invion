@@ -317,6 +317,16 @@ def _build_fixtures(registry: Registry) -> dict[str, Any]:
         ],
         "nextCursor": None,
     }
+    nodes_judged_unavailable = {
+        "items": [
+            {
+                **nodes["items"][1],
+                "status": "lost",
+                "labels": {"pool": "linux-gpu", "availabilityReason": "heartbeat-stale"},
+            },
+        ],
+        "nextCursor": None,
+    }
     win_ws = {
         "workspaceId": WORKSPACE_WIN_ID,
         "projectId": PROJECT_ID,
@@ -364,6 +374,7 @@ def _build_fixtures(registry: Registry) -> dict[str, Any]:
         _validate_contract(registry, CONTRACTS_DIR / "project-list-response.schema.json", projects),
         _validate_contract(registry, CONTRACTS_DIR / "node-page-response.schema.json", nodes),
         _validate_contract(registry, CONTRACTS_DIR / "node-page-response.schema.json", nodes_all_draining),
+        _validate_contract(registry, CONTRACTS_DIR / "node-page-response.schema.json", nodes_judged_unavailable),
         _validate_contract(registry, CONTRACTS_DIR / "project-workspaces-response.schema.json", workspaces_win),
         _validate_contract(registry, CONTRACTS_DIR / "project-workspaces-response.schema.json", workspaces_lin),
         _validate_contract(registry, CONTRACTS_DIR / "project-workspaces-response.schema.json", workspaces_both),
@@ -393,6 +404,7 @@ def _build_fixtures(registry: Registry) -> dict[str, Any]:
         "projects": projects,
         "nodes": nodes,
         "nodesAllDraining": nodes_all_draining,
+        "nodesJudgedUnavailable": nodes_judged_unavailable,
         "workspacesWin": workspaces_win,
         "workspacesLin": workspaces_lin,
         "workspacesBoth": workspaces_both,
@@ -827,6 +839,7 @@ def _run_async_binding_regressions(
     p3.on("console", lambda m: unexpected_console_errors.append(f"[disabled] {m.text}") if m.type == "error" else None)
 
     o3_posts: list[str] = []
+    o3_nodes: dict[str, Any] = {"page": fixtures["nodesAllDraining"]}
 
     def o3_route(route: Route) -> None:
         req = route.request
@@ -834,7 +847,7 @@ def _run_async_binding_regressions(
         if common_static_reply(route, path):
             return
         if path in (f"/v1/projects/{PROJECT_ID}/nodes", "/v1/nodes"):
-            route.fulfill(status=200, content_type="application/json", body=json.dumps(fixtures["nodesAllDraining"]))
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(o3_nodes["page"]))
             return
         if path == f"/v1/projects/{PROJECT_ID}/workspaces":
             route.fulfill(status=200, content_type="application/json", body=json.dumps(fixtures["workspacesLin"]))
@@ -860,6 +873,21 @@ def _run_async_binding_regressions(
     p3.locator('[data-testid="terminal-command-id-input"]').fill(COMMAND_ID)
     p3.wait_for_timeout(200)
     assert len(o3_posts) == 0, f"Draining nodes must issue 0 ticket POSTs, got {o3_posts}"
+
+    # The server refuses the Node that has the ready workspace, by its own judgement -> still 0 POSTs.
+    o3_nodes["page"] = fixtures["nodesJudgedUnavailable"]
+    p3.wait_for_function(
+        f"""() => {{
+          const opt = document.querySelector('[data-testid="option-node-{NODE_LIN_ID}"]');
+          return opt && opt.textContent.includes('최근 15초 안에 받은 상태 보고가 없음');
+        }}""",
+        timeout=15000,
+    )
+    assert p3.locator(f'[data-testid="option-node-{NODE_LIN_ID}"]').is_disabled()
+    p3.locator('[data-testid="terminal-binding-unavailable"]').wait_for(state="visible", timeout=10000)
+    p3.locator('[data-testid="terminal-command-id-input"]').fill(COMMAND_ID)
+    p3.wait_for_timeout(200)
+    assert len(o3_posts) == 0, f"A Node the server refused must issue 0 ticket POSTs, got {o3_posts}"
     ctx3.close()
 
     return {

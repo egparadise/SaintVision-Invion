@@ -228,6 +228,7 @@ jobs:
           test_unauthorized_user_sees_auth_project_scope_korean_and_disabled_model_deploy
           test_three_account_model_deployment_approval_and_idempotent_record_in_postgres
           test_expired_and_denied_model_deployment_approvals_show_korean_reasons
+          test_suite_creation_and_missing_conditions_before_the_buttons
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -247,8 +248,9 @@ jobs:
       - name: Use the built portal bundle
         run: >-
           python -m pytest -q -ra --strict-markers -o faulthandler_timeout=300
-          tests/integration/test_ui_gaps_browser.py --junitxml=.work/production-bundle-browser.xml
-      - name: Require exactly these 6 journeys, none skipped
+          tests/integration/test_ui_gaps_browser.py tests/integration/test_model_evaluation_browser.py
+          --junitxml=.work/production-bundle-browser.xml
+      - name: Require exactly these journeys, none skipped
         run: python tools/browser_checks/require_journeys.py .work/production-bundle-browser.xml $EXPECTED
       - uses: actions/upload-artifact@v4
         if: always()
@@ -256,6 +258,7 @@ jobs:
           name: production-bundle-browser
           path: |
             .work/production-bundle-browser.xml
+            .work/model-evaluation-*.png
           include-hidden-files: true
           retention-days: 14
 
