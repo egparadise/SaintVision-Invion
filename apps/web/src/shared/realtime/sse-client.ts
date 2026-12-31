@@ -203,10 +203,9 @@ export class SseStreamManager {
 
   private scheduleReconnect(): void {
     this.retryAttempt++;
-    // Exponential backoff with jitter: min(1000 * 2^(attempt-1), 30000) + random(0, 1000)
-    const baseDelay = Math.min(1000 * Math.pow(2, this.retryAttempt - 1), 30000);
+    const baseDelay = 1000 * Math.pow(2, this.retryAttempt - 1);
     const jitter = Math.random() * 1000;
-    const delay = baseDelay + jitter;
+    const delay = Math.min(baseDelay + jitter, 30000);
 
     setTimeout(() => {
       if (!this.isClosed) {

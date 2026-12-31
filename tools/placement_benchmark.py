@@ -201,7 +201,7 @@ def run_round(
                 PlacementSample(
                     index,
                     completion_order,
-                    round(latency, 3),
+                    latency,
                     result,
                     error_code,
                     error_type,
@@ -231,7 +231,7 @@ def run_round(
             concurrency=concurrency,
             success_count=len(successes),
             failure_count=len(failures),
-            p95_all_ms=round(percentile_nearest_rank(latencies, 0.95), 3),
+            p95_all_ms=percentile_nearest_rank(latencies, 0.95),
             p95_success_ms=(
                 round(percentile_nearest_rank([s.latency_ms for s in successes], 0.95), 3)
                 if successes
@@ -385,8 +385,15 @@ def write_junit(path: Path, report: dict, *, elapsed_seconds: float = 0.0) -> No
             "uniqueFencingTokens",
             "noOverbooking",
         )
-        if report[name] is False
+        if report[name] is False or (report["concurrency"] == 50 and report[name] is not True)
     ]
+    if report["concurrency"] == 50:
+        rounds = report.get("rounds", [])
+        if len(rounds) != 2 or not all(
+            type(item.get("p95AllMs")) in (int, float) and 0 <= item["p95AllMs"] <= 2000
+            for item in rounds
+        ):
+            failures.append("twoBoundedRounds")
     suite = ET.Element(
         "testsuite",
         name="placement-benchmark",

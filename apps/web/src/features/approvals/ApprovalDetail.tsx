@@ -166,10 +166,10 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
               fontWeight: 700,
               fontFamily: 'monospace',
               color:
-                secondsRemaining < 60
+                secondsRemaining <= 60
                   ? 'var(--color-status-offline)'
                   : 'var(--color-text-primary)',
-              animation: secondsRemaining < 60 && secondsRemaining > 0 ? 'pulse 1s infinite' : 'none',
+              animation: secondsRemaining <= 60 && secondsRemaining > 0 ? 'pulse 1s infinite' : 'none',
             }}
           >
             {isExpired ? '만료됨 (00:00)' : formatTimer(secondsRemaining)}
