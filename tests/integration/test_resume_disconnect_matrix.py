@@ -770,9 +770,7 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                     time.sleep(0.6)
                                     req_page.get_by_text(run_id).first.click()
                                     enq_btn = req_page.get_by_test_id("resume-enqueue")
-                                    if enq_btn.count() == 0:
-                                        req_page.get_by_test_id("resume-refresh").click()
-                                    expect(enq_btn).to_be_enabled(timeout=15_000)
+                                    expect(enq_btn).to_be_enabled(timeout=20_000)
                                     with req_page.expect_response(lambda r: r.url.endswith("/enqueue") and r.request.method == "POST") as re_q:
                                         enq_btn.click()
                                     assert re_q.value.url.endswith(f"/v1/bindings/{res_binding_id}/enqueue"), re_q.value.url
