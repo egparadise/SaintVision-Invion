@@ -90,7 +90,10 @@ systemctl is-active saintvision-node.service
 
 Verify both commands and a new authenticated signal on PC3. Active service
 alone does not prove that the node is ready. The root-owned boot-pin.json
-records the persistent decision. Each start checks the signed host and layout,
+records the persistent decision. We trust root on this PC because the recorded
+activation time has no separate signature and a change by root within the
+approval validity window cannot be detected.
+Each start checks the signed host and layout,
 current leaf validity, exact policy floor, local images, log policy, stopped
 predecessor, ID and local containment. Initial-start and activation grant expiry
 do not govern subsequent starts. Boot verifies the original host and layout bytes and signatures at the recorded
