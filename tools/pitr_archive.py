@@ -149,7 +149,8 @@ class Site:
                FROM pg_settings WHERE name IN ('wal_level','archive_mode','archive_command','archive_library','archive_timeout')),
             'stored', (SELECT coalesce(json_object_agg(name, setting), '{}') FROM pg_file_settings
                WHERE sourcefile LIKE '%postgresql.auto.conf' AND name LIKE 'archive\\_%'),
-            'fileErrors', (SELECT count(*) FROM pg_file_settings f WHERE error IS NOT NULL AND NOT EXISTS (
+            'fileErrors', (SELECT count(*) FROM pg_file_settings f WHERE error IS NOT NULL
+               AND error NOT LIKE 'parameter "archive%" cannot be changed without restarting the server' AND NOT EXISTS (
                SELECT FROM pg_settings s WHERE s.name=f.name AND s.context='postmaster')),
             'archiver', (SELECT json_build_object('count', archived_count, 'last', last_archived_wal,
                'lastAt', extract(epoch FROM last_archived_time), 'failed', failed_count,
@@ -446,6 +447,15 @@ def backups(site: Site) -> list:
         raise Refused("a base backup label cannot be read") from None
 
 
+def known(site: Site, backup) -> dict | None:
+    """The backup ``missingAfterBackup`` counts from: its start time and size are also in ``backup_records``."""
+    if backup is None:
+        return None
+    file = site.backups / (backup.name + ".tar.age")
+    return {"startedAt": backup.taken_at.isoformat(), "startSegment": backup.start_segment,
+            "encryptedBytes": file.stat().st_size if file.is_file() else None}
+
+
 def status(site: Site) -> dict:
     server, files, alarms = site.server(), site.files(), []
 
@@ -492,7 +502,7 @@ def status(site: Site) -> dict:
     return {"at": now().isoformat(timespec="seconds"), "state": state(server), "alarms": alarms,
             "lastArchived": archiver["last"], "failedCount": archiver["failed"], "oldestUncollectedSeconds": oldest,
             "uncollected": len(waiting), "archived": sum(bool(SEGMENT.fullmatch(n)) for n in names), "notOffSite": unsent,
-            "missingAfterBackup": holes, "dataDiskFreeBytes": files["free"], "dataDiskFloorBytes": site.floor, "archiveDiskFreeBytes": free}
+            "missingAfterBackup": holes, "newestBackup": known(site, backup), "dataDiskFreeBytes": files["free"], "dataDiskFloorBytes": site.floor, "archiveDiskFreeBytes": free}
 
 
 def verify(site: Site, *, switch: bool) -> dict:
