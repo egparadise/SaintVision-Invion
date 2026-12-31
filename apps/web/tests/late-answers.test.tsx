@@ -276,54 +276,7 @@ describe('a request that ends after another Run was opened', () => {
   const refreshed = vi.fn();
   const open = (id: string, state?: string) => show(<RunDetail run={run(id, state)} onBack={() => {}} onRefreshRun={refreshed} />);
   const click = (id: string) => act(async () => { at(id)!.click(); });
-  const retryPath = '/v1/projects/prj_1/runs/run_1/model-retries';
-  const retried = (parentRunId: string, runId: string) => ({
-    rootRunId: parentRunId, parentRunId, generation: 1, run: { runId, tenantId: 'tnt', projectId: 'prj_1', state: 'planned', version: 1, attempt: 1 },
-    placement: { runId, nodeId: 'nod_1', snapshotId: 'snp_1', policyVersion: 'model-retry:1', leases: [] }, requiresFrozenInputAndApproval: true,
-  });
   beforeEach(() => { routes = {}; refreshed.mockClear(); });
-
-  describe('model retry', () => {
-    const button = () => at<HTMLButtonElement>('model-retry-prepare-btn')!;
-    it('shows its child Run on the Run that asked, not on the one opened since', async () => {
-      routes[retryPath] = retried('run_1', 'run_child_1');
-      hold(retryPath);
-      await open('run_1');
-      await click('model-retry-prepare-btn');
-      await open('run_2');
-      expect(button().disabled).toBe(false);
-      await answer(retryPath);
-      expect(at('model-retry-success-banner')).toBeNull();
-      // The server did it, so the lists are read again and the Run that asked still says so.
-      expect(refreshed).toHaveBeenCalledTimes(1);
-      await open('run_1');
-      expect(at('model-retry-success-banner')!.textContent).toContain('run_child_1');
-    });
-
-    it('still says it is being prepared when that Run is opened again before the answer', async () => {
-      routes[retryPath] = retried('run_1', 'run_child_1');
-      hold(retryPath);
-      await open('run_1');
-      await click('model-retry-prepare-btn');
-      await open('run_2');
-      await open('run_1');
-      expect(button().disabled).toBe(true);
-      await answer(retryPath);
-      expect(button().disabled).toBe(false);
-      expect(at('model-retry-success-banner')!.textContent).toContain('run_child_1');
-    });
-
-    it('does not show the failure of one Run on another', async () => {
-      hold(retryPath);
-      await open('run_1');
-      await click('model-retry-prepare-btn');
-      await open('run_2');
-      await answer(retryPath);
-      expect(at('model-retry-error-alert')).toBeNull();
-      await open('run_1');
-      expect(at('model-retry-error-alert')).not.toBeNull();
-    });
-  });
 
   describe('resume', () => {
     let finish: Record<string, (value: any) => void>;

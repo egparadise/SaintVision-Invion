@@ -1,12 +1,11 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { ModelRetryPrepareInput, ModelRetryPrepareResult, NodeItem } from '@/contracts/types';
+import type { NodeItem } from '@/contracts/types';
 import type { ModelReleaseResponse } from '@/contracts/model-release-response';
 import type { ModelVerifyResponse } from '@/contracts/model-verify-response';
 import type { ModelVersionResponse } from '@/contracts/model-version-response';
 import type { RetentionPinResponse } from '@/contracts/retention-pin-response';
 import {
   computeBinarySha256Hex,
-  extractProblemDetails,
   fetchModelExecutionManifest,
   fetchReplicaRepairPlan,
   formatModelStudioProblem,
@@ -20,14 +19,14 @@ import {
   releaseModelVersion,
   verifyModelVersion,
 } from '@/shared/api/modelRegistryObservation';
-import { formatModelRetryProblem, prepareModelRetry } from '@/shared/api/modelRetry';
+import { ModelRunPanel } from '@/features/modelRuns/ModelRunPanel';
 
 export interface ModelStudioFabricWorkbenchProps {
   projectId: string;
   clusterNodes?: NodeItem[];
   activeModelId?: string;
   activeVersion?: string;
-  activeSourceRunId?: string | null;
+  onNavigateApproval?: () => void;
 }
 
 type WorkbenchTab = 'manifest' | 'repair-plan' | 'registry' | 'run-retry';
@@ -73,7 +72,7 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
   clusterNodes = [],
   activeModelId = '',
   activeVersion = '',
-  activeSourceRunId = null,
+  onNavigateApproval,
 }) => {
   const [activeTab, setActiveTab] = useState<WorkbenchTab>('manifest');
 
@@ -128,7 +127,6 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
   const manifestVersionDirtyRef = useRef(false);
   const regModelDirtyRef = useRef(false);
   const regVersionDirtyRef = useRef(false);
-  const retryParentRunDirtyRef = useRef(false);
 
   // Monotonic target sequence + AbortController to guard against late responses repopulating another version (Finding 2)
   const registryTargetSeqRef = useRef(0);
@@ -146,25 +144,6 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
 
   const pendingReleaseKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const committedReleaseFingerprintRef = useRef<string | null>(null);
-
-  // ---------------------------------------------------------------------------
-  // 4. Run Journey: Model Retry Preparation State
-  // ---------------------------------------------------------------------------
-  const [retryParentRunId, setRetryParentRunId] = useState(activeSourceRunId || '');
-  const [retryCpuMillis, setRetryCpuMillis] = useState('4000');
-  const [retryMemoryBytes, setRetryMemoryBytes] = useState('8589934592');
-  const [retryGpuCount, setRetryGpuCount] = useState('1');
-  const [retryMinVramBytes, setRetryMinVramBytes] = useState('8589934592');
-  const [retryRequiredBytes, setRetryRequiredBytes] = useState('4294967296');
-  const [retryMaxHostLoad, setRetryMaxHostLoad] = useState('0.85');
-  const [retryPolicyVersion, setRetryPolicyVersion] = useState('v1alpha1');
-  const [retryLoading, setRetryLoading] = useState(false);
-  const [retryError, setRetryError] = useState<string | null>(null);
-  const [retryNotice, setRetryNotice] = useState<string | null>(null);
-  const [retryResult, setRetryResult] = useState<ModelRetryPrepareResult | null>(null);
-
-  const pendingRetryKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
-  const committedRetryFingerprintRef = useRef<string | null>(null);
 
   function resetRegistryReceiptsForTargetChange(): void {
     registryTargetSeqRef.current += 1;
@@ -219,13 +198,6 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
     }
   }, [activeVersion]);
 
-  useLayoutEffect(() => {
-    if (!activeSourceRunId) return;
-    if (!retryParentRunDirtyRef.current) {
-      setRetryParentRunId(activeSourceRunId);
-    }
-  }, [activeSourceRunId]);
-
   // Reset all project-scoped state cleanly on projectId change
   useEffect(() => {
     manifestControllerRef.current?.abort();
@@ -234,7 +206,6 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
     manifestVersionDirtyRef.current = false;
     regModelDirtyRef.current = false;
     regVersionDirtyRef.current = false;
-    retryParentRunDirtyRef.current = false;
     setManifestLoading(false);
     setManifestError(null);
     setManifestData(null);
@@ -242,12 +213,6 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
     setRepairPlanError(null);
     setRepairPlanData(null);
     resetRegistryReceiptsForTargetChange();
-    setRetryLoading(false);
-    setRetryError(null);
-    setRetryNotice(null);
-    setRetryResult(null);
-    pendingRetryKeyRef.current = null;
-    committedRetryFingerprintRef.current = null;
     return () => {
       manifestControllerRef.current?.abort();
       repairPlanControllerRef.current?.abort();
@@ -620,89 +585,6 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
     }
   }
 
-  async function handlePrepareModelRetry(event: React.FormEvent): Promise<void> {
-    event.preventDefault();
-    const parentRunId = retryParentRunId.trim();
-    const cpuMillis = Number.parseInt(retryCpuMillis.trim(), 10);
-    const memoryBytes = Number.parseInt(retryMemoryBytes.trim(), 10);
-    const gpuCount = Number.parseInt(retryGpuCount.trim(), 10);
-    const minVramBytes = Number.parseInt(retryMinVramBytes.trim(), 10);
-    const requiredBytes = Number.parseInt(retryRequiredBytes.trim(), 10);
-    const maxHostLoad = Number.parseFloat(retryMaxHostLoad.trim());
-    const policyVersion = retryPolicyVersion.trim();
-
-    if (!parentRunId) {
-      setRetryError('부모 실패 실행 ID(parentRunId)를 입력하십시오.');
-      return;
-    }
-    if (
-      !Number.isInteger(cpuMillis) ||
-      cpuMillis < 1 ||
-      !Number.isInteger(memoryBytes) ||
-      memoryBytes < 1 ||
-      !Number.isInteger(gpuCount) ||
-      gpuCount < 0 ||
-      !Number.isInteger(minVramBytes) ||
-      minVramBytes < 0 ||
-      !Number.isInteger(requiredBytes) ||
-      requiredBytes < 0 ||
-      !Number.isFinite(maxHostLoad) ||
-      maxHostLoad < 0 ||
-      maxHostLoad > 1 ||
-      !policyVersion
-    ) {
-      setRetryError('재시도 실행 사양 입력값이 계약 범위(ModelRetryPrepareInput)를 벗어났습니다.');
-      return;
-    }
-
-    const input: ModelRetryPrepareInput = {
-      cpuMillis,
-      memoryBytes,
-      gpuCount,
-      minVramBytes,
-      requiredBytes,
-      maxHostLoad,
-      runtime: 'container',
-      policyVersion,
-    };
-
-    const fingerprint = JSON.stringify({
-      projectId: projectId.trim(),
-      parentRunId,
-      input,
-    });
-    if (committedRetryFingerprintRef.current === fingerprint && retryResult) {
-      setRetryError(null);
-      setRetryNotice(
-        `이미 준비된 재시도 실행 계획입니다 (${retryResult.run.runId} · 세대 ${retryResult.generation}). 중복 POST를 차단했습니다.`
-      );
-      return;
-    }
-
-    const idempotencyKey = resolvePendingKey(pendingRetryKeyRef, 'retry', fingerprint);
-    setRetryLoading(true);
-    setRetryError(null);
-    setRetryNotice(null);
-    try {
-      const res = await prepareModelRetry(projectId.trim(), parentRunId, input, { idempotencyKey });
-      setRetryResult(res);
-      committedRetryFingerprintRef.current = fingerprint;
-      pendingRetryKeyRef.current = null;
-      setRetryNotice(
-        `새 재시도 실행 계획 준비됨: ${res.run.runId} (노드 ${res.placement.nodeId}, 승인/동결 입력 필요)`
-      );
-    } catch (err) {
-      const problem = extractProblemDetails(err);
-      if (problem) {
-        setRetryError(formatModelRetryProblem(problem, projectId.trim()));
-      } else {
-        setRetryError(formatModelStudioProblem(err, 'Model Retry 준비 실패'));
-      }
-    } finally {
-      setRetryLoading(false);
-    }
-  }
-
   const shardRows = useMemo(() => {
     if (!manifestData) return [];
     const byIndex = new Map<number, ModelExecutionManifestObservation['shardLocations']>();
@@ -780,7 +662,7 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
     { id: 'manifest', label: '샤드·복제본 관측' },
     { id: 'repair-plan', label: '복제본 복구 계획' },
     { id: 'registry', label: '등록·검증·릴리스 (VF-CL-03)' },
-    { id: 'run-retry', label: '실행 재시도 준비' },
+    { id: 'run-retry', label: '모델 실행과 재시도' },
   ];
 
   return (
@@ -794,7 +676,7 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
           모델 샤드·복제본 및 등록·복구·실행 워크벤치
         </h3>
         <p style={{ margin: 0, fontSize: '0.75rem', color: 'var(--color-text-secondary)' }}>
-          커널 실행 매니페스트 관측, 읽기 전용 복제본 복구 계획, VF-CL-03 모델 등록·검증·핀·릴리스 및 실패 실행 재시도 준비를 계약 라우트로 수행합니다.
+          커널 실행 매니페스트 관측, 읽기 전용 복제본 복구 계획, VF-CL-03 모델 등록·검증·핀·릴리스, 모델 실행과 수동 재시도 준비를 계약 라우트로 수행합니다.
         </p>
       </div>
 
@@ -1671,225 +1553,13 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
         </div>
       )}
 
-      {/* =================================================================== */}
-      {/* TAB 4: Run Journey — Model Retry Preparation                        */}
-      {/* =================================================================== */}
       {activeTab === 'run-retry' && (
-        <form
-          role="tabpanel"
-          data-testid="workbench-panel-run-retry"
-          onSubmit={(e) => void handlePrepareModelRetry(e)}
-          style={{ display: 'flex', flexDirection: 'column', gap: '12px', minWidth: 0 }}
-        >
-          <p style={{ margin: 0, fontSize: '0.75rem', color: 'var(--color-text-secondary)' }}>
-            실패 종단 상태의 모델 Run에 대해 새 자식 실행 계획을 준비합니다 (POST /v1/projects/{'{project}'}/runs/{'{parent}'}/model-retries).
-          </p>
-
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
-            <label style={fieldLabelStyle}>
-              부모 실패 실행 ID (parentRunId)
-              <input
-                data-testid="retry-parent-run-input"
-                value={retryParentRunId}
-                maxLength={30}
-                placeholder="run_..."
-                onChange={(e) => {
-                  const val = e.target.value;
-                  retryParentRunDirtyRef.current = val.trim().length > 0;
-                  setRetryParentRunId(val);
-                  pendingRetryKeyRef.current = null;
-                  committedRetryFingerprintRef.current = null;
-                }}
-                style={inputStyle}
-              />
-            </label>
-            <label style={fieldLabelStyle}>
-              정책 버전 (policyVersion)
-              <input
-                data-testid="retry-policy-version-input"
-                value={retryPolicyVersion}
-                maxLength={200}
-                onChange={(e) => {
-                  setRetryPolicyVersion(e.target.value);
-                  pendingRetryKeyRef.current = null;
-                  committedRetryFingerprintRef.current = null;
-                }}
-                style={inputStyle}
-              />
-            </label>
-            <label style={fieldLabelStyle}>
-              CPU (millis)
-              <input
-                data-testid="retry-cpu-input"
-                type="number"
-                min={1}
-                value={retryCpuMillis}
-                onChange={(e) => {
-                  setRetryCpuMillis(e.target.value);
-                  pendingRetryKeyRef.current = null;
-                  committedRetryFingerprintRef.current = null;
-                }}
-                style={inputStyle}
-              />
-            </label>
-            <label style={fieldLabelStyle}>
-              메모리 (bytes)
-              <input
-                data-testid="retry-memory-input"
-                type="number"
-                min={1}
-                value={retryMemoryBytes}
-                onChange={(e) => {
-                  setRetryMemoryBytes(e.target.value);
-                  pendingRetryKeyRef.current = null;
-                  committedRetryFingerprintRef.current = null;
-                }}
-                style={inputStyle}
-              />
-            </label>
-            <label style={fieldLabelStyle}>
-              GPU 개수 (gpuCount)
-              <input
-                data-testid="retry-gpu-input"
-                type="number"
-                min={0}
-                value={retryGpuCount}
-                onChange={(e) => {
-                  setRetryGpuCount(e.target.value);
-                  pendingRetryKeyRef.current = null;
-                  committedRetryFingerprintRef.current = null;
-                }}
-                style={inputStyle}
-              />
-            </label>
-            <label style={fieldLabelStyle}>
-              최소 VRAM (bytes)
-              <input
-                data-testid="retry-vram-input"
-                type="number"
-                min={0}
-                value={retryMinVramBytes}
-                onChange={(e) => {
-                  setRetryMinVramBytes(e.target.value);
-                  pendingRetryKeyRef.current = null;
-                  committedRetryFingerprintRef.current = null;
-                }}
-                style={inputStyle}
-              />
-            </label>
-            <label style={fieldLabelStyle}>
-              필요 저장 용량 (requiredBytes)
-              <input
-                data-testid="retry-required-bytes-input"
-                type="number"
-                min={0}
-                value={retryRequiredBytes}
-                onChange={(e) => {
-                  setRetryRequiredBytes(e.target.value);
-                  pendingRetryKeyRef.current = null;
-                  committedRetryFingerprintRef.current = null;
-                }}
-                style={inputStyle}
-              />
-            </label>
-            <label style={fieldLabelStyle}>
-              최대 호스트 부하 (0~1)
-              <input
-                data-testid="retry-max-load-input"
-                type="number"
-                min={0}
-                max={1}
-                step="any"
-                value={retryMaxHostLoad}
-                onChange={(e) => {
-                  setRetryMaxHostLoad(e.target.value);
-                  pendingRetryKeyRef.current = null;
-                  committedRetryFingerprintRef.current = null;
-                }}
-                style={inputStyle}
-              />
-            </label>
-          </div>
-
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
-            <button
-              type="submit"
-              data-testid="prepare-model-retry-btn"
-              disabled={retryLoading || !projectId.trim() || !retryParentRunId.trim()}
-              style={primaryBtnStyle}
-            >
-              {retryLoading ? '재시도 실행 계획 준비 중…' : '재시도 실행 계획 준비'}
-            </button>
-          </div>
-
-          {retryError && (
-            <div
-              role="alert"
-              data-testid="model-retry-error"
-              style={{
-                padding: '10px 12px',
-                backgroundColor: 'var(--color-bg-subtle)',
-                border: '1px solid var(--color-status-offline)',
-                borderRadius: '6px',
-                color: 'var(--color-status-offline)',
-                fontSize: '0.8125rem',
-              }}
-            >
-              {retryError}
-            </div>
-          )}
-
-          {retryNotice && (
-            <div
-              role="status"
-              data-testid="model-retry-notice"
-              style={{
-                padding: '10px 12px',
-                backgroundColor: 'var(--color-bg-subtle)',
-                border: '1px solid var(--color-status-online)',
-                borderRadius: '6px',
-                color: 'var(--color-status-online)',
-                fontSize: '0.8125rem',
-              }}
-            >
-              {retryNotice}
-            </div>
-          )}
-
-          {retryResult && (
-            <div
-              data-testid="model-retry-result"
-              style={{
-                padding: '10px 12px',
-                backgroundColor: 'var(--color-bg-subtle)',
-                border: '1px solid var(--color-border-strong)',
-                borderRadius: '6px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '4px',
-                fontSize: '0.75rem',
-                fontFamily: 'monospace',
-                color: 'var(--color-text-primary)',
-              }}
-            >
-              <span>
-                childRunId={retryResult.run.runId} · state={retryResult.run.state} · generation={retryResult.generation}
-              </span>
-              <span>
-                parentRunId={retryResult.parentRunId} · rootRunId={retryResult.rootRunId}
-              </span>
-              <span>
-                nodeId={retryResult.placement.nodeId} · leases={retryResult.placement.leases.length} · policy={retryResult.placement.policyVersion}
-              </span>
-              <span
-                data-testid="model-retry-approval-gate-notice"
-                style={{ color: 'var(--color-status-degraded)', fontFamily: 'inherit' }}
-              >
-                requiresFrozenInputAndApproval: true — 새 실행 계획만 예약되었으며, 동결 입력 및 승인 없이 자동 실행되지 않습니다.
-              </span>
-            </div>
-          )}
-        </form>
+        <div role="tabpanel" data-testid="workbench-panel-run-retry">
+          <ModelRunPanel
+            key={projectId} projectId={projectId} nodes={clusterNodes}
+            modelId={manifestModelId} modelVersion={manifestVersion} onNavigateApproval={onNavigateApproval}
+          />
+        </div>
       )}
     </section>
   );

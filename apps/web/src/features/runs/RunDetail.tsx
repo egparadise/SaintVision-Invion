@@ -2,7 +2,7 @@ import { ResumeProgress } from '@/features/runs/ResumeProgress';
 import { ResumeSource } from '@/features/runs/ResumeSource';
 import { workspaceProblem } from '@/shared/api/workspaceProblem';
 import React, { useState, useEffect, useRef } from 'react';
-import { RunItem, RunState, ShardExecutionItem, NodeStopReceiptView, RunResultView, RunLogView, RunArtifactList, RunAttemptList, ShardObservation, ModelRetryPrepareResult } from '@/contracts/types';
+import { NodeItem, RunItem, RunState, ShardExecutionItem, NodeStopReceiptView, RunResultView, RunLogView, RunArtifactList, RunAttemptList, ShardObservation } from '@/contracts/types';
 import { Button } from '@/shared/ui/Button';
 import { useModalA11y } from '@/shared/ui/useModalA11y';
 import { apiClient, ApiError, getAuthToken } from '@/shared/api/client';
@@ -12,7 +12,7 @@ import { fetchShardObservationIfSplit, shardRows, shardRefreshNotice } from '@/s
 import { fetchRunLogs } from '@/shared/api/runLogObservation';
 import { downloadAndVerifyArtifact, fetchRunArtifacts } from '@/shared/api/runArtifactObservation';
 import { fetchRunAttempts } from '@/shared/api/runAttemptObservation';
-import { prepareModelRetry, formatModelRetryProblem } from '@/shared/api/modelRetry';
+import { ModelRunSection } from '@/features/modelRuns/ModelRunPanel';
 import { SealRecordPanel } from './SealRecordPanel';
 import { LongRunStatusPanel } from './LongRunStatusPanel';
 import { RunWaitNotice } from './RunWaitNotice';
@@ -31,6 +31,7 @@ import {
 
 export interface RunDetailProps {
   run: RunItem;
+  nodes?: NodeItem[];
   onBack: () => void;
   onNavigateEvidence?: (runId: string) => void;
   onNavigateApproval?: (runId: string) => void;
@@ -54,6 +55,7 @@ const LIFECYCLE_STEPS: RunState[] = [
 
 export const RunDetail: React.FC<RunDetailProps> = ({
   run: listedRun,
+  nodes,
   onBack,
   onNavigateEvidence,
   onNavigateApproval,
@@ -129,17 +131,6 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [attemptsReadAt, setAttemptsReadAt] = useState<Date | null>(null);
   const [actionNotice, setActionNotice] = useState<{ type: 'error' | 'success' | 'info'; message: string } | null>(null);
   const [cancelError, setCancelError] = useState<string | null>(null);
-  const isPreparingRetry = busy[`retry:${identity}`] !== undefined;
-  const [retryResult, setRetryResult] = useState<ModelRetryPrepareResult | null>(null);
-  const [retryError, setRetryError] = useState<string | null>(null);
-
-  const hasObservedResources = Boolean(
-    run.resourceRequest &&
-    typeof run.resourceRequest.cpuMillis === 'number' &&
-    run.resourceRequest.cpuMillis > 0 &&
-    typeof run.resourceRequest.memoryBytes === 'number' &&
-    run.resourceRequest.memoryBytes > 0
-  );
 
   const downloadArtifact = async (path: string) => {
     const task = `download:${identity}`;
@@ -155,52 +146,6 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       saveBlob(received.blob, path.split('/').pop() || received.fileName);
     } catch (error) {
       answerFor(identity, () => setDownloadError(`${path}: ${error instanceof Error ? error.message : '내려받지 못했습니다.'}`));
-    } finally {
-      setBusy((now) => ({ ...now, [task]: undefined }));
-    }
-  };
-
-  const handlePrepareModelRetry = async () => {
-    if (!run.projectId) {
-      setRetryError('프로젝트 식별자(projectId)가 없어 Model Retry를 요청할 수 없습니다. (위조 식별자 합성 방지)');
-      return;
-    }
-    if (!hasObservedResources || !run.resourceRequest?.cpuMillis || !run.resourceRequest?.memoryBytes) {
-      setRetryError('입력 사양 미관측: 부모 Run의 실제 자원 요구 사양(CPU/RAM)이 관측되지 않아 재시도 배치를 요청할 수 없습니다. (합성 기본값 금지)');
-      return;
-    }
-    const task = `retry:${identity}`;
-    setBusy((now) => ({ ...now, [task]: 'preparing' }));
-    setRetryError(null);
-    try {
-      const result = await prepareModelRetry(
-        run.projectId,
-        run.id,
-        {
-          cpuMillis: run.resourceRequest.cpuMillis,
-          memoryBytes: run.resourceRequest.memoryBytes,
-          gpuCount: run.resourceRequest.gpuCount ?? 0,
-          minVramBytes: run.resourceRequest.minVramBytes ?? 0,
-          requiredBytes: run.resourceRequest.requiredBytes ?? 0,
-          maxHostLoad: 0.8,
-          runtime: 'container',
-          policyVersion: 'model-retry:1',
-          ttlSeconds: 30,
-        },
-        {
-          runVersion: run.version,
-        }
-      );
-      answerFor(identity, () => setRetryResult(result));
-      onRefreshRun?.();
-    } catch (err: any) {
-      if (err instanceof ApiError && err.problem) {
-        const { problem } = err;
-        answerFor(identity, () => setRetryError(formatModelRetryProblem(problem, run.projectId)));
-      } else {
-        const detail = err?.problem?.detail || err?.detail || err?.message || 'Model Retry 요청 실패';
-        answerFor(identity, () => setRetryError(`Model Retry 요청 실패: ${detail}`));
-      }
     } finally {
       setBusy((now) => ({ ...now, [task]: undefined }));
     }
@@ -242,8 +187,6 @@ export const RunDetail: React.FC<RunDetailProps> = ({
     setShardObservation(null);
     setIsUnsplitRun(false);
     setReclaimNotice(null);
-    setRetryResult(null);
-    setRetryError(null);
     setIsLoadingShards(true);
     fetchShardObservationIfSplit(run.projectId, run.id).then(result => {
       if (mounted) {
@@ -636,104 +579,11 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         </div>
       )}
 
-      {/* Model Retry Error Alert */}
-      {retryError && (
-        <div
-          role="alert"
-          data-testid="model-retry-error-alert"
-          style={{
-            padding: '12px 16px',
-            marginBottom: '16px',
-            backgroundColor: 'var(--color-bg-subtle)',
-            border: '1px solid var(--color-status-offline)',
-            borderRadius: 'var(--radius-md)',
-            color: 'var(--color-status-offline)',
-            fontSize: '0.875rem',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-          }}
-        >
-          <span>{retryError}</span>
-          <button
-            type="button"
-            data-testid="close-retry-error-btn"
-            onClick={() => setRetryError(null)}
-            style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', fontSize: '1rem' }}
-          >
-            ×
-          </button>
-        </div>
-      )}
-
-      {/* Model Retry Success Banner with Honest Disclosure (requiresFrozenInputAndApproval: true) */}
-      {retryResult && (
-        <div
-          role="status"
-          data-testid="model-retry-success-banner"
-          style={{
-            padding: '16px 20px',
-            marginBottom: '20px',
-            backgroundColor: 'var(--color-bg-subtle)',
-            border: '1px solid var(--color-status-online)',
-            borderRadius: 'var(--radius-md)',
-            color: 'var(--color-text-secondary)',
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-            <div>
-              <h4 style={{ margin: '0 0 8px 0', color: 'var(--color-status-online)', fontSize: '1rem', fontWeight: 600 }}>
-                ✓ Model Retry 배치 예약 준비 완료 (세대: Generation {retryResult.generation})
-              </h4>
-              <p style={{ margin: '0 0 8px 0', fontSize: '0.875rem', lineHeight: 1.5 }}>
-                배치 예약만 준비됨 (신규 자식 Run: <code>{retryResult.run.runId}</code>, 상태: <code>{retryResult.run.state.toUpperCase()}</code>, 노드: <code>{retryResult.placement.nodeId}</code>, 리스 {retryResult.placement.leases.length}건) — 입력 동결과 거버넌스 승인은 별도 단계가 필요합니다 (<code>requiresFrozenInputAndApproval: true</code>).
-              </p>
-              <div
-                style={{
-                  padding: '8px 12px',
-                  backgroundColor: 'var(--color-bg-subtle)',
-                  borderLeft: '3px solid var(--color-status-degraded)',
-                  borderRadius: '4px',
-                  fontSize: '0.8125rem',
-                  color: 'var(--color-status-degraded)',
-                  marginBottom: '12px',
-                }}
-              >
-                ⚠️ <strong>정직 고지</strong>: 본 재시도는 자동 실행되지 않으며, 인공지능 거버넌스 2인 규칙에 따라 <strong>거버넌스 승인 센터(S04)의 정식 검토 및 승인이 완료된 후</strong> 스케줄링됩니다.
-              </div>
-            </div>
-            <button
-              type="button"
-              data-testid="close-retry-success-btn"
-              onClick={() => setRetryResult(null)}
-              style={{ background: 'none', border: 'none', color: 'var(--color-text-muted)', cursor: 'pointer', fontSize: '1.25rem', marginLeft: '12px' }}
-            >
-              ×
-            </button>
-          </div>
-          <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
-            {onNavigateApproval && (
-              <Button
-                variant="primary"
-                size="sm"
-                data-testid="goto-approval-from-retry-btn"
-                onClick={() => onNavigateApproval(retryResult.run.runId)}
-              >
-                🛡️ 승인 센터로 이동 (S04)
-              </Button>
-            )}
-            {onNavigateRun && (
-              <Button
-                variant="secondary"
-                size="sm"
-                data-testid="goto-child-run-btn"
-                onClick={() => onNavigateRun(retryResult.run.runId)}
-              >
-                📄 신규 Run 상세 보기
-              </Button>
-            )}
-          </div>
-        </div>
+      {run.projectId && (
+        <ModelRunSection
+          key={identity} projectId={run.projectId} runId={run.id} state={run.state} nodes={nodes}
+          onNavigateApproval={onNavigateApproval} onNavigateRun={onNavigateRun} onChanged={onRefreshRun}
+        />
       )}
 
       {/* Top Header */}
@@ -829,19 +679,6 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                   종료: {run.updatedAt ? new Date(run.updatedAt).toLocaleString('ko-KR') : '미관측 (UpdatedAt Absent)'}
                 </span>
               )}
-              {retryResult && (
-                <div data-testid="retry-child-lineage-section" style={{ width: '100%', marginTop: '8px', fontSize: '0.8125rem', color: 'var(--color-brand-hover)' }}>
-                  <span>루트: <code>{retryResult.rootRunId}</code></span>
-                  <span style={{ margin: '0 8px' }}>•</span>
-                  <span>부모: <code>{retryResult.parentRunId}</code></span>
-                  <span style={{ margin: '0 8px' }}>•</span>
-                  <span>세대: <strong>Gen {retryResult.generation}</strong></span>
-                  <span style={{ margin: '0 8px' }}>•</span>
-                  <span>자식 Run: <code>{retryResult.run.runId}</code> ({retryResult.run.state.toUpperCase()})</span>
-                  <span style={{ margin: '0 8px' }}>•</span>
-                  <span>노드: <code>{retryResult.placement.nodeId}</code></span>
-                </div>
-              )}
             </div>
           </div>
         </div>
@@ -850,29 +687,6 @@ export const RunDetail: React.FC<RunDetailProps> = ({
           {run.state === 'recovering' && (
             <Button variant="primary" size="md" onClick={handlePrepareResume} disabled={isPreparingResume}>
               {isPreparingResume ? '준비 중...' : '🚀 재개 Step 승인 준비 (ADR-044)'}
-            </Button>
-          )}
-
-          {run.state === 'failed' && (
-            <Button
-              variant="primary"
-              size="md"
-              data-testid="model-retry-prepare-btn"
-              onClick={handlePrepareModelRetry}
-              disabled={isPreparingRetry || !run.projectId || !hasObservedResources}
-              title={
-                !run.projectId
-                  ? '프로젝트 미지정 실행 (재시도 불가)'
-                  : !hasObservedResources
-                  ? '입력 사양 미관측 (부모 Run의 자원 요구가 관측되지 않아 재시도 배치 예약 불가)'
-                  : undefined
-              }
-            >
-              {!hasObservedResources
-                ? '입력 사양 미관측'
-                : isPreparingRetry
-                ? '⏳ 배치 예약 준비 중...'
-                : '🔄 Model Retry 준비'}
             </Button>
           )}
 

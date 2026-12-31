@@ -253,3 +253,89 @@ a:hover {
 .studio-start-error strong {
   color: var(--color-status-offline);
 }
+
+.model-run {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--color-text-muted);
+  border-radius: var(--radius-md);
+  color: var(--color-text-primary);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.model-run :is(h4, p, ul) {
+  margin: 0;
+}
+
+.model-run form,
+.model-run-progress {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.model-run fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.model-run-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  width: 100%;
+}
+
+.model-run-fields label,
+.model-run-args,
+.model-run-open label {
+  display: flex;
+  flex: 1 1 220px;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.model-run .model-run-args {
+  flex: none;
+  width: 100%;
+}
+
+.model-run :is(select, textarea, input:not([type='radio'])) {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--color-text-muted);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-bg-surface);
+  color: var(--color-text-primary);
+  font: inherit;
+}
+
+.model-run-progress {
+  padding: 12px;
+  border: 1px solid var(--color-text-muted);
+  border-radius: var(--radius-md);
+  background-color: var(--color-bg-subtle);
+  overflow-wrap: anywhere;
+}
+
+.model-run-progress ul {
+  padding-left: 18px;
+}
+
+.model-run-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

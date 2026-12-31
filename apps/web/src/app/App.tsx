@@ -1451,6 +1451,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
             ) : selectedRun ? (
               <RunDetail
                 run={selectedRun}
+                nodes={nodes}
                 onBack={() => setSelectedRunId(null)}
                 onNavigateEvidence={(id) => setEvidenceRunId(id)}
                 onNavigateApproval={() => setActiveTab('approvals')}

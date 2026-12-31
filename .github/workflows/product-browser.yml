@@ -395,6 +395,9 @@ jobs:
           test_only_the_person_who_registered_the_folder_can_ask
           test_a_missing_setting_is_explained_and_records_nothing[server_not_set]
           test_a_missing_setting_is_explained_and_records_nothing[node_not_set]
+          test_two_people_approve_a_model_run_and_again_its_repeat_after_a_failure
+          test_each_refusal_of_the_real_server_is_told_apart
+          test_a_server_without_a_model_folder_offers_no_button[not_configured]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -442,9 +445,10 @@ jobs:
           tests/integration/test_business_resume_browser.py
           tests/integration/test_run_detail_browser.py
           tests/integration/test_storage_sample_browser.py
+          tests/integration/test_model_run_browser.py
           tests/integration/test_business_start_real_pg.py::test_a_node_that_only_reports_is_never_started
           --junitxml=.work/start-button-browser.xml
-      - name: Require exactly these 25 checks, none skipped
+      - name: Require exactly these 22 checks, none skipped
         run: python tools/browser_checks/require_journeys.py .work/start-button-browser.xml $EXPECTED
       - uses: actions/upload-artifact@v4
         if: always()
@@ -456,5 +460,6 @@ jobs:
             .work/start-browser.png
             .work/storage-sample-*.png
             .work/business-resume-browser-*
+            .work/model-run-*.png
           include-hidden-files: true
           retention-days: 14
