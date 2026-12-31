@@ -188,6 +188,7 @@ AC09_CLAUSES: dict[str, dict[str, Any]] = {
             _AP + "test_quorum_and_direct_state_bypass_are_blocked",
             _AP + "test_challenge_is_actor_bound_rotating_and_digest_bound",
             _AP + "test_expired_nonce_does_not_consume_vote",
+            _AP + "test_decision_on_an_expired_approval_is_refused",
             _AP + "test_same_decision_race_is_exactly_once_and_survives_store_restart",
             _AP + "test_distinct_voters_race_and_dispatch_race_emit_one_command",
             _AP + "test_revoked_grants_stop_dispatch_and_cannot_be_self_restored",
