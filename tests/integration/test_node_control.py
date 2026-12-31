@@ -105,13 +105,13 @@ def test_offline_sweep_revisits_contended_node_without_blocking_peer(remote, ref
         holder.execute("SELECT node_id FROM inv.nodes WHERE tenant_id=%s AND node_id=%s FOR UPDATE",
                        (a.e.tenant, a.e.node)).fetchone()
         assert observer.mark_offline(a.e.tenant) == [peer]
-        assert observer.overdue_online(a.e.tenant) == 1
+        assert observer.online_counts(a.e.tenant, [peer, a.e.node]) == {"overdue": 1, "failed": 1}
         assert observer.mark_offline(a.e.tenant) == []
         if refresh:
             holder.execute("UPDATE inv.nodes SET heartbeat_at=clock_timestamp() WHERE tenant_id=%s AND node_id=%s",
                            (a.e.tenant, a.e.node))
     assert observer.mark_offline(a.e.tenant) == ([] if refresh else [a.e.node])
-    assert observer.overdue_online(a.e.tenant) == 0
+    assert observer.online_counts(a.e.tenant, [peer, a.e.node]) == {"overdue": 0, "failed": int(refresh)}
     assert observer.mark_offline(a.e.tenant) == []
 
 
@@ -234,7 +234,7 @@ def test_lan_silent_node_ac07(remote, tmp_path, monkeypatch):
                      (a.e.tenant, a.e.project, a.e.node))
     headers = {"Authorization": "Bearer " + identity.token()}
     url = f"/v1/projects/{a.e.project}/nodes"
-    ready, stop = Event(), Event()
+    ready, stop, offline_wait = Event(), Event(), Event()
     waits, probes, logs = [], [], []
     configured_tls = lan_pilot.tls(tmp_path)
     assert configured_tls["timeout"] == 5
@@ -255,6 +255,8 @@ def test_lan_silent_node_ac07(remote, tmp_path, monkeypatch):
 
     def wait(seconds):
         waits.append(seconds)
+        if len(waits) > 1 and seconds == 5:
+            offline_wait.set()
         ready.set()
         if stop.wait(seconds):
             raise Finished
@@ -295,6 +297,27 @@ def test_lan_silent_node_ac07(remote, tmp_path, monkeypatch):
                 if len(first) == 2:
                     break
                 time.sleep(0.2)
+            assert set(first) == {"db", "api"} and all(45 < value <= 60 for value in first.values()), first
+            # Resume just as the normal wait begins, not immediately before
+            # the next poll. The first successful probe must restore online.
+            assert offline_wait.wait(8)
+            silent_count = len(probes) - 1
+            resumed = time.monotonic()
+            a.daemon.send_signal(signal.SIGCONT)
+            restored = {}
+            while time.monotonic() - resumed < 11:
+                state, current = db.execute(
+                    "SELECT status, heartbeat_at FROM inv.nodes WHERE tenant_id=%s AND node_id=%s",
+                    (a.e.tenant, a.e.node),
+                ).fetchone()
+                if state == "online":
+                    assert current > heartbeat
+                    restored.setdefault("db", time.monotonic() - resumed)
+                if api_status() == "online":
+                    restored.setdefault("api", time.monotonic() - resumed)
+                if len(restored) == 2:
+                    break
+                time.sleep(0.1)
         finally:
             stop.set()
             try:
@@ -302,8 +325,11 @@ def test_lan_silent_node_ac07(remote, tmp_path, monkeypatch):
                     task.result(timeout=12)
             finally:
                 a.daemon.send_signal(signal.SIGCONT)
-    print("AC07-silent", json.dumps({"fromHeartbeatSeconds": first, "probeSeconds": probes[1:], "waitSeconds": waits}))
-    assert set(first) == {"db", "api"} and all(45 < value <= 60 for value in first.values())
-    assert len(probes) >= 2 and all(seconds >= 4.95 for seconds in probes[1:])
-    assert waits[1:] == [1] * (len(probes) - 1)
-    assert all(row["unavailable"] == 1 and row["overdueOnline"] == 0 for row in logs[1:])
+    print("AC07-silent", json.dumps({"fromHeartbeatSeconds": first, "probeSeconds": probes[1:-1],
+                                     "waitSeconds": waits, "restoredSeconds": restored}))
+    assert set(restored) == {"db", "api"} and max(restored.values()) <= 10
+    assert silent_count >= 1 and len(probes) == silent_count + 2
+    assert all(seconds >= 4.95 for seconds in probes[1:-1])
+    assert waits == [5] + [1] * (silent_count - 1) + [5, 5]
+    assert all(row["unavailable"] == 1 and row["overdueOnline"] == 0 for row in logs[1:-1])
+    assert logs[-2]["unavailableOnline"] == 0 and logs[-1]["observed"] == 1

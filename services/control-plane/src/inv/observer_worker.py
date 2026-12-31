@@ -1,6 +1,7 @@
 """Explicit five-node pilot observation loop; liveness never returns a Lease."""
 
 import argparse
+import json
 from concurrent.futures import ThreadPoolExecutor
 import os
 import signal
@@ -37,7 +38,10 @@ class ObservationWorker:
         with ThreadPoolExecutor(max_workers=5) as executor:
             results = list(executor.map(poll, rows))
         self.observer.mark_offline(tenant)
-        return dict(observed=sum(results), unavailable=results.count(False), overdueOnline=self.observer.overdue_online(tenant))
+        failed = [row["node_id"] for row, ok in zip(rows, results, strict=True) if not ok]
+        counts = self.observer.online_counts(tenant, failed)
+        return dict(observed=sum(results), unavailable=len(failed),
+                    unavailableOnline=counts["failed"], overdueOnline=counts["overdue"])
 
 
 def main():
@@ -62,25 +66,31 @@ def main():
         raise SystemExit("Explicit observer configuration unavailable") from None
     if args.once:
         try:
-            print(worker.once(tenant))
+            print(json.dumps(worker.once(tenant)))
         except Exception:
             raise SystemExit("Observation temporarily unavailable") from None
         return
     stop = Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
+    observe_until_stopped(worker, tenant, stop)
+
+
+def observe_until_stopped(worker, tenant, stop):
     while not stop.is_set():
         try:
             result = worker.once(tenant)
         except Exception:
             result = {"status": "observation-unavailable", "overdueOnline": None}
-        print(result, flush=True)
+        print(json.dumps(result), flush=True)
         stop.wait(observation_delay(result))
 
 
 def observation_delay(result):
-    """A failed sweep or missing probe is retried sooner than a healthy round."""
-    return 1 if result.get("unavailable", 1) or result.get("overdueOnline") else 5
+    """Keep polling offline peers at the normal cadence for immediate re-admission."""
+    if result.get("status") == "observation-unavailable":
+        return 1
+    return 1 if result["unavailableOnline"] or result["overdueOnline"] else 5
 
 
 if __name__ == "__main__":
