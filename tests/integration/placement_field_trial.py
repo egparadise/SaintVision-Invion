@@ -39,15 +39,8 @@ from test_placement_load import setup
 pytestmark = pytest.mark.postgres
 
 
-@pytest.fixture
-def requester(first, monkeypatch):
-    original = model.register_owner
-
-    def register(*args):
-        return original(*args, subject=first.jwt.subject("load-owner"))
-
-    monkeypatch.setattr(model, "register_owner", register)
-
+from model_import_trial import business, prepare
+import os, subprocess, sys
 
 def connector(a, live, tmp_path):
     key = Ed25519PrivateKey.generate()
@@ -61,29 +54,13 @@ def connector(a, live, tmp_path):
     pub.write_bytes(key.public_key().public_bytes_raw())
     return load.ApprovedHttpAdapter(base_url=live.origin, project_id=a.e.project, tenant_id=a.e.tenant,
                                     source_sha=SOURCE, approval_path=path, approval_public_key=pub,
-                                    token_provider=lambda: a.jwt.token("load-owner"))
+                                    token_provider=lambda: a.jwt.token("importer"))
 
 
-def four_replica_fixture(first, tmp_path, cohort):
-    """Same isolated model-import fixture as test_model_node, with four distinct verified roots."""
+def four_replica_fixture(first, tmp_path, cohort, business):
     a = first
-    a.root = tmp_path / "model-source"
-    a.root.mkdir(mode=0o700)
-    weights = b"[2,1]"
-    (a.root / "data.bin").write_bytes(weights)
-    a.contribution = new_id("stc")
-    a.principal, a.user = model.register_owner(a.e, a.contribution, a.root)
+    workers = cohort
     with psycopg.connect(a.e.owner) as c:
-        location = c.execute(
-            "UPDATE public.data_locations SET byte_size=%s,checksum_sha256=%s WHERE contribution_id=%s RETURNING location_id",
-            (len(weights), hashlib.sha256(weights).hexdigest(), a.contribution),
-        ).fetchone()[0]
-        c.execute(
-            "INSERT INTO inv.project_resource_limits(tenant_id,project_id,cpu_millis,memory_bytes) VALUES(%s,%s,5000,6710886400)",
-            (a.e.tenant, a.e.project),
-        )
-        # Bootstrap the disposable inventory before starting the HTTP server.
-        # No reservation, observation, run or approval is inserted by the driver.
         for n in cohort:
             c.execute(
                 """UPDATE inv.resources SET capacity = CASE kind WHEN 'cpu' THEN 1600 ELSE 2147483648 END,
@@ -91,97 +68,32 @@ def four_replica_fixture(first, tmp_path, cohort):
                    WHERE tenant_id=%s AND node_id=%s AND kind IN ('cpu','memory')""",
                 (a.e.tenant, n.e.node),
             )
-    a.body = model_body(a.e.node, [location], [weights])
-    a.body["format"] = "json-linear-v1"
-    roots = [RootBinding(a.e.node, a.contribution, 1, ReadRoot(a.root))]
-    import_allocations = [Allocation(a.e.resource, 1)]
-    for slot, b in enumerate(cohort[1:], 2):
-        second_root = b.path / "model-source"
-        second_root.mkdir(mode=0o700)
-        (second_root / "data.bin").write_bytes(weights)
-        contribution, location = new_id("stc"), new_id("dtl")
-        with psycopg.connect(a.e.owner) as c:
-            c.execute(
-                "INSERT INTO public.nodes(node_id,tenant_id,hostname,os_type,os_version,agent_version,status,enrolled_at,heartbeat_sequence,version) VALUES(%s,%s,%s,'linux','test','test','active',now(),0,1)",
-                (b.e.node, a.e.tenant, f"worker-{slot}"),
-            )
-            c.execute(
-                "INSERT INTO public.storage_contributions(contribution_id,tenant_id,node_id,declared_path,normalized_path,mode,status,registered_by_user_id) VALUES(%s,%s,%s,%s,%s,'read_only','active',%s)",
-                (contribution, a.e.tenant, b.e.node, str(second_root), str(second_root), a.user),
-            )
-            c.execute(
-                "INSERT INTO public.data_locations(location_id,tenant_id,contribution_id,uri,kind,relative_path,byte_size,checksum_sha256) VALUES(%s,%s,%s,%s,'dataset','data.bin',%s,%s)",
-                (
-                    location,
-                    a.e.tenant,
-                    contribution,
-                    f"file:worker-{slot}/data.bin",
-                    len(weights),
-                    hashlib.sha256(weights).hexdigest(),
-                ),
-            )
-        roots.append(RootBinding(b.e.node, contribution, 1, ReadRoot(second_root)))
-        a.body["replicas"].append(
-            {
-                "shardIndex": 0,
-                "locationId": location,
-                "locationVersion": 1,
-                "nodeId": b.e.node,
-                "state": "verified",
-            }
+    config = prepare(a, workers, tmp_path)
+    def command(*args, key="trial", success=True):
+        for worker in workers:
+            NodeObservation(a.e.db, a.client).poll(worker.node)
+        result = subprocess.run(
+            [sys.executable, "tools/register_model_replicas.py", "--config", str(config),
+             "--project", a.e.project, "--model", a.body["modelId"], "--version", a.body["version"],
+             "--key", key, *args], input=a.jwt.token("importer"), text=True, capture_output=True,
+            env=dict(os.environ, INV_BUSINESS_DSN=business, INV_RUNTIME_DSN=a.e.runtime,
+                     INV_RECOVERY_EPOCH=a.e.epoch),
         )
-        import_allocations.append(Allocation(b.e.resource, 1))
-        NodeObservation(a.e.db, a.client).poll(b.node)
-    a.verifier = ConfiguredModelVerifier(roots)
-    NodeObservation(a.e.db, a.client).poll(a.node)
-    # Import worker fixture owns this logical lease; it has no Node process claim.
-    imported = a.e.runs.create(a.e.tenant, a.e.project)
-    for state in ("validated", "planned"):
-        imported = a.e.runs.transition(
-            a.e.tenant, imported["runId"], state, expected_version=imported["version"]
-        )
-    import_leases = a.e.leases.reserve(
-        a.e.tenant,
-        a.e.project,
-        imported["runId"],
-        sorted(import_allocations),
-        key="import",
-        ttl_seconds=300,
-    )
-    proofs = {lease["leaseId"]: lease["fencingToken"] for lease in import_leases}
-    for state in ("scheduled", "running"):
-        imported = a.e.runs.transition(
-            a.e.tenant,
-            imported["runId"],
-            state,
-            expected_version=imported["version"],
-            proofs=proofs,
-        )
-    ModelManifestStore(a.e.db, a.verifier).commit(
-        a.principal, a.e.project, imported["runId"], a.body, proofs, key="model-import"
-    )
-    for lease in import_leases:
-        a.e.leases.release(
-            a.e.tenant,
-            lease["leaseId"],
-            lease["fencingToken"],
-            authenticated_node_id=(
-                next(n.e.node for n in cohort if n.e.resource == lease["resourceId"])
-            ),
-            stop_receipt=str(uuid4()),
-        )
-    a.workload["command"] = [
-        "/usr/local/bin/python3",
-        "-B",
-        "-c",
-        "import json,pathlib; w=json.loads(pathlib.Path('model/0000.bin').read_text()); result=w[0]*3+w[1]; pathlib.Path('outputs').mkdir(); pathlib.Path('outputs/prediction.json').write_text(json.dumps({'prediction':result})); print(result)",
-    ]
-    actors(a, a)
+        if not success:
+            assert result.returncode != 0
+            return json.loads(result.stderr.splitlines()[-1])
+        assert result.returncode == 0, result.stderr[-240:]
+        return json.loads(result.stdout)
+
+    result = command()
+    assert result["verified"] and result["nodeIds"] == sorted(w.e.node for w in workers)
+    assert command("--check") == command() == result
+    assert a.e.runs.get(a.e.tenant, result["sourceRunId"])["state"] == "succeeded"
     return a
 
 
 @pytest.mark.parametrize("size", [2, 50])
-def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch, size):
+def test_reserve_and_cancel(business, first, tmp_path, request, monkeypatch, size):
     import inv.app as server
 
     original = server.problem
@@ -203,7 +115,7 @@ def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch, si
         extra = model.model_extra.__wrapped__(parent, SimpleNamespace(param=True))
         cohort.append(next(extra))
         request.addfinalizer(extra.close)
-    a = four_replica_fixture(first, tmp_path, cohort)
+    a = four_replica_fixture(first, tmp_path, cohort, business)
     for member in cohort[1:]:
         a.runtime.destinations[member.e.node] = member.runtime
     app = create_app(a.e.db, a.jwt.auth, workspace=WorkspaceAPI(a.e.db, a.working, a.runtime),
@@ -241,6 +153,7 @@ def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch, si
                                      workload=workload))
     inventory = [target.e.node for target in cohort]
     before = load.usage(client, inventory)
+    instrument(a, monkeypatch, request, diagnostics)
     start = load.now()
     raw, residue = load.wave(client, probe, m, size, tmp_path / "wave", threading.Event(),
                              client.expires_at, start.isoformat(), time.monotonic_ns())
@@ -261,3 +174,59 @@ def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch, si
     assert measured["concurrency"] == size
     assert measured["determinismMismatchCount"] == measured["reservationOverflowCount"] == 0
     probe.idle()
+
+def instrument(a, monkeypatch, request, diagnostics):
+    from inv.capacity import project_capacity
+    from inv.model_runs import ModelRuns, ResourceObservations
+    from inv.model_runtime import ModelRuntimeStore
+    from inv.placement import PlacementStore
+    from inv.approvals import ApprovalStore
+    import inv.db as database
+    import inspect
+    from functools import wraps
+    from collections import defaultdict, Counter
+    costs = defaultdict(list)
+
+    def record(cls, name):
+        original_fn = getattr(cls, name)
+        @wraps(original_fn)
+        def wrapper(*args, **kwargs):
+            then = time.perf_counter()
+            try:
+                result = original_fn(*args, **kwargs)
+                return result
+            finally:
+                costs[getattr(cls,'__name__','db')+'.'+name].append((time.perf_counter()-then)*1000)
+        @wraps(original_fn)
+        async def waiting(*args, **kwargs):
+            then = time.perf_counter()
+            try:
+                return await original_fn(*args, **kwargs)
+            finally:
+                costs[getattr(cls,'__name__','db')+'.'+name].append((time.perf_counter()-then)*1000)
+        monkeypatch.setattr(cls, name, waiting if inspect.iscoroutinefunction(original_fn) else wrapper)
+    with a.e.db.transaction(a.e.tenant) as conn:
+        cap = project_capacity(conn, a.e.project, a.e.db.recovery_epoch)
+        spare = [n["spare"] for n in cap["nodes"]]
+        print("MEASURED", spare, "slots", sum(min(n["cpuMillis"]//100,n["memoryBytes"]//134217728) for n in spare))
+    for cls,name in [(database.psycopg,"connect"),(ModelRuns,"_preflight"),(ModelRuns,"_commit"),
+                     (ResourceObservations,"measure"),(ResourceObservations,"_probe"),
+                     (ModelRuns,"_admit"),(ModelRuns,"prepare"),(PlacementStore,"reserve"),
+                     (ModelRuntimeStore,"prepare"),(ApprovalStore,"request")]:
+        record(cls,name)
+    metrics = []
+    a.e.db.placement_metric_sink = metrics.append
+    def report():
+        for row in metrics:
+            costs[row["mode"]].append(row.get("lockHoldMs", row.get("waitMs", 0)))
+        for name, values in costs.items():
+            vals = sorted(values)
+            print("PHASE",name,len(vals),"mean,p50,p95,max,total ms", *(round(x,1) for x in (sum(vals)/len(vals),vals[len(vals)//2],vals[int(.95*len(vals))],max(vals),sum(vals))))
+        print("SERVER",Counter((status,code,str(stack)) for status,code,stack in diagnostics))
+    request.addfinalizer(report)
+
+
+@pytest.mark.parametrize("model_node", ["http"], indirect=True)
+def test_single(model_node, request, monkeypatch):
+    instrument(model_node, monkeypatch, request, [])
+    model.test_concurrent_model_preparation(model_node, monkeypatch, "fifty")
