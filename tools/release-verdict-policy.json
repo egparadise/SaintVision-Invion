@@ -849,27 +849,32 @@
     {
      "file": "journey\\.xml",
      "minimumPassed": 1,
-     "artifact": "supplement-screen-timeout"
+     "artifact": "supplement-screen-timeout",
+     "job": "Supplement screen (timeout)"
     },
     {
      "file": "journey\\.xml",
      "minimumPassed": 1,
-     "artifact": "supplement-screen-repair"
+     "artifact": "supplement-screen-repair",
+     "job": "Supplement screen (repair)"
     },
     {
      "file": "journey\\.xml",
      "minimumPassed": 1,
-     "artifact": "supplement-screen-control"
+     "artifact": "supplement-screen-control",
+     "job": "Supplement screen (control)"
     },
     {
      "file": "journey\\.xml",
      "minimumPassed": 1,
-     "artifact": "supplement-screen-quarantine"
+     "artifact": "supplement-screen-quarantine",
+     "job": "Supplement screen (quarantine)"
     },
     {
      "file": "journey\\.xml",
      "minimumPassed": 1,
-     "artifact": "supplement-screen-upload"
+     "artifact": "supplement-screen-upload",
+     "job": "Supplement screen (upload)"
     }
    ],
    "reports": [
@@ -883,8 +888,12 @@
       ],
       "checks.timeout.status": [
        "PASS"
+      ],
+      "status": [
+       "PASS"
       ]
-     }
+     },
+     "job": "Supplement screen (timeout)"
     },
     {
      "title": "repair",
@@ -896,8 +905,12 @@
       ],
       "checks.repair.status": [
        "PASS"
+      ],
+      "status": [
+       "PASS"
       ]
-     }
+     },
+     "job": "Supplement screen (repair)"
     },
     {
      "title": "control",
@@ -909,8 +922,12 @@
       ],
       "checks.control.status": [
        "PASS"
+      ],
+      "status": [
+       "PASS"
       ]
-     }
+     },
+     "job": "Supplement screen (control)"
     },
     {
      "title": "quarantine",
@@ -922,8 +939,12 @@
       ],
       "checks.quarantine.status": [
        "PASS"
+      ],
+      "status": [
+       "PASS"
       ]
-     }
+     },
+     "job": "Supplement screen (quarantine)"
     },
     {
      "title": "upload",
@@ -935,8 +956,12 @@
       ],
       "checks.upload.status": [
        "PASS"
+      ],
+      "status": [
+       "PASS"
       ]
-     }
+     },
+     "job": "Supplement screen (upload)"
     }
    ]
   },
@@ -1456,7 +1481,8 @@
       "evaluation.fiftyRepeatedAndBounded": [
        true
       ]
-     }
+     },
+     "job": "s05-legacy-staircase"
     },
     {
      "title": "배치 잠금 진단",

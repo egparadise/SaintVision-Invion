@@ -316,6 +316,49 @@ def split_problems(wanted: dict, files: list[tuple[str, Path]]) -> tuple[list[st
     return problems, copies
 
 
+def ac05_within_limit(summary: Path, recorded: set[Path], sha: str) -> bool:
+    """Recompute nearest-rank P95 from the 50 observations in each of six rounds."""
+    for ordinal in (1, 2, 3):
+        path = summary.with_name(f"legacy-c50-{ordinal}.json")
+        if path not in recorded:
+            return False
+        try:
+            wave = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return False
+        if (not isinstance(wave, dict) or wave.get("codeSHA") != sha
+                or wave.get("concurrency") != 50 or wave.get("requestCount") != 50
+                or wave.get("roundsRequested") != 2
+                or any(wave.get(key) is not True for key in (
+                    "benchmarkComplete", "deterministicExplainAndSnapshot",
+                    "snapshotIdStableOnIdempotentReplay", "uniqueFencingTokens", "noOverbooking"))):
+            return False
+        rounds = wave.get("rounds")
+        if not isinstance(rounds, list) or len(rounds) != 2:
+            return False
+        for index, item in enumerate(rounds, 1):
+            if (not isinstance(item, dict) or item.get("name") != f"round-{index}"
+                    or item.get("successCount") != 50 or item.get("failureCount") != 0):
+                return False
+            samples = item.get("samples")
+            if not isinstance(samples, list) or len(samples) != 50:
+                return False
+            latencies = {}
+            for sample in samples:
+                if not isinstance(sample, dict) or sample.get("status") != "success":
+                    return False
+                request, ms = sample.get("requestIndex"), sample.get("latencyMs")
+                if (type(request) is not int or not 0 <= request < 50
+                        or type(ms) not in (int, float) or not 0 <= ms < float("inf")):
+                    return False
+                latencies[request] = ms
+            p95 = item.get("p95AllMs")
+            if (len(latencies) != 50 or type(p95) not in (int, float)
+                    or not 0 <= p95 <= 2000 or sorted(latencies.values())[47] != p95):
+                return False
+    return True
+
+
 def ac07_within_limit(document) -> bool:
     """Recompute from all lane samples, including older reports with a looser pass bit."""
     if not isinstance(document, dict):
@@ -569,6 +612,10 @@ def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None, aga
                 except ValueError:
                     differs("report", subject, "not JSON", "unreadable")
                     continue
+                if path.name == "s05-legacy-staircase-summary.json":
+                    recorded = {p for run in sources for _, p in files[run]}
+                    if not ac05_within_limit(path, recorded, sha):
+                        differs("report", subject, "AC-05 requires six 50-request P95s at or below 2000 ms", "AC-05")
                 if "departureCase" in wanted and not ac07_journey_within_limit(document, wanted["departureCase"]):
                     differs("report", subject, "AC-07 requires DB and API offline within 60 seconds", "AC-07")
                 if path.name == "s07-recovery.json" and not ac07_within_limit(document):
@@ -609,7 +656,8 @@ def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None, aga
                                        same(value, row["accepted"][0]) for value in values)})
         for wanted in entry.get("junit", []):
             subject = f"{entry['workflow']} / {wanted['file']}"
-            matches = [path for run in sorted(mine) for artifact, path in files[run]
+            sources = mine if "job" not in wanted else {by_job.get(f"{entry['workflow']} / {wanted['job']}")} - {None}
+            matches = [path for run in sorted(sources) for artifact, path in files[run]
                        if re.fullmatch(wanted["file"], path.name) and re.fullmatch(wanted.get("artifact", ".*"), artifact)]
             if len(matches) < wanted.get("count", 1):
                 differs("count", subject, f"{len(matches)} of {wanted.get('count', 1)} JUnit files", "missing")

@@ -838,16 +838,48 @@ def test_the_policy_lists_every_workflow_and_gives_every_exception_a_reason():
     assert {"ac11-aggregate.yml", "s12-acceptance-evidence.yml", "s08-buildkit-reference.yml"} <= listed
 
 
-@pytest.mark.parametrize("bounded,expected", [(True, "PASS"), (False, "FAIL"), (None, "FAIL")])
-def test_s05_measurement_alone_does_not_prove_repeated_placement(saved, bounded, expected):
+def _s05_evidence(saved, bounded=True):
     policy = json.loads(verdict.POLICY.read_text(encoding="utf-8"))
     entry = next(row for row in policy["runs"] if row["workflow"] == "s05-legacy-staircase.yml")
-    saved.policy["runs"][0]["reports"].append(next(
-        row for row in entry["reports"] if row["file"] == r"s05-legacy-staircase-summary\.json"
-    ))
+    summary = next(row for row in entry["reports"] if row["file"] == r"s05-legacy-staircase-summary\.json")
+    assert summary["job"] == "s05-legacy-staircase"
+    saved.policy["runs"][0]["reports"].append(dict(summary, job="suite"))
     evaluation = {} if bounded is None else {"fiftyRepeatedAndBounded": bounded}
     saved.put(1, "s05-legacy-staircase-summary.json", {"measurementComplete": True, "evaluation": evaluation})
+    for ordinal in (1, 2, 3):
+        saved.put(1, f"legacy-c50-{ordinal}.json", {
+            "codeSHA": SHA, "concurrency": 50, "requestCount": 50, "roundsRequested": 2,
+            "benchmarkComplete": True, "deterministicExplainAndSnapshot": True,
+            "snapshotIdStableOnIdempotentReplay": True, "uniqueFencingTokens": True, "noOverbooking": True,
+            "rounds": [{"name": f"round-{i}", "successCount": 50, "failureCount": 0, "p95AllMs": 2000,
+                        "samples": [{"requestIndex": j, "status": "success", "latencyMs": 2000 if j < 48 else 2100}
+                                    for j in range(50)]} for i in (1, 2)],
+        })
+
+
+@pytest.mark.parametrize("bounded,expected", [(True, "PASS"), (False, "FAIL"), (None, "FAIL")])
+def test_s05_measurement_alone_does_not_prove_repeated_placement(saved, bounded, expected):
+    _s05_evidence(saved, bounded)
     assert saved.judge()["verdict"] == expected
+
+
+@pytest.mark.parametrize("ordinal", [1, 2, 3])
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("reported,observed", [(2000.0001, 2000.0001), (2000, 2000.0001), (2000.0001, 2000)])
+def test_s05_green_summary_cannot_cover_an_overrun(saved, ordinal, index, reported, observed):
+    _s05_evidence(saved)
+    path = saved.folder / f"artifacts/1/evidence/legacy-c50-{ordinal}.json"
+    doc = json.loads(path.read_text())
+    doc["rounds"][index]["p95AllMs"] = reported
+    doc["rounds"][index]["samples"][0]["latencyMs"] = observed
+    saved.put(1, path.name, doc)
+    assert saved.judge()["verdict"] == "FAIL"
+
+
+def test_s05_rejects_missing_wave(saved):
+    _s05_evidence(saved)
+    (saved.folder / "artifacts/1/evidence/legacy-c50-3.json").unlink()
+    assert saved.judge()["verdict"] == "FAIL"
 
 
 def test_supplement_requires_every_scenario_and_its_own_artifacts():
@@ -862,6 +894,42 @@ def test_supplement_requires_every_scenario_and_its_own_artifacts():
     for case in cases:
         artifact = "supplement-screen-" + case
         assert {"name": f"Supplement screen ({case})", "minimumPassed": 1} in entry["jobs"]
-        assert {"artifact": artifact, "file": r"journey\.xml", "minimumPassed": 1} in entry["junit"]
+        assert {"job": f"Supplement screen ({case})", "artifact": artifact, "file": r"journey\.xml", "minimumPassed": 1} in entry["junit"]
         report = next(row for row in entry["reports"] if row["artifact"] == artifact)
-        assert report["pass"] == {"scenario": [case], f"checks.{case}.status": ["PASS"]}
+        assert report["job"] == f"Supplement screen ({case})"
+        assert report["pass"] == {"scenario": [case], f"checks.{case}.status": ["PASS"], "status": ["PASS"]}
+
+
+@pytest.mark.parametrize("current,expected", [("PASS", "PASS"), ("FAIL", "FAIL"), (None, "FAIL")])
+def test_supplement_needs_overall_pass_from_selected_job_run(saved, current, expected):
+    policy = json.loads(verdict.POLICY.read_text(encoding="utf-8"))
+    entry = next(row for row in policy["runs"] if row["workflow"] == "supplement-screen.yml")
+    report = next(row for row in entry["reports"] if row["title"] == "upload")
+    # The first run still supplies another job, so its old upload evidence is visible to the workflow.
+    saved.policy["runs"][0]["jobs"].append({"name": report["job"]})
+    saved.policy["runs"][0]["reports"].append(report)
+    saved.runs.append(run(3, "suite.yml", report["job"]))
+    saved.log(3, LIVE)
+    for number, status in [(1, "PASS"), (3, current)]:
+        if status is None:
+            continue
+        path = saved.folder / f"artifacts/{number}/supplement-screen-upload/journey-report.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"status": status, "scenario": "upload", "checks": {"upload": {"status": "PASS"}}}))
+    assert saved.judge()["verdict"] == expected
+
+
+@pytest.mark.parametrize("current", [True, False])
+def test_supplement_junit_must_also_come_from_selected_job_run(saved, current):
+    policy = json.loads(verdict.POLICY.read_text(encoding="utf-8"))
+    entry = next(row for row in policy["runs"] if row["workflow"] == "supplement-screen.yml")
+    junit = next(row for row in entry["junit"] if row["artifact"] == "supplement-screen-upload")
+    saved.policy["runs"][0]["jobs"].append({"name": junit["job"]})
+    saved.policy["runs"][0]["junit"].append(junit)
+    saved.runs.append(run(3, "suite.yml", junit["job"]))
+    saved.log(3, LIVE)
+    for number in ([1, 3] if current else [1]):
+        path = saved.folder / f"artifacts/{number}/supplement-screen-upload/journey.xml"
+        path.parent.mkdir(parents=True)
+        path.write_text('<testsuite><testcase classname="tests.a" name="one"/></testsuite>')
+    assert saved.judge()["verdict"] == ("PASS" if current else "FAIL")
