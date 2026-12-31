@@ -238,3 +238,46 @@ def test_all_five_closures_and_first_renewal(fault):
         cp.bootstrap(Cursor(), stage()["scope"], archive)
     with nullcontext() if fault in ("ok", "expired") else pytest.raises(ValueError):
         cp.bootstrap(Cursor(), stage()["scope"], archive, restoring=True)
+
+
+def test_withdrawn_registration_can_only_restore(monkeypatch):
+    s = stage()
+    proof = node.Channel("t", "n", "e", 1, "endpoint", "pin")
+    leaf = SimpleNamespace(fingerprint=lambda _:SimpleNamespace(hex=lambda:"pin"))
+    material = {}, b"", 1, s["closure"], leaf, None
+    flags = []
+
+    def registration(cur, site, contribution, *, restoring=False, **kw):
+        if not restoring:
+            raise ValueError("withdrawn")
+        assert contribution is None
+        return proof
+
+    monkeypatch.setattr(cp.host, "registration", registration)
+    monkeypatch.setattr(cp.history, "server_closure", lambda *a:flags.append("closure"))
+    monkeypatch.setattr(cp, "bootstrap", lambda *a, restoring:flags.append(restoring))
+    cur = SimpleNamespace(execute=lambda *a:SimpleNamespace(fetchone=lambda:{"kill_switch":True}))
+    with pytest.raises(ValueError, match="withdrawn"):
+        cp.current(cur, s["scope"], material, s["operation"])
+    result, actual, _ = cp.current(cur, s["scope"], material, s["operation"], restoring=s)
+    assert actual == proof and result["registration"] == s["registration"] and flags == ["closure", True]
+    cur.execute = lambda *a:SimpleNamespace(fetchone=lambda:{"kill_switch":False})
+    with pytest.raises(ValueError, match="assignments"):
+        cp.current(cur, s["scope"], material, s["operation"], restoring=s)
+
+
+def test_cancel_before_intent_and_lost_cancel_reply(monkeypatch, tmp_path):
+    s = stage()
+    dev = node.Device(s, "status", "session", None, None, None, None)
+    monkeypatch.setattr(node, "require_paused", lambda p:None)
+    monkeypatch.setattr(node, "inspect_target", lambda p:({"container":"a"*64},{"running":True}))
+    monkeypatch.setattr(auth, "secure", lambda p:p)
+    assert node.apply(dev, tmp_path, tmp_path, None)["stage"] == "not-prepared"
+    dev.action = "cancel"
+    result = node.apply(dev, tmp_path, tmp_path, None)
+    assert result == {"stage":"cancelled"}
+    (tmp_path/"restored.json").write_bytes(auth.canonical(dict(result, operation=dev.operation)))
+    with pytest.raises(ValueError, match="already restored"):
+        node.apply(dev, tmp_path, tmp_path, None)
+    dev.action = "status"
+    assert node.apply(dev, tmp_path, tmp_path, None) == result
