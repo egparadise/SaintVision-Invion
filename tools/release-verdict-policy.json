@@ -1448,6 +1448,8 @@
       "tests/integration/test_live_workspace_browser.py": "product-browser.yml",
       "tests/integration/test_start_browser.py": "product-browser.yml",
       "tests/integration/test_business_resume_browser.py": "product-browser.yml",
+      "tests/integration/test_next_core_resume_journey.py": "next-core-resume-journey.yml",
+      "tests/integration/test_resume_disconnect_matrix.py": "next-core-resume-journey.yml",
       "tests/integration/test_live_renewal.py": "long-run-node.yml",
       "tests/integration/test_live_renewal_load.py": "long-run-node.yml"
      }
