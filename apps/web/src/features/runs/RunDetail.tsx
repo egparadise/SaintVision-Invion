@@ -910,6 +910,11 @@ export const RunDetail: React.FC<RunDetailProps> = ({
             <p style={{ fontSize: '0.875rem', color: 'var(--color-text-muted)', marginTop: '8px' }}>
               현재 진행 중인 <code>{run.id}</code> 작업의 취소를 요청합니다. 실제 장비 정지와 자원 회수는 실행 결과에서 확인합니다.
             </p>
+            {run.state === 'recovering' && (
+              <p role="alert" data-testid="cancel-ends-resume">
+                취소하면 이 실행은 다시 재개할 수 없습니다. 저장점부터 이어서 실행하려면 취소하지 말고 재개를 준비하세요.
+              </p>
+            )}
             <p style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginTop: '12px' }}>
               서버는 취소 사유를 받지 않으며 현재 Run version과 멱등 키로 요청을 고정합니다.
             </p>
@@ -1133,7 +1138,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       )}
       {run.projectId && run?.id && (run.attempt ?? 0)>0 && (
         <ResumeProgress key={run.projectId+run.id}
-          projectId={run.projectId} runId={run.id} version={run.version} refresh={onRefreshRun} />
+          projectId={run.projectId} runId={run.id} version={run.version} preparing={isPreparingResume} refresh={onRefreshRun} />
       )}
       {resumeNotice && (
         <div

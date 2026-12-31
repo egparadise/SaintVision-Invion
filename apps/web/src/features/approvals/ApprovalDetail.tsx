@@ -10,6 +10,8 @@ export interface ApprovalDetailProps {
   approval: ApprovalItem;
   currentUserId: string;
   reviewedAction?: ReviewedAction;
+  /** The compared files of a resume are already on the screen. */
+  changesShownAbove?: boolean;
   onApprove: (approvalId: string, nonce: string, shown?: ReviewedAction) => Promise<void>;
   onReject: (approvalId: string, reason: string) => Promise<void>;
 }
@@ -18,6 +20,7 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
   approval,
   currentUserId,
   reviewedAction,
+  changesShownAbove,
   onApprove,
   onReject,
 }) => {
@@ -270,6 +273,8 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
               ? approval.unifiedDiff
               : isDiffLoadFailed
               ? '(L3 고위험 작업의 필수 Diff 데이터를 불러올 수 없습니다)'
+              : changesShownAbove
+              ? '재개할 때 바뀐 파일은 위의 비교 결과에서 확인하세요.'
               : '파일 변경 내역이 이 응답에 포함되어 있지 않습니다.'}
           </pre>
         </div>

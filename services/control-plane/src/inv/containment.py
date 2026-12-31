@@ -286,6 +286,7 @@ class ContainmentReconciler:
         self.db = database
 
     def once(self, tenant):
+        from .business_handoff import release_unbound
         from .leases import lock_resources
         from .outcomes import decision, failure_id
         from .reservations import reclaim_unclaimed
@@ -352,6 +353,13 @@ class ContainmentReconciler:
                 )
             changed = RunStore(self.db)._transition(
                 conn, tenant, row, "cancelled", row["version"], failure=failure
+            )
+            release_unbound(
+                conn,
+                tenant,
+                row["run_id"],
+                released_by="containment-reconciler:v1",
+                reason=reason,
             )
             reclaimed = reclaim_unclaimed(
                 conn,

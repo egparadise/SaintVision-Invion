@@ -1,5 +1,5 @@
 import type { ApprovalItem } from '@/contracts/types';
-import type { ApprovalReviewView } from '../../../../../packages/contracts-ts/src';
+import type { ApprovalReviewView, ResumeApprovalChanges } from '../../../../../packages/contracts-ts/src';
 import { apiClient } from './client';
 import { decideApproval } from './kernelMutations';
 export type ApprovalReview = ApprovalReviewView;
@@ -91,6 +91,20 @@ export async function fetchApprovalReview(item: ApprovalItem): Promise<ApprovalR
     throw new Error('표시할 승인 내용이 현재 안건과 일치하지 않습니다. 목록을 새로고침하세요.');
   }
   return projectedBuild ? { ...result, workload: projectedBuild } : result;
+}
+/** The files a resume changed since its checkpoint, for exactly the input in the review. Null when it is no resume. */
+export async function fetchResumeChanges(review: ApprovalReview): Promise<ResumeApprovalChanges | null> {
+  const { approval, workload } = review;
+  const input = isBuildReviewSummary(workload) ? undefined : workload.workspaceResume;
+  if (!input) return null;
+  const changes = await apiClient<ResumeApprovalChanges>(
+    `/v1/projects/${encodeURIComponent(approval.projectId)}/approvals/${encodeURIComponent(approval.approvalId)}/changes`);
+  if (changes.approvalId !== approval.approvalId || changes.actionDigest !== approval.actionDigest ||
+      changes.resumeId !== input.resumeId || changes.inputSha256 !== input.inputSha256 ||
+      changes.inputSizeBytes !== input.inputSizeBytes || (changes.comparable && !(changes.files && changes.directories && changes.source))) {
+    throw new Error('바뀐 파일 비교가 현재 안건과 일치하지 않습니다.');
+  }
+  return changes;
 }
 export function reviewedAction(review: ApprovalReview): ReviewedAction {
   const a = review.approval;

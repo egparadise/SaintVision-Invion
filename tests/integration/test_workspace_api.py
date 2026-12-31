@@ -319,6 +319,7 @@ def test_current_resumption_scope_and_attempts(workspace_http):
         assert response.json() == {
             "runId": a.run["runId"], "attempt": attempt, "version": run["version"],
             "sourceResumeId": source, "preparedResumeId": prepared, "checkoutId": checkout,
+            "editLock": None,
         }
 
     check(1, checkout=a.checkout_id)
