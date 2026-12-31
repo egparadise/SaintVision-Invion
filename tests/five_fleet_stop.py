@@ -148,6 +148,18 @@ def publication(cycle, request, node, action, run, stage, *, interrupted=False):
                     raise TimeoutError("second worker request")
                 time.sleep(0.05)
             second, = remaining
+            try:
+                issue(r, read_message(second), prior.read_bytes(), signer, proposal=(bundle/"rotation.json").read_bytes())
+            except ValueError as exc:
+                assert str(exc)=="outstanding stop reply"
+            else:
+                raise AssertionError("early grant")
+            publish(folder / (read_message(second)["nonce"] + ".reply.json"), reply)
+            while not (remaining := set(folder.glob("*.request.json")) - {path, second}):
+                if task.done(): task.result()
+                if time.monotonic() >= until: raise TimeoutError("third request")
+                time.sleep(0.05)
+            second, = remaining
             renewed = issue(r, read_message(second), prior.read_bytes(), signer,
                             proposal=(bundle / "rotation.json").read_bytes())
             for field in ("certificateDER_SHA256", "servingInstanceSHA256", "peerPolicySHA256",
