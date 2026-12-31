@@ -1,0 +1,43 @@
+name: R12 step four argument proof
+on:
+  push:
+    branches: [agent/codex/r12-env-proof]
+permissions:
+  contents: read
+jobs:
+  env-proof:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check exported values at entry to pc3-services.sh without operating services
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /etc/saintvision/upload
+          sudo tee /etc/saintvision/upload/previous.env >/dev/null <<'PREVIOUS'
+          INV_RELEASE_SOURCE_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          INV_RELEASE_APPROVED_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          INV_RELEASE_BACKUP_RECEIPT=/tmp/old.json
+          INV_RELEASE_ROLLBACK_MANIFEST=/tmp/old-manifest.json
+          INV_RELEASE_EXECUTE=0
+          R12_MARK=loaded
+          PREVIOUS
+          cat > "$RUNNER_TEMP/check.bash" <<'CHECK'
+          if [[ "$0" == deploy/release/pc3-services.sh ]]; then
+            set -euo pipefail
+            test "$R12_MARK" = loaded
+            test "$INV_RELEASE_EXECUTE" = 1
+            test "$INV_RELEASE_SOURCE_SHA" = 72af3e4257462a98f6af2e7c55ddae05adbcefed
+            test "$INV_RELEASE_APPROVED_SHA" = "$INV_RELEASE_SOURCE_SHA"
+            test "$INV_RELEASE_BACKUP_RECEIPT" = '/tmp/window backup.json'
+            test "$INV_RELEASE_ROLLBACK_MANIFEST" = '/tmp/previous inspection.json'
+            echo "$1" >> "$RUNNER_TEMP/calls"
+            echo "PASS $1 previous.env loaded and four operator values matched"
+            exit 0
+          fi
+          CHECK
+          head -1 tests/r12_step4.sh
+          BASH_ENV="$RUNNER_TEMP/check.bash" bash tests/r12_step4.sh
+          diff -u <(printf 'rollback\nps\n') "$RUNNER_TEMP/calls"
+          git diff --exit-code -- deploy/release/pc3-services.sh
