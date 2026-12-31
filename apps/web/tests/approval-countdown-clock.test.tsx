@@ -21,6 +21,8 @@ let monotonic: number;
 let server: number;
 let answer: (url: string, init: RequestInit) => Promise<Response>;
 let requests: { url: string; method: string }[];
+/** What opening the screen asked for. */
+let opened: typeof requests;
 
 const time = () => box.querySelector('.approval-time-left')!.children[1].textContent;
 const words = () => box.querySelector('[data-testid="approval-expiry-warning"]')!.textContent;
@@ -40,27 +42,30 @@ const pass = (ms: number, { wall = ms, mono = ms } = {}) => {
 };
 const nextTimer = async () => { act(() => { vi.advanceTimersToNextTimer(); }); await settle(); };
 /** Ten ordinary seconds, in which the timers run. */
+const oneSecond = async () => {
+  const wall = Date.now() + 1_000;
+  pass(1_000, { wall: 0 });
+  act(() => { vi.advanceTimersByTime(1_000); vi.setSystemTime(wall); });
+};
 const tenSeconds = async () => {
-  for (let i = 0; i < 10; i += 1) {
-    const wall = Date.now() + 1_000;
-    pass(1_000, { wall: 0 });
-    act(() => { vi.advanceTimersByTime(1_000); vi.setSystemTime(wall); });
-  }
+  for (let i = 0; i < 10; i += 1) await oneSecond();
   await settle();
 };
+const toOneMinute = async () => { for (let i = 0; i < 6; i += 1) await tenSeconds(); };
 const windowSeen = async () => { act(() => { document.dispatchEvent(new Event('visibilitychange')); }); await settle(); };
 const read = async () => {
   const { apiClient } = await import('../src/shared/api/client');
   return apiClient('/v1/projects').catch(() => {});
 };
 const open = async () => {
-  await read();
   const { ApprovalDetail } = await import('../src/features/approvals/ApprovalDetail');
   const { approveReviewed } = await import('../src/shared/api/approvalReview');
   const { decideApproval } = await import('../src/shared/api/kernelMutations');
   await act(async () => root.render(<ApprovalDetail approval={approval} currentUserId="reviewer" reviewedAction={shown}
     onApprove={async () => { await approveReviewed(approval, shown).catch(() => {}); }}
     onReject={async () => { await decideApproval(approval, 'reject').catch(() => {}); }} />));
+  await settle();
+  opened = requests;
   requests = [];
 };
 
@@ -135,6 +140,53 @@ it('never shows an approval that is over as open after a sleep of 120 seconds th
   expect(posts()).toBe(0);
 });
 
+it('is blocked when it first opens, and opens at once with a normal server', async () => {
+  let release!: (r: Response) => void;
+  answer = () => new Promise((r) => { release = r; });
+  await open();
+  expect(opened).toEqual([{ url: '/v1/projects/prj/approvals?limit=1', method: 'GET' }]);
+  await expectBlocked();
+  expect(vi.mocked(fetch).mock.calls[0][1]?.cache).toBe('no-store');
+  await act(async () => { release(reply(server)); });
+  await settle();
+  expect([time(), words()]).toEqual(['02:00', '']);
+  expect(button('승인 확정')!.disabled).toBe(false);
+});
+
+it.each([['no Date', async () => new Response('{}', { status: 200 })], ['only errors', async () => reply(server, 500)]])(
+  'never takes the PC date for the server time when it has got %s', async (_name, bad) => {
+    answer = bad as typeof answer;
+    await read();
+    await open();
+    expect(words()).toBe(BLOCKED);
+    await expectBlocked();
+  });
+
+it.each([['at first', false], ['after a sleep', true]])(
+  'is not opened by the Date of an ordinary answer (%s)', async (_name, slept) => {
+    if (slept) await open();
+    answer = never;
+    if (slept) { pass(100_000, { mono: 0 }); await nextTimer(); } else await open();
+    await expectBlocked();
+    answer = async () => reply(SERVER); // From before the sleep, as from a cache, though asked for only now.
+    await act(async () => { await read(); });
+    await expectBlocked();
+    answer = async () => reply(server);
+    await act(async () => { await read(); });
+    await expectBlocked();
+  });
+
+it('is not turned back by an old Date in an ordinary answer', async () => {
+  await open();
+  await tenSeconds();
+  expect(time()).toBe('01:50');
+  answer = async () => reply(SERVER - 60_000);
+  await act(async () => { await read(); });
+  await oneSecond();
+  expect(time()).toBe('01:49');
+  expect(button('승인 확정')!.disabled).toBe(false);
+});
+
 it('asks at once when the window is seen again, and goes on with the new time', async () => {
   await open();
   pass(75_000);
@@ -192,7 +244,7 @@ it.each([
   expect(button('시간 다시 확인')).toBeUndefined();
 });
 
-it('stays blocked without any answer, says so after ten seconds, and any later fresh answer opens it', async () => {
+it('stays blocked without any answer, says so after ten seconds, and tries again by itself', async () => {
   await open();
   answer = never;
   await windowSeen();
@@ -201,8 +253,11 @@ it('stays blocked without any answer, says so after ten seconds, and any later f
   expect(words()).toBe(BLOCKED);
   await expectBlocked();
   answer = async () => reply(server);
-  await act(async () => { await read(); }); // Such as the list, which the app reads every five seconds.
-  expect([time(), words()]).toEqual(['01:50', '']);
+  for (let i = 0; i < 4; i += 1) await oneSecond();
+  await expectBlocked();
+  await oneSecond();
+  await settle();
+  expect([time(), words()]).toEqual(['01:45', '']);
 });
 
 it.each([['with the time from before', 0], ['with the right time', 100_000]])(
@@ -251,6 +306,24 @@ it('sends no vote when the PC slept between the challenge and the vote', async (
   expect(requests.filter((r) => r.method === 'POST').map((r) => r.url)).toEqual(['/v1/projects/prj/approvals/apr/challenge']);
 });
 
+it.each([['over', 120_000, '만료됨 (00:00)'], ['not over', 20_000, '01:40']])(
+  'sends no decision when the time was put right before the challenge from before a sleep arrives (%s)', async (_name, slept, after) => {
+    await open();
+    let challenge!: (r: Response) => void;
+    answer = (url) => (url.endsWith('/challenge') ? new Promise((r) => { challenge = r; }) : Promise.resolve(reply(server)));
+    if (slept > 100_000) await toOneMinute();
+    const stamped = server;
+    await act(async () => { button('승인 확정')!.click(); });
+    await settle();
+    pass(slept, { mono: 0 });
+    await nextTimer(); // Seen, asked and answered: the time is right again.
+    expect(time()).toBe(after);
+    await act(async () => { challenge(reply(stamped)); });
+    await settle();
+    const sent = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST').map(([url]) => String(url));
+    expect(sent).toEqual(['/v1/projects/prj/approvals/apr/challenge']);
+  });
+
 it('still lets a request be rejected while the time is in doubt', async () => {
   await open();
   answer = async () => reply(server, 503);
@@ -261,6 +334,39 @@ it('still lets a request be rejected while the time is in doubt', async () => {
   await act(async () => { button('반려 확인')!.click(); });
   await settle();
   expect(posts()).toBe(2);
+});
+
+const flash = () => (box.querySelector('.approval-time-left')!.children[1] as HTMLElement).style.animation;
+const animation = (name: string) => act(() => {
+  box.querySelector('.approval-time-left')!.children[1].dispatchEvent(new Event(`animation${name}`));
+});
+
+it('starts the warning exactly when 61 changes to 60', async () => {
+  await open();
+  for (let i = 0; i < 5; i += 1) await tenSeconds();
+  for (let i = 0; i < 9; i += 1) { pass(1_000); await nextTimer(); vi.setSystemTime(server); }
+  expect([time(), words(), flash()]).toEqual(['01:01', '', 'none']); // 61.000 seconds.
+  pass(1);
+  await nextTimer();
+  expect([time(), words()]).toEqual(['01:00', '곧 만료됩니다']); // 60.999 seconds, shown as 60.
+  expect(flash()).toContain('pulse 1s 5');
+  expect(requests).toEqual([]);
+});
+
+it.each(['end', 'cancel'])('flashes once for one approval, however it stopped (%s)', async how => {
+  await open();
+  await toOneMinute();
+  expect(flash()).toContain('pulse 1s 5');
+  animation('start');
+  expect(flash()).toContain('pulse 1s 5');
+  animation(how);
+  expect([flash(), words()]).toEqual(['none', '곧 만료됩니다']);
+  await windowSeen(); // The time was in doubt in between.
+  expect([flash(), words()]).toEqual(['none', '곧 만료됩니다']);
+  act(() => root.unmount());
+  root = createRoot(box);
+  await open();
+  expect([flash(), words()]).toEqual(['none', '곧 만료됩니다']);
 });
 
 it('expires on time and stops the approval of an expired request', async () => {
@@ -274,22 +380,22 @@ it('expires on time and stops the approval of an expired request', async () => {
   expect(posts()).toBe(0);
 });
 
-it('takes a slow answer for no more than it proves, and does not jump for the lost part of a second', async () => {
-  const { beginServerRead, noteServerDate, serverNow } = await import('../src/shared/api/serverClock');
-  const note = (serverMs: number | null, took = 0) => {
-    const started = beginServerRead();
+it('takes a slow answer for no more than it proves, and lets an ordinary one only move the time on', async () => {
+  const { beginServerRead, noteServerDate, serverNow, serverClockDoubt } = await import('../src/shared/api/serverClock');
+  const note = (serverMs: number | null, { took = 0, asksTime = false } = {}) => {
+    const started = beginServerRead(asksTime);
     pass(took);
     noteServerDate(serverMs === null ? null : new Date(serverMs).toUTCString(), started);
   };
-  note(null);
-  expect(serverNow()).toBe(SERVER);
-  note(SERVER, 8_000); // It may have been stamped at once or only just now: the later is assumed.
+  note(null, { asksTime: true });
+  note(SERVER);
+  expect(serverClockDoubt()).not.toBe(0);
+  note(SERVER, { took: 8_000, asksTime: true }); // Stamped at once or only just now: the later is assumed.
+  expect(serverClockDoubt()).toBe(0);
   expect(serverNow()).toBe(SERVER + 9_000);
-  note(SERVER + 8_000); // Within the tolerance, so it stays.
+  note(SERVER);
+  note(SERVER, { asksTime: true });
   expect(serverNow()).toBe(SERVER + 9_000);
-  pass(5_000);
-  note(SERVER + 10_000); // Too far ahead now.
-  expect(serverNow()).toBe(SERVER + 11_000);
-  note(SERVER + 20_000); // Behind the server.
+  note(SERVER + 20_000); // The server is further on.
   expect(serverNow()).toBe(SERVER + 21_000);
 });

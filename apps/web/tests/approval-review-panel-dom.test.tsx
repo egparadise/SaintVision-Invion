@@ -5,6 +5,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ApprovalReviewPanel } from '../src/features/approvals/ApprovalReviewPanel';
 import * as approvalReviewApi from '../src/shared/api/approvalReview';
 import type { ApprovalItem } from '../src/contracts/types';
+import { ApprovalTimeError, beginServerRead, noteServerDate } from '../src/shared/api/serverClock';
 import { approvalReviewFixture, buildApprovalReviewFixture } from './fixtures/approval-review';
 
 function deferred<T>() {
@@ -36,6 +37,7 @@ describe('ApprovalReviewPanel Async Effect & State Transition (DOM Harness)', ()
   let root: Root;
 
   beforeEach(() => {
+    noteServerDate(new Date().toUTCString(), beginServerRead(true)); // A server has told the time.
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -62,6 +64,21 @@ describe('ApprovalReviewPanel Async Effect & State Transition (DOM Harness)', ()
     const button = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === label);
     expect(button?.disabled).toBe(!enabled);
     expect(container.textContent?.includes('자가 승인 차단')).toBe(first === viewer);
+  });
+
+  it('starts the review again when the time was checked during the approval, and nothing was sent', async () => {
+    const again = deferred<approvalReviewApi.ApprovalReview>();
+    const read = vi.spyOn(approvalReviewApi, 'fetchApprovalReview')
+      .mockResolvedValueOnce(approvalReviewFixture).mockReturnValueOnce(again.promise);
+    await act(async () => root.render(<ApprovalReviewPanel approval={sampleApprovalItem} currentUserId="usr_a"
+      onApprove={vi.fn().mockRejectedValue(new ApprovalTimeError('late'))} onReject={vi.fn()} />));
+    const approve = () => [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('승인 확정'))!;
+    expect(approve().disabled).toBe(false);
+    await act(async () => approve().click());
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(approve().disabled).toBe(true);
+    await act(async () => again.resolve(approvalReviewFixture));
+    expect(approve().disabled).toBe(false);
   });
 
   it('1. pending state: shows review loading status and keeps approve button disabled', async () => {
