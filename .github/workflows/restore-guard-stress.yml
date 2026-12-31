@@ -12,9 +12,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [before, after]
+        version: [after]
         naptime: [1s, 1min]
-        sample: [1, 2]
+        sample: [1, 2, 3, 4, 5]
     env:
       TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/postgres
     steps:
