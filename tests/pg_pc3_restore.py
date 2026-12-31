@@ -1,4 +1,5 @@
 """Run only in a disposable GitHub Ubuntu job with a fresh PG16 source."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -28,12 +29,51 @@ def call(*args, expected=0):
     return result.stderr
 
 
+def approval(root, tenant, epoch):
+    from test_transition_approval import sample, Ed25519PrivateKey, serialization, DOMAIN
+    from node_transition_approval import TRUST
+
+    assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and not TRUST.exists()
+    key = Ed25519PrivateKey.generate()
+    grant = sample() | dict(tenant=tenant, epoch=epoch)
+    raw = json.dumps(grant).encode()
+    pub = key.public_key()
+    pem = pub.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    der = pub.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    subprocess.run(["sudo", "mkdir", str(TRUST)], check=True)
+    for name, value in (("operator.pub", pem), ("operator.spki-sha256", hashlib.sha256(der).hexdigest().encode())):
+        subprocess.run(["sudo", "tee", str(TRUST / name)], check=True, input=value, stdout=subprocess.DEVNULL)
+    (root / "grant").write_bytes(raw)
+    (root / "signature").write_bytes(key.sign(DOMAIN + raw))
+    return grant
+
+
+def malformed_manifests(dest, restore):
+    path = dest / "manifest.json"
+    original = path.read_bytes()
+    for kind in ("tables", "sequences", "databaseACL"):
+        m = json.loads(original)
+        if kind == "databaseACL":
+            m["databaseACL"][0][1] = "unlisted_fixture"
+        else:
+            m["inventory"][kind][0][2] += 1
+        changed = json.dumps(m).encode()
+        path.write_bytes(changed)
+        error = call(*restore, "--manifest-sha256", hashlib.sha256(changed).hexdigest(), expected=2)
+        assert ("unlisted_fixture" if kind == "databaseACL" else "data mismatch") in error
+    path.write_bytes(original)
+
+
 def test_case(root, phase):
     revision = "0074_device_withdrawal" if phase == "0074" else "0089_project_authority"
     operator = "sv_transition_op"
     subprocess.run([sys.executable, "-m", "alembic", "upgrade", revision], check=True)
     with psycopg.connect("", autocommit=True) as c:
-        tenant = str(uuid4())
+        tenant, epoch = str(uuid4()), str(uuid4())
+        c.execute("INSERT INTO inv.control_epoch(singleton,epoch) VALUES(true,%s) "
+                  "ON CONFLICT(singleton) DO UPDATE SET epoch=excluded.epoch", (epoch,))
+        c.execute("ALTER DATABASE postgres SET statement_timeout='5min'")
+        c.execute("ALTER ROLE inv_app IN DATABASE postgres SET lock_timeout='2s'")
         c.execute("INSERT INTO inv.tenants VALUES (%s,'pc3-fixture')", (tenant,))
         c.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch,clock_skew_seconds) VALUES(%s,%s,'online',%s,0)",
                   (tenant, new_id("nod"), str(uuid4())))
@@ -49,15 +89,30 @@ def test_case(root, phase):
     dest = root / "snapshot"
     options = ["--ledger-owner", operator]
     backup = ["backup", "--revision", revision, *options]
+    if phase == "transition":
+        grant = approval(root, tenant, epoch)
+        backup.extend(["--approval", root/"grant", "--signature", root/"signature"])
     run = call(*backup, "--directory", dest)
     assert run["roles"] == {"0074":7,"0089":15,"transition":25}[phase]
     call(*backup, "--directory", dest, expected=2)
     restore = ["restore", "--directory", dest, *options, "--image", os.environ["RESTORE_IMAGE"]]
     call(*restore, "--manifest-sha256", "0"*64, expected=2)
+    m = json.loads((dest/"manifest.json").read_bytes())
+    assert len(m["operational"]["settings"]) == 2 and m["operational"]["connectionLimit"] == -1
+    if phase == "transition":
+        restore.extend(["--restore-report", root/"verified.json"])
     result = call(*restore, "--manifest-sha256", run["manifestSha256"])
     assert result["sequences"] >= 2 and result["tables"] > 0
     assert result["rebind"] == (phase == "transition")
     assert result["removed"] and result["network"] == "none"
+    if phase == "transition":
+        report = json.loads((root/"verified.json").read_bytes())
+        assert report == dict(purpose="pc3-independent-restore/v1", operation=grant["operation"],
+                              approvalSHA256=hashlib.sha256((root/"grant").read_bytes()).hexdigest(),
+                              backupSHA256=run["archiveSha256"], restoreResult="verified",
+                              databaseOid=m["sourceOid"], systemIdentifier=m["operational"]["systemIdentifier"])
+    if phase == "0074":
+        malformed_manifests(dest, restore)
     raw = dest / "snapshot.dump"
     with raw.open("ab") as f:
         f.write(b"X")
@@ -72,9 +127,14 @@ def test_case(root, phase):
 
 if __name__ == "__main__":
     assert os.environ["GITHUB_ACTIONS"] == "true"
+    os.umask(0o077)
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         service = root / "pg_service.conf"
         service.write_text("[fixture]\nhost=127.0.0.1\nport=5432\nuser=postgres\ndbname=postgres\n")
         os.environ.update(PGSERVICE="fixture", PGSERVICEFILE=str(service))
-        test_case(root, sys.argv[1])
+        try:
+            test_case(root, sys.argv[1])
+        finally:
+            assert not subprocess.check_output(["docker", "ps", "-aq", "--filter", "name=pc3-restore-"]).strip()
+            assert not subprocess.check_output(["docker", "volume", "ls", "-q", "--filter", "name=pc3-restore-"]).strip()
