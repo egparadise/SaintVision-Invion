@@ -1,0 +1,43 @@
+name: Initial contribution rehearsal
+on:
+  push:
+    branches: [ci/codex/contribution-enrollment]
+permissions:
+  contents: read
+jobs:
+  enrollment:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+          cache: false
+      - run: python -m pip install -q -r requirements-test.txt
+      - run: python -m pytest --noconftest -q --tb=short tests/test_node_contribution_enrollment.py tests/test_node_signed_layout.py tests/test_node_overlap_recovery.py
+      - run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo --preserve-env=PATH "$(command -v python)" -B -m pytest --noconftest -q --tb=short tests/fixed_storage_host.py
+          sudo mkdir /contribution
+          sudo chown "$(id -u)" /contribution
+          python tools/ci_images.py postgres:16
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$password"
+          docker run -d --name enrollment-db -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD="$password" postgres:16 >/dev/null
+          echo "INV_TEST_ADMIN_DSN=postgresql://postgres:$password@127.0.0.1:5432/postgres" >> "$GITHUB_ENV"
+          image=$(docker image inspect --format '{{.Id}}' postgres:16)
+          echo "INV_NODE_IMAGE=$image" >> "$GITHUB_ENV"
+          echo "INV_PYTHON_NODE_IMAGE=$image" >> "$GITHUB_ENV"
+          cd services/node-agent
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/inv-node" ./cmd/inv-node
+          echo "INV_NODE_BINARY=$RUNNER_TEMP/inv-node" >> "$GITHUB_ENV"
+      - env:
+          INV_RUN_NODE_TESTS: '1'
+          PYTHONPATH: tools:services/control-plane/src:src
+        run: python -m pytest -q --tb=short tests/integration/contribution_enrollment_case.py
