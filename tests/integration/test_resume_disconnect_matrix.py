@@ -576,7 +576,7 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                     time.sleep(0.6)
                                 ap_p.get_by_test_id(f"approval-item-{approval_id}").first.click()
                                 if expect_diff:
-                                    expect(ap_p.get_by_test_id("approval-resume-changes")).to_contain_text("저장점과 달라진 파일 1개", timeout=15_000)
+                                    expect(ap_p.get_by_test_id("resume-changes")).to_contain_text("저장점과 달라진 파일 1개", timeout=15_000)
                                 b = (
                                     ap_p.get_by_role("button", name="2차 최종 승인 확정", exact=True)
                                     if idx == 2
@@ -757,12 +757,15 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                     req_page.get_by_text(run_id).first.click()
                                     expect(req_page.get_by_test_id("resume-prepare")).to_be_enabled(timeout=15_000)
 
-                                    with req_page.expect_response(lambda r: r.url.endswith("/resume/prepare") and r.request.method == "POST") as rp:
+                                    with req_page.expect_response(lambda r: r.url.endswith(f"/v1/runs/{run_id}/bindings") and r.request.method == "POST") as rp:
                                         req_page.get_by_test_id("resume-prepare").click()
                                     assert rp.value.status == 201, rp.value.text()
-                                    res_appr_id = rp.value.json()["approval"]["approvalId"]
+                                    bind_json = rp.value.json()
+                                    res_binding_id = bind_json["bindingId"]
+                                    res_appr_id = bind_json["approval"]["approvalId"]
                                     approve_two(res_appr_id, expect_diff=True)
 
+                                    ensure_logged_in(req_page)
                                     req_page.get_by_role("button", name="Runs 실행", exact=True).click()
                                     time.sleep(0.6)
                                     req_page.get_by_text(run_id).first.click()
@@ -770,8 +773,9 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                     if enq_btn.count() == 0:
                                         req_page.get_by_test_id("resume-refresh").click()
                                     expect(enq_btn).to_be_enabled(timeout=15_000)
-                                    with req_page.expect_response(lambda r: r.url.endswith("/resume/enqueue") and r.request.method == "POST") as re_q:
+                                    with req_page.expect_response(lambda r: r.url.endswith("/enqueue") and r.request.method == "POST") as re_q:
                                         enq_btn.click()
+                                    assert re_q.value.url.endswith(f"/v1/bindings/{res_binding_id}/enqueue"), re_q.value.url
                                     assert re_q.value.status == 202, re_q.value.text()
 
                                     a2_dl = time.monotonic() + 60.0
