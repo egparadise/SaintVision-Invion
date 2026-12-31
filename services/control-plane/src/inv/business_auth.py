@@ -107,8 +107,30 @@ def catalogued(conn, tenant_id, node_id, *, lock=True):
                                    (tenant_id, node_id, lock)).fetchone()["state"]
         row = cursor.execute("SELECT status FROM public.nodes WHERE tenant_id=%s AND node_id=%s"
                              + (" FOR SHARE" if lock else ""), (tenant_id, node_id)).fetchone()
+    return _available(row, state)
+
+
+def _available(row, state):
     if row is None:
         return False
     if state.get("linked"):
         return row["status"] in {"active", "enrolling"} and state["reason"] == "ready"
     return row["status"] == "active"
+
+def catalogued_pool(conn, tenant, nodes):
+    """Acquire the same locks as catalogued() in sorted, bounded node order."""
+    if conn.execute("SELECT to_regprocedure(%s) IS NOT NULL AS present",
+                    (NODE_STATE,)).fetchone()["present"]:
+        states = conn.execute(
+            """SELECT id,public.business_node_state(%s,id,NULL,true) AS state
+               FROM unnest(%s::text[]) WITH ORDINALITY AS pool(id,ordinal)
+               ORDER BY ordinal""", (tenant, nodes)
+        ).fetchall()
+        by_node = {s["id"]: s["state"] for s in states}
+    else:
+        by_node = dict.fromkeys(nodes, {})
+    rows = conn.execute(
+        """SELECT node_id,status FROM public.nodes WHERE tenant_id=%s AND node_id=ANY(%s)
+           ORDER BY node_id COLLATE "C" FOR SHARE""", (tenant, nodes)
+    ).fetchall()
+    return len(rows) == len(nodes) and all(_available(r, by_node[r["node_id"]]) for r in rows)

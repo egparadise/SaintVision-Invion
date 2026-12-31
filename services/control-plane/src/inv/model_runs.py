@@ -173,8 +173,8 @@ class ModelRuns:
             runtimes, commit = await pending(observations, request_deadline)
         else:
             runtimes, commit = pending
-        # Backpressure before measuring: do not start the freshness clock for
-        # another wave while prior observations are queued behind DB writers.
+        # Release observation permits as a group when the shared measurement
+        # completes. A slow writer must not serialize the next live probes.
         # A different candidate set must not wait behind a silent node.
         pool = tuple(runtime.node.node_id for runtime in runtimes)
         window = observations.windows.setdefault((scope, pool), asyncio.Semaphore(24))
@@ -184,18 +184,17 @@ class ModelRuns:
             raise DomainError("RES-0007", "Model observation window full", 503, True) from None
         try:
             deadline = min(request_deadline, monotonic() + 3.0)
-            return await self._admit(scope, observations, runtimes, commit, disconnected, deadline)
-        finally:
-            window.release()
-
-    async def _admit(self, scope, observations, runtimes, commit, disconnected, deadline):
-        if await disconnected() or monotonic() >= deadline:
-            raise DomainError("RES-0007", "Model admission interrupted", 503, True)
-        try:
+            if await disconnected() or monotonic() >= deadline:
+                raise DomainError("RES-0007", "Model admission interrupted", 503, True)
             await asyncio.wait_for(observations.measure(runtimes, disconnected),
                                    timeout=deadline - monotonic())
         except asyncio.TimeoutError:
             raise observations.unavailable() from None
+        finally:
+            window.release()
+        return await self._admit(scope, observations, commit, disconnected, deadline)
+
+    async def _admit(self, scope, observations, commit, disconnected, deadline):
         # The DB already serializes placement on this project. Queue before
         # opening its transaction, without occupying a worker or a DB lock.
         # One transaction can connect and validate its requester while the
