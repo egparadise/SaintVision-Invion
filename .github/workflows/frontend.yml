@@ -293,6 +293,7 @@ jobs:
             [.[0].IPAM.Config[] | .Gateway // empty | select(test("^[0-9.]+$") and . != "0.0.0.0")] |
             if length == 1 then .[0] else error("expected one IPv4 Docker bridge gateway") end
           ') || { echo "::error::Cannot resolve the Docker bridge IPv4 gateway"; exit 1; }
+          python3 "$GITHUB_WORKSPACE/tests/hosted_gateway_port.py" "$bridge_gateway"
           sudo python3 -u - "$bridge_gateway" <<'EOF' > /tmp/portal-ci/mock_upstream.log 2>&1 &
           import http.server, ssl, json, hashlib, base64, sys
           from pathlib import Path

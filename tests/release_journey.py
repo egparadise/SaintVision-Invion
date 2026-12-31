@@ -362,7 +362,8 @@ with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
             f"{live}:/usr/share/nginx:ro", f"{live}:/etc/nginx/conf.d:ro", f"{certs}:/etc/nginx/certs:ro"]}}}))
     from pc3_gateway_start import require_unoccupied_gateway_port, wait_for_initial_api
 
-    require_unoccupied_gateway_port()
+    from hosted_gateway_port import configure
+    configure(live, candidate, require_unoccupied_gateway_port)
     command("docker","compose","-f",str(compose),"up","-d")
     os.environ["INV_GATEWAY_MANAGER"]="container:saintvision-web"
     def web_state():

@@ -40,6 +40,7 @@ sudo ln -s "$live/portal-assets" /usr/share/nginx/portal-assets
 cd /opt/gateway-fixture
 # Use a private bridge on this runner with no external address.
 lan=$(ip -j -4 addr show up | jq -er '[.[] | select(.ifname|startswith("br-")) | .addr_info[].local][0]')
+python3 "$GITHUB_WORKSPACE/tests/hosted_gateway_port.py" "$lan"
 sudo openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=cp.sv.lan \
   -addext subjectAltName=DNS:cp.sv.lan -keyout key.pem -out cp.crt 2>/dev/null
 sudo tee "$live/cp-gateway.conf" >/dev/null <<EOF

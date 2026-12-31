@@ -74,6 +74,8 @@ jobs:
           INV_MIGRATION_DSN: postgresql+psycopg://invowner:ci_local_only@localhost:5432/invdev
           INV_DATABASE_URL: postgresql+psycopg://invowner:ci_local_only@localhost:5432/invdev
         run: python -m alembic upgrade head
+      - name: Check the hosted loopback gateway address
+        run: python3 tests/hosted_gateway_port.py 127.0.0.1
       - name: Exercise real release files HTTPS apply rollback and inspection
         run: python -m pytest -q --junitxml=/tmp/role-gateway.xml tests/integration/test_role_gateway_live.py
       - name: Inspect linked nginx.service on an isolated IPv4 address
