@@ -40,8 +40,13 @@ def pytest_runtest_makereport(item, call):
 
 
 @pytest.fixture(scope="session")
-def postgres(request):
-    admin = os.getenv("INV_TEST_ADMIN_DSN")
+def postgres_admin_dsn():
+    return os.getenv("INV_TEST_ADMIN_DSN")
+
+
+@pytest.fixture(scope="session")
+def postgres(request, postgres_admin_dsn):
+    admin = postgres_admin_dsn
     if not admin:
         if os.getenv("CI"):
             pytest.fail("CI requires INV_TEST_ADMIN_DSN; DB tests must not be skipped")

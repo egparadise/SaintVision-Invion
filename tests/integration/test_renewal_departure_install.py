@@ -12,19 +12,22 @@ from test_migration_role_guard import isolated_cluster  # noqa: F401
 pytestmark = pytest.mark.postgres
 
 
-@pytest.fixture(autouse=True)
-def restore_owner(request, monkeypatch):
+@pytest.fixture(scope="module")
+def postgres_admin_dsn(request, postgres_admin_dsn):
     """Select the PC3 owner before the function-scoped postgres fixture runs."""
     import os
     from psycopg.conninfo import conninfo_to_dict
 
-    admin = os.environ.get("INV_TEST_ADMIN_DSN")
-    if admin and conninfo_to_dict(admin).get("user") != "postgres":
+    admin = postgres_admin_dsn
+    if not admin or conninfo_to_dict(admin).get("user") != "postgres":
         # Backend's shared service has a different bootstrap role. Never alter it.
         if not os.environ.get("INV_TEST_ROLE_GUARD_IMAGE"):
             pytest.fail("PC3 restore requires a disposable cluster with the installation owner")
-        monkeypatch.setenv("INV_TEST_ADMIN_DSN", request.getfixturevalue("isolated_cluster"))
-        monkeypatch.delenv("CX01_CONTAINER", raising=False)
+        dedicated = request.getfixturevalue("isolated_cluster")
+        assert dedicated and dedicated != admin
+        assert conninfo_to_dict(dedicated)["user"] == "postgres"
+        return dedicated
+    return admin
 
 
 @pytest.mark.parametrize("postgres", ["head"], indirect=True, scope="function")
