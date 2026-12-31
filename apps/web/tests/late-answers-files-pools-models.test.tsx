@@ -15,9 +15,10 @@ import * as edits from '@/shared/api/workspaceEditObservation';
 
 /** What the registration panel tells the explorer after the server recorded a file. */
 let catalogued: (location: any) => Promise<unknown>;
-vi.mock('@/features/desktop/InvCatalogueUploadPanel', () => ({
-  InvCatalogueUploadPanel: (props: any) => { catalogued = props.onCatalogued; return null; },
-}));
+vi.mock('@/features/desktop/InvCatalogueUploadPanel', async (original) => {
+  const { InvCatalogueUploadPanel: Panel } = await original<typeof import('@/features/desktop/InvCatalogueUploadPanel')>();
+  return { InvCatalogueUploadPanel: (props: any) => { catalogued = props.onCatalogued; return <Panel {...props} />; } };
+});
 
 let host: HTMLDivElement;
 let root: Root;
@@ -178,6 +179,118 @@ describe('the file explorer', () => {
         expect(outcome).toEqual({});
       });
     }
+
+    describe('when the server is still recording it', () => {
+      const list = () => at('inv-catalogue-list')?.textContent ?? '';
+      const uriInput = () => at<HTMLInputElement>('inv-canonical-uri-input')!.value;
+      const recorded = (kind: string) => ({ ...place('recorded'), kind });
+      /** Fills in the form and sends it; the server answers when the test says so. */
+      const submit = async (kind = 'model') => {
+        vi.spyOn(fabricObservation, 'contributions').mockResolvedValue({
+          items: [{ contributionId: 'ctr_1', nodeId: 'nod_1', normalizedPath: '/data', accessMode: 'read_write', status: 'active' }], nextCursor: null,
+        } as any);
+        vi.spyOn(fabricObservation, 'catalogueProjectLocation').mockImplementation(() => wait('post'));
+        vi.mocked(fabricObservation.projectLocations).mockImplementation(async (_project, query) => (
+          { items: [place(`list-of-${query?.kind ?? 'all'}`)], nextCursor: null }) as any);
+        await show(<InvFileExplorer projectId="prj_1" />);
+        await act(async () => {
+          const select = at<HTMLSelectElement>('inv-upload-kind-select')!;
+          select.value = kind;
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        await type('inv-upload-path-input', 'recorded');
+        await type('inv-upload-size-input', '1');
+        await type('inv-upload-name-input', 'recorded');
+        await act(async () => { at('inv-upload-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+        expect(waiting.has('post')).toBe(true);
+      };
+
+      it('reads the list of the kind chosen since, not the earlier one', async () => {
+        await submit();
+        await click('inv-kind-filter-model');
+        await answer('post', recorded('model'));
+        expect(list()).toContain('list-of-model');
+        expect(list()).not.toContain('list-of-all');
+        // It is of that kind, so it is in the list; what was chosen since stays.
+        expect(list()).toContain('inv://models/recorded@1');
+        expect(uriInput()).toBe('');
+        expect(at('inv-canonical-detail')).toBeNull();
+        expect(at('inv-upload-success')!.textContent).toContain('inv://models/recorded@1');
+      });
+
+      it('does not list it under a kind it does not have', async () => {
+        await submit('dataset');
+        await click('inv-kind-filter-model');
+        await answer('post', recorded('dataset'));
+        expect(list()).toContain('list-of-model');
+        expect(list()).not.toContain('recorded@1');
+        expect(at('inv-upload-success')!.textContent).toContain('recorded@1');
+      });
+
+      it('leaves the file opened since, with its address, in place', async () => {
+        await submit();
+        await open();
+        await answer('post', recorded('model'));
+        expect(uriInput()).toBe(place('opened').uri);
+        expect(at('inv-canonical-detail')!.textContent).toContain('inv://models/opened@1');
+        expect(list()).toContain('inv://models/recorded@1');
+        expect(at('inv-upload-success')).not.toBeNull();
+      });
+
+      it('leaves an address that is being typed', async () => {
+        await submit();
+        await type('inv-canonical-uri-input', 'inv://models/ty');
+        await answer('post', recorded('model'));
+        if (waiting.has('recorded')) await answer('recorded', seen(place('recorded')));
+        expect(uriInput()).toBe('inv://models/ty');
+        expect(at('inv-canonical-detail')).toBeNull();
+      });
+
+      it('leaves the failure of a file opened since', async () => {
+        await submit();
+        vi.mocked(fabricObservation.resolveProjectLocation).mockRejectedValue(new Error('not found'));
+        await open();
+        await answer('post', recorded('model'));
+        expect(at('inv-catalogue-error')).not.toBeNull();
+      });
+
+      it('lists it even when the list of the kind chosen since was asked for before and arrives later', async () => {
+        await submit();
+        vi.mocked(fabricObservation.projectLocations).mockImplementationOnce(() => wait('early list'));
+        await click('inv-kind-filter-model');
+        await answer('post', recorded('model'));
+        await answer('early list', { items: [place('list-before')], nextCursor: null });
+        expect(list()).toContain('inv://models/recorded@1');
+      });
+
+      it('writes nothing into another project', async () => {
+        await submit();
+        await show(<InvFileExplorer projectId="prj_2" />);
+        vi.mocked(fabricObservation.projectLocations).mockClear();
+        await answer('post', recorded('model'));
+        expect(list()).not.toContain('recorded@1');
+        expect(uriInput()).toBe('');
+        expect(fabricObservation.projectLocations).not.toHaveBeenCalled();
+      });
+
+      it('still opens it when nothing else was chosen', async () => {
+        await submit();
+        await answer('post', recorded('model'));
+        await answer('recorded', seen(place('recorded')));
+        expect(uriInput()).toBe('inv://models/recorded@1');
+        expect(at('inv-canonical-detail')!.textContent).toContain('inv://models/recorded@1');
+        expect(list()).toContain('recorded@1');
+      });
+    });
+
+    it('does not list a recorded file of another kind than the one shown', async () => {
+      await show(<InvFileExplorer projectId="prj_1" />);
+      await click('inv-kind-filter-dataset');
+      await record();
+      await answer('recorded', seen(place('recorded')));
+      expect(at('inv-catalogue-list')!.textContent).not.toContain('recorded@1');
+      expect(at('inv-canonical-detail')!.textContent).toContain('inv://models/recorded@1');
+    });
 
     it('does not cover the file opened in the meantime', async () => {
       await show(<InvFileExplorer projectId="prj_1" />);
