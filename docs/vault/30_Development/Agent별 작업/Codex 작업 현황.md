@@ -11,6 +11,8 @@ active_card_status: "Train79 pre/post exact lanes passed; independent PG16 tool 
 active_card_next: "Validate candidate migration and Docs at exact head, land with a normal fast-forward and verify all lanes; finish reviewed attended renewal context while preserving OS/physical blockers"
 ---
 
+2027-01-01 06:16 KST · [[2027-01-01-c11-signed-storage]] · 5대 마감 후 교체 시험과 모델 50건 확인 중. 네 노드의 두 예약과 정리는 통과했다. 정식 검사는 보류한다.
+
 2027-01-01 05:56 KST · [[2027-01-01-c11-signed-storage]] · AC-11 승인본과 최초 등록을 통합했다. 초기 전환 직후 등록이 거절되어 5대 마감 뒤 교체와 다음 갱신을 검증한다. 정식 검사 보류.
 
 2027-01-01 05:33 KST · [[2027-01-01-ac11-field-input]] · AC11 현장 입력 합성 회귀 431개 통과. Codex 1 독립 검토와 Codex 3 인계 대기. 장애 기준·관측창 미승인.
