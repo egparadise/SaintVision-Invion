@@ -79,7 +79,7 @@ jobs:
           echo "INV_NODE_BINARY=$RUNNER_TEMP/inv-node" >> "$GITHUB_ENV"
           echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' inv-live:ci)" >> "$GITHUB_ENV"
       - name: Check short execution and live renewal across service restarts
-        run: python -m pytest -v -s tests/integration/test_live_renewal.py tests/integration/test_dispatch_node.py::test_queued_execution_commits_one_physical_receipt_and_closes_once
+        run: python -m pytest -v -s --junitxml=dist/live-renewal.xml tests/integration/test_live_renewal.py tests/integration/test_dispatch_node.py::test_queued_execution_commits_one_physical_receipt_and_closes_once
       - name: Verify the packaged read-only preflight and post-start identity
         if: ${{ !cancelled() && env.INV_NODE_BINARY != '' }}
         run: |
@@ -92,4 +92,11 @@ jobs:
           python -m pytest -q tests/integration/test_lan_storage_install.py -k "real_bundle_mounts or repair_checks_adoption"
       - name: Measure 13 renewals and 50 cancellations with four mTLS daemons
         if: ${{ !cancelled() && env.INV_NODE_BINARY != '' }}
-        run: python -m pytest -v -s tests/integration/test_live_renewal_load.py
+        run: python -m pytest -v -s --junitxml=dist/live-renewal-load.xml tests/integration/test_live_renewal_load.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: long-run-node-tests
+          path: dist/live-renewal*.xml
+          if-no-files-found: error
+          retention-days: 30

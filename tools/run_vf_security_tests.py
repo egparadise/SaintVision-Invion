@@ -89,6 +89,12 @@ def assess_evidence(xml, subprocess_code):
             if c.find('failure') is not None or c.find('error') is not None
             if (case_id := _safe_failed_case_id(c)) is not None
         })
+        # The release verdict looks for tests by name. One name covers every
+        # parameter of a test, so it is listed only when all of them passed.
+        not_passed = {_safe_failed_case_id(c) for c in cases
+                      if any(c.find(tag) is not None for tag in ('failure', 'error', 'skipped'))}
+        result['passedCaseIds'] = sorted(
+            {_safe_failed_case_id(c) for c in cases} - not_passed - {None})
     except (ET.ParseError, ValueError):
         return {**result, 'evidenceStatus': 'invalid'}
     # Parameterized case IDs may contain sensitive input: keep identities private.

@@ -273,6 +273,7 @@
     {
      "title": "데스크톱 브라우저",
      "file": "vf-desktop-browser-ci\\.json",
+     "passedNames": "passedCaseIds",
      "pass": {
       "exitCode": [
        0
@@ -517,6 +518,16 @@
     },
     {
      "name": "supervisor"
+    }
+   ],
+   "junit": [
+    {
+     "file": "live-renewal\\.xml",
+     "minimumPassed": 10
+    },
+    {
+     "file": "live-renewal-load\\.xml",
+     "minimumPassed": 4
     }
    ]
   },
@@ -1279,6 +1290,13 @@
      },
      "filesRunIn": {
       "leftToCore": "core.yml"
+     },
+     "filesRunElsewhere": {
+      "tests/integration/test_admin_containment_browser.py": "product-browser.yml",
+      "tests/integration/test_live_workspace_browser.py": "product-browser.yml",
+      "tests/integration/test_start_browser.py": "product-browser.yml",
+      "tests/integration/test_live_renewal.py": "long-run-node.yml",
+      "tests/integration/test_live_renewal_load.py": "long-run-node.yml"
      }
     }
    ]

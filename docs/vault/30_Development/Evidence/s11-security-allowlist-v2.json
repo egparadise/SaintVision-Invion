@@ -1,6 +1,6 @@
 {
   "schemaVersion": "1.0.0",
-  "verifiedAt": "2026-12-31T06:13:19+09:00",
+  "verifiedAt": "2026-12-31T09:21:40+09:00",
   "definerPolicySignatures": [
     "inv.operator_quarantine_now()",
     "inv.record_business_start(text, text, text, text, jsonb, text)",
@@ -30,7 +30,7 @@
   "secVf001": {
     "runner": {
       "path": "tools/run_vf_security_tests.py",
-      "blob": "df9a3f964f07b8f966d2df2afef72b655a94391f"
+      "blob": "32f1aecb7ed5851bcf2d678b952016de0890293e"
     },
     "workflow": {
       "path": ".github/workflows/desktop-browser.yml",

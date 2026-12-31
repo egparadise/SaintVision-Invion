@@ -539,7 +539,18 @@ def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None, aga
                     if not isinstance(names, list) or not names:
                         differs("report", subject, f"{where} names no file", "no file")
                         names = []
-                    handed_over += [(path, workflow) for path in names]
+                    # A file that this suite only skips has its own workflow, named one by one.
+                    elsewhere = wanted.get("filesRunElsewhere", {})
+                    for path in sorted(set(elsewhere) - set(names)):
+                        differs("report", subject, f"filesRunElsewhere names {path}, which {where} does not hold", "stale file")
+                    handed_over += [(path, elsewhere.get(path, workflow)) for path in names]
+                if "passedNames" in wanted:
+                    names = field(document, wanted["passedNames"])
+                    if not isinstance(names, list) or not names or not all(isinstance(name, str) and "::" in name for name in names):
+                        differs("report", subject, f"{wanted['passedNames']} names no passed test", "no test")
+                        names = []
+                    for name in names:
+                        outcomes["passed"][name].append((entry["workflow"], ""))
                 for where, accepted in wanted["pass"].items():
                     value = field(document, where)
                     reports.append({"report": subject, "field": where, "value": value})
