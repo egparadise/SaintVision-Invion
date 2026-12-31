@@ -35,6 +35,7 @@ NO_TRACE = "0" * 32
 NO_APPROVED_INPUT = "containment:v1"
 
 START_AUTHORITY_LOST = "before-execution.start-authority-lost"
+CHECKPOINT_UNSUPPORTED = "before-execution.checkpoint-unsupported"
 #: Every decision taken before anything was sent to a Node, and its only result.
 BEFORE_EXECUTION = {
     START_AUTHORITY_LOST: "denied",
@@ -43,7 +44,7 @@ BEFORE_EXECUTION = {
     "before-execution.reservation-expired": "failed",
     "before-execution.admission-refused": "denied",
     "before-execution.admission-error": "failed",
-    "before-execution.checkpoint-unsupported": "denied",
+    CHECKPOINT_UNSUPPORTED: "denied",
     "before-execution.transmission-refused": "denied",
     "before-execution.transmission-error": "failed",
 }

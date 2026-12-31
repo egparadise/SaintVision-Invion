@@ -13,7 +13,14 @@ from .approvals import ApprovalStore
 from .errors import CheckpointUnsupported, DomainError
 from .leases import assert_fences, lock_resources, lock_run
 from .node_execution import seal_permit
-from .outcomes import START_AUTHORITY_LOST, command_failure, decision, failure_id, refused
+from .outcomes import (
+    CHECKPOINT_UNSUPPORTED,
+    START_AUTHORITY_LOST,
+    command_failure,
+    decision,
+    failure_id,
+    refused,
+)
 from .runs import RunStore, event
 from .sessions import (
     START_UNCONFIRMED,
@@ -440,7 +447,7 @@ class DeliveryQueue:
                         failure=decision(
                             conn,
                             run,
-                            "before-execution.checkpoint-unsupported"
+                            CHECKPOINT_UNSUPPORTED
                             if checkpoint_unsupported
                             else "before-execution.transmission-"
                             + ("refused" if refused(error_code) else "error"),

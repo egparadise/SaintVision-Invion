@@ -409,6 +409,10 @@ class SessionStore:
                 or (container_id and session["container_id"] not in (None, container_id))
             ):
                 raise DomainError("NODE-0035", "Node status is not bound to this execution", 502)
+            # Before the first acknowledgement, an unknown command is a
+            # normal observation of a reserved start that may never have left.
+            if state == "unknown" and session["acked_sequence"] > 0:
+                raise DomainError("NODE-0030", "Node cannot confirm this execution", 503)
             now = database_now(conn)
             acked = max(accepted, session["acked_sequence"])
             if session["acked_sequence"] == 0 and (
