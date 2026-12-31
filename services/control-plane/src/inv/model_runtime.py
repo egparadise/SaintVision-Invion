@@ -195,27 +195,27 @@ class ModelRuntimeStore:
             # A local commitment cannot be replayed as remote verification merely
             # by changing the configured provider while retaining the same key.
             payload["sourceMode"] = "node-mtls-v1"
-        with self.db.transaction(principal.tenant_id) as conn:
-            prior = self.auth._ledger(conn, principal, project, OPERATION, key, payload)
-            self.auth._grant(conn, project, principal.subject_id, "can_request")
-            if prior is not None:
-                permission(conn, project, principal.subject_id, "can_request", linked=True)
-                self._registry_replay(conn, principal, project, run_id, prior)
-                return prior
-            if conn.execute(
-                "SELECT 1 FROM inv.model_runtime_inputs WHERE run_id=%s", (run_id,)
-            ).fetchone():
-                raise DomainError("MODEL-0003", "Model runtime input already frozen", 409)
-            local = (_verified is not None and isinstance(self.db, BoundDatabase)
-                     and isinstance(self.verifier, ConfiguredModelVerifier)
-                     and self.db.registry_binding_policy is None and registry_version_id is None)
-            if local:
-                # This request already owns the new Run and its allocation locks.
-                # Assemble from verified bytes without I/O. Check the full current
-                # authority, binding, files and fences at the write below.
+        local = (_verified is not None and isinstance(self.db, BoundDatabase)
+                 and isinstance(self.verifier, ConfiguredModelVerifier)
+                 and self.db.registry_binding_policy is None and registry_version_id is None)
+        if local:
+            # No external read and no second transaction. The full locked scope
+            # is checked immediately before insertion against this exact image.
+            with self.db.transaction(principal.tenant_id) as conn:
                 binding = bound_input(conn, project, run_id)
                 captured = (None, binding, manifest(conn, binding), _verified[0], (), None)
-            else:
+        else:
+            with self.db.transaction(principal.tenant_id) as conn:
+                prior = self.auth._ledger(conn, principal, project, OPERATION, key, payload)
+                self.auth._grant(conn, project, principal.subject_id, "can_request")
+                if prior is not None:
+                    permission(conn, project, principal.subject_id, "can_request", linked=True)
+                    self._registry_replay(conn, principal, project, run_id, prior)
+                    return prior
+                if conn.execute(
+                    "SELECT 1 FROM inv.model_runtime_inputs WHERE run_id=%s", (run_id,)
+                ).fetchone():
+                    raise DomainError("MODEL-0003", "Model runtime input already frozen", 409)
                 captured = self._scope(conn, principal, project, run_id, workload, proofs, registry_version_id)
         _, binding, body, locations, channels, registry = captured
         if isinstance(self.verifier, ConfiguredRemoteModelReader):

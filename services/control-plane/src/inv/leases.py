@@ -234,13 +234,14 @@ class LeaseStore:
         if set(resources) != {allocation.resource_id for allocation in ordered}:
             raise DomainError("RES-0004", "Resource not found", 404)
         if limits:
+            totals = {r["kind"]: r["used"] for r in conn.execute(
+                """SELECT r.kind,sum(l.amount) AS used FROM inv.resource_leases l
+                JOIN inv.resources r USING(tenant_id,resource_id)
+                WHERE l.project_id=%s AND l.released_at IS NULL GROUP BY r.kind""",
+                (project_id,),
+            ).fetchall()}
             for kind, field in [("cpu", "cpu_millis"), ("memory", "memory_bytes")]:
-                used = conn.execute(
-                    """SELECT coalesce(sum(l.amount),0) AS used FROM inv.resource_leases l
-                    JOIN inv.resources r USING(tenant_id,resource_id)
-                    WHERE l.project_id=%s AND l.released_at IS NULL AND r.kind=%s""",
-                    (project_id, kind),
-                ).fetchone()["used"]
+                used = totals.get(kind, 0)
                 needed = sum(
                     a.amount
                     for a in ordered
@@ -393,12 +394,10 @@ def assert_fences(conn, run_id, proofs):
         or set(proofs) != {r["lease_id"] for r in rows}
     ):
         raise DomainError("LEASE-0002", "Execution allocation set does not match")
-    now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
-    epoch = str(
-        conn.execute("SELECT epoch FROM inv.control_epoch WHERE singleton").fetchone()[
-            "epoch"
-        ]
-    )
+    current = conn.execute(
+        "SELECT epoch,clock_timestamp() AS now FROM inv.control_epoch WHERE singleton"
+    ).fetchone()
+    now, epoch = current["now"], str(current["epoch"])
     if any(
         type(proofs[r["lease_id"]]) is not str
         or proofs[r["lease_id"]] != fence(r)
