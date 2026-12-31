@@ -2,13 +2,13 @@
 
 Verifies that a live-checkpoint-participating Workspace Run survives real SIGKILL node
 disconnection without accidental timing passes:
-  - 30s disconnect (< 50s lease window, < 60s offline threshold): either continues & succeeds
+  - 30s disconnect (< 50s lease window, < 45s offline threshold): either continues & succeeds
     or cleanly enters RECOVERING and resumes to SUCCEEDED (never FAILED / authority_lost).
-  - 70s disconnect (> 50s lease window, > 60s offline threshold): node MUST be observed
+  - 70s disconnect (> 50s lease window, > 45s offline threshold): node MUST be observed
     'offline' during disconnect while Run stays 'running', then upon reconnect MUST enter
     RECOVERING (checkpoint #2), allow Editor fix + 2-approver diff approval, and reach
     Attempt #2 SUCCEEDED.
-  - 300s (5-minute) disconnect (>> 60s offline, across 20+ renewal ticks, < 600s
+  - 300s (5-minute) disconnect (>> 45s offline, across 20+ renewal ticks, < 600s
     LOST_CONTACT_SECONDS): node MUST remain 'offline' while Run stays 'running', then upon
     reconnect MUST enter RECOVERING (checkpoint #2), allow Editor fix + 2-approver diff
     approval, and reach Attempt #2 SUCCEEDED.
@@ -82,6 +82,55 @@ def _make_checkpoint_program(workspace_id: str, sleep_at_200_seconds: int) -> st
         .replace("여기에-작업공간-번호", workspace_id)
         .replace("time.sleep(80)", f"time.sleep({sleep_at_200_seconds})")
     )
+
+
+def _watch_departure(*, client, url, badge, node_id, owner_dsn, run_id, kill_at, duration,
+                     sample_interval, case, timeline):
+    """Bound first observation from SIGKILL and from the last accepted heartbeat.
+
+    Do not refresh the UI manually. Its freshness badge can change before the
+    authoritative API state, so both must be seen independently.
+    """
+    first = {}
+    case["ac07"] = {"limitSeconds": 60, "firstOfflineSeconds": first}
+    query_start = time.monotonic()
+    with psycopg.connect(owner_dsn) as conn:
+        status, age = conn.execute(
+            "SELECT status, extract(epoch from (clock_timestamp()-heartbeat_at)) "
+            "FROM inv.nodes WHERE node_id=%s", (node_id,),
+        ).fetchone()
+    assert status == "online" and age >= 0
+    # Subtract only time already elapsed at query start to conservatively
+    # include the final heartbeat's age without relying on host clock sync.
+    case["ac07"]["heartbeatAgeAtKillSeconds"] = age_at_kill = max(0.0, float(age) - (query_start - kill_at))
+    while True:
+        elapsed = time.monotonic() - kill_at
+        sample = _sample_db_state(owner_dsn, node_id, run_id, elapsed)
+        timeline.append(sample)
+        if sample["nodeStatus"] == "offline":
+            first.setdefault("db", time.monotonic() - kill_at)
+        if elapsed <= 61:
+            response = client.get(url)
+            assert response.status_code == 200, response.status_code
+            row, = (item for item in response.json()["items"] if item["nodeId"] == node_id)
+            sample["apiStatus"] = row["status"]
+            if row["status"] == "offline":
+                first.setdefault("api", time.monotonic() - kill_at)
+            assert badge.is_visible()
+            sample["badge"] = badge.inner_text(timeout=1500).strip()
+            if sample["badge"] == "OFFLINE":
+                first.setdefault("ui", time.monotonic() - kill_at)
+        remaining = duration - (time.monotonic() - kill_at)
+        if remaining <= 0:
+            break
+        time.sleep(min(0.5 if elapsed <= 61 else sample_interval, remaining))
+    if duration == 30:
+        assert "db" not in first and "api" not in first, first
+        return
+    assert set(first) == {"db", "api", "ui"}, first
+    delays = {key: value + age_at_kill for key, value in first.items()}
+    case["ac07"]["fromHeartbeatSeconds"] = delays
+    assert max(delays.values()) <= 60.0, delays
 
 
 def _sample_db_state(owner_dsn: str, node_id: str, run_id: str, elapsed_s: float) -> dict:
@@ -677,21 +726,29 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                 assert ckpt_cnt >= 2, f"{label}: expected >=2 checkpoints before kill, got {row}"
                                 case_rec["checkpointsPinnedBeforeKill"] = ckpt_cnt
 
-                                # SIGKILL node and hold down for the EXACT target disconnect duration!
-                                node_down.set()
-                                time.sleep(0.4)
-                                kill_at = time.monotonic()
-                                daemon_holder["proc"].kill()
-                                daemon_holder["proc"].communicate(timeout=5)
-                                daemon_holder["proc"] = None
-
-                                timeline.append(_sample_db_state(owner_dsn, node_id, run_id, 0.0))
-                                while True:
-                                    elapsed = time.monotonic() - kill_at
-                                    if elapsed >= disc_sec:
-                                        break
-                                    time.sleep(min(sample_int, max(0.2, disc_sec - elapsed)))
-                                    timeline.append(_sample_db_state(owner_dsn, node_id, run_id, time.monotonic() - kill_at))
+                                req_page.get_by_role("button", name="Nodes 인벤토리", exact=True).click()
+                                badge = req_page.get_by_test_id(f"node-status-badge-{node_id}")
+                                expect(badge).to_be_visible(timeout=10_000)
+                                expect(badge).to_have_text("ONLINE", timeout=10_000)
+                                nodes_url = f"{origin}/v1/projects/{project_id}/nodes"
+                                headers = {"Authorization": "Bearer " + jwt_fix.token("requester")}
+                                with httpx.Client(headers=headers, timeout=3) as reader:
+                                    response = reader.get(nodes_url)
+                                    assert response.status_code == 200, response.status_code
+                                    assert any(n["nodeId"] == node_id and n["status"] == "online"
+                                               for n in response.json()["items"])
+                                    node_down.set()
+                                    time.sleep(0.4)
+                                    kill_at = time.monotonic()
+                                    daemon_holder["proc"].kill()
+                                    daemon_holder["proc"].communicate(timeout=5)
+                                    daemon_holder["proc"] = None
+                                    _watch_departure(
+                                        client=reader, url=nodes_url, badge=badge, node_id=node_id,
+                                        owner_dsn=owner_dsn, run_id=run_id, kill_at=kill_at,
+                                        duration=disc_sec, sample_interval=sample_int,
+                                        case=case_rec, timeline=timeline,
+                                    )
 
                                 actual_disc = round(time.monotonic() - kill_at, 2)
                                 case_rec["actualDisconnectSeconds"] = actual_disc
