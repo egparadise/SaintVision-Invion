@@ -110,6 +110,7 @@ check_data_changes() {
     reason=
     if [[ "$active" != "$expected" ]]; then
       reason="Compose configuration"
+      "${COMPOSE[@]}" config --format json | python "$ROOT/tools/recover_pc3_data.py" --differences "$service"
       if [[ "$service" == postgres && "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/docker-entrypoint-initdb.d/init-db.sql"}}legacy{{end}}{{end}}' "$container")" == legacy ]]; then
         reason+=" (legacy init-db.sql mount removed)"
       fi
@@ -216,6 +217,7 @@ case "$ACTION" in
   rollback)
     require_execution_approval
     require_existing_environment
+    require_workspace_data
     require_local_images
     "${COMPOSE[@]}" config --quiet
     rollback_images

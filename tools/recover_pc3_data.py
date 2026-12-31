@@ -38,6 +38,31 @@ def validate(container, project, service, image, volume):
     check(container["State"]["Status"] in ("running", "exited"), "state")
 
 
+def differences(service):
+    """Explain a changed Compose fingerprint without emitting configuration values."""
+    check(service in {"postgres", "minio"}, "service")
+    desired = json.load(sys.stdin)["services"][service]
+    old, = json.loads(docker("container", "inspect", "saintvision-" + service))
+    config = old["Config"]
+    environment = dict(pair.split("=", 1) for pair in config["Env"] if "=" in pair)
+    fields = []
+    for name in ("POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD"):
+        if desired.get("environment", {}).get(name) != environment.get(name):
+            fields.append(name)
+    if desired["image"] != config["Image"]:
+        fields.append("image reference")
+    if desired.get("command") and desired["command"] != config["Cmd"]:
+        fields.append("command")
+    if desired.get("restart") != old["HostConfig"]["RestartPolicy"]["Name"]:
+        fields.append("restart policy")
+    if {v["target"] for v in desired["volumes"]} != {m["Destination"] for m in old["Mounts"]}:
+        fields.append("mount destinations")
+    if fields:
+        print("Changed fields: " + ", ".join(fields), file=sys.stderr)
+    else:
+        print("Review Compose fingerprint, healthcheck and network settings", file=sys.stderr)
+
+
 def recover(env):
     project = env["INV_RELEASE_COMPOSE_PROJECT"]
     specs = [
@@ -60,6 +85,11 @@ def recover(env):
 
 if __name__ == "__main__":
     try:
-        recover(os.environ)
+        if len(sys.argv) == 3 and sys.argv[1] == "--differences":
+            differences(sys.argv[2])
+        elif len(sys.argv) == 1:
+            recover(os.environ)
+        else:
+            sys.exit(2)
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
         sys.exit("Data recovery refused or incomplete. Check both approved identities, volumes and port bindings.")

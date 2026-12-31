@@ -6,6 +6,12 @@ on:
 permissions:
   contents: read
 jobs:
+  rollback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tests/pc3_image_smoke.sh
   existing:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
