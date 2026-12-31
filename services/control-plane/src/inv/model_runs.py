@@ -3,6 +3,7 @@ import asyncio
 from contextvars import ContextVar
 from decimal import Decimal
 from functools import partial
+from threading import Event
 from time import monotonic
 from weakref import WeakValueDictionary
 
@@ -41,6 +42,7 @@ class ResourceObservations:
         self.reads = {}
         self.files = WeakValueDictionary()
         self.waiters = {}
+        self.interest = {}
 
     @staticmethod
     def unavailable():
@@ -283,8 +285,10 @@ class ModelRuns:
             project_scope = (scope[0], principal.tenant_id, project)
             slots = observations.files.setdefault(project_scope, asyncio.Semaphore(4))
 
+            interested = Event()
+
             def guarded():
-                if monotonic() >= deadline:
+                if not interested.is_set() or monotonic() >= deadline:
                     raise DomainError("RES-0007", "Model verification expired", 503, True)
                 return self._read(principal, project, model, version, None)
 
@@ -301,13 +305,16 @@ class ModelRuns:
 
             task = asyncio.create_task(read())
             observations.reads[scope] = task
+            observations.interest[task] = interested
 
             def finished(done):
+                observations.interest.pop(done, None)
                 if observations.reads.get(scope) is done:
                     del observations.reads[scope]
                 if not done.cancelled():
                     done.exception()
             task.add_done_callback(finished)
+        observations.interest[task].set()
         observations.waiters[task] = observations.waiters.get(task, 0) + 1
         try:
             observed, verified = await asyncio.wait_for(asyncio.shield(task), deadline - monotonic())
@@ -317,6 +324,8 @@ class ModelRuns:
             observations.waiters[task] -= 1
             if not observations.waiters[task]:
                 del observations.waiters[task]
+                if task in observations.interest:
+                    observations.interest[task].clear()
         pool = sorted(set(targets).intersection(observed.verified_nodes))
         if not pool:
             rejected()
