@@ -169,13 +169,13 @@ class ModelLocalityStore:
         committed = ModelManifestStore(bound, self.verifier).get(
             principal, project, model_id, version
         )
-        body = manifest_copy(committed["manifest"])
+        body = committed["manifest"]  # get() already returned a validated deep copy.
         if not any(
             r["adapter"] == adapter and r["version"] == adapter_version and mode in r["modes"]
             for r in body["runtimeCompatibility"]
         ):
             rejected()
-        pending, failures = [], []
+        pending, failures, complete = [], [], []
         # One cumulative budget across all replicas, including failed reads.
         budget = self.verifier.max_read_bytes
         started = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
@@ -188,10 +188,21 @@ class ModelLocalityStore:
                 failures.append((node, "verification_budget_exhausted"))
                 continue
             budget -= body["totalBytes"]
+            complete.append((node, subset))
+        if complete:
+            combined = {**body, "replicas": [r for _, sub in complete for r in sub["replicas"]]}
             try:
-                pending.append((node, subset, _capture(conn, self.db, principal, project, subset)))
+                rows = _capture(conn, self.db, principal, project, combined)
+                for node, subset in complete:
+                    pending.append((node, subset, tuple(s for s in rows if s.node_id == node)))
             except DomainError:
-                failures.append((node, "current_verified_local_copy_unavailable"))
+                # An unavailable replica does not invalidate a complete healthy peer.
+                for node, subset in complete:
+                    try:
+                        rows = _capture(conn, self.db, principal, project, subset)
+                        pending.append((node, subset, rows))
+                    except DomainError:
+                        failures.append((node, "current_verified_local_copy_unavailable"))
         return committed["manifestHash"], body, started, pending, failures
 
     def verify_metadata(self, principal, project, metadata, frozen_by_node):

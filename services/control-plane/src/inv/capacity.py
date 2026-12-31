@@ -25,6 +25,7 @@ def project_capacity(conn, project, epoch):
         (epoch, project),
     ).fetchall()
     nodes = {}
+    validated = set()
     for row in rows:
         node = nodes.setdefault(
             row["node_id"],
@@ -41,7 +42,10 @@ def project_capacity(conn, project, epoch):
         if snapshot is None:
             node["measured"] = False
             continue
-        validate_contract("NodeResourceSnapshot", snapshot)
+        # CPU and memory join the same immutable snapshot in this statement.
+        if row["node_id"] not in validated:
+            validate_contract("NodeResourceSnapshot", snapshot)
+            validated.add(row["node_id"])
         if (
             snapshot["cpuBusyMillis"] > snapshot["cpuCapacityMillis"]
             or snapshot["memoryAvailableBytes"] > snapshot["memoryCapacityBytes"]
