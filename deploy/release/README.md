@@ -104,6 +104,19 @@ CANDIDATE
 
 이미지 rebuild와 pull은 `--no-build --pull=never`로 차단한다. migration, DB 생성, volume 생성·삭제는 실행하지 않는다. migration은 별도 백업 확인과 명시적 `INV_MIGRATION_DSN`이 있는 운영자 명령으로만 실행한다.
 
+### PC3 부팅 뒤 배정을 열기 전 확인
+
+운영자는 작업 전에 복귀 확인 마감 시각과 보고 담당자를 기록한다. 부팅 뒤에는 배정을 닫아 둔다. 포털의 정적 화면은 DB에 연결되지 않아도 먼저 열릴 수 있다. 다음 순서로 새 결과를 확인한다.
+
+1. `bash deploy/release/pc3-services.sh ps`로 다섯 서비스를 확인한다. 승인된 런타임 연결로 DB에서 `SELECT 1`이 성공하고 MinIO의 로컬 `/minio/health/live`와 HTTPS 관문의 control-plane `/readyz`가 성공해야 한다. 기존 443 관문의 인증서와 포털도 아래 관문 절차로 확인한다.
+2. 시간 동기화와 `systemctl is-active saintvision-node.service`를 확인한다. [관찰 서비스 점검](pc3-observer.md)에 따라 observer가 healthy이고 오류가 없으며, 인증된 `GET /v1/nodes`에서 배정 대상의 `lastHeartbeatAt`이 이번 기동과 DB 복귀 뒤의 시각으로 갱신되고 `status=active`, `labels.availabilityReason=ready`인지 확인한다. 이전 신호나 화면 배지만으로 판단하지 않는다.
+3. `docker inspect --format '{{.State.Status}} {{.RestartCount}}' saintvision-worker`를 반복 확인한다. running이 유지되고 재시작 횟수가 늘지 않아야 한다. `docker top saintvision-worker -eo pid,nlwp,comm`에서 설정한 실행·제어 스레드가 올라오고 시작 오류가 없는지 확인한 뒤, 점검 작업이 별도로 허가된 경우 한 건의 전달과 정상 종료 영수증도 확인한다. DB 준비가 늦으면 DB 접속 성공 뒤에도 worker가 준비되기까지 약 1분 더 걸릴 수 있다.
+4. `systemctl list-timers --all sv-alarm-check.timer`와 `sudo journalctl -b -u sv-alarm-check.service --no-pager`에서 DB 복귀 뒤의 새 평가 시각과 정상 종료를 확인한다. 미확인·평가 불가·발생 경보는 정상으로 처리하지 않는다. 일상 점검 항목은 별도로 확인한다. 업로드를 사용하는 경우 쓰기 권한 확인과 유지 타이머의 다음 성공 및 3분 미만의 정리 기록도 확인한다.
+
+마감까지 하나라도 확인되지 않으면 배정을 열거나 재시작을 반복하지 않는다. 부팅과 DB 복귀 시각, 마지막 신호 시각, 컨테이너 상태와 재시작 횟수, 타이머 결과, 실패 단계를 비밀값 없이 기록해 담당자에게 보고한다.
+
+GitHub 일회용 예행에서 Docker를 재시작하고 의존 서비스의 기동을 지연했다. DB 접속 뒤 worker 스레드 확인까지 약 47초가 걸린 사례가 있다. 이 관측값은 복귀 보장 시간이 아니다. 시험은 컨테이너 관문과 로컬 MinIO의 빈 업로드 대기열을 사용했다. 실제 호스트 부팅, 전원 차단 뒤 복귀, 원격 업로드는 미검증이다.
+
 ## PC5 24시간 관측 예약 작업
 
 PC5의 관리자 PowerShell에서 승인된 배포본을 사용한다. `$PythonExe`는 관리자가 설치하고 일반 사용자는 바꿀 수 없는 64비트 Python 3.14 실행 파일의 전체 경로다. `$CandidateSha`는 소유자가 승인한 관측 대상의 소문자 40자리 Git SHA다. 관측 대상의 실제 배포 일치는 시작 전에 별도로 확인한다. 단계별로 성공을 확인한 뒤 다음 단계로 간다.
