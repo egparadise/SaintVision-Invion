@@ -131,7 +131,7 @@
    "junit": [
     {
      "file": "core-tests\\.xml",
-     "minimumPassed": 12182,
+     "minimumPassed": 12258,
      "artifact": "saintvision-core-evidence"
     },
     {
@@ -211,7 +211,7 @@
    "junit": [
     {
      "file": "backend-tests\\.xml",
-     "minimumPassed": 11705,
+     "minimumPassed": 11781,
      "count": 2
     },
     {
@@ -232,7 +232,7 @@
    "jobs": [
     {
      "name": "frontend",
-     "minimumPassed": 1889
+     "minimumPassed": 1916
     },
     {
      "name": "Portal Container Build & Hardened Runtime Smoke"
@@ -887,7 +887,7 @@
     },
     {
      "file": "start-button-browser\\.xml",
-     "minimumPassed": 19
+     "minimumPassed": 25
     }
    ]
   },
@@ -2126,6 +2126,310 @@
   ]
  },
  "requiredTests": [
+  {
+   "test": "tests\\.test_release_observation::test_deployment_change_refuses\\[policy\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_release_observation::test_deployment_change_refuses\\[targets\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_release_observation::test_deployment_change_refuses\\[source\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_release_observation::test_deployment_change_refuses\\[image\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_release_observation::test_deployment_change_refuses\\[restart\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_release_observation::test_deployment_change_refuses\\[expired\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_release_observation::test_deployment_change_refuses\\[absent\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_release_observation::test_bound_original_change_refuses\\[source\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_release_observation::test_bound_original_change_refuses\\[receipt\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_release_observation::test_bound_original_change_refuses\\[project\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_release_observation::test_bound_original_change_refuses\\[digest\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_release_observation::test_bound_original_change_refuses\\[start\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_release_observation::test_bound_original_change_refuses\\[end\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_release_observation::test_bound_original_change_refuses\\[missing\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_each_axis_is_mandatory_and_bound\\[absent\\-actual\\-pitr\\-rpo\\-rto\\-retention\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_each_axis_is_mandatory_and_bound\\[absent\\-physical\\-five\\-node\\-ac05\\-placement\\-load\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_each_axis_is_mandatory_and_bound\\[absent\\-physical\\-five\\-node\\-failure\\-recovery\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_each_axis_is_mandatory_and_bound\\[absent\\-long\\-soak\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_each_axis_is_mandatory_and_bound\\[other\\-sha\\-actual\\-pitr\\-rpo\\-rto\\-retention\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_each_axis_is_mandatory_and_bound\\[other\\-sha\\-physical\\-five\\-node\\-ac05\\-placement\\-load\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_each_axis_is_mandatory_and_bound\\[other\\-sha\\-physical\\-five\\-node\\-failure\\-recovery\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_each_axis_is_mandatory_and_bound\\[other\\-sha\\-long\\-soak\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_each_axis_is_mandatory_and_bound\\[other\\-inventory\\-actual\\-pitr\\-rpo\\-rto\\-retention\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_each_axis_is_mandatory_and_bound\\[other\\-inventory\\-physical\\-five\\-node\\-ac05\\-placement\\-load\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_each_axis_is_mandatory_and_bound\\[other\\-inventory\\-physical\\-five\\-node\\-failure\\-recovery\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_each_axis_is_mandatory_and_bound\\[other\\-inventory\\-long\\-soak\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_each_axis_is_mandatory_and_bound\\[summary\\-actual\\-pitr\\-rpo\\-rto\\-retention\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_each_axis_is_mandatory_and_bound\\[summary\\-physical\\-five\\-node\\-ac05\\-placement\\-load\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_each_axis_is_mandatory_and_bound\\[summary\\-physical\\-five\\-node\\-failure\\-recovery\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_each_axis_is_mandatory_and_bound\\[summary\\-long\\-soak\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_each_axis_is_mandatory_and_bound\\[duplicate\\-run\\-actual\\-pitr\\-rpo\\-rto\\-retention\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_each_axis_is_mandatory_and_bound\\[duplicate\\-run\\-physical\\-five\\-node\\-ac05\\-placement\\-load\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_each_axis_is_mandatory_and_bound\\[duplicate\\-run\\-physical\\-five\\-node\\-failure\\-recovery\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_each_axis_is_mandatory_and_bound\\[duplicate\\-run\\-long\\-soak\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_unapproved_is_closed",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_soak_samples_must_be_original",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_invalid_request\\[change0\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_invalid_request\\[change1\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_invalid_request\\[change2\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_invalid_request\\[change3\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_invalid_request\\[change4\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_invalid_request\\[change5\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_invalid_request\\[change6\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_actual_scheduler_decision_must_match",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_raw_failures",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_reject_duplicate_json_and_archive_gaps",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_same_sha_before_and_after_field_import",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_designation_and_signature_rejections\\[expired\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_designation_and_signature_rejections\\[wrong\\-key\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_designation_and_signature_rejections\\[tampered\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_designation_and_signature_rejections\\[single\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_designation_and_signature_rejections\\[foreign\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_designation_and_signature_rejections\\[unknown\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_end_to_end_zip_manual_and_junit",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_node_contribution_enrollment::test_distinct_approvers_and_bound_contents",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_node_contribution_enrollment::test_crash_resume_and_mutually_exclusive_decision\\[cancel\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_node_contribution_enrollment::test_crash_resume_and_mutually_exclusive_decision\\[install\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_node_contribution_enrollment::test_dangerous_source_never_admitted\\[source\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_node_contribution_enrollment::test_dangerous_source_never_admitted\\[inode\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_node_contribution_enrollment::test_dangerous_source_never_admitted\\[device\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_node_contribution_enrollment::test_dangerous_source_never_admitted\\[contributionId\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_node_contribution_enrollment::test_existing_create_command_and_optional_mount\\[True\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_node_contribution_enrollment::test_existing_create_command_and_optional_mount\\[False\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_node_signed_layout::test_signed_storage_requires_one_read_only_bind_and_exact_argv",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_node_signed_layout::test_signed_storage_rejects_other_targets\\[source\\-/\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_node_signed_layout::test_signed_storage_rejects_other_targets\\[source\\-/srv/saintvision\\-contributions\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_node_signed_layout::test_signed_storage_rejects_other_targets\\[source\\-/srv/synthetic/config/state\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_node_signed_layout::test_signed_storage_rejects_other_targets\\[source\\-/srv/saintvision\\-contributions/\\.\\./other\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_node_signed_layout::test_signed_storage_rejects_other_targets\\[source\\-/srv/saintvision\\-contributions/stc_BBBBBBBBBBBBBBBBBBBBBBBBBB\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_node_signed_layout::test_signed_storage_rejects_other_targets\\[contributionId\\-\\.\\./state\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_node_signed_layout::test_signed_storage_rejects_other_targets\\[rootVersion\\-True\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_node_signed_layout::test_signed_storage_rejects_other_targets\\[device\\-0\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_node_signed_layout::test_signed_storage_rejects_other_targets\\[inode\\-\\-1\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_node_signed_layout::test_signed_storage_rejects_other_targets\\[endpoint\\-https://127\\.0\\.0\\.3:8443\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_node_signed_layout::test_signed_storage_rejects_other_targets\\[extra\\-unapproved\\]",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
+  {
+   "test": "tests\\.test_node_signed_layout::test_signed_storage_never_exposes_credential_tree",
+   "reason": "Require individual execution of the signed folder and acceptance checks."
+  },
   {
    "test": "(?:tests\\.)?fixed_storage_host::test_fixed_storage_first_start_renewal_and_replay",
    "reason": "Verify first activation, journal preservation and immutable renewal policies."
