@@ -59,7 +59,7 @@ jobs:
           set -euo pipefail
           export CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local
           image="$GITHUB_WORKSPACE/.work/node-image"
-          mkdir -p "$image" "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/.work/next-core-resume-journey"
+          mkdir -p "$image" "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/.work/fabric-screen-proof"
 
           (cd services/node-agent && go build -mod=readonly -trimpath -o "$GITHUB_WORKSPACE/dist/inv-node" ./cmd/inv-node)
           wctx="$RUNNER_TEMP/workload-ctx"
@@ -72,7 +72,7 @@ jobs:
           wtag="$(jq -r .tag "$RUNNER_TEMP/workload-pkg/evidence.json")"
           wobs="$(docker image inspect --format '{{.Id}}' "$wtag")"
           test "$wobs" = "$(jq -r .imageId "$RUNNER_TEMP/workload-pkg/evidence.json")" || test "$wobs" = "$(jq -r .manifest "$RUNNER_TEMP/workload-pkg/evidence.json")"
-          cp "$RUNNER_TEMP/workload-pkg/evidence.json" "$GITHUB_WORKSPACE/.work/next-core-resume-journey/workload-image-evidence.json"
+          cp "$RUNNER_TEMP/workload-pkg/evidence.json" "$GITHUB_WORKSPACE/.work/fabric-screen-proof/workload-image-evidence.json"
           docker run --rm --network none --read-only --tmpfs /tmp --tmpfs /workspace --workdir /workspace \
             --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
             --entrypoint /usr/local/bin/python3 "$wtag" -I -c \
@@ -130,12 +130,12 @@ jobs:
       - name: Run official provisioning and real browser
         run: >-
           python -m pytest -q -ra -s --strict-markers -o faulthandler_timeout=500
-          tests/integration/test_next_core_resume_journey.py
-          --junitxml=.work/next-core-resume-journey/journey.xml
+          tests/integration/test_fabric_screen_proof.py
+          --junitxml=.work/fabric-screen-proof/journey.xml
       - name: Print reports
         if: always()
         run: |
-          for f in .work/next-core-resume-journey/journey-report.json; do
+          for f in .work/fabric-screen-proof/journey-report.json; do
             if [ -f "$f" ]; then echo "=== $f ==="; cat "$f"; fi
           done
       - name: Upload screen proof artifacts
@@ -143,6 +143,6 @@ jobs:
         if: always()
         with:
           name: screen-proof-72af3e42-journey
-          path: .work/next-core-resume-journey/
+          path: .work/fabric-screen-proof/
           include-hidden-files: true
           retention-days: 14
