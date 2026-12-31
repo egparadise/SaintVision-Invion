@@ -53,6 +53,7 @@ jobs:
           docker build --pull=false --build-arg "PYTHON_IMAGE=$python_base" -f deploy/testing/Dockerfile.python-node -t "inv-python-node:$GITHUB_SHA" .work/node-image
           echo "INV_PYTHON_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-python-node:$GITHUB_SHA")" >> "$GITHUB_ENV"
       - run: |
+          bash -n deploy/release/pc3-services.sh
+          python -m pytest -q tests/core/test_server_config_volume.py -k model_verifier
           python -m pytest -q --tb=short tests/integration/test_model_node.py tests/integration/test_model_retry.py --junitxml=dist/model.xml
           python -c "import xml.etree.ElementTree as E; root=E.parse('dist/model.xml'); assert not root.findall('.//skipped') and len([t for t in root.iter('testcase') if 'test_model_product_http' in t.get('name')]) == 6"
-
