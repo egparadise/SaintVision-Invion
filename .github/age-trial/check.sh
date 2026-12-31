@@ -14,7 +14,7 @@ age() { dpkg-query -W -f='${db:Status-Status}' age 2>/dev/null; }
 rec() { sudo test -e "$P" && echo record || echo none; }
 hook() { echo "$1" | sudo tee /etc/apt/apt.conf.d/zz-trial >/dev/null; }
 unhook() { sudo rm -f /etc/apt/apt.conf.d/zz-trial; }
-gone() { sudo dpkg --purge age >/dev/null 2>&1; sudo rm -f /usr/bin/age /usr/bin/age-keygen; }
+gone() { while pgrep -x apt-get >/dev/null; do sleep 1; done; sudo dpkg --purge age >/dev/null 2>&1; [ -z "$(age)" ] || { echo "trial could not remove age"; exit 1; }; sudo rm -f /usr/bin/age /usr/bin/age-keygen; }
 reset() { unhook; sudo systemctl start docker; sudo docker start n1 >/dev/null; sudo rm -rf "$P"; gone; }
 src() { sudo cp "$w/ubuntu.sources" "$SRC"; [ $# = 0 ] || sudo sed -i "$1" "$SRC"; }
 list() { echo "$1" | sudo tee /etc/apt/sources.list.d/trial.list >/dev/null; }
@@ -28,7 +28,7 @@ t 1 "not installed" verify-when-absent run verify
 t 0 AGE_INSTALL_OK new-install run install; is "record after success" none "$(rec)"
 t 0 ALREADY_INSTALLED install-again run install
 t 0 AGE_VERIFY_OK verify run verify
-echo age-trial > "$w/in"; age-keygen -o "$w/k" 2>/dev/null; age -r "$(age-keygen -y "$w/k")" "$w/in" | age -d -i "$w/k" | cmp - "$w/in" && echo "     encrypt and decrypt: same"
+echo age-trial > "$w/in"; /usr/bin/age-keygen -o "$w/k" 2>/dev/null; is "encrypt and decrypt" age-trial "$(/usr/bin/age -r "$(/usr/bin/age-keygen -y "$w/k")" "$w/in" | /usr/bin/age -d -i "$w/k")"
 sudo cp -a /usr/bin/age-keygen "$w/keep"; echo x | sudo tee -a /usr/bin/age-keygen >/dev/null
 t 1 "files differ" changed-file-verify run verify; t 1 "files differ" changed-file-install run install
 sudo rm /usr/bin/age-keygen; t 1 "files differ" missing-file-verify run verify; sudo cp -a "$w/keep" /usr/bin/age-keygen; t 0 AGE_VERIFY_OK restored-file run verify; reset
@@ -62,7 +62,7 @@ hook 'DPkg::Post-Invoke {"systemctl restart containerd";};'; t 1 "something othe
 hook 'DPkg::Post-Invoke {"docker restart -t 0 n1 >/dev/null; false";};'; t 1 "something other than age changed" restart-and-apt-error run install; after restart-and-apt-error; reset
 hook 'DPkg::Post-Invoke {"systemctl stop docker.socket docker";};'; t 1 "cannot be read. DO NOT" docker-stopped-during run install; after docker-stopped-during; reset
 sudo dpkg -i "$w/tool/trialtool.deb" >/dev/null; hook 'DPkg::Post-Invoke {"DPKG_FRONTEND_LOCKED=1 dpkg --purge trialtool >/dev/null";};'; t 1 "something other than age changed" other-package-removed run install; after other-package-removed; reset
-hook 'DPkg::Post-Invoke {"sleep 6";};'; bash "$S" install >/dev/null 2>&1 & k=$!; for i in $(seq 80); do sudo test -s "$P/before" && break; sleep .5; done; sleep 1.5; kill -9 $k; wait $k 2>/dev/null; sleep 7; is "killed: age" installed "$(age)"; after killed; reset
+hook 'DPkg::Post-Invoke {"sleep 6";};'; bash "$S" install >/dev/null 2>&1 & k=$!; for i in $(seq 80); do sudo test -s "$P/before" && break; sleep .5; done; sleep 1.5; kill -9 $k; wait $k 2>/dev/null; echo "     apt-get still running: $(pgrep -xc apt-get)"; t 1 "DO NOT RE-RUN" "killed, again while apt-get runs" run install; while pgrep -x apt-get >/dev/null; do sleep 1; done; is "killed: age" installed "$(age)"; after killed; reset
 hook 'DPkg::Post-Invoke {"false";};'; t 1 "apt-get failed with" apt-error-after-install run install; after apt-error-after-install
 sudo head -c 200 "$P/before"; echo; sudo mv -T "$P" "$P.$(date +%s)"; t 0 AGE_VERIFY_OK "after moving the record, verify" run verify; t 0 ALREADY_INSTALLED "after moving the record, install" run install; reset
 hook 'DPkg::Pre-Invoke {"false";};'; t 1 "Nothing was installed or changed" apt-error-before-install run install; unhook; is "apt-error-before leaves" "none," "$(rec),$(age)"; t 0 AGE_INSTALL_OK "apt-error-before, again" run install; reset
