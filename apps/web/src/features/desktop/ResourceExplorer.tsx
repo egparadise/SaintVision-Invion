@@ -161,6 +161,7 @@ import {
 import { countConnectedNodes, nodePlacement, nodePlacementText, nodeReportText, shownNodeStatus, unavailableReasonText } from '@/shared/api/nodeObservation';
 import { fetchStorageObservation } from '@/shared/api/storageObservation';
 import { storageSampleOutcome } from './storageSampleOutcome';
+import { StorageSampleRequest } from './StorageSampleRequest';
 import { poolNodeUsage } from './poolNodeUsage';
 import type { StorageObservationView } from '@/contracts/types';
 
@@ -1818,6 +1819,14 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
             <p style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', margin: '0 0 12px 0' }}>
               노드 에이전트가 기록한 스토리지 점유 증명(verify_sample) 관측 결과를 대조합니다. currentHealth는 서버 정의에 따라 "unknown"으로 보존되며, 임의의 "healthy" 상태를 합성하지 않습니다.
             </p>
+
+            <StorageSampleRequest
+              key={projectId}
+              projectId={projectId}
+              runId={runId}
+              contributions={contributions}
+              contributionsState={isLoadingStorage ? 'loading' : storageError ? 'error' : 'success'}
+            />
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', marginBottom: '12px' }}>
               <input

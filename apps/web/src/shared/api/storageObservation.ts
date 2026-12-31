@@ -51,3 +51,33 @@ export async function fetchStorageObservation(
 
   return result;
 }
+
+export interface StorageSampleReceipt {
+  checkId: string;
+  evidenceId: string;
+  requestId: string;
+  contributionId: string;
+}
+
+/**
+ * Ask the Node to compare one folder's files. The answer only says that a check was recorded;
+ * whether the files match has to be read with `fetchStorageObservation`.
+ */
+export async function requestStorageSample(
+  projectId: string,
+  runId: string,
+  contributionId: string,
+  idempotencyKey: string,
+  signal?: AbortSignal
+): Promise<StorageSampleReceipt> {
+  const path = [projectId, runId].map(encodeURIComponent);
+  const receipt = await apiClient<StorageSampleReceipt>(
+    `/v1/projects/${path[0]}/runs/${path[1]}/storage-samples`,
+    { method: 'POST', body: JSON.stringify({ contributionId }), idempotencyKey, signal, expectedStatus: [200, 201] }
+  );
+  if (!receipt || receipt.contributionId !== contributionId ||
+      [receipt.checkId, receipt.evidenceId, receipt.requestId].some((id) => typeof id !== 'string' || !id)) {
+    throw new Error('표본 점검 요청 응답 계약 불일치');
+  }
+  return receipt;
+}
