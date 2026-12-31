@@ -36,6 +36,7 @@ import { START_ALREADY_ACCEPTED, startAccepted, startRefusal, type StartRefusal 
 import { awaitsReceipt, readStopReceipt, stopReceiptText } from '../runs/stopReceipt';
 import { beforeExecutionReason } from '../runs/beforeExecution';
 import { LongRunStatusPanel } from '../runs/LongRunStatusPanel';
+import { RunWaitNotice } from '../runs/RunWaitNotice';
 import { endedByTimeLimit, LongRunTimeoutLimits, parseLongRunTimeout } from '../runs/longRunObservation';
 import {
   createWorkspaceStartOperation,
@@ -432,6 +433,8 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
         if (mounted && res?.runId === activeRunId) setRunResult(res);
       } catch (err) {
         console.warn('Run result poll failed:', err);
+        // Why a start waits is only true for the moment it was read.
+        if (mounted) setRunResult((last) => (last?.waiting ? { ...last, waiting: undefined } : last));
       } finally {
         reading = false;
       }
@@ -2349,6 +2352,9 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                   <p role="status" data-testid="studio-not-started-reason">
                     시작하지 않은 이유: {beforeExecutionReason(shownResult?.evidence?.action)}
                   </p>
+                )}
+                {shownResult?.state === 'scheduled' && currentRun?.state === 'scheduled' && (
+                  <RunWaitNotice waiting={shownResult.waiting} testId="studio-wait-reason" />
                 )}
                 {shownResult?.longRun && (
                   <LongRunStatusPanel result={shownResult}

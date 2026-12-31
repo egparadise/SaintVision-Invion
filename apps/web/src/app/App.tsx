@@ -1159,6 +1159,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
               <NodeDetail
                 node={selectedNode}
                 nodesCurrent={connection !== null}
+                projectId={projectId}
                 resourceUsage={nodeResourceUsage ?? undefined}
                 resourceUsageState={nodeResourceUsageState}
                 resourceUsageError={nodeResourceUsageError}
@@ -1219,6 +1220,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
 
                 <NodeList
                   nodesCurrent={connection !== null}
+                  projectId={projectId}
                   nodes={(!allowSimulation || nodeSimState === 'normal') ? nodes : []}
                   isLoading={(allowSimulation && nodeSimState === 'loading') || nodesState === 'loading'}
                   isForbidden={allowSimulation && nodeSimState === 'forbidden'}

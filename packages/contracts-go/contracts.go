@@ -1227,6 +1227,26 @@ type WorkspaceStartReadiness struct {
     ObservedAt Timestamp `json:"observedAt"`
 }
 
+type NodeSlots struct {
+    NodeId NodeId `json:"nodeId"`
+    Limit int64 `json:"limit"`
+    UsedByProject int64 `json:"usedByProject"`
+}
+
+type NodeSlotsView struct {
+    ProjectId ProjectId `json:"projectId"`
+    Nodes []NodeSlots `json:"nodes"`
+    ObservedAt Timestamp `json:"observedAt"`
+}
+
+type RunWaiting struct {
+    Reason string `json:"reason"`
+    NodeId *NodeId `json:"nodeId"`
+    Slots *NodeSlots `json:"slots"`
+    StartNotAfter *Timestamp `json:"startNotAfter"`
+    ObservedAt Timestamp `json:"observedAt"`
+}
+
 type RunLongExecution struct {
     InstanceId string `json:"instanceId"`
     ConnectionState string `json:"connectionState"`
@@ -1238,6 +1258,7 @@ type RunLongExecution struct {
 
 type RunResultView struct {
     LongRun *RunLongExecution `json:"longRun,omitempty"`
+    Waiting *RunWaiting `json:"waiting,omitempty"`
     Source string `json:"source"`
     RunId RunId `json:"runId"`
     ProjectId ProjectId `json:"projectId"`

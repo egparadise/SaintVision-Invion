@@ -5,6 +5,7 @@ from the product API and the operator's two commands; no business row is written
 """
 
 from contextlib import contextmanager
+import re
 import socket
 import sys
 from threading import Event, Thread
@@ -378,14 +379,39 @@ def test_a_lost_response_does_not_make_a_second_run(screen, lost, reload):
     assert rows(a) == (1, 1, 1)
 
 
+def keep_every_close_text(page):
+    """Every wording the closed terminal showed, also one that was replaced seconds later."""
+    page.evaluate("""() => {
+      window.closeTexts = [];
+      new MutationObserver(() => {
+        const text = document.querySelector('[data-testid="terminal-close-diagnostic"]')?.textContent;
+        if (text && window.closeTexts.at(-1) !== text) window.closeTexts.push(text);
+      }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    }""")
+
+
+def hold_results_until_the_terminal_closed(page):
+    """The real answers reach the page only after the close, as with the five seconds between two reads."""
+    page.evaluate("""() => {
+      const real = window.fetch;
+      window.fetch = async (...args) => {
+        const answer = await real(...args);
+        const url = String(args[0]?.url ?? args[0]);
+        while (url.endsWith('/result') && !window.closeTexts.length) await new Promise((go) => setTimeout(go, 50));
+        return answer;
+      };
+    }""")
+
+
 @pytest.mark.parametrize("screen", ["terminal"], indirect=True, ids=["renewable"])
-def test_terminal_connects_to_the_approved_command(screen):
+def test_terminal_connects_to_the_approved_command(screen, record_property):
     from concurrent.futures import ThreadPoolExecutor
     from inv.long_runs import RenewalWorker
     from playwright.sync_api import expect
 
     a, f = screen, screen.node
     run, command = start_approved(a)
+    keep_every_close_text(a.page)
 
     def serve():
         worker = DeliveryWorker(a.e.db, f.delivery, output_provider=f.storage.provider)
@@ -405,6 +431,7 @@ def test_terminal_connects_to_the_approved_command(screen):
     with ThreadPoolExecutor(max_workers=1) as pool:
         result = pool.submit(serve)
         expect(a.page.get_by_test_id("web-terminal-container")).to_contain_text("terminal-ready", timeout=20000)
+        hold_results_until_the_terminal_closed(a.page)
         assert own(a, """SELECT count(*) FROM inv.terminal_tickets
                          WHERE command_id=%s AND run_id=%s AND consumed_at IS NOT NULL""", (command, run)) == [(1,)]
         result.result(timeout=50)
@@ -412,6 +439,12 @@ def test_terminal_connects_to_the_approved_command(screen):
     closed = a.page.get_by_test_id("terminal-close-diagnostic")
     expect(closed).to_contain_text("프로그램이 끝났습니다", timeout=20000)
     expect(closed).to_contain_text("종료 코드 0 ", timeout=20000)
+    # Nor is it called ended before the browser has read how the server ended it.
+    texts = a.page.evaluate("window.closeTexts")
+    record_property("closeTexts", " || ".join(texts))
+    assert "터미널 연결이 닫혔습니다" in texts[0] and "서버에서 확인하는 중입니다" in texts[0], texts
+    told = [text for text in texts if "프로그램이 끝났습니다" in text]
+    assert told and all(re.search(r"종료 코드 (\d+ |미확인)", text) for text in told), told
     expect(a.page.get_by_test_id("terminal-raw-stream")).to_contain_text("terminal-final")
     expect(a.page.get_by_test_id("terminal-error-alert")).to_have_count(0)
     expect(a.page.get_by_test_id("studio-execution-status-badge")).to_contain_text("SUCCEEDED")

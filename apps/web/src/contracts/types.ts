@@ -552,6 +552,9 @@ export interface TrainingModuleStep {
 }
 
 import type {
+  NodeSlots,
+  NodeSlotsView,
+  RunWaiting,
   RunResultView,
   ResultStopReceipt,
   ResultOutputMetadata,
@@ -577,6 +580,9 @@ import type {
 } from '../../../../packages/contracts-ts/src/index';
 
 export type {
+  NodeSlots,
+  NodeSlotsView,
+  RunWaiting,
   RunResultView,
   ResultStopReceipt,
   ResultOutputMetadata,
