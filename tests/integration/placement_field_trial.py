@@ -283,7 +283,7 @@ def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch, si
     a.e.db.placement_metric_sink = metrics.append
     def report():
         for row in metrics:
-            costs[row["mode"]].append(row["lockHoldMs"])
+            costs[row["mode"]].append(row.get("lockHoldMs", row.get("waitMs", 0)))
         for name, values in costs.items():
             vals = sorted(values)
             print("PHASE",name,len(vals),"p50,p95,max,total ms", *(round(x,1) for x in (vals[len(vals)//2],vals[int(.95*len(vals))],max(vals),sum(vals))))
