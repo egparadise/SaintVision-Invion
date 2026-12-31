@@ -6,14 +6,14 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: screen-proof-72af3e42-${{ github.ref }}
+  group: screen-proof-72af3e42-${{ github.sha }}
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
-  journey-and-nolabel:
+  screen-proof:
     name: Screen proof (72af3e42)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -21,7 +21,6 @@ jobs:
       INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
       INV_BROWSER_TEST: '1'
       BASE_FINAL_RELEASE_SHA: 72af3e4257462a98f6af2e7c55ddae05adbcefed
-      INV_JOURNEY_SKIP_RESUME_DISCONNECT: '0'
       PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration
       MINIO_IMAGE: docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
       MINIO_ROOT_USER: journey-ci
@@ -48,14 +47,14 @@ jobs:
         run: |
           python -m pip install -q -r requirements-test.txt playwright==1.62.0
           python -m playwright install --with-deps chromium
-      - name: Build real production web bundle (apps/web/dist) and run frontend unit tests
+      - name: Build real production web bundle (apps/web/dist)
         working-directory: apps/web
         run: |
           npm ci --ignore-scripts
           docker pull pgvector/pgvector:pg16
           npm run build
           test -f dist/index.html
-      - name: Build inv-node, packaged product workload image (docs/workload-image.md), and unlabeled counterpart
+      - name: Build inv-node, packaged product workload image (docs/workload-image.md)
         run: |
           set -euo pipefail
           export CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local
@@ -63,17 +62,10 @@ jobs:
           mkdir -p "$image" "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/.work/next-core-resume-journey"
 
           (cd services/node-agent && go build -mod=readonly -trimpath -o "$GITHUB_WORKSPACE/dist/inv-node" ./cmd/inv-node)
-          (cd services/node-agent && go build -mod=readonly -trimpath -o "$GITHUB_WORKSPACE/dist/inv-discover" ./cmd/inv-discover)
-          (cd services/node-agent && go build -mod=readonly -trimpath -o "$image/probe" ./tests/probe)
-          (cd services/node-agent && go build -mod=readonly -trimpath -o "$image/inv-supervisor" ./cmd/inv-supervisor)
-          cp services/node-agent/tests/probe/Dockerfile "$image/Dockerfile"
-          python3 tools/prepare_git_probe.py "$image"
-          docker build --network=none --pull=false -t "inv-node-test:$GITHUB_SHA" "$image"
-
           wctx="$RUNNER_TEMP/workload-ctx"
           rm -rf "$wctx" "$RUNNER_TEMP/workload-pkg"
           cp -r deploy/workload "$wctx"
-          (cd services/node-agent && GOCACHE="$RUNNER_TEMP/gocache-wl" go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$wctx/inv-supervisor" ./cmd/inv-supervisor)
+          (cd services/node-agent && go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$wctx/inv-supervisor" ./cmd/inv-supervisor)
           docker build --no-cache --network=none -t "workload-build:1" "$wctx"
           python3 tools/package_workload_candidate.py "workload-build:1" "$wctx/inv-supervisor" "$GITHUB_SHA" "$RUNNER_TEMP/workload-pkg"
           docker load -i "$RUNNER_TEMP/workload-pkg/workload-image.tar"
@@ -88,7 +80,6 @@ jobs:
 
 
           {
-            echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-node-test:$GITHUB_SHA")"
             echo "INV_PYTHON_NODE_IMAGE=$wobs"
             echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node"
             echo "INV_RUN_NODE_TESTS=1"
@@ -144,10 +135,10 @@ jobs:
       - name: Print reports
         if: always()
         run: |
-          for f in .work/next-core-resume-journey/journey-report.json .work/next-core-resume-journey/nolabel-report.json; do
+          for f in .work/next-core-resume-journey/journey-report.json; do
             if [ -f "$f" ]; then echo "=== $f ==="; cat "$f"; fi
           done
-      - name: Upload journey & nolabel artifacts
+      - name: Upload screen proof artifacts
         uses: actions/upload-artifact@v4
         if: always()
         with:

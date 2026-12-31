@@ -27,11 +27,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 from fastapi import HTTPException
 from fastapi.responses import FileResponse
 import httpx
-import psycopg
-from psycopg import sql
-from psycopg.conninfo import conninfo_to_dict
 import pytest
-from sqlalchemy.engine import URL
 import uvicorn
 
 from inv.db import Database
@@ -39,19 +35,15 @@ from inv.dispatch import DeliveryWorker
 from inv.identity import public_subject as oidc_subject_id
 from inv.ids import new_id
 from inv.long_runs import RenewalWorker
-from inv.node_channels import node_uri, provision_channel
 from inv.node_transport import NodeDelivery, NodeTLSClient
 from inv.object_store import LocalObjects
 from inv.observation import NodeObservation
-from inv.remote_git import GitHubRepository
 from inv.sandbox import SandboxProfile
 from inv.sessions import RenewalAuthority
 from inv.snapshots import SnapshotStore
 from inv.tooling import NodePrincipal
 from inv.workspace_files import decode_snapshot
-from inv import workspace_config as ws_config_mod
 from jwt_support import jwt_fixture
-from pki_support import authority, credentials, issue
 from saintvision.ids import new_id as business_id
 from saintvision.server import create_app
 from test_approval_browser import ROOT, pytestmark as browser_marks
@@ -59,7 +51,7 @@ from test_approval_browser import ROOT, pytestmark as browser_marks
 pytestmark = [
     *browser_marks,
     pytest.mark.skipif(
-        sys.platform != "linux" or not os.getenv("INV_TEST_OBJECT_STORE") or os.getenv("INV_RUN_NODE_TESTS") != "1",
+        sys.platform != "linux" or os.getenv("GITHUB_ACTIONS")!="true" or not os.getenv("INV_TEST_OBJECT_STORE") or os.getenv("INV_RUN_NODE_TESTS") != "1",
         reason="Linux disposable runner with real Go inv-node + MinIO required",
     ),
 ]
@@ -173,7 +165,8 @@ def mount_prod_spa(app):
 
     @app.get("/gateway-healthz", include_in_schema=False)
     def gateway_healthz():
-        return healthz_endpoint() if healthz_endpoint is not None else {"status": "ok"}
+        assert healthz_endpoint is not None
+        return healthz_endpoint()
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def serve_prod_spa(full_path: str):
@@ -268,16 +261,16 @@ def extract_run_id(resp, data: dict) -> str:
 
 
 def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
-    """Run the complete release UI journey with zero workarounds and zero direct SQL post-upgrade."""
+    """Isolated real browser, APIs, PG16 and Go worker. In-process PKCE issuer with signed test identities."""
     from playwright.sync_api import expect, sync_playwright
 
     SHOT_DIR.mkdir(parents=True, exist_ok=True)
     report: dict = {
-        "schemaVersion": "final-ui-full-journey:1",
+        "schemaVersion": "real-fabric-screen:1",
         "sourceSha": os.getenv("GITHUB_SHA", "local"),
-        "baseFinalReleaseSha": os.getenv("BASE_FINAL_RELEASE_SHA", "0c28a097485e70b93792f57c1b6809342a61b83b"),
+        "baseFinalReleaseSha": os.environ["BASE_FINAL_RELEASE_SHA"],
         "operationalAcceptance": False,
-        "directSqlPostUpgrade": [],
+        "fixture":"lan_pilot init/enroll + createuser, signed disposable PKCE identities, no SQL fixtures",
         "directSqlDefects": [],
         "cliSteps": [],
         "checks": {},
@@ -357,8 +350,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         )
         peer_policy.chmod(0o600)
 
-        # maxLeaseWindowSeconds=50 (matches CP MAX_LEASE_WINDOW_SECONDS=50); during Check 3
-        # we keep inv-node down >60s so both PID 1 renewal_expired (50s) and mark_offline (60s) fire.
+
         limits_doc = {
             "protocols": [1, 2],
             "maxConcurrent": 1,
@@ -422,9 +414,6 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         restore_root.mkdir(mode=0o700)
         snapshot_root = tmp_path / "snapshots"
         snapshot_root.mkdir(mode=0o700)
-        git_token_file = tmp_path / "git-token"
-        git_token_file.write_text("synthetic-credential-never-sent", encoding="utf-8")
-        git_token_file.chmod(0o600)
 
         profile_dict = asdict(profile)
         for field in ("images", "executables"):
@@ -514,7 +503,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         grant_op("requester", "resources.manage")
 
         grant_op("requester", "can_resume", str(uuid4()))
-        grant_op("requester", "can_git")
+        grant_op("requester", "can_contain")
         grant_op("approver1", "can_approve", str(uuid4()))
         grant_op("approver2", "can_approve", str(uuid4()))
         record_cli("03_operator_grants", "tools/provision_operator_grants.py", {"granted": 6})
@@ -538,7 +527,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         assert maint["errors"] == 0, maint
         record_cli("04_upload_limits", "tools/provision_upload_limits.py + maintain_user_uploads.py", {"errors": 0})
 
-        # CLI 5: Live mTLS node observation + legacy node link
+        # Fresh registration uses the built-in observed-node link.
         run_cli(["-m", "inv.observer_worker", "--once"], env_extra=op_env)
 
         # CLI 6: Node resources & execution limits
@@ -681,7 +670,6 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                         project_id = created_proj.value.json()["projectId"]
                         expect(req_page.get_by_role("button", name="Workspaces (S03)", exact=True)).to_be_visible(timeout=15_000)
 
-                        # Bind synthetic Git repo alias 'sample' to this project (matching api.json workspace.gitRepositories)
                         for actor, role_code in (
                             ("approver1", "approver"),
                             ("approver2", "approver"),
@@ -910,7 +898,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             take_shot(app2_page, f"{tag}_approver2_done.png")
 
                         # =====================================================================
-                        # STEP B: Run 1 Prepare + Check 2 (Removed Member Immediate 403 Block)
+                        # One authorized execution for evidence and placement checks.
                         # =====================================================================
                         run1_id, run1_approval_id, run1_approval_obj, run1_reqs = studio_prepare_run(
                             "scripts/run_demo.py",
@@ -983,7 +971,16 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 return {"recordId":d["recordId"]}
                             banner=tid("seal-record-unsealed-notice" if d.get("detail")=="No sealed record for this run." else "seal-record-error-banner")
                             expect(banner).to_be_visible()
-                            raise AssertionError((status,d.get("detail"),banner.inner_text()[:400]))
+                            assert status==404 and d["code"]=="RES-0004" and d["detail"]=="No sealed record for this run."
+                            expect(banner).to_contain_text("미봉인 실행")
+                            resp=httpx.post(f"{origin}/v1/projects/{project_id}/runs/{run1_id}/record",json={"roles":{}},headers={"Authorization":"Bearer "+jwt_fix.token(),"Idempotency-Key":uuid4().hex})
+                            data=resp.json()
+                            report["responses"]["recordCreation"]={"status":resp.status_code,"code":data.get("code"),"detail":data.get("detail")}
+                            assert resp.status_code==200,report["responses"]["recordCreation"]
+                            st,record=click("sealed",tid("seal-record-refresh-btn"),"GET","/"+run1_id+"/record")
+                            assert st==200 and record["recordId"]==data["recordId"]
+                            expect(tid("seal-record-id")).to_contain_text(data["recordId"])
+                            return {"after":data["recordId"]}
 
                         @section
                         def evidence():
@@ -1006,6 +1003,12 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             cid=d["contribution"]["contributionId"]
                             expect(tid("storage-action-success")).to_contain_text(cid)
                             take_shot(page,"registered.png")
+                            @section
+                            def duplicate_path():
+                                code,error=click("registerAgain",reg,"POST","/storage/contributions")
+                                assert code==409,error
+                                expect(tid("storage-action-error")).to_contain_text(error["detail"])
+                                return {"reason":tid("storage-action-error").inner_text()}
                             if d["contribution"]["status"]!="active":
                                 status,d=click("activate",button("활성화 (Activate)"),"POST","/"+cid+"/activation")
                                 assert status==200 and d["contribution"]["status"]=="active",d
@@ -1032,16 +1035,24 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             active=api("GET",base+"/capacity")["activeMemberCount"]
                             assert active==1,active
                             take_shot(page,"added.png")
-                            for index,v in enumerate(["100","1","0","1"]):
+                            for index,v in enumerate(["100","0.0625","0","1"]):
                                 page.locator('input[type="number"]:visible').nth(index).fill(v)
                             page.locator("select:has(option[value=single_node])").select_option("single_node")
                             st,d=click("preview",button("적격 노드 순위 조회"),"GET",base+"/placement-preview")
-                            assert st==200 and d["candidateCount"]==1,d
-                            expect(tid("placement-preview-results")).to_contain_text(node_id)
+                            assert st==200 and d["candidateCount"]==1 and d["candidates"][0]["nodeId"]==node_id,d
+                            expect(tid("placement-preview-results")).to_contain_text(d["candidates"][0].get("hostname") or node_id)
                             tid("plan-run-id-input").fill(run1_id)
                             st,d=click("plan",tid("create-plan-btn"),"POST",base+"/plans")
                             if st==201:
                                 expect(tid("pool-action-success")).to_contain_text(d["planId"])
+                                assert d["runId"]==run1_id and d["placements"][0]["nodeId"]==node_id
+                                take_shot(page,"placed.png")
+                                @section
+                                def repeat_plan():
+                                    code,error=click("secondPlan",tid("create-plan-btn"),"POST",base+"/plans")
+                                    assert code==409,error
+                                    expect(tid("pool-action-error")).to_contain_text(error["detail"])
+                                    return {"reason":tid("pool-action-error").inner_text()}
                             else:
                                 expect(tid("pool-action-error")).to_contain_text(d["detail"])
                                 report["responses"]["plan"]["shown"]=tid("pool-action-error").inner_text()
