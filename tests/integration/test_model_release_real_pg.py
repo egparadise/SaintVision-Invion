@@ -911,3 +911,32 @@ def test_release_requires_passing_project_evaluations(
                                  "violations", "passedGate", "startedAt", "endedAt"}
             assert client.get(path, params={"after": key}).json() == {"items": [], "nextCursor": None}
         assert client.get(path, params={"limit": 101}).status_code == 422
+
+
+def test_mixed_evaluations_and_scoped_pages(owner_engine, app_engine, two_tenants, frozen_now):
+    tenant, other_tenant = two_tenants
+    with owner_engine.begin() as c:
+        mine = _seed(c, tenant_id=tenant, now=frozen_now, project_code="ev-page")
+        other = _seed(c, tenant_id=other_tenant, now=frozen_now, project_code="outside")
+        second = _seed_subjects(c, tenant_id=tenant, project_id=mine["project_id"],
+                                user_id=mine["user_id"], now=frozen_now, label="second-page")
+        c.execute(text("UPDATE eval_runs SET passed_gate=false WHERE eval_run_id=:e"),
+                  {"e": second["eval_run"]})
+        _insert(c, "model_lineage", tenant_id=tenant, model_version_id=mine["version_id"],
+                kind="eval_run", subject_id=second["eval_run"], relation="evaluated_by",
+                recorded_at=frozen_now)
+    with _client(app_engine, tenant_id=tenant, user_id=mine["user_id"], now=frozen_now,
+                 observation=_observation(mine["project_id"], mine["model_id"], "1.0.0")) as client:
+        for suffix, field, kind in (("eval/runs", "evalRunId", "eval_run"),
+                                    ("dataset-versions", "datasetVersionId", "dataset_version")):
+            path = f"/v1/projects/{mine['project_id']}/{suffix}"
+            low, high = sorted([mine["subjects"][kind], second[kind]])
+            first = client.get(path, params={"limit": 1}).json()
+            assert first["items"][0][field] == first["nextCursor"] == low
+            last = client.get(path, params={"limit": 1, "after": low}).json()
+            assert last["nextCursor"] is None and [row[field] for row in last["items"]] == [high]
+            assert client.get(path, params={"after": high}).json() == {"items": [], "nextCursor": None}
+            assert client.get(f"/v1/projects/{other['project_id']}/{suffix}").status_code == 403
+        response = client.post(_path(mine), json=DECLARATION, headers=_headers())
+        assert response.status_code == 409 and "did not pass" in response.json()["detail"]
+        assert _stage(owner_engine, mine["version_id"]) == "draft"

@@ -5,10 +5,9 @@ request could reach it (#144/#146). The reverse direction -- "which model
 versions were built from these bytes" -- had no function at all. These two routes
 are that request path, and nothing here writes a row or an audit entry.
 
-**What these routes can and cannot prove.** Only ``models`` and ``datasets``
-carry ``project_id``; ``code_commits``, ``container_images``, ``eval_runs`` and
-``approvals`` carry none, at any depth. So a project member can be served dataset
-and deployment detail, and for the rest only a count -- and ``fullyTraceable`` is
+A project's datasets and deployments have detail in the trace. Evaluations
+are checked through their suite's project and only contribute a count and
+a release condition. Other scoped-out kinds also contribute only a count -- and ``fullyTraceable`` is
 therefore false for almost every real model version. ``traceabilityLimitedByScope``
 exists so that false is legible as a permission boundary rather than as a
 recording gap. Lifting it needs either a tenant-wide lineage grade or a
