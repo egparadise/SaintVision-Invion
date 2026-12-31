@@ -82,7 +82,7 @@ def main(root):
         shutil.copyfile(real, place)
         place.chmod(0o755)
     # Small terminal descriptions so Python's line editor works in the web terminal.
-    shutil.copytree("/usr/lib/terminfo", root / "usr/lib/terminfo", symlinks=True)
+    shutil.copytree("/usr/share/terminfo", root / "usr/share/terminfo", symlinks=True)
     # Time zones, for example zoneinfo.ZoneInfo("Asia/Seoul").
     shutil.copytree("/usr/share/zoneinfo", root / "usr/share/zoneinfo", symlinks=True)
     for package in ("ncurses-base", "tzdata"):
