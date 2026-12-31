@@ -2,6 +2,7 @@ name: Disposable placement reservation trial
 on:
   push:
     branches: [egparadise/five-node-load-adapter]
+    paths-ignore: ['docs/**']
 permissions:
   contents: read
 jobs:

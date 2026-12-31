@@ -1,8 +1,6 @@
 """Hosted disposable trial only. Two Go Nodes with real mTLS and signed OIDC tokens."""
 import base64
-from datetime import time
-import traceback
-from pathlib import Pathdelta
+from datetime import timedelta
 import json
 import threading
 import time
