@@ -101,7 +101,11 @@ def configured_business(database, tokens):
         # that role, so a kernel denial is recorded through it rather than through
         # a second connection of its own. Exposed on the app's state so the return
         # type -- and every existing caller -- stays as it was.
+        from functools import partial
+        from .business_seal import confirmed_success
+
         business.state.integrated = True
+        business.state.confirmed_run_success = partial(confirmed_success, database)
         business.state.denial_engine = engine
         return business
     except Exception:
