@@ -24,14 +24,7 @@ unresolvable makes the whole answer false. The registry itself must load and be
 non-empty (``all([])`` is ``True``, which is the failure this is written to avoid), and
 the release must carry the policy pin it was accepted against.
 
-**What it reports today.** The last bullet is false for every decision, because the
-authoritative target registry and the Evidence canonical-digest resolver do not exist
--- the contract owner made that a separate card (§0-1.2, §0-1.4) and forbade comparing
-the caller's own values instead. So this projection answers false everywhere, which is
-exactly what the read surface's ``Literal[False]`` and ``Literal[0]`` say. They are not
-a placeholder standing in for an unwritten projection; the projection is here, and it
-agrees with them. ``refs_bound`` is the one switch the follow-up card flips, and the
-tests drive it both ways so the satisfied path is tested rather than asserted.
+The public list stays closed. Only a measured local read can verify references.
 """
 
 from __future__ import annotations
@@ -53,13 +46,7 @@ from ..db.models import (
     ReleaseManifest,
 )
 from . import release_acceptance_policy as policy
-
-#: Card 194 supplies the registry and resolver, but this projection still accepts only a
-#: boolean seam and cannot re-resolve each proposal's stored refs. Leaving this false is
-#: deliberate: flipping it would count every attested row without checking its targets
-#: and Evidence. A follow-up must pass the actual resolver result, not merely change this
-#: constant; the public read contract consequently remains fail closed.
-AUTHORITATIVE_REFS_BOUND = False
+from . import release_observation
 
 #: Why a release is not signed off, as the read surface's closed value (§0-1.1). One
 #: string for every prerequisite gap, because a reader deciding between "nobody signed"
@@ -115,7 +102,7 @@ def evaluate(
     tenant_id: uuid.UUID,
     release: ReleaseManifest,
     now: dt.datetime,
-    refs_bound: bool = AUTHORITATIVE_REFS_BOUND,
+    observation=None,
 ) -> SignOff:
     """Answer for one release, reading the rows rather than trusting a cached flag."""
 
@@ -196,17 +183,14 @@ def evaluate(
                 )
             )
             continue
-        voters = frozenset(
-            vote.user_id
-            for vote in session.scalars(
-                select(ReleaseAcceptanceVote).where(
-                    ReleaseAcceptanceVote.tenant_id == tenant_id,
-                    ReleaseAcceptanceVote.proposal_id == decision.proposal_id,
-                    ReleaseAcceptanceVote.human_attestation_version
-                    == HUMAN_ATTESTATION_VERSION,
-                )
-            ).all()
-        )
+        votes = session.scalars(
+            select(ReleaseAcceptanceVote).where(
+                ReleaseAcceptanceVote.tenant_id == tenant_id,
+                ReleaseAcceptanceVote.proposal_id == decision.proposal_id,
+                ReleaseAcceptanceVote.human_attestation_version == HUMAN_ATTESTATION_VERSION,
+            )
+        ).all()
+        voters = frozenset(vote.user_id for vote in votes)
         if len(voters) < 2:
             states.append(
                 CriterionState(
@@ -215,19 +199,12 @@ def evaluate(
                 )
             )
             continue
-        if not refs_bound:
-            # §3-1: without an authoritative registry to resolve against, an accepted
-            # decision is a decision about references nobody can check. It does not
-            # count, and no fallback compares the caller's own values.
-            states.append(
-                CriterionState(
-                    ref,
-                    False,
-                    reason="target and measurement references cannot be resolved",
-                    acceptance_id=decision.acceptance_id,
-                    operators=voters,
-                )
-            )
+        reason = release_observation.refusal(
+            session, tenant_id, release, decision, ref, now, observation, votes
+        )
+        if reason:
+            states.append(CriterionState(ref, False, reason=reason,
+                                         acceptance_id=decision.acceptance_id, operators=voters))
             continue
         operators |= voters
         states.append(

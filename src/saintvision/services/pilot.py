@@ -484,6 +484,7 @@ def pilot_readiness(
     tenant_id: uuid.UUID,
     now: dt.datetime,
     release_id: str | None = None,
+    observation=None,
 ) -> dict[str, Any]:
     """Whether the evidence AC-12 requires actually exists.
 
@@ -571,7 +572,7 @@ def pilot_readiness(
         # first would make a complete catalogue impossible to observe until the whole
         # two-person write path and its prerequisites are deployed.
         sign_off = release_sign_off.evaluate(
-            session, tenant_id=tenant_id, release=release, now=now
+            session, tenant_id=tenant_id, release=release, now=now, observation=observation
         )
     if not database_drills:
         blockers.append("no passing database recovery drill")
