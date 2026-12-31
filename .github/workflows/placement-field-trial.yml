@@ -27,12 +27,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: efeb425b9060b9db4829e377bfc40b56241ddef9
-      - name: Use the merged candidate unchanged except for the independent trial
+      - name: Pin merged candidate, independent trial and two ordered performance changes
         run: |
           test "$(git rev-parse HEAD)" = efeb425b9060b9db4829e377bfc40b56241ddef9
           git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git restore --source=FETCH_HEAD --worktree -- tests/integration/placement_field_trial.py
           git diff --exit-code HEAD -- . ':!tests/integration/placement_field_trial.py'
+          git fetch --no-tags --depth=3 origin c915165fee6439e2bc1be5bcedbfc51926ebe742
+          test "$(git rev-parse FETCH_HEAD~1)" = 09d452b8b12269fdb8a96cbf4fc1617689dac687
+          git diff --exit-code HEAD FETCH_HEAD~2 -- services/control-plane/src/inv
+          git diff FETCH_HEAD~2 FETCH_HEAD~1 | git apply -
+          git diff FETCH_HEAD~1 FETCH_HEAD | git apply -
+          git diff --exit-code FETCH_HEAD -- services/control-plane/src/inv
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
