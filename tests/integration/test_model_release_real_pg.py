@@ -881,6 +881,13 @@ def test_release_requires_passing_project_evaluations(
         assert result.status_code == 409, result.text
         assert detail in result.json()["detail"]
         assert _stage(owner_engine, mine["version_id"]) == "draft"
+        datasets = f"/v1/projects/{mine['project_id']}/dataset-versions"
+        data, = client.get(datasets).json()["items"]
+        assert data["datasetVersionId"] == mine["subjects"]["dataset_version"]
+        assert data["projectId"] == mine["project_id"]
+        assert set(data) == {"projectId", "datasetVersionId", "datasetName", "version",
+                             "contentSha256", "createdAt"}
+        assert client.get(datasets, params={"after": data["datasetVersionId"]}).json()["items"] == []
         path = f"/v1/projects/{mine['project_id']}/eval/runs"
         page = client.get(path, params={"limit": 1})
         assert page.status_code == 200, page.text
