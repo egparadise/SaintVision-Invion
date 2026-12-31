@@ -1,0 +1,35 @@
+name: Signed storage host preflight
+'on':
+  push:
+    branches:
+    - ci/codex/storage-host-suite-17cf44ef
+permissions:
+  contents: read
+jobs:
+  host-storage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 42
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        ref: 17cf44ef1dbd7eb4985be48336dfecf12c65ecab
+        fetch-depth: 0
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - run: python -m pip install . ./services/control-plane pytest pyyaml
+    - run: python -m pytest --junitxml=/tmp/node-boot.xml -q tests/test_node_host_boot.py tests/test_node_fixed_host.py tests/test_node_signed_layout.py tests/test_node_five_fleet_harness.py
+    - run: 'test "$RUNNER_ENVIRONMENT" = github-hosted
+
+        sudo --preserve-env=PATH "$(command -v python)" -B -m pytest --noconftest -q --tb=short --junitxml=/tmp/fixed-storage.xml tests/fixed_storage_host.py'
+    - run: PYTHONPATH=tools:tests:. python -m pytest -q --junitxml=/tmp/related.xml tests/test_node_fixed_relocation.py tests/normal_renewal_package.py tests/test_collect_release_verdict.py tests/test_node_contribution_enrollment.py tests/test_contribution_history.py tests/test_placement_load.py tests/core/test_model_observations.py tests/test_release_observation.py tests/test_ac11_field_input.py
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: host-check
+        path: '/tmp/node-boot.xml
+
+          /tmp/fixed-storage.xml
+
+          /tmp/related.xml'
