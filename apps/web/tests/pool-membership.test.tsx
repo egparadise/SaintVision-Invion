@@ -180,3 +180,56 @@ describe('listing pool members', () => {
     expect(byId('pool-members-notice')?.textContent).toContain(text);
   });
 });
+
+describe('what a measured pool Node really measured', () => {
+  const GiB = 1024 ** 3;
+  const cells = () => [...container.querySelectorAll('[data-testid="pool-node-breakdown-table"] tbody td')].map((td) => td.textContent);
+  const table = async (row: object, list = nodes, judgedNodes = [judged(WORKS, 'ready')]) => {
+    answer = (_method, url) => url.startsWith('/v1/nodes?')
+      ? { items: judgedNodes, nextCursor: null }
+      : { ...capacity('pool-default', [WORKS]), nodes: [{ nodeId: WORKS, hostname: 'works', measured: true, ...row }] };
+    await open(list);
+    return cells();
+  };
+  // The integrated server fills CPU and RAM only and leaves the GPU at 0.
+  const cpuAndRam = {
+    offered: { cpuMillicores: 8000, ramBytes: 16 * GiB, gpuDevices: 0 },
+    used: { cpuMillicores: 3000, ramBytes: 4 * GiB, gpuDevices: 0 },
+    spare: { cpuMillicores: 5000, ramBytes: 12 * GiB, gpuDevices: 0 },
+  };
+  const sampled = (used: number) => ({
+    offered: { ...cpuAndRam.offered, gpuDevices: 2 },
+    used: { ...cpuAndRam.used, gpuDevices: used },
+    spare: { ...cpuAndRam.spare, gpuDevices: 2 - used },
+  });
+  const unjudged = nodes.map((n) => ({ ...n, heartbeatAuthenticated: false }));
+
+  it.each([
+    ['the Node list', nodes, []],
+    ['the server judgement', unjudged, [judged(WORKS, 'ready')]],
+  ])('claims only CPU and RAM, reservations included, when %s shows a heartbeat server', async (_name, list, judgedNodes) => {
+    const [, offered, used, spare, label] = await table(cpuAndRam, list, judgedNodes);
+    // Nothing offered is a known 0; how much is used is not known.
+    expect(offered).toMatch(/ · 0 GPU$/);
+    expect(spare).toMatch(/ · 0 GPU$/);
+    expect(used).toMatch(/^3C · 4(\.0+)? Gi?B \(CPU·RAM은 예약한 양 포함\) · GPU 사용량은 측정하지 않음$/);
+    expect(used).not.toContain('0 GPU');
+    expect(label).toBe('CPU·RAM만 실측 (CPU and RAM measured)');
+  });
+
+  it.each([1, 0])('keeps the GPU figure of a server that samples it (%i used)', async (gpus) => {
+    const [, offered, used, , label] = await table(sampled(gpus), unjudged, []);
+    expect(offered).toMatch(/ · 2 GPU$/);
+    expect(used).toMatch(new RegExp(` · ${gpus} GPU$`));
+    // Its amounts are usage samples alone.
+    expect(used).not.toContain('예약');
+    expect(label).toBe('실측 (measured)');
+  });
+
+  it('does not call a GPU measured that such a server gives no amount for', async () => {
+    const [, , used, , label] = await table(cpuAndRam, unjudged, []);
+    expect(used).toMatch(/ · GPU 사용량 측정값 없음$/);
+    expect(used).not.toContain('예약');
+    expect(label).toBe('CPU·RAM만 실측 (CPU and RAM measured)');
+  });
+});

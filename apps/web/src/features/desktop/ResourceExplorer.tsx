@@ -161,6 +161,7 @@ import {
 import { countConnectedNodes, nodePlacement, nodePlacementText, nodeReportText, shownNodeStatus, unavailableReasonText } from '@/shared/api/nodeObservation';
 import { fetchStorageObservation } from '@/shared/api/storageObservation';
 import { storageSampleOutcome } from './storageSampleOutcome';
+import { poolNodeUsage } from './poolNodeUsage';
 import type { StorageObservationView } from '@/contracts/types';
 
 export interface ResourceExplorerProps {
@@ -2189,17 +2190,21 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                         </tr>
                       </thead>
                       <tbody>
-                        {poolCapacity.nodes.map((pn) => (
+                        {poolCapacity.nodes.map((pn) => {
+                          const usage = poolNodeUsage(pn, nodeJudgements?.has(pn.nodeId) === true ||
+                            nodes.find((n) => n.id === pn.nodeId)?.heartbeatAuthenticated === true);
+                          return (
                           <tr key={pn.nodeId} style={{ borderBottom: '1px solid var(--color-border-strong)' }}>
                             <td style={{ padding: '6px 10px', fontWeight: 600 }}>{pn.hostname} ({pn.nodeId})</td>
                             <td style={{ padding: '6px 10px' }}>{pn.offered.cpuMillicores / 1000}C · {formatBytes(pn.offered.ramBytes)} · {pn.offered.gpuDevices} GPU</td>
-                            <td style={{ padding: '6px 10px' }}>{pn.measured ? `${pn.used.cpuMillicores / 1000}C · ${formatBytes(pn.used.ramBytes)} · ${pn.used.gpuDevices} GPU` : '미측정 (measured: false)'}</td>
+                            <td style={{ padding: '6px 10px' }}>{pn.measured ? `${pn.used.cpuMillicores / 1000}C · ${formatBytes(pn.used.ramBytes)}${usage.reservedNote} · ${usage.gpuUsed}` : '미측정 (measured: false)'}</td>
                             <td style={{ padding: '6px 10px' }}>{pn.measured ? `${pn.spare.cpuMillicores / 1000}C · ${formatBytes(pn.spare.ramBytes)} · ${pn.spare.gpuDevices} GPU` : '미측정 (measured: false)'}</td>
                             <td style={{ padding: '6px 10px', color: pn.measured ? 'var(--color-status-online)' : 'var(--color-status-degraded)', fontWeight: 600 }}>
-                              {pn.measured ? '실측 (measured)' : '미측정 (unmeasured)'}
+                              {pn.measured ? usage.label : '미측정 (unmeasured)'}
                             </td>
                           </tr>
-                        ))}
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
