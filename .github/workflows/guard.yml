@@ -1,0 +1,20 @@
+name: Synthetic field checks
+on:
+  push:
+    branches: [ci/codex/guard-synthetic-old1]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          sudo systemctl start postgresql
+          sudo -u postgres createuser --createdb "$USER"
+          for f in *.sh; do bash -n "$f"; done
+          python3 -u run.py
