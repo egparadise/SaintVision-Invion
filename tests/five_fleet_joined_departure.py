@@ -212,7 +212,7 @@ class Retirement:
 
 def check_members(request, active, revoked):
     with psycopg.connect(request["database"]["dsn"], row_factory=dict_row) as db:
-        db.execute("SET TRANSACTION READ ONLY")
+        # assert_channel takes FOR SHARE. Keep its row lock until both pins are checked.
         db.execute("SELECT set_config('inv.tenant_id',%s,true)", (request["tenant"],))
         rows = db.execute("SELECT * FROM inv.node_channels WHERE tenant_id=%s", (request["tenant"],)).fetchall()
         assert {row["node_id"] for row in rows if row["enabled"]} == set(active)
@@ -225,6 +225,7 @@ def check_members(request, active, revoked):
                     assert (exc.code, exc.status) == ("NODE-0033", 403)
                 else:
                     raise AssertionError("retired channel accepted")
+        db.rollback()
 
 
 def pins(request, cycle, node):
