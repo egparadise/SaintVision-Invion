@@ -161,6 +161,7 @@ dsn=tmp_path/'runtime.dsn'
 dsn.write_text(os.environ['INV_RUNTIME_DSN'])
 command('python','tools/prepare_server_config.py','--image',os.environ['BACKEND'],'--directory',str(bundle),'--worker-volume',os.environ['INV_WORKER_CONFIG_VOLUME'],'--volume',os.environ['INV_CONFIG_VOLUME'],'--observer-dsn-file',str(dsn))
 def launch(first=False):
+    command("bash","tests/pc3_frozen_copy.sh")
     pc3('preflight')
     if first:
         subprocess.run(["bash","deploy/release/pc3-services.sh","up"],check=True,
@@ -716,16 +717,17 @@ with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
             req_page.get_by_role('button',name='Nodes 인벤토리',exact=True).click()
             card=req_page.get_by_test_id('node-card-'+node_id)
             expect(card).to_be_visible()
-            expect(card).not_to_contain_text('유실(Lost)')
+            expect(card).to_contain_text('새 작업을 받을 수 있음',timeout=30000)
             proc=daemon_holder['proc']
             t=time.monotonic()
             proc.send_signal(__import__("signal").SIGSTOP)
-            expect(card).to_contain_text('유실(Lost)',timeout=60000)
+            expect(card).to_contain_text('서버가 오프라인으로 판정함',timeout=60000)
+            assert 'OFFLINE' in card.inner_text()
             elapsed=time.monotonic()-t
             mark(f'Loss shown at {elapsed:.3f}s')
             assert elapsed<=60
             proc.send_signal(__import__("signal").SIGCONT)
-            expect(card).not_to_contain_text('유실(Lost)',timeout=30000)
+            expect(card).to_contain_text('새 작업을 받을 수 있음',timeout=30000)
             mark('Recovery shown')
             command('docker','stop','saintvision-web')
             pc3('stop')
