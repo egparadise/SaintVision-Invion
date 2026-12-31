@@ -180,6 +180,7 @@ jobs:
       EXPECTED: >-
           test_actual_browser_long_run_status_gate_timeout_and_reconnect
           test_actual_browser_distinguishes_kill_switch_from_user_cancellation
+          test_actual_browser_tells_a_cancelled_record_from_the_confirmed_stop
           test_actual_browser_keeps_started_work_running_through_a_drain
     steps:
       - uses: actions/checkout@v4
@@ -199,7 +200,7 @@ jobs:
         run: >-
           python -m pytest -q -ra --strict-markers -o faulthandler_timeout=300
           tests/integration/test_long_run_browser.py --junitxml=.work/long-run-browser.xml
-      - name: Require exactly these 3 journeys, none skipped
+      - name: Require exactly these 4 journeys, none skipped
         run: python tools/browser_checks/require_journeys.py .work/long-run-browser.xml $EXPECTED
       - uses: actions/upload-artifact@v4
         if: always()

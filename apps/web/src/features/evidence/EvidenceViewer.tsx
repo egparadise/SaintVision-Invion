@@ -4,6 +4,7 @@ import { apiClient } from '@/shared/api/client';
 import type { RunResultView } from '@/contracts/types';
 import { endedByTimeLimit, longRunStopNotice, LongRunNotice } from '../runs/longRunObservation';
 import { beforeExecutionReason } from '../runs/beforeExecution';
+import { outcomeUnknown, OUTCOME_UNKNOWN_TEXT } from '../runs/stopReceipt';
 
 export interface EvidenceViewerProps {
   runId: string;
@@ -182,11 +183,20 @@ const duringExecutionReasons = new Map([
 
 export function describeRunFailureNotice(res: {
   evidence?: { result?: string | null; action?: string | null } | null;
+  outcomeUnknownEvidence?: { action?: string | null } | null;
   state?: string | null;
   longRun?: { connectionState?: string; stopCause?: string | null } | null;
   stopReceipt?: { processStarted?: boolean; exitCode?: number; reason?: string } | null;
 }): RunFailureNoticeCopy {
   const action = res.evidence?.action || '';
+  if (!res.stopReceipt && outcomeUnknown(res)) {
+    return {
+      headline: '결과 모름 · 출력 부재 (OUTCOME_UNKNOWN):',
+      summary: OUTCOME_UNKNOWN_TEXT,
+      detailPrefix: '기기의 결과가 아니라 서버의 결정 기록이며',
+      fallbackDetail: OUTCOME_UNKNOWN_TEXT,
+    };
+  }
   const summary = beforeExecutionReason(action);
   if (summary) {
     return {
@@ -393,7 +403,7 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId
         action === 'containment.kill-switch' ||
         action === 'containment.node-drain';
       setFailureNotice(
-        integrityStatus === 'RUN_FAILED' || hasPreOrContainmentNotice
+        integrityStatus === 'RUN_FAILED' || hasPreOrContainmentNotice || (!res.stopReceipt && outcomeUnknown(res))
           ? describeRunFailureNotice(res)
           : null
       );

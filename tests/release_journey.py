@@ -292,7 +292,20 @@ ne_base = [
     str(client_files["key_file"]),
 ]
 res_args = ["--cpu-id", cpu_res_id, "--cpu", "1000", "--memory-id", mem_res_id, "--memory", str(1024**3)]
-res_chk = json.loads(run_cli([*ne_base, *res_args, "--check"], env_extra=op_env).stdout)
+if len(sys.argv) == 1:
+    try:
+        import first_job_events as events
+        before = events.snapshot(owner_dsn, tenant_id, node_id)
+        events.append({"beforeCheck": before})
+        mark("before-check " + json.dumps(before))
+    except Exception:
+        pass  # Diagnostics must never decide the rehearsal.
+try:
+    res_chk = json.loads(run_cli([*ne_base, *res_args, "--check"], env_extra=op_env).stdout)
+except (AssertionError, subprocess.TimeoutExpired) as exc:
+    # The CLI helper's original assertion contains the command line and paths.
+    category = "CHECK_CONNECTION_AND_INPUT" if "CHECK_CONNECTION_AND_INPUT" in str(exc) else "failed"
+    raise AssertionError("node resource check " + category) from None
 run_cli(
     [
         *ne_base,

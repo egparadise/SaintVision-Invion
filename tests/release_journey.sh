@@ -7,6 +7,10 @@ report="$PWD/dist/release-only.txt"
 record() { echo "$*" | tee -a "$report"; }
 record "product=$PRODUCT previous=$PRIOR harness=$GITHUB_SHA"
 private=$(mktemp -d)
+if [[ $# == 0 ]]; then
+  export PRIVATE="$private"
+  trap 'rc=$?; if ((rc)); then python tests/first_job_events.py >/dev/null 2>&1 || true; fi; exit "$rc"' EXIT
+fi
 export INV_RELEASE_COMPOSE_PROJECT=pc3fixture INV_POSTGRES_VOLUME=pc3fixture_pg INV_MINIO_VOLUME=pc3fixture_minio
 export INV_CONFIG_VOLUME=pc3fixture_api INV_WORKER_CONFIG_VOLUME=pc3fixture_worker
 export INV_MINIO_IMAGE=docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
