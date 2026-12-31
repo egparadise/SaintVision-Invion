@@ -1,0 +1,30 @@
+name: Fixed contribution Go checks
+on:
+  push:
+    branches: [egparadise/fixed-layout-contribution-node]
+    paths: ['.github/workflows/fixed-contribution-go.yml', 'services/node-agent/**']
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/node-agent
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.1'
+          cache-dependency-path: services/node-agent/go.sum
+      - name: Signed layout and storage regression
+        run: |
+          go test -count=1 -v ./cmd/inv-node -run '^TestFixed(Floor(PythonLayoutAndScope|StrictSignedFields|AnchoredEntries|ExactServingArguments)|StorageSigned(Arguments|Reboot))$'
+          go test -count=1 -v ./transport -run '^TestStorage'
+          go test -count=1 -v ./storage
+      - name: Real read-only bind and certificate rotation in disposable chroot
+        run: |
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/node.test" ./cmd/inv-node
+          sudo unshare --mount --propagation private bash cmd/inv-node/testdata/fixed_storage_mount.sh "$RUNNER_TEMP/node.test"
