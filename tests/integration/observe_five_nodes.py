@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """5대 노드의 상태를 DB와 API에서 읽어 서로 대조하는 읽기 전용 현장 명령.
 
-    python observe_five_nodes.py check  --site <비공개 폴더> --out <비공개 폴더>
-    python observe_five_nodes.py sample --site <비공개 폴더> --out <비공개 폴더> --seconds 300
+    python observe_five_nodes.py check  --candidate <후보 폴더> --site <비공개 폴더> --out <비공개 폴더>
+    python observe_five_nodes.py sample --candidate <후보 폴더> --site <비공개 폴더> --out <비공개 폴더> --seconds 200
 
-DB는 읽기 전용 거래의 SELECT만, API는 정해 둔 경로의 GET만 쓴다. 토큰과 접속
-정보는 --site 폴더의 파일로만 받고 화면과 결과 파일에 적지 않는다.
+DB는 읽기 전용 거래의 SELECT만, API는 정해 둔 경로의 GET만 쓴다. 접속 정보는
+--site 폴더의 파일로만 받고 화면과 결과 파일에 적지 않는다.
+
+로그인은 후보의 tools/verify_portal_login_acceptance.py와 같은 절차다. 관측 담당이
+열린 포털 창에서 자기 계정으로 직접 로그인한다. 토큰은 이 프로세스의 메모리에만
+두고, 받은 뒤 바로 로그아웃하고 창을 닫는다. 토큰을 갱신하지 않는다.
 
 끝 값: 0 이 명령이 볼 수 있는 항목이 모두 맞음, 1 다르거나 비정상인 항목 있음,
 2 시작하지 못함, 3 다른 것은 없지만 확인하지 못한 항목 있음.
@@ -37,7 +41,7 @@ OK, BAD, UNKNOWN = "맞음", "다름", "확인 못 함"
 
 ROUNDS, ROUND_WAIT = 3, 12.0          # 신호가 두 번 늘어난 것을 보려면 세 번 읽는다.
 MIN_EVERY, MAX_EVERY = 0.5, 0.8       # 읽는 시간이 더해져도 표본 간격이 1초를 넘지 않게 한다.
-MIN_SECONDS, MAX_SECONDS = 10, 900
+MIN_SECONDS, MAX_SECONDS = 10, 240     # 토큰 수명 300초 안에서 한 구간을 끝낸다.
 MAX_GAP = 1.0                         # 성공한 두 표본 사이가 이보다 길면 미측정 구간이다.
 OFFLINE_LIMIT = 60.0                  # 마지막 신호부터 offline 표시까지의 기준.
 OVERDUE = 60.0
@@ -49,6 +53,17 @@ PROJECT_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 LABEL = re.compile(r"[A-Za-z0-9가-힣_-]{1,20}")
 TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{20,16384}")
+LOGIN_WAIT, LOGOUT_WAIT = 600, 60
+CHECK_SECONDS = 60                    # check가 쓰는 시간의 여유 있는 값
+RECEIPT = "portal-idp-config.receipt.json"
+#: 승인된 후보의 로그인 도구만 부른다. 후보에서 이 파일이 바뀌면 다시 검토하고 고친다.
+LOGIN_FILES = {
+    "tools/verify_portal_login_acceptance.py":
+        "1080f89ef8e78e8f98edece16d55530bd547522b07e369df8b9a46df8c25cad6",
+    "tools/render_portal_idp_config.py":
+        "8f6881e37edf618fada8b984aa6f188a590315a5646dc4f0d59632902b10c627",
+}
+HEADLESS, CHROMIUM_ARGS = False, ()   # 시험에서만 바꾼다. 명령 인자로는 바꿀 수 없다.
 #: 이 목록 밖의 경로는 보내지 않는다. 메서드는 항상 GET이다.
 ALLOWED_PATHS = tuple(re.compile(p) for p in (
     r"/v1/nodes\?limit=\d{1,3}(?:&cursor=[A-Za-z0-9._~%-]{1,2000})?",
@@ -192,9 +207,8 @@ class Site:
         except (ssl.SSLError, ValueError):
             raise Refused("ca.pem 형식이 틀림") from None
         self.dsn = self._dsn()
-        self.secrets = {self.dsn, self.base}
-        self._token_stamp = None
-        self.token()
+        self.secrets = {self.dsn, self.base} | ({self.password} if self.password else set())
+        self.issued, self._token, self.login = None, None, None
 
     def _dsn(self):
         from psycopg.conninfo import conninfo_to_dict, make_conninfo
@@ -216,22 +230,20 @@ class Site:
         except Exception:  # noqa: BLE001 - 원문에는 접속 정보가 있을 수 있다.
             raise Refused("database.dsn 형식이 틀림(options, service는 넣지 않음)") from None
 
+    def signed_in(self, token, issued, login):
+        """토큰은 여기에만 둔다. issued는 로그인 중 나온 모든 코드와 토큰의 조각을 찾는다."""
+        if not isinstance(token, str) or not TOKEN.fullmatch(token):
+            raise Refused("로그인으로 받은 토큰 형식이 틀림")
+        self._token, self.issued, self.login = token, issued, login
+
+    def forget(self):
+        self._token = None
+        if self.issued is not None:
+            self.issued.clear()
+
     def token(self):
-        """토큰은 5분쯤 쓴다. 파일이 바뀌면 다시 읽는다."""
-        try:
-            info = (self.folder / "token").lstat()
-        except OSError:
-            raise Refused("token 파일을 열 수 없음") from None
-        stamp = (info.st_mtime_ns, info.st_ino, info.st_size)
-        if stamp != self._token_stamp:
-            try:
-                value = private_file(self.folder, "token", 16384).decode("ascii").strip()
-            except UnicodeError:
-                raise Refused("token 파일 형식이 틀림") from None
-            if not TOKEN.fullmatch(value):
-                raise Refused("token 파일 형식이 틀림")
-            self._token, self._token_stamp = value, stamp
-            self.secrets = self.secrets | {value} | ({self.password} if self.password else set())
+        if self._token is None:
+            raise ReadFailed("로그인하지 않음")
         return self._token
 
     def token_seconds_left(self):
@@ -241,7 +253,7 @@ class Site:
             data = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
             return float(data["exp"]) - time.time()
         except (IndexError, KeyError, ValueError, TypeError):
-            return None
+            raise Refused("로그인으로 받은 토큰의 만료 시각을 읽지 못함") from None
 
 
 class Output:
@@ -263,8 +275,10 @@ class Output:
 
     def clean(self, text):
         for secret in self.site.secrets:
-            if secret and secret in text:
+            if secret in text:
                 raise Refused("결과에 접속 정보가 섞여 쓰지 않음")
+        if self.site.issued is not None and self.site.issued.found_in(text):
+            raise Refused("결과에 로그인 정보가 섞여 쓰지 않음")
         return text
 
     def open(self, name):
@@ -278,6 +292,133 @@ class Output:
             handle.flush()
             os.fsync(handle.fileno())
         return name, hashlib.sha256(text.encode()).hexdigest()
+
+
+# ------------------------------------------------------------------ 로그인
+
+def load_login(candidate):
+    """승인된 해시와 같을 때만 후보의 로그인 도구를 불러온다."""
+    import importlib
+
+    root = Path(candidate).resolve()
+    for name, approved in LOGIN_FILES.items():
+        try:
+            found = hashlib.sha256((root / name).read_bytes()).hexdigest()
+        except OSError:
+            raise Refused(f"--candidate 폴더에 {name}이 없음") from None
+        if found != approved:
+            raise Refused(f"{name}이 검토한 파일과 다름")
+    sys.dont_write_bytecode = True           # 후보 폴더에 아무것도 남기지 않는다.
+    sys.path.insert(0, str(root))
+    try:
+        module = importlib.import_module("tools.verify_portal_login_acceptance")
+    except ImportError:
+        raise Refused("후보의 로그인 도구를 불러오지 못함") from None
+    if Path(module.__file__).resolve() != root / "tools/verify_portal_login_acceptance.py":
+        raise Refused("다른 위치의 로그인 도구가 불려 옴")
+    return module
+
+
+def log_in(site, candidate, say):
+    """후보 로그인 도구의 1단계(로그인)와 2단계(로그아웃)를 같은 버튼과 함수로 한다."""
+    official = load_login(candidate)
+    if official.debug_refusal(os.environ):
+        raise Refused("디버그나 키 기록 환경 변수가 있어 로그인하지 않음")
+    portal = site.base.rstrip("/")
+    if not HEADLESS and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        raise Refused("브라우저 창을 열 화면이 없음. 화면이 있는 세션에서 실행해야 함")
+    for name in (RECEIPT, "auth-config.js"):
+        private_file(site.folder, name)
+    issued = official.SecretIndex()
+    try:
+        receipt = official.read_receipt(site.folder / RECEIPT)
+        token, login = portal_session(official, site, portal, receipt, issued, say)
+    except (Refused, KeyboardInterrupt):
+        issued.clear()
+        raise
+    except Exception as exc:  # noqa: BLE001 - 원문에는 인가 코드나 토큰이 있을 수 있다.
+        issued.clear()
+        raise Refused(f"로그인하지 못함({official.error_name(exc)})") from None
+    site.signed_in(token, issued, login)
+
+
+def portal_session(official, site, portal, receipt, issued, say):
+    issuer = receipt["issuer"]
+    token_url = issuer + "/protocol/openid-connect/token"
+    logout_url = issuer + "/protocol/openid-connect/logout"
+    child_env, blocked = official.build_child_env(os.environ), []
+    from playwright.sync_api import sync_playwright
+
+    def only_reads(route):
+        # 로그인 창도 제품 API에는 읽기 요청만 보낸다. 로그인 서버로 가는 요청은 그대로 둔다.
+        if route.request.method in ("GET", "HEAD"):
+            route.continue_()
+        else:
+            blocked.append(1)
+            route.abort()
+
+    def note_code(request):
+        try:
+            if request.is_navigation_request() and official.same_origin(request.url, portal):
+                issued.add(*official.parse_qs(urlsplit(request.url).query).get("code", ()))
+        except Exception:  # noqa: BLE001
+            pass
+
+    with official._isolated_driver_runtime(child_env), sync_playwright() as driver:
+        browser = driver.chromium.launch(headless=HEADLESS, args=list(CHROMIUM_ARGS), env=child_env)
+        try:
+            context = browser.new_context(service_workers="block")   # 기록과 프로필을 남기지 않는다.
+            context.route(lambda url: official.same_origin(url, portal), only_reads)
+            page = context.new_page()
+            page.on("request", note_code)
+            login_button = page.get_by_role("button", name=official.LOGIN_BUTTON)
+            logout_button = page.get_by_role("button", name=official.LOGOUT_BUTTON)
+            page.goto(portal + "/login")
+            with page.expect_response(
+                    lambda r: r.request.method == "POST" and r.url.split("?")[0] == token_url,
+                    timeout=LOGIN_WAIT * 1000) as info:
+                login_button.click()
+                say("열린 창에서 관측 담당 본인 계정으로 로그인하세요. 비밀번호는 그 창에만 넣습니다.")
+            if info.value.status != 200:
+                raise Refused("로그인 서버가 토큰을 주지 않음")
+            body = info.value.json()
+            issued.add(*(body.get(k) for k in ("access_token", "id_token", "refresh_token")))
+            token = body.get("access_token")
+            del body                                               # 갱신 토큰은 쓰지 않는다.
+            facts = official.token_facts(token, issuer, receipt["kids"])
+            if not (facts["issMatchesReceipt"] and facts["kidInReceipt"]):
+                raise Refused("토큰을 준 로그인 서버나 서명 키가 승인된 설정과 다름")
+            logout_button.wait_for(timeout=30000)
+            logged_out = portal_logout(official, page, portal, logout_url, login_button, logout_button, say)
+        finally:
+            browser.close()
+    return token, {"method": "tools/verify_portal_login_acceptance.py", "loggedOut": logged_out,
+                   "tokenLifetimeSeconds": facts["lifetimeSeconds"], "blockedPortalWrites": len(blocked)}
+
+
+def portal_logout(official, page, portal, logout_url, login_button, logout_button, say):
+    """로그아웃하면 갱신 토큰과 로그인 유지가 끝난다. 새 포털 문서의 로그인 버튼으로 확인한다."""
+    try:
+        page.evaluate(f"() => {{ window.{official.MARKER} = true; }}")
+        with page.expect_response(lambda r: r.request.is_navigation_request()
+                                  and r.url.split("?")[0] == logout_url, timeout=30000) as info:
+            logout_button.click()
+        if info.value.status >= 400:
+            return False
+        say("로그인을 확인했습니다. 창에 로그아웃 확인이 나오면 바로 확인을 누르세요.")
+        deadline = time.monotonic() + LOGOUT_WAIT
+        while time.monotonic() < deadline:
+            try:
+                if (official.same_origin(page.url, portal) and page.evaluate(
+                        f"() => window.{official.MARKER} === undefined && document.readyState === 'complete'")
+                        and login_button.count() and not logout_button.count()):
+                    return True
+            except Exception:  # noqa: BLE001 - 화면이 넘어가는 중
+                pass
+            page.wait_for_timeout(250)
+    except Exception:  # noqa: BLE001 - 로그아웃은 확인하지 못한 것으로 남긴다.
+        pass
+    return False
 
 
 # ------------------------------------------------------------------- 읽기
@@ -386,10 +527,7 @@ class Api:
     def get(self, path):
         if not any(allowed.fullmatch(path) for allowed in ALLOWED_PATHS):
             raise ReadFailed("허용하지 않은 API 경로")
-        try:
-            token = self.site.token()
-        except Refused as exc:
-            raise ReadFailed(str(exc)) from None
+        token = self.site.token()
         for attempt in (1, 2):
             reused = self.conn is not None
             try:
@@ -513,16 +651,18 @@ def judge_round(site, data, add):
         add("공통", "읽기", UNKNOWN, error)
     expected = {n["nodeId"] for n in site.nodes}
     known = expected | set(site.retired)
-    for name, seen in (("DB", before and before["nodes"]), ("API", api)):
+    # API를 읽기 앞과 뒤의 DB를 모두 본다. 뒤에만 나타난 것도 놓치지 않는다.
+    for name, seen in (("DB", before and before["nodes"]), ("DB", after and after["nodes"]), ("API", api)):
         if seen is None:
             continue
         extra = sorted(set(seen) - known)
         add("공통", f"{name} 노드 목록", BAD if extra else OK,
             f"목록에 없는 노드 {len(extra)}대: {', '.join(extra)}" if extra else "더 있는 노드 없음")
     for node_id in site.retired:
-        row = before and before["nodes"].get(node_id)
-        if row and (row["status"] == "online" or row["enabled"]):
-            add("공통", "물러난 노드", BAD, f"{node_id}가 아직 online이거나 통로가 열려 있음")
+        for read in (before, after):
+            row = read and read["nodes"].get(node_id)
+            if row and (row["status"] == "online" or row["enabled"]):
+                add("공통", "물러난 노드", BAD, f"{node_id}가 아직 online이거나 통로가 열려 있음")
         if api and (api.get(node_id) or {}).get("status") == "active":
             add("공통", "물러난 노드", BAD, f"{node_id}가 API에서 아직 active임")
     if before and after:
@@ -539,9 +679,10 @@ def judge_observer(before, after, add):
         add("공통", "관찰 서비스 잠금", BAD, "읽는 사이에 잠금을 잡은 연결이 바뀜")
     else:
         add("공통", "관찰 서비스 잠금", OK, "DB 잠금을 잡은 관찰 프로그램 1개")
-    late = sum(1 for row in after["nodes"].values() if row["status"] == "online" and (
-        row["heartbeat_at"] is None or (row["now"] - row["heartbeat_at"]).total_seconds() > OVERDUE))
-    add("공통", "overdueOnline", BAD if late else OK, f"{late}대")
+    for read in (before, after):
+        late = sum(1 for row in read["nodes"].values() if row["status"] == "online" and (
+            row["heartbeat_at"] is None or (row["now"] - row["heartbeat_at"]).total_seconds() > OVERDUE))
+        add("공통", "overdueOnline", BAD if late else OK, f"{late}대")
 
 
 def judge_node(site, node, data, add):
@@ -558,7 +699,8 @@ def judge_node(site, node, data, add):
     elif api is None:
         add("API 값", BAD, "API 목록에 이 노드가 없음")
     if before and after:
-        judge_database(data["after"]["epoch"], node, after, add)
+        judge_database(data["before"]["epoch"], before, add)
+        judge_database(data["after"]["epoch"], after, add)
     if api:
         good = api["status"] == "active" and api["reason"] == "ready"
         add("API 상태", OK if good else BAD, f"status={api['status']}, availabilityReason={api['reason']}")
@@ -572,7 +714,7 @@ def judge_node(site, node, data, add):
     judge_resources(site, node, data, before, after, add)
 
 
-def judge_database(epoch, node, row, add):
+def judge_database(epoch, row, add):
     add("DB 상태", OK if row["status"] == "online" else BAD, f"status={row['status']}")
     beat = row["heartbeat_at"]
     if beat is None:
@@ -591,7 +733,8 @@ def judge_certificate(site, node, data, before, after, add):
     if not sha or until is None:
         add("인증서", BAD, "DB에 등록된 인증서가 없음")
         return
-    add("노드 통로", OK if after["enabled"] is True else BAD, "열림" if after["enabled"] is True else "닫힘")
+    opened = before["enabled"] is True and after["enabled"] is True
+    add("노드 통로", OK if opened else BAD, "열림" if opened else "닫혀 있거나 읽는 사이에 바뀜")
     left = (until - after["now"]).total_seconds()
     add("인증서 만료", OK if left > 0 else BAD, f"{utc(until)}, 남은 {left / 3600:.1f}시간" if left > 0
         else f"{utc(until)}에 만료됨")
@@ -816,75 +959,112 @@ def analyse(nodes, retired, records, total):
     return results, episodes, lost
 
 
+def offline_runs(rows, returned):
+    """offline이 처음 보인 때부터 online으로 돌아온 때까지. 격리나 빈 상태는 복귀가 아니다.
+
+    rows는 (끝난 초, 상태, 신호) 순서다. 첫 표본부터 offline이면 before가 None이다.
+    """
+    runs, current, previous = [], None, None
+    for at, status, beat in rows:
+        if current is None and status == "offline":
+            current = {"at": at, "beat": beat, "before": previous, "back": None}
+            runs.append(current)
+        elif current is not None and status == "online" and returned(current["beat"], beat):
+            current["back"], current = at, None
+        previous = at if status != "offline" else previous
+    return runs
+
+
 def analyse_node(node, db, api, lost, total, add):
     node_id, label = node["nodeId"], node["label"]
     missing = [name for name, mine in (("DB", db), ("API", api)) if any(node_id not in r["nodes"] for r in mine)]
     for name in missing:
         add(f"{name} 값", BAD, f"{name} 표본에 이 노드가 빠진 때가 있음")
-    seen = [(r["ended"], r["now"], *r["nodes"][node_id]) for r in db if node_id in r["nodes"]]
-    kernel = [(r["ended"], r["nodes"][node_id]["kernelStatus"]) for r in api if node_id in r["nodes"]]
-    if not seen or not kernel:
+    seen = [r for r in db if node_id in r["nodes"]]
+    shown = [r for r in api if node_id in r["nodes"]]
+    if not seen or not shown:
         add("끊김과 복귀", UNKNOWN, "DB나 API 표본이 없음")
         return []
 
     def database_time(at):      # 같은 PC에서 센 시간을 DB 시계로 옮긴다.
-        near = min(seen, key=lambda s: abs(s[0] - at))
-        return near[1] + timedelta(seconds=at - near[0])
+        near = min(seen, key=lambda r: abs(r["ended"] - at))
+        return near["now"] + timedelta(seconds=at - near["ended"])
 
-    episodes, previous = [], None
-    if seen[0][2] == "offline" or kernel[0][1] == "offline":
+    # (끝난 초, 상태, 신호, 신호 나이). API 나이는 요청을 보낸 때로 세어 실제보다 크게 잡지 않는다.
+    stored = [(r["ended"], *r["nodes"][node_id], r["now"]) for r in seen]
+    served = [(r["ended"], r["nodes"][node_id]["kernelStatus"], r["nodes"][node_id]["heartbeat"],
+               database_time(r["started"])) for r in shown]
+    clean = not missing
+    for name, rows in (("DB", stored), ("API", served)):
+        blank = sum(status in (None, "unknown") for _, status, _, _ in rows)
+        if blank:
+            clean = False
+            add(f"{name} 상태 값", UNKNOWN, f"읽었지만 상태가 비어 있는 표본 {blank}개")
+        odd = sorted({str(status) for _, status, _, _ in rows if status not in (None, "unknown", "online", "offline")})
+        if odd:
+            clean = False
+            add(f"{name} 상태", BAD, f"online도 offline도 아닌 상태가 보임: {', '.join(odd)}")
+        ages = [None if beat is None else (now - beat).total_seconds()
+                for _, status, beat, now in rows if status == "online"]
+        if any(age is None for age in ages):
+            clean = False
+            add(f"{name} 신호 나이", BAD, "online인데 신호 시각이 없는 표본이 있음")
+        late = [age for age in ages if age is not None and age > OFFLINE_LIMIT]
+        if late:
+            clean = False
+            add(f"{name} 신호 나이", BAD, f"마지막 신호가 60초를 넘었는데 online인 표본 {len(late)}개, 가장 긴 {max(late):.1f}초")
+
+    stored_runs = offline_runs([r[:3] for r in stored], lambda old, new: new is not None and (old is None or new > old))
+    served_runs = offline_runs([r[:3] for r in served], lambda old, new: True)
+    episodes, used = [], set()
+    if stored[0][1] == "offline" or served[0][1] == "offline":
+        clean = False
         add("끊김과 복귀", UNKNOWN, "표본을 시작할 때 이미 offline이어서 시작 시각을 잴 수 없음")
-    for position, (at, now, status, beat) in enumerate(seen):
-        if status == "offline" and previous is not None and previous[2] != "offline":
-            back = next((s for s in seen[position:] if s[2] != "offline"), None)
-            limit = back[0] if back else total
-            episodes.append(judge_episode(
-                label, previous, (at, now, beat), back, limit, kernel, database_time, lost, add))
-        previous = (at, now, status)
-    if not episodes and any(k == "offline" for _, k in kernel) and seen[0][2] != "offline":
-        add("끊김과 복귀", BAD, "API에는 offline이 보였지만 DB에는 보이지 않음")
-    _, now, status, beat = seen[-1]
-    age = None if beat is None else (now - beat).total_seconds()
-    if status == "online" and (age is None or age > OVERDUE):
-        add("끊김과 복귀", BAD, "신호가 60초 넘게 없는데 DB가 online임")
-    elif status == "online" and age > 20:
-        add("끊김과 복귀", UNKNOWN, f"신호가 {age:.0f}초째 없는 상태에서 표본이 끝남")
-    elif not episodes and seen[0][2] != "offline" and not missing:
+    for run in stored_runs:
+        # 같은 끊김의 API 표시는 그 마지막 신호 뒤, DB 복귀 앞에 처음 보인다. DB보다 먼저 보일 수도 있다.
+        silent = None if run["beat"] is None else run["at"] - (
+            next(r[3] for r in stored if r[0] == run["at"]) - run["beat"]).total_seconds()
+        pair = next((i for i, other in enumerate(served_runs) if i not in used
+                     and (silent is None or other["at"] > silent)
+                     and other["at"] <= (run["back"] if run["back"] is not None else total) + MAX_GAP), None)
+        other = None if pair is None else served_runs[pair]
+        used.add(pair)
+        clean = False
+        if run["before"] is None or other is not None and other["before"] is None:
+            continue                                # 시작을 못 본 끊김은 위에서 확인 못 함으로 적었다.
+        episodes.append(judge_episode(label, run, other, silent, served, total, database_time, lost, add))
+    if any(i not in used and run["before"] is not None for i, run in enumerate(served_runs)):
+        clean = False
+        add("DB와 API의 끊김", BAD, "API에 보인 offline이 DB에는 보이지 않음")
+    _, status, beat, now = stored[-1]
+    if status == "online" and beat is not None and 20 < (now - beat).total_seconds() <= OFFLINE_LIMIT:
+        clean = False
+        add("끊김과 복귀", UNKNOWN, f"신호가 {(now - beat).total_seconds():.0f}초째 없는 상태에서 표본이 끝남")
+    if clean:
         add("끊김과 복귀", OK, f"이 {total:.0f}초 동안 offline 표시 없음. 마지막 상태 {status}")
     return episodes
 
 
-def judge_episode(label, before, first, back, limit, kernel, database_time, lost, add):
+def judge_episode(label, run, other, silent, served, total, database_time, lost, add):
     """시작은 더 바뀌지 않는 마지막 신호, 끝은 DB와 API에서 offline이 처음 보인 표본 중 늦은 쪽."""
-    at, now, beat = first
-    shown, last_other = None, None
-    for when, status in kernel:
-        if status != "offline":
-            last_other = when
-        elif when >= before[0] - MAX_GAP:
-            if when <= limit + MAX_GAP:
-                shown = when
-            break
-    api_time = None if shown is None else database_time(shown)
-    end = None if api_time is None else max(now, api_time)
-    episode = {"node": label, "lastHeartbeatAt": utc(beat), "dbOfflineFirstSeenAt": utc(now),
-               "apiOfflineFirstSeenAt": utc(api_time), "endAt": utc(end), "seconds": None,
-               "dbBackAt": utc(back[1]) if back else None, "apiBackAt": None}
-    if shown is not None:
-        again = next((w for w, s in kernel if w > shown and s != "offline"), None)
-        episode["apiBackAt"] = None if again is None else utc(database_time(again))
-    if beat is None or end is None:
+    beat = run["beat"]
+    end_at = None if other is None else max(run["at"], other["at"])
+
+    def stamp(at):
+        return None if at is None else utc(database_time(at))
+
+    episode = {"node": label, "lastHeartbeatAt": utc(beat), "dbOfflineFirstSeenAt": stamp(run["at"]),
+               "apiOfflineFirstSeenAt": stamp(other and other["at"]), "endAt": stamp(end_at), "seconds": None,
+               "dbBackAt": stamp(run["back"]), "apiBackAt": stamp(other and other["back"])}
+    if silent is None or end_at is None:
         episode["verdict"], text = UNKNOWN, "마지막 신호나 API의 offline 표본이 없어 시간을 잴 수 없음"
     else:
-        seconds = (end - beat).total_seconds()
+        seconds = end_at - silent
         episode["seconds"] = round(seconds, 3)
-        start_at = at - (now - beat).total_seconds()
-        end_at = max(at, shown)
         # 표본이 신호가 끊기기 전부터 있어야 하고, 시작부터 끝까지 빈 곳이 없어야 한다.
-        hole = start_at < 0 or any(h["from"] < end_at and h["to"] > start_at
-                                   for holes in lost.values() for h in holes)
+        hole = silent < 0 or any(h["from"] < end_at and h["to"] > silent for holes in lost.values() for h in holes)
         # 빈 곳이 있어도 마지막으로 offline이 아니었던 표본이 이미 60초 뒤면 넘은 것이 확실하다.
-        floor = max(before[0], last_other if last_other is not None else before[0]) - start_at
+        floor = max(run["before"], other["before"]) - silent
         text = f"마지막 신호부터 {seconds:.1f}초"
         if seconds > OFFLINE_LIMIT and (not hole or floor > OFFLINE_LIMIT):
             episode["verdict"], text = BAD, text + ", 60초를 넘음"
@@ -892,8 +1072,22 @@ def judge_episode(label, before, first, back, limit, kernel, database_time, lost
             episode["verdict"], text = UNKNOWN, text + ". 사이에 읽지 못한 구간이 있어 합격으로 세지 않음"
         else:
             episode["verdict"], text = OK, text + ", 60초 이내"
-    text += f". 복귀 {episode['dbBackAt'] or '아직 안 보임'}"
-    add(f"끊김과 복귀 {utc(beat) or ''}".strip(), episode["verdict"], text)
+    name = f"끊김 {utc(beat) or ''}".strip()
+    add(name, episode["verdict"], text)
+    back, seen_back = run["back"], other and other["back"]
+    if back is not None and seen_back is not None:
+        episode["backVerdict"] = OK
+        add(name + " 복귀", OK, f"DB {episode['dbBackAt']} / API {episode['apiBackAt']}")
+    elif back is None and seen_back is None:
+        episode["backVerdict"] = UNKNOWN
+        add(name + " 복귀", UNKNOWN, "표본이 끝날 때까지 복귀가 보이지 않음")
+    else:
+        first = back if back is not None else seen_back
+        rows = served if back is not None else ()
+        stuck = any(at > first + 2 and status not in (None, "unknown", "online") for at, status, _, _ in rows)
+        episode["backVerdict"] = BAD if stuck else UNKNOWN
+        add(name + " 복귀", episode["backVerdict"],
+            f"한쪽만 online으로 돌아옴. DB {episode['dbBackAt'] or '안 보임'} / API {episode['apiBackAt'] or '안 보임'}")
     return episode
 
 
@@ -910,12 +1104,6 @@ def plain_record(record):
 
 
 def run_sample(site, output, say, seconds, every):
-    left = site.token_seconds_left()
-    if left is not None and left <= 0:
-        raise Refused("token이 이미 만료됨")
-    if left is not None and left < seconds:
-        say(f"토큰이 {left:.0f}초 뒤 만료됩니다. 그 전에 같은 token 파일을 새 토큰으로 바꾸지 않으면"
-            " 이후 API 표본은 미측정으로 남습니다.")
     reader, api = Reader(site), Api(site)
 
     def database():
@@ -979,13 +1167,16 @@ def finish(output, say, mode, code, results, extra, stamp=None):
     order = {BAD: 0, UNKNOWN: 1, OK: 2}
     for row in sorted(results, key=lambda r: (r["target"] != "공통", r["target"], order[r["verdict"]])):
         say(f"[{row['verdict']}] {row['target']} · {row['item']}: {row['detail']}")
+    login = output.site.login or {}
+    if login.get("loggedOut") is not True:
+        say(f"[{UNKNOWN}] 로그아웃: 창에서 로그아웃이 끝난 것을 확인하지 못함. 창과 토큰은 지웠음")
     say("이 명령으로 볼 수 없는 항목")
     for item, why in NOT_VISIBLE:
         say(f"[{UNKNOWN}] {item}: {why}")
     counts = {v: sum(r["verdict"] == v for r in results) for v in (OK, BAD, UNKNOWN)}
     name, digest = output.json(f"{mode}-{stamp or file_stamp()}.json", {
         "tool": "observe_five_nodes", "toolSha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-        "mode": mode, "finishedAt": utc(now_utc()), "exitCode": code, "counts": counts,
+        "mode": mode, "finishedAt": utc(now_utc()), "exitCode": code, "counts": counts, "login": login,
         "results": results, "notVisible": [{"item": i, "verdict": UNKNOWN, "why": w} for i, w in NOT_VISIBLE],
         **extra})
     say(f"결과 파일 {name}  sha256 {digest}")
@@ -1005,7 +1196,9 @@ def arguments(argv):
     modes = parser.add_subparsers(dest="mode", required=True, parser_class=Parser)
     for name, text in (("check", "세 번 읽고 대조"), ("sample", "정한 시간 동안 1초 이하 간격으로 기록")):
         mode = modes.add_parser(name, help=text, allow_abbrev=False)
-        mode.add_argument("--site", required=True, help="nodes.json, api.json, database.dsn, ca.pem, token이 있는 0700 폴더")
+        mode.add_argument("--candidate", required=True, help="승인된 후보 저장소 폴더")
+        mode.add_argument("--site", required=True,
+                          help=f"nodes.json, api.json, database.dsn, ca.pem, {RECEIPT}, auth-config.js가 있는 0700 폴더")
         mode.add_argument("--out", required=True, help="결과를 쓸 0700 폴더")
         if name == "sample":
             mode.add_argument("--seconds", type=int, required=True, help=f"{MIN_SECONDS}~{MAX_SECONDS}")
@@ -1014,8 +1207,10 @@ def arguments(argv):
 
 
 def main(argv=None):
-    def say(text):
-        print(text, flush=True)
+    guard = []
+
+    def say(text):    # 화면도 결과 파일과 같은 검사를 거친다.
+        print(guard[0].clean(text) if guard else text, flush=True)
 
     args = arguments(argv)
     try:
@@ -1028,11 +1223,17 @@ def main(argv=None):
             raise Refused("파일 권한을 확인할 수 있는 Linux에서만 실행함")
         site = Site(args.site)
         output = Output(args.out, site)
+        guard.append(output)
         try:
+            log_in(site, args.candidate, say)
+            left, needed = site.token_seconds_left(), args.seconds + 5 if args.mode == "sample" else CHECK_SECONDS
+            if left < needed:
+                raise Refused(f"로그인 뒤 토큰이 {max(0, left):.0f}초만 남아 끝까지 읽을 수 없음. 다시 실행해야 함")
             if args.mode == "check":
                 return run_check(site, output, say)
             return run_sample(site, output, say, args.seconds, args.every)
         finally:
+            site.forget()
             output.close()
     except Refused as exc:
         say(f"[실행 안 함] {exc}")

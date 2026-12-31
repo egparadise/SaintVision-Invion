@@ -2,16 +2,23 @@
 
 노드 5대의 신호는 제품의 관찰 코드(NodeObservation)와 관찰 잠금(singleton)으로 만든다.
 노드 프로그램 자체는 띄우지 않는다. 값은 모두 시험용이다.
+
+로그인 시험은 후보에서 빌드한 실제 포털 화면과 저장소의 모의 로그인 서버(MockIdp)를 쓴다.
+모의 서버가 주는 토큰은 실제 API가 서명까지 확인한다. 실제 Keycloak은 쓰지 않는다.
 """
 import contextlib
+import http.server
+import ipaddress
 import json
+import mimetypes
 import re
 import socket
+import ssl
 import subprocess
 import sys
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -19,6 +26,10 @@ from uuid import uuid4
 import psycopg
 import pytest
 import uvicorn
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict
 from sqlalchemy.engine import URL
@@ -34,9 +45,14 @@ from pki_support import authority, issue
 from saintvision.ids import new_id as business_id
 from saintvision.server import create_app
 from test_server_container import business_login  # noqa: F401
+from tools import render_portal_idp_config as renderer
+from tools import verify_portal_idp_csp_browser as mock
+from tools import verify_portal_login_acceptance as official
 
 pytestmark = pytest.mark.postgres
 CPU, MEMORY = 8000, 16 * 1024 ** 3
+ROOT = Path(__file__).resolve().parents[2]
+DIST = ROOT / "apps/web/dist"
 
 
 class Fleet:
@@ -83,16 +99,89 @@ class Fleet:
                 self.stop.clear()
 
 
-class Recorder:
-    """서버가 실제로 받은 요청의 메서드와 경로를 적는다."""
+class Gateway:
+    """관문처럼 한 주소에서 빌드한 포털과 실제 API를 함께 준다. API가 받은 요청을 적는다."""
 
-    def __init__(self, app):
-        self.app, self.seen = app, []
+    def __init__(self, app, rendered):
+        self.app, self.seen, self.rendered = app, [], rendered
+        self.headers = [(k.encode(), v.encode()) for k, v in mock.ADD_HEADER.findall(
+            (rendered / "security-headers.conf").read_text("utf-8"))]
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http":
+        if scope["type"] != "http" or scope["path"].startswith(("/v1", "/healthz", "/readyz")):
+            if scope["type"] == "http":
+                self.seen.append((scope["method"], scope["path"]))
+            return await self.app(scope, receive, send)
+        if scope["method"] != "GET":
             self.seen.append((scope["method"], scope["path"]))
-        await self.app(scope, receive, send)
+        path = self.rendered / "auth-config.js" if scope["path"] == "/auth-config.js" else DIST / scope["path"][1:]
+        if not path.is_file():
+            path = DIST / "index.html"
+        kind = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [*self.headers, (b"content-type", kind.encode())]})
+        await send({"type": "http.response.body", "body": path.read_bytes()})
+
+
+class Idp(mock.MockIdp):
+    """저장소의 모의 로그인 서버. 접근 토큰만 실제 API가 받는 서명과 값으로 준다."""
+
+    def __init__(self, issuer, portal, identity, token):
+        super().__init__(issuer, "field", issuer, 300, renderer.CLIENT_ID, portal + "/callback", portal)
+        self.key.key, self.key.kid, self.key.jwk = identity.key, "synthetic-1", identity.bundle["keys"][0]
+        self.make = token
+
+    def _tokens(self, nonce):
+        value = super()._tokens(nonce)
+        value["access_token"] = self.make()
+        self.issued_secrets.append(value["access_token"])
+        return value
+
+
+def web_certificate(folder):
+    """Chromium이 받는 RSA 인증서. 이 파일 자체가 ca.pem이 된다."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name, now = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "field-portal")]), datetime.now(timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(minutes=5))
+            .not_valid_after(now + timedelta(hours=1))
+            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), False)
+            .sign(key, hashes.SHA256()))
+    pem = cert.public_bytes(serialization.Encoding.PEM)
+    private(folder / "web.pem", pem)
+    private(folder / "web.key", key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    spki = key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    return pem, mock.base64.b64encode(mock.hashlib.sha256(spki).digest()).decode()
+
+
+@contextlib.contextmanager
+def served_idp(idp, origin, folder):
+    cert, key, spki = mock.mock_tls_identity(mock.urlsplit(origin).hostname, folder)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert, key)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def _any(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            status, headers, payload = idp.handle(
+                self.command, origin + self.path, {k.lower(): v for k, v in self.headers.items()}, body)
+            self.send_response(status)
+            for name, value in {**headers, "Content-Length": str(len(payload))}.items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(payload)
+
+        do_GET = do_POST = do_OPTIONS = _any
+
+    server = mock.serve(Handler, tls)
+    try:
+        yield server.server_address[1], spki
+    finally:
+        server.shutdown()
 
 
 def private(path, data):
@@ -102,7 +191,8 @@ def private(path, data):
 
 @pytest.fixture
 def field(env, tmp_path, monkeypatch, business_login):  # noqa: F811
-    identity = jwt_fixture(tmp_path, env.tenant)
+    issuer = renderer.clean_issuer(renderer.template_defaults()["issuer"])
+    identity = jwt_fixture(tmp_path, env.tenant, issuer=issuer)
     subject = identity.subject("requester")
     ca, nodes, certificates = authority(), [NodePrincipal(env.tenant, env.node)], {}
     with psycopg.connect(env.owner) as db:
@@ -132,7 +222,7 @@ def field(env, tmp_path, monkeypatch, business_login):  # noqa: F811
     config = tmp_path / "api-config.json"
     private(config, json.dumps({"identity": {
         "tenant_id": env.tenant, "issuer": identity.issuer, "audience": identity.audience,
-        "client_ids": ["synthetic-web"], "jwks_file": str(identity.path)}, "business": True}))
+        "client_ids": [renderer.CLIENT_ID], "jwks_file": str(identity.path)}, "business": True}))
     info, (role, password) = conninfo_to_dict(env.runtime), business_login
     monkeypatch.setenv("INV_API_CONFIG", str(config))
     monkeypatch.setenv("INV_RUNTIME_DSN", env.runtime)
@@ -141,11 +231,21 @@ def field(env, tmp_path, monkeypatch, business_login):  # noqa: F811
         "postgresql+psycopg", username=role, password=password, host=info["host"],
         port=int(info["port"]), database=info["dbname"]).render_as_string(hide_password=False))
 
-    web = issue(ca, "spiffe://synthetic/web", server=True)
-    private(tmp_path / "web.pem", web.pem)
-    private(tmp_path / "web.key", web.private)
-    app, sock = Recorder(create_app()), socket.socket()
+    pem, web_spki = web_certificate(tmp_path)
+    sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
+    portal = f"https://127.0.0.1:{sock.getsockname()[1]}"
+
+    def token(**claims):
+        return identity.token(claims={"client_id": renderer.CLIENT_ID, "scope": "openid inv.api", **claims})
+
+    idp, rendered = Idp(issuer, portal, identity, token), tmp_path / "rendered"
+    for name, value in (("discovery", idp.discovery()), ("certs", idp.certs())):
+        (tmp_path / f"{name}.json").write_text(json.dumps(value))
+    assert renderer.main(["render", "--profile", "cutover", "--discovery-file", str(tmp_path / "discovery.json"),
+                          "--live-jwks-file", str(tmp_path / "certs.json"), "--redirect-uri", portal + "/callback",
+                          "--out-dir", str(rendered)]) == 0
+    app = Gateway(create_app(), rendered)
     server = uvicorn.Server(uvicorn.Config(
         app, log_level="error", access_log=False, lifespan="on",
         ssl_certfile=str(tmp_path / "web.pem"), ssl_keyfile=str(tmp_path / "web.key")))
@@ -167,13 +267,28 @@ def field(env, tmp_path, monkeypatch, business_login):  # noqa: F811
     } for i, n in enumerate(nodes, 1)]}
     private(site / "nodes.json", json.dumps(expected))
     private(site / "api.json", json.dumps({
-        "baseUrl": f"https://127.0.0.1:{sock.getsockname()[1]}", "tenantId": env.tenant, "projectId": env.project}))
-    private(site / "ca.pem", ca.pem)
+        "baseUrl": portal, "tenantId": env.tenant, "projectId": env.project}))
+    private(site / "ca.pem", pem)
+    for name in (tool.RECEIPT, "auth-config.js"):
+        private(site / name, (rendered / name).read_bytes())
     private(site / "database.dsn", env.runtime)
-    private(site / "token", identity.token())
+    f = SimpleNamespace(env=env, nodes=nodes, site=site, out=out, expected=expected, app=app, idp=idp, token=token,
+                        fleet=Fleet(env, nodes), password=info["password"], real_login=tool.log_in,
+                        args=["--candidate", str(ROOT), "--site", str(site), "--out", str(out)])
+    origin = mock.origin_of(issuer)
+
+    def quick_login(site_value, _candidate, _say):
+        """로그인 창을 쓰지 않는 시험에서만 쓴다. 토큰은 같은 방식으로 메모리에만 둔다."""
+        value = f.token()
+        site_value.signed_in(value, official.SecretIndex([value]), {"loggedOut": True})
+
+    monkeypatch.setattr(tool, "log_in", quick_login)
     try:
-        yield SimpleNamespace(env=env, nodes=nodes, site=site, out=out, expected=expected, app=app, ca=ca,
-                              identity=identity, fleet=Fleet(env, nodes), password=info["password"])
+        with served_idp(idp, origin, tmp_path) as (port, spki):
+            f.chromium = (f"--ignore-certificate-errors-spki-list={spki},{web_spki}",
+                          f"--host-resolver-rules=MAP {mock.urlsplit(origin).hostname} 127.0.0.1:{port}, "
+                          "EXCLUDE 127.0.0.1, MAP * ~NOTFOUND")
+            yield f
     finally:
         server.should_exit = True
         thread.join(timeout=15)
@@ -192,7 +307,7 @@ def verdicts(f, *wanted):
 def quick(f, monkeypatch, *, wait=1.5):
     """기다리는 시간만 줄여 같은 명령을 부른다."""
     monkeypatch.setattr(tool, "ROUND_WAIT", wait)
-    return tool.main(["check", "--site", str(f.site), "--out", str(f.out)])
+    return tool.main(["check", *f.args])
 
 
 def table_contents(owner):
@@ -213,26 +328,42 @@ def table_contents(owner):
     return found, counts, sequences
 
 
-def test_healthy_five_nodes_with_the_real_command(field):
+#: 시험용 이름 연결과 인증서 고정만 넣는다. 나머지는 현장에서 부르는 것과 같다.
+LAUNCH = """
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("observe_five_nodes", sys.argv[1])
+tool = importlib.util.module_from_spec(spec); spec.loader.exec_module(tool)
+tool.CHROMIUM_ARGS = json.loads(sys.argv[2])
+raise SystemExit(tool.main(sys.argv[3:]))
+"""
+
+
+def test_healthy_five_nodes_with_the_real_command_and_login(field):
     f = field
     with f.fleet.running():
         time.sleep(2)
         f.app.seen.clear()
-        done = subprocess.run([sys.executable, "-I", tool.__file__, "check", "--site", str(f.site), "--out", str(f.out)],
-                              capture_output=True, text=True, timeout=120)
+        done = subprocess.run([sys.executable, "-I", "-c", LAUNCH, tool.__file__, json.dumps(f.chromium), "check", *f.args],
+                              capture_output=True, text=True, timeout=180)
     assert done.returncode == tool.EXIT_OK, done.stdout + done.stderr
     assert done.stderr == ""
     assert "[다름]" not in done.stdout and "볼 수 없는 항목은 따로 확인" in done.stdout
     assert "[확인 못 함] 다른 PC에서 도는 옛 관찰 프로그램" in done.stdout
     assert f.app.seen and {method for method, _ in f.app.seen} == {"GET"}
-    assert {re.sub(r"(nod|prj)_\w+", "X", path) for _, path in f.app.seen} == {
-        "/v1/nodes", "/v1/nodes/X", "/v1/projects/X/node-certificates", "/v1/projects/X/nodes/X/resource-usage"}
+    assert {re.sub(r"(nod|prj)_\w+", "X", path) for _, path in f.app.seen} >= {
+        "/v1/session", "/v1/nodes", "/v1/nodes/X", "/v1/projects/X/node-certificates", "/v1/projects/X/nodes/X/resource-usage"}
     value = result(f)
     assert value["exitCode"] == 0 and value["counts"]["확인 못 함"] == 0
     assert {r["target"] for r in value["results"]} == {"공통", "PC1", "PC2", "PC3", "PC4", "PC5"}
     assert len(value["rounds"]) == 3
     texts = [done.stdout] + [p.read_text("utf-8") for p in f.out.iterdir()]
-    for secret in ((f.site / "token").read_text(), f.env.runtime, f.password, "https://127.0.0.1", "8443"):
+    issued = official.SecretIndex(f.idp.issued_secrets)
+    assert issued.count >= 4 and not any(issued.found_in(text) for text in texts)
+    assert value["login"]["loggedOut"] is True
+    grants = [e["grant"] for e in f.idp.log if e["method"] == "POST"]
+    assert grants == ["authorization_code"]
+    assert [e["accepted"] for e in f.idp.log if e["path"].endswith("/logout")] == [True]
+    for secret in (f.env.runtime, f.password, "https://127.0.0.1", "8443"):
         assert all(secret not in text for text in texts)
     assert all(p.stat().st_mode & 0o777 == 0o600 for p in f.out.iterdir())
 
@@ -244,7 +375,7 @@ def test_neither_database_nor_api_is_changed(field, monkeypatch):
     f.app.seen.clear()
     code = quick(f, monkeypatch, wait=0.5)
     assert code == tool.EXIT_BAD                      # 신호가 늘지 않고 잠금도 없으므로 정상이 아니다.
-    assert tool.main(["sample", "--site", str(f.site), "--out", str(f.out), "--seconds", "10"]) in (0, 1, 3)
+    assert tool.main(["sample", *f.args, "--seconds", "10"]) in (0, 1, 3)
     after = table_contents(f.env.owner)
     assert after == before
     assert len(f.app.seen) > 20 and {method for method, _ in f.app.seen} == {"GET"}
@@ -333,16 +464,66 @@ def test_a_wrong_api_answer_is_caught(field, monkeypatch):
     assert {k[0] for k in verdicts(f, tool.BAD)} == {"PC1"}
 
 
-def test_what_cannot_be_read_is_not_a_pass(field, monkeypatch, capsys):
+def test_the_portal_login_changes_nothing_in_the_product(field, monkeypatch, capsys):
+    """로그인 창이 열려 있는 동안에도 제품의 DB는 그대로이고 API는 GET만 받는다."""
     f = field
+    monkeypatch.setattr(tool, "CHROMIUM_ARGS", f.chromium)
+    f.fleet.once()
+    before = table_contents(f.env.owner)
+    site = tool.Site(f.site)
+    f.real_login(site, ROOT, lambda text: None)
+    assert table_contents(f.env.owner) == before
+    assert f.app.seen and {method for method, _ in f.app.seen} == {"GET"}
+    assert site.token() in f.idp.issued_secrets and site.login["loggedOut"] is True
+    assert 200 < site.token_seconds_left() <= 300
+    site.forget()
+    with pytest.raises(tool.ReadFailed):
+        site.token()
+
+    # 로그아웃이 확인되지 않으면 그대로 알린다. 창은 닫힌다.
+    f.idp.logout_mode = "confirm"
+    monkeypatch.setattr(tool, "LOGOUT_WAIT", 3)
+    site = tool.Site(f.site)
+    f.real_login(site, ROOT, lambda text: None)
+    assert site.login["loggedOut"] is False
+    tool.finish(tool.Output(f.out, site), print, "check", 0, [], {})
+    assert "[확인 못 함] 로그아웃" in capsys.readouterr().out
+
+    # 승인된 설정에 없는 키로 서명한 토큰이면 쓰지 않는다.
+    f.idp.logout_mode = "redirect"
+    receipt = json.loads((f.site / tool.RECEIPT).read_text())
+    private(f.site / tool.RECEIPT, json.dumps({**receipt, "jwksKids": ["other"]}))
+    with pytest.raises(tool.Refused, match="승인된 설정과 다름"):
+        f.real_login(tool.Site(f.site), ROOT, lambda text: None)
+
+
+def test_login_is_refused_without_a_screen_or_with_debug_logging(field, monkeypatch):
+    site = tool.Site(field.site)
+    with monkeypatch.context() as changed:
+        changed.delenv("DISPLAY", raising=False)
+        changed.delenv("WAYLAND_DISPLAY", raising=False)
+        with pytest.raises(tool.Refused, match="화면이 없음"):
+            field.real_login(site, ROOT, print)
+    monkeypatch.setenv("SSLKEYLOGFILE", "/dev/null")
+    with pytest.raises(tool.Refused, match="키 기록"):
+        field.real_login(site, ROOT, print)
+
+
+def test_what_cannot_be_read_is_not_a_pass(field, monkeypatch, capsys):
+    f, good = field, field.token
     with f.fleet.running():
-        private(f.site / "token", f.identity.token(claims={"exp": int(time.time()) - 60, "iat": int(time.time()) - 400}))
+        f.token = lambda: good().rsplit(".", 1)[0] + "." + "A" * 342      # 서명이 틀린 토큰
         assert quick(f, monkeypatch) == tool.EXIT_UNKNOWN
         assert "API 응답 401" in capsys.readouterr().out
         assert ("PC1", "API 값") in verdicts(f, tool.UNKNOWN)
-        private(f.site / "token", f.identity.token())
+        f.app.seen.clear()
+        f.token = lambda: good(exp=int(time.time()) + 30)                 # 끝까지 쓸 수 없는 토큰
+        assert quick(f, monkeypatch) == tool.EXIT_REFUSED
+        assert f.app.seen == []
+        f.token = good
         api = json.loads((f.site / "api.json").read_text())
         private(f.site / "api.json", json.dumps({**api, "tenantId": str(uuid4())}))
+        capsys.readouterr()
         assert quick(f, monkeypatch) != tool.EXIT_OK
         assert "조직을 확인할 수 없음" in capsys.readouterr().out
         private(f.site / "api.json", json.dumps({k: v for k, v in api.items() if k != "projectId"}))
@@ -354,17 +535,16 @@ def test_what_cannot_be_read_is_not_a_pass(field, monkeypatch, capsys):
         assert f.app.seen == []
 
 
-def test_disconnect_and_return_are_measured_with_the_real_limit(field, monkeypatch):
-    """PC1의 신호를 끊고 제품의 45초 판정으로 offline이 된 뒤 다시 잇는다. 토큰은 중간에 바꾼다."""
+def test_disconnect_and_return_are_measured_with_the_real_limit(field):
+    """PC1의 신호를 끊고 제품의 45초 판정으로 offline이 된 뒤 다시 잇는다."""
     f, target = field, field.nodes[0].node_id
     with f.fleet.running():
         time.sleep(1)
         timers = [threading.Timer(8, f.fleet.silent.add, (target,)),
-                  threading.Timer(20, private, (f.site / "token", f.identity.token())),
                   threading.Timer(65, f.fleet.silent.discard, (target,))]
         for timer in timers:
             timer.start()
-        code = tool.main(["sample", "--site", str(f.site), "--out", str(f.out), "--seconds", "75"])
+        code = tool.main(["sample", *f.args, "--seconds", "75"])
     value = result(f)
     assert code == tool.EXIT_OK, value["results"]
     (episode,) = value["episodes"]
@@ -395,7 +575,7 @@ def test_database_outage_is_recorded_as_unmeasured(field):
     for timer in timers:
         timer.start()
     try:
-        code = tool.main(["sample", "--site", str(f.site), "--out", str(f.out), "--seconds", "14"])
+        code = tool.main(["sample", *f.args, "--seconds", "14"])
     finally:
         for timer in timers:
             timer.join()
@@ -410,6 +590,6 @@ def test_database_outage_is_recorded_as_unmeasured(field):
 def test_same_output_folder_cannot_be_used_twice(field, capsys):
     site = tool.Site(field.site)
     held = tool.Output(field.out, site)
-    assert tool.main(["check", "--site", str(field.site), "--out", str(field.out)]) == tool.EXIT_REFUSED
+    assert tool.main(["check", *field.args]) == tool.EXIT_REFUSED
     assert "이미 실행 중" in capsys.readouterr().out
     held.close()
