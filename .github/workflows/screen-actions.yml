@@ -2,7 +2,7 @@ name: Screen actions on a real Node
 on:
   push:
     branches:
-      - agent/claude/final-release
+      - ci/codex/screen-actions-check1
       - agent/claude/next-release
   workflow_dispatch:
 concurrency:
