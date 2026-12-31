@@ -14,9 +14,10 @@ import time
 from types import SimpleNamespace
 from uuid import uuid4
 
+import psycopg
 import pytest
 
-from business_start_support import call, linked_project, own
+from business_start_support import business_id, call, linked_project, own, provision_account
 from inv.approvals import Principal
 from inv.dispatch import DeliveryWorker
 from inv.ids import new_id
@@ -325,3 +326,33 @@ def test_a_server_without_a_model_folder_offers_no_button(screen):
     expect(screen.page.get_by_test_id("model-run-unavailable")).to_contain_text("모델 실행이 설정되어 있지 않습니다")
     expect(button).to_be_disabled()
     expect(screen.page.get_by_test_id("model-run-args")).to_have_count(0)
+
+
+def test_a_person_who_may_only_view_is_told_about_permission_and_not_the_connection(screen):
+    from playwright.sync_api import expect
+    a, page = screen, screen.page
+    # The operator links the account; the product API makes the person a viewer of the project.
+    viewer = business_id("user")
+    with psycopg.connect(a.e.owner, autocommit=True) as conn:
+        assert provision_account.apply(
+            conn, reason="synthetic viewer test", tenant=str(a.e.tenant), project=None,
+            user=viewer, subject=a.jwt.subject("viewer"), grant="account-only")["linked"]
+    call(a, "PUT", f"{a.base}/members/{viewer}", {"roleCode": "viewer"}, status=200)
+    sign_in(a, "viewer")
+    for tab, path, title, sentence in (
+        ("runs", "/runs", "Run 작업 목록을 볼 권한 없음", "이 계정에는 Run 작업 목록을 볼 권한이 없습니다"),
+        ("approvals", "/approvals", "승인 안건을 볼 권한 없음", "이 계정에는 승인 요청 목록을 볼 권한이 없습니다"),
+    ):
+        with page.expect_response(lambda r: r.url.split("?")[0].endswith(a.base + path)) as answer:  # noqa: B023
+            page.get_by_test_id(f"header-tab-{tab}").click()
+        assert answer.value.status == 403 and answer.value.json()["code"] == "AUTH-0030", answer.value.text()
+        expect(page.get_by_text(title, exact=True)).to_be_visible()
+        expect(page.get_by_text(sentence)).to_contain_text("AUTH-0030")
+        expect(page.get_by_text("통신할 수 없")).to_have_count(0)
+        shot(a, tab)
+    # A request that gets no answer at all is still a connection problem.
+    page.get_by_test_id("header-tab-runs").click()
+    page.route("**" + a.base + "/runs*", lambda route: route.abort())
+    expect(page.get_by_text("서버와 통신할 수 없어 Run 작업 목록을 조회하지 못했습니다")).to_be_visible()
+    expect(page.get_by_text("Run 작업 목록을 볼 권한 없음", exact=True)).to_have_count(0)
+    shot(a, "no-answer")

@@ -296,6 +296,11 @@ a:hover {
   width: 100%;
 }
 
+.model-run .model-run-open label {
+  flex: none;
+  width: min(100%, 320px);
+}
+
 .model-run-fields label,
 .model-run-args,
 .model-run-open label {

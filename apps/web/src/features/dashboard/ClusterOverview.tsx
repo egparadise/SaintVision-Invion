@@ -1,4 +1,5 @@
 import React from 'react';
+import { readFailureText, type ReadFailure } from '@/shared/api/readFailure';
 import type { NodeItem, NodeStatus, RunItem } from '@/contracts/types';
 import { Button } from '@/shared/ui/Button';
 import { CanonicalClusterResources } from './CanonicalClusterResources';
@@ -65,6 +66,7 @@ export interface ClusterOverviewProps {
   onNavigate: (tab: string) => void;
   nodesState?: 'idle' | 'loading' | 'success' | 'error';
   nodeError?: string | null;
+  nodeFailure?: ReadFailure;
   lastFetchedAt?: Date | null;
   onRefresh?: () => void;
 }
@@ -76,6 +78,7 @@ export const ClusterOverview: React.FC<ClusterOverviewProps> = ({
   onNavigate,
   nodesState = 'idle',
   nodeError = null,
+  nodeFailure = 'unreachable',
   lastFetchedAt = null,
   onRefresh,
 }) => {
@@ -96,10 +99,10 @@ export const ClusterOverview: React.FC<ClusterOverviewProps> = ({
       >
         <div style={{ fontSize: '2rem', marginBottom: '8px' }}>⚠️</div>
         <h1 style={{ fontSize: '1.25rem', fontWeight: 600, color: 'var(--color-status-offline)', margin: '0 0 8px 0' }}>
-          클러스터 노드 동기화 실패
+          {nodeFailure === 'forbidden' ? '클러스터 노드를 볼 권한 없음' : '클러스터 노드 동기화 실패'}
         </h1>
         <p style={{ fontSize: '0.875rem', color: 'var(--color-text-muted)', margin: '0 auto 16px auto', maxWidth: '500px' }}>
-          서버와 통신할 수 없어 클러스터 노드 정보를 조회하지 못했습니다 ({nodeError || '오류 발생'}). 이는 '노드 0대'(정상 0대 아님)이며, 물리 노드가 정상 가동 중일 수 있습니다.
+          {readFailureText(nodeFailure, '클러스터 노드 정보를', nodeError)} 이는 '노드 0대'(정상 0대 아님)이며, 물리 노드가 정상 가동 중일 수 있습니다.
         </p>
         {onRefresh && (
           <button
@@ -146,7 +149,7 @@ export const ClusterOverview: React.FC<ClusterOverviewProps> = ({
             role="alert"
             data-testid="cluster-stale-warning"
           >
-            ⚠️ [동기화 실패] 클러스터 노드 동기화에 실패했습니다 ({nodeError || '통신 오류'}).
+            ⚠️ [동기화 실패] 클러스터 노드 동기화에 실패했습니다 ({nodeError || '이유 미확인'}).
             현재 표시된 노드 정보는 {lastFetchedAt?.toLocaleTimeString('ko-KR')} 화면 확인 시점 스냅샷입니다.
           </div>
         )}
@@ -204,7 +207,7 @@ export const ClusterOverview: React.FC<ClusterOverviewProps> = ({
               fontSize: '0.8125rem',
             }}
           >
-            ⚠️ [동기화 실패] 클러스터 노드 동기화에 실패했습니다 ({nodeError || '통신 오류'}).
+            ⚠️ [동기화 실패] 클러스터 노드 동기화에 실패했습니다 ({nodeError || '이유 미확인'}).
             현재 표시된 노드 정보는 {lastFetchedAt ? lastFetchedAt.toLocaleTimeString('ko-KR') : '과거'} 화면 확인 시점 스냅샷입니다.
           </div>
         )}
@@ -308,7 +311,7 @@ export const ClusterOverview: React.FC<ClusterOverviewProps> = ({
             fontSize: '0.8125rem',
           }}
         >
-          ⚠️ [동기화 실패] 클러스터 노드 동기화에 실패했습니다 ({nodeError || '통신 오류'}).
+          ⚠️ [동기화 실패] 클러스터 노드 동기화에 실패했습니다 ({nodeError || '이유 미확인'}).
           현재 표시된 노드 정보는 {lastFetchedAt ? lastFetchedAt.toLocaleTimeString('ko-KR') : '과거'} 화면 확인 시점 스냅샷입니다.
         </div>
       )}

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { readFailureText, type ReadFailure } from '@/shared/api/readFailure';
 import { RunItem, RunState } from '@/contracts/types';
 import { Button } from '@/shared/ui/Button';
 
@@ -9,6 +10,7 @@ export interface RunListProps {
   onCreateRun?: () => void;
   runsState?: 'idle' | 'loading' | 'success' | 'error';
   runError?: string | null;
+  runFailure?: ReadFailure;
   lastFetchedAt?: Date | null;
   onRefresh?: () => void;
 }
@@ -92,6 +94,7 @@ export const RunList: React.FC<RunListProps> = ({
   onCreateRun,
   runsState = 'idle',
   runError = null,
+  runFailure = 'unreachable',
   lastFetchedAt = null,
   onRefresh,
 }) => {
@@ -119,7 +122,7 @@ export const RunList: React.FC<RunListProps> = ({
             fontSize: '0.8125rem',
           }}
         >
-          ⚠️ [동기화 실패] Run 작업 목록 동기화에 실패했습니다 ({runError || '통신 오류'}).
+          ⚠️ [동기화 실패] Run 작업 목록 동기화에 실패했습니다 ({runError || '이유 미확인'}).
           현재 표시된 목록은 {lastFetchedAt ? lastFetchedAt.toLocaleTimeString('ko-KR') : '과거'} 화면 확인 시점 스냅샷입니다.
         </div>
       )}
@@ -263,10 +266,10 @@ export const RunList: React.FC<RunListProps> = ({
                   >
                     <div style={{ fontSize: '1.5rem', marginBottom: '8px' }}>⚠️</div>
                     <div style={{ fontSize: '1rem', fontWeight: 600, color: 'var(--color-status-offline)', marginBottom: '6px' }}>
-                      Run 작업 목록 동기화 실패
+                      {runFailure === 'forbidden' ? 'Run 작업 목록을 볼 권한 없음' : 'Run 작업 목록 동기화 실패'}
                     </div>
                     <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-muted)', margin: '0 0 16px 0' }}>
-                      서버와 통신할 수 없어 Run 작업 목록을 조회하지 못했습니다 ({runError || '오류 발생'}). 이는 '작업 0건'(정상 0건 아님)이며, 실행 중인 작업이 서버에서 구동 중일 수 있습니다.
+                      {readFailureText(runFailure, 'Run 작업 목록을', runError)} 이는 '작업 0건'(정상 0건 아님)이며, 실행 중인 작업이 서버에서 구동 중일 수 있습니다.
                     </p>
                     {onRefresh && (
                       <button
