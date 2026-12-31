@@ -576,8 +576,8 @@ Each SSH exchange has a 10-second connection timeout and a 120-second
 client deadline. A timeout rolls back that transaction and releases its row
 locks. The remote stop can still finish later. Leave dispatch closed. The
 committed attempt blocks even an approved clear or a direct gate update
-until its archive is settled, its sole successor settles, or a signed v3
-withdrawal closes that exact interrupted attempt after isolation and expiry.
+until its archive is settled, its sole successor settles, or a verified
+regular departure closes the expired attempt of a revoked, isolated device.
 A successor alone never releases the gate. Check the live floor again before
 taking any action. All normal clear approvals and restore checks still apply.
 
@@ -589,11 +589,15 @@ A freshly signed floor from the serving device is required before resuming the
 same authority or approving its single successor. If the process dies after
 replacing the policy or after stopping the fixed container, retain the disk,
 journal, container ID and CP attempt. Keep assignment closed. A stopped device
-cannot produce that floor. Isolate it and obtain the signed interrupted-device
-withdrawal after expiry. The three signers bind the attempt ID, grant digest and
-stopped interval. The CP commits withdrawal and the terminal link together.
-Re-enrollment requires the vacated slot and a fresh identity, key and certificate.
-Field rollout remains blocked pending the five-device replacement rehearsal.
+cannot produce that floor. Revoke the lost device, isolate it and use
+authorize-renewal-departure with two approvals. Confirm the attempt is in
+the signed list. Settle survivor attempts before closing the departure.
+Keep the slot vacant. Do not start a v3 interrupted withdrawal.
+
+If stage stopped between the database update and journal publication, repeat
+the identical stage command before a planned revocation. Never delay emergency
+revocation. If already revoked with a mismatched journal, stop renewal, retain
+the evidence and report it. Do not edit either record.
 
 ### Install approval trust before starting a replacement
 
