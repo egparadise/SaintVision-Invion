@@ -115,7 +115,7 @@ describe('백엔드 내구성 시각 필드 3종(stateUpdatedAt, stateAsOf, comp
         shards: [],
       };
 
-      vi.spyOn(shardApi, 'fetchShardObservation').mockResolvedValue(dummyShardObs);
+      vi.spyOn(shardApi, 'fetchShardObservationIfSplit').mockResolvedValue(dummyShardObs);
 
       await act(async () => {
         root.render(
@@ -409,7 +409,7 @@ describe('백엔드 내구성 시각 필드 3종(stateUpdatedAt, stateAsOf, comp
         return {};
       });
 
-      vi.spyOn(shardApi, 'fetchShardObservation').mockResolvedValue({
+      vi.spyOn(shardApi, 'fetchShardObservationIfSplit').mockResolvedValue({
         planId: 'plan-1',
         sourcePlanId: null,
         rootPlanId: 'plan-1',

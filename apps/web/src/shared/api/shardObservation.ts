@@ -12,6 +12,25 @@ export async function fetchShardObservation(projectId: string, runId: string) {
   return result;
 }
 
+/**
+ * null means the Run exists, this user may read it, and it was never split into shards.
+ * The server answers 404 both for such a Run and for a Run it does not show here, so the Run itself is read
+ * before the 404 is taken as an ordinary answer. Every other failure is thrown.
+ */
+export async function fetchShardObservationIfSplit(projectId: string, runId: string): Promise<ShardObservation | null> {
+  try {
+    return await fetchShardObservation(projectId, runId);
+  } catch (error) {
+    const problem = (error as { problem?: { status?: number; code?: string; detail?: string } } | null)?.problem;
+    if (problem?.status !== 404 || problem.code !== 'RES-0004' || problem.detail !== 'Shard parent not found') throw error;
+    const run = await apiClient<{ runId?: string; projectId?: string }>(
+      `/v1/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}`,
+    );
+    if (run?.runId !== runId || run.projectId !== projectId) throw error;
+    return null;
+  }
+}
+
 export function shardRows(observation: ShardObservation): ShardExecutionItem[] {
   return observation.shards.map(member => ({
     shardId: `${observation.planId}:${member.index}`,
