@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import stat
 import sys
+import time
 
 sys.path.append(str(Path(__file__).resolve().parents[1] / "deploy/lan"))
 
@@ -74,6 +75,21 @@ def capture_slot(directory):
     return directory
 
 
+def wait_for_flush(conn, end):
+    # The scan captures insert LSN, whereas pg_walinspect can only see durable WAL.
+    # Never move the requested endpoint or force a write to make it readable.
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        ready = conn.execute("SELECT pg_current_wal_flush_lsn() >= %s::pg_lsn", (end,)).fetchone()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        if ready == (True,):
+            return True
+        time.sleep(min(0.05, remaining))
+    return False
+
+
 def single_standby_record(conn, window):
     """Inspect an already refused interval from another DB on the same primary."""
     from psycopg import sql
@@ -83,7 +99,7 @@ def single_standby_record(conn, window):
     source = conn.execute("""
         SELECT oid, (pg_control_system()).system_identifier::text,
                (pg_control_checkpoint()).timeline_id, extract(epoch FROM pg_postmaster_start_time())::text,
-               NOT pg_is_in_recovery() AND pg_current_wal_flush_lsn() >= %s::pg_lsn
+               NOT pg_is_in_recovery() AND pg_current_wal_insert_lsn() >= %s::pg_lsn
                AND %s::pg_lsn < %s::pg_lsn
         FROM pg_database WHERE datname=current_database()
     """, (end, start, end)).fetchone()
@@ -93,7 +109,7 @@ def single_standby_record(conn, window):
         SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace
         WHERE e.extname='pg_walinspect'
     """).fetchone()
-    if not schema:
+    if not schema or not wait_for_flush(conn, end):
         return False
     rows = conn.execute(sql.SQL("""
         SELECT start_lsn=%s::pg_lsn, end_lsn=%s::pg_lsn, resource_manager, record_type,

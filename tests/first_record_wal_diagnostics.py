@@ -32,7 +32,11 @@ def run_cli():
         if event == "return" and frame.f_code is guard._fence_for.__code__ and isinstance(arg, tuple):
             positions.append(arg[1])
         elif event == "call" and frame.f_code is guard.compare.__code__:
-            positions[:] = [frame.f_locals[k]["wal"] for k in ("old", "new")]
+            # When checking prior data inside a refused scan, both sample
+            # starts coincide. Keep the actual two fence positions instead.
+            pair = [frame.f_locals[k]["wal"] for k in ("old", "new")]
+            if pair[0] != pair[1]:
+                positions[:] = pair
 
     sys.setprofile(observe)
     try:
