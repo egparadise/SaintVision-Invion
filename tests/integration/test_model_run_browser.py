@@ -19,6 +19,7 @@ import pytest
 from business_start_support import call, linked_project, own
 from inv.approvals import Principal
 from inv.dispatch import DeliveryWorker
+from inv.ids import new_id
 from inv.leases import Allocation
 from inv.model_commit import ModelManifestStore
 from inv.model_locality import ModelLocalityStore
@@ -62,15 +63,17 @@ def screen(remote, storage, monkeypatch, tmp_path, request):  # noqa: F811
     who = SimpleNamespace(name="requester")
     identity = SimpleNamespace(token=lambda *_args, **_more: jwt.token(who.name))
     configured = getattr(request, "param", "configured") == "configured"
-    # The server reads its model folder once; this one is filled in as soon as the folder has an ID.
-    models = ModelRetryStore(f.e.db, None) if configured else None
+    folder = tmp_path / "models"
+    folder.mkdir(mode=0o700)
+    # The server reads its model folders once at start. This offer gets its ID later and then replaces this one.
+    models = ModelRetryStore(f.e.db, verifier(f, new_id("stc"), 1, folder)) if configured else None
     with watched(f.runtime), linked_project(
         f.e, jwt, monkeypatch, WorkspaceAPI(f.e.db, WorkingGenerations(working), f.runtime), allowed_origins=[origin],
         object_stores=ObjectStoreRegistry([LocalObjectStore(storage.provider)]), model_retry=models,
     ) as a:
         a.node, a.origin, a.who, a.storage = f, origin, who, storage
         if configured:
-            commit_model(a, tmp_path / "models", models)
+            commit_model(a, folder, models)
         a.worker = DeliveryWorker(a.e.db, f.delivery, output_provider=storage.provider)
         with synthetic_idp(identity, origin) as (config, _), served(a.app) as api, \
                 browser_page(api, port, entry="/studio", config=config) as page:
@@ -82,11 +85,14 @@ def screen(remote, storage, monkeypatch, tmp_path, request):  # noqa: F811
                 shot(a, "end")
 
 
+def verifier(f, contribution, version, folder):
+    return ConfiguredModelVerifier([RootBinding(f.e.node, contribution, version, ReadRoot(folder))])
+
+
 def commit_model(a, folder, models):
     """The owner offers a folder; the operator commits its manifest under a Run that holds the Node."""
     f, base = a.node, "/v1/storage/contributions"
     a.folder = folder
-    folder.mkdir(mode=0o700)
     (folder / "data.bin").write_bytes(WEIGHTS)
     NodeObservation(a.e.db, f.client).poll_resources(f.node)
     own(a, "INSERT INTO inv.business_admin_grants(tenant_id,user_id,permission) VALUES(%s,%s,'resources.manage')",
@@ -100,15 +106,15 @@ def commit_model(a, folder, models):
     own(a, "UPDATE public.data_locations SET checksum_sha256=%s WHERE location_id=%s",
         (hashlib.sha256(WEIGHTS).hexdigest(), location))
     (version,), = own(a, "SELECT version FROM public.storage_contributions WHERE contribution_id=%s", (contribution,))
-    verifier = ConfiguredModelVerifier([RootBinding(a.e.node, contribution, version, ReadRoot(folder))])
-    models.locality = ModelLocalityStore(a.e.db, verifier)
+    checked = verifier(f, contribution, version, folder)
+    models.locality = ModelLocalityStore(a.e.db, checked)
     a.model = model_body(a.e.node, [location], [WEIGHTS])
     a.model["format"] = "json-linear-v1"
     a.model["replicas"][0]["locationVersion"] = own(
         a, "SELECT version FROM public.data_locations WHERE location_id=%s", (location,))[0][0]
     principal = Principal(a.e.tenant, a.jwt.subject("requester"))
     with holding(a, 1) as (run, proofs):
-        ModelManifestStore(a.e.db, verifier).commit(principal, a.project, run, a.model, proofs, key="model-import")
+        ModelManifestStore(a.e.db, checked).commit(principal, a.project, run, a.model, proofs, key="model-import")
 
 
 class holding:
