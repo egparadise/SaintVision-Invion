@@ -33,18 +33,48 @@ func TestCheckpointSupportUsesPinnedLocalImage(t *testing.T) {
 		r := &Runner{config: Config{Image: image}, long: &longRuntime{docker: d}}
 		call := func(id string, auth bool) int {
 			q, _ := json.Marshal(contracts.NodeCheckpointSupportRequestV2{ImageDigest: id})
-			_, status := r.LongRequest(context.Background(), "NodeCheckpointSupportRequestV2", q, func() bool { return auth })
+			result, status := r.LongRequest(context.Background(), "NodeCheckpointSupportRequestV2", q, func() bool { return auth })
+			if status == 0 && result != (contracts.NodeCheckpointSupportResultV2{ImageDigest: image, Supported: label == "workspace-v1"}) {
+				t.Fatalf("wrong support response: %+v", result)
+			}
 			return status
 		}
 		if call(image, false) != 403 || call("tag", true) != 400 || call("sha256:"+strings.Repeat("b", 64), true) != 409 {
 			t.Fatal("scope")
 		}
-		want := 409
-		if label == "workspace-v1" {
-			want = 0
-		}
-		if call(image, true) != want {
+		if call(image, true) != 0 {
 			t.Fatal("label", label)
+		}
+	}
+}
+
+func TestCheckpointSupportDoesNotGuessOnInspectionFailure(t *testing.T) {
+	image := "sha256:" + strings.Repeat("a", 64)
+	q, _ := json.Marshal(contracts.NodeCheckpointSupportRequestV2{ImageDigest: image})
+	for _, tc := range []struct {
+		body string
+		want int
+	}{
+		{"", 503},
+		{"{}", 503},
+		{fmt.Sprintf(`{"Id":%q}`, image), 503},
+		{`{"Id":"other","Config":{}}`, 409},
+	} {
+		d := testDocker(t, func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Path == "/version" {
+				fmt.Fprint(w, `{"ApiVersion":"1.45","MinAPIVersion":"1.24","Os":"linux"}`)
+				return
+			}
+			if tc.body == "" {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			fmt.Fprint(w, tc.body)
+		})
+		r := &Runner{config: Config{Image: image}, long: &longRuntime{docker: d}}
+		result, status := r.LongRequest(context.Background(), "NodeCheckpointSupportRequestV2", q, func() bool { return true })
+		if status != tc.want || result != nil {
+			t.Fatalf("inspection failure returned %d, %+v", status, result)
 		}
 	}
 }

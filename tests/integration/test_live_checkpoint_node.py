@@ -247,3 +247,66 @@ def test_two_published_checkpoints_restart_and_fresh_approval(operated, tmp_path
     original = result(a, baseline, 1, "first")
     assert original["started-at"] == b"0"
     assert resumed["result"] == original["result"] == b"338350"
+
+
+@pytest.fixture
+def without_checkpoint_label(operated):
+    """Keep the local filesystem and other capabilities, omit only the checkpoint label."""
+    from dataclasses import replace
+
+    f = operated.node
+    source = next(iter(f.profile.images))
+    name = "inv-checkpoint-test:" + uuid4().hex
+    base = name + "-base"
+    recipe = f"""FROM scratch
+COPY --from={base} / /
+LABEL ai.saintvision.supervisor="deadline-v1"
+LABEL ai.saintvision.output="bounded-streams-v1"
+LABEL ai.saintvision.workspace="snapshot-tmpfs-v1"
+LABEL ai.saintvision.terminal="pty-v1"
+USER 65532:65532
+ENTRYPOINT ["/inv-supervisor"]
+"""
+    subprocess.run(["docker", "image", "tag", source, base], check=True, timeout=10)
+    try:
+        subprocess.run(
+            ["docker", "build", "--network=none", "--pull=false", "-t", name, "-"],
+            input=recipe, text=True, check=True, timeout=90,
+        )
+        try:
+            image = json.loads(subprocess.check_output(["docker", "image", "inspect", name], timeout=10))[0]
+            assert "ai.saintvision.checkpoint" not in image["Config"]["Labels"]
+            digest = image["Id"]
+            f.profile = replace(f.profile, images=frozenset({digest}))
+            f.args[f.args.index("--image") + 1] = digest
+            f.workload["imageDigest"] = digest
+            yield operated, digest
+        finally:
+            subprocess.run(["docker", "image", "rm", name], check=True, timeout=30)
+    finally:
+        subprocess.run(["docker", "image", "rm", base], check=True, timeout=30)
+
+
+@pytest.mark.parametrize("env", ["empty_resources"], indirect=True)
+def test_unlabelled_image_is_refused_before_start(without_checkpoint_label, tmp_path):
+    a, image = without_checkpoint_label
+    env = worker_env(a, renewable_node(a), tmp_path)
+    f = a.node
+    channel = f.delivery.channels.snapshot(f.node)
+    assert f.client.checkpoint_support(channel, image) == {"imageDigest": image, "supported": False}
+    run, path, _ = dispatch(a)
+    until(a, env, path, "cancelled", 30)
+    route = f"/v1/runs/{run}/result"
+    result = call(a, "GET", route, status=200).json()
+    assert result["evidence"]["action"] == "before-execution.checkpoint-unsupported"
+    assert result["evidence"]["result"] == "denied"
+    end = time.monotonic() + 30
+    while result["resourceReleasePending"] and time.monotonic() < end:
+        subprocess.run([sys.executable, "-m", "inv.worker", "--once"], env=env,
+                       check=True, timeout=25, capture_output=True)
+        result = call(a, "GET", route, status=200).json()
+        time.sleep(.3)
+    assert result["resourceReleasePending"] is False
+    assert result["stopReceipt"]["processStarted"] is False
+    assert result["evidence"]["action"] == "before-execution.checkpoint-unsupported"
+    assert result["output"] is None and not result["executionConfirmed"]

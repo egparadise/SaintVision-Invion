@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"net/http"
 	"net/url"
 
 	contracts "github.com/egparadise/SaintVision-Invion/packages/contracts-go"
@@ -14,19 +15,27 @@ import (
 	"github.com/egparadise/SaintVision-Invion/services/node-agent/workspace"
 )
 
-func (d *Docker) supportsCheckpoint(ctx context.Context, image string) bool {
+func (d *Docker) checkpointSupport(ctx context.Context, image string) (bool, int) {
 	var local struct {
 		ID     string
-		Config struct {
+		Config *struct {
 			Labels  map[string]string
 			Volumes map[string]any
 		}
 	}
-	if d == nil || d.request(ctx, "GET", "/images/"+url.PathEscape(image)+"/json", nil, &local) != nil {
-		return false
+	if d == nil || d.request(ctx, "GET", "/images/"+url.PathEscape(image)+"/json", nil, &local) != nil || local.ID == "" || local.Config == nil {
+		return false, http.StatusServiceUnavailable
+	}
+	if local.ID != image {
+		return false, http.StatusConflict
 	}
 	labels := local.Config.Labels
-	return local.ID == image && len(local.Config.Volumes) == 0 && labels["ai.saintvision.checkpoint"] == "workspace-v1" && labels["ai.saintvision.workspace"] == "snapshot-tmpfs-v1" && labels["ai.saintvision.supervisor"] == "deadline-v1" && labels["ai.saintvision.output"] == "bounded-streams-v1"
+	supported := len(local.Config.Volumes) == 0 &&
+		labels["ai.saintvision.checkpoint"] == "workspace-v1" &&
+		labels["ai.saintvision.workspace"] == "snapshot-tmpfs-v1" &&
+		labels["ai.saintvision.supervisor"] == "deadline-v1" &&
+		labels["ai.saintvision.output"] == "bounded-streams-v1"
+	return supported, 0
 }
 
 func (e *execution) checkpointActive(ref contracts.ExecutionRef) bool {
@@ -46,10 +55,14 @@ func (r *Runner) checkpoint(ctx context.Context, kind string, raw []byte, author
 		if json.Unmarshal(raw, &q) != nil {
 			return nil, 400
 		}
-		if q.ImageDigest != r.config.Image || !d.supportsCheckpoint(ctx, q.ImageDigest) {
+		if q.ImageDigest != r.config.Image {
 			return nil, 409
 		}
-		return contracts.NodeCheckpointSupportResultV2{ImageDigest: q.ImageDigest, Supported: true}, 0
+		supported, status := d.checkpointSupport(ctx, q.ImageDigest)
+		if status != 0 {
+			return nil, status
+		}
+		return contracts.NodeCheckpointSupportResultV2{ImageDigest: q.ImageDigest, Supported: supported}, 0
 	}
 	var q contracts.NodeCheckpointRequestV2
 	if json.Unmarshal(raw, &q) != nil {
