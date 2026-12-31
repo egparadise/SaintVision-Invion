@@ -201,6 +201,10 @@
     {
       "revision": "0089_project_authority",
       "expected": "PRESERVED"
+    },
+    {
+      "revision": "0090_renewal_survivors",
+      "expected": "PRESERVED"
     }
   ]
 }
