@@ -554,7 +554,7 @@
     },
     {
      "name": "real-node (savepoint)",
-     "minimumPassed": 1
+     "minimumPassed": 2
     }
    ],
    "junit": [
@@ -568,7 +568,7 @@
     },
     {
      "file": "workload-savepoint\\.xml",
-     "minimumPassed": 1
+     "minimumPassed": 2
     }
    ]
   },

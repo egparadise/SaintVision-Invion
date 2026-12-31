@@ -113,7 +113,7 @@ jobs:
             count: 9
             tests: tests/integration/test_workspace_terminal.py
           - part: savepoint
-            count: 1
+            count: 2
             tests: tests/integration/test_live_checkpoint_node.py
     runs-on: ubuntu-24.04
     timeout-minutes: 20
