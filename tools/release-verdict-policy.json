@@ -131,7 +131,7 @@
    "junit": [
     {
      "file": "core-tests\\.xml",
-     "minimumPassed": 12362,
+     "minimumPassed": 12363,
      "artifact": "saintvision-core-evidence"
     },
     {
@@ -4265,6 +4265,10 @@
   {
    "test": "tests\\.integration\\.test_model_node::test_concurrent_model_preparation\\[kill\\-http\\]",
    "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.integration\\.test_model_node::test_concurrent_model_preparation\\[revoke\\-http\\]",
+   "reason": "Require refusal after channel revocation during overlapping model observations."
   },
   {
    "test": "tests\\.integration\\.test_model_node::test_concurrent_model_preparation\\[capacity\\-http\\]",
