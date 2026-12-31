@@ -1,5 +1,16 @@
-"""Hosted disposable trial only. Four Go Nodes, two model replicas, with real mTLS and signed OIDC tokens."""
+"""Hosted disposable trial only. Four Go Nodes with real mTLS and signed OIDC tokens."""
 import base64
+import hashlib
+from uuid import uuid4
+
+import psycopg
+from inv.ids import new_id
+from inv.leases import Allocation
+from inv.model_commit import ModelManifestStore
+from inv.model_manifest import ConfiguredModelVerifier, RootBinding
+from saintvision.storage.readroot import ReadRoot
+from model_support import model_body
+from test_model_runtime import actors
 from copy import copy
 from datetime import timedelta
 import json
@@ -53,7 +64,124 @@ def connector(a, live, tmp_path):
                                     token_provider=lambda: a.jwt.token("load-owner"))
 
 
-def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch):
+def four_replica_fixture(first, tmp_path, cohort):
+    """Same isolated model-import fixture as test_model_node, with four distinct verified roots."""
+    a = first
+    a.root = tmp_path / "model-source"
+    a.root.mkdir(mode=0o700)
+    weights = b"[2,1]"
+    (a.root / "data.bin").write_bytes(weights)
+    a.contribution = new_id("stc")
+    a.principal, a.user = model.register_owner(a.e, a.contribution, a.root)
+    with psycopg.connect(a.e.owner) as c:
+        location = c.execute(
+            "UPDATE public.data_locations SET byte_size=%s,checksum_sha256=%s WHERE contribution_id=%s RETURNING location_id",
+            (len(weights), hashlib.sha256(weights).hexdigest(), a.contribution),
+        ).fetchone()[0]
+        c.execute(
+            "INSERT INTO inv.project_resource_limits(tenant_id,project_id,cpu_millis,memory_bytes) VALUES(%s,%s,5000,6710886400)",
+            (a.e.tenant, a.e.project),
+        )
+        # Bootstrap the disposable inventory before starting the HTTP server.
+        # No reservation, observation, run or approval is inserted by the driver.
+        for n in cohort:
+            c.execute(
+                """UPDATE inv.resources SET capacity = CASE kind WHEN 'cpu' THEN 1600 ELSE 2147483648 END,
+                   offered = CASE kind WHEN 'cpu' THEN 1600 ELSE 2147483648 END
+                   WHERE tenant_id=%s AND node_id=%s AND kind IN ('cpu','memory')""",
+                (a.e.tenant, n.e.node),
+            )
+    a.body = model_body(a.e.node, [location], [weights])
+    a.body["format"] = "json-linear-v1"
+    roots = [RootBinding(a.e.node, a.contribution, 1, ReadRoot(a.root))]
+    import_allocations = [Allocation(a.e.resource, 1)]
+    for slot, b in enumerate(cohort[1:], 2):
+        second_root = b.path / "model-source"
+        second_root.mkdir(mode=0o700)
+        (second_root / "data.bin").write_bytes(weights)
+        contribution, location = new_id("stc"), new_id("dtl")
+        with psycopg.connect(a.e.owner) as c:
+            c.execute(
+                "INSERT INTO public.nodes(node_id,tenant_id,hostname,os_type,os_version,agent_version,status,enrolled_at,heartbeat_sequence,version) VALUES(%s,%s,%s,'linux','test','test','active',now(),0,1)",
+                (b.e.node, a.e.tenant, f"worker-{slot}"),
+            )
+            c.execute(
+                "INSERT INTO public.storage_contributions(contribution_id,tenant_id,node_id,declared_path,normalized_path,mode,status,registered_by_user_id) VALUES(%s,%s,%s,%s,%s,'read_only','active',%s)",
+                (contribution, a.e.tenant, b.e.node, str(second_root), str(second_root), a.user),
+            )
+            c.execute(
+                "INSERT INTO public.data_locations(location_id,tenant_id,contribution_id,uri,kind,relative_path,byte_size,checksum_sha256) VALUES(%s,%s,%s,%s,'dataset','data.bin',%s,%s)",
+                (
+                    location,
+                    a.e.tenant,
+                    contribution,
+                    f"file:worker-{slot}/data.bin",
+                    len(weights),
+                    hashlib.sha256(weights).hexdigest(),
+                ),
+            )
+        roots.append(RootBinding(b.e.node, contribution, 1, ReadRoot(second_root)))
+        a.body["replicas"].append(
+            {
+                "shardIndex": 0,
+                "locationId": location,
+                "locationVersion": 1,
+                "nodeId": b.e.node,
+                "state": "verified",
+            }
+        )
+        import_allocations.append(Allocation(b.e.resource, 1))
+        NodeObservation(a.e.db, a.client).poll(b.node)
+    a.verifier = ConfiguredModelVerifier(roots)
+    NodeObservation(a.e.db, a.client).poll(a.node)
+    # Import worker fixture owns this logical lease; it has no Node process claim.
+    imported = a.e.runs.create(a.e.tenant, a.e.project)
+    for state in ("validated", "planned"):
+        imported = a.e.runs.transition(
+            a.e.tenant, imported["runId"], state, expected_version=imported["version"]
+        )
+    import_leases = a.e.leases.reserve(
+        a.e.tenant,
+        a.e.project,
+        imported["runId"],
+        sorted(import_allocations),
+        key="import",
+        ttl_seconds=300,
+    )
+    proofs = {lease["leaseId"]: lease["fencingToken"] for lease in import_leases}
+    for state in ("scheduled", "running"):
+        imported = a.e.runs.transition(
+            a.e.tenant,
+            imported["runId"],
+            state,
+            expected_version=imported["version"],
+            proofs=proofs,
+        )
+    ModelManifestStore(a.e.db, a.verifier).commit(
+        a.principal, a.e.project, imported["runId"], a.body, proofs, key="model-import"
+    )
+    for lease in import_leases:
+        a.e.leases.release(
+            a.e.tenant,
+            lease["leaseId"],
+            lease["fencingToken"],
+            authenticated_node_id=(
+                next(n.e.node for n in cohort if n.e.resource == lease["resourceId"])
+            ),
+            stop_receipt=str(uuid4()),
+        )
+    a.workload["command"] = [
+        "/usr/local/bin/python3",
+        "-B",
+        "-c",
+        "import json,pathlib; w=json.loads(pathlib.Path('model/0000.bin').read_text()); result=w[0]*3+w[1]; pathlib.Path('outputs').mkdir(); pathlib.Path('outputs/prediction.json').write_text(json.dumps({'prediction':result})); print(result)",
+    ]
+    actors(a, a)
+    return a
+
+
+@pytest.mark.parametrize("size", [2, 50])
+def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch, size):
     import inv.app as server
 
     original = server.problem
@@ -67,35 +195,30 @@ def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch):
         return original(error, trace_id)
 
     monkeypatch.setattr(server, "problem", observed)
-    # Reuse the two-node product fixture without introducing a test route.
-    extra = model.model_extra.__wrapped__(first, SimpleNamespace(param=True))
-    b = next(extra)
-    request.addfinalizer(extra.close)
-    a = model.model_node.__wrapped__(first, tmp_path, b, SimpleNamespace(param="http"))
-    a.runtime.destinations[b.e.node] = b.runtime
+    cohort = [first]
+    for slot in (2, 3, 4):
+        parent = copy(first)
+        parent.path = first.path / f"other-{slot}"
+        parent.path.mkdir(mode=0o700)
+        extra = model.model_extra.__wrapped__(parent, SimpleNamespace(param=True))
+        cohort.append(next(extra))
+        request.addfinalizer(extra.close)
+    a = four_replica_fixture(first, tmp_path, cohort)
+    for member in cohort[1:]:
+        a.runtime.destinations[member.e.node] = member.runtime
     app = create_app(a.e.db, a.jwt.auth, workspace=WorkspaceAPI(a.e.db, a.working, a.runtime),
                      model_retry=ModelRetryStore(a.e.db, a.verifier))
     live = LiveServer(app)
     live.start()
     request.addfinalizer(live.stop)
     client = connector(a, live, tmp_path)
-    # Two more live workers have no model replica. Observe their actual
-    # capacity for the four-role reader, without making them model targets.
-    cohort = [a, b]
-    for slot in (3, 4):
-        parent = copy(first)
-        parent.path = first.path / f"other-{slot}"
-        parent.path.mkdir(mode=0o700)
-        idle = model.model_extra.__wrapped__(parent, SimpleNamespace(param=True))
-        cohort.append(next(idle))
-        request.addfinalizer(idle.close)
     for target in cohort:
         NodeObservation(a.e.db, a.client).poll_resources(target.node)
 
     class TrialProbe(load.FieldProbe):
         def __init__(self):
             self.tenant, self.project, self.dsn = a.e.tenant, a.e.project, a.e.owner
-            self.workers = [a.e.node, b.e.node]
+            self.workers = [n.e.node for n in cohort]
             self.backup = {"disposable": True}
 
         def health(self):
@@ -110,6 +233,7 @@ def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch):
     probe = TrialProbe()
     m = setup()
     m["sourceSha"] = SOURCE
+    m["rungs"] = [size]
     workload = dict(a.workload, resources=dict(load.RESOURCES, minVramBytes=0))
     workload.pop("targetNodeId", None)
     m["placement"].update(tenantId=a.e.tenant, projectId=a.e.project,
@@ -118,10 +242,15 @@ def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch):
     inventory = [target.e.node for target in cohort]
     before = load.usage(client, inventory)
     start = load.now()
-    raw, residue = load.wave(client, probe, m, 2, tmp_path / "wave", threading.Event(),
+    raw, residue = load.wave(client, probe, m, size, tmp_path / "wave", threading.Event(),
                              client.expires_at, start.isoformat(), time.monotonic_ns())
     print("server classes", diagnostics, "client classes", [r["error"] for r in raw["requests"]],
           "stops", raw["interruptions"], "residue", residue)
+    from collections import Counter
+    durations = sorted(r["endUs"] - r["startUs"] for r in raw["requests"] if r["startUs"] is not None)
+    print("reservation observations", size, Counter(r["status"] for r in raw["requests"]),
+          "all-request P95 us", durations[(95 * size - 1) // 100] if len(durations) == size else None,
+          "distribution", Counter(r["decision"] for r in raw["requests"]), flush=True)
     assert not residue, residue
     assert not raw["interruptions"], ([r["error"] for r in raw["requests"]], raw["interruptions"])
     nodes = {f"worker{i}": load.node_hash(node) for i, node in enumerate(inventory, 1)}
@@ -129,6 +258,6 @@ def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch):
     assert all(before[k] == v for k, v in raw["workers"].items())
     measured = verifier.placement(dict(raw, workers=before), (load.now() - start) // timedelta(microseconds=1),
                                   nodes, start)
-    assert measured["concurrency"] == 2
+    assert measured["concurrency"] == size
     assert measured["determinismMismatchCount"] == measured["reservationOverflowCount"] == 0
     probe.idle()

@@ -271,7 +271,7 @@ jobs:
           echo "INV_CONTAINER_TEST_DB_HOST=$cx01_ip" >> "$GITHUB_ENV"
       - name: Load both release acceptance registries as the production API user
         run: python -m pytest -q --noconftest tests/backend_image_registries.py --junitxml=dist/backend-image-registries.xml
-      - name: Reserve and cancel two replicas on four disposable Nodes
+      - name: Reserve and cancel 2 and 50 concurrent requests on four disposable Nodes
         env:
           PYTHONPATH: .:src:services/control-plane/src:tools:tests:tests/integration
         run: python -m pytest -q --strict-markers tests/integration/placement_field_trial.py --junitxml=dist/placement-reservation.xml

@@ -181,7 +181,7 @@
     },
     {
      "file": "placement-reservation\\.xml",
-     "minimumPassed": 1,
+     "minimumPassed": 2,
      "artifact": "saintvision-core-evidence"
     }
    ],
@@ -4154,10 +4154,6 @@
    "reason": "Check both supervisor handoff directions and the retained renewal history."
   },
   {
-   "test": "tests\\.integration\\.placement_field_trial::test_reserve_and_cancel",
-   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
-  },
-  {
    "test": "tests\\.test_placement_load::test_trial\\[none\\]",
    "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
   },
@@ -4268,6 +4264,14 @@
   {
    "test": "tests\\.test_cli_adapters::test_the_tool_definitions_match_what_the_tools_actually_offer\\[gemini\\-cli\\]",
    "reason": "Require the pinned executable to report its version offline."
+  },
+  {
+   "test": "tests\\.integration\\.placement_field_trial::test_reserve_and_cancel\\[2\\]",
+   "reason": "Require 2 concurrent reservations and checked cleanup across four Nodes."
+  },
+  {
+   "test": "tests\\.integration\\.placement_field_trial::test_reserve_and_cancel\\[50\\]",
+   "reason": "Require 50 concurrent reservations and checked cleanup across four Nodes."
   }
  ],
  "exceptions": [
