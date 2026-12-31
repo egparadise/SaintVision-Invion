@@ -227,7 +227,7 @@
    "jobs": [
     {
      "name": "frontend",
-     "minimumPassed": 1786
+     "minimumPassed": 1802
     },
     {
      "name": "Portal Container Build & Hardened Runtime Smoke"
@@ -762,7 +762,7 @@
     },
     {
      "name": "long-run-browser",
-     "minimumPassed": 3
+     "minimumPassed": 4
     },
     {
      "name": "production-bundle-browser",
@@ -788,7 +788,7 @@
     },
     {
      "file": "long-run-browser\\.xml",
-     "minimumPassed": 3
+     "minimumPassed": 4
     },
     {
      "file": "production-bundle-browser\\.xml",
@@ -2032,6 +2032,10 @@
   ]
  },
  "requiredTests": [
+  {
+   "test": "tests\\.integration\\.test_long_run_browser::test_actual_browser_tells_a_cancelled_record_from_the_confirmed_stop",
+   "reason": "취소 기록과 실제 정지 확인을 구분하는 화면을 검증합니다."
+  },
   {
    "test": "tests\\.node_start_isolation::test_serialized_start\\[start\\-isolate\\]",
    "reason": "격리·퇴역과 시작의 순서, 잠금 경합과 대기 중 승인 만료를 확인합니다."

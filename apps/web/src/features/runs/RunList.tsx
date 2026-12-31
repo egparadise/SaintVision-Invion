@@ -403,6 +403,12 @@ export const RunList: React.FC<RunListProps> = ({
                       >
                         {cfg.label}
                       </span>
+                      {/* The list does not say whether the Node stopped, so it must not look as if it did. */}
+                      {run.state === 'cancelled' && (
+                        <small data-testid={`run-stop-elsewhere-${run.id}`}>
+                          기기의 정지는 상세에서 확인
+                        </small>
+                      )}
                       {run.resourceReleasePending && (
                         <span
                           data-testid={`run-resource-release-badge-${run.id}`}

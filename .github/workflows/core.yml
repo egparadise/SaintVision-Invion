@@ -517,7 +517,7 @@ jobs:
               # 실행 증거는 portal-login-harness job
               'Intranet CA NSS DB live browser test requires Linux, certutil (libnss3-tools), and Playwright': 1,
               # Real browser journeys: product-browser.yml requires each of these to run and pass.
-              'Explicit browser acceptance lane required': 7,  # admin containment 4, long runs 3
+              'Explicit browser acceptance lane required': 8,  # admin containment 4, long runs 4
               # Screens over the real server 7, model evaluation 1, approval expiry 1, start button 7 and business
               # resume 4 run in product-browser.yml; screen actions 1 in screen-actions.yml, fabric screen 1 in
               # fabric-screen-proof.yml, full journey 2 in next-core-resume-journey.yml,

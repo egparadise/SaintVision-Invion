@@ -33,7 +33,8 @@ import { RunTerminal } from '../terminal/RunTerminal';
 import { StartBlockReasons } from './StartBlockReasons';
 import { TimeLimitNotice } from '../runs/TimeLimitNotice';
 import { START_ALREADY_ACCEPTED, startAccepted, startRefusal, type StartRefusal } from './startRefusal';
-import { awaitsReceipt, readStopReceipt, stopReceiptText } from '../runs/stopReceipt';
+import { awaitsReceipt, readStopReceipt, stopConfirmation, stopReceiptText } from '../runs/stopReceipt';
+import { StopConfirmationBadge, StopConfirmationNote } from '../runs/StopConfirmationBadge';
 import { beforeExecutionReason } from '../runs/beforeExecution';
 import { LongRunStatusPanel } from '../runs/LongRunStatusPanel';
 import { RunWaitNotice } from '../runs/RunWaitNotice';
@@ -2333,6 +2334,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                     )}
                     {currentRun?.state ? currentRun.state.toUpperCase() : '상태 미관측'}
                   </span>
+                  <StopConfirmationBadge result={shownResult} testId="studio-stop-confirmation" />
                   <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
                     Attempt {currentRun?.attempt !== undefined ? `#${currentRun.attempt}` : '미관측'}
                   </span>
@@ -2345,6 +2347,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                 <div style={{ fontSize: '0.875rem', color: 'var(--color-text-secondary)', marginTop: '4px' }}>
                   목표: <strong>{currentRun?.objective || '미관측'}</strong>
                 </div>
+                <StopConfirmationNote result={shownResult} testId="studio-stop-confirmation-note" />
                 {timeLimitRunId !== null && timeLimitRunId === activeRunId && (
                   <TimeLimitNotice testId="studio-time-limit-notice" />
                 )}
@@ -2807,7 +2810,8 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                   ) : (
                     <span style={{ color: 'var(--color-text-muted)' }}>{stopReceipt || typeof artifactData?.exitCode === 'number'
                       ? '정지 영수증 받음 · 자세한 내용은 영수증 & Evidence 대조에서 확인'
-                      : resultFinished && !shownResult.commandId ? '기기로 보내지 않아 정지 영수증이 없음'
+                      : shownResult && stopConfirmation(shownResult)?.state === 'unknown' ? '정지 영수증을 받을 수 없음'
+                      : resultFinished && !shownResult.commandId && !shownResult.resourceReleasePending ? '기기로 보내지 않아 정지 영수증이 없음'
                       : '미수신 (정지 영수증 대기 중)'}</span>
                   )}
                 </div>
