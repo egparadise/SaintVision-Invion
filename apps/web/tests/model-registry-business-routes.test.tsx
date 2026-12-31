@@ -25,6 +25,12 @@ async function acceptNoRun(container: HTMLElement) {
   if (!box.checked) await act(async () => { box.click(); });
 }
 
+/** These cases count writes; what the screen reads beforehand (evidence lists, conditions) fails here and blocks nothing. */
+const failingEvidenceReads = (write: typeof globalThis.fetch) =>
+  ((url: string, init?: RequestInit) => /\/(eval\/runs|git|dataset-versions)\?|\/(lineage|commitment)$/.test(url)
+    ? Promise.reject(new Error('evidence is not read in this case'))
+    : write(url, init)) as typeof globalThis.fetch;
+
 describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -868,6 +874,7 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
       );
     });
 
+    globalThis.fetch = failingEvidenceReads(globalThis.fetch);
     await act(async () => {
       root.render(
         <ModelLineageView
@@ -968,6 +975,7 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
       return Promise.resolve(new Response('{}', { status: 200 }));
     });
 
+    globalThis.fetch = failingEvidenceReads(globalThis.fetch);
     await act(async () => {
       root.render(
         <ModelLineageView
@@ -1119,6 +1127,15 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
     // 4. Release Guard
     expect(isModelReleaseResponse(validReleaseResponse)).toBe(true);
     expect(isModelReleaseResponse({ ...validReleaseResponse, extraKey: 'bad' })).toBe(false);
+    const stored = { ...validReleaseResponse, evidenceKind: 'stored-object-v1', provesNodeReadiness: false,
+      executionVerified: false, manifestHash: 'b'.repeat(64) };
+    expect(isModelReleaseResponse(stored)).toBe(true);
+    for (const wrong of [{ evidenceKind: 'other' }, { provesNodeReadiness: true }, { executionVerified: true },
+      { manifestHash: 'b' }, { extraKey: 'bad' }]) {
+      expect(isModelReleaseResponse({ ...stored, ...wrong })).toBe(false);
+    }
+    const { manifestHash: _hash, ...partial } = stored;
+    expect(isModelReleaseResponse(partial)).toBe(false);
     expect(isModelReleaseResponse({ ...validReleaseResponse, stage: 'draft' })).toBe(false); // MUST be released
 
     // 5. Idempotency Key Generator format
@@ -1439,6 +1456,7 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
       );
     });
 
+    globalThis.fetch = failingEvidenceReads(globalThis.fetch);
     await act(async () => {
       root.render(
         <ModelLineageView
@@ -1524,6 +1542,8 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
       );
     });
 
+    const write = vi.mocked(globalThis.fetch);
+    globalThis.fetch = failingEvidenceReads(globalThis.fetch);
     await act(async () => {
       root.render(
         <ModelLineageView
@@ -1563,7 +1583,7 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
     }
 
     // Now inspect fetch calls for idempotency-key preservation
-    const fetchCalls = (globalThis.fetch as any).mock.calls;
+    const fetchCalls = write.mock.calls;
     expect(fetchCalls.length).toBe(1);
     const key1 = extractIdempotencyKey(fetchCalls[0][1]);
     expect(key1).not.toBeNull();
@@ -1607,6 +1627,8 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
       })
     );
 
+    const write = vi.mocked(globalThis.fetch);
+    globalThis.fetch = failingEvidenceReads(globalThis.fetch);
     await act(async () => {
       root.render(
         <ModelLineageView
@@ -1630,7 +1652,7 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
       releaseBtn.click();
     });
 
-    const fetchCalls = (globalThis.fetch as any).mock.calls;
+    const fetchCalls = write.mock.calls;
     const initialKey = extractIdempotencyKey(fetchCalls[0][1]);
     expect(initialKey).not.toBeNull();
 
@@ -1742,6 +1764,7 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
       });
     });
 
+    globalThis.fetch = failingEvidenceReads(globalThis.fetch);
     await act(async () => {
       root.render(
         <ModelLineageView

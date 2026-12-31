@@ -60,6 +60,16 @@ describe('G-05 W3 Verify & W5 Eval Run Business Routes (Card 101)', () => {
     input.dispatchEvent(new Event('change', { bubbles: true }));
   };
 
+  /** The suites these cases choose from. Every other request still reaches the case's own mock. */
+  const withEvalSuites = (mockFetch: (url: string, init?: RequestInit) => Promise<Response>) =>
+    ((url: string, init?: RequestInit) => url.includes('/eval/suites?')
+      ? Promise.resolve(new Response(JSON.stringify({
+          items: ['ste_news_v1', 'ste_news_v2', 'ste_slow', 'ste_fast', 'evs_01JABCDEF1234567890ABCDEFG', 'evs_01JABCDEF1234567890ABCDEFH']
+            .map((suiteId) => ({ projectId: 'prj_demo', suiteId, name: suiteId, version: '1', caseCount: 1 })),
+          nextCursor: null,
+        }), { status: 200 }))
+      : mockFetch(url, init)) as unknown as typeof globalThis.fetch;
+
   const validTraceResponse: ModelLineageTraceResponse = {
     modelVersionId: 'mdv_01JABCDEF1234567890ABCDEFG',
     version: '1.0.0',
@@ -815,7 +825,7 @@ describe('G-05 W3 Verify & W5 Eval Run Business Routes (Card 101)', () => {
         }
         return Promise.reject(new Error(`Unhandled URL: ${url}`));
       });
-      globalThis.fetch = mockFetch;
+      globalThis.fetch = withEvalSuites(mockFetch);
 
       await act(async () => {
         root.render(
@@ -880,13 +890,12 @@ describe('G-05 W3 Verify & W5 Eval Run Business Routes (Card 101)', () => {
 
     it('W5 N2 supersession guard: discards late eval run response when a newer request was submitted', async () => {
       let resolveFirstEval: ((val: Response) => void) | null = null;
-      const mockFetch = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      const mockFetch = vi.fn().mockImplementation((url: string) => {
         if (url.includes('/lineage')) {
           return Promise.resolve(new Response(JSON.stringify(validTraceResponse), { status: 200 }));
         }
         if (url.includes('/eval/suites/')) {
-          const body = JSON.parse(init?.body as string);
-          if (body.adapter === 'codex-cli') {
+          if (url.includes('/ste_slow/')) {
             return new Promise((resolve) => {
               resolveFirstEval = resolve;
             });
@@ -899,7 +908,7 @@ describe('G-05 W3 Verify & W5 Eval Run Business Routes (Card 101)', () => {
         }
         return Promise.reject(new Error(`Unhandled URL: ${url}`));
       });
-      globalThis.fetch = mockFetch;
+      globalThis.fetch = withEvalSuites(mockFetch);
 
       await act(async () => {
         root.render(
@@ -934,11 +943,9 @@ describe('G-05 W3 Verify & W5 Eval Run Business Routes (Card 101)', () => {
       });
       expect(resolveFirstEval).not.toBeNull();
 
-      // Change input to new suite & fast adapter
-      const adapterSelect = container.querySelector('#eval-adapter') as HTMLSelectElement;
+      // Change input to new suite
       await act(async () => {
         setInputValue(suiteInput, 'ste_fast');
-        setInputValue(adapterSelect, 'claude-code');
       });
 
       // Submit fast request
@@ -1133,7 +1140,7 @@ describe('G-05 W3 Verify & W5 Eval Run Business Routes (Card 101)', () => {
         }
         return Promise.reject(new Error(`Unhandled URL: ${url}`));
       });
-      globalThis.fetch = mockFetch;
+      globalThis.fetch = withEvalSuites(mockFetch);
 
       await act(async () => {
         root.render(
@@ -1223,7 +1230,7 @@ describe('G-05 W3 Verify & W5 Eval Run Business Routes (Card 101)', () => {
         }
         return Promise.reject(new Error(`Unhandled URL: ${url}`));
       });
-      globalThis.fetch = mockFetch;
+      globalThis.fetch = withEvalSuites(mockFetch);
 
       await act(async () => {
         root.render(
@@ -1300,7 +1307,7 @@ describe('G-05 W3 Verify & W5 Eval Run Business Routes (Card 101)', () => {
         }
         return Promise.reject(new Error(`Unhandled URL: ${url}`));
       });
-      globalThis.fetch = mockFetch;
+      globalThis.fetch = withEvalSuites(mockFetch);
 
       await act(async () => {
         root.render(
@@ -1402,7 +1409,7 @@ describe('G-05 W3 Verify & W5 Eval Run Business Routes (Card 101)', () => {
       expect(submitBtn?.getAttribute('aria-disabled')).toBe('true');
 
       // Test handler guard via form submit
-      const form = container.querySelector('form');
+      const form = submitBtn?.closest('form');
       await act(async () => {
         form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
       });
@@ -1436,7 +1443,7 @@ describe('G-05 W3 Verify & W5 Eval Run Business Routes (Card 101)', () => {
         }
         return Promise.reject(new Error(`Unhandled URL: ${url}`));
       });
-      globalThis.fetch = mockFetch;
+      globalThis.fetch = withEvalSuites(mockFetch);
 
       await act(async () => {
         root.render(
