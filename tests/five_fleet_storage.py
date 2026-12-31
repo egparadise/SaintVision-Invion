@@ -31,12 +31,41 @@ from fixed_renewal_interruptions import Scenario, inspect, stable
 from node_contribution_approval import canonical, proposal, sign
 from node_contribution_enrollment import SOURCE, sample
 from node_created_start import record
+from node_transition_approval import TRUST
 
 
 def checkpoint(label):
     assert re.fullmatch(r"[A-Za-z0-9_.:-]{1,90}", label)
     with Path("/var/tmp/sv-survivor-checkpoints").open("a", encoding="ascii") as log:
         print("storage", label, file=log)
+
+
+def signed_files(folder, document, issuer, voters_by_id, prefix=""):
+    assert len(voters_by_id) == 2
+    record(folder/(prefix+"issuer.json"), canonical(sign(document, issuer)))
+    for index, (person, key) in enumerate(voters_by_id.items(), 1):
+        record(folder/f"{prefix}vote{index}.json", canonical(sign(document, key, person)))
+
+
+def configure_site(s, slot, prior, worker, cid, cohort, state, epoch):
+    # The local transport models distinct filesystems on one hosted runner.
+    # Keep the control key and retirement archive out of the worker settings.
+    folder = s.home / ("evidence-" + slot)
+    folder.mkdir(mode=0o700)
+    site = s.home / (slot + "-site.json")
+    common = dict(tenant=s.tenant, node=s.identity, epoch=epoch, previousRoot=str(prior),
+                  workerRoot=str(worker), contribution=cid, owner=cohort.owner)
+    record(site, canonical(dict(common, controlKey=str(state/"control-key.pem"), transport="local")))
+    target = TRUST/"contribution-worker.json"
+    if cohort.worker_config is not None:
+        if target.is_symlink() or target.read_bytes() != cohort.worker_config:
+            raise RuntimeError("worker configuration changed outside the trial")
+        target.unlink()
+    elif os.path.lexists(target):
+        raise RuntimeError("expected unconfigured disposable worker")
+    cohort.worker_config = canonical(dict(common, controlCertificate=str(state/"control-cert.pem")))
+    record(target, cohort.worker_config)
+    return folder, site
 
 
 def replace(request, cycle, slot, cohort):
@@ -104,13 +133,15 @@ def replace(request, cycle, slot, cohort):
     prior = s.root
     root = prior.with_name(slot + "-storage")
     root.mkdir(mode=0o700)
+    evidence, site = configure_site(s, slot, prior, root, cid, cohort, state, request["epoch"])
     program = s.worker.with_name("node_contribution_enrollment.py")
 
     def run(action, *args):
         env = dict(os.environ, INV_PROVISION_DSN=s.dsn)
         env.pop("PYTHONPATH", None)
         diagnostics = Path(__file__).with_name("renewal_worker_diagnostics.py")
-        result = subprocess.run([sys.executable, str(diagnostics), str(program), action, "--root", str(root), *map(str,args)],
+        result = subprocess.run([sys.executable, str(diagnostics), str(program), action,
+                                 "--root", str(evidence), "--site", str(site), *map(str, args)],
                                 env=env, capture_output=True, timeout=120)
         if result.returncode:
             checkpoint(action)
@@ -135,16 +166,22 @@ def replace(request, cycle, slot, cohort):
     count = {"node2": 2, "node4": 2, "node1": 1, "node5": 0}[slot]
     assert scopes == [("finalize","verified")]*count + [("install","verified")]*count
     checkpoint("verified-scopes")
-    prepared = run("prepare", "--previous-root", prior, "--contribution", cid, "--retirement", retirement)
-    plan = proposal(root/"proposal.json")
-    assert prepared == {"stage":"prepared", "sha256":hashlib.sha256(canonical(plan)).hexdigest()}
-    confirmed = ["--confirm", prepared["sha256"]]
+    options = ["--previous-root", prior, "--contribution", cid, "--retirement", retirement]
     issuer = load_pem_private_key((s.home/"offline/approval.key").read_bytes(),
                                   (s.home/"offline/approval.password").read_bytes())
-    record(root/"issuer.json", canonical(sign(plan, issuer)))
+    run("authorize", *options)
+    stage = json.loads((evidence/"stage.json").read_bytes())
+    assert inspect(s.name)["State"]["Running"]
+    s.verify_preserved()
+    signed_files(evidence, stage, issuer, cohort.keys, "stage-")
+    checkpoint("authorized")
+    prepared = run("prepare", *options)
+    plan = proposal(evidence/"proposal.json")
+    assert plan["host"]["workerRoot"] == str(root) and root != evidence
+    assert prepared == {"stage":"prepared", "sha256":hashlib.sha256(canonical(plan)).hexdigest()}
+    confirmed = ["--confirm", prepared["sha256"]]
     assert plan["registration"]["registered_by_user_id"] == owner
-    for index, (person, key) in enumerate(cohort.keys.items(), 1):
-        record(root/f"vote{index}.json", canonical(sign(plan, key, person)))
+    signed_files(evidence, plan, issuer, cohort.keys)
     assert run("install", *confirmed)["stage"] == "awaiting-sample"
     assert retirement.read_bytes() == archived
     assert plan["previousHost"]["container"] == original_container
@@ -255,7 +292,7 @@ def renew(request, case):
     assert os.environ.get("GITHUB_ACTIONS") == "true" and os.geteuid() == 0
     assert home.resolve().is_relative_to("/var/lib") and not os.path.samefile("/proc/self/ns/mnt", "/proc/1/ns/mnt")
     source = home / "synthetic-model.bin"
-    cohort = SimpleNamespace(owner=new_id("user"), source=source, ready=False)
+    cohort = SimpleNamespace(owner=new_id("user"), source=source, ready=False, worker_config=None)
     hosts = {slot: replace(request, cycle, slot, cohort)
              for slot in ("node2", "node4", "node1", "node5")}
     assert len({plan["registration"]["contribution_id"] for _, plan, *_ in hosts.values()}) == 4
