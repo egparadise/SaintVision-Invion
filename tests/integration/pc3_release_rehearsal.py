@@ -12,3 +12,7 @@ def test_pc3_gateway_systemd():
 
 def test_pc3_data_recovery():
     subprocess.run(["bash", "tests/release_only_pc3.sh"], check=True)
+
+
+def test_failed_upgrade():
+    subprocess.run(["bash", "tests/release_journey.sh", "failed-upgrade"], check=True)

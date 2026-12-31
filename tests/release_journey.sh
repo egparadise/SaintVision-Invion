@@ -85,4 +85,4 @@ sed -e 's/@HTTPS_PORT@/443/g;s/@UPSTREAM_SCHEME@/http/g;s/@UPSTREAM_HOST@/127.0.
     deploy/release/nginx/portal-gateway.conf.template > "$private/nginx/portal.conf"
 compose build control-plane worker observer > "$private/build.log" 2>&1 || { tail -12 "$private/build.log"; exit 1; }
 export BACKEND=$(docker image inspect -f '{{.Id}}' pc3fixture-control-plane)
-python -u tests/release_journey.py
+python -u tests/release_journey.py "$@"
