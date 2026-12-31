@@ -12,3 +12,7 @@ class DomainError(Exception):
 
     def __str__(self) -> str:
         return f"{self.code}: {self.detail}"
+
+
+class CheckpointUnsupported(DomainError):
+    """The Node explicitly denied checkpoint support for this exact image."""

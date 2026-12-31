@@ -34,7 +34,7 @@ RENEW_SECONDS = 10
 LEASE_MARGIN_SECONDS = 15
 #: Too little certificate life left to carry another renewal: the channel is ending.
 CERTIFICATE_FLOOR_SECONDS = 10
-#: An execution that ended out of contact may still report its result this long.
+#: Non-participating executions retain their original receipt grace period.
 LOST_CONTACT_SECONDS = 600
 
 START_UNCONFIRMED = "during-execution.start-unconfirmed"
@@ -173,6 +173,11 @@ def database_now(conn):
     return conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
 
 
+def check_certificate(expiry, now):
+    if expiry - now <= timedelta(seconds=CERTIFICATE_FLOOR_SECONDS):
+        raise DomainError("NODE-0033", "Node certificate is ending", 403)
+
+
 class SessionStore:
     def __init__(self, database, authority=None):
         if authority is not None and not isinstance(authority, RenewalAuthority):
@@ -191,8 +196,9 @@ class SessionStore:
     def issue(self, conn, session, claim, certificate_not_after):
         """Commit the next deadline and the leases under it.  None: nothing may be added now."""
         now, first = database_now(conn), session["last_sequence"] == 0
-        if certificate_not_after - now <= timedelta(seconds=CERTIFICATE_FLOOR_SECONDS):
-            raise DomainError("NODE-0033", "Node certificate is ending", 403)
+        check_certificate(certificate_not_after, now)
+        if not first and now >= session["last_not_after"] - timedelta(seconds=SKEW_SECONDS):
+            return None
         work = timedelta(seconds=session["timeout_seconds"] + PREPARE_SECONDS)
         total = now + work if first else session["total_not_after"]
         window = timedelta(seconds=session["lease_window_seconds"])
@@ -331,17 +337,6 @@ class SessionStore:
                         conn, session, min(now + timedelta(seconds=1), session["first_not_after"])
                     )
                 return command, None
-            if now >= session["last_not_after"] - timedelta(seconds=SKEW_SECONDS):
-                # PID 1 has stopped by now.  The work may have finished just before that, so
-                # the Run stays open for its receipt before contact is given up.
-                give_up = session["last_not_after"] + timedelta(seconds=LOST_CONTACT_SECONDS)
-                if now < give_up:
-                    self._postpone(conn, session, give_up)
-                elif session["last_not_after"] < session["total_not_after"]:
-                    self.fail(conn, run, session, RENEWAL_EXPIRED, "renewal_expired")
-                else:
-                    self.fail(conn, run, session, STOP_CAUSE_UNKNOWN, "renewal_expired")
-                return command, None
             if conn.execute("SELECT kill_switch FROM inv.tenant_controls").fetchone()["kill_switch"]:
                 # The containment reconciler closes this Run as cancelled by that decision.
                 self._postpone(conn, session, now + timedelta(seconds=1))
@@ -353,10 +348,29 @@ class SessionStore:
                 # Still due, so a worker that is configured for it can take it at once.
                 return command, None
             try:
-                current_authority(self.db, conn, row, run, claim, starting=False)
-                renewal = self.issue(
-                    conn, session, claim, channel_expiry(conn, row["node_id"], self.db.recovery_epoch)
+                cutoff = session["last_not_after"] - timedelta(seconds=SKEW_SECONDS)
+                ready = current_authority(
+                    self.db, conn, row, run, claim, starting=False, renewal_cutoff=cutoff
                 )
+                expiry = channel_expiry(conn, row["node_id"], self.db.recovery_epoch)
+                now = database_now(conn)
+                check_certificate(expiry, now)
+                # A late receipt can still establish a recoverable stop. Keep
+                # checking authority without issuing or extending any leases.
+                if now >= session["last_not_after"] + timedelta(seconds=LOST_CONTACT_SECONDS):
+                    from .live_checkpoint import enabled, launch_for
+
+                    if not enabled(launch_for(row["envelope"])):
+                        action = (
+                            RENEWAL_EXPIRED if session["last_not_after"] < session["total_not_after"]
+                            else STOP_CAUSE_UNKNOWN
+                        )
+                        self.fail(conn, run, session, action, "renewal_expired")
+                        return command, None
+                # Failed polls may change error code before the Node is
+                # marked offline. Only a successful poll clears that hold.
+                can_issue = ready and row["last_error_code"] is None and session["node_state"] != "stopping"
+                renewal = self.issue(conn, session, claim, expiry) if can_issue else None
             except RenewalNotConfigured:
                 return command, None
             except DomainError as error:
@@ -395,6 +409,10 @@ class SessionStore:
                 or (container_id and session["container_id"] not in (None, container_id))
             ):
                 raise DomainError("NODE-0035", "Node status is not bound to this execution", 502)
+            # Before the first acknowledgement, an unknown command is a
+            # normal observation of a reserved start that may never have left.
+            if state == "unknown" and session["acked_sequence"] > 0:
+                raise DomainError("NODE-0030", "Node cannot confirm this execution", 503)
             now = database_now(conn)
             acked = max(accepted, session["acked_sequence"])
             if session["acked_sequence"] == 0 and (

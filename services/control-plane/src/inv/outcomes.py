@@ -35,6 +35,7 @@ NO_TRACE = "0" * 32
 NO_APPROVED_INPUT = "containment:v1"
 
 START_AUTHORITY_LOST = "before-execution.start-authority-lost"
+CHECKPOINT_UNSUPPORTED = "before-execution.checkpoint-unsupported"
 #: Every decision taken before anything was sent to a Node, and its only result.
 BEFORE_EXECUTION = {
     START_AUTHORITY_LOST: "denied",
@@ -43,6 +44,7 @@ BEFORE_EXECUTION = {
     "before-execution.reservation-expired": "failed",
     "before-execution.admission-refused": "denied",
     "before-execution.admission-error": "failed",
+    CHECKPOINT_UNSUPPORTED: "denied",
     "before-execution.transmission-refused": "denied",
     "before-execution.transmission-error": "failed",
 }
@@ -100,7 +102,7 @@ class Failure:
 
 def refused(error):
     """Authority said no.  Everything else is a technical reason, recorded as such."""
-    return isinstance(error, str) and error.startswith(("AUTH-", "SEC-"))
+    return isinstance(error, str) and (error == "NODE-0074" or error.startswith(("AUTH-", "SEC-")))
 
 
 def decision(conn, run, action, *, actor_id, command_id=None):
