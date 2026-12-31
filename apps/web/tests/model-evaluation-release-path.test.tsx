@@ -87,6 +87,12 @@ describe('evaluation to release on the screen', () => {
           return new Response(JSON.stringify({ projectId: PROJECT, suiteId: 'evs_new', name: body.name, version: body.version,
             caseCount: body.cases.length }), { status: 201 });
         }
+        if (url.endsWith('/release')) {
+          answers.lineage = trace({ stage: 'released' });
+          return new Response(JSON.stringify({ modelVersionId: 'mdv_1', modelId: MODEL, version: '1.0.0', stage: 'released',
+            contentSha256: DIGEST, evidenceKind: 'stored-object-v1', provesNodeReadiness: false, executionVerified: false,
+            manifestHash: DIGEST }), { status: 200 });
+        }
         return new Response(JSON.stringify(notFound), { status: 404, headers: { 'Content-Type': 'application/problem+json' } });
       }
       const name = Object.keys(answers).find((path) => url.split('?')[0].endsWith(`/${path}`));
@@ -207,6 +213,17 @@ describe('evaluation to release on the screen', () => {
     expect(find<HTMLButtonElement>('btn-release-model')!.disabled).toBe(false);
     await fill('input-release-license', 'MIT');
     expect(find('release-missing-conditions')!.textContent).toContain('확정할 때 적은 값(Apache-2.0)');
+  });
+
+  it('shows a release made from the stored file as released, without an error', async () => {
+    await show();
+    await tab('모델 릴리스');
+    await click('btn-release-model');
+    expect(writes).toHaveLength(1);
+    expect(find('registry-general-alert')).toBeNull();
+    expect(find('registry-release-success')!.textContent).toContain('released');
+    expect(find('release-stored-evidence')!.textContent).toContain('실행해 봤다는 뜻은 아닙니다');
+    expect(find('release-missing-conditions-done')).not.toBeNull();
   });
 
   it('says it could not check instead of guessing when the server does not answer', async () => {

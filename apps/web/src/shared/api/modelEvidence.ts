@@ -89,16 +89,18 @@ const isDatasetVersion = (row: Row) =>
   text(row.datasetVersionId) && text(row.datasetName) && text(row.version) &&
   typeof row.contentSha256 === 'string' && /^[0-9a-f]{64}$/.test(row.contentSha256) && text(row.createdAt);
 
-const projectUrl = (projectId: string, path: string) => `/v1/projects/${encodeURIComponent(projectId)}/${path}`;
+interface Page {
+  items: unknown[];
+  nextCursor: string | null;
+}
 
 async function fetchAll<T>(
-  projectId: string, path: string, label: string, valid: (row: Row) => boolean, signal?: AbortSignal,
+  projectId: string, label: string, valid: (row: Row) => boolean, read: (after: string) => Promise<Page>,
 ): Promise<T[]> {
   const found: T[] = [];
   let after = '';
   do {
-    const page = await apiClient<{ items: unknown[]; nextCursor: string | null }>(
-      `${projectUrl(projectId, path)}?limit=100${after ? `&after=${encodeURIComponent(after)}` : ''}`, { signal });
+    const page = await read(after && `&after=${encodeURIComponent(after)}`);
     if (!Array.isArray(page?.items) || !page.items.every((item) =>
       !!item && typeof item === 'object' && (item as Row).projectId === projectId && valid(item as Row))) {
       throw new Error(`${label} 응답 형식이 다르거나 다른 프로젝트의 기록이 섞여 있어 쓰지 않았습니다.`);
@@ -110,22 +112,27 @@ async function fetchAll<T>(
   return found;
 }
 
+// Each path is written out in full so that tools/route_coverage.py can compare it with the server.
 export const fetchEvalSuites = (projectId: string, signal?: AbortSignal) =>
-  fetchAll<EvalSuiteItem>(projectId, 'eval/suites', '평가 묶음 목록', isSuite, signal);
+  fetchAll<EvalSuiteItem>(projectId, '평가 묶음 목록', isSuite, (after) =>
+    apiClient<Page>(`/v1/projects/${encodeURIComponent(projectId)}/eval/suites?limit=100${after}`, { signal }));
 
 export const fetchEvalRuns = (projectId: string, signal?: AbortSignal) =>
-  fetchAll<EvalRunItem>(projectId, 'eval/runs', '평가 실행 목록', isEvalRun, signal);
+  fetchAll<EvalRunItem>(projectId, '평가 실행 목록', isEvalRun, (after) =>
+    apiClient<Page>(`/v1/projects/${encodeURIComponent(projectId)}/eval/runs?limit=100${after}`, { signal }));
 
 export const fetchGitPublishes = (projectId: string, signal?: AbortSignal) =>
-  fetchAll<GitPublishItem>(projectId, 'git', 'Git 게시 목록', isGitPublish, signal);
+  fetchAll<GitPublishItem>(projectId, 'Git 게시 목록', isGitPublish, (after) =>
+    apiClient<Page>(`/v1/projects/${encodeURIComponent(projectId)}/git?limit=100${after}`, { signal }));
 
 export const fetchDatasetVersions = (projectId: string, signal?: AbortSignal) =>
-  fetchAll<DatasetVersionItem>(projectId, 'dataset-versions', '데이터 버전 목록', isDatasetVersion, signal);
+  fetchAll<DatasetVersionItem>(projectId, '데이터 버전 목록', isDatasetVersion, (after) =>
+    apiClient<Page>(`/v1/projects/${encodeURIComponent(projectId)}/dataset-versions?limit=100${after}`, { signal }));
 
 export async function createEvalSuite(
   projectId: string, input: EvalSuiteInput, idempotencyKey: string,
 ): Promise<EvalSuiteItem> {
-  const created = await apiClient<Row>(projectUrl(projectId, 'eval/suites'), {
+  const created = await apiClient<Row>(`/v1/projects/${encodeURIComponent(projectId)}/eval/suites`, {
     method: 'POST', expectedStatus: 201, idempotencyKey, body: JSON.stringify(input),
   });
   if (!created || created.projectId !== projectId || !isSuite(created) || created.name !== input.name ||

@@ -1127,6 +1127,15 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
     // 4. Release Guard
     expect(isModelReleaseResponse(validReleaseResponse)).toBe(true);
     expect(isModelReleaseResponse({ ...validReleaseResponse, extraKey: 'bad' })).toBe(false);
+    const stored = { ...validReleaseResponse, evidenceKind: 'stored-object-v1', provesNodeReadiness: false,
+      executionVerified: false, manifestHash: 'b'.repeat(64) };
+    expect(isModelReleaseResponse(stored)).toBe(true);
+    for (const wrong of [{ evidenceKind: 'other' }, { provesNodeReadiness: true }, { executionVerified: true },
+      { manifestHash: 'b' }, { extraKey: 'bad' }]) {
+      expect(isModelReleaseResponse({ ...stored, ...wrong })).toBe(false);
+    }
+    const { manifestHash: _hash, ...partial } = stored;
+    expect(isModelReleaseResponse(partial)).toBe(false);
     expect(isModelReleaseResponse({ ...validReleaseResponse, stage: 'draft' })).toBe(false); // MUST be released
 
     // 5. Idempotency Key Generator format
