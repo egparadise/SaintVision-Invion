@@ -125,9 +125,28 @@ def migrate(owner, direction, revision, *, refuse=False):
         assert result.returncode == 0
 
 
+def pg_client(conn, tool, env, *args, **streams):
+    """Use the Core fixture's own tools, or locate a matching local major."""
+    import os
+    import re
+    import shutil
+    import subprocess
+
+    major = conn.info.server_version // 10000
+    if container := os.environ.get("CX01_CONTAINER"):
+        # Stream the archive through stdin/stdout. The file stays on the runner.
+        command = ["docker", "exec", "-i", "-e", "PGPASSWORD", container, tool]
+    else:
+        versioned = shutil.which(tool, path=f"/usr/lib/postgresql/{major}/bin")
+        command = [versioned or shutil.which(tool) or pytest.fail(f"Missing PostgreSQL {major} {tool}")]
+    version = subprocess.check_output([*command, "--version"], env=env, text=True)
+    assert re.search(rf"PostgreSQL\) {major}\.", version), f"Expected PostgreSQL {major} {tool}, got {version}"
+    subprocess.run([*command, "-w", "-U", env["PGUSER"], "-h", env["PGHOST"], "-p", env["PGPORT"], *args],
+                   env=env, check=True, **streams)
+
+
 def verify_restore(c, owner, operator, root, *, migration_only=False, legacy=False):
     import os
-    import subprocess
     import node_restore_rebind as rebind
     from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
@@ -163,10 +182,12 @@ def verify_restore(c, owner, operator, root, *, migration_only=False, legacy=Fal
             extras = rebind.role_names(oid,rebind.EXTRA_PREFIXES)
             pc3.role_plan(manifest["revision"],oid,operator,(set(names)-set(extras))|{extras[0]},expected="extended")
     archive = root / "db.dump"
-    subprocess.run(["pg_dump", "-Fc", "-f", archive, c.info.dbname], env=env, check=True)
+    with archive.open("wb") as stream:
+        pg_client(c, "pg_dump", env, "-Fc", c.info.dbname, stdout=stream)
     c.execute(sql.SQL("CREATE DATABASE {} CONNECTION LIMIT 0").format(sql.Identifier(target)))
     try:
-        subprocess.run(["pg_restore", "-e", "-d", target, archive], env=env, check=True)
+        with archive.open("rb") as stream:
+            pg_client(c, "pg_restore", env, "-e", "-d", target, stdin=stream)
         with psycopg.connect(make_conninfo(owner, dbname=target), autocommit=True) as restored:
             pc3.verify_transition(restored, operator, manifest)
             if legacy:
@@ -292,7 +313,6 @@ def test_pc3_preledger_upgrade(postgres, monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "tools"))
     import pc3_restore as pc3
     import os
-    import subprocess
     from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
     env = dict(os.environ)
@@ -327,10 +347,12 @@ def test_pc3_preledger_upgrade(postgres, monkeypatch, tmp_path):
                             pc3.check_base_renewal(c)
                 inventory = pc3.inventory(c)
                 content = pc3.content_digest(c,inventory)
-            subprocess.run(["pg_dump","-Fc","-f",dump,c.info.dbname],env=env,check=True)
+            with dump.open("wb") as stream:
+                pg_client(c, "pg_dump", env, "-Fc", c.info.dbname, stdout=stream)
             c.execute(sql.SQL("CREATE DATABASE {} CONNECTION LIMIT 0").format(sql.Identifier(target)))
             try:
-                subprocess.run(["pg_restore","-e","-d",target,dump],env=env,check=True)
+                with dump.open("rb") as stream:
+                    pg_client(c, "pg_restore", env, "-e", "-d", target, stdin=stream)
                 with psycopg.connect(make_conninfo(postgres.owner,dbname=target)) as restored:
                     pc3.restore_acl(restored,pc3.db_acl(c))
                     assert restored.execute("SELECT version_num FROM public.alembic_version").fetchall()==[(revision,)]

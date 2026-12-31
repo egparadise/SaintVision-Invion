@@ -61,15 +61,20 @@ def declared_functions():
 def test_profile_binds_the_installer_pins_and_the_committed_bytes():
     import install_transition_guards as installer
 
-    assert PROFILE["source"]["sqlSHA256"] == installer.PINS
-    for name, digest in installer.PINS.items():
+    import install_renewal_departures as extension
+
+    assert extension.SOURCE == SQL / "0090_renewal_departures.sql"
+    assert extension.SOURCE.name not in installer.PINS
+    pins = {**installer.PINS, extension.SOURCE.name: extension.PIN}
+    assert PROFILE["source"]["sqlSHA256"] == pins
+    for name, digest in pins.items():
         assert hashlib.sha256((SQL / name).read_bytes()).hexdigest() == digest, name
 
 
 def test_profile_lists_exactly_the_declared_definers_with_their_search_path():
     declared = declared_functions()
     definers = {sig for sig, spec in declared.items() if spec["definer"]}
-    assert definers == set(PROFILE["functions"]) and len(definers) == 15
+    assert definers == set(PROFILE["functions"]) and len(definers) == 17
     for signature, spec in PROFILE["functions"].items():
         assert spec["config"] == declared[signature]["config"], signature
         assert spec["config"] == ["search_path=pg_catalog, pg_temp"], signature
@@ -149,7 +154,13 @@ def test_overlap_routines_and_recovery_role_match_the_installer():
         "sv_transition.overlap_attempts(superseded_by):UPDATE", "sv_transition.overlap_attempts:INSERT"]
     uses = {s for s, c in PROFILE["functions"].items()
             if any(e["grantee"] == "@role:overlapOperator" for e in c["acl"])}
-    assert uses == {"sv_transition.overlap_now()", "sv_transition.overlap_lock_fleet(uuid, uuid)",
+    import install_renewal_departures as extension
+
+    reader = "sv_transition.renewal_departure_read(uuid, uuid, text)"
+    assert extension.READ == reader.replace(", ", ",")
+    source = (ROOT / "tools/install_renewal_departures.py").read_text(encoding="utf-8")
+    assert 'grant(conn, "sv_overlap_operator_" + oid, ("EXECUTE ON FUNCTION " + READ,))' in source
+    assert uses == {reader, "sv_transition.overlap_now()", "sv_transition.overlap_lock_fleet(uuid, uuid)",
                     "sv_transition.overlap_require_idle(uuid, uuid, text)"}
     assert ("EXECUTE ON FUNCTION sv_transition.overlap_now(),sv_transition.overlap_lock_fleet(uuid,uuid),"
             "sv_transition.overlap_require_idle(uuid,uuid,text)") \
@@ -159,7 +170,15 @@ def test_overlap_routines_and_recovery_role_match_the_installer():
     assert {"sv_transition." + signature.replace(",", ", "): f"sv_overlap_{name}_{{databaseOid}}"
             for signature, name in OVERLAP_ROUTINES} == {
         s: PROFILE["functionOwners"][PROFILE["functions"][s]["owner"]]["roleTemplate"]
-        for s in {*uses, "sv_transition.overlap_attempt_fence()"}}
+        for s in (uses - {reader}) | {"sv_transition.overlap_attempt_fence()"}}
+    for signature, key, role in ((reader, "departureReader", "departure"),
+                                 (extension.GUARD, "departureGuard", "departure_guard")):
+        spec = PROFILE["functions"][signature]
+        assert spec["owner"] == key
+        assert PROFILE["functionOwners"][key]["roleTemplate"] == f"sv_overlap_{role}_{{databaseOid}}"
+        expected = ["@owner"] + (["@role:overlapOperator"] if signature == reader else [])
+        assert spec["acl"] == [{"grantee": who, "grantor": "@owner", "privilege": "EXECUTE", "grantable": False}
+                               for who in expected]
 
 
 def test_overlap_owners_match_the_installer():
@@ -245,7 +264,7 @@ def test_trigger_bindings_match_the_sql():
     expected = {b for b in expected if b[2] in PROFILE["functions"]}
     observed = {(b["relation"], b["trigger"], b["function"], b["type"], ",".join(b.get("columns", [])))
                 for b in PROFILE["triggerBindings"]}
-    assert observed == expected and len(observed) == 33
+    assert observed == expected and len(observed) == 36
     # withdrawal_unlink is not in the installer's clash list (it is on a ledger table the same
     # transaction creates), so only this profile pins that binding.
     assert ("sv_transition.membership_withdrawals", "withdrawal_unlink", "sv_transition.withdrawal_guard()",
