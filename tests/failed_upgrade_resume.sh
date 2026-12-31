@@ -35,6 +35,7 @@ remove_fixture() {
   test "$(jq -er '.sourceOid' "$BACKUP_DIR/manifest.json")" = "$oid"
   test "$(jq -er '.operational.systemIdentifier' "$BACKUP_DIR/manifest.json")" = "$system"
   test "$(pg "SELECT oid,system_identifier FROM pg_database,pg_control_system() WHERE datname='$held' AND datconnlimit=0 AND datdba='postgres'::regrole")" = "$oid|$system"
+  # Only the synthetic GitHub fixture is removed here. Never run this on a field host.
   docker exec "$PG_CONTAINER" dropdb -U postgres saintvision_preserved_20000101_000000
 }
 step retire-fixture remove_fixture

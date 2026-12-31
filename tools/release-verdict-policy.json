@@ -80,7 +80,7 @@
    "junit": [
     {
      "file": "core-tests\\.xml",
-     "minimumPassed": 11895,
+     "minimumPassed": 11898,
      "artifact": "saintvision-core-evidence"
     },
     {
@@ -155,7 +155,7 @@
    "junit": [
     {
      "file": "backend-tests\\.xml",
-     "minimumPassed": 11423,
+     "minimumPassed": 11426,
      "count": 2
     },
     {
@@ -176,7 +176,7 @@
    "jobs": [
     {
      "name": "frontend",
-     "minimumPassed": 1719
+     "minimumPassed": 1757
     },
     {
      "name": "Portal Container Build & Hardened Runtime Smoke"
@@ -1242,6 +1242,12 @@
     },
     {
      "name": "data-recovery"
+    },
+    {
+     "name": "failed-upgrade"
+    },
+    {
+     "name": "failed-upgrade-retry"
     }
    ],
    "junit": [
@@ -1262,6 +1268,18 @@
      "minimumPassed": 1,
      "job": "data-recovery",
      "artifact": "pc3-data-recovery-junit"
+    },
+    {
+     "file": "failed\\-upgrade\\.xml",
+     "minimumPassed": 1,
+     "job": "failed-upgrade",
+     "artifact": "pc3-failed-upgrade"
+    },
+    {
+     "file": "failed\\-upgrade\\.xml",
+     "minimumPassed": 1,
+     "job": "failed-upgrade-retry",
+     "artifact": "pc3-failed-upgrade-retry"
     }
    ]
   },
@@ -1957,6 +1975,18 @@
   ]
  },
  "requiredTests": [
+  {
+   "test": "tests\\.integration\\.test_approvals::test_decision_on_an_expired_approval_is_refused\\[reject\\]",
+   "reason": "유효한 시각에 확인을 받았어도 기한이 지난 결정은 기록하면 안 됩니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_approvals::test_decision_on_an_expired_approval_is_refused\\[approve\\]",
+   "reason": "유효한 시각에 확인을 받았어도 기한이 지난 결정은 기록하면 안 됩니다."
+  },
+  {
+   "test": "tests\\.integration\\.pc3_release_rehearsal::test_failed_upgrade",
+   "reason": "후보 기동 실패 뒤 이전 구성으로 복귀하고 다시 0089로 갱신해야 합니다."
+  },
   {
    "test": "tests\\.test_role_release_tools::test_release_manifest_image_binding\\[external\\]",
    "reason": "후보 명세와 이전 구성, 외부 이미지, 컨테이너 이름, 현장 증거의 판정을 검증합니다."

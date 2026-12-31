@@ -957,3 +957,15 @@ def test_pc3_start_order_requires_its_own_job_artifact_and_test_name():
     assert r"tests\.integration\.pc3_release_rehearsal::test_pc3_start_order" in {
         row["test"] for row in policy["requiredTests"]
     }
+
+
+def test_each_rollback_path_requires_its_own_job_and_junit():
+    policy = json.loads(verdict.POLICY.read_text(encoding="utf-8"))
+    entry = next(row for row in policy["runs"] if row["workflow"] == "release-only-rehearsal.yml")
+    for job in ("failed-upgrade", "failed-upgrade-retry"):
+        assert {"name": job} in entry["jobs"]
+        assert {"job": job, "artifact": "pc3-" + job, "file": r"failed\-upgrade\.xml",
+                "minimumPassed": 1} in entry["junit"]
+    assert r"tests\.integration\.pc3_release_rehearsal::test_failed_upgrade" in {
+        row["test"] for row in policy["requiredTests"]
+    }
