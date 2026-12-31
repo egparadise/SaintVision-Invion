@@ -24,3 +24,7 @@ INDEX-PROGRESS-001 1.0.389 / WORKBOARD-CODEX-001 1.0.350 / GUIDE-001 1.1.0 / ADR
 - Windows에서 python -m pytest --noconftest -q tests/test_collect_release_verdict.py는 임시 워크플로가 정책에 없어 최초 exit 1이었다. 시험용 워크플로를 통합 범위에서 제외한 뒤 135건 통과, exit 0이었다. bash -n 및 git diff --check도 exit 0이었다.
 - python tools/check_docs.py, python tools/check_ontology.py 및 python tools/sync_obsidian.py --check는 exit 0이었다. 2304개 내보내기 대기, 충돌 0개로 공유본은 변경하지 않았다.
 - Codex 1이 승인한 e66b2883의 세 파일과 b1dffb32의 동일성을 git diff --exit-code로 대조했다. 다음 담당 Codex 3은 통합용 커밋 한 개만 반영하고 전체 Backend를 확인한다. 로그인 이후 기능, 나머지 옵션, 실장비와 운영 인수는 확인하지 않았다.
+
+- 2027-01-01 06:19 KST · task_8f89ffc88744 · Codex / 검토 Codex 1 · agent/codex/real-cli-check @ 12df5fed · 실제 CLI 확인 범위 문구 정정 착수
+- 2027-01-01 06:20 KST · task_8f89ffc88744 · 2e963130에서 CLI별 확인 범위 정정 · Codex 1 승인, Codex 3에 통합 인계
+- Windows에서 12df5fed 대비 JSON 동등성 검사로 limitations[2]만 변경됨을 확인했다. 원문과 일치하는 별도 시험이나 문서는 없었다. python -m pytest --noconftest -q tests/test_collect_release_verdict.py 135건과 git diff --check, 문서·온톨로지·동기화 검사 모두 exit 0이었다. 공유본 쓰기는 하지 않았다. 실제 실행 근거는 53039501947 및 53039684743이고 이번에는 문구만 수정했다. Codex 3은 b1dffb32 다음에 2e963130을 반영한다.
