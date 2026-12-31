@@ -585,7 +585,7 @@ def _walk(k: Walk, w):
         req.get_by_test_id("commit-base-input").fill(OnlyTheHostIsReplaced.base)
         assert k.sees(req, "저장하지 않은 변경이 있으면 먼저 저장하세요.", 5), "저장하라는 안내가 없음"
         assert k.off(req, "서버 Git 제안 등록"), "저장하지 않았는데 등록 단추가 켜짐"
-        k.press(req, "취소")
+        k.press(req, "Cancel")
     k.step("05-4-3", req, "파일을 고치고 저장 전 상태 보기", edit)
     k.step("05-4-4", req, "저장", lambda: k.press(req, "Save File (Kernel)"), ["✔ 커널 체크아웃 파일 저장 완료 (Revision:"])
 
@@ -1030,7 +1030,7 @@ def _walk(k: Walk, w):
         req.reload(wait_until="domcontentloaded")
         k.button(req, "조직 계정으로 로그인")
     k.step("01-8-2", req, "다시 로그인하고 새로고침", reload)
-    k.step("01-9", req, "로그인, 로그아웃, 뒤로 가기", lambda: (login("requester"), logout_back())[0], absent=["로그아웃"])
+    k.step("01-9", req, "로그인, 로그아웃, 뒤로 가기", lambda: (login("requester"), logout_back())[0], absent=["Runs 실행", "클러스터 개요"])
 
     for ref, what in (("01-1 인증서", "인증서 경고가 뜨지 않음"), ("05-1-3 추가 인증", "회사 계정과 추가 인증 로그인"),
                       ("06 2-1", "실제 장비와 사람이 확인하는 22건")):
