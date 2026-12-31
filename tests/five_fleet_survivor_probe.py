@@ -77,7 +77,7 @@ def quarantine(target, epoch, *, revoked=True):
 
 
 def run(request, cycle, commits):
-    from five_fleet_stop import publication
+    from five_fleet_stop import publication, provision_scope
 
     class InterruptedAfterStop(Exception):
         """The child proved the requested SIGKILL and its fsynced marker."""
@@ -92,6 +92,13 @@ def run(request, cycle, commits):
 
     record("five-commit-complete")
     stopped = Scenario(request,"node2",cycle.bundle,cycle.output)
+    # The scope installer requires the entire committed batch to remain active.
+    # Prepare only the scope here. Each one-use grant is requested at publication.
+    for slot in ("node1", "node2", "node3", "node4"):
+        node = request["nodes"][slot]["nodeId"]
+        assert (cycle.workers[node] / "first-fixed-finalized.json").is_file()
+        cycle.prepared_scopes[node, "finalize"] = provision_scope(cycle, request, node, "finalize")
+    record("regular-finalization-scopes-ready")
     with issuance_hosts(request,cycle,commits) as hosts:
         try:
             publication(cycle, request, stopped.identity, "finalize", stop_during_finalize, lambda value: value)
@@ -121,6 +128,9 @@ def run(request, cycle, commits):
             assert proof["nodeId"]==survivor.identity and survivor.floor()["nodeId"]==survivor.identity
             survivor.verify_preserved()
             record(slot+"-finalized-signed-floor")
+        assert not cycle.prepared_scopes
+        assert not inspect(stopped.name)["State"]["Running"]
+        stopped.verify_preserved()
         other = Scenario(request,"node1",cycle.bundle,cycle.output)
         # A paused issuer owns the operation/node flock. Query the same
         # packaged read-only CP endpoint directly instead of issuing twice.
