@@ -1,6 +1,7 @@
 ﻿"""Public credential I/O for a verified fixed-layout host. Private keys are never published."""
 from contextlib import contextmanager
 from pathlib import Path
+import json
 import os
 import secrets
 import stat

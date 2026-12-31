@@ -1987,7 +1987,7 @@
    "junit": [
     {
      "file": "node\\-boot\\.xml",
-     "minimumPassed": 189,
+     "minimumPassed": 202,
      "job": "boot",
      "artifact": "node-boot-junit"
     },
