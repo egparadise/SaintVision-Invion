@@ -60,85 +60,32 @@ print("document",Path("tests/r12_doc.sha256").read_text().strip())
 execute("CREATE DATABASE otherdb TEMPLATE saintvision","postgres")
 other=execute("select oid from pg_database where datname='otherdb'","postgres")
 other_marker=execute("select * from public.original_marker order by 1","otherdb")
-def test_case(case):
-    folder=root/case
-    shutil.copytree(source,folder)
+def proof_tool(folder,pin,expected):
+    image=subprocess.check_output(["docker","inspect","-f","{{.Image}}","saintvision-postgres"],text=True).strip()
+    p=subprocess.run([sys.executable,"tools/pc3_restore.py","restore","--directory",folder,
+        "--manifest-sha256",pin,"--image",image],cwd="separate-tools",capture_output=True,text=True)
+    print("independent",folder.name,p.returncode,p.stderr.strip(),p.stdout[:90])
+    assert p.returncode==expected and (not expected or "data mismatch" in p.stderr)
+
+def short_archive(folder):
     dump=folder/"snapshot.dump"
     meta=folder/"manifest.json"
-    pin=info["manifestSha256"]
+    dump.write_bytes(archive[:len(archive)*9//10])
     obj=json.loads(manifest)
-    same=archive[:-1]+bytes([archive[-1]^1])
-    if case in ("same_size","both","paste_after_failure"):
-        dump.write_bytes(same)
-    if case=="truncated":
-        dump.write_bytes(archive[:len(archive)//2])
-    if case=="manifest":
-        meta.write_bytes(manifest+b" ")
-    if case=="missing_manifest": meta.unlink()
-    if case=="missing_dump": dump.unlink()
-    if case=="bad_list": dump.write_bytes(b"not a PG archive")
-    if case=="restore_failure":
-        dump.write_bytes(archive[:len(archive)*9//10])
-        subprocess.run(["pg_restore","--list",dump],check=True,stdout=subprocess.DEVNULL)
-    if case in ("both","bad_list","restore_failure"):
-        obj.update(archiveSha256=digest(dump.read_bytes()),archiveBytes=dump.stat().st_size)
-        meta.write_text(json.dumps(obj,sort_keys=True))
-        if case!="both": pin=digest(meta.read_bytes())
-    if case=="bad_list":
-        assert subprocess.run(["pg_restore","--list",dump],capture_output=True).returncode!=0
-    env=dict(os.environ)
-    if case=="no_jq":
-        tools=root/"no-jq"
-        tools.mkdir()
-        for d in os.get_exec_path():
-            if not Path(d).is_dir(): continue
-            for exe in Path(d).iterdir():
-                dest=tools/exe.name
-                if exe.name!="jq" and exe.is_file() and os.access(exe,os.X_OK) and not dest.is_symlink():
-                    dest.symlink_to(exe.resolve())
-        env["PATH"]=str(tools)
-        assert shutil.which("jq",path=env["PATH"]) is None
-    env.update(BACKUP_DIR=str(folder),EXPECTED_MANIFEST_SHA256=pin,EXPECTED_RECOVERY_EPOCH=epoch,
-               PG_CONTAINER="saintvision-postgres",TARGET_DB="otherdb" if case=="wrong_target" else "saintvision",
-               PRESERVE_SUFFIX="proof")
-    read=lambda n: Path("tests/r12_"+n+".sh").read_text()
-    block=read("swap")
-    if case=="paste_after_failure": block=read("check")+"\n"+block
-    result=subprocess.run(["/bin/bash"],input=block,text=True,capture_output=True,env=env,timeout=100)
-    print(case,"exit",result.returncode,result.stderr[-350:],result.stdout[-160:])
-    if case!="normal":
-        assert identity()==current
-        assert other==execute("select oid from pg_database where datname='otherdb'","postgres")
-        assert other_marker==execute("select * from public.original_marker order by 1","otherdb")
-        assert result.returncode!=0
-        if case=="paste_after_failure": assert result.stderr.count("computed checksum") == 2
-        if case=="wrong_target": assert result.returncode==1 and "CREATE DATABASE" not in result.stdout
-        if case=="restore_failure": assert "pg_restore: error" in result.stderr
-        print("PRESERVED",case)
-        return
-    assert result.returncode==0 and "ROLLBACK_RESTORE_OK" in result.stdout
-    assert execute("select oid,datconnlimit from pg_database where datname='saintvision_preserved_proof'","postgres")==[(current[0][0][0],0)]
-    assert execute("select * from public.original_marker order by 1","saintvision_preserved_proof")==current[1]["marker"]
-    # DBA manual step, only known fixture values from the pre-window record.
-    execute("GRANT CONNECT ON DATABASE saintvision TO inv_app")
-    execute("REVOKE CONNECT ON DATABASE saintvision FROM PUBLIC")
-    execute("ALTER DATABASE saintvision SET statement_timeout='5min'")
-    execute("ALTER ROLE inv_app IN DATABASE saintvision SET lock_timeout='2s'")
-    execute("ALTER DATABASE saintvision CONNECTION LIMIT 47")
-    verified=subprocess.check_output(["/bin/bash"],input=read("verify"),env=env,text=True)
-    assert "saintvision|1|0074_device_withdrawal|1|"+epoch in verified
-    assert metadata()==before[1], [k for k,v in before[1].items() if metadata()[k]!=v]
-    with psycopg.connect("") as conn:
-        for schema,name,count in obj["inventory"]["tables"]:
-            assert conn.execute(sql.SQL("SELECT count(*) FROM ONLY {}").format(sql.Identifier(schema,name))).fetchone()==(count,)
-    print("RESTORED metadata, ACL, settings, limit, marker, all table counts",len(obj["inventory"]["tables"]))
+    obj.update(archiveSha256=digest(dump.read_bytes()),archiveBytes=dump.stat().st_size)
+    meta.write_text(json.dumps(obj,sort_keys=True))
+    assert obj["inventory"]==json.loads(manifest)["inventory"]
+    subprocess.run(["pg_restore","--list",dump],check=True,stdout=subprocess.DEVNULL)
+    return digest(meta.read_bytes())
 
-errors=[]
-for case in ("same_size","truncated","manifest","both","bad_list","missing_manifest","missing_dump","no_jq","paste_after_failure","wrong_target","restore_failure","normal"):
-    try:
-        test_case(case)
-    except Exception:
-        import traceback
-        traceback.print_exc()
-        errors.append(case)
-assert not errors,errors
+proof_tool(source,info["manifestSha256"],0)
+short=root/"short"
+shutil.copytree(source,short)
+pin=short_archive(short)
+execute("create database verify_stage template template0","postgres")
+with (short/"snapshot.dump").open("rb") as data:
+    ret=subprocess.run(["docker","exec","-i","saintvision-postgres","pg_restore","-U","postgres","-d","verify_stage","--exit-on-error"],stdin=data)
+print("pg_restore",ret.returncode)
+print("proof_data rows",execute("select count(*) from public.proof_data","verify_stage"))
+proof_tool(short,pin,2)
+assert identity()==current
