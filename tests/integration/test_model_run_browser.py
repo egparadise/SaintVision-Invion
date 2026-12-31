@@ -217,11 +217,11 @@ def test_two_people_approve_a_model_run_and_again_its_repeat_after_a_failure(scr
     expect(page.get_by_test_id("model-run-start")).to_be_disabled()
     shot(a, "prepared")
 
-    approve(a, "alice")
+    approve(a, "alice", run)
     open_run(a, run)
     expect(page.get_by_test_id("model-run-votes")).to_contain_text("두 사람 중 1명")
     expect(page.get_by_test_id("model-run-start")).to_be_disabled()
-    approve(a, "bob")
+    approve(a, "bob", run)
     open_run(a, run)
     expect(page.get_by_test_id("model-run-start")).to_be_enabled()
     assert votes(a, run) == (1, 2) and deliveries(a, run) == 0
@@ -246,8 +246,8 @@ def test_two_people_approve_a_model_run_and_again_its_repeat_after_a_failure(scr
     expect(page.get_by_test_id("model-run-start")).to_be_disabled()
     assert votes(a, child) == (1, 0) and deliveries(a, child) == 0
     shot(a, "repeat-prepared")
-    approve(a, "alice")
-    approve(a, "bob")
+    approve(a, "alice", child)
+    approve(a, "bob", child)
     open_run(a, child)
     start(a)
     assert votes(a, child) == (1, 2)
@@ -278,8 +278,8 @@ def test_each_refusal_of_the_real_server_is_told_apart(screen):
     # The same request goes through once there is room: the refusal left nothing behind.
     run = prepare(a)["run"]["runId"]
     expect(refusal).to_have_count(0)
-    approve(a, "alice")
-    approve(a, "bob")
+    approve(a, "alice", run)
+    approve(a, "bob", run)
     open_run(a, run)
     expect(page.get_by_test_id("model-run-start")).to_be_enabled()
     (a.folder / "data.bin").write_bytes(b"[9,9]")
