@@ -15,7 +15,29 @@ REQUEST_ROLES = frozenset({"owner", "maintainer", "operator"})
 APPROVE_ROLES = frozenset({"owner", "approver"})
 
 
+class LockedMembership:
+    """One model admission transaction. Never share a role across transactions.
+
+    The caller does not mutate memberships or roll back to savepoints. All five
+    positive rows remain locked FOR SHARE until the outer transaction ends.
+    Keep checking the requested permission on each use, including linked=True.
+    """
+
+    def __init__(self, conn):
+        self.conn = conn
+        self.members = {}
+
+    def __getattr__(self, key):
+        return getattr(self.conn, key)
+
+
 def permission(conn, project, subject, required=None, *, linked=False):
+    if isinstance(conn, LockedMembership):
+        role = conn.members.get((project, subject))
+        if role is not None:
+            if required and not role[required]:
+                raise DomainError("AUTH-0030", "Business project permission unavailable", 403)
+            return role.copy()
     link = conn.execute(
         "SELECT enabled FROM inv.business_projects WHERE project_id=%s FOR SHARE", (project,)
     ).fetchone()
@@ -53,6 +75,8 @@ def permission(conn, project, subject, required=None, *, linked=False):
     }
     if not (result["can_request"] or result["can_approve"]) or (required and not result[required]):
         raise DomainError("AUTH-0030", "Business project permission unavailable", 403)
+    if isinstance(conn, LockedMembership):
+        conn.members[project, subject] = result.copy()
     return result
 
 

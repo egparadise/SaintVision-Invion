@@ -19,6 +19,7 @@ from .approvals import ApprovalStore, Principal
 from .business_auth import permission
 from .containment import require_execution
 from .contracts import validate_contract
+from .db import BoundDatabase
 from .errors import DomainError
 from .leases import assert_fences, lock_resources, lock_run
 from .model_locality import _capture
@@ -205,7 +206,17 @@ class ModelRuntimeStore:
                 "SELECT 1 FROM inv.model_runtime_inputs WHERE run_id=%s", (run_id,)
             ).fetchone():
                 raise DomainError("MODEL-0003", "Model runtime input already frozen", 409)
-            captured = self._scope(conn, principal, project, run_id, workload, proofs, registry_version_id)
+            local = (_verified is not None and isinstance(self.db, BoundDatabase)
+                     and isinstance(self.verifier, ConfiguredModelVerifier)
+                     and self.db.registry_binding_policy is None and registry_version_id is None)
+            if local:
+                # This request already owns the new Run and its allocation locks.
+                # Assemble from verified bytes without I/O. Check the full current
+                # authority, binding, files and fences at the write below.
+                binding = bound_input(conn, project, run_id)
+                captured = (None, binding, manifest(conn, binding), _verified[0], (), None)
+            else:
+                captured = self._scope(conn, principal, project, run_id, workload, proofs, registry_version_id)
         _, binding, body, locations, channels, registry = captured
         if isinstance(self.verifier, ConfiguredRemoteModelReader):
             remote = self.verifier.read(body, locations, channels,
@@ -293,7 +304,8 @@ class ModelRuntimeStore:
                     permission(conn, project, principal.subject_id, "can_request", linked=True)
                     self._registry_replay(conn, principal, project, run_id, prior)
                     return prior
-                if self._scope(conn, principal, project, run_id, workload, proofs, registry_version_id) != captured:
+                current = self._scope(conn, principal, project, run_id, workload, proofs, registry_version_id)
+                if (current[1:] != captured[1:] if local else current != captured):
                     rejected()
                 conn.execute(
                     """INSERT INTO inv.model_runtime_inputs

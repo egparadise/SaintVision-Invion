@@ -164,28 +164,28 @@ def capture_locations(conn, owner, body):
     ).fetchall()
     if len(hints) != len(ids):
         rejected()
-    roots = {}
-    for root_id in sorted({r["contribution_id"] for r in hints}):
-        root = conn.execute(
-            """SELECT contribution_id,node_id,status,registered_by_user_id,version
-            FROM public.storage_contributions WHERE contribution_id=%s FOR SHARE""",
-            (root_id,),
-        ).fetchone()
-        if (
-            not root
-            or root["status"] != "active"
-            or root["registered_by_user_id"] != owner["userId"]
-        ):
-            rejected()
-        roots[root_id] = root
+    keys = sorted({r["contribution_id"] for r in hints})
+    roots = {r["contribution_id"]: r for r in conn.execute(
+        """SELECT contribution_id,node_id,status,registered_by_user_id,version
+        FROM public.storage_contributions WHERE contribution_id=ANY(%s)
+        ORDER BY contribution_id COLLATE "C" FOR SHARE""", (keys,)
+    ).fetchall()}
+    if len(roots) != len(keys) or any(
+        r["status"] != "active" or r["registered_by_user_id"] != owner["userId"]
+        for r in roots.values()
+    ):
+        rejected()
     replicas = {r["locationId"]: r for r in body["replicas"]}
     snapshots = []
-    for location_id in ids:
-        row = conn.execute(
-            """SELECT location_id,contribution_id,version,relative_path,byte_size,checksum_sha256
-            FROM public.data_locations WHERE location_id=%s FOR SHARE""",
-            (location_id,),
-        ).fetchone()
+    rows = conn.execute(
+        """SELECT location_id,contribution_id,version,relative_path,byte_size,checksum_sha256
+        FROM public.data_locations WHERE location_id=ANY(%s)
+        ORDER BY location_id COLLATE "C" FOR SHARE""", (ids,)
+    ).fetchall()
+    if len(rows) != len(ids):
+        rejected()
+    for row in rows:
+        location_id = row["location_id"]
         if not row or row["contribution_id"] not in roots:
             rejected()
         root, replica = roots[row["contribution_id"]], replicas[location_id]
