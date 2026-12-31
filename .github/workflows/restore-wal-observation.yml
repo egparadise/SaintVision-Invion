@@ -1,7 +1,7 @@
 name: Restore seal observation
 on:
   push:
-    branches: [agent/codex/restore-wal-observation]
+    branches: [agent/codex/pitr-300-check]
 permissions:
   contents: read
 jobs:
@@ -10,7 +10,7 @@ jobs:
       fail-fast: false
       matrix:
         mode: ["analyze"]
-        batch: [issue-far, issue-near]
+        batch: [0, 65, 175, 245]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -33,7 +33,7 @@ jobs:
           done
           pids=""
           port=5432
-          for seconds in 300 600; do
+          for seconds in 300 300; do
             for scenario in scan gap; do
               port=$((port+1))
               for i in {1..45}; do
