@@ -218,7 +218,7 @@ export const StorageSampleRequest: React.FC<StorageSampleRequestProps> = ({ proj
         제공 폴더는 7일마다 점검해야 합니다. 노드가 폴더의 파일을 최대 32개까지 읽어 등록된 기준과 비교합니다.
       </p>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'flex-end' }}>
-        <label style={{ display: 'grid', gap: '2px', minWidth: 0 }}>
+        <label style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '2px', minWidth: 0, maxWidth: '100%' }}>
           점검할 폴더
           <select data-testid="storage-sample-folder" value={folder ?? ''} disabled={busy || active.length === 0}
             onChange={(event) => setChosenFolder(event.target.value)} style={control}>
@@ -226,7 +226,7 @@ export const StorageSampleRequest: React.FC<StorageSampleRequestProps> = ({ proj
             {active.map((item) => <option key={item.contributionId} value={item.contributionId}>{item.declaredPath} ({item.nodeId})</option>)}
           </select>
         </label>
-        <label style={{ display: 'grid', gap: '2px', minWidth: 0 }}>
+        <label style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '2px', minWidth: 0, maxWidth: '100%' }}>
           기록을 남길 실행
           <select data-testid="storage-sample-run" value={run ?? ''} disabled={busy || !!pending || !runs?.length}
             onChange={(event) => setChosenRun(event.target.value)} style={control}>
