@@ -131,7 +131,7 @@
    "junit": [
     {
      "file": "core-tests\\.xml",
-     "minimumPassed": 12276,
+     "minimumPassed": 12300,
      "artifact": "saintvision-core-evidence"
     },
     {
@@ -178,6 +178,11 @@
      "file": "backend-image-registries\\.xml",
      "minimumPassed": 1,
      "artifact": "saintvision-core-evidence"
+    },
+    {
+     "file": "placement-reservation\\.xml",
+     "minimumPassed": 1,
+     "artifact": "saintvision-core-evidence"
     }
    ],
    "split": {
@@ -211,7 +216,7 @@
    "junit": [
     {
      "file": "backend-tests\\.xml",
-     "minimumPassed": 11792,
+     "minimumPassed": 11812,
      "count": 2
     },
     {
@@ -4147,6 +4152,106 @@
   {
    "test": "tests\\.test_contribution_history::test_interrupted_copy_preserves_original",
    "reason": "Check both supervisor handoff directions and the retained renewal history."
+  },
+  {
+   "test": "tests\\.integration\\.placement_field_trial::test_reserve_and_cancel",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.test_placement_load::test_trial\\[none\\]",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.test_placement_load::test_trial\\[alarm\\]",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.test_placement_load::test_trial\\[failure\\]",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.test_placement_load::test_trial\\[lost\\]",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.test_placement_load::test_limits_and_no_approval",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.test_placement_load::test_event_size_bound_and_old_event",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.test_placement_load::test_independent_input_reader",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.test_placement_load::test_full_ladder_exports_only_final_wave",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.test_placement_load::test_memory_wal_and_observation_fail_closed",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.test_placement_load::test_evidence_window_stops_admission_and_preserves_cleanup\\[\\-1\\]",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.test_placement_load::test_evidence_window_stops_admission_and_preserves_cleanup\\[0\\]",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.test_placement_load::test_evidence_window_stops_admission_and_preserves_cleanup\\[1\\]",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.test_placement_load::test_signed_cli_signal_cleans_without_axis",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.core\\.test_model_observations::test_overlap_and_cancellation\\[2\\]",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.core\\.test_model_observations::test_overlap_and_cancellation\\[50\\]",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.core\\.test_model_observations::test_unresponsive_probe_has_bounded_wait_and_does_not_block_others",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.core\\.test_model_observations::test_capacity_and_supersession_are_bounded_and_auth_is_final\\[409\\-True\\-3\\]",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.core\\.test_model_observations::test_capacity_and_supersession_are_bounded_and_auth_is_final\\[503\\-True\\-5\\]",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.core\\.test_model_observations::test_capacity_and_supersession_are_bounded_and_auth_is_final\\[403\\-False\\-1\\]",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.core\\.test_model_observations::test_expired_worker_queue_never_enters_reservation",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.integration\\.test_model_node::test_concurrent_model_preparation\\[pair\\-http\\]",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.integration\\.test_model_node::test_concurrent_model_preparation\\[fifty\\-http\\]",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.integration\\.test_model_node::test_concurrent_model_preparation\\[kill\\-http\\]",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
+  },
+  {
+   "test": "tests\\.integration\\.test_model_node::test_concurrent_model_preparation\\[capacity\\-http\\]",
+   "reason": "Require placement input, concurrency and cleanup evidence on the integrated revision."
   }
  ],
  "exceptions": [
