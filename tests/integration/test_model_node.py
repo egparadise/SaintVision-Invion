@@ -585,3 +585,30 @@ def test_model_product_http(model_node, case):
                 post(path, dict(parentRunId=parent, workload=workload), 409)
                 return
             assert eligible == {"eligible": True, "reason": None}
+
+
+def test_normal_failed_workspace_is_not_a_model_retry(first, tmp_path):
+    from fastapi.testclient import TestClient
+    from inv.app import create_app
+    from inv.workspace_api import WorkspaceAPI
+    from test_workspace_start import prepare, approve, enqueue
+
+    a = first
+    a.prepare_input["workload"]["command"] = ["/usr/local/bin/python3", "-c", "raise SystemExit(7)"]
+    prepare(a)
+    approve(a)
+    assert enqueue(a).status_code == 202
+    assert DeliveryWorker(a.e.db, a.delivery, output_provider=a.storage.provider).once(a.e.tenant) == "stopped"
+    assert_program_exit(a, a.command["commandId"], 7)
+    assert run(a)["state"] == "failed" and active(a) == 0
+    root = tmp_path / "unused-model"
+    root.mkdir(mode=0o700)
+    verifier = ConfiguredModelVerifier([RootBinding(a.e.node, new_id("stc"), 1, ReadRoot(root))])
+    with TestClient(create_app(a.e.db, a.jwt.auth, workspace=WorkspaceAPI(a.e.db, a.working, a.runtime),
+                               model_retry=ModelRetryStore(a.e.db, verifier))) as http:
+        response = http.get(a.url + "/model-retry-eligibility", headers=a.headers())
+        assert response.json() == {"eligible": False, "reason": "MODEL-0004"}
+        response = http.post(f"/v1/projects/{a.e.project}/model-runs/prepare",
+                             json=dict(parentRunId=a.run["runId"], workload=a.workload),
+                             headers=a.headers(key="refuse-normal"))
+        assert response.status_code == 404 and response.json()["code"] == "MODEL-0004"
