@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	node "github.com/egparadise/SaintVision-Invion/services/node-agent/runtime"
@@ -18,6 +19,45 @@ import (
 	"syscall"
 	"time"
 )
+
+const fixedPolicyPath = "/config/storage-by-cert"
+
+var (
+	errFixedMount        = errors.New("NODE-0060: signed contribution mount differs")
+	errPolicyFile        = errors.New("policy file missing or unsafe")
+	errPolicyJSON        = errors.New("invalid policy JSON")
+	errPolicyScope       = errors.New("policy differs from signed contribution")
+	errPolicyCertificate = errors.New("policy certificate mismatch")
+)
+
+// Only fixed, operator-facing errors may reach stderr. In particular, a
+// journal error can contain a private path and must not be printed verbatim.
+func configureStorage(c node.Config, path string, read func() ([]byte, error), tlsConfig *tls.Config, pin func(node.StoragePolicyPin) error, log io.Writer) (*transport.ConfiguredStorage, error) {
+	if read == nil {
+		return transport.NewStorageSampler(c, path, tlsConfig, pin)
+	}
+	pinFailed := false
+	configured, err := transport.NewStorageSamplerFromReader(c, read, tlsConfig, func(p node.StoragePolicyPin) error {
+		err := pin(p)
+		pinFailed = err != nil
+		return err
+	})
+	if err != nil {
+		reason := "policy schema, node identity or certificate rejected"
+		switch err {
+		case errFixedMount:
+			return nil, errFixedMount
+		case errPolicyFile, errPolicyJSON, errPolicyScope, errPolicyCertificate:
+			reason = err.Error()
+		}
+		if pinFailed {
+			reason = "policy version floor or durable installation rejected"
+		}
+		fmt.Fprintln(log, "NODE-0060: storage sampling disabled:", reason)
+		return nil, nil
+	}
+	return configured, nil
+}
 
 func main() {
 	if err := run(); err != nil {
@@ -152,6 +192,13 @@ func run() error {
 	defer cancel()
 	// Stage the exact validated floor. A failed policy or TLS check must not
 	// create a journal or advance a previous installation's durable floor.
+	var fixedRead func() ([]byte, error)
+	if serve && storagePolicy == fixedPolicyPath {
+		fixedRead, err = fixedStorageReader(config, os.Args)
+		if err != nil {
+			return err
+		}
+	}
 	var journal *node.Journal
 	var authority *transport.Authority
 	var tlsConfig *tls.Config
@@ -213,14 +260,16 @@ func run() error {
 		var sampler transport.StorageSampler
 		var storageInstallation *node.StoragePolicyPin
 		if storagePolicy != "" {
-			configured, err := transport.NewStorageSampler(config, storagePolicy, tlsConfig, journal.PinStoragePolicy)
+			configured, err := configureStorage(config, storagePolicy, fixedRead, tlsConfig, journal.PinStoragePolicy, os.Stderr)
 			if err != nil {
 				return err
 			}
-			defer configured.Close()
-			sampler = configured
-			receipt := configured.Installation()
-			storageInstallation = &receipt
+			if configured != nil {
+				defer configured.Close()
+				sampler = configured
+				receipt := configured.Installation()
+				storageInstallation = &receipt
+			}
 		}
 		listener, err := net.Listen("tcp", listen)
 		if err != nil {
