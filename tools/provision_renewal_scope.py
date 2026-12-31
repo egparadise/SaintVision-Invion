@@ -156,7 +156,8 @@ def main():
         import lan_pilot as pilot
         require(Path(pilot.__file__) == package / "lan_pilot.py", "PACKAGE_DIFFERS")
         with pilot.leaf_writer(secure(a.state) / "leaf-rotation.lock"):
-            with psycopg.connect(os.environ["INV_PROVISION_DSN"], autocommit=True) as conn:
+            # Withdrawal history is only readable on an ordinary transactional connection.
+            with psycopg.connect(os.environ["INV_PROVISION_DSN"], autocommit=not a.departure) as conn:
                 require(bool(a.departure) == bool(a.revocations), "DEPARTURE_INPUT_REQUIRED")
                 from contextlib import nullcontext
                 with conn.transaction() if a.departure else nullcontext():
