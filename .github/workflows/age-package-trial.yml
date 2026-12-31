@@ -12,8 +12,8 @@ jobs:
     - uses: actions/checkout@v4
       with: {persist-credentials: false}
     - run: |
-        sudo apt-get update -qq; dpkg-query -W needrestart || true
-        export HERE=$PWD/.github/age-trial; mkdir w; cd w; bash "$HERE/doc.sh"
+        sudo apt-get update -qq; true
+        export HERE=$PWD/.github/age-trial; mkdir w; cd w; bash "$HERE/doc2.sh"
   restart-24:
     runs-on: ubuntu-24.04
     timeout-minutes: 12

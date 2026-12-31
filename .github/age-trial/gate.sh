@@ -16,7 +16,8 @@ got=$(awk '/^(Inst|Remv|Purg) /{print $1" "$2}' <<<"$plan")
 [ "$got" = "$want" ] || stop "plan changes more than age: $(tr '\n' ';' <<<"$got")"
 [ "$act" != plan-install ] || { echo PLAN_OK; exit 0; }
 units() { systemctl show docker containerd -p Id -p MainPID -p InvocationID -p ActiveEnterTimestampMonotonic --no-pager; }
-boxes() { ids=$(sudo docker ps -aq --no-trunc) || return 1; [ -z "$ids" ] || sudo docker inspect --format '{{.Id}} {{.State.Status}} {{.State.StartedAt}} {{.State.Pid}} {{.RestartCount}}' $ids | sort; }
+boxes() { command -v docker >/dev/null || [ "$(systemctl show docker -p LoadState --value)" != not-found ] || { echo no-docker; return; }
+  ids=$(sudo docker ps -aq --no-trunc) || return 1; [ -z "$ids" ] || sudo docker inspect --format '{{.Id}} {{.State.Status}} {{.State.StartedAt}} {{.State.Pid}} {{.RestartCount}}' $ids | sort; }
 packages() { dpkg-query -W -f='${binary:Package} ${Version} ${db:Status-Abbrev}\n' | grep -v '^age ' || true; }
 b=$(units; boxes) || stop "cannot read Docker"; p=$(packages)
 sudo env NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive "${cmd[@]}" -y >/tmp/age-$act.log 2>&1 || { tail -5 /tmp/age-$act.log; stop "apt failed"; }
