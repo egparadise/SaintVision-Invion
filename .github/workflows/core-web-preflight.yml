@@ -1,0 +1,267 @@
+name: Web build and related journeys
+'on':
+  push:
+    branches:
+    - ci/codex/core-web-056d05fa
+permissions:
+  contents: read
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+        ref: 056d05fac4a93db34ce75e15a37ae34f23dd5551
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+        cache-dependency-path: apps/web/package-lock.json
+    - name: Install dependencies
+      working-directory: apps/web
+      run: npm ci
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: Install pinned hosted browser regression harness
+      run: 'python -m pip install -r requirements-backend.txt playwright==1.62.0
+
+        google-chrome --version
+
+        '
+    - name: Boot clean direct vite.js main config in real browser
+      run: python tools/verify_vite_direct_launch.py
+    - name: Upload clean direct Vite browser evidence
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: saintvision-direct-vite-startup-evidence
+        path: artifacts/vite-direct-launch/
+        retention-days: 14
+    - name: Run ESLint
+      working-directory: apps/web
+      run: npm run lint
+    - name: Run Vitest Unit Tests
+      working-directory: apps/web
+      run: npm run test -- --reporter=verbose
+    - name: Check generated discovery contract type
+      working-directory: apps/web
+      run: npm run contracts:check
+    - name: TypeScript Check & Production Build
+      working-directory: apps/web
+      run: npm run build
+  production-bundle-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports:
+        - 5432:5432
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      INV_BROWSER_TEST: '1'
+      EXPECTED: test_prod_bundle_hides_simulation_tabs_and_routes test_idempotent_project_create_after_lost_response test_workspace_create_and_503_without_storage test_workspace_ready_recovery_with_configured_storage test_unauthorized_user_sees_auth_project_scope_korean_and_disabled_model_deploy test_three_account_model_deployment_approval_and_idempotent_record_in_postgres test_expired_and_denied_model_deployment_approvals_show_korean_reasons test_suite_creation_and_missing_conditions_before_the_buttons test_approval_expiry_warning_starts_at_60_seconds
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: 056d05fac4a93db34ce75e15a37ae34f23dd5551
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+        cache-dependency-path: apps/web/package-lock.json
+    - run: python -m pip install -q -r requirements-backend.txt playwright==1.62.0
+    - run: python -m playwright install --with-deps chromium
+    - run: npm ci --ignore-scripts
+      working-directory: apps/web
+    - run: npm run build
+      working-directory: apps/web
+    - name: Use the built portal bundle
+      run: python -m pytest -q -ra --strict-markers -o faulthandler_timeout=300 tests/integration/test_ui_gaps_browser.py tests/integration/test_model_evaluation_browser.py tests/integration/test_approval_expiry_browser.py --junitxml=.work/production-bundle-browser.xml
+    - name: Require exactly these journeys, none skipped
+      run: python tools/browser_checks/require_journeys.py .work/production-bundle-browser.xml $EXPECTED
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: production-bundle-browser
+        path: '.work/production-bundle-browser.xml
+
+          .work/model-evaluation-*.png
+
+          .work/approval-expiry-*.png
+
+          '
+        include-hidden-files: true
+        retention-days: 14
+  user-files-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports:
+        - 5432:5432
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      INV_BROWSER_TEST: '1'
+      MINIO_IMAGE: docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
+      MINIO_ROOT_USER: user-files-ci
+      MINIO_ROOT_PASSWORD: user-files-ci-only
+      INV_OBJECT_STORE_ENDPOINT: http://127.0.0.1:9000
+      INV_OBJECT_STORE_BUCKET: saintvision-objects
+      INV_OBJECT_STORE_PREFIX: saintvision/product
+      INV_PART_WRITER_PROOF: /run/user-files-proof/authority.json
+      EXPECTED: test_dataset_and_stored_commitment_in_browser test_file_is_uploaded_resumed_after_a_new_login_listed_and_downloaded test_file_over_the_server_limit_is_refused_without_a_request test_cancel_and_lost_permission_end_an_unfinished_upload
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: 056d05fac4a93db34ce75e15a37ae34f23dd5551
+    - name: Fetch digest-locked CI images
+      run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" "$MINIO_IMAGE"
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+        cache-dependency-path: apps/web/package-lock.json
+    - run: python -m pip install -q -r requirements-backend.txt playwright==1.62.0
+    - run: python -m playwright install --with-deps chromium
+    - run: npm ci --ignore-scripts
+      working-directory: apps/web
+    - name: Start a disposable MinIO with the product's writer account
+      run: "docker run --detach --rm --name user-files-minio --publish 127.0.0.1:9000:9000 \\\n  --env MINIO_ROOT_USER --env MINIO_ROOT_PASSWORD \"$MINIO_IMAGE\" server /data --address ':9000'\ncurl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:9000/minio/health/live\nwriter=$(openssl rand -hex 10); password=$(openssl rand -hex 24)\necho \"::add-mask::$writer\"; echo \"::add-mask::$password\"\ndocker cp deploy/intranet/storage/product-policy.json user-files-minio:/tmp/product.json\nprintf '%s\\n%s\\n' \"$writer\" \"$password\" | docker exec -i user-files-minio sh -ec '\n  export MC_HOST_local=\"http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@127.0.0.1:9000\"\n  read -r user; read -r pass\n  mc mb \"local/$1\" >/dev/null\n  mc admin policy create local saintvision-product /tmp/product.json >/dev/null\n  printf \"%s\\n%s\\n\" \"$user\" \"$pass\" | mc admin user add local >/dev/null\n  mc admin policy attach local saintvision-product --user \"$user\" >/dev/null\n' sh \"$INV_OBJECT_STORE_BUCKET\"\nsudo install -d -m 700 -o \"$(id -un)\" /run/saintvision\nsudo install -d -m 755 /run/user-files-proof\necho \"INV_OBJECT_STORE_ACCESS_KEY_ID=$writer\" >> \"$GITHUB_ENV\"\nWRITER=\"$writer\" PASSWORD=\"$password\" python - <<'PY'\nimport json, os\nfrom pathlib import Path\npath = Path('/run/saintvision/object-store.json')\npath.touch(mode=0o600)\npath.write_text(json.dumps({'accessKeyId': os.environ['WRITER'], 'secretAccessKey': os.environ['PASSWORD']}))\nvalue = {'providerId': 'browser-ci', 'endpoint': os.environ['INV_OBJECT_STORE_ENDPOINT'],\n         'bucket': os.environ['INV_OBJECT_STORE_BUCKET'], 'region': 'us-east-1',\n         'credentialFile': str(path), 'prefix': os.environ['INV_OBJECT_STORE_PREFIX']}\nwith open(os.environ['GITHUB_ENV'], 'a') as env:\n    env.write('INV_TEST_OBJECT_STORE=' + json.dumps(value) + '\\n')\nPY\n"
+    - name: Keep the real storage-writer proof fresh
+      run: "cat > \"$RUNNER_TEMP/attest.sh\" <<'SH'\nwhile :; do\n  INV_PART_WRITER_PROOF=\"$LIVE.next\" python3 tools/attest_part_writer.py && mv \"$LIVE.next\" \"$LIVE\"\n  sleep 10\ndone\nSH\nsudo --preserve-env=MINIO_ROOT_USER,MINIO_ROOT_PASSWORD,INV_OBJECT_STORE_ENDPOINT,INV_OBJECT_STORE_BUCKET,INV_OBJECT_STORE_PREFIX,INV_OBJECT_STORE_ACCESS_KEY_ID \\\n  LIVE=\"$INV_PART_WRITER_PROOF\" nohup sh \"$RUNNER_TEMP/attest.sh\" > \"$RUNNER_TEMP/attest.log\" 2>&1 &\nfor _ in $(seq 1 60); do test -s \"$INV_PART_WRITER_PROOF\" && exit 0; sleep 1; done\ncat \"$RUNNER_TEMP/attest.log\"; exit 1\n"
+    - name: Upload files, check datasets and confirm a measured model
+      run: python -m pytest -q -ra --strict-markers -o faulthandler_timeout=300 tests/integration/test_user_files_browser.py --junitxml=.work/user-files-browser.xml
+    - name: Require exactly these 4 journeys, none skipped
+      run: python tools/browser_checks/require_journeys.py .work/user-files-browser.xml $EXPECTED
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: user-files-browser
+        path: '.work/user-files-browser.xml
+
+          .work/user-files-browser.png
+
+          '
+        include-hidden-files: true
+        retention-days: 14
+  long-run-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports:
+        - 5432:5432
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      INV_BROWSER_TEST: '1'
+      EXPECTED: test_actual_browser_long_run_status_gate_timeout_and_reconnect test_actual_browser_distinguishes_kill_switch_from_user_cancellation test_actual_browser_tells_a_cancelled_record_from_the_confirmed_stop test_actual_browser_keeps_started_work_running_through_a_drain test_actual_browser_shows_the_unknown_outcome_of_a_revoked_node[cancelled] test_actual_browser_shows_the_unknown_outcome_of_a_revoked_node[failed] test_actual_browser_shows_the_unknown_outcome_of_a_revoked_node[unrenewed]
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: 056d05fac4a93db34ce75e15a37ae34f23dd5551
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+        cache-dependency-path: apps/web/package-lock.json
+    - run: python -m pip install -q -r requirements-backend.txt playwright==1.62.0
+    - run: python -m playwright install --with-deps chromium
+    - run: npm ci --ignore-scripts
+      working-directory: apps/web
+    - name: Watch, reconnect, cancel, stop and drain
+      run: python -m pytest -q -ra --strict-markers -o faulthandler_timeout=300 tests/integration/test_long_run_browser.py --junitxml=.work/long-run-browser.xml
+    - name: Require exactly these 7 journeys, none skipped
+      run: python tools/browser_checks/require_journeys.py .work/long-run-browser.xml $EXPECTED
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: long-run-browser
+        path: '.work/long-run-browser.xml
+
+          '
+        include-hidden-files: true
+        retention-days: 14
+  workspace-resume-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports:
+        - 5432:5432
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      INV_LIVE_WORKSPACE_BROWSER: '1'
+      PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration
+      EXPECTED: test_two_resume_attempts test_a_succeeded_run_is_downloaded_edited_and_published_by_three_people
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: 056d05fac4a93db34ce75e15a37ae34f23dd5551
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - uses: actions/setup-go@v5
+      with:
+        go-version-file: services/node-agent/go.mod
+        cache: false
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+        cache-dependency-path: apps/web/package-lock.json
+    - run: python -m pip install -q -r requirements-test.txt playwright==1.62.0
+    - run: python -m playwright install --with-deps chromium
+    - run: npm ci --ignore-scripts
+      working-directory: apps/web
+    - name: Compile the production browser entry
+      working-directory: apps/web
+      run: 'node scripts/node-certificate-validator.mjs --write
+
+        node scripts/compile-schema-validators.mjs --write
+
+        npx --no-install vite build --config tests/browser/workspace.config.ts
+
+        '
+    - name: Build the Node and the isolated Python workload image
+      working-directory: services/node-agent
+      run: "image=\"$GITHUB_WORKSPACE/.work/node-image\"\nmkdir -p \"$image\" \"$GITHUB_WORKSPACE/dist\"\nexport CGO_ENABLED=0\ngo build -trimpath -o \"$GITHUB_WORKSPACE/dist/inv-node\" ./cmd/inv-node\ngo build -trimpath -o \"$GITHUB_WORKSPACE/dist/inv-discover\" ./cmd/inv-discover\ngo build -trimpath -o \"$image/probe\" ./tests/probe\ngo build -trimpath -o \"$image/inv-supervisor\" ./cmd/inv-supervisor\ncp tests/probe/Dockerfile \"$image/Dockerfile\"\npython \"$GITHUB_WORKSPACE/tools/prepare_git_probe.py\" \"$image\"\ndocker build --network=none --pull=false -t \"inv-node-test:$GITHUB_SHA\" \"$image\"\nbase=$(python3 \"$GITHUB_WORKSPACE/tools/ci_images.py\" --ref python:3.12-slim)\ndocker build --pull=false --build-arg \"PYTHON_IMAGE=$base\" \\\n  -f \"$GITHUB_WORKSPACE/deploy/testing/Dockerfile.python-node\" -t \"inv-python-node:$GITHUB_SHA\" \"$image\"\n{\n  echo \"INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' \"inv-node-test:$GITHUB_SHA\")\"\n  echo \"INV_PYTHON_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' \"inv-python-node:$GITHUB_SHA\")\"\n  echo \"INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node\"\n  echo \"INV_RUN_NODE_TESTS=1\"\n} >> \"$GITHUB_ENV\"\n"
+    - name: Resume two failures, then edit and publish a success
+      run: python -m pytest -q -ra --strict-markers -o faulthandler_timeout=300 tests/integration/test_live_workspace_browser.py --junitxml=.work/workspace-resume-browser.xml
+    - name: Require exactly these 2 journeys, none skipped
+      run: python tools/browser_checks/require_journeys.py .work/workspace-resume-browser.xml $EXPECTED
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: workspace-resume-browser
+        path: '.work/workspace-resume-browser.xml
+
+          '
+        include-hidden-files: true
+        retention-days: 14
