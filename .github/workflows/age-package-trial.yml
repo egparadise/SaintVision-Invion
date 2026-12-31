@@ -5,21 +5,26 @@ name: Age package trial
 permissions:
   contents: read
 jobs:
-  both:
+  noble:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
     - uses: actions/checkout@v4
       with: {persist-credentials: false}
     - name: Ubuntu 24.04 machine
-      timeout-minutes: 11
+      timeout-minutes: 15
       run: |
         sudo apt-get update -qq; sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y needrestart language-pack-ko gnupg >/dev/null
         echo "hosted mirror list:"; bash .github/age-trial/age_install.sh install; sudo dpkg --purge age >/dev/null; shellcheck .github/age-trial/age_install.sh || true
         bash .github/age-trial/check.sh
+  resolute:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+    - uses: actions/checkout@v4
+      with: {persist-credentials: false}
     - name: Ubuntu 26.04 container
-      if: always()
-      timeout-minutes: 12
+      timeout-minutes: 15
       run: |
         sudo systemctl start docker
         printf 'FROM ubuntu:26.04\nRUN rm -f /etc/dpkg/dpkg.cfg.d/excludes && apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd systemd-sysv dbus sudo iproute2 needrestart language-pack-ko gnupg python3-minimal docker.io >/dev/null && useradd -m op && echo "op ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/op && chmod 440 /etc/sudoers.d/op\nCMD ["/sbin/init"]\n' | docker build -q -t s26 -

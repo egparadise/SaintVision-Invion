@@ -14,9 +14,13 @@ APT=(sudo env LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get
 stop() { echo "STOP: $*" >&2; exit 1; }
 halt() { stop "$*. DO NOT RE-RUN. Report it. The state before the installation is kept in $RECORD"; }
 
-# Start times of Docker, containerd and every container, and all other packages.
+# One line for every package dpkg knows. A failed query is never read as "not installed".
+packages() { dpkg-query -W -f='${binary:Package} ${Version} ${db:Status-Abbrev} ${db:Status-Status}\n'; }
+age_line() { grep '^age ' <<<"$1" || [[ $? = 1 ]]; }
+
+# Start times of Docker, containerd and every container, all other packages, and age in the last line.
 state() {
-  local units ids boxes=none packages
+  local units ids boxes=none all others age
   units=$(systemctl show docker containerd --no-pager \
     -p Id -p LoadState -p ActiveState -p MainPID -p InvocationID -p ActiveEnterTimestamp) || return 1
   [[ $(grep -c '^Id=' <<<"$units") = 2 ]] || return 1
@@ -29,33 +33,33 @@ state() {
       boxes=$(sudo docker inspect -f '{{.Id}} {{.State.Status}} {{.State.StartedAt}}' $ids | sort) || return 1
     fi
   fi
-  packages=$(dpkg-query -W -f='${binary:Package} ${Version} ${db:Status-Abbrev}\n') || return 1
-  printf '%s\n' "$units" "$boxes" "$(grep -v '^age ' <<<"$packages")"
+  all=$(packages) && age=$(age_line "$all") && others=$(grep -v '^age ' <<<"$all") || return 1
+  printf '%s\n' "$units" "$boxes" "$others" "age: ${age:-absent}"
 }
 
-age_status() { dpkg-query -W -f='${db:Status-Status}' age 2>/dev/null; }
-
-# dpkg --verify reports a changed file only in its output, not in its exit code.
+# Prints the version, or the problem. dpkg --verify reports a changed file only in its output.
 check() {
-  local changed
-  [[ $(age_status) = installed ]] || { echo "age is not installed"; return 1; }
+  local all age changed
+  all=$(packages) && age=$(age_line "$all") || { echo "the package list cannot be read"; return 1; }
+  [[ ${age##* } = installed ]] || { echo "age is not installed"; return 1; }
   changed=$(dpkg --verify age 2>&1) && [[ -z $changed ]] || { echo "age files differ from the package: $changed"; return 1; }
   /usr/bin/age --version >/dev/null && /usr/bin/age-keygen --version >/dev/null || { echo "age does not run"; return 1; }
+  cut -d' ' -f2 <<<"$age"
 }
-version() { dpkg-query -W -f='${Version}' age; }
 
 [[ $# = 1 && ( $1 = install || $1 = verify ) ]] || stop "usage: bash age_install.sh install | verify"
 [[ ! -e $RECORD && ! -L $RECORD ]] || halt "an earlier installation did not finish"
 
 if [[ $1 = verify ]]; then
-  problem=$(check) || stop "$problem"
-  echo "AGE_VERIFY_OK version=$(version)"; exit 0
+  result=$(check) || stop "$result"
+  echo "AGE_VERIFY_OK version=$result"; exit 0
 fi
 
-case $(age_status) in
-  installed) problem=$(check) || stop "$problem"
-    echo "ALREADY_INSTALLED version=$(version)"; exit 0 ;;
-  ''|not-installed|config-files) ;;
+all=$(packages) && age=$(age_line "$all") || stop "the package list cannot be read. Nothing was installed"
+case ${age##* } in
+  installed) result=$(check) || stop "$result"
+    echo "ALREADY_INSTALLED version=$result"; exit 0 ;;
+  ''|config-files) ;;
   *) stop "age is in an incomplete dpkg state" ;;
 esac
 . /etc/os-release
@@ -78,13 +82,14 @@ sudo tee "$RECORD/before" <<<"$before" >/dev/null && sudo sync || halt "the stat
 
 log=$("${APT[@]}" -y --no-download install --no-remove "age=$target" 2>&1 </dev/null); code=$?
 after=$(state) || halt "the state after the installation cannot be read"
-[[ $before = "$after" ]] || { diff <(echo "$before") <(echo "$after") >&2; halt "something other than age changed"; }
+[[ ${before%$'\n'*} = "${after%$'\n'*}" ]] || { diff <(echo "$before") <(echo "$after") >&2; halt "something other than age changed"; }
 if [[ $code != 0 ]]; then
   tail -n 5 <<<"$log" >&2
-  [[ -z $(age_status) ]] || halt "apt-get failed with $code"
-  sudo rm -r "$RECORD"; stop "apt-get failed with $code. Nothing was installed or changed"
+  [[ $before = "$after" ]] || halt "apt-get failed with $code and age changed"
+  sudo rm -r "$RECORD" || halt "apt-get failed with $code and the record could not be removed"
+  stop "apt-get failed with $code. Nothing was installed or changed"
 fi
-problem=$(check) || halt "$problem"
-[[ $(version) = "$target" ]] || halt "a different age version was installed"
+result=$(check) || halt "$result"
+[[ $result = "$target" ]] || halt "a different age version was installed"
 sudo rm -r "$RECORD" || halt "age is installed but the record could not be removed"
 echo "AGE_INSTALL_OK version=$target"

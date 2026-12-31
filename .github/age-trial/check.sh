@@ -1,7 +1,9 @@
 # Exercise the exact script on a disposable machine. Run as an ordinary user with sudo.
 set -uo pipefail
 S=$(dirname "$(readlink -f "$0")")/age_install.sh
-echo "970fb77d0330280df896f71ba319195da61180b7609abf1111e900c17fa07392  $S" | sha256sum -c - || exit 1
+echo "4add56077f3d5f16b480dd1a4f7e804a9729b7e834f183ecc3072ca24fff20ba  $S" | sha256sum -c - || exit 1
+OLD=$(dirname "$S")/previous.sh; echo "970fb77d0330280df896f71ba319195da61180b7609abf1111e900c17fa07392  $OLD" | sha256sum -c - || exit 1
+echo "### sha256 of the tested script, then of the previous one"; sha256sum "$S" "$OLD"
 . /etc/os-release; C=$VERSION_CODENAME; arch=$(dpkg --print-architecture)
 echo "### $PRETTY_NAME"; dpkg-query -W apt needrestart sudo sudo-rs 2>/dev/null
 fails=0; w=$(mktemp -d); chmod 755 "$w"; P=/var/lib/age-install-unfinished; SRC=/etc/apt/sources.list.d/ubuntu.sources; cp "$SRC" "$w/ubuntu.sources"
@@ -68,4 +70,41 @@ sudo head -c 200 "$P/before"; echo; sudo mv -T "$P" "$P.$(date +%s)"; t 0 AGE_VE
 hook 'DPkg::Pre-Invoke {"false";};'; t 1 "Nothing was installed or changed" apt-error-before-install run install; unhook; is "apt-error-before leaves" "none," "$(rec),$(age)"; t 0 AGE_INSTALL_OK "apt-error-before, again" run install; reset
 sudo python3 -c 'import fcntl,time; f=open("/var/lib/dpkg/lock-frontend","w"); fcntl.lockf(f,fcntl.LOCK_EX); time.sleep(15)' & sleep 1; t 0 AGE_INSTALL_OK waits-for-another-installation run install; wait; reset
 sudo systemctl stop docker 2>/dev/null; t 1 "cannot be read. Nothing" docker-stopped-before run install; is "docker stays stopped" inactive "$(systemctl is-active docker)"; is "docker-stopped-before leaves" "none," "$(rec),$(age)"; reset
+
+echo "--- the three problems found in review: the previous script shows each one, the new script does not"
+NEW=$S; same="Nothing was installed or changed"; q=$(command -v dpkg-query); mkdir "$w/stub"
+stub() { printf '#!/bin/bash\n%s\n' "$2" > "$w/stub/$1"; chmod 755 "$w/stub/$1"; }
+nostub() { rm -f "$w"/stub/*; }
+stubbed() { PATH="$w/stub:$PATH" bash "$S" "$@"; }
+old_config() { mk conf age 0; mkdir -p "$w/p/etc"; echo x > "$w/p/etc/age-trial"; echo /etc/age-trial > "$w/p/DEBIAN/conffiles"; dpkg-deb -b "$w/p" "$w/conf/age.deb" >/dev/null; sudo dpkg -i "$w/conf/age.deb" >/dev/null; sudo dpkg --remove age >/dev/null; is "$1 starts with" config-files "$(age)"; }
+# want: text, record, name, command
+pair() { local text=$1 want=$2 name=$3; shift 3
+  if [ $S = "$OLD" ]; then t 1 "$same" "previous: $name (problem seen)" "$@"; else t 1 "$text" "new: $name" "$@"; fi; is "$name record" "$want" "$(rec)"; }
+for S in "$OLD" "$NEW"; do
+  [ $S = "$OLD" ] && kept=none || kept=record
+  # 1. apt fails after installing age, and asking dpkg about age alone fails with 2 from then on
+  stub dpkg-query "[ \"\${@: -1}\" = age ] && $q -W age >/dev/null 2>&1 && exit 2; exec $q \"\$@\""
+  hook 'DPkg::Post-Invoke {"false";};'; pair "and age changed. DO NOT RE-RUN" $kept "1 query fails after apt failed" stubbed install; nostub
+  is "1 age is really there" installed "$(age)"; reset
+  # 2. age leaves only its settings behind, and loses them while apt fails
+  old_config 2; hook 'DPkg::Pre-Invoke {"DPKG_FRONTEND_LOCKED=1 dpkg --purge age >/dev/null; false";};'
+  pair "and age changed. DO NOT RE-RUN" $kept "2 config-files became absent" run install; is "2 ends with" "" "$(age)"; reset
+  # 3. apt fails with nothing changed, and the record cannot be removed
+  stub sudo '[ "$1" = rm ] && exit 1; exec /usr/bin/sudo "$@"'
+  hook 'DPkg::Pre-Invoke {"false";};'; pair "the record could not be removed. DO NOT RE-RUN" record "3 record cannot be removed" stubbed install; nostub; reset
+done
+S=$NEW
+echo "--- queries that fail"
+stub dpkg-query 'exit 2'; t 1 "the package list cannot be read. Nothing was installed" first-query-fails stubbed install; t 1 "the package list cannot be read" verify-query-fails stubbed verify; nostub; is "first-query-fails leaves" "none," "$(rec),$(age)"
+stub dpkg-query "sudo test -e $P && exit 2; exec $q \"\$@\""; t 1 "cannot be read. DO NOT RE-RUN" query-fails-after-apt stubbed install; nostub; is "query-fails-after-apt record" record "$(rec)"; reset
+old_config unchanged; hook 'DPkg::Pre-Invoke {"false";};'; t 1 "$same" config-files-unchanged run install; is "config-files-unchanged leaves" "none,config-files" "$(rec),$(age)"; unhook
+t 0 AGE_INSTALL_OK install-over-config-files run install; reset
+stub sudo '[ "$1" = rm ] && exit 1; exec /usr/bin/sudo "$@"'; t 1 "installed but the record could not be removed. DO NOT" record-stays-after-success stubbed install; nostub; is "record-stays-after-success record" record "$(rec)"
+echo "--- README clean-up steps"
+pgrep -x 'apt-get|dpkg'; is "pgrep when nothing runs" 1 $?
+cp /bin/bash "$w/apt-get"; "$w/apt-get" -c "sleep 5; :" & sleep .5; pgrep -x 'apt-get|dpkg' >/dev/null; is "pgrep while apt-get runs" 0 $?; wait
+pgrep -x '(' >/dev/null 2>&1; is "pgrep error is 2 or more" yes "$([ $? -ge 2 ] && echo yes)"
+audit=$(sudo dpkg --audit); is "dpkg --audit code and output" "0," "$?,$audit"
+sudo mv -T "$P" "$P.$(date +%s)"; t 0 ALREADY_INSTALLED "after clean-up, install" run install; reset
+echo "### tested $(sha256sum "$S")"
 echo "### failures=$fails"; [ $fails = 0 ]
