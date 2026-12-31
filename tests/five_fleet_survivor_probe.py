@@ -23,7 +23,7 @@ def record(label):
         print(label, file=stream, flush=True)
 
 
-def quarantine(target, epoch, *, revoked=True):
+def quarantine(target, epoch, *, revoked=True, stopped_interval="after-container-stop-without-floor"):
     login, password = "fixture_control_" + uuid4().hex, uuid4().hex
     tenant, identity = target.tenant, target.identity
     subjects = [Principal(tenant, "fixture-gate-" + part) for part in ("requester", "one", "two")]
@@ -43,7 +43,7 @@ def quarantine(target, epoch, *, revoked=True):
                 assert all(a["recorded_at"]<b["recorded_at"] for a,b in zip(history,history[1:]))
             prior = ops.get(subjects[0],identity)
             assert prior.get("channelDisabled",False) is revoked and "operatorQuarantineReceipt" not in prior
-            evidence = dict(mode="already-revoked", stoppedInterval="after-container-stop-without-floor",
+            evidence = dict(mode="already-revoked", stoppedInterval=stopped_interval,
                             certificate=event["certificate_sha256"],channelVersion=event["version"],
                             revokedAt=event["recorded_at"].astimezone(timezone.utc).isoformat())
             if not revoked:

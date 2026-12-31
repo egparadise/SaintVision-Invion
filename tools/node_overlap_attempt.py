@@ -16,7 +16,7 @@ def require_unfinished(conn, tenant, epoch, node, version, certificate):
 
 
 def admit(conn, raw, signature, trust, *, node, tenant, epoch, origin, tip, members,
-          observed_state):
+          observed_state, ancestors=()):
     grant, _ = authorized(raw, signature, trust)
     now = database_time(conn)
     require((grant["nodeId"], grant["tenant"], grant["epoch"], grant["originalCommitSha256"],
@@ -30,8 +30,8 @@ def admit(conn, raw, signature, trust, *, node, tenant, epoch, origin, tip, memb
     if prior:
         row = conn.execute("""SELECT grant_bytes,signatures,archive_sha,superseded_by
             FROM sv_transition.overlap_attempts WHERE attempt_id=%s AND node_id=%s AND tenant=%s
-            AND epoch=%s AND original_commit=%s AND tip IS NOT DISTINCT FROM %s AND predecessor IS NULL AND NOT EXISTS (SELECT FROM sv_transition.overlap_withdrawal_closures c WHERE c.attempt_id=overlap_attempts.attempt_id) FOR UPDATE NOWAIT""",
-            (parent,node,tenant,epoch,origin,tip)).fetchone()
+            AND epoch=%s AND original_commit=%s AND array_position(%s::text[],tip) IS NOT NULL AND predecessor IS NULL AND NOT EXISTS (SELECT FROM sv_transition.overlap_withdrawal_closures c WHERE c.attempt_id=overlap_attempts.attempt_id) FOR UPDATE NOWAIT""",
+            (parent,node,tenant,epoch,origin,[tip,*ancestors])).fetchone()
         require(row and row[2:] == (None,None), "parent missing, settled or already superseded")
         old, sig = bytes(row[0]), bytes(row[1])
         before, _ = authorized(old,sig,trust)

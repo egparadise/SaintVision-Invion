@@ -84,6 +84,23 @@ def close(pilot, conn, path, raw, signature, trust, observations):
     return digest(archive)
 
 
+def require_settled_recoveries(conn, state, survivors):
+    """Hold the admission fence until the archive and terminal journal are safe."""
+    tenant, epoch = state["tenantId"], state["epoch"]
+    if conn.execute("SELECT to_regclass('sv_transition.overlap_attempts')").fetchone()[0] is None:
+        return  # No recovery ledger on the unmanaged pilot.
+    require(conn.execute("""SELECT current_setting('transaction_isolation')='read committed'
+        AND pg_try_advisory_xact_lock(hashtextextended(%s,0))""",
+        (str(tenant)+"/"+str(epoch),)).fetchone() == (True,), "membership writer busy")
+    pending = conn.execute("""SELECT 1 FROM sv_transition.overlap_attempts a
+        WHERE a.tenant=%s AND a.epoch=%s AND a.node_id=ANY(%s::text[])
+          AND a.archive_sha IS NULL AND a.superseded_by IS NULL
+          AND NOT EXISTS (SELECT FROM sv_transition.overlap_withdrawal_closures x
+                          WHERE x.attempt_id=a.attempt_id)
+        LIMIT 1""",(tenant,epoch,sorted(survivors))).fetchone()
+    require(pending is None, "settle surviving recovery attempts before retirement")
+
+
 def verify_device_finalization(conn,state,value,manifest,files):
     import worker_leaf_rotation
     if conn.execute("SELECT to_regclass('sv_transition.operations')").fetchone()[0] is None:
@@ -203,7 +220,7 @@ def _renewal_operation(conn, scope, node, operation, previous, *, allow_initial_
         operation, phase = successors[0][0], successors[0][4]
 
 
-def record_renewed_devices(conn, state, bundles, finalizations, *, disposition=None):
+def record_renewed_devices(conn, state, bundles, finalizations, *, disposition=None, pilot=None, path=None):
     """Persist verified per-device close receipts before releasing the retirement lock."""
     table = conn.execute("SELECT to_regclass('sv_transition.closed_node_steps')").fetchone()[0]
     if table is None:
@@ -218,6 +235,16 @@ def record_renewed_devices(conn, state, bundles, finalizations, *, disposition=N
     if not rows:
         return
     recorded = {r[0] for r in rows}
+    if disposition is None and any(n.get("credentialRevoked") for n in state.get("nodes", [])):
+        from node_renewal_survivors import history, validate_inventory, withdrawn_devices
+        require(pilot and path, "verified renewal history required")
+        records = history(conn, state)
+        live = validate_inventory(conn, pilot, path, state, records)
+        require(set(records) | set(withdrawn_devices(conn, state)) | live == recorded and set(finalizations) == live,
+                "signed history or finalization inventory differs")
+        rows = [r for r in rows if r[0] in live]
+        bundles = {k:v for k,v in bundles.items() if k in live}
+        recorded = live
     require(set(bundles) == recorded, "registered device set differs from the retired batch")
     if disposition is not None:
         removed = disposition["removedNodeId"]
@@ -271,7 +298,7 @@ def main():
             "only close requires a directory of returned signed observations")
     program = secure(Path(__file__).resolve().with_name("lan_pilot.py"))
     require(digest(program.read_bytes()) ==
-            "3f5eff5cfbfaea729cf0d9d39a81dcef1529b4c6c266afdeedd69cb7eb426988",
+            "1624309f086f7c64bfbfae747d64c9e20b0ca302d262d1ac0a8567b488d7056c",
             "installed normal renewal pilot revision differs")
     import lan_pilot as pilot
 

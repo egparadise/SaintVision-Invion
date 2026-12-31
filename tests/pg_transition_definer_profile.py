@@ -175,7 +175,8 @@ def test_3b_operator_grants_need_the_operator(database):
                      "sv_transition.withdrawal_now()": ["transition_operator_unknown"]}
     found = problems(database["dsn"], PROFILE, operator=READER)
     assert found == {"sv_transition.approved_kill(uuid, uuid)": ["execute_grants_differ_from_policy"],
-                     "sv_transition.withdrawal_now()": ["execute_grants_differ_from_policy"]}
+                     "sv_transition.withdrawal_now()": ["execute_grants_differ_from_policy"],
+                     "<renewal evidence>": ["renewal_protection_differs"]}
 
 
 @pytest.mark.parametrize(

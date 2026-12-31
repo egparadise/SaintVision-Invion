@@ -1,7 +1,7 @@
 """Full End-to-End Production UI Journey Rehearsal on Official-CLI-Only Setup (a539f33d+).
 
 Provisions a disposable PostgreSQL 16 database upgraded from 0074_device_withdrawal to
-0089_project_authority strictly using official operator CLIs and authenticated UI/API calls
+0090_renewal_survivors strictly using official operator CLIs and authenticated UI/API calls
 (ZERO direct SQL post-upgrade), launches a real Go `inv-node` + `inv-python-node`, real MinIO,
 real `saintvision.server:create_app()`, and the real built production web bundle (`apps/web/dist`),
 and verifies all four Coordinator release-journey checks through separate Chromium browsers with
@@ -849,7 +849,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                          (tenant_id, legacy_proj_id, legacy_subject))
 
         # =====================================================================
-        # UPGRADE 0074 -> 0089_project_authority
+        # UPGRADE 0074 -> 0090_renewal_survivors
         # =====================================================================
         role_chk = json.loads(run_cli(["tools/check_migration_roles.py"], env_extra=alembic_env).stdout)
         assert role_chk["ready"] is True, role_chk

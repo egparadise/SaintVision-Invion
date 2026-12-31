@@ -37,13 +37,16 @@ def replacement(before, slot, new_id, retired_ids):
     return {**fleet, slot: new_id}
 
 
-def verify_recovery_binding(chain, original, channel_versions):
-    """Validate the read_chain result against the pinned CP inventory and live channels."""
+def verify_recovery_binding(chain, original, channel_versions, *, previous=None):
+    """Validate one batch's withdrawals against the pinned CP inventory and live channels.
+
+    ``previous`` is the last verified receipt of an earlier batch.
+    """
     fleet = members(original)
     removed = {}
-    parent = None
+    parent = previous["receiptSha256"] if previous else None
     scope = None
-    for generation, row in enumerate(chain, start=1):
+    for generation, row in enumerate(chain, start=1 + (previous["generation"] if previous else 0)):
         current_scope = (row["tenant"], row["epoch"], row["originalCommitSha256"])
         require(scope is None or current_scope == scope, "withdrawal scope changed")
         require(row["generation"] == generation and row["previousReceiptSha256"] == parent,

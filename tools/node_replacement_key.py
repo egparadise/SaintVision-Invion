@@ -1,4 +1,9 @@
 """Device-local replacement CSR and proof, with no private-key import interface."""
+if __name__ == "__main__":
+    raise SystemExit("Replacing a withdrawn device is not supported in this release. "
+                       "Keep the slot vacant and continue operating with the remaining nodes. "
+                       "Replacement is planned for the next release. Nothing was changed.")
+
 import os
 
 from cryptography import x509

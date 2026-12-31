@@ -15,7 +15,7 @@ from .control import Control
 from .errors import DomainError
 from .leases import lock_run
 from .node_transport import strict_json
-from .outcomes import recorded_failure
+from .outcomes import derived_id, recorded_failure
 from .output_ingestion import output_bytes
 from .object_store import LocalObjectStore, ObjectStoreRegistry, object_store_session
 from .workspace_files import decode_snapshot, portable_path
@@ -105,7 +105,7 @@ class ResultView:
                     else "starting"
                     if not found["acked_sequence"] and not found["ended_reason"]
                     else "connected"
-                    if found["last_not_after"] > found["now"]
+                    if found["last_not_after"] is not None and found["last_not_after"] > found["now"]
                     else "lost"
                 ),
                 "lastConfirmedAt": _time(found["confirmed"]),
@@ -205,6 +205,28 @@ class ResultView:
         except FileNotFoundError:
             raise DomainError("STORE-0001", "Object provider unavailable", 503, True) from None
 
+    @staticmethod
+    def _revocation_evidence(conn, run):
+        # A later revocation cannot replace the original failure or user
+        # cancellation. Only the separate maintenance record has this ID.
+        rows = conn.execute(
+            """SELECT evidence_id, envelope FROM inv.evidence
+               WHERE tenant_id=%s AND run_id=%s AND command_id IS NULL
+               AND envelope->>'action'='node-revoked.outcome-unknown.may-have-completed'
+               AND envelope->>'result'='failed'""",
+            (run["tenant_id"], run["run_id"]),
+        ).fetchall()
+        for row in rows:
+            envelope = row["envelope"]
+            key = derived_id(f"renewal-unknown:{envelope.get('policyDecisionId')}:{run['run_id']}")
+            if (
+                key == row["evidence_id"] == envelope.get("evidenceId")
+                and envelope.get("runId") == run["run_id"]
+                and envelope.get("tenantId") == str(run["tenant_id"])
+            ):
+                return {"outcomeUnknownEvidence": envelope}
+        return {}
+
     def result(self, principal, run_id, project=None):
         # Before, and never inside, the transaction that locks the Run and the grant.
         waits = run_waiting.read(self.db, principal.tenant_id, run_id)
@@ -222,6 +244,11 @@ class ResultView:
                 "RunResultView",
                 {
                     **self._long_run(conn, row),
+                    **(
+                        self._revocation_evidence(conn, run)
+                        if run["state"] in {"failed", "cancelled"}
+                        else {}
+                    ),
                     **(
                         {"waiting": waits[1]}
                         if waits and (run["state"], run["version"]) == ("scheduled", waits[0])

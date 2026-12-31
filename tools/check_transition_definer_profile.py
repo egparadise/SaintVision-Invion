@@ -448,13 +448,20 @@ def evaluate(full: list[dict], seen: dict, profile: dict, operator: str | None =
     return findings
 
 
-def audit(dsn: str, profile: dict | None = None, operator: str | None = None) -> list[dict]:
+def audit(dsn: str, profile: dict | None = None, operator: str | None = None, *, restore_0089=False) -> list[dict]:
     profile = profile or load_profile()
-    full = full_audit.audit(dsn)
+    full = full_audit.audit(dsn, restore_0089=True) if restore_0089 else full_audit.audit(dsn)
     seen = observe(dsn, profile)
     findings = evaluate(full, seen, profile, operator)
     if seen["state"]["schema_present"] and seen["state"]["marker_present"]:
         findings.append(reader_finding(dsn))
+        if "0090_renewal_departures.sql" in profile["source"]["sqlSHA256"]:
+            from install_renewal_departures import table_guards
+            with full_audit.catalog_cursor(dsn) as cur:
+                try:
+                    table_guards(cur.connection,operator)
+                except ValueError:
+                    findings.append({"function":"<renewal evidence>", "problems":["renewal_protection_differs"]})
     return findings
 
 
@@ -484,7 +491,7 @@ def transition_state(dsn: str, profile: dict) -> tuple[bool, bool]:
     return (row["schema_present"], row["marker_present"])
 
 
-def audit_declared(dsn: str, declared: str, operator: str | None = None, profile: dict | None = None) -> list[dict]:
+def audit_declared(dsn: str, declared: str, operator: str | None = None, profile: dict | None = None, *, restore_0089=False) -> list[dict]:
     """Audit against exactly the declared profile; the database must be in that profile's state.
 
     "base": no transition ledger schema, and only ``definer-policy.json`` applies (the full audit).
@@ -496,7 +503,12 @@ def audit_declared(dsn: str, declared: str, operator: str | None = None, profile
     profile = profile or load_profile()
     expected = (False, False) if declared == "base" else (True, True)
     before = transition_state(dsn, profile)
-    findings = full_audit.audit(dsn) if declared == "base" else audit(dsn, profile, operator)
+    if restore_0089:
+        if declared != "transition":
+            raise ValueError("historical transition restore only")
+        findings = audit(dsn, profile, operator, restore_0089=True)
+    else:
+        findings = full_audit.audit(dsn) if declared == "base" else audit(dsn, profile, operator)
     after = transition_state(dsn, profile)
     if before != expected or after != expected:
         findings.append({"function": f"<definer profile {declared}>", "problems": [PROFILE_MISMATCH]})

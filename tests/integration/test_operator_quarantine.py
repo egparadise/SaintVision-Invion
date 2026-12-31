@@ -16,8 +16,14 @@ from test_approvals import approval
 pytestmark = pytest.mark.postgres
 
 
-@pytest.mark.parametrize("revoked", [False, True])
-def test_quarantine_order_and_admission(approval, revoked):
+@pytest.mark.parametrize("revoked,interval", [
+    (False, "after-container-stop-without-floor"),
+    (True, "after-policy-replacement-without-floor"),
+    # Neither says that the device stopped, and neither holds the quarantine back.
+    (False, "no-renewal-in-progress"),
+    (True, "stop-not-confirmed"),
+])
+def test_quarantine_order_and_admission(approval, revoked, interval):
     a = operators(approval)
     node = NodePrincipal(a.e.tenant, a.e.node)
     cert = issue(authority(), node_uri(node, a.e.epoch), server=True)
@@ -30,7 +36,7 @@ def test_quarantine_order_and_admission(approval, revoked):
                                       "WHERE tenant_id=%s AND node_id=%s ORDER BY version DESC LIMIT 1",
                                       (a.e.tenant,a.e.node)).fetchone()
     evidence = dict(mode="already-revoked" if revoked else "quarantine-before-revoke",
-                    stoppedInterval="after-container-stop-without-floor", certificate=cert.fingerprint,
+                    stoppedInterval=interval, certificate=cert.fingerprint,
                     channelVersion=version)
     if revoked:
         evidence["revokedAt"] = stamp.astimezone(timezone.utc).isoformat()
@@ -54,6 +60,10 @@ def test_quarantine_order_and_admission(approval, revoked):
     from inv.operator_quarantine import evidence as check_channel
     with a.e.db.transaction(a.e.tenant) as conn, pytest.raises(DomainError):
         check_channel(conn, a.e.tenant, a.e.node, evidence, uuid4())
+    for unstated in (dict(evidence, stoppedInterval="stopped"), dict(evidence, stoppedInterval=None),
+                     {key: value for key, value in evidence.items() if key != "stoppedInterval"}):
+        with pytest.raises(DomainError):
+            a.control_approvals.propose(requester,dict(data,quarantine=unstated),"unstated")
     prop = a.control_approvals.propose(requester,data,"request")
     assert prop["quarantine"] == evidence
     aid = prop["approvalId"]

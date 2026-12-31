@@ -1407,6 +1407,8 @@ class Mode(StrEnum):
 class StoppedInterval(StrEnum):
     after_policy_replacement_without_floor = 'after-policy-replacement-without-floor'
     after_container_stop_without_floor = 'after-container-stop-without-floor'
+    no_renewal_in_progress = 'no-renewal-in-progress'
+    stop_not_confirmed = 'stop-not-confirmed'
 
 
 class OperatorQuarantineEvidence(BaseModel):
@@ -1781,6 +1783,10 @@ class RunResultView(BaseModel):
         extra='forbid',
     )
     longRun: RunLongExecution | None = None
+    outcomeUnknownEvidence: EvidenceEnvelope | None = Field(
+        None,
+        description='Supplementary revocation record for an already cancelled or failed Run. The original evidence and stop receipt stay independent.',
+    )
     waiting: RunWaiting | None = None
     source: Literal['execution-kernel']
     runId: RunId

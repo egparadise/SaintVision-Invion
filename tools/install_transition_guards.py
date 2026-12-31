@@ -12,6 +12,7 @@ from psycopg import sql
 WITHDRAWAL_OWNER = "sv_withdrawal_guard_owner"
 SQL_DIR = Path(__file__).resolve().parents[1] / "deploy/lan/transition"
 PINS = {
+    "withdrawal_clear_verified_survivors.sql": "14f5b445f78833e0d78cd74389fefaa9f5abd9e42572af0d1664c3a3d75dda3f",
     'approved_kill.sql': '02432a69c9556ac92b3962898a5cbfcf7221ae5f62d451851551266a9cbbdcd2',
     "device_withdrawal.sql": "5eb60c452da9c98de7b7d25de689a0563780e8b27b8f72038ff5908498c5cdb2",
     "node_overlap_attempts.sql": "9402887b9065c27b6e9f78fd703434644a94fbe6b1bb88137305ec2d2662a268",
@@ -307,6 +308,12 @@ def install(conn, owner):
         conn.execute(sql.SQL("CREATE ROLE {} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "
                              "NOREPLICATION NOBYPASSRLS").format(recovery))
         grant_rights(conn, "sv_overlap_operator_" + str(db_oid), OVERLAP_OPERATOR)
+        if conn.execute("SELECT to_regclass('inv.renewal_departures') IS NOT NULL").fetchone()[0]:
+            from install_renewal_departures import install as install_departures
+            install_departures(conn)
+        else:
+            print("Renewal after revocation unavailable: migration 0090 and transition extension required",
+                  file=sys.stderr)
         database = conn.execute("SELECT pg_catalog.current_database()").fetchone()[0]
         conn.execute(sql.SQL("REVOKE CREATE ON DATABASE {} FROM {}").format(
             sql.Identifier(database), sql.Identifier(owner)))
