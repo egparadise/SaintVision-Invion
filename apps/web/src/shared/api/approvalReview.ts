@@ -2,7 +2,7 @@ import type { ApprovalItem } from '@/contracts/types';
 import type { ApprovalReviewView, ResumeApprovalChanges } from '../../../../../packages/contracts-ts/src';
 import { apiClient } from './client';
 import { decideApproval } from './kernelMutations';
-import { serverNow } from './serverClock';
+import { requireServerTime, serverNow } from './serverClock';
 export type ApprovalReview = ApprovalReviewView;
 type ReviewedWorkload = ApprovalReview['workload'];
 type BuildReviewSummary = Extract<ReviewedWorkload, { kind: 'build' }>;
@@ -112,6 +112,7 @@ export function reviewedAction(review: ApprovalReview): ReviewedAction {
   return { approvalId: a.approvalId, projectId: a.projectId, actionDigest: a.actionDigest, runVersion: a.runVersion };
 }
 export async function approveReviewed(item: ApprovalItem, shown?: ReviewedAction) {
+  requireServerTime();
   if (!shown || item.id !== shown.approvalId || item.projectId !== shown.projectId ||
       item.actionDigest !== shown.actionDigest || item.boundRunVersion !== shown.runVersion ||
       !sha256(shown.actionDigest) || item.status !== 'pending' || !Number.isFinite(Date.parse(item.expiresAt)) || Date.parse(item.expiresAt) <= serverNow())
