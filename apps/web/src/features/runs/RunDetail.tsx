@@ -17,7 +17,8 @@ import { SealRecordPanel } from './SealRecordPanel';
 import { LongRunStatusPanel } from './LongRunStatusPanel';
 import { RunWaitNotice } from './RunWaitNotice';
 import { TimeLimitNotice } from './TimeLimitNotice';
-import { finishedRunText, readStopReceipt } from './stopReceipt';
+import { awaitsReceipt, finishedRunText, readStopReceipt } from './stopReceipt';
+import { StopConfirmationBadge, StopConfirmationNote } from './StopConfirmationBadge';
 import { beforeExecutionReason } from './beforeExecution';
 import { endedByTimeLimit, evaluateLongRunReconnect, isLongRunObservationComplete, LongRunNotice } from './longRunObservation';
 import {
@@ -101,6 +102,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const run: RunItem = runResult?.runId === listedRun.id && ['succeeded', 'failed', 'cancelled'].includes(runResult.state)
     ? { ...listedRun, state: runResult.state }
     : listedRun;
+  const shownResult = runResult?.runId === listedRun.id ? runResult : null;
   const [runResultError, setRunResultError] = useState<string | null>(null);
   const [reconnectNotice, setReconnectNotice] = useState<LongRunNotice | null>(null);
   const [canRequest, setCanRequest] = useState<boolean | null>(null);
@@ -303,7 +305,9 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         runResultRef.current = res;
         setRunResult(res);
         setRunResultError(null);
+        // The Node's stop receipt can follow the end of the Run, so the page keeps reading until it is there.
         if (!isLongRunObservationComplete(res)) timer = setTimeout(load, 2000);
+        else if (awaitsReceipt(res)) timer = setTimeout(load, 5000);
       } catch (error) {
         if (!active) return;
         if (error instanceof ApiError && error.problem.status === 403) {
@@ -769,6 +773,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               >
                 {run.state.toUpperCase()}
               </span>
+              <StopConfirmationBadge result={shownResult} testId="run-stop-confirmation" />
             </div>
             <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-muted)', marginTop: '2px' }}>
               {run.objective ?? '작업 목적 미관측'}
@@ -876,6 +881,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       {runResult?.runId === run.id && ['succeeded', 'failed', 'cancelled'].includes(runResult.state) && (
         <p data-testid="run-stop-receipt">{finishedRunText(runResult)}</p>
       )}
+      <StopConfirmationNote result={shownResult} testId="run-stop-confirmation-note" />
       {runResult?.runId === run.id && beforeExecutionReason(runResult.evidence?.action) && (
         <p role="status" data-testid="run-not-started-reason">시작하지 않은 이유: {beforeExecutionReason(runResult.evidence?.action)}</p>
       )}

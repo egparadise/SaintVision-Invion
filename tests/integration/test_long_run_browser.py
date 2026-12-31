@@ -171,6 +171,52 @@ def test_actual_browser_distinguishes_kill_switch_from_user_cancellation(  # noq
         assert not errors
 
 
+def test_actual_browser_tells_a_cancelled_record_from_the_confirmed_stop(long, tmp_path):  # noqa: F811
+    from playwright.sync_api import expect
+
+    a = long
+    c = second_run(a)
+    c.profile = replace(a.profile, renewable=False, max_timeout_seconds=30)
+    c.gateway = ToolGateway(a.e.db, c.profile)
+    started(c)
+    identity = jwt_fixture(tmp_path, a.e.tenant)
+    own(a, """INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request,can_approve)
+        VALUES(%s,%s,%s,true,true) ON CONFLICT(tenant_id,project_id,subject_id)
+        DO UPDATE SET enabled=true,can_request=true,can_approve=true""",
+        (a.e.tenant, a.e.project, identity.subject('requester')))
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    origin = f'http://127.0.0.1:{port}'
+    with running_server(a.e, tmp_path, identity, allowed_origins=[origin]) as server, \
+         browser_page(server.base_url, port, entry='/tests/browser/long-run.html') as page:
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.wait_for_function('typeof window.mountLongRunTest === "function"')
+        page.evaluate('(input) => window.mountLongRunTest(input)', {
+            'token': identity.token(), 'projectId': c.e.project, 'runId': c.run['runId'],
+            'maxTimeoutSeconds': 30, 'renewable': False,
+        })
+        badge, stop = page.get_by_test_id('run-detail-status-badge'), page.get_by_test_id('run-stop-confirmation')
+        expect(badge).to_have_text('RUNNING')
+        expect(stop).to_have_count(0)
+        own(a, "UPDATE inv.tenant_controls SET kill_switch=true")
+        reconciler = ContainmentReconciler(a.e.db)
+        while reconciler.once(a.e.tenant) != 'idle':
+            pass
+        # The record is closed while the Node has not answered yet.
+        expect(badge).to_have_text('CANCELLED', timeout=10_000)
+        expect(stop).to_have_text('정지 확인 중')
+        expect(page.get_by_test_id('run-stop-confirmation-note')).to_contain_text('실제로 멈췄는지는 아직 확인되지 않았습니다')
+        NodeReceiptStore(a.e.db).record(a.node, failed_receipt(c, reason='cancelled', exitCode=137))
+        # Without a reload: the page keeps reading until the receipt is there.
+        expect(stop).to_have_text('정지 확인됨', timeout=15_000)
+        expect(badge).to_have_text('CANCELLED')
+        expect(page.get_by_test_id('run-stop-confirmation-note')).to_have_count(0)
+        expect(page.get_by_test_id('run-stop-receipt')).to_contain_text('종료 코드 137 · 프로세스 시작됨 · 멈춘 이유: 취소')
+        assert not errors
+
+
 def test_actual_browser_keeps_started_work_running_through_a_drain(long, tmp_path):  # noqa: F811
     from playwright.sync_api import expect
 

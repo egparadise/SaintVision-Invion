@@ -24,13 +24,40 @@ export function stopReceiptText(receipt: ResultStopReceipt, renewable = false): 
 export function finishedRunText(result: RunResultView): string {
   const ended = result.stopReceipt
     ? `종료 코드 ${result.stopReceipt.exitCode} · ${stopReceiptText(result.stopReceipt, !!result.longRun)}`
-    : result.commandId ? '종료 코드 미확인 · 정지 영수증 없음' : '기기로 보내기 전에 끝나 정지 영수증이 없음';
+    : result.commandId ? '종료 코드 미확인 · 정지 영수증 없음'
+    : result.resourceReleasePending ? '아직 반환되지 않은 자원이 있음' : '기기로 보내기 전에 끝나 정지 영수증이 없음';
   return result.output ? ended : `${ended} · 결과 파일 없음`;
+}
+
+const FINISHED = ['succeeded', 'failed', 'cancelled'];
+
+/** The Node was revoked while this work was open, so its receipt cannot come any more. */
+export const OUTCOME_UNKNOWN = 'node-revoked.outcome-unknown.may-have-completed';
+export const OUTCOME_UNKNOWN_TEXT = '기기의 인증서가 회수되어 결과를 알 수 없습니다. 실제로는 끝났을 수 있으며, 자동으로 다시 실행하지 않습니다.';
+
+export interface StopConfirmation {
+  state: 'confirming' | 'confirmed' | 'unknown';
+  text: string;
+}
+
+/**
+ * The server closes a Run in its records first; the Node's receipt that the process stopped comes later.
+ * Null: the Run is still open, or nothing was sent to a Node.
+ */
+export function stopConfirmation(result: RunResultView): StopConfirmation | null {
+  if (!FINISHED.includes(result.state)) return null;
+  if (result.stopReceipt) {
+    return { state: 'confirmed', text: result.stopReceipt.processStarted ? '정지 확인됨' : '시작되지 않음 확인됨' };
+  }
+  if (result.evidence?.action === OUTCOME_UNKNOWN) return { state: 'unknown', text: '정지 확인 못 함' };
+  // A parent of shards has no command of its own; the resources its shards hold are what is left to stop.
+  if (result.commandId || result.resourceReleasePending) return { state: 'confirming', text: '정지 확인 중' };
+  return null;
 }
 
 /** Whether a later read can still say something new about this Run. */
 export function awaitsReceipt(result: RunResultView): boolean {
-  return !['succeeded', 'failed', 'cancelled'].includes(result.state) || (!!result.commandId && !result.stopReceipt);
+  return !FINISHED.includes(result.state) || stopConfirmation(result)?.state === 'confirming';
 }
 
 /** The receipt window shows the Run's receipt together with what the same result says about that Run. */
