@@ -240,7 +240,7 @@ jobs:
     timeout-minutes: ${{ inputs.replacement_only && 110 || 40 }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(inputs.expiry_probe_only && '{"boundary":["expiry-probe"]}' || inputs.replacement_only && '{"boundary":["replacement-sequence"]}' || inputs.survivor_only && '{"boundary":["survivor-release"]}' || inputs.overlap_only && '{"boundary":["overlap-publication"]}' || inputs.repeat_fixed_pair && '{"boundary":["issuer-two-hosts","write-before"],"sample":[1,2,3,4,5]}' || '{"boundary":["write-before","write-after","stopped","started","db-before","db-after","response-lost","issuer-two-hosts","overlap-publication"]}') }}
+      matrix: ${{ fromJSON(inputs.expiry_probe_only && '{"boundary":["expiry-probe"]}' || inputs.replacement_only && '{"boundary":["replacement-sequence"]}' || inputs.survivor_only && '{"boundary":["survivor-release"]}' || inputs.overlap_only && '{"boundary":["overlap-publication"]}' || inputs.repeat_fixed_pair && '{"boundary":["issuer-two-hosts","write-before"],"sample":[1,2,3,4,5]}' || '{"boundary":["write-before","write-after","stopped","started","db-before","db-after","response-lost","issuer-two-hosts","overlap-publication","storage-write-before","storage-write-after"]}') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -278,6 +278,9 @@ jobs:
             python tests/transition_failure_location.py "$RUNNER_TEMP/private-interruption.log"
             exit "$result"
           }
+          if [[ "$BOUNDARY" == storage-write-* ]]; then
+            sudo grep -Fx 'storage renewed-sample' /var/tmp/sv-survivor-checkpoints
+          fi
           if test "$BOUNDARY" = expiry-probe || test "$BOUNDARY" = replacement-sequence; then
             sudo cat /var/tmp/sv-survivor-checkpoints
           fi

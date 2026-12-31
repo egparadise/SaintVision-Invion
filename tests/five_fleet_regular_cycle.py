@@ -203,7 +203,8 @@ class RegularCycle:
                 receipt = self.output / "installed" / (identity + ".json")
                 publish_json(receipt, installed)
                 self.cp("stage-leaf-rotation-batch", "--bundle", self.bundle, "--node-receipt", receipt)
-            publication(self,request,identity,"install",install,stage)
+            publication(self,request,identity,"install",install,stage,
+                        interrupted=interruption is not None and identity == interruption[0].identity)
         commits = self.output / "commits"
         retain_control_certificate(self.state, self.state.parent / "retired-control")
         self.cp("commit-leaf-rotation-batch", "--bundle", self.bundle, "--output", commits)

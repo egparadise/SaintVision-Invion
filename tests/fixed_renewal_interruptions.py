@@ -271,6 +271,14 @@ class Scenario:
         elif case in {"stopped", "started"}:
             assert inspect(self.name)["State"]["Running"] == (case == "started")
             self.worker_call("resume-publication")
+        if permit:
+            # A killed worker cannot reuse its first nonce or its stop reply.
+            import time
+            assert case in {"write-before", "write-after"} and permit[-2] == "--stop-exchange"
+            first, = Path(permit[-1]).glob("*.reply.json")
+            expiry = json.loads(first.read_bytes())["body"]["expiresAt"]
+            assert 0 < expiry <= time.time() + 22
+            time.sleep(max(0, expiry - time.time() + 0.2))
         receipt = self.worker_call("install", *permit)
         after = self.floor()
         self.verify_preserved()

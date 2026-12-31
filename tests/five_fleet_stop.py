@@ -83,7 +83,7 @@ def provision_scope(cycle, request, node, action):
     return Renewal(db, NodePrincipal(request["tenant"], node), attempt, batch, action)
 
 
-def publication(cycle, request, node, action, run, stage):
+def publication(cycle, request, node, action, run, stage, *, interrupted=False):
     """After the first protected rollout, every restart has its own grant."""
     root = cycle.workers[node]
     if not (root / "first-fixed-finalized.json").exists():
@@ -138,6 +138,21 @@ def publication(cycle, request, node, action, run, stage):
         (path,) = paths
         reply = issue(r, read_message(path), prior.read_bytes(), signer)
         publish(folder / (reply["body"]["nonce"] + ".reply.json"), reply)
+        if interrupted:
+            assert action == "install" and request["command"] == "five-rerenew"
+            while not (remaining := set(folder.glob("*.request.json")) - {path}):
+                if task.done():
+                    task.result()
+                    raise ValueError("missing fresh restart challenge")
+                if time.monotonic() >= until:
+                    raise TimeoutError("second worker request")
+                time.sleep(0.05)
+            second, = remaining
+            renewed = issue(r, read_message(second), prior.read_bytes(), signer)
+            assert renewed["body"]["nonce"] != reply["body"]["nonce"]
+            assert renewed["body"]["issuedAt"] >= reply["body"]["expiresAt"]
+            reply = renewed
+            publish(folder / (reply["body"]["nonce"] + ".reply.json"), reply)
         result = stage(task.result())
     time.sleep(max(0, reply["body"]["expiresAt"] - time.time() + 0.2))
     from five_fleet_regular_cycle import checked_json

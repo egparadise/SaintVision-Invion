@@ -435,6 +435,12 @@
      "minimumPassed": 6
     },
     {
+     "name": "fixed-renewal-interruption (storage-write-before)"
+    },
+    {
+     "name": "fixed-renewal-interruption (storage-write-after)"
+    },
+    {
      "name": "fixed-renewal-interruption (write-before)"
     },
     {

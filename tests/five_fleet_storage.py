@@ -84,6 +84,7 @@ def replace(request, cycle):
     data = secrets.token_bytes(256)
     (source/"data.bin").write_bytes(data)
     (source/"data.bin").chmod(0o444)
+    original_container = inspect(s.name)["Id"]
     prior = s.root
     root = prior.with_name("node2-storage")
     root.mkdir(mode=0o700)
@@ -99,7 +100,20 @@ def replace(request, cycle):
             raise RuntimeError(f"packaged enrollment {action} failed")
         return json.loads(result.stdout)
 
-    prepared = run("prepare", "--previous-root", prior, "--contribution", cid)
+    previous = json.loads((s.home/"batches/five-renew/batch.json").read_bytes())
+    retirement = state/"leaf-rotation-finalized"/(previous["batchId"] + ".json")
+    archived = retirement.read_bytes()
+    assert len(json.loads(archived)["nodeFinalizations"]) == 5
+    with psycopg.connect(s.dsn) as conn:
+        conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (s.tenant,))
+        scopes = conn.execute("""
+            SELECT s.publication,f.phase FROM inv.node_renewal_scopes s
+            LEFT JOIN inv.node_renewal_fences f USING (tenant_id,node_id,attempt_id)
+            WHERE s.tenant_id=%s AND s.node_id=%s AND s.epoch=%s ORDER BY s.publication
+        """, (s.tenant, s.identity, request["epoch"])).fetchall()
+    assert scopes == [("finalize","verified")]*2 + [("install","verified")]*2
+    checkpoint("verified-scopes")
+    prepared = run("prepare", "--previous-root", prior, "--contribution", cid, "--retirement", retirement)
     plan = proposal(root/"proposal.json")
     assert prepared == {"stage":"prepared", "sha256":hashlib.sha256(canonical(plan)).hexdigest()}
     confirmed = ["--confirm", prepared["sha256"]]
@@ -111,6 +125,12 @@ def replace(request, cycle):
     for index, (person, key) in enumerate(keys.items(), 1):
         record(root/f"vote{index}.json", canonical(sign(plan, key, person)))
     assert run("install", *confirmed)["stage"] == "awaiting-sample"
+    assert retirement.read_bytes() == archived
+    assert plan["previousHost"]["container"] == original_container
+    assert plan["host"]["container"] != original_container
+    assert plan["history"]["attestation"] == hashlib.sha256(
+        json.loads(archived)["nodeFinalizations"][s.identity].encode()).hexdigest()
+    checkpoint("installed")
     s.root = cycle.workers[s.identity] = root
     s.name = plan["host"]["container"]
     s.original = stable(inspect(s.name))
@@ -128,6 +148,7 @@ def replace(request, cycle):
         assert active.status == "active" and active.version == plan["registration"]["version"]
     engine.dispose()
     assert run("check", *confirmed, *flags)["stage"] == "active"
+    checkpoint("active")
     return s, plan, args
 
 
@@ -153,3 +174,4 @@ def renew(request, case):
     assert current.version == plan["channel"]["version"] + 1
     assert current.certificate_sha256 != plan["channel"]["certificate_sha256"]
     sample(current, plan, args)
+    checkpoint("renewed-sample")
