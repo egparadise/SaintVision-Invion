@@ -32,7 +32,6 @@ import uvicorn
 
 from inv.db import Database
 from inv.dispatch import DeliveryWorker
-from inv.identity import public_subject as oidc_subject_id
 from inv.ids import new_id
 from inv.long_runs import RenewalWorker
 from inv.node_transport import NodeDelivery, NodeTLSClient
@@ -40,9 +39,7 @@ from inv.object_store import LocalObjects
 from inv.observation import NodeObservation
 from inv.sandbox import SandboxProfile
 from inv.sessions import RenewalAuthority
-from inv.snapshots import SnapshotStore
 from inv.tooling import NodePrincipal
-from inv.workspace_files import decode_snapshot
 from jwt_support import jwt_fixture
 from saintvision.ids import new_id as business_id
 from saintvision.server import create_app
@@ -473,8 +470,8 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
             "INV_BUSINESS_DSN": biz_dsn,
         }
 
-        # CLI 2: Accounts (requester, approver1, approver2, removed_req, removed_app)
-        actors = ("requester", "approver1", "approver2", "removed_req", "removed_app")
+        # CLI 2: Accounts (requester, approver1, approver2, request_only, other_approver)
+        actors = ("requester", "approver1", "approver2", "request_only", "other_approver")
         user_ids = {actor: business_id("user") for actor in actors}
         for actor in actors:
             acc_res = json.loads(run_cli(
@@ -673,8 +670,8 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                         for actor, role_code in (
                             ("approver1", "approver"),
                             ("approver2", "approver"),
-                            ("removed_req", "operator"),
-                            ("removed_app", "approver"),
+                            ("request_only", "operator"),
+                            ("other_approver", "approver"),
                         ):
                             resp = httpx.put(
                                 f"{origin}/v1/projects/{project_id}/members/{user_ids[actor]}",
@@ -688,8 +685,8 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             ("requester", "request"),
                             ("approver1", "approve"),
                             ("approver2", "approve"),
-                            ("removed_req", "request"),
-                            ("removed_app", "approve"),
+                            ("request_only", "request"),
+                            ("other_approver", "approve"),
                         ):
                             pg_res = json.loads(run_cli(
                                 ["tools/provision_account.py", "--tenant", tenant_id, "--project", project_id,
@@ -977,9 +974,21 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             assert status==404 and d["code"]=="RES-0004" and d["detail"]=="No sealed record for this run."
                             expect(banner).to_contain_text("미봉인 실행")
                             path=f"{origin}/v1/projects/{project_id}/runs/{run1_id}/record"
+                            def attempt(url, actor, body):
+                                return httpx.post(url,json=body,headers={"Authorization":"Bearer "+jwt_fix.token(actor),"Idempotency-Key":uuid4().hex})
+                            other=api("POST","projects",{"code":"other-screen","displayName":"Other screen"})
+                            wrong=attempt(path.replace(project_id,other["projectId"]),"requester",{"roles":{}})
+                            assert wrong.status_code==404 and wrong.json()["code"]=="RES-0004",wrong.text
+                            denied=attempt(path,"request_only",{"roles":{}})
+                            assert denied.status_code==403,denied.text
+                            forbidden=attempt(path,"requester",{"roles":{},"finalState":"succeeded"})
+                            assert forbidden.status_code==422,forbidden.text
+                            report["sealRefusals"]={"wrongProject":404,"requestOnly":403,"callerState":422}
                             headers={"Authorization":"Bearer "+jwt_fix.token(),"Idempotency-Key":uuid4().hex}
                             resp=httpx.post(path,json={"roles":{}},headers=headers)
-                            assert resp.status_code!=200 or httpx.post(path,json={"roles":{}},headers=headers).json()==resp.json()
+                            if resp.status_code==200:
+                                replay=httpx.post(path,json={"roles":{}},headers=headers)
+                                assert replay.status_code==200 and replay.json()==resp.json()
                             data=resp.json()
                             report["responses"]["recordCreation"]={"status":resp.status_code,"code":data.get("code"),"detail":data.get("detail")}
                             assert resp.status_code==200,report["responses"]["recordCreation"]
@@ -1001,6 +1010,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             assert status==200 and d["state"]=="succeeded"
                             eid=d["evidence"]["evidenceId"]
                             expect(page.locator("body")).to_contain_text(eid)
+                            assert d["runId"]==run1_id and d["sealed"] and d["executionConfirmed"]
                             return {"evidenceId":eid,"action":d["evidence"]["action"],"run":run1_id}
 
                         button("가상 패브릭").click()
@@ -1028,11 +1038,11 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 assert d["contribution"]["status"]=="active",d
                             expect(button("해제 (Revoke)")).to_be_visible()
                             status,d=click("withdraw",button("해제 (Revoke)"),"DELETE","/"+cid)
-                            assert status in (200,204),d
+                            assert status==200 and d["contribution"]["status"]=="revoked",d
                             expect(tid("storage-action-success")).to_contain_text(cid)
                             expect(button("해제 (Revoke)")).to_have_count(0)
                             items=api("GET","storage/contributions")["items"]
-                            assert not any(x["contributionId"]==cid and x["status"]=="active" for x in items)
+                            assert any(x["contributionId"]==cid and x["status"]=="revoked" for x in items)
                             return {"id":cid,"after":[x["status"] for x in items if x["contributionId"]==cid]}
 
                         @section
@@ -1097,7 +1107,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             assert st==200 and d["state"]=="declined",d
                             expect(tid("discovery-action-success")).to_contain_text(cid)
                             expect(page.get_by_text("DECLINED",exact=True)).to_be_visible()
-                            assert all(x["state"]=="declined" for x in api("GET","discovery/candidates")["items"] if x["announcementId"]==cid)
+                            assert not any(x["announcementId"]==cid and x["state"]=="candidate" for x in api("GET","discovery/candidates")["items"])
                             return {"candidate":cid,"state":"declined"}
 
                         @section
@@ -1109,6 +1119,9 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             assert st==200 and d["repairPerformed"] is False,d
                             expect(tid("repair-plan-readonly-notice")).to_contain_text("repairPerformed: false")
                             expect(tid("replica-repair-plan-result")).to_be_visible()
+                            assert d["projectId"]==project_id
+                            if not d["items"]:
+                                expect(tid("repair-plan-empty")).to_be_visible()
                             return {"project":project_id,"summary":tid("repair-plan-summary").inner_text()}
 
                     finally:
