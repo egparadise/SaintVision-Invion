@@ -6,6 +6,11 @@ test "$(readlink /proc/self/ns/mnt)" != "$(readlink /proc/1/ns/mnt)"
 root=$(mktemp -d)
 trap 'umount -R "$root" && rmdir "$root"' EXIT
 mount -t tmpfs tmpfs "$root"
+# Mirror the root-owned, non-writable image trust ancestors. A fresh
+# tmpfs defaults to a writable scratch directory, unlike an image root.
+stat -c 'Initial tmpfs root mode %a' "$root"
+chmod 0755 "$root"
+umask 022
 mkdir -p "$root"/{etc/saintvision,config,contribution,proc,tmp}
 ln -s /config/transition-approval "$root/etc/saintvision/node-transition-approval"
 cp "$1" "$root/node.test"
