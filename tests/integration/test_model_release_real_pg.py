@@ -860,6 +860,7 @@ def test_execution_result_identity(owner_engine, two_tenants, frozen_now, mismat
     ("violations=1, passed_gate=false", "violations"),
     ("passed_cases=0", "did not pass"),
     ("other", "not an evaluation of this project"),
+    ("errored", "cases that errored"),
 ])
 def test_release_requires_passing_project_evaluations(
     owner_engine, app_engine, two_tenants, frozen_now, change, detail
@@ -868,7 +869,14 @@ def test_release_requires_passing_project_evaluations(
     with owner_engine.begin() as c:
         mine = _seed(c, tenant_id=tenant, now=frozen_now, project_code="ev-gate")
         key = mine["subjects"]["eval_run"]
-        if change == "other":
+        if change == "errored":
+            suite = c.scalar(text("SELECT suite_id FROM eval_runs WHERE eval_run_id=:e"), {"e": key})
+            case = new_id("eval_case")
+            _insert(c, "eval_cases", case_id=case, tenant_id=tenant, suite_id=suite,
+                    key="error", category="coding_task", definition={}, created_at=frozen_now)
+            _insert(c, "eval_results", tenant_id=tenant, eval_run_id=key, case_id=case,
+                    outcome="errored", recorded_at=frozen_now, observed={})
+        elif change == "other":
             other = _seed(c, tenant_id=tenant, now=frozen_now, project_code="ev-other")
             c.execute(text("UPDATE eval_suites SET project_id=:p WHERE suite_id="
                            "(SELECT suite_id FROM eval_runs WHERE eval_run_id=:e)"),
@@ -896,6 +904,7 @@ def test_release_requires_passing_project_evaluations(
             assert client.get(f"/v1/projects/{other['project_id']}/eval/runs").status_code == 403
         else:
             item, = page.json()["items"]
+            assert item["erroredCases"] == int(change == "errored")
             assert item["evalRunId"] == key and item["projectId"] == mine["project_id"]
             assert set(item) == {"projectId", "evalRunId", "suiteId", "suiteName", "suiteVersion",
                                  "adapter", "status", "totalCases", "passedCases", "erroredCases",

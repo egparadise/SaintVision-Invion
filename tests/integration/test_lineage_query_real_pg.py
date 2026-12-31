@@ -527,7 +527,7 @@ def test_37_the_positive_control_reports_detail_and_admits_its_own_limit(
         "dataset_version_ids"
     ]
     assert [row["deploymentId"] for row in body["deployments"]] == [seeded["deployment_id"]]
-    assert body["missing"] == ["approval"]
+    assert set(body["missing"]) == {"approval", "eval_run"}
     # Three required kinds cannot be shown here, so this is never fully traceable,
     # and the flag says the cause is the boundary rather than a recording gap.
     assert body["fullyTraceable"] is False
