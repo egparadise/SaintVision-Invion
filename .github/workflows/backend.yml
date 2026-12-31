@@ -304,9 +304,9 @@ jobs:
               # Real browser journeys run in product-browser.yml. The other browser files need the Node
               # runtime and are left to Core, so fewer are declared here.
               'Explicit browser acceptance lane required': 3,
-              # Screens over the real server 7 and model evaluation 1 run in product-browser.yml,
+              # Screens over the real server 7, model evaluation 1 and approval expiry 1 run in product-browser.yml,
               # screen actions 1 in screen-actions.yml, fabric screen 1 in fabric-screen-proof.yml.
-              'Explicit browser test opt-in required': 10,
+              'Explicit browser test opt-in required': 11,
               'Browser lane with a disposable object store required': 4,
           })
           actual_skips = Counter(

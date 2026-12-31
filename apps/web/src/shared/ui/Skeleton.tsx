@@ -15,6 +15,7 @@ export const Skeleton: React.FC<SkeletonProps> = ({
 }) => {
   return (
     <div
+      className="skeleton"
       aria-hidden="true"
       style={{
         width,
@@ -23,7 +24,8 @@ export const Skeleton: React.FC<SkeletonProps> = ({
         backgroundColor: 'var(--color-bg-subtle)',
         backgroundImage: 'linear-gradient(90deg, var(--color-bg-subtle) 0px, var(--color-border-subtle) 50%, var(--color-bg-subtle) 100%)',
         backgroundSize: '200px 100%',
-        animation: 'skeleton-pulse 1.5s ease-in-out infinite',
+        // Loading may take ten seconds, but movement stops within five seconds (WCAG 2.2.2).
+        animation: 'skeleton-pulse 1.5s ease-in-out 3',
         ...style,
       }}
     />

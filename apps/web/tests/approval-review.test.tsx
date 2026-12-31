@@ -23,7 +23,7 @@ it.each([61, 60])('shows the expiry warning starting at 60 seconds (%i left)', s
     const html = renderToStaticMarkup(<ApprovalDetail approval={{ ...item(), expiresAt }}
       currentUserId="reviewer" onApprove={async () => {}} onReject={async () => {}} />);
     const style = html.match(/<span style="([^"]+)">01:0[01]<\/span>/)?.[1];
-    expect(style).toContain(seconds === 60 ? 'animation:pulse 1s infinite' : 'animation:none');
+    expect(style).toContain(seconds === 60 ? 'animation:pulse 1s 5' : 'animation:none');
     expect(style).toContain(seconds === 60 ? 'color:var(--color-status-offline)' : 'color:var(--color-text-primary)');
   } finally {
     now.mockRestore();
