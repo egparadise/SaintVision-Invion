@@ -258,6 +258,6 @@ export function modelRunRefusal(error: unknown, action: 'prepare' | 'enqueue', r
     : '현재 상태를 다시 확인한 뒤 필요하면 직접 다시 누르세요.');
   if (status === 503) return say('unavailable', '서버가 지금은 처리하지 못했습니다', `잠시 뒤 '${button}' 단추를 직접 다시 누르세요. ${SAME_REQUEST}`);
   if (status && status < 500) return say('invalid', '적은 값을 서버가 받지 않았습니다', '적은 값을 고친 뒤 다시 누르세요.');
-  return say('unknown', '요청이 접수됐는지 확인하지 못했습니다', 
+  return say('unknown', '요청이 접수됐는지 확인하지 못했습니다',
     `적은 값을 바꾸지 말고 같은 단추를 다시 누르면 앞 요청의 결과를 확인합니다. ${SAME_REQUEST}`);
 }
