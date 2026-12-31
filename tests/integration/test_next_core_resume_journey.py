@@ -2351,7 +2351,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 entry["sweepError"] = str(exc)[:400]
                             sweep.append(entry)
 
-                        for who, page in (("requester", req_page), ("approver1", app1_page)):
+                        for who, page in (("approver1", app1_page), ("requester", req_page)):
                             listen = lambda r: answers.append(f"{r.status} {r.request.method} {r.url.replace(origin, '')}") if r.status >= 400 else None
                             page.on("response", listen)
                             page.set_default_timeout(8000)
