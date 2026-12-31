@@ -83,7 +83,7 @@ def fresh():
     shutil.rmtree(T, ignore_errors=True)
     for d in "state batch/nodes proofs private root out obs dir live ws/working ws/objects ws/restore staging lan pre rec id restore/tools normal/tools repo/tools repo/src repo/deploy/release repo/services/control-plane/src/inv f".split():
         (T / d).mkdir(parents=True)
-    for f in "receipt manifest ca ac pc request dsn grant sig dbf apif checked reg roster p1 p2 on doc b r key rr svc pw".split(): (T / "f" / f).write_text("x")
+    for f in "r1 r2 r3 r4 receipt manifest ca ac pc request dsn grant sig dbf apif checked reg roster p1 p2 on doc b r key rr svc pw".split(): (T / "f" / f).write_text("x")
     (T/"f/request").write_text('{"node":"node1"}'); (T/"f/doc").write_text('{"receipt":{"removedNodeId":"node2"}}'); (T/"id/approved").write_text("x")
     (T/"obs/observe.py").write_bytes(TOOL); (T/"restore/tools/pc3_restore.py").write_bytes(TOOL); (T/"pre/pre.py").write_bytes(TOOL); (T/"rec/records.py").write_bytes(TOOL); (T/"pre/README.md").write_bytes(DOC)
     for f in "ws/working/a ws/objects/b ws/restore/c".split(): (T / f).write_text("x")
@@ -118,8 +118,21 @@ def part_values():
         check(f"{k} shows no secret", "SENTINEL" not in out, out)
         print("       ", (c or [out.strip().splitlines()[0] if out.strip() else ""])[-1][:330])
         rc2, left = sh.paste('echo "umask=$(umask) opts=$- left=${NODE-}${CHECKED-}${PGSERVICE-}${INV_PROVISION_DSN-}${REVOKE_NODE-}${DOCUMENT-}${ENV_A-}${ENV_E-}${EXTRA-}"')
-last = result(left)[-1]
+        last = result(left)[-1]
         check(f"{k} leaves nothing behind", re.fullmatch(r"umask=0022 opts=[a-df-zA-Z]+ left=", last) is not None, last)
+
+
+def part_crlf():
+    print("== pasted with CRLF line ends: the tool must get the same arguments")
+    same = lambda c: [re.sub(r"XXXX|\.[A-Za-z0-9]{6}/", "/", x) for x in c]
+    for k in SETUP:
+        if k in SYSTEM: continue
+        got = []
+        for text in (fill(k), fill(k).replace("\n", "\r\n")):
+            fresh(); sh = SHELLS.setdefault("crlf" + "".join(SETUP[k]), None) or Shell(*SETUP[k]); SHELLS["crlf" + "".join(SETUP[k])] = sh
+            rc, out = sh.paste(text, ANSWER.get(k)); got.append((rc, same(calls())))
+        check(f"{k} CRLF", got[0] == got[1] and got[0][0] == 0, got)
+    fresh(); sh = Shell(); [sh.paste(fill(k).replace("\n", "\r\n")) for k in RN]; rc, out = sh.paste(fill("46b"), "SENTINEL"); check("shared lines CRLF", rc == 0 and len(calls()) == 1, out)
 
 
 def part_stops():
@@ -171,7 +184,6 @@ def part_confirm():
         rc, out = sh.paste(fill(k), right); c = calls()
         check(f"{k} right answer runs once on node2", rc == 0 and len(c) == 1 and "node2" in out and "TARGET" in out and "WHY" in out, (rc, c, out))
     sh.paste("export NODE=node3 REVOKE_NODE=node3"); rc, out = sh.paste(fill("42"), "node3"); check("42 ignores a leftover node", rc == 2 and not calls(), out)
-    rc, out = sh.paste(fill("42").replace("\n", "\r\n"), "node2"); print("       pasted with CRLF: rc", rc, "calls", len(calls()))
     (T/"f/doc").write_text("{}"); rc, out = sh.paste(fill("50"), "node2"); check("50 unreadable document stops", rc not in (0, None) and not calls(), out)
     for k in ("07", "46b", "53"):
         rc, out = sh.paste(fill(k), ""); check(f"{k} empty DSN stops", rc == 2 and not calls(), out)
@@ -197,7 +209,7 @@ def part_order():
     rc, out = sh.paste(fill("44r")); check("44r moves both", rc == 0 and not list((T/"dir").iterdir()) and sum("old-approval" in f for f in files()) == 2, (out, files()))
     calls(); rc, out = sh.paste(fill("44", sub=[("EXTRA=('", "EXTRA=(--previous-archive '/x y' '")]).replace("'/x y' )", "'/x y')")); print("       44 with an option:", calls()[-1][:260], rc)
     (T/"fail").write_text("--inspect"); sh.paste(fill("44r")); rc, out = sh.paste(fill("44")); check("44 failure writes nothing", rc not in (0, None) and not a.exists(), out); (T/"fail").write_text("")
-    calls(); rc, out = sh.paste(re.sub(r"  --finalized-receipt 'r4' \\\n", "", fill("48"))); check("48 with three nodes", rc == 0 and calls()[-1].count("--finalized-receipt") == 3, out)
+    calls(); rc, out = sh.paste(fill("48").replace("'" + t + "/f/r4'\n", "")); check("48 with three nodes", rc == 0 and calls()[-1].count("--finalized-receipt") == 3, out)
     sh.paste(fill("51a")); c51 = calls(); sh.paste(fill("52")); c52 = calls(); check("restore python only in 51a", c51[-1].startswith("python2 ") and "service=src" in c51[-1] and "path= " in c51[-1] and c52[-1].startswith("python ") and "service= " in c52[-1], (c51, c52))
     (T/"restore/tools/pc3_restore.py").write_text("changed"); rc, out = sh.paste(fill("51a")); check("changed restore tool stops", rc == 1 and not calls(), out)
     fresh(); sh = Shell(*CP); shutil.rmtree(T/"ws/objects"); rc, out = sh.paste(fill("12e")); check("12e missing folder fails", rc not in (0, None), out)
@@ -255,7 +267,7 @@ def part_gateway():
     fresh(); shutil.copy(os.environ["SOURCE_REPO"] + "/tools/role_gateway_apply.py", T/"repo/tools/")
     pathlib.Path("/opt/app/venv/bin/python").unlink(); os.symlink("/usr/bin/python3", "/opt/app/venv/bin/python")
     for k in ("08", "08a", "08b", "09"):
-        sh = Shell(*GW); rc, out = sh.paste(fill(k)); check(f"{k} passes the manager check", rc not in (0, None) and "set INV_GATEWAY_MANAGER" not in out and "unrecognized" not in out and "usage" not in out, out); print("       ", " | ".join(out.strip().splitlines()[-2:])[:200])
+        sh = Shell(*GW); rc, out = sh.paste(fill(k)); check(f"{k} passes the manager check", rc not in (0, None) and "set INV_GATEWAY_MANAGER" not in out and "unrecognized" not in out and "usage" not in out, out); print("       ", " | ".join(result(out)[-3:])[:300])
         sh.paste("unset INV_GATEWAY_IPV4"); rc, out = sh.paste(fill(k)); check(f"{k} without an address stops", rc not in (0, None) and "INV_GATEWAY_IPV4" in out, out)
 
 
