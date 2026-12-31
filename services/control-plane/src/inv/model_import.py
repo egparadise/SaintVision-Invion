@@ -37,6 +37,17 @@ def proofs(plan):
     return {q["lease"]["leaseId"]: q["lease"]["fencingToken"] for q in plan["requests"]}
 
 
+class ImportIncomplete(DomainError):
+    def __init__(self, missing):
+        self.recovery = {
+            "status": "recovery_pending" if missing else "aborted_released",
+            "missingReceipts": missing, "leasesRecovered": missing == 0,
+            "nextAction": "repeat_original_key" if missing else "register_new_key",
+        }
+        super().__init__("MODEL-0005", "Import has unconfirmed reads" if missing else
+                         "Import aborted. Check replica bytes and freshness before retrying")
+
+
 class ModelImport:
     def __init__(self, database, engine, verifier, identity, project, model, version, key):
         require(isinstance(verifier, SignedModelVerifier), "Signed worker observations required")
@@ -79,6 +90,19 @@ class ModelImport:
             prior = self._existing(conn, lock=True)
             if prior:
                 return prior
+            # Serialize only starts for this immutable model. A different key
+            # must never hide unconfirmed physical work from a previous attempt.
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+                         (digest([self.tenant, self.project, self.model, self.version]),))
+            pending = conn.execute(
+                """SELECT count(*) AS n FROM inv.idempotency i
+                   JOIN inv.resource_leases l ON l.run_id=i.response->>'run'
+                   WHERE i.project_id=%s AND i.operation=%s AND l.released_at IS NULL
+                     AND i.response->'body'->>'modelId'=%s AND i.response->'body'->>'version'=%s""",
+                (self.project, OP, self.model, self.version),
+            ).fetchone()["n"]
+            if pending:
+                raise ImportIncomplete(pending)
             require(not conn.execute(
                 "SELECT 1 FROM inv.model_manifests WHERE project_id=%s AND model_id=%s AND version=%s",
                 (self.project, self.model, self.version),
@@ -110,13 +134,16 @@ class ModelImport:
             requests = [dict(attempt=run["attempt"], lease=by_node[c.node_id],
                              challenge=asdict(replica_challenge(c, self.project, rid, locations)))
                         for c in channels]
-            plan = dict(run=rid, body=body, requests=requests, records={}, status="reading")
+            plan = dict(run=rid, body=body, requests=requests, records={}, status="reading",
+                        locations=[asdict(r) for r in locations])
             self.auth._ledger(conn, self.user, self.project, READ, rid, self.scope)
             self.auth._save(conn, self.project, READ, rid, {"keyHash": digest(self.key)})
             return self.auth._save(conn, self.project, OP, self.key, plan)
 
     def _check(self, plan):
-        require(plan and plan["status"] == "committed", "Completed registration required")
+        require(plan, "Completed registration required")
+        if plan["status"] != "committed":
+            raise ImportIncomplete(len(plan["requests"]) - len(plan["records"]))
         body = self._manifest()
         require(body == plan["body"], "Catalogue has changed")
         with self.db.transaction(self.tenant) as conn:
@@ -155,7 +182,7 @@ class ModelImport:
             if node in plan["records"]:
                 continue
             try:
-                record = fetch(self.verifier.client, request)
+                record = fetch(self.verifier.client, request, close_only=plan["status"] != "reading")
                 verify_stop(request, record)
                 records[node] = record
             except (DomainError, OSError, ValueError):
@@ -197,6 +224,8 @@ class ModelImport:
                 stopped.append((request["lease"], channel.node_id, receipt))
             if healthy:
                 self._owner(conn)
+                rows = _capture(conn, bound, self.user, self.project, plan["body"])
+                require([asdict(r) for r in rows] == plan["locations"], "Replica location changed")
                 recheck_replica_channels(conn, channels)
                 self._publish(bound, conn, run, plan)
                 plan["status"] = "committed"

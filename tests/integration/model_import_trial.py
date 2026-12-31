@@ -1,6 +1,8 @@
 """Hosted disposable PostgreSQL, real operator command and isolated mTLS Go workers."""
 
-from copy import copy
+from concurrent.futures import ThreadPoolExecutor
+from copy import copy, deepcopy
+import time
 from dataclasses import asdict
 import hashlib
 import json
@@ -17,7 +19,11 @@ import psycopg
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict
 import pytest
-from sqlalchemy import URL
+from sqlalchemy import URL, create_engine
+from inv.errors import DomainError
+from inv.model_import import ModelImport, ImportIncomplete
+from inv.model_import_proof import fetch, verify_stop
+from test_node_storage_transport import restart_storage
 
 from inv.ids import new_id
 from inv.model_registry_config import configured_model_roots
@@ -25,6 +31,7 @@ from inv.model_replica import SignedModelVerifier
 from inv.node_channels import NodeChannels
 from inv.observation import NodeObservation
 from inv.storage_sampling import canonical
+from inv.storage_commit import StorageSampleStore
 import test_model_node as model
 from test_model_node import first, remote, storage, node_runtime, inputs, approval  # noqa: F401
 from test_model_runtime import actors
@@ -84,11 +91,13 @@ def prepare(a, workers, tmp_path):
             conn.execute("""UPDATE public.data_locations SET project_id=%s,kind='model',byte_size=5,
                 checksum_sha256=%s,ready=true,verified_at=now() WHERE contribution_id=%s""",
                          (a.e.project, hashlib.sha256(b"[2,1]").hexdigest(), cid))
-            conn.execute("""INSERT INTO public.storage_checks(check_id,tenant_id,contribution_id,
-                healthy,reachable,sampled_count,mismatch_count,detail) VALUES(%s,%s,%s,true,true,1,0,'{}')""",
-                         (new_id("chk"), a.e.tenant, cid))
     for worker, root in zip(workers, roots):
         worker.replica = install(worker, root["contributionId"])
+        observed = StorageSampleStore(a.e.db).collect(
+            a.principal, a.e.project, a.run["runId"], root["contributionId"],
+            request_id=str(uuid4()), client=a.client,
+        )
+        assert observed["checkId"] and not observed["replayed"]
     config = dict(identity=dict(tenant_id=a.e.tenant, issuer=a.jwt.issuer, audience=a.jwt.audience,
                                 client_ids=["synthetic-web"], jwks_file=str(a.jwt.path)),
                   workspace=dict(tls=a.client_files), modelVerifier=dict(roots=roots, maxReadBytes=1024))
@@ -151,12 +160,12 @@ def test_command_to_execution(first, business, tmp_path, request, size):
         )
         if not success:
             assert result.returncode != 0
-            return
+            return json.loads(result.stderr.splitlines()[-1])
         assert result.returncode == 0, result.stderr[-240:]
         return json.loads(result.stdout)
 
     workers[-1].replica.write_bytes(b"[3,1]")
-    command(key="changed", success=False)
+    assert command(key="changed", success=False)["status"] == "aborted_released"
     with psycopg.connect(a.e.owner) as c:
         assert c.execute("SELECT count(*) FROM inv.model_manifests WHERE tenant_id=%s", (a.e.tenant,)).fetchone()[0] == 0
         assert c.execute("SELECT count(*) FROM inv.resource_leases WHERE released_at IS NULL AND tenant_id=%s", (a.e.tenant,)).fetchone()[0] == 0
@@ -165,6 +174,84 @@ def test_command_to_execution(first, business, tmp_path, request, size):
     assert result["verified"] and result["nodeIds"] == sorted(w.e.node for w in workers)
     assert command("--check") == command() == result
     assert a.e.runs.get(a.e.tenant, result["sourceRunId"])["state"] == "succeeded"
+    workers[-1].replica.unlink()
+    assert command("--check", success=False)["error"] == "MODEL-0001"
+    workers[-1].replica.write_bytes(b"[2,1]")
     for worker in workers:
         NodeObservation(a.e.db, a.client).poll_resources(worker.node)
     model.test_model_product_http(a, "replacement" if size > 1 else "same")
+
+def test_recovery_and_fencing(first, business, tmp_path, request, monkeypatch):
+    from inv import model_import
+
+    a = first
+    extra = model.model_extra.__wrapped__(a, SimpleNamespace(param=True))
+    b = next(extra)
+    request.addfinalizer(extra.close)
+    prepare(a, [a, b], tmp_path)
+    engine = create_engine(business)
+    request.addfinalizer(engine.dispose)
+
+    def registration(key):
+        return ModelImport(a.e.db, engine, a.verifier, a.jwt.auth.verify(a.jwt.token("importer")),
+                           a.e.project, a.body["modelId"], a.body["version"], key)
+
+    def outstanding():
+        with a.e.db.transaction(a.e.tenant) as conn:
+            assert not conn.execute("SELECT 1 FROM inv.model_manifests").fetchone()
+            return conn.execute(
+                "SELECT lease_id FROM inv.resource_leases WHERE released_at IS NULL"
+            ).fetchall()
+
+    lost = {}
+    def lose_response(client, query, **kwargs):
+        result = fetch(client, query, **kwargs)
+        if query["challenge"]["channel"]["node_id"] == b.e.node:
+            lost.update(request=query, result=result)
+            raise OSError("lost response")
+        return result
+
+    job = registration("partial")
+    with monkeypatch.context() as patch:
+        patch.setattr(model_import, "fetch", lose_response)
+        with pytest.raises(ImportIncomplete) as failed:
+            job.run()
+    assert failed.value.recovery == dict(status="recovery_pending", missingReceipts=1,
+                                         leasesRecovered=False, nextAction="repeat_original_key")
+    assert len(outstanding()) == 1
+    with pytest.raises(ImportIncomplete):
+        registration("other-key").run()
+    assert len(outstanding()) == 1
+    restart_storage(b)
+    assert fetch(a.client, lost["request"], close_only=True) == lost["result"]
+    changed = deepcopy(lost["request"])
+    changed["lease"]["fencingToken"] += "1"
+    with pytest.raises(DomainError):
+        verify_stop(changed, lost["result"])
+    with pytest.raises(DomainError):
+        fetch(a.client, changed)
+    with pytest.raises(ImportIncomplete) as recovered:
+        job.run()
+    assert recovered.value.recovery == dict(status="aborted_released", missingReceipts=0,
+                                            leasesRecovered=True, nextAction="register_new_key")
+    assert not outstanding()
+
+    # Crash after durable requests and actual reads, before publication.
+    stale = registration("expired")
+    plan = stale._start(stale._manifest())
+    for query in plan["requests"]:
+        assert verify_stop(query, fetch(a.client, query))[1]
+    assert len(outstanding()) == 2
+    time.sleep(max(0, plan["requests"][-1]["challenge"]["expires_at"] + 1 - time.time()))
+    for worker in (a, b):
+        NodeObservation(a.e.db, a.client).poll(worker.node)
+    with pytest.raises(ImportIncomplete) as expired:
+        stale.run()
+    assert expired.value.recovery["leasesRecovered"] and not outstanding()
+
+    # A crash before any read and simultaneous recovery must use the same Run.
+    resumed = registration("resume")
+    plan = resumed._start(resumed._manifest())
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(lambda _: registration("resume").run(), range(2)))
+    assert results[0] == results[1] and results[0]["sourceRunId"] == plan["run"]

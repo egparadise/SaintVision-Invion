@@ -1,9 +1,24 @@
 """Live contribution proofs supplement the PC3 execution snapshot."""
 
+import time
+
+from .errors import DomainError
 from .model_manifest import ConfiguredModelVerifier, rejected
 from .model_source import capture_channels
 from .node_channels import assert_channel
 from .storage_sampling import SampleItem, new_challenge, verify_sample
+
+
+def while_busy(call, *args, **kwargs):
+    # A worker admits only one sample at a time. Concurrent retries of a
+    # sealed request may wait briefly for that slot, never for DB locks.
+    for delay in (0.02, 0.04, 0.08, 0.16, None):
+        try:
+            return call(*args, **kwargs)
+        except DomainError as error:
+            if error.code != "NODE-0050" or delay is None:
+                raise
+            time.sleep(delay)
 
 
 class SignedModelVerifier(ConfiguredModelVerifier):
@@ -44,7 +59,7 @@ def verify_replica_channels(verifier, principal, project, run_id, locations, cha
         if channel.tenant_id != str(principal.tenant_id):
             rejected()
         challenge = replica_challenge(channel, project, run_id, locations)
-        envelope, der = verifier.client.storage_sample(channel, challenge)
+        envelope, der = while_busy(verifier.client.storage_sample, channel, challenge)
         result = verify_sample(challenge, envelope, certificate_der=der)
         if not result.sample_healthy or result.sampled != 1 or result.examined != 1:
             rejected()
