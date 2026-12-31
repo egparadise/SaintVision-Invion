@@ -316,6 +316,28 @@ def split_problems(wanted: dict, files: list[tuple[str, Path]]) -> tuple[list[st
     return problems, copies
 
 
+def ac07_within_limit(document) -> bool:
+    """Recompute from all lane samples, including older reports with a looser pass bit."""
+    if not isinstance(document, dict):
+        return False
+    rows = document.get("rounds")
+    if not isinstance(rows, list) or not rows or len(rows) != document.get("repetitions"):
+        return False
+    limit = document.get("maxDetectionSeconds")
+    if type(limit) not in (int, float) or not 0 < limit <= 60:
+        return False
+    delays = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("detected") is not True:
+            return False
+        delay = row.get("detectionDelaySeconds")
+        if type(delay) not in (int, float) or not 0 <= delay <= limit:
+            return False
+        delays.append(delay)
+    peak = field(document, "detectionDelaySeconds.max")
+    return type(peak) in (int, float) and peak == max(delays)
+
+
 def field(document, path: str):
     """``a.b.0`` and ``rows[name=x].value``; None when nothing, or more than one row, is there."""
     for part, key, wanted in re.findall(r"([^.\[\]]+)|\[([^=\]]+)=([^\]]+)\]", path):
@@ -528,6 +550,8 @@ def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None, aga
                 except ValueError:
                     differs("report", subject, "not JSON", "unreadable")
                     continue
+                if path.name == "s07-recovery.json" and not ac07_within_limit(document):
+                    differs("report", subject, "AC-07 requires every detection within 60 seconds", "AC-07")
                 if others := other_commits(document, sha):
                     differs("report", subject, f"the report belongs to another SHA: {', '.join(sorted(others))}", "other SHA")
                 else:

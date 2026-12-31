@@ -63,14 +63,23 @@ def test_late_probe_and_revoked_certificate_cannot_refresh_heartbeat(remote):
         observer.accept(a.node, *third, r3)
 
 
-def test_missing_heartbeats_preserve_reserved_resources(remote):
+@pytest.mark.parametrize("age", [46, 61])
+def test_missing_heartbeats_preserve_reserved_resources(remote, age):
     a = remote
     prepare(a)
     observer = NodeObservation(a.e.db, a.client)
+    # One missed probe before a 30s outage plus a full polling interval.
     with psycopg.connect(a.e.owner) as conn:
         conn.execute(
-            "UPDATE inv.nodes SET heartbeat_at=clock_timestamp()-interval '61 seconds' WHERE tenant_id=%s AND node_id=%s",
+            "UPDATE inv.nodes SET heartbeat_at=clock_timestamp()-interval '40 seconds' WHERE tenant_id=%s AND node_id=%s",
             (a.e.tenant, a.e.node),
+        )
+    assert observer.mark_offline(a.e.tenant) == []
+    assert active(a) == 2
+    with psycopg.connect(a.e.owner) as conn:
+        conn.execute(
+            "UPDATE inv.nodes SET heartbeat_at=clock_timestamp()-make_interval(secs => %s) WHERE tenant_id=%s AND node_id=%s",
+            (age, a.e.tenant, a.e.node),
         )
     assert observer.mark_offline(a.e.tenant) == [a.e.node]
     assert active(a) == 2

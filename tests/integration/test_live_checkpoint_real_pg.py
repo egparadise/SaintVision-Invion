@@ -332,7 +332,7 @@ def disconnect(a, seconds):
     prolong(a)
     own(a, f"UPDATE inv.nodes SET heartbeat_at=clock_timestamp()-interval '{seconds} seconds'")
     changed = NodeObservation(a.e.db, a.fake).mark_offline(a.e.tenant)
-    assert (a.e.node in changed) == (seconds > 60)
+    assert (a.e.node in changed) == (seconds > 45)
     age(a, seconds)
 
 
@@ -341,7 +341,7 @@ def held(a):
         FROM inv.resource_leases WHERE released_at IS NULL""")
 
 
-@pytest.mark.parametrize("seconds", [30, 70, 300, 720])
+@pytest.mark.parametrize("seconds", [30, 46, 70, 300, 720])
 @pytest.mark.parametrize("published", [True, False])
 def test_reconnect_requires_a_receipt_and_verified_progress(live, seconds, published):
     a = live

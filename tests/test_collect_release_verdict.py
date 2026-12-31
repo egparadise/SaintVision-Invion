@@ -93,6 +93,22 @@ def saved(tmp_path, monkeypatch):
     return value
 
 
+@pytest.mark.parametrize("delay,limit,expected", [
+    (60.0, 60.0, "PASS"), (60.000001, 60.0, "FAIL"), (60.016, 60.1, "FAIL"),
+    (59.99, 60.1, "FAIL"), (None, 60, "FAIL"),
+])
+def test_ac07_checks_raw_samples_even_when_the_report_claims_success(saved, delay, limit, expected):
+    saved.policy["runs"][0]["reports"].append({
+        "title": "AC-07", "file": r"s07-recovery\.json", "pass": {"detectionSloMet": [True]},
+    })
+    saved.put(1, "s07-recovery.json", {
+        "detectionSloMet": True, "maxDetectionSeconds": limit, "repetitions": 2,
+        "detectionDelaySeconds": {"max": 60.0},
+        "rounds": [{"detected": True, "detectionDelaySeconds": d} for d in (60.0, delay)],
+    })
+    assert saved.judge()["verdict"] == expected
+
+
 def test_everything_observed_passes(saved):
     result = saved.judge()
     assert (result["verdict"], result["problems"], result["neverRan"]) == ("PASS", [], [])

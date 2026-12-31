@@ -131,7 +131,7 @@ read-only preflight 구현·Claude 독립 검토·정본 inventory green 뒤에�
 
 - 외부 monotonic observer와 Node별 active health probe
 - Ubuntu 4대에 균등한 20회 disruption 실행기, 매 반복 전 선택한 topology mode의 baseline readiness 재확인
-- 감지 `<=60초+poll`, stale write 0, fencing/epoch 단조성, receipt-bound output byte·storage object·ShardCompletion manifest/hash/evidence를 모두 확인한 성공률 판정
+- 감지 `<=60초(확인 간격 포함)`, stale write 0, fencing/epoch 단조성, receipt-bound output byte·storage object·ShardCompletion manifest/hash/evidence를 모두 확인한 성공률 판정
 - 20회 중 19회 성공은 **시연 임계 통과**이지 “성공률 95% 증명”이 아니다. JSON/JUnit에 `19/20`, 점추정 `0.95`, 양측 95% Clopper-Pearson 하한 약 `0.751`을 함께 남기고 표본 확대 전 통계적 보장으로 표현하지 않는다(F-D)
 - 이탈 유도는 inventory로 고정한 대상 Ubuntu node-agent container에 `docker stop --time <bounded>`를 사용한다. SIGTERM과 timeout 뒤 강제 종료 여부를 기록하고 volume·journal·키·인증서·state를 보존한다. `docker rm`, `prune`, host reboot, key/channel 교체, 임의 network kill은 금지한다(F-E)
 - 복원은 같은 container에 `docker start`만 사용하고 동일 nodeId·certificate fingerprint·epoch/channel 결속, heartbeat/resource snapshot, 대상 topology baseline을 재확인한 뒤 다음 반복으로 간다. 실패에도 JSON/JUnit을 보존하고 소유한 container만 복원한다
