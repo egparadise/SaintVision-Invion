@@ -43,7 +43,12 @@ def exercise(h):
             return admission(conn, facts)
 
     evidence("pin-checked")
-    raw = canonical(heartbeat())
+    request = subprocess.check_output([*boot,"request",*common,"--previous",previous])
+    assert request.strip() == canonical(facts)
+    (root/"request.json").write_bytes(request)
+    heartbeat()
+    raw = subprocess.check_output([*boot,"admit","--document",root/"request.json",
+                                   "--dsn-file",home/"workload.dsn"])
     evidence("db-heartbeat-accepted")
     key = load_pem_private_key((home/"offline/approval.key").read_bytes(),
                                 (home/"offline/approval.password").read_bytes())
@@ -63,6 +68,7 @@ def exercise(h):
             time.sleep(1)
         raise TimeoutError("automatic node recovery")
     try:
+        assert h.docker("info","-f","{{.LiveRestoreEnabled}}") == "false"
         subprocess.run(["systemctl","restart","docker.service"],check=True,timeout=120)
         after = returned(original["started"])
         if h.docker("inspect","-f","{{.State.Running}}",h.pg) == "false":
@@ -80,13 +86,14 @@ def exercise(h):
         evidence("abnormal-exit-authenticated-heartbeat")
         subprocess.run([*boot,"retire",*common],check=True)
         h.docker("stop",cid)
-        refused = subprocess.run([*boot,"watch",*common])
+        refused = subprocess.run([*boot,"watch",*common],timeout=20)
         assert refused.returncode != 0
         stopped(cid)
         stopped(previous)
         evidence("retired-stopped")
     finally:
-        subprocess.run(["systemctl","disable","--now",UNIT],check=True)
+        if Path("/etc/systemd/system", UNIT).exists():
+            subprocess.run(["systemctl","disable","--now",UNIT],check=True)
 
 
 class Hosted(fleet.Harness):

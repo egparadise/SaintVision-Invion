@@ -43,6 +43,7 @@ jobs:
           go-version-file: services/node-agent/go.mod
           cache-dependency-path: services/node-agent/go.sum
       - run: python -m pip install -e ./product ./product/services/control-plane pytest
+      - run: python -m pytest -q tests/test_node_host_boot.py tests/test_node_fixed_host.py tests/test_node_signed_layout.py tests/test_node_five_fleet_harness.py
       - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/inv-node" ./cmd/inv-node
         working-directory: product/services/node-agent
       - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/previous-inv-node" ./cmd/inv-node

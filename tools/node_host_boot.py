@@ -1,7 +1,6 @@
 """Operator-controlled Linux boot for an enrolled fixed Node, independent of initial start."""
 import argparse
 from datetime import datetime, timezone, timedelta
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -16,7 +15,7 @@ from node_fixed_backup import signed_document
 from node_fixed_files import read
 from node_fixed_host import inspect_target
 from node_fixed_runtime import docker_action, expected_floor, journal_floor
-from node_host_container import check_policy, docker, local_image, stopped
+from node_host_container import check_policy, local_image, stopped
 from node_signed_layout import canonical
 from node_transition_approval import TRUST, digest, require, secure, unique
 
@@ -26,7 +25,16 @@ UNIT_PATH = Path("/etc/systemd/system") / UNIT
 
 
 def pin(root, previous):
+    rotation = root/"leaf-rotation.json"
+    if os.path.lexists(rotation):
+        require(json.loads(secure(rotation).read_bytes(), object_pairs_hook=unique)["phase"] == "finalized",
+                "unfinished renewal")
     binding, entry = inspect_target(root)
+    initial = root/"initial-created-start.done"
+    if os.path.lexists(initial):
+        prior = json.loads(secure(initial).read_bytes(), object_pairs_hook=unique)
+        require(prior["container"] == binding["container"] and prior["previous"] == previous,
+                "initial predecessor differs")
     cid = binding["container"]
     require(previous != cid, "previous identity differs")
     stopped(previous)
@@ -127,13 +135,17 @@ def enable(root, raw, signature):
     content = unit(root)
     if os.path.lexists(UNIT_PATH):
         require(secure(UNIT_PATH).read_bytes() == content, "different host service installed")
+    require(not blocked(root), "boot blocked")
     save(root/"boot-pin.json", canonical(facts))
     save(UNIT_PATH, content, 0o644)
     system("daemon-reload")
     system("enable", "--now", UNIT)
+    system("is-enabled", "--quiet", UNIT)
+    system("is-active", "--quiet", UNIT)
 
 
 def watch(root):
+    import fcntl
     require(not blocked(root), "boot blocked")
     synced = subprocess.check_output(["/usr/bin/timedatectl", "show", "-p", "NTPSynchronized", "--value"],
                                      timeout=5)
@@ -147,12 +159,14 @@ def watch(root):
         if not entry["running"]:
             require(entry["status"] == "exited" and not entry["restarting"], "unexpected container state")
             docker_action("start", cid)
-        require(pin(root, facts["previous"])[0] == facts, "identity changed during start")
+        final, state = pin(root, facts["previous"])
+        require(final == facts and state["running"] and not state["restarting"], "identity changed during start")
     # systemctl stop only stops supervision. The authorized workflow owns the node stop.
     os.execv("/usr/bin/docker", ["docker", "--host=unix:///var/run/docker.sock", "wait", cid])
 
 
 def main():
+    import fcntl
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("request", "admit", "enable", "watch", "pause", "retire", "isolate", "unpause"))
     parser.add_argument("--worker-root", type=Path)
@@ -168,6 +182,7 @@ def main():
             print(canonical(admission(conn, json.loads(secure(args.document).read_bytes(), object_pairs_hook=unique))).decode())
         return
     root = secure(args.worker_root)
+    require(root == Path(os.path.normpath(root)), "canonical worker root required")
     if args.action == "watch":
         watch(root)
     elif args.action == "request":
@@ -175,11 +190,15 @@ def main():
         require(entry["running"] and not entry["restarting"], "live node required")
         print(canonical(facts).decode())
     elif args.action == "enable":
-        enable(root, secure(args.document).read_bytes(), secure(args.signature).read_bytes())
+        with (root/"boot.lock").open("a+b") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            enable(root, secure(args.document).read_bytes(), secure(args.signature).read_bytes())
     else:
         require(secure(UNIT_PATH).read_bytes() == unit(root), "wrong host service")
         if args.action == "unpause":
-            require(not UNIT_PATH.with_name("multi-user.target.wants").joinpath(UNIT).exists(), "disable service first")
+            require(not any(os.path.lexists(UNIT_PATH.with_name(t+".wants")/UNIT)
+                            for t in ("multi-user.target","docker.service"))
+                    and not os.path.lexists(root/"boot-pin.json"), "disable service first")
             (root/"boot-paused").unlink()
             return
         with (root/"boot.lock").open("a+b") as lock:
@@ -187,6 +206,9 @@ def main():
             save(root/("boot-"+{"pause":"paused","isolate":"isolated","retire":"retired"}[args.action]), b"blocked")
             system("disable", "--now", UNIT)
             (root/"boot-pin.json").unlink(missing_ok=True)
+            if args.action == "retire":
+                UNIT_PATH.unlink()
+                system("daemon-reload")
 
 
 if __name__ == "__main__":

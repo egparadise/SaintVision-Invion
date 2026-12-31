@@ -1,5 +1,7 @@
 ﻿# Operator quarantine during fixed-layout publication
 
+Block host supervision with isolate before the local stop. Fence an unreachable device remotely without delay and keep it physically isolated until locally blocked. See [fixed-node boot and daily checks](NODE-BOOT.md).
+
 Keep assignments closed while resolving a device that lost its signed policy floor. Identify the device, recovery epoch, stopped interval and the SHA-256 of the certificate pinned to its channel.
 
 1. Use the existing containment proposal endpoint with operation `quarantine`, the device ID, current control version, reason code and quarantine evidence. For the normal sequence use `quarantine-before-revoke` and the current channel version. Two registered people other than the requester must approve the fixed content. The requester submits the approved operation to `POST /v1/nodes/{node_id}/quarantine`. Keep the returned receipt ID, database time, approval digest and previous state.
