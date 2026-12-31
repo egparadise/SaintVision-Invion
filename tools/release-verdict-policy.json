@@ -131,7 +131,7 @@
    "junit": [
     {
      "file": "core-tests\\.xml",
-     "minimumPassed": 12258,
+     "minimumPassed": 12267,
      "artifact": "saintvision-core-evidence"
     },
     {
@@ -211,7 +211,7 @@
    "junit": [
     {
      "file": "backend-tests\\.xml",
-     "minimumPassed": 11781,
+     "minimumPassed": 11783,
      "count": 2
     },
     {
@@ -2132,6 +2132,42 @@
   ]
  },
  "requiredTests": [
+  {
+   "test": "tests\\.integration\\.test_model_node::test_model_product_http\\[http\\-False\\-same\\]",
+   "reason": "Require measured model execution and configuration rotation."
+  },
+  {
+   "test": "tests\\.integration\\.test_model_node::test_model_product_http\\[http\\-True\\-replacement\\]",
+   "reason": "Require measured model execution and configuration rotation."
+  },
+  {
+   "test": "tests\\.integration\\.test_model_node::test_model_product_http\\[http\\-False\\-limit\\]",
+   "reason": "Require measured model execution and configuration rotation."
+  },
+  {
+   "test": "tests\\.integration\\.test_model_node::test_model_product_http\\[http\\-False\\-changed\\]",
+   "reason": "Require measured model execution and configuration rotation."
+  },
+  {
+   "test": "tests\\.integration\\.test_model_node::test_model_product_http\\[http\\-True\\-pool\\]",
+   "reason": "Require measured model execution and configuration rotation."
+  },
+  {
+   "test": "tests\\.integration\\.test_model_node::test_model_product_http\\[missing\\-True\\-missing\\]",
+   "reason": "Require measured model execution and configuration rotation."
+  },
+  {
+   "test": "tests\\.integration\\.test_model_node::test_normal_failed_workspace_is_not_a_model_retry",
+   "reason": "Require measured model execution and configuration rotation."
+  },
+  {
+   "test": "tests\\.core\\.test_server_config_volume::test_model_verifier_optional_volume_rotation",
+   "reason": "Require measured model execution and configuration rotation."
+  },
+  {
+   "test": "tests\\.core\\.test_server_config_volume::test_model_verifier_read_only_candidate_mount",
+   "reason": "Require measured model execution and configuration rotation."
+  },
   {
    "test": "tests\\.test_release_observation::test_deployment_change_refuses\\[policy\\]",
    "reason": "Require individual execution of the signed folder and acceptance checks."
