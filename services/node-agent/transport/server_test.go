@@ -103,7 +103,7 @@ func (f *fakeRunner) Quarantine(_ context.Context, raw []byte) (contracts.BuildQ
 		BuildSessionId: request.BuildSessionId, LeaseId: request.LeaseId,
 		ResourceId: request.ResourceId, DecisionId: request.DecisionId,
 		BindingDigest: request.BindingDigest, DaemonIdentity: request.DaemonIdentity,
-		ReasonCode: request.ReasonCode,
+		ReasonCode:  request.ReasonCode,
 		RequestedAt: request.RequestedAt, RecordedAt: request.RequestedAt,
 		Durable: true, Replayed: false,
 	}, nil
@@ -221,22 +221,7 @@ func call(t *testing.T, client *http.Client, address, path string, body []byte) 
 
 func TestAuthenticatedQuarantineRequestReachesDurableRecorder(t *testing.T) {
 	s := fixture(t)
-	request := map[string]any{
-		"schemaVersion":  "build-quarantine-request:1",
-		"requestId":      "33333333-3333-4333-8333-333333333333",
-		"tenantId":       s.c.TenantID,
-		"nodeId":         s.c.NodeID,
-		"recoveryEpoch":  s.c.Epoch,
-		"scope":          "node",
-		"buildSessionId": "44444444-4444-4444-8444-444444444444",
-		"leaseId":        "lse_00000000000000000000000000",
-		"resourceId":     "res_00000000000000000000000000",
-		"decisionId":     "decision-card222",
-		"bindingDigest":  "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-		"daemonIdentity": map[string]any{"pid": 42, "processUid": 1000, "processStartTicks": 28815, "comm": "buildkitd"},
-		"reasonCode":     "VERIFY-0022",
-		"requestedAt":    "2026-10-02T00:00:00Z",
-	}
+	request := quarantineRequest(s)
 	body, _ := json.Marshal(request)
 	status, err := call(t, s.client, s.server.URL, "/v1/builds/quarantine", body)
 	if err != nil || status != 200 || s.runner.quarantineCalls.Load() != 1 {
@@ -436,5 +421,102 @@ func TestReceiptObservationWaitsForPriorHTTPResponseSlot(t *testing.T) {
 	// request reaches Observe only after the response slot is available.
 	if again.Code != 503 || s.runner.calls.Load() != 2 {
 		t.Fatal("observation did not reach runner after response completed", again.Code)
+	}
+}
+
+func quarantineRequest(s *setup) map[string]any {
+	return map[string]any{
+		"schemaVersion":  "build-quarantine-request:1",
+		"requestId":      "33333333-3333-4333-8333-333333333333",
+		"tenantId":       s.c.TenantID,
+		"nodeId":         s.c.NodeID,
+		"recoveryEpoch":  s.c.Epoch,
+		"scope":          "node",
+		"buildSessionId": "44444444-4444-4444-8444-444444444444",
+		"leaseId":        "lse_00000000000000000000000000",
+		"resourceId":     "res_00000000000000000000000000",
+		"decisionId":     "decision-card222",
+		"bindingDigest":  "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		"daemonIdentity": map[string]any{"pid": 42, "processUid": 1000, "processStartTicks": 28815, "comm": "buildkitd"},
+		"reasonCode":     "VERIFY-0022",
+		"requestedAt":    "2026-10-02T00:00:00Z",
+	}
+
+}
+
+type cancelRecorder struct {
+	*fakeRunner
+	cancels atomic.Int32
+}
+
+func (r *cancelRecorder) Cancel(context.Context, []byte) (node.Result, error) {
+	r.cancels.Add(1)
+	return node.Result{}, errors.New("synthetic cancel without receipt")
+}
+
+func (w *heldResponse) Write(body []byte) (int, error) {
+	select {
+	case <-w.entered:
+	default:
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseRecorder.Write(body)
+}
+
+func TestCancellationAndQuarantineHaveIndependentBounds(t *testing.T) {
+	s := fixture(t)
+	s.authority.config.Profile = "training"
+	runner := &cancelRecorder{fakeRunner: s.runner}
+	h := Handler(s.authority, runner)
+	leaf, err := x509.ParseCertificate(s.cert.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(w http.ResponseWriter, path string, body []byte) {
+		r := httptest.NewRequest("POST", "https://local"+path, bytes.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.TLS = &tls.ConnectionState{Version: tls.VersionTLS13, PeerCertificates: []*x509.Certificate{leaf}, VerifiedChains: [][]*x509.Certificate{{leaf, s.ca.cert}}}
+		h.ServeHTTP(w, r)
+	}
+	hold := func(path string, body []byte, expected int) {
+		t.Helper()
+		w := &heldResponse{ResponseRecorder: httptest.NewRecorder(), entered: make(chan struct{}), release: make(chan struct{})}
+		done := make(chan struct{})
+		go func() { defer close(done); send(w, path, body) }()
+		t.Cleanup(func() {
+			close(w.release)
+			<-done
+			if w.Code != expected {
+				t.Errorf("%s: got %d, want %d", path, w.Code, expected)
+			}
+		})
+		select {
+		case <-w.entered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("handler failed to reach response", path)
+		}
+	}
+	busy := func(path string, body []byte) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		send(w, path, body)
+		if w.Code != 429 {
+			t.Fatal("missing bounded admission", path, w.Code)
+		}
+	}
+	// A heartbeat holds its response, so no sampling or timing race is needed.
+	probe := []byte(`{"nonce":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`)
+	hold("/v1/heartbeats", probe, 200)
+	busy("/v1/snapshots", probe)
+	hold("/v1/executions", envelope(), 503)
+	busy("/v1/executions/receipts", envelope())
+	hold("/v1/executions/cancel", envelope(), 503)
+	hold("/v1/executions/cancel", envelope(), 503)
+	busy("/v1/executions/cancel", envelope())
+	q, _ := json.Marshal(quarantineRequest(s))
+	hold("/v1/builds/quarantine", q, 200)
+	busy("/v1/builds/quarantine", q)
+	if runner.cancels.Load() != 2 || runner.quarantineCalls.Load() != 1 || runner.calls.Load() != 1 {
+		t.Fatal("wrong runner counts")
 	}
 }

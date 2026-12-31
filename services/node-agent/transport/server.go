@@ -23,16 +23,18 @@ type Executor interface {
 	Observe(context.Context, []byte) (node.Result, error)
 }
 type handler struct {
-	longSlots    chan struct{}
-	authority    *Authority
-	runner       Executor
-	slot         chan struct{}
-	controlSlot  chan struct{}
-	transferSlot chan struct{}
-	terminalSlot chan struct{}
-	objects      *transfer.Source
-	storage      StorageSampler
-	storageSlot  chan struct{}
+	longSlots      chan struct{}
+	authority      *Authority
+	runner         Executor
+	slot           chan struct{}
+	controlSlot    chan struct{}
+	cancelSlots    chan struct{}
+	quarantineSlot chan struct{}
+	transferSlot   chan struct{}
+	terminalSlot   chan struct{}
+	objects        *transfer.Source
+	storage        StorageSampler
+	storageSlot    chan struct{}
 }
 
 func HandlerWithStorage(authority *Authority, runner Executor, objects *transfer.Source, storage StorageSampler) http.Handler {
@@ -42,7 +44,11 @@ func HandlerWithStorage(authority *Authority, runner Executor, objects *transfer
 }
 
 func Handler(authority *Authority, runner Executor, objects ...*transfer.Source) http.Handler {
-	h := &handler{longSlots: make(chan struct{}, 8), authority: authority, runner: runner, slot: make(chan struct{}, 1), controlSlot: make(chan struct{}, 1), transferSlot: make(chan struct{}, 2), terminalSlot: make(chan struct{}, 1)}
+	h := &handler{longSlots: make(chan struct{}, 8), authority: authority, runner: runner, slot: make(chan struct{}, 1), controlSlot: make(chan struct{}, 1),
+		// v1 executes one command at a time. Keep room for a second
+		// cancellation while one waits for its durable receipt.
+		cancelSlots: make(chan struct{}, 2), quarantineSlot: make(chan struct{}, 1),
+		transferSlot: make(chan struct{}, 2), terminalSlot: make(chan struct{}, 1)}
 	if len(objects) == 1 {
 		h.objects = objects[0]
 	}
@@ -78,8 +84,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slot := h.slot
-	if probe || cancelling || quarantine || snapshot {
+	if probe || snapshot {
 		slot = h.controlSlot
+	} else if cancelling {
+		slot = h.cancelSlots
+	} else if quarantine {
+		slot = h.quarantineSlot
 	}
 	if chunk {
 		slot = h.transferSlot
