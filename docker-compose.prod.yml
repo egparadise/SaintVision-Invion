@@ -142,7 +142,6 @@ services:
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Set a unique PostgreSQL administrator password}
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./deploy/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d saintvision"]
       interval: 5s

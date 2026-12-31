@@ -93,6 +93,49 @@ require_workspace_data() {
       done' || { echo "Missing or unsafe PC3 workspace data directories" >&2; exit 2; }
 }
 
+check_data_changes() {
+  local service container expected active wanted current changes=() reason
+  local hashes images
+  hashes="$("${COMPOSE[@]}" config --hash '*')" || exit 2
+  for service in postgres minio; do
+    container="saintvision-$service"
+    expected="$(awk -v s="$service" '$1==s {print $2}' <<< "$hashes")"
+    active="$(docker inspect --type container --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$container")"
+    [[ "$expected" =~ ^[a-f0-9]{64}$ && "$active" =~ ^[a-f0-9]{64}$ ]] ||
+      { echo "$service Compose configuration identity unavailable" >&2; exit 2; }
+    images="$("${COMPOSE[@]}" config --images "$service")"
+    wanted="$(docker image inspect --format '{{.Id}}' "$images")"
+    current="$(docker inspect --type container --format '{{.Image}}' "$container")"
+    [[ "$current" =~ ^sha256:[a-f0-9]{64}$ && "$wanted" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 2
+    reason=
+    if [[ "$active" != "$expected" ]]; then
+      reason="Compose configuration"
+      if [[ "$service" == postgres && "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/docker-entrypoint-initdb.d/init-db.sql"}}legacy{{end}}{{end}}' "$container")" == legacy ]]; then
+        reason+=" (legacy init-db.sql mount removed)"
+      fi
+    fi
+    if [[ "$current" != "$wanted" ]]; then reason+=" image ID"; fi
+    if [[ -n "$reason" ]]; then
+      echo "$service changed: $reason" >&2
+      changes+=("$service")
+    fi
+  done
+  DATA_CHANGES=("${changes[@]}")
+  if (( ${#changes[@]} )); then
+    [[ "${INV_RECREATE_DATA:-}" == "${changes[*]}" ]] ||
+      { echo "Review backup and outage. Required INV_RECREATE_DATA='${changes[*]}' for this operation." >&2; exit 2; }
+  fi
+}
+
+start_release() {
+  if (( ${#DATA_CHANGES[@]} )); then
+    "${COMPOSE[@]}" up -d --no-build --pull=never --no-deps --wait --wait-timeout 90 "${DATA_CHANGES[@]}"
+    require_existing_environment
+    require_local_images
+  fi
+  "${COMPOSE[@]}" up -d --no-build --pull=never --no-deps "${SERVICES[@]:2}"
+}
+
 verify_rollback() {
   local service image container actual
   while IFS='|' read -r service image; do
@@ -167,7 +210,8 @@ case "$ACTION" in
     require_workspace_data
     require_local_images
     "${COMPOSE[@]}" config --quiet
-    "${COMPOSE[@]}" up -d --no-build --pull=never "${SERVICES[@]}"
+    check_data_changes
+    start_release
     ;;
   rollback)
     require_execution_approval
@@ -175,7 +219,8 @@ case "$ACTION" in
     require_local_images
     "${COMPOSE[@]}" config --quiet
     rollback_images
-    "${COMPOSE[@]}" up -d --no-build --pull=never "${SERVICES[@]}"
+    check_data_changes
+    start_release
     verify_rollback
     ;;
   stop)

@@ -158,6 +158,7 @@ case "${1:-}" in
     [[ "${FAKE_DOCKER_MODE:-}" != "missing-volume" ]] || exit 1
     ;;
   inspect)
+    if [[ "$*" == *"config-hash"* ]]; then printf '%064d\n' 0; exit 0; fi
     container="${!#}"
     if [[ "$*" == *'{{.Image}}'* ]]; then
       case "$container" in
@@ -192,6 +193,8 @@ case "${1:-}" in
     fi
     ;;
   compose)
+    if [[ "$*" == *"config --hash"* ]]; then printf 'postgres %064d\nminio %064d\n' 0 0; fi
+    if [[ "$*" == *"config --images"* ]]; then echo fixture; fi
     if [[ "$*" == *"ps -q "* ]]; then echo "${!#}"; fi
     if [[ "$*" == *" up "* && "$*" == *" -f "*" -f "* ]]; then
       for arg in "$@"; do
@@ -248,7 +251,7 @@ def test_pc3_up_from_different_directory_uses_fixed_project_existing_volumes_and
     assert result.returncode == 0, result.stderr
     assert "--project-name synthetic" in log
     assert "volume inspect pg-existing" in log and "volume inspect minio-existing" in log
-    assert "up -d --no-build --pull=never postgres minio control-plane worker" in log
+    assert "up -d --no-build --pull=never --no-deps control-plane worker" in log
 
 
 @pytest.mark.parametrize("mode", ["missing-volume", "wrong-volume", "empty-db", "wrong-db",

@@ -186,7 +186,48 @@ jq -s '.[0] * .[1]' "$BUNDLE/lanes" "$BUNDLE/renewal" > "$BUNDLE/worker.json"
 python tools/prepare_server_config.py --image "$image" --directory "$BUNDLE" --volume "$INV_CONFIG_VOLUME" --worker-volume "$INV_WORKER_CONFIG_VOLUME"
 record 'prepared combined lanes and renewal'
 pc3 preflight
-pc3 up
+if pc3 up 2>"$private/change"; then exit 1; fi
+grep -F "Required INV_RECREATE_DATA='postgres'" "$private/change" || { tail -6 "$private/change"; exit 1; }
+[[ "$ids" == "$(docker inspect -f '{{.Id}}' "${services[@]}")" ]]
+record 'unapproved replacement refused with both IDs unchanged'
+python -u - "$private" <<'PY' &
+import time,os,sys,psycopg
+from pathlib import Path
+d=Path(sys.argv[1])
+start=time.monotonic()
+last=None
+while time.monotonic()-start<100:
+    try:
+        with psycopg.connect(os.environ['INV_MIGRATION_DSN'].replace('+psycopg',''),connect_timeout=2) as c:
+            c.execute('SELECT 1').fetchone()
+    except psycopg.Error:
+        if last is not None:
+            while True:
+                try:
+                    with psycopg.connect(os.environ['INV_MIGRATION_DSN'].replace('+psycopg',''),connect_timeout=2) as c:
+                        c.execute('SELECT 1').fetchone()
+                    break
+                except psycopg.Error:
+                    if time.monotonic()-start>100: raise
+                    time.sleep(.05)
+            (d/'gap').write_text(str(round(time.monotonic()-last,3)))
+            break
+    else:
+        last=time.monotonic()
+        (d/'polling').touch()
+    time.sleep(.05)
+PY
+probe=$!
+for i in {1..100}; do [[ -f "$private/polling" ]] && break; sleep .1; done
+test -f "$private/polling"
+started=$(date +%s%3N)
+INV_RECREATE_DATA=postgres pc3 up
+elapsed=$(($(date +%s%3N)-started))
+wait "$probe"
+test -s "$private/gap"
+record "first upgrade: up=${elapsed}ms, database last-to-first successful SELECT gap=$(cat "$private/gap")s"
+[[ "$marker" == "$(fingerprint)" ]]
+[[ "$ids" != "$(docker inspect -f '{{.Id}}' "${services[@]}")" ]]
 app_ready() {
   for _ in {1..50}; do
     if curl -fsS http://127.0.0.1:8080/readyz >/dev/null 2>&1 && docker exec saintvision-worker true; then return 0; fi

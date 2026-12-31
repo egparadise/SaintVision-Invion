@@ -68,7 +68,9 @@ previous="$(docker image inspect -f '{{.Id}}' pinfixture:previous)"
 for name in control-plane worker; do
   [[ "$(docker inspect -f '{{.Image}}' "saintvision-$name")" == "$current" ]]
 done
-"${pc3[@]}" rollback
+if "${pc3[@]}" rollback 2>"$RUNNER_TEMP/rollback-refusal"; then exit 1; fi
+grep -Fq "Required INV_RECREATE_DATA='postgres minio'" "$RUNNER_TEMP/rollback-refusal"
+INV_RECREATE_DATA='postgres minio' "${pc3[@]}" rollback
 for name in control-plane worker; do
   [[ "$(docker inspect -f '{{.Image}}' "saintvision-$name")" == "$previous" ]]
   [[ "$(docker image inspect -f '{{.Id}}' "pincheck-$name")" == "$current" ]]
