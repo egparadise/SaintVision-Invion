@@ -256,7 +256,7 @@ class Scenario:
             return conn.execute("SELECT version FROM inv.node_channels WHERE tenant_id=%s AND node_id=%s",
                                 (self.tenant, self.identity)).fetchone()[0]
 
-    def install(self, case):
+    def install(self, case, *permit):
         initial = self.floor()
         manifest = json.loads((self.bundle / "rotation.json").read_bytes())
         assert initial["peerPolicySHA256"] == manifest["currentPeerPolicySHA256"]
@@ -264,14 +264,14 @@ class Scenario:
         old_cert = path.read_bytes()
         proposed = (self.bundle / "node-cert.pem").read_bytes()
         assert old_cert != proposed
-        self.worker_call("install", case=case)
+        self.worker_call("install", *permit, case=case)
         self.verify_preserved()
         if case in {"write-before", "write-after"}:
             assert path.read_bytes() == (old_cert if case == "write-before" else proposed)
         elif case in {"stopped", "started"}:
             assert inspect(self.name)["State"]["Running"] == (case == "started")
             self.worker_call("resume-publication")
-        receipt = self.worker_call("install")
+        receipt = self.worker_call("install", *permit)
         after = self.floor()
         self.verify_preserved()
         assert after["peerPolicyVersion"] >= initial["peerPolicyVersion"]

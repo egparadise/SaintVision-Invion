@@ -22,7 +22,7 @@ from node_five_fleet_harness import Harness, STAGES
 CASES = ("storage-write-before", "storage-write-after", "write-before", "write-after", "stopped", "started", "db-before", "db-after", "response-lost", "issuer-two-hosts","overlap-publication","survivor-release","replacement-sequence","legacy-renewal","expiry-probe","renewal-continuity","renewal-installation","renewal-idle","renewal-work")
 
 
-def prepare(request, *, storage=False):
+def prepare(request):
     home = Path(request["workspace"]) / "operator"
     normal = home / "normal"
     workers = {request["nodes"][s]["nodeId"]: home / "workers" / s for s in ("node2", "node3", "node4")}
@@ -35,9 +35,6 @@ def prepare(request, *, storage=False):
         node = request["nodes"][slot]["nodeId"]
         return node, checked_json(cycle.worker, "observe-floor", "--worker-root", workers[node], "--nonce", nonce)
     commands.close_three(initial, observe)
-    if storage:
-        from five_fleet_storage import replace
-        cycle.storage_fixture = replace(request, cycle)
     csrs = {request["nodes"][s]["nodeId"]: home / "initial-delivery" / s / "request.pem"
             for s in ("node2", "node3", "node4")}
     authority = {arg: home / "authority" / filename for arg, filename in (
@@ -55,15 +52,15 @@ def prepare(request, *, storage=False):
 
 def stage(case):
     request = json.loads(Path(os.environ["NODE_FIVE_FLEET_INPUT"]).read_bytes())
+    if case.startswith("storage-"):
+        from five_fleet_storage import renew
+        renew(request, case.removeprefix("storage-"))
+        publish_json(Path(os.environ["NODE_FIVE_FLEET_OUTPUT"]), {"case":case,"result":"PASS"})
+        return
     assert request["command"] == "three-renew" and request["stageIndex"] == 2
     if case == "overlap-publication":
         from fixed_overlap_publication import run
         run(request)
-        publish_json(Path(os.environ["NODE_FIVE_FLEET_OUTPUT"]), {"case":case,"result":"PASS"})
-        return
-    if case in ("storage-write-before", "storage-write-after"):
-        from five_fleet_storage import renew
-        renew(request, prepare(request, storage=True), case.removeprefix("storage-"))
         publish_json(Path(os.environ["NODE_FIVE_FLEET_OUTPUT"]), {"case":case,"result":"PASS"})
         return
     cycle = prepare(request)
@@ -110,11 +107,13 @@ def main():
     if args.case=="issuer-two-hosts":
         fleet.commands={"three-transition":[sys.executable,str(ROOT/"tests/created_start_interruption_stage.py")],
                         "three-renew":[sys.executable,str(ROOT/"tests/first_release_two_hosts.py")]}
-    if args.case in ("survivor-release","replacement-sequence","legacy-renewal","expiry-probe","renewal-continuity","renewal-installation","renewal-idle","renewal-work"):
+    if args.case.startswith("storage-") or args.case in ("survivor-release","replacement-sequence","legacy-renewal","expiry-probe","renewal-continuity","renewal-installation","renewal-idle","renewal-work"):
         from node_five_fleet_harness import load_commands
         fleet.commands = load_commands(ROOT/"tools/node_five_fleet_commands.json")
         # The ordinary five-receipt observer cannot process a deliberate missing receipt.
-        if args.case in ("renewal-continuity", "renewal-installation", "renewal-idle", "renewal-work"):
+        if args.case.startswith("storage-"):
+            fleet.commands["five-rerenew"] = [sys.executable, str(Path(__file__).resolve()), "_stage", args.case]
+        elif args.case in ("renewal-continuity", "renewal-installation", "renewal-idle", "renewal-work"):
             fleet.commands["five-rerenew"] = ["{python}", "tests/renewal_continuity.py"]
         else:
             fleet.commands["five-renew"] = ["{python}","tests/five_fleet_renew_stage.py"]
@@ -123,7 +122,7 @@ def main():
     try:
         fleet.setup()
         fleet.verify_bootstrap()
-        if args.case in ("survivor-release","replacement-sequence","legacy-renewal","expiry-probe","renewal-continuity","renewal-installation","renewal-idle","renewal-work"):
+        if args.case.startswith("storage-") or args.case in ("survivor-release","replacement-sequence","legacy-renewal","expiry-probe","renewal-continuity","renewal-installation","renewal-idle","renewal-work"):
             # The synthetic expired v1 channels were seeded directly, without
             # their corresponding audit events. Complete this fixture before
             # taking its first backup. Never repair an operational audit gap.
@@ -138,7 +137,7 @@ def main():
                     AND recovery_epoch=%s AND certificate_not_after<clock_timestamp()
                     RETURNING node_id""",(fleet.tenant,fleet.epoch)).fetchall()
                 assert {r[0] for r in seeded}=={fleet.node_ids[s] for s in ("node2","node3","node4")}
-            if args.case in ("renewal-continuity", "renewal-installation", "renewal-idle", "renewal-work"):
+            if args.case.startswith("storage-") or args.case in ("renewal-continuity", "renewal-installation", "renewal-idle", "renewal-work"):
                 for stage in STAGES[:6]:
                     fleet.run_stage(stage)
                 if args.case == "renewal-work":

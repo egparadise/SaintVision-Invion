@@ -131,8 +131,22 @@ def replace(request, cycle):
     return s, plan, args
 
 
-def renew(request, cycle, case):
-    s, plan, args = cycle.storage_fixture
+def renew(request, case):
+    from five_fleet_regular_cycle import RegularCycle
+    assert request["command"] == "five-rerenew" and request["stageIndex"] == 7
+    home = Path(request["workspace"]) / "operator"
+    tools = home / "normal"
+    workers = {node["nodeId"]: home/"workers"/slot for slot, node in request["nodes"].items()}
+    csrs = {node["nodeId"]: home/"initial-delivery"/slot/"request.pem"
+            for slot, node in request["nodes"].items()}
+    authority = {k: home/"authority"/v for k, v in (
+        ("ca-key", "issuer.key"), ("ca-key-password-file", "issuer.password"),
+        ("ca-chain", "ca.pem"), ("revocations", "revocations.json"))}
+    cycle = RegularCycle(pilot=tools/"tools/lan_pilot.py", worker=tools/"deploy/lan/worker_leaf_rotation.py",
+                         state=home/"state", worker_roots=workers, output=home/"rounds/five-rerenew",
+                         bundle=home/"batches/five-rerenew")
+    s, plan, args = replace(request, cycle)
+    cycle.prepare(csrs, authority)
     cycle.settle(request, interruption=(s, case))
     s.verify_preserved()
     current = measure(request)[0]["node2"]
