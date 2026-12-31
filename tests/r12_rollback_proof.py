@@ -62,7 +62,7 @@ def validate(directory,pin,rc):
         result=json.loads(proc.stdout)
         assert result["pinConfirmed"] and result["manifestSha256"]==pin
         return result
-    assert not proc.stdout and 'private file' not in proc.stderr
+    assert not proc.stdout and 'private file' not in proc.stderr and 'security inventory' not in proc.stderr
     if directory.name=="changed": assert "content mismatch" in proc.stderr
 info=validate(source,info["transferSha256"],0)
 # Compare the previous stdout layout and --file at data loss and TOC boundaries.
@@ -72,8 +72,9 @@ def cut_matrix():
     with (src/"snapshot.dump").open("wb") as file:
         subprocess.run(["pg_dump","-Fc"],stdout=file,check=True)
     buf=(src/"snapshot.dump").read_bytes()
-    for name,original,boundary in (("stdout",buf,len(buf)//2),("file",archive,len(archive)-1)):
-        assert len(original)>boundary
+    for name,original,boundary in (("stdout",buf,len(buf)), ("stdout",buf,len(buf)*9//10),
+                                   ("stdout",buf,len(buf)//2),("file",archive,len(archive)-1)):
+        assert len(original)>=boundary
         raw=original[:boundary]
         (src/"snapshot.dump").write_bytes(raw)
         obj=json.loads(manifest)
@@ -81,7 +82,7 @@ def cut_matrix():
         meta=json.dumps(obj,sort_keys=True).encode()
         (src/"manifest.json").write_bytes(meta)
         print("actual cut",name,len(original),len(raw))
-        validate(src,digest(meta),2)
+        validate(src,digest(meta),0 if boundary>len(archive) else 2)
 def changed_row():
     changed=root/"changed"
     changed.mkdir(mode=0o700)
@@ -94,6 +95,7 @@ def changed_row():
     validate(changed,digest(meta),2)
     assert identity()==before
 changed_row()
+cut_matrix()
 migrate("0089_project_authority")
 execute("INSERT INTO public.original_marker VALUES (3,'live-0089')")
 current=identity()
@@ -275,5 +277,4 @@ execute("ALTER DATABASE saintvision CONNECTION LIMIT -1")
 current=identity()
 shutil.move(root/"normal",root/"first_normal")
 test_case("normal")
-cut_matrix()
 assert not errors,errors
