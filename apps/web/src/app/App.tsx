@@ -1497,7 +1497,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
           return (
             <div>
               <div style={{ marginBottom: '20px' }}>
-                <h2 style={{ fontSize: '1.25rem', fontWeight: 600 }}>격리 웹 터미널 (xterm.js + WebSocket)</h2>
+                <h2 style={{ fontSize: '1.25rem', fontWeight: 600 }}>격리 웹 터미널</h2>
                 <p style={{ fontSize: '0.875rem', color: 'var(--color-text-muted)', marginTop: '4px' }}>
                   30초 1회용 티켓으로 인증된 PTY 양방향 터미널 세션입니다. (접근성 대체 텍스트 뷰 지원)
                 </p>

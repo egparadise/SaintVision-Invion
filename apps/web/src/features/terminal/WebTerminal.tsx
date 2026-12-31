@@ -544,7 +544,7 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
             style={{ color: 'var(--color-text-primary)', fontSize: '0.75rem', padding: '2px 8px' }}
             onClick={() => setIsAccessibleView((prev) => !prev)}
           >
-            {isAccessibleView ? '💻 xterm 터미널 보기' : '♿ 스크린리더 텍스트 뷰'}
+            {isAccessibleView ? '💻 터미널 보기' : '♿ 스크린리더 텍스트 뷰'}
           </Button>
           {onClose && (
             <Button
