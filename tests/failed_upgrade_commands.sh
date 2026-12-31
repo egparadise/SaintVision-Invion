@@ -107,7 +107,8 @@ block, = [text for text in blocks if "echo PRE_MIGRATION_LIST_CONFIRMED" in text
 print(block)
 PY
   ) || return 1
-  APPROVED_RECREATE="$1" INV_UPLOAD_TLS=0 bash -euo pipefail -c "$block" </dev/null
+  APPROVED_RECREATE="$1" INV_UPLOAD_TLS=0 bash -euo pipefail -c "$block" </dev/null | tee "$PRIVATE/precheck.log" || return $?
+  test "$(tail -n 1 "$PRIVATE/precheck.log")" = PRE_MIGRATION_LIST_CONFIRMED
 }
 
 reject_bad_lists() {

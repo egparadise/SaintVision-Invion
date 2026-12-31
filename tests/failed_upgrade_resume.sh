@@ -49,8 +49,7 @@ cp "$PRIVATE/stale.json" "$INV_RELEASE_BACKUP_RECEIPT"
 step rerun-copy env PRIVATE="$INV_WORKSPACE_BACKUP_DIR" bash tests/pc3_frozen_copy.sh
 approved="postgres minio"
 reject_bad_lists "postgres"
-step rerun-preview before_migration "$approved" | tee "$PRIVATE/rerun-preview.log"
-test "$(tail -n 1 "$PRIVATE/rerun-preview.log")" = PRE_MIGRATION_LIST_CONFIRMED
+step rerun-preview before_migration "$approved"
 step rerun-roles roles_ready
 step rerun-upgrade python -m alembic upgrade head
 step rerun-version version 0089_project_authority
