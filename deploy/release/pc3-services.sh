@@ -11,6 +11,18 @@ esac
 PROJECT="${INV_RELEASE_COMPOSE_PROJECT:-}"
 [[ "$PROJECT" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo "INV_RELEASE_COMPOSE_PROJECT must be explicit and valid" >&2; exit 2; }
 COMPOSE=(docker compose --project-name "$PROJECT" -f "$ROOT/docker-compose.prod.yml")
+# Select the previous immutable pair before Compose resolves any volume.
+if [[ "$ACTION" == rollback && -n "${INV_ROLLBACK_CONFIG_VOLUME:-}${INV_ROLLBACK_WORKER_CONFIG_VOLUME:-}${INV_ROLLBACK_LOCAL_MODELS:-}" ]]; then
+  : "${INV_ROLLBACK_CONFIG_VOLUME:?previous API volume required}"
+  export INV_CONFIG_VOLUME="$INV_ROLLBACK_CONFIG_VOLUME"
+  export INV_WORKER_CONFIG_VOLUME="${INV_ROLLBACK_WORKER_CONFIG_VOLUME:?previous worker volume required}"
+  export INV_LOCAL_MODELS="${INV_ROLLBACK_LOCAL_MODELS:?previous model mount flag required}"
+fi
+case "${INV_LOCAL_MODELS:-0}" in
+  0) ;;
+  1) COMPOSE+=(-f "$ROOT/deploy/release/local-models.compose.yml") ;;
+  *) echo "invalid local model mount flag" >&2; exit 2 ;;
+esac
 case "${INV_UPLOAD_TLS:-0}" in
   0) ;;
   1) COMPOSE+=(-f "$ROOT/deploy/release/pc3-upload-client.compose.yml") ;;

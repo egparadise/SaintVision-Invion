@@ -65,13 +65,62 @@ def read_regular(path):
     return path.read_bytes()
 
 
-def collect(directory):
+MODEL_ROOT = "/var/lib/saintvision/models"
+
+
+def optional_services(config, model_verifier_file=None, storage_sample=False):
+    """Produce a new config without rewriting the source or copying model bytes."""
+    workspace = config.get("workspace")
+    if not (model_verifier_file or storage_sample or {"modelVerifier", "storageSample"} & config.keys()):
+        return config
+    if not isinstance(workspace, dict):
+        raise ValueError("Optional execution services require Workspace")
+    result = dict(config)
+    if model_verifier_file is not None:
+        if "modelVerifier" in result:
+            raise ValueError("Ambiguous model verifier source")
+        result["modelVerifier"] = strict_json(read_regular(Path(model_verifier_file)))
+    if "modelVerifier" in result:
+        verifier = result["modelVerifier"]
+        if (not isinstance(verifier, dict) or set(verifier) != {"roots", "maxReadBytes"}
+                or type(verifier["maxReadBytes"]) is not int
+                or not 1 <= verifier["maxReadBytes"] <= 4 * 1099511627776
+                or not isinstance(verifier["roots"], list) or not 1 <= len(verifier["roots"]) <= 128):
+            raise ValueError("Invalid model verifier")
+        nodes = {target["nodeId"] for target in [workspace, *workspace.get("destinations", [])]}
+        seen = set()
+        for root in verifier["roots"]:
+            if (not isinstance(root, dict)
+                    or set(root) != {"nodeId", "contributionId", "contributionVersion", "path"}
+                    or not isinstance(root["nodeId"], str) or root["nodeId"] not in nodes
+                    or not isinstance(root["contributionId"], str)
+                    or not re.fullmatch(r"stc_[0-7][0-9A-HJKMNP-TV-Z]{25}", root["contributionId"])
+                    or root["contributionId"] in seen
+                    or type(root["contributionVersion"]) is not int or root["contributionVersion"] < 1
+                    or not isinstance(root["path"], str)
+                    or not re.fullmatch(MODEL_ROOT + r"(/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99})+", root["path"])):
+                raise ValueError("Invalid local model root")
+            seen.add(root["contributionId"])
+    if storage_sample or "storageSample" in result:
+        tls = workspace["tls"]
+        expected = dict(caFile=tls["ca_file"], certificateFile=tls["certificate_file"],
+                        keyFile=tls["key_file"])
+        if result.get("business") is not True or result.get("storageSample", expected) != expected:
+            raise ValueError("Storage sample must use Workspace TLS and business catalogue")
+        result["storageSample"] = expected
+    return result
+
+
+def collect(directory, *, model_verifier_file=None, storage_sample=False):
     directory = Path(directory)
     info = directory.lstat()
     if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
         raise ValueError("Regular configuration directory required")
     api_files = {"api.json": read_regular(directory / "api.json")}
     config = strict_json(api_files["api.json"])
+    config = optional_services(config, model_verifier_file, storage_sample)
+    if model_verifier_file is not None or storage_sample:
+        api_files["api.json"] = json.dumps(config, allow_nan=False).encode()
     api_names = {"api.json"}
     api_private = set()
     worker_files = {}
@@ -271,6 +320,10 @@ for name in data['private']: private_key(root/name)
 assert not (root/'worker.json').exists()
 config=strict_object(trusted_file(root/'api.json'))
 AccessTokens(**config['identity'])._keys()
+if 'modelVerifier' in config:
+    from inv.model_manifest import ConfiguredModelVerifier
+    from inv.model_registry_config import configured_model_roots
+    ConfiguredModelVerifier(**configured_model_roots(config['modelVerifier']))
 """
 
 
@@ -301,6 +354,9 @@ def _volume_name(value):
 
 
 def _write_and_verify(volume, image, files, private, *, target, verify):
+    model_mount = []
+    if target == API_ROOT and "modelVerifier" in strict_json(files["api.json"]):
+        model_mount = ["--mount", f"type=bind,source={MODEL_ROOT},target={MODEL_ROOT},readonly"]
     hashes = {name: hashlib.sha256(raw).hexdigest() for name, raw in files.items()}
     docker(
         "run",
@@ -329,6 +385,7 @@ def _write_and_verify(volume, image, files, private, *, target, verify):
         "65532:65532",
         "--mount",
         f"type=volume,source={volume},target={target},readonly",
+        *model_mount,
         image,
         "python",
         "-c",
@@ -360,7 +417,8 @@ def observer_files(worker_files, dsn_path):
     return files
 
 
-def prepare(directory, volume, image, worker_volume=None, observer_dsn_file=None):
+def prepare(directory, volume, image, worker_volume=None, observer_dsn_file=None, *,
+            model_verifier_file=None, storage_sample=False):
     volume = _volume_name(volume)
     if worker_volume is not None:
         worker_volume = _volume_name(worker_volume)
@@ -368,7 +426,8 @@ def prepare(directory, volume, image, worker_volume=None, observer_dsn_file=None
             raise ValueError("API and worker configuration volumes must differ")
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
         raise ValueError("Pinned local candidate image ID required")
-    api_files, api_private, worker_files, worker_private = collect(directory)
+    api_files, api_private, worker_files, worker_private = collect(
+        directory, model_verifier_file=model_verifier_file, storage_sample=storage_sample)
     if worker_files and worker_volume is None:
         raise ValueError("Separate worker configuration volume required")
     if not worker_files and worker_volume is not None:
@@ -460,6 +519,8 @@ if __name__ == "__main__":
     parser.add_argument("--volume", required=True)
     parser.add_argument("--worker-volume")
     parser.add_argument("--observer-dsn-file")
+    parser.add_argument("--model-verifier-file", type=Path)
+    parser.add_argument("--storage-sample", action="store_true")
     parser.add_argument("--image", required=True)
     args = parser.parse_args()
     try:
@@ -471,6 +532,8 @@ if __name__ == "__main__":
                     args.image,
                     worker_volume=args.worker_volume,
                     observer_dsn_file=args.observer_dsn_file,
+                    model_verifier_file=args.model_verifier_file,
+                    storage_sample=args.storage_sample,
                 )
             )
         )

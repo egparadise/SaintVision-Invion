@@ -679,3 +679,62 @@ def test_pc3_fixed_data_roots_and_distinct_signers(tmp_path):
         (tmp_path / "api.json").write_text(json.dumps(bad))
         with pytest.raises(ValueError, match="PC3 Workspace path"):
             module.collect(tmp_path)
+
+
+def test_model_verifier_optional_volume_rotation(tmp_path):
+    from inv.ids import new_id
+
+    write_minimal_worker_bundle(tmp_path)
+    source = tmp_path / "api.json"
+    api = json.loads(source.read_text())
+    node = new_id("nod")
+    root = "/run/saintvision/"
+    data = "/var/lib/saintvision/"
+    api.update(business=True, workspace=dict(
+        nodeId=node, workingRoot=data+"working", restoreRoot=data+"restore",
+        snapshotObjectRoot=data+"objects", signingKeyFile=root+"sign.key",
+        tls=dict(ca_file=root+"ca.pem", certificate_file=root+"client.pem", key_file=root+"client.key")))
+    source.write_text(json.dumps(api))
+    for name in ("sign.key", "ca.pem", "client.pem", "client.key"):
+        (tmp_path / name).write_bytes(b"synthetic")
+    worker = tmp_path / "worker.json"
+    worker.write_text(json.dumps(dict(json.loads(worker.read_text()), outputRoot=data+"objects")))
+    original = source.read_bytes()
+    old = module.collect(tmp_path)[0]
+    assert old["api.json"] == original
+    entry = dict(nodeId=node, contributionId=new_id("stc"), contributionVersion=1,
+                 path=module.MODEL_ROOT + "/test")
+    verifier = dict(maxReadBytes=1024, roots=[entry])
+    path = tmp_path / "verifier.json"
+    path.write_text(json.dumps(verifier))
+    candidate = module.collect(tmp_path, model_verifier_file=path, storage_sample=True)[0]
+    config = json.loads(candidate["api.json"])
+    assert config["modelVerifier"] == verifier and set(candidate) == set(old)
+    assert config["storageSample"] == dict(caFile=root+"ca.pem", certificateFile=root+"client.pem",
+                                           keyFile=root+"client.key")
+    assert source.read_bytes() == original
+    source.write_bytes(candidate["api.json"])
+    (tmp_path / "client.pem").write_bytes(b"rotated")
+    rotated = module.collect(tmp_path)[0]
+    assert rotated["api.json"] == candidate["api.json"] and rotated["client.pem"] == b"rotated"
+    assert old["api.json"] == original and old["client.pem"] == b"synthetic"
+    for invalid in [None, dict(verifier, maxReadBytes=True), dict(verifier, roots=[entry, entry]),
+                    dict(verifier, roots=[dict(entry, path=module.MODEL_ROOT + "/../working")]),
+                    dict(verifier, roots=[dict(entry, nodeId=new_id("nod"))])]:
+        source.write_text(json.dumps(dict(config, modelVerifier=invalid)))
+        with pytest.raises(ValueError):
+            module.collect(tmp_path)
+    source.write_text(json.dumps(dict(config, storageSample=dict(config["storageSample"], keyFile=root+"sign.key"))))
+    with pytest.raises(ValueError):
+        module.collect(tmp_path)
+
+
+def test_model_verifier_read_only_candidate_mount(monkeypatch):
+    calls = []
+    monkeypatch.setattr(module, "docker", lambda *args, **kwargs: calls.append(args))
+    for data in ({}, {"modelVerifier": {"roots": []}}):
+        module._write_and_verify("fixture", "image", {"api.json": json.dumps(data).encode()},
+                                 set(), target=module.API_ROOT, verify=module.VERIFY_API)
+        mount = f"type=bind,source={module.MODEL_ROOT},target={module.MODEL_ROOT},readonly"
+        assert mount not in calls[-2]
+        assert (mount in calls[-1]) == bool(data)
