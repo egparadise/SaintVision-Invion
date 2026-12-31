@@ -217,7 +217,11 @@ def test_lan_silent_node_ac07(remote, tmp_path, monkeypatch):
     import signal
     from threading import Event
     from types import SimpleNamespace
-    from tools import lan_pilot
+    from pathlib import Path
+
+    # Match the script entry point even when this test runs alone.
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "tools"))
+    import lan_pilot
 
     a = remote
     identity = jwt_fixture(tmp_path, a.e.tenant)
