@@ -427,5 +427,6 @@ jobs:
           path: |
             .work/start-button-browser.xml
             .work/start-browser.png
+            .work/business-resume-browser-*
           include-hidden-files: true
           retention-days: 14
