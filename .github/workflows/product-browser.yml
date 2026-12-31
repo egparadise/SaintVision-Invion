@@ -389,6 +389,12 @@ jobs:
           test_a_stored_file_changed_after_sealing_is_not_shown_as_a_match
           test_a_stored_file_gone_after_sealing_is_not_shown_as_a_match
           test_a_checksum_changed_in_the_records_is_shown_as_a_mismatch
+          test_the_button_shows_a_match_and_then_a_changed_file
+          test_a_file_over_1_mib_refuses_the_whole_check
+          test_a_lost_answer_is_continued_with_the_same_request
+          test_only_the_person_who_registered_the_folder_can_ask
+          test_a_missing_setting_is_explained_and_records_nothing[server_not_set]
+          test_a_missing_setting_is_explained_and_records_nothing[node_not_set]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -435,9 +441,10 @@ jobs:
           tests/integration/test_start_browser.py
           tests/integration/test_business_resume_browser.py
           tests/integration/test_run_detail_browser.py
+          tests/integration/test_storage_sample_browser.py
           tests/integration/test_business_start_real_pg.py::test_a_node_that_only_reports_is_never_started
           --junitxml=.work/start-button-browser.xml
-      - name: Require exactly these 19 checks, none skipped
+      - name: Require exactly these 25 checks, none skipped
         run: python tools/browser_checks/require_journeys.py .work/start-button-browser.xml $EXPECTED
       - uses: actions/upload-artifact@v4
         if: always()
@@ -447,6 +454,7 @@ jobs:
             .work/start-button-browser.xml
             .work/run-detail-*.json
             .work/start-browser.png
+            .work/storage-sample-*.png
             .work/business-resume-browser-*
           include-hidden-files: true
           retention-days: 14
