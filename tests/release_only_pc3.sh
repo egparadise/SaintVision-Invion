@@ -12,6 +12,7 @@ export INV_CONFIG_VOLUME=pc3fixture_api INV_WORKER_CONFIG_VOLUME=pc3fixture_work
 export INV_MINIO_IMAGE=docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
 export SAINTVISION_DEV_CERT_DIR="$private" INV_WEB_AUTH_CONFIG="$private/auth-config.js"
 export POSTGRES_PASSWORD="$(openssl rand -hex 18)" MINIO_ROOT_USER=fixture MINIO_ROOT_PASSWORD="$(openssl rand -hex 18)"
+export FIXTURE_TENANT="$(cat /proc/sys/kernel/random/uuid)"
 export INV_RECOVERY_EPOCH="$(cat /proc/sys/kernel/random/uuid)"
 export INV_MIGRATION_DSN="postgresql+psycopg://postgres:$POSTGRES_PASSWORD@127.0.0.1:5432/saintvision"
 kpass=$(openssl rand -hex 16)
@@ -36,11 +37,11 @@ for v in "$INV_POSTGRES_VOLUME" "$INV_MINIO_VOLUME" "$INV_CONFIG_VOLUME" "$INV_W
   if docker volume inspect "$v" >/dev/null 2>&1; then exit 2; fi
   docker volume create "$v" >/dev/null
 done
-record 'initial state only: previous Compose postgres and minio, external volumes, 0074, one pre-existing recovery epoch'
+record 'initial state only: previous Compose postgres and minio, external volumes, 0074, pre-existing tenant and recovery epoch'
 compose up -d postgres minio
 ready
 python -m alembic upgrade 0074_device_withdrawal
-docker exec saintvision-postgres psql -X -U postgres -d saintvision -v ON_ERROR_STOP=1 -qc "INSERT INTO inv.control_epoch(singleton,epoch) VALUES (true,'$INV_RECOVERY_EPOCH')"
+docker exec saintvision-postgres psql -X -U postgres -d saintvision -v ON_ERROR_STOP=1 -qc "INSERT INTO inv.control_epoch(singleton,epoch) VALUES (true,'$INV_RECOVERY_EPOCH'); INSERT INTO inv.tenants VALUES ('$FIXTURE_TENANT','previous organization')"
 printf '%s\n%s\n' "$kpass" "$kpass" | docker exec -i saintvision-postgres createuser -U postgres -P -g inv_kernel fixture_kernel
 printf '%s\n%s\n' "$bpass" "$bpass" | docker exec -i saintvision-postgres createuser -U postgres -P -g inv_app fixture_business
 docker exec saintvision-postgres pg_dump -U postgres -Fc saintvision > "$private/db.dump"
@@ -156,7 +157,7 @@ from pathlib import Path
 from uuid import uuid4
 import os,json
 p=Path(os.environ['BUNDLE'])
-tenant=str(uuid4())
+tenant=os.environ['FIXTURE_TENANT']
 jwt=jwt_fixture(p,tenant)
 root='/run/saintvision/'
 w='/run/saintvision-worker/'
@@ -206,4 +207,3 @@ pc3 up
 app_ready
 docker exec saintvision-control-plane sh -ec 'for d in working restore objects; do test "$(cat "/var/lib/saintvision/$d/probe")" = "$d"; done'
 record 'recreated services retained data'
-
