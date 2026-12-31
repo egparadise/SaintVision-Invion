@@ -46,7 +46,14 @@ def diagnostic(args):
     return original(args + ["--duration-seconds",("60" if (ROOT / "long").exists() else "12"),"--cadence-seconds","2","--connect-timeout","1"])
 observer.main = diagnostic
 "@
-    $code.Replace('if __name__ == "__main__":', $hook + [Environment]::NewLine + 'if __name__ == "__main__":') | Set-Content $file -Encoding utf8NoBOM
+    $fixture = $code.Replace('if __name__ == "__main__":', $hook + [Environment]::NewLine + 'if __name__ == "__main__":')
+    $fixture | Set-Content $file -Encoding utf8NoBOM
+    $copy = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path "$copy\deploy\release","$copy\tools" | Out-Null
+    Copy-Item -LiteralPath $cmd -Destination "$copy\deploy\release"
+    Copy-Item -LiteralPath "$root\external_monotonic_observer.py" -Destination "$copy\tools"
+    $fixture | Set-Content "$copy\tools\pc5_observer_task.py" -Encoding utf8NoBOM
+    $cmd = "$copy\deploy\release\pc5-observer.ps1"
     New-Item "$root\sleep" -ItemType File | Out-Null
     Check-Refusal { & $cmd Start -Candidate $sha -ApproveStart }
     Remove-Item -LiteralPath "$root\sleep"

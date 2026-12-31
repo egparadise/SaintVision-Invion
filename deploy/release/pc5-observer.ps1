@@ -32,10 +32,28 @@ function Read-ObserverState {
     if (!(Test-Path -LiteralPath $statusPath)) { return 'Pending' }
     (Get-Content -LiteralPath $statusPath -Raw | ConvertFrom-Json).state
 }
+function Confirm-ObserverRoot {
+    $item = Get-Item -LiteralPath $root -Force
+    $acl = Get-Acl -LiteralPath $root
+    $allowed = @('S-1-5-18','S-1-5-32-544')
+    if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        !$acl.AreAccessRulesProtected -or $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin
+            ($allowed + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)) {
+        throw 'Untrusted observer root'
+    }
+    foreach ($entry in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+        if ($entry.AccessControlType -ne 'Allow' -or $entry.IdentityReference.Value -in $allowed) { continue }
+        if ($entry.IdentityReference.Value -ne 'S-1-5-19' -or
+            ($entry.FileSystemRights -band [Security.AccessControl.FileSystemRights]'Write,Delete,ChangePermissions,TakeOwnership')) {
+            throw 'Unexpected observer directory access'
+        }
+    }
+}
 $mutex = [Threading.Mutex]::new($false,'Global\SaintVisionObserverManagement')
 $locked = $mutex.WaitOne(0)
 if (!$locked) { throw 'Observer management busy' }
 try {
+    if (Test-Path -LiteralPath $root) { Confirm-ObserverRoot }
     $task = Find-ObserverTask
     if ($Action -eq 'Register') {
         if ($task -or (Get-Service -Name $name -ErrorAction SilentlyContinue)) { throw 'Observer already installed' }
@@ -45,6 +63,7 @@ try {
         if (!(Test-Path -LiteralPath $root)) {
             New-Item -ItemType Directory -Path $root | Out-Null
             Set-ObserverAcl $root 'RX'
+            Confirm-ObserverRoot
             New-Item -ItemType Directory -Path $windows | Out-Null
             Set-ObserverAcl $windows 'M'
             Set-Content -LiteralPath "$root\managed" -Value $marker -Encoding Ascii
@@ -94,7 +113,7 @@ try {
     foreach ($file in 'targets.json','reader.json') {
         if (!(Test-Path -LiteralPath "$root\$file" -PathType Leaf)) { throw 'Private observer configuration missing' }
     }
-    $boot = & $task.Actions[0].Execute -I -B $runner --check
+    $boot = & $task.Actions[0].Execute -I -B "$PSScriptRoot\..\..\tools\pc5_observer_task.py" --check
     $rc = $LASTEXITCODE
     if ($rc -ne 0 -or $boot -notmatch '^[a-f0-9-]{36}$') { throw 'Check AC/DC sleep and hibernation policies and boot identity' }
     $id = [guid]::NewGuid().ToString('N')
@@ -106,7 +125,9 @@ try {
     for ($i=0; $i -lt 60; $i++) {
         Start-Sleep -Milliseconds 250
         $state = Read-ObserverState
-        if ($state -eq 'Running' -and (Find-ObserverTask).State -eq 'Running') { "Running $id"; return }
+        if ($state -eq 'Running' -and (Find-ObserverTask).State -eq 'Running' -and
+            (Test-Path -LiteralPath "$folder\$Candidate.samples.jsonl" -PathType Leaf) -and
+            (Get-Item -LiteralPath "$folder\$Candidate.samples.jsonl").Length -gt 0) { "Running $id"; return }
         if ($state -ne 'Pending' -and $state -ne 'Running') { break }
     }
     throw "Start not confirmed ($state). Check Status and local configuration."
