@@ -104,6 +104,8 @@ export function getWebTerminalConnectionStatusConfig(
   };
 }
 
+const CONNECTED_GUIDE = '승인된 프로그램에 연결됐습니다. 명령 창(셸)이 아닙니다. 프로그램이 입력을 기다리면 아래에 넣으세요. 출력은 한 줄이 끝날 때마다 보입니다.';
+
 export const WebTerminal: React.FC<WebTerminalProps> = ({
   workspaceId,
   sessionId,
@@ -326,11 +328,12 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
             setLastError(null);
             setDisconnectedCmdAlert(null);
             setCloseDetail(null);
-            // ONLY append Connected message and shell prompt after server confirms session!
+            // ONLY append Connected message and guide after server confirms session! The page never prints a
+            // prompt of its own: the terminal is attached to the approved program, not to a shell.
             setTerminalOutput((prev) => [
               ...prev,
               'Connected via secure WebSocket with 30s one-time ticket.',
-              `saintvision@${workspaceId}:~$ `,
+              CONNECTED_GUIDE,
             ]);
           }
         },
@@ -425,9 +428,8 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
       setDisconnectedCmdAlert(alertMsg);
       setTerminalOutput((prev) => [
         ...prev,
-        `saintvision@${workspaceId}:~$ ${cmd}`,
+        `입력> ${cmd}`,
         `🛑 [전송 불가]: ${alertMsg}`,
-        `saintvision@${workspaceId}:~$ `,
       ]);
     }
   };
@@ -721,8 +723,8 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
           >
             <span style={{ color: getWebTerminalConnectionStatusConfig(connectionStatus).promptColor }}>
               {connectionStatus === 'connected'
-                ? `saintvision@${workspaceId || 'terminal'}:~$ `
-                : `[${connectionStatus}] $ `}
+                ? '입력> '
+                : `[${connectionStatus}] 입력> `}
               &nbsp;
             </span>
             <input
