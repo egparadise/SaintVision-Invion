@@ -105,3 +105,31 @@ read-only로 mount된다. control-plane은 worker volume을 mount하지 않는�
 온라인 Alembic은 migration 실행 전에 기존 `inv_app`·`inv_kernel` 그룹을 검사한다. LOGIN/SUPERUSER/BYPASSRLS/CREATEDB/CREATEROLE/REPLICATION 중 하나라도 있으면 schema 쓰기 전에 거부한다. 그룹이 없으면 기존 초기 migration이 생성한다. 정상 그룹은 upgrade/replay를 허용한다.
 
 거부된 그룹을 자동 ALTER하거나 세션을 끊지 않는다. 운영자가 실제 로그인 역할과 의존 관계를 확인하고 별도 승인 절차로 조정한다. 이 검사는 그 시점의 직접 role 속성을 확인하며 모든 ACL·membership·password 상태를 검증하는 전체 운영 감사가 아니다. 동시 관리자의 ALTER ROLE을 봉쇄하지 않는다. Offline SQL 생성은 실DB 권한 검사 증거가 아니므로 실제 적용 전 온라인 검증이 필요하다.
+
+## 선택 로컬 모델과 표본 검사
+
+기존 설치는 추가 옵션 없이 그대로 준비한다. 모델을 쓸 때는 서버의
+`/var/lib/saintvision/models` 아래에 기여별 읽기 전용 디렉터리를 두고 API 사용자에게
+읽기 권한을 준다. `prepare_server_config.py --model-verifier-file`에 비공개 JSON 파일을
+지정한다. 최상위에는 `maxReadBytes`와 `roots`를 두며 각 항목은 Workspace의 `nodeId`,
+등록한 `contributionId`, 양의 정수 `contributionVersion`, 위 디렉터리 아래의 절대
+`path`를 갖는다. 파일 자체는 설정 볼륨에 복사하지 않는다. 이미 api.json에
+`modelVerifier`가 있으면 추가 옵션을 생략한다. 선택 `--storage-sample`은 업무 API가
+켜져 있을 때 Workspace의 세 TLS 경로를 그대로 사용한다.
+
+새 API와 작업자 설정 볼륨을 준비하고 기존 두 볼륨과 모델 사용 여부를 보존한다.
+`INV_CONFIG_VOLUME`, `INV_WORKER_CONFIG_VOLUME`, `INV_LOCAL_MODELS=1`을 동일한
+배포 환경에 저장하고 pc3-services.sh의 기존 preflight와 up 절차를 따른다.
+되돌릴 때는 이전 배포 기록과 함께 `INV_ROLLBACK_CONFIG_VOLUME`,
+`INV_ROLLBACK_WORKER_CONFIG_VOLUME`, `INV_ROLLBACK_LOCAL_MODELS`(0 또는 1)를 모두
+지정한다. 복귀 후 재생성용 배포 환경도 이전 값으로 유지한다. 인증서를 바꿀 때도
+기존 볼륨을 수정하지 않고 새 볼륨을 준비한다.
+
+실행에는 이미 커밋된 매니페스트와 최대 32 KiB의 CPU 모델 입력이 필요하다.
+`POST /v1/projects/{project}/model-runs/prepare`에는 modelId, modelVersion, workload를
+보낸다. 재시도는 두 모델 필드 대신 parentRunId를 보낸다. workload.targetNodeId 또는
+최상위 nodeIds로 후보를 좁힐 수 있다. 고정 입력과 새 승인 요청을 확인하고 두 명이
+각자 승인하면 요청자가 `POST /v1/projects/{project}/runs/{runId}/model-enqueue`에
+approvalId를 보낸다. 각 POST에는 고유한 Idempotency-Key가 필요하다. 같은 요청의
+전송 오류에만 키를 재사용한다. 예약은 300초이며 실패 후 반납된 실행에 한해 최초를
+포함해 세 세대까지 허용한다. 가용성 조회는 예약을 보장하지 않는다.
