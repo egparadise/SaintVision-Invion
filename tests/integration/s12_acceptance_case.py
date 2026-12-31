@@ -50,7 +50,7 @@ from inv.workspace_api import RestrictedWorkspaceRuntime, WorkspaceAPI
 from inv.workspace_files import WorkingGenerations
 from jwt_support import jwt_fixture
 from saintvision.db.session import tenant_scope
-from saintvision.services import pilot, storage as folders, verification
+from saintvision.services import pilot, verification
 from saintvision.storage.readroot import ReadRoot
 from test_approvals import approval  # noqa: F401 -- fixture
 from test_node_delivery import remote  # noqa: F401 -- fixture
@@ -175,6 +175,90 @@ def register_node_and_offer(a):
         assert answer.json()["offeredQuantity"] == amount
 
 
+def first_sample(a, folder, contribution, version, location, size):
+    """Only the command and public routes can change this location."""
+    file = folder / "data.bin"
+    original = file.read_bytes()
+    checksum = hashlib.sha256(original).hexdigest()
+    run = call(a, "POST", a.base + "/runs", {}, status=201).json()["runId"]
+    tls = a.node.client_files
+    args = dict(tenant=a.e.tenant, project=a.project, run=run, node=a.e.node,
+                root=folder, contribution=contribution, location=location, path=file.name,
+                size=size, version=1, sha256=checksum, reason="first sample")
+    args["root-version"] = version
+
+    def command(*mode, expected=None, interrupt=False, **changes):
+        cmd = [sys.executable, "tools/provision_storage_baseline.py"]
+        if interrupt:
+            # Kill this disposable client after the real mTLS response and before any commit.
+            cmd = [sys.executable, "-c", """
+import os, sys
+sys.path.insert(0, "tools")
+import provision_storage_baseline as tool
+send = tool.NodeTLSClient.storage_sample
+def disconnect(*args):
+    send(*args)
+    os._exit(71)
+tool.NodeTLSClient.storage_sample = disconnect
+sys.exit(tool.main())
+"""]
+        for key, value in (args | changes).items():
+            cmd.extend(["--" + key, str(value)])
+        proc = subprocess.run([*cmd, *mode], capture_output=True, timeout=35,
+                              env=dict(os.environ, INV_PROVISION_DSN=a.e.owner))
+        if interrupt:
+            assert proc.returncode == 71, proc.stdout
+            return
+        assert proc.returncode == (2 if expected else 0), proc.stdout
+        result = json.loads(proc.stdout)
+        if expected:
+            assert result["refused"] == expected
+        return result
+
+    def read(ready=False):
+        page = call(a, "GET", a.base + "/storage/locations", status=200).json()
+        row, = [r for r in page["items"] if r["locationId"] == location]
+        assert row["ready"] is ready and bool(row["verifiedAt"]) is ready
+        assert row["checksumSha256"] == (checksum if ready else None)
+
+    def verify(registration, **options):
+        return command("--verify", registration, "--ca", tls["ca_file"],
+                       "--cert", tls["certificate_file"], "--key", tls["key_file"], **options)
+
+    read()
+    command("--register", root=folder.parent, expected="FOLDER_CHANGED")
+    command("--register", node="nod_" + "0" * 26, expected="CURRENT_CHANNEL_REQUIRED")
+    command("--register", path="elsewhere", expected="LOCATION_CHANGED")
+    command("--register", version=2, expected="LOCATION_CHANGED")
+    command("--register", size=size + 1, expected="LOCATION_CHANGED")
+    wrong = "0" * 64
+    bad = command("--register", sha256=wrong)["registration"]
+    verify(bad, sha256=wrong, expected="SAMPLE_MISMATCH")
+    read()
+    registered = command("--register")
+    assert registered["ready"] is False
+    token = registered["registration"]
+    read()
+    verify(token, root=folder.parent, expected="FOLDER_CHANGED")
+    verify(token, sha256=wrong, expected="REGISTRATION_CHANGED")
+    file.write_bytes(b"x" * size)
+    verify(token, expected="SAMPLE_MISMATCH")
+    read()
+    file.write_bytes(original)
+    verify(token, interrupt=True)
+    read()
+    assert verify(token)["ready"] is True
+    command("--register", expected="BASELINE_ALREADY_SET")
+    verify(token, expected="BASELINE_ALREADY_SET")
+    read(True)
+    events = own(a, """SELECT action,detail->>'sha256',actor_id IS NOT NULL,occurred_at IS NOT NULL
+        FROM public.audit_events WHERE tenant_id=%s AND target_id=%s AND detail->>'registration'=%s
+        ORDER BY occurred_at""", (a.e.tenant, a.e.node, token))
+    assert [tuple(e) for e in events] == [
+        ("node.provision.storage-" + action, checksum, True, True) for action in ("expectation", "verified")
+    ]
+
+
 def contribute_folder(a, folder):
     f = a.node
     folder.mkdir()
@@ -187,10 +271,6 @@ def contribute_folder(a, folder):
     location = call(a, "POST", a.base + "/storage/locations", {
         "contributionId": contribution, "kind": "dataset", "relativePath": "data.bin", "byteSize": size,
         "name": "s12", "version": "1"}, status=201).json()["locationId"]
-    seen = verification.hash_file(folder / "data.bin", allowed_root=ReadRoot(folder))
-    with records(a) as session:
-        folders.mark_verified(session, tenant_id=UUID(str(a.e.tenant)), location_id=location,
-                              checksum_sha256=seen.sha256, byte_size=seen.byte_size, now=dt.datetime.now(UTC))
     # The Node owner installs the folder policy and restarts the Node on the same address.
     version = own(a, "SELECT version FROM public.storage_contributions WHERE contribution_id=%s", (contribution,))[0][0]
     policy = f.path / "storage-policy.json"
@@ -205,6 +285,7 @@ def contribute_folder(a, folder):
     f.daemon = subprocess.Popen([*args, "--storage-policy", str(policy)], stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, text=True)
     assert select.select([f.daemon.stdout], [], [], 10)[0] and f.daemon.stdout.readline(), "the Node did not restart"
+    first_sample(a, folder, contribution, version, location, size)
     return contribution
 
 
