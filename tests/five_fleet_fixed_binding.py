@@ -69,6 +69,8 @@ def authorize_start(request,slot,previous,approval):
                {"original": snapshot(state), "preserved": snapshot(state, startup=True)})
     base=json.loads((approval/"approval.json").read_bytes())
     doc={k:binding[k] for k in ("node","tenant","epoch","generation","container","expires")}
+    if os.environ.get("SV_DISPOSABLE_BOOT") == "hosted-only":
+        doc["expires"] = (datetime.now(timezone.utc)+timedelta(seconds=90)).isoformat()
     doc.update(purpose=PURPOSE,operation=base["operation"],previous=previous,journal=journal,
                host=digest((root/"fixed-host.json").read_bytes()),
                material={name:digest(read(binding,name)) for name in MATERIAL})

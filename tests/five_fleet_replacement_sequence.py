@@ -53,7 +53,7 @@ def withdraw(request, device, origin, versions, grant, person, keys, first, last
         records = {k:canonical(dict(payload,utc=t.isoformat(),result="no-authenticated-response"))
                    for k,t in (("firstProbe",first),("secondProbe",last))}
         records["onsiteEvidence"] = canonical(dict(payload,utc=last.isoformat(),overlapTermination=stop,
-            result="isolated-interrupted-publication",physicalOrNetworkIsolationConfirmed=True,
+            result="isolated-interrupted-publication",hostBoot="inactive-disabled",physicalOrNetworkIsolationConfirmed=True,
             author=next(p for p in keys if p!=person)))
         receipt = dict(tenant=tenant,epoch=epoch,generation=1,previousReceiptSha256=None,
                        originalCommitSha256=origin,removedNodeId=node,removedSlot="node2",

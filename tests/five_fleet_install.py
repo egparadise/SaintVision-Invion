@@ -19,6 +19,15 @@ def docker(*args):
     return run.stdout
 
 
+def create_final(home, slot, **plan):
+    import sys
+    path = home / ("create-" + slot + ".json")
+    publish_json(path, plan)
+    program = home / "normal/deploy/lan/node_host_container.py"
+    return fleet_child.output("docker", [sys.executable, str(program), "--plan", str(path)],
+                              stderr=subprocess.DEVNULL, timeout=120).decode().strip()
+
+
 def publish_public(path, data):
     if path.parent.is_symlink() or path.is_symlink():
         raise ValueError("unexpected fixture public path")
@@ -110,13 +119,13 @@ def install(request, slot, approval, *, enrollment=False):
             os.fchmod(out.fileno(), 0o444)
         cmd.extend(["--limits", "/config/limits.json"])
     docker("rename",name,name+"-previous")
-    docker("create","--name",name,"--hostname",current["Config"]["Hostname"],"--network","bridge",*isolation,
-           "--memory","128m","--cpus","0.5","--pids-limit","64","--group-add",str(node["socketGroup"]),*binds,"--mount","type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock",
-           "-p",f"{node['address']}:{node['hostPort']}:8443",request["images"]["current"],*cmd)
+    cid = create_final(home,slot,name=name, hostname=current["Config"]["Hostname"], config=str(config), address=node["address"],
+           port=node["hostPort"], reference=request["images"]["current"], image=image,
+           command=cmd, previous=current["Id"])
     # Keep the deployment reference for audit and pin the object actually
     # selected by Docker before any new serving process can run.
     created = json.loads(docker("inspect", name))[0]
-    if (created["Image"] != image or created["Config"]["Image"] != request["images"]["current"]
+    if (created["Id"] != cid or created["Image"] != image or created["Config"]["Image"] != request["images"]["current"]
             or created["Config"]["Entrypoint"] != ["/inv-node"] or created["State"]["Running"]):
         raise ValueError("created node differs from the approved replacement image")
     from five_fleet_fixed_binding import install as install_fixed_binding
