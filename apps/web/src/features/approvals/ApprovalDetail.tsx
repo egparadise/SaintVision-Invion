@@ -1,9 +1,10 @@
 import type { ReviewedAction } from '@/shared/api/approvalReview';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useReducer } from 'react';
 import { ApprovalItem } from '@/contracts/types';
 import { RiskBadge } from '@/shared/ui/RiskBadge';
 import { Button } from '@/shared/ui/Button';
 import { useModalA11y } from '@/shared/ui/useModalA11y';
+import { serverNow } from '@/shared/api/serverClock';
 import { getApprovalStatusConfig } from './ApprovalCenter';
 
 export interface ApprovalDetailProps {
@@ -24,10 +25,10 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
   onApprove,
   onReject,
 }) => {
-  const [secondsRemaining, setSecondsRemaining] = useState<number>(() => {
-    const diff = Math.floor((new Date(approval.expiresAt).getTime() - Date.now()) / 1000);
-    return Math.max(0, diff);
-  });
+  // Always worked out again, never counted down: a hidden window's timers run late or not at all.
+  const [, refresh] = useReducer((n: number) => n + 1, 0);
+  const expiresAtMs = Date.parse(approval.expiresAt) || 0;
+  const secondsRemaining = Math.max(0, Math.floor((expiresAtMs - serverNow()) / 1000));
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showRejectModal, setShowRejectModal] = useState(false);
 
@@ -36,14 +37,21 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
     onClose: () => setShowRejectModal(false),
   });
 
-  // Countdown timer effect
   useEffect(() => {
-    if (secondsRemaining <= 0) return;
-    const timer = setInterval(() => {
-      setSecondsRemaining((prev) => Math.max(0, prev - 1));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [secondsRemaining]);
+    let timer: ReturnType<typeof setTimeout>;
+    const update = () => {
+      clearTimeout(timer);
+      refresh();
+      const left = expiresAtMs - serverNow();
+      timer = setTimeout(update, left > 0 ? (left % 1000) + 5 : 1000); // Just after the digits change.
+    };
+    update();
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', update);
+    };
+  }, [expiresAtMs]);
 
   const isExpired = secondsRemaining === 0 || approval.status === 'expired';
   const hasDiff = Boolean(approval.unifiedDiff && approval.unifiedDiff.trim().length > 0);
