@@ -28,7 +28,26 @@ def run_cli():
     import node_restore_guard as guard
 
     positions = []
+    import json
+    import psycopg
+    import node_first_record as record
+    inspector = None
+    sent = False
+    if sys.argv[1] == "insert" and "--capture-dir" in sys.argv:
+        slot = Path(sys.argv[sys.argv.index("--capture-dir")+1])
+        sentinel = slot.parent / "injected"
+        assert os.environ["GITHUB_ACTIONS"] == "true"
+        assert slot.is_relative_to("/var/lib/transition-interruption")
+        if not sentinel.exists():
+            request = json.loads(Path(os.environ["NODE_FIVE_FLEET_INPUT"]).read_bytes())
+            inspector = psycopg.connect(request["database"]["dsn"], dbname="template1", autocommit=True)
     def observe(frame, event, arg):
+        nonlocal sent
+        if inspector and not sent and event == "call" and frame.f_code is record.in_window.__code__ and frame.f_back.f_code is record.insert.__code__:
+            assert len(positions) >= 2 and positions[-1] == positions[-2]
+            inspector.execute("SELECT pg_log_standby_snapshot()")
+            sentinel.touch(exist_ok=False)
+            sent = True
         if event == "return" and frame.f_code is guard._fence_for.__code__ and isinstance(arg, tuple):
             positions.append(arg[1])
         elif event == "call" and frame.f_code is guard.compare.__code__:

@@ -155,6 +155,18 @@ def stage(case):
             assert not any((workspace / "operator/first-record/attempts").iterdir())
         else:
             assert case == "admit" and outcomes[-1][1] == "RECORDED"
+            state = workspace / "operator/first-record"
+            assert (state/"injected").exists()
+            rejected = [n for n, outcome in outcomes if outcome == "REFUSED_insert_HANDOFF_CHANGED"]
+            assert len(rejected) == 1 and 2 <= len(outcomes) == len(captures) <= 3
+            refused = state / f"capture-{rejected[0]}"
+            assert (refused/"refused-scan").is_file()
+            assert json.loads((refused/"restart-only").read_bytes()) == {"repeatFrom":"baseline"}
+            assert (refused/"before").is_file() and (refused/"sealed").is_file()
+            assert (state/f"capture-{len(captures)}"/"before").is_file()
+            assert (refused/"recovery/backup.json").read_bytes() != (state.parent/"recovery/backup.json").read_bytes()
+            assert len(list((state/"attempts").iterdir())) == 1
+
         with psycopg.connect(dsn) as conn:
             assert conn.info.server_version // 10000 == 16
             login = roles(conn)[0]
@@ -241,7 +253,7 @@ def stage(case):
             initial.run(request)
         except AdmissionChecked:
             Path(os.environ["NODE_FIVE_FLEET_OUTPUT"]).write_text(
-                json.dumps({"case": case, "result": "PASS"})
+                json.dumps({"case": case, "result": "PASS", "restarts": len(outcomes)-1})
             )
         else:
             raise AssertionError("admission was bypassed")
@@ -266,7 +278,7 @@ def main():
     ):
         raise RuntimeError("fresh hosted runner required")
     args.output, args.commands, args.socket_gids = args.work.parent / "case.json", None, None
-    args.scenario = "rollout"
+    args.scenario = "cpu-idle-restart"
     args.bootstrap_only = False
     fleet = Harness(args)
     fleet.commands = {
@@ -276,7 +288,10 @@ def main():
     try:
         fleet.setup()
         fleet.verify_bootstrap()
-        assert fleet.run_external("three-transition") == {"case": args.case, "result": "PASS"}
+        result = fleet.run_external("three-transition")
+        assert result["case"] == args.case and result["result"] == "PASS"
+        assert result["restarts"] in (1,2)
+        (args.work.parent/"summary").write_text("cpu-idle-restart handoff=1 recorded=1 restarts=" + str(result["restarts"]) + "\n")
         print(args.case, "PASS")
     except Exception:
         errors = list((fleet.work / "commands" / "three-transition").glob("*/stderr.txt"))

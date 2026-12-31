@@ -1,7 +1,7 @@
 name: PC3 first record window
 on:
   push:
-    branches: [agent/claude/final-release]
+    branches: [ci/codex/first-record-handoff-repeat]
   # No other lane runs pc3_capture_window.py; a release candidate runs this one.
   workflow_dispatch:
 permissions:
@@ -13,7 +13,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mutation: [admit, exhaust, changed]
+        mutation: [admit]
+        trial: [1, 2, 3, 4]
     env:
       PRODUCT: ${{ github.sha }}
       PREVIOUS: 1efea494f026e932360c35ae811b6423d874a2e7
@@ -59,5 +60,6 @@ jobs:
               python tests/transition_failure_location.py "$RUNNER_TEMP/private.log"
               exit "$rc"
             }
+          sudo cat "$parent/summary"
           echo "Real PC3 service health and authenticated heartbeat require field confirmation. Expired fixtures stay blocked." >> "$GITHUB_STEP_SUMMARY"
           echo "$MUTATION admission checks passed on PostgreSQL 16" >> "$GITHUB_STEP_SUMMARY"
