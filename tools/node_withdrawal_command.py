@@ -358,7 +358,14 @@ def publish(path, raw):
         os.fsync(stream.fileno())
 
 
+LEGACY_REFUSAL = ("Interrupted withdrawal cannot be started in this release. Keep assignments closed, "
+                  "revoke the lost node and use authorize-renewal-departure with two approvals. "
+                  "Close the departure before ordinary withdrawal.")
+
+
 def run(pilot, args):
+    if args.action == "prepare":
+        require(args.termination is None, LEGACY_REFUSAL)
     root = secure(args.state)
     records = {} if args.action == "record-restore" else {
         key: read(getattr(args, name)) for key, name in RECORDS.items()}
@@ -374,6 +381,7 @@ def run(pilot, args):
                 stored = stored_receipt(conn, state, raw, signatures, records)
                 if stored is not None:
                     return stored
+                require(parse(raw).get("purpose") != INTERRUPTED_PURPOSE, LEGACY_REFUSAL)
             fleet = checkpoint(conn, pilot, root, state, args.commits)
             if args.action == "record-restore":
                 return record_restore(conn, state, fleet, args)
@@ -399,7 +407,7 @@ def parser():
             for name in ("node", "requester", "isolated-at"):
                 sub.add_argument("--"+name, required=True)
             sub.add_argument("--termination", type=Path,
-                             help="attempt ID, grant digest and stopped interval of an interrupted publication")
+                             help=argparse.SUPPRESS)
     return root
 
 

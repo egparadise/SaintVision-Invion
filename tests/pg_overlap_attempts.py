@@ -294,6 +294,18 @@ def test_expired_attempt_needs_its_archive_and_live_signed_final_floor(scope, mo
                                 (doc["attemptId"],)).fetchone() == (None,)
         mode = "good"
         expected = {"attemptId":doc["attemptId"],"archiveSHA256":archive}
+        from fleet_settlement import settle_on_new_connection
+
+        def observe(nonce):
+            return inspect_only({}, node, dict(action="settle", attemptId=doc["attemptId"],
+                                               grantSha256=digest(raw), nonce=nonce))
+
+        args = (doc, raw, sig, manifest, {"node-cert.pem": pem(cert)}, observe)
+        conn.rollback()
+        with psycopg.connect(runtime_dsn()) as fresh:
+            with pytest.raises(psycopg.errors.RaiseException, match="inactive recovery target"), fresh.transaction():
+                cp.record_settlement(fresh, *args)
+            assert settle_on_new_connection(fresh, *args) == expected
         assert inspect() == expected
         conn.commit()
         assert inspect() == expected

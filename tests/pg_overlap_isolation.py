@@ -72,6 +72,8 @@ def check_isolated_replacement(operator, admin_dsn, document, raw, signatures, a
         parent = json.loads(grant)
         stop = dict(attemptId=parent["attemptId"],grantSha256=digest(grant),
                     stoppedInterval="after-container-stop-without-floor")
+        original_files = {}
+
         def withdraw(binding, *, onsite=None):
             records = dict(args["records"])
             observation = json.loads(records["onsiteEvidence"])
@@ -81,7 +83,9 @@ def check_isolated_replacement(operator, admin_dsn, document, raw, signatures, a
             updated = dict(document, purpose=INTERRUPTED_PURPOSE, overlapTermination=binding,
                            onsiteEvidence=digest(records["onsiteEvidence"]))
             payload = canonical(updated)
-            return node_device_withdrawal.apply(operator,payload,sign(payload),**dict(args,records=records))
+            signatures = sign(payload)
+            original_files.update(raw=payload, signatures=signatures, records=records)
+            return node_device_withdrawal.apply(operator,payload,signatures,**dict(args,records=records))
 
         with pytest.raises(psycopg.errors.RaiseException,match="unsettled final publication"):
             withdraw(stop)
@@ -172,6 +176,9 @@ def check_isolated_replacement(operator, admin_dsn, document, raw, signatures, a
         assert operator.execute("SELECT enabled,version FROM inv.node_channels WHERE tenant_id=%s AND node_id=%s",
                                 (tenant,node)).fetchone()==(False,members[node]+1)
         assert receipt_chain(operator,tenant,epoch,origin)[-1]["removedNodeId"]==node
+        from node_withdrawal_command import stored_receipt
+        replay = stored_receipt(operator, dict(tenantId=tenant, epoch=epoch), **original_files)
+        assert replay["receiptSha256"] == terminal["receiptSha256"]
         return terminal
 
 
