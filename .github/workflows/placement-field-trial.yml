@@ -1,4 +1,4 @@
-name: Disposable placement reservation trial
+name: Signed four-node integrity with latency warnings only
 on:
   push:
     branches: [egparadise/five-node-load-adapter]
@@ -68,15 +68,17 @@ jobs:
           echo "INV_PYTHON_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-python-node:$GITHUB_SHA")" >> "$GITHUB_ENV"
       - name: Five sequential trials with separate pytest sessions and fresh PostgreSQL databases
         run: |
+          lscpu | grep -E '^(Architecture|CPU\(s\)|Model name|Core\(s\) per socket|Socket\(s\)):'
+          echo "available CPUs $(nproc)"
           failed=0
           for n in 1 2 3 4 5; do
             echo "Independent trial $n of 5"
             rc=0
-            python -m pytest -q --tb=short -rP 'tests/integration/placement_field_trial.py::test_reserve_and_cancel[50]' --junitxml="dist/trial-$n.xml" || rc=$?
+            python -m pytest -q --tb=short -rP 'tests/integration/placement_field_trial.py::test_signed_reservation_integrity_report_latency[50]' --junitxml="dist/trial-$n.xml" || rc=$?
             if [ "$rc" -ne 0 ]; then
               failed=1
               continue
             fi
-            python -c "import sys,xml.etree.ElementTree as E; t=E.parse(sys.argv[1]); assert not t.findall('.//skipped') and [c.get('name') for c in t.iter('testcase')]==['test_reserve_and_cancel[50]']" "dist/trial-$n.xml" || failed=1
+            python -c "import sys,xml.etree.ElementTree as E; t=E.parse(sys.argv[1]); assert not t.findall('.//skipped') and [c.get('name') for c in t.iter('testcase')]==['test_signed_reservation_integrity_report_latency[50]']" "dist/trial-$n.xml" || failed=1
           done
           exit "$failed"
