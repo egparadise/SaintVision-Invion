@@ -1,5 +1,11 @@
 """Manual local model runs. All external reads precede the atomic write."""
+import asyncio
 from decimal import Decimal
+from functools import partial
+from time import monotonic
+from weakref import WeakValueDictionary
+
+from starlette.concurrency import run_in_threadpool
 
 from .approvals import ApprovalStore
 from .contracts import validate_contract
@@ -13,6 +19,72 @@ from .observation import NodeObservation
 from .scheduler import Request
 from .runs import RunStore
 from .tooling import ToolGateway
+
+
+class ResourceObservations:
+    """One in-flight probe per app, loop, tenant, epoch and node. No result cache."""
+
+    def __init__(self, db):
+        self.db = db
+        self.pending = {}
+        self.projects = WeakValueDictionary()
+
+    @staticmethod
+    def unavailable():
+        return DomainError("NODE-0050", "Node observation capacity reached", 503, True)
+
+    async def _probe(self, runtime, deadline):
+        observer = NodeObservation(self.db, runtime.client)
+        busy = iter((0.05, 0.10, 0.20, 0.40))
+        superseded = iter((0.01, 0.02))
+        while monotonic() < deadline:
+            try:
+                # A fresh nonce, pinned channel and timestamp check on every attempt.
+                await asyncio.to_thread(observer.poll_resources, runtime.node, deadline=deadline)
+                return
+            except DomainError as exc:
+                if exc.code != "NODE-0050" or not exc.retryable or exc.status not in (409, 503):
+                    raise
+                delay = next(busy if exc.status == 503 else superseded, None)
+                if delay is None or monotonic() + delay >= deadline:
+                    break
+                await asyncio.sleep(delay)
+        raise self.unavailable()
+
+    def _join(self, runtime, deadline):
+        node = runtime.node
+        key = (asyncio.get_running_loop(), node.tenant_id, self.db.recovery_epoch, node.node_id)
+        task = self.pending.get(key)
+        if task is None or task.done():
+            task = asyncio.create_task(self._probe(runtime, deadline))
+            self.pending[key] = task
+
+            def finished(done):
+                if self.pending.get(key) is done:
+                    del self.pending[key]
+                if not done.cancelled():
+                    done.exception()  # A disconnected caller may have been the last waiter.
+
+            task.add_done_callback(finished)
+        return task
+
+    async def measure(self, runtimes, disconnected):
+        # Use the Workspace observation budget and the configured TLS ceiling.
+        deadline = monotonic() + min(3.0, *(r.client.timeout for r in runtimes))
+        tasks = {self._join(runtime, deadline) for runtime in runtimes}
+        while tasks:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise self.unavailable()
+            # asyncio.wait does not cancel another caller's observation on disconnect.
+            done, tasks = await asyncio.wait(tasks, timeout=min(remaining, 0.05),
+                                             return_when=asyncio.FIRST_COMPLETED)
+            if await disconnected():
+                raise DomainError("NODE-0050", "Observation caller disconnected", 503, True)
+            for task in done:
+                task.result()
+        if monotonic() >= deadline:
+            raise self.unavailable()
 
 
 class ModelRuns:
@@ -51,7 +123,30 @@ class ModelRuns:
             return {"eligible": False, "reason": exc.code}
         return {"eligible": True, "reason": None}
 
-    def prepare(self, principal, project, data, key):
+    async def prepare(self, principal, project, data, key, observations, disconnected):
+        pending = await run_in_threadpool(self._preflight, principal, project, data, key)
+        if isinstance(pending, dict):
+            return pending
+        runtimes, commit = pending
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 3.0
+        await observations.measure(runtimes, disconnected)
+        # The DB already serializes placement on this project. Queue before
+        # opening its transaction, without occupying a worker or a DB lock.
+        scope = (loop, principal.tenant_id, project)
+        lock = observations.projects.setdefault(scope, asyncio.Lock())
+        try:
+            await asyncio.wait_for(lock.acquire(), timeout=deadline - loop.time())
+        except asyncio.TimeoutError:
+            raise DomainError("RES-0007", "Model placement capacity reached", 503, True) from None
+        try:
+            if await disconnected() or loop.time() >= deadline:
+                raise DomainError("RES-0007", "Model admission interrupted", 503, True)
+            return await run_in_threadpool(commit)
+        finally:
+            lock.release()
+
+    def _preflight(self, principal, project, data, key):
         op = "model.run.prepare"
         if not isinstance(data, dict) or set(data) - {"nodeIds", "registryVersionId"} not in (
             {"modelId", "modelVersion", "workload"}, {"parentRunId", "workload"}
@@ -98,9 +193,13 @@ class ModelRuns:
         pool = sorted(set(targets).intersection(observed.verified_nodes))
         if not pool:
             rejected()
-        for candidate in pool:
-            runtime = targets[candidate]
-            NodeObservation(self.db, runtime.client).poll_resources(runtime.node)
+        return [targets[n] for n in pool], partial(
+            self._commit, principal, project, data, key, op, targets, pool, observed,
+            verified, captured if parent else None,
+        )
+
+    def _commit(self, principal, project, data, key, op, targets, pool, observed, verified, captured):
+        parent, workload = data.get("parentRunId"), data["workload"]
         resources = workload["resources"]
         request = Request(resources["cpuMillis"], resources["memoryBytes"],
                           required_bytes=observed.total_bytes, max_host_load=Decimal(1))

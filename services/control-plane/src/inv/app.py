@@ -776,9 +776,11 @@ def create_app(
             trace_id=request.state.trace_id,
         )
 
-    def model_runs():
-        from .model_runs import ModelRuns
+    from .model_runs import ModelRuns, ResourceObservations
 
+    model_observations = ResourceObservations(database)
+
+    def model_runs():
         if model_retry is None:
             raise DomainError("MODEL-0002", "Local model execution is not configured", 503)
         return ModelRuns(model_retry, workspace_service())
@@ -790,8 +792,8 @@ def create_app(
 
     @api.post("/v1/projects/{project}/model-runs/prepare", status_code=201)
     async def prepare_model_run(project: str, request: Request, identity=Depends(authenticated)):
-        return await run_in_threadpool(model_runs().prepare, identity.principal, project,
-                                       await request.json(), key(request))
+        return await model_runs().prepare(identity.principal, project, await request.json(),
+                                          key(request), model_observations, request.is_disconnected)
 
     @api.post("/v1/projects/{project}/runs/{run_id}/model-enqueue", status_code=202)
     async def enqueue_model_run(project: str, run_id: str, request: Request,
