@@ -7,7 +7,7 @@ import {
 
 import { NodeItem, RunItem, ApprovalItem, WorkspaceItem, ClusterTrustSummary } from '@/contracts/types';
 import { DesktopWindowComponent } from './DesktopWindow';
-import { countConnectedNodes, HEARTBEAT_FRESH_SECONDS } from '@/shared/api/nodeObservation';
+import { countConnectedNodes, HEARTBEAT_FRESH_SECONDS, nodePlacement } from '@/shared/api/nodeObservation';
 import { ResourceExplorer } from './ResourceExplorer';
 import { InvFileExplorer } from './InvFileExplorer';
 import { ModelStudioView } from './ModelStudioView';
@@ -805,7 +805,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
                   <TerminalSessionView
                     nodes={nodes}
                     workspaces={workspaces}
-                    defaultNodeId={nodes.find((n) => !n.observationOnly && n.schedulable !== false)?.id}
+                    defaultNodeId={(nodes.find((n) => nodePlacement(n).state === 'ready') ?? nodes.find((n) => nodePlacement(n).state !== 'blocked'))?.id}
                     defaultWorkspaceId={workspaces.find((w) => w.status === 'ready')?.id || ''}
                     projectId={projectId}
                     runs={runs}
@@ -832,6 +832,10 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
               {win.appId === 'cluster-overview' && (
                 <ClusterOverview
                   nodes={nodes}
+                  nodesState={nodesState}
+                  nodeError={nodesError}
+                  lastFetchedAt={lastNodesFetchedAt}
+                  onRefresh={onRefreshNodes}
                   runs={runs}
                   pendingApprovalsCount={approvals.filter((a) => a.status === 'pending').length}
                   onNavigate={(tab) => {

@@ -1,5 +1,6 @@
 import React from 'react';
 import { NodeItem } from '@/contracts/types';
+import { measured } from '@/shared/api/nodeObservation';
 
 export interface ResourceTopologyGraphProps {
   nodes: NodeItem[];
@@ -37,9 +38,9 @@ export const ResourceTopologyGraph: React.FC<ResourceTopologyGraphProps> = ({
         {nodes.map((node) => {
           const isSelected = node.id === selectedNodeId;
 
-          const availableCores = (node.cpuCores * (1 - node.cpuUsagePercent / 100)).toFixed(1);
-          const availableRamGb = ((node.memoryTotalBytes - node.memoryUsedBytes) / 1024 ** 3).toFixed(1);
-          const totalRamGb = (node.memoryTotalBytes / 1024 ** 3).toFixed(0);
+          const availableCores = measured(node.cpuCores * (1 - node.cpuUsagePercent / 100), 1, '');
+          const availableRamGb = measured((node.memoryTotalBytes - node.memoryUsedBytes) / 1024 ** 3, 1, '');
+          const totalRamGb = measured(node.memoryTotalBytes / 1024 ** 3, 0, ' GB');
 
           return (
             <div
@@ -87,18 +88,18 @@ export const ResourceTopologyGraph: React.FC<ResourceTopologyGraphProps> = ({
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: 'var(--color-text-muted)' }}>CPU 가용:</span>
                   <strong>
-                    {availableCores} / {node.cpuCores} Cores ({node.cpuUsagePercent}%)
+                    {Number.isFinite(node.cpuCores) && Number.isFinite(node.cpuUsagePercent) ? `${availableCores} / ${node.cpuCores} Cores (${node.cpuUsagePercent}%)` : '미확인'}
                   </strong>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: 'var(--color-text-muted)' }}>RAM 가용:</span>
                   <strong>
-                    {availableRamGb} / {totalRamGb} GB
+                    {Number.isFinite(node.memoryTotalBytes) && Number.isFinite(node.memoryUsedBytes) ? `${availableRamGb} / ${totalRamGb}` : '미확인'}
                   </strong>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: 'var(--color-text-muted)' }}>GPU:</span>
-                  <span>{node.gpuCount > 0 ? `${node.gpuName}` : '없음'}</span>
+                  <span>{node.gpuCount > 0 ? `${node.gpuName}` : node.gpuCount === 0 ? '없음' : '미확인'}</span>
                 </div>
               </div>
             </div>

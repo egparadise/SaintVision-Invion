@@ -28,6 +28,7 @@ vi.mock('../src/features/desktop/fabricControlApi', async (importOriginal) => {
     createPoolPlan: vi.fn(),
     addPoolMember: vi.fn(),
     removePoolMember: vi.fn(),
+    getNodeJudgements: vi.fn().mockResolvedValue(new Map([['node-01', 'ready']])),
     getNodeDetail: vi.fn(),
     getDiscoveryCandidates: vi.fn().mockResolvedValue({ candidates: [] }),
     broadcastAnnouncement: vi.fn(),
@@ -160,6 +161,13 @@ describe('화면 결함 5대 부류 치유 트랙 5차: 고위험 쓰기 동작 
             initialTab="pools"
           />
         );
+      });
+
+      await act(async () => {
+        const input = container.querySelector<HTMLInputElement>('[data-testid="pool-id-input"]')!;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'pool-default');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise((done) => setTimeout(done, 450));
       });
 
       // 멤버 추가 버튼 탐색

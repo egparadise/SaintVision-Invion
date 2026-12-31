@@ -3540,11 +3540,11 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     // Exact ratchet assertions covering 100% of DeveloperStudio style declarations
     expect(totalStyleAttrs, 'Total style attributes in DeveloperStudio must be exactly 240').toBe(240);
     expect(checkedObjects, 'Style objects with explicit background and foreground must be exactly 31').toBe(31);
-    expect(checkedPairs, 'Evaluated foreground-background pairs across conditional branches must be exactly 151').toBe(151);
+    expect(checkedPairs, 'Evaluated foreground-background pairs across conditional branches must be exactly 152').toBe(152);
     expect(unboundColorObjects, 'Elements with foreground color inheriting container background must be exactly 89').toBe(89);
     expect(checkedObjects + unboundColorObjects, 'Total covered color style objects must be exactly 120').toBe(120);
     expect(checkedBorderObjects, 'Style objects with explicit border token declarations must be exactly 61').toBe(61);
-    expect(checkedBorderPairs, 'Evaluated border-background pairs across conditional and container branches must be exactly 88').toBe(88);
+    expect(checkedBorderPairs, 'Evaluated border-background pairs across conditional and container branches must be exactly 89').toBe(89);
     expect(violations, `Expected 0 style-pair contrast/collision violations in DeveloperStudio, got:\n${violations.join('\n')}`).toEqual([]);
   });
 
@@ -8202,9 +8202,9 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
       // 4-3. Rollback risk warning banner
       const rollbackBanner = container.querySelector('[data-testid="rollback-warning-banner"]') as HTMLElement;
       expect(rollbackBanner, 'Rollback warning banner must render').not.toBeNull();
-      expect(rollbackBanner.style.backgroundColor).toBe('var(--color-risk-l3-bg)');
-      expect(rollbackBanner.style.color).toBe('var(--color-risk-l3-text)');
-      expect(rollbackBanner.style.borderColor || rollbackBanner.style.border).toContain('var(--color-risk-l3-border)');
+      expect(rollbackBanner.style.backgroundColor).toBe('var(--color-bg-subtle)');
+      expect(rollbackBanner.style.color).toBe('var(--color-text-secondary)');
+      expect(rollbackBanner.style.borderColor || rollbackBanner.style.border).toContain('var(--color-border-subtle)');
 
       // 4-4. Unified Diff <pre>
       const diffPre = container.querySelector('pre') as HTMLElement;
@@ -9365,8 +9365,8 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     const cmdNotice = container.querySelector('[data-testid="terminal-command-required-notice"]') as HTMLElement;
     expect(cmdNotice).toBeDefined();
     expect(cmdNotice.style.backgroundColor).toBe('var(--color-bg-subtle)');
-    expect(cmdNotice.style.color).toBe('var(--color-status-degraded)');
-    expect(cmdNotice.style.borderBottom || cmdNotice.style.border).toContain('var(--color-status-degraded)');
+    expect(cmdNotice.style.color).toBe('var(--color-text-primary)');
+    expect(cmdNotice.style.borderBottom || cmdNotice.style.border).toContain('var(--color-border-subtle)');
 
     await act(async () => {
       root.unmount();
@@ -9910,21 +9910,21 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     expect(nodeDetailStats.violations, `NodeDetail violations:\n${nodeDetailStats.violations.join('\n')}`).toEqual([]);
     expect(nodeDetailStats.totalStyleAttrs, 'Total style attributes in NodeDetail must be exactly 66').toBe(66);
     expect(nodeDetailStats.checkedObjects, 'Explicit style objects in NodeDetail must be exactly 6').toBe(6);
-    expect(nodeDetailStats.checkedPairs, 'Evaluated pairs in NodeDetail must be exactly 38').toBe(38);
+    expect(nodeDetailStats.checkedPairs, 'Evaluated pairs in NodeDetail must be exactly 39').toBe(39);
     expect(nodeDetailStats.unboundColorObjects, 'Unbound color objects in NodeDetail must be exactly 27').toBe(27);
     expect(nodeDetailStats.coveredColorObjects, 'Total covered color objects in NodeDetail must be exactly 33').toBe(33);
     expect(nodeDetailStats.checkedBorderObjects, 'Border objects in NodeDetail must be exactly 16').toBe(16);
-    expect(nodeDetailStats.checkedBorderPairs, 'Border pairs in NodeDetail must be exactly 18').toBe(18);
+    expect(nodeDetailStats.checkedBorderPairs, 'Border pairs in NodeDetail must be exactly 19').toBe(19);
 
     const explainStats = analyzeFile('features/placement/PlacementExplainView.tsx');
     expect(explainStats.violations, `PlacementExplainView violations:\n${explainStats.violations.join('\n')}`).toEqual([]);
-    expect(explainStats.totalStyleAttrs, 'Total style attributes in PlacementExplainView must be exactly 30').toBe(30);
+    expect(explainStats.totalStyleAttrs, 'Total style attributes in PlacementExplainView must be exactly 31').toBe(31);
     expect(explainStats.checkedObjects, 'Explicit style objects in PlacementExplainView must be exactly 2').toBe(2);
-    expect(explainStats.checkedPairs, 'Evaluated pairs in PlacementExplainView must be exactly 14').toBe(14);
-    expect(explainStats.unboundColorObjects, 'Unbound color objects in PlacementExplainView must be exactly 10').toBe(10);
-    expect(explainStats.coveredColorObjects, 'Total covered color objects in PlacementExplainView must be exactly 12').toBe(12);
+    expect(explainStats.checkedPairs, 'Evaluated pairs in PlacementExplainView must be exactly 16').toBe(16);
+    expect(explainStats.unboundColorObjects, 'Unbound color objects in PlacementExplainView must be exactly 11').toBe(11);
+    expect(explainStats.coveredColorObjects, 'Total covered color objects in PlacementExplainView must be exactly 13').toBe(13);
     expect(explainStats.checkedBorderObjects, 'Border objects in PlacementExplainView must be exactly 5').toBe(5);
-    expect(explainStats.checkedBorderPairs, 'Border pairs in PlacementExplainView must be exactly 8').toBe(8);
+    expect(explainStats.checkedBorderPairs, 'Border pairs in PlacementExplainView must be exactly 10').toBe(10);
 
     const topologyStats = analyzeFile('features/placement/ResourceTopologyGraph.tsx');
     expect(topologyStats.violations, `ResourceTopologyGraph violations:\n${topologyStats.violations.join('\n')}`).toEqual([]);
@@ -9950,11 +9950,11 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     expect(approvalDetailStats.violations, `ApprovalDetail violations:\n${approvalDetailStats.violations.join('\n')}`).toEqual([]);
     expect(approvalDetailStats.totalStyleAttrs, 'Total style attributes in ApprovalDetail must be exactly 35').toBe(35);
     expect(approvalDetailStats.checkedObjects, 'Explicit style objects in ApprovalDetail must be exactly 3').toBe(3);
-    expect(approvalDetailStats.checkedPairs, 'Evaluated pairs in ApprovalDetail must be exactly 14').toBe(14);
+    expect(approvalDetailStats.checkedPairs, 'Evaluated pairs in ApprovalDetail must be exactly 15').toBe(15);
     expect(approvalDetailStats.unboundColorObjects, 'Unbound color objects in ApprovalDetail must be exactly 10').toBe(10);
     expect(approvalDetailStats.coveredColorObjects, 'Total covered color objects in ApprovalDetail must be exactly 13').toBe(13);
     expect(approvalDetailStats.checkedBorderObjects, 'Border objects in ApprovalDetail must be exactly 5').toBe(5);
-    expect(approvalDetailStats.checkedBorderPairs, 'Border pairs in ApprovalDetail must be exactly 6').toBe(6);
+    expect(approvalDetailStats.checkedBorderPairs, 'Border pairs in ApprovalDetail must be exactly 7').toBe(7);
 
     const headerStats = analyzeFile('shared/ui/Header.tsx');
     expect(headerStats.violations, `Header violations:\n${headerStats.violations.join('\n')}`).toEqual([]);
@@ -11025,7 +11025,7 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     }
 
     // Exact count verification for var(--color-border-subtle)
-    expect(borderSubtleCount, 'var(--color-border-subtle) exact occurrence count in apps/web/src must be 451').toBe(451);
+    expect(borderSubtleCount, 'var(--color-border-subtle) exact occurrence count in apps/web/src must be 456').toBe(456);
     expect(borderSubtleFiles.size, 'var(--color-border-subtle) file count in apps/web/src must be 39').toBe(39);
 
     // Fail-closed check 3: Total files with color literals must not exceed baseline file count

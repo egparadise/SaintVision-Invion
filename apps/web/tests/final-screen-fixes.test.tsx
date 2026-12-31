@@ -236,13 +236,15 @@ describe('a stop receipt without an output file', () => {
       : { shards: [], attempts: [], artifacts: [], items: [] }) as never);
     const running = { ...run, state: 'running' };
     await show(<RunDetail run={running} onBack={() => {}} onCancelRun={vi.fn()} />);
-    expect(at('long-run-waiting-node')!.textContent).toMatch(/돌아오기를 기다리는 중.*취소할 수 있습니다/);
+    expect(at('long-run-waiting-node')!.textContent).toMatch(/돌아오기를 기다리는 중.*멈췄는지는 다시 연결된 뒤에 확인됩니다.*취소할 수 있습니다/);
+    expect(at('long-run-waiting-node')!.textContent).not.toContain('뜻이 아닙니다');
     expect(at('run-detail-status-badge')!.textContent).not.toContain('FAILED');
     expect(at('run-stop-receipt')).toBeNull();
     act(() => root.unmount());
     root = createRoot(host);
     await studio();
-    expect(at('long-run-waiting-node')!.textContent).toMatch(/돌아오기를 기다리는 중.*취소할 수 있습니다/);
+    expect(at('long-run-waiting-node')!.textContent).toMatch(/돌아오기를 기다리는 중.*멈췄는지는 다시 연결된 뒤에 확인됩니다.*취소할 수 있습니다/);
+    expect(at('long-run-waiting-node')!.textContent).not.toContain('뜻이 아닙니다');
   });
 
   it('explains on the Run page why the work was not started', async () => {

@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { nodePlacement, placementStopReason } from '@/shared/api/nodeObservation';
+import { fetchWorkspaceStart } from '@/shared/api/workspaceStart';
 import {
   PLACEHOLDER_COMMAND_ID,
   WebTerminal,
@@ -109,23 +111,19 @@ export interface ActiveSessionTab {
 
 const KNOWN_TERMINAL_SHELLS = new Set<TerminalShellType>(['powershell', 'bash', 'zsh', 'cmd']);
 
-function isNodePtyEligible(
-  node: NodeItem,
-  hasWorkspaceCatalog: boolean,
-  workspaces: WorkspaceItem[]
-): boolean {
-  if (node.isDraining) return false;
-  if (!node.observationOnly && node.schedulable !== false) {
-    return true;
-  }
-  if (
-    hasWorkspaceCatalog &&
-    node.telemetryUnavailable === true &&
-    (node.status === 'active' || node.status === 'online')
-  ) {
-    return findReadyWorkspaceForNode(node.id, workspaces) !== null;
-  }
-  return false;
+/**
+ * The server attaches a terminal to an approved Run and checks it again. The screen refuses only a
+ * Node the server refused; one it said nothing about may ask. An open terminal outlives one late report.
+ */
+function isNodePtyEligible(node: NodeItem, openNodeId: string | null): boolean {
+  if (nodePlacement(node).state !== 'blocked') return true;
+  return node.id === openNodeId && node.availabilityReason === 'heartbeat-stale' && node.killSwitchEngaged !== true;
+}
+
+/** A Workspace without a Node runs where the server places it, so no single Node may be named. */
+function sessionNodeName(node: NodeItem, workspace: WorkspaceItem | null | undefined, nodeCount: number): string {
+  return nodeCount > 1 && node.telemetryUnavailable && workspace && !workspace.targetNodeId
+    ? '서버가 배정한 기기' : node.hostname;
 }
 
 function deriveShellTypeForNode(
@@ -177,10 +175,6 @@ function findReadyWorkspaceForNode(
   return null;
 }
 
-function isExplicitlySchedulableNode(node: NodeItem): boolean {
-  return !node.isDraining && !node.observationOnly && node.schedulable !== false;
-}
-
 export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
   nodes = [],
   workspaces,
@@ -208,6 +202,20 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
     if (newestRunning) setPickedRunId((picked) => picked ?? newestRunning);
   }, [newestRunning]);
   const selectedRunId = pickedRunId ?? '';
+  // The server refuses a terminal in any Workspace but the Run's own; with several, ask which one it is.
+  const [runWorkspace, setRunWorkspace] = useState<{ runId: string; workspaceId: string | null } | null>(null);
+  const asksRunWorkspace = commandId === undefined && Boolean(projectId && selectedRunId) &&
+    (workspaces ?? []).filter((w) => w.status === 'ready').length > 1;
+  const runWorkspaceSettled = !asksRunWorkspace || runWorkspace?.runId === selectedRunId;
+  const runWorkspaceId = runWorkspace?.runId === selectedRunId ? runWorkspace.workspaceId : null;
+  useEffect(() => {
+    if (runWorkspaceSettled) return;
+    let active = true;
+    const settle = (workspaceId: string | null) => { if (active) setRunWorkspace({ runId: selectedRunId, workspaceId }); };
+    fetchWorkspaceStart(projectId, selectedRunId).then(
+      (view) => settle(view.run.runId === selectedRunId ? view.workload.workspaceId : null), () => settle(null));
+    return () => { active = false; };
+  }, [projectId, selectedRunId, runWorkspaceSettled]);
   const runCommand = useRunCommand(projectId, commandId === undefined ? selectedRunId : null);
   const hasManualTabSelectionRef = useRef<boolean>(false);
   // Nodes whose tab the person closed: a refreshed list must not open it again.
@@ -253,16 +261,19 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
 
   useEffect(() => {
     if (commandId !== undefined || !selectedRunId) return;
+    // Hold a found command until its Workspace is known; an unfound one always clears the earlier Run's.
+    if (!runWorkspaceSettled && runCommand.commandId) return;
     setActiveCommandId(runCommand.commandId ?? '');
     setCommandInputDraft(runCommand.commandId ?? '');
     setCommandValidationError(null);
-  }, [commandId, selectedRunId, runCommand.commandId]);
+  }, [commandId, selectedRunId, runWorkspaceSettled, runCommand.commandId]);
 
+  const [openNodeId, setOpenNodeId] = useState<string | null>(null);
   const eligibleNodes = useMemo(() => {
     return (nodes || []).filter((n) =>
-      isNodePtyEligible(n, hasWorkspaceCatalog, workspaceList)
+      isNodePtyEligible(n, openNodeId)
     );
-  }, [nodes, hasWorkspaceCatalog, workspaceList]);
+  }, [nodes, openNodeId]);
 
   const primaryNode = useMemo(() => {
     if (eligibleNodes.length === 0) return null;
@@ -276,7 +287,7 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
                   n.id,
                   workspaceList,
                   defaultWorkspaceId,
-                  isExplicitlySchedulableNode(n)
+                  isNodePtyEligible(n, openNodeId)
                 )
               )
           )
@@ -289,7 +300,7 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
             n.id,
             workspaceList,
             defaultWorkspaceId,
-            isExplicitlySchedulableNode(n)
+            isNodePtyEligible(n, openNodeId)
           )
         )
       );
@@ -312,14 +323,14 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
           primaryNode.id,
           workspaceList,
           defaultWorkspaceId,
-          isExplicitlySchedulableNode(primaryNode)
+          isNodePtyEligible(primaryNode, openNodeId)
         )
       : null;
     const primaryShell = deriveShellTypeForNode(primaryNode, primaryWs);
 
     list.push({
       id: 'sess_init_01',
-      title: `${primaryNode.hostname} (${
+      title: `${sessionNodeName(primaryNode, primaryWs, nodes.length)} (${
         initialMode === 'ide' ? 'IDE' : formatShellDisplayName(primaryShell)
       })`,
       nodeId: primaryNode.id,
@@ -407,11 +418,11 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
             node.id,
             workspaceList,
             tab.workspaceId || defaultWorkspaceId,
-            isExplicitlySchedulableNode(node)
+            isNodePtyEligible(node, openNodeId)
           );
           const nextWorkspaceId = matchedWs?.id || '';
           const nextShell = deriveShellTypeForNode(node, matchedWs);
-          const nextTitle = `${node.hostname} (${
+          const nextTitle = `${sessionNodeName(node, matchedWs, nodes.length)} (${
             tab.mode === 'ide' ? 'IDE' : formatShellDisplayName(nextShell)
           })`;
           if (
@@ -532,16 +543,18 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
   const activeNode = activeSession
     ? nodes.find((n) => n.id === activeSession.nodeId) || null
     : null;
+  const connectedNodeId = connectionStatus === 'connected' && activeSession?.mode === 'terminal' ? activeSession.nodeId : null;
+  if (connectedNodeId !== openNodeId) setOpenNodeId(connectedNodeId);
   const activeNodeEligible = Boolean(
-    activeNode && isNodePtyEligible(activeNode, hasWorkspaceCatalog, workspaceList)
+    activeNode && isNodePtyEligible(activeNode, openNodeId)
   );
   const matchedActiveWorkspace =
     hasWorkspaceCatalog && activeNode && activeNodeEligible
       ? findReadyWorkspaceForNode(
           activeNode.id,
           workspaceList,
-          activeSession?.workspaceId || defaultWorkspaceId,
-          isExplicitlySchedulableNode(activeNode)
+          runWorkspaceId || activeSession?.workspaceId || defaultWorkspaceId,
+          isNodePtyEligible(activeNode, openNodeId)
         )
       : null;
   const resolvedWorkspaceId = hasWorkspaceCatalog
@@ -560,11 +573,11 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
     if (eligibleNodes.length === 0) {
       bindingUnavailableTitle = '대화형 PTY 연결 불가: 스케줄 가능한 실행 노드가 없습니다.';
       bindingUnavailableDetail =
-        '현재 클러스터의 모든 노드가 관측 전용(observation-only)이거나 스케줄 불가 상태입니다. PTY 티켓 발급 요청을 차단했습니다.';
+        `${placementStopReason(nodes, true) ?? '서버가 새 작업을 받지 않는 노드뿐입니다.'} 터미널 연결을 요청하지 않았습니다.`;
     } else if (!activeNode || !activeNodeEligible) {
       bindingUnavailableTitle = '대화형 PTY 연결 불가: 선택된 노드는 PTY 세션을 지원하지 않습니다.';
       bindingUnavailableDetail =
-        '관측 전용이 아닌 스케줄 가능 노드를 선택하십시오. PTY 티켓 발급 요청을 차단했습니다.';
+        `${activeNode ? `${nodePlacement(activeNode).reason}. ` : ''}다른 노드를 선택하십시오. 터미널 연결을 요청하지 않았습니다.`;
     } else if (hasWorkspaceCatalog && !matchedActiveWorkspace) {
       bindingUnavailableTitle = `대화형 PTY 연결 불가: 노드 ${activeNode.hostname}에 준비(ready)된 워크스페이스가 없습니다.`;
       bindingUnavailableDetail =
@@ -578,9 +591,11 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
     // Observation-only / unschedulable node guard (ADR-028 & ADR-041)
     if (
       mode === 'terminal' &&
-      !isNodePtyEligible(node, hasWorkspaceCatalog, workspaceList)
+      !isNodePtyEligible(node, openNodeId)
     ) {
-      const err = `노드 ${node.hostname}은(는) 관측 전용 노드로 대화형 PTY 세션을 생성할 수 없습니다.`;
+      const err = node.observationOnly
+        ? `노드 ${node.hostname}은(는) 관측 전용 노드로 대화형 PTY 세션을 생성할 수 없습니다.`
+        : `노드 ${node.hostname}에는 터미널을 열 수 없습니다: ${nodePlacement(node).reason}`;
       setSessionError(err);
       onCreateSessionError?.(err);
       return;
@@ -593,14 +608,14 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
           node.id,
           workspaceList,
           defaultWorkspaceId,
-          isExplicitlySchedulableNode(node)
+          isNodePtyEligible(node, openNodeId)
         )
       : null;
     const shellType = deriveShellTypeForNode(node, matchedWs);
     const newId = `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const newTab: ActiveSessionTab = {
       id: newId,
-      title: `${node.hostname} (${
+      title: `${sessionNodeName(node, matchedWs, nodes.length)} (${
         mode === 'ide' ? 'IDE' : formatShellDisplayName(shellType)
       })`,
       nodeId: node.id,
@@ -757,7 +772,7 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
               ➕ 새 세션 열기...
             </option>
             {nodes.map((n) => {
-              const isObs = !isNodePtyEligible(n, hasWorkspaceCatalog, workspaceList);
+              const isObs = !isNodePtyEligible(n, openNodeId);
               return (
                 <option
                   key={`term:${n.id}`}
@@ -766,7 +781,7 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
                   data-testid={`option-node-${n.id}`}
                 >
                   ⌨️ 터미널: {n.hostname} ({n.os === 'windows' ? 'PowerShell' : 'Bash'})
-                  {isObs ? ' [관측 전용 - PTY 불가]' : ''}
+                  {isObs ? ` [연결 불가 - ${nodePlacement(n).reason}]` : ''}
                 </option>
               );
             })}
@@ -835,7 +850,7 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
               data-testid="active-node-hostname"
               style={{ color: 'var(--color-text-primary)' }}
             >
-              {activeNode ? activeNode.hostname : '이용 가능한 PTY 노드 없음'}
+              {activeNode ? sessionNodeName(activeNode, matchedActiveWorkspace, nodes.length) : '이용 가능한 PTY 노드 없음'}
             </strong>{' '}
             ({activeNode?.ipAddress || '미할당'})
           </span>

@@ -42,6 +42,50 @@ const empty = { runId: RUN, projectId: PROJECT, state: 'failed', version: 6, att
   stopReceipt: null, resourceReleasePending: true };
 const run = { id: RUN, projectId: PROJECT, state: 'failed', version: 6, attempt: 1 } as any;
 
+describe('a Run that was never split into shards', () => {
+  const notice = () => at('run-reclaim-notice');
+  const noShards = () => { throw refusal(404, 'RES-0004', 'Shard parent not found'); };
+
+  it('is not shown as a permission or connection problem', async () => {
+    result = () => empty;
+    shards = noShards;
+    serve();
+    await show(<RunDetail run={run} onBack={() => {}} />);
+    expect(notice()).toBeNull();
+    await press(at('tab-shards'));
+    expect(host.textContent).toContain('샤드로 나누지 않은 실행입니다.');
+    expect(host.textContent).not.toContain('샤드 상태가 확인되지 않았습니다.');
+    expect(at('shard-aggregate-card')).toBeNull();
+    expect(host.textContent).not.toMatch(/동작 중인 샤드 존재|실행\/수집 중/);
+  });
+
+  it.each([
+    ['a refusal', () => { throw refusal(403, 'AUTH-0030', 'Project permission is unavailable'); }],
+    ['a server fault', () => { throw refusal(500, 'SYS-0001', 'server fault'); }],
+    ['a lost answer', () => { throw new TypeError('Failed to fetch'); }],
+  ])('still shows %s', async (_name, answer) => {
+    result = () => empty;
+    shards = answer;
+    serve();
+    await show(<RunDetail run={run} onBack={() => {}} />);
+    expect(notice()!.getAttribute('role')).toBe('alert');
+    expect(notice()!.textContent).toContain('샤드 상태를 확인하지 못했습니다');
+  });
+
+  it('still shows the 404 of a Run this user cannot reach', async () => {
+    result = () => empty;
+    shards = noShards;
+    const read = serve();
+    const answer = read.getMockImplementation()!;
+    read.mockImplementation(async (path: string, init?: any) => {
+      if (path.endsWith(`/runs/${RUN}`)) throw refusal(404, 'RES-0004', 'Run not found');
+      return answer(path, init);
+    });
+    await show(<RunDetail run={run} onBack={() => {}} />);
+    expect(notice()!.getAttribute('role')).toBe('alert');
+  });
+});
+
 describe('reading the stop receipt', () => {
   const answers: [string, () => unknown, string, string][] = [
     ['403', () => { throw refusal(403, 'AUTH-0030', 'grant required'); }, 'alert', 'grant required (AUTH-0030)'],

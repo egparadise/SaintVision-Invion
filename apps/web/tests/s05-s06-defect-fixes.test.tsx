@@ -202,6 +202,12 @@ describe('S05-FE & S06-FE Product Defect Fixes Regression Suite', () => {
       );
     });
 
+    await act(async () => {
+      const input = container.querySelector<HTMLInputElement>('[data-testid="pool-id-input"]')!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'pool-preview-01');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
     // Click '적격 노드 순위 조회' button
     const previewBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('적격 노드 순위 조회')
