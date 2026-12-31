@@ -520,7 +520,7 @@ const ProjectForm: React.FC<DatasetAndStorageCommitmentPanelProps> = ({
           }}
         >
           안내: 데이터셋 버전의 크기·건수·해시는 <strong>등록한 사람이 신고한 값(metadataSource=declared)</strong>으로 기록되며,
-          저장소 실물 일치 여부는 서버 응답의 <code>storageMetadataMatched</code> 값으로만 표시됩니다.
+          서버 응답의 <code>storageMetadataMatched</code> 값은 저장소에 기록된 해시·크기와 일치하는지만 나타내며, 저장된 파일을 읽어 확인한 결과가 아닙니다.
         </div>
 
         <form onSubmit={handleRegisterDatasetVersion} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
