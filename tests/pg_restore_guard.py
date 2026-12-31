@@ -49,7 +49,7 @@ def drain(admin):
         time.sleep(0.05)
 
 
-def settle(admin, base):
+def settle(admin, base, db):
     """Finish the maintenance that creating this fixture made due, in every connectable database.
 
     The guard compares the WAL position of the whole cluster. An automatic analyze that earlier
@@ -58,6 +58,8 @@ def settle(admin, base):
     """
     assert admin.execute("SHOW autovacuum").fetchone() == ("on",)
     names = [name for name, in admin.execute("SELECT datname FROM pg_database WHERE datallowconn ORDER BY datname")]
+    # Touch nothing else. An outer fixture of a nested call is already closed to connections.
+    assert set(names) == {"postgres", "template1", db}, "unexpected connectable database in the disposable cluster"
     # ANALYZE rewrites pg_statistic, so that table needs the second pass.
     for command in ("VACUUM (FREEZE, ANALYZE)", "VACUUM (FREEZE)"):
         drain(admin)
@@ -66,6 +68,30 @@ def settle(admin, base):
                 session.execute(command)
                 session.execute("SELECT pg_stat_force_next_flush()")
     drain(admin)
+
+
+SNAPSHOT = {"seen": float("-inf")}
+
+
+def insert_position(admin):
+    return admin.execute("SELECT pg_current_wal_insert_lsn()").fetchone()[0]
+
+
+def follow_background_snapshot(admin):
+    """Start a test just after the background writer's RUNNING_XACTS record.
+
+    PostgreSQL writes one at most every 15 seconds, and only after other WAL. Waiting for it here
+    leaves a test the rest of that interval. A record inside a guarded interval is still refused.
+    """
+    if time.monotonic() - SNAPSHOT["seen"] < 7:
+        return
+    # This record makes the next snapshot due. Its own end position leaves no gap before the wait.
+    own = admin.execute("SELECT pg_logical_emit_message(false, 'fixture', '')").fetchone()[0]
+    deadline = time.monotonic() + 60
+    while admin.execute("SELECT pg_current_wal_insert_lsn() <= %s::pg_lsn", (own,)).fetchone()[0]:
+        assert time.monotonic() < deadline, "no background snapshot in the disposable cluster"
+        time.sleep(0.05)
+    SNAPSHOT["seen"] = time.monotonic()
 
 
 def maintenance_due(dsn, **database):
@@ -112,8 +138,9 @@ def database():
                 writer.execute(sql.SQL("GRANT SELECT(subdbid,subenabled) ON pg_catalog.pg_subscription TO {}").format(ident))
             with psycopg.connect(make_conninfo(owner, user=role, password=password), autocommit=True) as reader:
                 fixture = Cluster(admin, owner, db, reader, role)
-                settle(admin, base)
+                settle(admin, base, db)
                 fixture.gate(False)
+                follow_background_snapshot(admin)
                 yield fixture
         finally:
             admin.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(db)))
@@ -180,12 +207,23 @@ def test_fixture_starts_without_automatic_maintenance_due(cluster):
         for name in ("postgres", "template1", cluster.db):
             assert maintenance_due(base, dbname=name) == set()
         # The same query does report a relation once enough rows changed.
-        with psycopg.connect(cluster.dsn, autocommit=True) as writer:
+        # Autovacuum skips a locked table, so it cannot clear the counters before they are read.
+        with (psycopg.connect(cluster.dsn) as blocker,
+              psycopg.connect(cluster.dsn, autocommit=True) as writer):
+            blocker.execute("LOCK TABLE work IN SHARE UPDATE EXCLUSIVE MODE")
             writer.execute("INSERT INTO work SELECT n,'shown','synthetic' FROM generate_series(10,2010) n")
             writer.execute("SELECT pg_stat_force_next_flush()")
-        assert "public.work" in maintenance_due(base, dbname=cluster.db)
+            assert "public.work" in maintenance_due(base, dbname=cluster.db)
     finally:
         cluster.gate(False)
+
+
+def test_fixture_starts_in_a_quiet_interval(cluster):
+    position = insert_position(cluster.admin)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        assert insert_position(cluster.admin) == position
+        time.sleep(0.1)
 
 
 def test_exact_backup_and_no_new_connections_at_handoff(cluster, backup):
