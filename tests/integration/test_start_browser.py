@@ -59,20 +59,30 @@ def served(app):
 @contextmanager
 def watched(runtime):
     """The operator's observation loop: the server only trusts a Node seen within a minute."""
-    stop = Event()
+    stop, ended = Event(), []
 
     def loop():
         while not stop.wait(15):
-            runtime.observe()
+            try:
+                runtime.observe()
+            except Exception as error:
+                # It has already asked again as often as the product does. Keep the kind, not the text.
+                ended.append((type(error).__name__, getattr(error, "code", None), getattr(error, "status", None)))
+                return
 
     runtime.observe()
     thread = Thread(target=loop, daemon=True)
     thread.start()
     try:
         yield
+    except BaseException as error:
+        if ended:
+            error.add_note(f"The Node was no longer observed after {ended}")
+        raise
     finally:
         stop.set()
         thread.join(timeout=20)
+    assert not ended, f"The Node was no longer observed after {ended}"
 
 
 def enable_terminal(f):

@@ -87,6 +87,7 @@ from inv.tooling import NodePrincipal
 from inv.workspace_files import decode_snapshot
 from inv import workspace_config as ws_config_mod
 from jwt_support import jwt_fixture
+from node_polling import poll_resources
 from pki_support import authority, credentials, issue
 from saintvision.ids import new_id as business_id
 from saintvision.server import create_app
@@ -109,6 +110,20 @@ _WRITE_SQL_RE = re.compile(
     r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|COPY|MERGE|CALL)\b",
     re.IGNORECASE,
 )
+
+
+def shown(locator, text=None, timeout=15_000) -> bool:
+    """Wait for what a check is about to read, and say whether it came. The check must use the answer or read again."""
+    from playwright.sync_api import expect
+
+    try:
+        if text is None:
+            expect(locator.first).to_be_visible(timeout=timeout)
+        else:
+            expect(locator.first).to_contain_text(text, timeout=timeout)
+    except AssertionError:
+        return False
+    return True
 
 
 def _problem_code(resp) -> str:
@@ -627,6 +642,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         "findings": [],
         "pageErrors": [],
         "workerErrors": [],
+        "observationsAskedAgain": {"409": 0, "503": 0, "exhausted": 0},
         "disconnectWorkerErrors": {"counts": {}, "samples": {}, "unexpected": []},
         "unexpectedAlerts": [],
         "expectedAlertsObserved": [],
@@ -1096,7 +1112,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                 if time.monotonic() - last_obs >= 4.0:
                     try:
                         if not node_down.is_set():
-                            observer.poll_resources(node_principal)
+                            poll_resources(observer, node_principal, report)
                     except Exception as exc:
                         _record_worker_exception(report, report_lock, "obs_poll", exc, node_down=node_down)
                     try:
@@ -1346,12 +1362,11 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 if ref1.count() > 0:
                                     ref1.first.click()
                                     time.sleep(0.8)
-                                item1_again = app1_page.get_by_test_id(f"approval-item-{approval_id}")
-                                if item1_again.count() > 0:
-                                    item1_again.first.click()
-                                    time.sleep(0.4)
+                                app1_page.get_by_test_id(f"approval-item-{approval_id}").first.click()
+                                # The first vote is on screen before the button is judged; until then it is only busy.
+                                first_vote_shown = shown(app1_page.get_by_test_id("approval-progress"), "1/2")
                                 any_approve_btn = app1_page.get_by_role("button", name=re.compile(r"(승인 확정|2차 최종 승인 확정)"))
-                                self_blocked_ok = (
+                                self_blocked_ok = first_vote_shown and (
                                     any_approve_btn.count() == 0
                                     or all(b.is_disabled() for b in any_approve_btn.all())
                                 )
@@ -1367,12 +1382,12 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 ref2.first.click()
                                 time.sleep(0.8)
                             app2_page.get_by_test_id(f"approval-item-{approval_id}").first.click()
-                            time.sleep(0.4)
 
                             progress_el = app2_page.get_by_test_id("approval-progress")
+                            shown(progress_el, "1/2")
                             progress_text = progress_el.first.inner_text() if progress_el.count() > 0 else ""
                             btn2 = app2_page.get_by_role("button", name="2차 최종 승인 확정", exact=True)
-                            has_second_label = btn2.count() > 0
+                            has_second_label = shown(btn2)
                             shot2_before = take_shot(app2_page, f"{tag}_approver2_before.png")
 
                             if strict_bug4_audit:
@@ -1392,10 +1407,9 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                     "approver1SelfBlockedShot": shot1_after,
                                 }, shot2_before)
 
-                            target_btn = btn2 if has_second_label else app2_page.get_by_role("button", name="승인 확정", exact=True)
-                            expect(target_btn).to_be_enabled(timeout=15_000)
+                            expect(btn2).to_be_enabled(timeout=15_000)
                             with app2_page.expect_response(lambda r: r.url.endswith("/decision")) as d2:
-                                target_btn.click()
+                                btn2.click()
                             assert d2.value.status == 200, d2.value.text()
                             take_shot(app2_page, f"{tag}_approver2_done.png")
 
@@ -1798,17 +1812,21 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 if "SUCCEEDED" in term_final_badge or "FAILED" in term_final_badge:
                                     break
                                 time.sleep(1.5)
-                            time.sleep(0.5)
-                            term_box_final = req_page.get_by_test_id("web-terminal-container")
-                            term_box_final_txt = term_box_final.first.inner_text() if term_box_final.count() > 0 else ""
-                            term_studio_final_txt = req_page.locator("main").inner_text()
+                            # The end is written by a later answer than the badge; read it within the same limit.
+                            while True:
+                                time.sleep(0.5)
+                                term_box_final = req_page.get_by_test_id("web-terminal-container")
+                                term_box_final_txt = term_box_final.first.inner_text() if term_box_final.count() > 0 else ""
+                                term_studio_final_txt = req_page.locator("main").inner_text()
+                                normal_close_notice_seen = (
+                                    "위 출력은 그대로 남습니다" in term_box_final_txt
+                                    or "프로그램이 끝났습니다" in term_box_final_txt
+                                    or "프로그램이 끝났습니다" in term_studio_final_txt
+                                )
+                                term_exit_zero_seen = "exitCode: 0" in term_studio_final_txt or "종료 코드 0" in term_studio_final_txt
+                                if (normal_close_notice_seen and term_exit_zero_seen) or time.monotonic() >= wait_term_done:
+                                    break
                             term_err_alert_cnt = req_page.get_by_test_id("terminal-error-alert").count()
-                            normal_close_notice_seen = (
-                                "위 출력은 그대로 남습니다" in term_box_final_txt
-                                or "프로그램이 끝났습니다" in term_box_final_txt
-                                or "프로그램이 끝났습니다" in term_studio_final_txt
-                            )
-                            term_exit_zero_seen = "exitCode: 0" in term_studio_final_txt or "종료 코드 0" in term_studio_final_txt
                             shot_term = take_shot(req_page, "07_web_terminal_autoconnect.png")
 
                             with psycopg.connect(owner_dsn) as conn:
@@ -3024,6 +3042,7 @@ def test_unlabeled_image_refuses_checkpoint_run_on_screen(monkeypatch, tmp_path)
         "findings": [],
         "pageErrors": [],
         "workerErrors": [],
+        "observationsAskedAgain": {"409": 0, "503": 0, "exhausted": 0},
         "unexpectedAlerts": [],
         "expectedAlertsObserved": [],
         "informationalAlertsObserved": [],
@@ -3353,7 +3372,7 @@ def test_unlabeled_image_refuses_checkpoint_run_on_screen(monkeypatch, tmp_path)
                     report["workerErrors"].append(f"renewal_sweep:{type(exc).__name__}:{exc}")
                 if time.monotonic() - last_obs >= 4.0:
                     try:
-                        observer.poll_resources(node_principal)
+                        poll_resources(observer, node_principal, report)
                     except Exception as exc:
                         report["workerErrors"].append(f"obs:{type(exc).__name__}:{exc}")
                     last_obs = time.monotonic()
@@ -3586,7 +3605,7 @@ def test_unlabeled_image_refuses_checkpoint_run_on_screen(monkeypatch, tmp_path)
                         )
 
                         req_page.get_by_role("button", name="🔍 불변 증거 열람").click()
-                        time.sleep(1.5)
+                        shown(req_page.locator("main"), "before-execution.checkpoint-unsupported")
                         nl_ev_text = req_page.locator("main").inner_text()[:1500]
                         shot_nl_ev = take_shot(req_page, "12c_nolabel_evidence.png")
 

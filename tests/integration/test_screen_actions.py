@@ -53,6 +53,7 @@ from inv.sessions import RenewalAuthority
 from inv.tooling import NodePrincipal
 
 from jwt_support import jwt_fixture
+from node_polling import poll_resources
 
 from saintvision.ids import new_id as business_id
 from saintvision.server import create_app
@@ -306,6 +307,7 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
         "findings": [],
         "pageErrors": [],
         "workerErrors": [],
+        "observationsAskedAgain": {"409": 0, "503": 0, "exhausted": 0},
     }
 
     def record_cli(step: str, command: str, detail: dict):
@@ -807,7 +809,7 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                 if time.monotonic() - last_obs >= 4.0:
                     try:
                         if not node_down.is_set():
-                            observer.poll_resources(node_principal)
+                            poll_resources(observer, node_principal, report)
                     except Exception as exc:
                         if not node_down.is_set():
                             report["workerErrors"].append(f"obs_poll:{type(exc).__name__}:{exc}")
@@ -1205,20 +1207,14 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                                 ref2.first.click()
                                 time.sleep(0.8)
                             app2_page.get_by_test_id(f"approval-item-{approval_id}").first.click()
-                            time.sleep(0.4)
 
                             btn2 = app2_page.get_by_role("button", name="2차 최종 승인 확정", exact=True)
-                            has_second_label = btn2.count() > 0
+                            expect(btn2).to_be_visible(timeout=15_000)
                             take_shot(app2_page, f"{tag}_approver2_before.png")
 
-                            target_btn = (
-                                btn2
-                                if has_second_label
-                                else app2_page.get_by_role("button", name="승인 확정", exact=True)
-                            )
-                            expect(target_btn).to_be_enabled(timeout=15_000)
+                            expect(btn2).to_be_enabled(timeout=15_000)
                             with app2_page.expect_response(lambda r: r.url.endswith("/decision")) as d2:
-                                target_btn.click()
+                                btn2.click()
                             assert d2.value.status == 200, d2.value.text()
                             take_shot(app2_page, f"{tag}_approver2_done.png")
 

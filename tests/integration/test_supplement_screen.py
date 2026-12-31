@@ -41,6 +41,7 @@ from inv.sandbox import SandboxProfile
 from inv.sessions import RenewalAuthority
 from inv.tooling import NodePrincipal
 from jwt_support import jwt_fixture
+from node_polling import poll_resources
 from saintvision.ids import new_id as business_id
 from saintvision.server import create_app
 from test_approval_browser import ROOT, pytestmark as browser_marks
@@ -78,6 +79,20 @@ PART = 16 * 1024 * 1024
 # Chromium can emit a download event for this size without an OS dialog.
 PART_COUNT = 7
 LIMIT = PART * (PART_COUNT - 1) + 12445
+
+
+def shown(locator, text=None, timeout=15_000) -> bool:
+    """Wait for what a check is about to read, and say whether it came. The check must use the answer or read again."""
+    from playwright.sync_api import expect
+
+    try:
+        if text is None:
+            expect(locator.first).to_be_visible(timeout=timeout)
+        else:
+            expect(locator.first).to_contain_text(text, timeout=timeout)
+    except AssertionError:
+        return False
+    return True
 
 
 def ask(page, operation, node=None):
@@ -176,6 +191,7 @@ def test_supplement_screen(monkeypatch, tmp_path):
         "findings": [],
         "pageErrors": [],
         "workerErrors": [],
+        "observationsAskedAgain": {"409": 0, "503": 0, "exhausted": 0},
         "workerErrorKinds": [],
     }
 
@@ -605,13 +621,13 @@ def test_supplement_screen(monkeypatch, tmp_path):
                 }
             )
 
-        # The product has one observer. A second poll of the same Node that overlaps it makes the kernel
+        # The product has one observing worker. A second poll of the same Node that overlaps it makes the kernel
         # refuse the one that began first and ended last, so the two callers here take turns.
         observing = Lock()
 
         def observe():
             with observing:
-                observer.poll_resources(node_principal)
+                poll_resources(observer, node_principal, report)
 
         def run_workers():
             last_obs = 0.0
@@ -974,15 +990,15 @@ def test_supplement_screen(monkeypatch, tmp_path):
                                 if ref1.count() > 0:
                                     ref1.first.click()
                                     time.sleep(0.8)
-                                item1_again = app1_page.get_by_test_id(f"approval-item-{approval_id}")
-                                if item1_again.count() > 0:
-                                    item1_again.first.click()
-                                    time.sleep(0.4)
+                                app1_page.get_by_test_id(f"approval-item-{approval_id}").first.click()
+                                # The first vote is on screen before the button is judged; until then it is only busy.
+                                first_vote_shown = shown(app1_page.get_by_test_id("approval-progress"), "1/2")
                                 any_approve_btn = app1_page.get_by_role(
                                     "button", name=re.compile(r"(승인 확정|2차 최종 승인 확정)")
                                 )
-                                self_blocked_ok = any_approve_btn.count() == 0 or all(
-                                    b.is_disabled() for b in any_approve_btn.all()
+                                self_blocked_ok = first_vote_shown and (
+                                    any_approve_btn.count() == 0
+                                    or all(b.is_disabled() for b in any_approve_btn.all())
                                 )
                                 shot1_after = take_shot(app1_page, f"{tag}_approver1_self_blocked.png")
                             else:
@@ -996,12 +1012,12 @@ def test_supplement_screen(monkeypatch, tmp_path):
                                 ref2.first.click()
                                 time.sleep(0.8)
                             app2_page.get_by_test_id(f"approval-item-{approval_id}").first.click()
-                            time.sleep(0.4)
 
                             progress_el = app2_page.get_by_test_id("approval-progress")
+                            shown(progress_el, "1/2")
                             progress_text = progress_el.first.inner_text() if progress_el.count() > 0 else ""
                             btn2 = app2_page.get_by_role("button", name="2차 최종 승인 확정", exact=True)
-                            has_second_label = btn2.count() > 0
+                            has_second_label = shown(btn2)
                             shot2_before = take_shot(app2_page, f"{tag}_approver2_before.png")
 
                             if strict_bug4_audit:
@@ -1025,14 +1041,9 @@ def test_supplement_screen(monkeypatch, tmp_path):
                                     shot2_before,
                                 )
 
-                            target_btn = (
-                                btn2
-                                if has_second_label
-                                else app2_page.get_by_role("button", name="승인 확정", exact=True)
-                            )
-                            expect(target_btn).to_be_enabled(timeout=15_000)
+                            expect(btn2).to_be_enabled(timeout=15_000)
                             with app2_page.expect_response(lambda r: r.url.endswith("/decision")) as d2:
-                                target_btn.click()
+                                btn2.click()
                             assert d2.value.status == 200, d2.value.text()
                             take_shot(app2_page, f"{tag}_approver2_done.png")
 
