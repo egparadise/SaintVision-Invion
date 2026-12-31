@@ -86,6 +86,8 @@ def ask(page, operation, node=None):
     page.get_by_test_id("containment-operation").select_option(operation)
     if node:
         page.get_by_test_id("containment-node").select_option(node)
+    if operation == "quarantine":
+        page.get_by_test_id("quarantine-interval").select_option("stop-not-confirmed")
     with page.expect_response(
         lambda r: r.request.method == "POST" and r.url.endswith("/containment-approvals")
     ) as response:
