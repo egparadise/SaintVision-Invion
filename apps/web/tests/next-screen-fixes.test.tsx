@@ -103,6 +103,30 @@ it('says why a cancellation was refused, and that it is unknown without an answe
   expect(cancelProblem(refusal(409, 'GRAPH-0003', 'Run version differs'))).toContain('거절됐습니다: Run version differs (GRAPH-0003)');
   expect(cancelProblem(new TypeError('Failed to fetch'))).toBe('취소를 확인하지 못했습니다. 실행 상태를 새로고침한 뒤 확인하세요.');
   expect(cancelProblem(refusal(503, 'DB-0001', 'busy'))).toMatch(/^취소를 확인하지 못했습니다.*busy \(DB-0001\)$/);
+  // These two may follow a send that was carried out, and the same key is kept for another try.
+  for (const status of [408, 429])
+    expect(cancelProblem(refusal(status, 'API-0001', 'later'))).toMatch(/^취소를 확인하지 못했습니다.*later \(API-0001\)$/);
+  // A portal's error page is not shown as text.
+  expect(cancelProblem(refusal(502, 'NET-0502', '<html>Bad Gateway</html>'))).toMatch(/서버 응답: HTTP 502$/);
+  expect(cancelProblem(refusal(404, 'NET-0404', '<html>none</html>'))).toBe('취소가 거절됐습니다: HTTP 404');
+});
+
+it('drops a receipt answer when Studio shows another Run by then', async () => {
+  shards = () => member('stopped');
+  result = () => empty;
+  serve();
+  const OTHER = 'run_other';
+  const studio = (initialRunId: string) => show(<DeveloperStudio project={{ id: PROJECT, name: 'P', createdAt: '2026-12-31T00:00:00Z' }} nodes={[]}
+    runs={[run, { ...run, id: OTHER }]} currentUser={{ id: 'u', name: 'U', role: 'requester', tenantId: 't' }} initialStep={4} initialRunId={initialRunId} />);
+  await studio(RUN);
+  let answer!: (value: unknown) => void;
+  result = () => new Promise((resolve) => { answer = resolve; });
+  await press(at('inspect-receipt-btn'));
+  result = () => empty; // what the other Run's own reads get
+  await studio(OTHER);
+  await act(async () => { answer(empty); });
+  expect(at('studio-action-notice')).toBeNull();
+  expect(at('receipt-modal')).toBeNull();
 });
 
 it('shows an unknown Run state as unknown', async () => {

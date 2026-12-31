@@ -1,5 +1,6 @@
 import type { NodeStopReceiptView, ResultStopReceipt, RunResultView } from '@/contracts/types';
 import { apiClient, ApiError } from '@/shared/api/client';
+import { problemText } from '@/shared/api/problemText';
 
 const REASONS: Record<string, string> = {
   exited: '프로세스가 끝남',
@@ -48,7 +49,6 @@ export async function readStopReceipt(
     return { receipt: receiptOfResult(result) };
   } catch (error) {
     if (!(error instanceof ApiError)) return { error: '서버의 응답을 받지 못했습니다. 연결을 확인한 뒤 다시 시도하세요.' };
-    const { status, code, detail, title } = error.problem;
-    return { error: `${detail || title || '이유 없음'} (${code || `HTTP ${status}`})` };
+    return { error: problemText(error.problem) };
   }
 }

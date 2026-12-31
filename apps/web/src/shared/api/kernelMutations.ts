@@ -5,6 +5,7 @@ import type {
   ApprovalView,
   ControlRunDetail,
 } from '../../../../../packages/contracts-ts/src';
+import { problemText } from './problemText';
 
 interface ApprovalIntent {
   id: string;
@@ -46,6 +47,10 @@ if (typeof globalThis !== 'undefined') {
   });
 }
 
+/** A server fault, a request timeout or a rate limit: an earlier send with the same key may have been carried out. */
+const leavesOutcomeOpen = (status: unknown) =>
+  status === 408 || status === 429 || (typeof status === 'number' && status >= 500);
+
 /**
  * Determines whether a mutation failure should preserve the idempotency cache for retry.
  * Invariant:
@@ -66,7 +71,7 @@ function isRetryableMutationError(err: any): boolean {
     // Explicitly marked non-retryable by server (e.g. 409 GRAPH-0003, 403 AUTH-0034, 422)
     return false;
   }
-  if (status === 408 || status === 429 || (typeof status === 'number' && status >= 500)) {
+  if (leavesOutcomeOpen(status)) {
     // Transient server or rate-limit errors
     return true;
   }
@@ -75,6 +80,15 @@ function isRetryableMutationError(err: any): boolean {
   }
   // Other 4xx client errors (400, 401, 403, 404, 409, 422)
   return false;
+}
+
+/** Only a refusal says that nothing was cancelled; a server fault or a lost answer leaves it open. */
+export function cancelProblem(error: unknown): string {
+  const problem = error instanceof ApiError ? error.problem : null;
+  if (problem && !leavesOutcomeOpen(problem.status) && !isRetryableMutationError(error)) {
+    return `취소가 거절됐습니다: ${problemText(problem)}`;
+  }
+  return `취소를 확인하지 못했습니다. 실행 상태를 새로고침한 뒤 확인하세요.${problem ? ` 서버 응답: ${problemText(problem)}` : ''}`;
 }
 
 /** The displayed action digest stays fixed across the challenge roundtrip. Reuses Idempotency-Key on retry. */
@@ -123,14 +137,6 @@ export async function decideApproval(
 }
 
 /** Read the current version; never retry a mutation through an alternate route. Reuses Idempotency-Key and payload on retry. */
-/** Only a refusal says that nothing was cancelled; a server fault or a lost answer leaves it open. */
-export function cancelProblem(error: unknown): string {
-  const problem = error instanceof ApiError ? error.problem : null;
-  const reason = problem ? `${problem.detail || problem.title} (${problem.code || `HTTP ${problem.status}`})` : '';
-  if (problem && problem.status < 500) return `취소가 거절됐습니다: ${reason}`;
-  return `취소를 확인하지 못했습니다. 실행 상태를 새로고침한 뒤 확인하세요.${reason && ` 서버 응답: ${reason}`}`;
-}
-
 export async function cancelKernelRun(
   projectId: string | undefined,
   runId: string,

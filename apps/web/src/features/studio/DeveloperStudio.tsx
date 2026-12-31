@@ -137,6 +137,8 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
 
   // Step 4: Active Run, Live Logs, Cancellation, Receipts & Artifacts
   const [activeRunId, setActiveRunId] = useState<string | null>(initialRunId || (runs[0]?.id ?? null));
+  const shownRunId = useRef(activeRunId);
+  useEffect(() => { shownRunId.current = activeRunId; }, [activeRunId]);
   const [liveRun, setLiveRun] = useState<RunItem | null>(() => {
     const targetId = initialRunId || runs[0]?.id;
     return targetId ? runs.find((r) => r.id === targetId) || null : null;
@@ -937,6 +939,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       }
       if (!receipt && activeRunId) {
         const read = await readStopReceipt(selectedProjectId, activeRunId);
+        if (shownRunId.current !== activeRunId) return; // Another Run is shown by now.
         if (read.error !== undefined) {
           setSelectedReceipt(null);
           setStudioActionNotice({ type: 'error', message: `물리 정지 영수증(NodeStopReceipt) 조회 실패: ${read.error}` });
