@@ -153,7 +153,7 @@ class AdmissionConnections:
         with self.lock:
             conn = self.idle.pop() if self.idle else None
         if conn is None:
-            conn = psycopg.connect(dsn, row_factory=dict_row, autocommit=True, prepare_threshold=1)
+            conn = psycopg.connect(dsn, row_factory=dict_row, autocommit=True, prepare_threshold=0)
         try:
             with conn.transaction():
                 yield conn
@@ -239,6 +239,8 @@ class Database:
                     " set_config('inv.trace_id', %s, true)",
                     (tenant, current_trace_id()),
                 )
+                if admission is not None:
+                    conn.execute("SET LOCAL plan_cache_mode = force_generic_plan")
                 conn.execute("SET LOCAL lock_timeout = '500ms'")
                 conn.execute("SET LOCAL statement_timeout = '2s'")
                 observed_conn = (
