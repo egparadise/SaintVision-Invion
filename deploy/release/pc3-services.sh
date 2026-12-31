@@ -108,6 +108,14 @@ check_data_changes() {
     fi
   done
   DATA_CHANGES=("${changes[@]}")
+  if [[ "$ACTION" == preflight ]]; then
+    if (( ${#changes[@]} )); then
+      echo "Data recreation required. Review backup and outage before INV_RECREATE_DATA='${changes[*]}'." >&2
+    else
+      echo "Data recreation not required."
+    fi
+    return 0
+  fi
   if (( ${#changes[@]} )); then
     [[ "${INV_RECREATE_DATA:-}" == "${changes[*]}" ]] ||
       { echo "Review backup and outage. Required INV_RECREATE_DATA='${changes[*]}' for this operation." >&2; exit 2; }
@@ -207,6 +215,7 @@ case "$ACTION" in
     if [[ "$LEGACY" == 1 || -n "${INV_RELEASE_ROLLBACK_MANIFEST:-}" ]]; then
       rollback_images
     fi
+    check_data_changes
     if [[ "$LEGACY" == 0 ]]; then require_observer; fi
     ;;
   recover-data)

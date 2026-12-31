@@ -160,6 +160,11 @@ api_config_path.write_text(json.dumps(dict(identity=dict(tenant_id=tenant_id,iss
 dsn=tmp_path/'runtime.dsn'
 dsn.write_text(os.environ['INV_RUNTIME_DSN'])
 command('python','tools/prepare_server_config.py','--image',os.environ['BACKEND'],'--directory',str(bundle),'--worker-volume',os.environ['INV_WORKER_CONFIG_VOLUME'],'--volume',os.environ['INV_CONFIG_VOLUME'],'--observer-dsn-file',str(dsn))
+pc3('preflight')
+mark('Candidate preflight before migration OK')
+command(sys.executable, '-m', 'alembic', 'upgrade', 'head')
+command('docker','exec','saintvision-postgres','psql','-X','-U','postgres','-d','saintvision','-Atqc',
+        'select version_num from public.alembic_version')
 def launch(first=False):
     command("bash","tests/pc3_frozen_copy.sh")
     pc3('preflight')
@@ -314,6 +319,7 @@ with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
     certificates(certs)
     live = root / "live"
     live.mkdir()
+    live.chmod(0o755)  # nginx workers traverse the read-only web root under umask 077.
     (live/"idp.conf").write_text("server { listen 443 ssl; server_name idp.sv.lan; ssl_certificate /etc/nginx/certs/portal.crt; ssl_certificate_key /etc/nginx/certs/portal.key; location / { proxy_pass "+base+"; } }")
     (live/"cp-gateway.conf").write_text("server { listen 443 ssl; server_name cp.sv.lan; ssl_certificate /etc/nginx/certs/cp.crt; ssl_certificate_key /etc/nginx/certs/cp.key; location / { proxy_pass http://127.0.0.1:8080; } }")
     template = Path("deploy/release/nginx/default-gateway.conf.template").read_text()
@@ -334,9 +340,11 @@ with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
         return subprocess.check_output(["docker","inspect","-f","{{.Id}} {{.State.StartedAt}}","saintvision-web"], text=True).split()
     def gateway(action, *args):
         command(sys.executable, "tools/role_gateway_apply.py", action, "--live", str(live), *args)
-    def verify_gateway():
+    def wait_portal():
         command("curl","-fsS","--cacert",str(certs/"ca.crt"),"--retry","20","--retry-all-errors",
                 "--retry-delay","1","--resolve","portal.sv.lan:443:127.0.0.1",origin+"/healthz")
+    def verify_gateway():
+        wait_portal()
         gateway("verify","--ca",str(certs/"ca.crt"),"--portal-cert",str(certs/"portal.crt"),
                 "--api-cert",str(certs/"cp.crt"))
     verify_gateway()
@@ -765,23 +773,37 @@ with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
                 for row in response.json()["items"]:
                     if (row["nodeId"] == node_id and row["status"] == "lost"
                             and row.get("labels", {}).get("availabilityReason") == "offline"):
-                        observed.setdefault("server", time.monotonic() - t)
-            t = time.monotonic()
+                        # The browser driver and PG container use the same Linux host UTC clock.
+                        # Use the heartbeat on this exact offline response, including in-flight polls.
+                        observed.setdefault("server", datetime.now(timezone.utc))
+                        observed.setdefault("heartbeat", row["lastHeartbeatAt"])
+            started = time.monotonic()
+            utc_start = datetime.now(timezone.utc)
             req_page.on("response", note_response)
             proc.send_signal(__import__("signal").SIGSTOP)
             expect(card).to_contain_text("OFFLINE", timeout=60000)
-            badge = time.monotonic() - t
-            expect(card).to_contain_text("서버가 오프라인으로 판정함", timeout=max(1, (60 - badge) * 1000))
-            reason = time.monotonic() - t
+            badge_at = datetime.now(timezone.utc)
+            expect(card).to_contain_text("서버가 오프라인으로 판정함", timeout=max(1, (60 - (time.monotonic() - started)) * 1000))
+            reason_at = datetime.now(timezone.utc)
             req_page.remove_listener("response", note_response)
-            mark(f'Loss: automatic badge={badge:.6f}s, server={observed.get("server")}s, reason={reason:.6f}s')
-            assert max(observed["server"], badge, reason) <= 60
+            assert observed.get("heartbeat"), "missing lastHeartbeatAt on offline response"
+            last = datetime.fromisoformat(observed["heartbeat"].replace("Z", "+00:00"))
+            assert last.utcoffset() is not None
+            assert abs((reason_at - utc_start).total_seconds() - (time.monotonic() - started)) < 0.1
+            badge, server, reason = [(at - last).total_seconds() for at in
+                                     (badge_at, observed["server"], reason_at)]
+            mark(f'Loss: lastHeartbeatAt={last.isoformat()} automatic badge={badge:.6f}s, '
+                 f'server={server:.6f}s, reason={reason:.6f}s')
+            assert all(0 <= elapsed <= 60 for elapsed in (badge, server, reason))
             proc.send_signal(__import__("signal").SIGCONT)
             expect(card).to_contain_text('새 작업을 받을 수 있음',timeout=30000)
             mark('Recovery shown')
             before = web_state()
             pc3('stop')
+            gateway_start = time.monotonic()
             command("sudo","systemctl","restart","docker")
+            wait_portal()
+            mark(f"Docker restart to successful portal response={time.monotonic()-gateway_start:.6f}s")
             pc3('recover-data')
             command('curl','-fsS','--retry','30','--retry-all-errors','--retry-delay','1','http://127.0.0.1:9000/minio/health/live')
             launch()
