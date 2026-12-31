@@ -8,6 +8,8 @@ providers are connected. Explicit project ceilings are required before use.
 
 from dataclasses import asdict
 from decimal import Decimal
+from datetime import datetime, timezone
+import json
 from time import perf_counter_ns
 from .approvals import ApprovalStore, digest
 from .capacity import project_capacity
@@ -23,6 +25,33 @@ from .leases import Allocation, LeaseStore, active_total, lock_resources, lock_r
 from .runs import event
 from .scheduler import Candidate, Request, place
 from .gpu import verified_gpu_devices
+
+
+MAX_SCHEDULER_INPUT_BYTES = 65536
+
+
+def _scheduler_record(request, candidates, now, snapshot_id, policy_version):
+    # Only the pure scheduler arguments. Never serialize a model, grant or DB row.
+    def fields(item):
+        return {
+            key: (str(value) if isinstance(value, Decimal)
+                  else value.astimezone(timezone.utc).isoformat() if isinstance(value, datetime)
+                  else value)
+            for key, value in asdict(item).items()
+        }
+
+    data = {
+        "request": fields(request),
+        "candidates": [fields(candidate) for candidate in candidates],
+        "now": now.astimezone(timezone.utc).isoformat(),
+        "snapshot_id": snapshot_id,
+        "policy_version": policy_version,
+    }
+    encoded = json.dumps(data, separators=(",", ":"), allow_nan=False).encode()
+    if len(encoded) > MAX_SCHEDULER_INPUT_BYTES:
+        return {"schedulerInput": None, "schedulerInputSha256": None,
+                "schedulerInputUnavailable": "size_limit"}
+    return {"schedulerInput": json.loads(encoded), "schedulerInputSha256": digest(data)}
 
 
 class _StalePlacement(Exception):
@@ -339,7 +368,8 @@ class PlacementStore:
             result = {"runId": run_id, "placement": explain, "leases": leases}
             if model_observation is not None:
                 model_observation.bind(conn, principal, project, run_id, result)
-            event(conn, principal.tenant_id, run_id, "inv.run.placement_reserved", result)
+            record = _scheduler_record(request, candidates, now, snapshot_id, policy_version)
+            event(conn, principal.tenant_id, run_id, "inv.run.placement_reserved", {**result, **record})
             return approvals._save(conn, project, "placement.reserve", key, result)
 
     def _selected_guard(
@@ -636,6 +666,7 @@ class PlacementStore:
             ]
             return {
                 "explain": explain,
+                "schedulerRecord": _scheduler_record(request, candidates, now, snapshot_id, policy_version),
                 "allocations": sorted(allocations),
                 "resourceIds": sorted(resource_ids),
                 "guard": self._selected_guard(conn, project, limits, resource_ids),
@@ -830,7 +861,7 @@ class PlacementStore:
                             principal.tenant_id,
                             run_id,
                             "inv.run.placement_reserved",
-                            result,
+                            {**result, **speculative["schedulerRecord"]},
                         )
                         return approvals._save(conn, project, "placement.reserve", key, result)
             except _StalePlacement:

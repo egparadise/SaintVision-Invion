@@ -24,6 +24,11 @@ GATEWAY_SCHEMA = "portal-gateway-access:1"
 MAX_RESPONSE_BYTES = 1_048_576
 
 
+class _NoRedirect(request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 class ConnectorError(RuntimeError):
     pass
 
@@ -144,6 +149,7 @@ class ApprovedHttpAdapter:
                       "approvalExpiryBlockedOperations": [], "postExpiryRecoveryOperations": []}
         self.run_keys: dict[str, str] = {}
         self.receipts: list[dict[str, Any]] = []
+        self.open_request = None
 
     def _approval(self, path: Path, public_key_path: Path) -> dict[str, Any]:
         document = _json(Path(path))
@@ -193,7 +199,7 @@ class ApprovedHttpAdapter:
     def _approval_for_operation(self, operation: str) -> None:
         if self.clock() < self.expires_at:
             return
-        if operation not in {"create_run", "prepare_model_retry"}:
+        if operation not in {"create_run", "prepare_model_retry", "prepare_model_run"}:
             self.stats["postExpiryRecoveryOperations"].append(operation)
             return
         self.stats["approvalExpiryBlocks"] += 1
@@ -242,7 +248,7 @@ class ApprovedHttpAdapter:
         if method == "POST" and (not isinstance(idempotency_key, str) or not idempotency_key.strip()):
             raise ConnectorError("every POST requires a stable Idempotency-Key")
         payload = None if body is None else json.dumps(body, separators=(",", ":")).encode()
-        max_attempts = 3
+        max_attempts = 1 if operation == "prepare_model_run" else 3
         refreshed = False
         for attempt in range(max_attempts):
             self._approval_for_operation(operation)
@@ -256,7 +262,7 @@ class ApprovedHttpAdapter:
                 headers["Idempotency-Key"] = idempotency_key
             req = request.Request(self.base_url + path, data=payload, headers=headers, method=method)
             try:
-                with request.urlopen(req, timeout=self.timeout) as response:
+                with (self.open_request or request.urlopen)(req, timeout=self.timeout) as response:
                     raw = response.read(MAX_RESPONSE_BYTES + 1)
                     if len(raw) > MAX_RESPONSE_BYTES:
                         raise ConnectorError("API response exceeds bounds")
@@ -274,7 +280,7 @@ class ApprovedHttpAdapter:
                                           "traceparent": response.headers.get("traceparent")})
                     return result
             except error.HTTPError as exc:
-                if exc.code == 401 and not refreshed:
+                if exc.code == 401 and not refreshed and attempt + 1 < max_attempts:
                     refreshed = True
                     self.tokens.current(refresh=True)
                     self.stats["tokenRefreshes"] += 1
@@ -317,6 +323,17 @@ class ApprovedHttpAdapter:
         self._run_response(result, "create Run")
         self.run_keys[result["runId"]] = idempotency_key
         return result
+
+    def disable_redirects(self):
+        self.open_request = request.build_opener(_NoRedirect()).open
+
+    def prepare_model_run(self, payload: dict[str, Any], *, idempotency_key: str) -> dict[str, Any]:
+        return self._request("POST", f"/v1/projects/{self.project_id}/model-runs/prepare",
+                             "prepare_model_run", body=payload, idempotency_key=idempotency_key)
+
+    def resource_usage(self, node_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/v1/projects/{self.project_id}/nodes/{node_id}/resource-usage",
+                             "resource_usage")
 
     def prepare_model_retry(self, parent_run_id: str, payload: dict[str, Any], *,
                             idempotency_key: str) -> dict[str, Any]:
