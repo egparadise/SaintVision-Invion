@@ -4,8 +4,12 @@ import { ApprovalItem } from '@/contracts/types';
 import { RiskBadge } from '@/shared/ui/RiskBadge';
 import { Button } from '@/shared/ui/Button';
 import { useModalA11y } from '@/shared/ui/useModalA11y';
-import { serverNow } from '@/shared/api/serverClock';
+import { checkServerClock, doubtServerClock, serverNow } from '@/shared/api/serverClock';
+import { useServerClock } from './useServerClock';
 import { getApprovalStatusConfig } from './ApprovalCenter';
+
+/** A timer this late means that the page or the PC stood still. */
+const MAX_LATE_MS = 3000;
 
 export interface ApprovalDetailProps {
   approval: ApprovalItem;
@@ -26,6 +30,7 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
   onReject,
 }) => {
   // Always worked out again, never counted down: a hidden window's timers run late or not at all.
+  const { trusted, failed, retry } = useServerClock(approval.projectId);
   const [, refresh] = useReducer((n: number) => n + 1, 0);
   const expiresAtMs = Date.parse(approval.expiresAt) || 0;
   const secondsRemaining = Math.max(0, Math.floor((expiresAtMs - serverNow()) / 1000));
@@ -39,21 +44,21 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
+    let due = performance.now();
     const update = () => {
-      clearTimeout(timer);
+      if (checkServerClock() && performance.now() - due > MAX_LATE_MS) doubtServerClock();
       refresh();
       const left = expiresAtMs - serverNow();
-      timer = setTimeout(update, left > 0 ? (left % 1000) + 5 : 1000); // Just after the digits change.
+      const wait = left > 0 ? (left % 1000) + 5 : 1000; // Just after the digits change.
+      due = performance.now() + wait;
+      timer = setTimeout(update, wait);
     };
     update();
-    document.addEventListener('visibilitychange', update);
-    return () => {
-      clearTimeout(timer);
-      document.removeEventListener('visibilitychange', update);
-    };
+    return () => clearTimeout(timer);
   }, [expiresAtMs]);
 
-  const isExpired = secondsRemaining === 0 || approval.status === 'expired';
+  const isExpired = approval.status === 'expired' || (trusted && secondsRemaining === 0);
+  const isEnding = trusted && !isExpired && secondsRemaining <= 60;
   const hasDiff = Boolean(approval.unifiedDiff && approval.unifiedDiff.trim().length > 0);
   const diffRequired = approval.riskLevel === 'L3';
   const isDiffLoadFailed = diffRequired && !hasDiff;
@@ -66,6 +71,7 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
   const isSelfApprovalBlocked = (isWaitingSecondApproval && isFirstApprover) || isRequester;
 
   const canApprove =
+    trusted &&
     !isExpired &&
     Boolean(currentUserId && reviewedAction && reviewedAction.actionDigest === approval.actionDigest && approval.riskLevel && approval.command) &&
     !isSubmitting &&
@@ -80,7 +86,7 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
   };
 
   const handleConfirmApprove = async () => {
-    if (!canApprove) return;
+    if (!canApprove || !checkServerClock()) return;
     setIsSubmitting(true);
     try {
       await onApprove(approval.id, approval.nonce ?? '', reviewedAction);
@@ -174,18 +180,19 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
               fontWeight: 700,
               fontFamily: 'monospace',
               color:
-                secondsRemaining <= 60
+                isExpired || isEnding
                   ? 'var(--color-status-offline)'
                   : 'var(--color-text-primary)',
-              animation: secondsRemaining <= 60 && secondsRemaining > 0 ? 'pulse 1s 5' : 'none',
+              animation: isEnding ? 'pulse 1s 5' : 'none',
             }}
           >
-            {isExpired ? '만료됨 (00:00)' : formatTimer(secondsRemaining)}
+            {isExpired ? '만료됨 (00:00)' : trusted ? formatTimer(secondsRemaining) : '시간을 다시 확인하는 중'}
           </span>
           {/* Always present, so a screen reader announces the words once when they appear. */}
           <strong role="status" data-testid="approval-expiry-warning">
-            {!isExpired && secondsRemaining <= 60 ? '곧 만료됩니다' : ''}
+            {isEnding ? '곧 만료됩니다' : failed ? '서버에서 시간을 확인하지 못해 승인을 막아 두었습니다.' : ''}
           </strong>
+          {failed && <button type="button" onClick={retry}>시간 다시 확인</button>}
         </div>
       </div>
 

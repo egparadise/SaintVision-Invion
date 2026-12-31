@@ -6,6 +6,7 @@ import type {
   ControlRunDetail,
 } from '../../../../../packages/contracts-ts/src';
 import { problemText } from './problemText';
+import { requireServerTime } from './serverClock';
 
 interface ApprovalIntent {
   id: string;
@@ -100,6 +101,8 @@ export async function decideApproval(
   const base = `${scope(intent.projectId)}/approvals/${encodeURIComponent(intent.id)}`;
   const actionDigest = intent.actionDigest;
   if (!actionDigest) throw new Error('승인 내용을 새로고침한 뒤 다시 시도하세요.');
+  // The PC may sleep between the two requests, so this is asked before each. Rejecting is always allowed.
+  if (decision === 'approve') requireServerTime();
 
   const opKey = `${intent.projectId ?? ''}:${intent.id}:${decision}:${actionDigest}`;
   let idempotencyKey: string;
@@ -115,6 +118,7 @@ export async function decideApproval(
       method: 'POST', body: JSON.stringify({}),
     });
     if (!challenge?.nonce) throw new Error('승인 확인 정보를 받지 못했습니다.');
+    if (decision === 'approve') requireServerTime();
     idempotencyKey = options?.idempotencyKey || generateTraceId();
     input = { decision, nonce: challenge.nonce, actionDigest };
     decisionMutationCache.set(opKey, { idempotencyKey, input });
