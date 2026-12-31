@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - agent/claude/final-release
+      - trial/claude-approval-pulse-without-keyframes
   pull_request:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
