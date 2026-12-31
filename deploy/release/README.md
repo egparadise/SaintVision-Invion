@@ -77,14 +77,23 @@ bash deploy/release/pc3-services.sh up
 - `INV_RELEASE_SOURCE_SHA`와 `INV_RELEASE_APPROVED_SHA`가 같은 전체 소문자 SHA
 - `role-release-backup:1` JSON `INV_RELEASE_BACKUP_RECEIPT`: `status=completed`, 승인 SHA, `database=saintvision`, 두 기존 볼륨 이름이 모두 일치
 
-후보 체크아웃에서 이전 네 서비스용 명세와 상시 재생성 동의를 해제한다. **DB 이전 전에** 아래 사전 검사를 실행해 한 줄로 나온 재생성 목록과 변경 이유를 확인한다. 첫 갱신은 `postgres`, 이전 네 서비스로 되돌린 뒤 재진행은 `postgres minio`가 예행에서 확인된 값이다. 다른 목록이나 출력이 없으면 이전을 시작하지 않는다.
+**되돌린 뒤에는 보관 DB 제거 절차가 승인될 때까지 재진행하지 않는다.** 이번 후보의 재진행 예행은 일회용 합성 환경에서만 수행한다.
+
+**DB 이전 전에** 후보 체크아웃에서 변경 이유, 백업과 중단 승인을 확인하고 책임자가 승인한 재생성 목록을 같은 셸에 기록한다. 첫 갱신은 `APPROVED_RECREATE=postgres`, 이전 네 서비스로 되돌린 뒤의 재진행 예행은 `APPROVED_RECREATE='postgres minio'`다. 아래 블록을 별도로 실행한다. 종료 코드가 0이고 마지막 줄이 `PRE_MIGRATION_LIST_CONFIRMED`일 때만 DB 이전을 시작한다. 다른 값이 나오면 중단한다.
 
 ```bash
-unset INV_RELEASE_ROLLBACK_MANIFEST INV_RELEASE_LEGACY_FOUR INV_RECREATE_DATA
-bash deploy/release/pc3-services.sh preflight
+bash -euo pipefail -c '
+  unset INV_RELEASE_ROLLBACK_MANIFEST INV_RELEASE_LEGACY_FOUR INV_RECREATE_DATA
+  case "$1" in postgres|"postgres minio") ;; *) echo "승인할 수 없는 목록" >&2; exit 2 ;; esac
+  preview=$(bash deploy/release/pc3-services.sh preflight 2>&1) || { echo "$preview" >&2; exit 2; }
+  echo "$preview"
+  test "$(grep -c "^Data recreation " <<< "$preview")" = 1 || exit 2
+  grep -Fxq "Data recreation required. Review backup and outage before INV_RECREATE_DATA='\''$1'\''." <<< "$preview" || exit 2
+  echo PRE_MIGRATION_LIST_CONFIRMED
+' _ "${APPROVED_RECREATE:?승인 목록 필요}" </dev/null
 ```
 
-백업과 중단 승인을 확인하고 책임자가 위에서 확인한 목록을 같은 셸의 `APPROVED_RECREATE`에 기록한다. 첫 갱신은 `APPROVED_RECREATE=postgres`, 재진행은 `APPROVED_RECREATE='postgres minio'`다. DB 이전 후에도 이 값을 바꾸지 않는다. 아래 기동 블록은 같은 목록을 다시 확인한 경우에만 up 한 번에 적용한다. 재생성이 필요 없는 일반 기동은 이 절차 밖에서 `Data recreation not required.`를 확인하고 동의 변수 없이 실행한다.
+이전 후에도 `APPROVED_RECREATE`를 바꾸지 않는다. 아래 기동 블록은 같은 목록을 다시 확인한 경우에만 up 한 번에 적용한다. 재생성이 필요 없는 일반 기동은 이 절차 밖에서 `Data recreation not required.`를 확인하고 동의 변수 없이 실행한다.
 
 ```bash
 bash -euo pipefail -c "$(cat <<'CANDIDATE'

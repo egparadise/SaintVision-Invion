@@ -98,8 +98,24 @@ start_candidate() {
 }
 
 before_migration() {
-  local preview
-  preview=$(bash deploy/release/pc3-services.sh preflight 2>&1) || { echo "$preview" >&2; exit 2; }
-  echo "$preview"
-  test "$(grep '^Data recreation ' <<< "$preview")" = "Data recreation required. Review backup and outage before INV_RECREATE_DATA='$1'." || exit 2
+  local block
+  block=$(python - <<'PY'
+import re
+from pathlib import Path
+blocks = re.findall(r'```bash\n(.*?)```', Path("deploy/release/README.md").read_text(encoding="utf-8"), re.S)
+block, = [text for text in blocks if "echo PRE_MIGRATION_LIST_CONFIRMED" in text]
+print(block)
+PY
+  ) || return 1
+  APPROVED_RECREATE="$1" INV_UPLOAD_TLS=0 bash -euo pipefail -c "$block" </dev/null
+}
+
+reject_bad_lists() {
+  local invalid
+  for invalid in "$1" "minio postgres" minio; do
+    if before_migration "$invalid" > "$PRIVATE/bad-list.log" 2>&1; then exit 1; else test "$?" = 2; fi
+    ! grep -Fxq PRE_MIGRATION_LIST_CONFIRMED "$PRIVATE/bad-list.log" || exit 1
+    version 0074_device_withdrawal
+  done
+  echo "Rejected three unapproved lists before migration. Database still at 0074."
 }

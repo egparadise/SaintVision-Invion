@@ -66,7 +66,9 @@ pin=$EXPECTED_MANIFEST_SHA256
 export INV_WORKSPACE_BACKUP_DIR=$PRIVATE
 step frozen-copy bash tests/pc3_frozen_copy.sh
 approved=postgres
-step preview before_migration "$approved"
+reject_bad_lists "postgres minio"
+step preview before_migration "$approved" | tee "$PRIVATE/preview.log"
+test "$(tail -n 1 "$PRIVATE/preview.log")" = PRE_MIGRATION_LIST_CONFIRMED
 step role-recheck roles_ready
 step revision-recheck version 0074_device_withdrawal
 step upgrade python -m alembic upgrade head

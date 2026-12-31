@@ -3,11 +3,11 @@ held=saintvision_preserved_20000101_000000
 blocked() {
   local rc=0
   python tools/check_migration_roles.py > "$PRIVATE/blocked.json" || rc=$?
-  test "$rc" = 1
+  test "$rc" = 1 || { echo "Unexpected role check result" >&2; exit 1; }
   jq -e --arg db "$held" '
     .ready==false and .revision=="0074_device_withdrawal" and
     ([.existing[].problems[]]|unique==["has_rights","owns_objects"]) and
-    ([.existing[].used[]]|length>0 and all(.database==$db))' "$PRIVATE/blocked.json" >/dev/null
+    ([.existing[].used[]]|length>0 and all(.database==$db))' "$PRIVATE/blocked.json" >/dev/null || { echo "Unexpected reason for role refusal" >&2; exit 1; }
 }
 step expected-stop blocked
 jq '.rollbackVerified=true | .upgradeBlockedByPreservedDatabase=true' "$report" > "$report.tmp"
@@ -48,7 +48,9 @@ export INV_RELEASE_BACKUP_RECEIPT="$INV_WORKSPACE_BACKUP_DIR/receipt.json"
 cp "$PRIVATE/stale.json" "$INV_RELEASE_BACKUP_RECEIPT"
 step rerun-copy env PRIVATE="$INV_WORKSPACE_BACKUP_DIR" bash tests/pc3_frozen_copy.sh
 approved="postgres minio"
-step rerun-preview before_migration "$approved"
+reject_bad_lists "postgres"
+step rerun-preview before_migration "$approved" | tee "$PRIVATE/rerun-preview.log"
+test "$(tail -n 1 "$PRIVATE/rerun-preview.log")" = PRE_MIGRATION_LIST_CONFIRMED
 step rerun-roles roles_ready
 step rerun-upgrade python -m alembic upgrade head
 step rerun-version version 0089_project_authority
