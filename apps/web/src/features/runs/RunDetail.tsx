@@ -16,7 +16,8 @@ import { prepareModelRetry, formatModelRetryProblem } from '@/shared/api/modelRe
 import { SealRecordPanel } from './SealRecordPanel';
 import { LongRunStatusPanel } from './LongRunStatusPanel';
 import { TimeLimitNotice } from './TimeLimitNotice';
-import { readStopReceipt, stopReceiptText } from './stopReceipt';
+import { finishedRunText, readStopReceipt } from './stopReceipt';
+import { beforeExecutionReason } from './beforeExecution';
 import { endedByTimeLimit, evaluateLongRunReconnect, isLongRunObservationComplete, LongRunNotice } from './longRunObservation';
 import {
   createWorkspaceResumeOperation,
@@ -862,15 +863,14 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         <TimeLimitNotice testId="run-time-limit-notice" />
       )}
       {runResult?.runId === run.id && ['succeeded', 'failed', 'cancelled'].includes(runResult.state) && (
-        <p data-testid="run-stop-receipt">
-          {runResult.stopReceipt
-            ? `종료 코드 ${runResult.stopReceipt.exitCode} · ${stopReceiptText(runResult.stopReceipt, !!runResult.longRun)}`
-            : '종료 코드 미확인 · 정지 영수증 없음'}
-          {!runResult.output && ' · 결과 파일 없음'}
-        </p>
+        <p data-testid="run-stop-receipt">{finishedRunText(runResult)}</p>
+      )}
+      {runResult?.runId === run.id && beforeExecutionReason(runResult.evidence?.action) && (
+        <p role="status" data-testid="run-not-started-reason">시작하지 않은 이유: {beforeExecutionReason(runResult.evidence?.action)}</p>
       )}
       {runResult?.longRun && (
-        <LongRunStatusPanel result={runResult} reconnectNotice={reconnectNotice} cancellationRequested={cancelRequested} />
+        <LongRunStatusPanel result={runResult} reconnectNotice={reconnectNotice} cancellationRequested={cancelRequested}
+          canCancel={canCancel && !!onCancelRun} />
       )}
 
       {/* Cancellation Modal (S04-FE / AC-04) */}

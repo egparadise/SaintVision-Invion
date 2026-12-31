@@ -66,8 +66,10 @@ export function formatProjectWorkspaceProblem(err: unknown, fallback: string): s
   return fallback;
 }
 
-export async function fetchProjects(): Promise<ProjectItem[]> {
-  const page = await apiClient<ProjectListResponse>('/v1/projects');
+export async function fetchProjects(options?: { signal?: AbortSignal }): Promise<ProjectItem[]> {
+  const page = options
+    ? await apiClient<ProjectListResponse>('/v1/projects', options)
+    : await apiClient<ProjectListResponse>('/v1/projects');
   if (!Array.isArray(page.projects) || page.count !== page.projects.length) {
     throw new Error('프로젝트 응답 형식 불일치');
   }

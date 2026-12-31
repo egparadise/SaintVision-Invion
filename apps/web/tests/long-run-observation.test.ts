@@ -37,6 +37,11 @@ describe('long run server-time observation', () => {
     });
     expect(isLongRunObservationComplete(verifying)).toBe(false);
     expect(longRunStopNotice(verifying)?.text).toBe('장비는 멈췄고 결과를 확인하는 중입니다.');
+    // The Run waits for its next attempt: nobody is checking a result.
+    expect(longRunStopNotice({ ...verifying, state: 'recovering' })?.text).toContain('저장점부터 이어서');
+    for (const state of ['awaiting_approval', 'scheduled'] as const) {
+      expect(longRunStopNotice({ ...verifying, state })?.text).toContain('다음 시도의 승인이나 시작');
+    }
     expect(isLongRunObservationComplete({ ...verifying, state: 'succeeded' })).toBe(true);
     expect(isLongRunObservationComplete({ ...verifying, state: 'failed' })).toBe(true);
     expect(isLongRunObservationComplete({ ...verifying, state: 'cancelled' })).toBe(true);

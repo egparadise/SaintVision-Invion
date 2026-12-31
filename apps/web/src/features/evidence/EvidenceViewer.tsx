@@ -3,6 +3,7 @@ import { Button } from '@/shared/ui/Button';
 import { apiClient } from '@/shared/api/client';
 import type { RunResultView } from '@/contracts/types';
 import { endedByTimeLimit, longRunStopNotice, LongRunNotice } from '../runs/longRunObservation';
+import { beforeExecutionReason } from '../runs/beforeExecution';
 
 export interface EvidenceViewerProps {
   runId: string;
@@ -172,17 +173,6 @@ export interface RunFailureNoticeCopy {
   fallbackDetail: string;
 }
 
-const BEFORE_EXECUTION_REASONS: Record<string, string> = {
-  'before-execution.kill-switch': '킬 스위치 차단으로 노드에 보내기 전에 종료되어 출력 산출물이 생성되지 않았습니다.',
-  'before-execution.node-drain': '노드 드레인 차단으로 노드에 보내기 전에 종료되어 출력 산출물이 생성되지 않았습니다.',
-  'before-execution.admission-refused': '실행 승인 거절로 노드에 보내기 전에 종료되어 출력 산출물이 생성되지 않았습니다.',
-  'before-execution.transmission-refused': '전송 전 거절로 노드에 보내기 전에 종료되어 출력 산출물이 생성되지 않았습니다.',
-  'before-execution.start-authority-lost': '실행 시작 권한 상실로 노드에 보내기 전에 종료되어 출력 산출물이 생성되지 않았습니다.',
-  'before-execution.reservation-expired': '자원 예약 만료로 노드에 보내기 전에 종료되어 출력 산출물이 생성되지 않았습니다.',
-  'before-execution.admission-error': '실행 승인 처리 중 기술 문제로 노드에 보내기 전에 종료되어 출력 산출물이 생성되지 않았습니다.',
-  'before-execution.transmission-error': '전송 전 점검의 기술 문제로 노드에 보내기 전에 종료되어 출력 산출물이 생성되지 않았습니다.',
-};
-
 export function describeRunFailureNotice(res: {
   evidence?: { result?: string | null; action?: string | null } | null;
   state?: string | null;
@@ -190,10 +180,8 @@ export function describeRunFailureNotice(res: {
   stopReceipt?: { processStarted?: boolean; exitCode?: number; reason?: string } | null;
 }): RunFailureNoticeCopy {
   const action = res.evidence?.action || '';
-  if (action.startsWith('before-execution.')) {
-    const summary =
-      BEFORE_EXECUTION_REASONS[action] ||
-      '노드에 보내기 전에 종료되어 출력 산출물이 생성되지 않았습니다.';
+  const summary = beforeExecutionReason(action);
+  if (summary) {
     return {
       headline: '실행 전 종료 · 출력 부재 (PRE_EXECUTION):',
       summary,

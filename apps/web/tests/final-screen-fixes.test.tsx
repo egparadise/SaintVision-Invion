@@ -198,6 +198,64 @@ describe('a stop receipt without an output file', () => {
     expect(at('studio-stop-receipt')).toBeNull();
   });
 
+  it('shows in Studio the receipt that arrives after the Run was cancelled before it started', async () => {
+    vi.useFakeTimers();
+    const refused = { source: 'execution-kernel', evidence: { action: 'before-execution.checkpoint-unsupported', result: 'denied' } };
+    serve(result({ ...refused, state: 'cancelled', stopReceipt: null }));
+    await studio();
+    expect(host.textContent).toContain('정지 영수증 대기 중');
+    expect(at('studio-not-started-reason')!.textContent).toContain('저장점을 지원하는 작업 이미지로 바꿔 달라고');
+    const read = serve(result({ ...refused, state: 'cancelled', stopReceipt: { ...receipt, processStarted: false, exitCode: -1, reason: 'not_started' } }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(host.textContent).toContain('exitCode: -1');
+    expect(host.textContent).not.toContain('정지 영수증 대기 중');
+    expect(at('studio-stop-receipt')!.textContent).toBe('프로세스 시작되지 않음 · 멈춘 이유: 시작하기 전에 끝남');
+    const results = () => read.mock.calls.filter(([path]) => path.endsWith('/result')).length;
+    const settled = results();
+    await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
+    expect(results()).toBe(settled);
+    vi.useRealTimers();
+  });
+
+  it('waits for no receipt when nothing was sent to a Node', async () => {
+    serve(result({ state: 'cancelled', commandId: null, nodeId: null, stopReceipt: null }));
+    await studio();
+    expect(host.textContent).toContain('기기로 보내지 않아 정지 영수증이 없음');
+    expect(host.textContent).not.toContain('정지 영수증 대기 중');
+    act(() => root.unmount());
+    root = createRoot(host);
+    await show(<RunDetail run={run} onBack={() => {}} />);
+    expect(at('run-stop-receipt')!.textContent).toBe('기기로 보내기 전에 끝나 정지 영수증이 없음 · 결과 파일 없음');
+  });
+
+  it('says that a Run waits for its Node, not that it failed, and offers to cancel', async () => {
+    const lost = { state: 'running', stopReceipt: null, longRun: { instanceId: 'i', connectionState: 'lost',
+      lastConfirmedAt: '2026-12-31T00:00:00Z', observedAt: '2026-12-31T00:01:00Z', totalNotAfter: '2026-12-31T01:00:00Z', stopCause: null } };
+    vi.spyOn(client, 'apiClient').mockImplementation(async (path: string) => (path.endsWith('/result') ? result(lost)
+      : path.endsWith(`/runs/${RUN}`) ? { runId: RUN, projectId: PROJECT, state: 'running', version: 6, attempt: 1 }
+      : { shards: [], attempts: [], artifacts: [], items: [] }) as never);
+    const running = { ...run, state: 'running' };
+    await show(<RunDetail run={running} onBack={() => {}} onCancelRun={vi.fn()} />);
+    expect(at('long-run-waiting-node')!.textContent).toMatch(/돌아오기를 기다리는 중.*취소할 수 있습니다/);
+    expect(at('run-detail-status-badge')!.textContent).not.toContain('FAILED');
+    expect(at('run-stop-receipt')).toBeNull();
+    act(() => root.unmount());
+    root = createRoot(host);
+    await studio();
+    expect(at('long-run-waiting-node')!.textContent).toMatch(/돌아오기를 기다리는 중.*취소할 수 있습니다/);
+  });
+
+  it('explains on the Run page why the work was not started', async () => {
+    serve(result({ state: 'cancelled', evidence: { action: 'before-execution.checkpoint-unsupported', result: 'denied' } }));
+    await show(<RunDetail run={{ ...run, state: 'cancelled' }} onBack={() => {}} />);
+    expect(at('run-not-started-reason')!.textContent).toContain('inv-checkpoint-v1.enabled');
+    serve(result({ state: 'cancelled', evidence: { action: 'before-execution.transmission-refused', result: 'denied' } }));
+    act(() => root.unmount());
+    root = createRoot(host);
+    await show(<RunDetail run={{ ...run, state: 'cancelled' }} onBack={() => {}} />);
+    expect(at('run-not-started-reason')!.textContent).not.toContain('저장점');
+  });
+
   it('shows the same on the Run page', async () => {
     serve(result({ stopReceipt: { ...receipt, processStarted: false, exitCode: -1, reason: 'not_started' } }));
     await show(<RunDetail run={run} onBack={() => {}} />);
