@@ -3,6 +3,7 @@
 Runs inside the pinned base while deploy/workload/Dockerfile is built. No shell,
 package manager, pip, Git or test program is copied. No network is used.
 """
+import hashlib
 from importlib.util import find_spec
 import json
 from pathlib import Path
@@ -102,18 +103,22 @@ def main(root):
     subprocess.run([sys.executable, "-I", "-m", "compileall", "-q", "-j", "1", "--invalidation-mode",
                     "unchecked-hash", "-s", str(root), "-p", "/", str(target / "lib" / ("python" + version))],
                    check=True, env={"PYTHONHASHSEED": "0", "LD_LIBRARY_PATH": "/usr/local/lib"})
-    programs = {target / "bin" / ("python" + version)}
+    program = target / "bin" / ("python" + version)
+    loadable = {}
     for path in root.rglob("*"):
         if path.is_symlink():
             continue
-        executable = path.is_dir() or path in programs or LIBRARY.search(path.as_posix())
-        path.chmod(0o755 if executable else 0o644)
+        mapped = path.is_file() and (path == program or LIBRARY.search(path.as_posix()))
+        path.chmod(0o755 if mapped or path.is_dir() else 0o644)
+        if mapped:
+            loadable[path.relative_to(root).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
     share = root / "usr/share/saintvision"
     share.mkdir(parents=True)
     (share / "contents.json").write_text(json.dumps(dict(
         python=platform.python_version(),
         debian=Path("/etc/debian_version").read_text("ascii").strip(),
         libraries=packages,
+        loadable=loadable,
         modules=sorted(m for m in sys.stdlib_module_names if m not in OMIT | {"turtle", "antigravity", "this"}
                        and not m.startswith("_") and find_spec(m)),
     ), sort_keys=True, separators=(",", ":")) + "\n", "ascii")

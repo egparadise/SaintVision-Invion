@@ -23,13 +23,16 @@ DOCKERFILE = (ROOT / "deploy/workload/Dockerfile").read_text("utf-8")
 def config():
     labels = dict(re.findall(r'^LABEL (\S+?)="([^"]+)"$', DOCKERFILE, re.M))
     return dict(Entrypoint=["/inv-supervisor"], User="65532:65532", Labels=labels,
-                Env=["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"])
+                Env=[tool.PATH])
 
 
-def files():
-    return {"inv-supervisor": (SUPERVISOR, 0o755), "usr/local/bin/python3.12": (b"python", 0o755),
-            "usr/lib/x86_64-linux-gnu/libc.so.6": (b"libc", 0o755),
-            "usr/share/saintvision/contents.json": (b'{"python":"3.12.0"}', 0o644)}
+PYTHON, LIBC, CONTENTS = "usr/local/bin/python3.12", "usr/lib/x86_64-linux-gnu/libc.so.6", tool.CONTENTS
+
+
+def files(python=b"python", record=()):
+    loadable = {PYTHON: hashlib.sha256(python).hexdigest(), LIBC: hashlib.sha256(b"libc").hexdigest(), **dict(record)}
+    return {"inv-supervisor": (SUPERVISOR, 0o755), PYTHON: (python, 0o755), LIBC: (b"libc", 0o755),
+            CONTENTS: (json.dumps({"loadable": loadable}).encode(), 0o644)}
 
 
 def export(content, *, time=1, owner=0, reverse=False, extra=()):
@@ -51,14 +54,14 @@ def package(content=None, settings=None, **options):
 
 def test_the_archive_depends_on_content_and_not_on_build_time_order_or_docker_places():
     places = []
-    for name, kind in (("dev", tarfile.DIRTYPE), (".dockerenv", tarfile.REGTYPE), ("etc/hosts", tarfile.REGTYPE)):
+    for name, (kind, _, link) in tool.ADDED.items():
         entry = tarfile.TarInfo(name)
-        entry.type, entry.mode = kind, 0o755
+        entry.type, entry.mode, entry.linkname = kind, 0o755, link
         places.append(entry)
     first, evidence = package()
     second, again = package(time=99999, owner=1000, reverse=True, extra=places)
     assert first == second and evidence == again
-    changed, other = package(files() | {"usr/local/bin/python3.12": (b"other", 0o755)})
+    changed, other = package(files(python=b"other"))
     assert changed != first and other["imageId"] != evidence["imageId"]
 
 
@@ -77,10 +80,42 @@ def test_the_evidence_has_the_node_image_fields_and_matches_the_archive():
     assert f"FROM python@{evidence['base']} AS runtime" in DOCKERFILE
 
 
-@pytest.mark.parametrize("name", ["probe", "usr/bin/git", "bin/sh", "usr/bin/tool.so.txt"])
+@pytest.mark.parametrize("name", ["probe", "usr/bin/git", "bin/sh", "usr/bin/tool.so.txt", "usr/lib/extra.so"])
 def test_an_extra_program_is_refused(name):
     with pytest.raises(ValueError, match="unreviewed program"):
         package(files() | {name: (b"program", 0o755)})
+
+
+def test_programs_and_libraries_must_match_what_the_collector_recorded():
+    with pytest.raises(ValueError, match="unreviewed program recorded"):
+        package(files(record={"usr/bin/git": hashlib.sha256(b"git").hexdigest()})
+                | {"usr/bin/git": (b"git", 0o755)})
+    with pytest.raises(ValueError, match="unreviewed program in"):
+        package(files(record={"usr/lib/absent.so": "0" * 64}))
+    with pytest.raises(ValueError, match="unreviewed program in"):
+        package(files() | {"usr/lib/data.so.1": (b"library", 0o644)})
+    for name in (PYTHON, LIBC):
+        with pytest.raises(ValueError, match="differs from its record"):
+            package(files() | {name: (b"changed", 0o755)})
+    for name in ("inv-supervisor", PYTHON, LIBC):
+        with pytest.raises(ValueError):
+            package(files() | {name: (files()[name][0], 0o644)})
+
+
+@pytest.mark.parametrize("name", tool.ADDED)
+def test_a_place_docker_adds_must_be_empty_and_of_its_own_kind(name):
+    kind, _, link = tool.ADDED[name]
+    for change in (dict(type=tarfile.SYMTYPE, linkname="/usr"),
+                   dict(type=tarfile.REGTYPE if kind == tarfile.DIRTYPE else tarfile.DIRTYPE)):
+        entry = tarfile.TarInfo(name)
+        entry.type, entry.mode, entry.linkname = kind, 0o755, link
+        for key, value in change.items():
+            setattr(entry, key, value)
+        with pytest.raises(ValueError, match="place Docker adds"):
+            package(extra=[entry])
+    if kind == tarfile.REGTYPE:
+        with pytest.raises(ValueError, match="place Docker adds"):
+            package(files() | {name: (b"content", 0o644)})
 
 
 def test_unsafe_permissions_types_and_paths_are_refused():
@@ -107,21 +142,27 @@ def test_missing_content_or_another_supervisor_is_refused():
 
 @pytest.mark.parametrize("change", [
     dict(User="0:0"), dict(User=""), dict(Entrypoint=["/bin/sh"]), dict(Cmd=["x"]), dict(Volumes={"/data": {}}),
-    dict(Env=["PYTHONPATH=/tmp"]), dict(WorkingDir="/root"), dict(ExposedPorts={"80/tcp": {}}),
-    *(dict(remove=name) for name in tool.LABELS), dict(remove=tool.BASE[1]), dict(add="ai.saintvision.other"),
+    dict(Env=["PYTHONPATH=/tmp"]), dict(Env=["PATH=/tmp"]), dict(Env=[]),
+    dict(Env=[tool.PATH, "PYTHONPATH=/tmp"]), *(dict(replace=name) for name in tool.LABELS | tool.BASE), dict(WorkingDir="/root"), dict(ExposedPorts={"80/tcp": {}}),
+    *(dict(remove=name) for name in tool.LABELS), *(dict(remove=name) for name in tool.BASE), dict(add="ai.saintvision.other"),
 ])
 def test_other_settings_are_refused(change):
     changed = copy.deepcopy(config())
     changed["Labels"].pop(change.pop("remove", None), None)
     if name := change.pop("add", None):
         changed["Labels"][name] = "1"
+    if name := change.pop("replace", None):
+        changed["Labels"][name] = "sha256:" + "0" * 64
     changed.update(change)
     with pytest.raises(ValueError, match="settings differ"):
         package(settings=changed)
 
 
 def test_the_build_downloads_only_the_pinned_base():
-    assert re.findall(r"^FROM (\S+)", DOCKERFILE, re.M) == ["python@" + config()["Labels"][tool.BASE[1]], "scratch"]
+    name, pinned = tool.BASE.values()
+    assert re.findall(r"^FROM (\S+)", DOCKERFILE, re.M) == ["python@" + pinned, "scratch"]
+    assert config()["Labels"] == tool.LABELS | tool.BASE and name.startswith("docker.io/library/python:3.12-")
+    assert re.findall(r"^ENV (\S+)$", DOCKERFILE, re.M) == [tool.PATH]
     collector = (ROOT / "deploy/workload/collect_runtime.py").read_text("utf-8")
     assert not re.search(r"apt(-get)?\b|pip install|curl|https?://", DOCKERFILE + collector)
     workflow = (ROOT / ".github/workflows/reviewed-workload-image.yml").read_text("utf-8")
