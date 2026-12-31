@@ -286,6 +286,22 @@ describe('a request that ends after another Run was opened', () => {
   });
   beforeEach(() => { routes = {}; refreshed.mockClear(); });
 
+  /** Holds every read of a path until it is answered, with what the routes say then. */
+  const holdEvery = (path: string) => {
+    const waiting: Array<() => void> = [];
+    let holding = true;
+    const fetched = vi.mocked(globalThis.fetch);
+    const rest = fetched.getMockImplementation()!;
+    fetched.mockImplementation(async (input: any, init?: any) => {
+      if (holding && String(input).split('?')[0] === path) await new Promise<void>((done) => waiting.push(done));
+      return rest(input, init);
+    });
+    return {
+      stop: () => { holding = false; },
+      answer: () => act(async () => { holding = false; expect(waiting.length).toBeGreaterThan(0); waiting.forEach((done) => done()); }),
+    };
+  };
+
   describe('model retry', () => {
     const button = () => at<HTMLButtonElement>('model-retry-prepare-btn')!;
     it('shows its child Run on the Run that asked, not on the one opened since', async () => {
@@ -464,6 +480,72 @@ describe('a request that ends after another Run was opened', () => {
       expect(at('run-detail-status-badge')!.textContent).toBe('CANCELLED');
     });
 
+    it('does not let the check of an earlier failure replace the answer to a newer cancel', async () => {
+      result('run_1', 'running');
+      await openToCancel('run_1');
+      await ask();
+      await openToCancel('run_2');
+      await act(async () => { refuse(new Error('no answer')); });
+      const reads = holdEvery('/v1/projects/prj_1/runs/run_1/result');
+      await openToCancel('run_1');
+      reads.stop();
+      await ask();
+      await act(async () => { accept(); });
+      expect(host.textContent).toContain('Run (run_1) 취소 요청이 전달되었습니다');
+      await reads.answer();
+      expect(host.textContent).toContain('Run (run_1) 취소 요청이 전달되었습니다');
+      expect(host.textContent).not.toContain('취소를 확인하지 못했습니다');
+      await openToCancel('run_2');
+      await openToCancel('run_1');
+      expect(host.textContent).not.toContain('취소를 확인하지 못했습니다');
+    });
+
+    it('shows a failure on the detail that is open now when the Run was left during its check', async () => {
+      result('run_1', 'running');
+      await openToCancel('run_1');
+      await ask();
+      await openToCancel('run_2');
+      await act(async () => { refuse(new Error('no answer')); });
+      const reads = holdEvery('/v1/projects/prj_1/runs/run_1/result');
+      await openToCancel('run_1');
+      await openToCancel('run_2');
+      await openToCancel('run_1');
+      await reads.answer();
+      expect(host.textContent).toContain('취소를 확인하지 못했습니다');
+    });
+
+    it('goes by the last check when an earlier one ends after it', async () => {
+      result('run_1', 'running');
+      await openToCancel('run_1');
+      await ask();
+      await openToCancel('run_2');
+      await act(async () => { refuse(new Error('no answer')); });
+      const reads = holdEvery('/v1/projects/prj_1/runs/run_1/result');
+      await openToCancel('run_1');
+      reads.stop();
+      await openToCancel('run_2');
+      result('run_1', 'cancelled');
+      await openToCancel('run_1');
+      result('run_1', 'running');
+      await reads.answer();
+      expect(host.textContent).not.toContain('취소를 확인하지 못했습니다');
+    });
+
+    it('does not let a failed cancel of all shards replace a Run cancel asked for after it', async () => {
+      let refuseShards!: (reason: Error) => void;
+      vi.spyOn(shards, 'fetchShardObservationIfSplit').mockResolvedValue(
+        { planId: 'pln_1', parentRunId: 'run_1', shards: [], allPhysicallyStopped: false } as any);
+      vi.spyOn(kernel, 'cancelKernelRun').mockImplementation(() => new Promise((_done, fail) => { refuseShards = fail; }));
+      await openToCancel('run_1');
+      await click('tab-shards');
+      await press('전체 샤드 일괄 취소');
+      await ask();
+      await act(async () => { accept(); });
+      await act(async () => { refuseShards(new Error('shards refused')); });
+      expect(host.textContent).toContain('Run (run_1) 취소 요청이 전달되었습니다');
+      expect(host.textContent).not.toContain('shards refused');
+    });
+
     it('is still in progress when the Run is opened again, and says so when it was sent', async () => {
       await openToCancel('run_1');
       await ask();
@@ -511,6 +593,23 @@ describe('a request that ends after another Run was opened', () => {
       expect(at('model-retry-success-banner')!.textContent).not.toContain('PLANNED');
     });
 
+    it('does not let the check of an earlier retry replace the answer to a newer one', async () => {
+      routes[retryPath] = retried('run_1', 'run_child_1');
+      hold(retryPath);
+      await open('run_1');
+      await click('model-retry-prepare-btn');
+      await close();
+      await answer(retryPath);
+      held.clear();
+      const reads = holdEvery('/v1/projects/prj_1/runs/run_child_1');
+      await open('run_1');
+      routes[retryPath] = retried('run_1', 'run_child_2');
+      await click('model-retry-prepare-btn');
+      expect(at('model-retry-success-banner')!.textContent).toContain('run_child_2');
+      await reads.answer();
+      expect(at('model-retry-success-banner')!.textContent).toContain('run_child_2');
+    });
+
     describe('a resume', () => {
       let done: (value: any) => void;
       let fail: (reason: Error) => void;
@@ -545,6 +644,19 @@ describe('a request that ends after another Run was opened', () => {
         await act(async () => { done({ approval: { approvalId: 'apr_1' } }); });
         await open('run_1', 'recovering');
         expect(host.textContent).not.toContain('준비 완료: 승인 apr_1');
+      });
+
+      it('does not let the check of an earlier failure replace the answer to a newer request', async () => {
+        current(null);
+        await act(async () => { fail(new Error('connection lost')); });
+        const reads = holdEvery('/v1/projects/prj_1/runs/run_1/resumptions/current');
+        await open('run_1', 'recovering');
+        await click('resume-prepare');
+        await act(async () => { done({ approval: { approvalId: 'apr_2' } }); });
+        expect(host.textContent).toContain('준비 완료: 승인 apr_2');
+        await reads.answer();
+        expect(host.textContent).toContain('준비 완료: 승인 apr_2');
+        expect(host.textContent).not.toContain('connection lost');
       });
 
       it('shows a failure, unless the server did prepare it', async () => {

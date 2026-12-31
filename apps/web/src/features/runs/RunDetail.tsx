@@ -28,7 +28,7 @@ import {
   isSameResume,
   type WorkspaceResumeOperation,
 } from '@/shared/api/workspaceResume';
-import { answerRun, keepAnswer, openRun, runKey, setRunTask, useRunTask, type RunAnswer } from './runAnswers';
+import { answerRun, beginRunTask, endRunTask, openRun, runKey, useRunTask, type RunAnswer } from './runAnswers';
 
 export interface RunDetailProps {
   run: RunItem;
@@ -157,7 +157,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   );
 
   const downloadArtifact = async (path: string) => {
-    setRunTask(identity, 'download', path);
+    const request = beginRunTask(identity, 'download', path);
     setDownloadError(null);
     try {
       const received = await downloadAndVerifyArtifact(run.projectId, run.id, path, undefined, getAuthToken());
@@ -168,9 +168,9 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       }
       saveBlob(received.blob, path.split('/').pop() || received.fileName);
     } catch (error) {
-      answerRun(identity, { kind: 'download-failed', message: `${path}: ${error instanceof Error ? error.message : '내려받지 못했습니다.'}` });
+      answerRun(request, { kind: 'download-failed', message: `${path}: ${error instanceof Error ? error.message : '내려받지 못했습니다.'}` });
     } finally {
-      setRunTask(identity, 'download');
+      endRunTask(request);
     }
   };
 
@@ -183,7 +183,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       setRetryError('입력 사양 미관측: 부모 Run의 실제 자원 요구 사양(CPU/RAM)이 관측되지 않아 재시도 배치를 요청할 수 없습니다. (합성 기본값 금지)');
       return;
     }
-    setRunTask(identity, 'retry', 'preparing');
+    const request = beginRunTask(identity, 'retry', 'preparing');
     setRetryError(null);
     try {
       const result = await prepareModelRetry(
@@ -204,17 +204,17 @@ export const RunDetail: React.FC<RunDetailProps> = ({
           runVersion: run.version,
         }
       );
-      answerRun(identity, { kind: 'retry', result });
+      answerRun(request, { kind: 'retry', result });
       onRefreshRun?.();
     } catch (err: any) {
       if (err instanceof ApiError && err.problem) {
-        answerRun(identity, { kind: 'retry-failed', message: formatModelRetryProblem(err.problem, run.projectId) });
+        answerRun(request, { kind: 'retry-failed', message: formatModelRetryProblem(err.problem, run.projectId) });
       } else {
         const detail = err?.problem?.detail || err?.detail || err?.message || 'Model Retry 요청 실패';
-        answerRun(identity, { kind: 'retry-failed', message: `Model Retry 요청 실패: ${detail}` });
+        answerRun(request, { kind: 'retry-failed', message: `Model Retry 요청 실패: ${detail}` });
       }
     } finally {
-      setRunTask(identity, 'retry');
+      endRunTask(request);
     }
   };
 
@@ -223,7 +223,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       setResumeNotice('❌ 재개 준비 실패: 프로젝트·Run version·복원 attempt를 확인하지 못했습니다.');
       return;
     }
-    setRunTask(identity, 'resume', 'preparing');
+    const request = beginRunTask(identity, 'resume', 'preparing');
     let resumeId: string | undefined;
     try {
       const input = {
@@ -237,16 +237,16 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       }
       resumeId = operation.resumeId;
       const prepared = await submitWorkspaceResume(operation);
-      answerRun(identity, {
+      answerRun(request, {
         kind: 'resume', failed: false, resumeId,
         message: `✓ Workspace 복원·checkout·재개 준비 완료: 승인 ${prepared.approval.approvalId}. 두 사람의 승인 후 재개 상태에서 실행하세요.`,
       });
       onRefreshRun?.();
     } catch (err: any) {
       const msg = err?.problem?.detail || err?.detail || err?.message || '재개 준비 요청 실패';
-      answerRun(identity, { kind: 'resume', failed: true, resumeId, message: `❌ 재개 준비 실패: ${workspaceProblem(err, msg)}` });
+      answerRun(request, { kind: 'resume', failed: true, resumeId, message: `❌ 재개 준비 실패: ${workspaceProblem(err, msg)}` });
     } finally {
-      setRunTask(identity, 'resume');
+      endRunTask(request);
     }
   };
 
@@ -343,18 +343,11 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const showAnswerRef = useRef(showAnswer);
   showAnswerRef.current = showAnswer;
 
-  // Runs after the resets above. An answer that waited is compared with what the server holds now.
-  useEffect(() => {
-    const show = async (answer: RunAnswer, late: boolean) => {
-      const current = late ? await answerNow(run.projectId, run.id, answer) : answer;
-      if (!current) return;
-      if (!late || (runIdentity.current === identity && shown)) showAnswerRef.current(current);
-      else keepAnswer(identity, answer);
-    };
-    let shown = true;
-    const close = openRun(identity, (answer, late) => { void show(answer, late); });
-    return () => { shown = false; close(); };
-  }, [identity, run.id, run.projectId]);
+  // Runs after the resets above.
+  useEffect(() => openRun(identity, {
+    recheck: (answer) => answerNow(run.projectId, run.id, answer),
+    show: (answer) => showAnswerRef.current(answer),
+  }), [identity, run.id, run.projectId]);
 
   useEffect(() => {
     if (!run.projectId) return;
@@ -557,20 +550,20 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   };
 
   const handleBulkCancelShards = async () => {
-    setRunTask(identity, 'cancel-shards', 'cancelling');
+    const request = beginRunTask(identity, 'cancel-shards', 'cancelling');
     try {
       await cancelKernelRun(run.projectId, run.id);
       await refreshShardState();
       onRefreshRun?.();
     } catch (e: any) {
-      answerRun(identity, { kind: 'shard-cancel-failed', message: `❌ 샤드 취소 또는 상태 확인 실패: ${e.message || '서버 응답 오류'}` });
+      answerRun(request, { kind: 'shard-cancel-failed', message: `❌ 샤드 취소 또는 상태 확인 실패: ${e.message || '서버 응답 오류'}` });
     } finally {
-      setRunTask(identity, 'cancel-shards');
+      endRunTask(request);
     }
   };
 
   const handleReclaimResources = async () => {
-    setRunTask(identity, 'reclaim', 'reading');
+    const request = beginRunTask(identity, 'reclaim', 'reading');
     try {
       await refreshShardState();
       await onRefreshRun?.();
@@ -579,7 +572,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       if (runIdentity.current !== identity) return;
       setReclaimNotice({ type: 'error', message: '샤드 상태 새로고침에 실패했습니다. 마지막 확인 상태를 표시합니다.' });
     } finally {
-      setRunTask(identity, 'reclaim');
+      endRunTask(request);
     }
   };
 
@@ -621,18 +614,18 @@ export const RunDetail: React.FC<RunDetailProps> = ({
 
   const handleCancelSubmit = async () => {
     if (!onCancelRun) return;
-    setRunTask(identity, 'cancel', 'cancelling');
+    const request = beginRunTask(identity, 'cancel', 'cancelling');
     setCancelError(null);
     try {
       await onCancelRun(run.id);
-      answerRun(identity, { kind: 'cancel-sent' });
+      answerRun(request, { kind: 'cancel-sent' });
     } catch (e: any) {
-      answerRun(identity, {
+      answerRun(request, {
         kind: 'cancel-failed', message: cancelProblem(e), detail: e.message || '취소 실패',
         denied: e instanceof ApiError && e.problem.status === 403,
       });
     } finally {
-      setRunTask(identity, 'cancel');
+      endRunTask(request);
     }
   };
 
