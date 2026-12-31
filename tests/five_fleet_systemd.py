@@ -119,6 +119,22 @@ def exercise(h):
         heartbeat()
         evidence("abnormal-exit-authenticated-heartbeat")
         for action in ("pause","isolate"):
+            if action == "isolate":
+                # Fixture only. Make a real failed unit with no restart pending,
+                # leaving the admitted Docker container alive.
+                drop = Path("/run/systemd/system",UNIT+".d")
+                drop.mkdir(exist_ok=False)
+                (drop/"failure.conf").write_text("[Service]\nRestart=no\n")
+                subprocess.run(["systemctl","daemon-reload"],check=True)
+                subprocess.run(["systemctl","kill","--kill-who=main","--signal=SIGKILL",UNIT],check=True)
+                for _ in range(50):
+                    if subprocess.run(["systemctl","is-failed","--quiet",UNIT]).returncode == 0:
+                        break
+                    time.sleep(.2)
+                else:
+                    raise AssertionError("failed supervisor fixture missing")
+                assert h.docker("inspect","-f","{{.State.Running}}",cid) == "true"
+                evidence("failed-supervisor-live-node")
             result = json.loads(subprocess.check_output([*boot,action,*common]))
             assert result == dict(hostBoot="inactive-disabled",action=action,containerStopped=True)
             stopped(cid)

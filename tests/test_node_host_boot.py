@@ -80,3 +80,36 @@ def test_enable_binds_current_identity(tmp_path,monkeypatch,different):
         assert calls[0][0] == tmp_path/"boot-pin.json"
         assert "admittedAt" in json.loads(calls[0][1])
         assert calls[-3] == ("enable","--now",boot.UNIT)
+
+
+@pytest.mark.parametrize("active,sub,enabled,pid,control,accept", [
+    ("inactive","dead","disabled",0,0,True),
+    ("failed","failed","disabled",0,0,True),
+    ("failed","failed","enabled",0,0,False),
+    ("failed","failed","disabled",1,0,False),
+    ("failed","failed","disabled",0,1,False),
+    ("active","running","disabled",1,0,False),
+    ("activating","auto-restart","disabled",0,0,False),
+    ("inactive","auto-restart","disabled",0,0,False),
+])
+def test_reset_only_stopped_failed_unit(monkeypatch,active,sub,enabled,pid,control,accept):
+    def output(a,s,e,p,c):
+        return f"ActiveState={a}\nSubState={s}\nUnitFileState={e}\nMainPID={p}\nControlPID={c}\n"
+    states = iter([output(active,sub,enabled,pid,control),output("inactive","dead","disabled",0,0)])
+    calls = []
+    monkeypatch.setattr(boot.subprocess,"check_output",lambda *a,**kw:next(states))
+    monkeypatch.setattr(boot,"system",lambda *a:calls.append(a))
+    if accept:
+        boot.verify_disabled()
+    else:
+        with pytest.raises(ValueError):
+            boot.verify_disabled()
+    assert calls == ([("reset-failed",boot.UNIT)] if accept and active=="failed" else [])
+
+
+def test_failed_unit_must_be_rechecked(monkeypatch):
+    status = "ActiveState=failed\nSubState=failed\nUnitFileState=disabled\nMainPID=0\nControlPID=0\n"
+    monkeypatch.setattr(boot.subprocess,"check_output",lambda *a,**kw:status)
+    monkeypatch.setattr(boot,"system",lambda *a:None)
+    with pytest.raises(ValueError):
+        boot.verify_disabled()

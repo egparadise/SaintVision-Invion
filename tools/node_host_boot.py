@@ -253,9 +253,19 @@ def main():
 
 
 def verify_disabled():
-    status = subprocess.check_output(["/usr/bin/systemctl","show",UNIT,
-                                      "-p","ActiveState","-p","UnitFileState"], text=True, timeout=10)
-    require(set(status.splitlines()) == {"ActiveState=inactive","UnitFileState=disabled"},
+    def read_state():
+        status = subprocess.check_output(["/usr/bin/systemctl","show",UNIT,
+                                          "-p","ActiveState","-p","SubState","-p","UnitFileState",
+                                          "-p","MainPID","-p","ControlPID"], text=True, timeout=10)
+        return dict(line.split("=", 1) for line in status.splitlines())
+
+    idle = dict(UnitFileState="disabled", MainPID="0", ControlPID="0")
+    state = read_state()
+    if state == dict(idle, ActiveState="failed", SubState="failed"):
+        # Never reset an active, reloading, stopping or auto-restarting unit.
+        system("reset-failed", UNIT)
+        state = read_state()
+    require(state == dict(idle, ActiveState="inactive", SubState="dead"),
             "service must be inactive and disabled")
 
 
