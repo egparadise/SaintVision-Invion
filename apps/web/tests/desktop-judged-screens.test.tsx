@@ -10,6 +10,9 @@ import type { NodeItem, RunItem, WorkspaceItem } from '../src/contracts/types';
 const [A, B] = ['nod_0123456789ABCDEFGHJKMNPQRS', 'nod_1123456789ABCDEFGHJKMNPQRS'];
 const RUN = 'run_0123456789ABCDEFGHJKMNPQRS';
 const COMMAND = '22222222-2222-4222-8222-222222222222';
+const NEXT = 'run_1123456789ABCDEFGHJKMNPQRS';
+const NEXT_COMMAND = '44444444-4444-4444-8444-444444444444';
+const OTHER = 'wsp_9123456789ABCDEFGHJKMNPQRS';
 const SESSION = '33333333-3333-4333-8333-333333333333';
 const WORKSPACE = 'wsp_0123456789ABCDEFGHJKMNPQRS';
 const TICKETS = `/v1/workspaces/${WORKSPACE}/terminal-tickets`;
@@ -23,7 +26,7 @@ const ready = (nodeId = A): NodeItem => ({ ...listed(nodeId), availabilityReason
 const workspace = { id: WORKSPACE, projectId: 'prj_1', name: 'w', status: 'ready', allowedPaths: [], prohibitedPaths: [] } as unknown as WorkspaceItem;
 const run = { id: RUN, state: 'running', title: 'r', createdAt: '2026-12-31T00:00:00Z' } as unknown as RunItem;
 
-let host: HTMLDivElement; let root: Root; let posts: string[]; let sockets: Socket[]; let ticket: () => Response; let start: () => Response;
+let host: HTMLDivElement; let root: Root; let posts: string[]; let asked: string[]; let sockets: Socket[]; let ticket: () => Response; let start: () => Response;
 class Socket {
   static OPEN = 1;
   readyState = 1;
@@ -42,15 +45,17 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 beforeEach(() => {
   localStorage.clear();
   host = document.body.appendChild(document.createElement('div')); root = createRoot(host);
-  posts = []; sockets = [];
+  posts = []; asked = []; sockets = [];
   ticket = () => json({ ticket: 'a'.repeat(64), sessionId: SESSION, websocketPath: `/v1/workspaces/${WORKSPACE}/terminals/${SESSION}`,
     expiresAt: new Date(Date.now() + 30_000).toISOString() }, 201);
   start = () => json({}, 404);
   vi.stubGlobal('WebSocket', Socket);
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
-    if (init?.method === 'POST') { posts.push(url); return ticket(); }
+    if (init?.method === 'POST') { posts.push(url); asked.push(JSON.parse(String(init.body)).commandId); return ticket(); }
     if (url.endsWith(`/runs/${RUN}/start`)) return start();
+    if (url.endsWith(`/runs/${NEXT}/start`)) return json({ run: { runId: NEXT }, workload: { workspaceId: OTHER } });
+    if (url.endsWith(`/runs/${NEXT}/result`)) return json({ runId: NEXT, state: 'running', commandId: NEXT_COMMAND });
     return url.endsWith(`/runs/${RUN}/result`) ? json({ runId: RUN, state: 'running', commandId: COMMAND }) : json({}, 404);
   }));
 });
@@ -112,7 +117,7 @@ describe('the terminal of the desktop', () => {
   });
 
   it('attaches in the Workspace of the Run when there are several', async () => {
-    const other = { ...workspace, id: 'wsp_9123456789ABCDEFGHJKMNPQRS' };
+    const other = { ...workspace, id: OTHER };
     start = () => json({ run: { runId: RUN }, workload: { workspaceId: WORKSPACE } });
     await show([ready()], { workspaces: [other, workspace] });
     await open('terminal');
@@ -121,9 +126,34 @@ describe('the terminal of the desktop', () => {
   });
 
   it('leaves the answer to the server when the Workspace of the Run is not told', async () => {
-    await show([ready()], { workspaces: [workspace, { ...workspace, id: 'wsp_9123456789ABCDEFGHJKMNPQRS' }] });
+    await show([ready()], { workspaces: [workspace, { ...workspace, id: OTHER }] });
     await open('terminal');
     expect(posts).toEqual([TICKETS]);
+  });
+
+  it.each([['several Workspaces', true], ['one Workspace', false]])(
+    'never asks again with the command of the earlier Run after another is picked: %s', async (_name, several) => {
+      start = () => json({ run: { runId: RUN }, workload: { workspaceId: WORKSPACE } });
+      await show([ready()], { runs: [{ ...run, id: NEXT, state: 'succeeded' }, run],
+        workspaces: several ? [{ ...workspace, id: OTHER }, workspace] : [workspace] });
+      await open('terminal');
+      expect(asked).toEqual([COMMAND]);
+      await act(async () => {
+        const picker = byId('terminal-run-select') as HTMLSelectElement;
+        picker.value = NEXT;
+        picker.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await settle();
+      expect(asked).toEqual([COMMAND, NEXT_COMMAND]);
+      expect(posts[1]).toBe(`/v1/workspaces/${several ? OTHER : WORKSPACE}/terminal-tickets`);
+    });
+
+  it('keeps the open terminal when a second Workspace appears', async () => {
+    await show([ready()]);
+    await open('terminal');
+    await show([ready()], { workspaces: [workspace, { ...workspace, id: OTHER }] });
+    expect(asked).toEqual([COMMAND]);
+    expect(byId('web-terminal-container')?.textContent).toContain('hello from the node');
   });
 
   it('names no single Node when the server decides where the Run is', async () => {

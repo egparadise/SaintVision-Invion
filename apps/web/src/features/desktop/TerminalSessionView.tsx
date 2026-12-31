@@ -260,7 +260,9 @@ export const TerminalSessionView: React.FC<TerminalSessionViewProps> = ({
   }, [commandId]);
 
   useEffect(() => {
-    if (commandId !== undefined || !selectedRunId || !runWorkspaceSettled) return;
+    if (commandId !== undefined || !selectedRunId) return;
+    // Hold a found command until its Workspace is known; an unfound one always clears the earlier Run's.
+    if (!runWorkspaceSettled && runCommand.commandId) return;
     setActiveCommandId(runCommand.commandId ?? '');
     setCommandInputDraft(runCommand.commandId ?? '');
     setCommandValidationError(null);

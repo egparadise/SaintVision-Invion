@@ -14,12 +14,16 @@ export interface RunCommand {
 const POLL_MS = 5000;
 const ENDED = ['succeeded', 'failed', 'cancelled'];
 
+const NOTHING: RunCommand = { commandId: null, message: null, ended: null, cancelled: false };
+
 /** A terminal attaches to the command the server is running for a Run, never to the Run number itself. */
 export function useRunCommand(projectId: string | null | undefined, runId: string | null | undefined): RunCommand {
-  const [found, setFound] = useState<RunCommand>({ commandId: null, message: null, ended: null, cancelled: false });
+  const [state, setState] = useState<RunCommand & { runId: string | null }>({ ...NOTHING, runId: null });
   useEffect(() => {
+    const setFound = (next: RunCommand | ((last: RunCommand) => RunCommand)) => setState((last) => (
+      { ...(typeof next === 'function' ? next(last) : next), runId: runId ?? null }));
     if (!projectId || !runId) {
-      setFound({ commandId: null, message: null, ended: null, cancelled: false });
+      setFound(NOTHING);
       return;
     }
     let active = true;
@@ -61,5 +65,6 @@ export function useRunCommand(projectId: string | null | undefined, runId: strin
     void read();
     return () => { active = false; clearTimeout(timer); };
   }, [projectId, runId]);
-  return found;
+  // Until the effect ran for a newly picked Run, the state still describes the earlier one.
+  return state.runId === (runId ?? null) ? state : NOTHING;
 }
