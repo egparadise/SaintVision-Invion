@@ -497,6 +497,12 @@ def renew(request, case):
         cycle.previous_bundle = prior.bundle
         cycle.workers = prior.workers
         assert len(cycle.workers)==4 and s.identity not in cycle.workers
+        # The next observations belong to different machines. Return the one
+        # shared runner unit slot as in the four-host enrollment fixture.
+        release_unit(s, "isolated.service")
+        assert (s.root/"boot-isolated").exists()
+        assert not inspect(old)["State"]["Running"] and not inspect(s.name)["State"]["Running"]
+        checkpoint("isolated-host-still-stopped")
         prepare(cycle, csrs, authority, 3600)
         checkpoint("four-renewal-prepared")
         cycle.settle(request)
@@ -506,6 +512,7 @@ def renew(request, case):
             assert db.execute("""SELECT count(*) FROM inv.renewal_departures
                 JOIN inv.renewal_departure_closures USING(tenant,epoch,authorization_id)
                 WHERE tenant=%s AND epoch=%s""",(s.tenant,request["epoch"])).fetchone()==(1,)
+        assert (s.root/"boot-isolated").exists() and not inspect(old)["State"]["Running"]
         checkpoint("departure-closed")
         hosts={}
     else:

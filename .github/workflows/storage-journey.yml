@@ -2,7 +2,7 @@ name: Signed contribution installation and interrupted renewal
 'on':
   push:
     branches:
-    - ci/codex/split-exit-retry-2
+    - ci/codex/split-exit-retry-3
 permissions:
   contents: read
 jobs:
