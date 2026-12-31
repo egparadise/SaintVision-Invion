@@ -139,7 +139,10 @@ def run(args):
         # _run has unwound the transaction and closed the connection. No output
         # for failed rollbacks, lost replies or a possibly attempted INSERT.
         directory = getattr(args, "capture_dir", None)
-        if directory and error.code == "DURING_SCAN_CHANGE" and hasattr(error, "scan_window"):
+        reviewable = error.code == "DURING_SCAN_CHANGE" or (
+            args.action == "insert" and error.code == "HANDOFF_CHANGED"
+        )
+        if directory and reviewable and hasattr(error, "scan_window"):
             slot = capture_slot(directory)
             if args.action == "insert":
                 require(args.attempts == slot.parent / "attempts", "RECONCILE_FIRST_RECORD")

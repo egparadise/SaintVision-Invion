@@ -194,7 +194,8 @@ def test_first_record_reconcile_cli(tmp_path, monkeypatch, capsys):
                     cleanup.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(name)))
 
 
-def test_scan_restart_requires_one_exact_standby_record(tmp_path, monkeypatch):
+@pytest.mark.parametrize("phase", ["baseline", "insert"])
+def test_scan_restart_requires_one_exact_standby_record(tmp_path, monkeypatch, phase):
     import hashlib
     import node_first_record_command as command
     import node_restore_guard as guard
@@ -246,7 +247,7 @@ def test_scan_restart_requires_one_exact_standby_record(tmp_path, monkeypatch):
         from types import SimpleNamespace
         keyfile = tmp_path / "key"
         keyfile.write_bytes(cluster.key)
-        args = SimpleNamespace(action="baseline", guard_key=keyfile, capture_dir=directory)
+        args = SimpleNamespace(action=phase, guard_key=keyfile, capture_dir=directory, attempts=attempts)
         monkeypatch.setattr(command, "verify_prerequisite", lambda _: {
             "approvalSHA256": hashlib.sha256(approval).hexdigest()})
 
@@ -256,9 +257,52 @@ def test_scan_restart_requires_one_exact_standby_record(tmp_path, monkeypatch):
             with cluster.reader.transaction():
                 guard._sample_tables(cluster.reader, cluster.inventory, 1, key,
                                      lambda _: next(fences), first_record=True)
-        monkeypatch.setattr(command, "_run", sample)
-        with pytest.raises(guard.Refused, match="DURING_SCAN_CHANGE"):
+        def handoff(_args, proof, key):
+            from contextlib import contextmanager
+            import node_first_record as record
+
+            with cluster.reader.transaction():
+                state = guard._sample_tables(cluster.reader, cluster.inventory, 1, key,
+                                             lambda _: (db, first, True), first_record=True)
+                @contextmanager
+                def measured(*args, **kwargs):
+                    yield state, ("login",)
+                monkeypatch.setattr(record, "measured", measured)
+                monkeypatch.setattr(record, "read_approval", lambda *a, **kw: {})
+                monkeypatch.setattr(record, "in_window", lambda *a: (target[0], last, True))
+                with keyfile.open("rb") as archive:
+                    sealed = guard.envelope(key, b"first-record-sealed",
+                                            dict(state=state, backup=guard.backup_hash(archive)))
+                    record.insert(cluster.reader, cluster.inventory, 1, key, sealed, archive,
+                                  approval, b"", confirmation=record.CONFIRM, trust=None,
+                                  verify_backups=lambda *a: "a"*64, attempts=attempts)
+
+        if phase == "insert":
+            target = [db[:3] + ["other"]]
+            monkeypatch.setattr(command, "_run", handoff)
+            with pytest.raises(guard.Refused, match="HANDOFF_CHANGED"):
+                command.run(args)
+            assert not any(directory.iterdir())
+            target[0] = db
+            original = guard.recheck_sequences
+            with monkeypatch.context() as patch:
+                checks = []
+                def check(conn, state, key):
+                    original(conn, state, key)
+                    if checks:
+                        raise guard.Refused("SEQUENCE_CHANGED")
+                    checks.append(True)
+
+                patch.setattr(guard, "recheck_sequences", check)
+                with pytest.raises(guard.Refused, match="SEQUENCE_CHANGED"):
+                    command.run(args)
+            assert not any(directory.iterdir()) and not any(attempts.iterdir())
+        else:
+            monkeypatch.setattr(command, "_run", sample)
+        code = "HANDOFF_CHANGED" if phase == "insert" else "DURING_SCAN_CHANGE"
+        with pytest.raises(guard.Refused, match=code):
             command.run(args)
+        assert not any(attempts.iterdir())
         assert cluster.reader.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
         with pytest.raises(guard.Refused):
             command.review_scan(inspector, directory, cluster.key, b"changed")
