@@ -16,7 +16,8 @@ RUN pip install --no-cache-dir -r requirements-backend.txt
 # Copy application source and database configuration
 COPY pyproject.toml .
 COPY alembic.ini .
-COPY --chmod=0444 contracts/release-acceptance-policy-registry-v1.json contracts/release-acceptance-target-registry-v1.json /app/contracts/
+COPY contracts/release-acceptance-policy-registry-v1.json contracts/release-acceptance-target-registry-v1.json /app/contracts/
+RUN chmod 0555 /app/contracts && chmod 0444 /app/contracts/*.json
 COPY migrations/ migrations/
 COPY src/ src/
 COPY services/control-plane/src/ services/control-plane/src/

@@ -20,6 +20,7 @@ from saintvision.services import release_acceptance_resolver as targets
 assert (os.geteuid(), os.getegid()) == (65532, 65532)
 directory = Path("/app/contracts")
 assert directory.is_dir(), "missing release registry directory"
+assert stat.S_IMODE(directory.stat().st_mode) == 0o555
 assert set(directory.iterdir()) == {policy.REGISTRY_PATH, targets.REGISTRY_PATH}
 for path, digest in zip((policy.REGISTRY_PATH, targets.REGISTRY_PATH), sys.argv[1:], strict=True):
     info = path.lstat()
