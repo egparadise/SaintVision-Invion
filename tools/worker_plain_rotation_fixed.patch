@@ -21,13 +21,15 @@
  
  
  def identity(manifest, raw):
-@@ -38,7 +39,7 @@
+@@ -38,7 +39,8 @@
  
  def _target(root, record=None):
      value = _legacy().floor_target_context(root)
 -    if record is not None and value != record["targetContext"]:
 +    if record is not None and fixed.stable_context(value) != fixed.stable_context(record["targetContext"]):
-         raise ValueError("Plain renewal container/volume ownership changed; preserve state")
+-        raise ValueError("Plain renewal container/volume ownership changed; preserve state")
++        from node_contribution_history import admitted
++        admitted(root, record, value)
      return value
  
 @@ -51,16 +52,16 @@

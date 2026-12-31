@@ -1,0 +1,26 @@
+name: Disposable contribution terminal
+on:
+  push:
+    branches: [ci/codex/contribution-paste-*]
+permissions:
+  contents: read
+jobs:
+  paste:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -r requirements-core.txt . ./services/control-plane
+      - run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo mkdir -m 755 /srv/enroll-test
+          sudo git -c safe.directory="$PWD" clone -q --no-hardlinks --local "$PWD" /srv/enroll-test/tools-copy
+          sudo git -C /srv/enroll-test/tools-copy checkout -q "$GITHUB_SHA"
+          cd /srv/enroll-test
+          sudo --preserve-env=PATH "$(command -v python)" -B tools-copy/tests/fixtures/paste.py

@@ -214,8 +214,13 @@ def main():
         with boot_lock(root):
             enable(root, secure(args.document).read_bytes(), secure(args.signature).read_bytes())
     else:
-        require(secure(UNIT_PATH).read_bytes() == unit(root), "wrong host service")
+        def current_unit():
+            if secure(UNIT_PATH).read_bytes() != unit(root):
+                raise BootRefusal("service target changed; retry against the current worker root; stop not confirmed")
+
+        current_unit()
         with boot_lock(root):
+            current_unit()
             if args.action in ("unpause","resume"):
                 paused = secure(root/"boot-paused")
                 verify_disabled()
