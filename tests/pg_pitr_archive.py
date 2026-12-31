@@ -109,7 +109,7 @@ class Place:
     def config(self, **changes):
         self.path = self.base / "pitr.json"
         self.path.write_text(json.dumps({"container": CONTAINER, "archive": str(self.base / "wal"), "backups": str(self.bases),
-                                         "offsite": str(self.offsite), "recipient": self.recipient, "minFreeGiB": 1.5, **changes}))
+                                         "offsite": str(self.offsite), "recipient": self.recipient, "minFreeGiB": 1.5, "keepDays": 7, **changes}))
         self.site = tool.Site(self.path)
         return self.site
 
@@ -187,7 +187,9 @@ def test_check_changes_nothing_and_says_what_is_wrong(place):
     found = place.cli("check")
     assert found["ready"] and found["state"] == "off", found
     assert "ARCHIVING_NOT_ON" in codes(place.cli("status", expect=1))
-    note(step="capacity", **place.cli("capacity", "--seconds", "5"))
+    size = place.cli("capacity", expect=1)  # a new server: nothing can be measured yet, and nothing is guessed
+    assert size["unmeasured"] == ["walPerDay", "backup", "keptWithoutBreakSince", "recoverableSince"] and size["enough"] is None
+    assert [row["keepDays"] for row in size["needs"]] == [7, 35] and all(row["totalBytes"] is None for row in size["needs"])
     place.config(minFreeGiB=1.2)
     assert any("max_wal_size" in reason for reason in place.cli("check", expect=1)["problems"])
     place.config(minFreeGiB=500)
@@ -394,6 +396,11 @@ def test_a_failing_archive_folder_keeps_wal_in_the_spool_and_the_database_runnin
     (place.base / "wal").chmod(0o700)
     assert place.cli("collect")["moved"] >= 4
     assert place.cli("status")["alarms"] == [] and place.site.files()["spool"] == {}
+    # "Archived" according to the server, and nothing there.
+    last = place.base / "wal" / place.cli("status")["lastArchived"]
+    last.rename(place.base / "aside")
+    assert codes(place.cli("status", expect=1)) == {"LAST_WAL_NOT_KEPT": "critical"}
+    (place.base / "aside").rename(last)
 
 
 def test_a_missing_off_site_mount_is_not_filled_locally(place):
@@ -436,6 +443,8 @@ def test_a_full_data_disk_lets_wal_go_and_the_database_live(place):
     place.base_backup("base-2")
     place.cli("verify", "--switch")
     assert place.cli("status")["alarms"] == []
+    size = place.cli("capacity", expect=1)
+    assert size["backupBytes"] and size["keptWithoutBreakSince"] and size["recoverableSince"] and size["unmeasured"] == ["walPerDay"]
 
 
 def test_a_crash_and_a_docker_restart_keep_archiving(place):
@@ -478,14 +487,31 @@ def test_the_installed_timer_unit_collects_and_reports(place):
         run("sudo", "systemctl", "disable", "--now", "sv-pitr-collect.timer", ok=False)
 
 
-def test_prune_leaves_a_recoverable_archive(place):
+def test_prune_leaves_a_recoverable_archive(place, monkeypatch):
     label = place.bases / "base-1" / "backup_label"
     started = next(line for line in label.read_text().splitlines() if line.startswith("START TIME"))
     label.write_text(label.read_text().replace(started, f"START TIME: {dt.datetime.now(UTC) - dt.timedelta(days=20):%Y-%m-%d %H:%M:%S} UTC"))
-    assert place.cli("prune", "--keep-days", "35")["deleteWal"] == 0
+    place.config(keepDays=35)
+    assert place.cli("prune")["deleteWal"] == 0
+    place.config()
     planned = place.cli("prune")
     assert not planned["applied"] and planned["deleteWal"] > 0 and planned["deleteOffSite"] > 0
-    assert place.cli("prune", "--apply")["deleteWal"] == planned["deleteWal"]
+    real, calls = Path.unlink, []
+
+    def stop_at_the_second(path, **options):
+        if path.parent == place.base / "wal":
+            calls.append(path)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+        real(path, **options)
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "unlink", stop_at_the_second)
+        with pytest.raises(KeyboardInterrupt):
+            tool.prune(place.site, apply=True)
+    assert codes(place.cli("status", expect=1)) == {"PRUNE_UNFINISHED": "warning"}
+    assert place.cli("prune", "--apply")["deleteWal"] == planned["deleteWal"] - 1
+    record = json.loads(next((place.base / "wal").glob(".pruned-*.json")).read_text())
+    assert len(record["wal"]) == planned["deleteWal"]
     assert place.cli("prune")["deleteWal"] == 0 and (place.bases / "base-1.tar.age").is_file()
     assert place.cli("status")["alarms"] == []
     name, found = place.recover(place.open_backup("base-2"), "latest")

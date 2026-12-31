@@ -65,12 +65,13 @@ def config(tmp_path, **changes):
         (tmp_path / name).mkdir(mode=0o700, exist_ok=True)
     path = tmp_path / "pitr.json"
     path.write_text(json.dumps({"container": "db", "archive": str(tmp_path / "wal"), "backups": str(tmp_path / "bases"),
-                                "offsite": None, "recipient": None, "minFreeGiB": 5, **changes}))
+                                "offsite": None, "recipient": None, "minFreeGiB": 5, "keepDays": 7, **changes}))
     return path
 
 
 @pytest.mark.parametrize("changes", [
     {"extra": 1}, {"container": "a b"}, {"container": "--privileged"}, {"minFreeGiB": 0}, {"minFreeGiB": True}, {"archive": "wal"},
+    {"keepDays": 6}, {"keepDays": "7"},
     {"offsite": "/mnt/x"}, {"offsite": "/mnt/x", "recipient": "AGE-SECRET-KEY-1ABC"}, {"recipient": KEY}])
 def test_a_wrong_configuration_is_refused(tmp_path, changes):
     with pytest.raises(tool.Refused):
@@ -90,6 +91,7 @@ def segment(n):
 
 
 def test_prune_deletes_only_wal_that_no_existing_kept_backup_needs(tmp_path, monkeypatch):
+    monkeypatch.setattr(tool, "flush_folder", lambda path: None)
     monkeypatch.setattr(tool, "only_one", lambda site: __import__("contextlib").nullcontext())
     site, now = tool.Site(config(tmp_path)), dt.datetime.now(dt.timezone.utc)
     for n in range(1, 9):
@@ -98,14 +100,41 @@ def test_prune_deletes_only_wal_that_no_existing_kept_backup_needs(tmp_path, mon
     label(site.backups, "kept", segment(4), now - dt.timedelta(days=6))
     # A label whose encrypted file is gone is no backup: it must not move the boundary.
     label(site.backups, "gone", segment(7), now - dt.timedelta(days=1), encrypted=False)
-    assert tool.prune(site, apply=False) == {"applied": False, "retainedBackups": 1, "deleteWal": 3, "deleteOffSite": 0, "keepFrom": segment(4)}
-    assert tool.prune(site, apply=False, keep_days=35)["keepFrom"] == segment(2)
-    with pytest.raises(SystemExit):  # longer is allowed, shorter than seven days is not
-        tool.main(["prune", "--keep-days", "6"])
+    assert tool.prune(site, apply=False) == {"applied": False, "keepDays": 7, "retainedBackups": 1, "deleteWal": 3, "deleteOffSite": 0, "keepFrom": segment(4)}
+    assert tool.prune(tool.Site(config(tmp_path, keepDays=35)), apply=False)["keepFrom"] == segment(2)
     assert len(list(site.archive.iterdir())) == 8
+    real, calls = Path.unlink, []
+
+    def stop_at_the_second(path, **options):
+        calls.append(path)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        real(path, **options)
+    monkeypatch.setattr(Path, "unlink", stop_at_the_second)
+    with pytest.raises(KeyboardInterrupt):
+        tool.prune(site, apply=True)
+    monkeypatch.setattr(Path, "unlink", real)
+    assert (site.archive / tool.PRUNING).is_file() and tool.kept_since(site, SIZE)[0]
     tool.prune(site, apply=True)
-    assert sorted(p.name for p in site.archive.iterdir()) == [segment(n) for n in range(4, 9)]
+    record, *left = sorted(p.name for p in site.archive.iterdir())
+    assert left == [segment(n) for n in range(4, 9)]
+    assert [row["name"] for row in json.loads((site.archive / record).read_text())["wal"]] == [segment(n) for n in range(1, 4)]
     assert {p.name for p in site.backups.iterdir()} == {"old", "old.tar.age", "kept", "kept.tar.age", "gone"}
+
+
+def test_nothing_is_measured_from_less_than_a_day_and_a_hole_starts_the_row_again(tmp_path):
+    hour = 3600
+    assert tool.busiest_day([]) is None and tool.busiest_day([(0, 5), (23 * hour, 5)]) is None
+    assert tool.busiest_day([(0, 1), (hour, 2), (24 * hour, 4), (25 * hour, 8), (60 * hour, 9)]) == 12
+    site = tool.Site(config(tmp_path))
+    assert tool.kept_since(site, SIZE) == (None, None, None)
+    for n in (1, 2, 4, 5, 6):
+        (site.archive / segment(n)).write_bytes(b"w")
+        os.utime(site.archive / segment(n), (n * hour, n * hour))
+    label(site.backups, "before", segment(2), dt.datetime.fromtimestamp(2 * hour, dt.timezone.utc))
+    assert tool.kept_since(site, SIZE) == (4 * hour, 6 * hour, None)
+    label(site.backups, "after", segment(5), dt.datetime.fromtimestamp(5 * hour, dt.timezone.utc))
+    assert tool.kept_since(site, SIZE) == (4 * hour, 6 * hour, 5 * hour)
 
 
 def test_an_unreadable_label_time_stops_prune(tmp_path, monkeypatch):

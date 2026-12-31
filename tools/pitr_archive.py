@@ -16,7 +16,7 @@ and a container recreated on the same volume keeps archiving.
 Commands (all read ``--config``, a JSON file; docs/pitr-operations.md):
 
   check     what would stop ``enable``; changes nothing
-  capacity  measure WAL and the disk the kept days need (``--keep-days``, 7); changes nothing
+  capacity  the disk that 7, 35 and the configured ``keepDays`` need, and since when WAL is unbroken; changes nothing
   enable    prepare the spool and store the settings; ``--restart`` also restarts the database
   verify    settings in force and WAL arriving; ``--switch`` closes a segment to see it arrive
   collect   move finished WAL out of the data volume and off-site (the timer runs this)
@@ -65,7 +65,8 @@ WARN_AGE, CRITICAL_AGE = 600, 900  # seconds; the recovery objective allows 15 m
 SEGMENT = retention.SEGMENT
 WANTED = re.compile(r"[0-9A-F]{24}(\.[0-9A-F]{8}\.backup|\.partial)?|[0-9A-F]{8}\.history")
 GAP = re.compile(r"([0-9A-F]{24})(\.[0-9A-F]{8}\.backup|\.partial)?\.gap|[0-9A-F]{8}\.history\.gap")
-CONFIG = {"container", "archive", "backups", "offsite", "recipient", "minFreeGiB"}
+PRUNING = ".prune-unfinished"
+CONFIG = {"container", "archive", "backups", "offsite", "recipient", "minFreeGiB", "keepDays"}
 
 
 class Refused(Exception):
@@ -75,6 +76,10 @@ class Refused(Exception):
 def need(condition, reason: str) -> None:
     if not condition:
         raise Refused(reason)
+
+
+def utc(seconds: float | None) -> str | None:
+    return None if seconds is None else dt.datetime.fromtimestamp(seconds, dt.timezone.utc).isoformat()
 
 
 def now() -> dt.datetime:
@@ -103,6 +108,8 @@ class Site:
         need(isinstance(value["container"], str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", value["container"]), "container name")
         floor = value["minFreeGiB"]
         need(type(floor) in (int, float) and 0 < floor < 10240, "minFreeGiB must be a positive number")
+        self.keep_days = value["keepDays"]  # the only place that sets how long WAL is kept
+        need(type(self.keep_days) is int and retention.DEFAULT_DAYS <= self.keep_days <= 366, "keepDays must be a whole number of days, seven or more")
         self.container, self.floor = value["container"], int(floor * GIB)
         self.archive, self.backups = folder(value["archive"], "archive"), folder(value["backups"], "backups")
         need(self.archive != self.backups, "archive and backups must be two folders")
@@ -348,7 +355,7 @@ def only_one(site: Site):
         yield
 
 
-def keep(site: Site, name: str, segment: int) -> None:
+def keep(site: Site, name: str, segment: int, closed: int) -> None:
     """Copy one spool file, make it durable, and only then drop it from the data volume."""
     final, partial = site.archive / name, site.archive / (name + ".tmp")
     need(shutil.disk_usage(site.archive).free > 4 * segment, "the archive disk is full")
@@ -361,6 +368,7 @@ def keep(site: Site, name: str, segment: int) -> None:
         need(done.returncode == 0, "a WAL file could not be read from the data volume")
         need(not SEGMENT.fullmatch(name) or partial.stat().st_size == segment, "a WAL file has the wrong size")
         value = digest(partial)
+        os.utime(partial, (closed, closed))  # when PostgreSQL closed it, not when it was collected
         if final.exists():
             need(digest(final) == value, "the archive already holds a different file with the same name")
         else:
@@ -414,13 +422,13 @@ def send(site: Site) -> int:
 def collect(site: Site) -> dict:
     with only_one(site):
         segment, moved = site.server()["segment"], 0
-        for name in sorted(site.files()["spool"]):
+        for name, closed in sorted(site.files()["spool"].items()):
             if GAP.fullmatch(name):
                 (site.archive / name).touch()
                 flush_folder(site.archive)
                 site.shell('rm "$1/sv_wal_spool/$2"', site.data(), name)
             elif WANTED.fullmatch(name):
-                keep(site, name, segment)
+                keep(site, name, segment, closed)
                 moved += 1
         return {"moved": moved, "sentOffSite": send(site) if site.offsite else None}
 
@@ -461,11 +469,17 @@ def status(site: Site) -> dict:
 
     def alarm(level, code):
         alarms.append({"level": level, "code": code})
+    # Listed after the spool: a file that is being moved is then seen in at least one of the two.
     archiver, names = server["archiver"], {p.name for p in site.archive.iterdir()}
     if state(server) != "on" or not server["settings"]["archive_command"]["value"].startswith(MARK):
         alarm("critical", "ARCHIVING_NOT_ON")
     if (archiver["failedAt"] or 0) > (archiver["lastAt"] or 0):
         alarm("critical", "ARCHIVE_COMMAND_FAILING")
+    last = archiver["last"]
+    if last and state(server) == "on" and not {last, last + ".gap"} & (names | set(files["spool"])):
+        alarm("critical", "LAST_WAL_NOT_KEPT")  # the server was told "archived", and nothing is there
+    if PRUNING in names:
+        alarm("warning", "PRUNE_UNFINISHED")
     if files["free"] < 2 * site.floor:
         alarm("critical" if files["free"] < site.floor else "warning", "DATA_DISK_LOW")
     # WAL that exists only on the database's own disk is what a lost disk would take along.
@@ -526,41 +540,92 @@ def verify(site: Site, *, switch: bool) -> dict:
     return {"verified": True, "segment": segment[:24], **moved}
 
 
-def capacity(site: Site, *, seconds: int, backup_days: int, keep_days: int = retention.DEFAULT_DAYS) -> dict:
-    ask = """SELECT json_build_object('lsn', pg_wal_lsn_diff(pg_current_wal_insert_lsn(),'0/0')::bigint, 'bytes', wal_bytes::bigint,
-             'since', extract(epoch FROM clock_timestamp()-stats_reset), 'now', extract(epoch FROM clock_timestamp())) FROM pg_stat_wal"""
-    one = json.loads(site.sql(ask))
-    time.sleep(seconds)
-    two, server = json.loads(site.sql(ask)), site.server()
-    sampled = (two["lsn"] - one["lsn"]) / max(two["now"] - one["now"], 1) * 86400
-    # Less than a day of statistics holds one-time work, such as a migration, and is no average.
-    average = two["bytes"] / two["since"] * 86400 if (two["since"] or 0) >= 86400 else None
-    # A busy server closes a file at least every archive_timeout, full or not, and a kept file has full size.
-    timed = 86400 / ARCHIVE_TIMEOUT * server["segment"]
-    daily = math.ceil(max(sampled, average or 0) + timed)
-    # WAL is kept from the oldest retained backup on, and that one can be a whole interval older than the kept days.
-    days = keep_days + backup_days
-    copies = math.ceil(days / backup_days)
-    wal, bases = daily * days, copies * server["cluster"]
-    return {"sampledSeconds": seconds, "walPerDayGiB": {"sampled": round(sampled / GIB, 2), "average": None if average is None else round(average / GIB, 2),
-            "forcedSwitches": round(timed / GIB, 2), "planned": round(daily / GIB, 2)},
-            "retentionDays": keep_days, "backupEveryDays": backup_days, "archiveNeedsGiB": round(wal / GIB, 1),
-            "backupsNeedGiB": round(bases / GIB, 1), "archiveDiskFreeGiB": round(shutil.disk_usage(site.archive).free / GIB, 1),
-            "enough": shutil.disk_usage(site.archive).free > (wal + bases) * 1.2}
+def busiest_day(files: list[tuple[float, int]]) -> int | None:
+    """Bytes of the busiest 24 hours. Nothing when the files cover less than a day."""
+    files = sorted(files)
+    if not files or files[-1][0] - files[0][0] < 86400:
+        return None
+    best = total = first = 0
+    for at, size in files:
+        total += size
+        while at - files[first][0] >= 86400:
+            total -= files[first][1]
+            first += 1
+        best = max(best, total)
+    return best
 
 
-def prune(site: Site, *, apply: bool, keep_days: int = retention.DEFAULT_DAYS) -> dict:
+def kept_since(site: Site, size: int) -> tuple[float | None, float | None, float | None]:
+    """Since when WAL is kept without a hole, up to when, and since when a base backup makes it usable."""
+    closed = {p.name: p.stat().st_mtime for p in site.archive.iterdir() if SEGMENT.fullmatch(p.name)}
+    if not closed:
+        return None, None, None
+    newest = max(closed)
+    row = {number(name, size): at for name, at in closed.items() if name[:8] == newest[:8]}
+    first = number(newest, size)
+    while first - 1 in row:
+        first -= 1
+    usable = [b.taken_at.timestamp() for b in backups(site) if b.taken_at and b.start_segment[:8] == newest[:8]
+              and first <= number(b.start_segment, size) <= number(newest, size)]
+    return row[first], closed[newest], min(usable, default=None)
+
+
+def capacity(site: Site, *, backup_days: int) -> dict:
+    """Disk for seven days, for 35 and for the configured days. What was not measured is null, never guessed."""
+    server = site.server()
+    stats = json.loads(site.sql("SELECT json_build_object('bytes', wal_bytes::bigint, 'since', extract(epoch FROM clock_timestamp()-stats_reset)) FROM pg_stat_wal"))
+    archived = busiest_day([(p.stat().st_mtime, p.stat().st_size) for p in site.archive.iterdir() if SEGMENT.fullmatch(p.name)])
+    # Less than a day of statistics holds one-time work, such as a migration, and is no daily amount.
+    written = round(stats["bytes"] / stats["since"] * 86400) if (stats["since"] or 0) >= 86400 else None
+    # archive_timeout closes files that are not full, and a kept file always has full size.
+    ceiling = 86400 // ARCHIVE_TIMEOUT * server["segment"]
+    daily, basis = (archived, "archived") if archived is not None else (written + ceiling, "written-plus-timeout-ceiling") if written is not None else (None, None)
+    sizes = [p.stat().st_size for b in backups(site) if (p := site.backups / (b.name + ".tar.age")).is_file()]
+    backup, disks = max(sizes, default=None), {}
+    for place in (site.archive, site.backups):  # room there is: free now, plus what these two folders already hold
+        disk = disks.setdefault(place.stat().st_dev, [shutil.disk_usage(place).free, []])
+        disk[0] += sum(p.stat().st_size for p in place.iterdir() if p.is_file())
+        disk[1].append(place)
+    needs = []
+    for days in sorted({7, 35, site.keep_days}):
+        # The oldest backup that is needed can be a whole interval older than the kept days.
+        span, copies = days + backup_days, math.ceil((days + backup_days) / backup_days)
+        need_of = {site.archive: None if daily is None else daily * span, site.backups: None if backup is None else backup * copies}
+        known_all = None not in need_of.values()
+        needs.append({"keepDays": days, "walBytes": need_of[site.archive], "backupBytes": need_of[site.backups],
+                      "totalBytes": sum(need_of.values()) if known_all else None,
+                      "enough": all(room > 1.2 * sum(need_of[p] for p in places) for room, places in disks.values()) if known_all else None})
+    since, until, usable = kept_since(site, server["segment"])
+    return {"keepDays": site.keep_days, "backupEveryDays": backup_days, "walPerDayBytes": daily, "walPerDayBasis": basis,
+            "walWrittenPerDayBytes": written, "backupBytes": backup, "needs": needs, "archiveDiskFreeBytes": shutil.disk_usage(site.archive).free,
+            "keptWithoutBreakSince": utc(since), "keptUntil": utc(until), "recoverableSince": utc(usable),
+            "unmeasured": [name for name, value in (("walPerDay", daily), ("backup", backup), ("keptWithoutBreakSince", since), ("recoverableSince", usable)) if value is None],
+            "enough": next(row["enough"] for row in needs if row["keepDays"] == site.keep_days)}
+
+
+def prune(site: Site, *, apply: bool) -> dict:
     """WAL older than every backup the policy keeps. Base backups, their labels and records are never touched here."""
     with only_one(site):
-        plan = retention.plan(retention.load_archive(site.archive), backups(site), retention_days=keep_days, now=now())
+        plan = retention.plan(retention.load_archive(site.archive), backups(site), retention_days=site.keep_days, now=now())
         edge, old = plan.oldest_retained_start_segment, []
         if edge and site.offsite:
             old = sorted(p for p in offsite_ready(site).glob("*.gz.age") if SEGMENT.fullmatch(p.name[:24])
                          and p.name[:8] == edge[:8] and p.name[:24] < edge)
-        if apply:  # oldest first, so that an interruption still leaves an unbroken row up to now
-            for path in [*(site.archive / name for name in plan.delete_archive), *old]:
+        pending = site.archive / PRUNING
+        if apply and (plan.delete_archive or old or pending.exists()):
+            # Written first and kept as a record: an interruption leaves an alarm and the list of what was to go.
+            listed = json.loads(pending.read_text()) if pending.exists() else {"startedAt": now().isoformat(), "wal": []}
+            known_names = {row["name"] for row in listed["wal"]}
+            listed["wal"] += [{"name": name, "closedAt": utc((site.archive / name).stat().st_mtime)} for name in plan.delete_archive if name not in known_names]
+            partial = site.archive / (PRUNING + ".tmp")
+            partial.write_text(json.dumps(listed))
+            partial.replace(pending)
+            flush_folder(site.archive)
+            for path in [*(site.archive / name for name in plan.delete_archive), *old]:  # oldest first: what is left stays unbroken
                 path.unlink(missing_ok=True)
-        return {"applied": apply, "retainedBackups": len(plan.retained_backups), "deleteWal": len(plan.delete_archive),
+            pending.replace(site.archive / f".pruned-{now():%Y%m%dT%H%M%S%fZ}.json")
+            flush_folder(site.archive)
+        return {"applied": apply, "keepDays": site.keep_days, "retainedBackups": len(plan.retained_backups), "deleteWal": len(plan.delete_archive),
                 "deleteOffSite": len(old), "keepFrom": edge}
 
 
@@ -609,7 +674,7 @@ def recover(base: Path, wal: Path, data: Path, *, target: str, image: str, name:
         goal = ["-c", f"recovery_target_time={moment.isoformat(sep=' ')}", "-c", "recovery_target_action=promote"]
     need((base / "backup_label").is_file() and not (base / "tablespace_map").exists(), "a plain base backup without tablespaces is required")
     need(wal.is_dir() and not data.exists(), "the WAL folder must exist and the new data folder must not")
-    began = time.monotonic()
+    began, started = time.monotonic(), now()
     shutil.copytree(base, data, symlinks=True)
     data.chmod(0o700)
     shutil.rmtree(data / SPOOL, ignore_errors=True)
@@ -624,7 +689,7 @@ def recover(base: Path, wal: Path, data: Path, *, target: str, image: str, name:
         got = subprocess.run([*psql, "SELECT NOT pg_is_in_recovery(), pg_last_xact_replay_timestamp()"], capture_output=True, text=True, timeout=60)
         if got.stdout.startswith("t|"):
             return {"recovered": True, "targetTime": target, "recoveredTo": got.stdout.strip()[2:],
-                    "seconds": round(time.monotonic() - began, 1)}
+                    "startedAt": started.isoformat(), "databaseReadyAt": now().isoformat(), "seconds": round(time.monotonic() - began, 1)}
         running = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", name], capture_output=True, text=True, timeout=30)
         need(running.stdout.strip() == "true", "the recovery server stopped: the WAL does not reach the target time, or the backup is newer than it")
         time.sleep(.3)
@@ -642,13 +707,8 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("enable", "disable"):
         commands.add_parser(name).add_argument("--restart", action="store_true")
     commands.add_parser("verify").add_argument("--switch", action="store_true")
-    old = commands.add_parser("prune")
-    old.add_argument("--apply", action="store_true")
-    size = commands.add_parser("capacity")
-    for longer in (old, size):  # never shorter than the retention the readiness check expects
-        longer.add_argument("--keep-days", type=int, default=retention.DEFAULT_DAYS, choices=range(retention.DEFAULT_DAYS, 366), metavar="DAYS")
-    size.add_argument("--seconds", type=int, default=60)
-    size.add_argument("--backup-every-days", type=int, default=1)
+    commands.add_parser("prune").add_argument("--apply", action="store_true")
+    commands.add_parser("capacity").add_argument("--backup-every-days", type=int, default=1)
     one = commands.add_parser("unpack")
     for option in ("--source", "--identity", "--out"):
         one.add_argument(option, type=Path, required=True)
@@ -670,8 +730,8 @@ def main(argv: list[str] | None = None) -> int:
             result = {"check": lambda: check(site), "collect": lambda: collect(site), "status": lambda: status(site),
                       "offsite-init": lambda: offsite_init(site), "enable": lambda: enable(site, with_restart=args.restart),
                       "disable": lambda: disable(site, with_restart=args.restart), "verify": lambda: verify(site, switch=args.switch),
-                      "prune": lambda: prune(site, apply=args.apply, keep_days=args.keep_days),
-                      "capacity": lambda: capacity(site, seconds=args.seconds, backup_days=args.backup_every_days, keep_days=args.keep_days)}[args.command]()
+                      "prune": lambda: prune(site, apply=args.apply),
+                      "capacity": lambda: capacity(site, backup_days=args.backup_every_days)}[args.command]()
     except Refused as error:
         print(json.dumps({"refused": str(error)}))
         return 2
@@ -679,7 +739,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"refused": "unexpected " + type(error).__name__}))
         return 2
     print(json.dumps(result))
-    return 1 if result.get("alarms") or result.get("ready") is False or result.get("enough") is False else 0
+    return 1 if result.get("alarms") or result.get("ready") is False or result.get("enough", True) is not True else 0
 
 
 if __name__ == "__main__":
