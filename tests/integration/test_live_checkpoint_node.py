@@ -247,3 +247,24 @@ def test_two_published_checkpoints_restart_and_fresh_approval(operated, tmp_path
     original = result(a, baseline, 1, "first")
     assert original["started-at"] == b"0"
     assert resumed["result"] == original["result"] == b"338350"
+
+_original_until = until
+
+def until(a, env, path, target, seconds):
+    import re
+    from pathlib import Path
+    errfile = a.node.path / f"node-stderr-{a.node.daemon_starts}.log"
+    offset = errfile.stat().st_size
+    try:
+        return _original_until(a, env, path, target, seconds)
+    except Exception:
+        stages = [x for x in re.findall(r"^supervisor125:([a-z_]+)$",errfile.read_bytes()[offset:].decode(errors="replace"),re.M) if x in ['pid', 'uid', 'prctl', 'bootstrap', 'keys', 'permit', 'argv', 'timeout', 'session', 'listen', 'start_clock', 'claim_time', 'issued_time', 'claim_order', 'claim_window', 'future', 'claim_expired', 'first_stale', 'first_terminal', 'first_rejected', 'watch_clock', 'control_clock', 'finish_clock', 'exit_pid', 'exit_kill', 'input', 'manifest', 'seed', 'terminal_spec', 'terminal_open', 'child_start', 'terminal_failed', 'child_kill', 'child_reap', 'child_scan', 'child_busy', 'terminal_finish', 'capture', 'workspace_output', 'output', 'child_wait', 'workload']]
+        with Path("diagnosis.txt").open("a") as diag:
+            print("supervisor125", stages or ["unconfirmed"], file=diag)
+            rows=own(a, """SELECT r.envelope->'exitCode',r.envelope->>'reason',r.envelope->'processStarted'
+              FROM inv.node_stop_receipts r JOIN inv.execution_attempts e USING(tenant_id,command_id)
+              WHERE e.run_id=%s""",(path.rsplit("/",1)[1],))
+            for code,reason,started in rows:
+                print("receipt",code if type(code) is int else None,reason if reason in {"exited","timeout","recovered","not_started","cancelled","canceled","stopped","unknown","renewal_expired"} else "other", started is True,file=diag)
+            print("receipt count",len(rows),file=diag)
+        raise
