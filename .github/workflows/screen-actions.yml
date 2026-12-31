@@ -3,7 +3,7 @@ on:
   push:
     branches:
       - agent/claude/final-release
-      - trial/release-items-7
+      - trial/release-items-8
   workflow_dispatch:
 concurrency:
   group: screen-actions-${{ github.ref }}

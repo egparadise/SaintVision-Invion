@@ -6,7 +6,7 @@ on:
   push:
     branches:
       - agent/claude/final-release
-      - trial/release-items-7
+      - trial/release-items-8
   pull_request:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
