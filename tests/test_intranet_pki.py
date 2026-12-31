@@ -202,8 +202,10 @@ def test_public_pilot_preserves_the_corrected_historical_observation():
         subprocess.check_output(["git", "show", f"{correction}:{PILOT_EVIDENCE}"], cwd=REPO_ROOT)
     )
     current = json.loads((REPO_ROOT / PILOT_EVIDENCE).read_text(encoding="utf-8"))
-    # Only the current-tool hashes evolve. Keep every tool in each map and compare
-    # its current bytes below; the pilot, workers, image recipe and source commits stay historical.
+    # Freeze the complete last published file, including historical hash maps.
+    published = subprocess.check_output(["git", "show", f"8d0e46c6fc3009048abd987dfd9451a68f2369bf:{PILOT_EVIDENCE}"], cwd=REPO_ROOT)
+    assert (REPO_ROOT / PILOT_EVIDENCE).read_bytes().replace(b"\r\n", b"\n") == published
+    # The original observation predates subsequent changes to the tool maps.
     for key in ("toolSHA256", "toolGitBlobSHA1"):
         assert current["source"].pop(key).keys() == original["source"].pop(key).keys()
     assert current == original
@@ -245,14 +247,14 @@ def test_public_pilot_evidence_is_redacted_and_bound_to_the_tooling():
             capture_output=True,
         ).stdout
         assert hashlib.sha256(blob).hexdigest() == expected
-        head_oid = subprocess.run(
-            ["git", "rev-parse", f"HEAD:{relative_path}"],
+        historical_oid = subprocess.run(
+            ["git", "rev-parse", f"8d0e46c6fc3009048abd987dfd9451a68f2369bf:{relative_path}"],
             cwd=REPO_ROOT,
             check=True,
             capture_output=True,
             text=True,
         ).stdout.strip()
-        assert head_oid == blob_oid
+        assert historical_oid == blob_oid
 
 
 def test_cli_accepts_root_password_after_init_subcommand(tmp_path: Path, monkeypatch, capsys):
