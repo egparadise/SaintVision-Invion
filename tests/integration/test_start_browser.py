@@ -213,6 +213,7 @@ def refreshes_leave_the_choice(a, run):
     step(a, 3)
     refreshed(a)
     expect(page.get_by_test_id("studio-stepper-step-3")).to_have_attribute("aria-selected", "true")
+    step(a, 4)
     expect(page.get_by_text(f"실행 세션: {new}")).to_be_visible()
     assert rows(a) == (2, 2, 2)
 
