@@ -1,0 +1,20 @@
+name: Contribution split preflight
+'on':
+  push:
+    branches: [ci/codex/split-unpause-577864bd]
+permissions:
+  contents: read
+jobs:
+  split:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - run: python -m pip install . ./services/control-plane pytest pyyaml
+    - run: sudo --preserve-env=PATH,RUNNER_ENVIRONMENT env PYTHONPATH=tools:tests:. "$(command -v python)" -B -m pytest -q --noconftest --basetemp="$(sudo mktemp -d /root/contribution.XXXXXXXX)" --tb=short tests/contribution_split_crash.py -k power_loss_between_unpause

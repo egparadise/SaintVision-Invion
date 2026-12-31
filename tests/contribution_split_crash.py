@@ -223,3 +223,23 @@ def test_isolate_during_unanswered_start(machine):
     assert (m.root/"boot-isolated").exists()
     assert m.state(NEW)=="exited" and m.state(OLD)=="exited"
     call(m,"resume",plan=plan,refused=True)
+
+
+def test_power_loss_between_unpause_and_enable(machine):
+    m = machine
+    plan = call(m, "prepare")["proposal"]
+    assert call(m, "install", plan=plan)["stage"] == "awaiting-sample"
+    assert call(m, "check", plan=plan)["stage"] == "awaiting-sample"
+    original = sys.argv
+    try:
+        sys.argv = ["node_host_boot.py", "unpause", "--worker-root", str(m.root)]
+        boot.main()
+    finally:
+        sys.argv = original
+    assert not (m.root/"boot-paused").exists()
+    runtime.docker_action("stop", NEW)
+    assert (m.state(OLD),m.state(NEW)) == ("exited","exited")
+    assert call(m, "status")["stage"] == "restart-required"
+    assert call(m, "resume", plan=plan)["stage"] == "awaiting-sample"
+    assert (m.root/"boot-paused").read_bytes() == b"maintenance"
+    assert (m.state(OLD),m.state(NEW)) == ("exited","running")
