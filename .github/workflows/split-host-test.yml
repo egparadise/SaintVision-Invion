@@ -1,0 +1,21 @@
+name: Contribution split preflight
+'on':
+  push:
+    branches: [ci/codex/split-bb184ffb]
+permissions:
+  contents: read
+jobs:
+  split:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        ref: bb184ffbb4ab6297f2b806c5768c39742d497821
+        fetch-depth: 0
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - run: python -m pip install . ./services/control-plane pytest pyyaml
+    - run: PYTHONPATH=tools:tests:. python -m pytest -q --tb=short tests/test_contribution_split.py tests/test_node_contribution_enrollment.py tests/test_contribution_history.py tests/normal_renewal_package.py tests/test_node_host_boot.py tests/test_node_signed_layout.py
