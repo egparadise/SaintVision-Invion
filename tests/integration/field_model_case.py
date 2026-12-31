@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 from threading import Thread
-import time
+import signal
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +19,7 @@ import pytest
 from inv.app import create_app
 from inv.dispatch import DeliveryWorker
 from inv.ids import new_id
+from inv.observation import NodeObservation
 from inv.model_manifest import canonical
 from inv.model_retry import ModelRetryStore
 from inv.object_store import ObjectStoreRegistry, LocalObjectStore
@@ -50,6 +51,7 @@ def field():
             shells.append(sh)
 
             def run(key, answer=None, *, ok=True, blanks=False, crlf=False, **kw):
+                print("Pasting block", key, flush=True)
                 src = BLOCKS[key]
                 args = {**values, **kw}
                 for name in re.findall(r"<([A-Z_]+)>", src):
@@ -79,9 +81,14 @@ def field():
         try:
             yield d, values, terminal
         finally:
-            for sh in shells:
+            for sh in reversed(shells):
                 os.close(sh.fd)
-                os.waitpid(sh.pid, 0)
+                if os.waitpid(sh.pid, os.WNOHANG) == (0, 0):
+                    try:
+                        os.kill(sh.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    os.waitpid(sh.pid, 0)
 
 
 @pytest.mark.parametrize("model_node", ["http"], indirect=True)
@@ -129,6 +136,7 @@ def test_model_paste(field, model_node):
                     run("104", "wrong", ok=False, blanks=True)
                     run("104", "\x03")
                     assert count(a, "model_run_inputs") == 0
+                NodeObservation(a.e.db, a.client).poll(a.node)
                 out = run("104", a.e.node, crlf=generation == 1)
                 row = json.JSONDecoder().raw_decode(out[out.index("{"):])[0]
                 values.update(RUN=row["run"], APPROVAL=row["approval"], DIGEST=row["digest"])
@@ -144,6 +152,7 @@ def test_model_paste(field, model_node):
                 alice("105", aid)
                 run("106", ok=False, blanks=generation == 1)
                 bob("105", aid)
+                NodeObservation(a.e.db, a.client).poll(a.node)
                 run("106", "wrong", ok=False)
                 assert "accepted" in run("106", rid)
                 assert worker.once(a.e.tenant) == "stopped"

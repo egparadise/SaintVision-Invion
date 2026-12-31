@@ -28,7 +28,7 @@ jobs:
           git diff --name-only "$BASE" HEAD | tee /tmp/changed.txt
           ! grep -vE '^(\.github/workflows/paste-check\.yml|tests/fixtures/(shell_blocks\.py|model_blocks\.json)|tests/integration/field_model_case\.py)$' /tmp/changed.txt
         env:
-          BASE: 116e6b11129ee81258ef7f36e81bef609f315ec6
+          BASE: 91c0c553396575ccc460bc5e6ec01b69c085b8d5
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -61,4 +61,6 @@ jobs:
           python_base=$(python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --ref python:3.12-slim)
           docker build --pull=false --build-arg "PYTHON_IMAGE=$python_base" -f deploy/testing/Dockerfile.python-node -t "inv-python-node:$GITHUB_SHA" .work/node-image
           echo "INV_PYTHON_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-python-node:$GITHUB_SHA")" >> "$GITHUB_ENV"
-      - run: python -m pytest -q --tb=short -rs tests/integration/field_model_case.py
+      - run: |
+          python -m pytest -q -s --tb=short -rs tests/integration/field_model_case.py --junitxml=dist/field.xml
+          python -c "import xml.etree.ElementTree as E; root=E.parse('dist/field.xml'); assert len(root.findall('.//testcase'))==2 and not root.findall('.//skipped')"
