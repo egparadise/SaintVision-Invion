@@ -18,6 +18,13 @@ COMMON = (
     "test_ui_gaps_browser::test_expired_and_denied_model_deployment_approvals_show_korean_reasons",
 )
 CORE_ONLY = (
+    "test_run_detail_browser::test_the_log_tab_tells_printed_silent_absent_and_failed_apart",
+    "test_run_detail_browser::test_the_attempt_tab_matches_the_records_of_a_resumed_run[empty_resources]",
+    "test_run_detail_browser::test_every_sealed_run_with_result_files_offers_the_check",
+    "test_run_detail_browser::test_a_sealed_run_without_a_result_file_says_so",
+    "test_run_detail_browser::test_a_stored_file_changed_after_sealing_is_not_shown_as_a_match",
+    "test_run_detail_browser::test_a_stored_file_gone_after_sealing_is_not_shown_as_a_match",
+    "test_run_detail_browser::test_a_checksum_changed_in_the_records_is_shown_as_a_mismatch",
     "test_business_resume_browser::test_a_stopped_business_run_continues_from_its_last_savepoint[empty_resources]",
     "test_business_resume_browser::test_only_the_holder_releases_a_lock_and_only_after_the_resume_has_ended[empty_resources]",
     "test_business_resume_browser::test_another_member_ends_a_run_whose_holder_left_an_edit_lock[empty_resources]",

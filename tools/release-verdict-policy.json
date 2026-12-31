@@ -131,7 +131,7 @@
    "junit": [
     {
      "file": "core-tests\\.xml",
-     "minimumPassed": 12174,
+     "minimumPassed": 12182,
      "artifact": "saintvision-core-evidence"
     },
     {
@@ -206,7 +206,7 @@
    "junit": [
     {
      "file": "backend-tests\\.xml",
-     "minimumPassed": 11703,
+     "minimumPassed": 11705,
      "count": 2
     },
     {
@@ -227,7 +227,7 @@
    "jobs": [
     {
      "name": "frontend",
-     "minimumPassed": 1851
+     "minimumPassed": 1881
     },
     {
      "name": "Portal Container Build & Hardened Runtime Smoke"
@@ -882,7 +882,7 @@
     },
     {
      "file": "start-button-browser\\.xml",
-     "minimumPassed": 12
+     "minimumPassed": 19
     }
    ]
   },
@@ -1883,6 +1883,7 @@
       "tests/integration/test_long_run_browser.py": "product-browser.yml",
       "tests/integration/test_live_workspace_browser.py": "product-browser.yml",
       "tests/integration/test_start_browser.py": "product-browser.yml",
+      "tests/integration/test_run_detail_browser.py": "product-browser.yml",
       "tests/integration/test_business_resume_browser.py": "product-browser.yml",
       "tests/integration/test_next_core_resume_journey.py": "next-core-resume-journey.yml",
       "tests/integration/test_resume_disconnect_matrix.py": "next-core-resume-journey.yml",
@@ -3679,6 +3680,38 @@
   },
   {
    "test": "tests\\.core\\.test_artifact_content_contract::test_sealed_file_identity_and_permission_are_rechecked_after_provider_read",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_run_detail_browser::test_the_log_tab_tells_printed_silent_absent_and_failed_apart",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_run_detail_browser::test_the_attempt_tab_matches_the_records_of_a_resumed_run\\[empty_resources\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_run_detail_browser::test_every_sealed_run_with_result_files_offers_the_check",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_run_detail_browser::test_a_sealed_run_without_a_result_file_says_so",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_run_detail_browser::test_a_stored_file_changed_after_sealing_is_not_shown_as_a_match",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_run_detail_browser::test_a_stored_file_gone_after_sealing_is_not_shown_as_a_match",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_run_detail_browser::test_a_checksum_changed_in_the_records_is_shown_as_a_mismatch",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.s12_acceptance_case::test_the_deployment_is_prepared_recovered_and_measured",
    "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
   }
  ],

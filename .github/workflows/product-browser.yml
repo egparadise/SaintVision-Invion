@@ -382,6 +382,13 @@ jobs:
           test_only_the_holder_releases_a_lock_and_only_after_the_resume_has_ended[empty_resources]
           test_another_member_ends_a_run_whose_holder_left_an_edit_lock[empty_resources]
           test_a_failed_business_run_claims_no_unmeasured_reason
+          test_the_log_tab_tells_printed_silent_absent_and_failed_apart
+          test_the_attempt_tab_matches_the_records_of_a_resumed_run[empty_resources]
+          test_every_sealed_run_with_result_files_offers_the_check
+          test_a_sealed_run_without_a_result_file_says_so
+          test_a_stored_file_changed_after_sealing_is_not_shown_as_a_match
+          test_a_stored_file_gone_after_sealing_is_not_shown_as_a_match
+          test_a_checksum_changed_in_the_records_is_shown_as_a_mismatch
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -427,9 +434,10 @@ jobs:
           python -m pytest -q -ra --strict-markers -o faulthandler_timeout=300
           tests/integration/test_start_browser.py
           tests/integration/test_business_resume_browser.py
+          tests/integration/test_run_detail_browser.py
           tests/integration/test_business_start_real_pg.py::test_a_node_that_only_reports_is_never_started
           --junitxml=.work/start-button-browser.xml
-      - name: Require exactly these 12 checks, none skipped
+      - name: Require exactly these 19 checks, none skipped
         run: python tools/browser_checks/require_journeys.py .work/start-button-browser.xml $EXPECTED
       - uses: actions/upload-artifact@v4
         if: always()
@@ -437,6 +445,7 @@ jobs:
           name: start-button-browser
           path: |
             .work/start-button-browser.xml
+            .work/run-detail-*.json
             .work/start-browser.png
             .work/business-resume-browser-*
           include-hidden-files: true
