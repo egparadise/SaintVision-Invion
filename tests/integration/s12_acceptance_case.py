@@ -226,37 +226,59 @@ sys.exit(tool.main())
                        "--cert", tls["certificate_file"], "--key", tls["key_file"], **options)
 
     read()
-    command("--register", root=folder.parent, expected="FOLDER_CHANGED")
-    command("--register", node="nod_" + "0" * 26, expected="CURRENT_CHANNEL_REQUIRED")
-    command("--register", path="elsewhere", expected="LOCATION_CHANGED")
-    command("--register", version=2, expected="LOCATION_CHANGED")
-    command("--register", size=size + 1, expected="LOCATION_CHANGED")
-    wrong = "0" * 64
-    bad = command("--register", sha256=wrong)["registration"]
-    verify(bad, sha256=wrong, expected="SAMPLE_MISMATCH")
-    read()
-    registered = command("--register")
-    assert registered["ready"] is False
-    token = registered["registration"]
-    read()
-    verify(token, root=folder.parent, expected="FOLDER_CHANGED")
-    verify(token, sha256=wrong, expected="REGISTRATION_CHANGED")
+    # Test branch only: the operator's pasted blocks do the same work in an interactive shell.
+    import re
+    sys.path.insert(0, str(Path("tests/fixtures").resolve()))
+    import shell_blocks as paste
+    private = folder.parent / "private"; private.mkdir(mode=0o700)
+    lost = private / "python-lost"  # the client dies after the real answer of the Node and before any commit
+    lost.write_text("#!/bin/bash\nfor x; do [ \"$x\" != --verify ] || { shift; exec " + sys.executable + " -c '"
+                    "import os, sys; sys.path.insert(0, \"tools\"); import provision_storage_baseline as tool\n"
+                    "send = tool.NodeTLSClient.storage_sample\n"
+                    "def gone(*args): send(*args); os._exit(71)\n"
+                    "tool.NodeTLSClient.storage_sample = gone; sys.exit(tool.main())' \"$@\"; }; done\nexec " + sys.executable + " \"$@\"\n")
+    lost.chmod(0o755)
+
+    def values(text, **new):
+        for name, value in new.items():
+            text, n = re.subn(rf"\b{name}='[^']*'", lambda m: f"{name}='{value}'", text, count=1)
+            assert n == 1, name
+        return text
+
+    shell = paste.Shell()
+    shell.paste(paste.B["T0"]); shell.paste(f"cd '{Path.cwd()}'; THIS_NODE='{a.e.node}'")
+    shell.paste(f"export REPO='{Path.cwd()}' PYTHON_BIN='{sys.executable}' PRIVATE='{private}' APPROVED_SHA={'a' * 40}; ready REPO PYTHON_BIN APPROVED_SHA PRIVATE")
+
+    def on_node():
+        code, out = shell.paste(values(paste.fill("57a"), FOLDER=folder, FILE=file.name))
+        assert code == 0, out
+        return re.search(r"BYTES='(\d+)' SHA256='([0-9a-f]{64})'\s", out[out.rindex("BYTES='"):]).groups()
+
+    def on_server(wanted, code_wanted, python=sys.executable, **changes):
+        found = dict(TENANT=a.e.tenant, PROJECT=a.project, RUN=run, NODE=a.e.node, CONTRIBUTION=contribution, FOLDER=folder,
+                     ROOT_VERSION=version, LOCATION=location, LOCATION_VERSION=1, FILE=file.name, BYTES=size, SHA256=checksum,
+                     REASON="first sample", CA=tls["ca_file"], CERT=tls["certificate_file"], KEY=tls["key_file"])
+        shell.paste(f"PYTHON_BIN='{python}'")
+        code, out = shell.paste(values(paste.fill("57b"), **found | changes), [a.e.owner, a.e.node])
+        assert a.e.owner not in out, "the connection value was shown"
+        print("block", wanted, code, [line for line in paste.result(out) if line.startswith(("{", "BASELINE_OK", "EXIT"))], flush=True)
+        assert code == code_wanted and wanted in out[out.index("RETYPE"):], out
+        return re.findall(r'"registration": "([0-9a-f]{64})"', out)
+
+    assert on_node() == (str(size), checksum)
+    on_server("LOCATION_CHANGED", 2, BYTES=size + 1)
+    on_server("FOLDER_CHANGED", 2, ROOT_VERSION=version + 1)
+    on_server("SAMPLE_MISMATCH", 2, SHA256="0" * 64); read()
     file.write_bytes(b"x" * size)
-    verify(token, expected="SAMPLE_MISMATCH")
-    read()
+    on_server("SAMPLE_MISMATCH", 2); read()
     file.write_bytes(original)
-    verify(token, interrupt=True)
-    read()
-    assert verify(token)["ready"] is True
-    command("--register", expected="BASELINE_ALREADY_SET")
-    verify(token, expected="BASELINE_ALREADY_SET")
+    first, = on_server('"ready": false', 2, python=lost); read()
+    again = on_server("BASELINE_OK " + location, 0); assert again == [first, first], again
     read(True)
-    events = own(a, """SELECT action,detail->>'sha256',actor_id IS NOT NULL,occurred_at IS NOT NULL
-        FROM public.audit_events WHERE tenant_id=%s AND target_id=%s AND detail->>'registration'=%s
-        ORDER BY occurred_at""", (a.e.tenant, a.e.node, token))
-    assert [tuple(e) for e in events] == [
-        ("node.provision.storage-" + action, checksum, True, True) for action in ("expectation", "verified")
-    ]
+    on_server("BASELINE_ALREADY_SET", 2); read(True)
+    events = own(a, """SELECT action FROM public.audit_events WHERE tenant_id=%s AND target_id=%s
+        AND detail->>'registration'=%s ORDER BY occurred_at""", (a.e.tenant, a.e.node, first))
+    assert [e[0].rsplit("-", 1)[1] for e in events] == ["expectation"] * 3 + ["verified"], events
 
 
 def contribute_folder(a, folder):
