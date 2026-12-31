@@ -1,7 +1,7 @@
 name: Restore transition role binding
 on:
   push:
-    branches: [agent/claude/final-release]
+    branches: [ci/codex/rebind10-once]
   workflow_dispatch:
   pull_request:
     paths:
@@ -114,3 +114,83 @@ jobs:
       - run: python -m pytest -q -rp tests/test_independent_restore.py
         env:
           PYTHONPATH: src:services/control-plane/src:tools
+
+  transition-ledger:
+    if: ${{ !inputs.expiry_probe_only && !inputs.replacement_only && !inputs.survivor_only && !inputs.overlap_only && !inputs.repeat_fixed_pair }}
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch digest-locked CI images
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" postgres:16 alpine:3.21
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install . ./services/control-plane pytest
+      - name: Run the offline ceremony and synthetic TLS rehearsal
+        run: |
+          python contracts/proposed/fleet5-node-ca-r3/test_ceremony.py
+          python contracts/proposed/fleet5-node-ca-r3/rehearse.py
+      - run: python tests/run_required_transition.py tests/pg_admission_succession.py tests/pg_transition_postgres.py tests/pg_transition_membership.py tests/pg_preserved_registration.py tests/pg_membership_succession.py tests/pg_cancel_membership.py tests/pg_closed_device_resume.py tests/pg_assignment_verification.py tests/test_node_overlap_recovery.py tests/pg_restore_guard.py tests/pg_first_record.py tests/test_node_first_release_cli.py tests/test_node_first_release_lineage.py tests/test_node_preserved_registration.py tests/test_node_membership_approval.py tests/test_node_signed_layout.py tests/test_node_fixed_host.py tests/test_node_workspace_profile_digest.py tests/test_transition_approval.py tests/test_transition_profiles.py tests/test_offline_issuance_commands.py tests/test_enrollment_validity.py tests/test_first_release_signed_chain.py tests/test_lan_leaf_rotation.py tests/test_node_finalization_release.py tests/test_node_fixed_backup.py tests/test_node_fixed_relocation.py tests/test_node_six_day_tls.py tests/test_node_writer_window.py tests/test_retirement_proof_layout.py
+        env:
+          DISPOSABLE_ISSUANCE_RUNNER: "1"
+          TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/postgres
+
+      # Before pg_transition_install.py: that test keeps guard_fixture installed, and the
+      # installer correctly refuses a cluster-wide verification role that already has dependencies.
+      - name: Pin the sv_transition definer profile and the declared restore and landing profile
+        run: python tests/run_required_transition.py tests/pg_transition_definer_profile.py tests/pg_definer_profile_selection.py
+        env:
+          TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/postgres
+          TRANSITION_FIXTURE_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+      - run: python tests/run_required_transition.py tests/pg_transition_install.py
+        env:
+          TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/postgres
+          TRANSITION_FIXTURE_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+      - name: Start an isolated PostgreSQL server for the serving installation
+        run: |
+          cid=$(docker run -d -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=fixture -e POSTGRES_DB=serving_fixture -e "POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256 --auth-host=scram-sha-256" postgres:16)
+          port=$(docker port "$cid" 5432/tcp | cut -d: -f2)
+          for i in {1..30}; do
+            if PGPASSWORD=fixture psql -h localhost -p "$port" -U postgres -d serving_fixture -Atc 'select 1' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          PGPASSWORD=fixture psql -h localhost -p "$port" -U postgres -d serving_fixture -Atc 'select 1'
+          echo "SERVING_FIXTURE_DSN=postgresql://postgres:fixture@localhost:$port/serving_fixture" >> "$GITHUB_ENV"
+          echo "SERVING_CONTAINER=$cid" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+          cache-dependency-path: services/node-agent/go.sum
+      - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/inv-node" ./cmd/inv-node
+        working-directory: services/node-agent
+      - uses: actions/checkout@v4
+        with:
+          ref: 1efea494f026e932360c35ae811b6423d874a2e7
+          path: previous-node
+          persist-credentials: false
+      - name: Verify packaged operator commands from the operating revision
+        run: python tests/run_required_transition.py tests/normal_renewal_package.py tests/five_fleet_image_layout_contract.py tests/five_fleet_runner_contract.py tests/five_fleet_tls_evidence.py tests/five_fleet_bootstrap_contract.py
+        env:
+          TRANSITION_OPERATING_CHECKOUT: previous-node
+          TRANSITION_FIXTURE_DSN: ${{ env.SERVING_FIXTURE_DSN }}
+      - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/previous-inv-node" ./cmd/inv-node
+        working-directory: previous-node/services/node-agent
+      - run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age
+          root="/var/lib/sv-serving-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          sudo install -d -m 0700 "$root"
+          sudo --preserve-env=PATH,TRANSITION_OLD_BINARY,TRANSITION_FIXTURE_DSN,TRANSITION_FIXTURE_BINARY,TRANSITION_FIXTURE_POSTGRES_CONTAINER,GITHUB_ACTIONS unshare --mount --propagation private "$(command -v python)" tests/run_required_transition.py tests/pg_transition_serving.py --basetemp="$root/pytest"
+        env:
+          TRANSITION_FIXTURE_POSTGRES_CONTAINER: ${{ env.SERVING_CONTAINER }}
+          TRANSITION_OLD_BINARY: ${{ runner.temp }}/previous-inv-node
+          TRANSITION_FIXTURE_DSN: ${{ env.SERVING_FIXTURE_DSN }}
+          TRANSITION_FIXTURE_BINARY: ${{ runner.temp }}/inv-node
