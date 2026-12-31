@@ -108,7 +108,7 @@ S07의 기본 반복 분모도 CP에서 독립적인 Ubuntu 4대다. 20회 반�
 
 Windows 겸임 Node가 ADR-100 되돌리기로 비활성인 동안에는 future explicit `--allow-four-node-pilot`만 Ubuntu 4대 pilot wave를 열 수 있다. 이 경우 `topologyMode=four-node-pilot`, `pilotWaveReady=true`, `topologyReady=false`, `recoveryWaveReady=false`, `fiveNodeAcceptanceEligible=false`를 함께 기록하며 5노드 인수나 all-five smoke를 통과로 쓰지 않는다. 기본값 false에서는 기존 all-five 차단을 유지한다.
 
-- `independent-worker-loss`: Ubuntu Node process/host/network 이탈. 감지 지연 ≤ `60초 + poll`, stale write 0, fencing/epoch 단조성, 실제 byte 복구 receipt와 20회 중 성공률 ≥95%를 기본 분모로 계산한다.
+- `independent-worker-loss`: Ubuntu Node process/host/network 이탈. 감지 지연 ≤ `60초(확인 간격 포함)`, stale write 0, fencing/epoch 단조성, 실제 byte 복구 receipt와 20회 중 성공률 ≥95%를 기본 분모로 계산한다.
 - `colocated-node-process-loss`: Windows는 켠 채 Docker Desktop Node process/container만 정지한다. 별도 상관 표본이며 기본 95% 분모와 합치지 않는다.
 - `correlated-cp-node-host-loss`: Windows 물리 호스트를 정지하면 CP observer와 Node가 함께 사라진다. 외부 monotonic observer 또는 별도 CP가 사전에 없으면 detection/recovery는 `UNMEASURED`, JUnit skip이 아니라 failure/error 또는 도구 exit 3으로 남긴다.
 

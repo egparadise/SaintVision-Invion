@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from inv.app import create_app
 from jwt_support import jwt_fixture
 from inv.control import Control
+from inv.ids import new_id
 from inv.errors import DomainError
 from inv.node_channels import revoke_channel
 from inv.observation import NodeObservation
@@ -63,17 +64,52 @@ def test_late_probe_and_revoked_certificate_cannot_refresh_heartbeat(remote):
         observer.accept(a.node, *third, r3)
 
 
-def test_missing_heartbeats_preserve_reserved_resources(remote):
+@pytest.mark.parametrize("age", [46, 61])
+def test_missing_heartbeats_preserve_reserved_resources(remote, age):
     a = remote
     prepare(a)
     observer = NodeObservation(a.e.db, a.client)
+    # One missed probe before a 30s outage plus a full polling interval.
     with psycopg.connect(a.e.owner) as conn:
         conn.execute(
-            "UPDATE inv.nodes SET heartbeat_at=clock_timestamp()-interval '61 seconds' WHERE tenant_id=%s AND node_id=%s",
+            "UPDATE inv.nodes SET heartbeat_at=clock_timestamp()-interval '40 seconds' WHERE tenant_id=%s AND node_id=%s",
             (a.e.tenant, a.e.node),
+        )
+    assert observer.mark_offline(a.e.tenant) == []
+    assert active(a) == 2
+    with psycopg.connect(a.e.owner) as conn:
+        conn.execute(
+            "UPDATE inv.nodes SET heartbeat_at=clock_timestamp()-make_interval(secs => %s) WHERE tenant_id=%s AND node_id=%s",
+            (age, a.e.tenant, a.e.node),
         )
     assert observer.mark_offline(a.e.tenant) == [a.e.node]
     assert active(a) == 2
+    assert observer.mark_offline(a.e.tenant) == []
+
+
+@pytest.mark.parametrize("refresh", [False, True])
+def test_offline_sweep_revisits_contended_node_without_blocking_peer(remote, refresh):
+    a = remote
+    observer = NodeObservation(a.e.db, a.client)
+    peer = new_id("nod")
+    with psycopg.connect(a.e.owner) as conn:
+        conn.execute(
+            "INSERT INTO inv.nodes(tenant_id,node_id,status,heartbeat_at) "
+            "VALUES(%s,%s,'online',clock_timestamp()-interval '50 seconds')", (a.e.tenant, peer),
+        )
+        conn.execute(
+            "UPDATE inv.nodes SET heartbeat_at=clock_timestamp()-interval '50 seconds' "
+            "WHERE tenant_id=%s AND node_id=%s", (a.e.tenant, a.e.node),
+        )
+    with psycopg.connect(a.e.owner) as holder:
+        holder.execute("SELECT node_id FROM inv.nodes WHERE tenant_id=%s AND node_id=%s FOR UPDATE",
+                       (a.e.tenant, a.e.node)).fetchone()
+        assert observer.mark_offline(a.e.tenant) == [peer]
+        assert observer.mark_offline(a.e.tenant) == []
+        if refresh:
+            holder.execute("UPDATE inv.nodes SET heartbeat_at=clock_timestamp() WHERE tenant_id=%s AND node_id=%s",
+                           (a.e.tenant, a.e.node))
+    assert observer.mark_offline(a.e.tenant) == ([] if refresh else [a.e.node])
     assert observer.mark_offline(a.e.tenant) == []
 
 

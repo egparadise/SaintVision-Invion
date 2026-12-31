@@ -44,11 +44,11 @@ tags: ["s07-fe", "acceptance-matrix", "distributed-recovery", "fencing-token", "
    - **클라이언트 인메모리 시뮬레이션 계약 (UI Simulation Contract)**:
      - `recoveryEngine.ts`의 `ResilientNodeState`는 하트비트 경과 시간에 따라 60초 초과 시 `stale`, 120초 초과 시 `offline`, 네트워크 분할 시 `fenced` 상태로 전이한다.
      - `DistributedRecoveryView:71-78`의 버튼(`⏱️ Simulate Heartbeat Delay (75s > 60s Stale Threshold)`)을 통해 75초 지연 인입 시 UI 카드 배지(`STALE`) 및 알림 배너 전이를 검증한다. (참고: 120초 초과 `offline` 전이는 UI 버튼/트리거 경로가 없으며 엔진 단위 시험 `distributed-recovery.test.ts:31-32`에서만 실행됨).
-     - 상단 KPI 배너의 `≤ 60 초 (실측 통과)`는 **정적 JSX 리터럴(측정값이나 동적 계산값이 아닌 고정 문자열)**이며, 실제 커널 AC-07 감지 한계는 timeout + poll (설정 의존: measure_s07_recovery 도구 기본 60.1s, 단위시험 fixture 60.5s)로 숫자도 차이가 있다. 제품 문구의 동적 실측 연동은 향후 FE 개선 과제로 분리하며, 실제 물리/PG 클러스터 감지 지연은 **`UNMEASURED`**이다.
+     - 화면 시뮬레이션의 고정 문구는 측정 증거가 아니다. 실제 AC-07 한도는 확인 주기와 지연을 포함해 60초 이내다. 2026-12-31 정정. 654ff2ec 실행 52919270860의 감지 지연은 60.016초, 60.019초, 60.038초였다. 당시 도구는 60.1초를 한도로 통과 처리했으나 세 회차 모두 원래 AC-07 기준 미충족이다. 합성 PostgreSQL 측정이며 물리 장비 실측은 별도다.
      - **실제 Node에 합성 상태를 덧씌우는 구조 고지**: `DistributedRecoveryView:13-17`은 실제 백엔드에서 전달된 Node 목록(`App.tsx:264-267` `/v1/nodes` 등)의 `id`, `hostname`만 취하고, 실제 백엔드 헬스(`NodeItem.status`, `heartbeatAt`)를 무시한 채 모두 `healthState: 'online'`, `heartbeatAgeSeconds: 2`로 강제 초기화(`recoveryEngine.ts:49-51`)한다. 따라서 백엔드 상에서 실제 offline인 노드도 UI상에서는 초록 ONLINE으로 렌더된다.
    - **백엔드 DB 커널 정본 계약 (Kernel Authority Boundary)**:
      - DB 정본 `inv.nodes.status` enum 규격(`0001_core.sql:17`)은 `'online' | 'offline' | 'draining' | 'quarantined'` 4종만을 허용하며, `stale`이나 `fenced`는 DB 상태가 아닌 프런트엔드 전용 합성 상태이다.
-     - 백엔드 관측기(`services/control-plane/src/inv/observation.py:138-150`)는 60초 초과(`heartbeat_at < clock_timestamp() - interval '60 seconds'`) 미수신 시 `online` 노드를 곧바로 `offline`으로 일괄 갱신한다.
+     - 실제 백엔드 관측기(`services/control-plane/src/inv/observation.py`)는 마지막 인증된 신호가 45초를 초과한 `online` 노드를 다음 확인 때 `offline`으로 바꾼다. App.tsx는 5초마다 서버 상태를 읽는다.
      - 백엔드 작업 디스패치 및 리스 점유(`dispatch.py:79-85`, `leases.py:253-256`)는 별도로 **15초 신선도(`heartbeat_at >= clock_timestamp() - interval '15 seconds'`)**를 엄격히 요구하며, 신선도 미달 시 `ready=False` 또는 `RES-0006` 에러를 반환한다.
 2. **단조 Fencing Token 및 Split-Brain 분할 격리 (ADR-006 & ERR-DESIGN-006)**:
    - **클라이언트 정수 단조 Fencing 추상화 (`isTokenNewer`, `isTokenValidAndCurrent`)**:
@@ -83,7 +83,7 @@ tags: ["s07-fe", "acceptance-matrix", "distributed-recovery", "fencing-token", "
 
 | 영역 코드 | 핵심 테마 | 대상 컴포넌트 / 모듈 | 핵심 방어 기제 및 백엔드 계약 규격 |
 |:---:|---|---|---|
-| **HBD** | **Heartbeat 지연 감지 및 노드 헬스 수명주기**<br>(Heartbeat & Node Lifecycle) | `DistributedRecoveryView.tsx`<br>`recoveryEngine.ts` | • **UI 시뮬레이션 계약**: `age <= 60s` ➔ `online`, `age > 60s` ➔ `stale`, `age > 120s` ➔ `offline` (단, `offline`은 DOM 트리거 없음, 엔진 전용)<br>• **백엔드 커널 정본**: `inv.nodes.status`는 4종(`online\|offline\|draining\|quarantined`)만 허용. `>60s` 시 즉시 `offline` 전이(`observation.py:138-150`). 실행 경로는 별도 `15s freshness` 요구(`dispatch.py:79-85`, `leases.py:253-256`)<br>• 상단 KPI 배너 `≤ 60 초 (실측 통과)`는 정적 JSX 리터럴(고정 문자열)로 표기 |
+| **HBD** | **Heartbeat 지연 감지 및 노드 헬스 수명주기**<br>(Heartbeat & Node Lifecycle) | `DistributedRecoveryView.tsx`<br>`recoveryEngine.ts` | • **UI 시뮬레이션 계약**: `age <= 60s` ➔ `online`, `age > 60s` ➔ `stale`, `age > 120s` ➔ `offline` (단, `offline`은 DOM 트리거 없음, 엔진 전용)<br>• **백엔드 커널 정본**: `inv.nodes.status`는 4종(`online\|offline\|draining\|quarantined`)만 허용. `>45s` 시 다음 확인에서 `offline` 전이(`observation.py`). 실행 경로는 별도 `15s freshness` 요구(`dispatch.py:79-85`, `leases.py:253-256`)<br>• 상단 KPI 배너 `≤ 60 초 (실측 통과)`는 정적 JSX 리터럴(고정 문자열)로 표기 |
 | **FNC** | **단조 Fencing Token 및 Split-Brain 분할**<br>(Monotonic Fencing & Partition) | `DistributedRecoveryView.tsx`<br>`recoveryEngine.ts` | • ADR-006 & ERR-DESIGN-006: `(epoch, sequence)` 사전식 단조성 보증 (클라이언트 펜싱 추상화)<br>• 상위 Epoch 전진 우선 정책 (과거 Epoch 무조건 무효화)<br>• 네트워크 분할 시뮬레이션 시 노드 `fenced` 격리 및 `epoch += 1`, `sequence = 1` 재설정<br>• 현재 활성 토큰 외 미래/과거 토큰 일체 거절 (`isTokenValidAndCurrent`) |
 | **ZMB** | **Zombie Late Write 차단 및 Stale 쓰기 0건**<br>(Zombie Write Rejection & Zero Leak) | `DistributedRecoveryView.tsx`<br>`recoveryEngine.ts` | • 과거 토큰(`Math.max(1, epoch-1)`, `Math.max(1, seq-5)`) 쓰기 시 `STALE_FENCING_TOKEN` 에러 반환<br>• FNC-01 직후 분할 노드 쓰기 시도 토큰은 clamp에 의해 `(1, 1)`로 계산됨<br>• UI 인메모리 합성 거절 50회 순차 for 루프 검증 (`staleTokenWritesAllowed === 0`)<br>• 에러 알림 배너 `🛡️ AC-07 Zombie Write Blocked: ...`<br>• `Late Result Rejections` 감사 목록에 거부 이력 즉각 렌더링<br>• 운영 AC-07 zero stale persisted writes는 **UNMEASURED** 유지 |
 | **REC** | **노드 Drain 및 Reconciliation 복구**<br>(Drain & Reconciliation Consensus) | `DistributedRecoveryView.tsx`<br>`recoveryEngine.ts` | • `reconcileNode`: 태스크 대피(`evacuatedWorkspacesCount`), Epoch 전진, `online` 복구 (동기 전이로 화면 `recovering` 미노출)<br>• UI 인메모리 모의 복구 시뮬레이션 20회 순차 성공 (20/20; ADR-100 물리 5노드 벤치마크와 형태 상이)<br>• 상단 KPI 배너 `100% (목표: ≥95%)`는 정적 JSX 리터럴<br>• `Cluster Reconciliation Audit Trail` 이력 테이블에 RECOVERED 기록<br>• 물리 AC-07 ≥95% 복구율(바이트 전송/샤드 재생)은 **UNMEASURED** 유지 |
@@ -170,15 +170,15 @@ tags: ["s07-fe", "acceptance-matrix", "distributed-recovery", "fencing-token", "
   - **정본 계약 불변식**: 백엔드 커널의 `recovery_epoch`(`0001_core.sql:19`)은 단조 증가 정수 카운터가 아니라 `UUID` 타입이다. 백엔드 샤드 복구에서 과거 에포크 거부 불변식은 **현재 유효 에포크와의 일치 검증 및 stale UUID 거절(`LEASE-0004`) 경계**로 작동한다. 정수 `(epoch, sequence)` 사전식 단조 순서는 ADR-006 클라이언트 펜싱 추상화이다.
 - **백엔드 노드 헬스 및 신선도 계약**:
   - `0001_core.sql:17`: `inv.nodes.status` enum은 `'online' | 'offline' | 'draining' | 'quarantined'` 4종만 유효하며, `stale`/`fenced`는 DB 상태가 아님.
-  - `services/control-plane/src/inv/observation.py:138-150`: 60초 초과 미수신 노드는 observer에 의해 즉시 `offline`으로 전환됨.
+  - `services/control-plane/src/inv/observation.py`에서 45초 초과 미수신을 확인하면 `offline`으로 바꾼다. 임대 반납과 종료 확정은 별개다.
   - `services/control-plane/src/inv/dispatch.py:79-85` 및 `leases.py:253-263`: 실행/리스 점유 경로는 15초 신선도(`heartbeat_at >= clock_timestamp() - interval '15 seconds'`)를 강제하며 미달 시 `RES-0006` 에러 발생.
 - **S07 노드 이탈·복구 측정 하네스 (`tools/measure_s07_recovery.py`)**:
   - `tests/core/test_s07_recovery_measurement.py:37-77`:
   - `operationalAcceptanceAssessed: false` (측정 하네스는 운영 수용을 자의적으로 단언하지 않음).
   - 커널 경계 발견 사항 (`findings`):
-    - `F-S07-01` (kernel-boundary): 15초 커널 관측 윈도우는 60초 이탈 대기 중 독립 갱신되어야 하며, 이탈 시점 스냅샷 재사용 금지.
+    - `F-S07-01` (kernel-boundary): 15초 커널 관측 윈도우는 이탈 대기 중 독립 갱신되어야 하며, 이탈 시점 스냅샷 재사용 금지.
     - `F-S07-02` (acceptance-boundary): 레플리카 복구 코드는 계획 및 상태 마킹만 수행하며, 물리 바이트 전송이나 샤드 리플레이를 입증하지 않음.
-    - `F-S07-03` (slo-boundary): 엄격한 `last_seen < now - timeout` 술어 유지. AC-07 감지 한계는 `timeout + 1 poll interval`로 정의됨.
+    - `F-S07-03` (slo-boundary) — 확인 주기와 거래 완료를 포함해 60초 이내. 무신호 45초, 다음 확인 5초, 화면 갱신 5초, 처리·전달 여유 5초로 잡는다.
 
 ### 5.2 ADR-100 5노드 랩 측정 경계 및 UNMEASURED 격리
 - **ADR-100 토폴로지 B 수량 표기 불변식**:

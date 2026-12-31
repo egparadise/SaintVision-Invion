@@ -17,9 +17,9 @@ def config(**changes):
     values = dict(
         nodes=5,
         repetitions=3,
-        liveness_timeout_seconds=60.0,
+        liveness_timeout_seconds=45.0,
         poll_interval_seconds=0.5,
-        max_detection_seconds=61.0,
+        max_detection_seconds=60.0,
         target_recovery_success_rate=0.95,
         json_out=__import__("pathlib").Path("result.json"),
         junit_out=__import__("pathlib").Path("result.xml"),
@@ -97,7 +97,8 @@ def test_validation_rejects_non_reproducible_or_unsafe_shapes():
         {"nodes": 2},
         {"repetitions": 101},
         {"poll_interval_seconds": 61.0},
-        {"max_detection_seconds": 59.0},
+        {"max_detection_seconds": 44.0},
+        {"max_detection_seconds": 60.1},
         {"junit_out": __import__("pathlib").Path("result.json")},
     ):
         with pytest.raises(ValueError):
@@ -135,6 +136,7 @@ def test_summary_uses_nearest_rank_and_never_claims_operational_acceptance():
     assert result["syntheticShardRecoverySuccessRate"] == pytest.approx(5 / 6, abs=1e-6)
     assert result["operationalAcceptanceAssessed"] is False
     assert result["acceptanceShapeRequested"] is True
+    assert result["detectionSloMet"] is False
     assert result["codeSha"] == "a" * 40
     assert result["provenance"] == cfg["provenance"]
     assert result["measurementClock"] == "harness-process-wall-clock-utc"
@@ -146,11 +148,11 @@ def test_summary_uses_nearest_rank_and_never_claims_operational_acceptance():
     assert percentile([], 0.95) is None
 
 
-def test_default_detection_limit_is_timeout_plus_poll_interval():
+def test_default_detection_limit_includes_poll_and_commit():
     result = validated_config(config(max_detection_seconds=None))
 
-    assert result["maxDetectionSeconds"] == 60.5
-    assert result["detectionLimitSource"] == "liveness-timeout-plus-poll-default"
+    assert result["maxDetectionSeconds"] == 60.0
+    assert result["detectionLimitSource"] == "AC-07"
 
 
 def test_failed_rerun_cannot_reuse_stale_evidence(tmp_path, monkeypatch):

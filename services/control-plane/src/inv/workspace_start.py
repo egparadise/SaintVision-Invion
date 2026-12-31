@@ -298,6 +298,7 @@ class WorkspaceStart:
                 "SELECT 1 FROM inv.business_projects WHERE project_id=%s", (project,)
             ).fetchone()
             from .user_uploads import project_storage_used
+            from .observation import HEARTBEAT_SILENCE_SECONDS
 
             row = conn.execute(
                 """SELECT clock_timestamp() AS now,c.kill_switch,c.long_run_closed,
@@ -305,7 +306,7 @@ class WorkspaceStart:
                 b.quota_bytes>%(used)s AS storage,
                 coalesce(p.cpu_millis<=u.cpu OR p.memory_bytes<=u.memory,false) AS ceiling,
                 n.recovery_epoch IS NOT DISTINCT FROM %(epoch)s::uuid
-                  AND n.heartbeat_at>=clock_timestamp()-interval '60 seconds' AS current
+                  AND n.heartbeat_at>=clock_timestamp()-make_interval(secs => %(silence)s) AS current
                 FROM (SELECT 1) one
                 LEFT JOIN inv.tenant_controls c ON true
                 LEFT JOIN inv.nodes n ON n.node_id=%(node)s
@@ -318,7 +319,7 @@ class WorkspaceStart:
                 LEFT JOIN inv.storage_budgets b ON b.project_id=%(project)s
                 LEFT JOIN inv.node_execution_limits l ON l.node_id=%(node)s""",
                 {"epoch": self.db.recovery_epoch, "node": node.node_id, "project": project,
-                 "used": project_storage_used(conn, project)},
+                 "silence": HEARTBEAT_SILENCE_SECONDS, "used": project_storage_used(conn, project)},
             ).fetchone()
             workspace = linked and conn.execute(
                 "SELECT status FROM public.workspaces WHERE project_id=%s AND workspace_id=%s",

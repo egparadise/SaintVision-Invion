@@ -16,7 +16,7 @@ from saintvision.db.session import tenant_scope
 from saintvision.ids import new_id
 from saintvision.services import nodes, pools, replica_repair
 from saintvision.services.nodes import ObservationInput
-from tools.measure_s07_recovery import KERNEL_FRESHNESS_SECONDS, summarize
+from tools.measure_s07_recovery import KERNEL_FRESHNESS_SECONDS, PHYSICAL_LIVENESS_SECONDS, summarize
 
 pytestmark = pytest.mark.postgres
 UTC = dt.timezone.utc
@@ -167,6 +167,8 @@ def test_repeated_node_loss_and_synthetic_repair_measurement(
     owner_engine, app_sessionmaker, clean_tables
 ):
     config = _configuration()
+    if config["livenessTimeoutSeconds"] == PHYSICAL_LIVENESS_SECONDS:
+        assert nodes.HEARTBEAT_SILENCE_SECONDS == config["livenessTimeoutSeconds"]
     rounds = []
     for round_index in range(config["repetitions"]):
         tenant_id, project_id, node_ids, capability_ids, contribution_id, locations, departed_at = (
@@ -177,8 +179,7 @@ def test_repeated_node_loss_and_synthetic_repair_measurement(
         )
         detected_at = None
         heartbeat_sequence = 1
-        # Poll start to start. Charging each transaction on top of the period
-        # drifts past the agreed timeout + one poll even on an idle runner.
+        # Poll start to start. The transaction and polling both count toward AC-07.
         scheduled = time.monotonic()
         previous = None
         gap = peak_gap = 0.0
@@ -219,7 +220,7 @@ def test_repeated_node_loss_and_synthetic_repair_measurement(
                             {"n": node_ids[0]},
                         ).scalar_one()
             if status == "lost":
-                detected_at = now
+                detected_at = dt.datetime.now(UTC)  # visible only after commit
                 break
             finished = time.monotonic()
             scheduled = max(scheduled + config["pollIntervalSeconds"], finished)

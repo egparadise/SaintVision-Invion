@@ -15,8 +15,9 @@ import datetime as dt
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import case, select, update
+from sqlalchemy import case, func, select, update
 
+from ..config import HEARTBEAT_SILENCE_SECONDS
 from ..db.models import Node, NodeCapability, ResourceOffer, ResourceSnapshot
 from ..errors import RES_NODE_NOT_FOUND, VAL_SCHEMA, InvError
 from ..identity.tokens import consume_bootstrap_token
@@ -303,17 +304,27 @@ def record_observations(
 
 
 def mark_lost_nodes(
-    session, *, tenant_id: uuid.UUID, now: dt.datetime, timeout_seconds: int = 60
+    session, *, tenant_id: uuid.UUID, now: dt.datetime, timeout_seconds: int = HEARTBEAT_SILENCE_SECONDS
 ) -> int:
     """Mark active nodes whose heartbeat is older than the timeout as lost.
 
-    AC-02's detection target is 60 seconds. Nodes that never sent a heartbeat
+    AC-07's detection target is 60 seconds. Nodes that never sent a heartbeat
     are judged from ``enrolled_at`` instead, so a node that enrolls and then
     goes silent is still detected.
     """
     cutoff = now - dt.timedelta(seconds=timeout_seconds)
     nodes = session.scalars(
-        select(Node).where(Node.tenant_id == tenant_id, Node.status == "active")
+        # Recheck silence under the row lock so an arriving heartbeat cannot
+        # be overwritten by a stale ORM snapshot or invalidate fresh replicas.
+        select(Node)
+        .where(
+            Node.tenant_id == tenant_id,
+            Node.status == "active",
+            func.coalesce(Node.last_heartbeat_at, Node.enrolled_at) < cutoff,
+        )
+        .order_by(Node.node_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     ).all()
     changed = 0
     # Node loss is also a storage event.  Keep the catalogue and its manifests,

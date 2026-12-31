@@ -756,7 +756,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         peer_policy.chmod(0o600)
 
         # maxLeaseWindowSeconds=50 (matches CP MAX_LEASE_WINDOW_SECONDS=50); during Check 3
-        # we keep inv-node down >60s so both PID 1 renewal_expired (50s) and mark_offline (60s) fire.
+        # we keep inv-node down >60s so both PID 1 renewal_expired (50s) and mark_offline (45s) fire.
         limits_doc = {
             "protocols": [1, 2],
             "maxConcurrent": 1,
@@ -2541,7 +2541,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             daemon_holder["proc"].communicate(timeout=5)
                             daemon_holder["proc"] = None
 
-                            # Wait until observer.mark_offline() marks inv.nodes.status=='offline' (>60s stale heartbeat)
+                            # Wait until observer.mark_offline() marks inv.nodes.status=='offline' (>45s stale heartbeat)
                             # AND PID 1 supervisor stops container after maxLeaseWindowSeconds=50s (exitCode=123)!
                             offline_deadline = time.monotonic() + 75.0
                             node_status_down = "online"

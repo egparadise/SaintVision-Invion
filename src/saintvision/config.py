@@ -100,6 +100,10 @@ def parse_control_plane_host_id(value: object) -> uuid.UUID:
     return uuid.UUID(value)
 
 
+# AC-07 includes polling and delivery, not just the heartbeat silence.
+HEARTBEAT_SILENCE_SECONDS = 45
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     database_url: str
@@ -107,8 +111,8 @@ class Settings:
     partition_lead_months: int = 3
     #: Startup refuses below this many months of remaining partitions (CR-06).
     partition_minimum_months: int = 1
-    #: Heartbeat older than this marks a node lost (AC-02 target is <=60s).
-    heartbeat_timeout_seconds: int = 60
+    #: Heartbeat older than this marks a node lost (AC-07 includes polling).
+    heartbeat_timeout_seconds: int = HEARTBEAT_SILENCE_SECONDS
     #: Bootstrap enrollment token lifetime.
     bootstrap_token_ttl_seconds: int = 900
     #: Cursor pagination (PLAN-BACKEND-001).
@@ -164,6 +168,11 @@ class Settings:
         # nonsensical budget must not start and then refuse every write.
         from .api.lock_wait import validate_lock_timeout
 
+        if self.heartbeat_timeout_seconds <= 0:
+            raise ValueError("heartbeat_timeout_seconds must be positive")
+        # Keep legacy 60-second installations within the new detection budget.
+        if self.heartbeat_timeout_seconds > HEARTBEAT_SILENCE_SECONDS:
+            object.__setattr__(self, "heartbeat_timeout_seconds", HEARTBEAT_SILENCE_SECONDS)
         validate_lock_timeout(self.business_lock_timeout_ms)
         validate_measurement_max_age(self.model_measurement_max_age_seconds)
         if self.control_plane_host_id is not None and not isinstance(
@@ -212,7 +221,7 @@ def _operating_settings() -> dict:
     options = dict(
         partition_lead_months=_get_int("INV_PARTITION_LEAD_MONTHS", 3),
         partition_minimum_months=_get_int("INV_PARTITION_MINIMUM_MONTHS", 1),
-        heartbeat_timeout_seconds=_get_int("INV_HEARTBEAT_TIMEOUT_SECONDS", 60),
+        heartbeat_timeout_seconds=_get_int("INV_HEARTBEAT_TIMEOUT_SECONDS", HEARTBEAT_SILENCE_SECONDS),
         bootstrap_token_ttl_seconds=_get_int("INV_BOOTSTRAP_TOKEN_TTL_SECONDS", 900),
         page_limit_default=_get_int("INV_PAGE_LIMIT_DEFAULT", 50),
         page_limit_max=_get_int("INV_PAGE_LIMIT_MAX", 200),

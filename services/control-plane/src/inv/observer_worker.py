@@ -73,7 +73,8 @@ def main():
         try:
             worker.once(tenant)
         except Exception:
-            pass
+            stop.wait(1)
+            continue
         stop.wait(5)
 
 
