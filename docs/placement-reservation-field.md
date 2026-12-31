@@ -22,6 +22,6 @@ S05 자원 배치 37행의 예약만 측정한다. 실행 승인 두 건, enqueu
 python -m tools.run_five_node_release_load --manifest <manifest> --output <summary> --placement-field <private> --execute --approval-file <approval> --approval-public-key <pub> --journal <new-dir> --confirm-run <runId>
 ```
 
-새 디렉터리와 새 runId만 사용한다. 중지 신호가 오면 새 예약을 중단하고 응답을 기다려 취소한 뒤 자원 합계와 미종료 작업을 검사한다. 프로세스 강제 종료나 미확인 잔여가 있으면 같은 명령에 --recover-only를 추가한다. 유효한 승인이 필요하다. 마지막 묶음의 키로만 조회하고 취소한다. 의도 파일을 편집하지 않는다. 미확인 키는 운영자가 원장을 대조한다. 복구는 측정 성공이 아니다.
+새 디렉터리와 새 runId만 사용한다. 예약은 서명된 windows.evidence 시작 이상, 종료 미만에만 허용한다. 도중 만료되면 측정을 중단하며 취소와 회수 확인은 계속한다. 중지 신호가 오면 새 예약을 중단하고 응답을 기다려 취소한 뒤 자원 합계와 미종료 작업을 검사한다. 프로세스 강제 종료나 미확인 잔여가 있으면 같은 명령에 --recover-only를 추가한다. 유효한 승인이 필요하다. 마지막 묶음의 키로만 조회하고 취소한다. 의도 파일을 편집하지 않는다. 미확인 키는 운영자가 원장을 대조한다. 복구는 측정 성공이 아니다.
 
 각 묶음의 intent.json은 요청 전 기록이고 request-*.json은 개별 응답 시각과 오류를 담는다. measurements.json에 재현 입력과 중단 및 잔여 목록을 보존한다. 20·35·50건 각 3회 모두 끝나고 종료 코드 0과 COLLECTED가 확인된 경우에만 마지막 50건의 placement-axis.json 전체를 AC-11 비공개 입력의 physical-five-node-ac05-placement-load에 넣는다. 이 도구는 합격을 선언하지 않는다. 판정기는 같은 커밋에서 배치를 다시 계산한다.

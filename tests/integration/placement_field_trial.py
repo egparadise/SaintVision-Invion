@@ -1,9 +1,13 @@
 """Hosted disposable trial only. Two Go Nodes with real mTLS and signed OIDC tokens."""
 import base64
-from datetime import timedelta
+from datetime import time
+import traceback
+from pathlib import Pathdelta
 import json
 import threading
 import time
+import traceback
+from pathlib import Path
 from types import SimpleNamespace
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -50,7 +54,20 @@ def connector(a, live, tmp_path):
                                     token_provider=lambda: a.jwt.token("load-owner"))
 
 
-def test_reserve_and_cancel(requester, first, tmp_path, request):
+def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch):
+    import inv.app as server
+
+    original = server.problem
+    diagnostics = []
+
+    def observed(error, trace_id=None):
+        # Keep only source locations and product error classes, never the body or IDs.
+        stack = [(Path(f.filename).name, f.lineno) for f in traceback.extract_tb(error.__traceback__)
+                 if Path(f.filename).parent.name == "inv"]
+        diagnostics.append((error.status, error.code, stack[-4:]))
+        return original(error, trace_id)
+
+    monkeypatch.setattr(server, "problem", observed)
     # Reuse the two-node product fixture without introducing a test route.
     extra = model.model_extra.__wrapped__(first, SimpleNamespace(param=True))
     b = next(extra)
@@ -92,6 +109,8 @@ def test_reserve_and_cancel(requester, first, tmp_path, request):
     start = load.now()
     raw, residue = load.wave(client, probe, m, 2, tmp_path / "wave", threading.Event(),
                              client.expires_at, start.isoformat(), time.monotonic_ns())
+    print("server classes", diagnostics, "client classes", [r["error"] for r in raw["requests"]],
+          "stops", raw["interruptions"], "residue", residue)
     assert not residue, residue
     assert not raw["interruptions"], ([r["error"] for r in raw["requests"]], raw["interruptions"])
     nodes = {f"worker{i}": load.node_hash(node) for i, node in enumerate(probe.workers, 1)}

@@ -99,6 +99,10 @@ class FieldProbe:
 
     def idle(self):
         with self.reader() as conn:
+            registered = conn.execute(
+                "SELECT node_id FROM inv.nodes WHERE tenant_id=%s AND node_id=ANY(%s)",
+                (self.tenant, list(self.nodes.values()))).fetchall()
+            _require({row["node_id"] for row in registered} == set(self.nodes.values()), "tenant differs")
             node_work_preflight.check_pending_work(conn, self.tenant, list(self.nodes.values()))
             _require(not conn.execute(
                 """SELECT 1 FROM inv.runs WHERE tenant_id=%s
@@ -138,6 +142,13 @@ class FieldProbe:
                 (self.tenant, self.project, run_ids)).fetchall()
         _require(len(rows) == len(run_ids), "missing or ambiguous reservation")
         return {row["run_id"]: row["payload"] for row in rows}
+
+    def unused(self, keys):
+        with self.reader() as conn:
+            _require(not conn.execute(
+                """SELECT 1 FROM inv.idempotency WHERE tenant_id=%s AND project_id=%s
+                   AND operation='model.run.prepare' AND key=ANY(%s) LIMIT 1""",
+                (self.tenant, self.project, keys)).fetchone(), "run ID already used")
 
     def lookup(self, key):
         with self.reader() as conn:

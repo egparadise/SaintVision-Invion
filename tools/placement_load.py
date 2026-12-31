@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import os
+import re
 import signal
 import threading
 import time
@@ -120,7 +121,9 @@ def cleanup(http, probe, keys, results, baseline):
             if current["state"] != "cancelled":
                 receipt = http.cancel(run["runId"], run["version"], idempotency_key="cancel-" + key)
                 require(receipt["resourceReleasePending"] is False, "release pending")
-            require(http.run(run["runId"])["state"] == "cancelled", "cancel not confirmed")
+            final = http.run(run["runId"])
+            require(final["state"] == "cancelled" and final["resourceReleasePending"] is False,
+                    "cancel not confirmed")
         except Exception:
             residue.append(dict(requestIndex=i, reason="cancel_unverified"))
     try:
@@ -131,12 +134,37 @@ def cleanup(http, probe, keys, results, baseline):
     return residue
 
 
+def approved_now(manifest, expires):
+    window = manifest["windows"]["evidence"]
+    current = now()
+    require(plan._time(window["start"]) <= current < min(expires, plan._time(window["end"])),
+            "outside approved evidence window")
+
+
+def failure_class(exc):
+    if not isinstance(exc, ApiError):
+        return type(exc).__name__
+    label = f"HTTP_{exc.status}"
+    if isinstance(exc.code, str) and re.fullmatch(r"[A-Z]{2,12}-[0-9]{4}", exc.code):
+        label += "_" + exc.code
+    return label
+
+
+def request_keys(manifest, wave_name, size):
+    # Signed manifest includes the unique source run ID. An edited journal
+    # cannot redirect recovery to a different operator's reservation.
+    prefix = f"s05-{plan._digest(manifest)}-{wave_name}-"
+    return [prefix + str(index) for index in range(size)]
+
+
 def wave(http, probe, manifest, size, folder, stop, expires, started, origin):
+    approved_now(manifest, expires)
     probe.health()
     baseline = usage(http, probe.workers)
     require(not any(any(w["reserved"].values()) for w in baseline.values()), "active reservations")
     body = payload(manifest, probe.workers)
-    keys = [uuid4().hex for _ in range(size)]
+    keys = request_keys(manifest, folder.name, size)
+    probe.unused(keys)
     results = [None] * size
     rows = [dict(requestIndex=i, status="interrupted", startUs=None, endUs=None,
                  decision=None, snapshotId=None, schedulerInput=None, schedulerInputSha256=None,
@@ -146,13 +174,15 @@ def wave(http, probe, manifest, size, folder, stop, expires, started, origin):
     folder.mkdir(mode=0o700)
     save(folder / "intent.json", dict(keys=keys, baseline=baseline, manifest=plan._digest(manifest)))
     save(folder / "backup.json", probe.backup)
+    probe.health()
     barrier = threading.Barrier(size)
 
     def attempt(i):
         row = rows[i]
         try:
             barrier.wait(timeout=30)
-            require(not stop.is_set() and now() < expires, "stopped")
+            approved_now(manifest, expires)
+            require(not stop.is_set(), "stopped")
             row["startUs"] = (time.monotonic_ns() - origin) // 1000
             results[i] = http.prepare_model_run(body, idempotency_key=keys[i])
             row["endUs"] = (time.monotonic_ns() - origin) // 1000
@@ -162,7 +192,7 @@ def wave(http, probe, manifest, size, folder, stop, expires, started, origin):
         except Exception as exc:
             stop.set()
             row.update(status="failure" if row["startUs"] is not None else "interrupted",
-                       error=f"HTTP_{exc.status}" if isinstance(exc, ApiError) else type(exc).__name__)
+                       error=failure_class(exc))
         finally:
             if row["endUs"] is None:
                 row["endUs"] = (time.monotonic_ns() - origin) // 1000
@@ -177,7 +207,7 @@ def wave(http, probe, manifest, size, folder, stop, expires, started, origin):
                 for future in done:
                     future.result()
                 probe.health()
-                require(now() < expires, "approval expired")
+                approved_now(manifest, expires)
         successful = [v["run"]["runId"] for v in results if isinstance(v, dict) and "run" in v]
         events = probe.events(successful) if successful else {}
         require(not stop.is_set(), "request failed or interrupted")
@@ -212,6 +242,7 @@ def drive(http, probe, manifest, journal, expires, stop):
     budget = plan._request_budget(manifest)
     started = now().isoformat()
     origin = time.monotonic_ns()
+    approved_now(manifest, expires)
     journal.mkdir(mode=0o700)
     number = 0
     first_backup = None
@@ -219,7 +250,8 @@ def drive(http, probe, manifest, journal, expires, stop):
         for _ in range(budget["waves"]):
             tree, images = probe.preflight()
             require(images == manifest["placement"]["images"], "unverified images")
-            require(not stop.is_set() and now() < expires, "execution stopped")
+            approved_now(manifest, expires)
+            require(not stop.is_set(), "execution stopped")
             if first_backup is None:
                 first_backup = probe.backup
             number += 1
@@ -229,7 +261,8 @@ def drive(http, probe, manifest, journal, expires, stop):
                 return dict(status="UNMEASURED", reason="STOPPED", wave=number, residue=residue,
                             interruptions=raw["interruptions"])
     probe.health()
-    require(not stop.is_set() and now() < expires, "execution stopped")
+    approved_now(manifest, expires)
+    require(not stop.is_set(), "execution stopped")
     complete = tuple(budget["rungs"]) == plan.DEFAULT_RUNGS and budget["waves"] == plan.DEFAULT_WAVES
     nodes = {f"worker{i}": node_hash(n) for i, n in enumerate(probe.workers, 1)}
     nodes["colocated"] = node_hash(probe.colocated)
@@ -252,7 +285,11 @@ def recover(http, probe, manifest, journal):
     folder = max(folders, key=lambda p: int(p.name))
     intent = plan._read_json(folder / "intent.json")
     require(intent["manifest"] == plan._digest(manifest), "recovery scope differs")
-    keys = intent["keys"]
+    budget = plan._request_budget(manifest)
+    sizes = [size for size in budget["rungs"] for _ in range(budget["waves"])]
+    require(1 <= int(folder.name) <= len(sizes), "unknown wave")
+    keys = request_keys(manifest, folder.name, sizes[int(folder.name) - 1])
+    require(keys == intent["keys"], "recovery keys differ")
     residue = cleanup(http, probe, keys, [None] * len(keys), intent["baseline"])
     report = dict(status="UNMEASURED", reason="RECOVERY_ONLY", residue=residue, at=now().isoformat())
     save(folder / ("recovery-" + uuid4().hex + ".json"), report)
@@ -280,6 +317,7 @@ def run(manifest, args):
             return recover(http, probe, manifest, args.journal)
         for sig in (signal.SIGINT, signal.SIGTERM):
             handlers[sig] = signal.signal(sig, lambda *_: stop.set())
+        approved_now(manifest, min(http.expires_at, plan._time(approval["expiresAt"])))
         lock = folder / ("started-" + sha256(manifest["runId"].encode()).hexdigest())
         with lock.open("x", encoding="utf8") as record:
             record.write(plan._digest(manifest))

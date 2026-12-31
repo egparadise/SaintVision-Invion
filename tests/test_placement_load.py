@@ -18,6 +18,8 @@ from test_run_five_node_release_load import reduced_manifest
 def setup():
     m = reduced_manifest()
     m["rungs"] = [2]
+    m["windows"] = {"evidence": {"start": "2020-01-01T00:00:00Z", "end": "2099-01-01T00:00:00Z"},
+                    "cancellation": {"start": "2099-01-01T00:00:00Z", "end": "2099-01-02T00:00:00Z"}}
     m["placement"] = dict(tenantId="tenant", projectId="project", images={"api": "a" * 64},
                           model=dict(modelId="m", modelVersion="v", workload=dict(
                               tenantId="tenant", projectId="project",
@@ -79,6 +81,9 @@ class Fixture:
     def events(self, ids):
         return self.records
 
+    def unused(self, keys):
+        assert not self.responses.keys() & set(keys)
+
     def lookup(self, key):
         return self.responses.get(key)
 
@@ -86,7 +91,7 @@ class Fixture:
         assert not self.active
 
     def run(self, run):
-        return dict(state="planned" if run in self.active else "cancelled")
+        return dict(state="planned" if run in self.active else "cancelled", resourceReleasePending=run in self.active)
 
     def cancel(self, run, version, *, idempotency_key):
         if self.lost:
@@ -118,6 +123,13 @@ def test_trial(tmp_path, fault):
     assert bool(result["residue"]) == bool(f.active) == (fault == "lost")
     if fault == "lost":
         f.lost = False
+        intent = tmp_path / "trial/1/intent.json"
+        original = json.loads(intent.read_text())
+        load.save(intent, dict(original, keys=["unrelated"]))
+        with pytest.raises(load.plan.ManifestError, match="keys differ"):
+            load.recover(f, f, setup(), tmp_path / "trial")
+        assert f.active
+        load.save(intent, original)
         report = load.recover(f, f, setup(), tmp_path / "trial")
         assert not report["residue"] and not f.active
 
@@ -202,3 +214,21 @@ def test_memory_wal_and_observation_fail_closed(tmp_path):
         load.save(tmp_path / "health.json", data)
         with pytest.raises(load.plan.ManifestError):
             probe.health()
+
+@pytest.mark.parametrize("offset", [-1, 0, 1])
+def test_evidence_window_stops_admission_and_preserves_cleanup(monkeypatch, tmp_path, offset):
+    m = setup()
+    f = Fixture()
+    start = load.plan._time(m["windows"]["evidence"]["start"])
+    end = load.plan._time(m["windows"]["evidence"]["end"])
+    clock = {-1: start - timedelta(seconds=1), 0: end, 1: end - timedelta(seconds=1)}
+    monkeypatch.setattr(load, "now", lambda: end if f.active else clock[offset])
+    if offset <= 0:
+        with pytest.raises(load.plan.ManifestError, match="window"):
+            load.drive(f, f, m, tmp_path / "blocked", end + timedelta(hours=1), threading.Event())
+        assert not f.records
+    else:
+        report = load.drive(f, f, m, tmp_path / "stopped", end + timedelta(hours=1), threading.Event())
+        assert report["status"] == "UNMEASURED" and report["interruptions"]
+        assert f.records and not f.active
+        assert not (tmp_path / "stopped/placement-axis.json").exists()
