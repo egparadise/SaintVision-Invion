@@ -101,12 +101,11 @@ def replace(request,cycle,s,archive,withdrawal,keys,person,observer):
     assert command[pos]==s.identity
     command[pos]=node
     name=s.name+"-replacement"
-    cid=docker("create","--name",name,"--hostname","replacement-node2","--network","bridge",
-               "--user","1000:1000","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges",
-               "--memory","128m","--cpus","0.5","--pids-limit","64","--group-add",str(old["socketGroup"]),
-               "--mount",f"type=bind,src={config},dst=/config,readonly","--mount",f"type=bind,src={state},dst=/state",
-               "--mount","type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock",
-               "-p",f"{old['address']}:{old['hostPort']}:8443",request["images"]["current"],*command).decode().strip()
+    from five_fleet_install import create_final
+    reference = request["images"]["current"]
+    cid = create_final(s.home,"replacement",name=name, hostname="replacement-node2", config=str(config), address=old["address"],
+                 port=old["hostPort"], reference=reference, image=old_entry["Image"],
+                 command=command, previous=old_entry["Id"])
     new=dict(old,nodeId=node,container=name,config=str(config),state=str(state))
     revised=dict(request,nodes=dict(request["nodes"],node2=new))
     try:
