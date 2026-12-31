@@ -4199,14 +4199,14 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     expect(sealStats.checkedBorderPairs, 'Border pairs in SealRecordPanel must be exactly 38').toBe(38);
     expect(sealStats.violations, `SealRecordPanel violations:\n${sealStats.violations.join('\n')}`).toEqual([]);
 
-    // Ratchet assertions for RunDetail: 103 of 227 style declarations carry color/background properties (100% audited)
-    expect(runStats.totalStyleAttrs, 'Total style attributes in RunDetail must be exactly 218').toBe(218);
-    expect(runStats.checkedObjects, 'Explicit style objects in RunDetail must be exactly 28').toBe(28);
-    expect(runStats.checkedPairs, 'Evaluated pairs in RunDetail must be exactly 137').toBe(137);
-    expect(runStats.unboundColorObjects, 'Unbound color objects in RunDetail must be exactly 75').toBe(75);
-    expect(runStats.coveredColorObjects, 'Total covered color objects in RunDetail must be exactly 103').toBe(103);
-    expect(runStats.checkedBorderObjects, 'Border objects in RunDetail must be exactly 43').toBe(43);
-    expect(runStats.checkedBorderPairs, 'Border pairs in RunDetail must be exactly 56').toBe(56);
+    // Ratchet assertions for RunDetail: 96 of 204 style declarations carry color/background properties (100% audited)
+    expect(runStats.totalStyleAttrs, 'Total style attributes in RunDetail must be exactly 204').toBe(204);
+    expect(runStats.checkedObjects, 'Explicit style objects in RunDetail must be exactly 23').toBe(23);
+    expect(runStats.checkedPairs, 'Evaluated pairs in RunDetail must be exactly 130').toBe(130);
+    expect(runStats.unboundColorObjects, 'Unbound color objects in RunDetail must be exactly 73').toBe(73);
+    expect(runStats.coveredColorObjects, 'Total covered color objects in RunDetail must be exactly 96').toBe(96);
+    expect(runStats.checkedBorderObjects, 'Border objects in RunDetail must be exactly 40').toBe(40);
+    expect(runStats.checkedBorderPairs, 'Border pairs in RunDetail must be exactly 53').toBe(53);
     expect(runStats.violations, `RunDetail violations:\n${runStats.violations.join('\n')}`).toEqual([]);
   });
 

@@ -62,3 +62,36 @@ export function forgetAllStartIds(): void {
     Object.keys(sessionStorage).filter((name) => name.startsWith(PREFIX)).forEach((name) => sessionStorage.removeItem(name));
   } catch { /* nothing was stored */ }
 }
+
+/** A model run this account prepared here, so its screen can go on after another screen was opened. IDs only. */
+export interface ModelRunRecord {
+  runId: string;
+  parentRunId: string | null;
+  generation: number;
+  nodeId: string;
+  /** Whether the user named the node; otherwise the server placed the run. */
+  nodeChosen: boolean;
+  reservedUntil: string | null;
+}
+
+const recordName = (scope: Omit<StartRequestOwner, 'workspaceId'>) =>
+  PREFIX + JSON.stringify(['model-runs', scope.tenantId, scope.accountId, scope.projectId]);
+
+export function modelRunRecords(scope: Omit<StartRequestOwner, 'workspaceId'>): ModelRunRecord[] {
+  const name = recordName(scope);
+  let raw = memory.get(name) ?? null;
+  try { raw = sessionStorage.getItem(name) ?? raw; } catch { /* keep the value of this page */ }
+  try {
+    const value = JSON.parse(raw ?? '[]');
+    return Array.isArray(value) ? value.filter((item) => typeof item?.runId === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function rememberModelRun(scope: Omit<StartRequestOwner, 'workspaceId'>, record: ModelRunRecord): void {
+  const name = recordName(scope);
+  const raw = JSON.stringify([...modelRunRecords(scope).filter((item) => item.runId !== record.runId), record].slice(-20));
+  memory.set(name, raw);
+  try { sessionStorage.setItem(name, raw); } catch { /* the page's own copy remains */ }
+}

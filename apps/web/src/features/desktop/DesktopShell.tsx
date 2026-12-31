@@ -785,7 +785,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
               )}
 
               {win.appId === 'model-studio' && (
-                <ModelStudioView projectId={projectId} clusterNodes={nodes} />
+                <ModelStudioView projectId={projectId} clusterNodes={nodes} onNavigateApproval={() => openApp('approvals')} />
               )}
 
               {win.appId === 'approvals' && (

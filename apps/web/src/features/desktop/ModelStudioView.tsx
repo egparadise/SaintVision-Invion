@@ -11,6 +11,7 @@ export interface ModelStudioViewProps {
   clusterNodes?: NodeItem[];
   initialModel?: ModelManifest | null;
   onQueryModel?: (projectId: string, modelId: string, version: string) => Promise<any>;
+  onNavigateApproval?: () => void;
 }
 
 export const REPLICA_STATUS_CONFIG = {
@@ -80,6 +81,7 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
   clusterNodes = [],
   initialModel = null,
   onQueryModel,
+  onNavigateApproval,
 }) => {
   const [modelId, setModelId] = useState('');
   const [version, setVersion] = useState('');
@@ -440,7 +442,7 @@ export const ModelStudioView: React.FC<ModelStudioViewProps> = ({
         clusterNodes={clusterNodes}
         activeModelId={result?.modelId ?? ''}
         activeVersion={result?.version ?? ''}
-        activeSourceRunId={result?.sourceRunId ?? null}
+        onNavigateApproval={onNavigateApproval}
       />
     </section>
   );

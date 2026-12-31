@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { performLogout } from '../src/features/auth/session';
 import { DeveloperStudio } from '../src/features/studio/DeveloperStudio';
 import * as client from '../src/shared/api/client';
-import { formatModelRetryProblem } from '../src/shared/api/modelRetry';
+import { modelRunRefusal } from '../src/shared/api/modelRuns';
 import { programFor, startSizes } from '../src/shared/api/workspaceStart';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -208,8 +208,8 @@ it('reads the readiness again on request and after a refusal, and names the oper
 
 it('shows the server sentence when a project has no resource ceiling', () => {
   const detail = 'Project resource ceilings are not set; an operator sets them with provision_project_execution';
-  expect(formatModelRetryProblem({ status: 403, code: 'RES-0008', title: '', detail } as any, projectId)).toBe(detail);
-  expect(formatModelRetryProblem({ status: 403, code: 'AUTH-0030', title: '', detail: 'no' } as any, projectId)).toContain('권한 거부');
+  expect(modelRunRefusal({ problem: { status: 403, code: 'RES-0008', title: '', detail } }, 'prepare').detail).toBe(`[403 RES-0008] ${detail}`);
+  expect(modelRunRefusal({ problem: { status: 403, code: 'AUTH-0030', title: '', detail: 'no' } }, 'prepare').title).toContain('권한이 없습니다');
 });
 
 it('only enables a PTY with a renewable server grant and repeats the same terminal after a reload', async () => {

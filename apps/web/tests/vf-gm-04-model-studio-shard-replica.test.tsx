@@ -10,7 +10,7 @@ import {
   type ModelExecutionManifestObservation,
   type ReplicaRepairPlanResponse,
 } from '../src/shared/api/modelExecutionObservation';
-import type { ModelRetryPrepareResult, NodeItem } from '../src/contracts/types';
+import type { NodeItem } from '../src/contracts/types';
 
 const PROJECT_ID = 'prj_01JVFGM0400000000000000001';
 const MODEL_ID = 'mdl_01JVFGM0400000000000000001';
@@ -21,7 +21,6 @@ const LOC_0_ID = 'dtl_01JVFGM0400000000000000000';
 const LOC_1_ID = 'dtl_01JVFGM0400000000000000001';
 const LOC_2_ID = 'dtl_01JVFGM0400000000000000002';
 const RUN_PARENT_ID = 'run_01JVFGM0400000000000000001';
-const RUN_CHILD_ID = 'run_01JVFGM0400000000000000002';
 const RUN_ROOT_ID = 'run_01JVFGM0400000000000000000';
 const TENANT_ID = 'ten_01JVFGM0400000000000000001';
 const MEASUREMENT_ID = 'mvm_01JVFGM0400000000000000001';
@@ -169,39 +168,6 @@ const REPAIR_PLAN_DEGRADED: ReplicaRepairPlanResponse = {
   ],
   truncated: false,
   repairPerformed: false,
-};
-
-const MODEL_RETRY_RESULT: ModelRetryPrepareResult = {
-  rootRunId: RUN_ROOT_ID,
-  parentRunId: RUN_PARENT_ID,
-  generation: 2,
-  run: {
-    runId: RUN_CHILD_ID,
-    tenantId: TENANT_ID,
-    projectId: PROJECT_ID,
-    state: 'planned',
-    version: 1,
-    attempt: 0,
-  },
-  placement: {
-    runId: RUN_CHILD_ID,
-    nodeId: NODE_1_ID,
-    snapshotId: SHA_A,
-    policyVersion: 'v1alpha1',
-    leases: [
-      {
-        leaseId: 'lse_01JVFGM0400000000000000001',
-        tenantId: TENANT_ID,
-        runId: RUN_CHILD_ID,
-        resourceId: 'res_01JVFGM0400000000000000001',
-        amount: 8589934592,
-        fencingToken: '33333333-3333-4333-8333-333333333333:1',
-        grantedAt: '2026-12-01T14:15:00Z',
-        expiresAt: '2026-12-01T15:00:00Z',
-      },
-    ],
-  },
-  requiresFrozenInputAndApproval: true,
 };
 
 function setInputValue(input: HTMLInputElement, value: string): void {
@@ -609,62 +575,21 @@ describe('VF-GM-04 Model Studio Shard/Replica & Import/Repair/Run Workbench', ()
     expect(container.querySelector('[data-testid="released-version-receipt"]')?.textContent).toContain('stage=released');
   });
 
-  it('prepares model retry with 409 MODEL-0003 error handling, success receipt, and post-commit guard', async () => {
-    let postCalls = 0;
-    globalThis.fetch = vi.fn().mockImplementation((url: string) => {
-      expect(url).toBe(`/v1/projects/${PROJECT_ID}/runs/${RUN_PARENT_ID}/model-retries`);
-      postCalls += 1;
-      if (postCalls === 1) {
-        return Promise.resolve(
-          new Response(
-            JSON.stringify(makeProblem(409, 'MODEL-0003', 'MODEL', 'active retry exists', false)),
-            { status: 409, headers: { 'Content-Type': 'application/problem+json' } }
-          )
-        );
-      }
-      return Promise.resolve(
-        new Response(JSON.stringify(MODEL_RETRY_RESULT), {
-          status: 201,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      );
-    });
-
+  it('opens the model run panel with the identity being looked at', async () => {
+    globalThis.fetch = vi.fn().mockImplementation(async () => new Response(
+      JSON.stringify(makeProblem(503, 'MODEL-0002', 'MODEL', 'Local model execution is not configured', false)),
+      { status: 503, headers: { 'Content-Type': 'application/problem+json' } }));
     await act(async () => {
       root.render(<ModelStudioView projectId={PROJECT_ID} clusterNodes={CLUSTER_NODES} />);
     });
-
+    await act(async () => {
+      setInputValue(container.querySelector<HTMLInputElement>('[data-testid="manifest-model-id-input"]')!, MODEL_ID);
+    });
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="workbench-tab-run-retry"]')!.click();
     });
-
-    await act(async () => {
-      setInputValue(container.querySelector<HTMLInputElement>('[data-testid="retry-parent-run-input"]')!, RUN_PARENT_ID);
-    });
-
-    const submitBtn = container.querySelector<HTMLButtonElement>('[data-testid="prepare-model-retry-btn"]')!;
-    await act(async () => {
-      submitBtn.click();
-    });
-    expect(container.querySelector('[data-testid="model-retry-error"]')?.getAttribute('role')).toBe('alert');
-    expect(container.querySelector('[data-testid="model-retry-error"]')?.textContent).toContain('MODEL-0003');
-
-    // Retry -> 201
-    await act(async () => {
-      submitBtn.click();
-    });
-    expect(postCalls).toBe(2);
-    expect(container.querySelector('[data-testid="model-retry-error"]')).toBeNull();
-    expect(container.querySelector('[data-testid="model-retry-result"]')?.textContent).toContain(RUN_CHILD_ID);
-    expect(container.querySelector('[data-testid="model-retry-approval-gate-notice"]')?.textContent).toContain(
-      'requiresFrozenInputAndApproval: true'
-    );
-
-    // Duplicate unchanged submit -> blocked client-side (0 extra POST)
-    await act(async () => {
-      submitBtn.click();
-    });
-    expect(postCalls).toBe(2);
+    expect(container.querySelector<HTMLInputElement>('[data-testid="model-run-model-id"]')!.value).toBe(MODEL_ID);
+    expect(container.querySelector<HTMLButtonElement>('[data-testid="model-run-prepare"]')!.disabled).toBe(true);
   });
 
   it('keeps strict single role="alert" on commitment 403 for desktop-browser CI compatibility', async () => {
