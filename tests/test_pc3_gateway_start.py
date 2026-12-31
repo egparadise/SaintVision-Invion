@@ -18,7 +18,7 @@ def test_initial_gateway_failure_keeps_original_error_and_filters_logs(
             raise refused
         if args[1] == "logs":
             return subprocess.CompletedProcess(
-                args, 0, "", "[emerg] cannot load certificate SECRET"
+                args, 0, "", "[emerg] cannot load certificate SECRET (98: Address in use)"
             )
         return subprocess.CompletedProcess(args, 1)
 
@@ -29,6 +29,7 @@ def test_initial_gateway_failure_keeps_original_error_and_filters_logs(
     assert error.value is refused
     out = capsys.readouterr().out
     assert '"restarts": "3"' in out and '"certificate": 1' in out
+    assert '"port_busy": 1' in out
     assert "SECRET" not in out
 
 
@@ -40,3 +41,18 @@ def test_missing_docker_cannot_hide_gateway_timeout(tmp_path, monkeypatch, capsy
     with pytest.raises(subprocess.TimeoutExpired):
         gateway.wait_for_initial_api(tmp_path, tmp_path)
     assert '"diagnosticsIncomplete": true' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("listener", ["127.0.0.2:443", "0.0.0.0:443", "[::]:443"])
+def test_preexisting_listener_blocks_gateway_without_retry(monkeypatch, listener):
+    calls = []
+
+    def occupied(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, "LISTEN 0 100 " + listener + " *:*")
+
+    monkeypatch.setattr(subprocess, "run", occupied)
+    with pytest.raises(RuntimeError, match="hosted-gateway-port-443-in-use") as error:
+        gateway.require_unoccupied_gateway_port()
+    assert calls == [["ss", "-H", "-lnt", "sport = :443"]]
+    assert listener not in str(error.value)

@@ -343,6 +343,9 @@ with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
         "restart":"unless-stopped","volumes":[
             f"{Path.cwd()}/deploy/release/nginx/nginx.conf:/etc/nginx/nginx.conf:ro",
             f"{live}:/usr/share/nginx:ro", f"{live}:/etc/nginx/conf.d:ro", f"{certs}:/etc/nginx/certs:ro"]}}}))
+    from pc3_gateway_start import require_unoccupied_gateway_port, wait_for_initial_api
+
+    require_unoccupied_gateway_port()
     command("docker","compose","-f",str(compose),"up","-d")
     os.environ["INV_GATEWAY_MANAGER"]="container:saintvision-web"
     def web_state():
@@ -356,7 +359,6 @@ with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
         wait_portal()
         gateway("verify","--ca",str(certs/"ca.crt"),"--portal-cert",str(certs/"portal.crt"),
                 "--api-cert",str(certs/"cp.crt"))
-    from pc3_gateway_start import wait_for_initial_api
     wait_for_initial_api(live, certs)
     gateway("inspect")
     api_args = ["--ca",str(certs/"ca.crt"),"--api-cert",str(certs/"cp.crt")]

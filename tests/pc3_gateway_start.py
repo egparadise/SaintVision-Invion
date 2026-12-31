@@ -9,13 +9,31 @@ ERRORS = {
     "dns": "host not found in upstream",
     "certificate": "cannot load certificate",
     "key": "cannot load certificate key",
-    "port_busy": "Address already in use",
+    "port_busy": "Address in use",
+    "port_already_busy": "Address already in use",
     "permission": "Permission denied",
     "missing_file": "No such file or directory",
     "upstream_down": "Connection refused",
     "emergency": "[emerg]",
     "configuration_loaded": "Configuration complete",
 }
+
+
+def require_unoccupied_gateway_port():
+    """Hosted fixture only. The field gateway is pre-existing and must stay up."""
+    result = subprocess.run(
+        ["ss", "-H", "-lnt", "sport = :443"],
+        timeout=5,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    listeners = result.stdout.splitlines()
+    if listeners:
+        raise RuntimeError(
+            f"hosted-gateway-port-443-in-use: {len(listeners)} listener(s) before Compose. "
+            "Refusing wildcard Nginx startup without stopping the current owner."
+        )
 
 
 def failure_evidence(started, live, certs):
