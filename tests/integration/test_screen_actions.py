@@ -1046,6 +1046,19 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                         )
 
                         # Helper to prepare a Studio run
+                        def enter_program(file_path, code_text, objective):
+                            while req_page.get_by_test_id("studio-remove-file").count() > 0:
+                                req_page.get_by_test_id("studio-remove-file").first.click()
+
+                            req_page.get_by_test_id("studio-new-file-path").fill(file_path)
+                            req_page.get_by_role("button", name="파일 만들기", exact=True).click()
+                            req_page.locator("textarea").first.fill(code_text)
+                            req_page.get_by_test_id("studio-run-objective-input").fill(objective)
+                            term_cb = req_page.get_by_test_id("studio-start-terminal")
+
+                            if term_cb.is_checked():
+                                term_cb.uncheck()
+
                         def studio_prepare_run(
                             file_path: str,
                             code_text: str,
@@ -1072,17 +1085,7 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                             req_page.get_by_test_id("studio-cpu-size").select_option("0.5")
                             req_page.get_by_test_id("studio-memory-size").select_option("0.125")
                             req_page.get_by_role("button", name="다음: 코드 편집 & 실행 설정 →").click()
-                            while req_page.get_by_test_id("studio-remove-file").count() > 0:
-                                req_page.get_by_test_id("studio-remove-file").first.click()
-
-                            req_page.get_by_test_id("studio-new-file-path").fill(file_path)
-                            req_page.get_by_role("button", name="파일 만들기", exact=True).click()
-                            req_page.locator("textarea").first.fill(code_text)
-                            req_page.get_by_test_id("studio-run-objective-input").fill(objective)
-                            term_cb = req_page.get_by_test_id("studio-start-terminal")
-
-                            if term_cb.is_checked():
-                                term_cb.uncheck()
+                            enter_program(file_path, code_text, objective)
 
                             with req_page.expect_response(
                                 lambda r: r.url.endswith("/start/prepare")
@@ -1298,6 +1301,15 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                             )
 
                         try:
+                            prepare_posts = []
+
+                            def observe_prepare(request):
+                                if request.method == "POST" and urlsplit(request.url).path.endswith(
+                                    "/start/prepare"
+                                ):
+                                    prepare_posts.append(request)
+
+                            req_page.on("request", observe_prepare)
                             run = launch("cancel", 80)
                             detail(run)
                             expect(req_page.get_by_test_id("run-detail-status-badge")).to_have_text(
@@ -1332,6 +1344,18 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                             overlap(2)
                             third = launch("overflow", 3, True)
                             overlap(3)
+
+                            # Count the known successful requests first so a broken observer cannot pass.
+                            assert len(prepare_posts) == 4  # cancel, alpha, beta, overflow
+
+                            def active_leases():
+                                return query(
+                                    "SELECT lease_id,run_id,resource_id,amount FROM inv.resource_leases "
+                                    "WHERE released_at IS NULL ORDER BY lease_id"
+                                )
+
+                            reserved = active_leases()
+                            assert len(reserved) == 6 and {row[1] for row in reserved} == {a, b, third}
                             req_page.get_by_role("button", name="Workspaces (S03)", exact=True).click()
                             req_page.get_by_role("button", name="🚀 개발 Studio (통합)", exact=True).click()
                             btn = req_page.get_by_role("button", name="워크스페이스 work-journey-01 선택")
@@ -1343,23 +1367,43 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                                 "FOURTH readiness",
                                 sr.value.status,
                                 sr.value.json()["canPrepare"],
-                                "resource_ceiling_reached" in sr.value.text(),
+                                "resource_ceiling_reached" in sr.value.json()["blockedBy"],
                                 flush=True,
                             )
                             assert (
                                 sr.value.status == 200
-                                and not sr.value.json()["canPrepare"]
-                                and "resource_ceiling_reached" in sr.value.text()
+                                and sr.value.json()["canPrepare"] is False
+                                and "resource_ceiling_reached" in sr.value.json()["blockedBy"]
                             )
                             req_page.get_by_role("button", name="다음: 자원 배치 & 노드 검토 →").click()
-                            req_page.wait_for_timeout(1000)
                             step = req_page.get_by_role("button", name="다음: 코드 편집 & 실행 설정 →")
+                            expect(step).to_be_enabled()
                             take_shot(req_page, "fourth-resource.png")
 
-                            expect(step).to_be_disabled()
-                            print("FOURTH disabled", step.get_attribute("title"), flush=True)
+                            step.click()
+                            # A missing file or an unsupported program also disables preparation.
+                            source = "print('fourth')\n"
+                            enter_program("scripts/run_demo.py", source, "UI fourth")
+                            expect(req_page.locator("textarea").first).to_have_value(source)
+                            expect(req_page.get_by_test_id("studio-start-program-missing")).to_have_count(0)
+                            reason = req_page.get_by_test_id("studio-start-readiness-blocked")
+                            expect(reason).to_be_visible()
+                            expect(reason).to_contain_text(
+                                "프로젝트에 허용된 자원을 모두 쓰고 있습니다. (resource_ceiling_reached)"
+                            )
+                            prepare = req_page.get_by_test_id("studio-run-prepare-button")
+                            expect(prepare).to_be_visible()
+                            expect(prepare).to_be_disabled()
+                            # Exercise the disabled control without Playwright waiting for it to become enabled.
+                            prepare.hover()
+                            req_page.mouse.down()
+                            req_page.mouse.up()
                             take_shot(req_page, "fourth-block.png")
+                            expect(prepare).to_be_disabled()
                             overlap(3)
+                            assert active_leases() == reserved
+                            assert len(prepare_posts) == 4
+                            print("FOURTH blocked, no additional prepare POST, same six leases", flush=True)
                             until(lambda: evidence(third)[2] == "stopped", 45)
                             state, cmd, phase, rid, env, leases = evidence(third)
                             assert (
@@ -1373,7 +1417,15 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                                 "SELECT count(*) FROM inv.evidence WHERE run_id=%s AND envelope->>'action'='before-execution.start-authority-lost'",
                                 third,
                             ) == [(1,)]
-                            record_check("fourth_blocked", "PASS", dict(reason="resource_ceiling_reached"))
+                            record_check(
+                                "fourth_blocked",
+                                "PASS",
+                                dict(
+                                    reason="resource_ceiling_reached",
+                                    preparePosts=0,
+                                    activeLeases=len(reserved),
+                                ),
+                            )
                             finished(a, "alpha", "succeeded")
                             req_page.get_by_role("button", name="Workspaces (S03)", exact=True).click()
                             finished(b, "beta", "succeeded")
@@ -1382,6 +1434,8 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                             assert query(
                                 "SELECT count(*) FROM inv.resource_leases WHERE released_at IS NULL"
                             ) == [(0,)]
+                            assert len(prepare_posts) == 4
+                            req_page.remove_listener("request", observe_prepare)
                             print("ZERO ACTIVE LEASES", flush=True)
 
                         except Exception:
