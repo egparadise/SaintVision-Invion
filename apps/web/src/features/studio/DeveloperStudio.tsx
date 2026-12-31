@@ -32,7 +32,9 @@ import { RunTerminal } from '../terminal/RunTerminal';
 import { StartBlockReasons } from './StartBlockReasons';
 import { TimeLimitNotice } from '../runs/TimeLimitNotice';
 import { START_ALREADY_ACCEPTED, startAccepted, startRefusal, type StartRefusal } from './startRefusal';
-import { readStopReceipt, stopReceiptText } from '../runs/stopReceipt';
+import { awaitsReceipt, readStopReceipt, stopReceiptText } from '../runs/stopReceipt';
+import { beforeExecutionReason } from '../runs/beforeExecution';
+import { LongRunStatusPanel } from '../runs/LongRunStatusPanel';
 import { endedByTimeLimit, LongRunTimeoutLimits, parseLongRunTimeout } from '../runs/longRunObservation';
 import {
   createWorkspaceStartOperation,
@@ -407,9 +409,31 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     };
   }, [activeRunId, liveRun?.state]);
 
-  const stopReceipt = runResult?.runId === activeRunId ? runResult.stopReceipt : null;
-  const outputMissing = runResult?.runId === activeRunId && !runResult.output &&
-    ['succeeded', 'failed', 'cancelled'].includes(runResult.state);
+  const shownResult = runResult?.runId === activeRunId ? runResult : null;
+  const stopReceipt = shownResult?.stopReceipt ?? null;
+  const resultFinished = !!shownResult && ['succeeded', 'failed', 'cancelled'].includes(shownResult.state);
+
+  // The Node's stop receipt follows the end of the Run, and contact with the Node changes without a new
+  // state, so the result is read again until nothing more can arrive.
+  const resultOpen = !!shownResult && awaitsReceipt(shownResult);
+  useEffect(() => {
+    if (!resultOpen || currentStep !== 4 || !activeRunId || !selectedProjectId) return;
+    let mounted = true;
+    let reading = false;
+    const interval = setInterval(async () => {
+      if (reading) return;
+      reading = true;
+      try {
+        const res = await apiClient<RunResultView>(`/v1/projects/${selectedProjectId}/runs/${activeRunId}/result`);
+        if (mounted && res?.runId === activeRunId) setRunResult(res);
+      } catch (err) {
+        console.warn('Run result poll failed:', err);
+      } finally {
+        reading = false;
+      }
+    }, 5000);
+    return () => { mounted = false; clearInterval(interval); };
+  }, [resultOpen, currentStep, activeRunId, selectedProjectId]);
 
   // A receipt opened or read for one Run never describes the next one.
   useEffect(() => {
@@ -2307,6 +2331,15 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                 {timeLimitRunId !== null && timeLimitRunId === activeRunId && (
                   <TimeLimitNotice testId="studio-time-limit-notice" />
                 )}
+                {beforeExecutionReason(shownResult?.evidence?.action) && (
+                  <p role="status" data-testid="studio-not-started-reason">
+                    시작하지 않은 이유: {beforeExecutionReason(shownResult?.evidence?.action)}
+                  </p>
+                )}
+                {shownResult?.longRun && (
+                  <LongRunStatusPanel result={shownResult}
+                    canCancel={project?.canRequest !== false && ['running', 'verifying'].includes(shownResult.state)} />
+                )}
                 {/* Node binding & Schedulable capacity note */}
                 <div style={{ display: 'flex', gap: '12px', marginTop: '6px', fontSize: '0.75rem', color: 'var(--color-text-muted)', flexWrap: 'wrap' }}>
                   <span>🖥️ 바인딩 노드: <strong>{currentRun?.nodeId || selectedNodeId || '(미정)'}</strong> ({boundNode?.hostname || '미확인'})</span>
@@ -2754,11 +2787,12 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                   ) : (
                     <span style={{ color: 'var(--color-text-muted)' }}>{stopReceipt || typeof artifactData?.exitCode === 'number'
                       ? '정지 영수증 받음 · 자세한 내용은 영수증 & Evidence 대조에서 확인'
+                      : resultFinished && !shownResult.commandId ? '기기로 보내지 않아 정지 영수증이 없음'
                       : '미수신 (정지 영수증 대기 중)'}</span>
                   )}
                 </div>
-                {stopReceipt && <div data-testid="studio-stop-receipt">{stopReceiptText(stopReceipt, !!runResult?.longRun)}</div>}
-                {outputMissing && <div data-testid="studio-output-missing">결과 파일 없음</div>}
+                {stopReceipt && <div data-testid="studio-stop-receipt">{stopReceiptText(stopReceipt, !!shownResult?.longRun)}</div>}
+                {resultFinished && !shownResult.output && <div data-testid="studio-output-missing">결과 파일 없음</div>}
               </div>
             </div>
 

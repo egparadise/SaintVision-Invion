@@ -20,6 +20,19 @@ export function stopReceiptText(receipt: ResultStopReceipt, renewable = false): 
   return `프로세스 ${receipt.processStarted ? '시작됨' : '시작되지 않음'} · 멈춘 이유: ${stopReasonText(receipt.reason, renewable)}`;
 }
 
+/** One wording for every screen that shows how a finished Run ended. */
+export function finishedRunText(result: RunResultView): string {
+  const ended = result.stopReceipt
+    ? `종료 코드 ${result.stopReceipt.exitCode} · ${stopReceiptText(result.stopReceipt, !!result.longRun)}`
+    : result.commandId ? '종료 코드 미확인 · 정지 영수증 없음' : '기기로 보내기 전에 끝나 정지 영수증이 없음';
+  return result.output ? ended : `${ended} · 결과 파일 없음`;
+}
+
+/** Whether a later read can still say something new about this Run. */
+export function awaitsReceipt(result: RunResultView): boolean {
+  return !['succeeded', 'failed', 'cancelled'].includes(result.state) || (!!result.commandId && !result.stopReceipt);
+}
+
 /** The receipt window shows the Run's receipt together with what the same result says about that Run. */
 export function receiptOfResult(result: RunResultView): NodeStopReceiptView | null {
   const receipt = result.stopReceipt;

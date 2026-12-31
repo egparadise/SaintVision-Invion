@@ -19,7 +19,8 @@ export const LongRunStatusPanel: React.FC<{
   result: RunResultView;
   reconnectNotice?: LongRunNotice | null;
   cancellationRequested?: boolean;
-}> = ({ result, reconnectNotice, cancellationRequested = false }) => {
+  canCancel?: boolean;
+}> = ({ result, reconnectNotice, cancellationRequested = false, canCancel = false }) => {
   const value = result.longRun as LongRunView | undefined;
   if (!value) return null;
   const observedStop = longRunStopNotice(result);
@@ -47,8 +48,9 @@ export const LongRunStatusPanel: React.FC<{
         <dd data-testid="long-run-connection" style={{ margin: 0 }}>{connection}</dd>
       </dl>
       {value.connectionState === 'lost' && !stop && (
-        <p role="alert" style={{ color: 'var(--color-status-degraded)', marginBottom: 0 }}>
-          연결 상태만으로 작업 종료나 취소를 판단하지 않습니다. 서버 확인을 계속합니다.
+        <p role="alert" data-testid="long-run-waiting-node" style={{ color: 'var(--color-status-degraded)', marginBottom: 0 }}>
+          기기와 연결이 끊겨 기기가 돌아오기를 기다리는 중입니다. 작업이 실패했거나 멈췄다는 뜻이 아닙니다.
+          {canCancel && ' 기다리지 않으려면 이 실행을 취소할 수 있습니다. 취소해도 기기의 정지는 다시 연결된 뒤에 확인됩니다.'}
         </p>
       )}
       {stop && <p role="alert" data-testid="long-run-stop-notice" style={{ color: stop.kind === 'error' ? 'var(--color-status-offline)' : 'var(--color-text-primary)' }}>{stop.text}</p>}

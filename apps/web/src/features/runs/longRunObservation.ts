@@ -68,6 +68,11 @@ export function longRunStopNotice(result: RunResultView): LongRunNotice | null {
     return null;
   }
   if (!['succeeded', 'failed', 'cancelled'].includes(result.state)) {
+    // The stopped attempt is the last one; the Run itself may already wait for the next.
+    if (result.state === 'recovering') return { kind: 'info', text: '장비는 멈췄고 저장점부터 이어서 실행하기를 기다립니다.' };
+    if (!['running', 'verifying'].includes(result.state)) {
+      return { kind: 'info', text: '지난 시도의 장비는 멈췄고 다음 시도의 승인이나 시작을 기다립니다.' };
+    }
     return { kind: 'info', text: '장비는 멈췄고 결과를 확인하는 중입니다.' };
   }
   if (action === 'containment.kill-switch') {
