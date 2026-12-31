@@ -7,7 +7,7 @@ from pathlib import Path
 
 def main():
     target = Path(sys.argv[1]).resolve(strict=True)
-    if target.name != "worker_leaf_rotation.py":
+    if target.name not in {"worker_leaf_rotation.py", "node_contribution_enrollment.py"}:
         raise ValueError("unexpected diagnostic target")
     sys.argv = [str(target), *sys.argv[2:]]
     from transition_failure_location import CHILD_ERRORS

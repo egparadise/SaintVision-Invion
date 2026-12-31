@@ -93,10 +93,14 @@ def replace(request, cycle):
     def run(action, *args):
         env = dict(os.environ, INV_PROVISION_DSN=s.dsn)
         env.pop("PYTHONPATH", None)
-        result = subprocess.run([sys.executable, str(program), action, "--root", str(root), *map(str,args)],
+        diagnostics = Path(__file__).with_name("renewal_worker_diagnostics.py")
+        result = subprocess.run([sys.executable, str(diagnostics), str(program), action, "--root", str(root), *map(str,args)],
                                 env=env, capture_output=True, timeout=120)
         if result.returncode:
             checkpoint(action)
+            for line in result.stderr.decode("ascii", errors="replace").splitlines():
+                if re.fullmatch(r"worker-frame [a-z_][a-z_0-9]*\.py:[0-9]{1,5}", line):
+                    checkpoint(line.split()[1])
             raise RuntimeError(f"packaged enrollment {action} failed")
         return json.loads(result.stdout)
 
@@ -149,7 +153,57 @@ def replace(request, cycle):
     engine.dispose()
     assert run("check", *confirmed, *flags)["stage"] == "active"
     checkpoint("active")
-    return s, plan, args
+    return s, plan, args, db, node
+
+
+def restart_and_sample(s, plan, current, args, database, node):
+    """Use the installed supervisor to recover the same ID on a disposable runner."""
+    import time
+    from node_host_boot import PURPOSE, UNIT, UNIT_PATH, admission, pinned
+    from node_fixed_runtime import docker_action
+    from node_host_container import stopped
+
+    assert os.environ.get("GITHUB_ACTIONS") == "true" and not os.path.lexists(UNIT_PATH)
+    boot = [sys.executable, str(s.worker.with_name("node_host_boot.py"))]
+    common = ["--worker-root", str(s.root)]
+    old = plan["previousHost"]["container"]
+    request = subprocess.check_output([*boot, "request", *common, "--previous", old], timeout=30)
+    facts = json.loads(request)
+    assert facts["container"] == s.name and facts["certificate"] == current.certificate_sha256
+    client = NodeTLSClient(ca_file=args.ca, certificate_file=args.cert, key_file=args.key)
+    observer = NodeObservation(database, client)
+    observer.poll(node)
+    with database.transaction(node.tenant_id) as conn:
+        from node_signed_layout import canonical as encode
+        with conn.cursor(row_factory=psycopg.rows.tuple_row) as cursor:
+            raw = encode(admission(cursor, facts))
+    key = load_pem_private_key((s.home/"offline/approval.key").read_bytes(),
+                               (s.home/"offline/approval.password").read_bytes())
+    record(s.root/"admit.json", raw)
+    record(s.root/"admit.sig", key.sign(PURPOSE.encode()+b"\0"+raw))
+    try:
+        subprocess.run([*boot, "enable", *common, "--document", s.root/"admit.json",
+                        "--signature", s.root/"admit.sig"], check=True, timeout=45)
+        before = pinned(s.root)[1]["started"]
+        docker_action("stop", s.name)
+        until = time.monotonic() + 80
+        while time.monotonic() < until:
+            target, entry = pinned(s.root)
+            assert target == facts
+            if entry["running"] and entry["started"] != before:
+                break
+            time.sleep(0.5)
+        else:
+            raise TimeoutError("storage supervisor did not recover the admitted container")
+        stopped(old)
+        s.verify_preserved()
+        s.floor()
+        observer.poll(node)
+        sample(current, plan, args)
+        checkpoint("supervised-sample")
+    finally:
+        if UNIT_PATH.exists():
+            subprocess.run(["systemctl", "disable", "--now", UNIT], check=True, timeout=60)
 
 
 def renew(request, case):
@@ -166,7 +220,7 @@ def renew(request, case):
     cycle = RegularCycle(pilot=tools/"tools/lan_pilot.py", worker=tools/"deploy/lan/worker_leaf_rotation.py",
                          state=home/"state", worker_roots=workers, output=home/"rounds/five-rerenew",
                          bundle=home/"batches/five-rerenew")
-    s, plan, args = replace(request, cycle)
+    s, plan, args, database, node = replace(request, cycle)
     cycle.prepare(csrs, authority)
     cycle.settle(request, interruption=(s, case))
     s.verify_preserved()
@@ -175,3 +229,4 @@ def renew(request, case):
     assert current.certificate_sha256 != plan["channel"]["certificate_sha256"]
     sample(current, plan, args)
     checkpoint("renewed-sample")
+    restart_and_sample(s, plan, current, args, database, node)
