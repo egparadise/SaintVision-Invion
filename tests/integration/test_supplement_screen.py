@@ -16,7 +16,7 @@ import select
 import socket
 import subprocess
 import sys
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 import time
 import traceback
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -176,6 +176,7 @@ def test_supplement_screen(monkeypatch, tmp_path):
         "findings": [],
         "pageErrors": [],
         "workerErrors": [],
+        "workerErrorKinds": [],
     }
 
     def record_cli(step: str, command: str, detail: dict):
@@ -592,6 +593,26 @@ def test_supplement_screen(monkeypatch, tmp_path):
 
         stop_workers = Event()
 
+        def worker_error(stage, exc):
+            report["workerErrors"].append(f"{stage}:{type(exc).__name__}:{exc}")
+            # The published report keeps what kind of error it was, but not its text.
+            report["workerErrorKinds"].append(
+                {
+                    "stage": stage,
+                    "type": type(exc).__name__,
+                    "code": getattr(exc, "code", None),
+                    "status": getattr(exc, "status", None),
+                }
+            )
+
+        # The product has one observer. A second poll of the same Node that overlaps it makes the kernel
+        # refuse the one that began first and ended last, so the two callers here take turns.
+        observing = Lock()
+
+        def observe():
+            with observing:
+                observer.poll_resources(node_principal)
+
         def run_workers():
             last_obs = 0.0
             while not stop_workers.is_set():
@@ -599,7 +620,7 @@ def test_supplement_screen(monkeypatch, tmp_path):
                     delivery_worker.once(tenant_id)
                 except Exception as exc:
                     if not node_down.is_set():
-                        report["workerErrors"].append(f"delivery:{type(exc).__name__}:{exc}")
+                        worker_error("delivery", exc)
                 try:
                     futs = renewal_worker.sweep(tenant_id)
                     for fut in futs:
@@ -607,21 +628,21 @@ def test_supplement_screen(monkeypatch, tmp_path):
                             fut.result(timeout=3)
                         except Exception as exc:
                             if not node_down.is_set():
-                                report["workerErrors"].append(f"renewal:{type(exc).__name__}:{exc}")
+                                worker_error("renewal", exc)
                 except Exception as exc:
                     if not node_down.is_set():
-                        report["workerErrors"].append(f"renewal_sweep:{type(exc).__name__}:{exc}")
+                        worker_error("renewal_sweep", exc)
                 if time.monotonic() - last_obs >= 4.0:
                     try:
                         if not node_down.is_set():
-                            observer.poll_resources(node_principal)
+                            observe()
                     except Exception as exc:
                         if not node_down.is_set():
-                            report["workerErrors"].append(f"obs_poll:{type(exc).__name__}:{exc}")
+                            worker_error("obs_poll", exc)
                     try:
                         observer.mark_offline(tenant_id)
                     except Exception as exc:
-                        report["workerErrors"].append(f"obs_offline:{type(exc).__name__}:{exc}")
+                        worker_error("obs_offline", exc)
                     last_obs = time.monotonic()
                 stop_workers.wait(0.25)
 
@@ -1195,7 +1216,7 @@ def test_supplement_screen(monkeypatch, tmp_path):
                             if scenario == "control":
                                 apply_action("drain", "/drain", 202, node_id)
                                 assert details["drain"] == "draining"
-                                observer.poll_resources(node_principal)
+                                observe()
                                 apply_action("resume", "/resume", 200, node_id)
                                 assert details["resume"] == "online"
                                 apply_action("kill", "/kill-switch", 202)
