@@ -1,7 +1,7 @@
 name: Supplement screen acceptance
 on:
   push:
-    branches: [agent/claude/final-release]
+    branches: [ci/codex/screen-order-1ba480fc]
   workflow_dispatch:
 
 concurrency:
