@@ -1,0 +1,21 @@
+name: Loopback SSH preflight
+'on':
+  push:
+    branches: [ci/codex/ssh-probe-2360e6ae]
+permissions:
+  contents: read
+jobs:
+  split:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - run: python -m pip install . ./services/control-plane pytest pyyaml
+    - run: test -x /usr/sbin/sshd || (sudo apt-get update -qq && sudo apt-get install -y openssh-server)
+    - run: sudo --preserve-env=PATH,RUNNER_ENVIRONMENT unshare --mount --fork env PYTHONPATH=tools:tests:. "$(command -v python)" -B tests/contribution_split_sshd_probe.py
