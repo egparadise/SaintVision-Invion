@@ -1,0 +1,55 @@
+"""Live contribution proofs supplement the PC3 execution snapshot."""
+
+from .model_manifest import ConfiguredModelVerifier, rejected
+from .model_source import capture_channels
+from .node_channels import assert_channel
+from .storage_sampling import SampleItem, new_challenge, verify_sample
+
+
+class SignedModelVerifier(ConfiguredModelVerifier):
+    def __init__(self, client, **kwargs):
+        super().__init__(**kwargs)
+        self.client = client
+
+
+def capture_replica_channels(conn, verifier, db, locations):
+    if not isinstance(verifier, SignedModelVerifier):
+        return ()
+    if verifier.client is None:
+        rejected()
+    return capture_channels(conn, db.tenant if hasattr(db, "tenant") else
+                            conn.execute("SELECT current_setting('inv.tenant_id') AS t").fetchone()["t"],
+                            db.recovery_epoch, locations)
+
+
+def replica_challenge(channel, project, run_id, locations):
+    rows = [r for r in locations if r.node_id == channel.node_id]
+    if len(rows) != 1 or rows[0].relative_path != "data.bin":
+        rejected()
+    row = rows[0]
+    return new_challenge(
+        channel=channel, project_id=project, run_id=run_id,
+        contribution_id=row.contribution_id, root_version=row.contribution_version,
+        catalogued=1, items=(SampleItem(row.location_id, row.location_version,
+                                        row.relative_path, row.byte_size, row.sha256),),
+    )
+
+
+def verify_replica_channels(verifier, principal, project, run_id, locations, channels):
+    if isinstance(verifier, SignedModelVerifier) and (
+        not channels or {c.node_id for c in channels} != {r.node_id for r in locations}
+    ):
+        rejected()
+    for channel in channels:
+        if channel.tenant_id != str(principal.tenant_id):
+            rejected()
+        challenge = replica_challenge(channel, project, run_id, locations)
+        envelope, der = verifier.client.storage_sample(channel, challenge)
+        result = verify_sample(challenge, envelope, certificate_der=der)
+        if not result.sample_healthy or result.sampled != 1 or result.examined != 1:
+            rejected()
+
+
+def recheck_replica_channels(conn, channels):
+    for channel in channels:
+        assert_channel(conn, channel)

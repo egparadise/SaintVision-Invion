@@ -1561,13 +1561,16 @@ def create_configured_app():
             denial_engine = getattr(business.state, "denial_engine", None)
         model_retry = None
         if "modelVerifier" in settings:
-            from .model_manifest import ConfiguredModelVerifier
+            from .model_replica import SignedModelVerifier
             from .model_registry_config import configured_model_roots
             from .model_retry import ModelRetryStore
 
             model_retry = ModelRetryStore(
                 database,
-                ConfiguredModelVerifier(**configured_model_roots(settings["modelVerifier"])),
+                SignedModelVerifier(
+                    workspace.runtime.client if workspace else None,
+                    **configured_model_roots(settings["modelVerifier"]),
+                ),
             )
         from .configuration_readiness import configured_s01_readiness
         from .object_store_config import (
