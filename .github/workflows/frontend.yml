@@ -159,6 +159,7 @@ jobs:
         run: |
           frontend=$(python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --ref docker/dockerfile:1)
           sed "1c# syntax=$frontend" deploy/intranet/portal/Dockerfile > "$RUNNER_TEMP/Portal.Dockerfile"
+          cp deploy/intranet/portal/Dockerfile.dockerignore "$RUNNER_TEMP/Portal.Dockerfile.dockerignore"
           DOCKER_BUILDKIT=1 docker build \
             -f "$RUNNER_TEMP/Portal.Dockerfile" \
             -t saintvision-portal:test .

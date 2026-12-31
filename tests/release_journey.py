@@ -292,7 +292,19 @@ ne_base = [
     str(client_files["key_file"]),
 ]
 res_args = ["--cpu-id", cpu_res_id, "--cpu", "1000", "--memory-id", mem_res_id, "--memory", str(1024**3)]
-res_chk = json.loads(run_cli([*ne_base, *res_args, "--check"], env_extra=op_env).stdout)
+if len(sys.argv) == 1:
+    import first_job_events as events
+    before = events.snapshot(owner_dsn, tenant_id, node_id)
+    events.append({"beforeCheck": before})
+    mark("before-check " + json.dumps(before))
+    result = run_cli([*ne_base, *res_args, "--check"], env_extra=op_env, allowed_codes=(0, 2))
+    if result.returncode:
+        code = "generic" if "CHECK_CONNECTION_AND_INPUT" in result.stdout else "refused"
+        events.append({"provision": code})
+        raise AssertionError("node resource check " + code)
+    res_chk = json.loads(result.stdout)
+else:
+    res_chk = json.loads(run_cli([*ne_base, *res_args, "--check"], env_extra=op_env).stdout)
 run_cli(
     [
         *ne_base,
