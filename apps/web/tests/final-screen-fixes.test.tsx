@@ -274,6 +274,8 @@ describe('a stop receipt without an output file', () => {
     expect(receiptOfResult(result({ stopReceipt: null }))).toBeNull();
     expect(stopReasonText('timeout')).toBe('시간 제한');
     expect(stopReasonText('timeout', true)).toContain('실행 갱신 만료');
+    expect(stopReasonText('recovered')).toContain('종료 원인 미확인');
+    expect(stopReasonText('recovered', true)).not.toContain('다시 시작');
     expect(stopReasonText('new')).toContain('new');
   });
 });

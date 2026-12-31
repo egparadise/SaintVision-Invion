@@ -51,15 +51,21 @@ describe('long run server-time observation', () => {
   });
 
   it.each([
-    ['renewal_expired', '통신이 끊겨'],
+    ['renewal_expired', '실행 갱신 기한이 지났습니다'],
     ['total_limit', '전체 실행 시간'],
     ['cancelled', '사용자가 작업을 취소'],
-    ['peer_revoked', '장비 인증이 취소'],
+    ['peer_revoked', '인증 또는 갱신 키'],
   ])('distinguishes stop cause %s', (stopCause, text) => {
     expect(longRunStopNotice(result({
       state: stopCause === 'cancelled' ? 'cancelled' : 'failed',
       longRun: { ...result().longRun!, connectionState: 'ended', stopCause },
     }))?.text).toContain(text);
+  });
+
+  it('keeps a pending preflight rejection distinct from a user cancellation', () => {
+    const pending = result({ state: 'cancelled', evidence: { action: 'before-execution.checkpoint-unsupported' } });
+    expect(longRunStopNotice(pending)?.text).toContain('실행 전에 종료');
+    expect(longRunStopNotice(pending)?.text).not.toContain('취소를 요청');
   });
 
   it('keeps cancellation, lost authority and unconfirmed start pending until the Node ends', () => {
@@ -91,7 +97,7 @@ describe('long run server-time observation', () => {
   it('reports recovered cleanup without inventing a termination cause', () => {
     expect(longRunStopNotice(result({
       state: 'failed', longRun: { ...result().longRun!, connectionState: 'ended', stopCause: 'recovered' },
-    }))?.text).toContain('장비 재시작 뒤 작업이 정리되었습니다. 종료 원인을 단정할 수 없습니다');
+    }))?.text).toContain('복구 과정에서 작업이 정리되었습니다. 종료 원인을 단정할 수 없습니다');
   });
 
   it('does not turn unknown termination into success or cancellation', () => {
@@ -184,7 +190,8 @@ describe('time limit as the reason of a failed Run', () => {
       longRun: { ...result().longRun!, connectionState: 'ended', stopCause },
     });
     expect(endedByTimeLimit(long('renewal_expired'))).toBe(false);
-    expect(longRunStopNotice(long('renewal_expired'))?.text).toContain('통신이 끊겨');
+    expect(longRunStopNotice(long('renewal_expired'))?.text).toContain('실행 갱신 기한이 지났습니다');
+    expect(longRunStopNotice(long('renewal_expired'))?.text).not.toContain('통신이 끊겨');
     expect(endedByTimeLimit(long('total_limit'))).toBe(true);
     expect(longRunStopNotice(long('total_limit'))).toMatchObject({ kind: 'error' });
     expect(longRunStopNotice(long('total_limit'))?.text).toContain('실패 이유: 시간 제한');

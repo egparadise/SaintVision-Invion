@@ -6,7 +6,7 @@ const REASONS: Record<string, string> = {
   exited: '프로세스가 끝남',
   timeout: '시간 제한',
   cancelled: '취소',
-  recovered: '장비가 다시 시작된 뒤 정리됨 (원인은 단정할 수 없음)',
+  recovered: '복구 과정에서 정리됨 (종료 원인 미확인)',
   not_started: '시작하기 전에 끝남',
 };
 

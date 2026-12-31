@@ -46,6 +46,9 @@ export function longRunStopNotice(result: RunResultView): LongRunNotice | null {
   const value = result.longRun as LongRunView | undefined;
   if (!value) return null;
   const action = result.evidence?.action;
+  if (action?.startsWith('before-execution.') && value.connectionState !== 'ended') {
+    return { kind: 'info', text: '실행 전에 종료되어 장비 정지를 확인하는 중입니다.' };
+  }
   if (value.connectionState !== 'ended') {
     if (action === 'containment.kill-switch') {
       return { kind: 'info', text: '운영자의 비상 정지가 요청되어 장비 정지를 확인하는 중입니다.' };
@@ -88,13 +91,13 @@ export function longRunStopNotice(result: RunResultView): LongRunNotice | null {
     return { kind: 'error', text: '실행 허가를 잃어 작업이 종료되었습니다.' };
   }
   if (action === 'during-execution.renewal-expired' || value.stopCause === 'renewal_expired') {
-    return { kind: 'error', text: '제어 서버와 장비 사이 통신이 끊겨 실행 갱신이 만료되었습니다.' };
+    return { kind: 'error', text: '실행 갱신 기한이 지났습니다. 갱신되지 않은 원인은 확인되지 않았습니다.' };
   }
   if (action === 'during-execution.stop-cause-unknown' || value.stopCause === 'unknown' || !value.stopCause) {
     return { kind: 'error', text: '작업이 종료되었지만 원인을 확인할 수 없습니다. 성공이나 취소로 판단하지 마세요.' };
   }
   if (value.stopCause === 'recovered') {
-    return { kind: 'error', text: '장비 재시작 뒤 작업이 정리되었습니다. 종료 원인을 단정할 수 없습니다.' };
+    return { kind: 'error', text: '복구 과정에서 작업이 정리되었습니다. 종료 원인을 단정할 수 없습니다.' };
   }
   if (value.stopCause === 'total_limit') {
     if (endedByTimeLimit(result)) {
@@ -106,7 +109,7 @@ export function longRunStopNotice(result: RunResultView): LongRunNotice | null {
     return { kind: 'info', text: '사용자가 작업을 취소했습니다.' };
   }
   if (value.stopCause === 'peer_revoked') {
-    return { kind: 'error', text: '장비 인증이 취소되어 작업이 종료되었습니다.' };
+    return { kind: 'error', text: '장비가 제어 서버의 인증 또는 갱신 키를 더 이상 인정하지 않아 작업이 종료되었습니다.' };
   }
   if (value.stopCause === 'not_started') {
     return { kind: 'error', text: '작업이 시작되지 않은 채 종료되었습니다.' };
