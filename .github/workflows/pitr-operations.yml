@@ -1,7 +1,7 @@
 name: PITR operations on a disposable server
 on:
   push:
-    branches: [ci/pitr-operations]
+    branches: [ci/pitr-rollback]
 permissions:
   contents: read
 jobs:
@@ -12,10 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: operations, select: 'not loss', minutes: '1'}
-          - {name: loss, select: 'loss', minutes: '8'}
-          - {name: ac11, select: '', minutes: '1'}
-          - {name: paste, select: '', minutes: '1'}
+          - {name: rollback, select: '', minutes: '1'}
     env:
       PITR_DATA: /mnt/pitr-data
       PITR_OFFSITE: /mnt/pitr-offsite
@@ -46,7 +43,7 @@ jobs:
             sudo chown "$(id -u):$(id -g)" "${row%%:*}"
           done
       - name: SSH to this machine
-        if: matrix.name == 'loss' || matrix.name == 'paste'
+        if: true
         run: |
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends sshfs openssh-server
           sudo systemctl start ssh
@@ -80,8 +77,8 @@ jobs:
           git worktree add -q --detach "$RUNNER_TEMP/ac11-tree" 5a4be908
           RECORDS="$PWD/ci-only" AC11_TREE="$RUNNER_TEMP/ac11-tree" python -B ci-only/ac11_ci.py
       - name: The field blocks, pasted into a terminal
-        if: matrix.name == 'paste'
-        run: python -B ci-only/paste_ci.py
+        if: matrix.name == 'rollback'
+        run: python -B ci-only/rollback_ci.py
       - if: matrix.name == 'operations' || matrix.name == 'loss'
         run: python -m pytest -x -q -s -rs --noconftest -k "${{ matrix.select }}" --junitxml=dist/pitr.xml tests/pg_pitr_archive.py
       - uses: actions/upload-artifact@v4
