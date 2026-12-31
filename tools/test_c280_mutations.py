@@ -247,8 +247,8 @@ MUTANTS = [
         "id": "M30",
         "file": "git",
         "desc": "modified badgeColor literal regression: badgeColorVar: '#e3b341'",
-        "target": "    badgeColorVar: 'var(--color-status-degraded)',\n    badgeText: 'modified',",
-        "replacement": "    badgeColorVar: '#e3b341',\n    badgeText: 'modified',",
+        "target": "    badgeColorVar: 'var(--color-status-degraded)',\n    badgeText: '수정됨',",
+        "replacement": "    badgeColorVar: '#e3b341',\n    badgeText: '수정됨',",
     },
     {
         "id": "M31",
