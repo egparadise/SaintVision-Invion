@@ -51,12 +51,38 @@ def test_gateway_unknown_manager_refused_before_backup(tmp_path: Path, monkeypat
     assert not (tmp_path / "backup").exists()
 
 
-@pytest.mark.parametrize("enabled,active", [("disabled", "active"), ("enabled-runtime", "active"),
-                                              ("enabled", "inactive"), ("enabled", "failed")])
-def test_gateway_service_must_survive_boot(monkeypatch, enabled, active):
-    monkeypatch.setattr(gateway, "_read", lambda *cmd: enabled if cmd[1] == "is-enabled" else active)
-    with pytest.raises(gateway.ApplyError, match="enabled and active"):
+@pytest.mark.parametrize("action,rc,out,err,reason", [
+    ("is-enabled", 1, "disabled", "", "not enabled at boot"),
+    ("is-enabled", 0, "enabled-runtime", "", "not enabled at boot"),
+    ("is-active", 3, "inactive", "", "not running"),
+    ("is-active", 3, "failed", "", "not running"),
+    ("is-enabled", 1, "not-found", "", "name not found"),
+    ("is-enabled", 1, "", "Failed to get unit file state: No such file or directory", "name not found"),
+    ("is-active", 1, "", "Access denied", "insufficient permission"),
+])
+def test_gateway_service_must_survive_boot(monkeypatch, action, rc, out, err, reason):
+    def run(args, **kwargs):
+        if args[1] == action:
+            return subprocess.CompletedProcess(args, rc, out, err)
+        return subprocess.CompletedProcess(args, 0, "enabled", "")
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(gateway.ApplyError, match=reason):
         gateway._service("nginx.service")
+
+
+def test_gateway_type_before_files(monkeypatch, tmp_path):
+    monkeypatch.setenv("INV_GATEWAY_MANAGER", "systemd:other.service")
+    with pytest.raises(gateway.ApplyError, match="only Nginx"):
+        gateway.inspect_manager(tmp_path / "missing")
+
+
+def test_empty_backup_cannot_remove_portal(tmp_path):
+    current = live(tmp_path / "live")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(gateway.ApplyError):
+        gateway.rollback_portal(current, empty, rollback=command(), heartbeat=command())
+    assert (current / "portal-assets/index.html").read_text() == "old"
 
 
 @pytest.mark.parametrize("fault", ["restart", "stopped", "wrong-root", "shadow", "missing-config"])
@@ -73,9 +99,9 @@ def test_gateway_container_refuses_unconfirmed_lifecycle(tmp_path: Path, monkeyp
         mounts.append({"Destination": "/usr/share/nginx/portal-assets"})
     if fault == "missing-config":
         del mounts[2]
-    info = {"Name": "/portal", "State": {"Running": fault != "stopped"}, "Mounts": mounts,
+    info = {"Id": "test", "Name": "/portal", "State": {"Running": fault != "stopped"}, "Mounts": mounts,
             "HostConfig": {"RestartPolicy": {"Name": "no" if fault == "restart" else "always"}}}
-    monkeypatch.setattr(gateway, "_read", lambda *args: json.dumps([info]))
+    monkeypatch.setattr(gateway, "_read", lambda *args: "nginx" if args[-1] == "/proc/1/comm" else json.dumps([info]))
     with pytest.raises(gateway.ApplyError):
         gateway.inspect_manager(current)
 

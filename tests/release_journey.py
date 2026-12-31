@@ -322,12 +322,14 @@ with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
     live.chmod(0o755)  # nginx workers traverse the read-only web root under umask 077.
     (live/"idp.conf").write_text("server { listen 443 ssl; server_name idp.sv.lan; ssl_certificate /etc/nginx/certs/portal.crt; ssl_certificate_key /etc/nginx/certs/portal.key; location / { proxy_pass "+base+"; } }")
     (live/"cp-gateway.conf").write_text("server { listen 443 ssl; server_name cp.sv.lan; ssl_certificate /etc/nginx/certs/cp.crt; ssl_certificate_key /etc/nginx/certs/cp.key; location / { proxy_pass http://127.0.0.1:8080; } }")
+    candidate = root/"candidate"
+    candidate.mkdir()
     template = Path("deploy/release/nginx/default-gateway.conf.template").read_text()
-    (live/"default-gateway.conf").write_text(template.replace("@HTTPS_PORT@", "443").replace(
+    (candidate/"default-gateway.conf").write_text(template.replace("@HTTPS_PORT@", "443").replace(
         "@DEFAULT_CERTIFICATE@", "/etc/nginx/certs/cp.crt").replace("@DEFAULT_CERTIFICATE_KEY@", "/etc/nginx/certs/cp.key"))
-    (live/"portal-gateway.conf").write_text((tmp_path/"nginx/portal.conf").read_text().replace(
+    (candidate/"portal-gateway.conf").write_text((tmp_path/"nginx/portal.conf").read_text().replace(
         "/cert.pem", "/etc/nginx/certs/portal.crt").replace("/key.pem", "/etc/nginx/certs/portal.key"))
-    shutil.copytree("apps/web/dist", live/"portal-assets")
+    shutil.copytree("apps/web/dist", candidate/"portal-assets")
     compose = root / "compose.json"
     compose.write_text(json.dumps({"services":{"gateway":{
         "image":"nginx:1.27-alpine","container_name":"saintvision-web","network_mode":"host",
@@ -347,24 +349,33 @@ with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
         wait_portal()
         gateway("verify","--ca",str(certs/"ca.crt"),"--portal-cert",str(certs/"portal.crt"),
                 "--api-cert",str(certs/"cp.crt"))
-    verify_gateway()
+    command("curl","-fsS","--cacert",str(certs/"ca.crt"),"--retry","20","--retry-all-errors",
+            "--retry-delay","1","--resolve","cp.sv.lan:443:127.0.0.1","https://cp.sv.lan/readyz")
+    gateway("inspect")
+    api_args = ["--ca",str(certs/"ca.crt"),"--api-cert",str(certs/"cp.crt")]
+    gateway("verify-api",*api_args)
+    original = {path.name:path.read_bytes() for path in live.iterdir()}
+    check = "docker exec saintvision-web nginx -t"
+    reload_cmd = "docker exec saintvision-web nginx -s reload"
+    sha = os.environ["GITHUB_SHA"]
+    def install(directory):
+        approval = ["--backup",str(directory),"--rollback",reload_cmd,"--heartbeat",check,
+                    "--source-sha",sha,"--approved-sha",sha,"--execute"]
+        gateway("apply","--candidate",str(candidate),"--validate",check,"--postcheck",reload_cmd,*approval)
+        assert (directory/".portal-absent.json").is_file()
+        verify_gateway()
+        return approval
+    first = install(root/"first")
+    gateway("rollback",*first)
+    assert original == {path.name:path.read_bytes() for path in live.iterdir()}
+    gateway("verify-api",*api_args)
+    mark("First manual rollback restored API without portal files")
+    install(root/"backup")
     # A valid CA alone does not identify the expected leaf certificate.
     bad_pin = subprocess.run([sys.executable,"tools/role_gateway_apply.py","verify","--live",str(live),
                               "--ca",str(certs/"ca.crt"),"--portal-cert",str(certs/"cp.crt"),
                               "--api-cert",str(certs/"cp.crt")], capture_output=True, text=True)
     assert bad_pin.returncode == 1 and "certificate mismatch" in json.loads(bad_pin.stdout)["reason"]
-    gateway("inspect")
-    candidate = root/"candidate"
-    shutil.copytree(live, candidate, ignore=shutil.ignore_patterns("cp-gateway.conf","idp.conf"))
-    (live/"portal-assets/index.html").write_text("previous release")
-    check = "docker exec saintvision-web nginx -t"
-    reload_cmd = "docker exec saintvision-web nginx -s reload"
-    sha = os.environ["GITHUB_SHA"]
-    gateway("apply","--candidate",str(candidate),"--backup",str(root/"backup"),"--validate",check,
-            "--postcheck",reload_cmd,"--rollback",reload_cmd,"--heartbeat",check,
-            "--source-sha",sha,"--approved-sha",sha,"--execute")
-    assert (root/"backup/portal-assets/index.html").read_text()=="previous release"
-    verify_gateway()
     def api(method, path, body=None, actor="requester"):
         r = httpx.request(
             method,

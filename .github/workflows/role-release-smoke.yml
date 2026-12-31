@@ -74,6 +74,8 @@ jobs:
         run: python -m alembic upgrade head
       - name: Exercise real release files HTTPS apply rollback and inspection
         run: python -m pytest -q --junitxml=/tmp/role-gateway.xml tests/integration/test_role_gateway_live.py
+      - name: Inspect linked nginx.service on an isolated IPv4 address
+        run: bash tests/pc3_gateway_systemd.sh
       - name: Verify the redacted role smoke result
         if: success()
         run: >-
