@@ -14,7 +14,6 @@ import node_contribution_enrollment as host
 import node_contribution_history as history
 import node_contribution_wire as wire
 from node_contribution_approval import STAGE, load, proposal, verify_installed, canonical
-from node_created_start import record
 from node_fixed_files import read
 from node_fixed_host import inspect_target
 from node_fixed_runtime import exclusive, expected_floor, journal_floor, stable_context
@@ -32,6 +31,11 @@ class Channel:
     version: int
     endpoint: str
     certificate_sha256: str
+
+
+def record(path, data):
+    from node_created_start import record as publish
+    publish(path, data)
 
 
 class Device:

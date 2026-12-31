@@ -16,9 +16,13 @@ import node_contribution_enrollment as host
 import node_contribution_history as history
 import node_contribution_wire as wire
 from node_contribution_approval import STAGE, canonical, load, proposal
-from node_created_start import record
 from node_fixed_runtime import stable_context
 from node_transition_approval import HEX, NODE, TRUST, digest, require, secure
+
+
+def record(path, data):
+    from node_created_start import record as publish
+    publish(path, data)
 
 
 def credentials(site, raw):
@@ -46,29 +50,38 @@ def credentials(site, raw):
     return archive, step, journal["targetChannelVersion"], anchor, leaf, key
 
 
-def bootstrap(cur, site, archive, checking):
-    # The last verified finalize of the five-member bootstrap is a conservative
-    # start time. There is no wall-clock column on closed_node_steps itself.
+def bootstrap(cur, site, archive):
+    # Each membership addition first publishes without a renewal scope. The
+    # fifth device is covered by its own signed close, as are the four renewals.
     batch = digest(archive["batchManifest"].encode())
+    steps = archive["nodeFinalizations"]
+    require(len(steps) == 5, "missing initial member")
+    for node, step in sorted(steps.items()):
+        manifest = history.decode(history.decode(history.decode(step)["evidence"])["rotationManifest"])
+        row = cur.execute("""SELECT s.channel_version, s.certificate_sha256, s.evidence_digest
+            FROM sv_transition.closed_node_steps s JOIN sv_transition.operations o USING(operation)
+            JOIN inv.node_channels c ON c.tenant_id=%s AND c.recovery_epoch=%s AND c.node_id=s.node_id
+                AND c.version=s.channel_version AND c.certificate_sha256=s.certificate_sha256
+            WHERE o.scope=%s AND o.phase='complete' AND s.node_id=%s AND c.enabled
+                AND c.certificate_not_after>clock_timestamp()
+            ORDER BY s.channel_version DESC LIMIT 1 FOR SHARE OF s,o,c""",
+            (site["tenant"], site["epoch"], site["tenant"]+"/"+site["epoch"], node)).fetchone()
+        require(row and tuple(row.values()) == (manifest["targetChannelVersion"],
+                manifest["nextNodeCertificateSHA256"], digest(step.encode())), "different fleet closure")
     row = cur.execute("""SELECT count(DISTINCT s.node_id) AS members,
           max(f.ended_at) <= clock_timestamp() AND
           clock_timestamp() < max(f.ended_at) + interval '120 hours' AS fresh
         FROM inv.node_renewal_scopes s JOIN inv.node_renewal_fences f USING(attempt_id,tenant_id,node_id)
         WHERE s.tenant_id=%s AND s.epoch=%s AND s.batch_sha256=%s
-        AND s.publication='finalize' AND f.phase='verified'""",
-        (site["tenant"],site["epoch"],batch)).fetchone()
-    require(row["members"] == 5 and row["fresh"] is True, "five-day enrollment window closed")
+        AND s.node_id=ANY(%s) AND s.publication='finalize' AND f.phase='verified'""",
+        (site["tenant"],site["epoch"],batch,list(steps))).fetchone()
+    require(row["members"] == 4 and row["fresh"] is True, "five-day enrollment window closed")
     require(not cur.execute("""SELECT 1 FROM inv.node_renewal_scopes s
         LEFT JOIN inv.node_renewal_fences f USING(attempt_id,tenant_id,node_id)
         JOIN inv.node_channels c USING(tenant_id,node_id)
         WHERE s.tenant_id=%s AND s.epoch=%s AND
-        (s.channel_version>c.version OR EXISTS (
-            SELECT 1 FROM inv.node_renewal_scopes initial
-            WHERE initial.tenant_id=s.tenant_id AND initial.epoch=s.epoch AND initial.node_id=s.node_id
-              AND initial.batch_sha256=%s AND initial.publication='finalize'
-              AND (initial.channel_version<>c.version OR s.channel_version>initial.channel_version))
-          OR f.phase IS DISTINCT FROM 'verified') LIMIT 1""",
-        (site["tenant"],site["epoch"],batch)).fetchone(), "renewal in progress")
+        (s.channel_version>c.version OR f.phase IS DISTINCT FROM 'verified') LIMIT 1""",
+        (site["tenant"],site["epoch"])).fetchone(), "renewal in progress")
 
 
 def current(cur, site, credentials_, operation, *, checking=False):
@@ -77,7 +90,7 @@ def current(cur, site, credentials_, operation, *, checking=False):
     require(row["registered_by_user_id"] == site["owner"] and proof.version == version
             and proof.certificate_sha256 == leaf.fingerprint(hashes.SHA256()).hex(), "owner or channel differs")
     history.server_closure(cur, site, asdict(proof), archive, step)
-    bootstrap(cur, site, archive, checking)
+    bootstrap(cur, site, archive)
     return dict(purpose=STAGE, operation=operation, scope=wire.scope(site),
                 registration=row, channel=asdict(proof), closure=anchor), proof, status
 
