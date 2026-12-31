@@ -611,6 +611,7 @@ def main() -> int:
         # ==================================================================
         backup_0074_path = work_dir / "backup-0074.dump"
         backup_0074_sha_file = work_dir / "backup-0074.dump.sha256"
+        callbacks=[]
         def step02_freeze_stop_backup_and_restore():
             with psycopg.connect(primary_admin_dsn) as conn:
                 active_leases = conn.execute("SELECT count(*) FROM inv.resource_leases WHERE released_at IS NULL").fetchone()[0]
@@ -620,10 +621,48 @@ def main() -> int:
             assert container_running("saintvision-postgres") and container_running("saintvision-minio")
             assert not container_running("saintvision-control-plane") and not container_running("saintvision-worker")
 
-            roles_dump = run_cmd(["docker", "exec", "saintvision-postgres", "pg_dumpall", "-U", "postgres", "--roles-only", "--no-role-passwords"])
-            dump = run_cmd(["docker", "exec", "saintvision-postgres", "pg_dump", "-U", "postgres", "-Fc", "-d", "saintvision"])
-            backup_0074_path.write_bytes(dump.stdout)
-            digest = hashlib.sha256(dump.stdout).hexdigest()
+            from rehearse_lan_upgrade import inventory, retain_snapshot, Postgres
+            from restore_roles import inspect_schema
+            state = work_dir / "pilot"
+            state.mkdir(mode=0o700)
+            (state / "private-state.json").write_text(json.dumps(dict(
+                adminDSN=primary_admin_dsn, tenantId=tenant_id, epoch=epoch_id,
+                nodeId=node_id, nodeIP="192.168.1.20", container="saintvision-postgres",
+                runtimeDSN=f"postgresql://inv_runtime_login:{runtime_password}@127.0.0.1:5432/saintvision")))
+            (state / "private-state.json").chmod(0o600)
+            def test_restore(path, label):
+                manifest = json.loads((path / "manifest.json").read_text())
+                raw = (path / "snapshot.dump").read_bytes()
+                pin = hashlib.sha256(raw).hexdigest()
+                assert pin == manifest["archiveSha256"]
+                required, _ = inspect_schema(Postgres("saintvision-postgres"), raw)
+                with psycopg.connect(primary_admin_dsn) as c:
+                    source = {r[0] for r in c.execute("""SELECT DISTINCT r.rolname FROM pg_shdepend s
+                        JOIN pg_roles r ON r.oid=s.refobjid WHERE s.refclassid='pg_authid'::regclass
+                        AND s.dbid=(SELECT oid FROM pg_database WHERE datname=current_database())""")}
+                info = report.setdefault("contract",{}).setdefault(label,{})
+                ignored = {"postgres","pg_database_owner"}
+                info.update(sourceCount=len(source-ignored), archiveCount=len(required-ignored),
+                            sourceOnly=len(source-required-ignored), archiveOnly=len(required-source-ignored))
+                for kind, target in [("file",path/"snapshot.dump"),("dir",path)]:
+                    out = work_dir/f"{label}-{kind}.json"
+                    proc = run_cmd([sys.executable,"tools/rehearse_independent_restore.py","--backup",str(target),
+                                    "--expected-sha256",pin,"--image",POSTGRES_IMAGE,"--output",str(out)],
+                                    check=False, timeout=600)
+                    detail=json.loads(out.read_text()) if out.exists() else {}
+                    info[kind] = dict(exit=proc.returncode,stage=detail.get("failedStage"),unknown=detail.get("unknownRoleCount"))
+                    print(label, kind, info[kind],flush=True)
+                return raw
+            bundle=work_dir/"retained"
+            result=run_cmd([sys.executable,"tools/rehearse_lan_upgrade.py","--state",str(state),
+                            "--output",str(work_dir/"lan.json"),"--retain-directory",str(bundle)],check=False,timeout=600)
+            report["pilotCliExit"]=result.returncode
+            print("LAN CLI",result.returncode,flush=True)
+            assert (bundle/"manifest.json").exists()
+            raw=test_restore(bundle,"0074")
+            backup_0074_path.write_bytes(raw)
+            digest=hashlib.sha256(raw).hexdigest()
+            callbacks.append(test_restore)
             backup_0074_sha_file.write_text(f"{digest}  {backup_0074_path}\n", encoding="utf-8")
             backup_receipt_path.write_text(
                 json.dumps({
@@ -636,28 +675,7 @@ def main() -> int:
                 }),
                 encoding="utf-8",
             )
-            run_cmd(
-                ["docker", "exec", "-i", "rehearsal-pg-restore", "psql", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1"],
-                input_bytes=filter_roles_sql(roles_dump.stdout.decode("utf-8")),
-            )
-            with psycopg.connect(restore_root_dsn, autocommit=True) as conn:
-                conn.execute("CREATE DATABASE restore_verify_0074 TEMPLATE template0")
-            run_cmd(
-                ["docker", "exec", "-i", "rehearsal-pg-restore", "pg_restore", "-U", "postgres", "-d", "restore_verify_0074", "--exit-on-error"],
-                input_bytes=dump.stdout,
-            )
-            verify_dsn = f"postgresql://postgres:{pg_password}@127.0.0.1:5433/restore_verify_0074"
-            with psycopg.connect(verify_dsn) as conn:
-                ver = [r[0] for r in conn.execute("SELECT version_num FROM public.alembic_version").fetchall()]
-                p_cnt = conn.execute("SELECT count(*) FROM public.projects WHERE project_id=%s", (project_id,)).fetchone()[0]
-                n_cnt = conn.execute("SELECT count(*) FROM inv.nodes WHERE node_id=%s", (node_id,)).fetchone()[0]
-            assert ver == ["0074_device_withdrawal"] and p_cnt == 1 and n_cnt == 1
-            return {
-                "postgresAndMinioKeptRunning": True,
-                "rolesDumpRestored": True,
-                "archiveBytes": len(dump.stdout),
-                "archiveSha256": digest,
-            }
+            return {"snapshotBytes":len(raw)}
         timed("02_freeze_stop_app_backup_and_isolated_restore", step02_freeze_stop_backup_and_restore)
 
         # ==================================================================
@@ -858,72 +876,17 @@ def main() -> int:
                 src_roles = sorted(r[0] for r in conn.execute(
                     "SELECT rolname FROM pg_roles WHERE rolname LIKE 'inv_%' OR rolname LIKE 'sv_%'"
                 ).fetchall())
-            roles_0089 = run_cmd(["docker", "exec", "saintvision-postgres", "pg_dumpall", "-U", "postgres", "--roles-only", "--no-role-passwords"])
-            dump_0089 = run_cmd(["docker", "exec", "saintvision-postgres", "pg_dump", "-U", "postgres", "-Fc", "-d", "saintvision"])
-
-            # Verify first on COMPLETELY CLEAN cluster (port 5434): without pg_dumpall --roles-only,
-            # pg_restore fails on missing migration roles (including inv_project_authority_owner from 0089).
-            with psycopg.connect(clean_restore_root_dsn, autocommit=True) as conn:
-                conn.execute("CREATE DATABASE restore_without_roles TEMPLATE template0")
-            no_roles_res = run_cmd(
-                ["docker", "exec", "-i", "rehearsal-pg-restore-clean", "pg_restore", "-U", "postgres", "-d", "restore_without_roles", "--exit-on-error"],
-                input_bytes=dump_0089.stdout,
-                check=False,
-            )
-            without_roles_failed = no_roles_res.returncode != 0
-            if without_roles_failed:
-                report["findings"].append(
-                    "Verified on fresh PG16 cluster: pg_restore --exit-on-error WITHOUT pg_dumpall --roles-only fails "
-                    "because post-0074 migration roles (including 0089 inv_project_authority_owner) are cluster globals. "
-                    "Independent-cluster backups MUST include pg_dumpall --roles-only alongside pg_dump -Fc."
-                )
-            with psycopg.connect(clean_restore_root_dsn, autocommit=True) as conn:
-                conn.execute("DROP DATABASE restore_without_roles")
-
-            # Now replay pg_dumpall --roles-only (excluding per-DB OID roles which rebind creates!) onto the CLEAN cluster,
-            # then run exact r12 rebind procedure (CONNECTION LIMIT 0 -> prepare-source-oid -> pg_restore -> rebind -> audit).
-            run_cmd(
-                ["docker", "exec", "-i", "rehearsal-pg-restore-clean", "psql", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1"],
-                input_bytes=filter_roles_sql(roles_0089.stdout.decode("utf-8"), exclude_per_db_oid=source_oid),
-            )
-            with psycopg.connect(clean_restore_root_dsn, autocommit=True) as conn:
-                restored_roles = sorted(r[0] for r in conn.execute(
-                    "SELECT rolname FROM pg_roles WHERE rolname LIKE 'inv_%' OR rolname LIKE 'sv_%'"
-                ).fetchall())
-                assert "inv_project_authority_owner" in restored_roles, restored_roles
-                for expected_role in (
-                    "inv_app", "inv_kernel", "inv_renewal_worker", "inv_business_start_owner",
-                    "inv_project_link_owner", "inv_deployment_guard_owner", "inv_stored_measurement_owner",
-                    "inv_model_lineage_owner", "inv_business_fleet_owner", "inv_project_authority_owner",
-                    "sv_transition_op", "sv_transition_registration_reader", "sv_withdrawal_guard_owner",
-                ):
-                    assert expected_role in restored_roles, f"Missing restored role {expected_role}"
-                conn.execute("CREATE DATABASE restore_rebind_0089 TEMPLATE template0 CONNECTION LIMIT 0")
-
-            restore_pg_env = dict(os.environ, PGHOST="127.0.0.1", PGPORT="5434", PGUSER="postgres", PGPASSWORD=pg_password, PGDATABASE="restore_rebind_0089")
-            run_cmd([sys.executable, "tools/install_transition_guards.py", "rebind", "--prepare-source-oid", str(source_oid), "--ledger-owner", "sv_transition_op"], env=restore_pg_env)
-            run_cmd(["docker", "exec", "-i", "rehearsal-pg-restore-clean", "pg_restore", "-U", "postgres", "-d", "restore_rebind_0089", "--exit-on-error"], input_bytes=dump_0089.stdout)
-            run_cmd([sys.executable, "tools/install_transition_guards.py", "rebind", "--ledger-owner", "sv_transition_op"], env=restore_pg_env)
-            rebound_dsn = f"postgresql://postgres:{pg_password}@127.0.0.1:5434/restore_rebind_0089"
-            audit_res = run_cmd(
-                [sys.executable, "tools/check_transition_definer_profile.py", "--expect", "transition", "--json"],
-                env=dict(os.environ, INV_AUDIT_DSN=rebound_dsn, INV_TRANSITION_OPERATOR="sv_transition_op"),
-            )
-            parsed = json.loads(audit_res.stdout.decode())
-            assert parsed["status"] == "matches_reviewed_policy" and parsed["unsafe"] == 0, parsed
-            with psycopg.connect(rebound_dsn) as conn:
-                fn_owner = conn.execute(
-                    "SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid='public.reduce_project_authority()'::regprocedure"
-                ).fetchone()
-                assert fn_owner == ("inv_project_authority_owner",), fn_owner
-            return {
-                "sourceOid": source_oid,
-                "withoutRolesDumpFailedAsExpected": without_roles_failed,
-                "allMigrationRolesRestoredOnCleanCluster": True,
-                "restoredRoleCount": len(restored_roles),
-                "sourceRoleCount": len(src_roles),
-                "reboundUnsafe": parsed["unsafe"],
-            }
+            from rehearse_lan_upgrade import inventory, retain_snapshot
+            bundle=work_dir/"transition"
+            with psycopg.connect(primary_admin_dsn) as c:
+                c.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                snapshot=c.execute("SELECT pg_export_snapshot()").fetchone()[0]
+                columns, rows=inventory(c)
+                raw=run_cmd(["docker","exec","saintvision-postgres","pg_dump","-U","postgres","-Fc","-d","saintvision","--snapshot",snapshot]).stdout
+                retain_snapshot(bundle,raw,dict(scope="local-pilot-database-snapshot",sourceHeads=["0089_project_authority"],
+                                    columns=columns,sourceInventory=rows,tenantId=tenant_id,recoveryEpoch=epoch_id))
+            callbacks[0](bundle,"transition")
+            return {"diagnosticOnly":True}
         timed("07_transition_install_and_clean_cluster_role_restore_rebind", step07_transition_install_and_clean_cluster_role_restore)
 
         # ==================================================================
@@ -1014,9 +977,13 @@ def main() -> int:
 
         window_elapsed = round(time.monotonic() - window_t0, 3)
         report["syntheticWindowSeconds"] = window_elapsed
-        report["status"] = "PASS"
+        assert report["contract"]["0074"]["file"]["exit"]==2
+        assert report["contract"]["transition"]["dir"]["exit"]==2
+        assert report["contract"]["transition"]["dir"]["stage"]=="inspect-archive-roles"
+        assert report["contract"]["0074"]["dir"]["exit"]==0 and report["pilotCliExit"]==0
+        report["status"] = "DIAGNOSTIC_ONLY"
         report["completedAt"] = datetime.now(timezone.utc).isoformat()
-        print(f"=== PART 1 PC3 UPGRADE/ROLLBACK REHEARSAL PASS: {window_elapsed:.3f}s ===")
+        print(f"=== DIAGNOSTIC ONLY: {window_elapsed:.3f}s ===")
         return 0
     except Exception as exc:
         import traceback
