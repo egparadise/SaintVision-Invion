@@ -103,6 +103,8 @@ jobs:
           # it reads provenance from history, so a shallow checkout would make it refuse
           # for the wrong reason.
           fetch-depth: 0
+      - name: Fetch digest-locked CI images
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" postgres:16
       - name: Make the remote ref the reachability check reads
         # The collector refuses a head that no remote ref contains -- evidence nobody can check
         # out is not evidence -- and it measures that with `merge-base --is-ancestor` against a
@@ -167,8 +169,7 @@ jobs:
           cp tests/probe/Dockerfile "$image/Dockerfile"
           python "$GITHUB_WORKSPACE/tools/prepare_git_probe.py" "$image"
           docker build --network=none --pull=false -t inv-node-test:s12 "$image"
-          docker pull -q python:3.12-slim
-          base=$(docker image inspect --format '{{index .RepoDigests 0}}' python:3.12-slim)
+          base=$(python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --ref python:3.12-slim)
           docker build --pull=false --build-arg "PYTHON_IMAGE=$base" -t inv-python-node:s12 \
             -f "$GITHUB_WORKSPACE/deploy/testing/Dockerfile.python-node" "$image"
           {

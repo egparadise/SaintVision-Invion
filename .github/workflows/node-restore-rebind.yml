@@ -28,19 +28,21 @@ jobs:
         suite: [pg_restore_rebind.py, pg_restore_rebind_review.py, pg_restore_rebind_repair.py, pg_restore_owner_roles.py]
     services:
       primary:
-        image: postgres:16
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_PASSWORD: fixture
         ports: ['55431:5432']
         options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
       secondary:
-        image: postgres:16
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_PASSWORD: fixture
         ports: ['55432:5432']
         options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch digest-locked CI images
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" postgres:16
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -67,7 +69,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_PASSWORD: fixture
           POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
@@ -104,7 +106,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-test.txt
       - run: python -m pip install -q -r requirements-test.txt
-      - run: docker pull -q postgres:16
+      - run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" postgres:16
       - run: python tests/pg_independent_restore_roles.py ${{ matrix.revision }}
         env:
           PYTHONPATH: src:services/control-plane/src:tools

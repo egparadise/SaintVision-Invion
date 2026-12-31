@@ -38,7 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_PASSWORD: fixture
           POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
@@ -47,6 +47,8 @@ jobs:
         options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch digest-locked CI images
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" postgres:16 alpine:3.21
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -120,6 +122,8 @@ jobs:
         stage: [begin, prepare, stage2, stage3, stage4, commit, enroll1, enroll5, complete]
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch digest-locked CI images
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" postgres:16 alpine:3.21
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -163,6 +167,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch digest-locked CI images
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" python:3.12-alpine
       - run: python3 tests/transition_container.py
   reviewed-node-image:
     if: ${{ !inputs.expiry_probe_only && !inputs.replacement_only && !inputs.survivor_only && !inputs.overlap_only && !inputs.repeat_fixed_pair }}
@@ -217,6 +223,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch digest-locked CI images
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0
       - uses: actions/setup-go@v5
         with:
           go-version-file: services/node-agent/go.mod
@@ -238,6 +246,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Fetch digest-locked CI images
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" postgres:16 alpine:3.21 python:3.12-bookworm golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

@@ -75,6 +75,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Fetch digest-locked CI images
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" alpine:3 golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -118,7 +120,9 @@ jobs:
       - &object-store
         name: Start digest-pinned product ObjectStore service
         run: |
-          docker pull --platform linux/amd64 "$MINIO_IMAGE"
+          pg_ref=$(python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --ref postgres:16)
+          echo "CI_PG_REF=$pg_ref" >> "$GITHUB_ENV"
+          MINIO_IMAGE=$(python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --ref "$MINIO_IMAGE")
           docker run --detach --rm --platform linux/amd64 \
             --name saintvision-product-object-store \
             --tmpfs /data:rw,noexec,nosuid,size=128m \
@@ -230,8 +234,7 @@ jobs:
       - &python-node
         name: Build pinned Python workload image for kernel integration
         run: |
-          docker pull python:3.12-slim
-          python_base=$(docker image inspect --format '{{index .RepoDigests 0}}' python:3.12-slim)
+          python_base=$(python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --ref python:3.12-slim)
           docker build --pull=false --build-arg "PYTHON_IMAGE=$python_base" -f deploy/testing/Dockerfile.python-node -t "inv-python-node:$GITHUB_SHA" .work/node-image
           echo "INV_PYTHON_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-python-node:$GITHUB_SHA")" >> "$GITHUB_ENV"
       - &lan
@@ -329,7 +332,7 @@ jobs:
           PY
       - name: Verify LAN pilot database scripts with real PostgreSQL
         run: |
-          repo_digest="$(docker image inspect postgres:16 --format '{{index .RepoDigests 0}}')"
+          repo_digest="$CI_PG_REF"
           image="${repo_digest##*/}"
           [[ "$image" =~ ^postgres@sha256:[a-f0-9]{64}$ ]] || {
             echo 'The disposable PostgreSQL image is not digest-pinned.' >&2
@@ -404,6 +407,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Fetch digest-locked CI images
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" alpine:3 golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -588,7 +593,7 @@ jobs:
     timeout-minutes: 10
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_PASSWORD: inv_test_only
           POSTGRES_DB: postgres
@@ -620,8 +625,8 @@ jobs:
       - name: Start disposable MinIO candidate
         run: |
           mkdir -p dist
-          docker pull --platform linux/amd64 "$MINIO_IMAGE"
-          docker image inspect --format '{{index .RepoDigests 0}}' "$MINIO_IMAGE" > dist/s01-minio-image.txt
+          MINIO_IMAGE=$(python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --ref "$MINIO_IMAGE")
+          printf '%s\n' "$MINIO_IMAGE" > dist/s01-minio-image.txt
           docker run --detach --rm --platform linux/amd64 \
             --name saintvision-s01-minio \
             --tmpfs /data:rw,noexec,nosuid,size=64m \

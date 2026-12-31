@@ -20,7 +20,7 @@ jobs:
       cancel-in-progress: false
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_PASSWORD: inv_test_only
           POSTGRES_DB: postgres
@@ -68,10 +68,9 @@ jobs:
           test -z "$(git status --porcelain)"
           test "$(git rev-parse HEAD)" = "$SOURCE_HEAD_SHA"
           mkdir -p evidence
-          docker pull --platform linux/amd64 "$MINIO_IMAGE"
-          docker pull --platform linux/amd64 postgres:16
-          minio_ref="$(docker image inspect --format '{{index .RepoDigests 0}}' "$MINIO_IMAGE")"
-          archive_ref="$(docker image inspect --format '{{index .RepoDigests 0}}' postgres:16)"
+          minio_ref=$(python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --ref "$MINIO_IMAGE")
+          echo "MINIO_IMAGE=$minio_ref" >> "$GITHUB_ENV"
+          archive_ref=$(python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --ref postgres:16)
           test -n "$minio_ref" && test -n "$archive_ref"
           echo "INV_S11_MINIO_IMAGE_DIGEST=${minio_ref##*@}" >> "$GITHUB_ENV"
           echo "INV_S11_ARCHIVE_IMAGE_DIGEST=${archive_ref##*@}" >> "$GITHUB_ENV"

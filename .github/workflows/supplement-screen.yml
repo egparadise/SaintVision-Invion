@@ -35,6 +35,8 @@ jobs:
       INV_PART_WRITER_PROOF: /run/user-files-proof/authority.json
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch digest-locked CI images
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" python@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd "$MINIO_IMAGE"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -55,7 +57,7 @@ jobs:
         working-directory: apps/web
         run: |
           npm ci --ignore-scripts
-          docker pull pgvector/pgvector:pg16
+          python3 "$GITHUB_WORKSPACE/tools/ci_images.py" pgvector/pgvector:pg16
           npm run build
           test -f dist/index.html
       - name: Build inv-node, packaged product workload image (docs/workload-image.md)

@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_PASSWORD: fixture
         ports: ['5432:5432']
@@ -39,7 +39,7 @@ jobs:
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/inv-node" ./cmd/inv-node
           chmod 0500 "$RUNNER_TEMP/inv-node"
           echo "INV_NODE_BINARY=$RUNNER_TEMP/inv-node" >> "$GITHUB_ENV"
-          docker pull alpine:3.21
+          python3 "$GITHUB_WORKSPACE/tools/ci_images.py" alpine:3.21
       - run: python -m pytest -q -rfEp tests/integration/pg_renewal_stop.py --tb=short
       - run: >-
           python -m pytest -q -o faulthandler_timeout=45
