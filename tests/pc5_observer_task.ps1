@@ -26,7 +26,7 @@ try {
     Wait-Idle
     if ((Get-Observation).window -ne 'Idle') { throw 'Unapproved launch' }
     $config = Get-Content "$PSScriptRoot\..\tools\external_monotonic_observer.targets.example.json" -Raw | ConvertFrom-Json
-    $config.service.host = '192.0.2.15'
+
     $config | ConvertTo-Json -Depth 6 | Set-Content "$root\targets.json" -Encoding utf8NoBOM
     '{}' | Set-Content "$root\reader.json" -Encoding utf8NoBOM
     Check-Refusal { & $cmd Start -Candidate $sha }
@@ -41,6 +41,7 @@ def power_check():
 original = observer.main
 def diagnostic(args):
     args = args[:args.index("--heartbeat-reader")]
+    observer.dns_resolver = lambda host: {"192.0.2.15" if host == "portal.example" else host}
     observer.socket.create_connection = lambda *a, **k: (_ for _ in ()).throw(TimeoutError())
     return original(args + ["--duration-seconds","12","--cadence-seconds","2","--connect-timeout","1"])
 observer.main = diagnostic

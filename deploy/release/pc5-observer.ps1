@@ -109,7 +109,7 @@ try {
         if ($state -eq 'Running' -and (Find-ObserverTask).State -eq 'Running') { "Running $id"; return }
         if ($state -ne 'Pending' -and $state -ne 'Running') { break }
     }
-    throw 'Start not confirmed. Check Status and local configuration.'
+    throw "Start not confirmed ($state). Check Status and local configuration."
 } finally {
     $mutex.ReleaseMutex()
     $mutex.Dispose()
