@@ -131,7 +131,7 @@
    "junit": [
     {
      "file": "core-tests\\.xml",
-     "minimumPassed": 12064,
+     "minimumPassed": 12074,
      "artifact": "saintvision-core-evidence"
     },
     {
@@ -206,7 +206,7 @@
    "junit": [
     {
      "file": "backend-tests\\.xml",
-     "minimumPassed": 11596,
+     "minimumPassed": 11606,
      "count": 2
     },
     {
@@ -2583,6 +2583,46 @@
   {
    "test": "tests\\.integration\\.test_long_runs_real_pg::test_reading_why_a_run_waits_blocks_no_admission_cancel_or_renewal",
    "reason": "동시 실행 한도와 대기 사유의 프로젝트별 표시 범위를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_provision_observation::test_snapshot_busy_then_available",
+   "reason": "자원 확인 중 명시적인 관찰 혼잡만 제한된 횟수로 재시도하는지 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_provision_observation::test_snapshot_busy_exhausted",
+   "reason": "자원 확인 중 명시적인 관찰 혼잡만 제한된 횟수로 재시도하는지 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_provision_observation::test_snapshot_busy_deadline",
+   "reason": "자원 확인 중 명시적인 관찰 혼잡만 제한된 횟수로 재시도하는지 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_provision_observation::test_snapshot_other_errors_final\\[connection\\]",
+   "reason": "자원 확인 중 명시적인 관찰 혼잡만 제한된 횟수로 재시도하는지 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_provision_observation::test_snapshot_other_errors_final\\[identity\\]",
+   "reason": "자원 확인 중 명시적인 관찰 혼잡만 제한된 횟수로 재시도하는지 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_provision_observation::test_snapshot_other_errors_final\\[binding\\]",
+   "reason": "자원 확인 중 명시적인 관찰 혼잡만 제한된 횟수로 재시도하는지 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_provision_observation::test_snapshot_other_errors_final\\[order\\]",
+   "reason": "자원 확인 중 명시적인 관찰 혼잡만 제한된 횟수로 재시도하는지 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_provision_observation::test_snapshot_other_errors_final\\[final\\]",
+   "reason": "자원 확인 중 명시적인 관찰 혼잡만 제한된 횟수로 재시도하는지 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_provision_observation::test_snapshot_other_errors_final\\[input\\]",
+   "reason": "자원 확인 중 명시적인 관찰 혼잡만 제한된 횟수로 재시도하는지 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_provision_observation::test_snapshot_other_errors_final\\[refused\\]",
+   "reason": "자원 확인 중 명시적인 관찰 혼잡만 제한된 횟수로 재시도하는지 확인합니다."
   }
  ],
  "exceptions": [
