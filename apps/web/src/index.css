@@ -210,6 +210,11 @@ a:hover {
   }
 }
 
+/* In a narrow banner the words wrap between words and not inside one. */
+.approval-time-left {
+  word-break: keep-all;
+}
+
 .approval-time-left > span {
   border-radius: var(--radius-sm);
 }
