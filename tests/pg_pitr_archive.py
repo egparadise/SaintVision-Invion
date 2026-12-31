@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -497,9 +498,11 @@ def test_prune_leaves_a_recoverable_archive(place, monkeypatch):
     recorded = place.cli("status")["gaps"]
     assert recorded
     def aged(name, days):
-        label = place.bases / name / "backup_label"
-        started = next(line for line in label.read_text().splitlines() if line.startswith("START TIME"))
-        label.write_text(label.read_text().replace(started, f"START TIME: {dt.datetime.now(UTC) - dt.timedelta(days=days):%Y-%m-%d %H:%M:%S} UTC"))
+        """The label and what PostgreSQL archived about the same backup, both as if it had been taken then."""
+        start = next(b.start_segment for b in tool.backups(place.site) if b.name == name)
+        history, = (place.base / "wal").glob(start + ".*.backup")
+        for path in (place.bases / name / "backup_label", history):
+            path.write_text(re.sub(r"(?m)^(START|STOP) TIME: .*$", rf"\1 TIME: {dt.datetime.now(UTC) - dt.timedelta(days=days):%Y-%m-%d %H:%M:%S} UTC", path.read_text()))
         return next(b.start_segment for b in tool.backups(place.site) if b.name == name)
     time.sleep(1.1)
     place.base_backup("base-3")

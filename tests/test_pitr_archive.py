@@ -78,7 +78,11 @@ def test_a_wrong_configuration_is_refused(tmp_path, changes):
         tool.Site(config(tmp_path, **changes))
 
 
-def label(folder, name, start, when, encrypted=True):
+def label(folder, name, start, when, encrypted=True, lasted=0, history=True):
+    if history:
+        (folder.parent / "wal" / f"{start}.00000028.backup").write_text(
+            f"START WAL LOCATION: 0/1 (file {start})\nSTOP WAL LOCATION: 0/2 (file {start})\nSTART TIME: {when:%Y-%m-%d %H:%M:%S} UTC\n"
+            f"STOP TIME: {when + dt.timedelta(minutes=lasted):%Y-%m-%d %H:%M:%S} UTC\n")
     (folder / name).mkdir()
     (folder / name / "backup_label").write_text(
         f"START WAL LOCATION: 0/1 (file {start})\nSTART TIME: {when:%Y-%m-%d %H:%M:%S} UTC\n")
@@ -140,12 +144,12 @@ def test_prune_deletes_only_wal_that_no_existing_kept_backup_needs(tmp_path, mon
     label(site.backups, "kept", segment(4), now - dt.timedelta(days=8))
     label(site.backups, "new", segment(6), now - dt.timedelta(days=1))
     # A label whose encrypted file is gone is no backup: it must not move the boundary.
-    label(site.backups, "gone", segment(7), now - dt.timedelta(days=1), encrypted=False)
-    assert tool.prune(site, apply=False) == {"applied": False, "keepDays": 7, "usableBackups": 2, "deleteWal": 3, "deleteOffSite": 0, "keepFrom": segment(4)}
+    label(site.backups, "gone", segment(7), now - dt.timedelta(days=1), encrypted=False, history=False)
+    assert tool.prune(site, apply=False) == {"applied": False, "keepDays": 7, "usableBackups": 2, "deleteWal": 4, "deleteOffSite": 0, "keepFrom": segment(4)}
     assert tool.prune(tool.Site(config(tmp_path, keepDays=10)), apply=False)["keepFrom"] == segment(2)
     longer = tool.prune(tool.Site(config(tmp_path, keepDays=35)), apply=False)
     assert longer["keepFrom"] is None and longer["deleteWal"] == 0  # no backup is that old
-    assert len(list(site.archive.iterdir())) == 8
+    assert len(list(site.archive.iterdir())) == 8 + 3  # the WAL and what PostgreSQL wrote about three backups
     real, calls = Path.unlink, []
 
     def stop_at_the_second(path, **options):
@@ -165,8 +169,8 @@ def test_prune_deletes_only_wal_that_no_existing_kept_backup_needs(tmp_path, mon
     first.unlink()
     tool.prune(site, apply=True)
     record, *left = sorted(p.name for p in site.archive.iterdir())
-    assert left == [segment(n) for n in range(4, 9)]
-    assert [row["name"] for row in json.loads((site.archive / record).read_text())["wal"]] == [segment(n) for n in range(2, 4)]
+    assert [name for name in left if tool.SEGMENT.fullmatch(name)] == [segment(n) for n in range(4, 9)]
+    assert [row["name"] for row in json.loads((site.archive / record).read_text())["wal"]] == [segment(2), segment(2) + ".00000028.backup", segment(3)]
     assert {p.name for p in site.backups.iterdir()} == {"old", "old.tar.age", "kept", "kept.tar.age", "new", "new.tar.age", "gone"}
 
 
@@ -206,9 +210,43 @@ def test_nothing_is_measured_from_less_than_a_day_and_a_hole_starts_the_row_agai
         (site.archive / segment(n)).write_bytes(b"w")
         os.utime(site.archive / segment(n), (n * hour, n * hour))
     label(site.backups, "before", segment(2), dt.datetime.fromtimestamp(2 * hour, dt.timezone.utc))
-    assert tool.kept_since(site, SIZE) == (4 * hour, 6 * hour, None)
-    label(site.backups, "after", segment(5), dt.datetime.fromtimestamp(5 * hour, dt.timezone.utc))
-    assert tool.kept_since(site, SIZE) == (4 * hour, 6 * hour, 5 * hour)
+    assert tool.kept_since(site, SIZE) == (4 * hour, 6 * hour, None)  # that backup is before the hole
+    label(site.backups, "after", segment(5), dt.datetime.fromtimestamp(5 * hour, dt.timezone.utc), lasted=30)
+    assert tool.kept_since(site, SIZE) == (4 * hour, 6 * hour, 5.5 * hour + 1)  # from its end on, not from its start
+
+
+@pytest.mark.parametrize("days", [7, 35])
+def test_a_backup_that_was_still_running_when_the_kept_days_begin_does_not_count(tmp_path, monkeypatch, days):
+    monkeypatch.setattr(tool, "only_one", lambda site: __import__("contextlib").nullcontext())
+    site, now = tool.Site(config(tmp_path, keepDays=days)), dt.datetime.now(dt.timezone.utc)
+    for n in range(1, 9):
+        (site.archive / segment(n)).write_bytes(b"w")
+    label(site.backups, "before", segment(3), now - dt.timedelta(days=days + 1), lasted=30)
+    label(site.backups, "across", segment(5), now - dt.timedelta(days=days, minutes=5), lasted=30)
+    assert tool.prune(site, apply=False)["keepFrom"] == segment(3)
+    # It ended in time, but nothing says so: the older one stays.
+    label(tmp_path / "bases", "unsaid", segment(6), now - dt.timedelta(days=days, hours=2), lasted=30, history=False)
+    assert tool.prune(site, apply=False)["keepFrom"] == segment(3)
+    history = site.archive / (segment(5) + ".00000028.backup")
+    text = history.read_text()
+    history.write_text(text.replace("UTC", "KST"))
+    assert tool.prune(site, apply=False)["keepFrom"] == segment(3)
+    (site.archive / (segment(3) + ".00000028.backup")).unlink()
+    assert tool.prune(site, apply=False)["keepFrom"] is None
+
+
+def test_a_base_backup_from_another_timeline_is_an_alarm(tmp_path, monkeypatch):
+    site, now = tool.Site(config(tmp_path)), dt.datetime.now(dt.timezone.utc)
+    label(site.backups, "one", segment(3), now)
+    settings = {name: {"value": "on" if name == "archive_mode" else tool.archive_command(site.floor), "source": "", "pending": False}
+                for name in ("wal_level", "archive_mode", "archive_command", "archive_library", "archive_timeout")}
+    server = {"timeline": 1, "segment": SIZE, "now": now.timestamp(), "settings": settings, "stored": {}, "archiver": {"last": None, "lastAt": None, "failed": 0, "failedAt": None}}
+    monkeypatch.setattr(tool.Site, "server", lambda site: server)
+    monkeypatch.setattr(tool.Site, "files", lambda site: {"free": 2 ** 50, "spool": {}, "waiting": {}})
+    alarms = lambda: {row["code"]: row["level"] for row in tool.status(site)["alarms"]}
+    assert "BASE_BACKUP_FROM_ANOTHER_TIMELINE" not in alarms()
+    server["timeline"] = 2
+    assert alarms()["BASE_BACKUP_FROM_ANOTHER_TIMELINE"] == "critical"
 
 
 def test_an_unreadable_label_time_stops_prune(tmp_path, monkeypatch):

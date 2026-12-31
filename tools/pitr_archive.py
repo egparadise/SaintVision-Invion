@@ -623,7 +623,9 @@ def kept_since(site: Site, size: int) -> tuple[float | None, float | None, float
     first = number(newest, size)
     while first - 1 in row:
         first -= 1
-    usable = [b.taken_at.timestamp() for b in backups(site) if b.taken_at and b.start_segment[:8] == newest[:8]
+    kept = backups(site)
+    ends = backup_ends(site, kept)
+    usable = [ends[b.name].timestamp() for b in kept if b.name in ends and b.start_segment[:8] == newest[:8]
               and first <= number(b.start_segment, size) <= number(newest, size)]
     return row[first], closed[newest], min(usable, default=None)
 
@@ -661,24 +663,46 @@ def capacity(site: Site, *, backup_days: int) -> dict:
             "enough": next(row["enough"] for row in needs if row["keepDays"] == site.keep_days)}
 
 
-def keep_from(kept: list, days: int, at: dt.datetime) -> str | None:
+def backup_ends(site: Site, kept: list) -> dict[str, dt.datetime]:
+    """When each base backup ended: nothing earlier can be recovered from it. ``backup_label`` only says when it started.
+
+    PostgreSQL archives ``<start file>.<offset>.backup`` with both. A backup whose end cannot be read is left out."""
+    ends = {}
+    for backup in kept:
+        try:
+            label = (site.backups / backup.name / "backup_label").read_text(encoding="utf-8")
+            start = next(line for line in label.splitlines() if line.startswith("START WAL LOCATION:"))
+            for path in site.archive.glob(backup.start_segment + ".*.backup"):
+                lines = path.read_text(encoding="utf-8").splitlines()
+                if start in lines:
+                    said = next(line for line in lines if line.startswith("STOP TIME: ")).removeprefix("STOP TIME: ")
+                    need(said.endswith((" UTC", " GMT")), "a backup history file is not in UTC")
+                    # Whole seconds are written: the end is at most one second later.
+                    end = dt.datetime.fromisoformat(said[:-4]).replace(tzinfo=dt.timezone.utc) + dt.timedelta(seconds=1)
+                    ends[backup.name] = max(end, ends.get(backup.name, end))
+        except (OSError, ValueError, StopIteration, Refused):
+            ends.pop(backup.name, None)
+    return ends
+
+
+def keep_from(kept: list, ends: dict[str, dt.datetime], days: int, at: dt.datetime) -> str | None:
     """The first WAL file that is needed to return to any moment of the last ``days`` days.
 
-    The moment ``days`` ago is reached from the newest backup that is at least that old, so everything from its start stays.
+    The moment ``days`` ago is reached from the newest backup that had ended by then, so everything from its start stays.
     ``pitr_archive_retention.plan`` counts only backups inside the period and would give that backup's WAL away.
-    None: no backup is that old, and nothing may go."""
-    old = [b for b in kept if b.taken_at and b.taken_at <= at - dt.timedelta(days=days)]
+    None: no backup is known to have ended by then, and nothing may go."""
+    old = [b for b in kept if b.name in ends and ends[b.name] <= at - dt.timedelta(days=days)]
     if not old:
         return None
     # A backup of unknown age may be the one someone needs: its WAL stays as well.
-    return min([max(old, key=lambda b: b.taken_at).start_segment, *(b.start_segment for b in kept if not b.taken_at)])
+    return min([max(old, key=lambda b: ends[b.name]).start_segment, *(b.start_segment for b in kept if not b.taken_at)])
 
 
 def prune(site: Site, *, apply: bool) -> dict:
     """WAL that no moment of the kept days needs. Base backups, their labels and records are never touched here."""
     with only_one(site):
         kept = backups(site)
-        edge, gone, old = keep_from(kept, site.keep_days, now()), [], []
+        edge, gone, old = keep_from(kept, backup_ends(site, kept), site.keep_days, now()), [], []
 
         def needless(name):
             return edge and WANTED.fullmatch(name) and SEGMENT.fullmatch(name[:24]) and name[:8] == edge[:8] and name[:24] < edge
