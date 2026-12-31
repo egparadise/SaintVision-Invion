@@ -21,7 +21,7 @@ def drain(a,c):
 import node_first_record_command as cli
 seconds=int(os.environ["SECONDS_TEST"])
 case=os.environ["CASE_TEST"]
-assert seconds in (300,600) and case in ('scan','gap')
+assert seconds in (120,240,300,600) and case in ('scan','gap')
 t0=time.monotonic()
 with database() as c:
     a=c.admin
