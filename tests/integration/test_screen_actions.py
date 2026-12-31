@@ -74,6 +74,19 @@ OUT_DIR = ROOT / ".work" / "screen-actions"
 SHOT_DIR = OUT_DIR / "screenshots"
 
 
+def shown(locator, text=None, timeout=15_000) -> None:
+    """Wait for what a check is about to read. A check that never comes true is left for the check to report."""
+    from playwright.sync_api import expect
+
+    try:
+        if text is None:
+            expect(locator.first).to_be_visible(timeout=timeout)
+        else:
+            expect(locator.first).to_contain_text(text, timeout=timeout)
+    except AssertionError:
+        pass
+
+
 def run_cli(
     args: list[str],
     *,
@@ -1205,9 +1218,9 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                                 ref2.first.click()
                                 time.sleep(0.8)
                             app2_page.get_by_test_id(f"approval-item-{approval_id}").first.click()
-                            time.sleep(0.4)
 
                             btn2 = app2_page.get_by_role("button", name="2차 최종 승인 확정", exact=True)
+                            shown(btn2)
                             has_second_label = btn2.count() > 0
                             take_shot(app2_page, f"{tag}_approver2_before.png")
 

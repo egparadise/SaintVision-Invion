@@ -111,6 +111,19 @@ _WRITE_SQL_RE = re.compile(
 )
 
 
+def shown(locator, text=None, timeout=15_000) -> None:
+    """Wait for what a check is about to read. A check that never comes true is left for the check to report."""
+    from playwright.sync_api import expect
+
+    try:
+        if text is None:
+            expect(locator.first).to_be_visible(timeout=timeout)
+        else:
+            expect(locator.first).to_contain_text(text, timeout=timeout)
+    except AssertionError:
+        pass
+
+
 def _problem_code(resp) -> str:
     try:
         body = resp.json()
@@ -1346,10 +1359,9 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 if ref1.count() > 0:
                                     ref1.first.click()
                                     time.sleep(0.8)
-                                item1_again = app1_page.get_by_test_id(f"approval-item-{approval_id}")
-                                if item1_again.count() > 0:
-                                    item1_again.first.click()
-                                    time.sleep(0.4)
+                                app1_page.get_by_test_id(f"approval-item-{approval_id}").first.click()
+                                # The first vote is on screen before the button is judged; until then it is only busy.
+                                shown(app1_page.get_by_test_id("approval-progress"), "1/2")
                                 any_approve_btn = app1_page.get_by_role("button", name=re.compile(r"(승인 확정|2차 최종 승인 확정)"))
                                 self_blocked_ok = (
                                     any_approve_btn.count() == 0
@@ -1367,11 +1379,12 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 ref2.first.click()
                                 time.sleep(0.8)
                             app2_page.get_by_test_id(f"approval-item-{approval_id}").first.click()
-                            time.sleep(0.4)
 
                             progress_el = app2_page.get_by_test_id("approval-progress")
+                            shown(progress_el, "1/2")
                             progress_text = progress_el.first.inner_text() if progress_el.count() > 0 else ""
                             btn2 = app2_page.get_by_role("button", name="2차 최종 승인 확정", exact=True)
+                            shown(btn2)
                             has_second_label = btn2.count() > 0
                             shot2_before = take_shot(app2_page, f"{tag}_approver2_before.png")
 
@@ -1798,17 +1811,21 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 if "SUCCEEDED" in term_final_badge or "FAILED" in term_final_badge:
                                     break
                                 time.sleep(1.5)
-                            time.sleep(0.5)
-                            term_box_final = req_page.get_by_test_id("web-terminal-container")
-                            term_box_final_txt = term_box_final.first.inner_text() if term_box_final.count() > 0 else ""
-                            term_studio_final_txt = req_page.locator("main").inner_text()
+                            # The end is written by a later answer than the badge; read it within the same limit.
+                            while True:
+                                time.sleep(0.5)
+                                term_box_final = req_page.get_by_test_id("web-terminal-container")
+                                term_box_final_txt = term_box_final.first.inner_text() if term_box_final.count() > 0 else ""
+                                term_studio_final_txt = req_page.locator("main").inner_text()
+                                normal_close_notice_seen = (
+                                    "위 출력은 그대로 남습니다" in term_box_final_txt
+                                    or "프로그램이 끝났습니다" in term_box_final_txt
+                                    or "프로그램이 끝났습니다" in term_studio_final_txt
+                                )
+                                term_exit_zero_seen = "exitCode: 0" in term_studio_final_txt or "종료 코드 0" in term_studio_final_txt
+                                if (normal_close_notice_seen and term_exit_zero_seen) or time.monotonic() >= wait_term_done:
+                                    break
                             term_err_alert_cnt = req_page.get_by_test_id("terminal-error-alert").count()
-                            normal_close_notice_seen = (
-                                "위 출력은 그대로 남습니다" in term_box_final_txt
-                                or "프로그램이 끝났습니다" in term_box_final_txt
-                                or "프로그램이 끝났습니다" in term_studio_final_txt
-                            )
-                            term_exit_zero_seen = "exitCode: 0" in term_studio_final_txt or "종료 코드 0" in term_studio_final_txt
                             shot_term = take_shot(req_page, "07_web_terminal_autoconnect.png")
 
                             with psycopg.connect(owner_dsn) as conn:
@@ -2935,8 +2952,11 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                         req_page.get_by_role("button", name="로그아웃").click()
                         expect(req_page.get_by_role("button", name="조직 계정으로 로그인")).to_be_visible(timeout=15_000)
                         req_page.go_back()
-                        time.sleep(0.8)
-                        still_login = req_page.get_by_role("button", name="조직 계정으로 로그인").count() > 0
+                        # Whichever the page shows first decides: the login screen, or the portal it must not bring back.
+                        login_again = req_page.get_by_role("button", name="조직 계정으로 로그인")
+                        portal_again = req_page.get_by_role("button", name="로그아웃")
+                        shown(login_again.or_(portal_again))
+                        still_login = login_again.count() > 0 and portal_again.count() == 0
                         record_check("logout_and_back_protection", "PASS" if still_login else "FAIL",
                                      {"stillOnLoginScreen": still_login}, take_shot(req_page, "11_logout_back.png"))
                     finally:
@@ -3586,7 +3606,7 @@ def test_unlabeled_image_refuses_checkpoint_run_on_screen(monkeypatch, tmp_path)
                         )
 
                         req_page.get_by_role("button", name="🔍 불변 증거 열람").click()
-                        time.sleep(1.5)
+                        shown(req_page.locator("main"), "before-execution.checkpoint-unsupported")
                         nl_ev_text = req_page.locator("main").inner_text()[:1500]
                         shot_nl_ev = take_shot(req_page, "12c_nolabel_evidence.png")
 

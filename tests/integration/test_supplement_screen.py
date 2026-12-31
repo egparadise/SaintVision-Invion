@@ -80,6 +80,19 @@ PART_COUNT = 7
 LIMIT = PART * (PART_COUNT - 1) + 12445
 
 
+def shown(locator, text=None, timeout=15_000) -> None:
+    """Wait for what a check is about to read. A check that never comes true is left for the check to report."""
+    from playwright.sync_api import expect
+
+    try:
+        if text is None:
+            expect(locator.first).to_be_visible(timeout=timeout)
+        else:
+            expect(locator.first).to_contain_text(text, timeout=timeout)
+    except AssertionError:
+        pass
+
+
 def ask(page, operation, node=None):
     from playwright.sync_api import expect
 
@@ -974,10 +987,9 @@ def test_supplement_screen(monkeypatch, tmp_path):
                                 if ref1.count() > 0:
                                     ref1.first.click()
                                     time.sleep(0.8)
-                                item1_again = app1_page.get_by_test_id(f"approval-item-{approval_id}")
-                                if item1_again.count() > 0:
-                                    item1_again.first.click()
-                                    time.sleep(0.4)
+                                app1_page.get_by_test_id(f"approval-item-{approval_id}").first.click()
+                                # The first vote is on screen before the button is judged; until then it is only busy.
+                                shown(app1_page.get_by_test_id("approval-progress"), "1/2")
                                 any_approve_btn = app1_page.get_by_role(
                                     "button", name=re.compile(r"(승인 확정|2차 최종 승인 확정)")
                                 )
@@ -996,11 +1008,12 @@ def test_supplement_screen(monkeypatch, tmp_path):
                                 ref2.first.click()
                                 time.sleep(0.8)
                             app2_page.get_by_test_id(f"approval-item-{approval_id}").first.click()
-                            time.sleep(0.4)
 
                             progress_el = app2_page.get_by_test_id("approval-progress")
+                            shown(progress_el, "1/2")
                             progress_text = progress_el.first.inner_text() if progress_el.count() > 0 else ""
                             btn2 = app2_page.get_by_role("button", name="2차 최종 승인 확정", exact=True)
+                            shown(btn2)
                             has_second_label = btn2.count() > 0
                             shot2_before = take_shot(app2_page, f"{tag}_approver2_before.png")
 
