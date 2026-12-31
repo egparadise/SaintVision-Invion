@@ -2,11 +2,13 @@
 
 The AC-11 rehearsal goes back over the whole tail at once, so two differences that cancel each
 other out would not show there. Here each revision must leave exactly what it found. The catalog
-queries are those of the rehearsal, with column, schema and trigger entries added.
+queries are those of the rehearsal, with the grants it leaves out (PUBLIC, columns, schemas, the
+database), the PostgreSQL 16 membership options and the triggers added.
 """
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 
@@ -37,8 +39,9 @@ REFUSES_WITH_RECORDS = {
     "0087_business_node_links",
     "0088_account_only",
 }
-# 0079 keeps the safer function search paths when it goes back, and changes nothing else.
-KEEPS_FUNCTIONS = {rehearsal.KEPT_HARDENING_REVISION}
+# 0079 stays hardened when it goes back: safer function search paths, and no temporary tables for
+# everybody. Nothing else may change, neither up nor down.
+STAYS_HARDENED = rehearsal.KEPT_HARDENING_REVISION
 
 MORE = {
     "columnGrants": """
@@ -50,6 +53,17 @@ MORE = {
         SELECT n.nspname,x.grantee::regrole::text,x.privilege_type,x.is_grantable
         FROM pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) x
         WHERE n.nspname IN ('public','inv')""",
+    "relationGrants": """
+        SELECT n.nspname,c.relname,x.grantee::regrole::text,x.privilege_type,x.is_grantable
+        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        CROSS JOIN LATERAL aclexplode(c.relacl) x WHERE n.nspname IN ('public','inv')""",
+    "databaseGrants": """
+        SELECT x.grantee::regrole::text,x.privilege_type,x.is_grantable FROM pg_database d
+        CROSS JOIN LATERAL aclexplode(coalesce(d.datacl,acldefault('d',d.datdba))) x
+        WHERE d.datname=current_database()""",
+    "membershipOptions": """
+        SELECT roleid::regrole::text,member::regrole::text,admin_option,inherit_option,set_option
+        FROM pg_auth_members WHERE roleid::regrole::text !~ '^pg_'""",
     "triggers": """
         SELECT n.nspname,c.relname,t.tgname,t.tgenabled,pg_get_triggerdef(t.oid)
         FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
@@ -59,16 +73,32 @@ MORE = {
 
 
 @pytest.fixture(scope="module")
-def database():
+def databases():
+    """Gives a database at a revision that has never been past it, whatever ran before."""
     admin = os.environ.get("INV_TEST_ADMIN_DSN")
     if not admin:
         pytest.skip("INV_TEST_ADMIN_DSN is absent; PostgreSQL tests not run")
-    name = rehearsal._database_name("step")
-    rehearsal._create_database(admin, name)
+    order = [item.revision for item in CHAIN]
+    made: list[str] = []
+    reached = -1
+
+    def at(parent: str, revision: str, monkeypatch) -> tuple[str, str, Config]:
+        nonlocal reached
+        if not made or reached > order.index(parent):
+            name = rehearsal._database_name("step")
+            rehearsal._create_database(admin, name)
+            made.append(name)
+        monkeypatch.setenv("INV_MIGRATION_DSN", rehearsal._sqlalchemy_url(admin, made[-1]))
+        config = Config(str(rehearsal.ROOT / "alembic.ini"))
+        command.upgrade(config, parent)
+        reached = order.index(revision)
+        return admin, made[-1], config
+
     try:
-        yield admin, name
+        yield at
     finally:
-        rehearsal._drop_database(admin, name)
+        for name in made:
+            rehearsal._drop_database(admin, name)
 
 
 def catalog(admin: str, name: str) -> dict[str, set[str]]:
@@ -77,6 +107,15 @@ def catalog(admin: str, name: str) -> dict[str, set[str]]:
         for section, query in MORE.items():
             found[section] = conn.execute(query).fetchall()
     return {section: {repr(list(row)) for row in rows} for section, rows in found.items()}
+
+
+def without_search_path(functions: set[str]) -> set[str]:
+    """The same functions, with their fixed search path left out of the setting and the source."""
+    rows = [ast.literal_eval(row) for row in functions]
+    for row in rows:
+        row[7] = "\n".join(v for v in row[7].split("\n") if not v.startswith("search_path="))
+        row[8] = re.sub(r"\n SET search_path TO [^\n]*", "", row[8])
+    return {repr(row) for row in rows}
 
 
 def differences(before: dict[str, set[str]], after: dict[str, set[str]]) -> dict[str, dict]:
@@ -100,29 +139,23 @@ def test_the_revisions_that_refuse_to_drop_records_are_the_ones_named_here():
 
 
 @pytest.mark.parametrize("revision", STEPS)
-def test_one_revision_back_leaves_what_it_found(database, monkeypatch, revision):
-    admin, name = database
-    monkeypatch.setenv("INV_MIGRATION_DSN", rehearsal._sqlalchemy_url(admin, name))
-    config = Config(str(rehearsal.ROOT / "alembic.ini"))
-    # Any earlier test leaves the database at some revision; start from this one's parent.
-    with psycopg.connect(rehearsal._db_conninfo(admin, name)) as conn:
-        started = conn.execute("SELECT to_regclass('public.alembic_version')").fetchone()[0]
-        current = started and conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-    order = [item.revision for item in CHAIN]
+def test_one_revision_back_leaves_what_it_found(databases, monkeypatch, revision):
     parent = STEPS[revision]
-    if current and order.index(current) > order.index(parent):
-        command.downgrade(config, parent)
-    else:
-        command.upgrade(config, parent)
-
+    admin, name, config = databases(parent, revision, monkeypatch)
     before = catalog(admin, name)
     command.upgrade(config, revision)
     raised = catalog(admin, name)
     assert raised != before
     command.downgrade(config, parent)
     lowered = catalog(admin, name)
-    if revision in KEEPS_FUNCTIONS:
-        assert lowered.pop("functions") == raised["functions"] != before.pop("functions")
-    assert differences(before, lowered) == {}
     command.upgrade(config, revision)
     assert differences(raised, catalog(admin, name)) == {}
+    if revision == STAYS_HARDENED:
+        assert differences(raised, lowered) == {}
+        assert raised["functions"] != before["functions"]
+        assert without_search_path(raised["functions"]) == without_search_path(before["functions"])
+        before["functions"] = lowered["functions"]
+        everybody = repr(["-", "TEMPORARY", False])
+        assert everybody in before["databaseGrants"]
+        before["databaseGrants"].remove(everybody)
+    assert differences(before, lowered) == {}
