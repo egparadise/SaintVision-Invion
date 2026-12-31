@@ -130,7 +130,7 @@ func (r *Runner) Execute(ctx context.Context, envelope []byte) (Result, error) {
 	for {
 		state, inspectErr := r.engine.Inspect(execution, id, *record)
 		if inspectErr == nil && stopped(state) {
-			return r.finish(*record, state, "exited")
+			return r.finish(*record, state, "exited", permit.Data.Launch.Terminal != nil)
 		}
 		if inspectErr != nil {
 			return r.reconcile(*record, reason(execution))
@@ -307,9 +307,9 @@ func (r *Runner) reconcile(record Record, why string) (Result, error) {
 			}
 		}
 	}
-	return r.finish(record, state, why)
+	return r.finish(record, state, why, false)
 }
-func (r *Runner) finish(record Record, state State, why string) (Result, error) {
+func (r *Runner) finish(record Record, state State, why string, terminal bool) (Result, error) {
 	if !stopped(state) {
 		return Result{}, errors.New("NODE-0027: stop not verified")
 	}
@@ -332,12 +332,16 @@ func (r *Runner) finish(record Record, state State, why string) (Result, error) 
 			return Result{}, errors.New("NODE-0013: stopped container identity changed")
 		}
 		receipt = *prepared
-	} else if didStart && exitCode == 0 && why == "exited" {
+	} else if didStart && (exitCode == 0 || terminal) && why == "exited" {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		receipt.Output, err = r.engine.Output(ctx, state.ID, record)
 		cancel()
 		if err != nil {
-			return Result{}, err
+			if exitCode == 0 {
+				return Result{}, err
+			}
+			// Missing diagnostics must not prevent a failed command from settling.
+			receipt.Output = nil
 		}
 	}
 	raw, _ := json.Marshal(receipt)

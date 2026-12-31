@@ -312,6 +312,8 @@ class NodeTLSClient:
                 )
             if path == "/v2/executions/checkpoint" and response.status == 404:
                 return None
+            if path in {"/v1/terminals/frame", "/v2/terminals/frame"} and response.status in (401, 403, 410):
+                raise DomainError("AUTH-0070", "Terminal access refused or expired", 403)
             if refusals and response.status in refusals:
                 raise DomainError(*refusals[response.status])
             if (

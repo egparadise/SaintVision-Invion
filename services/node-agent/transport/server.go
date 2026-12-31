@@ -186,7 +186,15 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
 		result, err := engine.Terminal(ctx, raw)
-		if err != nil || h.authority.Authorize(r.TLS) != nil {
+		if h.authority.Authorize(r.TLS) != nil {
+			reject(w, 403)
+			return
+		}
+		if errors.Is(err, node.ErrTerminalUnavailable) {
+			reject(w, 409)
+			return
+		}
+		if err != nil {
 			reject(w, 403)
 			return
 		}

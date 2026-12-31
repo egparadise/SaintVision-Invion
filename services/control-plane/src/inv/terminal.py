@@ -39,12 +39,16 @@ class Attachment:
     workspace_id: str
 
 
+class TerminalEnding(DomainError):
+    """The live PTY may be gone. Only an authenticated receipt can prove EOF."""
+
+
 class TerminalService:
     def __init__(self, workspace, origins):
         self.workspace, self.db = workspace, workspace.db
         self.origins = frozenset(origins)
 
-    def _current(self, conn, principal, command_id):
+    def _current(self, conn, principal, command_id, *, closing=False):
         command_id = identity(command_id)
         row = conn.execute(
             """SELECT c.*,d.envelope,a.requester_id FROM inv.tool_claims c
@@ -65,8 +69,12 @@ class TerminalService:
 
             scope(conn, self.db, principal, row["project_id"], row["run_id"], "can_request")
         require_execution(conn)
-        if run["state"] != "running" or str(row["recovery_epoch"]) != self.db.recovery_epoch:
+        if str(row["recovery_epoch"]) != self.db.recovery_epoch or run["state"] not in {
+            "running", "verifying", "succeeded", "failed", "cancelled", "recovering"
+        }:
             raise DomainError("AUTH-0070", "Original terminal execution must still be running", 403)
+        if not closing and run["state"] != "running":
+            raise TerminalEnding("AUTH-0070", "Terminal execution ended", 403)
         if not conn.execute(
             "SELECT 1 FROM inv.execution_attempts WHERE command_id=%s AND attempt=%s",
             (row["command_id"], run["attempt"]),
@@ -83,7 +91,7 @@ class TerminalService:
         ):
             raise DomainError("AUTH-0070", "Terminal Node is unavailable", 403)
         session = conn.execute(
-            """SELECT last_not_after,acked_sequence>0 AND ended_reason IS NULL
+            """SELECT last_not_after,ended_reason,stop_cause,acked_sequence>0 AND ended_reason IS NULL
             AND node_state IN ('accepted','running') AS attached,
             ended_reason IS NULL AND node_state IN ('unknown','accepted','running')
             AND (last_not_after IS NULL OR last_not_after>clock_timestamp()) AS starting
@@ -91,24 +99,17 @@ class TerminalService:
             (row["command_id"],),
         ).fetchone()
         if session:
-            if not session["attached"] and session["starting"]:
+            if session["ended_reason"] == "authority_lost":
+                raise DomainError("AUTH-0070", "Terminal execution withdrawn", 403)
+            if not closing and not session["attached"] and session["starting"]:
                 # Not a refusal: the Node has not confirmed the start yet, so the browser may ask again.
                 raise DomainError("NODE-0030", "Terminal execution is still starting", 409, True)
-            if not session["attached"]:
-                raise DomainError("AUTH-0070", "Renewable execution is not running", 403)
+            if not closing and not session["attached"]:
+                raise TerminalEnding("AUTH-0070", "Renewable execution is not running", 403)
             row = {**row, "not_after": session["last_not_after"], "renewable": True}
         now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
-        if row["not_after"] <= now + timedelta(seconds=5):
+        if row["not_after"] is None or row["not_after"] <= now + timedelta(seconds=5):
             raise DomainError("AUTH-0070", "Terminal execution deadline reached", 403)
-        leases = conn.execute(
-            "SELECT * FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL",
-            (row["run_id"],),
-        ).fetchall()
-        if not leases or any(
-            l["expires_at"] <= now or str(l["recovery_epoch"]) != self.db.recovery_epoch
-            for l in leases
-        ):
-            raise DomainError("LEASE-0003", "Current terminal allocations required")
         launch = strict_json(base64.b64decode(row["envelope"]["payload"], validate=True))["launch"]
         if "terminal" not in launch or "workspaceInput" not in launch:
             raise DomainError("AUTH-0070", "Command has no explicit terminal capability", 403)
@@ -117,6 +118,19 @@ class TerminalService:
             (row["project_id"], row["node_id"]),
         ).fetchone():
             raise DomainError("AUTH-0030", "Current project Node membership required", 403)
+        if closing:
+            return row, launch, (session, run["state"])
+        leases = conn.execute(
+            "SELECT * FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL",
+            (row["run_id"],),
+        ).fetchall()
+        if not leases:
+            raise TerminalEnding("LEASE-0003", "Current terminal allocations required")
+        if any(
+            l["expires_at"] <= now or str(l["recovery_epoch"]) != self.db.recovery_epoch
+            for l in leases
+        ):
+            raise DomainError("LEASE-0003", "Current terminal allocations required")
         return row, launch, now
 
     def issue(self, authenticated, workspace_id, data, origin):
@@ -347,6 +361,68 @@ class TerminalService:
             raise superseded
         return result
 
+    def final_output(self, attachment):
+        """Read-only completion for an existing holder. Never contacts or restarts a PTY."""
+        from .node_channels import proof
+        from .output_ingestion import output_bytes
+
+        principal = attachment.principal
+        with self.db.transaction(principal.tenant_id) as conn:
+            row, launch, (session, state) = self._current(
+                conn, principal, attachment.command_id, closing=True
+            )
+            spec = launch["terminal"]
+            if (
+                launch["workspaceId"] != attachment.workspace_id
+                or spec["sessionId"] != attachment.session_id
+            ):
+                raise DomainError("AUTH-0070", "Terminal scope changed", 403)
+            channel = conn.execute(
+                "SELECT * FROM inv.node_channels WHERE node_id=%s FOR SHARE", (row["node_id"],)
+            ).fetchone()
+            if not channel or str(channel["recovery_epoch"]) != self.db.recovery_epoch:
+                raise DomainError("AUTH-0070", "Terminal channel unavailable", 403)
+            assert_channel(conn, proof(channel))
+            stop = conn.execute(
+                """SELECT envelope,channel_version,peer_sha256 FROM inv.node_stop_receipts
+                WHERE command_id=%s AND claim_id=%s""",
+                (attachment.command_id, row["claim_id"]),
+            ).fetchone()
+            now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
+            self._connection(conn, attachment, now)
+            if state in {"cancelled", "recovering"} or (
+                session and session["ended_reason"] not in (None, "settled")
+            ):
+                raise ValueError("Terminal execution interrupted")
+            if not stop:
+                if state == "failed":
+                    raise ValueError("Terminal completion not confirmed")
+                return None
+            receipt = stop["envelope"]
+            if (
+                stop["channel_version"] != channel["version"]
+                or stop["peer_sha256"] != channel["certificate_sha256"]
+                or receipt["recoveryEpoch"] != self.db.recovery_epoch
+            ):
+                raise DomainError("AUTH-0070", "Terminal receipt channel differs", 403)
+            if (
+                not receipt["processStarted"]
+                or receipt["reason"] != "exited"
+                or "output" not in receipt
+                or (session and (
+                    session["ended_reason"] != "settled" or session["stop_cause"] != "exited"
+                ))
+            ):
+                raise ValueError("Terminal completion not confirmed")
+            try:
+                artifact = strict_json(output_bytes(receipt))
+            except DomainError:
+                raise ValueError("Terminal output unavailable") from None
+            stdout = base64.b64decode(artifact["stdout"], validate=True)
+            if len(stdout) > spec["maxOutputBytes"]:
+                raise ValueError("Terminal output limit exceeded")
+            return stdout
+
     def release(self, attachment):
         with self.db.transaction(attachment.principal.tenant_id) as conn:
             conn.execute(
@@ -360,23 +436,42 @@ class TerminalText:
 
     Every attachment starts at cursor zero. Never release a fragment of a line,
     private-key block, OSC/CSI control sequence or invalid UTF-8 to the browser.
-    Prompts lacking a newline stay buffered; the UI must state this limitation.
+    Prompts lacking a newline stay buffered until a verified end of stream.
     """
 
     def __init__(self):
         self.cursor, self.pending, self.private = 0, b"", False
+        self.prefix = hashlib.sha256()
+
+    def finish(self, stdout):
+        if len(stdout) > 65536 or len(stdout) < self.cursor or (
+            hashlib.sha256(stdout[:self.cursor]).digest() != self.prefix.digest()
+        ):
+            raise ValueError("Terminal transcript differs")
+        self.pending += stdout[self.cursor:]
+        self.cursor = len(stdout)
+        return self._render(final=True)
 
     def accept(self, response):
         data = base64.b64decode(response["dataBase64"], validate=True)
         if len(data) > 4096 or response["cursor"] != self.cursor + len(data):
             raise DomainError("AUTH-0070", "Terminal output cursor differs", 403)
+        self.prefix.update(data)
         self.cursor = response["cursor"]
         self.pending += data
         if len(self.pending) > 65536:
             raise DomainError("AUTH-0070", "Terminal line exceeds bound", 403)
+        return self._render(final=False)
+
+    def _render(self, *, final):
+        lines = self.pending.split(b"\n")
+        self.pending = lines.pop()
+        partial = final and bool(self.pending)
+        if partial:
+            lines.append(self.pending)
+            self.pending = b""
         out = []
-        while b"\n" in self.pending:
-            raw, self.pending = self.pending.split(b"\n", 1)
+        for raw in lines:
             try:
                 line = raw.decode("utf-8", errors="strict")
             except UnicodeError:
@@ -399,4 +494,7 @@ class TerminalText:
             ):
                 line = "[redacted]"
             out.append(line + "\n")
-        return "".join(out)
+        rendered = "".join(out)
+        if len(rendered) > 131072:
+            raise ValueError("Terminal rendering exceeds bound")
+        return rendered[:-1] if partial else rendered

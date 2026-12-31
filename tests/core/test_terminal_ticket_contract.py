@@ -69,3 +69,57 @@ def test_ticket_auth_frame_rejects_extra_properties_and_malformed_ticket():
         validate_contract("TerminalTicketAuthFrame", {"ticket": "not-a-ticket"})
     with pytest.raises(DomainError, match="VAL-0002"):
         validate_contract("TerminalTicketAuthFrame", {"ticket": _fixture()["ticket"], "workspaceId": "wsp_ignored"})
+
+
+@pytest.mark.parametrize("outcome, code", [
+    ("revoked", 4403), ("expired", 4403), ("unknown", 1011), ("blocked", 1011),
+])
+def test_terminal_close_never_leaks_pending_output(monkeypatch, outcome, code):
+    import asyncio
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+    from starlette.websockets import WebSocket, WebSocketDisconnect
+    from inv.app import create_app
+    from inv.terminal import TerminalService, TerminalEnding
+
+    origin = "https://studio.test"
+    ticket = _fixture()
+    final_reads = []
+
+    def frame(self, attachment, data):
+        if not data["cursor"]:
+            return dict(sequence=0, cursor=3, dataBase64="YWJj")
+        if outcome == "revoked":
+            raise DomainError("AUTH-0030", "Revoked", 403)
+        raise TerminalEnding("AUTH-0070", "Ended", 403)
+
+    def finish(self, attachment):
+        final_reads.append(True)
+        if outcome == "expired":
+            raise DomainError("AUTH-0070", "Expired", 403)
+        if outcome == "unknown":
+            raise ValueError("Unconfirmed")
+        return b"abc-final"
+
+    original = WebSocket.send_json
+    async def send(self, data, *args, **kwargs):
+        if outcome == "blocked" and data["text"]:
+            await asyncio.sleep(10)
+        await original(self, data, *args, **kwargs)
+
+    monkeypatch.setattr(WebSocket, "send_json", send)
+    monkeypatch.setattr(TerminalService, "redeem", lambda *_: object())
+    monkeypatch.setattr(TerminalService, "frame", frame)
+    monkeypatch.setattr(TerminalService, "final_output", finish)
+    monkeypatch.setattr(TerminalService, "release", lambda *_: None)
+    app = create_app(tokens=SimpleNamespace(tenant_id="fixture"), workspace=SimpleNamespace(db=None),
+                     allowed_origins=(origin,))
+    with TestClient(app).websocket_connect(
+        ticket["websocketPath"], headers={"Origin": origin}, subprotocols=["inv-terminal-v1"]
+    ) as ws:
+        ws.send_json({"ticket": ticket["ticket"]})
+        assert ws.receive_json()["text"] == ""
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_json()
+        assert closed.value.code == code
+    assert len(final_reads) == (0 if outcome == "revoked" else 1)
