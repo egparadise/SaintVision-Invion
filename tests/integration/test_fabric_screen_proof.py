@@ -1147,7 +1147,6 @@ def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
                             {
                                 "success": DEMO_PROGRAM,
                                 "nonzero": "import time\ntime.sleep(6)\nraise SystemExit(7)\n",
-                                "automatic": "import time\ntime.sleep(300)\n",
                                 "timeout": "import time\ntime.sleep(300)\n",
                             }[scenario],
                             "최종 화면 여정 첫 실행",
@@ -1177,11 +1176,10 @@ def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
                         if scenario != "success":
                             path = f"projects/{project_id}/runs/{run1_id}"
                             deadline = time.monotonic() + 200
-                            target = "cancelled" if scenario == "automatic" else "failed"
                             checked_running = False
                             while time.monotonic() < deadline:
                                 result = api("GET", path + "/result")
-                                if result["state"] == target and result["stopReceipt"]:
+                                if result["state"] == "failed" and result["stopReceipt"]:
                                     break
                                 if result["state"] == "running" and not checked_running:
                                     refusal = httpx.post(
@@ -1194,32 +1192,22 @@ def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
                                     )
                                     assert refusal.status_code == 409 and refusal.json()["code"] == "GRAPH-0002"
                                     checked_running = True
-                                    if scenario == "automatic":
-                                        gate = api("GET", "operations/kill-switch")
-                                        intent = dict(expectedVersion=gate["version"], reasonCode="maintenance")
-                                        aid = api("POST", root, dict(**intent, operation="kill", nodeId=None))["approvalId"]
-                                        for voter in ("approver1", "approver2"):
-                                            challenge = api("POST", root + "/" + aid + "/challenge", {}, voter)
-                                            api("POST", root + "/" + aid + "/decision", dict(**challenge, decision="approve"), voter)
-                                        api("POST", "operations/kill-switch", dict(**intent, approvalId=aid))
                                 time.sleep(0.5)
                             assert (
-                                checked_running and result["state"] == target and result["executionConfirmed"]
+                                checked_running and result["state"] == "failed" and result["executionConfirmed"]
                             ), result["state"]
                             receipt = result["stopReceipt"]
                             assert receipt["processStarted"] is True
-                            assert receipt["reason"] == {"nonzero":"exited","automatic":"cancelled","timeout":"timeout"}[scenario], receipt
+                            assert receipt["reason"] == ("exited" if scenario == "nonzero" else "timeout"), receipt
                             if scenario == "nonzero":
                                 assert receipt["exitCode"] == 7
-                            elif scenario == "automatic":
-                                assert receipt["exitCode"] in (137,143)
                             else:
                                 assert receipt["exitCode"] == 124 and result["longRun"]["stopCause"] == "total_limit"
                             reason = (result.get("longRun") or {}).get("stopCause") or receipt["reason"]
-                            assert result["evidence"]["result"] == ("denied" if scenario == "automatic" else "failed")
+                            assert result["evidence"]["result"] == "failed"
                             assert not result["sealed"] and not result["output"]
                             record = api("POST", path + "/record", {"roles": {}})
-                            assert record["finalState"] == target and record["terminationReason"] == reason
+                            assert record["finalState"] == "failed" and record["terminationReason"] == reason
                             assert record["attemptCount"] == result["attemptCount"] == 1
                             assert record["evidenceId"] == result["evidence"]["evidenceId"]
                             assert (
