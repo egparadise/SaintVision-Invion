@@ -449,7 +449,7 @@ jobs:
           tests/integration/test_model_run_browser.py
           tests/integration/test_business_start_real_pg.py::test_a_node_that_only_reports_is_never_started
           --junitxml=.work/start-button-browser.xml
-      - name: Require exactly these 23 checks, none skipped
+      - name: Require exactly these 29 checks, none skipped
         run: python tools/browser_checks/require_journeys.py .work/start-button-browser.xml $EXPECTED
       - uses: actions/upload-artifact@v4
         if: always()

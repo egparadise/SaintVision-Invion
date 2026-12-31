@@ -18,6 +18,10 @@ COMMON = (
     "test_ui_gaps_browser::test_expired_and_denied_model_deployment_approvals_show_korean_reasons",
 )
 CORE_ONLY = (
+    "test_model_run_browser::test_two_people_approve_a_model_run_and_again_its_repeat_after_a_failure",
+    "test_model_run_browser::test_each_refusal_of_the_real_server_is_told_apart",
+    "test_model_run_browser::test_a_server_without_a_model_folder_offers_no_button[not_configured]",
+    "test_model_run_browser::test_a_person_who_may_only_view_is_told_about_permission_and_not_the_connection",
     "test_storage_sample_browser::test_the_button_shows_a_match_and_then_a_changed_file",
     "test_storage_sample_browser::test_a_file_over_1_mib_refuses_the_whole_check",
     "test_storage_sample_browser::test_a_lost_answer_is_continued_with_the_same_request",
