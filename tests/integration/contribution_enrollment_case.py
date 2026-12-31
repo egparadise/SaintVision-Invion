@@ -46,6 +46,8 @@ def test_pending_through_screen_sample(deployment, tmp_path, monkeypatch):
         prepared = invoke("prepare", **request_args)
         assert invoke("prepare", **request_args) == prepared
         h.sign()
+        with pytest.raises(ValueError, match="official pause required"):
+            enrollment.require_paused(h.root)
         args = dict(root=h.root, confirm=prepared["sha256"])
         h.source.rename(h.source.with_name("replaced"))
         h.source.mkdir()
