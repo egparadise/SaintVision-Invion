@@ -1439,6 +1439,10 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                             expect(msg).to_be_visible(timeout=15000)
                             if target == "cancelled":
                                 assert env["exitCode"] in (143, 137)
+                                # The Node's own receipt, not the cancellation, confirms the stop.
+                                expect(req_page.get_by_test_id("run-stop-confirmation")).to_have_text(
+                                    "정지 확인됨", timeout=15_000
+                                )
 
                                 expect(msg).to_contain_text(
                                     "종료 코드 " + str(env["exitCode"]), timeout=10000
@@ -1567,6 +1571,9 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
 
                             req_page.on("request", observe_prepare)
                             run = launch("cancel", 80)
+                            app2_page.get_by_role("button", name="Nodes 인벤토리", exact=True).click()
+                            places = app2_page.get_by_test_id(f"node-slots-{node_id}")
+                            expect(places).to_contain_text("이 프로젝트가 쓰는 자리 1", timeout=15_000)
                             detail(run)
                             expect(req_page.get_by_test_id("run-detail-status-badge")).to_have_text(
                                 "RUNNING"
@@ -1578,6 +1585,7 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                             print("CANCEL", cancel.value.status, flush=True)
                             assert cancel.value.status == 200
                             finished(run, "cancel", "cancelled")
+                            expect(places).to_contain_text("이 프로젝트가 쓰는 자리 0", timeout=15_000)
 
                             a = launch("alpha", 60)
                             b = launch("beta", 55)
