@@ -1,0 +1,20 @@
+[Unit]
+Description=PC3 local database alarm evaluation
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+WorkingDirectory=/opt/saintvision/current
+Environment=PYTHONPATH=/opt/saintvision/current/src:/opt/saintvision/current/services/control-plane/src
+LoadCredential=dsn:/etc/saintvision/alarm.dsn
+LoadCredential=tenant:/etc/saintvision/alarm.tenant
+ExecStart=/opt/saintvision/venv/bin/python -B -m tools.pc3_alarm
+TimeoutStartSec=50
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+StandardOutput=journal
+StandardError=journal
