@@ -1,5 +1,9 @@
 """Start only previously approved Compose data containers, by immutable ID."""
+from datetime import datetime, timezone
+import hashlib
 import json
+from pathlib import Path
+import stat
 import os
 import re
 import subprocess
@@ -14,6 +18,45 @@ def docker(*args):
 def check(value, label):
     if not value:
         raise ValueError(label)
+
+
+def approval(env, action):
+    check(env.get("INV_RELEASE_EXECUTE") == "1", "execution approval")
+    sha = env.get("INV_RELEASE_SOURCE_SHA", "")
+    check(re.fullmatch("[0-9a-f]{40}", sha) and sha == env.get("INV_RELEASE_APPROVED_SHA"), "approved SHA")
+    path = Path(env["INV_RELEASE_BACKUP_RECEIPT"])
+    receipt = json.loads(path.read_text(encoding="utf-8"))
+    expected = {
+        "schemaVersion": "role-release-backup:1", "status": "completed",
+        "sourceSha": sha, "database": "saintvision",
+        "postgresVolume": env["INV_POSTGRES_VOLUME"], "minioVolume": env["INV_MINIO_VOLUME"],
+    }
+    check(isinstance(receipt, dict) and all(v and receipt.get(k) == v for k, v in expected.items()), "receipt")
+    trees = receipt.get("workspaceData")
+    check(isinstance(trees, dict) and set(trees) == {"objects", "working", "restore"}, "inventory")
+    directory = Path(env.get("INV_WORKSPACE_BACKUP_DIR") or path.parent)
+    for name, entry in trees.items():
+        if entry == {"state": "absent-before-first-upgrade"}:
+            # A historical receipt can only bring up data services for a new backup.
+            check(action == "recover-data", "historical receipt")
+            continue
+        check(isinstance(entry, dict) and set(entry) == {"state", "archiveSha256"}
+              and entry["state"] == "backed-up" and re.fullmatch("[0-9a-f]{64}", entry["archiveSha256"]), "archive")
+        file = directory / (name + ".tar")
+        try:
+            info = file.lstat()
+        except FileNotFoundError:
+            print(f"{name}.tar unavailable locally: SHA-256 NOT verified", file=sys.stderr)
+            continue
+        check(stat.S_ISREG(info.st_mode) and info.st_size > 0, "archive file")
+        with file.open("rb") as source:
+            check(hashlib.file_digest(source, "sha256").hexdigest() == entry["archiveSha256"], "archive digest")
+    if action in ("up", "rollback"):
+        end = datetime.fromisoformat(receipt["backupCompletedAt"])
+        check(end.tzinfo and end <= datetime.now(timezone.utc), "backup time")
+        for service in ("postgres", "minio"):
+            started = docker("inspect", "--type", "container", "--format", "{{.State.StartedAt}}", "saintvision-" + service)
+            check(datetime.fromisoformat(started) <= end, "new backup after data recovery required")
 
 
 def validate(container, project, service, image, volume):
@@ -70,6 +113,10 @@ def differences(service):
 
 
 def recover(env):
+    approval(env, "recover-data")
+    check(re.fullmatch("[a-z0-9][a-z0-9_-]*", env["INV_RELEASE_COMPOSE_PROJECT"]), "project")
+    check(re.fullmatch("[a-z0-9][a-z0-9._:/-]*@sha256:[a-f0-9]{64}", env["INV_MINIO_IMAGE"])
+          and ":" not in env["INV_MINIO_IMAGE"].split("@")[0].split("/")[-1], "server pin")
     project = env["INV_RELEASE_COMPOSE_PROJECT"]
     specs = [
         ("postgres", env["INV_POSTGRES_IMAGE_ID"], env["INV_POSTGRES_VOLUME"]),
@@ -93,9 +140,11 @@ if __name__ == "__main__":
     try:
         if len(sys.argv) == 3 and sys.argv[1] == "--differences":
             differences(sys.argv[2])
+        elif len(sys.argv) == 3 and sys.argv[1] == "--approve":
+            approval(os.environ, sys.argv[2])
         elif len(sys.argv) == 1:
             recover(os.environ)
         else:
             sys.exit(2)
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
-        sys.exit("Data recovery refused or incomplete. Check both approved identities, volumes and port bindings.")
+        sys.exit("PC3 refused: check execution approval, workspace backup hashes and freshness, identities, volumes and ports.")
