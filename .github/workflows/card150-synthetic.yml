@@ -1,0 +1,47 @@
+name: Card150 synthetic LAN tools
+on:
+  workflow_dispatch:
+  push:
+    branches: ['ci/card150/**']
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -r requirements-test.txt
+      - name: Exercise synthetic PKI, observation, exclusion and SCRAM
+        run: |
+          set -euo pipefail
+          export INV_TEST_LAN_DATABASE_IMAGE
+          INV_TEST_LAN_DATABASE_IMAGE=$(python3 tools/ci_images.py --ref postgres:16)
+          password=$(openssl rand -hex 24)
+          export POSTGRES_PASSWORD="$password"
+          docker run --pull=never --rm -d --name card150-lock -e POSTGRES_PASSWORD -p 127.0.0.1::5432 "$INV_TEST_LAN_DATABASE_IMAGE"
+          trap 'docker rm -fv card150-lock >/dev/null' EXIT
+          port=$(docker port card150-lock 5432/tcp | cut -d: -f2)
+          export CARD150_DISPOSABLE_DSN="postgresql://postgres:$password@127.0.0.1:$port/postgres"
+          for i in {1..45}; do
+            if docker exec card150-lock pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
+            sleep 1
+          done
+          python -m pytest -q --tb=short --junitxml=card150.xml \
+            tests/test_intranet_pki.py \
+            tests/test_intranet_pki_crl.py::test_node_and_https_cas_do_not_recognise_each_other \
+            tests/test_lan_pilot_multinode.py::test_observe_logs_only_counts_and_retries_failures \
+            tests/card150_rehearsal.py tests/integration/test_lan_pilot_database_real_pg.py \
+            -k 'not public_pilot'
+          python tools/card150_synthetic.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: card150-synthetic
+          path: card150-synthetic.json
+          if-no-files-found: error

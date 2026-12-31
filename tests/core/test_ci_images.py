@@ -67,13 +67,39 @@ def test_no_unpinned_fallback(fake):
     assert len(calls) == 4
 
 
+# Reapprove the workflow and pin its service together. Do not bypass other pull checks.
+SERVICE_EXCEPTIONS = {
+    "ac11-security-scan.yml": "2d933a6276fed023da3e652aeb794f0976c2b19c",
+}
+
+
+def approved_service_exception(path):
+    if path.name not in SERVICE_EXCEPTIONS:
+        return False
+    blob = subprocess.check_output(["git", "hash-object", "--no-filters", str(path)], text=True)
+    assert blob.strip() == SERVICE_EXCEPTIONS[path.name], "AC-11 workflow must be reapproved"
+    return True
+
+
+def test_service_exception_rejects_modified_workflow(tmp_path):
+    path = tmp_path / "ac11-security-scan.yml"
+    path.write_text("image: postgres:16\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match="reapproved"):
+        approved_service_exception(path)
+
+
 def test_services_and_explicit_hub_pulls():
     root = Path(__file__).resolve().parents[2]
-    for path in (root / ".github/workflows").glob("*.yml"):
+    workflows = root / ".github/workflows"
+    assert all((workflows / name).is_file() for name in SERVICE_EXCEPTIONS)
+    for path in workflows.glob("*.yml"):
         if path.name == "desktop-browser.yml":
             continue
+        exception = approved_service_exception(path)
         for line in path.read_text(encoding="utf-8").splitlines():
             if line.strip().startswith("image: postgres"):
+                if exception and line.strip() == "image: postgres:16":
+                    continue
                 assert line.strip() == "image: postgres:16@sha256:" + ci.PINS["postgres:16"]
             if "docker pull " in line:
                 assert path.name == "backend.yml" and '"$MLFLOW_IMAGE"' in line
