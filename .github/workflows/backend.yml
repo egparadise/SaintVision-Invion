@@ -328,6 +328,19 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      # Keep the normal matrix and its exact skip accounting independent.
+      # The release collector also reads this isolated pass-only JUnit file.
+      - name: Verify four pinned CLI distributions offline
+        if: matrix.python-version == '3.12'
+        run: bash tools/check_real_cli.sh
+      - uses: actions/upload-artifact@v4
+        if: matrix.python-version == '3.12'
+        with:
+          name: real-cli-${{ github.sha }}
+          path: real-cli.xml
+          if-no-files-found: error
+          retention-days: 30
+
   # Opt-in live lane (S10-BE stage 2): the real MLflow tracking server in a
   # container, the real sink, the real conformance suite. Costs a runner and a
   # container pull, so it runs only with the ``run-mlflow`` label (or on
