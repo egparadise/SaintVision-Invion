@@ -46,6 +46,15 @@ def record(path, raw):
         staged.unlink(missing_ok=True)
 
 
+def start_approved(root, grant, raw, sig):
+    from node_host_container import start_paused
+
+    def revalidate():
+        require(signed_document(raw, sig, PURPOSE, TRUST) == grant, "replacement approval changed")
+
+    start_paused(root, grant["container"], docker_action, check=revalidate)
+
+
 def start(root, approval, signature):
     root = secure(root)
     from node_host_container import require_paused
@@ -118,7 +127,7 @@ def start(root, approval, signature):
             binding, _ = inspect_target(root)
             previous = None if grant["journal"] == {"new": True} and target["status"] == "created" else journal_floor(binding)
             policy = read(binding, "peer-policy.json")
-            docker_action("start",grant["container"])
+            start_approved(root, grant, raw, sig)
             wait_for_published_floor(binding, previous, expected_floor(policy))
         _,target=measure()
         require(target["status"]=="running" and target["running"] is True,"replacement start not confirmed")

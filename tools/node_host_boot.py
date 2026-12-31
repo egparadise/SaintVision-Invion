@@ -15,7 +15,7 @@ from node_fixed_backup import signed_document
 from node_fixed_files import read
 from node_fixed_host import inspect_target
 from node_fixed_runtime import docker_action, expected_floor, journal_floor
-from node_host_container import check_policy, local_image, stopped
+from node_host_container import BootRefusal, boot_lock, check_policy, local_image, stopped
 from node_signed_layout import canonical
 from node_transition_approval import HEX, TRUST, digest, require, secure, unique
 
@@ -169,26 +169,23 @@ def pinned(root, *, resuming=False):
 
 
 def watch(root):
-    import fcntl
     require(not blocked(root), "boot blocked")
     synced = subprocess.check_output(["/usr/bin/timedatectl", "show", "-p", "NTPSynchronized", "--value"],
                                      timeout=5)
     require(synced.strip() == b"yes", "clock not synchronized")
-    with (root/"boot.lock").open("a+b") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with boot_lock(root):
         facts, entry = pinned(root)
         cid = facts["container"]
         if not entry["running"]:
             require(entry["status"] == "exited" and not entry["restarting"], "unexpected container state")
             docker_action("start", cid)
-        final, state = pinned(root)
-        require(final == facts and state["running"] and not state["restarting"], "identity changed during start")
+    final, state = pinned(root)
+    require(final == facts and state["running"] and not state["restarting"], "identity changed during start")
     # systemctl stop only stops supervision. The authorized workflow owns the node stop.
     os.execv("/usr/bin/docker", ["docker", "--host=unix:///var/run/docker.sock", "wait", cid])
 
 
 def main():
-    import fcntl
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("request", "admit", "enable", "watch", "pause", "retire", "isolate", "unpause", "resume"))
     parser.add_argument("--worker-root", type=Path)
@@ -214,13 +211,11 @@ def main():
         require(entry["running"] and not entry["restarting"], "live node required")
         print(canonical(facts).decode())
     elif args.action == "enable":
-        with (root/"boot.lock").open("a+b") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with boot_lock(root):
             enable(root, secure(args.document).read_bytes(), secure(args.signature).read_bytes())
     else:
         require(secure(UNIT_PATH).read_bytes() == unit(root), "wrong host service")
-        with (root/"boot.lock").open("a+b") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with boot_lock(root):
             if args.action in ("unpause","resume"):
                 paused = secure(root/"boot-paused")
                 verify_disabled()
@@ -272,5 +267,7 @@ def verify_disabled():
 if __name__ == "__main__":
     try:
         main()
+    except BootRefusal as error:
+        sys.exit(f"node-boot-refused: {error}")
     except Exception:
         sys.exit("node-boot-refused")
