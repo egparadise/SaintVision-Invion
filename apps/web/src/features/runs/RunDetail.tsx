@@ -17,6 +17,7 @@ import { SealRecordPanel } from './SealRecordPanel';
 import { LongRunStatusPanel } from './LongRunStatusPanel';
 import { RunWaitNotice } from './RunWaitNotice';
 import { TimeLimitNotice } from './TimeLimitNotice';
+import { EarlierAnswer } from './EarlierAnswer';
 import { awaitsReceipt, finishedRunText, readStopReceipt, stopConfirmation } from './stopReceipt';
 import { StopConfirmationBadge, StopConfirmationNote } from './StopConfirmationBadge';
 import { beforeExecutionReason } from './beforeExecution';
@@ -102,6 +103,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [logView, setLogView] = useState<RunLogView | null>(null);
   const [isLoadingLogs, setIsLoadingLogs] = useState(false);
   const [logError, setLogError] = useState<string | null>(null);
+  const [logReadAt, setLogReadAt] = useState<Date | null>(null);
   const [artifactList, setArtifactList] = useState<RunArtifactList | null>(null);
   const [isLoadingArtifacts, setIsLoadingArtifacts] = useState(false);
   const [artifactError, setArtifactError] = useState<string | null>(null);
@@ -124,6 +126,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [attemptList, setAttemptList] = useState<RunAttemptList | null>(null);
   const [isLoadingAttempts, setIsLoadingAttempts] = useState(false);
   const [attemptError, setAttemptError] = useState<string | null>(null);
+  const [attemptsReadAt, setAttemptsReadAt] = useState<Date | null>(null);
   const [actionNotice, setActionNotice] = useState<{ type: 'error' | 'success' | 'info'; message: string } | null>(null);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const isPreparingRetry = busy[`retry:${identity}`] !== undefined;
@@ -268,7 +271,9 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       setLogError(null);
       fetchRunLogs(run.projectId, run.id)
         .then((res) => {
-          if (mounted) setLogView(res);
+          if (!mounted) return;
+          setLogView(res);
+          setLogReadAt(new Date());
         })
         .catch((err) => {
           if (mounted) setLogError(err?.message || '로그 조회 실패');
@@ -483,7 +488,9 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       setAttemptError(null);
       fetchRunAttempts(run.projectId, run.id)
         .then((res) => {
-          if (mounted) setAttemptList(res);
+          if (!mounted) return;
+          setAttemptList(res);
+          setAttemptsReadAt(new Date());
         })
         .catch((err) => {
           if (mounted) setAttemptError(err?.message || '시도 이력 조회 실패');
@@ -1475,6 +1482,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               ⚠️ 로그 조회 실패: {logError}
             </div>
           )}
+          {logError && logView && <EarlierAnswer testId="run-logs-earlier" what="로그" readAt={logReadAt} />}
 
           {logView && (
             <div>
@@ -1976,6 +1984,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               ⚠️ 시도 이력 조회 실패: {attemptError}
             </div>
           )}
+          {attemptError && attemptList && <EarlierAnswer testId="run-attempts-earlier" what="시도 이력" readAt={attemptsReadAt} />}
 
           {attemptList && (
             <div>
