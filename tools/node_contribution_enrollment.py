@@ -470,7 +470,9 @@ def execute(conn, args):
                 issuer = load(root / "issuer.json")
                 verify(plan, issuer, [load(root / f"vote{i}.json") for i in (1, 2)])
                 if args.action == "rollback":
-                    return {"stage": restore(cur, root, plan, cancel=False)}
+                    with boot_lock(root):
+                        require_paused(root)
+                        return {"stage": restore(cur, root, plan, cancel=False)}
                 with boot_lock(prior):
                     return {"stage": install(cur, root, plan, issuer)}
 
