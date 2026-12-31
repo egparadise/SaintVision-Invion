@@ -40,6 +40,11 @@ for n in range(1,6):
             p.execute("VACUUM (FREEZE, ANALYZE)" if mode=="analyze" else "VACUUM (FREEZE)")
             p.execute("SELECT pg_stat_force_next_flush()")
     drain(a,c)
+    if mode=="analyze":
+        for db in targets:
+            with psycopg.connect(dsn,dbname=db,autocommit=True) as p:
+                p.execute("VACUUM (FREEZE)")
+        drain(a,c)
     a.execute("CHECKPOINT")
     drain(a,c)
     start=a.execute("select pg_current_wal_insert_lsn()").fetchone()[0]
