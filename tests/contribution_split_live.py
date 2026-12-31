@@ -66,7 +66,7 @@ def rig(tmp_path, monkeypatch):
     def sign(doc):
         return dict(proposal=doc, issuer=auth.sign(doc, issuer),
                     votes=[auth.sign(doc, one, a), auth.sign(doc, two, b)])
-    old = dict(tenant="t", node=s["scope"]["node"], epoch="e", container="a"*64, workerRoot=str(prior))
+    old = dict(purpose="saintvision/node-fixed-host-target/v4", tenant="t", node=s["scope"]["node"], epoch="e", container="a"*64, workerRoot=str(prior))
     (prior/"fixed-host.json").write_bytes(auth.canonical(old))
     (prior/"boot-paused").write_bytes(b"maintenance")
     (prior/"boot-container").write_text(old["container"])
