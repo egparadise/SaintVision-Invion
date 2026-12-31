@@ -1,0 +1,7 @@
+execution_deliveries|node_id,phase,tenant_id
+execution_sessions|node_id,node_state,tenant_id
+node_stop_receipts|claim_id,command_id,tenant_id
+resource_leases|released_at,resource_id,tenant_id
+resources|node_id,resource_id,tenant_id
+runs|project_id,run_id,state,tenant_id
+tool_claims|claim_id,command_id,node_id,project_id,run_id,tenant_id
