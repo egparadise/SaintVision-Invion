@@ -73,7 +73,18 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [isReclaiming, setIsReclaiming] = useState(false);
   const [isBulkCancelling, setIsBulkCancelling] = useState(false);
   const [reclaimNotice, setReclaimNotice] = useState<{ type: 'success' | 'info' | 'error'; message: string } | null>(null);
-  const [isPreparingResume, setIsPreparingResume] = useState(false);
+  // This screen stays when another Run is opened, but the server goes on with what was asked for the
+  // earlier one. A request is kept under its own Run: it is busy there only, and its answer waits there.
+  const identity = `${listedRun.projectId}:${listedRun.id}`;
+  const runIdentity = useRef('');
+  runIdentity.current = identity;
+  const [busy, setBusy] = useState<Record<string, string | undefined>>({});
+  const answersRef = useRef(new Map<string, Array<() => void>>());
+  const answerFor = (owner: string, showAnswer: () => void) => {
+    if (runIdentity.current === owner) return showAnswer();
+    answersRef.current.set(owner, [...(answersRef.current.get(owner) ?? []), showAnswer]);
+  };
+  const isPreparingResume = busy[`resume:${identity}`] !== undefined;
   const resumeOperationRef = useRef<WorkspaceResumeOperation | null>(null);
   const [resumeNotice, setResumeNotice] = useState<string | null>(null);
   const [selectedReceipt, setSelectedReceipt] = useState<NodeStopReceiptView | null>(null);
@@ -94,7 +105,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [artifactList, setArtifactList] = useState<RunArtifactList | null>(null);
   const [isLoadingArtifacts, setIsLoadingArtifacts] = useState(false);
   const [artifactError, setArtifactError] = useState<string | null>(null);
-  const [downloadingPath, setDownloadingPath] = useState<string | null>(null);
+  const downloadingPath = busy[`download:${identity}`] ?? null;
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [runResult, setRunResult] = useState<RunResultView | null>(null);
   // The result is read more often than the list. A finished Run never changes state again,
@@ -115,7 +126,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [attemptError, setAttemptError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<{ type: 'error' | 'success' | 'info'; message: string } | null>(null);
   const [cancelError, setCancelError] = useState<string | null>(null);
-  const [isPreparingRetry, setIsPreparingRetry] = useState(false);
+  const isPreparingRetry = busy[`retry:${identity}`] !== undefined;
   const [retryResult, setRetryResult] = useState<ModelRetryPrepareResult | null>(null);
   const [retryError, setRetryError] = useState<string | null>(null);
 
@@ -128,7 +139,8 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   );
 
   const downloadArtifact = async (path: string) => {
-    setDownloadingPath(path);
+    const task = `download:${identity}`;
+    setBusy((now) => ({ ...now, [task]: path }));
     setDownloadError(null);
     try {
       const received = await downloadAndVerifyArtifact(run.projectId, run.id, path, undefined, getAuthToken());
@@ -139,9 +151,9 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       }
       saveBlob(received.blob, path.split('/').pop() || received.fileName);
     } catch (error) {
-      setDownloadError(`${path}: ${error instanceof Error ? error.message : '내려받지 못했습니다.'}`);
+      answerFor(identity, () => setDownloadError(`${path}: ${error instanceof Error ? error.message : '내려받지 못했습니다.'}`));
     } finally {
-      setDownloadingPath(null);
+      setBusy((now) => ({ ...now, [task]: undefined }));
     }
   };
 
@@ -154,7 +166,8 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       setRetryError('입력 사양 미관측: 부모 Run의 실제 자원 요구 사양(CPU/RAM)이 관측되지 않아 재시도 배치를 요청할 수 없습니다. (합성 기본값 금지)');
       return;
     }
-    setIsPreparingRetry(true);
+    const task = `retry:${identity}`;
+    setBusy((now) => ({ ...now, [task]: 'preparing' }));
     setRetryError(null);
     try {
       const result = await prepareModelRetry(
@@ -175,17 +188,18 @@ export const RunDetail: React.FC<RunDetailProps> = ({
           runVersion: run.version,
         }
       );
-      setRetryResult(result);
+      answerFor(identity, () => setRetryResult(result));
       onRefreshRun?.();
     } catch (err: any) {
       if (err instanceof ApiError && err.problem) {
-        setRetryError(formatModelRetryProblem(err.problem, run.projectId));
+        const { problem } = err;
+        answerFor(identity, () => setRetryError(formatModelRetryProblem(problem, run.projectId)));
       } else {
         const detail = err?.problem?.detail || err?.detail || err?.message || 'Model Retry 요청 실패';
-        setRetryError(`Model Retry 요청 실패: ${detail}`);
+        answerFor(identity, () => setRetryError(`Model Retry 요청 실패: ${detail}`));
       }
     } finally {
-      setIsPreparingRetry(false);
+      setBusy((now) => ({ ...now, [task]: undefined }));
     }
   };
 
@@ -194,30 +208,30 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       setResumeNotice('❌ 재개 준비 실패: 프로젝트·Run version·복원 attempt를 확인하지 못했습니다.');
       return;
     }
-    setIsPreparingResume(true);
+    const task = `resume:${identity}`;
+    setBusy((now) => ({ ...now, [task]: 'preparing' }));
     try {
       const input = {
         projectId: run.projectId, runId: run.id,
         runVersion: run.version!, sourceAttempt: run.attempt!,
       };
-      if (!isSameResume(resumeOperationRef.current, input)) {
-        resumeOperationRef.current = await createWorkspaceResumeOperation(input);
+      let operation = resumeOperationRef.current;
+      if (!isSameResume(operation, input)) {
+        operation = await createWorkspaceResumeOperation(input);
+        if (runIdentity.current === identity) resumeOperationRef.current = operation;
       }
-      const prepared = await submitWorkspaceResume(resumeOperationRef.current);
-      setResumeNotice(
+      const prepared = await submitWorkspaceResume(operation);
+      answerFor(identity, () => setResumeNotice(
         `✓ Workspace 복원·checkout·재개 준비 완료: 승인 ${prepared.approval.approvalId}. 두 사람의 승인 후 재개 상태에서 실행하세요.`
-      );
+      ));
       onRefreshRun?.();
     } catch (err: any) {
       const msg = err?.problem?.detail || err?.detail || err?.message || '재개 준비 요청 실패';
-      setResumeNotice(`❌ 재개 준비 실패: ${workspaceProblem(err, msg)}`);
+      answerFor(identity, () => setResumeNotice(`❌ 재개 준비 실패: ${workspaceProblem(err, msg)}`));
     } finally {
-      setIsPreparingResume(false);
+      setBusy((now) => ({ ...now, [task]: undefined }));
     }
   };
-
-  const runIdentity = useRef('');
-  runIdentity.current = `${run.projectId}:${run.id}`;
 
   useEffect(() => {
     let mounted = true;
@@ -290,6 +304,11 @@ export const RunDetail: React.FC<RunDetailProps> = ({
     resumeOperationRef.current = null;
     setResumeNotice(null);
     setShowCancelModal(false);
+    // What ended for this Run while another one was open.
+    const owner = `${run.projectId}:${run.id}`;
+    const waiting = answersRef.current.get(owner) ?? [];
+    answersRef.current.delete(owner);
+    waiting.forEach((showAnswer) => showAnswer());
   }, [run.id, run.projectId]);
 
   useEffect(() => {
