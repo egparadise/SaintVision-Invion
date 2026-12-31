@@ -136,7 +136,18 @@ def replace(request, cycle, slot, cohort):
     evidence, site = configure_site(s, slot, prior, root, cid, cohort, state, request["epoch"])
     program = s.worker.with_name("node_contribution_enrollment.py")
 
+    def closed_gate():
+        with psycopg.connect(s.dsn) as conn:
+            conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (s.tenant,))
+            row = conn.execute("SELECT kill_switch, version FROM inv.tenant_controls WHERE tenant_id=%s",
+                               (s.tenant,)).fetchone()
+            assert row and row[0] is True
+            return row[1]
+
+    gate_version = closed_gate()
+
     def run(action, *args):
+        assert closed_gate() == gate_version
         env = dict(os.environ, INV_PROVISION_DSN=s.dsn)
         env.pop("PYTHONPATH", None)
         diagnostics = Path(__file__).with_name("renewal_worker_diagnostics.py")
@@ -149,6 +160,7 @@ def replace(request, cycle, slot, cohort):
                 if re.fullmatch(r"worker-frame [a-z_][a-z_0-9]*\.py:[0-9]{1,5}", line):
                     checkpoint(line.split()[1])
             raise RuntimeError(f"packaged enrollment {action} failed")
+        assert closed_gate() == gate_version
         return json.loads(result.stdout)
 
     previous = json.loads((s.home/"batches/five-renew/batch.json").read_bytes())
