@@ -235,6 +235,9 @@ class ModelRuntimeStore:
             frozen, raw, records = self._encode(
                 run_id, workload, binding, body, locations, channels, registry, verified, chunks
             )
+        # Only the selected candidate is persisted. Validate its complete input
+        # before the first write, including on the pre-staged local path.
+        validate_contract("WorkloadSpec", frozen)
         try:
             with self.db.transaction(principal.tenant_id) as conn:
                 prior = self.auth._ledger(conn, principal, project, OPERATION, key, payload)
@@ -346,5 +349,4 @@ class ModelRuntimeStore:
                 "mode": "single-node",
             },
         }
-        validate_contract("WorkloadSpec", frozen)
         return frozen, raw, records
