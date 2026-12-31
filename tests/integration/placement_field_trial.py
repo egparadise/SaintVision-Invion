@@ -95,26 +95,27 @@ def four_replica_fixture(first, tmp_path, cohort):
     a.body["format"] = "json-linear-v1"
     roots = [RootBinding(a.e.node, a.contribution, 1, ReadRoot(a.root))]
     import_allocations = [Allocation(a.e.resource, 1)]
-    for b in cohort[1:]:
+    for slot, b in enumerate(cohort[1:], 2):
         second_root = b.path / "model-source"
         second_root.mkdir(mode=0o700)
         (second_root / "data.bin").write_bytes(weights)
         contribution, location = new_id("stc"), new_id("dtl")
         with psycopg.connect(a.e.owner) as c:
             c.execute(
-                "INSERT INTO public.nodes(node_id,tenant_id,hostname,os_type,os_version,agent_version,status,enrolled_at,heartbeat_sequence,version) VALUES(%s,%s,'replacement','linux','test','test','active',now(),0,1)",
-                (b.e.node, a.e.tenant),
+                "INSERT INTO public.nodes(node_id,tenant_id,hostname,os_type,os_version,agent_version,status,enrolled_at,heartbeat_sequence,version) VALUES(%s,%s,%s,'linux','test','test','active',now(),0,1)",
+                (b.e.node, a.e.tenant, f"worker-{slot}"),
             )
             c.execute(
                 "INSERT INTO public.storage_contributions(contribution_id,tenant_id,node_id,declared_path,normalized_path,mode,status,registered_by_user_id) VALUES(%s,%s,%s,%s,%s,'read_only','active',%s)",
                 (contribution, a.e.tenant, b.e.node, str(second_root), str(second_root), a.user),
             )
             c.execute(
-                "INSERT INTO public.data_locations(location_id,tenant_id,contribution_id,uri,kind,relative_path,byte_size,checksum_sha256) VALUES(%s,%s,%s,'file:replacement/data.bin','dataset','data.bin',%s,%s)",
+                "INSERT INTO public.data_locations(location_id,tenant_id,contribution_id,uri,kind,relative_path,byte_size,checksum_sha256) VALUES(%s,%s,%s,%s,'dataset','data.bin',%s,%s)",
                 (
                     location,
                     a.e.tenant,
                     contribution,
+                    f"file:worker-{slot}/data.bin",
                     len(weights),
                     hashlib.sha256(weights).hexdigest(),
                 ),
