@@ -1039,7 +1039,7 @@ def create_app(
 
     @api.websocket("/v1/workspaces/{workspace_id}/terminals/{session_id}")
     async def terminal_socket(websocket: WebSocket, workspace_id: str, session_id: str):
-        from .terminal import TerminalService, TerminalText
+        from .terminal import TerminalEnding, TerminalService, TerminalText
         import secrets
 
         origin = websocket.headers.get("origin", "")
@@ -1073,6 +1073,7 @@ def create_app(
                 service.redeem, tokens.tenant_id, workspace_id, session_id, auth["ticket"], origin
             )
             text = TerminalText()
+            sequence = 0
             # Start from zero on every attachment; never redact only a suffix
             # whose secret/escape prefix was seen by a previous connection.
             data = {
@@ -1089,11 +1090,34 @@ def create_app(
                     raise DomainError(
                         "AUTH-0070", "Terminal cursor must follow acknowledged output", 403
                     )
-                result = await run_in_threadpool(service.frame, attachment, data)
-                output = text.accept(result)
+                try:
+                    result = await run_in_threadpool(service.frame, attachment, data)
+                except DomainError as error:
+                    # A short-lived PTY can vanish before the delivery worker
+                    # collects its signed stop. Never replay the input.
+                    if not isinstance(error, TerminalEnding) and error.code not in {
+                        "NODE-0030", "NODE-0074"
+                    }:
+                        raise
+
+                    async def completed_output():
+                        while True:
+                            stdout = await run_in_threadpool(service.final_output, attachment)
+                            if stdout is not None:
+                                return text.finish(stdout)
+                            await asyncio.sleep(0.25)
+
+                    # Normal delivery polls every ten seconds. Waiting is
+                    # bounded separately from the final browser write.
+                    output = await asyncio.wait_for(completed_output(), timeout=15)
+                    finished = True
+                else:
+                    output = text.accept(result)
+                    sequence = result["sequence"]
+                    finished = False
                 browser_output = {
                     "sessionId": session_id,
-                    "sequence": result["sequence"],
+                    "sequence": sequence,
                     "cursor": text.cursor,
                     "text": output,
                     "outputMode": "redacted-complete-lines",
@@ -1103,6 +1127,9 @@ def create_app(
                     websocket.send_json(browser_output),
                     timeout=2,
                 )
+                if finished:
+                    await asyncio.wait_for(websocket.close(code=1000), timeout=2)
+                    return
                 try:
                     raw = await asyncio.wait_for(websocket.receive_text(), timeout=0.5)
                     if len(raw) > 8192:
@@ -1119,16 +1146,19 @@ def create_app(
                         "columns": 80,
                         "nonce": secrets.token_hex(32),
                     }
-        except (WebSocketDisconnect, asyncio.TimeoutError, DomainError, ValueError, TypeError):
+        except WebSocketDisconnect:
+            return
+        except (asyncio.TimeoutError, DomainError, ValueError, TypeError) as error:
+            code = 1011 if attachment is not None and isinstance(error, (asyncio.TimeoutError, ValueError)) else 4403
             try:
-                await websocket.close(code=4403)
-            except RuntimeError:
+                await asyncio.wait_for(websocket.close(code=code), timeout=2)
+            except (RuntimeError, asyncio.TimeoutError):
                 pass
         except Exception:
             # Never put raw frames, credentials or driver exceptions on the wire.
             try:
-                await websocket.close(code=1011)
-            except RuntimeError:
+                await asyncio.wait_for(websocket.close(code=1011), timeout=2)
+            except (RuntimeError, asyncio.TimeoutError):
                 pass
         finally:
             if attachment is not None:

@@ -42,7 +42,7 @@ def frame(operation="poll", *, sequence=0, cursor=0, text=""):
 
 
 @pytest.fixture
-def terminal(first):
+def terminal(first, request):
     import json
     import subprocess
     import time
@@ -85,6 +85,12 @@ def terminal(first):
         raise_server_exceptions=False,
     )
     script = b"import sys\nprint('ready', flush=True)\nfor line in sys.stdin:\n print('ACK:' + line.strip(), flush=True)\n"
+    if getattr(request, "param", None) == "finish":
+        script = (
+            b"import sys\nprint('ready', flush=True)\ninput()\n"
+            b"print('X'*4500)\nprint('token=fixture-only')\n"
+            b"sys.stdout.write('last-without-newline')\n"
+        )
     snapshot = canonical(
         dict(
             format="workspace-snapshot:1",
@@ -448,3 +454,24 @@ def test_membership_during_renewal(terminal, monkeypatch):
             time.sleep(.1)
         assert reason=="authority_lost"
         assert a.http.get(a.url,headers=a.headers("alice")).json()["state"]=="failed"
+
+
+@pytest.mark.parametrize("terminal", ["finish"] * 3, indirect=True)
+def test_terminal_drains_confirmed_exit(terminal):
+    a = terminal
+    value = ticket(a).json()
+    with a.http.websocket_connect(
+        value["websocketPath"], headers={"Origin": ORIGIN}, subprotocols=["inv-terminal-v1"]
+    ) as ws:
+        ws.send_json({"ticket": value["ticket"]})
+        received = ws.receive_json()
+        output = received["text"]
+        ws.send_json(frame("input", sequence=1, cursor=received["cursor"], text="finish\n"))
+        with pytest.raises(WebSocketDisconnect) as closed:
+            for _ in range(40):
+                output += ws.receive_json()["text"]
+        assert closed.value.code == 1000
+        assert output.count("X") == 4500
+        assert "fixture-only" not in output and "[redacted]" in output
+        assert output.count("last-without-newline") == 1
+        assert output.endswith("last-without-newline")
