@@ -25,7 +25,7 @@ def test_suite_creation_and_missing_conditions_before_the_buttons(studio_busines
     errors, posts = [], []
     suite, model = (f'{kind}-{secrets.token_hex(3)}' for kind in ('suite', 'model'))
     with running_business_server(a.e, tmp_path, a.jwt, allowed_origins=[f'http://127.0.0.1:{port}'],
-                                 with_workspace_storage=False) as server, \
+                                 with_workspace_storage=True) as server, \
          synthetic_idp_for(a.jwt, f'http://127.0.0.1:{port}', actor='alice') as (config, _seen), \
          prod_bundle_page(server.base_url, port, entry='/studio', config=config) as (page, _proxy):
         page.on('pageerror', lambda error: errors.append(str(error)))
