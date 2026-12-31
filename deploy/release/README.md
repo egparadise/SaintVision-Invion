@@ -119,7 +119,9 @@ TCP 80은 `Caddyfile.crl`의 `/crl/sv-https-root-g2.crl`, `/crl/sv-https-issuing
 
 ### 기존 PC3 HTTPS 관문 확인
 
-기존 Nginx의 관리 주체를 운영 기록에서 확인한 뒤 PC3에서 아래 명령을 실행한다. 이 명령은 관문을 설치하거나 시작하지 않는다. 관리자가 불명확하거나 검사에 실패하면 적용하지 않는다. `LIVE`는 두 가상 호스트 설정과 `portal-assets`가 있는 영구 디렉터리의 절대 실경로다.
+기존 Nginx의 관리 주체를 운영 기록에서 확인한 뒤 PC3에서 아래 명령을 실행한다. 이 명령은 관문을 설치하거나 시작하지 않는다. 관리자가 불명확하거나 검사에 실패하면 적용하지 않는다. Nginx가 아닌 관문은 지원하지 않는다. 이 경우 작업을 멈추고 해당 관문을 위한 별도 절차를 승인받는다. `LIVE`는 기존 `cp-gateway.conf`와 포털을 둘 영구 디렉터리의 절대 실경로다.
+
+지원하는 IPv4 수신 주소는 전체 인터페이스(`0.0.0.0`), 루프백(`127.0.0.1`), 이 호스트의 활성 LAN 주소다. LAN 주소 하나에서만 443을 받으면 아래 명령 전에 `export INV_GATEWAY_IPV4="${PC3_LAN_IPV4:?}"`로 그 주소를 지정하고 모든 검사와 적용에서 유지한다. 기본 연결 주소는 `127.0.0.1`이다. IPv6 전용 수신은 지원하지 않는다.
 
 ```bash
 export INV_GATEWAY_MANAGER="container:${EXISTING_GATEWAY:?}"
@@ -130,6 +132,7 @@ python tools/role_gateway_apply.py inspect --live "${LIVE:?}"
 
 - Linux에서 기본 설정으로 실행 중인 Nginx의 마스터 프로세스와 IPv4 수신 소켓을 확인한다. Docker 서비스는 부팅 등록과 실행 상태, 기존 컨테이너는 `always` 또는 `unless-stopped`가 필요하다. 수동으로 중지한 `unless-stopped` 컨테이너는 자동 복귀를 기대할 수 없다. 호스트 네트워크 또는 호스트 443을 게시한 컨테이너만 지원한다.
 - 컨테이너의 `/etc/nginx/conf.d`와 `/usr/share/nginx`는 같은 LIVE에, `/etc/nginx/nginx.conf`와 `/etc/nginx/certs`도 지속되는 호스트 경로에 바인드해야 한다. systemd의 경우 부팅 등록된 활성 `nginx.service`와 기본 설정 파일, LIVE를 가리키는 설정 디렉터리, LIVE 아래의 웹 자산으로 연결되는 루트를 확인한다. 검사 대상 파일 시스템은 ext3, ext4, xfs, btrfs, zfs다. 임시 경로, 임의 설정 경로, 중첩 마운트 등 확인할 수 없는 구성에서는 중단한다.
+- 첫 적용은 `portal-gateway.conf`와 `portal-assets`가 모두 없고 기존 API와 영구 연결 위치가 확인될 때만 진행한다. 포털 파일 일부만 남았으면 중단한다. `inspect`의 `portalPresent`가 false일 때 아래 `verify-api`로 기존 API를 확인한다. 첫 백업의 숨김 파일 `.portal-absent.json`과 기존 기본 설정 파일이 있다면 함께 보존한다.
 - 기존 승인 절차의 `apply`도 백업 생성 전에 이 검사를 반복한다. 적용 직후와 계획된 재시작 뒤에 각각 아래 명령으로 `VERIFIED`를 확인한다. 두 주소 모두 로컬 443에 SNI로 연결하므로 외부 기기에서의 DNS와 통신은 별도로 확인한다. CA와 두 단일 PEM 서버 인증서는 별도 승인본을 사용한다. 검증 실패 시 배정을 열지 않는다.
 
 ```bash
@@ -139,3 +142,12 @@ python tools/role_gateway_apply.py verify --live "${LIVE:?}" \
 ```
 
 `portal.sv.lan`의 첫 페이지와 인증 설정을 LIVE 파일과 바이트별로 대조한다. `cp.sv.lan/readyz`의 응답은 HTTP 200이며 `status=ready`, `scope=authenticated-control-api`여야 한다. 두 주소 모두 신뢰 경로, 호스트 이름, 유효 기간과 서버 인증서 일치를 확인한다.
+
+`verify`가 실패하면 배정을 닫은 채 해당 적용의 **같은 백업**과 승인된 명령으로 `rollback`을 실행한다. 결과가 `ROLLED_BACK`인지 확인한다. 기존 포털이 있었으면 이전 인증서로 위 `verify`를 다시 실행한다. 첫 적용을 되돌렸으면 포털 파일이 다시 없어졌는지 확인하고 다음 명령으로 API만 검사한다. 복귀나 재검사에 실패하면 작업을 중단하고 보고한다.
+
+```bash
+python tools/role_gateway_apply.py verify-api --live "${LIVE:?}" \
+  --ca "${APPROVED_CA:?}" --api-cert "${APPROVED_API_CERT:?}"
+```
+
+GitHub 일회용 Linux에서 확인한 자동 복귀 범위는 **Docker 서비스 재시작**이다. PC 재부팅과 정전 후 복귀, systemd가 직접 관리하는 Nginx의 자동 복귀는 시험하지 않았다. 현장에서 재시작 후 같은 검사에 성공하기 전에는 배정을 열지 않는다.
