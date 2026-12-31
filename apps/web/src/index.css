@@ -198,8 +198,8 @@ a:hover {
   outline-offset: 2px;
 }
 
-/* The last 60 seconds of an approval: one flash a second (WCAG 2.3.1 allows three). Only the ring
-   changes, so the digits keep their contrast at every moment. */
+/* From 60 seconds left: one flash a second (WCAG 2.3.1 allows three), five times and then still
+   (WCAG 2.2.2). Only the ring changes, so the digits keep their contrast at every moment. */
 @keyframes pulse {
   0%,
   100% {
@@ -224,8 +224,19 @@ a:hover {
   color: var(--color-status-offline);
 }
 
-/* The animation is set on the element itself, so only !important can take it away. */
+/* One full background tile, so each round joins the next without a jump. */
+@keyframes skeleton-pulse {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 200px 0;
+  }
+}
+
+/* The animations are set on the elements themselves, so only !important can take them away. */
 @media (prefers-reduced-motion: reduce) {
+  .skeleton,
   .approval-time-left > span {
     animation: none !important;
   }
