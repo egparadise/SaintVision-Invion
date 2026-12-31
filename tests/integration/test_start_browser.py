@@ -157,6 +157,10 @@ def step(a, number):
 
 def open_studio(a):
     a.page.get_by_role("button", name="🚀 개발 Studio (통합)", exact=True).click()
+    choose_workspace(a)
+
+
+def choose_workspace(a):
     with a.page.expect_response(lambda r: "/start-readiness" in r.url) as shown:
         a.page.get_by_role("button", name="워크스페이스 work 선택").click()
     assert shown.value.status == 200 and shown.value.json()["canPrepare"] is True, shown.value.text()
@@ -164,6 +168,10 @@ def open_studio(a):
 
 def fill(a):
     open_studio(a)
+    describe_work(a)
+
+
+def describe_work(a):
     step(a, 2)
     a.page.get_by_test_id("studio-cpu-size").select_option("0.5")
     a.page.get_by_test_id("studio-memory-size").select_option("0.125")
@@ -172,6 +180,41 @@ def fill(a):
     a.page.get_by_test_id("studio-new-file").click()
     a.page.locator("textarea").first.fill(PROGRAM)
     a.page.get_by_test_id("studio-run-objective-input").fill(OBJECTIVE)
+
+
+def refreshed(a, times=2):
+    """The app reads the Run list again by itself every few seconds."""
+    for _ in range(times):
+        with a.page.expect_response(lambda r: r.request.method == "GET" and r.url.split("?")[0].endswith("/runs")) as listed:
+            pass
+        assert listed.value.status == 200
+    a.page.wait_for_timeout(500)
+
+
+def refreshes_leave_the_choice(a, run):
+    """A Run opened from its page is shown once; later refreshes move neither the step nor the Run."""
+    from playwright.sync_api import expect
+    page = a.page
+    page.get_by_test_id("header-tab-runs").click()
+    page.get_by_test_id(f"run-select-btn-{run}").click()
+    page.get_by_role("button", name="Developer Studio에서 열기").click()
+    expect(page.get_by_test_id("studio-stepper-step-4")).to_have_attribute("aria-selected", "true")
+    step(a, 1)
+    refreshed(a)
+    expect(page.get_by_test_id("studio-stepper-step-1")).to_have_attribute("aria-selected", "true")
+    choose_workspace(a)
+    describe_work(a)
+    refreshed(a)
+    expect(page.get_by_test_id("studio-stepper-step-3")).to_have_attribute("aria-selected", "true")
+    expect(page.get_by_test_id("studio-run-objective-input")).to_have_value(OBJECTIVE)
+    press(a)
+    expect(page.get_by_test_id("studio-start-approval-status")).to_contain_text("pending")
+    (new,), = own(a, "SELECT run_id FROM inv.runs WHERE project_id=%s AND run_id<>%s", (a.project, run))
+    step(a, 3)
+    refreshed(a)
+    expect(page.get_by_test_id("studio-stepper-step-3")).to_have_attribute("aria-selected", "true")
+    expect(page.get_by_text(f"실행 세션: {new}")).to_be_visible()
+    assert rows(a) == (2, 2, 2)
 
 
 def press(a):
@@ -282,6 +325,7 @@ def test_the_button_two_approvals_a_real_node_and_the_result(screen):
     step(a, 3)
     expect(page.get_by_test_id("studio-resume-prepare")).to_be_disabled()
     expect(page.get_by_test_id("studio-resume-unsupported")).to_contain_text("복구 대기 중(recovering)인 실행만")
+    refreshes_leave_the_choice(a, run)
 
 
 def test_the_screen_offers_only_sizes_the_server_allows(screen):
