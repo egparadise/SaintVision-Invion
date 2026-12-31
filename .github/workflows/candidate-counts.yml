@@ -1,0 +1,68 @@
+name: Candidate collection only
+on:
+  push:
+    branches: [ci/codex/counts-9d7480e7]
+permissions:
+  contents: read
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {suite: core, version: '3.12', req: test}
+          - {suite: backend, version: '3.12', req: backend}
+          - {suite: backend, version: '3.14', req: backend}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9d7480e72071b3508a9b765b3714c75a21c7a976
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.version }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          python -m pip install -q -r requirements-${{ matrix.req }}.txt -r requirements-docs.txt
+          npm ci --prefix apps/web --ignore-scripts --no-audit --no-fund
+      - name: Count tests using each revision's own selectors
+        run: |
+          for ref in 654ff2ecdba07163c51546ab29233667fea23d8f 9d7480e72071b3508a9b765b3714c75a21c7a976; do
+            git checkout -q --detach "$ref"
+            echo "Counting $ref"
+            if [[ "${{ matrix.suite }}" = core ]]; then
+              args=$(grep 'python -m pytest --junitxml=dist/core-tests.xml ' .github/workflows/core.yml | sed -e 's/.*core-tests.xml //' -e 's/ -p tools.core_shards.*//')
+            else
+              ignores=$(python tools/node_dependent_tests.py --pytest-args)
+              args=$(grep 'python -m pytest -q --strict-markers --junitxml=backend-tests.xml ' .github/workflows/backend.yml | sed -e 's/.*backend-tests.xml //' -e 's/[$]IGNORES//')
+              args="--strict-markers $args $ignores"
+            fi
+            [[ "$args" == *--deselect=* && "$args" == *--ignore=* ]]
+            python -m pytest --collect-only -q $args > "$RUNNER_TEMP/$ref.txt" || { tail -30 "$RUNNER_TEMP/$ref.txt"; exit 1; }
+            tail -3 "$RUNNER_TEMP/$ref.txt"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: counts-${{ matrix.suite }}-${{ matrix.version }}
+          path: |
+            ${{ runner.temp }}/654ff2ecdba07163c51546ab29233667fea23d8f.txt
+            ${{ runner.temp }}/9d7480e72071b3508a9b765b3714c75a21c7a976.txt
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9d7480e72071b3508a9b765b3714c75a21c7a976
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - working-directory: apps/web
+        run: |
+          npm ci
+          npm run test
