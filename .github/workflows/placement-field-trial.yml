@@ -1,7 +1,7 @@
 name: Disposable placement reservation trial
 on:
   push:
-    branches: [egparadise/five-node-load-adapter]
+    branches: [egparadise/model-observation-trial]
     paths-ignore:
       - 'docs/**'
       - '.github/workflows/reservation-paste.yml'
@@ -64,5 +64,5 @@ jobs:
           docker build --pull=false --build-arg "PYTHON_IMAGE=$python_base" -f deploy/testing/Dockerfile.python-node -t "inv-python-node:$GITHUB_SHA" .work/node-image
           echo "INV_PYTHON_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-python-node:$GITHUB_SHA")" >> "$GITHUB_ENV"
       - run: |
-          python -m pytest -q --tb=short -rP tests/test_placement_load.py tests/test_run_five_node_release_load.py tests/test_five_node_http_adapter.py tests/integration/placement_field_trial.py --junitxml=dist/trial.xml
+          python -m pytest -q --tb=short -rP tests/integration/placement_field_trial.py --junitxml=dist/trial.xml
           python -c "import xml.etree.ElementTree as E; root=E.parse('dist/trial.xml'); assert not root.findall('.//skipped') and sum(t.get('name').startswith('test_reserve_and_cancel[') for t in root.iter('testcase')) == 2"

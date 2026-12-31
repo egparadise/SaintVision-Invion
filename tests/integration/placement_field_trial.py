@@ -241,6 +241,54 @@ def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch, si
                                      workload=workload))
     inventory = [target.e.node for target in cohort]
     before = load.usage(client, inventory)
+    from inv.capacity import project_capacity
+    from inv.model_runs import ModelRuns, ResourceObservations
+    from inv.model_runtime import ModelRuntimeStore
+    from inv.placement import PlacementStore
+    from inv.approvals import ApprovalStore
+    import inv.db as database
+    import inspect
+    from functools import wraps
+    from collections import defaultdict, Counter
+    costs = defaultdict(list)
+    observations = []
+    def record(cls, name):
+        original_fn = getattr(cls, name)
+        @wraps(original_fn)
+        def wrapper(*args, **kwargs):
+            then = time.perf_counter()
+            try:
+                result = original_fn(*args, **kwargs)
+                return result
+            finally:
+                costs[getattr(cls,'__name__','db')+'.'+name].append((time.perf_counter()-then)*1000)
+        @wraps(original_fn)
+        async def waiting(*args, **kwargs):
+            then = time.perf_counter()
+            try:
+                return await original_fn(*args, **kwargs)
+            finally:
+                costs[getattr(cls,'__name__','db')+'.'+name].append((time.perf_counter()-then)*1000)
+        monkeypatch.setattr(cls, name, waiting if inspect.iscoroutinefunction(original_fn) else wrapper)
+    with a.e.db.transaction(a.e.tenant) as conn:
+        cap = project_capacity(conn, a.e.project, a.e.db.recovery_epoch)
+        spare = [n["spare"] for n in cap["nodes"]]
+        print("MEASURED", spare, "slots", sum(min(n["cpuMillis"]//100,n["memoryBytes"]//134217728) for n in spare))
+    for cls,name in [(database.psycopg,"connect"),(ModelRuns,"_preflight"),(ModelRuns,"_commit"),
+                     (ResourceObservations,"measure"),(ResourceObservations,"_probe"),
+                     (ModelRuns,"_admit"),(ModelRuns,"prepare"),(PlacementStore,"reserve"),
+                     (ModelRuntimeStore,"prepare"),(ApprovalStore,"request")]:
+        record(cls,name)
+    metrics = []
+    a.e.db.placement_metric_sink = metrics.append
+    def report():
+        for row in metrics:
+            costs[row["mode"]].append(row["lockHoldMs"])
+        for name, values in costs.items():
+            vals = sorted(values)
+            print("PHASE",name,len(vals),"p50,p95,max,total ms", *(round(x,1) for x in (vals[len(vals)//2],vals[int(.95*len(vals))],max(vals),sum(vals))))
+        print("SERVER",Counter((status,code,str(stack)) for status,code,stack in diagnostics))
+    request.addfinalizer(report)
     start = load.now()
     raw, residue = load.wave(client, probe, m, size, tmp_path / "wave", threading.Event(),
                              client.expires_at, start.isoformat(), time.monotonic_ns())
