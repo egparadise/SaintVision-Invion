@@ -1,0 +1,194 @@
+{
+  "repo": {
+    "step": 0,
+    "line": 1271,
+    "block": 1268,
+    "text": "export REPO=\"<repo>\"",
+    "fields": [
+      "repo"
+    ]
+  },
+  "normal": {
+    "step": 0,
+    "line": 1272,
+    "block": 1268,
+    "text": "export NORMAL=\"<normal>\"",
+    "fields": [
+      "normal"
+    ]
+  },
+  "path": {
+    "step": 0,
+    "line": 1273,
+    "block": 1268,
+    "text": "export PYTHONPATH=\"$NORMAL/deploy/lan:$NORMAL/tools:$REPO:$REPO/src:$REPO/services/control-plane/src\"",
+    "fields": []
+  },
+  "revoke": {
+    "step": 1,
+    "line": 1284,
+    "block": 1282,
+    "text": "python \"$NORMAL/tools/lan_pilot.py\" --state \"$STATE\" revoke-node-certificate       --node-id \"$NODE\" --reason cessation-of-operation",
+    "fields": []
+  },
+  "handoff": {
+    "step": 2,
+    "line": 1313,
+    "block": 1312,
+    "text": "python \"$REPO/tools/node_renewal_control.py\" handoff       --dsn-file <connection>       --tenant <tenant>       --epoch <epoch>       --attempt <attempt>       --node \"$NODE\"       --batch <batch>       --publication <publication>",
+    "fields": [
+      "connection",
+      "tenant",
+      "epoch",
+      "attempt",
+      "batch",
+      "publication"
+    ]
+  },
+  "mask": {
+    "step": 3,
+    "line": 1332,
+    "block": 1329,
+    "text": "umask 077",
+    "fields": []
+  },
+  "inspect": {
+    "step": 3,
+    "line": 1333,
+    "block": 1329,
+    "text": "doc=\"$(python \"$NORMAL/tools/lan_pilot.py\" --state \"$STATE\" authorize-renewal-departure       --bundle \"$BUNDLE\" --departure \"$DIR\" --revocations \"$REG\"       --inspect --requester \"$REQUESTER\")\" && printf '%s' \"$doc\" > \"$DIR/approval.json\"",
+    "fields": []
+  },
+  "check": {
+    "step": 3,
+    "line": 1345,
+    "block": 1343,
+    "text": "python \"$NORMAL/tools/lan_pilot.py\" --state \"$STATE\" authorize-renewal-departure       --bundle \"$BUNDLE\" --departure \"$DIR\" --revocations \"$REG\" --check",
+    "fields": []
+  },
+  "apply": {
+    "step": 3,
+    "line": 1347,
+    "block": 1343,
+    "text": "python \"$NORMAL/tools/lan_pilot.py\" --state \"$STATE\" authorize-renewal-departure       --bundle \"$BUNDLE\" --departure \"$DIR\" --revocations \"$REG\"       --apply --confirm '<confirm>'",
+    "fields": [
+      "confirm"
+    ]
+  },
+  "fleet": {
+    "step": 4,
+    "line": 1375,
+    "block": 1373,
+    "text": "python \"$NORMAL/tools/node_fleet_preflight.py\" --state \"$STATE\" --bundle \"$BUNDLE\"       --proofs \"$PROOFS\" --nonce \"$NONCE\" --departure \"$DIR\" --revocations \"$REG\" > \"$PRIVATE/checked.json\"",
+    "fields": []
+  },
+  "permit": {
+    "step": 4,
+    "line": 1376,
+    "block": 1373,
+    "text": "python \"$NORMAL/tools/node_fleet_preflight.py\" --state \"$STATE\" --bundle \"$BUNDLE\"       --checked \"$PRIVATE/checked.json\" --node \"$SURVIVOR_NODE\"       --departure \"$DIR\" --revocations \"$REG\" > \"$PRIVATE/$SURVIVOR_NODE.permit\"",
+    "fields": []
+  },
+  "scope_check": {
+    "step": 4,
+    "line": 1379,
+    "block": 1373,
+    "text": "python \"$REPO/tools/provision_renewal_scope.py\" --package \"$NORMAL\" --state \"$STATE\"       --previous \"$PREV_BUNDLE\" --node \"$SURVIVOR_NODE\" --worker <worker>       --departure \"$DIR\" --revocations \"$REG\" --check",
+    "fields": [
+      "worker"
+    ]
+  },
+  "scope_apply": {
+    "step": 4,
+    "line": 1380,
+    "block": 1373,
+    "text": "python \"$REPO/tools/provision_renewal_scope.py\" --package \"$NORMAL\" --state \"$STATE\"       --previous \"$PREV_BUNDLE\" --node \"$SURVIVOR_NODE\" --worker <worker>       --departure \"$DIR\" --revocations \"$REG\"       --apply --confirm '<confirm>' --reason '<reason>' --receipt <receipt>",
+    "fields": [
+      "worker",
+      "confirm",
+      "reason",
+      "receipt"
+    ]
+  },
+  "stage": {
+    "step": 4,
+    "line": 1383,
+    "block": 1373,
+    "text": "python \"$NORMAL/tools/lan_pilot.py\" --state \"$STATE\" stage-leaf-rotation-batch       --bundle \"$BUNDLE\" --node-receipt <installed> --departure \"$DIR\" --revocations \"$REG\"",
+    "fields": [
+      "installed"
+    ]
+  },
+  "commit": {
+    "step": 4,
+    "line": 1384,
+    "block": 1373,
+    "text": "python \"$NORMAL/tools/lan_pilot.py\" --state \"$STATE\" commit-leaf-rotation-batch       --bundle \"$BUNDLE\" --output <commits> --departure \"$DIR\" --revocations \"$REG\"",
+    "fields": [
+      "commits"
+    ]
+  },
+  "settle": {
+    "step": 4,
+    "line": 1388,
+    "block": 1387,
+    "text": "python \"$NORMAL/deploy/lan/node_overlap_command.py\" settle       --node \"$SURVIVOR_NODE\" --grant <grant> --signature <signature>",
+    "fields": [
+      "grant",
+      "signature"
+    ]
+  },
+  "retire": {
+    "step": 4,
+    "line": 1392,
+    "block": 1391,
+    "text": "python \"$NORMAL/tools/lan_pilot.py\" --state \"$STATE\" retire-leaf-rotation-batch       --bundle \"$BUNDLE\"       --finalized-receipt <first>       --finalized-receipt <second>       --departure \"$DIR\" --revocations \"$REG\"",
+    "fields": [
+      "first",
+      "second"
+    ]
+  },
+  "prepare": {
+    "step": 5,
+    "line": 1422,
+    "block": 1421,
+    "text": "python \"$NORMAL/tools/node_withdrawal_command.py\" prepare       --state \"$STATE\" --commits \"$COMMITS\" --roster \"$ROSTER\"       --node \"$NODE\" --requester \"$REQUESTER\" --isolated-at \"$ISOLATED_AT_UTC\"       --first-probe \"$FIRST\" --second-probe \"$SECOND\"       --onsite-evidence \"$ONSITE\" --output \"$DOCUMENT\"",
+    "fields": []
+  },
+  "record": {
+    "step": 5,
+    "line": 1427,
+    "block": 1426,
+    "text": "python \"$NORMAL/tools/node_withdrawal_command.py\" record       --state \"$STATE\" --commits \"$COMMITS\"       --approval \"$DOCUMENT\" --signatures \"$SIGNATURES\"       --first-probe \"$FIRST\" --second-probe \"$SECOND\"       --onsite-evidence \"$ONSITE\"",
+    "fields": []
+  },
+  "backup": {
+    "step": 6,
+    "line": 1442,
+    "block": 1440,
+    "text": "python \"$RESTORE_TOOLS_DIR/tools/pc3_restore.py\" backup       --directory <snapshot>       --revision 0090_renewal_survivors       --expect-renewal extended       --ledger-owner <operator>",
+    "fields": [
+      "snapshot",
+      "operator"
+    ]
+  },
+  "restore": {
+    "step": 6,
+    "line": 1445,
+    "block": 1440,
+    "text": "python \"$RESTORE_TOOLS_DIR/tools/pc3_restore.py\" restore       --directory <copy>       --image sha256:<image>       --manifest-sha256 <transfer>       --expect-renewal extended       --ledger-owner <operator> > \"$RESULT\"",
+    "fields": [
+      "copy",
+      "image",
+      "transfer",
+      "operator"
+    ]
+  },
+  "record_restore": {
+    "step": 6,
+    "line": 1452,
+    "block": 1451,
+    "text": "python \"$NORMAL/tools/node_withdrawal_command.py\" record-restore       --state \"$STATE\" --commits \"$COMMITS\"       --backup \"$BACKUP\" --backup-signature \"$BACKUP_SIG\"       --restore \"$RESTORE\" --restore-signature \"$RESTORE_SIG\"       --backups \"$BACKUPS_DIR\" --recovery-identity \"$KEY\"       --manifest \"$MANIFEST\" --restore-result \"$RESULT\"",
+    "fields": []
+  }
+}
