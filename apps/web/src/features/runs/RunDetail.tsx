@@ -8,7 +8,7 @@ import { useModalA11y } from '@/shared/ui/useModalA11y';
 import { apiClient, ApiError, getAuthToken } from '@/shared/api/client';
 import { saveBlob } from '@/shared/utils/saveBlob';
 import { cancelKernelRun } from '@/shared/api/kernelMutations';
-import { fetchShardObservation, shardRows, shardRefreshNotice } from '@/shared/api/shardObservation';
+import { fetchShardObservationIfSplit, shardRows, shardRefreshNotice } from '@/shared/api/shardObservation';
 import { fetchRunLogs } from '@/shared/api/runLogObservation';
 import { downloadAndVerifyArtifact, fetchRunArtifacts } from '@/shared/api/runArtifactObservation';
 import { fetchRunAttempts } from '@/shared/api/runAttemptObservation';
@@ -66,6 +66,8 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [shards, setShards] = useState<ShardExecutionItem[]>([]);
   const [shardObservation, setShardObservation] = useState<ShardObservation | null>(null);
   const [isLoadingShards, setIsLoadingShards] = useState(false);
+  /** The server confirmed that this Run was never split into shards. */
+  const [isUnsplitRun, setIsUnsplitRun] = useState(false);
   const [isReclaiming, setIsReclaiming] = useState(false);
   const [isBulkCancelling, setIsBulkCancelling] = useState(false);
   const [reclaimNotice, setReclaimNotice] = useState<{ type: 'success' | 'info' | 'error'; message: string } | null>(null);
@@ -218,14 +220,16 @@ export const RunDetail: React.FC<RunDetailProps> = ({
     let mounted = true;
     setShards([]);
     setShardObservation(null);
+    setIsUnsplitRun(false);
     setReclaimNotice(null);
     setRetryResult(null);
     setRetryError(null);
     setIsLoadingShards(true);
-    fetchShardObservation(run.projectId, run.id).then(result => {
+    fetchShardObservationIfSplit(run.projectId, run.id).then(result => {
       if (mounted) {
+        setIsUnsplitRun(result === null);
         setShardObservation(result);
-        setShards(shardRows(result));
+        setShards(result ? shardRows(result) : []);
       }
     }).catch(() => {
       if (mounted) setReclaimNotice({ type: 'error', message: '샤드 상태를 확인하지 못했습니다. 권한과 연결 상태를 확인하세요.' });
@@ -469,9 +473,15 @@ export const RunDetail: React.FC<RunDetailProps> = ({
 
   const refreshShardState = async () => {
     const identity = `${run.projectId}:${run.id}`;
-    const result = await fetchShardObservation(run.projectId, run.id);
+    const result = await fetchShardObservationIfSplit(run.projectId, run.id);
     if (runIdentity.current !== identity) return;
+    setIsUnsplitRun(result === null);
     setShardObservation(result);
+    if (!result) {
+      setShards([]);
+      setReclaimNotice({ type: 'info', message: '샤드로 나누지 않은 실행이라 확인할 샤드가 없습니다. 정지와 자원 반환은 이 실행의 상태에서 확인하세요.' });
+      return;
+    }
     setShards(shardRows(result));
     setReclaimNotice({ type: result.allPhysicallyStopped ? 'success' : 'info', message: shardRefreshNotice(result) });
   };
@@ -1797,7 +1807,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
                 ) : shards.length === 0 ? (
                   <tr>
                     <td colSpan={8} style={{ padding: '24px', textAlign: 'center', color: 'var(--color-text-muted)' }}>
-                      {shardObservation ? '관측된 샤드가 없습니다.' : '샤드 상태가 확인되지 않았습니다.'}
+                      {isUnsplitRun ? '샤드로 나누지 않은 실행입니다.' : shardObservation ? '관측된 샤드가 없습니다.' : '샤드 상태가 확인되지 않았습니다.'}
                     </td>
                   </tr>
                 ) : (

@@ -133,7 +133,7 @@ describe('WebKit & 390px accessibility / layout / state-sync regressions', () =>
       );
     });
     const poolSelect = container.querySelector('[data-testid="pool-member-select"]') as HTMLSelectElement;
-    const expectedPool = 'Node-01-UltraLongMedicalImagingClusterWorker (nod_01JVF02N000000000000000001) [관측 전용 - 편입 불가]';
+    const expectedPool = 'Node-01-UltraLongMedicalImagingClusterWorker (nod_01JVF02N000000000000000001) [편입 불가 - 서버 판정을 확인하지 못함]';
     expect(poolSelect.classList.contains('sv-select-clipped')).toBe(true);
     expect(poolSelect.title).toBe(expectedPool);
     const poolReadout = container.querySelector('[data-testid="pool-member-selected-label"]') as HTMLElement;
