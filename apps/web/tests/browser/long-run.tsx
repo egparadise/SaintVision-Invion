@@ -2,15 +2,17 @@ import '../../src/index.css';
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { RunDetail } from '../../src/features/runs/RunDetail';
+import { EvidenceViewer } from '../../src/features/evidence/EvidenceViewer';
 import { LongRunGatePanel } from '../../src/features/admin/LongRunGatePanel';
 import { LongRunTimeoutField } from '../../src/features/studio/LongRunTimeoutField';
 import { setAuthToken } from '../../src/shared/api/client';
 import { cancelKernelRun } from '../../src/shared/api/kernelMutations';
 
-interface Input { projectId: string; runId: string; maxTimeoutSeconds: number; renewable?: boolean }
+interface Input { projectId: string; runId: string; maxTimeoutSeconds: number; renewable?: boolean; evidence?: boolean }
 
-function Harness({ projectId, runId, maxTimeoutSeconds, renewable = true }: Input) {
+function Harness({ projectId, runId, maxTimeoutSeconds, renewable = true, evidence = false }: Input) {
   const [timeout, setTimeout] = useState('');
+  if (evidence) return <EvidenceViewer runId={runId} projectId={projectId} onBack={() => undefined} />;
   return <>
     <RunDetail
       run={{ id: runId, projectId, state: 'running', attempt: 0, version: 1 }}
