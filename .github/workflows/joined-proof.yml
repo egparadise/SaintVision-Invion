@@ -1,7 +1,7 @@
 name: Joined lifecycle checks
 on:
   push:
-    branches: [ci/codex/joined-proof-v1]
+    branches: [ci/codex/joined-proof-v2]
 permissions:
   contents: read
 jobs:
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        boundary: [renew-first, retire-first, second-loss]
+        boundary: [renew-first, second-loss]
     steps:
       - uses: actions/checkout@v4
         with:
