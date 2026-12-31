@@ -47,10 +47,11 @@ class Shell:
         self.paste("bind 'set enable-bracketed-paste on'; umask 022")
         for s in setup: self.paste(fill(s))
 
-    def paste(self, text, answer=None, limit=100):
-        """Returns (code printed by the block or by the shell, output after the pasted text)."""
+    def paste(self, text, answer=None, limit=100, raw=False, early=""):
+        """The number shown by the question is added to the answer unless raw; early is typed before the question.
+        Returns (code printed by the block or by the shell, output after the pasted text)."""
         self.n += 1; mark = f"END{self.n}"
-        data = ("\x1b[200~" + text.rstrip("\n") + "\x1b[201~\r").encode()
+        data = ("\x1b[200~" + text.rstrip("\n") + "\x1b[201~\r" + early).encode()
         tail = f"printf '\\n{mark}=%s=\\n' \"$?\"\r".encode()
         got, end, state = b"", time.time() + limit, "answer" if answer is not None else "mark"
         while time.time() < end:
@@ -61,7 +62,10 @@ class Shell:
                 except OSError: return None, "SHELL CLOSED"
             if not data and not r:
                 if state == "answer":
-                    if re.search(rb"(RETYPE|TYPE) $", got): data, state = (answer + "\r").encode(), "mark"
+                    q = re.search(rb"(?:RETYPE (\d{4}):|TYPE) $", got)
+                    if q:
+                        self.code = q[1].decode() if q[1] else None
+                        data, state = (answer + (f" {self.code}" if q[1] and not raw else "") + "\r").encode(), "mark"
                     elif re.search(rb"\nEXIT \d+", got): state = "mark"
                 elif state == "mark": data, state = tail, "done"
             m = re.search(rf"\n{mark}=(\d+)=".encode(), got)
@@ -189,10 +193,21 @@ def part_confirm():
     for k, right in (("42", "node2"), ("50", "node2")):
         for a in ("node1", "", "node2 ", "y"):
             rc, out = sh.paste(fill(k), a); c = calls()
-            if a == "node2 ": print(f"       {k} trailing blank: rc={rc} called={bool(c)}"); continue
             check(f"{k} answer {a!r} stops", rc == 2 and not c, (rc, c, out))
         rc, out = sh.paste(fill(k), right); c = calls()
         check(f"{k} right answer runs once on node2", rc == 0 and len(c) == 1 and "node2" in out and "TARGET" in out and "WHY" in out, (rc, c, out))
+        last = sh.code; seen = set()
+        for a in ("node2", "", "node2 " + last, last, "node2 0000"):
+            rc, out = sh.paste(fill(k), a, raw=True); c = calls(); seen.add(sh.code)
+            if a.endswith(last) and sh.code == last: print("       same number drawn twice"); continue
+            check(f"{k} answer without this question's number stops {['NUM' if w == last else w for w in a.split()]}", rc == 2 and not c, (rc, c, out))
+        check(f"{k} the number changes", len(seen) > 1, seen)
+        for name, early in (("the name", "node2\r"), ("the name and the last number", f"node2 {last}\r"), ("three names", "node2\rnode2\rnode2\r")):
+            rc, out = sh.paste(fill(k), "", raw=True, early=early); c = calls(); check(f"{k} {name} typed before the question does not run it", rc == 2 and not c and re.search(r"RETYPE \d{4}: ", out), (rc, c, out))
+        for name, early in (("a wrong line", "node1\r"), ("an unfinished line", "node1"), ("many lines", "x y z\r" * 40)):
+            rc, out = sh.paste(fill(k), right, early=early); c = calls(); check(f"{k} right answer still works after {name}", rc == 0 and len(c) == 1, (rc, c, out))
+    old = Shell(*RN, ); old.paste("sure() { local target=\"$2\" again; shift 3; read -r -p 'RETYPE ' again </dev/tty; [ \"$again\" = \"$target\" ] || return 2; \"$@\"; }")
+    rc, out = old.paste(fill("42"), early="node2\r"); check("the same early typing did run the former question", rc == 0 and len(calls()) == 1, out)
     sh.paste("export NODE=node3 REVOKE_NODE=node3"); rc, out = sh.paste(fill("42"), "node3"); check("42 ignores a leftover node", rc == 2 and not calls(), out)
     (T/"f/doc").write_text("{}"); rc, out = sh.paste(fill("50"), "node2"); check("50 unreadable document stops", rc not in (0, None) and not calls(), out)
     for k in ("07", "46b", "53"):
@@ -335,6 +350,8 @@ def part_db():
     rc, out = sh.paste(fill("06")); check("06 before", rc == 1, out)
     rc, out = sh.paste(fill("05").replace("REVIEW='rev'", "REVIEW='rev2'"), "srcdb"); check("05 same database stops", rc == 2 and ext() == ["0", "0"], out)
     rc, out = sh.paste(fill("05").replace("REVIEW='rev'", "REVIEW='src'").replace("SOURCE='src'", "SOURCE='rev'"), "revdb"); check("05 swapped names stop at the question", rc == 2 and ext() == ["0", "0"], out)
+    rc, out = sh.paste(fill("05"), "", raw=True, early="revdb\r"); check("05 name typed before the question does not install", rc == 2 and ext() == ["0", "0"], out)
+    rc, out = sh.paste(fill("05"), "revdb", raw=True); check("05 name without the number does not install", rc == 2 and ext() == ["0", "0"], out)
     rc, out = sh.paste(fill("05"), "revdb"); check("05 installs in the review database only", rc == 0 and ext() == ["0", "1"], (out, ext()))
     rc, out = sh.paste(fill("06")); check("06 after", rc == 0 and "READY" in out, out)
     rc, out = sh.paste(fill("05"), "revdb"); check("05 again fails without harm", rc not in (0, None) and ext() == ["0", "1"], out)
