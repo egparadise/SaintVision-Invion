@@ -1,5 +1,6 @@
 """Manual local model runs. All external reads precede the atomic write."""
 import asyncio
+from contextvars import ContextVar
 from decimal import Decimal
 from functools import partial
 from time import monotonic
@@ -11,7 +12,7 @@ from starlette.concurrency import run_in_threadpool
 from .approvals import ApprovalStore
 from .business_auth import LockedMembership
 from .contracts import schema_checks, validate_contract
-from .db import BoundDatabase
+from .db import AdmissionConnections, BoundDatabase
 from .errors import DomainError
 from .model_locality import _capture
 from .model_manifest import rejected
@@ -21,6 +22,9 @@ from .observation import NodeObservation
 from .scheduler import Request
 from .runs import RunStore
 from .tooling import ToolGateway
+
+
+_sessions = ContextVar("model_sessions", default=None)
 
 
 class ResourceObservations:
@@ -33,6 +37,7 @@ class ResourceObservations:
         self.readers = WeakValueDictionary()
         self.windows = WeakValueDictionary()
         self.checks = WeakValueDictionary()
+        self.connections = {}
         self.reads = {}
 
     @staticmethod
@@ -132,11 +137,19 @@ class ModelRuns:
     async def prepare(self, principal, project, data, key, observations, disconnected):
         scope = (asyncio.get_running_loop(), principal.tenant_id, project)
         checks = observations.checks.setdefault(scope, set())
+        group = observations.connections.setdefault(scope, AdmissionConnections())
+        group.active += 1
+        current = _sessions.set(group)
         token = schema_checks.set(checks)
         try:
             return await self._prepare(principal, project, data, key, observations, disconnected)
         finally:
             schema_checks.reset(token)
+            _sessions.reset(current)
+            group.active -= 1
+            if not group.active:
+                del observations.connections[scope]
+                group.close()
 
     async def _prepare(self, principal, project, data, key, observations, disconnected):
         loop = asyncio.get_running_loop()
@@ -238,7 +251,7 @@ class ModelRuns:
         elif not all(isinstance(data[k], str) and 0 < len(data[k]) <= 200
                      and chr(0) not in data[k] for k in ("modelId", "modelVersion")):
             raise DomainError("VAL-0003", "Model identity required", 422)
-        with self.db.transaction(principal.tenant_id) as conn:
+        with self.db.transaction(principal.tenant_id, admission=_sessions.get()) as conn:
             conn = LockedMembership(conn)
             prior = self._prior(conn, principal, project, op, key, data)
             if prior is not None:
@@ -295,7 +308,7 @@ class ModelRuns:
                           required_bytes=observed.total_bytes, max_host_load=Decimal(1))
         if monotonic() >= deadline:
             raise DomainError("RES-0007", "Model admission expired", 503, True)
-        with self.db.transaction(principal.tenant_id) as conn:
+        with self.db.transaction(principal.tenant_id, admission=_sessions.get()) as conn:
             if monotonic() >= deadline:
                 raise DomainError("RES-0007", "Model admission expired", 503, True)
             conn = LockedMembership(conn)
