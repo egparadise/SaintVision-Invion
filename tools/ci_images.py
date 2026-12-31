@@ -20,6 +20,7 @@ PINS = {
     "python:3.12-alpine": "3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc",
     "python:3.12-slim": "df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76",
     "python:3.12-bookworm": "1881c05f01b230414fa4b1fc23f0ac4890a34d1ebdfddbf8e06324dc0bf02ff3",
+    "nginx:alpine": "25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8",
     "nginx:1.27-alpine": "65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
     "curlimages/curl:8.12.1": "94e9e444bcba979c2ea12e27ae39bee4cd10bc7041a472c4727a558e213744e6",
     "docker/dockerfile:1": "572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183",
@@ -44,7 +45,7 @@ def inspect(ref):
     proc = docker("image", "inspect", ref)
     if proc.returncode:
         raise ValueError(f"cannot inspect {ref}")
-    image, = json.loads(proc.stdout)
+    (image,) = json.loads(proc.stdout)
     if (image["Os"], image["Architecture"]) != ("linux", "amd64"):
         raise ValueError(f"unexpected platform for {ref}")
     return image
@@ -63,7 +64,7 @@ def fetch(key, *, canonical=False):
                 break
             reason = next((s for s in ("Request blocked", "429", "manifest unknown",
                          "not found", "denied", "timeout") if s in proc.stderr), f"exit={proc.returncode}")
-            if "digest mismatch" in proc.stderr.lower():
+            if any(s in proc.stderr.lower() for s in ("digest mismatch", "digest did not match", "digest verification failed")):
                 raise ValueError("pull reported digest mismatch")
         print(f"CI pull failed: {reason}", file=sys.stderr)
         if attempt < 3:
@@ -83,7 +84,11 @@ def fetch(key, *, canonical=False):
             raise ValueError(f"could not verify local alias {key}")
     elif canonical and ref != hub:
         # Some production checks require the original repository, not just its bytes.
-        if inspect(hub)["Id"] != image["Id"]:
+        try:
+            original = inspect(hub)
+        except ValueError as exc:
+            raise ValueError(f"verified mirror cannot satisfy required canonical name {hub}") from exc
+        if original["Id"] != image["Id"]:
             raise ValueError(f"canonical reference unavailable for {hub}")
     print(f"CI verified source={ref} retries={attempt - 1}", file=sys.stderr)
     return ref

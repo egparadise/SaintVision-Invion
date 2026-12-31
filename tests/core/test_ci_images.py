@@ -77,3 +77,38 @@ def test_services_and_explicit_hub_pulls():
                 assert line.strip() == "image: postgres:16@sha256:" + ci.PINS["postgres:16"]
             if "docker pull " in line:
                 assert path.name == "backend.yml" and '"$MLFLOW_IMAGE"' in line
+
+
+def test_wrong_platform_is_not_a_download_failure(monkeypatch):
+    calls = []
+
+    def run(*args):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, '[{"Os":"linux","Architecture":"arm64"}]', "")
+
+    monkeypatch.setattr(ci, "docker", run)
+    with pytest.raises(ValueError, match="platform"):
+        ci.fetch("postgres:16")
+    assert [c[0] for c in calls] == ["pull", "image"]
+
+
+def test_pinned_minio_mirror_has_exact_namespace_and_digest(fake, monkeypatch):
+    hub = "coollabsio/minio@sha256:" + "a" * 64
+    mirror = "mirror.gcr.io/" + hub
+    calls, failures, image = fake
+    failures.extend(["Request blocked"] * 3)
+    image["RepoDigests"] = [mirror]
+    assert ci.fetch("docker.io/" + hub) == mirror
+    assert [c[-1] for c in calls] == [hub] * 3 + [mirror]
+    failures.extend(["Request blocked"] * 3)
+    monkeypatch.setattr(ci, "inspect", lambda ref: image if ref == mirror else {"Id": "wrong"})
+    with pytest.raises(ValueError, match="canonical"):
+        ci.fetch(hub, canonical=True)
+
+
+def test_digest_failure_does_not_retry(fake):
+    calls, failures, _ = fake
+    failures.append("digest mismatch")
+    with pytest.raises(ValueError, match="digest mismatch"):
+        ci.fetch("postgres:16")
+    assert len(calls) == 1

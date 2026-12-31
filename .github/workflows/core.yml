@@ -121,6 +121,7 @@ jobs:
         name: Start digest-pinned product ObjectStore service
         run: |
           pg_ref=$(python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --ref postgres:16)
+          docker image inspect "${pg_ref##*/}" >/dev/null || { echo "LAN guard requires canonical postgres digest" >&2; exit 1; }
           echo "CI_PG_REF=$pg_ref" >> "$GITHUB_ENV"
           MINIO_IMAGE=$(python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --ref "$MINIO_IMAGE")
           docker run --detach --rm --platform linux/amd64 \
