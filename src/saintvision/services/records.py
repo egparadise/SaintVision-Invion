@@ -40,13 +40,15 @@ class ArtifactPin:
 
 
 @dataclass(frozen=True, slots=True)
-class KernelSuccess:
+class KernelOutcome:
     """Server-only projection of an immutable, verified completion."""
 
     tenant_id: uuid.UUID
     run_id: str
     attempt_count: int
     evidence_id: str
+    state: str
+    reason: str
 
 
 def seal_run_record(
@@ -58,7 +60,7 @@ def seal_run_record(
     component_versions: dict[str, str] | None = None,
     artifacts: list[ArtifactPin] | None = None,
     bundle_id: str | None = None,
-    success: KernelSuccess | None = None,
+    outcome: KernelOutcome | None = None,
 ) -> RunRecord:
     """Write the immutable record of a finished Run.
 
@@ -72,12 +74,14 @@ def seal_run_record(
     run = session.get(Run, run_id)
     if run is None or run.tenant_id != tenant_id:
         raise InvError(RES_RUN_NOT_FOUND, "run not found")
-    if success is not None and (
-        run.state != "draft" or (success.tenant_id, success.run_id) != (tenant_id, run_id)
-        or success.attempt_count < 1 or not success.evidence_id
+    if outcome is not None and (
+        run.state != "draft" or (outcome.tenant_id, outcome.run_id) != (tenant_id, run_id)
+        or outcome.attempt_count < 0 or not outcome.evidence_id or not outcome.reason
+        or outcome.state not in {"succeeded", "failed", "cancelled"}
+        or (outcome.state == "succeeded" and (outcome.attempt_count == 0 or outcome.reason != "completed"))
     ):
         raise InvError(VAL_SCHEMA, "kernel completion does not match this run")
-    if success is None and not is_terminal(run.state):
+    if outcome is None and not is_terminal(run.state):
         raise InvError(
             VAL_SCHEMA,
             f"a run record can only be sealed for a finished run, not one in {run.state}",
@@ -103,14 +107,14 @@ def seal_run_record(
         record_id=new_id("run_record"),
         tenant_id=tenant_id,
         run_id=run_id,
-        final_state="succeeded" if success else run.state,
-        termination_reason="completed" if success else run.termination_reason,
-        evidence_id=success.evidence_id if success else run.evidence_id,
+        final_state=outcome.state if outcome else run.state,
+        termination_reason=outcome.reason if outcome else run.termination_reason,
+        evidence_id=outcome.evidence_id if outcome else run.evidence_id,
         bundle_id=bundle_id,
         bundle_hash=resolved_bundle_hash,
         workload_spec_sha256=workload.spec_sha256,
         component_versions=component_versions or {},
-        attempt_count=success.attempt_count if success else run.attempt_count,
+        attempt_count=outcome.attempt_count if outcome else run.attempt_count,
         sealed_at=now,
     )
     session.add(record)
