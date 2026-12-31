@@ -14,7 +14,7 @@ REVISION = "1efea494f026e932360c35ae811b6423d874a2e7"
 BASE_FILES = ("tools/lan_pilot.py","tools/lan_pki.py","deploy/lan/peer_policy_phase.py",
               "deploy/lan/worker_config.py","deploy/lan/worker_leaf_rotation.py",
               "deploy/lan/worker_peer_floor.py","deploy/lan/worker_plain_rotation.py")
-HELPERS = ("node_fleet_preflight.py","node_replacement_registration.py","node_replacement_key.py","node_transition_ledger.py","node_first_record_command.py","node_first_record.py","node_restore_guard.py","node_work_preflight.py", "node_batch_bridge.py","node_fleet_handover.py", "node_membership_claim.py","node_membership_cancel.py","node_membership_approval.py",
+HELPERS = ("node_renewal_unknown.py","node_withdrawal_command.py","install_renewal_departures.py","node_renewal_survivors.py","node_fleet_preflight.py","node_replacement_registration.py","node_replacement_key.py","node_transition_ledger.py","node_first_record_command.py","node_first_record.py","node_restore_guard.py","node_work_preflight.py", "node_batch_bridge.py","node_fleet_handover.py", "node_membership_claim.py","node_membership_cancel.py","node_membership_approval.py",
            "node_transition_approval.py","node_transition_closure.py","node_preserved_registration.py")
 
 
