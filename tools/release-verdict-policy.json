@@ -441,6 +441,10 @@
     {
      "name": "recovery (isolated-replacement)",
      "minimumPassed": 1
+    },
+    {
+     "name": "recovery (clear-succession)",
+     "minimumPassed": 1
     }
    ]
   },
@@ -1185,6 +1189,9 @@
     }
    ],
    "jobs": [
+    {
+     "name": "web-smoke-proof"
+    },
     {
      "name": "s12-acceptance-evidence"
     },
