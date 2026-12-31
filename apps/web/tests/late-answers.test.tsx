@@ -9,6 +9,7 @@ import { ResourceExplorer } from '@/features/desktop/ResourceExplorer';
 import { PlacementSimulator } from '@/features/placement/PlacementSimulator';
 import { RunDetail } from '@/features/runs/RunDetail';
 import * as kernel from '@/shared/api/kernelMutations';
+import { setSessionOwner } from '@/shared/api/sessionOwner';
 import * as shards from '@/shared/api/shardObservation';
 import * as resume from '@/shared/api/workspaceResume';
 
@@ -412,6 +413,165 @@ describe('a request that ends after another Run was opened', () => {
       expect(named('동기화').disabled).toBe(false);
       await act(async () => { refuse(new Error('no answer')); });
       expect(at('run-reclaim-notice')).toBeNull();
+    });
+  });
+
+  describe('cancelling the Run', () => {
+    let refuse: (reason: Error) => void;
+    let accept: () => void;
+    const cancel = vi.fn(() => new Promise<void>((done, fail) => { accept = done; refuse = fail; }));
+    const openToCancel = (id: string, state = 'running') => show(
+      <RunDetail run={run(id, state)} onBack={() => {}} onCancelRun={cancel} />);
+    const ask = async () => {
+      await press('Run 취소');
+      await press('즉시 취소 실행');
+    };
+    const result = (id: string, state: string) => {
+      routes[`/v1/projects/prj_1/runs/${id}/result`] = { runId: id, projectId: 'prj_1', state };
+    };
+    beforeEach(() => { cancel.mockClear(); });
+
+    it('shows its failure on the Run it was asked for when that is opened again', async () => {
+      result('run_1', 'running');
+      await openToCancel('run_1');
+      await ask();
+      await openToCancel('run_2');
+      await act(async () => { refuse(new Error('no answer')); });
+      expect(host.textContent).not.toContain('취소를 확인하지 못했습니다');
+      await openToCancel('run_1');
+      expect(host.textContent).toContain('취소를 확인하지 못했습니다');
+    });
+
+    it('shows a failure that comes after the Run was opened again', async () => {
+      result('run_1', 'running');
+      await openToCancel('run_1');
+      await ask();
+      await openToCancel('run_2');
+      await openToCancel('run_1');
+      await act(async () => { refuse(new Error('no answer')); });
+      expect(host.textContent).toContain('취소를 확인하지 못했습니다');
+    });
+
+    it('does not report a failure for a Run the server has cancelled', async () => {
+      result('run_1', 'running');
+      await openToCancel('run_1');
+      await ask();
+      result('run_1', 'cancelled');
+      await openToCancel('run_2');
+      await act(async () => { refuse(new Error('no answer')); });
+      await openToCancel('run_1');
+      expect(host.textContent).not.toContain('취소를 확인하지 못했습니다');
+      expect(at('run-detail-status-badge')!.textContent).toBe('CANCELLED');
+    });
+
+    it('is still in progress when the Run is opened again, and says so when it was sent', async () => {
+      await openToCancel('run_1');
+      await ask();
+      await openToCancel('run_2');
+      await openToCancel('run_1');
+      await press('Run 취소');
+      expect([...host.querySelectorAll('button')].find((button) => button.textContent === '취소 처리 중...')?.disabled).toBe(true);
+      await act(async () => { accept(); });
+      expect(host.textContent).toContain('Run (run_1) 취소 요청이 전달되었습니다');
+    });
+  });
+
+  describe('after the detail was closed', () => {
+    const close = () => show(<p>list</p>);
+
+    it('shows the retry on the Run that asked, with the state the server has now', async () => {
+      routes[retryPath] = retried('run_1', 'run_child_1');
+      hold(retryPath);
+      await open('run_1');
+      await click('model-retry-prepare-btn');
+      await close();
+      await open('run_1');
+      expect(at<HTMLButtonElement>('model-retry-prepare-btn')!.disabled).toBe(true);
+      await close();
+      await answer(retryPath);
+      await open('run_2');
+      expect(at('model-retry-success-banner')).toBeNull();
+      await close();
+      routes['/v1/projects/prj_1/runs/run_child_1'] = { runId: 'run_child_1', projectId: 'prj_1', state: 'cancelled', version: 2, attempt: 1 };
+      await open('run_1');
+      expect(at('model-retry-success-banner')!.textContent).toContain('run_child_1');
+      expect(at('model-retry-success-banner')!.textContent).toContain('CANCELLED');
+      expect(at<HTMLButtonElement>('model-retry-prepare-btn')!.disabled).toBe(false);
+    });
+
+    it('says that the state of the new Run is unknown when the server does not answer', async () => {
+      routes[retryPath] = retried('run_1', 'run_child_1');
+      hold(retryPath);
+      await open('run_1');
+      await click('model-retry-prepare-btn');
+      await close();
+      await answer(retryPath);
+      await open('run_1');
+      expect(at('model-retry-success-banner')!.textContent).toContain('확인 못 함');
+      expect(at('model-retry-success-banner')!.textContent).not.toContain('PLANNED');
+    });
+
+    describe('a resume', () => {
+      let done: (value: any) => void;
+      let fail: (reason: Error) => void;
+      const current = (preparedResumeId: string | null) => {
+        routes['/v1/projects/prj_1/runs/run_1/resumptions/current'] = { runId: 'run_1', attempt: 1, version: 3, sourceResumeId: null, preparedResumeId };
+      };
+      beforeEach(async () => {
+        vi.spyOn(resume, 'createWorkspaceResumeOperation').mockImplementation(async (input: any) => ({ ...input, resumeId: 'rsm_1' }) as any);
+        vi.spyOn(resume, 'submitWorkspaceResume').mockImplementation(() => new Promise((yes, no) => { done = yes; fail = no; }));
+        await open('run_1', 'recovering');
+        await click('resume-prepare');
+        await close();
+      });
+
+      it('shows the approval number that came in the meantime', async () => {
+        current('rsm_1');
+        await act(async () => { done({ approval: { approvalId: 'apr_1' } }); });
+        await open('run_1', 'recovering');
+        expect(host.textContent).toContain('준비 완료: 승인 apr_1');
+      });
+
+      it('gives it to the detail that is open when it comes', async () => {
+        await open('run_1', 'recovering');
+        expect(at<HTMLButtonElement>('resume-prepare')!.disabled).toBe(true);
+        await act(async () => { done({ approval: { approvalId: 'apr_1' } }); });
+        expect(host.textContent).toContain('준비 완료: 승인 apr_1');
+        expect(at<HTMLButtonElement>('resume-prepare')!.disabled).toBe(false);
+      });
+
+      it('does not ask for the approval of a resume the server no longer holds', async () => {
+        current(null);
+        await act(async () => { done({ approval: { approvalId: 'apr_1' } }); });
+        await open('run_1', 'recovering');
+        expect(host.textContent).not.toContain('준비 완료: 승인 apr_1');
+      });
+
+      it('shows a failure, unless the server did prepare it', async () => {
+        current(null);
+        await act(async () => { fail(new Error('connection lost')); });
+        await open('run_1', 'recovering');
+        expect(host.textContent).toContain('재개 준비 실패: connection lost');
+      });
+
+      it('does not call a resume failed that the server prepared', async () => {
+        current('rsm_1');
+        await act(async () => { fail(new Error('connection lost')); });
+        await open('run_1', 'recovering');
+        expect(host.textContent).not.toContain('재개 준비 실패');
+      });
+
+      it('does not show it to another account', async () => {
+        await act(async () => { done({ approval: { approvalId: 'apr_1' } }); });
+        setSessionOwner({ id: 'other', tenantId: 'tnt' });
+        try {
+          await open('run_1', 'recovering');
+          expect(host.textContent).not.toContain('apr_1');
+          await close();
+        } finally { setSessionOwner(null); }
+        await open('run_1', 'recovering');
+        expect(host.textContent).toContain('apr_1');
+      });
     });
   });
 

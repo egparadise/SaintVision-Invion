@@ -895,11 +895,12 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
       }
       await fetchRuns();
     } catch (err) {
+      // The Run detail keeps the failure for its Run, also after another project was chosen.
       if (sessionRef.current !== currentSession || scopeRef.current !== currentScope) {
-        return;
+        throw err;
       }
       console.warn('Backend run cancellation API error:', err);
-      setActionError(cancelProblem(err));
+      setActionError(`Run (${runId}) ${cancelProblem(err)}`);
       throw err;
     }
   };
