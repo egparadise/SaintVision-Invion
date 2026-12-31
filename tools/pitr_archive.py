@@ -523,15 +523,16 @@ def capacity(site: Site, *, seconds: int, backup_days: int) -> dict:
     time.sleep(seconds)
     two, server = json.loads(site.sql(ask)), site.server()
     sampled = (two["lsn"] - one["lsn"]) / max(two["now"] - one["now"], 1) * 86400
-    average = two["bytes"] / max(two["since"] or 1, 1) * 86400
+    # Less than a day of statistics holds one-time work, such as a migration, and is no average.
+    average = two["bytes"] / two["since"] * 86400 if (two["since"] or 0) >= 86400 else None
     # A busy server closes a file at least every archive_timeout, full or not, and a kept file has full size.
     timed = 86400 / ARCHIVE_TIMEOUT * server["segment"]
-    daily = math.ceil(max(sampled, average) + timed)
+    daily = math.ceil(max(sampled, average or 0) + timed)
     # WAL is kept from the oldest retained backup on, and that one can be a whole interval older than seven days.
     days = retention.DEFAULT_DAYS + backup_days
     copies = math.ceil(days / backup_days)
     wal, bases = daily * days, copies * server["cluster"]
-    return {"sampledSeconds": seconds, "walPerDayGiB": {"sampled": round(sampled / GIB, 2), "average": round(average / GIB, 2),
+    return {"sampledSeconds": seconds, "walPerDayGiB": {"sampled": round(sampled / GIB, 2), "average": None if average is None else round(average / GIB, 2),
             "forcedSwitches": round(timed / GIB, 2), "planned": round(daily / GIB, 2)},
             "retentionDays": retention.DEFAULT_DAYS, "backupEveryDays": backup_days, "archiveNeedsGiB": round(wal / GIB, 1),
             "backupsNeedGiB": round(bases / GIB, 1), "archiveDiskFreeGiB": round(shutil.disk_usage(site.archive).free / GIB, 1),
