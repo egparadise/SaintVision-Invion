@@ -1,13 +1,19 @@
-name: R12 documented 01b-1 rollback proof
+name: R12 isolated PG16 timings
 on:
   push:
-    branches: [agent/codex/r12-rollback-proof]
+    branches: [agent/codex/r12-pg16-times]
 permissions:
   contents: read
 jobs:
   proof:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        size: [1024, 3072, 5120, indexed]
+    env:
+      SAMPLE: ${{ matrix.size }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,7 +36,7 @@ jobs:
             sleep 1
           done
           exit 1
-      - name: Execute verbatim r12 shell on throwaway databases
+      - name: Measure backup, independent verification and rollback
         run: python -u tests/r12_rollback_proof.py
         env:
           PYTHONPATH: src:services/control-plane/src:tools
