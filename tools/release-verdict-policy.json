@@ -1238,6 +1238,9 @@
      "name": "first-job"
     },
     {
+     "name": "start-order"
+    },
+    {
      "name": "data-recovery"
     }
    ],
@@ -1247,6 +1250,12 @@
      "minimumPassed": 1,
      "job": "first-job",
      "artifact": "pc3-first-job-junit"
+    },
+    {
+     "file": "pc3\\-start\\-order\\.xml",
+     "minimumPassed": 1,
+     "job": "start-order",
+     "artifact": "pc3-start-order-junit"
     },
     {
      "file": "pc3\\-data\\-recovery\\.xml",
@@ -2062,6 +2071,10 @@
   },
   {
    "test": "tests\\.integration\\.pc3_release_rehearsal::test_pc3_first_job",
+   "reason": "PC3 관찰, 복구 및 첫 실행 예행은 해당 이름으로 통과해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.pc3_release_rehearsal::test_pc3_start_order",
    "reason": "PC3 관찰, 복구 및 첫 실행 예행은 해당 이름으로 통과해야 합니다"
   },
   {

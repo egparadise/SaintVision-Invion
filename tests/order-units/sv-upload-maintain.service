@@ -1,0 +1,13 @@
+[Unit]
+Description=Resume verification and reconcile orphaned upload attempts
+Requires=docker.service
+After=docker.service sv-upload-writer.service
+OnFailure=sv-upload-alert@%n.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/saintvision/current
+ExecStart=/bin/bash /etc/saintvision/upload/maintain.sh
+TimeoutStartSec=150
+UMask=0077
+LimitCORE=0
