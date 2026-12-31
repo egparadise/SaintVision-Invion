@@ -71,7 +71,7 @@ def in_window(conn,login):
 
 
 @contextmanager
-def measured(conn, inventory, generation, key, *, writing):
+def measured(conn, inventory, generation, key, *, writing, prior=None):
     guard.require(conn.autocommit and conn.info.transaction_status==TransactionStatus.IDLE,"DEDICATED_READER")
     with conn.transaction():
         mode="READ WRITE" if writing else "READ ONLY"
@@ -85,7 +85,8 @@ def measured(conn, inventory, generation, key, *, writing):
         conn.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(names[1])))
         guard.require(conn.execute("SELECT EXISTS(SELECT FROM sv_transition.first_records)").fetchone()==(False,),
                       "FIRST_RECORD_EXISTS")
-        state=guard._sample_tables(conn,inventory,generation,key,lambda session:in_window(session,names[0]))
+        state=guard._sample_tables(conn,inventory,generation,key,lambda session:in_window(session,names[0]),
+                                   first_record=True, prior=prior)
         yield state,names
 
 
@@ -97,7 +98,7 @@ def baseline(conn, inventory, generation, key):
 def seal(conn, inventory, generation, key, before, archive):
     prior=guard.authentic(key,b"first-record-before-dump",before)
     digest=guard.backup_hash(archive)
-    with measured(conn,inventory,generation,key,writing=False) as (state,_):
+    with measured(conn,inventory,generation,key,writing=False,prior=prior) as (state,_):
         guard.compare(prior,state)
         return guard.envelope(key,b"first-record-sealed",dict(state=state,backup=digest))
 
@@ -113,7 +114,7 @@ def insert(conn, inventory, generation, key, sealed, archive, raw, signature, *,
     # and the binding between its database archive and this open descriptor.
     inventory_digest=verify_backups(approval,digest)
     guard.require(isinstance(inventory_digest,str) and len(inventory_digest)==64,"BACKUP_INVENTORY")
-    with measured(conn,inventory,generation,key,writing=True) as (state,names):
+    with measured(conn,inventory,generation,key,writing=True,prior=record["state"]) as (state,names):
         guard.compare(record["state"],state)
         guard.require(read_approval(raw,signature,trust=trust)==approval,"APPROVAL_CHANGED")
         identity,wal,_=in_window(conn,names[0])
