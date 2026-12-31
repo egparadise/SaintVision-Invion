@@ -1,0 +1,59 @@
+name: Production image registry preflight
+'on':
+  push:
+    branches:
+    - ci/codex/registry-preflight-a67becba
+permissions:
+  contents: read
+jobs:
+  api-image:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-core')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:inv_test_only@127.0.0.1:5432/postgres
+      INV_TEST_EVIDENCE_DIR: ${{ github.workspace }}/dist
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+        ref: a67becba414c1e9872923d390c818a94794e653e
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+        cache: pip
+        cache-dependency-path: 'requirements-test.txt
+
+          requirements-docs.txt
+
+          '
+    - run: python -m pip install -r requirements-test.txt -r requirements-docs.txt
+    - name: Prove the same test fails on the prior production image
+      run: 'mkdir -p dist "$RUNNER_TEMP/previous"
+
+        git archive HEAD^ | tar -x -C "$RUNNER_TEMP/previous"
+
+        docker build -f "$RUNNER_TEMP/previous/deploy/Dockerfile.backend" -t previous-api "$RUNNER_TEMP/previous"
+
+        if INV_TEST_SERVER_IMAGE=previous-api python -m pytest -q --noconftest tests/backend_image_registries.py > "$RUNNER_TEMP/previous-output" 2>&1; then exit 1; else rc=$?; fi
+
+        test "$rc" = 1
+
+        grep -F "AssertionError: missing release registry directory" "$RUNNER_TEMP/previous-output"
+
+        grep -F "1 failed" "$RUNNER_TEMP/previous-output"
+
+        '
+    - name: Create disposable CX01 PostgreSQL
+      run: "mkdir -p .work\ncx01_owner=\"${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}\"\ncx01_name=\"sv-cx01-${cx01_owner}\"\ndocker run -d \\\n  --cidfile .work/cx01-container-id \\\n  --name \"$cx01_name\" \\\n  --label \"ai.saintvision.kernel-test=$cx01_owner\" \\\n  --label \"ai.saintvision.cx01=$cx01_owner\" \\\n  --label \"ai.saintvision.created-by=github-actions\" \\\n  --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid \\\n  -e POSTGRES_PASSWORD=inv_test_only \\\n  -e POSTGRES_DB=postgres \\\n  -p 127.0.0.1:5432:5432 \\\n  --health-cmd 'pg_isready -U postgres' \\\n  --health-interval 2s --health-timeout 2s --health-retries 30 \\\n  postgres:16\ncx01_id=\"$(cat .work/cx01-container-id)\"\nfor attempt in $(seq 1 45); do\n  health=\"$(docker inspect --format '{{.State.Health.Status}}' \"$cx01_id\")\"\n  if [ \"$health\" = healthy ]; then break; fi\n  if [ \"$(docker inspect --format '{{.State.Running}}' \"$cx01_id\")\" != true ]; then\n    docker logs \"$cx01_id\"\n    exit 1\n  fi\n  sleep 2\ndone\ntest \"$(docker inspect --format '{{.State.Health.Status}}' \"$cx01_id\")\" = healthy\ntest \"$(docker inspect --format '{{index .Config.Labels \"ai.saintvision.kernel-test\"}}' \"$cx01_id\")\" = \"$cx01_owner\"\ntest \"$(docker inspect --format '{{index .Config.Labels \"ai.saintvision.cx01\"}}' \"$cx01_id\")\" = \"$cx01_owner\"\ntest \"$(docker inspect --format '{{.Name}}' \"$cx01_id\")\" = \"/$cx01_name\"\necho \"CX01_CONTAINER=$cx01_id\" >> \"$GITHUB_ENV\"\necho \"INV_TEST_ADMIN_DSN=postgresql://postgres:inv_test_only@127.0.0.1:5432/postgres\" >> \"$GITHUB_ENV\"\n"
+    - name: Build production API image and require explicit configuration
+      run: "docker build -f deploy/Dockerfile.backend -t \"inv-api-test:$GITHUB_SHA\" .\nimage_id=$(docker image inspect --format '{{.Id}}' \"inv-api-test:$GITHUB_SHA\")\ntest \"$(docker image inspect --format '{{.Config.User}}' \"$image_id\")\" = '65532:65532'\nif docker run --rm --network=none --read-only \"inv-api-test:$GITHUB_SHA\" > dist/api-unconfigured.log 2>&1; then\n  echo 'Unconfigured production API must not start'\n  exit 1\nfi\ngrep -q 'Explicit Control Plane identity/database/Workspace configuration unavailable' dist/api-unconfigured.log\n# Keep the host publish loopback-only. Candidate containers on the\n# same default bridge receive the exact owned CX01 address instead\n# of widening the host port or guessing the bridge gateway.\ncx01_ip=$(docker inspect --format '{{(index .NetworkSettings.Networks \"bridge\").IPAddress}}' \"$CX01_CONTAINER\")\ntest -n \"$cx01_ip\"\ndocker run --rm --network=bridge postgres:16 pg_isready -h \"$cx01_ip\" -p 5432 -U postgres\necho \"INV_TEST_SERVER_IMAGE=$image_id\" >> \"$GITHUB_ENV\"\necho \"INV_TEST_CONFIG_IMAGE=$image_id\" >> \"$GITHUB_ENV\"\necho \"INV_CONTAINER_TEST_DB_HOST=$cx01_ip\" >> \"$GITHUB_ENV\"\n"
+    - name: Load both release acceptance registries as the production API user
+      run: python -m pytest -q --noconftest tests/backend_image_registries.py --junitxml=dist/backend-image-registries.xml
+    - name: Exercise image configuration, tenant routes and current contracts
+      run: "python -m pytest -q --junitxml=dist/api-neighbors.xml tests/integration/test_server_container.py tests/core/test_server_config_volume.py tests/core/test_release_acceptance_policy.py tests/core/test_release_acceptance_resolver.py tests/core/test_release_acceptance_resolver_contract.py tests/test_core_workflow_cx01.py tests/test_lan_pilot_multinode.py::test_remote_node_dockerfile_sources_are_in_the_root_build_context tests/test_collect_release_verdict.py\npython - <<'PY'\nimport xml.etree.ElementTree as ET\nfor name in ('backend-image-registries','api-neighbors'):\n    cases=list(ET.parse('dist/'+name+'.xml').iter('testcase'))\n    assert cases and not any(c.find('skipped') is not None for c in cases)\n    print(name,len(cases))\nPY\n"
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: image-registry-checks
+        path: dist/*.xml
