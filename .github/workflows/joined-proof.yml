@@ -1,7 +1,7 @@
 name: Synthetic shell journey
 on:
   push:
-    branches: [ci/codex/shell-journey-01]
+    branches: [ci/codex/shell-journey-03]
 permissions:
   contents: read
 jobs:
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        boundary: [renew-first]
+        boundary: [replacement-sequence]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,7 +30,7 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age postgresql-client-16
-          python -m pip install . ./services/control-plane pytest httpx
+          python -m pip install . ./services/control-plane pytest httpx asyncssh
           (cd services/node-agent && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/current-node" ./cmd/inv-node)
           git worktree add --detach "$RUNNER_TEMP/previous" 1efea494f026e932360c35ae811b6423d874a2e7
           (cd "$RUNNER_TEMP/previous/services/node-agent" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/old-node" ./cmd/inv-node)
@@ -57,7 +57,8 @@ jobs:
             grep -E '^joined-frame [a-z_]+[.]py [0-9]{1,5}$' "$RUNNER_TEMP/private-interruption.log" || true
             exit "$result"
           }
-          echo "Synthetic shell journey passed"
+          sudo grep -Eq "^case 4 [0-9]+ [0-9]+ settle pass 0$" "$parent/product/trace.txt"
+          echo "Isolated settlement passed"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

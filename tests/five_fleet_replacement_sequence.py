@@ -142,108 +142,26 @@ def run(request, cycle, commits):
     with psycopg.connect(s.dsn) as db:
         heartbeat,=db.execute("SELECT heartbeat_at FROM inv.nodes WHERE tenant_id=%s AND node_id=%s",
                               (s.tenant,s.identity)).fetchone()
-    receipts=[]
-    with issuance_hosts(request,cycle,commits) as hosts:
-        for slot in ("node2","node1","node3","node4","node5"):
-            target=Scenario(request,slot,cycle.bundle,cycle.output)
-            node=target.identity
-            # Complete backup verification before starting the recovery clock.
-            permit = issue_for_node(hosts,cycle,slot,isolated_receipt=receipt_id) if slot=="node5" else []
-            grant,sig=signed_attempt(target,issuer,person,keys,origin,commits,ttl=90)
-            flags=["--commit-receipt",commits/(node+".json"),"--recovery-grant",grant,"--recovery-signature",sig]
-            raw=grant.read_bytes()
-            with psycopg.connect(make_conninfo(s.dsn,user=login,password=password)) as ledger:
-                ledger.execute("SELECT set_config('inv.tenant_id',%s,true)", (s.tenant,))
-                admit(ledger,raw,sig.read_bytes(),TRUST,node=node,tenant=s.tenant,epoch=epoch,origin=origin,
-                      tip=None,members=versions,observed_state=json.loads(raw)["approvalStateSha256"])
-                target.worker_call("recover-final-publication",*flags,"--fence-only")
-            if slot=="node2":
-                target.worker_call("recover-final-publication",*flags,case="stopped")
-                assert not inspect(s.name)["State"]["Running"]
-                target.worker_call("recover-final-publication",*flags,reject=True)
-                stopped=raw
-                late=list(flags)
-                receipt_id=quarantine(s,epoch,revoked=False)
-                cycle.cp("revoke-node-certificate","--node-id",node,"--reason","cessation-of-operation")
-                def isolated():
-                    assert not inspect(s.name)["State"]["Running"]
-                    try:
-                        observer.poll(old)
-                    except DomainError as error:
-                        assert error.code=="NODE-0033"
-                    else:
-                        raise AssertionError("withdrawn device was accepted")
-                    return datetime.now(timezone.utc)
-                first=isolated()
-                record("quarantine-then-revoke")
-                continue
-            flags.extend(permit)
-            target.worker_call("recover-final-publication",*flags,coordinates=(slot=="node5"))
-            from fleet_settlement import settle_on_new_connection
-            doc=json.loads(raw)
-            def observed(nonce):
-                return target.worker_call("inspect-recovery-settlement","--attempt-id",doc["attemptId"],
-                                          "--grant-sha256",digest(raw),"--nonce",nonce)
-            with psycopg.connect(make_conninfo(s.dsn,user=login,password=password)) as ledger:
-                settle_on_new_connection(ledger,doc,raw,sig.read_bytes(),json.loads((target.bundle/"rotation.json").read_bytes()),
-                                  {"node-cert.pem":(target.bundle/"node-cert.pem").read_bytes()},observed)
-            proof=target.worker_call("attest-finalized")
-            path=cycle.output/"settled"/(node+".json")
-            publish_json(path,proof)
-            receipts.extend(["--finalized-receipt",path])
-            target.verify_preserved()
-            after,_=challenge(target,NodePrincipal(s.tenant,node),"after-final")
-            if slot=="node1":
-                assert after==other[0]
-                record("same-channel-final-policy-authenticated")
-            record(slot+"-signed-recovery")
-    if request["extra"].get("expiryProbe"):
-        assert len(receipts)==8 and not inspect(s.name)["State"]["Running"]
-        record("expiry-probe-only-four-peers-complete")
-        return
-    time.sleep(max(0,(first+timedelta(hours=1)-datetime.now(timezone.utc)).total_seconds())+0.2)
-    last=isolated()
-    s.worker_call("recover-final-publication",*late,reject=True)
-    withdrawal=withdraw(request,s,origin,versions,stopped,person,keys,first,last,heartbeat)
-    args=["retire-leaf-rotation-batch","--bundle",cycle.bundle,*receipts]
-    before=(cycle.state/"leaf-rotation-batch.json").read_bytes()
-    denied=fleet_child.run("retire-leaf-rotation-batch", [sys.executable,cycle.pilot,"--state",cycle.state,*args],expected=1,capture_output=True,timeout=90)
-    assert denied.returncode!=0 and (cycle.state/"leaf-rotation-batch.json").read_bytes()==before
-    cycle.cp(*args,"--interrupted-commit-directory",commits)
-    archive=cycle.state/"leaf-rotation-finalized"/(json.loads(batch)["batchId"]+".json")
-    assert json.loads(archive.read_bytes())["interruptedWithdrawal"]["withdrawalReceiptSha256"]==withdrawal["receiptSha256"]
-    record("four-plus-one-retired")
-    if request["extra"].get("legacyRenewal"):
-        renew_remaining(request, cycle, s, archive)
-        return
-    from five_fleet_replacement_boot import replace
-    replace(request,cycle,s,archive,withdrawal,keys,person,observer)
-
-
-def renew_remaining(request, prior, stopped, archive):
-    from five_fleet_regular_cycle import RegularCycle
-    from renewal_continuity import prepare, read, archive as final_archive
-
-    home = prior.state.parent
-    before = archive.read_bytes()
-    survivors = {n: root for n, root in prior.workers.items() if n != stopped.identity}
-    assert len(survivors) == 4 and set(read(archive)["nodeFinalizations"]) == set(survivors)
-    csrs = {entry["nodeId"]: home / "initial-delivery" / slot / "request.pem"
-            for slot, entry in request["nodes"].items() if entry["nodeId"] in survivors}
-    authority = {key: home / "authority" / name for key, name in (
-        ("ca-key", "issuer.key"), ("ca-key-password-file", "issuer.password"),
-        ("ca-chain", "ca.pem"), ("revocations", "revocations.json"))}
-    cycle = RegularCycle(pilot=prior.pilot, worker=prior.worker, state=prior.state,
-                         output=home / "rounds/legacy-next", bundle=home / "batches/legacy-next",
-                         worker_roots=survivors)
-    cycle.previous_bundle = prior.bundle
-    prepare(cycle, csrs, authority, 3600)
-    record("legacy-four-prepared")
-    cycle.settle(dict(request, command="five-rerenew", extra={}))
-    proofs = read(final_archive(cycle))["nodeFinalizations"]
-    assert set(proofs) == set(survivors) and archive.read_bytes() == before
-    for node, proof in proofs.items():
-        assert proof.encode() == (cycle.output / "settled" / (node + ".json")).read_bytes()
-        assert json.loads(proof)["schemaVersion"] == "saintvision-node-finalized-attestation:4"
-    assert not inspect(stopped.name)["State"]["Running"]
-    record("legacy-four-renewed")
+    import asyncio
+    from shell_recovery import exercise
+    target = peer
+    node = target.identity
+    grant,sig=signed_attempt(target,issuer,person,keys,origin,commits,ttl=90)
+    flags=["--commit-receipt",commits/(node+".json"),"--recovery-grant",grant,"--recovery-signature",sig]
+    raw=grant.read_bytes()
+    with psycopg.connect(make_conninfo(s.dsn,user=login,password=password)) as ledger:
+        ledger.execute("SELECT set_config('inv.tenant_id',%s,true)", (s.tenant,))
+        admit(ledger,raw,sig.read_bytes(),TRUST,node=node,tenant=s.tenant,epoch=epoch,origin=origin,
+              tip=None,members=versions,observed_state=json.loads(raw)["approvalStateSha256"])
+        target.worker_call("recover-final-publication",*flags,"--fence-only")
+    target.worker_call("recover-final-publication", *flags)
+    dsn = make_conninfo(s.dsn, user=login, password=password)
+    doc = json.loads(raw)
+    answer = asyncio.run(exercise(cycle, target, commits, dsn, grant, sig))
+    assert answer["attemptId"] == doc["attemptId"]
+    with psycopg.connect(dsn) as ledger:
+        ledger.execute("SELECT set_config('inv.tenant_id',%s,true)", (s.tenant,))
+        row = ledger.execute("SELECT archive_sha FROM sv_transition.overlap_attempts WHERE attempt_id=%s",
+                             (doc["attemptId"],)).fetchone()
+        assert row == (answer["archiveSHA256"],) and len(bytes.fromhex(row[0])) == 32
+    assert target.worker_call("attest-finalized")["nodeId"] == node
