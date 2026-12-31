@@ -3540,11 +3540,11 @@ describe('ACC-09 WCAG 2.2 AA Contrast Compliance & Strict Fail-Closed Token Inve
     // Exact ratchet assertions covering 100% of DeveloperStudio style declarations
     expect(totalStyleAttrs, 'Total style attributes in DeveloperStudio must be exactly 240').toBe(240);
     expect(checkedObjects, 'Style objects with explicit background and foreground must be exactly 31').toBe(31);
-    expect(checkedPairs, 'Evaluated foreground-background pairs across conditional branches must be exactly 149').toBe(149);
+    expect(checkedPairs, 'Evaluated foreground-background pairs across conditional branches must be exactly 151').toBe(151);
     expect(unboundColorObjects, 'Elements with foreground color inheriting container background must be exactly 89').toBe(89);
     expect(checkedObjects + unboundColorObjects, 'Total covered color style objects must be exactly 120').toBe(120);
     expect(checkedBorderObjects, 'Style objects with explicit border token declarations must be exactly 61').toBe(61);
-    expect(checkedBorderPairs, 'Evaluated border-background pairs across conditional and container branches must be exactly 86').toBe(86);
+    expect(checkedBorderPairs, 'Evaluated border-background pairs across conditional and container branches must be exactly 88').toBe(88);
     expect(violations, `Expected 0 style-pair contrast/collision violations in DeveloperStudio, got:\n${violations.join('\n')}`).toEqual([]);
   });
 

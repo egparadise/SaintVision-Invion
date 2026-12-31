@@ -158,3 +158,57 @@ it('says what the Gateway time measures', async () => {
   await show(<Header currentTheme="light" onToggleTheme={() => {}} activeTab="dashboard" onSelectTab={() => {}} />);
   expect(at('gateway-status-dot')!.parentElement!.title).toBe('제어 서버 응답 시간. DB와 실행 작업자는 확인하지 않음');
 });
+
+describe('Studio after a cancellation or a receipt', () => {
+  const studio = (runs: any[], initialRunId = RUN) => show(<DeveloperStudio project={{ id: PROJECT, name: 'P', createdAt: '2026-12-31T00:00:00Z' }} nodes={[]}
+    runs={runs} currentUser={{ id: 'u', name: 'U', role: 'requester', tenantId: 't' }} initialStep={4} initialRunId={initialRunId} />);
+  const band = () => { const e = at('reclaim-notice-banner'); return e && [e.getAttribute('role'), e.style.color]; };
+
+  it('tells why a cancellation did not go through', async () => {
+    result = () => empty;
+    shards = () => member('running');
+    serve();
+    const running = { ...run, state: 'running' };
+    await studio([running]);
+    const api = vi.mocked(client.apiClient);
+    const rest = api.getMockImplementation()!;
+    let failure: unknown = refusal(409, 'GRAPH-0003', 'Run version differs');
+    api.mockImplementation(async (path: string, options?: any) => {
+      if (path.endsWith('/cancel')) throw failure;
+      return rest(path, options) as never;
+    });
+    const cancel = async () => {
+      await press(button('즉시 취소 (Cancel)'));
+      await press([...at('cancel-modal')!.querySelectorAll('button')].at(-1));
+      expect(at('cancel-modal')).toBeNull();
+      return at('studio-action-notice')!;
+    };
+    let notice = await cancel();
+    expect(notice.getAttribute('role')).toBe('alert');
+    expect(notice.textContent).toContain('취소가 거절됐습니다: Run version differs (GRAPH-0003)');
+    failure = new TypeError('Failed to fetch');
+    notice = await cancel();
+    expect(notice.textContent).toContain('취소를 확인하지 못했습니다');
+    expect(band()).toBeNull();
+  });
+
+  it('is green only when the release is confirmed', async () => {
+    const receipt = { reason: 'exited', processStarted: true, exitCode: 0, finishedAt: '2026-12-31T00:00:00Z' };
+    shards = () => member('stopped');
+    result = () => empty;
+    serve();
+    await studio([run, { ...run, id: 'run_other' }]);
+    result = () => ({ ...empty, stopReceipt: receipt });
+    await press(at('inspect-receipt-btn'));
+    expect(band()).toEqual(['status', 'var(--color-text-secondary)']);
+    result = () => ({ ...empty, stopReceipt: receipt, resourceReleasePending: false });
+    await press(at('inspect-receipt-btn'));
+    expect(band()).toEqual(['status', 'var(--color-status-online)']);
+    result = () => { throw refusal(500, 'SYS-0001', 'server fault'); };
+    await press(at('inspect-receipt-btn'));
+    expect(band()).toEqual(['alert', 'var(--color-status-offline)']);
+    // It says nothing about another Run.
+    await studio([run, { ...run, id: 'run_other' }], 'run_other');
+    expect(band()).toBeNull();
+  });
+});

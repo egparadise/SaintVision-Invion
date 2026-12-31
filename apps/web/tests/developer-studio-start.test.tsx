@@ -53,7 +53,7 @@ describe('DeveloperStudio actual start API sequence', () => {
   it.each([
     ['', null], [' after an earlier Run was opened in Studio', 'run_OLD'],
   ])('prepares without executing, resumes approval, and enqueues only after approval%s', async (_name, opened) => {
-    const earlier = { id: 'run_OLD', projectId, state: 'failed', version: 7, attempt: 1 } as any;
+    const earlier = { id: 'run_OLD', projectId, state: 'cancelled', version: 7, attempt: 1 } as any;
     const run = { runId, tenantId, projectId, state: 'draft', version: 1, attempt: 0 };
     const approval = {
       approvalId: 'apr_0123456789ABCDEFGHJKMNPQRS', status: 'pending', actionDigest: 'a'.repeat(64),
