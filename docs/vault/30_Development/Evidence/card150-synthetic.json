@@ -13,8 +13,8 @@
   ],
   "observerInput": "simulated-results-and-clock",
   "lock": "postgres-advisory",
-  "runId": 52964459186,
-  "commit": "2c0edca07407a200ae1190a969c6e3379c3aae54",
+  "runId": 52999459273,
+  "commit": "7156440656d3e093bde761a53829c73d69290ed9",
   "passedCases": [
     "test_cli_accepts_root_password_after_init_subcommand",
     "test_continuous_cli_excludes_second_observer_and_releases",
@@ -30,8 +30,8 @@
   ],
   "inputs": {
     ".github/workflows/card150-synthetic.yml": {
-      "blob": "af3d2d5effc0cb134118647f54d4b43c0d059122",
-      "sha256": "37c81a06819265f3f20f8cca809d98b556b20993e765d45c8b9343908dfaf369"
+      "blob": "a2747508c3d3f9bc065094931f24fd598b6afcca",
+      "sha256": "3b67b18fc70b8021b8f02ac4cdb77e7551a1546134f36e30e7752aaa8be3473c"
     },
     "tools/lan_pilot.py": {
       "blob": "f457f4f58089f642cf79098a60a60fe35cc9aef3",
