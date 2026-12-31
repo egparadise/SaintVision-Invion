@@ -1,0 +1,45 @@
+name: Check CI pulls
+on:
+  push:
+    branches: [agent/codex/ci-image-verify]
+permissions:
+  contents: read
+jobs:
+  pull:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      MINIO_IMAGE: docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -m pip install -q pytest
+          python3 -m pytest --noconftest -q tests/core/test_ci_images.py
+      - if: always()
+        run: |
+          python3 - <<'PY'
+          from tools import ci_images as ci
+          import subprocess
+          run=ci.docker
+          def no_hub(*args):
+              if args[0]=='pull' and not args[-1].startswith('mirror.gcr.io/'):
+                  return subprocess.CompletedProcess(args,1,'','Request blocked')
+              return run(*args)
+          ci.docker=no_hub
+          ci.fetch('alpine:3.21')
+          PY
+          docker run --pull=never --rm alpine:3.21 true
+      - if: always()
+        run: |
+          ref=$(python3 tools/ci_images.py --ref "$MINIO_IMAGE")
+          docker run --rm --pull=never "$ref" --version
+          python3 tools/ci_images.py postgres:16 python:3.12-slim nginx:alpine
+          docker run --rm --pull=never postgres:16 postgres --version
+      - if: always()
+        run: |
+          mirror="mirror.gcr.io/${MINIO_IMAGE#docker.io/}"
+          curl -sS -D - "https://mirror.gcr.io/v2/coollabsio/minio/manifests/${MINIO_IMAGE#*@}" -o /tmp/manifest | grep -Ei '^(HTTP/|docker-content-digest:)'
+          sha256sum /tmp/manifest
+          docker image pull --platform linux/amd64 "$mirror"
