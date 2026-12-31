@@ -1,0 +1,39 @@
+name: Check isolated backup prerequisites
+on:
+  push:
+    branches: [ci/codex/restore-owner10]
+permissions:
+  contents: read
+jobs:
+  owner-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install . ./services/control-plane
+      - name: Run the real inventory in a private PG16 cluster
+        shell: bash
+        env:
+          FIXTURE_PORT: '54961'
+          DISPOSABLE_OWNER_TEST: owner10
+          RESTORE_TOOLS_DIR: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          test -x /usr/lib/postgresql/16/bin/initdb
+          data="$(mktemp -d)"
+          initdb -U postgres -A trust -D "$data" --locale=C -E UTF8 >/dev/null
+          pg_ctl -D "$data" -l "$data/test.log" -o "-p $FIXTURE_PORT -h 127.0.0.1 -k $data" -w start
+          trap 'pg_ctl -D "$data" -m fast -w stop' EXIT
+          createdb -h 127.0.0.1 -p "$FIXTURE_PORT" -U postgres owner10
+          PYTHONPATH=tests:src:services/control-plane/src:tools python - <<'PY'
+          from pg_full_schema import upgrade
+          import os
+          upgrade("postgresql://postgres@127.0.0.1:" + os.environ["FIXTURE_PORT"] + "/owner10", "0074_device_withdrawal")
+          PY
+          sha256sum tests/owner_check/*.py
+          python -I -B tests/owner_check/test_disposable.py
