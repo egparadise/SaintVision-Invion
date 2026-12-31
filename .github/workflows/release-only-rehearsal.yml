@@ -152,6 +152,13 @@ jobs:
           name: pc3-${{ matrix.job }}-junit
           path: /tmp/pc3-${{ matrix.job }}.xml
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure() && matrix.job == 'first-job'
+        continue-on-error: true
+        with:
+          name: first-job-events
+          path: ${{ runner.temp }}/first-job-events.jsonl
+          if-no-files-found: warn
   data-recovery:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
