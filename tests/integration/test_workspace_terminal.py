@@ -156,15 +156,7 @@ def terminal(first, request):
                 pytest.fail("PTY execution did not start")
             yield a
         finally:
-            actor = getattr(a, "cleanup_actor", "requester")
-            current = a.http.get(a.url, headers=a.headers(actor)).json()
-            if current["state"] == "running":
-                response = a.http.post(
-                    a.url + "/cancel",
-                    json={"expectedVersion": current["version"]},
-                    headers=a.headers(actor, key="terminal-cleanup"),
-                )
-                assert response.status_code == 200, response.text
+            cleanup_terminal(a)
             # The renewable delivery loop owns cancellation and the final receipt.
             future.result(timeout=40)
     # Physical deletion and reservation release must follow the signed stop receipt.
@@ -174,6 +166,35 @@ def terminal(first, request):
             break
         worker.once(a.e.tenant)
     assert container(a) is None and active(a) == 0
+
+
+def cleanup_terminal(a):
+    actor = getattr(a, "cleanup_actor", "requester")
+    for _ in range(3):
+        response = a.http.get(a.url, headers=a.headers(actor))
+        assert response.status_code == 200, response.text
+        current = response.json()
+        if current["state"] != "running":
+            return
+        # A committed stop can precede output verification. Let the delivery
+        # worker finish that transition instead of cancelling a completed Run.
+        with a.e.db.transaction(a.e.tenant) as conn:
+            if conn.execute(
+                "SELECT 1 FROM inv.node_stop_receipts WHERE command_id=%s",
+                (a.command["commandId"],),
+            ).fetchone():
+                return
+        response = a.http.post(
+            a.url + "/cancel",
+            json={"expectedVersion": current["version"]},
+            headers=a.headers(actor, key=f"terminal-cleanup-{current['version']}"),
+        )
+        if response.status_code == 200:
+            return
+        assert response.status_code == 409 and response.json()["code"] == "GRAPH-0003", response.text
+    # Only a completed transition may resolve the final version conflict.
+    response = a.http.get(a.url, headers=a.headers(actor))
+    assert response.status_code == 200 and response.json()["state"] != "running", response.text
 
 
 def ticket(a, *, actor="requester", origin=ORIGIN):
