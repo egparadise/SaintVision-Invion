@@ -14,6 +14,7 @@ withdrawn in between still refuses the answer.
 """
 
 from .contracts import validate_contract
+from .errors import DomainError
 
 #: Protocol 1, and every Node without operator limits, runs one execution at a time.
 SINGLE_SLOT = 1
@@ -104,6 +105,10 @@ def read(db, tenant, run_id):
 
     Not authorized here: the caller shows it only after its own check of the same Run version.
     """
+    try:
+        validate_contract("RunId", run_id)
+    except DomainError:
+        return None  # The caller's own check refuses this Run.
     with db.transaction(tenant) as conn:
         row = conn.execute(_WAITING, (run_id,)).fetchone()
     if not row:
