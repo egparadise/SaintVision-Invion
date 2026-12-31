@@ -40,6 +40,78 @@ class Cluster:
             self.gate(False)
 
 
+def drain(admin):
+    """Wait for running autovacuum workers. Never cancel one."""
+    deadline = time.monotonic() + 30
+    while admin.execute("SELECT EXISTS (SELECT FROM pg_stat_activity "
+                        "WHERE backend_type='autovacuum worker')").fetchone()[0]:
+        assert time.monotonic() < deadline, "an autovacuum worker is still running in the disposable cluster"
+        time.sleep(0.05)
+
+
+def settle(admin, base, db):
+    """Finish the maintenance that creating this fixture made due, in every connectable database.
+
+    The guard compares the WAL position of the whole cluster. An automatic analyze that earlier
+    fixtures made due, in postgres or template1 as well, would otherwise start between two samples.
+    Autovacuum stays on, and the guard, its comparison and its refusals are unchanged.
+    """
+    assert admin.execute("SHOW autovacuum").fetchone() == ("on",)
+    names = [name for name, in admin.execute("SELECT datname FROM pg_database WHERE datallowconn ORDER BY datname")]
+    # Touch nothing else. An outer fixture of a nested call is already closed to connections.
+    assert set(names) == {"postgres", "template1", db}, "unexpected connectable database in the disposable cluster"
+    # ANALYZE rewrites pg_statistic, so that table needs the second pass.
+    for command in ("VACUUM (FREEZE, ANALYZE)", "VACUUM (FREEZE)"):
+        drain(admin)
+        for name in names:
+            with psycopg.connect(base, dbname=name, autocommit=True) as session:
+                session.execute(command)
+                session.execute("SELECT pg_stat_force_next_flush()")
+    drain(admin)
+
+
+SNAPSHOT = {"seen": float("-inf")}
+
+
+def insert_position(admin):
+    return admin.execute("SELECT pg_current_wal_insert_lsn()").fetchone()[0]
+
+
+def follow_background_snapshot(admin):
+    """Help a test start early in a quiet interval. This proves nothing about the interval itself.
+
+    The background writer adds a RUNNING_XACTS record at most every 15 seconds, and only after other
+    WAL. This waits for any WAL after its own record, normally that one, without identifying it.
+    A record inside a guarded interval is still possible, and is still refused.
+    """
+    if time.monotonic() - SNAPSHOT["seen"] < 7:
+        return
+    # This record makes the next snapshot due. Its own end position leaves no gap before the wait.
+    own = admin.execute("SELECT pg_logical_emit_message(false, 'fixture', '')").fetchone()[0]
+    deadline = time.monotonic() + 60
+    while admin.execute("SELECT pg_current_wal_insert_lsn() <= %s::pg_lsn", (own,)).fetchone()[0]:
+        assert time.monotonic() < deadline, "no background snapshot in the disposable cluster"
+        time.sleep(0.05)
+    SNAPSHOT["seen"] = time.monotonic()
+
+
+def maintenance_due(dsn, **database):
+    """Relations of one database over PostgreSQL's own autovacuum thresholds."""
+    with psycopg.connect(dsn, autocommit=True, **database) as session:
+        return {name for name, in session.execute("""
+            SELECT s.schemaname||'.'||s.relname
+            FROM pg_stat_all_tables s JOIN pg_class c ON c.oid=s.relid,
+                 LATERAL (SELECT greatest(c.reltuples,0) AS n) size
+            WHERE (s.n_mod_since_analyze > current_setting('autovacuum_analyze_threshold')::float8
+                     + current_setting('autovacuum_analyze_scale_factor')::float8*size.n
+                   AND s.relid<>'pg_statistic'::regclass AND s.schemaname<>'pg_toast')
+               OR s.n_dead_tup > current_setting('autovacuum_vacuum_threshold')::float8
+                     + current_setting('autovacuum_vacuum_scale_factor')::float8*size.n
+               OR s.n_ins_since_vacuum > current_setting('autovacuum_vacuum_insert_threshold')::float8
+                     + current_setting('autovacuum_vacuum_insert_scale_factor')::float8*size.n
+            """)}
+
+
 @contextmanager
 def database():
     base = os.environ["TRANSITION_FIXTURE_DSN"]
@@ -67,7 +139,9 @@ def database():
                 writer.execute(sql.SQL("GRANT SELECT(subdbid,subenabled) ON pg_catalog.pg_subscription TO {}").format(ident))
             with psycopg.connect(make_conninfo(owner, user=role, password=password), autocommit=True) as reader:
                 fixture = Cluster(admin, owner, db, reader, role)
+                settle(admin, base, db)
                 fixture.gate(False)
+                follow_background_snapshot(admin)
                 yield fixture
         finally:
             admin.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(db)))
@@ -125,6 +199,32 @@ def backup(tmp_path):
 
 def verify(cluster, sealed, stream, callback=lambda fd: fd.read()):
     return guard.handoff(cluster.reader, cluster.inventory, 1, cluster.key, sealed, stream, callback)
+
+
+def test_fixture_starts_without_automatic_maintenance_due(cluster):
+    base = os.environ["TRANSITION_FIXTURE_DSN"]
+    cluster.gate(True)
+    try:
+        for name in ("postgres", "template1", cluster.db):
+            assert maintenance_due(base, dbname=name) == set()
+        # The same query does report a relation once enough rows changed.
+        # Autovacuum skips a locked table, so it cannot clear the counters before they are read.
+        with (psycopg.connect(cluster.dsn) as blocker,
+              psycopg.connect(cluster.dsn, autocommit=True) as writer):
+            blocker.execute("LOCK TABLE work IN SHARE UPDATE EXCLUSIVE MODE")
+            writer.execute("INSERT INTO work SELECT n,'shown','synthetic' FROM generate_series(10,2010) n")
+            writer.execute("SELECT pg_stat_force_next_flush()")
+            assert "public.work" in maintenance_due(base, dbname=cluster.db)
+    finally:
+        cluster.gate(False)
+
+
+def test_fixture_starts_in_a_quiet_interval(cluster):
+    position = insert_position(cluster.admin)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        assert insert_position(cluster.admin) == position
+        time.sleep(0.1)
 
 
 def test_exact_backup_and_no_new_connections_at_handoff(cluster, backup):
@@ -347,6 +447,9 @@ def test_observed_autovacuum_without_new_application_writes_refuses(cluster, bac
         while admin.execute(query, (name,)).fetchone()[0] <= initial:
             assert time.monotonic() < deadline, "no autovacuum observed on the disposable table"
             time.sleep(1)
+        # The count rises before the worker leaves. A worker still connected to the fixture is
+        # refused as an open fence, which is right but is not the refusal observed here.
+        drain(admin)
         with pytest.raises(guard.Refused, match="INTERVENING_WAL"):
             verify(cluster, evidence, backup, lambda fd: pytest.fail("restore entered"))
     finally:
