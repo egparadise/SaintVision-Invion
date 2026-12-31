@@ -261,7 +261,7 @@ func (v *fixedView) signedLayout(root, config *os.File, c node.Config, generatio
 	return cpu, binding, nil
 }
 
-func (v *fixedView) observe(root, proc *os.File, c node.Config, generation int64) (o fixedObservation, err error) {
+func (v *fixedView) observe(root, proc *os.File, c node.Config, generation int64, prior *priorFloor) (o fixedObservation, err error) {
 	config, err := v.directory(root, "config", 0, 0)
 	if err != nil {
 		return o, err
@@ -300,6 +300,10 @@ func (v *fixedView) observe(root, proc *os.File, c node.Config, generation int64
 	if err != nil {
 		return o, err
 	}
+	o.cert, policy, err = prior.selectPublic(o.cert, o.key, policy)
+	if err != nil {
+		return o, err
+	}
 	o.floor, err = node.DecodePeerFloor(identity, floor, policy, c, 1000)
 	if err != nil {
 		return o, err
@@ -312,7 +316,7 @@ func (v *fixedView) observe(root, proc *os.File, c node.Config, generation int64
 	return o, err
 }
 
-func observeFixedFloor(c node.Config, state, policy, cert, key, nonce string, pid int, generation int64) (map[string]any, error) {
+func observeFixedFloor(c node.Config, state, policy, cert, key, nonce string, pid int, generation int64, usePrior bool) (map[string]any, error) {
 	if generation < 1 || pid < 1 || state != "/state/journal" || policy != "/state/peer-policy.json" || cert != "/config/node-cert.pem" || key != "/config/node-key.pem" {
 		return nil, badFixed
 	}
@@ -326,10 +330,17 @@ func observeFixedFloor(c node.Config, state, policy, cert, key, nonce string, pi
 		return nil, badFixed
 	}
 	defer proc.Close()
+	var prior *priorFloor
+	if usePrior {
+		prior, err = readPriorFloor(os.Stdin)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var before, after fixedView
 	defer before.close()
 	defer after.close()
-	o, err := before.observe(root, proc, c, generation)
+	o, err := before.observe(root, proc, c, generation, prior)
 	if err != nil {
 		return nil, err
 	}
@@ -337,7 +348,10 @@ func observeFixedFloor(c node.Config, state, policy, cert, key, nonce string, pi
 	if err != nil {
 		return nil, err
 	}
-	last, err := after.observe(root, proc, c, generation)
+	if !prior.matches(receipt, o.key) {
+		return nil, badFixed
+	}
+	last, err := after.observe(root, proc, c, generation, prior)
 	if err != nil || !reflect.DeepEqual(before.stamps, after.stamps) || !reflect.DeepEqual(o, last) {
 		return nil, badFixed
 	}

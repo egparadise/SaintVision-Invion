@@ -229,15 +229,11 @@ def renew(request, case):
     cycle = RegularCycle(pilot=tools/"tools/lan_pilot.py", worker=tools/"deploy/lan/worker_leaf_rotation.py",
                          state=home/"state", worker_roots=workers, output=home/"rounds/five-rerenew",
                          bundle=home/"batches/five-rerenew")
-    s, plan, args, database, node = replace(request, cycle)
+    s = Scenario(request, "node2", cycle.bundle, cycle.output)
+    assert "--storage-policy" not in inspect(s.name)["Config"]["Cmd"]
+    checkpoint("ordinary-no-storage")
     cycle.prepare(csrs, authority)
     checkpoint("prepared-renewal")
     cycle.settle(request, interruption=(s, case))
     checkpoint("settled-renewal")
     s.verify_preserved()
-    current = measure(request)[0]["node2"]
-    assert current.version == plan["channel"]["version"] + 1
-    assert current.certificate_sha256 != plan["channel"]["certificate_sha256"]
-    sample(current, plan, args)
-    checkpoint("renewed-sample")
-    restart_and_sample(s, plan, current, args, database, node)

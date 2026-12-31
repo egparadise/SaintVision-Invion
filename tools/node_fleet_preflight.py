@@ -81,15 +81,17 @@ def inspect_install(args, worker, runtime):
     import fixed_worker_plain_rotation as rotation
     record = rotation._record(root)
     installed = bool(record and record["rotationId"] == phase.strict(raw)["rotationId"])
-    validated = worker.validate_bundle(args.bundle, root, installed=installed)
+    interrupted = installed and record["phase"] in ("installing", "installed")
+    validated = worker.validate_bundle(args.bundle, root, installed=None if interrupted else installed)
     if record and not installed:
         worker._finalized_successor(root, record, validated, now=datetime.now(timezone.utc))
     m, files = validated["manifest"], validated["files"]
     require(phase.strict(raw) == m, "proposal changed during inspection")
     for kind in ("overlap", "final"):
         phase.validate_policy(files["peer-policy-" + kind + ".json"], m, kind, before_write=True)
-    proof = observe(root, challenge(args.nonce, digest(raw)))
-    phase.match_floor(proof, m, "overlap" if installed else "current")
+    prior = runtime.prior_observation(root, "install", m, files, digest(raw)) if interrupted else None
+    proof = observe(root, challenge(args.nonce, digest(raw)), prior=prior)
+    phase.match_floor(proof, m, "overlap" if installed and not interrupted else "current")
     return proof
 
 

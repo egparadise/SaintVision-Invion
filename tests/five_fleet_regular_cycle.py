@@ -193,6 +193,12 @@ class RegularCycle:
             workers.sort(key=lambda entry: entry[0] != first)
         from five_fleet_stop import publication
         for identity, root in workers:
+            if interruption is not None:
+                from fixed_renewal_interruptions import Scenario
+                slot = next(k for k,v in request["nodes"].items() if v["nodeId"]==identity)
+                chosen = dict(node1="write-before",node2="write-after",node3="final-policy-replaced",node4="installed")
+                if slot in chosen:
+                    interruption=(Scenario(request,slot,self.bundle,self.output), chosen[slot])
             permit = self.install_check(identity)
             def install(*extra):
                 if interruption is not None and identity == interruption[0].identity:
