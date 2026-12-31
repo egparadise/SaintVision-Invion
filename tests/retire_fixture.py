@@ -26,13 +26,14 @@ def main():
     key = Ed25519PrivateKey.generate()
     pub = key.public_key()
     assert not TRUST.exists()
-    subprocess.run(["sudo", "mkdir", "-p", TRUST], check=True)
+    subprocess.run(["sudo", "install", "-d", "-m", "0755", TRUST.parent, TRUST], check=True)
     for file, blob in [
         ("operator.pub", pub.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)),
         ("operator.spki-sha256", digest(pub.public_bytes(
             serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).encode()),
     ]:
         subprocess.run(["sudo", "tee", TRUST / file], input=blob, stdout=subprocess.DEVNULL, check=True)
+        subprocess.run(["sudo", "chmod", "0644", TRUST / file], check=True)
     report = root / "held.checked"
     approval = root / "grant"
     signature = root / "signature"
@@ -90,7 +91,13 @@ def main():
         c.execute("ALTER DATABASE saintvision_preserved_20000101_000000 CONNECTION LIMIT 1")
         assert attempt("validation") == "catalogue"
         c.execute("ALTER DATABASE saintvision_preserved_20000101_000000 CONNECTION LIMIT 0")
+        with psycopg.connect(dsn, dbname=name, autocommit=True) as saved:
+            saved.execute("CREATE SEQUENCE public.retirement_test_marker")
+        assert attempt("validation") == "changed"
+        with psycopg.connect(dsn, dbname=name, autocommit=True) as saved:
+            saved.execute("DROP SEQUENCE public.retirement_test_marker")
         attempt("checked", execute=False)
+        assert attempt("validation", database=name+"0") == "target"
         attempt("retired")
         attempt("already-absent")
         print("Retirement gates, verified retirement and absent retry passed")

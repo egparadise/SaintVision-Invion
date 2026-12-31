@@ -31,7 +31,8 @@ mkdir -m 700 "$INV_WORKSPACE_BACKUP_DIR"
 export INV_RELEASE_BACKUP_RECEIPT="$INV_WORKSPACE_BACKUP_DIR/receipt.json"
 cp "$PRIVATE/stale.json" "$INV_RELEASE_BACKUP_RECEIPT"
 step rerun-copy env PRIVATE="$INV_WORKSPACE_BACKUP_DIR" bash tests/pc3_frozen_copy.sh
-step rerun-preview bash deploy/release/pc3-services.sh preflight
+step rerun-preview bash deploy/release/pc3-services.sh preflight 2>&1 | tee "$PRIVATE/second-preview"
+grep -Fq "INV_RECREATE_DATA='postgres minio'" "$PRIVATE/second-preview"
 step rerun-roles roles_ready
 step rerun-upgrade python -m alembic upgrade head
 step rerun-version version 0089_project_authority
@@ -39,3 +40,5 @@ step rerun-start env INV_RECREATE_DATA="postgres minio" bash deploy/release/pc3-
 step rerun-ready ready
 step rerun-inspect inspect_candidate
 version 0089_project_authority
+jq '.reupgradeVerified=true | .rolesReadyAfterRetirement=true' "$report" > "$report.tmp"
+mv "$report.tmp" "$report"
