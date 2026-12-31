@@ -1,0 +1,41 @@
+name: Withdrawal database tests on the start fix
+'on':
+  push:
+    branches:
+    - ci/claude/withdrawal-pg-2179
+permissions:
+  contents: read
+jobs:
+  postgres:
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario:
+        - withdrawal-command
+        - departure-ledger
+        - clear-verified
+        - clear-succession
+        - replacement-evidence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports:
+        - 5432:5432
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+    - uses: actions/checkout@v4
+    - name: Prepare the signed withdrawal fixture
+      env:
+        PG_CASE: ${{ matrix.scenario == 'clear-succession' && 'tests/pg_clear_succession.py' || matrix.scenario == 'clear-verified' && 'tests/pg_withdrawal_clear_verified.py' || matrix.scenario == 'withdrawal-command' && 'tests/pg_withdrawal_command.py' || matrix.scenario == 'replacement-evidence' && 'tests/pg_replacement_evidence.py' || matrix.scenario == 'departure-ledger' && 'tests/pg_withdrawal_departure_ledger.py' || 'tests/pg_device_withdrawal.py' }}
+        OVERLAP_ISOLATION_ONLY: ${{ matrix.scenario == 'isolated-replacement' && '1' || '0' }}
+      run: |
+        set -eu
+        sudo apt-get update -qq
+        sudo apt-get install -y age
+        python3 -m venv "$RUNNER_TEMP/env"
+        "$RUNNER_TEMP/env/bin/pip" install -e services/control-plane sqlalchemy alembic pytest
+        sudo env OVERLAP_ISOLATION_ONLY="$OVERLAP_ISOLATION_ONLY" OVERLAP_LOGIN_FILE="$RUNNER_TEMP/overlap-login" WITHDRAWAL_FLEET_SIZE=5 WITHDRAWAL_PG_CONTAINER=${{ job.services.postgres.id }} WITHDRAWAL_DISPOSABLE=1 TRANSITION_FIXTURE_DSN=postgresql://postgres:fixture@127.0.0.1/postgres PYTHONPATH="$GITHUB_WORKSPACE/tools:$GITHUB_WORKSPACE/deploy/lan" "$RUNNER_TEMP/env/bin/python" -B -m pytest -q -rfEp "$PG_CASE" --junitxml="$RUNNER_TEMP/withdraw.xml"
