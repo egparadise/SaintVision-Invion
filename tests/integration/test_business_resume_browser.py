@@ -6,9 +6,11 @@ faked; some responses are lost on purpose.
 """
 
 from contextlib import contextmanager
+import json
 import re
 import socket
 import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -33,8 +35,33 @@ from test_workspace_start import first  # noqa: F401
 pytestmark = [*browser_marks, pytest.mark.skipif(sys.platform != "linux", reason="Linux Workspace Node")]
 
 
+def record_reads(page, who):
+    """What the browser asked of the API and what came back, so a list that stays empty can be explained."""
+    began, reads, open_reads = time.monotonic(), [], {}
+
+    def now():
+        return round(time.monotonic() - began, 2)
+
+    def asked(request):
+        path = request.url.split("?")[0].partition("/v1/")[2]
+        if path:
+            row = dict(person=who.name, method=request.method, path=path, at=now(), result="unanswered")
+            reads.append(row)
+            open_reads[request] = row
+
+    def ended(request, result):
+        row = open_reads.pop(request, None)
+        if row:
+            row.update(result=result, ended=now())
+
+    page.on("request", asked)
+    page.on("response", lambda response: ended(response.request, response.status))
+    page.on("requestfailed", lambda request: ended(request, f"failed: {request.failure}"))
+    return reads
+
+
 @pytest.fixture
-def portal(first, monkeypatch, tmp_path):  # noqa: F811
+def portal(first, monkeypatch, tmp_path, request):  # noqa: F811
     f = first
     f.runtime.observe()
     with socket.socket() as probe:
@@ -58,12 +85,16 @@ def portal(first, monkeypatch, tmp_path):  # noqa: F811
         a.node, a.page, a.origin, a.who = f, page, origin, who
         page.set_default_timeout(20_000)
         a.errors = []
+        a.reads = record_reads(page, who)
         page.on("pageerror", lambda error: a.errors.append(str(error)))
         try:
             yield a
         finally:
             (ROOT / ".work").mkdir(exist_ok=True)
-            page.screenshot(path=str(ROOT / ".work/business-resume-browser.png"), full_page=True)
+            # One pair of files for each test: a later test must not replace what a failed one left.
+            left = ROOT / ".work" / f"business-resume-browser-{request.node.originalname}"
+            left.with_suffix(".json").write_text(json.dumps(a.reads, indent=1), encoding="utf-8")
+            page.screenshot(path=str(left.with_suffix(".png")), full_page=True)
 
 
 @contextmanager
@@ -75,8 +106,18 @@ def person(a, name):
 
 
 def open_run(a, run):
+    from playwright.sync_api import TimeoutError as NotShown
     a.page.get_by_role("button", name="Runs 실행", exact=True).click()
-    a.page.get_by_test_id(f"run-select-btn-{run}").click()
+    try:
+        a.page.get_by_test_id(f"run-select-btn-{run}").click()
+    except NotShown as error:
+        # Which read never gave the list, and what the screen said about it.
+        lists = [row for row in a.reads if row["person"] == a.who.name
+                 and (row["path"] in ("session", "projects") or row["path"].endswith("/runs"))]
+        shown = dict(alerts=a.page.get_by_role("alert").all_inner_texts(),
+                     listError=a.page.get_by_test_id("run-fetch-error-state").count(),
+                     projectChosen=any(row["path"].endswith("/runs") for row in lists))
+        raise AssertionError(f"Run {run} is not on the list. Screen: {shown}. Reads: {lists[-12:]}") from error
 
 
 def forget_session(a):
