@@ -633,6 +633,17 @@ def _seed_released_model_version(a, *, name='e2e-classifier', version='1.0.0', s
                 now,
             ),
         )
+        suite, evaluation = business_id("eval_suite"), business_id("eval_run")
+        conn.execute(
+            "INSERT INTO public.eval_suites(suite_id,tenant_id,project_id,name,version,definition_sha256) "
+            "VALUES(%s,%s,%s,%s,'1',%s)", (suite,a.e.tenant,a.e.project,suite,content_sha))
+        conn.execute(
+            "INSERT INTO public.eval_runs(eval_run_id,tenant_id,suite_id,status,total_cases,passed_cases,"
+            "violations,passed_gate,started_at,ended_at) VALUES(%s,%s,%s,'completed',1,1,0,true,%s,%s)",
+            (evaluation,a.e.tenant,suite,now,now))
+        conn.execute(
+            "INSERT INTO public.model_lineage(tenant_id,model_version_id,kind,subject_id,relation,recorded_at) "
+            "VALUES(%s,%s,'eval_run',%s,'evaluated_by',%s)", (a.e.tenant,version_id,evaluation,now))
     return model_id, version_id, content_sha
 
 

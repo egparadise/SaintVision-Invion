@@ -251,7 +251,7 @@ def build(monkeypatch, world, *, kernel_base_url="http://kernel.invalid"):
     monkeypatch.setattr(
         model_release,
         "trace_model",
-        lambda _session, **_kwargs: {"missing": list(world["missing"])},
+        lambda _session, **_kwargs: {"missing": list(world["missing"]), "evaluationProblems": []},
     )
 
     def release(_session, *, tenant_id, model_version_id, now, stored_evidence):
