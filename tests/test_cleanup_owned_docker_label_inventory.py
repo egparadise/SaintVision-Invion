@@ -37,6 +37,10 @@ NON_CLEANUP_LABELS = {
     "ai.saintvision.task",
     "ai.saintvision.upgrade",
     "ai.saintvision.workload",
+    # What the reviewed product workload image supports. They mark the image, not a test resource.
+    "ai.saintvision.checkpoint",
+    "ai.saintvision.terminal",
+    "ai.saintvision.workspace",
 }
 
 

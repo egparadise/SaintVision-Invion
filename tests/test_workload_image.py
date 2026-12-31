@@ -144,7 +144,7 @@ def test_missing_content_or_another_supervisor_is_refused():
     dict(User="0:0"), dict(User=""), dict(Entrypoint=["/bin/sh"]), dict(Cmd=["x"]), dict(Volumes={"/data": {}}),
     dict(Env=["PYTHONPATH=/tmp"]), dict(Env=["PATH=/tmp"]), dict(Env=[]),
     dict(Env=[tool.PATH, "PYTHONPATH=/tmp"]), *(dict(replace=name) for name in tool.LABELS | tool.BASE), dict(WorkingDir="/root"), dict(ExposedPorts={"80/tcp": {}}),
-    *(dict(remove=name) for name in tool.LABELS), *(dict(remove=name) for name in tool.BASE), dict(add="ai.saintvision.other"),
+    *(dict(remove=name) for name in tool.LABELS), *(dict(remove=name) for name in tool.BASE), dict(add="org.example.other"),
 ])
 def test_other_settings_are_refused(change):
     changed = copy.deepcopy(config())
