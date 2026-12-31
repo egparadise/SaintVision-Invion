@@ -130,17 +130,29 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     detail: string;
   } | null>(null);
 
+  const conformanceRequestRef = useRef(0);
+  /** The project was changed: what was read or is being read belongs to the earlier one. */
+  const dropConformance = () => {
+    conformanceRequestRef.current++;
+    setConformanceLoading(false);
+    setConformanceData(null);
+    setConformanceError(null);
+  };
+
   const handleFetchConformance = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!conformanceProjectId.trim()) {
       return;
     }
+    const request = ++conformanceRequestRef.current;
     setConformanceLoading(true);
     setConformanceError(null);
     try {
       const data = await fetchConformanceStatus(conformanceProjectId.trim());
+      if (request !== conformanceRequestRef.current) return;
       setConformanceData(data);
     } catch (err: any) {
+      if (request !== conformanceRequestRef.current) return;
       setConformanceData(null);
       const prob = err instanceof ApiError ? err.problem : (err?.problem || null);
       if (prob) {
@@ -169,7 +181,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
         });
       }
     } finally {
-      setConformanceLoading(false);
+      if (request === conformanceRequestRef.current) setConformanceLoading(false);
     }
   };
 
@@ -260,11 +272,21 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     detail: string;
   } | null>(null);
 
+  const commitmentRequestRef = useRef(0);
+  /** The project, model or version was changed: the commitment belongs to the earlier one. */
+  const dropCommitment = () => {
+    commitmentRequestRef.current++;
+    setCommitmentLoading(false);
+    setCommitmentData(null);
+    setCommitmentError(null);
+  };
+
   const handleFetchCommitment = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!commitmentProject.trim() || !commitmentModelId.trim() || !commitmentVersion.trim()) {
       return;
     }
+    const request = ++commitmentRequestRef.current;
     setCommitmentLoading(true);
     setCommitmentError(null);
     try {
@@ -273,8 +295,10 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
         commitmentModelId.trim(),
         commitmentVersion.trim()
       );
+      if (request !== commitmentRequestRef.current) return;
       setCommitmentData(data);
     } catch (err: any) {
+      if (request !== commitmentRequestRef.current) return;
       setCommitmentData(null);
       const prob = err?.problem;
       if (prob) {
@@ -293,7 +317,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
         });
       }
     } finally {
-      setCommitmentLoading(false);
+      if (request === commitmentRequestRef.current) setCommitmentLoading(false);
     }
   };
 
@@ -304,6 +328,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     if (m) {
       setCommitmentModelId(m.modelId);
       setCommitmentVersion(m.version || '');
+      dropCommitment();
     }
   };
 
@@ -463,6 +488,8 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     if (effectiveProjectId) {
       setCommitmentProject(effectiveProjectId);
       setConformanceProjectId(effectiveProjectId);
+      dropCommitment();
+      dropConformance();
       verifyAbortControllerRef.current?.abort();
       verifyAbortControllerRef.current = null;
       evalAbortControllerRef.current?.abort();
@@ -2864,8 +2891,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
             value={conformanceProjectId}
             onChange={(e) => {
               setConformanceProjectId(e.target.value);
-              setConformanceData(null);
-              setConformanceError(null);
+              dropConformance();
               singleConformanceAbortRef.current?.abort();
               ++singleConformanceGenRef.current;
               setSingleConformanceLoading(false);
@@ -3591,7 +3617,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
             data-testid="commitment-project-input"
             placeholder="Project ID (prj_...)"
             value={commitmentProject}
-            onChange={(e) => setCommitmentProject(e.target.value)}
+            onChange={(e) => { setCommitmentProject(e.target.value); dropCommitment(); }}
             style={{
               padding: '6px 10px',
               backgroundColor: 'var(--color-bg-subtle)',
@@ -3608,7 +3634,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
             data-testid="commitment-model-input"
             placeholder="Model ID (mdl_...)"
             value={commitmentModelId}
-            onChange={(e) => setCommitmentModelId(e.target.value)}
+            onChange={(e) => { setCommitmentModelId(e.target.value); dropCommitment(); }}
             style={{
               padding: '6px 10px',
               backgroundColor: 'var(--color-bg-subtle)',
@@ -3625,7 +3651,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
             data-testid="commitment-version-input"
             placeholder="Version (예: 1.0.0)"
             value={commitmentVersion}
-            onChange={(e) => setCommitmentVersion(e.target.value)}
+            onChange={(e) => { setCommitmentVersion(e.target.value); dropCommitment(); }}
             style={{
               padding: '6px 10px',
               backgroundColor: 'var(--color-bg-subtle)',
