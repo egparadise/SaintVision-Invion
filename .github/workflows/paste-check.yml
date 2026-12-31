@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        parts: [values crlf, stops, terminal confirm, order gateway db, env]
+        parts: [values, crlf, stops, terminal, early confirm, order gateway, env, db]
     steps:
       - uses: actions/checkout@v4
         with:

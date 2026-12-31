@@ -48,12 +48,14 @@ class Shell:
         for s in setup: self.paste(fill(s))
 
     def paste(self, text, answer=None, limit=100, raw=False, early=""):
-        """The number shown by the question is added to the answer unless raw; early is typed before the question.
+        """The number shown by the question is added to the answer unless raw; early is typed while the block already runs, a second before the question.
         Returns (code printed by the block or by the shell, output after the pasted text)."""
         self.n += 1; mark = f"END{self.n}"
-        data = ("\x1b[200~" + text.rstrip("\n") + "\x1b[201~\r" + early).encode()
+        if early: text, n = re.subn(r"(?m)^((?:PGSERVICE=\S+ )?sure ')", r"sleep 1; \1", text); assert n == 1
+        data = ("\x1b[200~" + text.rstrip("\n") + "\x1b[201~\r").encode()
         tail = f"printf '\\n{mark}=%s=\\n' \"$?\"\r".encode()
         got, end, state = b"", time.time() + limit, "answer" if answer is not None else "mark"
+        if early: after, state = state, "early"
         while time.time() < end:
             r, w, _ = select.select([self.fd], [self.fd] if data else [], [], 0.2)
             if w: data = data[os.write(self.fd, data[:512]):]
@@ -61,7 +63,9 @@ class Shell:
                 try: got += os.read(self.fd, 65536)
                 except OSError: return None, "SHELL CLOSED"
             if not data and not r:
-                if state == "answer":
+                if state == "early":
+                    if b"\x1b[?2004l" in got: data, state = early.encode(), after  # the shell stopped reading; the block runs
+                elif state == "answer":
                     q = re.search(rb"(?:RETYPE (\d{4}):|TYPE) $", got)
                     if q:
                         self.code = q[1].decode() if q[1] else None
@@ -168,6 +172,16 @@ def part_stops():
 SHELLS = {}
 
 
+def part_early():
+    """Runs first: early typing must really reach a question, or the checks below would prove nothing."""
+    fresh(); old = Shell(*RN); old.paste("sure() { local target=\"$2\" again; shift 3; read -r -p 'RETYPE ' again </dev/tty; [ \"$again\" = \"$target\" ] || return 2; \"$@\"; }")
+    for k in ("42", "50"):
+        rc, out = old.paste(fill(k), early="node2\r"); check(f"{k} the same early typing did run the former question", rc == 0 and len(calls()) == 1, out)
+    keep = B["T0"].replace("while read -r -s -t 0.2 -N 4096 again </dev/tty; do :; done", ":"); assert keep != B["T0"]
+    nodrain = Shell("T1", "T2", "41"); nodrain.paste(re.sub(r"<(p\d+)>", "", keep)); [nodrain.paste(fill(x)) for x in ("T1", "T2", "41")]
+    rc, out = nodrain.paste(fill("42"), early="node2\r"); check("the number alone also stops early typing", rc == 2 and not calls(), out)
+
+
 def part_terminal():
     print("== terminal without the shared lines")
     for k in SETUP:
@@ -206,8 +220,6 @@ def part_confirm():
             rc, out = sh.paste(fill(k), "", raw=True, early=early); c = calls(); check(f"{k} {name} typed before the question does not run it", rc == 2 and not c and re.search(r"RETYPE \d{4}: ", out), (rc, c, out))
         for name, early in (("a wrong line", "node1\r"), ("an unfinished line", "node1"), ("many lines", "x y z\r" * 40)):
             rc, out = sh.paste(fill(k), right, early=early); c = calls(); check(f"{k} right answer still works after {name}", rc == 0 and len(c) == 1, (rc, c, out))
-    old = Shell(*RN, ); old.paste("sure() { local target=\"$2\" again; shift 3; read -r -p 'RETYPE ' again </dev/tty; [ \"$again\" = \"$target\" ] || return 2; \"$@\"; }")
-    rc, out = old.paste(fill("42"), early="node2\r"); check("the same early typing did run the former question", rc == 0 and len(calls()) == 1, out)
     sh.paste("export NODE=node3 REVOKE_NODE=node3"); rc, out = sh.paste(fill("42"), "node3"); check("42 ignores a leftover node", rc == 2 and not calls(), out)
     (T/"f/doc").write_text("{}"); rc, out = sh.paste(fill("50"), "node2"); check("50 unreadable document stops", rc not in (0, None) and not calls(), out)
     for k in ("07", "46b", "53"):
