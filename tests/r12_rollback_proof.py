@@ -111,6 +111,8 @@ def test_case(case):
         assert other==execute("select oid from pg_database where datname='otherdb'","postgres")
         assert other_marker==execute("select * from public.original_marker order by 1","otherdb")
         assert result.returncode!=0
+        if case=="paste_after_failure": assert result.stderr.count("computed checksum") == 2
+        if case=="wrong_target": assert result.returncode==1 and "CREATE DATABASE" not in result.stdout
         if case=="restore_failure": assert "pg_restore: error" in result.stderr
         print("PRESERVED",case)
         return

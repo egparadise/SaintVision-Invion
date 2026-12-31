@@ -22,9 +22,12 @@
   test "$(jq -er '.revision' "$BACKUP_DIR/manifest.json")" = "0074_device_withdrawal"
   test "$(jq -er '.properties.owner' "$BACKUP_DIR/manifest.json")" = "postgres"
 
-  # (2) 대상 DB 정체 및 이름 충돌 확인 (오대상 방어)
-  printf '%s\n' "SELECT count(*) FROM pg_database WHERE datname = :'target_db';" \
-    | docker exec -i "$PG_CONTAINER" psql -U postgres -d postgres -X -v ON_ERROR_STOP=1 -v target_db="$TARGET_DB" -At | grep -qx 1
+  # (2) 대상 DB 정체(sourceOid·systemIdentifier) 및 이름 충돌 확인 (오대상 방어)
+  EXPECTED_OID="$(jq -er '.sourceOid' "$BACKUP_DIR/manifest.json")"
+  EXPECTED_SYSID="$(jq -er '.operational.systemIdentifier | strings' "$BACKUP_DIR/manifest.json")"
+  ACTUAL_TARGET_ID="$(printf '%s\n' "SELECT d.oid::text || '|' || s.system_identifier::text FROM pg_database d, pg_control_system() s WHERE d.datname = :'target_db';" \
+    | docker exec -i "$PG_CONTAINER" psql -U postgres -d postgres -X -v ON_ERROR_STOP=1 -v target_db="$TARGET_DB" -At)"
+  test "$ACTUAL_TARGET_ID" = "${EXPECTED_OID}|${EXPECTED_SYSID}"
   printf '%s\n' "SELECT count(*) FROM pg_database WHERE datname IN (:'preserve_db', :'stage_db');" \
     | docker exec -i "$PG_CONTAINER" psql -U postgres -d postgres -X -v ON_ERROR_STOP=1 -v preserve_db="$PRESERVE_DB" -v stage_db="$STAGE_DB" -At | grep -qx 0
   docker exec "$PG_CONTAINER" psql -U postgres -d "$TARGET_DB" -X -v ON_ERROR_STOP=1 -Atqc \
@@ -64,7 +67,7 @@
   trap cleanup_stage ERR
 
   EXPECTED_PROPS="${ENC}|${COL}|${CTY}|${PROV}|${ICU}|${RULES}|${COLLVER}|postgres"
-  ACTUAL_PROPS="$(printf '%s\n' "SELECT pg_encoding_to_char(encoding) || '|' || datcollate || '|' || datctype || '|' || datlocprovider || '|' || coalesce(daticulocale, '') || '|' || coalesce(daticurules, '') || '|' || coalesce(datcollversion, '') || '|' || pg_get_userbyid(datdba) FROM pg_database WHERE datname = :'stage_db';" \
+  ACTUAL_PROPS="$(printf '%s\n' "SELECT pg_encoding_to_char(encoding) || '|' || datcollate || '|' || datctype || '|' || datlocprovider::text || '|' || coalesce(daticulocale, '') || '|' || coalesce(daticurules, '') || '|' || coalesce(datcollversion, '') || '|' || pg_get_userbyid(datdba) FROM pg_database WHERE datname = :'stage_db';" \
     | docker exec -i "$PG_CONTAINER" psql -U postgres -d postgres -X -v ON_ERROR_STOP=1 -v stage_db="$STAGE_DB" -At)"
   test "$ACTUAL_PROPS" = "$EXPECTED_PROPS"
 
@@ -74,13 +77,15 @@
     "SELECT (SELECT count(*)::text FROM public.alembic_version) || '|' || (SELECT version_num FROM public.alembic_version) || '|' || (SELECT count(*)::text FROM inv.control_epoch WHERE singleton) || '|' || (SELECT epoch::text FROM inv.control_epoch WHERE singleton);")"
   test "$RESTORED_CHECK" = "1|0074_device_withdrawal|1|${EXPECTED_RECOVERY_EPOCH}"
 
-  # (5) 모든 검증 통과 뒤에만 운영 DB를 DROP하지 않고 이름 변경 보관 후 교체
+  # (5) 모든 검증 통과 뒤에만 운영 DB를 DROP하지 않고 단일 트랜잭션으로 이름 변경 보관 후 교체
   trap - ERR
-  printf '%s\n%s\n%s\n%s\n' \
+  printf '%s\n%s\n%s\n%s\n%s\n%s\n' \
     "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN (:'target_db', :'stage_db') AND pid <> pg_backend_pid();" \
+    'BEGIN;' \
     'ALTER DATABASE :"target_db" RENAME TO :"preserve_db";' \
     'ALTER DATABASE :"preserve_db" CONNECTION LIMIT 0;' \
     'ALTER DATABASE :"stage_db" RENAME TO :"target_db";' \
+    'COMMIT;' \
     | docker exec -i "$PG_CONTAINER" psql -U postgres -d postgres -X -v ON_ERROR_STOP=1 \
       -v target_db="$TARGET_DB" -v preserve_db="$PRESERVE_DB" -v stage_db="$STAGE_DB"
   echo "ROLLBACK_RESTORE_OK target=${TARGET_DB} preserved=${PRESERVE_DB}"
