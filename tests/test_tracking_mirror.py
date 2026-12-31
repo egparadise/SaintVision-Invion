@@ -349,7 +349,14 @@ def test_a_blocked_defect_insert_fails_the_whole_canonical_transaction(
 ):
     """Only a database failure rolls the change back -- and then it rolls all of it back."""
 
+    canonical = tracking_service.canonical_payload
+    rejected_versions = []
+
     def refuse(payload):
+        version_id = payload.get("tags", {}).get("inv.model_version_id")
+        if version_id is None:
+            return canonical(payload)
+        rejected_versions.append(version_id)
         raise CanonicalizationError("key-collision", "injected")
 
     real_new_id = tracking_service.new_id
@@ -368,7 +375,11 @@ def test_a_blocked_defect_insert_fails_the_whole_canonical_transaction(
                 with tenant_scope(session, tenant):
                     _register(session, catalogue)
     with app_sessionmaker() as session, session.begin(), tenant_scope(session, tenant):
+        assert len(rejected_versions) == 1
         assert _rows(session, ModelVersion) == []
+        assert _rows(session, eval_service.EvalRun) == []
+        assert _rows(session, MlflowMirrorIntent) == []
+        assert _mirror_events(session) == []
         assert _rows(session, MlflowMirrorDefect) == []
 
 
