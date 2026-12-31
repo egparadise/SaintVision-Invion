@@ -491,3 +491,14 @@ def test_terminal_drains_confirmed_exit(terminal):
             (a.command["commandId"],),
         ).fetchone()["envelope"]
         assert receipt["reason"] == "exited" and receipt["exitCode"] == a.terminal_exit
+    # The stop receipt closes the PTY before the worker finishes verifying
+    # the output. Do not race that transition with the fixture's cancellation.
+    expected = "failed" if a.terminal_exit else "succeeded"
+    deadline = time.monotonic() + 15
+    while True:
+        state = run(a)["state"]
+        if state == expected:
+            break
+        assert state in {"running", "verifying"}, (state, expected)
+        assert time.monotonic() < deadline, (state, expected)
+        time.sleep(0.1)
