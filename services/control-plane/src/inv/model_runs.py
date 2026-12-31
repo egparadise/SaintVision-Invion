@@ -280,9 +280,16 @@ class ModelRuns:
                 model, version = data["modelId"], data["modelVersion"]
                 _validate_identity(model, version)
             targets = {}
+            members = conn.execute(
+                "SELECT node_id FROM inv.project_nodes WHERE project_id=%s AND node_id=ANY(%s) AND enabled",
+                (project, nodes),
+            ).fetchall()
+            if {r["node_id"] for r in members} != set(nodes):
+                raise DomainError("AUTH-0030", "Project Node membership unavailable", 403)
             for candidate in sorted(nodes):
                 runtime = root.for_workload({"targetNodeId": candidate})
-                self.workspace._node_membership(conn, project, runtime=runtime)
+                if runtime.node.node_id != candidate:
+                    raise DomainError("AUTH-0030", "Project Node membership unavailable", 403)
                 runtime.policy(principal, workload, for_approval=True)
                 targets[candidate] = runtime
         return partial(self._verified, principal, project, model, version, node, targets,

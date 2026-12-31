@@ -5,7 +5,7 @@ import time
 from .errors import DomainError
 from .model_manifest import ConfiguredModelVerifier, rejected
 from .model_source import capture_channels
-from .node_channels import assert_channel
+from .node_channels import assert_channel, proof
 from .storage_sampling import SampleItem, new_challenge, verify_sample
 
 
@@ -66,5 +66,19 @@ def verify_replica_channels(verifier, principal, project, run_id, locations, cha
 
 
 def recheck_replica_channels(conn, channels):
+    if len(channels) < 2:
+        for channel in channels:
+            assert_channel(conn, channel)
+        return
+    # Take all channel locks in node order before sampling the database clock.
+    # A slow lock acquisition must not hide an expired certificate.
+    rows = {row["node_id"]: row for row in conn.execute(
+        """SELECT * FROM inv.node_channels WHERE node_id=ANY(%s)
+           ORDER BY node_id COLLATE "C" FOR SHARE""",
+        (sorted({c.node_id for c in channels}),),
+    ).fetchall()}
+    now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
     for channel in channels:
-        assert_channel(conn, channel)
+        row = rows.get(channel.node_id)
+        if not row or not row["enabled"] or row["certificate_not_after"] <= now or proof(row) != channel:
+            raise DomainError("NODE-0033", "Node channel authority changed or expired", 403)
