@@ -151,3 +151,130 @@ def test_rehearsal_and_record(gateway):  # noqa: F811
         assert same and apart and recorded and wrong and growing
     finally:
         subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
+
+
+# ---- the pasted blocks -------------------------------------------------------------------------
+
+def containers():
+    return subprocess.run(["docker", "ps", "-aq", "--filter", "name=recovery-rehearsal-"], capture_output=True, text=True).stdout.split()
+
+
+def volumes():
+    return sorted(subprocess.run(["docker", "volume", "ls", "-q"], capture_output=True, text=True).stdout.split())
+
+
+def test_pasted_blocks(gateway, tmp_path):  # noqa: F811
+    import re
+    sys.path.insert(0, str(ROOT / "tests/fixtures"))
+    import shell_blocks as paste
+    blocks = json.loads((ROOT / "tests/fixtures/field_blocks.json").read_text())
+    a = gateway
+    source, admin = a.e.owner, os.environ["INV_TEST_ADMIN_DSN"]
+    detail = conninfo_to_dict(source)
+    database = detail["dbname"]
+    image = subprocess.run(["docker", "image", "inspect", "-f", "{{.Id}}", os.environ["FIELD_IMAGE"]], check=True, capture_output=True, text=True).stdout.strip()
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+    checkout, private, repo = tmp_path / "checkout", tmp_path / "private", tmp_path / "repo"
+    subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(ROOT), str(checkout)], check=True)
+    subprocess.run(["git", "-C", str(checkout), "checkout", "-q", "--detach", sha], check=True)
+    private.mkdir(mode=0o700); repo.mkdir()
+    service, passwords = tmp_path / "service", tmp_path / "pass"
+    service.write_text(f"[field]\nhost={detail['host']}\nport={detail['port']}\nuser=postgres\ndbname={database}\n")
+    passwords.write_text(f"{detail['host']}:{detail['port']}:{database}:postgres:{detail['password']}\n"); passwords.chmod(0o600)
+    person = new_id("usr")
+    query(source, "INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES (%s,'field','field') ON CONFLICT DO NOTHING", (a.e.tenant,))
+    query(source, "INSERT INTO public.users(user_id,tenant_id,external_subject,display_name,status) VALUES (%s,%s,'field','field','active')", (person, a.e.tenant))
+    good = dict(SERVICE="field", SERVICE_FILE=service, PASS_FILE=passwords, OWNER=OPERATOR, IMAGE=image, TENANT=a.e.tenant, USER_ID=person,
+                EXECUTOR="operator", FOLDER=checkout)
+    failures = []
+
+    def check(name, ok, detail=""):
+        print("ok  " if ok else "FAIL", name, "" if ok else str(detail)[-2500:], flush=True)
+        if not ok: failures.append(name)
+
+    def fill(key, **changes):
+        text = blocks[key].replace("tooldir '<p", "tooldir FOLDER='<p")
+        for name, value in {**good, **changes}.items():
+            text = re.sub(rf"\b{name}='<p\d+>'", lambda m: m[0] if value is None else f"{name}='{value}'", text)
+        return text.replace("tooldir FOLDER=", "tooldir ")
+
+    def shell(python=sys.executable):
+        s = paste.Shell(); s.paste(blocks["T0"])
+        s.paste(f"export REPO='{repo}' PYTHON_BIN='{python}' PRIVATE='{private}' APPROVED_SHA={sha}; ready REPO PYTHON_BIN APPROVED_SHA PRIVATE")
+        return s
+
+    def run(s, key, answer=database, crlf=False, **changes):
+        text = fill(key, **changes)
+        rc, out = s.paste(text.replace("\n", "\r\n") if crlf else text, answer if key == "58" else None, limit=240)
+        check("  no secret shown", detail["password"] not in out and "password=" not in out[out.find("RETYPE"):], out)
+        return rc, out
+
+    def drills():
+        return query(source, "SELECT outcome,met_targets,integrity_verified,fencing_verified FROM public.recovery_drills ORDER BY performed_at")
+
+    sh, kept = shell(), volumes()
+    rc, out = run(sh, "59"); check("59 without an execution stops", rc == 1 and "C1K_STOP" in out and "K1=NOT_OBSERVED" in out, (rc, out))
+    installed(a)
+    before = traces(admin)
+
+    for key in ("58", "59"):
+        for name in good:
+            if (name + "=" in blocks[key] or name == "FOLDER") and (key == "58" or name not in ("OWNER", "IMAGE", "TENANT", "USER_ID")):
+                rc, out = run(sh, key, **{name: None}); check(f"{key} {name} not filled in", rc == 2 and not containers() and "C1K" not in out[-300:], (rc, out))
+    for name, value in (("OWNER", "another_role"), ("TENANT", str(uuid4())), ("USER_ID", new_id("usr")), ("IMAGE", "sha256:" + "0" * 64)):
+        rc, out = run(sh, "58", **{name: value}); check(f"58 wrong {name}", rc not in (0, None) and "RETYPE" not in out and not containers(), (rc, out))
+    query(source, "UPDATE public.users SET status='suspended' WHERE user_id=%s", (person,))
+    rc, out = run(sh, "58"); check("58 suspended person", rc == 2 and not containers(), (rc, out))
+    query(source, "UPDATE public.users SET status='active' WHERE user_id=%s", (person,))
+    (checkout / "src/changed.py").write_text("")
+    for key in ("58", "59"):
+        rc, out = run(sh, key); check(f"{key} changed checkout", rc == 2 and not containers(), (rc, out))
+    (checkout / "src/changed.py").unlink()
+    rc, out = run(sh, "58", answer="postgres"); check("58 wrong answer", rc == 2 and not containers(), (rc, out))
+    check("58 nothing was recorded", drills() == [], drills())
+
+    print("== a table grows during the rehearsal")
+    stop = threading.Event()
+
+    def grow():
+        while not stop.is_set():
+            query(source, "INSERT INTO inv.tenants VALUES (%s,'growing')", (str(uuid4()),)); time.sleep(.02)
+    thread = threading.Thread(target=grow); thread.start()
+    try: rc, out = run(sh, "58")
+    finally: stop.set(); thread.join()
+    check("58 growing table", rc == 1 and "DRILL_FAIL" in out and "inv.tenants" in out and drills() == [] and not containers(), (rc, out))
+
+    print("== interrupted")
+    def interrupt():
+        for _ in range(600):
+            if containers(): break
+            time.sleep(.1)
+        time.sleep(4); os.write(sh.fd, b"\x03")
+    thread = threading.Thread(target=interrupt); thread.start()
+    rc, out = run(sh, "58"); thread.join()
+    check("58 interrupted leaves no server and no record", rc not in (0, None) and not containers() and drills() == [], (rc, out))
+
+    print("== the recorded attempt fails after a passing rehearsal")
+    wrapper = private / "python"
+    wrapper.write_text(f"#!/bin/bash\n[[ \" $* \" != *' --tenant '* ]] || set -- \"$@\" --definer-profile base\nexec {sys.executable} \"$@\"\n"); wrapper.chmod(0o755)
+    rc, out = run(shell(wrapper), "58")
+    check("58 failed record", rc == 1 and "DRILL_OK" in out and "DRILL_FAIL" in out and "DRILL_RECORDED" not in out and not containers()
+          and drills() == [("failed", False, False, True)], (rc, out, drills()))
+
+    print("== the whole block")
+    rc, out = run(sh, "58"); print(out[out.rindex("RETYPE"):])
+    check("58 passes and records", rc == 0 and out.count("DRILL_OK") == 2 and "DRILL_RECORDED drl_" in out and len(drills()) == 2
+          and drills()[-1] == ("passed", True, True, True), (rc, out, drills()))
+    check("58 satisfies the readiness item", not [b for b in readiness(a) if "recovery drill" in b], readiness(a))
+    rc, out = run(sh, "58"); check("58 again changes nothing", rc == 0 and "DRILL_ALREADY_RECORDED drl_" in out and len(drills()) == 2, (rc, out))
+    query(source, "UPDATE public.recovery_drills SET performed_at=now()-interval '2 days'")
+    rc, out = run(sh, "58", crlf=True); check("58 CRLF", rc == 0 and out.count("DRILL_OK") == 2 and len(drills()) == 3, (rc, out))
+    check("the source server is unchanged", traces(admin) == before, traces(admin))
+    check("no server and no volume is left", not containers() and volumes() == kept, volumes())
+    for crlf in (False, True):
+        rc, out = run(sh, "59", crlf=crlf); print(out[-900:])
+        check(f"59 collects crlf={crlf}", rc == 0 and "C1K_COLLECTED" in out and "K4=NOT_REGISTERED" in out and "=NOT_OBSERVED" in out, (rc, out))
+    rc, out = sh.paste('echo "left=${SERVICE-}${PGSERVICEFILE-}${INV_AUDIT_DSN-}${SECRET-}$(umask)"'); check("nothing is left in the terminal", "left=0022" in out, out)
+    check("private files", not [p for p in private.rglob("*.json") if p.stat().st_mode & 0o077 and p.name != "c1-k.json"], "mode")
+    modes = {p.name: oct(p.stat().st_mode & 0o777) for p in private.rglob("*") if p.is_file() or p.is_dir()}; print(modes)
+    assert not failures, failures
