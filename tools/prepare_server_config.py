@@ -14,7 +14,7 @@ import stat
 import subprocess
 from uuid import UUID, uuid4
 
-WORKER_KEYS = {"tenantId", "tls", "outputRoot", "buildExecution"}
+WORKER_KEYS = {"tenantId", "tls", "outputRoot", "buildExecution", "renewal", "lanes"}
 TLS_KEYS = {"ca_file", "certificate_file", "key_file", "timeout"}
 BUILD_EXECUTION_KEYS = {
     "buildctlPath",
@@ -181,6 +181,22 @@ def collect(directory):
             raise ValueError("Invalid worker TLS timeout")
         for name in ("ca_file", "certificate_file", "key_file"):
             worker_reference(tls[name], secret=name == "key_file")
+        lanes = worker.get("lanes", {})
+        ceilings = {"execution": 16, "control": 32}
+        if (not isinstance(lanes, dict) or set(lanes) - ceilings.keys()
+                or any(type(n) is not int or not 1 <= n <= ceilings[key] for key, n in lanes.items())):
+            raise ValueError("Invalid worker lanes")
+        if "renewal" in worker:
+            renewal = worker["renewal"]
+            if (not isinstance(renewal, dict)
+                    or set(renewal) != {"keyFiles", "policyVersions", "profileVersions"}
+                    or any(not isinstance(values, list) or not values
+                           or any(not isinstance(v, str) or not v for v in values)
+                           for values in renewal.values())
+                    or len(renewal["keyFiles"]) > 2):
+                raise ValueError("Invalid worker renewal")
+            for key in renewal["keyFiles"]:
+                worker_reference(key, secret=True)
         if "outputRoot" in worker and (
             not isinstance(worker["outputRoot"], str) or not worker["outputRoot"]
         ):
@@ -246,7 +262,7 @@ import hashlib,json,os,sys
 from pathlib import Path
 from inv.identity import trusted_file
 from inv.node_transport import NodeTLSClient,private_key
-from inv.worker import validated_worker_configuration
+from inv.worker import validated_worker_configuration, renewal_authority
 data=json.load(sys.stdin); root=Path('/run/saintvision-worker')
 assert os.geteuid()==65532
 for name,digest in data['hashes'].items():
@@ -257,6 +273,7 @@ for name in data['private']: private_key(root/name)
 assert not (root/'api.json').exists()
 worker_config=validated_worker_configuration(trusted_file(root/'worker.json'))
 NodeTLSClient(**worker_config['tls'])
+renewal_authority(worker_config)
 """
 
 

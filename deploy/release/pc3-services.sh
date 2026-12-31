@@ -74,6 +74,22 @@ require_local_images() {
     { echo "pinned mc audit image is missing locally: $MC_IMAGE" >&2; exit 2; }
 }
 
+require_workspace_data() {
+  local root=/var/lib/saintvision image
+  image="$(docker inspect --type container --format '{{.Image}}' "$POSTGRES_CONTAINER")"
+  [[ ! -L "$root" && ! -L "$root/working" && ! -L "$root/objects" && ! -L "$root/restore" ]] ||
+    { echo "Workspace data symlink refused" >&2; exit 2; }
+  docker run --rm --pull=never --network none --read-only --user 65532:65532 \
+    --mount "type=bind,src=$root/working,dst=/working" \
+    --mount "type=bind,src=$root/objects,dst=/objects" \
+    --mount "type=bind,src=$root/restore,dst=/restore" \
+    --entrypoint /bin/sh "$image" -ec '
+      for d in /working /objects /restore; do
+        test "$(stat -c %u:%g:%a "$d")" = 65532:65532:700
+        test -w "$d" && test -x "$d" || exit 1
+      done' || { echo "Missing or unsafe PC3 workspace data directories" >&2; exit 2; }
+}
+
 verify_rollback() {
   local service image container actual
   while IFS='|' read -r service image; do
@@ -133,6 +149,7 @@ case "$ACTION" in
     "${COMPOSE[@]}" config --quiet
     require_existing_environment
     require_local_images
+    require_workspace_data
     ;;
   recover-data)
     require_execution_approval
@@ -145,6 +162,7 @@ case "$ACTION" in
     require_execution_approval
     require_existing_environment
     require_local_images
+    require_workspace_data
     "${COMPOSE[@]}" config --quiet
     "${COMPOSE[@]}" up -d --no-build --pull=never "${SERVICES[@]}"
     ;;

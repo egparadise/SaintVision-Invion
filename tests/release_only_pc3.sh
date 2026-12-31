@@ -14,8 +14,10 @@ export SAINTVISION_DEV_CERT_DIR="$private" INV_WEB_AUTH_CONFIG="$private/auth-co
 export POSTGRES_PASSWORD="$(openssl rand -hex 18)" MINIO_ROOT_USER=fixture MINIO_ROOT_PASSWORD="$(openssl rand -hex 18)"
 export INV_RECOVERY_EPOCH="$(cat /proc/sys/kernel/random/uuid)"
 export INV_MIGRATION_DSN="postgresql+psycopg://postgres:$POSTGRES_PASSWORD@127.0.0.1:5432/saintvision"
-export INV_RUNTIME_DSN="postgresql://fixture_kernel:$(openssl rand -hex 16)@postgres/saintvision"
-export INV_BUSINESS_DSN="postgresql://fixture_business:$(openssl rand -hex 16)@postgres/saintvision"
+kpass=$(openssl rand -hex 16)
+bpass=$(openssl rand -hex 16)
+export INV_RUNTIME_DSN="postgresql://fixture_kernel:$kpass@postgres/saintvision"
+export INV_BUSINESS_DSN="postgresql+psycopg://fixture_business:$bpass@postgres/saintvision"
 export INV_RELEASE_EXECUTE=1 INV_RELEASE_APPROVED_SHA="$PRODUCT" INV_RELEASE_SOURCE_SHA="$PRODUCT" INV_RELEASE_BACKUP_RECEIPT="$private/receipt.json"
 git worktree add --detach "$private/previous" "$PRIOR"
 git worktree add --detach "$private/product" "$PRODUCT"
@@ -39,6 +41,8 @@ compose up -d postgres minio
 ready
 python -m alembic upgrade 0074_device_withdrawal
 docker exec saintvision-postgres psql -X -U postgres -d saintvision -v ON_ERROR_STOP=1 -qc "INSERT INTO inv.control_epoch(singleton,epoch) VALUES (true,'$INV_RECOVERY_EPOCH')"
+printf '%s\n%s\n' "$kpass" "$kpass" | docker exec -i saintvision-postgres createuser -U postgres -P -g inv_kernel fixture_kernel
+printf '%s\n%s\n' "$bpass" "$bpass" | docker exec -i saintvision-postgres createuser -U postgres -P -g inv_app fixture_business
 docker exec saintvision-postgres pg_dump -U postgres -Fc saintvision > "$private/db.dump"
 docker exec -i saintvision-postgres pg_restore -l < "$private/db.dump" >/dev/null
 docker run --rm -v "$INV_MINIO_VOLUME:/data:ro" postgres:16-alpine tar -C /data -cf - . > "$private/store.tar"
@@ -127,5 +131,79 @@ for one in "${services[@]}"; do
   [[ "$ids" == "$(docker inspect -f '{{.Id}}' "${services[@]}")" && "$marker" == "$(fingerprint)" ]]
   record "one stopped and recovered: $one"
 done
+root=/var/lib/saintvision
+if pc3 preflight 2>"$private/missing"; then exit 1; fi
+grep -q 'Missing or unsafe' "$private/missing"
+sudo bash deploy/release/prepare-workspace-data.sh
+sudo chmod 0755 "$root/working"
+if pc3 preflight 2>"$private/wrong"; then exit 1; fi
+grep -q 'Missing or unsafe' "$private/wrong"
+sudo chmod 0700 "$root/working"
 pc3 preflight
-record 'recovery preflight OK'
+record 'preflight rejects absent and wrong mode, accepts prepared roots'
+compose build control-plane worker > "$private/build.log" 2>&1
+image=$(docker image inspect -f '{{.Id}}' pc3fixture-control-plane)
+export BUNDLE="$private/bundle"
+mkdir "$BUNDLE"
+openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=fixture -days 1 -keyout "$BUNDLE/client.key" -out "$BUNDLE/client.pem" 2>/dev/null
+openssl genpkey -algorithm ED25519 -out "$BUNDLE/sign.key"
+openssl genpkey -algorithm ED25519 -out "$BUNDLE/renew.key"
+cp "$BUNDLE/client.key" "$BUNDLE/worker.key"
+cp "$BUNDLE/client.pem" "$BUNDLE/worker.pem"
+PYTHONPATH=services/control-plane/src:src:tests python - <<'PY'
+from jwt_support import jwt_fixture
+from pathlib import Path
+from uuid import uuid4
+import os,json
+p=Path(os.environ['BUNDLE'])
+tenant=str(uuid4())
+jwt=jwt_fixture(p,tenant)
+root='/run/saintvision/'
+w='/run/saintvision-worker/'
+profile=json.loads(Path('deploy/release/training-profile.example.json').read_text())
+profile['images']=['sha256:'+'1'*64]
+api=dict(business=True,identity=dict(tenant_id=tenant,issuer=jwt.issuer,audience=jwt.audience,client_ids=['synthetic-web'],jwks_file=root+'jwks.json'),
+         workspace=dict(workingRoot='/var/lib/saintvision/working',snapshotObjectRoot='/var/lib/saintvision/objects',restoreRoot='/var/lib/saintvision/restore',
+                        signingKeyFile=root+'sign.key',nodeId='nod_01MB5MGPV8QWE1KAHV0YANZ4H2',resources={'cpu':'cpu','memory':'memory'},
+                        profile=profile,policyVersion='journey-policy:1',tls=dict(ca_file=root+'client.pem',certificate_file=root+'client.pem',key_file=root+'client.key')))
+(p/'api.json').write_text(json.dumps(api))
+worker=dict(outputRoot="/var/lib/saintvision/objects",tenantId=tenant,tls=dict(ca_file=w+'worker.pem',certificate_file=w+'worker.pem',key_file=w+'worker.key'))
+for name,patch in [('minimal',{}),('lanes',dict(lanes=dict(execution=2,control=5))),('renewal',dict(renewal=dict(keyFiles=[w+'renew.key'],policyVersions=['journey-policy:1'],profileVersions=[profile['version']])))]:
+ (p/name).write_text(json.dumps({**worker,**patch}))
+PY
+
+export INV_CONFIG_VOLUME=pc3_current_api INV_WORKER_CONFIG_VOLUME=pc3_current_worker
+jq -s '.[0] * .[1]' "$BUNDLE/lanes" "$BUNDLE/renewal" > "$BUNDLE/worker.json"
+python tools/prepare_server_config.py --image "$image" --directory "$BUNDLE" --volume "$INV_CONFIG_VOLUME" --worker-volume "$INV_WORKER_CONFIG_VOLUME"
+record 'prepared combined lanes and renewal'
+pc3 preflight
+pc3 up
+app_ready() {
+  for _ in {1..50}; do
+    if curl -fsS http://127.0.0.1:8080/readyz >/dev/null 2>&1 && docker exec saintvision-worker true; then return 0; fi
+    sleep 1
+  done
+  for name in saintvision-control-plane saintvision-worker; do
+    record "$name $(docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$name")"
+    docker logs "$name" 2>&1 | grep -E '^[A-Za-z.]+(Error|Exception):|^Explicit .*unavailable|^  File "/app/' | cut -d: -f1 | sort -u | tail -15 || true
+  done
+  return 1
+}
+app_ready
+record 'API ready + worker started'
+docker exec saintvision-control-plane sh -ec 'for d in working restore objects; do echo "$d" > "/var/lib/saintvision/$d/probe"; done; test ! -w /run/saintvision'
+docker exec saintvision-worker sh -ec 'test "$(cat /var/lib/saintvision/objects/probe)" = objects; test ! -e /var/lib/saintvision/working; test ! -w /run/saintvision-worker'
+pc3 stop
+pc3 recover-data
+ready
+pc3 preflight
+pc3 up
+app_ready
+record 'explicit stop + recover-data + preflight + up OK'
+docker rm -f saintvision-control-plane saintvision-worker >/dev/null
+pc3 preflight
+pc3 up
+app_ready
+docker exec saintvision-control-plane sh -ec 'for d in working restore objects; do test "$(cat "/var/lib/saintvision/$d/probe")" = "$d"; done'
+record 'recreated services retained data'
+

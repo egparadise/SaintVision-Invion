@@ -28,6 +28,7 @@ docker exec saintvision-postgres psql -v ON_ERROR_STOP=1 -U postgres -d saintvis
  INSERT INTO public.alembic_version VALUES ($$fixture$$);'
 curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:9000/minio/health/live
 printf '{"schemaVersion":"role-release-backup:1","status":"completed","sourceSha":"%s","database":"saintvision","postgresVolume":"pincheck-db","minioVolume":"pincheck-store"}' "$GITHUB_SHA" > "$INV_RELEASE_BACKUP_RECEIPT"
+sudo bash deploy/release/prepare-workspace-data.sh
 "${pc3[@]}" preflight
 before="$(docker inspect -f '{{.Id}}' saintvision-minio)"
 other="$(docker image inspect --format '{{index .RepoDigests 0}}' postgres:16-alpine)"
@@ -72,5 +73,6 @@ for name in control-plane worker; do
   [[ "$(docker inspect -f '{{.Image}}' "saintvision-$name")" == "$previous" ]]
   [[ "$(docker image inspect -f '{{.Id}}' "pincheck-$name")" == "$current" ]]
 done
+sudo bash deploy/release/prepare-workspace-data.sh
 "${pc3[@]}" preflight
 echo 'All four IDs restored, original tags preserved and MinIO verified'
