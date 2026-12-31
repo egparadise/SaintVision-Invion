@@ -14,6 +14,7 @@ from psycopg.types.json import Jsonb
 from .approvals import ApprovalStore
 from .business_auth import catalogued, permission
 from .containment import require_execution
+from .db import BoundDatabase
 from .errors import DomainError
 from .model_commit import ModelManifestStore, capture_locations
 from .model_manifest import ConfiguredModelVerifier, canonical, manifest_copy, rejected
@@ -157,7 +158,15 @@ class ModelLocalityStore:
     ):
         if (adapter, adapter_version, mode) != ("python-files", "1", "single-node"):
             raise DomainError("MODEL-0002", "Measured model execution mode is unavailable", 422)
-        committed = ModelManifestStore(self.db, self.verifier).get(
+        with self.db.transaction(principal.tenant_id) as conn:
+            metadata = self.capture_metadata(conn, principal, project, model_id, version)
+        return self.verify_metadata(principal, project, metadata, frozen_by_node)
+
+    def capture_metadata(self, conn, principal, project, model_id, version):
+        """Batch only metadata reads. Release all locks before touching files."""
+        bound = BoundDatabase(self.db, principal.tenant_id, conn)
+        adapter, adapter_version, mode = "python-files", "1", "single-node"
+        committed = ModelManifestStore(bound, self.verifier).get(
             principal, project, model_id, version
         )
         body = manifest_copy(committed["manifest"])
@@ -166,11 +175,10 @@ class ModelLocalityStore:
             for r in body["runtimeCompatibility"]
         ):
             rejected()
-        snapshots, verified, failures = [], [], []
+        pending, failures = [], []
         # One cumulative budget across all replicas, including failed reads.
         budget = self.verifier.max_read_bytes
-        with self.db.transaction(principal.tenant_id) as conn:
-            started = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
+        started = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
         for node in sorted({r["nodeId"] for r in body["replicas"]}):
             subset = {**body, "replicas": [r for r in body["replicas"] if r["nodeId"] == node]}
             if {r["shardIndex"] for r in subset["replicas"]} != set(range(len(body["shards"]))):
@@ -181,8 +189,16 @@ class ModelLocalityStore:
                 continue
             budget -= body["totalBytes"]
             try:
-                with self.db.transaction(principal.tenant_id) as conn:
-                    captured = _capture(conn, self.db, principal, project, subset)
+                pending.append((node, subset, _capture(conn, self.db, principal, project, subset)))
+            except DomainError:
+                failures.append((node, "current_verified_local_copy_unavailable"))
+        return committed["manifestHash"], body, started, pending, failures
+
+    def verify_metadata(self, principal, project, metadata, frozen_by_node):
+        digest, body, started, pending, failures = metadata
+        snapshots, verified = [], []
+        for node, subset, captured in pending:
+            try:
                 if frozen_by_node is None:
                     self.verifier.verify(subset, captured)
                 else:
@@ -199,9 +215,9 @@ class ModelLocalityStore:
             principal.subject_id,
             self.db.recovery_epoch,
             canonical(body),
-            committed["manifestHash"],
+            digest,
             started,
             tuple(sorted(snapshots, key=lambda s: s.location_id)),
             tuple(verified),
-            tuple(failures),
+            tuple(sorted(failures)),
         )
