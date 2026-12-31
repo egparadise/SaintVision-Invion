@@ -1,0 +1,196 @@
+"""Operator-controlled Linux boot for an enrolled fixed Node, independent of initial start."""
+import argparse
+from datetime import datetime, timezone, timedelta
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from node_fixed_backup import signed_document
+from node_fixed_files import read
+from node_fixed_host import inspect_target
+from node_fixed_runtime import docker_action, expected_floor, journal_floor
+from node_host_container import check_policy, docker, local_image, stopped
+from node_signed_layout import canonical
+from node_transition_approval import TRUST, digest, require, secure, unique
+
+PURPOSE = "saintvision/node-host-boot/v1"
+UNIT = "saintvision-node.service"
+UNIT_PATH = Path("/etc/systemd/system") / UNIT
+
+
+def pin(root, previous):
+    binding, entry = inspect_target(root)
+    cid = binding["container"]
+    require(previous != cid, "previous identity differs")
+    stopped(previous)
+    check_policy(cid)
+    args = entry["Config"]["Cmd"]
+    local_image(args[args.index("--image") + 1])
+    leaf = x509.load_pem_x509_certificate(read(binding, "node-cert.pem"))
+    now = datetime.now(timezone.utc)
+    require(leaf.not_valid_before_utc <= now < leaf.not_valid_after_utc, "node certificate outside validity")
+    policy = read(binding, "peer-policy.json")
+    require(journal_floor(binding) == expected_floor(policy), "current journal floor required")
+    return dict(tenant=binding["tenant"], epoch=binding["epoch"], node=binding["node"],
+                container=cid, previous=previous, layout=binding["layout"],
+                host=digest(secure(root/"fixed-host.json").read_bytes()),
+                policy=digest(policy), certificate=leaf.fingerprint(hashes.SHA256()).hex()), entry
+
+
+def admission(conn, facts):
+    """Run on the control host. Only the public result goes to the offline signer."""
+    conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (facts["tenant"],))
+    row = conn.execute("""
+        SELECT n.heartbeat_at,clock_timestamp() FROM inv.nodes n
+        JOIN inv.node_channels c USING(tenant_id,node_id)
+        WHERE n.tenant_id=%s AND n.node_id=%s AND n.recovery_epoch=%s
+          AND c.recovery_epoch=n.recovery_epoch AND c.enabled AND n.status='online'
+          AND n.observed_certificate=c.certificate_sha256 AND c.certificate_sha256=%s
+          AND n.observed_version=c.version AND abs(n.clock_skew_seconds)<=5
+          AND n.heartbeat_at BETWEEN clock_timestamp()-interval '15 seconds' AND clock_timestamp()
+        """, (facts["tenant"], facts["node"], facts["epoch"], facts["certificate"])).fetchone()
+    require(row, "current enrolled channel heartbeat required")
+    return dict(purpose=PURPOSE, target=facts, observed=row[0].astimezone(timezone.utc).isoformat(),
+                expires=(row[1].astimezone(timezone.utc)+timedelta(minutes=5)).isoformat())
+
+
+def save(path, data, mode=0o600):
+    secure(path.parent)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        temp = Path(stream.name)
+        os.fchmod(stream.fileno(), mode)
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temp, path)
+    directory = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def system(*args):
+    subprocess.run(["/usr/bin/systemctl", *args], check=True, timeout=60)
+
+
+def unit(root):
+    paths = (Path(sys.executable), Path(__file__).resolve(), root)
+    require(all(p.is_absolute() and re.fullmatch(r"[/a-zA-Z0-9_.-]+", str(p)) for p in paths),
+            "fixed absolute service paths required")
+    secure(paths[1])
+    return f"""[Unit]
+Description=SaintVision approved fixed node
+Requires=docker.service
+PartOf=docker.service
+Wants=network-online.target time-sync.target
+After=docker.service network-online.target time-sync.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart={paths[0]} -E -s {paths[1]} watch --worker-root {root}
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+UMask=0077
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target docker.service
+""".encode()
+
+
+def blocked(root):
+    return any(os.path.lexists(root / key) for key in ("boot-retired", "boot-isolated", "boot-paused"))
+
+
+def enable(root, raw, signature):
+    require(not blocked(root), "boot blocked")
+    grant = signed_document(raw, signature, PURPOSE, TRUST)
+    now = datetime.now(timezone.utc)
+    observed = datetime.fromisoformat(grant["observed"])
+    require(now-timedelta(seconds=315) <= observed <= now and
+            datetime.fromisoformat(grant["expires"]) <= observed+timedelta(seconds=315),
+            "stale activation")
+    facts, entry = pin(root, grant["target"]["previous"])
+    require(entry["running"] and not entry["restarting"] and facts == grant["target"]
+            and observed >= datetime.fromisoformat(entry["started"].replace("Z", "+00:00")),
+            "current serving identity required")
+    content = unit(root)
+    if os.path.lexists(UNIT_PATH):
+        require(secure(UNIT_PATH).read_bytes() == content, "different host service installed")
+    save(root/"boot-pin.json", canonical(facts))
+    save(UNIT_PATH, content, 0o644)
+    system("daemon-reload")
+    system("enable", "--now", UNIT)
+
+
+def watch(root):
+    require(not blocked(root), "boot blocked")
+    synced = subprocess.check_output(["/usr/bin/timedatectl", "show", "-p", "NTPSynchronized", "--value"],
+                                     timeout=5)
+    require(synced.strip() == b"yes", "clock not synchronized")
+    with (root/"boot.lock").open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        facts = json.loads(secure(root/"boot-pin.json").read_bytes(), object_pairs_hook=unique)
+        current, entry = pin(root, facts["previous"])
+        require(current == facts and not blocked(root), "boot target changed")
+        cid = facts["container"]
+        if not entry["running"]:
+            require(entry["status"] == "exited" and not entry["restarting"], "unexpected container state")
+            docker_action("start", cid)
+        require(pin(root, facts["previous"])[0] == facts, "identity changed during start")
+    # systemctl stop only stops supervision. The authorized workflow owns the node stop.
+    os.execv("/usr/bin/docker", ["docker", "--host=unix:///var/run/docker.sock", "wait", cid])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("request", "admit", "enable", "watch", "pause", "retire", "isolate", "unpause"))
+    parser.add_argument("--worker-root", type=Path)
+    parser.add_argument("--previous")
+    parser.add_argument("--document", type=Path)
+    parser.add_argument("--signature", type=Path)
+    parser.add_argument("--dsn-file", type=Path)
+    args = parser.parse_args()
+    if args.action == "admit":
+        import psycopg
+        with psycopg.connect(secure(args.dsn_file).read_text().strip()) as conn:
+            conn.execute("SET TRANSACTION READ ONLY")
+            print(canonical(admission(conn, json.loads(secure(args.document).read_bytes(), object_pairs_hook=unique))).decode())
+        return
+    root = secure(args.worker_root)
+    if args.action == "watch":
+        watch(root)
+    elif args.action == "request":
+        facts, entry = pin(root, args.previous)
+        require(entry["running"] and not entry["restarting"], "live node required")
+        print(canonical(facts).decode())
+    elif args.action == "enable":
+        enable(root, secure(args.document).read_bytes(), secure(args.signature).read_bytes())
+    else:
+        require(secure(UNIT_PATH).read_bytes() == unit(root), "wrong host service")
+        if args.action == "unpause":
+            require(not UNIT_PATH.with_name("multi-user.target.wants").joinpath(UNIT).exists(), "disable service first")
+            (root/"boot-paused").unlink()
+            return
+        with (root/"boot.lock").open("a+b") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            save(root/("boot-"+{"pause":"paused","isolate":"isolated","retire":"retired"}[args.action]), b"blocked")
+            system("disable", "--now", UNIT)
+            (root/"boot-pin.json").unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        sys.exit("node-boot-refused")

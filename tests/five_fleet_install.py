@@ -110,9 +110,10 @@ def install(request, slot, approval, *, enrollment=False):
             os.fchmod(out.fileno(), 0o444)
         cmd.extend(["--limits", "/config/limits.json"])
     docker("rename",name,name+"-previous")
-    docker("create","--name",name,"--hostname",current["Config"]["Hostname"],"--network","bridge",*isolation,
-           "--memory","128m","--cpus","0.5","--pids-limit","64","--group-add",str(node["socketGroup"]),*binds,"--mount","type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock",
-           "-p",f"{node['address']}:{node['hostPort']}:8443",request["images"]["current"],*cmd)
+    from node_host_container import create
+    create(name=name, hostname=current["Config"]["Hostname"], config=config, address=node["address"],
+           port=node["hostPort"], reference=request["images"]["current"], image=image,
+           command=cmd, previous=current["Id"])
     # Keep the deployment reference for audit and pin the object actually
     # selected by Docker before any new serving process can run.
     created = json.loads(docker("inspect", name))[0]

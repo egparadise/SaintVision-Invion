@@ -1,0 +1,107 @@
+"""Only run on a fresh hosted runner. Restart the real daemon after final renewal."""
+from pathlib import Path
+import os
+import subprocess
+import sys
+import time
+import traceback
+
+import psycopg
+from psycopg.conninfo import make_conninfo
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
+from inv.observation import NodeObservation
+from inv.db import Database
+from inv.tooling import NodePrincipal
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import node_five_fleet_harness as fleet
+from node_host_boot import PURPOSE, UNIT, admission, canonical, pin
+from node_host_container import stopped
+
+
+def evidence(message):
+    with Path(os.environ["BOOT_EVIDENCE"]).open("a") as output:
+        print(message, file=output)
+
+
+def exercise(h):
+    slot = "node2"
+    home = h.work/"operator"
+    root = home/"workers"/slot
+    assert (root/"leaf-rotation.json").is_file()
+    previous = h.docker("inspect", "-f", "{{.Id}}", h.containers[slot]+"-previous")
+    facts, original = pin(root, previous)
+    cid = facts["container"]
+    boot = [sys.executable, str(home/"normal/deploy/lan/node_host_boot.py")]
+    common = ["--worker-root", str(root)]
+    def heartbeat():
+        endpoint = make_conninfo(h.dsn, port=h.host_port(h.pg, "5432/tcp"))
+        service = NodeObservation(Database(endpoint, recovery_epoch=h.epoch), h.client(h.work/"control/current"))
+        service.poll(NodePrincipal(h.tenant, h.node_ids[slot]))
+        with psycopg.connect(endpoint) as conn:
+            return admission(conn, facts)
+
+    raw = canonical(heartbeat())
+    key = load_pem_private_key((home/"offline/approval.key").read_bytes(),
+                                (home/"offline/approval.password").read_bytes())
+    (root/"admit.json").write_bytes(raw)
+    (root/"admit.sig").write_bytes(key.sign(PURPOSE.encode()+b"\0"+raw))
+    subprocess.run([*boot,"enable",*common,"--document",root/"admit.json","--signature",root/"admit.sig"],check=True)
+    evidence("renewed-registered-enabled")
+    def returned(before):
+        deadline = time.monotonic()+80
+        while time.monotonic()<deadline:
+            current, entry = pin(root, previous)
+            assert current == facts
+            if entry["running"] and entry["started"] != before:
+                stopped(previous)
+                evidence("same-id-started-with-previous-stopped")
+                return entry["started"]
+            time.sleep(1)
+        raise TimeoutError("automatic node recovery")
+    try:
+        subprocess.run(["systemctl","restart","docker.service"],check=True,timeout=120)
+        after = returned(original["started"])
+        if h.docker("inspect","-f","{{.State.Running}}",h.pg) == "false":
+            h.docker("start",h.pg)
+        for _ in range(45):
+            if h.docker("exec",h.pg,"pg_isready","-U","postgres",check=False).endswith("accepting connections"):
+                break
+            time.sleep(1)
+        heartbeat()
+        evidence("docker-restart-authenticated-heartbeat")
+        h.docker("kill",cid)
+        returned(after)
+        time.sleep(1)
+        heartbeat()
+        evidence("abnormal-exit-authenticated-heartbeat")
+        subprocess.run([*boot,"retire",*common],check=True)
+        h.docker("stop",cid)
+        refused = subprocess.run([*boot,"watch",*common])
+        assert refused.returncode != 0
+        stopped(cid)
+        stopped(previous)
+        evidence("retired-stopped")
+    finally:
+        subprocess.run(["systemctl","disable","--now",UNIT],check=True)
+
+
+class Hosted(fleet.Harness):
+    def result(self, status, error=None):
+        try:
+            if error is not None:
+                raise error
+            if status == "PASS":
+                exercise(self)
+        except Exception as exc:
+            evidence(type(exc).__name__+" "+" ".join(Path(t.filename).name+"-"+str(t.lineno)
+                     for t in traceback.extract_tb(exc.__traceback__)[-10:]))
+            raise
+        return super().result(status,error)
+
+
+if __name__ == "__main__":
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("SV_DISPOSABLE_BOOT") != "hosted-only":
+        raise SystemExit("requires a dedicated disposable hosted runner")
+    fleet.Harness = Hosted
+    raise SystemExit(fleet.main())
