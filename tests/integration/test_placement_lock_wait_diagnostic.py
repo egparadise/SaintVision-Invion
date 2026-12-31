@@ -311,6 +311,14 @@ def test_approved_legacy_lock_wait_wave(placement_benchmark_env):
     started_epoch = time()
 
     def reserve(index: int):
+        if phase == "fk-dropped":
+            with serial:
+                return one(index)
+        return one(index)
+
+    serial = Lock()
+
+    def one(index: int):
         dsn = make_conninfo(a.e.runtime, application_name=f"{prefix}{index:02d}")
         store = PlacementStore(
             Database(
