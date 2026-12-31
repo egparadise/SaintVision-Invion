@@ -1,0 +1,15 @@
+name: PC3 five service rollback
+on:
+  push:
+    branches: [agent/codex/pc3-observer-pin-ci]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 6d3362582a1740e3d92646ceb0a1e05f1ee511f2
+      - run: bash tests/pc3_image_smoke.sh
