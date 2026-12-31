@@ -28,6 +28,7 @@ def migrate(rev):
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
+os.umask(0o077)
 root=Path(tempfile.mkdtemp())
 service=root/"pg_service.conf"
 service.write_text("[rehearsal]\nhost=127.0.0.1\nport=55432\ndbname=saintvision\nuser=postgres\n")
@@ -61,7 +62,7 @@ def validate(directory,pin,rc):
         result=json.loads(proc.stdout)
         assert result["pinConfirmed"] and result["manifestSha256"]==pin
         return result
-    assert not proc.stdout
+    assert not proc.stdout and 'private file' not in proc.stderr
     if directory.name=="changed": assert "content mismatch" in proc.stderr
 info=validate(source,info["transferSha256"],0)
 # Compare the previous stdout layout and --file at data loss and TOC boundaries.
@@ -93,7 +94,6 @@ def changed_row():
     validate(changed,digest(meta),2)
     assert identity()==before
 changed_row()
-cut_matrix()
 migrate("0089_project_authority")
 execute("INSERT INTO public.original_marker VALUES (3,'live-0089')")
 current=identity()
@@ -275,4 +275,5 @@ execute("ALTER DATABASE saintvision CONNECTION LIMIT -1")
 current=identity()
 shutil.move(root/"normal",root/"first_normal")
 test_case("normal")
+cut_matrix()
 assert not errors,errors
