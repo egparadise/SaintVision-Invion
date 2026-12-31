@@ -6,11 +6,11 @@ import { Button } from '@/shared/ui/Button';
 import {
   approvalStaleReason, challengeContainment, controlPath, decideContainment, executeContainment,
   fetchContainmentApproval, fetchPendingApprovals, fetchQuarantineSource, isGlobalOperation, isSameApprovalContent, isUncertainFailure,
-  isValidContainmentResult, isValidContainmentView, isValidUuid, newIdempotencyKey, proposeContainment, serverReason,
+  isValidContainmentResult, isValidContainmentView, isValidUuid, newIdempotencyKey, proposeContainment, serverReason, STOPPED_INTERVALS,
   type ContainmentApproval, type ContainmentOperation, type ContainmentProposal, type ContainmentReason,
-  type ControlResult, type ControlView, type PendingApprovals, type QuarantineEvidence, type QuarantineSource,
+  type ControlResult, type ControlView, type PendingApprovals, type QuarantineSource, type StoppedInterval,
 } from '@/shared/api/containment';
-import { OPERATION_LABEL } from './ContainmentProgress';
+import { OPERATION_LABEL, STOP_LABEL } from './ContainmentProgress';
 
 export const APPROVAL_POLL_MS = 5000;
 const CHALLENGE_MS = 60_000;
@@ -72,7 +72,7 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
   const [operation, setOperation] = useState<ContainmentOperation>('kill');
   const [nodeId, setNodeId] = useState('');
   const [reasonCode, setReasonCode] = useState<ContainmentReason>('maintenance');
-  const [stoppedInterval, setStoppedInterval] = useState<QuarantineEvidence['stoppedInterval']>('after-container-stop-without-floor');
+  const [stoppedInterval, setStoppedInterval] = useState<StoppedInterval | ''>('');
   const [source, setSource] = useState<QuarantineSource | null>(null);
   const [sourceError, setSourceError] = useState<string | null>(null);
   const [sourceRead, setSourceRead] = useState(0);
@@ -107,6 +107,9 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
     setNodeId(preset.nodeId ?? '');
     setError(null);
   }, [preset]);
+
+  // What was seen on one device says nothing about another, so a person chooses again each time.
+  useEffect(() => { setStoppedInterval(''); }, [operation, nodeId]);
 
   // The server compares these values again when it records the request, so nobody copies them by hand.
   useEffect(() => {
@@ -235,11 +238,11 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
 
   const propose = () => run(async () => {
     const target = isGlobalOperation(operation) ? null : nodeId;
-    if (operation === 'quarantine' && !source) return;
+    if (operation === 'quarantine' && (!source || !stoppedInterval)) return;
     const current = await readControl(target);
     const input: ContainmentProposal = {
       operation, nodeId: target, expectedVersion: current.version, reasonCode,
-      ...(operation === 'quarantine' && source ? { quarantine: { ...source, stoppedInterval } } : {}),
+      ...(operation === 'quarantine' && source && stoppedInterval ? { quarantine: { ...source, stoppedInterval } } : {}),
     };
     const fingerprint = JSON.stringify(input);
     if (proposalKey.current?.fingerprint !== fingerprint) {
@@ -252,6 +255,7 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
     });
     proposalKey.current = null;
     if (!mounted.current) return;
+    setStoppedInterval('');
     setOwnRequests((current) => new Set(current).add(created.approvalId));
     show({ approval: { ...created, requestedBy: actor ?? undefined }, control: current, gateVersion: created.gateVersion });
     setWaitingRead((count) => count + 1);
@@ -385,19 +389,23 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
             <div style={row}>
               {nodeId && <Button size="sm" variant="secondary" data-testid="quarantine-source-reload" disabled={!actor || busy}
                 onClick={() => setSourceRead((count) => count + 1)}>기록 다시 읽기</Button>}
-              <label style={labelStyle}>멈춘 구간
+              <label style={labelStyle}>멈춤 확인 (직접 고르기)
                 <select data-testid="quarantine-interval" value={stoppedInterval} style={field}
-                  onChange={(event) => setStoppedInterval(event.target.value as QuarantineEvidence['stoppedInterval'])}>
-                  <option value="after-container-stop-without-floor">컨테이너를 멈춘 뒤</option>
-                  <option value="after-policy-replacement-without-floor">정책을 바꾼 뒤</option>
+                  onChange={(event) => setStoppedInterval(event.target.value as StoppedInterval | '')}>
+                  <option value="">고르세요</option>
+                  {STOPPED_INTERVALS.map((value) => <option key={value} value={value}>{STOP_LABEL[value]}</option>)}
                 </select>
               </label>
             </div>
+            <p data-testid="quarantine-interval-note" style={note}>
+              멈춤을 확인하지 못했으면 기다리지 말고 '{STOP_LABEL['stop-not-confirmed']}'을 골라 바로 요청하세요. 격리는 똑같이 됩니다.
+              이 값은 요청자가 적는 기록이며, 실제로 멈췄는지는 기기에서 따로 확인해야 합니다.
+            </p>
           </div>
         )}
         <div>
           <Button size="sm" data-testid="containment-propose" onClick={propose}
-            disabled={!actor || busy || !targetReady || (operation === 'quarantine' && !source)}>
+            disabled={!actor || busy || !targetReady || (operation === 'quarantine' && (!source || !stoppedInterval))}>
             {OPERATION_LABEL[operation]} 승인 요청
           </Button>
         </div>
@@ -449,6 +457,9 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
               </dd></>}
               {approval.quarantine && <><dt>격리 근거</dt><dd style={{ margin: 0, overflowWrap: 'anywhere' }}>
                 인증서 <code>{approval.quarantine.certificate}</code> · 연결 v{approval.quarantine.channelVersion} · {approval.quarantine.mode === 'already-revoked' ? `이미 폐기함 (${approval.quarantine.revokedAt})` : '아직 폐기 전'}
+              </dd>
+              <dt>멈춤 확인</dt><dd data-testid="containment-stop" data-value={approval.quarantine.stoppedInterval} style={{ margin: 0 }}>
+                요청자가 적은 값: {STOP_LABEL[approval.quarantine.stoppedInterval]}
               </dd></>}
               <dt>만료</dt><dd data-testid="containment-expiry" style={{ margin: 0 }}>
                 {new Date(approval.expiresAt).toLocaleString('ko-KR')}{live && ` (${Math.floor(secondsLeft / 60)}분 ${secondsLeft % 60}초 남음)`}

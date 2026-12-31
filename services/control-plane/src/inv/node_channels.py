@@ -117,6 +117,24 @@ def assert_channel(conn, expected):
     return row
 
 
+def require_open_channel(conn, node_id, recovery_epoch):
+    """The Node's channel as it is now, for a caller that already judges the Node itself.
+
+    A revoked channel stays refused until an operator provisions a new certificate. An
+    expired one is replaced by the ordinary renewal, so that refusal may be retried.
+    """
+    row = conn.execute(
+        "SELECT *,certificate_not_after>clock_timestamp() AS current"
+        " FROM inv.node_channels WHERE node_id=%s FOR SHARE",
+        (node_id,),
+    ).fetchone()
+    if not row or not row["enabled"] or str(row["recovery_epoch"]) != str(recovery_epoch):
+        raise DomainError("NODE-0033", "Node channel is revoked or unavailable", 403)
+    if not row["current"]:
+        raise DomainError("NODE-0033", "Node channel certificate expired", 503, retryable=True)
+    return proof(row)
+
+
 class NodeChannels:
     def __init__(self, database):
         self.db = database

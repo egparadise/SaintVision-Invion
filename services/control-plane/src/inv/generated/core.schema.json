@@ -4628,7 +4628,9 @@
           "type": "string",
           "enum": [
             "after-policy-replacement-without-floor",
-            "after-container-stop-without-floor"
+            "after-container-stop-without-floor",
+            "no-renewal-in-progress",
+            "stop-not-confirmed"
           ]
         },
         "revokedAt": {

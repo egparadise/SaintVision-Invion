@@ -2,11 +2,19 @@ import React, { useEffect, useRef, useState } from 'react';
 import { apiClient } from '@/shared/api/client';
 import {
   controlPath, isValidContainmentView, serverReason,
-  type ContainmentOperation, type ControlResult, type ControlView,
+  type ContainmentOperation, type ControlResult, type ControlView, type StoppedInterval,
 } from '@/shared/api/containment';
 
 export const OPERATION_LABEL: Record<ContainmentOperation, string> = {
   kill: '비상 정지', clear: '비상 정지 해제', drain: '비우기', resume: '재개', quarantine: '격리',
+};
+
+/** Only the first two say that something was stopped; the wording must not suggest it for the others. */
+export const STOP_LABEL: Record<StoppedInterval, string> = {
+  'after-policy-replacement-without-floor': '갱신 도중 정책을 바꾼 뒤 멈춤',
+  'after-container-stop-without-floor': '갱신 도중 컨테이너를 멈춘 뒤',
+  'no-renewal-in-progress': '진행 중인 갱신 없음 (멈췄다는 뜻은 아님)',
+  'stop-not-confirmed': '멈춤을 확인하지 못함',
 };
 
 export const PROGRESS_POLL_MS = 5000;
@@ -79,7 +87,7 @@ export const ContainmentProgress: React.FC<{
       <div style={{ marginTop: '4px' }}>{message}</div>
       {result.quarantineReceipt && (
         <div data-testid="quarantine-receipt" style={{ marginTop: '4px', overflowWrap: 'anywhere' }}>
-          격리 접수 번호 <code>{result.quarantineReceipt.receiptId}</code> · 서버 기록 시각 {new Date(result.quarantineReceipt.recordedAt).toLocaleString('ko-KR')}
+          격리 접수 번호 <code>{result.quarantineReceipt.receiptId}</code> · 서버 기록 시각 {new Date(result.quarantineReceipt.recordedAt).toLocaleString('ko-KR')} · 멈춤 확인: {STOP_LABEL[result.quarantineReceipt.evidence.stoppedInterval]}
         </div>
       )}
       {error && <div role="alert" style={{ marginTop: '4px' }}>진행 상태를 다시 읽지 못했습니다: {error}</div>}

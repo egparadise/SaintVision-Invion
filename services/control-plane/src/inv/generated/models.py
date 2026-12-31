@@ -1407,6 +1407,8 @@ class Mode(StrEnum):
 class StoppedInterval(StrEnum):
     after_policy_replacement_without_floor = 'after-policy-replacement-without-floor'
     after_container_stop_without_floor = 'after-container-stop-without-floor'
+    no_renewal_in_progress = 'no-renewal-in-progress'
+    stop_not_confirmed = 'stop-not-confirmed'
 
 
 class OperatorQuarantineEvidence(BaseModel):

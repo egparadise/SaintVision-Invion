@@ -44,6 +44,7 @@ from psycopg.types.json import Jsonb
 
 from .contracts import validate_contract
 from .errors import DomainError
+from .node_channels import require_open_channel
 from .policy import action_digest
 
 #: Product dispatch is enabled by exactly this value and nothing else.  The CI
@@ -166,6 +167,20 @@ class BuildExecutionService:
                 "could not be recorded for reconciliation",
                 503,
                 retryable=True,
+            )
+
+    def _require_node_channel(self, tenant_id: str, node_id: str) -> None:
+        """Refuse before connecting when this Node's channel is revoked or has moved on.
+
+        The transport keeps the channel it was started with. Without this check a build
+        would still reach a Node whose certificate an operator has revoked since.
+        """
+
+        with self.db.transaction(tenant_id) as conn:
+            current = require_open_channel(conn, node_id, self.db.recovery_epoch)
+        if getattr(self._transport, "quarantine_channel", None) != current:
+            raise DomainError(
+                "RES-0006", "Build transport holds an older Node channel", 503, retryable=True
             )
 
     def _database_now(self, tenant_id: str):
@@ -336,6 +351,7 @@ class BuildExecutionService:
         run_id: str,
         leased_node_id: str,
         identity: Mapping[str, Any],
+        reason_code: str = "RES-0006",
     ) -> None:
         """Record channel unavailability without permanently fencing a healthy Node.
 
@@ -357,7 +373,7 @@ class BuildExecutionService:
                         {
                             "projectId": project_id,
                             "nodeId": leased_node_id,
-                            "reasonCode": "RES-0006",
+                            "reasonCode": reason_code,
                             "buildSessionId": identity["build_session_id"],
                             "leaseId": identity["lease_id"],
                             "resourceId": identity["resource_id"],
@@ -397,6 +413,9 @@ class BuildExecutionService:
             "daemon_identity": identity["daemon_identity"],
         }
         try:
+            # A Node revoked while the build ran is not contacted again. The database
+            # fence below still stops it from receiving another build.
+            self._require_node_channel(tenant_id, leased_node_id)
             if scope == "build-session":
                 self._transport.cancel_and_quarantine_session(
                     identity["build_session_id"], reason_code, **transport_identity
@@ -757,8 +776,9 @@ class BuildExecutionService:
             "binding_digest": binding_digest,
         }
         try:
+            self._require_node_channel(request["tenantId"], leased_node_id)
             self._transport.preflight_quarantine(leased_node_id, lease_epoch)
-        except DomainError:
+        except DomainError as error:
             # A configured client is not a live reconciliation channel.  Refuse before any
             # external side effect and durably observe the failure, but do not permanently
             # quarantine a healthy Node for a transient probe or local clock skew.
@@ -769,11 +789,12 @@ class BuildExecutionService:
                     run_id=run_id,
                     leased_node_id=leased_node_id,
                     identity=preflight_identity,
+                    reason_code=error.code,
                 )
             except Exception:
                 LOGGER.exception(
                     "quarantine preflight observation failed",
-                    extra={"reason_code": "RES-0006"},
+                    extra={"reason_code": error.code},
                 )
             raise
         health = self._transport.collect_product_health()
