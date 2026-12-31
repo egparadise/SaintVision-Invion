@@ -5,7 +5,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 T = pathlib.Path("/srv/shelltest"); t = str(T)
 LOG = T / "calls"
 D = json.loads((HERE / "blocks.json").read_text())
-TOOL = b"# stand-in\n"
+TOOL = b"import helper, os\nprint('ran', os.environ.get('PYTHONPATH'))\n"
 DOC = b"text\n```bash\n( echo first $ENV_F $ENV_E; exit 0 )\n```\n```bash\n( echo second $ENV_F; exit 0 )\n```\n"
 SUM = lambda b: hashlib.sha256(b).hexdigest()
 B = {k: re.sub("OBSHASH|RESHASH|PREHASH|RECHASH", SUM(TOOL), v).replace("DOCHASH", SUM(DOC)) for k, v in D["blocks"].items()}
@@ -26,7 +26,7 @@ def template():
     """A clean checkout for the restore tools; its commit is the approved one in every test."""
     global SHA
     d = pathlib.Path("/srv/shelltest-git"); shutil.rmtree(d, ignore_errors=True); (d/"tools").mkdir(parents=True)
-    (d/"tools/pc3_restore.py").write_bytes(TOOL); git(d, "init", "-q"); git(d, "add", "."); git(d, "commit", "-qm", "t"); SHA = git(d, "rev-parse", "HEAD")
+    (d/"tools/pc3_restore.py").write_bytes(TOOL); (d/"tools/helper.py").write_text("a = 1\n"); (d/".gitignore").write_text("__pycache__/\nextra_*.py\n"); git(d, "init", "-q"); git(d, "add", "."); git(d, "commit", "-qm", "t"); SHA = git(d, "rev-parse", "HEAD")
 
 
 def check(name, ok, detail=""):
@@ -228,6 +228,16 @@ def part_order():
         git(R, "commit", "-q", "--allow-empty", "-m", "other"); rc, out = sh.paste(fill(k)); check(f"{k} another commit stops", rc == 2 and "STOP" in out and not calls(), out); git(R, "reset", "-q", "--hard", SHA)
         shutil.move(R/".git", T/"moved"); rc, out = sh.paste(fill(k)); check(f"{k} plain folder stops", rc == 2 and "STOP" in out and not calls(), out); shutil.move(T/"moved", R/".git")
         rc, out = sh.paste(fill(k)); check(f"{k} works again", rc == 0 and len(calls()) == 1, out)
+        git(R, "config", "status.showUntrackedFiles", "no")
+        for f in ("extra.py", "sub/extra.py", "extra_ignored.py", "__pycache__/helper.pyc"):
+            x = R/"tools"/f; x.parent.mkdir(exist_ok=True); x.write_text("a = 2\n"); rc, out = sh.paste(fill(k)); check(f"{k} untracked files hidden by config, {f} stops", rc == 2 and "STOP" in out and not calls(), out); x.unlink(); x.parent.name == "tools" or x.parent.rmdir()
+        for flag in ("assume-unchanged", "skip-worktree"):
+            git(R, "update-index", "--" + flag, "tools/helper.py"); (R/"tools/helper.py").write_text("a = 3\n"); rc, out = sh.paste(fill(k)); check(f"{k} changed file marked {flag} stops", rc == 2 and "STOP" in out and not calls(), out)
+            git(R, "update-index", "--no-" + flag, "tools/helper.py"); git(R, "checkout", "--", "tools")
+        (T/"python2").write_text('#!/bin/bash\nexec /usr/bin/python3 "$@"\n'); sh.paste("export PYTHONPATH=/srv/shelltest/normal")
+        for n in ("first", "second"):
+            rc, out = sh.paste(fill(k)); text = out + "".join(p.read_text() for p in (T/"private").rglob("result.json")); check(f"{k} real python, {n} run", rc == 0 and "ran None" in text and not list(R.rglob("__pycache__")), out)
+        subprocess.run(["/usr/bin/python3", "tools/pc3_restore.py"], cwd=R, check=True, capture_output=True, env={"PATH": os.environ["PATH"]}); rc, out = sh.paste(fill(k)); check(f"{k} cache left by a run outside the block stops", bool(list(R.rglob("__pycache__"))) and rc == 2 and "STOP" in out, out)
     fresh(); sh = Shell(*RN); shutil.rmtree(T/"repo"); shutil.copytree(T/"restore", T/"repo"); shutil.copytree(T/"restore", T/"repo/inner"); (T/"link2").symlink_to(T/"repo")
     for where in ("repo", "repo/inner", "link2"):
         rc, out = sh.paste(fill("51a").replace(t+"/restore", f"{t}/{where}")); check(f"51a from {where} stops", rc == 2 and "STOP" in out and not calls(), out)
@@ -266,7 +276,16 @@ def part_env():
         fresh()
         with open("/etc/app/env/current.env", "a") as g: g.write(line)
         rc, out = SHELLS["cp"].paste(fill("02")); check(f"02 {line.split()[-1].replace('SENTINEL', 'x')} stops, value not shown", rc not in (0, None) and "STOP" in out and "SENTINEL" not in out, (rc, out))
-    fresh()
+    fresh(); H = "b" * 64
+    for k, n, good, values in (("01", "RECREATE", "postgres minio", ("", "minio postgres", "postgres  minio", "None", "observer", "postgres minio ", "SENTINEL")), ("04", "IMAGE", "sha256:" + H, ("", H, "sha256:" + H[1:], "sha256:" + H + "b", "sha256:" + H.upper(), "postgres:16", "sha256:SENTINEL"))):
+        for v in values:
+            text = fill(k); assert f"{n}='{good}'" in text
+            rc, out = SHELLS["cp"].paste(text.replace(f"{n}='{good}'", f"{n}='{v}'")); shown = "\n".join(l for l in result(out) if l.startswith("STOP")); check(f"{k} {n} {v[:20]!r} is refused before the file is read", rc == 2 and n in shown and "SENTINEL" not in shown and not calls(), (rc, out))
+    for v in ("none", "postgres", "minio"):
+        rc, out = SHELLS["cp"].paste(fill("01").replace("RECREATE='postgres minio'", f"RECREATE='{v}'")); check(f"01 RECREATE {v} is accepted and compared with the preflight list", rc == 2 and [x.split()[1] for x in calls()] == ["preflight"], (rc, out))
+        s = T/"repo/deploy/release/pc3-services.sh"; old = s.read_text(); s.write_text(old.replace("INV_RECREATE_DATA=\'postgres minio\'", "Data recreation not required." if v == "none" else f"INV_RECREATE_DATA=\'{v}\'"))
+        assert s.read_text() != old
+        rc, out = SHELLS["cp"].paste(fill("01").replace("RECREATE='postgres minio'", f"RECREATE='{v}'")); c = calls(); check(f"01 RECREATE {v} rolls back when it matches", rc == 0 and len(c) == 3 and ("recreate=unset" if v == "none" else f"recreate={v} ") in c[1], (rc, out, c)); s.write_text(old)
     for v in ("2", "", "01", "1 ", "SENTINEL"):
         rc, out = SHELLS["cp"].paste(fill("02").replace("WANT_TLS='1'", f"WANT_TLS='{v}'")); shown = "\n".join(l for l in result(out) if l.startswith("STOP")); check(f"02 expected value {v!r} is refused", rc == 2 and shown and "SENTINEL" not in shown, (rc, out))
     fresh(); sh = Shell(*CP); rc, out = sh.paste(fill("01")); c = calls(); print("\n".join("        " + x for x in c))
