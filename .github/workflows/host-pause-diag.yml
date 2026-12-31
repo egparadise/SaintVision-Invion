@@ -1,0 +1,41 @@
+name: Host pause control
+on:
+  push:
+    branches: [agent/codex/node-boot-stop-diag]
+permissions:
+  contents: read
+jobs:
+  pause:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo cp -r tools /var/lib/svtools
+          sudo mkdir /var/lib/svroot
+          docker run -d --restart=no --name boot-test alpine sleep 300 | sudo tee /var/lib/svroot/boot-container >/dev/null
+          sudo sed -i 's/[[:space:]]*$//' /var/lib/svroot/boot-container
+          sudo truncate -s 64 /var/lib/svroot/boot-container
+          sudo python3 - <<'PY'
+          import sys,os
+          sys.path.insert(0,"/var/lib/svtools")
+          import node_host_boot as b
+          root=b.Path("/var/lib/svroot")
+          service=b.unit(root)
+          path=b.Path(b.__file__)
+          source=path.read_text().replace("        watch(root)",'        os.execv("/usr/bin/docker", ["docker","--host=unix:///var/run/docker.sock","wait",(root/"boot-container").read_text()])')
+          path.write_text(source)
+          b.save(b.UNIT_PATH,service,0o644)
+          b.system("daemon-reload")
+          b.system("enable","--now",b.UNIT)
+          import time
+          time.sleep(3)
+          sys.argv=[str(path),"pause","--worker-root",str(root)]
+          b.main()
+          PY
+      - if: always()
+        run: |
+          systemctl show saintvision-node.service -p ActiveState -p UnitFileState -p Result -p ExecMainStatus
+          sudo journalctl -u saintvision-node.service -n 15
+          docker inspect -f '{{.State.Status}} {{.HostConfig.RestartPolicy.Name}}' boot-test
