@@ -1836,6 +1836,10 @@
  },
  "requiredTests": [
   {
+   "test": "tests\\.integration\\.test_node_control::test_lan_silent_node_ac07",
+   "reason": "LAN observe에서 무응답 노드의 마지막 상태 보고부터 DB와 API 모두 60초 이내에 offline을 확인해야 합니다"
+  },
+  {
    "test": "tests\\.integration\\.test_supplement_screen::test_supplement_screen",
    "reason": "실제 노드와 서버로 화면 보강 시험을 실행하고 각 시나리오의 결과를 따로 확인합니다"
   },

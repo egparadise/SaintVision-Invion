@@ -933,3 +933,13 @@ def test_supplement_junit_must_also_come_from_selected_job_run(saved, current):
         path.parent.mkdir(parents=True)
         path.write_text('<testsuite><testcase classname="tests.a" name="one"/></testsuite>')
     assert saved.judge()["verdict"] == ("PASS" if current else "FAIL")
+
+
+def test_lan_observe_requires_the_silent_node_case_even_when_other_node_tests_pass(saved):
+    policy = json.loads(verdict.POLICY.read_text(encoding="utf-8"))
+    name = r"tests\.integration\.test_node_control::test_lan_silent_node_ac07"
+    required = next(row for row in policy["requiredTests"] if row["test"] == name)
+    saved.policy["requiredTests"] = [required]
+    for case, expected in [("test_lan_silent_node_ac07_other", "FAIL"), ("test_lan_silent_node_ac07", "PASS")]:
+        saved.put(2, "node.xml", f'<testsuite><testcase classname="tests.integration.test_node_control" name="{case}"/></testsuite>')
+        assert saved.judge()["verdict"] == expected
