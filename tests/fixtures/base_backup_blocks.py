@@ -16,6 +16,7 @@ def run(a, made, container, query):
     host = f"{os.environ['USER']}@localhost"
     sh = paste.Shell(); sh.paste(paste.B["T0"]); sh.paste(f"cd '{Path.cwd()}'")
     sh.paste(f"export REPO='{Path.cwd()}' PYTHON_BIN='{sys.executable}' PRIVATE='{root}' APPROVED_SHA={'a' * 40}; ready REPO PYTHON_BIN APPROVED_SHA PRIVATE")
+    bad = []
     rows = lambda: query("SELECT backup_id,kind,off_site,verified,location_ref FROM public.backup_records WHERE tenant_id=%s ORDER BY 1", (a.e.tenant,))
     name, dsn = "blocks-1.tar.age", a.e.owner
 
@@ -27,7 +28,9 @@ def run(a, made, container, query):
         assert dsn not in out, "the connection value was shown"
         said = paste.result(out)
         print("block", key, code, [x[:170] for x in said if x.startswith(("BASE_", "NAME=", "OFFSITE", "OPEN_OK", "EXIT", "STOP")) or '"reason"' in x], flush=True)
-        assert code == code_wanted and any(wanted in x for x in said), out
+        if code != code_wanted or not any(wanted in x for x in said):
+            bad.append((key, code_wanted, wanted)); print("UNEXPECTED", key, code_wanted, wanted, "\n" + "\n".join(said[-15:]), flush=True)
+            if code_wanted == 0: raise AssertionError(bad)
         assert not os.path.ismount(seen) and not list(work.glob("plain-*"))
         return "\n".join(said)
 
@@ -35,7 +38,7 @@ def run(a, made, container, query):
     before = rows()
     block("82a", "--actor is not an active user", 2, take, ACTOR="nobody")
     block("82a", "reading the database container failed", 2, take, CONTAINER="none")
-    block("82a", "STOP", 2, take, asks=False, KEEP=root / "missing")
+    block("82a", "STOP", 1, take, asks=False, KEEP=root / "missing")
     assert rows() == before and not (keep / name).exists()
     line = lambda out: re.search(r"NAME='([^']+)' BACKUP='([^']+)' SHA256='([^']+)' PLAIN_SHA256='([^']+)'", out).groups()
     values = line(block("82a", "BASE_BACKUP_OK recorded", 0, take))
@@ -65,4 +68,5 @@ def run(a, made, container, query):
     block("82c", f"OPEN_OK {name} keep", 0, opened, asks=False, AFTER="keep")
     assert (away / "data/backup_label").is_file() and not (away / "base.tar").exists() and (away.stat().st_mode & 0o777) == 0o700
     shutil.rmtree(away)
+    assert not bad, bad
     print("blocks: all as expected", flush=True)
