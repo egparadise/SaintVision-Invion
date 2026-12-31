@@ -1,7 +1,7 @@
 name: Fabric and run record browser acceptance
 on:
   push:
-    branches: [agent/claude/final-release, trial/release-items-6]
+    branches: [agent/codex/fabric-merged-trial]
   workflow_dispatch:
 
 concurrency:

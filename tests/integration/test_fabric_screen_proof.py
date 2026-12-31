@@ -1311,7 +1311,8 @@ def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
                                     and d["code"] == "RES-0004"
                                     and d["detail"] == "No sealed record for this run."
                                 )
-                                expect(banner).to_contain_text("미봉인 실행")
+                                expect(banner).to_contain_text("봉인 기록 없음")
+                                expect(banner).to_contain_text("404 RES-0004")
                                 path = f"{origin}/v1/projects/{project_id}/runs/{run1_id}/record"
 
                                 def attempt(url, actor, body):
