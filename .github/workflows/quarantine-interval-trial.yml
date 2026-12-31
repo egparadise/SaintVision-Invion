@@ -1,0 +1,64 @@
+name: Quarantine interval and build channel trial
+on:
+  push:
+    branches: [trial/claude-quarantine-interval]
+permissions:
+  contents: read
+jobs:
+  trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: postgres
+            tests: >-
+              tests/integration/test_operator_quarantine.py tests/integration/test_containment.py
+              tests/integration/test_quarantine_clear.py tests/integration/test_build_product_runtime_real_pg.py
+              tests/integration/test_build_execution_intents_real_pg.py tests/integration/test_build_dispatch_claim_real_pg.py
+          - name: browser
+            tests: tests/integration/test_admin_containment_browser.py
+          - name: unit
+            tests: >-
+              tests/core/test_build_adapter.py tests/core/test_build_execution_service.py
+              tests/core/test_build_execution_collector.py tests/core/test_build_product_runtime.py
+              tests/core/test_build_execution_intents.py tests/core/test_build_preparations.py
+              tests/test_stop_evidence_values.py tests/test_node_first_release_isolation.py
+    services:
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      INV_BROWSER_TEST: '1'
+      PYTHONPATH: services/control-plane/src:src:tests:tools:deploy/lan
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -r requirements-backend.txt playwright==1.62.0
+      - uses: actions/setup-node@v4
+        if: matrix.name == 'browser'
+        with:
+          node-version: 22
+      - if: matrix.name == 'browser'
+        run: |
+          python -m playwright install --with-deps chromium
+          cd apps/web && npm ci --ignore-scripts
+      - name: Generated contracts match the schema
+        if: matrix.name == 'unit'
+        run: |
+          python -m pip install -q datamodel-code-generator==0.77.0
+          python tools/generate_contracts.py
+          git diff --exit-code
+      - run: python -m pytest -q -ra --strict-markers -o faulthandler_timeout=300 ${{ matrix.tests }} --junitxml=trial.xml
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trial-${{ matrix.name }}
+          path: trial.xml
