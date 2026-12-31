@@ -3,6 +3,7 @@
 Runs inside the pinned base while deploy/workload/Dockerfile is built. No shell,
 package manager, pip, Git or test program is copied. No network is used.
 """
+from importlib.util import find_spec
 import json
 from pathlib import Path
 import platform
@@ -113,9 +114,8 @@ def main(root):
         python=platform.python_version(),
         debian=Path("/etc/debian_version").read_text("ascii").strip(),
         libraries=packages,
-        modules=sorted(m for m in sys.stdlib_module_names if m.split(".")[0] not in OMIT
-                       and not m.startswith("_") and m not in {"turtle", "msvcrt", "winreg", "winsound", "nt",
-                                                               "antigravity", "this"}),
+        modules=sorted(m for m in sys.stdlib_module_names if m not in OMIT | {"turtle", "antigravity", "this"}
+                       and not m.startswith("_") and find_spec(m)),
     ), sort_keys=True, separators=(",", ":")) + "\n", "ascii")
 
 
