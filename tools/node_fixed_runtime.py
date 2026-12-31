@@ -200,12 +200,14 @@ def restart(root, *, check=None):
     require(entry["running"] and not entry["restarting"],"use resume-publication for a stopped target")
     if check is not None:
         check()
-    if check is None and os.path.lexists(root/"first-fixed-finalized.json"):
+    regular = check is None and os.path.lexists(root/"first-fixed-finalized.json")
+    if regular:
         require(_challenge is not None,"regular stop requires a fresh CP response")
         require_idle_adoption(root)
-        _challenge.before_stop(binding["container"])
-    from node_host_container import require_paused
+    from node_host_container import require_paused, start_paused
     require_paused(root)
+    if regular:
+        _challenge.before_stop(binding["container"])
     docker_action("stop",binding["container"])
     checked,stopped=inspect_target(root)
     require(checked==binding and stopped["status"]=="exited" and not stopped["running"],
@@ -215,7 +217,7 @@ def restart(root, *, check=None):
     expected = expected_floor(policy)
     if check is not None:
         check()
-    docker_action("start",binding["container"])
+    start_paused(root, binding["container"], docker_action, check=check)
     checked,running=inspect_target(root)
     require(checked==binding and running["running"] and not running["restarting"],
             "fixed target failed to start")

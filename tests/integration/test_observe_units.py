@@ -283,7 +283,7 @@ def test_the_screen_is_checked_like_the_file(tmp_path, monkeypatch, capsys):
     class Site:
         secrets, issued = {"postgresql://secret"}, None
 
-        def __init__(self, _folder):
+        def __init__(self, _folder, _parts):
             pass
 
         def forget(self):
@@ -301,7 +301,8 @@ def test_the_screen_is_checked_like_the_file(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(tool, "Output", Output)
     monkeypatch.setattr(tool, "log_in", lambda site, candidate, say: say("먼저 나온 글 postgresql://secret 뒤"))
     assert tool.main(["check", "--candidate", "c", "--site", "s", "--out", "o"]) == tool.EXIT_REFUSED
-    assert "secret" not in capsys.readouterr().out
+    shown = capsys.readouterr().out
+    assert "secret" not in shown and "먼저 나온 글" not in shown and "예상하지 못한 오류" not in shown
 
 
 @pytest.mark.parametrize("source", ["DB", "API"])
@@ -366,3 +367,305 @@ def test_both_database_reads_are_checked(side):
     assert check_round(reopened) == {("공통", "물러난 노드")}
     assert {("공통", "overdueOnline"), ("PC2", "신호 나이")} <= check_round(late)
     assert check_round(closed) == {("PC3", "노드 통로")}
+
+
+def one_side_late(side, until):
+    """Codex 1 재검토 사례: 65초에 한쪽이 돌아온 뒤 다른 쪽은 until까지 offline이다."""
+    records = series(total=80.0, back=65.0)
+    for r in records:
+        if r["source"] == side and 65.0 <= r["ended"] < until:
+            node = r["nodes"]["nod_1"]
+            r["nodes"]["nod_1"] = ("offline", node[1]) if side == "DB" else {**node, "kernelStatus": "offline"}
+    return records
+
+
+@pytest.mark.parametrize("side", ["DB", "API"])
+@pytest.mark.parametrize("until,expected", [(66.5, tool.OK), (72.0, tool.BAD), (999.0, tool.BAD)])
+def test_return_times_may_not_differ_by_more_than_two_seconds(side, until, expected):
+    code, results, (episode,), _ = run(one_side_late(side, until))
+    assert episode["backVerdict"] == expected, results
+    assert code == (tool.EXIT_OK if expected == tool.OK else tool.EXIT_BAD)
+
+
+@pytest.mark.parametrize("side", ["DB", "API"])
+def test_a_gap_after_the_first_return_leaves_it_unknown(side):
+    records = [{"source": side, "ok": False, "error": "끊김", "started": r["started"], "ended": r["ended"]}
+               if r["source"] == side and 65.0 <= r["ended"] < 72.0 else r for r in series(back=65.0)]
+    code, _, (episode,), _ = run(records)
+    assert code == tool.EXIT_UNKNOWN and episode["backVerdict"] == tool.UNKNOWN
+
+
+@pytest.mark.parametrize("api_back,db_back,late,error,expected", [
+    (65.05, 67.15, 66.65, 0.0, tool.UNKNOWN), (65.05, 67.15, 66.65, 0.15, tool.UNKNOWN),   # Codex 1 재검토 사례
+    (67.15, 65.05, 66.65, 0.0, tool.UNKNOWN), (67.15, 65.05, 66.65, 0.15, tool.UNKNOWN),
+    (65.0, 66.8, 66.3, 0.15, tool.OK), (65.0, 66.9, 66.4, 0.15, tool.UNKNOWN), (66.9, 65.0, 66.4, 0.15, tool.UNKNOWN),
+    (65.0, 67.6, 67.1, 0.15, tool.UNKNOWN), (65.0, 67.7, 67.2, 0.15, tool.BAD), (67.7, 65.0, 67.2, 0.15, tool.BAD),
+    (67.6, 65.0, 67.1, 0.15, tool.UNKNOWN)])
+def test_the_two_second_rule_counts_the_clock_error_both_ways(api_back, db_back, late, error, expected):
+    """late는 늦게 돌아온 쪽이 마지막으로 offline이던 표본이다. API 시각에는 오차를 더해 넘긴다."""
+    def rows(back, shift):
+        return [(at + shift, "online" if at >= back else "offline", None, None) for at in (64.0, late, back)]
+
+    verdict, _ = tool.judge_return(db_back, api_back + error, rows(db_back, 0.0), rows(api_back, error), error)
+    assert verdict == expected
+
+
+def test_the_clock_error_cannot_turn_a_late_return_into_a_pass():
+    """records_from_parts를 지난 값으로도 같은 판정이 나온다."""
+    db_rows, api_rows = [], []
+    for r in series(total=80.0, back=65.0):
+        if r["source"] == "API":
+            api_rows.append(r)
+            continue
+        at, nodes = r["ended"], dict(r["nodes"])
+        if 65.0 <= at < 67.0:
+            nodes["nod_1"] = ("offline", nodes["nod_1"][1])
+        r.update(ended=at + 0.13, now=r["now"] + timedelta(seconds=0.13))
+        db_rows.append({**r, "read": {"now": r["now"], "nodes": {
+            k: {"status": s, "heartbeat_at": b} for k, (s, b) in nodes.items()}}})
+    for error in (0.0, 0.15):
+        records = tool.records_from_parts(db_rows, api_rows, 0.0, error, 80.0)
+        _, (episode,), _ = tool.analyse(NODES, [], records, 80.0, error)
+        assert episode["backVerdict"] == tool.UNKNOWN
+
+
+@pytest.mark.parametrize("cut,error,expected", [
+    (10.12, 0.0, tool.UNKNOWN), (10.12, 0.15, tool.UNKNOWN),      # Codex 1 재검토 사례: 마지막 online은 신호 뒤 59.93초
+    (9.95, 0.15, tool.UNKNOWN), (9.70, 0.15, tool.BAD), (9.90, 0.0, tool.BAD)])
+def test_an_unread_interval_needs_the_earliest_time_to_be_over_the_limit(cut, error, expected):
+    """빈 구간이 있을 때는 시계 오차를 빼도 60초 뒤에 online이던 표본이 있어야 다름이다."""
+    records = series(total=85.0, cut=cut, db_off=69.0, api_off=70.4, back=75.0, hole=(45.0, 48.0))
+    db_rows = [{**r, "read": {"now": r["now"], "nodes": {
+        k: {"status": s, "heartbeat_at": b} for k, (s, b) in r["nodes"].items()}}} if r["ok"] else r
+        for r in records if r["source"] == "DB"]
+    moved = tool.records_from_parts(db_rows, [r for r in records if r["source"] == "API"], 0.0, error, 85.0)
+    results, (episode,), _ = tool.analyse(NODES, [], moved, 85.0, error)
+    assert episode["verdict"] == expected
+    assert tool.verdict_code(results) == (tool.EXIT_BAD if expected == tool.BAD else tool.EXIT_UNKNOWN)
+
+
+def output_for(folder, login):
+    from types import SimpleNamespace
+
+    folder.mkdir(mode=0o700)
+    return tool.Output(folder, SimpleNamespace(
+        secrets=set(), issued=None, login=login, nodes=NODES, digest="0" * 64))
+
+
+@pytest.mark.parametrize("login,code", [({"loggedOut": True}, 0), ({"loggedOut": False}, 3), ({}, 3)])
+def test_an_unconfirmed_logout_is_never_exit_zero(tmp_path, login, code):
+    shown, output = [], output_for(tmp_path / "out", login)
+    good = [{"target": "PC1", "item": "x", "verdict": tool.OK, "detail": ""}]
+    assert tool.finish(output, shown.append, "check", good, {}) == code
+    assert tool.Part(output, "api", "r", "check").close(shown.append, 1.0, True, 0, login) == code
+    output.close()
+    assert ("로그아웃됐는지 확인하지 못함" in "\n".join(shown)) == (code == 3)
+    assert "지웠" not in "\n".join(shown)
+    saved = json.loads(next((tmp_path / "out").glob("*.json")).read_text("utf-8"))
+    assert saved["exitCode"] == code
+
+
+# ------------------------------------------------------------------ 두 PC로 나눈 기록
+
+def private(path, value):
+    path.write_text(json.dumps(value), "utf-8")
+    path.chmod(0o600)
+
+
+@pytest.fixture
+def pair(tmp_path):
+    """DB 기록과 API 기록을 실제 파일로 만들고 compare를 부른다. API는 begin초 뒤에 시작한다."""
+    from types import SimpleNamespace
+
+    site, out = tmp_path / "site", tmp_path / "out"
+    site.mkdir(mode=0o700)
+    out.mkdir(mode=0o700)
+    private(site / "nodes.json", {"nodes": NODES})
+    private(site / "api.json", {"baseUrl": "https://portal.test:9443", "tenantId": "00000000-0000-4000-8000-000000000001"})
+
+    def full(record):
+        at, nodes = record["now"], {}
+        for node_id, (status, beat) in record["nodes"].items():
+            nodes[node_id] = {
+                "node_id": node_id, "now": at, "status": status, "heartbeat_at": beat, "recovery_epoch": "e",
+                "channel_epoch": "e", "observed_version": 1, "version": 1, "observed_certificate": "a" * 64,
+                "certificate_sha256": "a" * 64, "enabled": True, "certificate_not_after": T0 + timedelta(days=5),
+                "snapshot_epoch": "e", "snapshot_version": 1, "received_at": at, "snapshot": {}, "clock_skew_seconds": None}
+        return {"now": at, "epoch": "e", "nodes": nodes, "resources": [], "observers": [7]}
+
+    def write(kind, rows, seconds, mode="sample", run="run-1", wall=0.0, login=None):
+        output = tool.Output(out, tool.Site(site, ()))
+        part = tool.Part(output, kind, run, mode)
+        for row in rows:
+            part.write(row)
+        shown = []
+        part.close(shown.append, seconds, True, 0, login)
+        output.close()
+        return out / part.name, re.search(r"[0-9a-f]{64}", shown[0]).group()
+
+    def make(begin=7.0, skew=0.3, db_skew=0.0, records=None, clock=True, mode="sample", jump=0.0, **names):
+        records = series(total=110.0, cut=20.0, db_off=65.0, api_off=65.2, back=80.0) if records is None else records
+
+        def wall(record, by):          # by는 그때의 시계 차이. 도중에 뛰면 뛴 뒤의 기록에만 더한다.
+            return {**record, "wallStarted": T0 + timedelta(seconds=record["started"] + by),
+                    "at": T0 + timedelta(seconds=record["ended"] + by)}
+
+        db = [wall({"source": "DB", "ok": r["ok"], "started": r["started"], "ended": r["ended"],
+                    **({"read": full(r)} if r["ok"] else {"error": r["error"]})},
+                   db_skew + (names.get("db_jump", 0.0) if r["started"] > 50 else 0.0))
+              for r in records if r["source"] == "DB"]
+
+        def shifted(record):
+            late = jump if begin + 45.5 < record["started"] < begin + names.get("jump_end", 999.0) else 0.0
+            row = wall(record, skew + late)
+            return {**row, "started": row["started"] - begin, "ended": row["ended"] - begin}
+
+        def probe(at):
+            return shifted({"started": at, "ended": at + 0.02, "observed": T0 + timedelta(seconds=at + 0.01)})
+
+        api = [shifted(r) for r in records if r["source"] == "API" and r["started"] >= begin]
+        if mode == "sample":
+            if clock:
+                api += [{"source": "CLOCK", "ok": True, **probe(begin + 5 * i)} for i in range(17)]
+            seconds = 90.0
+        else:
+            api = [{**r, "source": "ROUND", "api": r.pop("nodes"), "errors": [], "details": {}, "usage": {}, "certificates": None,
+                    "clock": probe(r["started"] + begin) if clock else None}
+                   for r in (api[4], api[28], api[52])]
+            seconds = 30.0
+        return SimpleNamespace(db=write("db", db, 100.0, "db", names.get("db_run", "run-1")),
+                               api=write("api", api, seconds, mode, names.get("api_run", "run-1"),
+                                         login={"loggedOut": names.get("out", True)}))
+
+    def compare(parts):
+        code = tool.main(["compare", "--site", str(site), "--out", str(out), "--db", str(parts.db[0]),
+                          "--db-sha256", parts.db[1], "--api", str(parts.api[0]), "--api-sha256", parts.api[1]])
+        saved = sorted(out.glob("compare-*.json"), key=lambda p: p.stat().st_mtime_ns)
+        return code, json.loads(saved[-1].read_text("utf-8")) if saved else None
+
+    return SimpleNamespace(make=make, compare=compare, site=site, out=out)
+
+
+def marked(value, item):
+    return {r["verdict"] for r in value["results"] if r["item"].startswith(item)}
+
+
+@pytest.mark.parametrize("begin,skew,db_skew", [(7.0, 0.3, 0.0), (12.0, -0.9, 0.0), (7.0, 0.0, -0.7)])
+def test_two_files_measure_the_same_cut(pair, begin, skew, db_skew):
+    code, value = pair.compare(pair.make(begin=begin, skew=skew, db_skew=db_skew))
+    assert code == tool.EXIT_OK, value["results"]
+    (episode,) = value["episodes"]
+    assert episode["seconds"] == pytest.approx(45.55, abs=0.15) and episode["backVerdict"] == tool.OK
+    assert value["clocks"]["api"]["skew"] == pytest.approx(skew, abs=0.03)
+    assert value["unmeasured"] == {"DB": [], "API": []}
+
+
+@pytest.mark.parametrize("change", [{"skew": 1.2}, {"skew": -3.0}, {"clock": False}, {"jump": 0.8},
+                                    {"skew": -0.8, "jump": 1.6}, {"skew": 0.0, "jump": 0.8}, {"skew": 0.0, "jump": -0.3},
+                                    {"skew": 0.0, "jump": 0.8, "jump_end": 49.0}, {"db_jump": 0.5}])
+def test_times_are_not_compared_when_the_clocks_cannot_be_trusted(pair, change):
+    code, value = pair.compare(pair.make(**change))
+    assert code == tool.EXIT_UNKNOWN
+    assert marked(value, "두 PC의 시계") == {tool.UNKNOWN} and marked(value, "끊김") == {tool.UNKNOWN}
+    assert marked(value, "상태 대조") <= {tool.UNKNOWN}
+    assert all(e["verdict"] == e["backVerdict"] == tool.UNKNOWN for e in value["episodes"])
+
+
+def test_other_differences_are_still_reported_without_a_clock(pair):
+    records = series(total=100.0, cut=999, db_off=999, api_off=999)
+    for r in records:
+        r["nodes"]["nod_9"] = r["nodes"]["nod_1"]
+    code, value = pair.compare(pair.make(records=records, clock=False))
+    assert code == tool.EXIT_BAD and marked(value, "DB 노드 목록") == marked(value, "API 노드 목록") == {tool.BAD}
+
+
+def test_a_long_cut_is_bad_in_two_files_too(pair):
+    code, value = pair.compare(pair.make(records=series(total=100.0, cut=20.0, db_off=65.0, api_off=83.0)))
+    assert code == tool.EXIT_BAD and value["episodes"][0]["verdict"] == tool.BAD
+
+
+def test_three_rounds_are_paired_with_the_database_around_them(pair):
+    steady = series(total=100.0, cut=999, db_off=999, api_off=999)
+    code, value = pair.compare(pair.make(records=steady, mode="check"))
+    for item in ("상태 대조", "신호 시각 대조", "두 PC의 시계"):
+        assert marked(value, item) == {tool.OK}, value["results"]
+    assert len(value["rounds"]) == 3 and not marked(value, "읽기")
+    hole = [{**r, "ok": False, "error": "끊김"} if r["source"] == "DB" and 15 < r["ended"] < 30 else r for r in steady]
+    code, value = pair.compare(pair.make(records=hole, mode="check"))
+    assert marked(value, "읽기") == {tool.UNKNOWN} and code != tool.EXIT_OK
+    _, value = pair.compare(pair.make(records=steady, mode="check", skew=2.0))
+    assert marked(value, "상태 대조") == marked(value, "신호 시각 대조") == {tool.UNKNOWN}
+
+
+def test_the_logout_of_the_other_pc_reaches_the_result(pair):
+    code, value = pair.compare(pair.make(out=False))
+    assert code == tool.EXIT_UNKNOWN and marked(value, "로그아웃") == {tool.UNKNOWN}
+
+
+def test_changed_or_mixed_files_are_refused(pair, capsys):
+    parts = pair.make()
+
+    def refused(text, **change):
+        capsys.readouterr()
+        assert pair.compare(type(parts)(**{**vars(parts), **change}))[0] == tool.EXIT_REFUSED
+        assert text in capsys.readouterr().out
+
+    def again(path, data):
+        import hashlib
+        path.write_bytes(data)
+        path.chmod(0o600)
+        return path, hashlib.sha256(data).hexdigest()
+
+    data = parts.db[0].read_bytes()
+    lines = data.splitlines(keepends=True)
+    refused("sha256이 적어 온 값과 다름", db=(parts.db[0], "0" * 64))
+    refused("다른 쪽 파일", db=parts.api, api=parts.db)
+    refused("끝까지", db=again(pair.out / "a", b"".join(lines[:-1])))
+    refused("끝까지", db=again(pair.out / "b", data[:-1]))
+    refused("끝까지", db=again(pair.out / "c", b"".join(lines[:5] + lines[6:])))
+    refused("다른 판", db=again(pair.out / "d", data.replace(tool.tool_digest().encode(), b"0" * 64)))
+    refused("--run 이름이 다름", **vars(pair.make(api_run="run-2")))
+    parts.db[0].write_bytes(data.replace(b'"online"', b'"offline"', 1))
+    refused("sha256이 적어 온 값과 다름")
+    parts = pair.make()
+    private(pair.site / "nodes.json", {"nodes": NODES, "retired": ["nod_old"]})
+    refused("nodes.json이나 api.json이 지금과 다름")
+    assert not list(pair.out.glob("compare-*"))
+
+
+def test_results_of_another_time_are_refused(pair, capsys):
+    early, late = pair.make(), pair.make(records=[
+        {**r, "started": r["started"] + 300, "ended": r["ended"] + 300,
+         **({"now": r["now"] + timedelta(seconds=300)} if "now" in r else {})} for r in series(total=100.0)], begin=300.0)
+    assert pair.compare(type(early)(db=early.db, api=late.api))[0] == tool.EXIT_REFUSED
+    assert "겹치지 않음" in capsys.readouterr().out
+
+
+def test_each_side_reads_only_its_own_files(pair):
+    """DB 쪽은 로그인 파일이, API 쪽은 DB 접속 문자열이 필요 없다."""
+    assert tool.Site(pair.site, ()).digest
+    with pytest.raises(tool.Refused, match="database.dsn"):
+        tool.Site(pair.site, ("db",))
+    with pytest.raises(tool.Refused) as stop:
+        tool.Site(pair.site, ("api",))
+    assert "database.dsn" not in str(stop.value)
+
+
+@pytest.mark.parametrize("argv", [
+    ["db", "--run", "a", "--seconds", "601"], ["db", "--run", "a", "--seconds", "9"],
+    ["db", "--run", "../a", "--seconds", "60"], ["api", "--candidate", "c", "--run", "a b"],
+    ["api", "--candidate", "c", "--run", "a", "--seconds", "241"],
+    ["compare", "--db", "a", "--db-sha256", "1", "--api", "b", "--api-sha256", "2"]])
+def test_limits_of_the_split_commands(argv, capsys):
+    assert tool.main([*argv, "--site", "x", "--out", "y"]) == tool.EXIT_REFUSED
+    assert "[실행 안 함]" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows의 폴더 기준은 Windows에서만 본다")
+def test_windows_folder_must_be_in_the_user_profile(tmp_path, monkeypatch):
+    folder = tmp_path / "site"
+    folder.mkdir()
+    assert tool.private_dir(folder, "--site")
+    monkeypatch.setattr(tool.Path, "home", classmethod(lambda cls: tmp_path / "other"))
+    with pytest.raises(tool.Refused, match="사용자 프로필"):
+        tool.private_dir(folder, "--site")

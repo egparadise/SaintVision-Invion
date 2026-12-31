@@ -80,6 +80,11 @@ def test_restart_waits_only_for_exact_floor_publication(monkeypatch, observation
 @pytest.mark.parametrize("boundary", ["before-rename", "after-rename", "unknown", "node-exited"])
 def test_fixed_restart_observes_boundary_without_repeating_actions(monkeypatch, boundary, tmp_path):
     import node_fixed_runtime as runtime
+    if sys.platform == "win32":
+        # This action-order fixture replaces Docker; real flock runs on Linux.
+        import contextlib
+        import node_host_container
+        monkeypatch.setattr(node_host_container, "boot_lock", lambda root: contextlib.nullcontext())
     policy = b'{"version":4}'
     old, new = b"pre-start floor", runtime.expected_floor(policy)
     binding = {"container": "synthetic"}

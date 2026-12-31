@@ -17,8 +17,8 @@ compose=(docker compose -p pincheck -f docker-compose.prod.yml)
 for v in "$INV_POSTGRES_VOLUME" "$INV_MINIO_VOLUME" "$INV_CONFIG_VOLUME" "$INV_WORKER_CONFIG_VOLUME" "$INV_WORKER_CONFIG_VOLUME-observer"; do
   docker volume create "$v" >/dev/null
 done
-docker pull "$INV_MINIO_IMAGE" >/dev/null
-docker pull postgres:16-alpine >/dev/null
+python3 "$GITHUB_WORKSPACE/tools/ci_images.py" "$INV_MINIO_IMAGE"
+other=$(python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --ref postgres:16-alpine)
 "${compose[@]}" up -d --pull never --wait postgres minio
 docker exec saintvision-postgres psql -v ON_ERROR_STOP=1 -U postgres -d saintvision -c '
  CREATE SCHEMA inv;
@@ -52,7 +52,6 @@ ENTRYPOINT ["sh","-c","case $# in 0) exit 1;; esac; case $* in *--check) exit 0;
 EOF
 INV_RELEASE_ROLLBACK_MANIFEST= "${pc3[@]}" preflight
 before="$(docker inspect -f '{{.Id}}' saintvision-minio)"
-other="$(docker image inspect --format '{{index .RepoDigests 0}}' postgres:16-alpine)"
 reject() {
   if INV_MINIO_IMAGE="$1" "${pc3[@]}" up 2>"$RUNNER_TEMP/reason"; then exit 1; fi
   grep -Fq "$2" "$RUNNER_TEMP/reason"

@@ -4,6 +4,12 @@
     python observe_five_nodes.py check  --candidate <후보 폴더> --site <비공개 폴더> --out <비공개 폴더>
     python observe_five_nodes.py sample --candidate <후보 폴더> --site <비공개 폴더> --out <비공개 폴더> --seconds 200
 
+PC3에 화면이 없으면 나눠서 실행한다. 두 파일은 compare가 대조한다.
+
+    PC3:  python observe_five_nodes.py db  --run <이름> --site … --out … --seconds 600
+    PC5:  python observe_five_nodes.py api --run <이름> --candidate … --site … --out … [--seconds 200]
+    한곳: python observe_five_nodes.py compare --site … --out … --db <파일> --db-sha256 <값> --api <파일> --api-sha256 <값>
+
 DB는 읽기 전용 거래의 SELECT만, API는 정해 둔 경로의 GET만 쓴다. 접속 정보는
 --site 폴더의 파일로만 받고 화면과 결과 파일에 적지 않는다.
 
@@ -32,6 +38,7 @@ import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 from uuid import UUID
@@ -42,6 +49,12 @@ OK, BAD, UNKNOWN = "맞음", "다름", "확인 못 함"
 ROUNDS, ROUND_WAIT = 3, 12.0          # 신호가 두 번 늘어난 것을 보려면 세 번 읽는다.
 MIN_EVERY, MAX_EVERY = 0.5, 0.8       # 읽는 시간이 더해져도 표본 간격이 1초를 넘지 않게 한다.
 MIN_SECONDS, MAX_SECONDS = 10, 240     # 토큰 수명 300초 안에서 한 구간을 끝낸다.
+DB_SECONDS = 600                      # DB만 읽는 쪽은 토큰이 없어 로그인할 시간까지 담는다.
+CLOCK_EVERY, CLOCK_LIMIT = 5.0, 1.0   # 두 PC의 시계 차이를 재는 간격과 허용값
+CLOCK_STEP = 0.2                      # 읽는 동안 벽시계가 센 시간보다 이만큼 넘게 어긋나면 뛴 것으로 본다.
+NEAR = 2.0                            # API를 읽은 때의 앞뒤 이 시간 안에 DB 표본이 있어야 한다.
+BACK_LIMIT = 2.0                      # DB와 API의 복귀 표시가 이보다 어긋나면 다름이다.
+MAX_PART = 64 * 1024 * 1024
 MAX_GAP = 1.0                         # 성공한 두 표본 사이가 이보다 길면 미측정 구간이다.
 OFFLINE_LIMIT = 60.0                  # 마지막 신호부터 offline 표시까지의 기준.
 OVERDUE = 60.0
@@ -51,6 +64,7 @@ MAX_BODY = 4 * 1024 * 1024
 NODE_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
 PROJECT_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
+RUN = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,39}")
 LABEL = re.compile(r"[A-Za-z0-9가-힣_-]{1,20}")
 TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{20,16384}")
 LOGIN_WAIT, LOGOUT_WAIT = 600, 60
@@ -94,6 +108,15 @@ class ReadFailed(Exception):
 
 # ---------------------------------------------------------------- 비공개 파일
 
+def only_mine(path, info):
+    """Linux는 소유자와 0700/0600, Windows는 PC5 관찰 도구처럼 사용자 프로필 안인지 본다."""
+    if os.name == "nt":
+        home = Path.home().resolve()
+        linked = getattr(info, "st_file_attributes", 0) & 0x400      # 바로가기 폴더와 연결 지점
+        return not linked and home in Path(path).resolve().parents
+    return info.st_uid == os.geteuid() and not stat.S_IMODE(info.st_mode) & 0o077
+
+
 def private_dir(path, what):
     path = Path(path)
     try:
@@ -102,8 +125,8 @@ def private_dir(path, what):
         raise Refused(f"{what} 폴더를 찾을 수 없음") from None
     if not stat.S_ISDIR(info.st_mode):
         raise Refused(f"{what}가 폴더가 아니거나 바로가기임")
-    if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077:
-        raise Refused(f"{what} 폴더는 실행하는 계정 소유, 권한 0700이어야 함")
+    if not only_mine(path, info):
+        raise Refused(f"{what} 폴더는 실행하는 계정 소유, 권한 0700이어야 함(Windows는 사용자 프로필 안)")
     real = path.resolve()
     if any((parent / ".git").exists() for parent in (real, *real.parents)):
         raise Refused(f"{what} 폴더가 Git 저장소 안에 있음")
@@ -112,14 +135,15 @@ def private_dir(path, what):
 
 def private_file(folder, name, limit=1024 * 1024):
     try:
-        fd = os.open(folder / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(folder / name, os.O_RDONLY | getattr(os, "O_BINARY", 0)
+                     | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     except OSError:
         raise Refused(f"{name} 파일을 열 수 없음") from None
     with os.fdopen(fd, "rb") as handle:
         info = os.fstat(handle.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or stat.S_IMODE(info.st_mode) & 0o077):
-            raise Refused(f"{name} 파일은 실행하는 계정 소유, 권한 0600이어야 함")
+        if (not stat.S_ISREG(info.st_mode) or not only_mine(folder / name, info)
+                or stat.S_ISLNK((folder / name).lstat().st_mode)):
+            raise Refused(f"{name} 파일은 실행하는 계정 소유, 권한 0600이어야 함(Windows는 사용자 프로필 안)")
         data = handle.read(limit + 1)
     if not data or len(data) > limit:
         raise Refused(f"{name} 파일이 비었거나 너무 큼")
@@ -181,7 +205,8 @@ def expected_nodes(value):
 
 
 class Site:
-    def __init__(self, folder):
+    def __init__(self, folder, parts=("db", "api")):
+        """parts에 없는 쪽의 파일은 읽지 않는다. nodes.json과 api.json은 어느 쪽이나 같은 파일이어야 한다."""
         self.folder = private_dir(folder, "--site")
         self.nodes, self.retired = expected_nodes(json_file(self.folder, "nodes.json"))
         api = json_file(self.folder, "api.json")
@@ -201,14 +226,20 @@ class Site:
         if self.project is not None and not (
                 isinstance(self.project, str) and PROJECT_ID.fullmatch(self.project)):
             raise Refused("api.json의 projectId가 틀림")
+        self.digest = hashlib.sha256(b"\0".join(
+            private_file(self.folder, name) for name in ("nodes.json", "api.json"))).hexdigest()
+        self.secrets, self.password, self.dsn = {self.base}, None, None
+        self.issued, self._token, self.login = None, None, None
+        if "db" in parts:
+            self.dsn = self._dsn()
+            self.secrets |= {self.dsn} | ({self.password} if self.password else set())
+        if "api" not in parts:
+            return
         try:
             self.tls = ssl.create_default_context(
                 cadata=private_file(self.folder, "ca.pem").decode("ascii"))
         except (ssl.SSLError, ValueError):
             raise Refused("ca.pem 형식이 틀림") from None
-        self.dsn = self._dsn()
-        self.secrets = {self.dsn, self.base} | ({self.password} if self.password else set())
-        self.issued, self._token, self.login = None, None, None
 
     def _dsn(self):
         from psycopg.conninfo import conninfo_to_dict, make_conninfo
@@ -260,12 +291,18 @@ class Output:
     """새 0600 파일만 만든다. 비밀 값이 섞이면 쓰지 않는다."""
 
     def __init__(self, folder, site):
-        import fcntl
-
         self.folder, self.site = private_dir(folder, "--out"), site
-        self._lock = os.open(self.folder / ".observe.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        self._lock = os.open(self.folder / ".observe.lock",
+                             os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
         try:
-            fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(self._lock, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             self.close()
             raise Refused("같은 --out 폴더로 이미 실행 중임") from None
@@ -282,7 +319,7 @@ class Output:
         return text
 
     def open(self, name):
-        fd = os.open(self.folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        fd = os.open(self.folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
         return os.fdopen(fd, "w", encoding="utf-8", newline="\n")
 
     def json(self, name, value):
@@ -325,7 +362,7 @@ def log_in(site, candidate, say):
     if official.debug_refusal(os.environ):
         raise Refused("디버그나 키 기록 환경 변수가 있어 로그인하지 않음")
     portal = site.base.rstrip("/")
-    if not HEADLESS and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+    if os.name != "nt" and not HEADLESS and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         raise Refused("브라우저 창을 열 화면이 없음. 화면이 있는 세션에서 실행해야 함")
     for name in (RECEIPT, "auth-config.js"):
         private_file(site.folder, name)
@@ -437,6 +474,8 @@ SELECT clock_timestamp() AS now, n.node_id, n.status, n.heartbeat_at, n.recovery
 RESOURCES_SQL = """
 SELECT node_id, resource_id, kind, capacity, offered
   FROM inv.resources WHERE tenant_id=%s ORDER BY resource_id"""
+SNAPSHOT_KEYS = ("cpuCapacityMillis", "cpuBusyMillis", "memoryCapacityBytes", "memoryAvailableBytes",
+                 "osType", "agentVersion")
 EPOCH_SQL = "SELECT epoch FROM inv.control_epoch WHERE singleton"
 #: 관찰 서비스가 잡는 세션 잠금을 보기만 한다. 잠금을 잡아 보면 관찰 서비스를 막을 수 있다.
 LOCK_SQL = """
@@ -493,14 +532,21 @@ class Reader:
         tenant = self.site.tenant
 
         def work(conn):
-            if not conn.execute("SELECT 1 AS seen FROM inv.tenants WHERE tenant_id=%s", (tenant,)).fetchone():
+            seen = conn.execute(
+                "SELECT clock_timestamp() AS now FROM inv.tenants WHERE tenant_id=%s", (tenant,)).fetchone()
+            if not seen:
                 # 행 단위 보안 때문에 조직이 틀리면 오류 없이 0행이 된다.
                 raise ReadFailed("DB에서 조직을 확인할 수 없음")
             epoch = conn.execute(EPOCH_SQL).fetchone()
             nodes = {row["node_id"]: row for row in conn.execute(NODES_SQL, (tenant,)).fetchall()}
             resources = conn.execute(RESOURCES_SQL, (tenant,)).fetchall()
             pids = [row["pid"] for row in conn.execute(LOCK_SQL, ("inv.observer:" + tenant,)).fetchall()]
-            return {"epoch": epoch and epoch["epoch"], "nodes": nodes,
+            for row in nodes.values():
+                if isinstance(row["snapshot"], dict):      # 장치 번호 같은 나머지 값은 들고 있지 않는다.
+                    devices = row["snapshot"].get("gpuDevices")
+                    row["snapshot"] = {**{k: row["snapshot"].get(k) for k in SNAPSHOT_KEYS},
+                                       "gpuDevices": [None] * len(devices) if isinstance(devices, list) else None}
+            return {"now": seen["now"], "epoch": epoch and epoch["epoch"], "nodes": nodes,
                     "resources": resources, "observers": pids}
 
         return self.transaction(work)
@@ -602,46 +648,70 @@ def now_utc():
 
 # ------------------------------------------------------------------ 대조(check)
 
-def read_round(site, reader, api):
-    """API를 읽기 바로 앞과 뒤에 DB를 읽어, 그 사이에 온 신호를 다름으로 잡지 않는다."""
-    result = {"at": now_utc(), "errors": []}
+def certificates(site, api):
+    """프로젝트 인증서 목록. observedAt은 서버가 DB에 물은 DB 시계의 시각이다."""
+    value = api.get(f"/v1/projects/{site.project}/node-certificates")
+    try:
+        if value["complete"] is not True:
+            raise ReadFailed("API 인증서 목록이 잘림")
+        return moment(value["observedAt"]), {
+            i["nodeId"]: (moment(i["certificateNotAfter"]) if i["certificateNotAfter"] else None,
+                          i["channelEnabled"]) for i in value["items"]}
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise ReadFailed("API 응답 형식이 틀림") from None
+
+
+def timed(begun, work):
+    """읽기 앞뒤의 시각을 함께 남긴다. started와 ended는 begun부터 센 초다."""
+    started, wall = time.monotonic(), now_utc()
+    value = work()
+    return value, {"started": started - begun, "ended": time.monotonic() - begun, "wallStarted": wall, "at": now_utc()}
+
+
+def read_api(site, api, begun):
+    """API 한 회차. DB와 나눠 읽을 때도 같은 것을 읽는다."""
+    result = {"errors": [], "api": None, "details": {}, "usage": {}, "certificates": None, "clock": None}
 
     def read(name, work):
         try:
-            result[name] = work()
+            return work()
         except ReadFailed as exc:
-            result[name] = None
             result["errors"].append(f"{name}: {exc}")
+            return None
 
-    read("before", reader.full)
-    read("api", api.nodes)
-    details, usage = {}, {}
-    if result["api"] is not None:
-        for node in site.nodes:
+    def everything():
+        result["api"] = read("API", api.nodes)
+        for node in site.nodes if result["api"] is not None else ():
+            node_id = node["nodeId"]
+            if node_id not in result["api"]:
+                continue
             for name, target, path in (
-                    ("detail", details, f"/v1/nodes/{node['nodeId']}"),
-                    ("usage", usage, site.project and
-                     f"/v1/projects/{site.project}/nodes/{node['nodeId']}/resource-usage")):
-                if not path or node["nodeId"] not in result["api"]:
-                    continue
-                try:
-                    target[node["nodeId"]] = api.get(path)
-                except ReadFailed as exc:
-                    result["errors"].append(f"{node['label']} {name}: {exc}")
-    result["details"], result["usage"], result["certificates"] = details, usage, None
-    if site.project:
-        def certificates():
-            value = api.get(f"/v1/projects/{site.project}/node-certificates")
-            try:
-                if value["complete"] is not True:
-                    raise ReadFailed("API 인증서 목록이 잘림")
-                return {i["nodeId"]: (moment(i["certificateNotAfter"]) if i["certificateNotAfter"] else None,
-                                      i["channelEnabled"]) for i in value["items"]}
-            except (KeyError, TypeError, ValueError, AttributeError):
-                raise ReadFailed("API 응답 형식이 틀림") from None
-        read("certificates", certificates)
-    read("after", reader.full)
+                    ("노드 상세", "details", f"/v1/nodes/{node_id}"),
+                    ("등록 자원", "usage", site.project and f"/v1/projects/{site.project}/nodes/{node_id}/resource-usage")):
+                value = read(f"{node['label']} {name}", lambda p=path: api.get(p)) if path else None
+                if value is not None:
+                    result[target][node_id] = value
+        if site.project:
+            found = read("인증서 목록", lambda: timed(begun, lambda: certificates(site, api)))
+            if found:
+                result["certificates"], result["clock"] = found[0][1], {**found[1], "observed": found[0][0]}
+
+    result.update(timed(begun, everything)[1])
     return result
+
+
+def read_round(site, reader, api, begun):
+    """API를 읽기 바로 앞과 뒤에 DB를 읽어, 그 사이에 온 신호를 다름으로 잡지 않는다."""
+    sides, errors = {}, []
+    for side in ("before", "after"):
+        if side == "after":
+            result = read_api(site, api, begun)
+        try:
+            sides[side] = reader.full()
+        except ReadFailed as exc:
+            sides[side] = None
+            errors.append(f"DB: {exc}")
+    return {**result, **sides, "errors": errors + result["errors"]}
 
 
 def judge_round(site, data, add):
@@ -874,9 +944,7 @@ def raw_round(data):
                 "certificateNotAfter": utc(r["certificate_not_after"]), "channelEnabled": r["enabled"],
                 "clockSkewSeconds": None if r["clock_skew_seconds"] is None else str(r["clock_skew_seconds"]),
                 "resourceReceivedAt": utc(r["received_at"]),
-                "resources": {k: (r["snapshot"] or {}).get(k) for k in (
-                    "cpuCapacityMillis", "cpuBusyMillis", "memoryCapacityBytes", "memoryAvailableBytes",
-                    "osType", "agentVersion")},
+                "resources": {k: (r["snapshot"] or {}).get(k) for k in SNAPSHOT_KEYS},
                 "gpuCount": len((r["snapshot"] or {}).get("gpuDevices") or []) if r["snapshot"] else None,
             } for r in read["nodes"].values()]}
     return {"at": utc(data["at"]), "dbBefore": side(data["before"]), "dbAfter": side(data["after"]),
@@ -885,19 +953,17 @@ def raw_round(data):
 
 
 def run_check(site, output, say):
-    reader, api, rounds = Reader(site), Api(site), []
+    reader, api, rounds, begun = Reader(site), Api(site), [], time.monotonic()
     try:
         for index in range(ROUNDS):
             if index:
                 time.sleep(ROUND_WAIT)
             say(f"{index + 1}/{ROUNDS}번째 읽는 중")
-            rounds.append(read_round(site, reader, api))
+            rounds.append(read_round(site, reader, api, begun))
     finally:
         reader.close()
         api.close()
-    results = evaluate(site, rounds)
-    code = verdict_code(results)
-    return finish(output, say, "check", code, results, {"rounds": [raw_round(r) for r in rounds]})
+    return finish(output, say, "check", evaluate(site, rounds), {"rounds": [raw_round(r) for r in rounds]})
 
 
 # ---------------------------------------------------------------- 표본(sample)
@@ -906,7 +972,7 @@ def sample_loop(source, read, every, stop, begun, sink):
     """앞 읽기가 끝나야 다음을 읽는다. 늦으면 밀린 회차는 건너뛰고 쌓지 않는다."""
     tick = 0
     while not stop.is_set():
-        started = time.monotonic()
+        started, wall = time.monotonic(), now_utc()
         try:
             record = {"source": source, "ok": True, **read()}
         except ReadFailed as exc:
@@ -914,7 +980,7 @@ def sample_loop(source, read, every, stop, begun, sink):
         except Exception as exc:  # noqa: BLE001 - 종류만 남기고 다음 회차를 이어 간다.
             record = {"source": source, "ok": False, "error": type(exc).__name__}
         ended = time.monotonic()
-        record.update(at=now_utc(), started=started - begun, ended=ended - begun)
+        record.update(wallStarted=wall, at=now_utc(), started=started - begun, ended=ended - begun)
         sink.put(record)
         tick = max(tick + 1, int((ended - begun) / every) + 1)
         stop.wait(max(0.0, begun + tick * every - time.monotonic()))
@@ -929,8 +995,8 @@ def gaps(records, source, total):
             for a, b in zip(points, points[1:]) if b - a > MAX_GAP]
 
 
-def analyse(nodes, retired, records, total):
-    """records의 시각은 시작부터 센 초다. DB 시각과의 차이는 표본에서 구한다."""
+def analyse(nodes, retired, records, total, error=0.0):
+    """records의 시각은 시작부터 센 초다. error는 두 PC로 나눠 읽었을 때 API 시각에 더해 둔 시계 오차다. DB 시각과의 차이는 표본에서 구한다."""
     results = []
 
     def add(who, item, verdict, text):
@@ -954,7 +1020,7 @@ def analyse(nodes, retired, records, total):
             add("공통", f"{name} 노드 목록", BAD, f"목록에 없는 노드 {len(extra)}대: {', '.join(extra)}")
     episodes = []
     for node in nodes:
-        episodes += analyse_node(node, db, api, lost, total,
+        episodes += analyse_node(node, db, api, lost, total, error,
                                  lambda item, verdict, text, who=node["label"]: add(who, item, verdict, text))
     return results, episodes, lost
 
@@ -975,7 +1041,7 @@ def offline_runs(rows, returned):
     return runs
 
 
-def analyse_node(node, db, api, lost, total, add):
+def analyse_node(node, db, api, lost, total, error, add):
     node_id, label = node["nodeId"], node["label"]
     missing = [name for name, mine in (("DB", db), ("API", api)) if any(node_id not in r["nodes"] for r in mine)]
     for name in missing:
@@ -1032,7 +1098,7 @@ def analyse_node(node, db, api, lost, total, add):
         clean = False
         if run["before"] is None or other is not None and other["before"] is None:
             continue                                # 시작을 못 본 끊김은 위에서 확인 못 함으로 적었다.
-        episodes.append(judge_episode(label, run, other, silent, served, total, database_time, lost, add))
+        episodes.append(judge_episode(label, run, other, silent, stored, served, total, error, database_time, lost, add))
     if any(i not in used and run["before"] is not None for i, run in enumerate(served_runs)):
         clean = False
         add("DB와 API의 끊김", BAD, "API에 보인 offline이 DB에는 보이지 않음")
@@ -1045,7 +1111,26 @@ def analyse_node(node, db, api, lost, total, add):
     return episodes
 
 
-def judge_episode(label, run, other, silent, served, total, database_time, lost, add):
+def judge_return(back, seen_back, stored, served, error):
+    """두 시각의 차이가 시계 오차를 더해도 2초 이내면 맞음, 오차를 빼도 2초를 넘겨 반대편이 offline이면 다름이다.
+
+    API 시각에는 끊김을 짧게 재지 않으려고 오차가 더해져 있다. 여기서는 그것을 빼고 비교한다.
+    """
+    if back is None and seen_back is None:
+        return UNKNOWN, "표본이 끝날 때까지 복귀가 보이지 않음"
+    seen_back = None if seen_back is None else seen_back - error
+    served = [(at - error, *rest) for at, *rest in served]
+    if back is not None and seen_back is not None and abs(back - seen_back) + error <= BACK_LIMIT:
+        return OK, "DB와 API가 모두 online으로 돌아옴"
+    database_first = seen_back is None or back is not None and back < seen_back
+    first, later = (back, seen_back) if database_first else (seen_back, back)
+    if any(at - first - error > BACK_LIMIT and (later is None or at < later) and status not in (None, "unknown", "online")
+           for at, status, _, _ in (served if database_first else stored)):
+        return BAD, "한쪽이 돌아온 뒤 2초 넘게 반대쪽은 online이 아니었음"
+    return UNKNOWN, "한쪽의 복귀만 보였거나, 2초 안에 함께 돌아왔는지 표본과 시계 오차로 정할 수 없음"
+
+
+def judge_episode(label, run, other, silent, stored, served, total, error, database_time, lost, add):
     """시작은 더 바뀌지 않는 마지막 신호, 끝은 DB와 API에서 offline이 처음 보인 표본 중 늦은 쪽."""
     beat = run["beat"]
     end_at = None if other is None else max(run["at"], other["at"])
@@ -1064,7 +1149,8 @@ def judge_episode(label, run, other, silent, served, total, database_time, lost,
         # 표본이 신호가 끊기기 전부터 있어야 하고, 시작부터 끝까지 빈 곳이 없어야 한다.
         hole = silent < 0 or any(h["from"] < end_at and h["to"] > silent for holes in lost.values() for h in holes)
         # 빈 곳이 있어도 마지막으로 offline이 아니었던 표본이 이미 60초 뒤면 넘은 것이 확실하다.
-        floor = max(run["before"], other["before"]) - silent
+        # API 시각에는 오차가 더해져 있어, 가장 이른 때는 오차를 두 번 뺀 값이다.
+        floor = max(run["before"], other["before"] - 2 * error) - silent
         text = f"마지막 신호부터 {seconds:.1f}초"
         if seconds > OFFLINE_LIMIT and (not hole or floor > OFFLINE_LIMIT):
             episode["verdict"], text = BAD, text + ", 60초를 넘음"
@@ -1074,20 +1160,9 @@ def judge_episode(label, run, other, silent, served, total, database_time, lost,
             episode["verdict"], text = OK, text + ", 60초 이내"
     name = f"끊김 {utc(beat) or ''}".strip()
     add(name, episode["verdict"], text)
-    back, seen_back = run["back"], other and other["back"]
-    if back is not None and seen_back is not None:
-        episode["backVerdict"] = OK
-        add(name + " 복귀", OK, f"DB {episode['dbBackAt']} / API {episode['apiBackAt']}")
-    elif back is None and seen_back is None:
-        episode["backVerdict"] = UNKNOWN
-        add(name + " 복귀", UNKNOWN, "표본이 끝날 때까지 복귀가 보이지 않음")
-    else:
-        first = back if back is not None else seen_back
-        rows = served if back is not None else ()
-        stuck = any(at > first + 2 and status not in (None, "unknown", "online") for at, status, _, _ in rows)
-        episode["backVerdict"] = BAD if stuck else UNKNOWN
-        add(name + " 복귀", episode["backVerdict"],
-            f"한쪽만 online으로 돌아옴. DB {episode['dbBackAt'] or '안 보임'} / API {episode['apiBackAt'] or '안 보임'}")
+    episode["backVerdict"], text = judge_return(run["back"], other and other["back"], stored, served, error)
+    add(name + " 복귀", episode["backVerdict"],
+        f"{text}. DB {episode['dbBackAt'] or '안 보임'} / API {episode['apiBackAt'] or '안 보임'}")
     return episode
 
 
@@ -1103,6 +1178,34 @@ def plain_record(record):
                              for k, v in record["nodes"].items()}}
 
 
+def collect(sources, seconds, take):
+    """sources의 (이름, 읽기, 간격)을 정한 시간 동안 돌리고 take로 넘긴다. (걸린 시간, 끝까지 갔는지)"""
+    sink, stop, begun, whole = queue.Queue(), threading.Event(), time.monotonic(), True
+    threads = [threading.Thread(target=sample_loop, args=(name, read, every, stop, begun, sink), daemon=True)
+               for name, read, every in sources]
+    for thread in threads:
+        thread.start()
+    try:
+        while time.monotonic() - begun < seconds:
+            try:
+                take(sink.get(timeout=0.2))
+            except queue.Empty:
+                pass
+    except KeyboardInterrupt:
+        whole = False
+    finally:
+        total = time.monotonic() - begun
+        stop.set()
+        for thread in threads:
+            thread.join(timeout=TIMEOUT * 4)
+    while not sink.empty():
+        take(sink.get())
+    return total, whole
+
+
+STOPPED = {"target": "공통", "item": "표본 시간", "verdict": UNKNOWN, "detail": "정한 시간을 채우지 않고 멈춤"}
+
+
 def run_sample(site, output, say, seconds, every):
     reader, api = Reader(site), Api(site)
 
@@ -1110,51 +1213,274 @@ def run_sample(site, output, say, seconds, every):
         now, nodes = reader.sample()
         return {"now": now, "nodes": nodes}
 
-    stamp = file_stamp()
+    stamp, records = file_stamp(), []
     name = f"samples-{stamp}.jsonl"
-    sink, stop, records, interrupted = queue.Queue(), threading.Event(), [], False
-    handle = output.open(name)
-    begun = time.monotonic()
-    threads = [threading.Thread(target=sample_loop, args=(s, r, every, stop, begun, sink), daemon=True)
-               for s, r in (("DB", database), ("API", lambda: {"nodes": api.nodes()}))]
     say(f"{seconds}초 동안 {every}초마다 DB와 API를 읽습니다. 멈추려면 Ctrl+C를 누르세요.")
+    with output.open(name) as handle:
+        def take(record):
+            records.append(record)
+            handle.write(output.clean(json.dumps(plain_record(record), ensure_ascii=False) + "\n"))
 
-    def take(record):
-        records.append(record)
-        handle.write(output.clean(json.dumps(plain_record(record), ensure_ascii=False) + "\n"))
-
-    with handle:
-        for thread in threads:
-            thread.start()
-        try:
-            while time.monotonic() - begun < seconds:
-                try:
-                    take(sink.get(timeout=0.2))
-                except queue.Empty:
-                    pass
-        except KeyboardInterrupt:
-            interrupted = True
-        finally:
-            total = time.monotonic() - begun
-            stop.set()
-            for thread in threads:
-                thread.join(timeout=TIMEOUT * 4)
-        while not sink.empty():
-            take(sink.get())
+        total, whole = collect((("DB", database, every), ("API", lambda: {"nodes": api.nodes()}, every)), seconds, take)
         handle.flush()
         os.fsync(handle.fileno())
     reader.close()
     api.close()
-    records = [r for r in records if r["ended"] <= total]
-    results, episodes, lost = analyse(site.nodes, site.retired, records, total)
-    if interrupted:
-        results.append({"target": "공통", "item": "표본 시간", "verdict": UNKNOWN,
-                        "detail": f"정한 {seconds}초를 채우지 않고 멈춤"})
+    results, episodes, lost = analyse(site.nodes, site.retired, [r for r in records if r["ended"] <= total], total)
     digest = hashlib.sha256((output.folder / name).read_bytes()).hexdigest()
     say(f"표본 파일 {name}  sha256 {digest}")
-    return finish(output, say, "sample", verdict_code(results), results, {
+    return finish(output, say, "sample", results + ([] if whole else [STOPPED]), {
         "samples": {"file": name, "sha256": digest}, "everySeconds": every,
-        "seconds": round(total, 3), "episodes": episodes, "unmeasured": lost}, stamp)
+        "seconds": round(total, 3), "episodes": episodes, "unmeasured": lost}, stamp=stamp)
+
+
+# ------------------------------------------------- 두 PC에서 나눠 읽기(db, api)
+
+def tool_digest():
+    return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+
+
+def encode(value):
+    """대조할 때 똑같이 되살릴 수 있게 시각은 마이크로초까지 남긴다."""
+    if isinstance(value, datetime):
+        return {"$time": value.astimezone(timezone.utc).isoformat(timespec="microseconds")}
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, Decimal):
+        return int(value) if value == value.to_integral_value() else str(value)
+    raise TypeError
+
+
+def decode(value):
+    return moment(value["$time"]) if set(value) == {"$time"} else value
+
+
+class Part:
+    """한 줄에 기록 하나. 첫 줄은 무엇을 읽었는지, 끝 줄은 끝까지 썼는지를 남긴다."""
+
+    def __init__(self, output, kind, run, mode):
+        self.output, self.count = output, 0
+        self.name = f"part-{kind}-{run}-{file_stamp()}.jsonl"
+        self.handle = output.open(self.name)
+        self.write({"format": 1, "part": kind, "run": run, "mode": mode, "begunAt": now_utc(),
+                    "toolSha256": tool_digest(), "siteSha256": output.site.digest})
+
+    def write(self, row):
+        self.handle.write(self.output.clean(json.dumps(
+            {"seq": self.count, **row}, ensure_ascii=False, default=encode, separators=(",", ":")) + "\n"))
+        self.count += 1
+
+    def close(self, say, seconds, whole, failed, login=None):
+        self.write({"end": True, "seconds": seconds, "whole": whole, "login": login})
+        self.handle.flush()
+        os.fsync(self.handle.fileno())
+        self.handle.close()
+        digest = hashlib.sha256((self.output.folder / self.name).read_bytes()).hexdigest()
+        say(f"기록 파일 {self.name}  sha256 {digest}")
+        say("아직 대조하지 않았습니다. 이 결과만으로 정상인지 알 수 없습니다. compare에 두 파일과 위 sha256을 넣으세요.")
+        left = login is not None and login.get("loggedOut") is not True
+        if left:
+            say(f"[{UNKNOWN}] {LOGOUT_UNKNOWN}")
+        code = EXIT_OK if whole and not failed and not left else EXIT_UNKNOWN
+        say(f"읽기 실패 {failed}번 · 끝 값 {code}")
+        return code
+
+
+def run_db_part(site, output, say, run, seconds, every):
+    reader, part, failed = Reader(site), Part(output, "db", run, "db"), []
+
+    def take(record):
+        part.write(record)
+        if not record["ok"]:
+            failed.append(record["error"])
+
+    say(f"{seconds}초 동안 {every}초마다 DB만 읽습니다. 이 시간 안에 PC5에서 api 명령을 끝내세요.")
+    total, whole = collect((("DB", lambda: {"read": reader.full()}, every),), seconds, take)
+    reader.close()
+    return part.close(say, total, whole, len(failed))
+
+
+def run_api_part(site, output, say, run, seconds, every):
+    api, clock, failed = Api(site), Api(site), []
+    part = Part(output, "api", run, "check" if seconds is None else "sample")
+    if seconds is None:
+        begun = time.monotonic()
+        for index in range(ROUNDS):
+            if index:
+                time.sleep(ROUND_WAIT)
+            say(f"{index + 1}/{ROUNDS}번째 읽는 중")
+            record = read_api(site, api, begun)
+            failed += record["errors"]
+            part.write({"source": "ROUND", "ok": True, **record})
+        total, whole = time.monotonic() - begun, True
+    else:
+        def take(record):
+            part.write(record)
+            if not record["ok"]:
+                failed.append(record["error"])
+
+        say(f"{seconds}초 동안 {every}초마다 API만 읽습니다.")
+        sources = [("API", lambda: {"nodes": api.nodes()}, every)]
+        if site.project:
+            sources.append(("CLOCK", lambda: {"observed": certificates(site, clock)[0]}, CLOCK_EVERY))
+        total, whole = collect(sources, seconds, take)
+    api.close()
+    clock.close()
+    return part.close(say, total, whole, len(failed), site.login)
+
+
+# --------------------------------------------------------------- 대조(compare)
+
+def load_part(path, digest, kind, site):
+    """바뀌었거나, 섞였거나, 끝까지 쓰지 않은 파일은 거절한다."""
+    path = Path(path)
+    what = {"db": "DB", "api": "API"}[kind]
+    folder = private_dir(path.parent, f"{what} 파일이 있는")
+    raw = private_file(folder, path.name, MAX_PART)
+    if hashlib.sha256(raw).hexdigest() != digest.lower():
+        raise Refused(f"{what} 파일의 sha256이 적어 온 값과 다름")
+    try:
+        if not raw.endswith(b"\n"):
+            raise ValueError
+        rows = [json.loads(line, object_hook=decode) for line in raw.decode().splitlines()]
+        head, body, last = rows[0], rows[1:-1], rows[-1]
+        if [r["seq"] for r in rows] != list(range(len(rows))) or last.get("end") is not True or head["format"] != 1:
+            raise ValueError
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        raise Refused(f"{what} 파일이 끝까지 쓰이지 않았거나 형식이 틀림") from None
+    if head["part"] != kind:
+        raise Refused(f"{what} 자리에 다른 쪽 파일을 넣음")
+    if head["toolSha256"] != tool_digest():
+        raise Refused(f"{what} 파일을 만든 명령이 지금 명령과 다른 판임")
+    if head["siteSha256"] != site.digest:
+        raise Refused(f"{what} 파일을 만들 때의 nodes.json이나 api.json이 지금과 다름")
+    return head, body, last
+
+
+def clock_of(probes):
+    """DB 시계의 시각이 담긴 응답들로 이 PC의 시계를 맞춘다. 못 믿으면 None이다.
+
+    origin은 센 시간 0초의 DB 시각, error는 그 오차, skew는 이 PC의 벽시계에서 DB 시계를 뺀 초,
+    worst는 오차까지 더한 가장 큰 차이다.
+    """
+    near = [p for p in probes if p["ended"] - p["started"] <= 0.5]
+    if len(near) < 2:
+        return None
+
+    def skew(p):
+        middle = p["wallStarted"] + (p["at"] - p["wallStarted"]) / 2
+        return (middle - p["observed"]).total_seconds()
+
+    best = min(near, key=lambda p: p["ended"] - p["started"])
+    origin = best["observed"] - timedelta(seconds=(best["started"] + best["ended"]) / 2)
+    for p in near:        # 도중에 시계가 뛰었으면 한 값으로 맞출 수 없다.
+        if not p["started"] - CLOCK_STEP <= (p["observed"] - origin).total_seconds() <= p["ended"] + CLOCK_STEP:
+            return None
+    return {"origin": origin, "error": (best["ended"] - best["started"]) / 2, "skew": skew(best),
+            "worst": max(abs(skew(p)) + (p["ended"] - p["started"]) / 2 for p in near)}
+
+
+def wall_jumped(rows):
+    """이 PC의 벽시계가 센 시간과 다르게 갔는지. 실패한 읽기까지 모든 기록의 앞뒤 시각을 본다."""
+    if not rows:
+        return False
+    zero = rows[0]["wallStarted"]
+    offsets = [(wall - zero).total_seconds() - count for r in rows
+               for wall, count in ((r["wallStarted"], r["started"]), (r["at"], r["ended"]))]
+    return max(offsets) - min(offsets) > CLOCK_STEP
+
+
+def line_up(db_head, db_rows, api_head, api_rows):
+    """API 쪽 시간을 DB 쪽 시간으로 옮기는 값과, 시각 비교를 믿을 수 있는지."""
+    db_clock = clock_of([{**r, "observed": r["read"]["now"]} for r in db_rows if r["ok"]])
+    probes = [r["clock"] for r in api_rows if r["source"] == "ROUND" and r["clock"]]
+    api_clock = clock_of(probes + [r for r in api_rows if r["source"] == "CLOCK" and r["ok"]])
+    info = {"api": api_clock and {k: round(api_clock[k], 3) for k in ("skew", "error", "worst")},
+            "db": db_clock and {k: round(db_clock[k], 3) for k in ("skew", "error", "worst")}}
+    jumped = [who for who, rows in (("DB를 읽은 PC", db_rows), ("API를 읽은 PC", api_rows + probes)) if wall_jumped(rows)]
+    info["jumped"] = jumped
+    if db_clock is None or api_clock is None:
+        shift = (api_head["begunAt"] - db_head["begunAt"]).total_seconds()
+        who = "DB를 읽은 PC" if db_clock is None else "API를 읽은 PC"
+        return shift, 0.0, False, f"{who}와 DB의 시계 차이를 확인하지 못함", info
+    shift = (api_clock["origin"] - db_clock["origin"]).total_seconds()
+    text = f"API를 읽은 PC의 시계가 DB 시계보다 {api_clock['skew']:+.3f}초(오차 {api_clock['error']:.3f}초)"
+    if jumped:
+        return (shift, api_clock["error"] + db_clock["error"], False,
+                f"{', '.join(jumped)}의 시계가 읽는 동안 {CLOCK_STEP}초 넘게 뛰어 시각을 비교하지 않음", info)
+    trusted = api_clock["worst"] <= CLOCK_LIMIT
+    return (shift, api_clock["error"] + db_clock["error"], trusted,
+            text if trusted else text + ". 1초를 넘어 시각을 비교하지 않음", info)
+
+
+#: 두 PC의 시각을 맞춰야만 판정할 수 있는 항목
+TIMED_ITEMS = ("상태 대조", "신호 시각 대조", "API 신호 나이", "DB와 API의 끊김", "끊김")
+
+
+def without_clock(results):
+    for row in results:
+        if row["item"].startswith(TIMED_ITEMS) and row["verdict"] != UNKNOWN:
+            row.update(verdict=UNKNOWN, detail=row["detail"] + ". 두 PC의 시각을 맞출 수 없어 판정하지 않음")
+
+
+def rounds_from_parts(db_rows, api_rows, shift, error):
+    """API 회차마다 그 바로 앞과 뒤의 DB 표본을 붙여, 한 PC에서 읽은 것과 같은 모양으로 만든다."""
+    good, rounds = [r for r in db_rows if r["ok"]], []
+    for row in api_rows:
+        first, last = row["started"] + shift - error, row["ended"] + shift + error
+        before = next((r["read"] for r in reversed(good) if first - NEAR <= r["ended"] <= first), None)
+        after = next((r["read"] for r in good if last <= r["started"] <= last + NEAR), None)
+        errors = list(row["errors"])
+        if before is None or after is None:
+            errors.insert(0, f"DB: API를 읽은 때의 앞뒤 {NEAR:.0f}초 안에 DB 표본이 없음")
+        rounds.append({**row, "before": before, "after": after, "errors": errors})
+    return rounds
+
+
+def records_from_parts(db_rows, api_rows, shift, error, total):
+    """API를 읽기 시작한 때를 0초로 놓는다. API 시각은 시계 오차만큼 늦게 잡아 짧게 재지 않는다."""
+    records = [{**r, "started": r["started"] - error, "ended": r["ended"] + error}
+               for r in api_rows if r["source"] == "API" and r["ended"] <= total]
+    for r in db_rows:
+        row = {**r, "started": r["started"] - shift, "ended": r["ended"] - shift}
+        if 0 <= row["ended"] <= total:
+            if r["ok"]:
+                row.update(now=r["read"]["now"], nodes={
+                    k: (v["status"], v["heartbeat_at"]) for k, v in r["read"]["nodes"].items()})
+            records.append(row)
+    return records
+
+
+def run_compare(site, output, say, args):
+    parts = {kind: load_part(getattr(args, kind), getattr(args, kind + "_sha256"), kind, site) for kind in ("db", "api")}
+    (db_head, db_rows, db_end), (api_head, api_rows, api_end) = parts["db"], parts["api"]
+    if db_head["run"] != api_head["run"]:
+        raise Refused("두 파일의 --run 이름이 다름")
+    shift, error, trusted, text, clocks = line_up(db_head, db_rows, api_head, api_rows)
+    if shift > db_end["seconds"] or shift + api_end["seconds"] < 0:
+        raise Refused("두 파일을 읽은 시간이 겹치지 않음. 서로 다른 때의 결과임")
+    clock = {"target": "공통", "item": "두 PC의 시계", "verdict": OK if trusted else UNKNOWN, "detail": text}
+    extra = {"run": db_head["run"], "clocks": clocks, "apiMode": api_head["mode"],
+             "inputs": {kind: {"sha256": getattr(args, kind + "_sha256").lower(), "begunAt": utc(parts[kind][0]["begunAt"]),
+                               "seconds": round(parts[kind][2]["seconds"], 3)} for kind in parts}}
+    if api_head["mode"] == "check":
+        rounds = rounds_from_parts(db_rows, api_rows, shift, error)
+        results = evaluate(site, rounds)
+        extra["rounds"] = [raw_round(r) for r in rounds]
+    else:
+        total = api_end["seconds"]
+        results, episodes, lost = analyse(
+            site.nodes, site.retired, records_from_parts(db_rows, api_rows, shift, error, total), total, error)
+        if not trusted:
+            for episode in episodes:
+                episode.update(verdict=UNKNOWN, backVerdict=UNKNOWN)
+        extra.update(episodes=episodes, unmeasured=lost, seconds=round(total, 3))
+        if not api_end["whole"]:
+            results.append(STOPPED)
+    if not trusted:
+        without_clock(results)
+    say(f"DB 기록 {extra['inputs']['db']['begunAt']}부터, API 기록 {extra['inputs']['api']['begunAt']}부터(각 PC의 시계)")
+    return finish(output, say, "compare", [clock, *results], extra, login=api_end["login"])
 
 
 # ------------------------------------------------------------------- 출력
@@ -1163,19 +1489,24 @@ def file_stamp():
     return now_utc().strftime("%Y%m%dT%H%M%S%fZ")
 
 
-def finish(output, say, mode, code, results, extra, stamp=None):
+LOGOUT_UNKNOWN = "로그아웃: 창은 닫았지만 로그인 서버에서 로그아웃됐는지 확인하지 못함"
+
+
+def finish(output, say, mode, results, extra, stamp=None, login=None):
+    login = login or output.site.login or {}
+    if login.get("loggedOut") is not True:
+        item, why = LOGOUT_UNKNOWN.split(": ")
+        results = [*results, {"target": "공통", "item": item, "verdict": UNKNOWN, "detail": why}]
+    code = verdict_code(results)
     order = {BAD: 0, UNKNOWN: 1, OK: 2}
     for row in sorted(results, key=lambda r: (r["target"] != "공통", r["target"], order[r["verdict"]])):
         say(f"[{row['verdict']}] {row['target']} · {row['item']}: {row['detail']}")
-    login = output.site.login or {}
-    if login.get("loggedOut") is not True:
-        say(f"[{UNKNOWN}] 로그아웃: 창에서 로그아웃이 끝난 것을 확인하지 못함. 창과 토큰은 지웠음")
     say("이 명령으로 볼 수 없는 항목")
     for item, why in NOT_VISIBLE:
         say(f"[{UNKNOWN}] {item}: {why}")
     counts = {v: sum(r["verdict"] == v for r in results) for v in (OK, BAD, UNKNOWN)}
     name, digest = output.json(f"{mode}-{stamp or file_stamp()}.json", {
-        "tool": "observe_five_nodes", "toolSha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "tool": "observe_five_nodes", "toolSha256": tool_digest(),
         "mode": mode, "finishedAt": utc(now_utc()), "exitCode": code, "counts": counts, "login": login,
         "results": results, "notVisible": [{"item": i, "verdict": UNKNOWN, "why": w} for i, w in NOT_VISIBLE],
         **extra})
@@ -1194,16 +1525,41 @@ class Parser(argparse.ArgumentParser):
 def arguments(argv):
     parser = Parser(description="5대 노드 상태를 DB와 API에서 읽기만 하고 대조한다.", allow_abbrev=False)
     modes = parser.add_subparsers(dest="mode", required=True, parser_class=Parser)
-    for name, text in (("check", "세 번 읽고 대조"), ("sample", "정한 시간 동안 1초 이하 간격으로 기록")):
+    for name, text in (
+            ("check", "한 PC에서 세 번 읽고 대조"), ("sample", "한 PC에서 정한 시간 동안 1초 이하 간격으로 기록하고 판정"),
+            ("db", "PC3에서 DB만 기록"), ("api", "화면이 있는 PC에서 로그인해 API만 기록. --seconds가 없으면 세 번 읽음"),
+            ("compare", "db와 api가 만든 두 파일을 대조")):
         mode = modes.add_parser(name, help=text, allow_abbrev=False)
-        mode.add_argument("--candidate", required=True, help="승인된 후보 저장소 폴더")
-        mode.add_argument("--site", required=True,
-                          help=f"nodes.json, api.json, database.dsn, ca.pem, {RECEIPT}, auth-config.js가 있는 0700 폴더")
-        mode.add_argument("--out", required=True, help="결과를 쓸 0700 폴더")
-        if name == "sample":
-            mode.add_argument("--seconds", type=int, required=True, help=f"{MIN_SECONDS}~{MAX_SECONDS}")
+        mode.add_argument("--site", required=True, help="입력 파일이 있는 비공개 폴더")
+        mode.add_argument("--out", required=True, help="결과를 쓸 비공개 폴더")
+        if name in ("check", "sample", "api"):
+            mode.add_argument("--candidate", required=True, help="승인된 후보 저장소 폴더")
+        if name in ("db", "api"):
+            mode.add_argument("--run", required=True, help="이번 관측의 이름. 두 PC에서 똑같이 넣음(영문, 숫자, -)")
+        if name in ("sample", "db", "api"):
+            top = DB_SECONDS if name == "db" else MAX_SECONDS
+            mode.add_argument("--seconds", type=int, required=name != "api", help=f"{MIN_SECONDS}~{top}")
             mode.add_argument("--every", type=float, default=MIN_EVERY, help=f"{MIN_EVERY}~{MAX_EVERY}")
+        if name == "compare":
+            for kind in ("db", "api"):
+                mode.add_argument(f"--{kind}", required=True, help=f"{kind} 명령이 만든 파일")
+                mode.add_argument(f"--{kind}-sha256", required=True, help="그 PC의 화면에 나온 sha256")
     return parser.parse_args(argv)
+
+
+def check_limits(args):
+    seconds = getattr(args, "seconds", None)
+    if seconds is not None:
+        top = DB_SECONDS if args.mode == "db" else MAX_SECONDS
+        if not MIN_SECONDS <= seconds <= top:
+            raise Refused(f"--seconds는 {MIN_SECONDS}~{top}만 됨")
+        if not MIN_EVERY <= args.every <= MAX_EVERY:
+            raise Refused(f"--every는 {MIN_EVERY}~{MAX_EVERY}만 됨")
+    if hasattr(args, "run") and not RUN.fullmatch(args.run):
+        raise Refused("--run은 영문, 숫자, -로 40자까지만 됨")
+    if args.mode == "compare" and not all(
+            SHA256.fullmatch(v.lower()) for v in (args.db_sha256, args.api_sha256)):
+        raise Refused("sha256은 64자리 값이어야 함")
 
 
 def main(argv=None):
@@ -1214,24 +1570,25 @@ def main(argv=None):
 
     args = arguments(argv)
     try:
-        if args.mode == "sample":
-            if not MIN_SECONDS <= args.seconds <= MAX_SECONDS:
-                raise Refused(f"--seconds는 {MIN_SECONDS}~{MAX_SECONDS}만 됨")
-            if not MIN_EVERY <= args.every <= MAX_EVERY:
-                raise Refused(f"--every는 {MIN_EVERY}~{MAX_EVERY}만 됨")
-        if not hasattr(os, "geteuid"):
-            raise Refused("파일 권한을 확인할 수 있는 Linux에서만 실행함")
-        site = Site(args.site)
+        check_limits(args)
+        site = Site(args.site, {"db": ("db",), "api": ("api",), "compare": ()}.get(args.mode, ("db", "api")))
         output = Output(args.out, site)
         guard.append(output)
         try:
+            if args.mode == "db":
+                return run_db_part(site, output, say, args.run, args.seconds, args.every)
+            if args.mode == "compare":
+                return run_compare(site, output, say, args)
             log_in(site, args.candidate, say)
-            left, needed = site.token_seconds_left(), args.seconds + 5 if args.mode == "sample" else CHECK_SECONDS
+            seconds = getattr(args, "seconds", None)
+            left, needed = site.token_seconds_left(), CHECK_SECONDS if seconds is None else seconds + 5
             if left < needed:
                 raise Refused(f"로그인 뒤 토큰이 {max(0, left):.0f}초만 남아 끝까지 읽을 수 없음. 다시 실행해야 함")
+            if args.mode == "api":
+                return run_api_part(site, output, say, args.run, seconds, args.every)
             if args.mode == "check":
                 return run_check(site, output, say)
-            return run_sample(site, output, say, args.seconds, args.every)
+            return run_sample(site, output, say, seconds, args.every)
         finally:
             site.forget()
             output.close()

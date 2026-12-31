@@ -13,6 +13,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Fetch digest-locked CI images
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" postgres:16 alpine:3.21 python:3.12-bookworm golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0
       - name: Read immutable product revision
         id: product
         shell: bash
@@ -61,6 +63,12 @@ jobs:
           sudo chown -R root:root "$parent/product"
           sudo chmod -R go-w "$parent/product"
           test "$(sudo git -C "$parent/product" rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Interleave final start with isolation and retirement on disposable Docker
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          parent="/var/lib/sv-five-fleet-${{ github.run_id }}-${{ github.run_attempt }}"
+          sudo --preserve-env=PATH env SV_ISOLATION_FIXTURE=github-hosted "$(command -v python)" -B -m pytest \
+            --noconftest -q --tb=short --junitxml=/tmp/start-isolation.xml "$parent/product/tests/node_start_isolation.py"
       - name: Run bootstrap-only or all eight stages
         env:
           BOOTSTRAP_ONLY: 'false'
@@ -96,5 +104,7 @@ jobs:
         if: always()
         with:
           name: node-boot-junit
-          path: /tmp/node-boot.xml
+          path: |
+            /tmp/node-boot.xml
+            /tmp/start-isolation.xml
           if-no-files-found: error

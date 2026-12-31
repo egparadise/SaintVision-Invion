@@ -310,6 +310,33 @@ def quick(f, monkeypatch, *, wait=1.5):
     return tool.main(["check", *f.args])
 
 
+def split_sites(f, tmp_path):
+    """두 PC처럼 폴더를 나눈다. 각 폴더에는 그 명령에 필요한 파일만 둔다."""
+    names = {"db": ("database.dsn",), "api": ("ca.pem", tool.RECEIPT, "auth-config.js"), "compare": ()}
+    found = {}
+    for kind, extra in names.items():
+        site, out = tmp_path / f"{kind}-site", tmp_path / f"{kind}-out"
+        site.mkdir(mode=0o700)
+        out.mkdir(mode=0o700)
+        for name in ("nodes.json", "api.json", *extra):
+            private(site / name, (f.site / name).read_bytes())
+        found[kind] = SimpleNamespace(out=out, args=["--site", str(site), "--out", str(out)])
+    return found
+
+
+def start_db(sites, seconds):
+    return subprocess.Popen([sys.executable, "-I", tool.__file__, "db", "--run", "one", *sites["db"].args,
+                             "--seconds", str(seconds)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+def compare_args(sites):
+    args = ["compare", *sites["compare"].args]
+    for kind in ("db", "api"):
+        (path,) = sites[kind].out.glob("part-*.jsonl")
+        args += [f"--{kind}", str(path), f"--{kind}-sha256", mock.hashlib.sha256(path.read_bytes()).hexdigest()]
+    return args
+
+
 def table_contents(owner):
     """모든 표의 내용과 지금까지의 쓰기 횟수."""
     with psycopg.connect(owner) as db:
@@ -363,12 +390,77 @@ def test_healthy_five_nodes_with_the_real_command_and_login(field):
     grants = [e["grant"] for e in f.idp.log if e["method"] == "POST"]
     assert grants == ["authorization_code"]
     assert [e["accepted"] for e in f.idp.log if e["path"].endswith("/logout")] == [True]
-    for secret in (f.env.runtime, f.password, "https://127.0.0.1", "8443"):
+    for secret in (f.env.runtime, f.password, "https://127.0.0.1", ":8443"):
         assert all(secret not in text for text in texts)
     assert all(p.stat().st_mode & 0o777 == 0o600 for p in f.out.iterdir())
 
 
-def test_neither_database_nor_api_is_changed(field, monkeypatch):
+def test_healthy_five_nodes_read_from_two_places(field, tmp_path):
+    """DB만 읽는 명령, 실제 로그인으로 API만 읽는 명령, 두 파일을 대조하는 명령을 따로 띄운다."""
+    f, sites = field, split_sites(field, tmp_path)
+    with f.fleet.running():
+        time.sleep(2)
+        f.app.seen.clear()
+        database = start_db(sites, 90)
+        api = subprocess.run(
+            [sys.executable, "-I", "-c", LAUNCH, tool.__file__, json.dumps(f.chromium), "api", "--run", "one",
+             "--candidate", str(ROOT), *sites["api"].args], capture_output=True, text=True, timeout=180)
+        shown = database.communicate(timeout=120)[0]
+    assert api.returncode == 0 and api.stderr == "", api.stdout + api.stderr
+    assert database.returncode == 0, shown
+    assert "아직 대조하지 않았습니다" in shown and "아직 대조하지 않았습니다" in api.stdout
+    assert {method for method, _ in f.app.seen} == {"GET"}
+    done = subprocess.run([sys.executable, "-I", tool.__file__, *compare_args(sites)],
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == tool.EXIT_OK and done.stderr == "", done.stdout + done.stderr
+    value = json.loads(next(sites["compare"].out.glob("compare-*.json")).read_text("utf-8"))
+    assert value["counts"]["확인 못 함"] == value["counts"]["다름"] == 0 and len(value["rounds"]) == 3
+    assert value["login"]["loggedOut"] is True and value["clocks"]["api"]["worst"] < 1
+    items = {r["item"] for r in value["results"]}
+    assert {"두 PC의 시계", "상태 대조", "신호 시각 대조", "인증서 만료 API 대조", "등록 자원 API 대조"} <= items
+    texts = [shown, api.stdout, done.stdout] + [p.read_text("utf-8") for s in sites.values() for p in s.out.iterdir()]
+    issued = official.SecretIndex(f.idp.issued_secrets)
+    assert not any(issued.found_in(text) for text in texts)
+    for secret in (f.env.runtime, f.password, "https://127.0.0.1", ":8443"):
+        assert all(secret not in text for text in texts)
+
+
+@pytest.mark.parametrize("case", ["clock", "project"])
+def test_two_places_without_a_common_clock_stay_unknown(field, monkeypatch, tmp_path, case):
+    """API를 읽는 PC의 시계가 1초 넘게 다르거나 projectId가 없으면 시각 비교는 확인 못 함이다."""
+    f = field
+    if case == "project":
+        api = json.loads((f.site / "api.json").read_text())
+        private(f.site / "api.json", json.dumps({k: v for k, v in api.items() if k != "projectId"}))
+    sites, real = split_sites(f, tmp_path), tool.now_utc
+    monkeypatch.setattr(tool, "ROUND_WAIT", 1.5)
+    with f.fleet.running():
+        time.sleep(2)
+        database = start_db(sites, 25)
+        time.sleep(4)
+        with monkeypatch.context() as changed:
+            if case == "clock":       # 이 명령이 보는 PC의 벽시계만 1.5초 늦춘다. DB와 서버의 시계는 그대로다.
+                changed.setattr(tool, "now_utc", lambda: real() - timedelta(seconds=1.5))
+            code = tool.main(["api", "--candidate", str(ROOT), "--run", "one", *sites["api"].args])
+        shown = database.communicate(timeout=60)[0]
+    assert code == 0 and database.returncode == 0, shown
+    code = tool.main(compare_args(sites))
+    value = json.loads(next(sites["compare"].out.glob("compare-*.json")).read_text("utf-8"))
+    found = {}
+    for row in value["results"]:
+        found.setdefault(row["item"], set()).add(row["verdict"])
+    assert code == tool.EXIT_UNKNOWN, value["results"]
+    for item in ("두 PC의 시계", "상태 대조", "신호 시각 대조"):
+        assert found[item] == {tool.UNKNOWN}, value["results"]
+    assert found["DB 상태"] == found["API 상태"] == {tool.OK}
+    if case == "clock":
+        assert value["clocks"]["api"]["skew"] == pytest.approx(-1.5, abs=0.3)
+        assert found["인증서 만료 API 대조"] == {tool.OK}
+    else:
+        assert value["clocks"]["api"] is None and found["인증서 만료 API 대조"] == {tool.UNKNOWN}
+
+
+def test_neither_database_nor_api_is_changed(field, monkeypatch, tmp_path):
     f = field
     f.fleet.once()
     before = table_contents(f.env.owner)
@@ -376,6 +468,11 @@ def test_neither_database_nor_api_is_changed(field, monkeypatch):
     code = quick(f, monkeypatch, wait=0.5)
     assert code == tool.EXIT_BAD                      # 신호가 늘지 않고 잠금도 없으므로 정상이 아니다.
     assert tool.main(["sample", *f.args, "--seconds", "10"]) in (0, 1, 3)
+    sites = split_sites(f, tmp_path)                  # 나눠 실행하는 세 명령도 같다.
+    database = start_db(sites, 12)
+    assert tool.main(["api", "--candidate", str(ROOT), "--run", "one", *sites["api"].args, "--seconds", "10"]) == 0
+    assert database.wait(60) == 0, database.stdout.read()
+    assert tool.main(compare_args(sites)) in (0, 1, 3)
     after = table_contents(f.env.owner)
     assert after == before
     assert len(f.app.seen) > 20 and {method for method, _ in f.app.seen} == {"GET"}
@@ -486,7 +583,8 @@ def test_the_portal_login_changes_nothing_in_the_product(field, monkeypatch, cap
     site = tool.Site(f.site)
     f.real_login(site, ROOT, lambda text: None)
     assert site.login["loggedOut"] is False
-    tool.finish(tool.Output(f.out, site), print, "check", 0, [], {})
+    good = [{"target": "공통", "item": "x", "verdict": tool.OK, "detail": ""}]
+    assert tool.finish(tool.Output(f.out, site), print, "check", good, {}) == tool.EXIT_UNKNOWN
     assert "[확인 못 함] 로그아웃" in capsys.readouterr().out
 
     # 승인된 설정에 없는 키로 서명한 토큰이면 쓰지 않는다.
@@ -535,8 +633,8 @@ def test_what_cannot_be_read_is_not_a_pass(field, monkeypatch, capsys):
         assert f.app.seen == []
 
 
-def test_disconnect_and_return_are_measured_with_the_real_limit(field):
-    """PC1의 신호를 끊고 제품의 45초 판정으로 offline이 된 뒤 다시 잇는다."""
+def test_disconnect_and_return_are_measured_with_the_real_limit(field, tmp_path):
+    """PC1의 신호를 끊고 제품의 45초 판정으로 offline이 된 뒤 다시 잇는다. 나눠 실행한 값도 같은지 본다."""
     f, target = field, field.nodes[0].node_id
     with f.fleet.running():
         time.sleep(1)
@@ -544,8 +642,21 @@ def test_disconnect_and_return_are_measured_with_the_real_limit(field):
                   threading.Timer(65, f.fleet.silent.discard, (target,))]
         for timer in timers:
             timer.start()
+        sites, codes = split_sites(f, tmp_path), []
+        database = start_db(sites, 82)
+        api = threading.Thread(target=lambda: codes.append(tool.main(
+            ["api", "--candidate", str(ROOT), "--run", "one", *sites["api"].args, "--seconds", "75"])))
+        api.start()
         code = tool.main(["sample", *f.args, "--seconds", "75"])
+        api.join()
+        shown = database.communicate(timeout=60)[0]
+    assert codes == [0] and database.returncode == 0, shown
+    split_code = tool.main(compare_args(sites))
+    split = json.loads(next(sites["compare"].out.glob("compare-*.json")).read_text("utf-8"))
+    assert split_code == tool.EXIT_OK, split["results"]
     value = result(f)
+    assert split["episodes"][0]["lastHeartbeatAt"] == value["episodes"][0]["lastHeartbeatAt"]
+    assert abs(split["episodes"][0]["seconds"] - value["episodes"][0]["seconds"]) <= 1.5
     assert code == tool.EXIT_OK, value["results"]
     (episode,) = value["episodes"]
     assert episode["node"] == "PC1" and 45 <= episode["seconds"] <= 50

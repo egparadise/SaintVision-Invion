@@ -152,11 +152,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Fetch digest-locked CI images
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" node@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402 nginx:1.27-alpine
 
       - name: Build Portal Docker Image with BuildKit
         run: |
+          frontend=$(python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --ref docker/dockerfile:1)
+          sed "1c# syntax=$frontend" deploy/intranet/portal/Dockerfile > "$RUNNER_TEMP/Portal.Dockerfile"
           DOCKER_BUILDKIT=1 docker build \
-            -f deploy/intranet/portal/Dockerfile \
+            -f "$RUNNER_TEMP/Portal.Dockerfile" \
             -t saintvision-portal:test .
 
       - name: Verify Lane-Internal Built Image Identity (Self-Derived)

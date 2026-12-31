@@ -10,6 +10,57 @@
  ],
  "runs": [
   {
+   "title": "Card150 합성 환경의 도구 검증",
+   "workflow": "card150-synthetic.yml",
+   "start": [
+    {
+     "event": "workflow_dispatch"
+    }
+   ],
+   "jobs": [
+    {
+     "name": "synthetic"
+    }
+   ],
+   "reports": [
+    {
+     "title": "합성 PKI 및 관찰 검사 11건",
+     "file": "card150-synthetic\\.json",
+     "artifact": "card150-synthetic",
+     "job": "synthetic",
+     "pass": {
+      "schema": [
+       "card150-synthetic-v1"
+      ],
+      "scope": [
+       "github-disposable-linux-pg16"
+      ],
+      "fieldAcceptance": [
+       false
+      ],
+      "currentFieldVerification": [
+       "unverified"
+      ],
+      "passedCases": [
+       [
+        "test_cli_accepts_root_password_after_init_subcommand",
+        "test_continuous_cli_excludes_second_observer_and_releases",
+        "test_https_cannot_be_created_with_an_online_root",
+        "test_initializes_browser_compatible_chain_with_separated_passphrases",
+        "test_issues_exact_cp_dns_and_private_ip_without_printing_key",
+        "test_node_and_https_cas_do_not_recognise_each_other",
+        "test_observe_logs_only_counts_and_retries_failures[lan]",
+        "test_observe_logs_only_counts_and_retries_failures[worker]",
+        "test_prepare_verify_roundtrip_uses_real_psql_variable_semantics",
+        "test_rejects_a_certificate_from_another_issuer",
+        "test_revocation_registry_and_crl_bind_the_issued_certificate"
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
    "title": "Core",
    "workflow": "core.yml",
    "start": [
@@ -80,7 +131,7 @@
    "junit": [
     {
      "file": "core-tests\\.xml",
-     "minimumPassed": 12043,
+     "minimumPassed": 12064,
      "artifact": "saintvision-core-evidence"
     },
     {
@@ -155,7 +206,7 @@
    "junit": [
     {
      "file": "backend-tests\\.xml",
-     "minimumPassed": 11575,
+     "minimumPassed": 11596,
      "count": 2
     },
     {
@@ -1852,6 +1903,12 @@
      "minimumPassed": 189,
      "job": "boot",
      "artifact": "node-boot-junit"
+    },
+    {
+     "file": "start\\-isolation\\.xml",
+     "minimumPassed": 7,
+     "job": "boot",
+     "artifact": "node-boot-junit"
     }
    ]
   }
@@ -1975,6 +2032,118 @@
   ]
  },
  "requiredTests": [
+  {
+   "test": "tests\\.node_start_isolation::test_serialized_start\\[start\\-isolate\\]",
+   "reason": "격리·퇴역과 시작의 순서, 잠금 경합과 대기 중 승인 만료를 확인합니다."
+  },
+  {
+   "test": "tests\\.node_start_isolation::test_serialized_start\\[start\\-retire\\]",
+   "reason": "격리·퇴역과 시작의 순서, 잠금 경합과 대기 중 승인 만료를 확인합니다."
+  },
+  {
+   "test": "tests\\.node_start_isolation::test_serialized_start\\[contain\\-isolate\\]",
+   "reason": "격리·퇴역과 시작의 순서, 잠금 경합과 대기 중 승인 만료를 확인합니다."
+  },
+  {
+   "test": "tests\\.node_start_isolation::test_serialized_start\\[contain\\-retire\\]",
+   "reason": "격리·퇴역과 시작의 순서, 잠금 경합과 대기 중 승인 만료를 확인합니다."
+  },
+  {
+   "test": "tests\\.node_start_isolation::test_busy_cannot_claim_stopped",
+   "reason": "격리·퇴역과 시작의 순서, 잠금 경합과 대기 중 승인 만료를 확인합니다."
+  },
+  {
+   "test": "tests\\.node_start_isolation::test_expired_while_waiting_never_starts\\[initial\\]",
+   "reason": "격리·퇴역과 시작의 순서, 잠금 경합과 대기 중 승인 만료를 확인합니다."
+  },
+  {
+   "test": "tests\\.node_start_isolation::test_expired_while_waiting_never_starts\\[renewal\\]",
+   "reason": "격리·퇴역과 시작의 순서, 잠금 경합과 대기 중 승인 만료를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_card150_current::test_remote_recipe_stays_pinned_without_claiming_a_remote_build",
+   "reason": "원격 빌드 명세와 과거 기록의 일치를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_ci_images::test_service_exception_rejects_modified_workflow",
+   "reason": "승인된 워크플로와 PKI 합성 예행 입력의 변경을 감지합니다."
+  },
+  {
+   "test": "tests\\.test_card150_current::test_latest_card150_is_the_hosted_artifact_and_matches_current_tools",
+   "reason": "승인된 워크플로와 PKI 합성 예행 입력의 변경을 감지합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_ci_images::test_unlocked_input_never_pulled\\[postgres:latest\\]",
+   "reason": "CI 이미지의 고정값, 저장소, 플랫폼과 수신 재시도 범위를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_ci_images::test_unlocked_input_never_pulled\\[new:16\\]",
+   "reason": "CI 이미지의 고정값, 저장소, 플랫폼과 수신 재시도 범위를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_ci_images::test_unlocked_input_never_pulled\\[host\\.io/name@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\]",
+   "reason": "CI 이미지의 고정값, 저장소, 플랫폼과 수신 재시도 범위를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_ci_images::test_unlocked_input_never_pulled\\[postgres@sha256:abc\\]",
+   "reason": "CI 이미지의 고정값, 저장소, 플랫폼과 수신 재시도 범위를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_ci_images::test_unlocked_input_never_pulled\\[postgres\\]",
+   "reason": "CI 이미지의 고정값, 저장소, 플랫폼과 수신 재시도 범위를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_ci_images::test_unlocked_input_never_pulled\\[\\-\\-help\\]",
+   "reason": "CI 이미지의 고정값, 저장소, 플랫폼과 수신 재시도 범위를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_ci_images::test_only_pull_retried_and_matching_repo_not_first\\[0\\]",
+   "reason": "CI 이미지의 고정값, 저장소, 플랫폼과 수신 재시도 범위를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_ci_images::test_only_pull_retried_and_matching_repo_not_first\\[1\\]",
+   "reason": "CI 이미지의 고정값, 저장소, 플랫폼과 수신 재시도 범위를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_ci_images::test_only_pull_retried_and_matching_repo_not_first\\[2\\]",
+   "reason": "CI 이미지의 고정값, 저장소, 플랫폼과 수신 재시도 범위를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_ci_images::test_only_pull_retried_and_matching_repo_not_first\\[3\\]",
+   "reason": "CI 이미지의 고정값, 저장소, 플랫폼과 수신 재시도 범위를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_ci_images::test_wrong_digest_or_repository_stops_before_tag\\[0\\]",
+   "reason": "CI 이미지의 고정값, 저장소, 플랫폼과 수신 재시도 범위를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_ci_images::test_wrong_digest_or_repository_stops_before_tag\\[3\\]",
+   "reason": "CI 이미지의 고정값, 저장소, 플랫폼과 수신 재시도 범위를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_ci_images::test_no_unpinned_fallback",
+   "reason": "CI 이미지의 고정값, 저장소, 플랫폼과 수신 재시도 범위를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_ci_images::test_services_and_explicit_hub_pulls",
+   "reason": "CI 이미지의 고정값, 저장소, 플랫폼과 수신 재시도 범위를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_ci_images::test_wrong_platform_is_not_a_download_failure",
+   "reason": "CI 이미지의 고정값, 저장소, 플랫폼과 수신 재시도 범위를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_ci_images::test_pinned_minio_mirror_has_exact_namespace_and_digest",
+   "reason": "CI 이미지의 고정값, 저장소, 플랫폼과 수신 재시도 범위를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_ci_images::test_digest_failure_does_not_retry",
+   "reason": "CI 이미지의 고정값, 저장소, 플랫폼과 수신 재시도 범위를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_ci_images::test_backend_helpers_use_the_same_image_as_the_service",
+   "reason": "CI 이미지의 고정값, 저장소, 플랫폼과 수신 재시도 범위를 확인합니다."
+  },
   {
    "test": "tests\\.test_pc3_gateway_start::test_initial_gateway_failure_keeps_original_error_and_filters_logs",
    "reason": "PC3 관문 기동 실패와 443 포트 선점 시 원인 보존 및 중단을 확인합니다."
