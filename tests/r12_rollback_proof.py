@@ -33,6 +33,8 @@ service=root/"pg_service.conf"
 service.write_text("[rehearsal]\nhost=127.0.0.1\nport=55432\ndbname=saintvision\nuser=postgres\n")
 service.chmod(0o600)
 migrate("0074_device_withdrawal")
+execute("INSERT INTO inv.control_epoch(singleton,epoch) VALUES(true,gen_random_uuid()) ON CONFLICT(singleton) DO NOTHING")
+epoch=execute("SELECT epoch::text FROM inv.control_epoch WHERE singleton")[0][0]
 execute("CREATE TABLE public.original_marker(k int primary key, marker text)")
 execute("INSERT INTO public.original_marker VALUES (1,'before'),(2,'before')")
 execute("CREATE TABLE public.proof_data AS SELECT md5(i::text) AS payload FROM generate_series(1,15000) i")
@@ -53,6 +55,11 @@ migrate("0089_project_authority")
 execute("INSERT INTO public.original_marker VALUES (3,'live-0089')")
 current=identity()
 assert current[0]==before[0] and current[1]["rev"]!=before[1]["rev"]
+
+print("document",Path("tests/r12_doc.sha256").read_text().strip())
+execute("CREATE DATABASE otherdb TEMPLATE saintvision","postgres")
+other=execute("select oid from pg_database where datname='otherdb'","postgres")
+other_marker=execute("select * from public.original_marker order by 1","otherdb")
 def test_case(case):
     folder=root/case
     shutil.copytree(source,folder)
@@ -91,7 +98,45 @@ def test_case(case):
                     dest.symlink_to(exe.resolve())
         env["PATH"]=str(tools)
         assert shutil.which("jq",path=env["PATH"]) is None
-    assert current==identity()
-    print("Fixture ready",case)
+    env.update(BACKUP_DIR=str(folder),EXPECTED_MANIFEST_SHA256=pin,EXPECTED_RECOVERY_EPOCH=epoch,
+               PG_CONTAINER="saintvision-postgres",TARGET_DB="otherdb" if case=="wrong_target" else "saintvision",
+               PRESERVE_SUFFIX="proof")
+    read=lambda n: Path("tests/r12_"+n+".sh").read_text()
+    block=read("swap")
+    if case=="paste_after_failure": block=read("check")+"\n"+block
+    result=subprocess.run(["/bin/bash"],input=block,text=True,capture_output=True,env=env,timeout=100)
+    print(case,"exit",result.returncode,result.stderr[-350:],result.stdout[-160:])
+    if case!="normal":
+        assert identity()==current
+        assert other==execute("select oid from pg_database where datname='otherdb'","postgres")
+        assert other_marker==execute("select * from public.original_marker order by 1","otherdb")
+        assert result.returncode!=0
+        if case=="restore_failure": assert "pg_restore: error" in result.stderr
+        print("PRESERVED",case)
+        return
+    assert result.returncode==0 and "ROLLBACK_RESTORE_OK" in result.stdout
+    assert execute("select oid,datconnlimit from pg_database where datname='saintvision_preserved_proof'","postgres")==[(current[0][0][0],0)]
+    assert execute("select * from public.original_marker order by 1","saintvision_preserved_proof")==current[1]["marker"]
+    # DBA manual step, only known fixture values from the pre-window record.
+    execute("GRANT CONNECT ON DATABASE saintvision TO inv_app")
+    execute("REVOKE CONNECT ON DATABASE saintvision FROM PUBLIC")
+    execute("ALTER DATABASE saintvision SET statement_timeout='5min'")
+    execute("ALTER ROLE inv_app IN DATABASE saintvision SET lock_timeout='2s'")
+    execute("ALTER DATABASE saintvision CONNECTION LIMIT 47")
+    verified=subprocess.check_output(["/bin/bash"],input=read("verify"),env=env,text=True)
+    assert "saintvision|1|0074_device_withdrawal|1|"+epoch in verified
+    assert metadata()==before[1], [k for k,v in before[1].items() if metadata()[k]!=v]
+    with psycopg.connect("") as conn:
+        for schema,name,count in obj["inventory"]["tables"]:
+            assert conn.execute(sql.SQL("SELECT count(*) FROM ONLY {}").format(sql.Identifier(schema,name))).fetchone()==(count,)
+    print("RESTORED metadata, ACL, settings, limit, marker, all table counts",len(obj["inventory"]["tables"]))
+
+errors=[]
 for case in ("same_size","truncated","manifest","both","bad_list","missing_manifest","missing_dump","no_jq","paste_after_failure","wrong_target","restore_failure","normal"):
-    test_case(case)
+    try:
+        test_case(case)
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        errors.append(case)
+assert not errors,errors
