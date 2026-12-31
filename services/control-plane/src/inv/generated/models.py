@@ -1783,6 +1783,10 @@ class RunResultView(BaseModel):
         extra='forbid',
     )
     longRun: RunLongExecution | None = None
+    outcomeUnknownEvidence: EvidenceEnvelope | None = Field(
+        None,
+        description='Supplementary revocation record for an already cancelled or failed Run. The original evidence and stop receipt stay independent.',
+    )
     waiting: RunWaiting | None = None
     source: Literal['execution-kernel']
     runId: RunId

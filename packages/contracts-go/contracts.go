@@ -1258,6 +1258,7 @@ type RunLongExecution struct {
 
 type RunResultView struct {
     LongRun *RunLongExecution `json:"longRun,omitempty"`
+    OutcomeUnknownEvidence *EvidenceEnvelope `json:"outcomeUnknownEvidence,omitempty"`
     Waiting *RunWaiting `json:"waiting,omitempty"`
     Source string `json:"source"`
     RunId RunId `json:"runId"`

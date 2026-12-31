@@ -75,8 +75,52 @@ def _pending(cur, tenant, node):
     }
 
 
-def _rows(cur, tenant, node, runs, lock):
-    """Hash full rows inside PostgreSQL. No permits, payloads or paths leave it."""
+# Approval covers the full snapshot. Subsequent stages instead verify these
+# stable identities and closure invariants, independent of unrelated DDL.
+# Only the receipt store can settle a session or release a claimed lease.
+_CLOSED = {
+    "runs": "v.project_id,v.state,v.version,v.attempt",
+    "tool_claims": "v.node_id,v.command_id,v.claim_id,v.plan_digest,v.recovery_epoch",
+    "resource_leases": """r.node_id,v.resource_id,v.lease_id,v.amount,v.recovery_epoch,v.fencing_token,
+        CASE WHEN v.released_at IS NOT NULL AND NOT EXISTS (
+            SELECT FROM inv.node_stop_receipts p
+            JOIN inv.tool_claims t USING(tenant_id,command_id,claim_id)
+            WHERE (p.tenant_id,p.receipt_id,t.run_id,t.node_id) =
+                  (v.tenant_id,v.stop_receipt,v.run_id,r.node_id)
+            AND p.envelope->'allocations' @> jsonb_build_array(jsonb_build_object(
+                'nodeId',r.node_id,'lease',jsonb_build_object(
+                    'leaseId',v.lease_id,'resourceId',v.resource_id,'runId',v.run_id,
+                    'tenantId',v.tenant_id,'amount',v.amount,
+                    'fencingToken',v.recovery_epoch::text || ':' || v.fencing_token::text)))
+        ) THEN v.stop_receipt END""",
+    "execution_deliveries": """v.node_id,v.command_id,v.operation,v.worker_token,v.lease_until,
+        CASE WHEN v.phase='stopped' OR
+            (v.phase='uncertain' AND v.next_attempt_at='9999-01-01 00:00:00+00')
+            THEN 'closed' ELSE 'open' END""",
+    "execution_sessions": """v.node_id,v.command_id,v.instance_id,v.last_sequence,v.acked_sequence,
+        v.ended_reason,v.stop_cause,v.node_state IN ('unconfirmed','stopped')""",
+    "terminal_connections": "v.command_id,v.connection_id",
+    "execution_attempts": "v.node_id,v.command_id,v.attempt",
+    "result_commitments": "v.command_id,v.attempt,v.object_id,v.evidence_id,v.content_hash",
+    "result_completions": "v.command_id,v.attempt,v.evidence_id",
+}
+
+# A Run may have moved. Ignore historical work on another Node only after
+# it settled. The claim and its dependent rows are checked independently.
+_SETTLED = {
+    "resource_leases": "v.released_at IS NOT NULL",
+    "tool_claims": """EXISTS (SELECT FROM inv.node_stop_receipts p
+        WHERE (p.tenant_id,p.command_id,p.claim_id)=(v.tenant_id,v.command_id,v.claim_id))""",
+    "execution_deliveries": "v.phase='stopped'",
+    "execution_sessions": "v.node_state='stopped'",
+    "terminal_connections": "v.connection_id IS NULL OR v.expires_at<=clock_timestamp()",
+    "node_stop_receipts": "true",
+    "execution_attempts": "true",  # FK to a claim checked above
+}
+
+
+def _rows(cur, tenant, node, runs, lock, *, closed=False):
+    """Hash approved or settled rows inside PostgreSQL. No permits, payloads or paths leave it."""
     parts = {key: [] for key in runs}
     if not runs:
         return {}
@@ -107,12 +151,20 @@ def _rows(cur, tenant, node, runs, lock):
         ("result_completions", "inv.result_completions v", "NULL::text"),
     ):
         key = "c.run_id" if owner == "c.node_id" else "v.run_id"
-        query = f"""SELECT {key},{owner},encode(sha256(record_send(v)),'hex')
+        if closed and table == "node_stop_receipts":
+            # Late receipts do not alter the approved identities. Their lease
+            # bindings are verified in the resource_leases projection.
+            continue
+        value = f"ROW({_CLOSED[table]})" if closed else "v"
+        settled = _SETTLED.get(table, "false")
+        query = f"""SELECT {key},{owner},encode(sha256(record_send({value})),'hex'),({settled})
                     FROM {source} WHERE v.tenant_id=%s AND {key}=ANY(%s::text[]) ORDER BY 1,3"""
-        for run, bound, digest in cur.execute(
+        for run, bound, digest, settled_elsewhere in cur.execute(
             query + (" FOR UPDATE OF v NOWAIT" if lock else ""), params
         ).fetchall():
-            _require(bound is None or bound == node)
+            if bound is not None and bound != node:
+                _require(settled_elsewhere)
+                continue
             parts[run].append([table, digest])
     return {key: _digest(value) for key, value in parts.items()}
 
@@ -194,7 +246,7 @@ def close_work(conn, tenant, node_id, expected_sha256):
             ).fetchone()
         )
         runs = _close(conn, tenant, node_id, ids)
-        after = _rows(cur, tenant, node_id, ids, False)
+        after = _rows(cur, tenant, node_id, ids, False, closed=True)
         now = cur.execute("SELECT clock_timestamp()").fetchone()[0]
         for run in runs:
             key = run["run_id"]
@@ -240,6 +292,6 @@ def require_closed(conn, tenant, node_id, expected_sha256):
         _require(len(before) == len(proofs) and _digest([scope, before]) == expected_sha256)
         _require(_pending(cur, tenant, node_id) <= before.keys())
         _require(
-            _rows(cur, tenant, node_id, before, True)
+            _rows(cur, tenant, node_id, before, True, closed=True)
             == {key: e["outputSha256"] for key, e in proofs}
         )

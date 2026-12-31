@@ -5802,6 +5802,10 @@
         "longRun": {
           "$ref": "#/$defs/RunLongExecution"
         },
+        "outcomeUnknownEvidence": {
+          "$ref": "#/$defs/EvidenceEnvelope",
+          "description": "Supplementary revocation record for an already cancelled or failed Run. The original evidence and stop receipt stay independent."
+        },
         "waiting": {
           "$ref": "#/$defs/RunWaiting"
         },

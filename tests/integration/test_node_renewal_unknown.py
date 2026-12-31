@@ -17,6 +17,8 @@ from test_regular_renewal_fence import fixture_leaf
 from test_postgres import planned
 from inv.object_store import LOCAL_PROVIDER_ID
 from inv.results import ResultStore
+from inv.result_view import ResultView
+from inv.outcomes import decision, RENEWAL_AUTHORITY_LOST
 from inv.snapshots import SnapshotStore
 from test_results import output, prepare, stopped, complete
 from tools import node_renewal_unknown as unknown
@@ -185,8 +187,11 @@ def test_late_receipt_and_prepared_output(gateway):
     with psycopg.connect(e.owner) as c:
         args = begin(c, e)
         isolate(c, e, e.node)
-        unknown.close_work(*args, unknown.snapshot(*args))
+        sha = unknown.snapshot(*args)
+        unknown.close_work(*args, sha)
     stopped(a)
+    with psycopg.connect(e.owner) as c:
+        unknown.require_closed(*begin(c, e), sha)
     a.run = e.runs.get(e.tenant, a.run["runId"])
     assert a.run["state"] == "failed"
     with pytest.raises(DomainError):
@@ -230,19 +235,56 @@ def test_session_and_changed_post_state(gateway):
             ).fetchone()
             == ("unconfirmed", "authority_lost", "unknown")
         )
+        # A clock observation alone is harmless. Reopening a closed
+        # execution is not, even when the same command is still present.
         c.execute(
             "UPDATE inv.execution_sessions SET observed_at=clock_timestamp() WHERE command_id=%s",
             (a.command["commandId"],),
         )
-        with pytest.raises(ValueError):
-            unknown.require_closed(*args, sha)
+        unknown.require_closed(*args, sha)
+        with c.transaction(force_rollback=True):
+            c.execute(
+                "UPDATE inv.execution_sessions SET node_state='running' WHERE command_id=%s",
+                (a.command["commandId"],),
+            )
+            with pytest.raises(ValueError):
+                unknown.require_closed(*args, sha)
+
+    result = ResultView(e.db).result(a.people["requester"], a.run["runId"], e.project)
+    assert result["longRun"]["connectionState"] == "lost"
+    assert result["longRun"]["totalNotAfter"] is None
+    assert result["stopReceipt"] is None
+    assert result["evidence"]["action"] == unknown.ACTION
+    assert "outcomeUnknownEvidence" not in result
+    stopped(a)
+    with psycopg.connect(e.owner) as c:
+        unknown.require_closed(*begin(c, e), sha)
+    settled = ResultView(e.db).result(a.people["requester"], a.run["runId"], e.project)
+    assert settled["state"] == "failed"
+    assert settled["longRun"]["connectionState"] == "ended"
+    assert settled["evidence"] == result["evidence"]
 
 
-def test_prior_cancel_is_preserved(gateway):
+@pytest.mark.parametrize("state", ["cancelled", "failed"])
+def test_prior_end_is_preserved(gateway, state):
     a = gateway
     e = a.e
     queued(a)
-    cancel(a)
+    if state == "cancelled":
+        cancel(a)
+    else:
+        assert a.queue.acquire(e.tenant).operation == "execute"
+        with e.db.transaction(e.tenant) as conn:
+            run = conn.execute(
+                "SELECT * FROM inv.runs WHERE run_id=%s FOR UPDATE", (a.run["runId"],)
+            ).fetchone()
+            prior = decision(conn, run, RENEWAL_AUTHORITY_LOST, actor_id="control")
+            e.runs._transition(conn, e.tenant, run, "failed", run["version"], failure=prior)
+    view = ResultView(e.db)
+    before = view.result(a.people["requester"], a.run["runId"], e.project)
+    assert "outcomeUnknownEvidence" not in before
+    if state == "failed":
+        assert before["evidence"]["action"] == RENEWAL_AUTHORITY_LOST
     with psycopg.connect(e.owner) as c:
         args = begin(c, e)
         isolate(c, e, e.node)
@@ -251,7 +293,15 @@ def test_prior_cancel_is_preserved(gateway):
         unknown.require_closed(*args, sha)
         assert c.execute(
             "SELECT state FROM inv.runs WHERE run_id=%s", (a.run["runId"],)
-        ).fetchone() == ("cancelled",)
+        ).fetchone() == (state,)
+    result = view.result(a.people["requester"], a.run["runId"], e.project)
+    assert result["state"] == state
+    assert result["evidence"] == before["evidence"]
+    assert result["stopReceipt"] is None
+    assert result["outcomeUnknownEvidence"]["action"] == unknown.ACTION
+    assert result["outcomeUnknownEvidence"]["policyDecisionId"] == sha
+    with pytest.raises(DomainError, match="AUTH-"):
+        view.result(a.people["outsider"], a.run["runId"], e.project)
     assert a.queue.acquire(e.tenant) is None
 
 
@@ -292,3 +342,72 @@ def test_two_runs_are_bound_as_one_list(env):
         )
         with pytest.raises(ValueError):
             unknown.require_closed(*args, single)
+
+
+def test_moved_run_keeps_only_settled_history(env):
+    from test_postgres import reserve, release
+
+    e = env
+    run = planned(e)
+    key = run["runId"]
+    held = reserve(e, run)
+    node, resource = new_id("nod"), new_id("res")
+    with psycopg.connect(e.owner) as c:
+        begin(c, e)
+        c.execute(
+            """INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch,clock_skew_seconds)
+                     VALUES (%s,%s,'online',%s,0)""",
+            (e.tenant, node, e.epoch),
+        )
+        c.execute(
+            "INSERT INTO inv.resources VALUES (%s,%s,%s,'cpu',10,10)", (e.tenant, resource, node)
+        )
+        lease(c, e, key, resource)
+        isolate(c, e, node)
+        with pytest.raises(ValueError):
+            unknown.snapshot(c, e.tenant, node)
+    release(e, held)
+    with psycopg.connect(e.owner) as c:
+        begin(c, e)
+        args = c, e.tenant, node
+        sha = unknown.snapshot(*args)
+        unknown.close_work(*args, sha)
+        unknown.require_closed(*args, sha)
+        assert c.execute(
+            "SELECT released_at IS NOT NULL FROM inv.resource_leases WHERE lease_id=%s",
+            (held["leaseId"],),
+        ).fetchone() == (True,)
+
+
+def test_new_column_after_closure(env):
+    e = env
+    key = planned(e)["runId"]
+    with psycopg.connect(e.owner) as c, c.transaction(force_rollback=True):
+        args = begin(c, e)
+        isolate(c, e, e.node)
+        lease(c, e, key, e.resource)
+        sha = unknown.snapshot(*args)
+        unknown.close_work(*args, sha)
+        c.execute("ALTER TABLE inv.runs ADD COLUMN future_column text")
+        unknown.require_closed(*args, sha)
+        lease(c, e, key, e.resource)
+        with pytest.raises(ValueError):
+            unknown.require_closed(*args, sha)
+
+
+def test_release_without_matching_receipt_is_not_settlement(env):
+    from test_postgres import reserve, release
+
+    e = env
+    held = reserve(e, planned(e))
+    with psycopg.connect(e.owner) as c:
+        args = begin(c, e)
+        isolate(c, e, e.node)
+        sha = unknown.snapshot(*args)
+        unknown.close_work(*args, sha)
+    # The general lease API accepts a UUID, but no matching execution
+    # receipt is on file for this lease.
+    release(e, held)
+    with psycopg.connect(e.owner) as c:
+        with pytest.raises(ValueError):
+            unknown.require_closed(*begin(c, e), sha)

@@ -1256,6 +1256,7 @@ export interface RunLongExecution {
 
 export interface RunResultView {
   longRun?: RunLongExecution;
+  outcomeUnknownEvidence?: EvidenceEnvelope;
   waiting?: RunWaiting;
   source: "execution-kernel";
   runId: RunId;
