@@ -377,6 +377,11 @@ def test_an_eval_run_whose_suite_has_no_project_cannot_be_asserted(
     tenant, _ = two_tenants
     with owner_engine.begin() as connection:
         seeded = _seed(connection, tenant_id=tenant, now=NOW, project_code="c261-null", role="approver")
+        connection.execute(
+            text("UPDATE eval_suites SET project_id=NULL WHERE suite_id="
+                 "(SELECT suite_id FROM eval_runs WHERE eval_run_id=:e)"),
+            {"e": seeded["subjects"]["eval_run"]},
+        )
         unscoped = connection.execute(
             text(
                 "SELECT s.project_id FROM eval_suites s JOIN eval_runs r USING (tenant_id, suite_id) "
@@ -881,4 +886,15 @@ def test_deployment_state_transition_conflict(owner_engine, deployable):
     assert response.status_code == 409, response.text
     with owner_engine.connect() as c:
         assert c.scalars(text("SELECT to_jsonb(d) FROM public.deployments d")).all() == [d["previous"]]
+        assert c.scalar(text("SELECT count(*) FROM inv.deployment_uses")) == 0
+
+
+def test_deployment_rechecks_evaluation_after_approval(deployable, owner_engine):
+    d = deployable
+    with owner_engine.begin() as c:
+        c.execute(text("UPDATE eval_runs SET passed_gate=false WHERE eval_run_id=:e"),
+                  {"e": d["subjects"]["eval_run"]})
+    result = _deploy(d["clients"][1], d, approval_id=d["decision"]["approvalId"])
+    assert result.status_code == 409, result.text
+    with owner_engine.begin() as c:
         assert c.scalar(text("SELECT count(*) FROM inv.deployment_uses")) == 0
