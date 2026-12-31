@@ -2,6 +2,7 @@ import { _resetKernelMutationCache } from '@/shared/api/kernelMutations';
 import { DesktopShell } from '@/features/desktop/DesktopShell';
 import { ResourceExplorer } from '@/features/desktop/ResourceExplorer';
 import { InvFileExplorer } from '@/features/desktop/InvFileExplorer';
+import { ApprovalTimeError } from '@/shared/api/serverClock';
 import { approveReviewed, type ReviewedAction } from '@/shared/api/approvalReview';
 import React, { useState, useEffect, useRef } from 'react';
 import { Header } from '@/shared/ui/Header';
@@ -850,6 +851,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
       console.error('Backend approval API failed:', err);
       const errMsg = err?.problem?.detail || err?.detail || err?.message || '승인 처리 중 오류가 발생했습니다.';
       setActionError(`승인 처리 실패: ${errMsg}`);
+      if (err instanceof ApprovalTimeError) void fetchApprovals(); // Reviewed again from what the server has now.
       throw err;
     }
   };

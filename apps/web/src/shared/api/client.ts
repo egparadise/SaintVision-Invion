@@ -165,6 +165,8 @@ export interface RequestOptions extends RequestInit {
   traceId?: string;
   idempotencyKey?: string;
   expectedStatus?: number | number[];
+  /** Sent only to learn the server's time, past every cache. */
+  asksTime?: boolean;
 }
 
 /**
@@ -215,9 +217,10 @@ export async function apiClient<T>(endpoint: string, options: RequestOptions = {
     headers.set('Idempotency-Key', options.idempotencyKey);
   }
 
-  const read = beginServerRead();
+  const read = beginServerRead(options.asksTime);
   const response = await fetch(endpoint, {
     ...options,
+    ...(options.asksTime && { cache: 'no-store' as const }),
     headers,
   });
   if (response.ok) noteServerDate(response.headers?.get('date'), read);

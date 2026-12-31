@@ -187,16 +187,65 @@ def check_clock_in_doubt(page, expires):
     assert votes == []
 
 
+def stop_clocks(page):
+    """Late in a second, so that the page's own timer, which waits for its end, comes back quickly."""
+    page.evaluate("""() => new Promise((done) => {
+      const timer = document.querySelector('.approval-time-left').children[1];
+      const watch = new MutationObserver(() => {
+        watch.disconnect();
+        setTimeout(() => { window.pc.stopped = performance.now(); done(); }, 850);
+      });
+      watch.observe(timer, { characterData: true, childList: true, subtree: true });
+    })""")
+
+
 def step_to(page, left):
     """Moves both stopped clocks until exactly this many seconds are shown, however long the runner takes."""
-    for _ in range(200):
-        shown = last_row(page)['left']
-        assert shown is not None, last_row(page)
-        if shown == left:
-            return
-        page.evaluate('(ms) => { window.pc.stopped += ms }', max(-2000, min(2000, (shown - left) * 1000)))
-        page.wait_for_function('(n) => window.expiry.seen.at(-1).left !== n', arg=shown)
-    raise AssertionError(f'{left} seconds never appeared')
+    shown = page.evaluate("""async (left) => {
+      const timer = document.querySelector('.approval-time-left').children[1];
+      const read = () => { const [m, s] = timer.textContent.split(':').map(Number); return m * 60 + s; };
+      while (read() > left) {
+        const before = timer.textContent;
+        // Less than a timer may be late, or the page would rightly doubt its clock.
+        window.pc.stopped += Math.min(2000, (read() - left) * 1000);
+        while (timer.textContent === before) await new Promise((next) => setTimeout(next, 5));
+      }
+      return timer.textContent;
+    }""", left)
+    assert shown == f'{left // 60:02d}:{left % 60:02d}'
+
+
+def open_approval(page, before_opening=lambda: None):
+    from playwright.sync_api import expect
+
+    with page.expect_response(lambda r: r.url.endswith('/v1/projects')):
+        page.get_by_role('button', name='조직 계정으로 로그인').click()
+    page.evaluate(PC)
+    page.get_by_test_id('header-tab-approvals').click()
+    before_opening()
+    expect(page.get_by_role('heading', name='승인할 작업 스냅샷')).to_be_visible(timeout=20_000)
+    page.evaluate(WATCH)
+
+
+def check_less_motion_during_the_flashes(page):
+    """A new page: asking for less motion stops flashes that have begun, and taking it back starts none."""
+    page.goto(page.url)  # The token lives in memory, so this starts again at the sign-in.
+    open_approval(page)
+    stop_clocks(page)
+    step_to(page, 61)
+    page.evaluate(WATCH)
+    step_to(page, 60)
+    page.wait_for_function('window.expiry.started.length > 0')
+    page.emulate_media(reduced_motion='reduce')
+    style = "getComputedStyle(document.querySelector('.approval-time-left').children[1])"
+    page.wait_for_function(f'{style}.animationName === "none"')
+    assert {f['ring'] for f in page.evaluate(FRAMES)} == {'none'}
+    page.emulate_media(reduced_motion='no-preference')
+    assert {f['ring'] for f in page.evaluate(FRAMES)} == {'none'}
+    step_to(page, 59)
+    last = last_row(page)
+    assert (last['name'], last['running'], last['words']) == ('none', 0, '곧 만료됩니다')
+    assert page.evaluate('window.expiry.started') == ['pulse']
 
 
 def test_approval_expiry_warning_starts_at_60_seconds(studio_business, tmp_path):  # noqa: F811
@@ -212,25 +261,18 @@ def test_approval_expiry_warning_starts_at_60_seconds(studio_business, tmp_path)
          synthetic_idp_for(a.jwt, origin, actor='alice') as (config, _seen), \
          prod_bundle_page(server.base_url, port, entry='/studio', config=config) as (page, _proxy):
         page.on('pageerror', lambda error: errors.append(str(error)))
-        with page.expect_response(lambda r: r.url.endswith('/v1/projects')):
-            page.get_by_role('button', name='조직 계정으로 로그인').click()
-        page.evaluate(PC)
-        page.get_by_test_id('header-tab-approvals').click()
-        # Only now, so that a slow start of the page takes nothing from this time.
-        expires = datetime.now(timezone.utc) + timedelta(seconds=120)
-        a.policy['expiresAt'] = expires.isoformat()
-        request(a)
-        expect(page.get_by_role('heading', name='승인할 작업 스냅샷')).to_be_visible(timeout=20_000)
-        page.evaluate(WATCH)
-        check_clock_in_doubt(page, expires)
+        # Requested only once the page is ready, and the test never waits for this time to pass.
+        expires = []
 
-        # The page itself stops its clocks just before the boundary, and the test then moves them second by second.
-        page.wait_for_function("""() => {
-          const left = window.expiry.seen.at(-1).left;
-          if (left === null || left > 64) return false;
-          window.pc.stopped = performance.now();
-          return true;
-        }""", timeout=120_000)
+        def ask():
+            expires.append(datetime.now(timezone.utc) + timedelta(seconds=300))
+            a.policy['expiresAt'] = expires[0].isoformat()
+            request(a)
+
+        open_approval(page, ask)
+        check_clock_in_doubt(page, expires[0])
+
+        stop_clocks(page)
         step_to(page, 62)
         page.evaluate(WATCH)
         step_to(page, 61)
@@ -266,21 +308,18 @@ def test_approval_expiry_warning_starts_at_60_seconds(studio_business, tmp_path)
             digits, back, words = page.evaluate(COLOURS)
             assert contrast(digits, back) >= 4.5 and contrast(words, back) >= 4.5, (theme, digits, back, words)
 
-        # Asking for less motion also stops flashes that have already begun.
-        style = "getComputedStyle(document.querySelector('.approval-time-left').children[1])"
-        running = "document.querySelector('.approval-time-left').children[1].getAnimations().length === 1"
+        # Changing the motion setting does not start the flashes of this approval again.
         page.emulate_media(reduced_motion='reduce')
-        page.wait_for_function(f'{style}.animationName === "none"')
-        page.emulate_media(reduced_motion='no-preference')
-        page.wait_for_function(running)
-        page.emulate_media(reduced_motion='reduce')
-        still = page.evaluate(FRAMES)
-        assert {f['ring'] for f in still} == {'none'}
+        assert {f['ring'] for f in page.evaluate(FRAMES)} == {'none'}
         step_to(page, 53)
-        last = last_row(page)
-        assert (last['name'], last['running'], last['words']) == ('none', 0, '곧 만료됩니다')
         assert contrast(page.evaluate(COLOURS)[0], back) >= 4.5
         page.locator('.approval-time-left').screenshot(path=str(ROOT / '.work/approval-expiry-reduced-motion.png'))
         page.emulate_media(reduced_motion='no-preference')
+        assert {f['ring'] for f in page.evaluate(FRAMES)} == {'none'}
+        step_to(page, 52)
+        last = last_row(page)
+        assert (last['name'], last['running'], last['words']) == ('none', 0, '곧 만료됩니다')
+        assert page.evaluate('window.expiry.started') == ['pulse']
+        check_less_motion_during_the_flashes(page)
         check_loading_placeholder(page)
     assert not errors
