@@ -273,8 +273,34 @@ and `--signature` to baseline, seal and insert. Each call checks the pin,
 archive and original signed approval before measurement. A new operation
 requires a new verified record. The inspection dump remains separate.
 
-Stop immediately on `DURING_SCAN_CHANGE`, even if a WAL write is suspected.
-Only `INTERVENING_WAL` follows a complete equal inventory and data comparison.
+A `DURING_SCAN_CHANGE` always rejects the scan. Never reuse it for seal,
+insert or restore. The only optional restart check is for the first record.
+Keep a single root-owned mode 0700 directory STATE per operation, with an
+empty mode 0700 STATE/attempts (also the insert --attempts directory).
+For attempts N=1 and 2 use fresh mode 0700 STATE/capture-N and supply
+`--capture-dir STATE/capture-N` on baseline, seal and insert. Count all
+attempts including INTERVENING_WAL. Keep the same STATE, approval and key.
+On the third capture omit --capture-dir and stop on any refusal.
+
+Only immediately after a confirmed DURING_SCAN_CHANGE refusal with a fresh
+private refused-scan file, have the DBA run this command against a separate
+maintenance database on the same running primary. Use a protected libpq
+service with read access to an already installed, trusted pg_walinspect.
+Keep the inspection login unchanged and writers fenced. Never install the
+extension during the window or grant the inspection login WAL access.
+
+```sh
+python tools/node_first_record_command.py review-scan --capture-dir STATE/capture-N --approval APPROVAL --guard-key KEY
+```
+
+Only exit 0 with RESTART_FROM_BASELINE_ONLY permits starting over. This
+requires exactly one block-free Standby RUNNING_XACTS covering the exact
+interval. A missing extension, ambiguous interval, any other WAL, existing
+attempt marker, failed check or lost response means stop. Keep the old
+archive and pin as rejected evidence and repeat the entire capture below,
+including a fresh independent pin for the new archive. Never reuse a
+restart-only file. The ordinary restore guard has no such restart path.
+INTERVENING_WAL retains its separate complete comparison requirement.
 The hosted expired fleet proves refusal to clear. Original service readiness,
 successful authenticated heartbeats and the subsequent approved clear require
 separate field evidence.

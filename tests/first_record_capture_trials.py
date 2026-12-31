@@ -64,3 +64,22 @@ def test_capture_boundaries(tmp_path, monkeypatch, failures, marker, expected):
     assert sum("outcome=REFUSED" in line for line in lines) == len(failures)
     assert sum("outcome=RECORDED" in line for line in lines) == int(expected)
 
+
+@pytest.mark.parametrize("action", ["baseline", "seal", "insert"])
+def test_new_capture_discards_every_stage(tmp_path, action):
+    state = tmp_path / "state"
+    (state / "attempts").mkdir(parents=True)
+    seen = []
+    reviews = []
+
+    def execute(step, *args):
+        seen.append(step)
+        if step == action:
+            raise FixtureGuardRefusal(step, "DURING_SCAN_CHANGE")
+
+    with pytest.raises(FixtureGuardRefusal):
+        capture_attempts(state, tmp_path, tmp_path, tmp_path, execute,
+                         lambda: seen.append("dump"), 3, review=reviews.append)
+    stages = ["baseline", "dump", "seal", "insert"]
+    assert seen == stages[:stages.index(action)+1] * 3
+    assert reviews == [state / "capture-1", state / "capture-2"]

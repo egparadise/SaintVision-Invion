@@ -61,10 +61,81 @@ def verify_prerequisite(args):
     return doc
 
 
+SCAN_DOMAIN = b"first-record-refused-scan-v1"
+
+
+def capture_slot(directory):
+    directory = secure(directory)
+    require(directory.name in {"capture-1", "capture-2"} and ".." not in directory.parts,
+            "CAPTURE_LIMIT")
+    attempts = secure(directory.parent / "attempts")
+    require(all(stat.S_IMODE(p.stat().st_mode) == 0o700 and p.is_dir()
+                for p in (directory, attempts)) and not any(attempts.iterdir()), "RECONCILE_FIRST_RECORD")
+    return directory
+
+
+def single_standby_record(conn, window):
+    """Inspect an already refused interval from another DB on the same primary."""
+    from psycopg import sql
+    db, start, end = window
+    conn.execute("SET LOCAL search_path = pg_catalog")
+    conn.execute("SET LOCAL statement_timeout = '4s'")
+    source = conn.execute("""
+        SELECT oid, (pg_control_system()).system_identifier::text,
+               (pg_control_checkpoint()).timeline_id, extract(epoch FROM pg_postmaster_start_time())::text,
+               NOT pg_is_in_recovery() AND pg_current_wal_flush_lsn() >= %s::pg_lsn
+               AND %s::pg_lsn < %s::pg_lsn
+        FROM pg_database WHERE datname=current_database()
+    """, (end, start, end)).fetchone()
+    if not source or source[0] == db[0] or list(source[1:4]) != db[1:] or not source[4]:
+        return False
+    schema = conn.execute("""
+        SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace
+        WHERE e.extname='pg_walinspect'
+    """).fetchone()
+    if not schema:
+        return False
+    rows = conn.execute(sql.SQL("""
+        SELECT start_lsn=%s::pg_lsn, end_lsn=%s::pg_lsn, resource_manager, record_type,
+               xid='0'::xid, coalesce(block_ref,'')=''
+        FROM {}.pg_get_wal_records_info(%s::pg_lsn, %s::pg_lsn) LIMIT 2
+    """).format(sql.Identifier(schema[0])), (start, end, start, end)).fetchall()
+    return rows == [(True, True, "Standby", "RUNNING_XACTS", True, True)]
+
+
+def review_scan(conn, directory, key, approval):
+    from node_restore_guard import authentic
+    slot = capture_slot(directory)
+    note = authentic(key, SCAN_DOMAIN, load(slot / "refused-scan"))
+    require(note["slot"] == str(slot) and note["approval"] == hashlib.sha256(approval).hexdigest()
+            and single_standby_record(conn, note["window"]), "DURING_SCAN_CHANGE")
+    # A one-use recommendation to discard the entire capture. Never an insert permit.
+    save(capture_slot(slot) / "restart-only", {"repeatFrom": "baseline"})
+
+
 def run(args):
+    from node_restore_guard import envelope
     proof = verify_prerequisite(args)
-    inventory = load(args.inventory)
     key = private(args.guard_key).read_bytes()
+    try:
+        _run(args, proof, key)
+    except Refused as error:
+        # _run has unwound the transaction and closed the connection. No output
+        # for failed rollbacks, lost replies or a possibly attempted INSERT.
+        directory = getattr(args, "capture_dir", None)
+        if directory and error.code == "DURING_SCAN_CHANGE" and hasattr(error, "scan_window"):
+            slot = capture_slot(directory)
+            if args.action == "insert":
+                require(args.attempts == slot.parent / "attempts", "RECONCILE_FIRST_RECORD")
+            save(slot / "refused-scan", envelope(key, SCAN_DOMAIN, {
+                "window": error.scan_window, "slot": str(slot),
+                "approval": proof["approvalSHA256"],
+            }))
+        raise
+
+
+def _run(args, proof, key):
+    inventory = load(args.inventory)
     with psycopg.connect("", autocommit=True) as conn:
         with conn.transaction():
             from psycopg import sql
@@ -132,8 +203,12 @@ def main():
                                help="Read the first record after closing the inspection window.")
     check.add_argument("--approval", type=Path, required=True)
     check.add_argument("--restore-report", type=Path, required=True)
+    review = actions.add_parser("review-scan", allow_abbrev=False)
+    for option in ("approval", "guard-key", "capture-dir"):
+        review.add_argument("--" + option, type=Path, required=True)
     for name in ("baseline", "seal", "insert"):
         sub = actions.add_parser(name, allow_abbrev=False)
+        sub.add_argument("--capture-dir", type=Path)
         sub.add_argument("--inventory", type=Path, required=True)
         sub.add_argument("--generation", type=int, required=True)
         sub.add_argument("--guard-key", type=Path, required=True)
@@ -162,6 +237,13 @@ def main():
         print(result)
         return status
     try:
+        if args.action == "review-scan":
+            with psycopg.connect("", connect_timeout=5) as inspector:
+                inspector.execute("SET TRANSACTION READ ONLY")
+                review_scan(inspector, args.capture_dir, private(args.guard_key).read_bytes(),
+                            private(args.approval).read_bytes())
+            print("RESTART_FROM_BASELINE_ONLY")
+            return 0
         run(args)
     except (Refused, InvalidSignature, ValueError, KeyError, OSError, psycopg.Error) as error:
         code = error.code if isinstance(error, Refused) else type(error).__name__

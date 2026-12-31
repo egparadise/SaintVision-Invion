@@ -38,23 +38,31 @@ def note_attempt(number, outcome, start):
             print(line, file=report)
 
 
-def capture_attempts(state, home, initial, trust, execute, capture, limit):
+def capture_attempts(state, home, initial, trust, execute, capture, limit, review=None):
+    if not 1 <= limit <= 3:
+        raise ValueError("invalid capture limit")
     for number in range(1, limit + 1):
         attempt = state / f"capture-{number}"
         attempt.mkdir(mode=0o700)
         start = time.monotonic()
         try:
-            execute("baseline", "--output", attempt/"before")
+            options = ("--capture-dir", attempt) if review is not None and number < limit else ()
+            execute("baseline", "--output", attempt/"before", *options)
             capture()
-            execute("seal", "--before", attempt/"before", "--output", attempt/"sealed", "--recovery", home/"recovery")
+            execute("seal", "--before", attempt/"before", "--output", attempt/"sealed", "--recovery", home/"recovery", *options)
             execute("insert",
                     "--attempts", state/"attempts", "--recovery", home/"recovery", "--sealed", attempt/"sealed",
-                    "--confirm", CONFIRM)
+                    "--confirm", CONFIRM, *options)
         except FixtureGuardRefusal as error:
             note_attempt(number, f"REFUSED_{error.action}_{error.code}", start)
-            if (number == limit or error.code != "INTERVENING_WAL"
-                    or any((state/"attempts").iterdir())):
+            if number == limit or any((state/"attempts").iterdir()):
                 raise
+            if error.code != "INTERVENING_WAL":
+                if error.code != "DURING_SCAN_CHANGE" or review is None:
+                    raise
+                review(attempt)
+                if any((state/"attempts").iterdir()):
+                    raise
             if (home/"recovery").exists():
                 from uuid import UUID
                 operation = str(UUID(json.loads((initial/"approval.json").read_bytes())["operation"]))
@@ -127,6 +135,15 @@ def admit(request, initial):
                    "--restore-report",str(proof/"verified.json"),"--independent-backup",str(proof/"baseline.dump"),
                    "--backup-sha256", (proof/"backup.sha256").read_text("ascii")])
     cli = [sys.executable, str(Path(__file__).with_name("first_record_wal_diagnostics.py"))]
+    def review(attempt):
+        import node_first_record_command as command
+        # Disposable cluster only. The operational inspector never installs extensions.
+        with psycopg.connect(request["database"]["dsn"], dbname="template1") as inspector:
+            inspector.execute("CREATE EXTENSION IF NOT EXISTS pg_walinspect")
+            command.review_scan(inspector, attempt, (state/"key").read_bytes(),
+                                (initial/"approval.json").read_bytes())
+            inspector.rollback()
+
     def execute(action, *args):
         if action == "baseline":
             with psycopg.connect(request["database"]["dsn"], autocommit=True) as admin:
@@ -147,7 +164,7 @@ def admit(request, initial):
         from node_transition_approval import TRUST
         capture_attempts(state, home, initial, TRUST, execute,
                          lambda: recovery_set(request, create=True, inspection=(login, reader, password)),
-                         3)
+                         3, review=review)
     finally:
         with psycopg.connect(request["database"]["dsn"], autocommit=True) as admin:
             admin.execute(sql.SQL("ALTER ROLE {} NOLOGIN PASSWORD NULL").format(ident))

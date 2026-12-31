@@ -192,3 +192,76 @@ def test_first_record_reconcile_cli(tmp_path, monkeypatch, capsys):
                 for name in names:
                     cleanup.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(name)))
                     cleanup.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(name)))
+
+
+def test_scan_restart_requires_one_exact_standby_record(tmp_path, monkeypatch):
+    import hashlib
+    import node_first_record_command as command
+    import node_restore_guard as guard
+
+    with database() as cluster, psycopg.connect(cluster.dsn, dbname="template1") as inspector:
+        inspector.execute("CREATE EXTENSION IF NOT EXISTS pg_walinspect")
+        db = list(cluster.admin.execute("""
+            SELECT oid, (pg_control_system()).system_identifier::text,
+                   (pg_control_checkpoint()).timeline_id, extract(epoch FROM pg_postmaster_start_time())::text
+            FROM pg_database WHERE datname=%s
+        """, (cluster.db,)).fetchone())
+        start = cluster.admin.execute("SELECT pg_current_wal_insert_lsn()").fetchone()[0]
+        cluster.admin.execute("CHECKPOINT")
+        end = cluster.admin.execute("SELECT pg_current_wal_flush_lsn()").fetchone()[0]
+        row = inspector.execute("""
+            SELECT start_lsn,end_lsn FROM pg_get_wal_records_info(%s,%s)
+            WHERE resource_manager='Standby' AND record_type='RUNNING_XACTS' LIMIT 1
+        """, (start, end)).fetchone()
+        assert row
+        first, last = row
+        window = (db, first, last)
+        assert command.single_standby_record(inspector, window)
+        assert not command.single_standby_record(inspector, (db, first, end))
+        assert not command.single_standby_record(inspector, (db, last, end))
+        assert not command.single_standby_record(inspector, (db, last, last))
+        assert not command.single_standby_record(inspector, (db[:3]+["other"], first, last))
+        # Test private artifacts without assuming the invoking OS user is root.
+        monkeypatch.setattr(command, "secure", lambda path: path)
+        monkeypatch.setattr(command, "private", lambda path: path)
+        if os.name != "posix":
+            from types import SimpleNamespace
+            monkeypatch.setattr(command, "stat", SimpleNamespace(S_IMODE=lambda _: 0o700))
+            monkeypatch.setattr(command.os, "O_NOFOLLOW", 0, raising=False)
+        directory = tmp_path / "capture-1"
+        directory.mkdir(mode=0o700)
+        attempts = tmp_path / "attempts"
+        attempts.mkdir(mode=0o700)
+        approval = b"checked"
+        from types import SimpleNamespace
+        keyfile = tmp_path / "key"
+        keyfile.write_bytes(cluster.key)
+        args = SimpleNamespace(action="baseline", guard_key=keyfile, capture_dir=directory)
+        monkeypatch.setattr(command, "verify_prerequisite", lambda _: {
+            "approvalSHA256": hashlib.sha256(approval).hexdigest()})
+
+        # Replay just the two measured LSN boundaries around a real table scan.
+        def sample(_args, proof, key):
+            fences = iter([(db, first, True), (db, last, True)])
+            with cluster.reader.transaction():
+                guard._sample_tables(cluster.reader, cluster.inventory, 1, key,
+                                     lambda _: next(fences), first_record=True)
+        monkeypatch.setattr(command, "_run", sample)
+        with pytest.raises(guard.Refused, match="DURING_SCAN_CHANGE"):
+            command.run(args)
+        assert cluster.reader.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+        with pytest.raises(guard.Refused):
+            command.review_scan(inspector, directory, cluster.key, b"changed")
+        with pytest.raises(guard.Refused):
+            command.review_scan(inspector, directory, b"x"*32, approval)
+        marker = attempts / "attempt"
+        marker.touch()
+        with pytest.raises(guard.Refused):
+            command.review_scan(inspector, directory, cluster.key, approval)
+        marker.unlink()
+        command.review_scan(inspector, directory, cluster.key, approval)
+        with pytest.raises(FileExistsError):
+            command.review_scan(inspector, directory, cluster.key, approval)
+        with pytest.raises(guard.Refused):
+            command.capture_slot(tmp_path / "capture-3")
+        inspector.rollback()
