@@ -305,10 +305,13 @@ jobs:
               # runtime and are left to Core, so fewer are declared here.
               'Explicit browser acceptance lane required': 3,
               # Screens over the real server 7, model evaluation 1 and approval expiry 1 run in product-browser.yml,
-              # screen actions 1 in screen-actions.yml, fabric screen 1 in fabric-screen-proof.yml.
-              'Explicit browser test opt-in required': 11,
+              # screen actions 1 in screen-actions.yml, fabric screen 1 in fabric-screen-proof.yml,
+              # and supplement 1 in supplement-screen.yml.
+              'Explicit browser test opt-in required': 12,
               'Browser lane with a disposable object store required': 4,
           })
+          from tools.browser_checks.opt_in_skips import require_browser_skips
+          require_browser_skips(root, "backend")
           actual_skips = Counter(
               (skipped.get('message') or '').strip()
               for skipped in root.findall('.//skipped')

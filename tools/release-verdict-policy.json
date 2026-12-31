@@ -715,7 +715,7 @@
     },
     {
      "name": "production-bundle-browser",
-     "minimumPassed": 8
+     "minimumPassed": 9
     },
     {
      "name": "workspace-resume-browser",
@@ -741,7 +741,9 @@
     },
     {
      "file": "production-bundle-browser\\.xml",
-     "minimumPassed": 8
+     "minimumPassed": 9,
+     "job": "production-bundle-browser",
+     "artifact": "production-bundle-browser"
     },
     {
      "file": "workspace-resume-browser\\.xml",
@@ -1918,6 +1920,10 @@
   ]
  },
  "requiredTests": [
+  {
+   "test": "tests\\.integration\\.test_approval_expiry_browser::test_approval_expiry_warning_starts_at_60_seconds",
+   "reason": "승인 만료 60초 경계와 점멸은 제품 브라우저에서 확인해야 합니다"
+  },
   {
    "test": "tests\\.pc5_observer_release::test_pc5_scheduled_task_lifecycle",
    "reason": "PC5 관측 진단은 예약 작업과 구간 수, 연속성 시험의 통과 기록이 필요합니다"
