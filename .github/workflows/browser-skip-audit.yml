@@ -1,0 +1,48 @@
+name: PC3 combined browser skip audit
+on:
+  push:
+    branches: [ci/codex/browser-skip-audit]
+permissions:
+  contents: read
+jobs:
+  browser-skips:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [core, backend]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          req=test
+          if [[ "${{ matrix.suite }}" == backend ]]; then req=backend; fi
+          python -m pip install -q -r requirements-$req.txt -r requirements-docs.txt
+      - run: |
+          python - <<'PY'
+          import os, re, sys, subprocess, pytest
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          lane="${{ matrix.suite }}"
+          workflow=Path(f'.github/workflows/{lane}.yml').read_text()
+          args=re.findall(r'--ignore=tests/[^\s]+', next(line for line in workflow.splitlines() if '--deselect=tests/test_vf_gm' in line))
+          if lane=='backend':
+              args+=subprocess.check_output([sys.executable,'tools/node_dependent_tests.py','--pytest-args'],text=True).split()
+          assert os.getenv("INV_BROWSER_TEST")!="1"
+          reason="Explicit browser test opt-in required"
+          class Browser:
+              def pytest_collection_modifyitems(self, items):
+                  items[:]=[t for t in items if any(m.kwargs.get("reason")==reason for m in t.iter_markers("skipif"))]
+          assert pytest.main(['-q','--junitxml=browser.xml',*args],plugins=[Browser()])==0
+          cases=ET.parse('browser.xml').findall('.//testcase')
+          assert cases and all(c.find('skipped').get('message')==reason for c in cases)
+          for c in cases: print('SKIP-ID '+c.get('classname')+'::'+c.get('name'))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-${{ matrix.suite }}
+          path: browser.xml
