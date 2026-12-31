@@ -1853,6 +1853,10 @@
    ],
    "junit": [
     {
+     "file": "contribution-enrollment\\.xml",
+     "minimumPassed": 1
+    },
+    {
      "file": "s12-acceptance-case\\.xml",
      "minimumPassed": 1
     }
@@ -2132,6 +2136,10 @@
   ]
  },
  "requiredTests": [
+  {
+   "test": "tests\\.integration\\.contribution_enrollment_case::test_pending_through_screen_sample",
+   "reason": "Exercise owner activation with real PostgreSQL and a signing Node alongside the fixed-host checks."
+  },
   {
    "test": "tests\\.integration\\.test_model_node::test_model_product_http\\[http\\-False\\-same\\]",
    "reason": "Require measured model execution and configuration rotation."

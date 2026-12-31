@@ -236,6 +236,21 @@ jobs:
               item = items[name]
               print(f"{name}: {item['status']} (source {item.get('source')}) {item.get('reason') or ''}")
           PY
+      - name: Check pending registration, two approvals, owner activation and signed sampling
+        env:
+          PYTHONPATH: tools:services/control-plane/src:src
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo mkdir /contribution
+          sudo chown "$(id -u)" /contribution
+          python -m pytest -q --strict-markers --tb=short \
+            --junitxml="$OUT_DIR/contribution-enrollment.xml" tests/integration/contribution_enrollment_case.py
+          python - "$OUT_DIR/contribution-enrollment.xml" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          report = ET.parse(sys.argv[1])
+          assert [case.get("name") for case in report.iter("testcase")] == ["test_pending_through_screen_sample"]
+          assert not any(report.findall(".//" + tag) for tag in ("failure", "error", "skipped"))
+          PY
       - name: Upload the acceptance evidence
         if: always()
         id: evidence-upload
