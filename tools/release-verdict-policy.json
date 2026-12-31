@@ -2231,6 +2231,26 @@
   {
    "test": "tests\\.test_node_host_boot::test_failed_unit_must_be_rechecked",
    "reason": "등록 노드 부팅 정책과 감독 상태별 동작을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_long_runs_real_pg::test_a_waiting_start_names_only_what_the_server_recorded",
+   "reason": "동시 실행 한도와 대기 사유의 프로젝트별 표시 범위를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_long_runs_real_pg::test_another_project_on_the_same_node_learns_no_use_and_no_kind",
+   "reason": "동시 실행 한도와 대기 사유의 프로젝트별 표시 범위를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_long_runs_real_pg::test_a_short_run_is_named_only_to_its_own_project",
+   "reason": "동시 실행 한도와 대기 사유의 프로젝트별 표시 범위를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_long_runs_real_pg::test_the_busy_answer_is_one_for_every_kind_and_number_of_other_runs",
+   "reason": "동시 실행 한도와 대기 사유의 프로젝트별 표시 범위를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_long_runs_real_pg::test_reading_why_a_run_waits_blocks_no_admission_cancel_or_renewal",
+   "reason": "동시 실행 한도와 대기 사유의 프로젝트별 표시 범위를 확인해야 합니다"
   }
  ],
  "exceptions": [

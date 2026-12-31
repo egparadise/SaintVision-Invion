@@ -1727,7 +1727,7 @@ class RunWaiting(BaseModel):
     )
     reason: Reason1 = Field(
         ...,
-        description='no_recorded_blocker: the start is queued and the database records nothing that holds it. It is not an explanation. node_slots_full: this project alone uses every place. node_short_run_active: the active run belongs to this project. node_busy: no place is left for another reason; the same answer for every kind and number of other executions, without slots. That other work exists on the Node can be inferred from it, which is accepted.',
+        description="no_recorded_blocker: the start is queued and the database records nothing that holds it. It is not an explanation. node_slots_full: this project alone uses every place. node_short_run_active: the active run belongs to this project. node_busy: no place is left for another reason; the same answer for every kind and number of other executions, without slots. Users can infer how many other executions may be running by comparing the limit shown on the Node screen with their own project's usage. This inference is accepted within the same organization. The response omits the number and kinds of other executions.",
     )
     nodeId: NodeId | None
     slots: NodeSlots | None
