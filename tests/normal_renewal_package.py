@@ -176,16 +176,39 @@ def test_regular_restart_checks_adoption_before_consuming_stop(monkeypatch,tmp_p
         raise RuntimeError("stop boundary")
     monkeypatch.setattr(fixed,"docker_action",action)
     report=dict(BinarySHA256=host["executable"],LimitsSHA256="c"*64,ConfigSHA256="d"*64,Items=[],Ready=True)
+    import node_host_container as container
+    # Model an installed unit even on test hosts without systemd.
+    is_dir = Path.is_dir
+    exists = os.path.lexists
+    unit = Path("/etc/systemd/system") / container.UNIT
+    monkeypatch.setattr(Path, "is_dir", lambda path: path == Path("/run/systemd/system") or is_dir(path))
+    monkeypatch.setattr(os.path, "lexists", lambda path: path == unit or exists(path))
+    (root/"boot-paused").touch()
     def inspect(argv,**opts):
+        if argv[0] == "/usr/bin/systemctl":
+            assert argv == ["/usr/bin/systemctl", "show", container.UNIT,
+                            "-p", "LoadState", "-p", "ActiveState", "-p", "UnitFileState"]
+            actions.append("status")
+            return SimpleNamespace(returncode=code, stdout=(
+                f"LoadState=loaded\nActiveState={state}\nUnitFileState=disabled\n"))
         assert argv[-3:]==["--adoption-check","--limits","/config/limits.json"]
+        actions.append("adoption")
         return SimpleNamespace(returncode=0,stdout=json.dumps(report))
     monkeypatch.setattr(fixed.subprocess,"run",inspect)
+    code, state = 0, "inactive"
     for decision in ("adopt","reject","unknown"):
         report["Items"]=[dict(Decision=decision,Reason="verified")]
         with pytest.raises(ValueError):
             fixed.restart(root)
-        assert not actions
+        assert actions == ["adoption"]
+        actions.clear()
     report["Items"]=[dict(Decision="complete",Reason="receipt_bound")]
+    for code, state, reason in ((0, "active", "disable and stop"), (1, "inactive", "status unavailable")):
+        with pytest.raises(ValueError, match=reason):
+            fixed.restart(root)
+        assert actions == ["adoption", "status"]
+        actions.clear()
+    code, state = 0, "inactive"
     with pytest.raises(RuntimeError,match="stop boundary"):
         fixed.restart(root)
-    assert actions==[("grant",host["container"]),("stop",host["container"])]
+    assert actions == ["adoption", "status", ("grant", host["container"]), ("stop", host["container"])]
