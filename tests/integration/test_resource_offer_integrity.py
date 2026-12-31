@@ -1,6 +1,7 @@
 """Real API/DB offers meet the same Node locks as actual lease reservation."""
 
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from threading import Barrier
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -359,10 +360,11 @@ def test_late_business_history_failure_rolls_back_kernel_change(offers):
 
 
 def test_release_during_actual_offer_keeps_recorded_and_applied_totals_equal(offers):
-    """The real release must wait for the real offer, preserving its snapshot.
+    """Keep the offer locked until the real release reports its lock timeout.
 
-    Only the disposable test DB gets this invoker trigger. An advisory lock
-    makes the release interleaving deterministic without changing production SQL.
+    A waiter seen in pg_stat_activity may already have exhausted its 500ms
+    budget by the time the test runner unlocks the offer. Use the transaction
+    outcome as the signal and replay only the refused receipt after commit.
     """
     a = offers
     lease = a.e.leases.reserve(
@@ -400,41 +402,49 @@ def test_release_during_actual_offer_keeps_recorded_and_applied_totals_equal(off
                             time.monotonic() < deadline
                         ), "Offer did not reach the controlled interleaving"
                         time.sleep(0.01)
-                    # Release locks Run -> Node -> Resource before its lease.
-                    # Observe the actual PostgreSQL wait, not a timing assumption.
-                    releasing = pool.submit(release, a.e, lease)
-                    deadline = time.monotonic() + 8
-                    while not blocker.execute(
-                        "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_stat_activity a "
-                        "WHERE a.datname=current_database() AND a.wait_event_type='Lock' "
-                        "AND EXISTS(SELECT 1 FROM pg_catalog.pg_locks l "
-                        "WHERE l.locktype='advisory' AND l.classid=0 AND l.objid=%s "
-                        "AND NOT l.granted AND l.pid=ANY(pg_catalog.pg_blocking_pids(a.pid))))",
-                        (key,),
-                    ).fetchone()[0]:
-                        assert not releasing.done(), "Release bypassed the offer's resource locks"
-                        assert time.monotonic() < deadline, "Release did not wait for the offer"
-                        time.sleep(0.01)
+                    receipt = str(uuid4())
+                    acknowledge = partial(
+                        a.e.leases.release,
+                        a.e.tenant,
+                        lease["leaseId"],
+                        lease["fencingToken"],
+                        authenticated_node_id=a.e.node,
+                        stop_receipt=receipt,
+                    )
+                    # The barrier is still held. A release bypassing the node
+                    # lock would succeed here and fail this assertion.
+                    with pytest.raises(DomainError) as refused:
+                        pool.submit(acknowledge).result(timeout=10)
+                    error = refused.value
+                    assert (error.code, error.status, error.retryable) == ("RES-0007", 503, True)
+                    assert isinstance(error.__cause__, psycopg.errors.LockNotAvailable)
+                    assert '"nodes"' in (error.__cause__.diag.context or "")
                     assert blocker.execute(
-                        "SELECT released_at IS NOT NULL FROM inv.resource_leases WHERE lease_id=%s",
+                        "SELECT released_at,stop_receipt FROM inv.resource_leases WHERE lease_id=%s",
                         (lease["leaseId"],),
-                    ).fetchone() == (False,)
+                    ).fetchone() == (None, None)
                 finally:
                     blocker.execute("SELECT pg_advisory_unlock(%s)", (key,))
                 response = future.result(timeout=10)
-                releasing.result(timeout=10)
             assert response.status_code == 200
             assert response.json()["appliedToKernel"] is True
-            recorded = blocker.execute(
-                "SELECT offered_quantity FROM public.resource_offers WHERE capability_id=%s",
-                (a.cap,),
-            ).fetchone()[0]
-            applied = sum(value for _, value in amounts(a))
-            assert applied == recorded == 1000, f"Recorded {recorded}, applied {applied}"
+
+            def assert_totals():
+                recorded = blocker.execute(
+                    "SELECT offered_quantity FROM public.resource_offers WHERE capability_id=%s",
+                    (a.cap,),
+                ).fetchall()
+                assert recorded == [(1000,)]
+                assert sum(value for _, value in amounts(a)) == 1000
+
+            assert_totals()
+            assert acknowledge() == {"leaseId": lease["leaseId"], "released": True}
             assert blocker.execute(
-                "SELECT released_at IS NOT NULL FROM inv.resource_leases WHERE lease_id=%s",
+                "SELECT released_at IS NOT NULL,stop_receipt::text "
+                "FROM inv.resource_leases WHERE lease_id=%s",
                 (lease["leaseId"],),
-            ).fetchone() == (True,)
+            ).fetchone() == (True, receipt)
+            assert_totals()
         finally:
             blocker.execute("DROP TRIGGER offer_test_barrier ON inv.resources")
             blocker.execute("DROP FUNCTION public.offer_test_barrier()")
