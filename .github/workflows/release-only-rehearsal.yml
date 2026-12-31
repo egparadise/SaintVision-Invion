@@ -1,7 +1,7 @@
 name: Release-only PC3 rehearsal
 on:
   push:
-    branches: [agent/claude/final-release]
+    branches: [ci/codex/pc3-port-full-1]
   workflow_dispatch:
 permissions:
   contents: read

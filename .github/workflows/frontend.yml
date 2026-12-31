@@ -18,6 +18,7 @@ on:
     branches:
       - main
       - integration/all-agents-unified
+      - ci/codex/pc3-port-full-1
   pull_request:
     paths:
       - 'apps/web/**'
