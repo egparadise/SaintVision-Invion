@@ -40,6 +40,46 @@ def command(code: str = "pass") -> str:
     return f'"{sys.executable}" -c "{code}"'
 
 
+def test_gateway_unknown_manager_refused_before_backup(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("INV_GATEWAY_MANAGER", raising=False)
+    current = live(tmp_path / "live")
+    before = gateway._tree_digest(current)
+    with pytest.raises(gateway.ApplyError, match="INV_GATEWAY_MANAGER"):
+        gateway.apply(candidate(tmp_path / "candidate"), current, tmp_path / "backup",
+                      validate=command(), postcheck=command(), rollback=command(), heartbeat=command())
+    assert gateway._tree_digest(current) == before
+    assert not (tmp_path / "backup").exists()
+
+
+@pytest.mark.parametrize("enabled,active", [("disabled", "active"), ("enabled-runtime", "active"),
+                                              ("enabled", "inactive"), ("enabled", "failed")])
+def test_gateway_service_must_survive_boot(monkeypatch, enabled, active):
+    monkeypatch.setattr(gateway, "_read", lambda *cmd: enabled if cmd[1] == "is-enabled" else active)
+    with pytest.raises(gateway.ApplyError, match="enabled and active"):
+        gateway._service("nginx.service")
+
+
+@pytest.mark.parametrize("fault", ["restart", "stopped", "wrong-root", "shadow", "missing-config"])
+def test_gateway_container_refuses_unconfirmed_lifecycle(tmp_path: Path, monkeypatch, fault):
+    current = live(tmp_path / "live")
+    monkeypatch.setenv("INV_GATEWAY_MANAGER", "container:portal")
+    monkeypatch.setattr(gateway, "_persistent", lambda path: None)
+    monkeypatch.setattr(gateway, "_service", lambda unit: None)
+    mounts = [{"Destination": name, "Type": "bind", "Source": str(current)}
+              for name in ("/etc/nginx/conf.d", "/usr/share/nginx", "/etc/nginx/nginx.conf", "/etc/nginx/certs")]
+    if fault == "wrong-root":
+        mounts[1]["Source"] = str(tmp_path)
+    if fault == "shadow":
+        mounts.append({"Destination": "/usr/share/nginx/portal-assets"})
+    if fault == "missing-config":
+        del mounts[2]
+    info = {"Name": "/portal", "State": {"Running": fault != "stopped"}, "Mounts": mounts,
+            "HostConfig": {"RestartPolicy": {"Name": "no" if fault == "restart" else "always"}}}
+    monkeypatch.setattr(gateway, "_read", lambda *args: json.dumps([info]))
+    with pytest.raises(gateway.ApplyError):
+        gateway.inspect_manager(current)
+
+
 def test_gateway_apply_preserves_cp_and_mtls(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(gateway, "inspect_manager", lambda live: {})
     current = live(tmp_path / "live")

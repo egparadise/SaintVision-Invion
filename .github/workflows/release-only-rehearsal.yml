@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 25
     env:
       PYTHONPATH: .:src:services/control-plane/src:tools:tests:tests/integration
-      PRODUCT: 654ff2ecdba07163c51546ab29233667fea23d8f
+      PRODUCT: ${{ github.sha }}
       PRIOR: 72af3e4257462a98f6af2e7c55ddae05adbcefed
     steps:
       - uses: actions/checkout@v4
@@ -84,7 +84,7 @@ jobs:
     timeout-minutes: 25
     env:
       PYTHONPATH: .:src:services/control-plane/src:tools:tests:tests/integration
-      PRODUCT: 654ff2ecdba07163c51546ab29233667fea23d8f
+      PRODUCT: ${{ github.sha }}
       PRIOR: 72af3e4257462a98f6af2e7c55ddae05adbcefed
     steps:
       - uses: actions/checkout@v4
