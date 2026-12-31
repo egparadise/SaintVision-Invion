@@ -1,0 +1,21 @@
+name: Disposable field commands
+on:
+  push:
+    branches: [ci/codex/sequence-s1]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          set -euo pipefail
+          pip install -q -r requirements-test.txt
+          python -u audit.py
