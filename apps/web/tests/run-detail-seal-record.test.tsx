@@ -282,6 +282,36 @@ describe('SealRecordPanel Component (G-04 R1·R2·R3)', () => {
     expect(mismatchBadge.style.color).not.toBe('var(--color-status-online)');
   });
 
+  it.each([
+    ['the stored file is missing or the storage cannot be read', 'Stored output unavailable.', '파일이 없거나 저장소를 읽을 수 없어 확인하지 못했습니다'],
+    ['the server cannot answer', 'Service unavailable.', '서버가 지금 응답할 수 없어 확인하지 못했습니다'],
+  ])('3b. A 503 on the check says in Korean that %s, never a match', async (_name, detail, text) => {
+    vi.spyOn(client, 'apiClient').mockImplementation(async (url: string) => {
+      if (url.includes('/verify')) {
+        throw new ApiError({ type: 'about:blank', title: 'Unavailable', status: 503, code: 'SYS-0001', detail } as any);
+      }
+      if (url.includes('/record/artifacts')) return artifactsPageFixture as any;
+      if (url.includes('/record')) return sealedRecordFixture as any;
+      return contextBundleFixture as any;
+    });
+    await act(async () => {
+      root.render(<SealRecordPanel projectId={sampleRun.projectId} runId={sampleRun.id} />);
+    });
+    const button = container.querySelector(`[data-testid="seal-verify-btn-${ART_ID_1}"]`) as HTMLButtonElement;
+    await act(async () => { button.click(); });
+
+    const row = container.querySelector(`[data-testid="seal-artifact-row-${ART_ID_1}"]`) as HTMLElement;
+    expect(row.textContent).toContain(`오류: ${text}`);
+    expect(row.textContent).not.toContain('일치');
+    expect(row.textContent).not.toContain(detail);
+    expect(row.querySelector('[data-tone]')).toBeNull();
+    // It can be tried again, and a screen reader hears the same reason.
+    expect(container.querySelector(`[data-testid="seal-verify-btn-${ART_ID_1}"]`)).not.toBeNull();
+    const live = container.querySelector('[data-testid="seal-record-live-status"]') as HTMLElement;
+    expect(live.textContent).toContain(text);
+    expect(live.textContent).not.toContain('일치');
+  });
+
   it('4. Context bundle hash verification (R3): handles hashVerified: true and false (reported as facts)', async () => {
     const unverifiedBundle: ContextBundleResponse = {
       ...contextBundleFixture,

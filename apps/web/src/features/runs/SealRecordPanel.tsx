@@ -31,6 +31,14 @@ interface PanelError {
   message: string;
 }
 
+/** Why a sealed file could not be checked. A 503 is no answer about the file: neither a match nor a mismatch. */
+function verifyErrorText(error: PanelError): string {
+  if (error.status !== 503) return error.message;
+  return error.detail === 'Stored output unavailable.'
+    ? '파일이 없거나 저장소를 읽을 수 없어 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.'
+    : '서버가 지금 응답할 수 없어 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.';
+}
+
 export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, runId }) => {
   const [runRecord, setRunRecord] = useState<RunRecordResponse | null>(null);
   const [artifactsPage, setArtifactsPage] = useState<RunRecordArtifactPageResponse | null>(null);
@@ -308,10 +316,10 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
         ...prev,
         [artifactId]: {
           isVerifying: false,
-          error: pErr.message,
+          error: verifyErrorText(pErr),
         },
       }));
-      setLiveAnnouncement(`❌ 아티팩트 ${artifactId} 검증 실패`);
+      setLiveAnnouncement(`❌ 아티팩트 ${artifactId} 확인하지 못함: ${verifyErrorText(pErr)}`);
     }
   };
 
