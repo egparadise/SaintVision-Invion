@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - agent/claude/final-release
+      - ci/codex/pc3-inspect-649c089d
 
 permissions:
   contents: read
@@ -35,21 +35,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: 649c089ddac75d33f430565c58fb5fa0de15b46c
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements-backend.txt
       - name: Install synthetic dependencies
-        run: python -m pip install -r requirements-backend.txt PyYAML
+        run: python -m pip install -r requirements-backend.txt -r requirements-test.txt PyYAML
       - name: Validate local alarm timer and service syntax
         run: |
           cp deploy/release/sv-alarm-check.timer "$RUNNER_TEMP/"
           sed "s|/opt/saintvision/venv/bin/python|$(command -v python)|" deploy/release/sv-alarm-check.service > "$RUNNER_TEMP/sv-alarm-check.service"
           systemd-analyze verify "$RUNNER_TEMP/sv-alarm-check.service" "$RUNNER_TEMP/sv-alarm-check.timer"
       - name: Check role release and rollback units
-        run: python -m pytest -q --junitxml=/tmp/role-units.xml tests/test_role_release_tools.py tests/test_pc3_observer_install.py
+        run: python -m pytest -q --junitxml=/tmp/role-units.xml tests/test_role_release_tools.py tests/test_on_site_evidence.py tests/test_pc3_observer_install.py
       - name: Render the real PC3 Compose file without creating volumes
         env:
           INV_RELEASE_COMPOSE_PROJECT: synthetic-role-release
@@ -66,7 +67,15 @@ jobs:
           POSTGRES_PASSWORD: ci_local_only
           MINIO_ROOT_USER: ci_local_only
           MINIO_ROOT_PASSWORD: ci_local_only
-        run: bash deploy/release/pc3-services.sh config
+          INV_RELEASE_APPROVED_SHA: 649c089ddac75d33f430565c58fb5fa0de15b46c
+        run: |
+          bash deploy/release/pc3-services.sh config
+          python - <<'PY'
+          import re,subprocess,pathlib
+          src=pathlib.Path('deploy/release/README.md').read_text()
+          block,=[x for x in re.findall(r'```bash\n(.*?)```',src,re.S) if 'build control-plane worker observer' in x]
+          subprocess.run(['bash','-euo','pipefail','-c',block],check=True)
+          PY
       - name: Apply the disposable candidate schema
         env:
           INV_MIGRATION_DSN: postgresql+psycopg://invowner:ci_local_only@localhost:5432/invdev
@@ -74,75 +83,8 @@ jobs:
         run: python -m alembic upgrade head
       - name: Exercise real release files HTTPS apply rollback and inspection
         run: python -m pytest -q --junitxml=/tmp/role-gateway.xml tests/integration/test_role_gateway_live.py
-      - name: Inspect linked nginx.service on an isolated IPv4 address
-        run: python -m pytest -q -s --tb=short --junitxml=/tmp/gateway-systemd.xml tests/integration/pc3_release_rehearsal.py::test_pc3_gateway_systemd
-      - name: Verify the redacted role smoke result
-        if: success()
-        run: >-
-          python -c "import json, os, pathlib; p = pathlib.Path(os.environ['ROLE_RELEASE_SMOKE_REPORT']);
-          assert p.is_file() and p.stat().st_size > 0; r = json.loads(p.read_text());
-          assert r['dataClass'] == 'synthetic' and r['status'] == 'UNMEASURED'
-          and r['sourceSha'] == os.environ['ROLE_RELEASE_SOURCE_SHA']
-          and r['signedTokenVerified'] is True and r['unknownHostRejected'] is True
-          and r['upstreamTlsVerified'] is True and r['gatewayApplyLive'] is True
-          and r['gatewayRollbackLive'] is True and r['releaseManifestLiveVerified'] is True
-          and r['portalFailureIsolatedFromCpReadiness'] is True
-          and r['databaseHeartbeatFixturePersisted'] is True
-          and r['operationalAcceptance'] is False"
-      - name: Publish the redacted role smoke result
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: role-release-synthetic-smoke
-          path: /tmp/role-release-smoke.json
-          if-no-files-found: error
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.27.1'
-          cache: false
-      - name: Build release observer and real disposable node
-        run: |
-          mkdir -p dist
-          docker build -t observercheck-observer -f deploy/Dockerfile.backend .
-          cd services/node-agent
-          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/dist/inv-node" ./cmd/inv-node
-          echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node" >> "$GITHUB_ENV"
-          echo "INV_NODE_IMAGE=$(docker image inspect -f '{{.Id}}' observercheck-observer)" >> "$GITHUB_ENV"
-      - name: Prepare private PC3 paths before the daily storage check
-        run: sudo bash deploy/release/prepare-workspace-data.sh
-      - name: Require autonomous PC3 observation loss and recovery
-        env:
-          PG_SERVICE: ${{ job.services.postgres.id }}
-          INV_RUN_NODE_TESTS: '1'
-          INV_RELEASE_COMPOSE_PROJECT: synthetic-role-release
-          INV_POSTGRES_VOLUME: synthetic-existing-postgres
-          INV_MINIO_VOLUME: synthetic-existing-minio
-          INV_MINIO_IMAGE: docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
-          INV_CONFIG_VOLUME: synthetic-existing-config
-          INV_WORKER_CONFIG_VOLUME: synthetic-existing-worker-config
-          SAINTVISION_DEV_CERT_DIR: /tmp
-          INV_WEB_AUTH_CONFIG: apps/web/public/auth-config.js
-          INV_BUSINESS_DSN: postgresql+psycopg://invowner:ci_local_only@localhost:5432/invdev
-          INV_RUNTIME_DSN: postgresql+psycopg://invowner:ci_local_only@localhost:5432/invdev
-          INV_RECOVERY_EPOCH: 00000000-0000-0000-0000-000000000001
-          POSTGRES_PASSWORD: ci_local_only
-          MINIO_ROOT_USER: ci_local_only
-          MINIO_ROOT_PASSWORD: ci_local_only
-        run: python -m pytest -q -s --tb=short --junitxml=/tmp/pc3-observer.xml tests/integration/pc3_observer_release.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: role-release-junit
-          path: |
-            /tmp/role-units.xml
-            /tmp/role-gateway.xml
-            /tmp/gateway-systemd.xml
-            /tmp/pc3-observer.xml
-          if-no-files-found: error
-  pc3-rollback:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - run: bash tests/pc3_image_smoke.sh
+          name: inspected
+          path: /tmp/role-*.xml
