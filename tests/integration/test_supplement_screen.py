@@ -74,7 +74,10 @@ from test_fabric_screen_proof import (
 )
 
 PART = 16 * 1024 * 1024
-LIMIT = PART * 7 + 12445
+# Keep the independent byte check below the native directory-picker threshold.
+# Chromium can emit a download event for this size without an OS dialog.
+PART_COUNT = 7
+LIMIT = PART * (PART_COUNT - 1) + 12445
 
 
 def ask(page, operation, node=None):
@@ -1222,7 +1225,7 @@ def test_supplement_screen(monkeypatch, tmp_path):
                             with large.open("wb") as f:
                                 f.truncate(LIMIT + 1)
                             tid("user-file-input").set_input_files(large)
-                            expect(tid("user-upload-problem")).to_contain_text("남은 저장 공간이 112 MiB")
+                            expect(tid("user-upload-problem")).to_contain_text("남은 저장 공간이 96 MiB")
                             assert seen == []
                             take_shot(page, "limit.png")
                             stop_after_first_part(page, path)
@@ -1243,7 +1246,7 @@ def test_supplement_screen(monkeypatch, tmp_path):
                             tid("user-upload-resume").click()
                             expect(tid("user-upload")).to_have_attribute("data-phase", "ready", timeout=120000)
                             parts = sent_parts(seen)
-                            assert parts and parts[0] > 0 and parts == list(range(parts[0], 8))
+                            assert parts and parts[0] > 0 and parts == list(range(parts[0], PART_COUNT))
                             listed = tid("user-files-list")
                             expect(listed).to_contain_text(path.name)
                             expect(listed).to_contain_text(digest)
