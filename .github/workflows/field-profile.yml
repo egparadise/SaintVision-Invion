@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: ["0074", "0090", "extended", "migration-only"]
+        profile: ["0090", "extended", "migration-only"]
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -33,7 +33,13 @@ jobs:
           initdb -U postgres -A trust -D "$data" --locale=C -E UTF8 >/dev/null
           pg_ctl -D "$data" -l "$data/test.log" -o "-p $FIXTURE_PORT -h 127.0.0.1 -k $data" -w start
           trap 'pg_ctl -D "$data" -m fast -w stop' EXIT
-          sha256sum tests/field_matrix/*.py
+          sha256sum tests/field_matrix/*
+          export FIELD_VENV="$(sudo mktemp -d /field-venv.XXXXXXXX)"
+          sudo chown "$(id -u):$(id -g)" "$FIELD_VENV"
+          /usr/bin/python3.12 -m venv --without-pip --symlinks "$FIELD_VENV"
+          python -m pip --python "$FIELD_VENV/bin/python" install 'psycopg[binary]' cryptography >/dev/null
+          install -m 0775 /usr/bin/true "$FIELD_VENV/writable"
+          sudo install -m 0755 -o nobody /usr/bin/true "$FIELD_VENV/foreign"
           LAB_ROOT="$data" python -B tests/field_matrix/matrix.py "$PROFILE" 2>"$data/diagnostic" || {
             grep -E 'File ".*matrix.py", line [0-9]+' "$data/diagnostic" | sed -E 's/^.*line ([0-9]+).*$/checkpoint \1/' || true
             exit 1

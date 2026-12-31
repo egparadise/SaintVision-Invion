@@ -56,6 +56,59 @@ def exercise(code, kind, state=mode):
     count += 1
 
 
+def paste():
+    import re
+    here = Path(__file__).resolve().parent
+    prelude = (here/"terminal.sh").read_text()
+    document = (here/"17-role-precheck.md").read_text()
+    blocks = re.findall(r"```bash\n(.*?)\n```", document, re.S)
+    assert len(blocks)==3
+    venv = Path(os.environ["FIELD_VENV"])
+    python = venv/"bin/python"
+    target = Path("/usr/bin/python3.12")
+    assert python.is_symlink() and python.resolve(strict=True)==target
+    assert subprocess.check_output([python, "-I", "-B", "-c", "import sys; print(sys.prefix)"],
+                                   text=True).strip()==str(venv)
+    entries = dict(CHECK=here/"precheck.py", RESTORE_PYTHON=python, PYTHON_TARGET=target,
+                   RESTORE_TOOLS_DIR=root, CHECK_SETTINGS=settings, APPROVED_SOURCE_FILE=approved)
+    runs=0
+    def attempt(number, code, *, missing=None, **changes):
+        nonlocal runs
+        folder = base / ("out"+str(runs))
+        folder.mkdir()
+        body = blocks[number-120]
+        expected = mode if number==120 else "extended"
+        values = dict(entries, CHECK_OUTPUT=folder)
+        if number==120:
+            values["MODE"]=mode
+        else:
+            assert "MODE='extended'" in body
+        values.update(changes)
+        for key,value in values.items():
+            if key != missing:
+                body,n=re.subn("^"+key+"='<[^>]+>'$",lambda _:key+"='"+str(value)+"'",body,flags=re.M)
+                assert n==1
+        before=snapshot(c)
+        result=subprocess.run(["bash","--noprofile","--norc","-c",prelude+body],
+                              capture_output=True, text=True, timeout=55)
+        assert snapshot(c)==before
+        output=f"NB-{number} {expected}\nMATCH checked 0\n" if code==0 else "UNKNOWN unconfirmed 0\n"
+        assert result.returncode==code and not result.stderr
+        assert result.stdout==output+f"종료 코드 {code}\n"
+        runs+=1
+    for number in ((120,121,122) if mode=="extended" else (120,)):
+        attempt(number,0)
+        for key in entries.keys() | {"CHECK_OUTPUT"}:
+            attempt(number,2,missing=key)
+        attempt(number,2,PYTHON_TARGET="/usr/bin/false")
+        for suffix in ("writable","foreign"):
+            attempt(number,2,RESTORE_PYTHON=venv/suffix,PYTHON_TARGET=venv/suffix)
+        if number==120:
+            attempt(number,2,missing="MODE")
+            attempt(number,2,MODE="0074")
+    print("Document checks passed",runs,flush=True)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     base = Path(tmp)
     services, passwords, settings, approved = [base / n for n in ("a","b","c","d")]
@@ -85,6 +138,7 @@ with tempfile.TemporaryDirectory() as tmp:
         c.execute(sql.SQL("CREATE DATABASE {}").format(identifier(extra)))
         c.execute("CREATE TABLE public.fixture(i integer)")
         exercise(0, "checked")
+        paste()
         exercise(1, "profile", "0074" if mode != "0074" else "0090")
         approved.write_text(f"{system}\n{oid+1}\n")
         exercise(2, "unconfirmed")
