@@ -216,7 +216,10 @@ class ModelRuns:
                 self.workspace._node_membership(conn, project, runtime=runtime)
                 runtime.policy(principal, workload, for_approval=True)
                 targets[candidate] = runtime
-        observed, verified = self._read(principal, project, model, version, node)
+            locality = self.retry.locality
+            metadata = locality.capture_metadata(conn, principal, project, model, version)
+        verified = {}
+        observed = locality.verify_metadata(principal, project, metadata, verified)
         pool = sorted(set(targets).intersection(observed.verified_nodes))
         if not pool:
             rejected()
