@@ -1,0 +1,10 @@
+bash -euo pipefail -c '
+  : "${OPERATOR:?OPERATOR 미설정}" "${SOURCE_OID:?SOURCE_OID 미설정}" "${TARGET_SERVICE:?TARGET_SERVICE 미설정}" "${VERIFIED_ARCHIVE:?VERIFIED_ARCHIVE 미설정}"
+  test -f "$VERIFIED_ARCHIVE"
+  test ! -L "$VERIFIED_ARCHIVE"
+  unset PGHOST PGHOSTADDR PGPORT PGDATABASE PGUSER PGPASSWORD
+  export PGSERVICE="$TARGET_SERVICE"
+  python tools/install_transition_guards.py rebind --ledger-owner "$OPERATOR" --prepare-source-oid "$SOURCE_OID"
+  pg_restore --exit-on-error --dbname "service=$TARGET_SERVICE" "$VERIFIED_ARCHIVE"
+  python tools/install_transition_guards.py rebind --ledger-owner "$OPERATOR"
+'
