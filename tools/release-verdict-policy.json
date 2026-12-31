@@ -131,7 +131,7 @@
    "junit": [
     {
      "file": "core-tests\\.xml",
-     "minimumPassed": 12074,
+     "minimumPassed": 12173,
      "artifact": "saintvision-core-evidence"
     },
     {
@@ -140,7 +140,7 @@
     },
     {
      "file": "build-product-runtime-real-pg\\.xml",
-     "minimumPassed": 13
+     "minimumPassed": 17
     },
     {
      "file": "lan-pilot-database-real-pg\\.xml",
@@ -206,7 +206,7 @@
    "junit": [
     {
      "file": "backend-tests\\.xml",
-     "minimumPassed": 11606,
+     "minimumPassed": 11696,
      "count": 2
     },
     {
@@ -514,6 +514,70 @@
     {
      "name": "recovery (replacement-evidence)",
      "minimumPassed": 24
+    }
+   ],
+   "junit": [
+    {
+     "file": "withdraw\\.xml",
+     "job": "recovery (ledger)",
+     "artifact": "post-overlap-ledger",
+     "minimumPassed": 1
+    },
+    {
+     "file": "withdraw\\.xml",
+     "job": "recovery (isolated-replacement)",
+     "artifact": "post-overlap-isolated-replacement",
+     "minimumPassed": 1
+    },
+    {
+     "file": "withdraw\\.xml",
+     "job": "recovery (clear-succession)",
+     "artifact": "post-overlap-clear-succession",
+     "minimumPassed": 1
+    },
+    {
+     "file": "withdraw\\.xml",
+     "job": "recovery (clear-verified)",
+     "artifact": "post-overlap-clear-verified",
+     "minimumPassed": 24
+    },
+    {
+     "file": "withdraw\\.xml",
+     "job": "recovery (withdrawal-command)",
+     "artifact": "post-overlap-withdrawal-command",
+     "minimumPassed": 67
+    },
+    {
+     "file": "withdraw\\.xml",
+     "job": "recovery (departure-ledger)",
+     "artifact": "post-overlap-departure-ledger",
+     "minimumPassed": 6
+    },
+    {
+     "file": "withdraw\\.xml",
+     "job": "recovery (replacement-evidence)",
+     "artifact": "post-overlap-replacement-evidence",
+     "minimumPassed": 24
+    },
+    {
+     "file": "overlap\\.xml",
+     "job": "recovery (ledger)",
+     "artifact": "post-overlap-ledger",
+     "minimumPassed": 8
+    }
+   ]
+  },
+  {
+   "title": "중단 뒤 네 노드 갱신",
+   "workflow": "legacy-four-renewal.yml",
+   "start": [
+    {
+     "event": "push"
+    }
+   ],
+   "jobs": [
+    {
+     "name": "renewal (legacy-renewal)"
     }
    ]
   },
@@ -2655,6 +2719,910 @@
   {
    "test": "tests\\.core\\.test_provision_observation::test_snapshot_other_errors_final\\[refused\\]",
    "reason": "자원 확인 중 명시적인 관찰 혼잡만 제한된 횟수로 재시도하는지 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_build_adapter::test_live_build_authority_rejects_a_node_without_an_open_channel\\[expired\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_build_adapter::test_live_build_authority_rejects_a_node_without_an_open_channel\\[missing\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_build_adapter::test_live_build_authority_rejects_a_node_without_an_open_channel\\[other\\-epoch\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_build_adapter::test_live_build_authority_rejects_a_node_without_an_open_channel\\[revoked\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_build_execution_service::test_a_node_revoked_while_its_build_ran_is_fenced_without_being_contacted\\[build\\-session\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_build_execution_service::test_a_node_revoked_while_its_build_ran_is_fenced_without_being_contacted\\[node\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_build_execution_service::test_a_node_whose_channel_is_not_the_pinned_open_one_is_never_contacted\\[expired\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_build_execution_service::test_a_node_whose_channel_is_not_the_pinned_open_one_is_never_contacted\\[missing\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_build_execution_service::test_a_node_whose_channel_is_not_the_pinned_open_one_is_never_contacted\\[other\\-epoch\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_build_execution_service::test_a_node_whose_channel_is_not_the_pinned_open_one_is_never_contacted\\[renewed\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_build_execution_service::test_a_node_whose_channel_is_not_the_pinned_open_one_is_never_contacted\\[revoked\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_build_execution_service::test_the_production_transport_opens_no_connection_to_a_revoked_node\\[False\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_build_execution_service::test_the_production_transport_opens_no_connection_to_a_revoked_node\\[True\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_build_product_runtime_real_pg::test_a_build_does_not_use_the_channel_replaced_since_the_worker_started",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_build_product_runtime_real_pg::test_a_queued_build_never_reaches_a_node_revoked_afterwards\\[False\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_build_product_runtime_real_pg::test_a_queued_build_never_reaches_a_node_revoked_afterwards\\[True\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_build_product_runtime_real_pg::test_a_revoked_node_receives_no_new_build_at_either_earlier_step",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_departure_cut::test_departure_cut_and_install_deadline\\[head\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_departure_cut::test_project_limit_report",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_node_renewal_unknown::test_empty_drift_and_rollback",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_node_renewal_unknown::test_exact_closure\\[False\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_node_renewal_unknown::test_exact_closure\\[True\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_node_renewal_unknown::test_late_receipt_and_prepared_output",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_node_renewal_unknown::test_moved_run_keeps_only_settled_history",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_node_renewal_unknown::test_new_column_after_closure",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_node_renewal_unknown::test_prior_end_is_preserved\\[cancelled\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_node_renewal_unknown::test_prior_end_is_preserved\\[failed\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_node_renewal_unknown::test_release_without_matching_receipt_is_not_settlement",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_node_renewal_unknown::test_session_and_changed_post_state",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_node_renewal_unknown::test_two_runs_are_bound_as_one_list",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_operator_quarantine::test_quarantine_order_and_admission\\[False\\-after\\-container\\-stop\\-without\\-floor\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_operator_quarantine::test_quarantine_order_and_admission\\[False\\-no\\-renewal\\-in\\-progress\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_operator_quarantine::test_quarantine_order_and_admission\\[True\\-after\\-policy\\-replacement\\-without\\-floor\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_operator_quarantine::test_quarantine_order_and_admission\\[True\\-stop\\-not\\-confirmed\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_recovery_cohort_revision_pin::test_mismatched_database_revision_fails_closed\\[0089_project_authority\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_recovery_cohort_revision_pin::test_mismatched_database_revision_fails_closed\\[0090_renewal_survivors_x\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_regular_renewal_fence::test_revoked_restart_requires_handoff_before_survivor_hold",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_renewal_departure_install::test_pc3_preledger_upgrade\\[0074_device_withdrawal\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_renewal_departure_install::test_renewal_extension_install_and_empty_rollback\\[head\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_renewal_survivor_channels::test_actual_authority_rejects_both_leaves_and_accepts_survivors",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_lineage_refuses_an_unproved_replacement\\[archive\\-missing\\ or\\ ambiguous\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_lineage_refuses_an_unproved_replacement\\[certificate\\-None\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_lineage_refuses_an_unproved_replacement\\[history\\-channel\\ history\\ differs\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_live_channel_must_match_the_requested_renewal",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_recorded_but_unproved_replacement_is_refused\\[options0\\-ValueError\\-handover\\ is\\ incomplete\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_recorded_but_unproved_replacement_is_refused\\[options1\\-ValueError\\-outside\\ its\\ approval\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_recorded_but_unproved_replacement_is_refused\\[options10\\-ValueError\\-None\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_recorded_but_unproved_replacement_is_refused\\[options11\\-InvalidSignature\\-None\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_recorded_but_unproved_replacement_is_refused\\[options2\\-ValueError\\-outside\\ its\\ approval\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_recorded_but_unproved_replacement_is_refused\\[options3\\-ValueError\\-withdrawal\\ receipt\\ differs\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_recorded_but_unproved_replacement_is_refused\\[options4\\-ValueError\\-differs\\ from\\ its\\ signed\\ approval\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_recorded_but_unproved_replacement_is_refused\\[options5\\-ValueError\\-differs\\ from\\ its\\ signed\\ approval\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_recorded_but_unproved_replacement_is_refused\\[options6\\-ValueError\\-differs\\ from\\ its\\ signed\\ approval\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_recorded_but_unproved_replacement_is_refused\\[options7\\-ValueError\\-signed\\ predecessor\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_recorded_but_unproved_replacement_is_refused\\[options8\\-ValueError\\-nonce\\ differs\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_recorded_but_unproved_replacement_is_refused\\[options9\\-ValueError\\-floor\\ predates\\ enrollment\\ or\\ differs\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_registered_replacement_is_verified_again",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_unavailable_replacement_is_refused\\[UPDATE\\ inv\\.node_channels\\ SET\\ enabled=false,version=version\\+1\\ WHERE\\ node_id=%s\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_unavailable_replacement_is_refused\\[UPDATE\\ inv\\.nodes\\ SET\\ status='quarantined'\\ WHERE\\ node_id=%s\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_unregistered_fleet_has_no_replacement",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_withdrawal_after_the_replaced_fleet_renewed\\[1\\-node2\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_withdrawal_after_the_replaced_fleet_renewed\\[1\\-node4\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_withdrawal_after_the_replaced_fleet_renewed\\[2\\-node2\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_replacement_evidence::test_withdrawal_after_the_replaced_fleet_renewed\\[2\\-node4\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_reopening_again_after_the_replaced_fleet_renewed",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_unlisted_channel_or_missing_restore_keeps_assignment_closed",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_unverified_survivor_keeps_assignment_closed\\[disabled\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_unverified_survivor_keeps_assignment_closed\\[expired\\-certificate\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_unverified_survivor_keeps_assignment_closed\\[no\\-close\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_unverified_survivor_keeps_assignment_closed\\[offline\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_unverified_survivor_keeps_assignment_closed\\[old\\-heartbeat\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_unverified_survivor_keeps_assignment_closed\\[old\\-snapshot\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_unverified_survivor_keeps_assignment_closed\\[older\\-version\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_unverified_survivor_keeps_assignment_closed\\[other\\-certificate\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_unverified_survivor_keeps_assignment_closed\\[other\\-evidence\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_unverified_survivor_keeps_assignment_closed\\[replacement\\-other\\-close\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_unverified_survivor_keeps_assignment_closed\\[replacement\\-renewed\\-listed\\-twice\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_unverified_survivor_keeps_assignment_closed\\[replacement\\-renewed\\-other\\-close\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_unverified_survivor_keeps_assignment_closed\\[retired\\-as\\-survivor\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_unverified_survivor_keeps_assignment_closed\\[superseded\\-operation\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_unverified_survivor_keeps_assignment_closed\\[survivor\\-listed\\-twice\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_unverified_survivor_keeps_assignment_closed\\[survivor\\-missing\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_unverified_survivor_keeps_assignment_closed\\[switched\\-after\\-close\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_unverified_survivor_keeps_assignment_closed\\[unfinished\\-operation\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_verified_survivors_reopen\\[newer\\-version\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_verified_survivors_reopen\\[replacement\\-renewed\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_verified_survivors_reopen\\[replacement\\-signed\\-close\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_clear_verified::test_verified_survivors_reopen\\[unchanged\\-version\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_broken_lineage_is_refused\\[altered\\-archive\\-None\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_broken_lineage_is_refused\\[duplicate\\-archive\\-missing\\ or\\ ambiguous\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_broken_lineage_is_refused\\[first\\-batch\\-missing\\-missing\\ or\\ ambiguous\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_broken_lineage_is_refused\\[missing\\-archive\\-missing\\ or\\ ambiguous\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_broken_lineage_is_refused\\[missing\\-close\\-differ\\ from\\ the\\ ledger\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_broken_lineage_is_refused\\[open\\-departure\\-DEPARTURE_NOT_CLOSED\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_broken_lineage_is_refused\\[other\\-batch\\-departure\\-belongs\\ to\\ another\\ batch\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_broken_lineage_is_refused\\[skipped\\-version\\-not\\ consecutive\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_broken_lineage_is_refused\\[swapped\\-slots\\-signed\\ fleet\\ differs\\ from\\ its\\ lineage\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_broken_lineage_is_refused\\[unsigned\\-join\\-without\\ a\\ signed\\ registration\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_broken_lineage_is_refused\\[unsigned\\-loss\\-registered\\ roster\\ differs\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_departed_device_is_withdrawn_before_or_after_renewal\\[0\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_departed_device_is_withdrawn_before_or_after_renewal\\[1\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_departed_device_is_withdrawn_before_or_after_renewal\\[2\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_device_which_left_before_its_installation",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_document_expires_with_its_second_observation",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_first_withdrawal_follows_the_departure_through_renewals\\[0\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_first_withdrawal_follows_the_departure_through_renewals\\[1\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_first_withdrawal_follows_the_departure_through_renewals\\[2\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_interrupted_publication_needs_its_recorded_attempt",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_ordinary_withdrawal_requires_its_closed_departure",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_prepare_refuses_a_live_or_unknown_device",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_prepare_refuses_incomplete_observation\\[first\\-probe\\-30\\-changes0\\-observation\\ interval\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_prepare_refuses_incomplete_observation\\[onsite\\-evidence\\-2\\-changes3\\-onsite\\ isolation\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_prepare_refuses_incomplete_observation\\[onsite\\-evidence\\-2\\-changes4\\-evidence\\ scope\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_prepare_refuses_incomplete_observation\\[second\\-probe\\-1\\-changes2\\-device\\ answered\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_prepare_refuses_incomplete_observation\\[second\\-probe\\-16\\-changes1\\-observation\\ interval\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_prepare_refuses_what_record_would_refuse",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_prepare_requires_closed_assignment",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_prepare_sign_record_and_replay",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_quarantine_interval_neither_blocks_nor_proves_a_stop\\[False\\-after\\-container\\-stop\\-without\\-floor\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_quarantine_interval_neither_blocks_nor_proves_a_stop\\[False\\-after\\-policy\\-replacement\\-without\\-floor\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_quarantine_interval_neither_blocks_nor_proves_a_stop\\[False\\-no\\-renewal\\-in\\-progress\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_quarantine_interval_neither_blocks_nor_proves_a_stop\\[False\\-stop\\-not\\-confirmed\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_quarantine_interval_neither_blocks_nor_proves_a_stop\\[True\\-after\\-container\\-stop\\-without\\-floor\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_quarantine_interval_neither_blocks_nor_proves_a_stop\\[True\\-after\\-policy\\-replacement\\-without\\-floor\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_quarantine_interval_neither_blocks_nor_proves_a_stop\\[True\\-no\\-renewal\\-in\\-progress\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_quarantine_interval_neither_blocks_nor_proves_a_stop\\[True\\-stop\\-not\\-confirmed\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_record_rechecks_evidence_gate_and_survivors",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_record_requires_closed_assignment",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_record_requires_two_approvals_over_the_exact_document",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_record_uses_the_committed_batch_and_not_the_document",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_refusal_names_only_our_own_reason",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_replay_needs_only_the_ledger",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_reserved_slot_must_match_the_signed_roster",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_restore_must_name_every_live_survivor",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_restore_result_is_recorded_for_the_latest_withdrawal",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_second_withdrawal_follows_two_finished_batches",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_second_withdrawal_from_a_batch_waiting_for_closes",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_signed_departure_is_part_of_the_lineage",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_signed_document_cannot_replace_the_rebuilt_lineage",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_two_departed_devices_are_withdrawn_in_either_order",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_unproved_restore_is_refused\\[backup\\-changes13\\-scope\\ differs\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_unproved_restore_is_refused\\[backup\\-changes14\\-scope\\ differs\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_unproved_restore_is_refused\\[manifest\\-changes0\\-another\\ database\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_unproved_restore_is_refused\\[manifest\\-changes1\\-another\\ database\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_unproved_restore_is_refused\\[manifest\\-changes2\\-did\\ not\\ verify\\ this\\ backup\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_unproved_restore_is_refused\\[manifest\\-changes3\\-predates\\ the\\ withdrawal\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_unproved_restore_is_refused\\[manifest\\-changes4\\-predates\\ the\\ withdrawal\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_unproved_restore_is_refused\\[manifest\\-changes5\\-did\\ not\\ verify\\ this\\ backup\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_unproved_restore_is_refused\\[restore\\-changes10\\-restore\\ time\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_unproved_restore_is_refused\\[restore\\-changes11\\-another\\ tool\\ result\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_unproved_restore_is_refused\\[restore\\-changes12\\-restore\\ report\\ differs\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_unproved_restore_is_refused\\[result\\-changes6\\-did\\ not\\ verify\\ this\\ backup\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_unproved_restore_is_refused\\[result\\-changes7\\-did\\ not\\ verify\\ this\\ backup\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_unproved_restore_is_refused\\[result\\-changes8\\-restore\\ time\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_command::test_unproved_restore_is_refused\\[result\\-changes9\\-restore\\ time\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_departure_ledger::test_guard_refuses_another_departure_reference",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_departure_ledger::test_open_departure_blocks_the_withdrawal_until_it_is_closed",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_departure_ledger::test_recorded_departure_before_installation",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_departure_ledger::test_recorded_departure_then_withdrawal_then_second_loss\\[0\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_departure_ledger::test_recorded_departure_then_withdrawal_then_second_loss\\[1\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.pg_withdrawal_departure_ledger::test_recorded_departure_then_withdrawal_then_second_loss\\[2\\]",
+   "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_collect_rls_evidence::test_renewal_ledgers_with_populated_audit_comparison",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_node_first_release_isolation::test_reject_misbound_isolation\\[interval\\-no\\-renewal\\-in\\-progress\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_node_first_release_isolation::test_reject_misbound_isolation\\[interval\\-stop\\-not\\-confirmed\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_changed_approval_rejected_before_fence_commit",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_command_lease_survives_rotation_unlock",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_drift_refuses_stale_response\\[fence\\-gate\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_drift_refuses_stale_response\\[fence\\-journal\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_drift_refuses_stale_response\\[fence\\-roster\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_drift_refuses_stale_response\\[fence\\-tip\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_drift_refuses_stale_response\\[fence\\-version\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_drift_refuses_stale_response\\[observe\\-gate\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_drift_refuses_stale_response\\[observe\\-journal\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_drift_refuses_stale_response\\[observe\\-roster\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_drift_refuses_stale_response\\[observe\\-tip\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_drift_refuses_stale_response\\[observe\\-version\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_drift_refuses_stale_response\\[settle\\-gate\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_drift_refuses_stale_response\\[settle\\-journal\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_drift_refuses_stale_response\\[settle\\-roster\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_drift_refuses_stale_response\\[settle\\-tip\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_drift_refuses_stale_response\\[settle\\-version\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_lost_response_releases_locks_and_can_continue\\[apply\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_lost_response_releases_locks_and_can_continue\\[fence\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_lost_response_releases_locks_and_can_continue\\[settle\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_removed_attempts_bind_each_unfinished_recovery",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_revocation_while_waiting_and_no_duplicate",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_settlement_relocks_and_refuses_changed_attempt",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_surviving_attempt_after_verified_departure\\[resume\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_overlap_command_wait::test_surviving_attempt_after_verified_departure\\[settle\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_installation_only_advances_signed_survivors\\[initial0\\-final0\\-True\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_installation_only_advances_signed_survivors\\[initial1\\-final1\\-True\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_installation_only_advances_signed_survivors\\[initial2\\-final2\\-True\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_installation_only_advances_signed_survivors\\[initial3\\-final3\\-True\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_installation_only_advances_signed_survivors\\[initial4\\-final4\\-False\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_installation_only_advances_signed_survivors\\[initial5\\-final5\\-False\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_installation_only_advances_signed_survivors\\[initial6\\-final6\\-False\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_installation_only_advances_signed_survivors\\[initial7\\-final7\\-False\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_installation_only_advances_signed_survivors\\[initial8\\-final8\\-False\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_installation_only_advances_signed_survivors\\[initial9\\-final9\\-False\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_other_inventory_changes_do_not_open_scope\\[added\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_other_inventory_changes_do_not_open_scope\\[disabled\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_other_inventory_changes_do_not_open_scope\\[missing\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_other_inventory_changes_do_not_open_scope\\[replacement\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_revocation_requires_exact_audit_chain\\[earlier\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_revocation_requires_exact_audit_chain\\[gap\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_revocation_requires_exact_audit_chain\\[old_only\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_revocation_requires_exact_audit_chain\\[reactivated\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_revocation_requires_exact_audit_chain\\[wrong_leaf\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_unapproved_revocation_never_opens_scope\\[revoked\\-prepared\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_unapproved_revocation_never_opens_scope\\[revoked\\-staging\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_unapproved_revocation_never_opens_scope\\[revoked\\-switched\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_unapproved_revocation_never_opens_scope\\[survivor\\-prepared\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_unapproved_revocation_never_opens_scope\\[survivor\\-staging\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_survivors::test_unapproved_revocation_never_opens_scope\\[survivor\\-switched\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_replacement_registration_refused::test_ordinary_enrollment_still_reaches_its_own_checks",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_replacement_registration_refused::test_rehearsal_reaches_the_steps_kept_for_the_next_release",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_replacement_registration_refused::test_replacement_commands_stop_with_a_reason\\[args0\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_replacement_registration_refused::test_replacement_commands_stop_with_a_reason\\[args1\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_replacement_registration_refused::test_replacement_commands_stop_with_a_reason\\[args2\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_replacement_registration_refused::test_replacement_commands_stop_with_a_reason\\[args3\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_replacement_registration_refused::test_replacement_commands_stop_with_a_reason\\[args4\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_stop_evidence_values::test_a_withdrawal_takes_no_unconfirmed_stop\\[after\\-container\\-stop\\-without\\-floor\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_stop_evidence_values::test_a_withdrawal_takes_no_unconfirmed_stop\\[after\\-policy\\-replacement\\-without\\-floor\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_stop_evidence_values::test_a_withdrawal_takes_no_unconfirmed_stop\\[no\\-renewal\\-in\\-progress\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_stop_evidence_values::test_a_withdrawal_takes_no_unconfirmed_stop\\[stop\\-not\\-confirmed\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_stop_evidence_values::test_only_the_two_measured_stops_are_evidence",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
   }
  ],
  "exceptions": [

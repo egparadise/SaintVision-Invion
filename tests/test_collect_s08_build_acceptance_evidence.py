@@ -65,7 +65,7 @@ def inputs(tmp_path):
     ]
     core_specs = [spec for spec in tool.CASE_SPECS if spec not in runtime_specs]
     _write_junit(core, core_specs)
-    _write_junit(runtime, runtime_specs, filler_count=13 - len(runtime_specs))
+    _write_junit(runtime, runtime_specs, filler_count=17 - len(runtime_specs))
     worker = tmp_path / "worker.json"
     worker.write_bytes(
         (Path(__file__).parents[1] / "tools/specs/s08-build-acceptance-worker-v1.json").read_bytes()
@@ -130,7 +130,7 @@ def test_a_real_junit_failure_recomputes_measured_fail(inputs):
     ]
     _write_junit(
         junit[1], runtime_specs, failed="two-worker-dispatch-once",
-        filler_count=13 - len(runtime_specs),
+        filler_count=17 - len(runtime_specs),
     )
     value = tool.collect(
         junit_paths=junit, worker_path=worker, code_sha=SOURCE_SHA,
@@ -207,23 +207,23 @@ def test_expected_workflow_identity_is_independent_of_the_report(inputs, field, 
         tool.evaluate(value, junit_paths=inputs[0], worker_path=inputs[1], **kwargs)
 
 
-def test_real_pg_artifact_requires_exactly_thirteen_unskipped_cases(inputs):
+def test_real_pg_artifact_requires_exactly_seventeen_unskipped_cases(inputs):
     junit, worker = inputs
     runtime_specs = [
         spec for spec in tool.CASE_SPECS
         if spec["classname"] == "tests.integration.test_build_product_runtime_real_pg"
     ]
-    _write_junit(junit[1], runtime_specs, filler_count=12 - len(runtime_specs))
+    _write_junit(junit[1], runtime_specs, filler_count=16 - len(runtime_specs))
     value = tool.collect(
         junit_paths=junit, worker_path=worker, code_sha=SOURCE_SHA,
         checkout_tree_sha=TREE_SHA, clean_checkout=True, run_id=123, run_attempt=1,
     )
-    with pytest.raises(tool.InvalidEvidence, match="exactly 13"):
+    with pytest.raises(tool.InvalidEvidence, match="exactly 17"):
         evaluate(value, inputs)
 
     _write_junit(
         junit[1], runtime_specs, skipped="flag-off-dispatch-zero",
-        filler_count=13 - len(runtime_specs),
+        filler_count=17 - len(runtime_specs),
     )
     value = tool.collect(
         junit_paths=junit, worker_path=worker, code_sha=SOURCE_SHA,

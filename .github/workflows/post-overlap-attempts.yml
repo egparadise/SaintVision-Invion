@@ -57,3 +57,10 @@ jobs:
               if len(cases) != expected or any(len(c) for c in cases):
                   raise SystemExit("missing, skipped or unsuccessful case")
           PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: post-overlap-${{ matrix.scenario }}
+          path: |
+            ${{ runner.temp }}/withdraw.xml
+            ${{ runner.temp }}/overlap.xml
+          if-no-files-found: error

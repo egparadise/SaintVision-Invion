@@ -347,8 +347,8 @@ def evaluate(
         raise InvalidEvidence("JUnit summaries differ from the uploaded XML bytes")
     summaries = {item["name"]: item for item in expected_junit}
     runtime_summary = summaries["build-product-runtime-real-pg.xml"]
-    if runtime_summary["testCount"] != 13 or runtime_summary["skippedCount"] != 0:
-        raise InvalidEvidence("build product real-PG artifact must execute exactly 13 cases with no skip")
+    if runtime_summary["testCount"] != 17 or runtime_summary["skippedCount"] != 0:
+        raise InvalidEvidence("build product real-PG artifact must execute exactly 17 cases with no skip")
 
     expected_observations = _observations(case_sources)
     observations = evidence["observations"]
