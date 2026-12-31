@@ -69,6 +69,14 @@ with tempfile.TemporaryDirectory() as home:
             raise SystemExit(f"{tool} missing from verified bundle")
         result = subprocess.run([tool, "--version"], stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=15)
+        if tool == "antigravity":
+            import json
+            app = Path("ide/usr/share/antigravity/resources/app")
+            for meta in ("package.json", "product.json"):
+                data = json.loads((app / meta).read_text())
+                print(meta, {k: v for k, v in data.items() if "version" in k.lower()
+                             and isinstance(v, str) and re.fullmatch(r"[0-9.]+", v)})
+            print("IDE version lines", re.findall(r"(?m)^\d+\.\d+\.\d+$", result.stdout))
         if result.returncode or not re.search(r"(?<![\d.])" + re.escape(version) + r"(?![\d.])", result.stdout):
             raise SystemExit(f"{tool} version check failed (exit {result.returncode})")
         print(tool, version, flush=True)
