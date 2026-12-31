@@ -96,6 +96,22 @@ describe('a cancelled Run and the stop of its process are two things', () => {
     expect(reads).toBe(settled);
   });
 
+  it.each([
+    ['run', detail, 'failed', unknown], ['studio', studio, 'failed', unknown],
+    ['run', detail, 'cancelled', later], ['studio', studio, 'cancelled', later],
+  ] as const)('does not leave the last connection on the %s page once the stop cannot be confirmed', async (_name, page, state, recorded) => {
+    // The server still says connected while the last permission to run has not expired.
+    const connected = { ...lost, connectionState: 'connected' };
+    answer = result({ state: 'running', evidence: null, longRun: connected });
+    await show(page());
+    expect(at('long-run-connection')!.textContent).toBe('제어 서버와 장비 연결됨');
+    answer = result({ state, ...recorded, longRun: connected });
+    await pass(6000);
+    expect(at('long-run-connection')!.textContent).toBe('정지를 확인할 수 없어 연결 상태를 더 확인하지 않음');
+    await pass(30000);
+    expect(at('long-run-status-panel')!.textContent).not.toContain('연결됨');
+  });
+
   it.each([['run', detail], ['studio', studio]] as const)('keeps reading on the %s page every other long Run without a receipt', async (name, page) => {
     // The server gave no reason, so the page does not guess that the Node was revoked.
     answer = result({ state: 'failed', evidence: { action: 'during-execution.renewal-authority-lost', result: 'failed' }, longRun: lost });
