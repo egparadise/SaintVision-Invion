@@ -58,13 +58,14 @@ def provision_scope(cycle, request, node, action):
     receipt.parent.mkdir(exist_ok=True, parents=True)
 
     def call(*flags):
-        proc = subprocess.run(
-            [sys.executable, str(ROOT / "tools/provision_renewal_scope.py"),
-             "--package", cycle.pilot.parents[1], "--state", cycle.state,
-             "--previous", previous, "--node", node, "--worker", login, *options, *flags],
-            env=dict(os.environ, INV_PROVISION_DSN=dsn), capture_output=True, timeout=30,
-        )
+        program = ROOT / "tools/provision_renewal_scope.py"
+        argv = ["--package", cycle.pilot.parents[1], "--state", cycle.state,
+                "--previous", previous, "--node", node, "--worker", login, *options, *flags]
+        env = dict(os.environ, INV_PROVISION_DSN=dsn)
+        proc = subprocess.run([sys.executable, str(program), *argv], env=env, capture_output=True, timeout=30)
         if proc.returncode:
+            from renewal_scope_refusal import report
+            report(program, argv, proc.stdout, env)
             raise ValueError("scope provisioning failed")
         return json.loads(proc.stdout)
 
