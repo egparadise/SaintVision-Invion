@@ -102,7 +102,7 @@ def sample(tmp_path, monkeypatch):
     axes[field.SOAK]["raw"] = dict(report=report, storage={}, hosted={"artifactExpiresAt": EXPIRES},
                                    samplesSha256=field.digest(b"synthetic"), progressSha256=field.digest(b"synthetic"))
     # Existing soak importer tests cover physical receipts. Its pending window has no production bypass.
-    monkeypatch.setattr(field.soak, "import_report", lambda *args: base.envelope(field.SOAK))
+    monkeypatch.setattr(field.soak, "import_report", lambda *args, **kwargs: base.envelope(field.SOAK))
     bundle = dict(axes=axes, signedAt="2026-10-02T00:50:00Z", expiresAt=EXPIRES)
 
     def rows():

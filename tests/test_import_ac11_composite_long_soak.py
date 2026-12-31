@@ -465,3 +465,34 @@ def test_target_source_document_drift_fails_closed() -> None:
     report, storage, hosted = _fixture()
     with pytest.raises(EvidenceImportError, match="source document blob"):
         import_report(report, storage, hosted, FakeGit(document_blob="0" * 40))
+
+
+def test_preregistered_fault_window_preserves_quiet_observation():
+    from datetime import timedelta
+    from tools.import_ac11_composite_long_soak import FAULT_TIMINGS
+
+    report, storage, hosted = _fixture()
+    first = datetime(2026, 9, 3, tzinfo=timezone.utc)
+    window = {"from": first.isoformat(), "through": (first + timedelta(hours=1)).isoformat()}
+    events = {}
+    for name in CASE_IDENTITIES:
+        key = FAULT_TIMINGS.get(name.split("/")[0])
+        if key:
+            events[name] = {"injectedAt": first.isoformat(),
+                            "recoveredAt": (first + timedelta(seconds=report["metrics"][key])).isoformat()}
+
+    def evaluate(registered, timeline):
+        return _import_report(report, storage, hosted, FakeGit(), _observer_evidence()[0],
+                              _observer_evidence()[3], approved_fault_window=registered,
+                              fault_events=timeline)
+
+    assert evaluate(window, events)["verdict"] == "MEASURED_PASS"
+    with pytest.raises(EvidenceImportError, match="overlaps"):
+        evaluate({**window, "from": report["startedAt"]}, events)
+    with pytest.raises(EvidenceImportError, match="exact planned"):
+        evaluate(window, {})
+    first_case = next(iter(events))
+    with pytest.raises(EvidenceImportError, match="outside"):
+        evaluate(window, {**events, first_case: {**events[first_case], "injectedAt": report["startedAt"]}})
+    with pytest.raises(EvidenceImportError, match="differs"):
+        evaluate(window, {**events, first_case: {**events[first_case], "recoveredAt": window["through"]}})

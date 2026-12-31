@@ -40,3 +40,7 @@ axes는 각 축 이름에서 위 배치 계약의 공통 필드와 raw를 담은
 - actual-pitr-rpo-rto-retention의 raw는 smokes, faults, archive, deleted, residue다. smokes는 시간순 실제 복원 배열이다. restoredThrough, incident, ready는 복원한 마지막 기록·장애·사용 가능 시각이다. expected와 observed는 원본과 복원본의 SHA-256이다. faults는 S11_ST_storage_failure_target_v0 §2.4의 세 식별자를 키로 하며 각 복원 기록에 sourceExit, verifierExit를 추가한다. archive는 보존 구간 순서로 from, through, sha256, observedSha256을 담은 실제 검증 목록이다. 끝 시각까지 공백 없이 이어져야 한다. deleted는 삭제된 기록의 시각 배열이고 residue는 공통 잔여 목록과 동일하다. 주간 간격은 달력상의 주차가 바뀐 횟수가 아니라 실제 경과 일수로 센다.
 - physical-five-node-failure-recovery는 미등록이다. raw.trials는 kind(power/network/disk), worker, trial(1부터), lastSignal, detected, staleWrites, expected, observed, restoredAt을 담는다. 미복원 시 마지막 두 값은 null이다. 12회 선택은 복구율을 판정하지 않는다. 실측 복구 시각에 임의의 제한 시간을 두지 않는다.
 - long-soak의 raw는 기존 물리 report, storage, hosted와 samplesSha256, progressSha256이다. samples.jsonl과 progress.jsonl 원본을 함께 둔다. 기존 24시간·외부 관측 및 10분 기록 검사를 그대로 적용한다. AC11_RECOVERY_NOT_REGISTERED는 장애 복구 등록 전, AC11_SOAK_WINDOW_NOT_REGISTERED는 고장 시험 창 승인 전을 뜻한다.
+
+## 별도 검토 중인 고장 시험 창
+
+이 절과 분리 창 구현은 사용자 승인 전에는 후보에 포함하지 않는다. 승인 뒤에는 두 사람이 서명하는 지정서에 faultWindow를 추가한다. from과 through는 지정 이후이며 측정 서명 전에 끝나는 UTC 구간이다. 기존 24시간 관측과 겹치지 않아야 한다. long-soak의 raw.faultEvents에는 POWER·SWITCH·WAN·NTP 각 두 사례와 WS-02의 전체 caseIdentity를 키로 넣는다. 각 값은 injectedAt과 recoveredAt이다. 검증기가 기록된 시작·복구 시각으로 종류별 최대 시간을 다시 계산한다. 하나라도 빠지거나 승인 범위를 벗어나거나 기존 측정값과 다르면 거절한다. 기존 관측 표본과 10분 기록, 등록된 시간 제한은 그대로 적용한다.

@@ -447,6 +447,41 @@ def _observer_summary(
     return summary, progress
 
 
+FAULT_TIMINGS = {
+    "POWER-01": "maxPowerRecoverySeconds", "POWER-02": "maxPowerRecoverySeconds",
+    "SWITCH-01": "maxSwitchRecoverySeconds", "SWITCH-02": "maxSwitchRecoverySeconds",
+    "WAN-01": "maxWanRecoverySeconds", "WAN-02": "maxWanRecoverySeconds",
+    "NTP-01": "maxClockResyncSeconds", "NTP-02": "maxClockResyncSeconds",
+    "WS-02": "maxWsReconnectSeconds",
+}
+
+
+def _separate_faults(report, window, events, started, finished):
+    """Only called on a would-be pass, after the ordinary full-window checks."""
+    if not isinstance(window, dict) or set(window) != {"from", "through"}:
+        raise EvidenceImportError("missing separately approved fault window")
+    first, last = _utc(window["from"], "fault start"), _utc(window["through"], "fault end")
+    if not first < last or not (last <= started or first >= finished):
+        raise EvidenceImportError("planned fault window overlaps the quiet observation")
+    identities = {name for name in CASE_IDENTITIES if name.split("/")[0] in FAULT_TIMINGS}
+    if not isinstance(events, dict) or set(events) != identities:
+        raise EvidenceImportError("fault timeline does not cover the exact planned fault cases")
+    maximums = {}
+    for name, event in events.items():
+        if not isinstance(event, dict) or set(event) != {"injectedAt", "recoveredAt"}:
+            raise EvidenceImportError("invalid fault timing record")
+        injected = _utc(event["injectedAt"], "injection")
+        recovered = _utc(event["recoveredAt"], "recovery")
+        if not first <= injected < recovered <= last:
+            raise EvidenceImportError("fault or recovery outside the approved window")
+        metric = FAULT_TIMINGS[name.split("/")[0]]
+        maximums[metric] = max(maximums.get(metric, 0), (recovered - injected).total_seconds())
+    if any(report["metrics"][k] != v for k, v in maximums.items()):
+        raise EvidenceImportError("reported recovery time differs from fault timeline")
+    if last >= _utc(report["artifactExpiresAt"], "physical artifact expiry"):
+        raise EvidenceImportError("physical artifact expired during fault window")
+
+
 def import_report(
     report: dict[str, Any],
     storage: dict[str, Any],
@@ -454,6 +489,9 @@ def import_report(
     git: GitReader,
     observer_samples: str | Path | None = None,
     observer_progress_log: str | Path | None = None,
+    *,
+    approved_fault_window: dict | None = None,
+    fault_events: dict | None = None,
 ) -> dict[str, Any]:
     if not isinstance(report, dict):
         raise EvidenceImportError("physical report must be an object")
@@ -597,15 +635,13 @@ def import_report(
             "external observer ten-minute records do not support a pass: "
             f"recordIntegrity={integrity}, serviceHealth={health}"
         )
-    if not failed:
-        # The preregistration keeps planned faults (power, switch, NTP, WAN) out of the 24-hour
-        # external observer window, yet this report binds its executed physical fault cases to
-        # that same window. Until the owner registers a separate case window, a report whose
-        # cases and observer window coincide cannot be a pass; a failing one stays MEASURED_FAIL.
+    if not failed and approved_fault_window is None:
         raise EvidenceImportError(
             "planned physical fault cases share the 24-hour external observer window; "
             "a pass needs a separately registered case window (owner decision pending)"
         )
+    if not failed:
+        _separate_faults(report, approved_fault_window, fault_events, started, finished)
     return {
         "schemaVersion": SCHEMA_VERSION, "runPurpose": "ac11-axis-evidence", "axis": AXIS,
         "sourceRunId": report["sourceRunId"], "sourceHeadSha": report["sourceHeadSha"],

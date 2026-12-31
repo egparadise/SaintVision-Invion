@@ -79,7 +79,7 @@ def authenticate(folder, sha, now):
     raw = (folder / "approval.json").read_bytes()
     policy, policy_hash = read(raw), digest(raw)
     shape(policy, "purpose sourceHeadSha inventoryRevision approvedAt expiresAt oidc jwksSha256 "
-                  "nodes requester measurementKey images")
+                  "nodes requester measurementKey images" + (" faultWindow" if "faultWindow" in policy else ""))
     require(policy["purpose"] == "ac11-approval-v1")
     require(str(UUID(policy["requester"])) == policy["requester"])
     signatures = read((folder / "approval.signatures.json").read_bytes())
@@ -343,7 +343,12 @@ def field_rows(folder, policy, bundle, sha, git, bundle_hash, now):
             result.append(physical(axis, row, sha, git, target, bundle["expiresAt"], bundle_hash))
             continue
         raw = row["raw"]
-        shape(raw, "report storage hosted samplesSha256 progressSha256")
+        window = policy.get("faultWindow")
+        shape(raw, "report storage hosted samplesSha256 progressSha256" + (" faultEvents" if window else ""))
+        if window:
+            shape(window, "from through")
+            require(utc(policy["approvedAt"]) <= utc(window["from"]) < utc(window["through"])
+                    <= utc(bundle["signedAt"]))
         report = raw["report"]
         require(report["runPurpose"] == "s11-ac11-composite-long-soak")
         for key in ("sourceHeadSha", "sourceRunId", "inventoryRevision", "startedAt", "finishedAt",
@@ -360,7 +365,9 @@ def field_rows(folder, policy, bundle, sha, git, bundle_hash, now):
                 path.write_bytes(data)
                 paths.append(path)
             try:
-                imported = soak.import_report(report, raw["storage"], raw["hosted"], git, *paths)
+                imported = soak.import_report(
+                    report, raw["storage"], raw["hosted"], git, *paths,
+                    approved_fault_window=window, fault_events=raw.get("faultEvents"))
             except soak.EvidenceImportError as exc:
                 if str(exc).startswith("planned physical fault cases share"):
                     raise Pending("AC11_SOAK_WINDOW_NOT_REGISTERED") from None
