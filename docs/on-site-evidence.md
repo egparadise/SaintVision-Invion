@@ -62,11 +62,29 @@ python tools/collect_s12_acceptance_evidence.py --tenant <테넌트> --executor 
 - 서비스는 `target` 기록을 만든 뒤에 확인합니다. 그 시각을 복원이 끝난 시각으로 보며, 먼저 확인한 답은 거절합니다.
 - 장애 시각부터 서비스가 답할 때까지 60분 이하여야 합니다.
 
-DB 기록과 파일 목록은 아래 명령으로 만듭니다. 읽기만 하며 이미 있는 파일은 덮어쓰지 않습니다.
+DB 기록과 파일 목록은 아래 두 단독 블록으로 나누어 실행하고 각 종료 코드 `0`을 따로 확인합니다. 읽기만 하며 이미 있는 파일은 덮어쓰지 않습니다.
 
+DB 기록(`snapshot`) 단독 실행:
+
+```bash
+python tools/on_site_evidence.py snapshot --dsn-env '<연결 문자열이 든 환경 변수 이름>' --out '<before|after|target|still>.json'
 ```
-python tools/on_site_evidence.py snapshot --dsn-env <연결 문자열이 든 환경 변수 이름> --out before.json
-python tools/on_site_evidence.py objects --folder <내려받은 사본 폴더> --out objects-source.json
+
+객체 저장소 사본 목록(`objects`) 단독 실행(없는 폴더·빈 폴더·심볼릭 링크·권한 부족으로 빈 목록이 성공 처리되지 않도록 실행 직전에 확인합니다):
+
+```bash
+bash -euo pipefail -c '
+  folder="${1:?사본 폴더 미지정}" out="${2:?출력 파일 미지정}"
+  test -d "$folder"
+  test ! -L "$folder"
+  test -r "$folder"
+  test -x "$folder"
+  links="$(find "$folder" -type l)"
+  test -z "$links"
+  files="$(find "$folder" -type f)"
+  test -n "$files"
+  python tools/on_site_evidence.py objects --folder "$folder" --out "$out"
+' _ '<내려받은 사본 폴더>' '<objects-source|objects-target>.json'
 ```
 
 ## 최종 판정에서 다시 확인하기
