@@ -112,8 +112,8 @@ _WRITE_SQL_RE = re.compile(
 )
 
 
-def shown(locator, text=None, timeout=15_000) -> None:
-    """Wait for what a check is about to read. A check that never comes true is left for the check to report."""
+def shown(locator, text=None, timeout=15_000) -> bool:
+    """Wait for what a check is about to read, and say whether it came. The check must use the answer or read again."""
     from playwright.sync_api import expect
 
     try:
@@ -122,7 +122,8 @@ def shown(locator, text=None, timeout=15_000) -> None:
         else:
             expect(locator.first).to_contain_text(text, timeout=timeout)
     except AssertionError:
-        pass
+        return False
+    return True
 
 
 def _problem_code(resp) -> str:
@@ -641,6 +642,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         "findings": [],
         "pageErrors": [],
         "workerErrors": [],
+        "observationsAskedAgain": {"409": 0, "503": 0, "exhausted": 0},
         "disconnectWorkerErrors": {"counts": {}, "samples": {}, "unexpected": []},
         "unexpectedAlerts": [],
         "expectedAlertsObserved": [],
@@ -1110,7 +1112,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                 if time.monotonic() - last_obs >= 4.0:
                     try:
                         if not node_down.is_set():
-                            poll_resources(observer, node_principal)
+                            poll_resources(observer, node_principal, report)
                     except Exception as exc:
                         _record_worker_exception(report, report_lock, "obs_poll", exc, node_down=node_down)
                     try:
@@ -1362,9 +1364,9 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                     time.sleep(0.8)
                                 app1_page.get_by_test_id(f"approval-item-{approval_id}").first.click()
                                 # The first vote is on screen before the button is judged; until then it is only busy.
-                                shown(app1_page.get_by_test_id("approval-progress"), "1/2")
+                                first_vote_shown = shown(app1_page.get_by_test_id("approval-progress"), "1/2")
                                 any_approve_btn = app1_page.get_by_role("button", name=re.compile(r"(승인 확정|2차 최종 승인 확정)"))
-                                self_blocked_ok = (
+                                self_blocked_ok = first_vote_shown and (
                                     any_approve_btn.count() == 0
                                     or all(b.is_disabled() for b in any_approve_btn.all())
                                 )
@@ -1385,8 +1387,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             shown(progress_el, "1/2")
                             progress_text = progress_el.first.inner_text() if progress_el.count() > 0 else ""
                             btn2 = app2_page.get_by_role("button", name="2차 최종 승인 확정", exact=True)
-                            shown(btn2)
-                            has_second_label = btn2.count() > 0
+                            has_second_label = shown(btn2)
                             shot2_before = take_shot(app2_page, f"{tag}_approver2_before.png")
 
                             if strict_bug4_audit:
@@ -1406,10 +1407,9 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                     "approver1SelfBlockedShot": shot1_after,
                                 }, shot2_before)
 
-                            target_btn = btn2 if has_second_label else app2_page.get_by_role("button", name="승인 확정", exact=True)
-                            expect(target_btn).to_be_enabled(timeout=15_000)
+                            expect(btn2).to_be_enabled(timeout=15_000)
                             with app2_page.expect_response(lambda r: r.url.endswith("/decision")) as d2:
-                                target_btn.click()
+                                btn2.click()
                             assert d2.value.status == 200, d2.value.text()
                             take_shot(app2_page, f"{tag}_approver2_done.png")
 
@@ -3043,6 +3043,7 @@ def test_unlabeled_image_refuses_checkpoint_run_on_screen(monkeypatch, tmp_path)
         "findings": [],
         "pageErrors": [],
         "workerErrors": [],
+        "observationsAskedAgain": {"409": 0, "503": 0, "exhausted": 0},
         "unexpectedAlerts": [],
         "expectedAlertsObserved": [],
         "informationalAlertsObserved": [],
@@ -3372,7 +3373,7 @@ def test_unlabeled_image_refuses_checkpoint_run_on_screen(monkeypatch, tmp_path)
                     report["workerErrors"].append(f"renewal_sweep:{type(exc).__name__}:{exc}")
                 if time.monotonic() - last_obs >= 4.0:
                     try:
-                        poll_resources(observer, node_principal)
+                        poll_resources(observer, node_principal, report)
                     except Exception as exc:
                         report["workerErrors"].append(f"obs:{type(exc).__name__}:{exc}")
                     last_obs = time.monotonic()
