@@ -101,7 +101,13 @@ def test_stop_boundary(env, tmp_path):
         ).encode()
 
     target_policy = policy(2)
-    write("peer-policy.json", policy(1))
+    current_policy = policy(1)
+    write("peer-policy.json", current_policy)
+    proposal = json.dumps(dict(tenantId=e.tenant, nodeId=e.node, recoveryEpoch=e.epoch,
+        nextNodeCertificateSHA256=leaf.fingerprint, overlapPeerPolicyVersion=1,
+        overlapPeerPolicySHA256=hashlib.sha256(current_policy).hexdigest(),
+        overlapExpiresAt=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat())).encode()
+    proposal_sha = hashlib.sha256(proposal).hexdigest()
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -205,7 +211,7 @@ def test_stop_boundary(env, tmp_path):
                     hashlib.sha256(target_policy).hexdigest(),
                     e.runtime_role,
                     cid,
-                    "b" * 64,
+                    proposal_sha,
                 ),
             )
         r = Renewal(e.db, n, attempt, "a" * 64, "finalize")
@@ -214,11 +220,13 @@ def test_stop_boundary(env, tmp_path):
         r.begin_restart()
 
         def request():
-            q = Challenge(binding(*r.key, cid, "b" * 64), observe)
-            return q, sign_stop(r, q.request, leaf.pem, cp.key)
+            q = Challenge(binding(*r.key, cid, proposal_sha), observe)
+            return q, sign_stop(r, q.request, leaf.pem, cp.key, proposal=proposal)
 
         q, lost = request()
         assert blocked(e)
+        with pytest.raises(ValueError, match="outstanding stop reply"):
+            request()
         time.sleep(max(0, lost["body"]["expiresAt"] - time.time() + 0.1))
         with pytest.raises(ValueError):
             q.consume(lost, cp.key.public_key())
@@ -229,6 +237,9 @@ def test_stop_boundary(env, tmp_path):
                 "SELECT count(*) FROM inv.renewal_stop_events WHERE attempt_id=%s AND kind='unchanged'",
                 (attempt,),
             ).fetchone() == (1,)
+        stale = Challenge(binding(*r.key, cid, proposal_sha), observe)
+        with pytest.raises(ValueError, match="original renewal proposal"):
+            sign_stop(r, stale.request, leaf.pem, cp.key, proposal=b"changed")
         q, reply = request()
         assert q.request["nonce"] != lost["body"]["nonce"]
         with pytest.raises(DomainError, match="RES-0006"):

@@ -46,6 +46,7 @@ def main():
     p.add_argument("--publication", choices=("install", "finalize"), required=True)
     for k in ("exchange", "request", "node-cert", "control-key", "control-cert", "ca"):
         p.add_argument("--" + k, type=Path)
+    p.add_argument("--proposal", type=Path, help="original rotation.json for a fresh stop after interruption")
     args = p.parse_args()
 
     def file(path, private=False):
@@ -96,7 +97,9 @@ def main():
                 != x509.load_pem_x509_certificate(control.read_bytes()).public_key()
             ):
                 raise ValueError("control signer differs")
-            response = issue(r, req, cert, signer)
+            source = args.proposal or args.node_cert.with_name("rotation.json")
+            proposal = file(source).read_bytes() if args.proposal or source.exists() else None
+            response = issue(r, req, cert, signer, proposal=proposal)
             publish(folder / (req["nonce"] + ".reply.json"), response)
             result = "issued"
         else:

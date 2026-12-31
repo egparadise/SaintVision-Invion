@@ -107,6 +107,44 @@ def prepare_stop(args,worker):
     _stop_scope=(phase.strict(proposal),binding(args.renewal_attempt,host["tenant"],host["node"],host["epoch"],
             digest(batch_raw),args.command,host["container"],digest(proposal)), args.stop_exchange)
 
+def prior_observation(root, action, manifest, files, proposal):
+    """Only an exact, unfinished publication can diverge from its running process."""
+    import base64
+    import fixed_worker_plain_rotation as rotation
+    import peer_policy_phase as phase
+    record = rotation._record(root)
+    if not record or record["rotationId"] != manifest["rotationId"]:
+        return None
+    install = action == "install"
+    if record["phase"] not in (("installing", "installed") if install else ("finalizing",)):
+        return None
+    require(record["proposalDigest"] == proposal and record["publicationIntent"] is True
+            and record["peerSchemaVersion"] == 4 and record["restartRequired"] is True
+            and record["peerPhaseBinding"] == phase.binding(manifest)
+            and stable_context(context(root)) == stable_context(record["targetContext"]),
+            "interrupted publication differs")
+    previous = files["previous-node-cert.pem" if install else "node-cert.pem"]
+    policy = files["previous-peer-policy.json" if install else "peer-policy-overlap.json"]
+    target = files["node-cert.pem"]
+    target_policy = files["peer-policy-overlap.json" if install else "peer-policy-final.json"]
+    binding, _ = inspect_target(root)
+    cert, published = read(binding, "node-cert.pem"), read(binding, "peer-policy.json")
+    allowed = [(target, target_policy)]
+    if record["phase"] != "installed":
+        allowed.extend(((previous, policy), (target, policy)))
+    require((cert, published) in allowed, "unexpected partial publication")
+    if (cert, published) == (previous, policy):
+        return None
+    proof = record["prePeerFloor"] if install else record["receipt"]["postPeerFloor"]
+    phase.verify_floor(proof, previous, manifest, fresh=False)
+    phase.match_floor(proof, manifest, "current" if install else "overlap")
+    require("servingInstanceSHA256" in proof and journal_floor(binding) == expected_floor(policy),
+            "publication already restarted or durable floor differs")
+    return previous, dict(Certificate=base64.b64encode(previous).decode(), DiskCertificate=digest(cert),
+                          DiskPolicy=digest(published), Nonce=proof["nonce"], ObservedAt=proof["observedAt"],
+                          Policy=base64.b64encode(policy).decode(), Signature=proof["nodeSignature"])
+
+
 def floor(root,manifest,files):
     global _challenge
     binding,_=inspect_target(root)
@@ -119,7 +157,8 @@ def floor(root,manifest,files):
         require(manifest==expected,"stop proposal changed")
         require(scope["container"]==binding["container"],"stop target changed")
         require_idle_adoption(root)
-        challenge=Challenge(scope,lambda nonce:observe(root,nonce))
+        prior = prior_observation(root, scope["publication"], manifest, files, scope["proposal"])
+        challenge=Challenge(scope,lambda nonce:observe(root,nonce,prior=prior))
         challenge.exchange(folder,x509.load_pem_x509_certificate(files["control-cert.pem"]).public_key())
         _challenge=challenge
         return challenge.request["floor"]
