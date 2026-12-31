@@ -486,6 +486,7 @@ def test_the_guides_can_be_followed_as_written(monkeypatch, tmp_path):
                         ctx = browser.new_context(viewport={"width": 1520, "height": 980}, accept_downloads=True)
                         page = ctx.new_page()
                         page.add_init_script(COLLECT)
+                        page.add_init_script(f"window.__SAINTVISION_CONFIG__ = {json.dumps(idp_for(actor))};")
                         page.set_default_timeout(25_000)
                         page.on("pageerror", lambda err, a=actor: report["pageErrors"].append({"actor": a, "error": str(err)}))
                         contexts[actor] = ctx
