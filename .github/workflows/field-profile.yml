@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: ["0090"]
+        profile: ["0090", "extended", "migration-only"]
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:

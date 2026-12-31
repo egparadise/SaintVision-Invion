@@ -155,6 +155,8 @@ with tempfile.TemporaryDirectory() as tmp:
                     db.execute(sql.SQL(stmt).format(identifier(sample)))
                     if action == "GRANT":
                         exercise(int(expected!="checked"),expected)
+                    else:
+                        exercise(0,"checked")
         if mode in ("extended","migration-only"):
             login = pc.rebind.role_names(oid,pc.rebind.PREFIXES)[0]
             c.execute(sql.SQL("ALTER ROLE {} LOGIN").format(identifier(login)))
