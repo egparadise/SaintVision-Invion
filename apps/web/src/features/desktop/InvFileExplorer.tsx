@@ -29,6 +29,13 @@ export interface InvFileExplorerProps {
 import { calculateSha256 } from '@/shared/utils/crypto';
 export { calculateSha256 };
 
+/** Null when the copies of this file were not read: then neither degraded nor healthy may be shown. */
+function replicaCounts(file: InvFileItem): { healthy: number; required: number; degraded: boolean } | null {
+  if (!file.replicas || file.requiredReplicas === undefined) return null;
+  const healthy = file.replicas.filter((r) => r.status === 'healthy').length;
+  return { healthy, required: file.requiredReplicas, degraded: healthy < file.requiredReplicas };
+}
+
 export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
   projectId,
   runId,
@@ -540,15 +547,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
   // ---------------------------------------------------------------------------
   // Requirement 4: replica degradation
   // ---------------------------------------------------------------------------
-  const healthyReplicasCount = useMemo(() => {
-    if (!selectedFile) return 0;
-    return selectedFile.replicas.filter((r) => r.status === 'healthy').length;
-  }, [selectedFile]);
-
-  const isDegraded = useMemo(() => {
-    if (!selectedFile) return false;
-    return healthyReplicasCount < selectedFile.requiredReplicas;
-  }, [selectedFile, healthyReplicasCount]);
+  const selectedReplicas = useMemo(() => (selectedFile ? replicaCounts(selectedFile) : null), [selectedFile]);
 
   return (
     <section
@@ -1116,8 +1115,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 }}>
               {filteredFiles.map((file) => {
                 const isSelected = selectedFile?.uri === file.uri;
-                const healthy = file.replicas.filter((r) => r.status === 'healthy').length;
-                const degraded = healthy < file.requiredReplicas;
+                const copies = replicaCounts(file);
                 return (
                   <div
                     key={file.uri}
@@ -1157,17 +1155,19 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
                     <div style={{ textAlign: 'right', fontSize: '0.75rem' }}>
                       <div style={{ color: 'var(--color-text-muted)' }}>{formatBytes(file.sizeBytes)}</div>
                       <span
-                        aria-label={`복제본 상태: ${file.requiredReplicas}개 중 ${healthy}개 가용 (${degraded ? '저하' : '정상'})`}
+                        aria-label={copies
+                          ? `복제본 상태: ${copies.required}개 중 ${copies.healthy}개 가용 (${copies.degraded ? '저하' : '정상'})`
+                          : '복제본 상태: 확인하지 않음'}
                         style={{
                           fontSize: '0.6875rem',
                           fontWeight: 600,
                           padding: '2px 6px',
                           borderRadius: '4px',
                           backgroundColor: 'var(--color-bg-subtle)',
-                          color: degraded ? 'var(--color-status-offline)' : 'var(--color-status-online)',
+                          color: !copies ? 'var(--color-text-muted)' : copies.degraded ? 'var(--color-status-offline)' : 'var(--color-status-online)',
                         }}
                       >
-                        {healthy}/{file.requiredReplicas} 복제본 ({degraded ? '저하' : '정상'})
+                        {copies ? `${copies.healthy}/${copies.required} 복제본 (${copies.degraded ? '저하' : '정상'})` : '복제본 확인하지 않음'}
                       </span>
                     </div>
                   </div>
@@ -1199,7 +1199,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
                     border: '1px solid var(--color-brand-hover)',
                   }}
                 >
-                  v{selectedFile.version} · {selectedFile.classification}
+                  v{selectedFile.version}{selectedFile.classification ? ` · ${selectedFile.classification}` : ''}
                 </span>
               </div>
               <p style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', margin: '4px 0 0 0', fontFamily: 'monospace' }}>
@@ -1207,7 +1207,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
               </p>
               <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginTop: '6px' }}>
                 크기: <strong>{formatBytes(selectedFile.sizeBytes)}</strong> · 유형: {selectedFile.contentType} ·{' '}
-                {selectedFile.isPinned ? '📌 고정(Pinned - GC 면제)' : '임시 저장'}
+                {selectedFile.isPinned === undefined ? '고정 여부 확인하지 않음' : selectedFile.isPinned ? '📌 고정(Pinned - GC 면제)' : '임시 저장'}
               </div>
             </div>
 
@@ -1386,7 +1386,11 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
                 <h4 style={{ fontSize: '0.8125rem', fontWeight: 600, margin: 0 }}>
                   🌐 분산 복제본 상태 (Replicas)
                 </h4>
-                {isDegraded ? (
+                {!selectedReplicas ? (
+                  <div data-testid="replica-not-read" style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)' }}>
+                    확인하지 않음 (Not checked)
+                  </div>
+                ) : selectedReplicas.degraded ? (
                   <div
                     role="alert"
                     data-testid="replica-degradation-badge"
@@ -1400,7 +1404,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
                       border: '1px solid var(--color-status-lost)',
                     }}
                   >
-                    ⚠️ {healthyReplicasCount}/{selectedFile.requiredReplicas} Replicas Available (Degraded)
+                    ⚠️ {selectedReplicas.healthy}/{selectedReplicas.required} Replicas Available (Degraded)
                   </div>
                 ) : (
                   <div
@@ -1415,14 +1419,14 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
                       border: '1px solid var(--color-status-online)',
                     }}
                   >
-                    ✔ {healthyReplicasCount}/{selectedFile.requiredReplicas} Replicas Healthy
+                    ✔ {selectedReplicas.healthy}/{selectedReplicas.required} Replicas Healthy
                   </div>
                 )}
               </div>
 
               {/* Replicas List */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                {selectedFile.replicas.map((rep) => (
+                {selectedFile.replicas?.map((rep) => (
                   <div
                     key={rep.nodeId}
                     data-testid={`replica-item-${rep.nodeId}`}
