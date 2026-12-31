@@ -5,7 +5,7 @@ name: Product browser journeys
 on:
   push:
     branches:
-      - agent/claude/final-release
+      - ci/claude/product-browser-da7bfee2
   pull_request:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
