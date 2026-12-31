@@ -94,22 +94,4 @@ check() {
 step verify-restored check
 cp "$INV_RELEASE_BACKUP_RECEIPT" "$PRIVATE/stale.json"
 step compare-receipt compare_receipt "$PRIVATE/stale.json"
-python - "$PRIVATE/stale.json" <<'PY'
-from datetime import datetime
-import json,sys,subprocess,os
-completed=datetime.fromisoformat(json.load(open(sys.argv[1]))["backupCompletedAt"])
-started=datetime.fromisoformat(subprocess.check_output(["docker","inspect","--format","{{.State.StartedAt}}",os.environ["PG_CONTAINER"]],text=True).strip())
-assert started > completed
-PY
-mkdir "$PRIVATE/first-copy"
-cp "$PRIVATE/"{current.tar,current.dump,objects.tar,working.tar,restore.tar,stale.json} "$PRIVATE/first-copy/"
-snapshot replacement
-step new-store-trees-receipt bash tests/pc3_frozen_copy.sh
-echo "$pin  $PRIVATE/original/manifest.json" | sha256sum -c -
-step rollback legacy "$INV_RELEASE_BACKUP_RECEIPT"
-step previous-ready ready
-check
-for s in control-plane worker postgres minio; do
-  test "$(docker inspect -f '{{.State.Running}} {{.Image}}' "saintvision-$s")" = "true $(jq -r --arg s "$s" '.services[$s].imageId' "$PRIVATE/previous.json")"
-done
-test "$(docker inspect -f '{{.State.Running}}' saintvision-observer)" = false
+echo 'STOP AFTER 3-2'

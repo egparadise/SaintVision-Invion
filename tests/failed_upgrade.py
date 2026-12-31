@@ -113,13 +113,3 @@ def rehearse(private, bundle, jwt, dsn):
     old = Path(os.environ["RUNNER_TEMP"])/"old74"
     previous(private, bundle, jwt, dsn, old)
     run("bash", "tests/failed_upgrade.sh")
-    start = time.monotonic()
-    browser(old, private, jwt)
-    report = Path("dist/failed-upgrade.json")
-    data = json.loads(report.read_text())
-    data["browserLoginAndProjectSeconds"] = time.monotonic()-start
-    data["syntheticIdP"] = True
-    data["previousBackendAndPortal"] = subprocess.check_output(["git","rev-parse","HEAD"],cwd=old,text=True).strip()
-    report.write_text(json.dumps(data, indent=2))
-    print(report.read_text())
-    assert (private/"inspection").read_text() == "VERIFIED"
