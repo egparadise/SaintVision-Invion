@@ -64,5 +64,8 @@ jobs:
           docker build --pull=false --build-arg "PYTHON_IMAGE=$python_base" -f deploy/testing/Dockerfile.python-node -t "inv-python-node:$GITHUB_SHA" .work/node-image
           echo "INV_PYTHON_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-python-node:$GITHUB_SHA")" >> "$GITHUB_ENV"
       - run: |
-          python -m pytest -q --tb=short -rP tests/integration/placement_field_trial.py --junitxml=dist/trial.xml
-          python -c "import xml.etree.ElementTree as E; root=E.parse('dist/trial.xml'); assert not root.findall('.//skipped') and sum(t.get('name').startswith('test_reserve_and_cancel[') for t in root.iter('testcase')) == 2"
+          for n in 1 2 3 4 5; do
+            echo "Fresh database pass $n"
+            python -m pytest -q --tb=short -rP tests/integration/placement_field_trial.py --junitxml=dist/trial.xml
+            python -c "import xml.etree.ElementTree as E; root=E.parse('dist/trial.xml'); assert not root.findall('.//skipped') and sum(t.get('name').startswith('test_reserve_and_cancel[') for t in root.iter('testcase')) == 2 and len(root.findall('.//testcase')) == 3"
+          done

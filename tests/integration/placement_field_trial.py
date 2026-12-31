@@ -241,6 +241,29 @@ def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch, si
                                      workload=workload))
     inventory = [target.e.node for target in cohort]
     before = load.usage(client, inventory)
+    instrument(a, monkeypatch, request, diagnostics)
+    start = load.now()
+    raw, residue = load.wave(client, probe, m, size, tmp_path / "wave", threading.Event(),
+                             client.expires_at, start.isoformat(), time.monotonic_ns())
+    print("server classes", diagnostics, "client classes", [r["error"] for r in raw["requests"]],
+          "stops", raw["interruptions"], "residue", residue)
+    from collections import Counter
+    durations = sorted(r["endUs"] - r["startUs"] for r in raw["requests"] if r["startUs"] is not None)
+    print("reservation observations", size, Counter(r["status"] for r in raw["requests"]),
+          "all-request P95 us", durations[(95 * size - 1) // 100] if len(durations) == size else None,
+          "distribution", Counter(r["decision"] for r in raw["requests"]), flush=True)
+    assert not residue, residue
+    assert not raw["interruptions"], ([r["error"] for r in raw["requests"]], raw["interruptions"])
+    nodes = {f"worker{i}": load.node_hash(node) for i, node in enumerate(inventory, 1)}
+    assert before == load.usage(client, inventory)
+    assert all(before[k] == v for k, v in raw["workers"].items())
+    measured = verifier.placement(dict(raw, workers=before), (load.now() - start) // timedelta(microseconds=1),
+                                  nodes, start)
+    assert measured["concurrency"] == size
+    assert measured["determinismMismatchCount"] == measured["reservationOverflowCount"] == 0
+    probe.idle()
+
+def instrument(a, monkeypatch, request, diagnostics):
     from inv.capacity import project_capacity
     from inv.model_runs import ModelRuns, ResourceObservations
     from inv.model_runtime import ModelRuntimeStore
@@ -251,7 +274,7 @@ def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch, si
     from functools import wraps
     from collections import defaultdict, Counter
     costs = defaultdict(list)
-    observations = []
+
     def record(cls, name):
         original_fn = getattr(cls, name)
         @wraps(original_fn)
@@ -286,26 +309,12 @@ def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch, si
             costs[row["mode"]].append(row.get("lockHoldMs", row.get("waitMs", 0)))
         for name, values in costs.items():
             vals = sorted(values)
-            print("PHASE",name,len(vals),"p50,p95,max,total ms", *(round(x,1) for x in (vals[len(vals)//2],vals[int(.95*len(vals))],max(vals),sum(vals))))
+            print("PHASE",name,len(vals),"mean,p50,p95,max,total ms", *(round(x,1) for x in (sum(vals)/len(vals),vals[len(vals)//2],vals[int(.95*len(vals))],max(vals),sum(vals))))
         print("SERVER",Counter((status,code,str(stack)) for status,code,stack in diagnostics))
     request.addfinalizer(report)
-    start = load.now()
-    raw, residue = load.wave(client, probe, m, size, tmp_path / "wave", threading.Event(),
-                             client.expires_at, start.isoformat(), time.monotonic_ns())
-    print("server classes", diagnostics, "client classes", [r["error"] for r in raw["requests"]],
-          "stops", raw["interruptions"], "residue", residue)
-    from collections import Counter
-    durations = sorted(r["endUs"] - r["startUs"] for r in raw["requests"] if r["startUs"] is not None)
-    print("reservation observations", size, Counter(r["status"] for r in raw["requests"]),
-          "all-request P95 us", durations[(95 * size - 1) // 100] if len(durations) == size else None,
-          "distribution", Counter(r["decision"] for r in raw["requests"]), flush=True)
-    assert not residue, residue
-    assert not raw["interruptions"], ([r["error"] for r in raw["requests"]], raw["interruptions"])
-    nodes = {f"worker{i}": load.node_hash(node) for i, node in enumerate(inventory, 1)}
-    assert before == load.usage(client, inventory)
-    assert all(before[k] == v for k, v in raw["workers"].items())
-    measured = verifier.placement(dict(raw, workers=before), (load.now() - start) // timedelta(microseconds=1),
-                                  nodes, start)
-    assert measured["concurrency"] == size
-    assert measured["determinismMismatchCount"] == measured["reservationOverflowCount"] == 0
-    probe.idle()
+
+
+@pytest.mark.parametrize("model_node", ["http"], indirect=True)
+def test_single(model_node, request, monkeypatch):
+    instrument(model_node, monkeypatch, request, [])
+    model.test_concurrent_model_preparation(model_node, monkeypatch, "fifty")
