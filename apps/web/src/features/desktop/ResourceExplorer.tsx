@@ -271,6 +271,8 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   const [poolCapacityState, setPoolCapacityState] = useState<'idle' | 'loading' | 'success' | 'error'>(initialPoolCapacityState || 'idle');
   const [poolCapacityError, setPoolCapacityError] = useState<string | null>(initialPoolCapacityError || null);
   const poolRequestRef = useRef(0);
+  const nodeDetailRequestRef = useRef(0);
+  const nodeUsageRequestRef = useRef(0);
   // Null until the server's judgement is read, and again whenever reading it fails.
   const [nodeJudgements, setNodeJudgements] = useState<Map<string, string> | null>(null);
   const [memberNodeToAdd, setMemberNodeToAdd] = useState('');
@@ -533,27 +535,35 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   }, [activeTab, loadNodeJudgements]);
 
   const loadNodeDetailData = useCallback(async (nodeId: string) => {
+    const request = ++nodeDetailRequestRef.current;
     setIsLoadingNodeDetail(true);
     setNodeDetailError(null);
+    // Another Node's detail must not stay under the Node chosen now.
+    setNodeDetail((shown) => (shown?.node.nodeId === nodeId ? shown : null));
     try {
       const detail = await getNodeDetail(nodeId);
+      if (request !== nodeDetailRequestRef.current) return;
       setNodeDetail(detail);
     } catch (err: any) {
+      if (request !== nodeDetailRequestRef.current) return;
       setNodeDetail(null);
       setNodeDetailError(err?.message || `노드 '${nodeId}'의 상세 및 역량 정보를 조회할 수 없습니다. (오프라인 또는 오류)`);
     } finally {
-      setIsLoadingNodeDetail(false);
+      if (request === nodeDetailRequestRef.current) setIsLoadingNodeDetail(false);
     }
   }, []);
 
   const loadNodeResourceUsageData = useCallback(async (nodeId: string, targetProjectId: string) => {
+    const request = ++nodeUsageRequestRef.current;
     setNodeResourceUsageState('loading');
     setNodeResourceUsageError(null);
     try {
       const usage = await getNodeResourceUsage(nodeId, targetProjectId);
+      if (request !== nodeUsageRequestRef.current) return;
       setNodeResourceUsage(usage);
       setNodeResourceUsageState('success');
     } catch (err: any) {
+      if (request !== nodeUsageRequestRef.current) return;
       setNodeResourceUsage(null);
       setNodeResourceUsageError(err?.message || `노드 '${nodeId}'의 커널 자원 관측 정보를 조회할 수 없습니다.`);
       setNodeResourceUsageState('error');
@@ -594,6 +604,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
       if (projectId && projectId.trim()) {
         loadNodeResourceUsageData(activeNodeId, projectId.trim());
       } else {
+        nodeUsageRequestRef.current++;
         setNodeResourceUsage(null);
         setNodeResourceUsageState('idle');
         setNodeResourceUsageError(null);

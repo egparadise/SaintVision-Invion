@@ -5,7 +5,10 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IntranetDeploymentView } from '@/features/deployment/IntranetDeploymentView';
+import { ResourceExplorer } from '@/features/desktop/ResourceExplorer';
 import { PlacementSimulator } from '@/features/placement/PlacementSimulator';
+import { RunDetail } from '@/features/runs/RunDetail';
+import * as resume from '@/shared/api/workspaceResume';
 
 const GIB = 1024 ** 3;
 const amount = (cpuMillicores: number, ramBytes: number) => ({ cpuMillicores, ramBytes, gpuDevices: 0 });
@@ -188,5 +191,220 @@ describe('the release list on the deployment tab', () => {
     await choose('rel_2');
     expect(host.querySelector('[role="alert"]')!.textContent).toContain('404 Not Found');
     expect(at('server-release-version')).toBeNull();
+  });
+});
+
+describe('the inspected Node on the resources screen', () => {
+  const node = (id: string) => ({ id, hostname: `host-${id}`, status: 'online', os: 'linux', schedulable: true }) as any;
+  const view = (projectId: string | undefined = 'prj_1') => (
+    <ResourceExplorer nodes={[node('nod_1'), node('nod_2')]} initialTab="nodes" projectId={projectId} />);
+  const usagePath = (id: string) => `/v1/projects/prj_1/nodes/${id}/resource-usage`;
+  const usage = (nodeId: string, capacity: number) => ({
+    source: 'execution-kernel', nodeId, stateAsOf: null,
+    resources: [{ resourceId: `res_${nodeId}`, kind: 'cpu', unit: 'millicores', capacity, offered: capacity, reserved: null, spare: null, measured: false, observedAt: null }],
+  });
+  const detail = (nodeId: string) => ({
+    node: { nodeId, hostname: `detail-of-${nodeId}`, osType: 'linux', status: 'active', labels: {}, lastHeartbeatAt: null }, capabilities: [],
+  });
+  const choose = (id: string) => act(async () => {
+    const select = at<HTMLSelectElement>('node-selector')!;
+    select.value = id;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  beforeEach(() => {
+    routes = {
+      '/v1/nodes/nod_1': detail('nod_1'), '/v1/nodes/nod_2': detail('nod_2'),
+      [usagePath('nod_1')]: usage('nod_1', 1111), [usagePath('nod_2')]: usage('nod_2', 2222),
+    };
+  });
+
+  it('does not put the late numbers of the first Node under the name of the second', async () => {
+    hold(usagePath('nod_1'));
+    await show(view());
+    await choose('nod_2');
+    expect(at('node-resource-row-cpu')!.textContent).toContain('2222');
+    await answer(usagePath('nod_1'));
+    expect(at('node-resource-usage-section')!.textContent).toContain('/nodes/nod_2/');
+    expect(at('node-resource-row-cpu')!.textContent).toContain('2222');
+  });
+
+  it('does not let a late usage failure of the first Node cover the second', async () => {
+    delete routes[usagePath('nod_1')];
+    hold(usagePath('nod_1'));
+    await show(view());
+    await choose('nod_2');
+    await answer(usagePath('nod_1'));
+    expect(at('node-resource-usage-error')).toBeNull();
+    expect(at('node-resource-row-cpu')!.textContent).toContain('2222');
+  });
+
+  it('keeps the detail of the chosen Node when the earlier one arrives late', async () => {
+    hold('/v1/nodes/nod_1');
+    await show(view());
+    await choose('nod_2');
+    expect(host.textContent).toContain('detail-of-nod_2');
+    await answer('/v1/nodes/nod_1');
+    expect(host.textContent).toContain('detail-of-nod_2');
+    expect(host.textContent).not.toContain('detail-of-nod_1');
+  });
+
+  it('does not let a late detail failure of the first Node cover the second', async () => {
+    delete routes['/v1/nodes/nod_1'];
+    hold('/v1/nodes/nod_1');
+    await show(view());
+    await choose('nod_2');
+    await answer('/v1/nodes/nod_1');
+    expect(at('node-detail-error')).toBeNull();
+    expect(host.textContent).toContain('detail-of-nod_2');
+  });
+
+  it('takes the earlier detail away while the next Node is read', async () => {
+    await show(view());
+    expect(host.textContent).toContain('detail-of-nod_1');
+    hold('/v1/nodes/nod_2');
+    await choose('nod_2');
+    expect(at('node-detail-loading')).not.toBeNull();
+    expect(host.textContent).not.toContain('detail-of-nod_1');
+  });
+});
+
+describe('a request that ends after another Run was opened', () => {
+  const run = (id: string, state = 'failed') => ({
+    id, projectId: 'prj_1', state, status: state, version: 3, attempt: 1, createdAt: '2026-12-31T00:00:00Z',
+    resourceRequest: { cpuMillis: 1000, memoryBytes: GIB },
+  }) as any;
+  const refreshed = vi.fn();
+  const open = (id: string, state?: string) => show(<RunDetail run={run(id, state)} onBack={() => {}} onRefreshRun={refreshed} />);
+  const click = (id: string) => act(async () => { at(id)!.click(); });
+  const retryPath = '/v1/projects/prj_1/runs/run_1/model-retries';
+  const retried = (parentRunId: string, runId: string) => ({
+    rootRunId: parentRunId, parentRunId, generation: 1, run: { runId, tenantId: 'tnt', projectId: 'prj_1', state: 'planned', version: 1, attempt: 1 },
+    placement: { runId, nodeId: 'nod_1', snapshotId: 'snp_1', policyVersion: 'model-retry:1', leases: [] }, requiresFrozenInputAndApproval: true,
+  });
+  beforeEach(() => { routes = {}; refreshed.mockClear(); });
+
+  describe('model retry', () => {
+    const button = () => at<HTMLButtonElement>('model-retry-prepare-btn')!;
+    it('shows its child Run on the Run that asked, not on the one opened since', async () => {
+      routes[retryPath] = retried('run_1', 'run_child_1');
+      hold(retryPath);
+      await open('run_1');
+      await click('model-retry-prepare-btn');
+      await open('run_2');
+      expect(button().disabled).toBe(false);
+      await answer(retryPath);
+      expect(at('model-retry-success-banner')).toBeNull();
+      // The server did it, so the lists are read again and the Run that asked still says so.
+      expect(refreshed).toHaveBeenCalledTimes(1);
+      await open('run_1');
+      expect(at('model-retry-success-banner')!.textContent).toContain('run_child_1');
+    });
+
+    it('still says it is being prepared when that Run is opened again before the answer', async () => {
+      routes[retryPath] = retried('run_1', 'run_child_1');
+      hold(retryPath);
+      await open('run_1');
+      await click('model-retry-prepare-btn');
+      await open('run_2');
+      await open('run_1');
+      expect(button().disabled).toBe(true);
+      await answer(retryPath);
+      expect(button().disabled).toBe(false);
+      expect(at('model-retry-success-banner')!.textContent).toContain('run_child_1');
+    });
+
+    it('does not show the failure of one Run on another', async () => {
+      hold(retryPath);
+      await open('run_1');
+      await click('model-retry-prepare-btn');
+      await open('run_2');
+      await answer(retryPath);
+      expect(at('model-retry-error-alert')).toBeNull();
+      await open('run_1');
+      expect(at('model-retry-error-alert')).not.toBeNull();
+    });
+  });
+
+  describe('resume', () => {
+    let finish: Record<string, (value: any) => void>;
+    let fail: Record<string, (reason: Error) => void>;
+    let submitted: any[];
+    beforeEach(() => {
+      finish = {}; fail = {}; submitted = [];
+      vi.spyOn(resume, 'createWorkspaceResumeOperation').mockImplementation(async (input: any) => ({ ...input, resumeId: `rsm_${input.runId}` }) as any);
+      vi.spyOn(resume, 'submitWorkspaceResume').mockImplementation((operation: any) => new Promise((done, refuse) => {
+        submitted.push(operation);
+        finish[operation.runId] = done;
+        fail[operation.runId] = refuse;
+      }));
+    });
+    const button = () => at<HTMLButtonElement>('resume-prepare')!;
+    const approved = (runId: string, approvalId: string) => act(async () => { finish[runId]({ approval: { approvalId } }); });
+
+    it('shows the approval number on the Run it belongs to only', async () => {
+      await open('run_1', 'recovering');
+      await click('resume-prepare');
+      await open('run_2', 'recovering');
+      expect(button().disabled).toBe(false);
+      await approved('run_1', 'apr_of_run_1');
+      expect(host.textContent).not.toContain('apr_of_run_1');
+      expect(refreshed).toHaveBeenCalledTimes(1);
+      await open('run_1', 'recovering');
+      expect(host.textContent).toContain('apr_of_run_1');
+    });
+
+    it('does not show the failure of one Run on another', async () => {
+      await open('run_1', 'recovering');
+      await click('resume-prepare');
+      await open('run_2', 'recovering');
+      await act(async () => { fail.run_1(new Error('refused for run_1')); });
+      expect(host.textContent).not.toContain('refused for run_1');
+      await open('run_1', 'recovering');
+      expect(host.textContent).toContain('refused for run_1');
+    });
+
+    it('keeps each Run its own request when both are asked for', async () => {
+      await open('run_1', 'recovering');
+      await click('resume-prepare');
+      await open('run_2', 'recovering');
+      await click('resume-prepare');
+      expect(submitted.map((one) => one.runId)).toEqual(['run_1', 'run_2']);
+      await approved('run_1', 'apr_of_run_1');
+      expect(button().disabled).toBe(true);
+      await approved('run_2', 'apr_of_run_2');
+      expect(button().disabled).toBe(false);
+      expect(host.textContent).toContain('apr_of_run_2');
+      expect(host.textContent).not.toContain('apr_of_run_1');
+    });
+  });
+
+  describe('a result download', () => {
+    const list = (runId: string) => ({
+      source: 'execution-kernel', runId, projectId: 'prj_1', count: 1, verifiedCount: 1, completedAt: null, absentReason: null,
+      artifacts: [{ path: 'out.txt', byteSize: 10, checksumSha256: 'a'.repeat(64), evidenceId: null }],
+    });
+    it('reports a failure only on the Run whose file it was', async () => {
+      routes['/v1/projects/prj_1/runs/run_1/artifacts'] = list('run_1');
+      routes['/v1/projects/prj_1/runs/run_2/artifacts'] = list('run_2');
+      await open('run_1');
+      await click('tab-artifacts');
+      const before = asked.length;
+      const real = vi.mocked(globalThis.fetch).getMockImplementation()!;
+      let end = () => undefined as void;
+      vi.mocked(globalThis.fetch).mockImplementationOnce(async (input: any) => {
+        await new Promise<void>((done) => { end = done; });
+        return real(input);
+      });
+      await click('download-artifact-out.txt');
+      expect(asked.length).toBe(before);
+      await open('run_2');
+      expect(at<HTMLButtonElement>('download-artifact-out.txt')!.disabled).toBe(false);
+      delete routes['/v1/projects/prj_1/runs/run_1/artifacts'];
+      await act(async () => { end(); });
+      expect(at('artifact-download-error')).toBeNull();
+      routes['/v1/projects/prj_1/runs/run_1/artifacts'] = list('run_1');
+      await open('run_1');
+      expect(at('artifact-download-error')!.textContent).toContain('out.txt');
+    });
   });
 });
