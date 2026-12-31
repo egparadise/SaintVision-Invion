@@ -1,5 +1,5 @@
 import type { ReviewedAction } from '@/shared/api/approvalReview';
-import React, { useState, useEffect, useReducer } from 'react';
+import React, { useState, useEffect, useReducer, useRef } from 'react';
 import { ApprovalItem } from '@/contracts/types';
 import { RiskBadge } from '@/shared/ui/RiskBadge';
 import { Button } from '@/shared/ui/Button';
@@ -10,6 +10,9 @@ import { getApprovalStatusConfig } from './ApprovalCenter';
 
 /** A timer this late means that the page or the PC stood still. */
 const MAX_LATE_MS = 3000;
+
+/** Approvals that have flashed: each does it once, also when it is opened again. */
+const flashed = new Set<string>();
 
 export interface ApprovalDetailProps {
   approval: ApprovalItem;
@@ -59,6 +62,24 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
 
   const isExpired = approval.status === 'expired' || (trusted && secondsRemaining === 0);
   const isEnding = trusted && !isExpired && secondsRemaining <= 60;
+  // Changing the reduced-motion setting would otherwise start the five flashes again.
+  const timeRef = useRef<HTMLSpanElement>(null);
+  const [isFlashing, setIsFlashing] = useState(false);
+  useEffect(() => {
+    const element = timeRef.current;
+    if (!element) return;
+    const started = () => { flashed.add(approval.id); setIsFlashing(true); };
+    const stopped = () => setIsFlashing(false);
+    element.addEventListener('animationstart', started);
+    element.addEventListener('animationend', stopped);
+    element.addEventListener('animationcancel', stopped);
+    return () => {
+      element.removeEventListener('animationstart', started);
+      element.removeEventListener('animationend', stopped);
+      element.removeEventListener('animationcancel', stopped);
+    };
+  }, [approval.id]);
+  const mayFlash = isEnding && (isFlashing || !flashed.has(approval.id));
   const hasDiff = Boolean(approval.unifiedDiff && approval.unifiedDiff.trim().length > 0);
   const diffRequired = approval.riskLevel === 'L3';
   const isDiffLoadFailed = diffRequired && !hasDiff;
@@ -175,6 +196,7 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
         <div className="approval-time-left" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <span style={{ fontSize: '0.8125rem', color: 'var(--color-text-muted)' }}>남은 시간:</span>
           <span
+            ref={timeRef}
             style={{
               fontSize: '1rem',
               fontWeight: 700,
@@ -183,7 +205,7 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
                 isExpired || isEnding
                   ? 'var(--color-status-offline)'
                   : 'var(--color-text-primary)',
-              animation: isEnding ? 'pulse 1s 5' : 'none',
+              animation: mayFlash ? 'pulse 1s 5' : 'none',
             }}
           >
             {isExpired ? '만료됨 (00:00)' : trusted ? formatTimer(secondsRemaining) : '시간을 다시 확인하는 중'}

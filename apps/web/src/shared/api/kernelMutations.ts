@@ -12,6 +12,8 @@ interface ApprovalIntent {
   id: string;
   projectId?: string;
   actionDigest?: string;
+  /** Needed to approve, not to reject. */
+  expiresAt?: string;
 }
 
 function scope(projectId: string | undefined): string {
@@ -102,7 +104,8 @@ export async function decideApproval(
   const actionDigest = intent.actionDigest;
   if (!actionDigest) throw new Error('승인 내용을 새로고침한 뒤 다시 시도하세요.');
   // The PC may sleep between the two requests, so this is asked before each. Rejecting is always allowed.
-  if (decision === 'approve') requireServerTime();
+  const { expiresAt } = intent;
+  const since = decision === 'approve' ? requireServerTime(expiresAt) : undefined;
 
   const opKey = `${intent.projectId ?? ''}:${intent.id}:${decision}:${actionDigest}`;
   let idempotencyKey: string;
@@ -118,7 +121,7 @@ export async function decideApproval(
       method: 'POST', body: JSON.stringify({}),
     });
     if (!challenge?.nonce) throw new Error('승인 확인 정보를 받지 못했습니다.');
-    if (decision === 'approve') requireServerTime();
+    if (decision === 'approve') requireServerTime(expiresAt, since);
     idempotencyKey = options?.idempotencyKey || generateTraceId();
     input = { decision, nonce: challenge.nonce, actionDigest };
     decisionMutationCache.set(opKey, { idempotencyKey, input });

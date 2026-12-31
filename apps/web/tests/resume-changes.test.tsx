@@ -6,6 +6,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ApprovalReviewPanel } from '@/features/approvals/ApprovalReviewPanel';
 import type { ApprovalItem } from '@/contracts/types';
+import { beginServerRead, noteServerDate } from '@/shared/api/serverClock';
 import * as client from '@/shared/api/client';
 import { approvalReviewFixture } from './fixtures/approval-review';
 
@@ -33,6 +34,7 @@ let changes: () => unknown;
 let box: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
+  noteServerDate(new Date().toUTCString(), beginServerRead(true)); // A server has told the time.
   box = document.body.appendChild(document.createElement('div'));
   root = createRoot(box);
   vi.spyOn(client, 'apiClient').mockImplementation(async (path: string) => {
