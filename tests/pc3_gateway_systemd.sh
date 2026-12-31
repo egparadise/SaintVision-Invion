@@ -16,6 +16,9 @@ fi
 # Ubuntu may already ship nginx, its vendor unit and the default configuration.
 unit=$(systemctl show --property=FragmentPath --value nginx.service)
 test -f "$unit"
+# Enable the vendor unit before introducing the extra link. systemctl refuses to enable a link.
+sudo systemctl enable nginx.service
+test -L /etc/systemd/system/multi-user.target.wants/nginx.service
 if [[ ! -e /etc/systemd/system/nginx.service ]]; then
   sudo ln -s "$(realpath "$unit")" /etc/systemd/system/nginx.service
 fi
@@ -40,10 +43,12 @@ server {
   location = /healthz { return 200 "gateway"; }
 }
 EOF
-sudo systemctl enable --now nginx.service
+sudo systemctl start nginx.service
+systemctl is-enabled nginx.service
+systemctl show --property=FragmentPath --value nginx.service
 curl --noproxy '*' --resolve "cp.sv.lan:443:$lan" --cacert cp.crt --retry 10 --retry-all-errors \
   --retry-delay 1 -fsS https://cp.sv.lan/healthz | grep -Fx gateway
 sudo env INV_GATEWAY_MANAGER=systemd:nginx.service INV_GATEWAY_IPV4="$lan" \
   python3 "$tool" inspect --live "$live"
-sudo systemctl disable --now nginx.service
+sudo systemctl stop nginx.service
 echo 'Linked nginx.service, linked web root and private IPv4-only listener verified. No host reboot.'
