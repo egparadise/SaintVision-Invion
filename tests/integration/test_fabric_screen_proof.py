@@ -728,6 +728,34 @@ def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
         renewal_worker = RenewalWorker(db_kernel, tls_client, delivery.channels, renewal_auth)
         observer = NodeObservation(db_kernel, tls_client)
 
+        # Trial only: a request of the product waits for the worker to hold an answered poll, then observes first.
+        from inv.workspace_api import RestrictedWorkspaceRuntime
+
+        wanted, holding, asked = Event(), Event(), Event()
+        real_observe, real_accept = RestrictedWorkspaceRuntime.observe, observer.accept
+        report["trialOverlaps"] = 0
+
+        def product_observe(self):
+            if asked.is_set():
+                return real_observe(self)
+            wanted.set()
+            held = holding.wait(12)
+            try:
+                result = real_observe(self)
+                report["trialOverlaps"] += held
+                return result
+            finally:
+                asked.set()
+
+        def late_accept(*args, **kwargs):
+            if wanted.is_set() and not asked.is_set():
+                holding.set()
+                asked.wait(4)
+            return real_accept(*args, **kwargs)
+
+        monkeypatch.setattr(RestrictedWorkspaceRuntime, "observe", product_observe)
+        observer.accept = late_accept
+
         stop_workers = Event()
 
         def run_workers():
