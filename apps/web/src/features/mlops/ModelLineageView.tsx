@@ -1639,7 +1639,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
                   ? `평가 목록을 불러오지 못했습니다. ${evalRuns.error}`
                   : evalRuns.items && passedEvalRuns.length === 0
                     ? '이 프로젝트에는 통과한 평가가 없습니다. 평가 실행 탭에서 먼저 평가하세요.'
-                    : '릴리스하려면 통과한 평가가 연결되어 있어야 합니다.'}
+                    : '릴리스하려면 통과한 평가가 연결되어 있어야 합니다. 서버는 그 평가가 이 모델 파일로 돌린 것인지까지 확인하지 않으니, 고르는 사람이 확인하세요.'}
               </p>
               {refusedEvalRuns.length > 0 && (
                 <details open data-testid="register-eval-refused">
