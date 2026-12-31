@@ -13,7 +13,10 @@ from inv.ids import new_id
 
 
 def call(*args, expected=0):
-    result = subprocess.run([sys.executable, "tools/pc3_restore.py", *args],
+    env = os.environ.copy()
+    if args[0] == "restore":
+        env.update(PGSERVICE="absent", PGHOSTADDR="127.0.0.1", PGPORT="1")
+    result = subprocess.run([sys.executable, "tools/pc3_restore.py", *args], env=env,
                             capture_output=True, text=True)
     if result.returncode != expected:
         print(result.stderr if "Unlisted" not in result.stderr else "unexpected role mismatch")
