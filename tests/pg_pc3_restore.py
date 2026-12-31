@@ -40,6 +40,7 @@ def approval(root, tenant, epoch):
     pub = key.public_key()
     pem = pub.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
     der = pub.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    subprocess.run(["sudo", "mkdir", "-p", str(TRUST.parent)], check=True)
     subprocess.run(["sudo", "mkdir", str(TRUST)], check=True)
     for name, value in (("operator.pub", pem), ("operator.spki-sha256", hashlib.sha256(der).hexdigest().encode())):
         subprocess.run(["sudo", "tee", str(TRUST / name)], check=True, input=value, stdout=subprocess.DEVNULL)
@@ -77,6 +78,13 @@ def test_case(root, phase):
         c.execute("INSERT INTO inv.tenants VALUES (%s,'pc3-fixture')", (tenant,))
         c.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch,clock_skew_seconds) VALUES(%s,%s,'online',%s,0)",
                   (tenant, new_id("nod"), str(uuid4())))
+        if phase == "0089":
+            # Real, incompressible input past the old pilot archive ceiling.
+            c.execute("CREATE TABLE public.restore_size_fixture(payload bytea NOT NULL)")
+            with c.cursor().copy("COPY public.restore_size_fixture FROM STDIN (FORMAT binary)") as cp:
+                cp.set_types(["bytea"])
+                for _ in range(260):
+                    cp.write_row((os.urandom(1024**2),))
         c.execute("CREATE SEQUENCE public.proof_seq START 1234")
         c.execute("SELECT nextval('public.proof_seq')")
         c.execute("CREATE SEQUENCE public.not_called START 9001")
@@ -93,6 +101,8 @@ def test_case(root, phase):
         grant = approval(root, tenant, epoch)
         backup.extend(["--approval", root/"grant", "--signature", root/"signature"])
     run = call(*backup, "--directory", dest)
+    if phase == "0089":
+        assert run["archiveBytes"] > 256 * 1024**2
     assert run["roles"] == {"0074":7,"0089":15,"transition":25}[phase]
     call(*backup, "--directory", dest, expected=2)
     restore = ["restore", "--directory", dest, *options, "--image", os.environ["RESTORE_IMAGE"]]
