@@ -1,7 +1,7 @@
 name: Release-only PC3 rehearsal
 on:
   push:
-    branches: [ci/codex/pc3-port-baseline-1]
+    branches: [ci/codex/pc3-port-scope-1]
   workflow_dispatch:
 permissions:
   contents: read
@@ -37,5 +37,21 @@ jobs:
           docker ps --quiet | wc -l
           SH
           bash "$RUNNER_TEMP/port-owner" before-checkout
-          sleep 15
-          bash "$RUNNER_TEMP/port-owner" after-boot
+          sudo python3 -I - <<'PY'
+          import ipaddress as ip, subprocess, json, socket
+          rows=subprocess.check_output(["ss","-H","-lntp","sport = :443"],text=True).splitlines()
+          if not rows:
+              print("listener-scope empty")
+              quit()
+          def out(*args):return subprocess.check_output(args,text=True).strip()
+          pid=out("systemctl","show","--property=MainPID","--value","egress-outbound-proxy.service")
+          assert len(rows)==1 and pid.isdecimal() and int(pid)>1 and "outbound-proxy" in rows[0] and ("pid="+pid+",") in rows[0]
+          addr=rows[0].split()[3].rsplit(":",1)[0].strip("[]")
+          print("listener-scope", "wildcard" if addr in {"0.0.0.0","::","*"} else "loopback" if ip.ip_address(addr).is_loopback else "specific")
+          for name,host in [("loopback","127.0.0.1"),("bridge",json.loads(out("docker","network","inspect","bridge"))[0]["IPAM"]["Config"][0]["Gateway"])]:
+              with socket.socket() as s:
+                  print("listener-bind-test",name,flush=True)
+                  try:s.bind((host,443))
+                  except OSError as e:print("listener-bind-busy",name,e.errno)
+                  else:print("listener-bind-free",name)
+          PY
