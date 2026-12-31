@@ -46,8 +46,8 @@ def run(a, made, container, query):
         if close:
             os.close(shell.fd); print("cut", what, "window closed", flush=True); return
         os.write(shell.fd, b"\x03"); time.sleep(.7); os.write(shell.fd, b"\x03")
-        got = pump(shell, lambda got: re.search(r"\nEXIT \d+", got), what)
-        code = re.search(r"\nEXIT (\d+)", got)[1]; print("cut", what, "EXIT", code, flush=True)
+        got = pump(shell, lambda got: re.search(r"EXIT \d+\r", got), what)
+        code = re.search(r"EXIT (\d+)\r", got)[1]; print("cut", what, "EXIT", code, flush=True)
         if code == "0" or dsn in got: bad.append((what, code))
         time.sleep(.3)
 
