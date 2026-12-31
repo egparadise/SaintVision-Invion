@@ -15,7 +15,7 @@
       "device_resume_binding.sql": "48289b221081ecf2acc227608b1c0bc0f9f49b398b0a0467887cd3d9edca4afb",
       "preserve_registration.sql": "0c5b00c254f8636139d744dbda450ecb5009720def7dd455ec77fcf80635b094",
       "resume_guard_privileges.sql": "f056370a9f875a1a8d00cf1e50f4246df20bc52bb705e24c4ed292bdf0dfdb48",
-      "0090_renewal_departures.sql": "0d1f4dc4c79e9a69f135c80b4b994fc2e723ba826cad292d240540c4339fe41e"
+      "0090_renewal_departures.sql": "25172b54c6f141d230da6755a67f269341b956c4a8336f78c9f0d41df72185bb"
     }
   },
   "installationMarker": {
@@ -565,7 +565,7 @@
       "kind": "departure_guard",
       "owner": "departureGuard",
       "group": null,
-      "definitionSHA256": "f00b36dd0cb817a490d04922467e6001c5eaac2df2dea6247d67472743cb178f",
+      "definitionSHA256": "cc1ef7b9e204d1f918ae2b67f6b1b12135a0cea542aa75f639344350a8971400",
       "config": [
         "search_path=pg_catalog, pg_temp"
       ],

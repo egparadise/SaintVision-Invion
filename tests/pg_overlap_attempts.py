@@ -278,15 +278,25 @@ def test_expired_attempt_needs_its_archive_and_live_signed_final_floor(scope, mo
         conn.commit()
         until = datetime.fromisoformat(doc["expiresAt"])
         time.sleep(max(0,(until-datetime.now(timezone.utc)).total_seconds())+0.05)
+        def exchange(call):
+            conn.rollback()
+            result = call()
+            conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (tenant,))
+            return result
+
         def inspect():
-            return cp.settled({},conn,doc,raw,sig,manifest,{"node-cert.pem":pem(cert)},node)
+            return cp.settled({},conn,doc,raw,sig,manifest,{"node-cert.pem":pem(cert)},node,exchange)
         for mode in ("other-archive","unsigned","overlap"):
-            with pytest.raises((ValueError,InvalidSignature)), conn.transaction():
+            with pytest.raises((ValueError,InvalidSignature)):
                 inspect()
+            conn.rollback()
             assert conn.execute("SELECT archive_sha FROM sv_transition.overlap_attempts WHERE attempt_id=%s",
                                 (doc["attemptId"],)).fetchone() == (None,)
         mode = "good"
-        assert inspect() == inspect() == {"attemptId":doc["attemptId"],"archiveSHA256":archive}
+        expected = {"attemptId":doc["attemptId"],"archiveSHA256":archive}
+        assert inspect() == expected
+        conn.commit()
+        assert inspect() == expected
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["holder"]:

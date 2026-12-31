@@ -40,6 +40,21 @@ BEGIN
     SELECT convert_from(a.approval,'UTF8')::jsonb,a.removed_node,a.original_commit
       INTO STRICT signed,target,origin FROM inv.renewal_departures a
       WHERE a.tenant=NEW.tenant AND a.epoch=NEW.epoch AND a.authorization_id=NEW.authorization_id;
+    -- The recovery command can only reconcile while this batch is open.
+    -- An earlier closed departure is terminal even without a host archive.
+    IF EXISTS (SELECT FROM sv_transition.overlap_attempts a
+               WHERE a.tenant=NEW.tenant AND a.epoch=NEW.epoch AND a.node_id<>target
+                 AND a.archive_sha IS NULL AND a.superseded_by IS NULL
+                 AND NOT EXISTS (SELECT FROM sv_transition.overlap_withdrawal_closures x
+                                 WHERE x.attempt_id=a.attempt_id)
+                 AND NOT EXISTS (
+                    SELECT FROM inv.renewal_departures r
+                    JOIN inv.renewal_departure_closures z USING(tenant,epoch,authorization_id)
+                    WHERE (r.tenant,r.epoch,r.removed_node,r.original_commit)=
+                          (a.tenant,a.epoch,a.node_id,a.original_commit)
+                      AND (convert_from(r.approval,'UTF8')::jsonb->'attempts')
+                          @> jsonb_build_array(jsonb_build_array(a.attempt_id,'overlap',a.grant_sha))))
+    THEN RAISE EXCEPTION 'settle surviving recovery attempts before departure closure'; END IF;
     NEW.closed_at:=t;
  ELSE
     IF EXISTS(SELECT FROM sv_transition.membership_withdrawals WHERE tenant=NEW.tenant AND epoch=NEW.epoch

@@ -706,6 +706,8 @@ def command(pilot, args):
             if journal["phase"] == "finalized":
                 close_after_finalized(conn,pilot,path,state,journal,material,doc,sha,live,apply=args.apply)
             if abort and args.apply:
+                from node_transition_closure import require_settled_recoveries
+                require_settled_recoveries(conn, state, live)
                 prior = json.loads(previous, object_pairs_hook=unique)
                 restored = prior["terminalJournalRaw"].encode()
                 control = pilot.worker_rotation._regular(path / "control-cert.pem")
@@ -826,8 +828,9 @@ def close_after_finalized(conn,pilot,path,state,journal,material,doc,sha,live,*,
     """Bind a later exclusion to the intact ordinary all-node retirement."""
     import json
     from node_transition_approval import unique
-    from node_transition_closure import verify_device_finalization
+    from node_transition_closure import require_settled_recoveries, verify_device_finalization
 
+    require_settled_recoveries(conn, state, live)
     raw,batch,members = material
     location = pilot._batch_archive_path(path,batch)
     pilot.worker_rotation._require_settled_archive(location)

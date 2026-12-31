@@ -60,7 +60,9 @@ def check_isolated_replacement(operator, admin_dsn, document, raw, signatures, a
         before = snapshot()
         assert before[0][0] and before[2] == (grant,None,None)
         assert (node,False,members[node]) in before[1]
-        with pytest.raises(psycopg.errors.RaiseException,match="unsettled final publication"):
+        # The ordinary path requires a closed departure first. The interrupted
+        # path below independently exercises the unsettled publication guard.
+        with pytest.raises(ValueError, match="^DEPARTURE_NOT_CLOSED:"):
             node_device_withdrawal.apply(operator,raw,signatures,**args)
         operator.commit()
         assert snapshot() == before
