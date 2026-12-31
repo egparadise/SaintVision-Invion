@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - agent/claude/final-release
+      - trial/release-items-9
       - agent/claude/next-release
   workflow_dispatch:
 concurrency:
