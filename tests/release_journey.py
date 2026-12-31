@@ -746,6 +746,11 @@ with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
             command('curl','-fsS','--retry','30','--retry-all-errors','--retry-delay','1','http://127.0.0.1:9000/minio/health/live')
             launch()
             command('docker','start','saintvision-web')
-            for page in pages.values(): page.reload()
+            command("curl","-fsSk","--retry","15","--retry-all-errors","--retry-delay","1",
+                    "--resolve","portal.sv.lan:443:127.0.0.1",origin+"/healthz")
+            # Access tokens live only in the page. Sign in again after the full restart.
+            for actor, page in pages.items():
+                login_actor(actor, page)
+            mark("All actors signed in again after restart")
         assert not report["pageErrors"]
         browser.close()
