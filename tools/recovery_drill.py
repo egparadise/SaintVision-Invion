@@ -278,7 +278,7 @@ def _authorisation_model(dsn: str) -> dict[str, Any]:
     return parts
 
 
-def _definer_verdict(dsn: str, profile: str | None = None, operator: str | None = None) -> dict[str, Any]:
+def _definer_verdict(dsn: str, profile: str | None = None, operator: str | None = None, *, rebound=False) -> dict[str, Any]:
     """Run the live definer-function audit against the restored database.
 
     The definer profile is declared, never inferred: ``profile`` (or INV_DEFINER_PROFILE),
@@ -303,7 +303,13 @@ def _definer_verdict(dsn: str, profile: str | None = None, operator: str | None 
     declared = profile or os.environ.get("INV_DEFINER_PROFILE") or "base"
     operator = operator or os.environ.get("INV_TRANSITION_OPERATOR") or None
     try:
-        findings = audit_declared(dsn, declared, operator)
+        scope = {}
+        if rebound and declared == "transition":
+            from node_restore_rebind import audit_rebound
+            with _conn(dsn) as conn:
+                findings, scope = audit_rebound(conn, operator)
+        else:
+            findings = audit_declared(dsn, declared, operator)
     except Exception as error:
         return {"checked": None, "unsafe": None, "error": type(error).__name__}
     unsafe = [f["function"] for f in findings if f["problems"]]
@@ -316,6 +322,7 @@ def _definer_verdict(dsn: str, profile: str | None = None, operator: str | None 
         "checked": len(findings),
         "catalogueFunctions": catalogue,
         "unsafe": len(unsafe),
+        **scope,
         "functions": unsafe,
         "status": "requires_review" if unsafe else "matches_reviewed_policy",
         "profile": declared,
@@ -1092,7 +1099,10 @@ def _restore_and_verify(pg, args, report, backup_bytes, backup_taken_at, source_
                 report["transitionRebindError"] = type(exc).__name__
         if declared == "transition":
             report["transitionRebound"] = rebind_ok
-        definer = _definer_verdict(target_dsn, declared, operator)
+        if declared == "transition" and rebind_ok:
+            definer = _definer_verdict(target_dsn, declared, operator, rebound=True)
+        else:
+            definer = _definer_verdict(target_dsn, declared, operator)
         report["definerFunctions"] = definer
         report["definerFunctionsSafe"] = definer.get("status") == "matches_reviewed_policy"
 

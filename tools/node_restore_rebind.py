@@ -465,7 +465,7 @@ def earlier_profile(profile):
 def rebind(conn, operator, *, created=None, kept=False):
     """Only a rehearsal passes ``created``: it receives the name and OID of every new role
     before the transaction commits, and each role carries the same record."""
-    return _rebind(conn, operator, created=created, kept=kept)[0]
+    return _rebind(conn, operator, public_restore=True, created=created, kept=kept)[0]
 
 
 def list_new_table_rights(conn, operator):
@@ -473,7 +473,7 @@ def list_new_table_rights(conn, operator):
 
     Returns the reader rights that would be filled and their confirmation hash.
     """
-    _, filled, digest = _rebind(conn, operator, preview=True)
+    _, filled, digest = _rebind(conn, operator, public_restore=True, preview=True)
     return filled, digest
 
 
@@ -484,10 +484,117 @@ def rebind_filling_new_tables(conn, operator, confirmed):
     Any other difference is refused exactly as in ``rebind``.
     """
     require(re.fullmatch("[0-9a-f]{64}", confirmed or ""), "confirmed list hash required")
-    return _rebind(conn, operator, confirmed=confirmed)[:2]
+    return _rebind(conn, operator, public_restore=True, confirmed=confirmed)[:2]
 
 
-def _rebind(conn, operator, *, restore_0089=False, confirmed=None, preview=False, created=None, kept=False):
+REV75 = "0075_long_running_executions"
+REV89 = "0089_project_authority"
+REV90 = "0090_renewal_survivors"
+
+
+def catalogue_hash(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def verify_0075(conn, findings):
+    """Closed restore only. Match b5ecba28 definitions and grants, including the pre-0079 paths."""
+    audit = profile_audit.full_audit
+    with conn.cursor(row_factory=dict_row) as cur:
+        paths = {r["signature"]: r["config"] for r in cur.execute(audit.OTHER_PATH_QUERY)
+                 if not r["signature"].startswith("sv_transition.")}
+    require(catalogue_hash(paths) == "b340a3b733f233bd0c8a6a7828d0bc05a68096de747efa09832141979a937cb2",
+            "0075 catalogue differs")
+    functions = {}
+    current = audit._policy()["functions"]
+    for item in findings:
+        name, problems = item["function"], set(item["problems"])
+        if name == "<migration>":
+            require(problems <= {"migration_revision_mismatch"}, "0075 catalogue differs")
+        elif name.startswith("public.") and "definitionSHA256" in item:
+            grants = item["executeGrants"]
+            require(not any(g["grantable"] for g in grants), "0075 catalogue differs")
+            functions[name] = [item["definitionSHA256"], sorted(g["role"] for g in grants)]
+            # Definitions (including search_path) and grants are checked against the 0075
+            # policy below. Runtime membership and all other problems remain fatal.
+            require(problems <= {audit.PATH_PROBLEM, "definition_differs_from_policy",
+                                 "execute_grants_differ_from_policy", "unrecognized_privileged_function"},
+                    "0075 catalogue differs")
+        elif name in current and problems == {"expected_privileged_function_missing"}:
+            continue  # The exact 0075 signature set is pinned below.
+        elif name.startswith("<search path ") and name[13:-1] in paths:
+            require(problems <= {audit.PATH_PROBLEM}, "0075 catalogue differs")
+        else:
+            require(not problems, "restored transition profile differs")
+    require(catalogue_hash(functions) == "bfc22acf568e4eaf65b13a6450a1a10ac6c2911bfefb98f68b7f39d44eb96ae2",
+            "0075 catalogue differs")
+
+
+def archive_revision(conn, restore_0089):
+    rows = conn.execute("SELECT version_num FROM public.alembic_version").fetchall()
+    require(len(rows) == 1, "expected one restored migration revision")
+    revision = rows[0][0]
+    if restore_0089:
+        require(revision == REV89, "expected revision 0089")
+    if revision not in (REV75, REV89, REV90):
+        number = revision[:4]
+        if number in {f"{i:04}" for i in range(76, 89)}:
+            raise ValueError(f"unsupported restore revision {number}")
+        raise ValueError("unknown restore revision")
+    tables = conn.execute("SELECT to_regclass('inv.renewal_departures') IS NOT NULL, "
+                          "to_regclass('inv.renewal_departure_closures') IS NOT NULL").fetchone()
+    routines = conn.execute("SELECT to_regprocedure(%s) IS NOT NULL,to_regprocedure(%s) IS NOT NULL",
+                            (READ, GUARD)).fetchone()
+    if revision != REV90:
+        require(tables == routines == (False, False), "unexpected 0090 objects before migration")
+    else:
+        require(all(tables), "missing 0090 tables")
+        require(routines[0] == routines[1], "incomplete renewal extension")
+    if not restore_0089 and revision in (REV75, REV89):
+        # Pinned from PG16 migrations with the three transition columns. Dropped attribute numbers change on pg_restore.
+        with conn.cursor(row_factory=dict_row) as cur:
+            columns = cur.execute("""
+                SELECT c.relname,c.relkind,a.attname,format_type(a.atttypid,a.atttypmod) typ
+                FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid
+                WHERE c.relnamespace='inv'::regnamespace AND c.relkind IN ('r','p','S')
+                  AND a.attnum>0 AND NOT a.attisdropped ORDER BY c.relname COLLATE "C",a.attnum
+            """).fetchall()
+        require(catalogue_hash(columns) == {
+            REV75: "6b3f11ed1b8a36087a658814031290e7cdf8ad3df0424319b7fcc1366c767580",
+            REV89: "e19e589a76ca636e4b3a2a966984b2c67da130df153fcc4c52a8954bdcc3a0a9",
+        }[revision], "restored migration schema differs")
+    return revision, routines
+
+
+def audit_rebound(conn, operator):
+    """Recheck the closed copy in a fresh read-only snapshot, never the operating source."""
+    with conn.transaction():
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        conn.execute("SET LOCAL search_path=pg_catalog")
+        closed_target(conn)
+        revision, routines = archive_revision(conn, False)
+        profile = profile_audit.load_profile()
+        if revision != REV90:
+            mode = "pre-0090"
+            profile = earlier_profile(profile)
+        elif not any(routines):
+            mode = "migration-only"
+            profile = migration_only_profile(conn, profile, operator)
+        else:
+            mode = "extended"
+            from install_renewal_departures import ready
+            ready(conn)
+        findings = profile_audit.audit_declared(conn, "transition", operator, profile,
+                                                restore_0089=revision == REV89)
+        if revision == REV75:
+            verify_0075(conn, findings)
+            # The independent 0075 policy has verified every finding or raised.
+            findings = [dict(item, problems=[]) for item in findings
+                        if item["problems"] != ["expected_privileged_function_missing"]]
+        return findings, {"restoreRevision": revision, "renewalProfile": mode}
+
+
+def _rebind(conn, operator, *, restore_0089=False, public_restore=False, confirmed=None,
+            preview=False, created=None, kept=False):
     require(conn.info.transaction_status == TransactionStatus.IDLE, "fresh DBA connection required")
     with conn.transaction() as outer, recording(created):
         conn.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
@@ -512,6 +619,10 @@ def _rebind(conn, operator, *, restore_0089=False, confirmed=None, preview=False
             conn.execute("SELECT to_regclass('inv.execution_sessions') IS NOT NULL").fetchone()[0],
             "restored application schema is older than 0075; this release cannot rebind it",
         )
+        revision, present = archive_revision(conn, restore_0089)
+        if not public_restore:
+            # The independent verifier declares an exact revision before the transaction.
+            require(revision == (REV89 if restore_0089 else REV90), "unexpected archive revision")
         profile = profile_audit.load_profile()
         require(profile["status"] == "pinned", "restore profile must be pinned")
         with conn.cursor(row_factory=dict_row) as cur:
@@ -527,16 +638,9 @@ def _rebind(conn, operator, *, restore_0089=False, confirmed=None, preview=False
                 "restored overlap installation needs its pinned transition profile",
             )
             owners.update(OVERLAP_FUNCTION_OWNERS)
-            tables = conn.execute("SELECT to_regclass('inv.renewal_departures') IS NOT NULL, "
-                                  "to_regclass('inv.renewal_departure_closures') IS NOT NULL").fetchone()
-            present = conn.execute("SELECT to_regprocedure(%s) IS NOT NULL,to_regprocedure(%s) IS NOT NULL",
-                                   (READ,GUARD)).fetchone()
-            if restore_0089:
-                require(tables == present == (False,False), "unexpected 0090 objects in 0089 archive")
+            if revision != REV90:
                 profile = earlier_profile(profile)
                 prefixes = PREFIXES + OVERLAP_PREFIXES
-            elif not all(tables):
-                raise ValueError("pre-0090 archive requires its matching pre-0090 rebind tools before upgrade")
             elif present == (False,False):
                 profile = migration_only_profile(conn,profile,operator)
                 prefixes = PREFIXES + OVERLAP_PREFIXES
@@ -686,8 +790,11 @@ def _rebind(conn, operator, *, restore_0089=False, confirmed=None, preview=False
             from install_renewal_departures import ready
             ready(conn)
         findings = profile_audit.audit_declared(conn, "transition", operator=operator, profile=profile,
-                                                restore_0089=restore_0089)
-        require(not any(f["problems"] for f in findings), "restored transition profile differs")
+                                                restore_0089=revision == REV89)
+        if revision == REV75:
+            verify_0075(conn, findings)
+        else:
+            require(not any(f["problems"] for f in findings), "restored transition profile differs")
         closed_target(conn)
         if preview:
             raise Rollback(outer)

@@ -89,7 +89,7 @@ def cluster():
                 install(conn, ledger_owner)
             oid = scalar(admin, "SELECT oid FROM pg_database WHERE datname=%s", (names["after"],))
             kill_roles += [f"sv_kill_proof_{oid}", f"sv_overlap_operator_{oid}",
-                           *(f"sv_overlap_{kind}_{oid}" for kind in ("clock","fence","fleet"))]
+                           *(f"sv_overlap_{kind}_{oid}" for kind in ("clock","fence","fleet","departure","departure_guard"))]
             # The verification role may own objects in one database only, so the partial state is
             # a copy of the installed database with the withdrawal routines removed, and the
             # restored state is a pg_dump/pg_restore copy; neither runs the installer again.
@@ -157,7 +157,10 @@ def test_3_partly_installed_databases_fail_under_either_declaration(cluster):
     for signature in ("sv_transition.withdrawal_guard()", "sv_transition.withdrawn_command_guard()"):
         assert found[signature] == ["expected_privileged_function_missing"]
     assert "transition_trigger_bindings_differ" in found["<transition trigger bindings>"]
-    assert "sv_transition.withdrawal_now()" not in found
+    # Its EXECUTE grant still names the source DB's departure guard.
+    assert found["sv_transition.withdrawal_now()"] == ["execute_grants_differ_from_policy"]
+    assert found["<transition function owner departureGuard>"] == ["transition_owner_role_missing"]
+    assert found["<renewal evidence>"] == ["renewal_guard_role_missing"]
     assert detail(partial, "base")["<definer profile base>"] == [MISMATCH]
     for declared in ("base", "transition"):
         assert _definer_verdict(partial, declared, operator)["status"] == "requires_review"
@@ -180,7 +183,17 @@ def test_4_restored_copy_keeps_the_source_database_named_roles(cluster):
     # installing database's OID, so a restored copy keeps the source database's roles. The
     # profile pins the roles of the database being checked and therefore refuses the copy
     # (owner, EXECUTE entries, missing roles); every other pin still holds.
+    extra = {
+        "sv_transition.renewal_departure_read(uuid, uuid, text)":
+            ["transition_owner_differs", "execute_grants_differ_from_policy"],
+        "sv_transition.renewal_departure_guard()": ["transition_owner_differs", "execute_grants_differ_from_policy"],
+        "sv_transition.withdrawal_now()": ["execute_grants_differ_from_policy"],
+        "<transition function owner departureReader>": ["transition_owner_role_missing"],
+        "<transition function owner departureGuard>": ["transition_owner_role_missing"],
+        "<renewal evidence>": ["renewal_guard_role_missing"],
+    }
     assert detail(restored, "transition", operator) == {
+        **extra,
         "sv_transition.approved_kill(uuid, uuid)": ["transition_owner_differs", "execute_grants_differ_from_policy"],
         "<transition function owner killProof>": ["transition_owner_role_missing"],
         "sv_transition.overlap_now()": ["transition_owner_differs", "execute_grants_differ_from_policy"],
@@ -200,6 +213,7 @@ def test_4_restored_copy_keeps_the_source_database_named_roles(cluster):
     verdict = _definer_verdict(restored, "transition", operator)
     assert verdict["status"] == "requires_review"
     assert set(verdict["functions"]) == {
+        *extra,
         "sv_transition.approved_kill(uuid, uuid)", "<transition function owner killProof>",
         "sv_transition.overlap_now()", "sv_transition.overlap_lock_fleet(uuid, uuid)",
         "sv_transition.overlap_attempt_fence()", "<transition function owner overlapClock>",
