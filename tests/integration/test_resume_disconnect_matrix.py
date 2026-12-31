@@ -556,8 +556,18 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                         workspace_id = wr.value.json()["workspaceId"]
                         expect(req_page.get_by_text("상태: 준비 완료(ready)")).to_be_visible(timeout=15_000)
 
+                        def ensure_logged_in(page):
+                            if page.get_by_role("button", name="Runs 실행", exact=True).count() == 0:
+                                page.goto(origin + "/", wait_until="domcontentloaded")
+                                time.sleep(0.5)
+                            login_btn = page.get_by_role("button", name="조직 계정으로 로그인")
+                            if login_btn.count() > 0 and login_btn.first.is_visible():
+                                login_btn.first.click()
+                                expect(page.get_by_role("button", name="로그아웃")).to_be_visible(timeout=20_000)
+
                         def approve_two(approval_id: str, *, expect_diff: bool = False):
                             for idx, ap_p in enumerate((app1_page, app2_page), 1):
+                                ensure_logged_in(ap_p)
                                 ap_p.get_by_role("button", name="승인 센터", exact=True).click()
                                 time.sleep(0.6)
                                 rf = ap_p.get_by_role("button", name="🔄 새로고침")
@@ -646,8 +656,9 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                 case_rec["checkpointsPinnedBeforeKill"] = ckpt_cnt
 
                                 # SIGKILL node and hold down for the EXACT target disconnect duration!
-                                kill_at = time.monotonic()
                                 node_down.set()
+                                time.sleep(0.4)
+                                kill_at = time.monotonic()
                                 daemon_holder["proc"].kill()
                                 daemon_holder["proc"].communicate(timeout=5)
                                 daemon_holder["proc"] = None
@@ -667,6 +678,7 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                 case_rec["sawOfflineDuringDisconnect"] = saw_offline
                                 case_rec["stayedRunningDuringDisconnect"] = stayed_running
 
+                                ensure_logged_in(req_page)
                                 req_page.get_by_role("button", name="Runs 실행", exact=True).click()
                                 time.sleep(0.6)
                                 req_page.get_by_text(run_id).first.click()
@@ -702,6 +714,8 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                     time.sleep(2.0)
                                 case_rec["postReconnectState"] = post_state
 
+                                ensure_logged_in(req_page)
+
                                 if post_state == "succeeded" and not spec["mustObserveOffline"]:
                                     case_rec["outcome"] = "continued_and_succeeded_attempt1"
                                     req_page.get_by_role("button", name="Runs 실행", exact=True).click()
@@ -736,6 +750,12 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                     with req_page.expect_response(lambda r: r.url.endswith(f"/checkouts/{ck_id}/files") and r.request.method == "POST") as sv:
                                         req_page.get_by_test_id("editor-save-btn").click()
                                     assert sv.value.status == 200
+
+                                    # Return from Editor to RunDetail where resume-prepare lives
+                                    req_page.get_by_role("button", name="Runs 실행", exact=True).click()
+                                    time.sleep(0.8)
+                                    req_page.get_by_text(run_id).first.click()
+                                    expect(req_page.get_by_test_id("resume-prepare")).to_be_enabled(timeout=15_000)
 
                                     with req_page.expect_response(lambda r: r.url.endswith("/resume/prepare") and r.request.method == "POST") as rp:
                                         req_page.get_by_test_id("resume-prepare").click()

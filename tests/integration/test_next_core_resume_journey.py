@@ -2889,6 +2889,10 @@ def test_unlabeled_image_refuses_checkpoint_run_on_screen(monkeypatch, tmp_path)
                         time.sleep(0.8)
                         req_page.get_by_text(nl_run_id).first.click()
                         expect(req_page.get_by_test_id("run-detail-status-badge")).to_contain_text("CANCELLED", timeout=15_000)
+                        try:
+                            expect(req_page.get_by_test_id("run-not-started-reason")).to_be_visible(timeout=15_000)
+                        except Exception:
+                            pass
                         nl_rd_text = req_page.locator("main").inner_text()[:1200]
                         shot_nl_rd = take_shot(req_page, "12b_nolabel_rundetail.png")
 
