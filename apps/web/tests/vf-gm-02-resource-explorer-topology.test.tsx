@@ -312,6 +312,13 @@ describe('VF-GM-02 ResourceExplorer logical total vs physical topology regressio
       );
     });
 
+    await act(async () => {
+      const input = container.querySelector<HTMLInputElement>('[data-testid="pool-id-input"]')!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'pool-default');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise((done) => setTimeout(done, 450));
+    });
+
     expect(container.querySelector('[data-testid="pool-unmeasured-nodes-notice"]')?.textContent).toContain('nod_01JVF02N000000000000000002');
     const breakdownTable = container.querySelector('[data-testid="pool-node-breakdown-table"]');
     expect(breakdownTable?.textContent).toContain('worker-contract-01');

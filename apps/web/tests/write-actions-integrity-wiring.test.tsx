@@ -163,6 +163,13 @@ describe('화면 결함 5대 부류 치유 트랙 5차: 고위험 쓰기 동작 
         );
       });
 
+      await act(async () => {
+        const input = container.querySelector<HTMLInputElement>('[data-testid="pool-id-input"]')!;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'pool-default');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise((done) => setTimeout(done, 450));
+      });
+
       // 멤버 추가 버튼 탐색
       const addMemberBtn = container.querySelector('[data-testid="add-pool-member-btn"]') as HTMLButtonElement;
       expect(addMemberBtn).not.toBeNull();
