@@ -30,6 +30,9 @@ export interface WebTerminalProps {
   initialConnectionStatus?: WebTerminalConnectionStatus;
   disableAutoConnect?: boolean;
   onStatusChange?: (status: WebTerminalConnectionStatus) => void;
+  /** How the Run ended, null while the server has not said so, undefined when this screen does not know the Run. */
+  runEnded?: string | null;
+  runCancelled?: boolean;
 }
 
 
@@ -114,6 +117,8 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
   initialConnectionStatus,
   disableAutoConnect,
   onStatusChange,
+  runEnded,
+  runCancelled,
 }) => {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(sessionId || null);
   const [terminalOutput, setTerminalOutput] = useState<string[]>([
@@ -357,7 +362,10 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
             } else if (detail.category === 'slot_limit') {
               setLastError('WebSocket 4429: 동시 터미널 슬롯 한도(32) 초과');
             } else if (detail.category === 'server_error') {
-              setLastError('WebSocket 1011: 제어 평면 PTY 내부 오류');
+              setLastError('WebSocket 1011: 터미널 출력을 끝까지 전달하지 못해 연결이 끊겼습니다.');
+            } else if (detail.category === 'normal') {
+              setLastError(null);
+              setTerminalOutput((prev) => [...prev, '서버가 연결을 닫았습니다. 위 출력은 그대로 남습니다.']);
             }
           },
         }
@@ -406,6 +414,8 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [terminalOutput]);
+
+  const programEnded = closeDetail?.category === 'normal';
 
   const handleReconnect = async () => {
     await connectWithFreshTicket(true);
@@ -558,6 +568,8 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
         remainingSeconds={remainingSeconds}
         ticketExpired={ticketExpired}
         closeDetail={closeDetail}
+        runEnded={runEnded}
+        runCancelled={runCancelled}
         ptyTelemetry={ptyTelemetry}
         canReconnect={isAuthorizedCommandId(commandId)}
         onReconnect={() => void handleReconnect()}
@@ -590,7 +602,7 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
       )}
 
       {/* Ticket / Connection Error Alert Banner */}
-      {connectionStatus === 'error' && (
+      {connectionStatus === 'error' && !(runCancelled && closeDetail?.category === 'server_error') && (
         <div
           role="alert"
           data-testid="terminal-error-alert"
@@ -732,9 +744,10 @@ export const WebTerminal: React.FC<WebTerminalProps> = ({
               type="text"
               value={currentInput}
               onChange={(e) => setCurrentInput(e.target.value)}
-              disabled={connectionStatus === 'connecting'}
-              aria-disabled={connectionStatus === 'connecting'}
-              placeholder={connectionStatus === 'connecting' ? '서버 세션 확인 대기 중...' : undefined}
+              disabled={connectionStatus === 'connecting' || programEnded}
+              aria-disabled={connectionStatus === 'connecting' || programEnded}
+              placeholder={connectionStatus === 'connecting' ? '서버 세션 확인 대기 중...'
+                : programEnded ? '프로그램이 끝나 입력을 받지 않습니다.' : undefined}
               autoFocus
               style={{
                 flex: 1,
