@@ -39,14 +39,15 @@ def checkpoint(label):
         print("storage", label, file=log)
 
 
-def replace(request, cycle):
+def replace(request, cycle, slot, cohort):
     # Scenario verifies the runner, workspace, run ID and disposable DB port first.
-    s = Scenario(request, "node2", cycle.bundle, cycle.output)
+    s = Scenario(request, slot, cycle.bundle, cycle.output)
+    checkpoint(slot)
     assert not os.path.samefile("/proc/self/ns/mnt", "/proc/1/ns/mnt")
     state = cycle.state
     client = NodeTLSClient(ca_file=state/"ca.pem", certificate_file=state/"control-cert.pem",
                            key_file=state/"control-key.pem")
-    login, password = "fixture_sample_" + request["runId"], secrets.token_urlsafe(32)
+    login, password = "fixture_sample_" + request["runId"] + "_" + slot, secrets.token_urlsafe(32)
     with psycopg.connect(s.dsn) as conn:
         conn.execute(sql.SQL("CREATE ROLE {} LOGIN IN ROLE inv_kernel PASSWORD {}").format(
             sql.Identifier(login), sql.Literal(password)))
@@ -54,16 +55,23 @@ def replace(request, cycle):
     observer = NodeObservation(db, client)
     node = NodePrincipal(s.tenant, s.identity)
     engine = create_engine("postgresql+psycopg://", creator=lambda: psycopg.connect(s.dsn))
-    tenant, owner = UUID(s.tenant), new_id("user")
+    tenant, owner = UUID(s.tenant), cohort.owner
     # The fleet bootstrap provisions the kernel tenant only. As in the real
     # account onboarding flow, its business tenant must exist before discovery.
     # Never seed a node or a link: only the authenticated observer can add them.
-    with psycopg.connect(s.dsn) as conn:
-        conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (s.tenant,))
-        conn.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,%s,'sample') "
+    if not cohort.ready:
+        with psycopg.connect(s.dsn) as conn:
+            conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (s.tenant,))
+            conn.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,%s,'sample') "
                      "ON CONFLICT (tenant_id) DO NOTHING", (tenant, login))
-        conn.execute("INSERT INTO public.users(tenant_id,user_id,external_subject,display_name) "
+            conn.execute("INSERT INTO public.users(tenant_id,user_id,external_subject,display_name) "
                      "VALUES(%s,%s,%s,'sample owner')", (tenant, owner, login))
+        record(cohort.source, b"[2,1]")
+        SOURCE.mkdir(mode=0o755)
+        SOURCE.chmod(0o755)
+        requester, cohort.keys = voters()
+        cohort.keys.pop(requester)
+        cohort.ready = True
     observer.poll_resources(node)
     with Session(engine, info={"integrated": True}) as session, session.begin():
         session.connection().exec_driver_sql("SELECT set_config('inv.tenant_id',%s,true)", (s.tenant,))
@@ -86,16 +94,15 @@ def replace(request, cycle):
         assert row.status == "pending"
         cid = row.contribution_id
     source = SOURCE/cid
-    SOURCE.mkdir(mode=0o755)
-    SOURCE.chmod(0o755)
     source.mkdir(mode=0o755)
     source.chmod(0o755)
-    data = secrets.token_bytes(256)
+    data = cohort.source.read_bytes()
+    assert data == b"[2,1]"
     (source/"data.bin").write_bytes(data)
     (source/"data.bin").chmod(0o444)
     original_container = inspect(s.name)["Id"]
     prior = s.root
-    root = prior.with_name("node2-storage")
+    root = prior.with_name(slot + "-storage")
     root.mkdir(mode=0o700)
     program = s.worker.with_name("node_contribution_enrollment.py")
 
@@ -124,7 +131,9 @@ def replace(request, cycle):
             LEFT JOIN inv.node_renewal_fences f USING (tenant_id,node_id,attempt_id)
             WHERE s.tenant_id=%s AND s.node_id=%s AND s.epoch=%s ORDER BY s.publication
         """, (s.tenant, s.identity, request["epoch"])).fetchall()
-    assert scopes == [("finalize","verified")]*2 + [("install","verified")]*2
+    # Each later addition has one fewer completed regular renewal.
+    count = {"node2": 2, "node4": 2, "node1": 1, "node5": 0}[slot]
+    assert scopes == [("finalize","verified")]*count + [("install","verified")]*count
     checkpoint("verified-scopes")
     prepared = run("prepare", "--previous-root", prior, "--contribution", cid, "--retirement", retirement)
     plan = proposal(root/"proposal.json")
@@ -133,9 +142,8 @@ def replace(request, cycle):
     issuer = load_pem_private_key((s.home/"offline/approval.key").read_bytes(),
                                   (s.home/"offline/approval.password").read_bytes())
     record(root/"issuer.json", canonical(sign(plan, issuer)))
-    requester, keys = voters()
-    keys.pop(requester)
-    for index, (person, key) in enumerate(keys.items(), 1):
+    assert plan["registration"]["registered_by_user_id"] == owner
+    for index, (person, key) in enumerate(cohort.keys.items(), 1):
         record(root/f"vote{index}.json", canonical(sign(plan, key, person)))
     assert run("install", *confirmed)["stage"] == "awaiting-sample"
     assert retirement.read_bytes() == archived
@@ -172,7 +180,8 @@ def restart_and_sample(s, plan, current, args, database, node):
     from node_fixed_runtime import docker_action
     from node_host_container import stopped
 
-    assert os.environ.get("GITHUB_ACTIONS") == "true" and not os.path.lexists(UNIT_PATH)
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.path.lexists(UNIT_PATH):
+        raise RuntimeError("expected an unused disposable supervisor slot")
     boot = [sys.executable, str(s.worker.with_name("node_host_boot.py"))]
     common = ["--worker-root", str(s.root)]
     old = plan["previousHost"]["container"]
@@ -213,6 +222,18 @@ def restart_and_sample(s, plan, current, args, database, node):
     finally:
         if UNIT_PATH.exists():
             subprocess.run(["systemctl", "disable", "--now", UNIT], check=True, timeout=60)
+            # One disposable runner has a single systemd unit name. Archive only
+            # the exact unit this exercise generated before testing the next host.
+            expected = subprocess.check_output([
+                sys.executable, "-E", "-s", "-c",
+                "from node_host_boot import unit; from pathlib import Path; import sys; "
+                "sys.stdout.buffer.write(unit(Path(sys.argv[1])))", str(s.root),
+            ], cwd=s.worker.parent, timeout=15)
+            if UNIT_PATH.is_symlink() or UNIT_PATH.read_bytes() != expected:
+                raise RuntimeError("unexpected supervisor unit")
+            record(s.root/"tested-unit.service", expected)
+            UNIT_PATH.unlink()
+            subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=30)
 
 
 def renew(request, case):
@@ -229,15 +250,27 @@ def renew(request, case):
     cycle = RegularCycle(pilot=tools/"tools/lan_pilot.py", worker=tools/"deploy/lan/worker_leaf_rotation.py",
                          state=home/"state", worker_roots=workers, output=home/"rounds/five-rerenew",
                          bundle=home/"batches/five-rerenew")
-    s, plan, args, database, node = replace(request, cycle)
+    # Simulate four separate storage hosts on a single disposable runner.
+    # The model input is a synthetic control-host file, never read from a mount.
+    assert os.environ.get("GITHUB_ACTIONS") == "true" and os.geteuid() == 0
+    assert home.resolve().is_relative_to("/var/lib") and not os.path.samefile("/proc/self/ns/mnt", "/proc/1/ns/mnt")
+    source = home / "synthetic-model.bin"
+    cohort = SimpleNamespace(owner=new_id("user"), source=source, ready=False)
+    hosts = {slot: replace(request, cycle, slot, cohort)
+             for slot in ("node2", "node4", "node1", "node5")}
+    assert len({plan["registration"]["contribution_id"] for _, plan, *_ in hosts.values()}) == 4
     cycle.prepare(csrs, authority)
     checkpoint("prepared-renewal")
-    cycle.settle(request, interruption=(s, case))
+    cycle.settle(request, interruptions={s.identity: (s, case) for s, *_ in hosts.values()})
     checkpoint("settled-renewal")
-    s.verify_preserved()
-    current = measure(request)[0]["node2"]
-    assert current.version == plan["channel"]["version"] + 1
-    assert current.certificate_sha256 != plan["channel"]["certificate_sha256"]
-    sample(current, plan, args)
-    checkpoint("renewed-sample")
-    restart_and_sample(s, plan, current, args, database, node)
+    channels = measure(request)[0]
+    for slot, (s, plan, args, database, node) in hosts.items():
+        checkpoint(slot)
+        s.verify_preserved()
+        current = channels[slot]
+        assert current.version == plan["channel"]["version"] + 1
+        assert current.certificate_sha256 != plan["channel"]["certificate_sha256"]
+        sample(current, plan, args)
+        checkpoint("renewed-sample")
+        restart_and_sample(s, plan, current, args, database, node)
+    checkpoint("four-supervised-samples")

@@ -281,6 +281,7 @@ jobs:
           if [[ "$BOUNDARY" == storage-write-* ]]; then
             sudo grep -Fx 'storage renewed-sample' /var/tmp/sv-survivor-checkpoints
             sudo grep -Fx 'storage supervised-sample' /var/tmp/sv-survivor-checkpoints
+            sudo grep -Fx 'storage four-supervised-samples' /var/tmp/sv-survivor-checkpoints
           fi
           if test "$BOUNDARY" = expiry-probe || test "$BOUNDARY" = replacement-sequence; then
             sudo cat /var/tmp/sv-survivor-checkpoints
