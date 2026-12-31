@@ -1,4 +1,4 @@
-from tools.placement_lock_wait_diagnostic import classify
+from tools.placement_lock_wait_diagnostic import classify, lock_events
 
 
 def _report(*, modes, transaction=0, tuples=0, depth=1, timeout=0, wait_ms=100):
@@ -10,7 +10,7 @@ def _report(*, modes, transaction=0, tuples=0, depth=1, timeout=0, wait_ms=100):
         "serverLockWaits": {
             "transactionSegmentCount": transaction,
             "tupleSegmentCount": tuples,
-            "events": [{"reportedWaitMs": wait_ms}],
+            "events": [{"event": "acquired", "reportedWaitMs": wait_ms}],
         },
         "errorsBySqlstate": {"55P03": timeout} if timeout else {},
     }
