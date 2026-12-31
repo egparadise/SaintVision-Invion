@@ -1,12 +1,11 @@
-name: Screen proof real PG16 node 72af3e42
+name: Fabric and run record browser acceptance
 on:
   push:
-    branches:
-      - agent/codex/r12-screen-proof
+    branches: [agent/codex/r12-screen-proof]
   workflow_dispatch:
 
 concurrency:
-  group: screen-proof-72af3e42-${{ github.sha }}
+  group: fabric-screen-proof-${{ github.sha }}
   cancel-in-progress: false
 
 permissions:
@@ -14,13 +13,18 @@ permissions:
 
 jobs:
   screen-proof:
-    name: Screen proof (72af3e42)
+    name: Fabric screen proof (${{ matrix.scenario }})
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [success, nonzero, timeout]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      FABRIC_SCENARIO: ${{ matrix.scenario }}
       INV_BROWSER_TEST: '1'
-      BASE_FINAL_RELEASE_SHA: 72af3e4257462a98f6af2e7c55ddae05adbcefed
+      INV_FABRIC_SCREEN_PROOF: '1'
       PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration
       MINIO_IMAGE: docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
       MINIO_ROOT_USER: journey-ci
@@ -132,6 +136,14 @@ jobs:
           python -m pytest -q -ra -s --strict-markers -o faulthandler_timeout=500
           tests/integration/test_fabric_screen_proof.py
           --junitxml=.work/fabric-screen-proof/journey.xml
+      - name: Require one executed browser case
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          cases = ET.parse('.work/fabric-screen-proof/journey.xml').findall('.//testcase')
+          assert len(cases) == 1 and cases[0].get('name') == 'test_fabric_and_run_record_screen'
+          assert not any(cases[0].find(tag) is not None for tag in ('failure','error','skipped'))
+          PY
       - name: Print reports
         if: always()
         run: |
@@ -142,7 +154,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: screen-proof-72af3e42-journey
+          name: fabric-screen-proof-${{ matrix.scenario }}
           path: .work/fabric-screen-proof/
           include-hidden-files: true
           retention-days: 14
