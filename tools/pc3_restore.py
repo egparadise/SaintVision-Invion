@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -217,9 +218,9 @@ def isolated(image, size):
         args = ["docker", "run", "--pull=never", "--network=none", "--name", name,
                 "--mount", f"type=bind,src={socket},dst=/socket", "-d",
                 "-e", "POSTGRES_HOST_AUTH_METHOD=trust", image,
-                "-c", "listen_addresses=", "-c", "unix_socket_directories=/socket"]
-        cid = run(*args).stdout.decode().strip()
+                "-c", "listen_addresses=", "-c", "unix_socket_directories=/var/run/postgresql,/socket"]
         try:
+            cid = run(*args).stdout.decode().strip()
             require(run("docker", "inspect", "-f", "{{.HostConfig.NetworkMode}}", cid)
                     .stdout.strip() == b"none", "network")
             env = dict(clean_env(), PGHOST=str(socket), PGDATABASE="postgres",
@@ -244,7 +245,9 @@ def isolated(image, size):
             require(int(space.stdout.splitlines()[-1].split()[3]) * 1024 >= size * 2 + MARGIN, "target space")
             yield env
         finally:
-            run("docker", "rm", "-fv", cid)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            run("docker", "rm", "-fv", name)
+            require(not run("docker", "ps", "-aq", "--filter", "name=^/" + name + "$").stdout.strip(), "cleanup")
 
 
 def connect(env):
@@ -317,8 +320,12 @@ def restore(args):
     return dict(revision=m["revision"], roles=len(m["roles"]), rebind=bool(operator),
                 tables=len(m["inventory"]["tables"]), sequences=len(m["inventory"]["sequences"]),
                 manifestSha256=args.manifest_sha256, archiveSha256=m["archiveSha256"],
-                ownerAclMatched=True, rowsMatched=True, sequencesMatched=True,
+                ownerAclMatched=True, rowCountsMatched=True, writeFreezeVerified=False, sequencesMatched=True,
                 network="none", removed=True, pitr=False)
+
+
+def terminate(signum, frame):
+    raise InterruptedError("terminated")
 
 
 def main():
@@ -336,6 +343,7 @@ def main():
             p.add_argument("--manifest-sha256", required=True)
     args = parser.parse_args()
     os.umask(0o077)
+    signal.signal(signal.SIGTERM, terminate)
     try:
         for cmd in ("pg_dump", "pg_restore"):
             require(b" 16." in run(cmd, "--version").stdout, "PG16 tools")
@@ -346,7 +354,7 @@ def main():
     except Exception as error:
         import traceback
         frames = traceback.extract_tb(error.__traceback__)
-        line = next((f for f in reversed(frames) if f.filename == __file__ and f.name != "require"), frames[-1])
+        line = next((f for f in reversed(frames) if f.filename == __file__ and f.name not in ("require", "run")), frames[-1])
         print(f"Stopped: {type(error).__name__} {line.name}:{line.lineno} "
               f"{getattr(error, 'sqlstate', None)}", file=sys.stderr)
     return 2
