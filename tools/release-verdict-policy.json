@@ -2902,6 +2902,34 @@
    "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
   },
   {
+   "test": "tests\\.integration\\.test_resource_offer_integrity::test_release_during_actual_offer_keeps_recorded_and_applied_totals_equal",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_second_departure_scope::test_scope_after_an_earlier_withdrawal\\[installing\\-head\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_second_departure_scope::test_scope_after_an_earlier_withdrawal\\[switched\\-head\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_scope_refusal::test_refusal_names_only_public_sentences\\[None\\-check\\ repeated\\ without\\ a\\ guard\\ refusal\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_scope_refusal::test_refusal_names_only_public_sentences\\[active\\ withdrawal\\ transaction\\ required\\-active\\ withdrawal\\ transaction\\ required\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_scope_refusal::test_refusal_names_only_public_sentences\\[synthetic\\ private\\ value\\-text\\ not\\ public\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.test_renewal_scope_refusal::test_repeated_command_can_only_check",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
    "test": "tests\\.pg_replacement_evidence::test_lineage_refuses_an_unproved_replacement\\[archive\\-missing\\ or\\ ambiguous\\]",
    "reason": "이탈과 갱신, 퇴역 및 복구 시나리오의 개별 통과를 확인합니다."
   },
