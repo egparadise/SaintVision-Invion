@@ -4287,12 +4287,12 @@
    "reason": "Require the pinned executable to report its version offline."
   },
   {
-   "test": "tests\\.integration\\.placement_field_trial::test_reserve_and_cancel\\[2\\]",
-   "reason": "Require 2 concurrent reservations and checked cleanup across four Nodes."
+   "test": "tests\\.integration\\.placement_field_trial::test_signed_reservation_integrity_report_latency\\[2\\]",
+   "reason": "Require 2 signed reservations, no overbooking and verified cleanup on four disposable Nodes. Report latency separately from the physical gate."
   },
   {
-   "test": "tests\\.integration\\.placement_field_trial::test_reserve_and_cancel\\[50\\]",
-   "reason": "Require 50 concurrent reservations and checked cleanup across four Nodes."
+   "test": "tests\\.integration\\.placement_field_trial::test_signed_reservation_integrity_report_latency\\[50\\]",
+   "reason": "Require 50 signed reservations, no overbooking and verified cleanup on four disposable Nodes. Report latency separately from the physical gate."
   },
   {
    "test": "tests\\.test_pitr_archive::test_the_command_keeps_a_file_once_and_never_overwrites_another",
