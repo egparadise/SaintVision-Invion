@@ -21,7 +21,7 @@ export INV_RUNTIME_DSN="postgresql://fixture_kernel:$kpass@postgres/saintvision"
 export INV_BUSINESS_DSN="postgresql+psycopg://fixture_business:$bpass@postgres/saintvision"
 export INV_RELEASE_EXECUTE=1 INV_RELEASE_APPROVED_SHA="$PRODUCT" INV_RELEASE_SOURCE_SHA="$PRODUCT" INV_RELEASE_BACKUP_RECEIPT="$private/receipt.json"
 git worktree add --detach "$private/previous" "$PRIOR"
-git worktree add --detach "$private/product" "$PRODUCT"
+[[ "$(git rev-parse HEAD)" == "$PRODUCT" ]]
 compose() { docker compose --project-name "$INV_RELEASE_COMPOSE_PROJECT" -f docker-compose.prod.yml "$@"; }
 pc3() { bash deploy/release/pc3-services.sh "$@"; }
 ready() {
@@ -66,12 +66,9 @@ docker exec -i saintvision-postgres pg_restore -l < "$private/db.dump" >/dev/nul
 docker run --rm -v "$INV_MINIO_VOLUME:/data:ro" postgres:16-alpine tar -C /data -cf - . > "$private/store.tar"
 tar -tf "$private/store.tar" >/dev/null
 printf '{"schemaVersion":"role-release-backup:1","status":"completed","workspaceData":{"working":{"state":"absent-before-first-upgrade"},"objects":{"state":"absent-before-first-upgrade"},"restore":{"state":"absent-before-first-upgrade"}},"sourceSha":"%s","database":"saintvision","postgresVolume":"%s","minioVolume":"%s"}' "$PRODUCT" "$INV_POSTGRES_VOLUME" "$INV_MINIO_VOLUME" > "$INV_RELEASE_BACKUP_RECEIPT"
-cd "$private/product"
+# Check the previous installation before preparing the new config volumes.
 pc3 preflight
-record 'preflight before migration OK'
-python -m alembic upgrade head
-pc3 preflight
-record "revision=$(docker exec saintvision-postgres psql -X -U postgres -d saintvision -Atqc 'select version_num from public.alembic_version')"
+record 'previous deployment preflight OK'
 
 cd "$GITHUB_WORKSPACE"
 export INV_CONFIG_VOLUME=pc3_current_api INV_WORKER_CONFIG_VOLUME=pc3_current_worker

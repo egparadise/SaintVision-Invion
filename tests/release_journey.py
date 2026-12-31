@@ -160,6 +160,11 @@ api_config_path.write_text(json.dumps(dict(identity=dict(tenant_id=tenant_id,iss
 dsn=tmp_path/'runtime.dsn'
 dsn.write_text(os.environ['INV_RUNTIME_DSN'])
 command('python','tools/prepare_server_config.py','--image',os.environ['BACKEND'],'--directory',str(bundle),'--worker-volume',os.environ['INV_WORKER_CONFIG_VOLUME'],'--volume',os.environ['INV_CONFIG_VOLUME'],'--observer-dsn-file',str(dsn))
+pc3('preflight')
+mark('Candidate preflight before migration OK')
+command(sys.executable, '-m', 'alembic', 'upgrade', 'head')
+command('docker','exec','saintvision-postgres','psql','-X','-U','postgres','-d','saintvision','-Atqc',
+        'select version_num from public.alembic_version')
 def launch(first=False):
     command("bash","tests/pc3_frozen_copy.sh")
     pc3('preflight')
