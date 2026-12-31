@@ -1,4 +1,5 @@
 import { ProblemDetails } from '@/contracts/types';
+import { noteServerDate } from './serverClock';
 
 /**
  * Generate a 32-character lowercase hex string for W3C trace-id
@@ -218,6 +219,7 @@ export async function apiClient<T>(endpoint: string, options: RequestOptions = {
     ...options,
     headers,
   });
+  noteServerDate(response.headers?.get('date'));
 
   if (!response.ok) {
     let problem: ProblemDetails;
