@@ -103,12 +103,12 @@ class ApprovalStore:
                 "payload": payload,
             }
         )
-        conn.execute(
+        new = conn.execute(
             """INSERT INTO inv.idempotency(tenant_id,project_id,operation,key,request_hash)
-            VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+            VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING request_hash,response""",
             (principal.tenant_id, project_id, operation, key, request_hash),
-        )
-        row = conn.execute(
+        ).fetchone()
+        row = new or conn.execute(
             "SELECT request_hash,response FROM inv.idempotency WHERE project_id=%s AND operation=%s AND key=%s FOR UPDATE",
             (project_id, operation, key),
         ).fetchone()
