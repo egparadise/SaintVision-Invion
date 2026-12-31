@@ -1,5 +1,6 @@
 import { fitDesktopWindowToViewport, restoreDesktopLayout } from './desktopLayout';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import type { ReadFailure } from '@/shared/api/readFailure';
 import {
   AppId,
   DesktopWindow as IDesktopWindow,
@@ -23,6 +24,7 @@ export interface DesktopShellProps {
   nodes: NodeItem[];
   nodesState?: 'idle' | 'loading' | 'success' | 'error';
   nodesError?: string | null;
+  nodesFailure?: ReadFailure;
   lastNodesFetchedAt?: Date | null;
   runs: RunItem[];
   approvals: ApprovalItem[];
@@ -156,6 +158,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
   nodes = [],
   nodesState,
   nodesError = null,
+  nodesFailure = 'unreachable',
   lastNodesFetchedAt = null,
   runs = [],
   approvals = [],
@@ -520,7 +523,8 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
           >
             {connection
               ? `기기 ${connection.total}대 중 ${connection.connected}대 연결됨`
-              : !lastNodesFetchedAt && nodesState !== 'error' ? '기기 연결 확인 중' : '기기 연결을 확인할 수 없음'}
+              : !lastNodesFetchedAt && nodesState !== 'error' ? '기기 연결 확인 중'
+                : nodesError && nodesFailure === 'forbidden' ? '기기를 볼 권한 없음' : '기기 연결을 확인할 수 없음'}
           </span>
 
           {/* Switch to Classic Portal Button */}
@@ -766,6 +770,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
                   nodes={nodes}
                   nodesState={nodesState}
                   nodesError={nodesError}
+                  nodesFailure={nodesFailure}
                   onRetryNodes={onRefreshNodes}
                   lastFetchedAt={lastNodesFetchedAt}
                   tenantId={tenantId}
@@ -834,6 +839,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
                   nodes={nodes}
                   nodesState={nodesState}
                   nodeError={nodesError}
+                  nodeFailure={nodesFailure}
                   lastFetchedAt={lastNodesFetchedAt}
                   onRefresh={onRefreshNodes}
                   runs={runs}

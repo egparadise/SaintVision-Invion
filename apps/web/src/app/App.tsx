@@ -5,6 +5,7 @@ import { InvFileExplorer } from '@/features/desktop/InvFileExplorer';
 import { ApprovalTimeError } from '@/shared/api/serverClock';
 import { approveReviewed, type ReviewedAction } from '@/shared/api/approvalReview';
 import React, { useState, useEffect, useRef } from 'react';
+import { readFailure, readFailureDetail, type ReadFailure } from '@/shared/api/readFailure';
 import { Header } from '@/shared/ui/Header';
 import { ProjectSelectorControl } from '@/shared/ui/ProjectSelectorControl';
 import { ClusterOverview } from '@/features/dashboard/ClusterOverview';
@@ -106,6 +107,10 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
   const [runError, setRunError] = useState<string | null>(null);
   const [approvalError, setApprovalError] = useState<string | null>(null);
   const [nodeError, setNodeError] = useState<string | null>(null);
+  // Read together with the errors above: whether the server refused, answered with an error, or was not reached.
+  const [runFailure, setRunFailure] = useState<ReadFailure>('unreachable');
+  const [approvalFailure, setApprovalFailure] = useState<ReadFailure>('unreachable');
+  const [nodeFailure, setNodeFailure] = useState<ReadFailure>('unreachable');
   const [nodesState, setNodesState] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [workspacesState, setWorkspacesState] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
@@ -602,7 +607,8 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
         setNodesState('error');
         const msg = isTimeout
           ? '클러스터 노드 응답 시간 초과 (10s Timeout)'
-          : (err?.message || '노드 목록을 확인하지 못했습니다.');
+          : readFailureDetail(err, err?.message || '노드 목록을 확인하지 못했습니다.');
+        setNodeFailure(readFailure(err, isTimeout));
         setNodeError(msg);
       }
     } finally {
@@ -661,6 +667,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
           : prob?.code
           ? `[${prob.code}] ${prob.detail} (traceId: ${prob.traceId})`
           : (err?.message || 'Run 목록을 확인하지 못했습니다.');
+        setRunFailure(readFailure(err, isTimeout));
         setRunError(msg);
       }
     } finally {
@@ -701,7 +708,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
         setLastApprovalsFetchedAt(new Date());
         setApprovalError(null);
       }
-    } catch {
+    } catch (err) {
       clearTimeout(timeoutId);
       const isTimeout = controller.signal.aborted && (
         controller.signal.reason?.message === 'REQUEST_TIMEOUT' ||
@@ -715,7 +722,8 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
         setApprovalsState('error');
         const msg = isTimeout
           ? '승인 목록 응답 시간 초과 (10s Timeout)'
-          : '승인 목록을 확인하지 못했습니다.';
+          : readFailureDetail(err, '승인 목록을 확인하지 못했습니다.');
+        setApprovalFailure(readFailure(err, isTimeout));
         setApprovalError(msg);
       }
     } finally {
@@ -971,7 +979,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
       <DesktopShell
         key={`${currentUser.tenantId}:${currentUser.id}:${projectId}`} projectId={projectId}
         tenantId={currentUser.tenantId}
-        nodes={nodes} nodesState={nodesState} nodesError={nodeError} lastNodesFetchedAt={lastNodesFetchedAt}
+        nodes={nodes} nodesState={nodesState} nodesError={nodeError} nodesFailure={nodeFailure} lastNodesFetchedAt={lastNodesFetchedAt}
         runs={runs} approvals={approvals} workspaces={workspaces}
         currentReviewerId={currentUser.id} onRefreshNodes={handleManualRetryNodes}
         onApprove={handleApprove} onReject={handleReject} onChangeUser={() => {}}
@@ -1113,6 +1121,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
             pendingApprovalsCount={approvals.filter((a) => a.status === 'pending').length}
             nodesState={nodesState}
             nodeError={nodeError}
+            nodeFailure={nodeFailure}
             lastFetchedAt={lastNodesFetchedAt}
             onRefresh={handleManualRetryNodes}
             onNavigate={(tab) => {
@@ -1225,7 +1234,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
                   projectId={projectId}
                   nodes={(!allowSimulation || nodeSimState === 'normal') ? nodes : []}
                   isLoading={(allowSimulation && nodeSimState === 'loading') || nodesState === 'loading'}
-                  isForbidden={allowSimulation && nodeSimState === 'forbidden'}
+                  isForbidden={(allowSimulation && nodeSimState === 'forbidden') || (!!nodeError && nodeFailure === 'forbidden')}
                   error={
                     allowSimulation && nodeSimState === 'error'
                       ? {
@@ -1273,6 +1282,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
             nodes={nodes}
             nodesState={nodesState}
             nodesError={nodeError}
+            nodesFailure={nodeFailure}
             onRetryNodes={handleManualRetryNodes}
             tenantId={currentUser?.tenantId}
             projectId={projectId}
@@ -1469,6 +1479,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
                 onCreateRun={() => handleOpenStudio({ step: 3 })}
                 runsState={runsState}
                 runError={runError}
+                runFailure={runFailure}
                 lastFetchedAt={lastRunsFetchedAt}
                 onRefresh={handleManualRetryRuns}
               />
@@ -1486,6 +1497,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
             onReject={handleReject}
             approvalsState={approvalsState}
             approvalError={approvalError}
+            approvalFailure={approvalFailure}
             lastFetchedAt={lastApprovalsFetchedAt}
             onRefresh={handleManualRetryApprovals}
           />

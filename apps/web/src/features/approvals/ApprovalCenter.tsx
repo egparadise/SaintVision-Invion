@@ -1,5 +1,6 @@
 import type { ReviewedAction } from '@/shared/api/approvalReview';
 import React, { useEffect, useState } from 'react';
+import { readFailureText, type ReadFailure } from '@/shared/api/readFailure';
 import type { ApprovalItem } from '@/contracts/types';
 import { ApprovalReviewPanel } from './ApprovalReviewPanel';
 import { reviewIdentity } from '@/shared/api/approvalReview';
@@ -69,6 +70,7 @@ export interface ApprovalCenterProps {
   onReject: (approvalId: string, reason: string) => Promise<void>;
   approvalsState?: 'idle' | 'loading' | 'success' | 'error';
   approvalError?: string | null;
+  approvalFailure?: ReadFailure;
   lastFetchedAt?: Date | null;
   onRefresh?: () => Promise<void> | void;
 }
@@ -80,6 +82,7 @@ export const ApprovalCenter: React.FC<ApprovalCenterProps> = ({
   onReject,
   approvalsState = 'idle',
   approvalError = null,
+  approvalFailure = 'unreachable',
   lastFetchedAt = null,
   onRefresh,
 }) => {
@@ -194,6 +197,8 @@ export const ApprovalCenter: React.FC<ApprovalCenterProps> = ({
           <div style={{ marginTop: '4px', fontSize: '0.75rem', color: 'var(--color-status-offline)' }}>
             {lastFetchedAt
               ? `현재 표시 중인 목록은 ${lastFetchedAt.toLocaleTimeString('ko-KR')} 화면 확인 시점 스냅샷입니다.`
+              : approvalFailure === 'forbidden' ? '이 계정에는 승인 목록을 볼 권한이 없습니다.'
+              : approvalFailure === 'answered' ? '현재 유효한 승인 스냅샷이 없습니다. 잠시 뒤 새로고침을 시도하십시오.'
               : '현재 유효한 승인 스냅샷이 없습니다. 서버 연결 상태를 확인하고 새로고침을 시도하십시오.'}
           </div>
         </div>
@@ -260,10 +265,10 @@ export const ApprovalCenter: React.FC<ApprovalCenterProps> = ({
         >
           <div style={{ fontSize: '2rem', marginBottom: '8px' }}>⚠️</div>
           <h3 style={{ fontSize: '1rem', fontWeight: 600, color: 'var(--color-status-offline)', margin: '0 0 6px 0' }}>
-            승인 안건 동기화 실패
+            {approvalFailure === 'forbidden' ? '승인 안건을 볼 권한 없음' : '승인 안건 동기화 실패'}
           </h3>
           <p style={{ fontSize: '0.8125rem', color: 'var(--color-text-muted)', margin: '0 auto 16px auto', maxWidth: '480px' }}>
-            서버와 통신할 수 없어 승인 요청 목록을 조회하지 못했습니다 ({approvalError || '오류 발생'}). 이는 '대기 안건 0건'(정상 0건 아님)이며, 미확인된 고위험 안건이 대기 중일 수 있습니다.
+            {readFailureText(approvalFailure, '승인 요청 목록을', approvalError)} 이는 '대기 안건 0건'(정상 0건 아님)이며, 미확인된 고위험 안건이 대기 중일 수 있습니다.
           </p>
           {onRefresh && (
             <button

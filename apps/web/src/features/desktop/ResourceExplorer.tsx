@@ -1,4 +1,6 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import { ApiError } from '@/shared/api/client';
+import { readFailure, type ReadFailure } from '@/shared/api/readFailure';
 import { NodeItem, ClusterTrustSummary, ClusterTrustState } from '@/contracts/types';
 import { LogicalResourceSummary } from '@/contracts/virtualFabric';
 
@@ -164,10 +166,13 @@ import { storageSampleOutcome } from './storageSampleOutcome';
 import { poolNodeUsage } from './poolNodeUsage';
 import type { StorageObservationView } from '@/contracts/types';
 
+const FAILURE_WORD: Record<ReadFailure, string> = { forbidden: '조회 권한 없음', answered: '조회 오류', unreachable: '통신 오류' };
+
 export interface ResourceExplorerProps {
   nodes: NodeItem[];
   nodesState?: 'idle' | 'loading' | 'success' | 'error';
   nodesError?: string | null;
+  nodesFailure?: ReadFailure;
   onRetryNodes?: () => void;
   tenantId?: string;
   projectId?: string;
@@ -194,6 +199,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   nodes,
   nodesState = 'success',
   nodesError = null,
+  nodesFailure = 'unreachable',
   onRetryNodes,
   projectId,
   runId,
@@ -344,6 +350,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   const [candidates, setCandidates] = useState<DiscoveryCandidate[]>(initialCandidates || []);
   const [candidatesState, setCandidatesState] = useState<'idle' | 'loading' | 'success' | 'error'>(initialCandidatesState || 'idle');
   const [candidatesError, setCandidatesError] = useState<string | null>(initialCandidatesError || null);
+  const [candidatesFailure, setCandidatesFailure] = useState<ReadFailure>('unreachable');
   const [discoveryMessage, setDiscoveryMessage] = useState<string | null>(initialDiscoveryMessage || null);
 
   // ---------------------------------------------------------------------------
@@ -604,6 +611,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
       setCandidatesState('success');
     } catch (err: any) {
       setCandidates([]);
+      setCandidatesFailure(err instanceof ApiError ? readFailure(err) : 'unreachable');
       setCandidatesError(err?.message || '디스커버리 서비스에 연결할 수 없습니다. (오프라인 또는 오류)');
       setCandidatesState('error');
     }
@@ -1220,7 +1228,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                 }}
               >
                 <div style={{ fontWeight: 600, fontSize: '0.8125rem' }}>
-                  ⚠️ 물리 노드 레지스트리(GET /v1/nodes) 통신 오류
+                  ⚠️ 물리 노드 레지스트리(GET /v1/nodes) {FAILURE_WORD[nodesFailure]}
                 </div>
                 <div style={{ fontSize: '0.75rem', marginTop: '4px' }}>
                   {nodesError}
@@ -2851,7 +2859,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
 
             {candidatesState === 'error' && (
               <div role="alert" data-testid="discovery-error-banner" style={{ padding: '16px', backgroundColor: 'var(--color-bg-subtle)', border: '1px solid var(--color-status-offline)', borderRadius: '8px', color: 'var(--color-status-offline)' }}>
-                <div style={{ fontWeight: 600, fontSize: '0.8125rem' }}>⚠️ 디스커버리 서비스 연결 오류</div>
+                <div style={{ fontWeight: 600, fontSize: '0.8125rem' }}>⚠️ 디스커버리 서비스 {candidatesFailure === 'unreachable' ? '연결 오류' : FAILURE_WORD[candidatesFailure]}</div>
                 <div style={{ fontSize: '0.75rem', marginTop: '2px' }}>{candidatesError}</div>
                 <button
                   type="button"
