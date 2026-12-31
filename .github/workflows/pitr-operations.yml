@@ -1,0 +1,67 @@
+name: PITR operations on a disposable server
+on:
+  push:
+    branches: [ci/pitr-operations]
+permissions:
+  contents: read
+jobs:
+  pitr:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: operations, select: 'not loss', minutes: '1'}
+          - {name: loss, select: 'loss', minutes: '8'}
+    env:
+      PITR_DATA: /mnt/pitr-data
+      PITR_OFFSITE: /mnt/pitr-offsite
+      PITR_LOSS_MINUTES: ${{ matrix.minutes }}
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - run: python -m pip install -q -r requirements-test.txt
+      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age
+      - run: python tools/ci_images.py postgres:16-alpine
+      - name: Two separate file systems
+        run: |
+          for row in "$PITR_DATA:6G" "$PITR_OFFSITE:3G"; do
+            image="$RUNNER_TEMP/$(basename "${row%%:*}").img"
+            truncate -s "${row##*:}" "$image"
+            mkfs.ext4 -q "$image"
+            loop=$(sudo losetup -f --show "$image")
+            sudo mkdir -p "${row%%:*}"
+            sudo mount "$loop" "${row%%:*}"
+            sudo rmdir "${row%%:*}/lost+found"
+            sudo chown "$(id -u):$(id -g)" "${row%%:*}"
+          done
+      - name: The off-site folder of the loss test is a real sshfs connection
+        if: matrix.name == 'loss'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends sshfs openssh-server
+          sudo systemctl start ssh
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519
+          cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys
+          chmod 600 ~/.ssh/authorized_keys
+          ssh-keyscan 127.0.0.1 >> ~/.ssh/known_hosts
+          sudo mkdir -p /mnt/pitr-sshfs && sudo chown "$(id -u):$(id -g)" /mnt/pitr-sshfs
+          sshfs -o BatchMode=yes,reconnect,ServerAliveInterval=15,ServerAliveCountMax=2 "$USER@127.0.0.1:$PITR_OFFSITE" /mnt/pitr-sshfs
+          findmnt -no FSTYPE /mnt/pitr-sshfs
+          echo "PITR_OFFSITE=/mnt/pitr-sshfs" >> "$GITHUB_ENV"
+      - run: python -m pytest -q -rs --noconftest --junitxml=dist/units.xml tests/test_pitr_archive.py
+      - run: python -m pytest -x -q -s -rs --noconftest -k "${{ matrix.select }}" --junitxml=dist/pitr.xml tests/pg_pitr_archive.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pitr-${{ matrix.name }}
+          path: dist
+          if-no-files-found: error
