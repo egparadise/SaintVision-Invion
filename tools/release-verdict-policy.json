@@ -131,7 +131,7 @@
    "junit": [
     {
      "file": "core-tests\\.xml",
-     "minimumPassed": 12330,
+     "minimumPassed": 12362,
      "artifact": "saintvision-core-evidence"
     },
     {
@@ -183,6 +183,11 @@
      "file": "placement-reservation\\.xml",
      "minimumPassed": 2,
      "artifact": "saintvision-core-evidence"
+    },
+    {
+     "file": "model-import\\.xml",
+     "minimumPassed": 3,
+     "artifact": "saintvision-core-evidence"
     }
    ],
    "split": {
@@ -216,7 +221,7 @@
    "junit": [
     {
      "file": "backend-tests\\.xml",
-     "minimumPassed": 11842,
+     "minimumPassed": 11874,
      "count": 2
     },
     {
@@ -4484,6 +4489,146 @@
   {
    "test": "tests\\.pg_pitr_archive::test_the_loss_when_the_database_disk_is_gone",
    "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_reissue_binding\\[ok\\-install\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_reissue_binding\\[ok\\-finalize\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_reissue_binding\\[deadline\\-install\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_reissue_binding\\[deadline\\-finalize\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_reissue_binding\\[expired\\-install\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_reissue_binding\\[expired\\-finalize\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_reissue_binding\\[proposal\\-install\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_reissue_binding\\[proposal\\-finalize\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_reissue_binding\\[node\\-install\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_reissue_binding\\[node\\-finalize\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_reissue_binding\\[epoch\\-install\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_reissue_binding\\[epoch\\-finalize\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_reissue_binding\\[process\\-install\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_reissue_binding\\[process\\-finalize\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_reissue_binding\\[binary\\-install\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_reissue_binding\\[binary\\-finalize\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_reissue_binding\\[policy\\-install\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_reissue_binding\\[policy\\-finalize\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_reissue_binding\\[certificate\\-install\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_reissue_binding\\[certificate\\-finalize\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_publication_prefix\\[installing\\-old\\-current\\-live\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_publication_prefix\\[installing\\-new\\-current\\-prior\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_publication_prefix\\[installing\\-new\\-overlap\\-prior\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_publication_prefix\\[installing\\-old\\-overlap\\-reject\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_publication_prefix\\[installed\\-new\\-current\\-reject\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_publication_prefix\\[installed\\-new\\-overlap\\-prior\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_publication_prefix\\[finalizing\\-new\\-overlap\\-live\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_publication_prefix\\[finalizing\\-new\\-final\\-prior\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_publication_prefix\\[finalizing\\-old\\-final\\-reject\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.test_renewal_reissue::test_publication_prefix\\[installing\\-other\\-current\\-reject\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.core\\.test_model_observations::test_shared_file_read_limit_survives_caller_cancellation",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.core\\.test_model_observations::test_last_caller_cancels_before_verification_worker_starts",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.integration\\.model_import_trial::test_command_to_execution\\[1\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.integration\\.model_import_trial::test_command_to_execution\\[4\\]",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
+  },
+  {
+   "test": "tests\\.integration\\.model_import_trial::test_recovery_and_fencing",
+   "reason": "Require signed renewal reissue and model admission checks on the candidate."
   }
  ],
  "exceptions": [

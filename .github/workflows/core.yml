@@ -275,6 +275,10 @@ jobs:
         env:
           PYTHONPATH: .:src:services/control-plane/src:tools:tests:tests/integration
         run: python -m pytest -q --strict-markers tests/integration/placement_field_trial.py --junitxml=dist/placement-reservation.xml
+      - name: Import signed model replicas and check reservation, retry and interrupted recovery
+        env:
+          PYTHONPATH: .:src:services/control-plane/src:tools:tests:tests/integration
+        run: python -m pytest -q --strict-markers tests/integration/model_import_trial.py --junitxml=dist/model-import.xml
       - name: Verify Workspace recovery boundary first
         run: python -m pytest tests/integration/test_workspace_resume.py tests/integration/test_workspace_api.py -x -q --junitxml=dist/workspace-tests.xml -o faulthandler_timeout=45
       - name: Verify containment controls and physical cleanup
