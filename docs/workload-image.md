@@ -42,18 +42,42 @@ Go 버전, `collect_runtime.py`, Dockerfile과 묶는 도구도 같아야 하며
 
 새 승인 방식은 없습니다. 이미지가 바뀌면 이미 있는 두 승인을 다시 받습니다. 노드 전환이 진행되는 동안에는 바꾸지 않습니다.
 
-1. 내려받은 묶음을 기록과 대조합니다.
+1. 내려받은 묶음을 기록과 대조합니다. 앞 검사가 실패하면 바로 멈추도록 별도 `bash -euo pipefail -c`로 실행합니다.
 
-   ```sh
-   test "$(jq -r .revision evidence.json)" = "<최종 SHA>"
-   test "$(sha256sum workload-image.tar | cut -d' ' -f1)" = "$(jq -r .archive evidence.json)"
+   ```bash
+   bash -euo pipefail -c '
+     expected_sha="${1:?최종 SHA 미지정}"
+     test -f evidence.json
+     test ! -L evidence.json
+     test -f workload-image.tar
+     test ! -L workload-image.tar
+     test "$(jq -er .revision evidence.json)" = "$expected_sha"
+     printf "%s  %s\n" "$(jq -er .archive evidence.json)" "workload-image.tar" | sha256sum -c -
+   ' _ '<최종 SHA>'
    ```
 
-2. 대상 노드마다 읽어 들이고 ID를 확인합니다.
+2. 대상 노드마다 대조를 다시 통과한 뒤 읽어 들이고 ID와 레이블·규격을 확인합니다. `docker load` 뒤 적재한 ID가 `evidence.json`의 `imageId` 또는 `manifest`와 모두 다르면 비0으로 멈춥니다.
 
-   ```sh
-   docker load -i workload-image.tar
-   docker image inspect "$(jq -r .tag evidence.json)" --format '{{.Id}} {{json .Config.Labels}} {{json .Config.Entrypoint}} {{.Config.User}} {{json .Config.Volumes}}'
+   ```bash
+   bash -euo pipefail -c '
+     expected_sha="${1:?최종 SHA 미지정}"
+     test -f evidence.json
+     test ! -L evidence.json
+     test -f workload-image.tar
+     test ! -L workload-image.tar
+     test "$(jq -er .revision evidence.json)" = "$expected_sha"
+     printf "%s  %s\n" "$(jq -er .archive evidence.json)" "workload-image.tar" | sha256sum -c -
+     tag="$(jq -er .tag evidence.json)"
+     image_id="$(jq -er .imageId evidence.json)"
+     manifest="$(jq -er .manifest evidence.json)"
+     docker load -i workload-image.tar
+     loaded="$(docker image inspect "$tag" --format "{{.Id}}")"
+     if test "$loaded" != "$image_id" && test "$loaded" != "$manifest"; then
+       echo "적재한 이미지 ID가 evidence.json의 imageId·manifest와 다릅니다. 진행하지 않습니다." >&2
+       exit 1
+     fi
+     docker image inspect "$tag" --format "{{.Id}} {{json .Config.Labels}} {{json .Config.Entrypoint}} {{json .Config.User}} {{json .Config.Volumes}}"
+   ' _ '<최종 SHA>'
    ```
 
    ID는 `evidence.json`의 `imageId` 또는 `manifest`와 같아야 합니다. 어느 쪽인지는 Docker의 저장 방식에 따라

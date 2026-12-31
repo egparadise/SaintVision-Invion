@@ -42,11 +42,15 @@ docker image inspect --format '{{.Id}} {{json .RepoDigests}}' "$(docker inspect 
 - `INV_RELEASE_SOURCE_SHA`와 `INV_RELEASE_APPROVED_SHA`가 같은 전체 소문자 SHA
 - `role-release-backup:1` JSON `INV_RELEASE_BACKUP_RECEIPT`: `status=completed`, 승인 SHA, `database=saintvision`, 두 기존 볼륨 이름이 모두 일치
 
+앞 단계(`config` 또는 `preflight`)가 실패하면 뒤의 `ps`와 `up`이 실행되지 않도록 별도 `bash -euo pipefail -c`로 실행한다.
+
 ```bash
-bash deploy/release/pc3-services.sh config
-bash deploy/release/pc3-services.sh preflight
-bash deploy/release/pc3-services.sh ps
-bash deploy/release/pc3-services.sh up
+bash -euo pipefail -c '
+  bash deploy/release/pc3-services.sh config
+  bash deploy/release/pc3-services.sh preflight
+  bash deploy/release/pc3-services.sh ps
+  bash deploy/release/pc3-services.sh up
+'
 ```
 
 이미지 rebuild와 pull은 `--no-build --pull=never`로 차단한다. migration, DB 생성, volume 생성·삭제는 실행하지 않는다. migration은 별도 백업 확인과 명시적 `INV_MIGRATION_DSN`이 있는 운영자 명령으로만 실행한다.
