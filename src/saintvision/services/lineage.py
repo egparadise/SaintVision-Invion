@@ -561,7 +561,7 @@ def evaluation_problems(
         .order_by(EvalRun.eval_run_id)
     )
     if lock:
-        query = query.with_for_update(read=True, of=EvalRun)
+        query = query.with_for_update(read=True, of=(EvalRun, EvalSuite))
     rows = session.execute(query).all()
 
     problems = []

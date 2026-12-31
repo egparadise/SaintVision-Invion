@@ -1,4 +1,4 @@
-"""Real PostgreSQL nodes for the model release route (VF-CL-03 design §9, 28-30).
+"""Real PostgreSQL nodes for the model release route (VF-CL-03 design 짠9, 28-30).
 
 These three are the ones a stand-in session cannot establish, because what they
 test is the database: RLS keeping another tenant's model version invisible, the
@@ -140,6 +140,7 @@ def _seed_subjects(connection, *, tenant_id, project_id, user_id, now, label):
         "eval_suites",
         suite_id=suite_id,
         tenant_id=tenant_id,
+        project_id=project_id,
         name=f"suite-{label}",
         version="1",
         definition_sha256=_digest(),
@@ -850,3 +851,47 @@ def test_execution_result_identity(owner_engine, two_tenants, frozen_now, mismat
                              data).rowcount == 1
         assert not c.scalar(check, data)
         tx.rollback()
+
+
+@pytest.mark.parametrize("change,detail", [
+    ("passed_gate=false", "did not pass"),
+    ("status='running', ended_at=NULL", "did not finish"),
+    ("status='aborted'", "did not finish"),
+    ("violations=1, passed_gate=false", "violations"),
+    ("passed_cases=0", "did not pass"),
+    ("other", "not an evaluation of this project"),
+])
+def test_release_requires_passing_project_evaluations(
+    owner_engine, app_engine, two_tenants, frozen_now, change, detail
+):
+    tenant, _ = two_tenants
+    with owner_engine.begin() as c:
+        mine = _seed(c, tenant_id=tenant, now=frozen_now, project_code="ev-gate")
+        key = mine["subjects"]["eval_run"]
+        if change == "other":
+            other = _seed(c, tenant_id=tenant, now=frozen_now, project_code="ev-other")
+            c.execute(text("UPDATE eval_suites SET project_id=:p WHERE suite_id="
+                           "(SELECT suite_id FROM eval_runs WHERE eval_run_id=:e)"),
+                      {"p": other["project_id"], "e": key})
+        else:
+            c.execute(text(f"UPDATE eval_runs SET {change} WHERE eval_run_id=:e"), {"e": key})
+    with _client(app_engine, tenant_id=tenant, user_id=mine["user_id"], now=frozen_now,
+                 observation=_observation(mine["project_id"], mine["model_id"], "1.0.0")) as client:
+        result = client.post(_path(mine), json=DECLARATION, headers=_headers())
+        assert result.status_code == 409, result.text
+        assert detail in result.json()["detail"]
+        assert _stage(owner_engine, mine["version_id"]) == "draft"
+        path = f"/v1/projects/{mine['project_id']}/eval/runs"
+        page = client.get(path, params={"limit": 1})
+        assert page.status_code == 200, page.text
+        if change == "other":
+            assert page.json()["items"] == []
+            assert client.get(f"/v1/projects/{other['project_id']}/eval/runs").status_code == 403
+        else:
+            item, = page.json()["items"]
+            assert item["evalRunId"] == key and item["projectId"] == mine["project_id"]
+            assert set(item) == {"projectId", "evalRunId", "suiteId", "suiteName", "suiteVersion",
+                                 "adapter", "status", "totalCases", "passedCases", "erroredCases",
+                                 "violations", "passedGate", "startedAt", "endedAt"}
+            assert client.get(path, params={"after": key}).json() == {"items": [], "nextCursor": None}
+        assert client.get(path, params={"limit": 101}).status_code == 422

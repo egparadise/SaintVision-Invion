@@ -56,6 +56,7 @@ class Row:
         self.stage = "released"
         self.content_sha256 = SHA
         self.produced_by_run_id = None
+        self.retention_pinned_until = None
 
 
 class Parent:
@@ -154,6 +155,7 @@ def trace_body(**overrides):
         "stage": "released",
         "contentSha256": SHA,
         "producedByRunId": None,
+        "retentionPinnedUntil": None,
         "datasets": [],
         "deployments": [],
         "missing": [],
@@ -255,6 +257,9 @@ class ServiceSession:
     def execute(self, statement):
         text = str(statement)
         self.statements.append(text)
+        if "eval_runs JOIN eval_suites" in text:
+            assert "eval_suites.project_id =" in text and "eval_runs.tenant_id =" in text
+            return _Iter([])
         if "dataset_versions" in text:
             return _Result(self.datasets)
         raise AssertionError(text)
@@ -307,7 +312,7 @@ def test_02_07_unresolved_subjects_keep_fully_traceable_false_and_say_why():
     )
     # The version has no originating run. Recorded references still contribute
     # to the scoped counts, while approval requires confirmed execution lineage.
-    assert trace["missing"] == ["approval"]
+    assert set(trace["missing"]) == {"approval", "eval_run"}
     assert trace["unresolved"] == [
         {"kind": "approval", "count": 1},
         {"kind": "code_commit", "count": 1},
@@ -329,7 +334,8 @@ def test_03_rows_that_will_not_be_served_are_never_read():
         datasets=[],
     )
     issued = " ".join(session.statements)
-    for table in ("code_commits", "container_images", "eval_runs", "approvals"):
+    assert "eval_runs.passed_gate" in issued and "eval_results.observed" not in issued
+    for table in ("code_commits", "container_images", "approvals"):
         assert table not in issued, table
 
 

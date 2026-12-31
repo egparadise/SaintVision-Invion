@@ -151,7 +151,10 @@ class WorkspaceGit:
         repository alias are not returned.
         """
         if after is not None:
-            after = identity(after)
+            try:
+                after = identity(after)
+            except ValueError:
+                raise DomainError("VAL-0003", "Invalid operation cursor", 422) from None
         if type(limit) is not int or not 1 <= limit <= 100:
             raise DomainError("VAL-0003", "Invalid page size", 422)
         with self.db.transaction(principal.tenant_id) as conn:
@@ -166,10 +169,10 @@ class WorkspaceGit:
                              AND o.event_type='inv.git.completed'
                              AND o.payload->>'operationId'=g.operation_id::text) AS completed_at
                    FROM inv.git_operations g
-                   WHERE g.project_id=%s AND g.phase='completed' AND g.payload->>'mode'='push'
+                   WHERE g.tenant_id=%s AND g.project_id=%s AND g.phase='completed' AND g.payload->>'mode'='push'
                      AND (%s::uuid IS NULL OR g.operation_id>%s::uuid)
                    ORDER BY g.operation_id LIMIT %s""",
-                (project, after, after, limit + 1),
+                (principal.tenant_id, project, after, after, limit + 1),
             ).fetchall()
         return {
             "items": [

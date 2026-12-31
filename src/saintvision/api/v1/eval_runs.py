@@ -34,10 +34,12 @@ keeps a transaction from being held open across either.
 
 from __future__ import annotations
 
+import datetime as dt
 import re
 from typing import Any, Mapping
 
 from fastapi import APIRouter, Depends, Header, Request
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ...adapters import agents
@@ -57,6 +59,7 @@ from ..deps import (
     serialise_idempotent_write,
     store_idempotent_response,
 )
+from .lineage_query import _cursor, _limit, _membership, _query
 from ..lock_wait import bounded_lock_wait
 from ..problem import (
     AUTH_PROJECT,
