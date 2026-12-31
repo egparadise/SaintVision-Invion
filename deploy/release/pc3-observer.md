@@ -47,6 +47,17 @@ sudo journalctl -u sv-alarm-check.service --since '3 minutes ago' --no-pager
 
 하루 한 번 PC3에서 기존 런타임 환경으로 아래 조회만 한다. remaining이 양수이거나 조회가 실패하면 담당자가 게시와 저장소 상태를 조사한다. 자동 재처리는 하지 않는다. 업로드의 30초 증거 및 1분 정리는 [별도 절차](../intranet/user-file-uploads.md)를 따른다.
 
+<!-- daily-check -->
 ```bash
-python tools/reconcile_storage_parts.py --tenant "$TENANT_ID" --epoch "$INV_RECOVERY_EPOCH" --object-store "$STORE_JSON"
+docker compose -p "$INV_RELEASE_COMPOSE_PROJECT" -f docker-compose.prod.yml \
+  run --rm -T --no-deps --pull never -e TENANT_ID control-plane sh -ec '
+    cd /app
+    export PYTHONPATH=/app/src:/app/services/control-plane/src
+    export INV_DATABASE_URL="$INV_RUNTIME_DSN"
+    umask 077
+    STORE_JSON="$(mktemp)"
+    trap "rm -f -- \"$STORE_JSON\"" EXIT
+    python -c "import json,os; print(json.dumps(json.load(open(os.environ[\"INV_API_CONFIG\"]))[\"configurationReadiness\"][\"objectStore\"]))" > "$STORE_JSON"
+    python tools/reconcile_storage_parts.py --tenant "$TENANT_ID" --epoch "$INV_RECOVERY_EPOCH" --object-store "$STORE_JSON"
+  '
 ```

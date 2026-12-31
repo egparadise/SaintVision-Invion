@@ -3,7 +3,6 @@
 from datetime import datetime, timezone
 import os
 from pathlib import Path
-from time import monotonic
 from uuid import UUID
 
 from cryptography import x509
@@ -32,7 +31,7 @@ def client(root=ROOT):
     )
 
 
-def configured():
+def credentials():
     tenant, tls = client()
     dsn = trusted_file(ROOT / "runtime.dsn").decode().strip()
     db = Database(dsn, recovery_epoch=os.environ["INV_RECOVERY_EPOCH"])
@@ -44,6 +43,10 @@ def configured():
             or ExtendedKeyUsageOID.CLIENT_AUTH not in usages
             or not leaf.not_valid_before_utc <= datetime.now(timezone.utc) < leaf.not_valid_after_utc):
         raise ValueError()
+    return tenant, db, tls, dsn, leaf.not_valid_after_utc
+
+
+def verify_database(db, tenant):
     with db.transaction(tenant) as conn:
         if not conn.execute("SELECT 1 FROM inv.tenants WHERE tenant_id=%s", (tenant,)).fetchone():
             raise ValueError()
@@ -51,31 +54,30 @@ def configured():
             raise ValueError()
         for table in ("nodes", "node_resource_snapshots", "node_channels", "node_probes"):
             conn.execute("SELECT node_id FROM inv." + table + " LIMIT 0")
-    return tenant, db, tls, dsn
+
+
+class DuplicateObserver(Exception):
+    pass
 
 
 def singleton(dsn, tenant):
     # A dedicated session holds the lock without keeping a transaction open.
-    conn = psycopg.connect(dsn, autocommit=True, connect_timeout=5)
+    conn = psycopg.connect(dsn, autocommit=True, connect_timeout=2, tcp_user_timeout=2000,
+                           options="-c statement_timeout=1500")
     try:
         if not conn.execute(
             "SELECT pg_try_advisory_lock(hashtextextended(%s,0))", ("inv.observer:" + str(UUID(tenant)),)
         ).fetchone()[0]:
-            raise RuntimeError()
+            raise DuplicateObserver()
         return conn
     except Exception:
         conn.close()
         raise
 
 
-def healthy():
-    try:
-        return 0 <= monotonic() - float(PULSE.read_text()) <= 30
-    except (OSError, ValueError):
-        return False
-
-
 def heartbeat():
+    from time import monotonic
+
     pending = PULSE.with_suffix(".tmp")
     pending.write_text(str(monotonic()))
     pending.replace(PULSE)

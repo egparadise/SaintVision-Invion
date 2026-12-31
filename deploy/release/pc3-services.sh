@@ -3,6 +3,11 @@ set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 ACTION="${1:-config}"
+LEGACY="${INV_RELEASE_LEGACY_FOUR:-0}"
+case "$LEGACY:$ACTION" in
+  0:*|1:preflight|1:rollback) ;;
+  *) echo "legacy four is only for explicit rollback and preflight" >&2; exit 2 ;;
+esac
 PROJECT="${INV_RELEASE_COMPOSE_PROJECT:-}"
 [[ "$PROJECT" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo "INV_RELEASE_COMPOSE_PROJECT must be explicit and valid" >&2; exit 2; }
 COMPOSE=(docker compose --project-name "$PROJECT" -f "$ROOT/docker-compose.prod.yml")
@@ -101,7 +106,7 @@ verify_rollback() {
 rollback_images() {
   local manifest="${INV_RELEASE_ROLLBACK_MANIFEST:-}" service image
   [[ -s "$manifest" ]] || { echo "previous release manifest is required" >&2; exit 2; }
-  ROLLBACK_ROWS="$(python - "$manifest" "$PROJECT" <<'PY'
+  ROLLBACK_ROWS="$(python - "$manifest" "$PROJECT" "$LEGACY" <<'PY'
 import json
 from pathlib import Path
 import re
@@ -112,7 +117,9 @@ if manifest.get("schemaVersion") != "role-release-inspection:1" or manifest.get(
     raise SystemExit("rollback manifest project differs")
 services = manifest.get("services")
 expected = {"postgres", "minio", "control-plane", "worker"}
-if not isinstance(services, dict) or set(services) not in (expected, expected | {"observer"}):
+if sys.argv[3] != "1":
+    expected.add("observer")
+if not isinstance(services, dict) or set(services) != expected:
     raise SystemExit("rollback manifest must pin every PC3 service")
 for name, service in services.items():
     image = service.get("imageId", "") if isinstance(service, dict) else ""
@@ -127,6 +134,10 @@ PY
     [[ "$service" != minio || "$image" == "$MINIO_ID" ]] ||
       { echo "rollback would change MinIO server image" >&2; exit 2; }
   done <<< "$ROLLBACK_ROWS"
+  if [[ "$LEGACY" == 1 ]]; then
+    echo "Legacy four-service rollback: observer will stop. Keep scheduling closed." >&2
+    SERVICES=(postgres minio control-plane worker)
+  fi
   # Compose reads only the previously validated IDs, never mutable tags.
   ROLLBACK_FILE="$(mktemp)"
   trap 'rm -f -- "$ROLLBACK_FILE"' EXIT
@@ -148,7 +159,10 @@ case "$ACTION" in
     "${COMPOSE[@]}" config --quiet
     require_existing_environment
     require_local_images
-    require_observer
+    if [[ "$LEGACY" == 1 || -n "${INV_RELEASE_ROLLBACK_MANIFEST:-}" ]]; then
+      rollback_images
+    fi
+    if [[ "$LEGACY" == 0 ]]; then require_observer; fi
     ;;
   ps)
     "${COMPOSE[@]}" ps "${SERVICES[@]}"
@@ -167,11 +181,7 @@ case "$ACTION" in
     require_local_images
     "${COMPOSE[@]}" config --quiet
     rollback_images
-    if grep -q '^observer|' <<< "$ROLLBACK_ROWS"; then
-      require_observer
-    else
-      SERVICES=(postgres minio control-plane worker)
-    fi
+    if [[ "$LEGACY" == 0 ]]; then require_observer; fi
     "${COMPOSE[@]}" stop observer
     "${COMPOSE[@]}" up -d --no-build --pull=never "${SERVICES[@]}"
     verify_rollback

@@ -128,26 +128,108 @@ def test_release_observer(node_runtime, postgres, tmp_path, monkeypatch):
             while sample()[2] <= after:
                 assert time.monotonic() < until
                 time.sleep(.2)
-            # End only this disposable database's singleton lock session.
-            # Docker must restore the service after the observer exits.
             prior = sample()[2]
-            terminated = db.execute(
-                "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype='advisory' AND granted "
-                "AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) "
-                "AND pid IN (SELECT pid FROM pg_stat_activity WHERE usename=%s)",
-                (postgres.runtime_role,),
-            ).fetchall()
-            assert terminated == [(True,)]
-            until = time.monotonic() + 30
+            pg = os.environ["PG_SERVICE"]
+            db.close()
+            docker("stop", pg)
+            stopped = time.monotonic()
+            try:
+                time.sleep(121)
+            finally:
+                began = time.monotonic()
+                docker("start", pg)
+            downtime = began - stopped
+            assert downtime >= 120
+            until = began + 45
             while True:
-                status = docker("inspect", "-f", "{{.RestartCount}} {{.State.Health.Status}}", "saintvision-observer")
-                if status == "1 healthy" and sample()[2] > prior:
+                assert time.monotonic() < until
+                try:
+                    db = psycopg.connect(postgres.owner, autocommit=True, connect_timeout=2)
                     break
-                assert time.monotonic() < until, status
-                time.sleep(1)
+                except psycopg.OperationalError:
+                    time.sleep(.2)
+            with db:
+                ready = time.monotonic()
+                while True:
+                    state, reported, stamp, age = sample()
+                    if stamp > prior and age < 10 and state == reported == "online":
+                        break
+                    assert time.monotonic() < until
+                    time.sleep(.2)
+                recovered = time.monotonic()
+                assert db.execute(
+                    "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND granted "
+                    "AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) "
+                    "AND pid IN (SELECT pid FROM pg_stat_activity WHERE usename=%s)",
+                    (postgres.runtime_role,),
+                ).fetchone()[0] == 1
+            logs = [json.loads(line) for line in docker("logs", "saintvision-observer").splitlines()]
+            assert any(row.get("certificateExpiring") for row in logs)
+            unavailable = [row for row in logs if row.get("status") == "observer-db"]
+            assert len(unavailable) > 1 and all(row["overdueOnline"] is None for row in unavailable)
+            assert docker("inspect", "-f", "{{.RestartCount}}", "saintvision-observer") == "0"
+            print("PC3 DB", json.dumps(dict(stopped=downtime, fromStart=recovered-began,
+                                              fromReady=recovered-ready, failures=len(unavailable))))
             print("PC3 observer", json.dumps(dict(fromHeartbeatSeconds=offline, restoredSeconds=restored)))
         finally:
             a.daemon.send_signal(signal.SIGCONT)
             a.daemon.terminate()
             a.daemon.wait(timeout=10)
             docker(*compose, "stop", "observer")
+
+
+def test_pc3_alarm_roles(env, tmp_path, monkeypatch, capsys):
+    from sqlalchemy import create_engine, URL, text
+    from tools import alarm_check, pc3_alarm
+    params = psycopg.conninfo.conninfo_to_dict(env.runtime)
+    url = URL.create("postgresql+psycopg", username=params["user"], password=params["password"],
+                     host=params["host"], port=int(params["port"]), database=env.database_name)
+    tables = ["inv.tenants", "inv.nodes", "public.storage_checks", "public.storage_contributions",
+              "public.backup_records", "public.recovery_drills"]
+    for role in ("inv_kernel", "inv_app"):
+        source = psycopg.conninfo.conninfo_to_dict(env.owner) if role == "inv_app" else params
+        engine = create_engine(url.set(username=source["user"], password=source["password"]))
+        try:
+            with engine.begin() as conn:
+                if role == "inv_app":
+                    conn.execute(text("SET LOCAL ROLE inv_app"))
+                conn.execute(text("SELECT set_config('inv.tenant_id', :id, true)"), {"id":env.tenant})
+                allowed = [table for table in tables if not alarm_check.row_access(conn, table, env.tenant)]
+                print("PC3 alarm access", role, allowed)
+                for table in allowed:
+                    conn.execute(text("SELECT count(*) FROM " + table))
+                if role == "inv_kernel":
+                    assert set(allowed) == set(tables[:2])
+        finally:
+            engine.dispose()
+    (tmp_path / "dsn").write_text(url.render_as_string(hide_password=False))
+    (tmp_path / "tenant").write_text(env.tenant)
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(tmp_path))
+    previous = capsys.readouterr().out
+    code = pc3_alarm.main()
+    result = json.loads(capsys.readouterr().out)
+    print(previous, "PC3 alarm verdict", result)
+    assert code in (0, 1, 2)
+    assert [row["status"] for row in result["alarms"][-2:]] == ["ok", "ok"]
+
+
+def test_pc3_daily_inventory(env, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.setenv("INV_RECOVERY_EPOCH", env.epoch)
+    monkeypatch.setenv("INV_RUNTIME_DSN", psycopg.conninfo.make_conninfo(env.runtime, host="postgres"))
+    monkeypatch.setenv("INV_RELEASE_COMPOSE_PROJECT", "observercheck")
+    monkeypatch.setenv("TENANT_ID", env.tenant)
+    image = docker("image", "inspect", "-f", "{{.Id}}", "observercheck-observer")
+    docker("tag", image, "observercheck-control-plane")
+    store = dict(providerId="pc3", endpoint="https://minio:9000", bucket="synthetic",
+                 region="us-east-1", prefix="parts", credentialFile="/run/saintvision/object-store.json")
+    config._write_and_verify(os.environ["INV_CONFIG_VOLUME"], image, {
+        "api.json": json.dumps({"configurationReadiness":{"objectStore":store}}).encode(),
+        "object-store.json": json.dumps(dict(accessKeyId="fixture",secretAccessKey="fixture")).encode(),
+    }, {"object-store.json"}, target=config.API_ROOT, verify="from pathlib import Path; assert Path('/run/saintvision/api.json').is_file()")
+    script = Path("deploy/release/pc3-observer.md").read_text().split("<!-- daily-check -->")[1].split("```bash\n")[1].split("```")[0]
+    result = subprocess.run(["bash", "-eu", "-c", script], capture_output=True, text=True, timeout=45)
+    assert result.returncode == 0, result.stderr[-300:]
+    assert json.loads(result.stdout) == {"remaining":0, "byState":{}}
+    print("PC3 inventory empty")

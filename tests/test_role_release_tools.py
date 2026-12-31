@@ -274,6 +274,10 @@ def test_pc3_full_rollback_pins_all_previous_images_without_build_or_pull(tmp_pa
     docker_dir, log_path = fake_docker(tmp_path)
     env = pc3_environment(tmp_path, docker_dir, log_path)
     env["INV_RELEASE_ROLLBACK_MANIFEST"] = str(manifest)
+    for action in ("preflight", "rollback"):
+        rejected = subprocess.run([BASH, pc3_script(), action], cwd=tmp_path, env=env, capture_output=True)
+        assert rejected.returncode != 0 and b"must pin" in rejected.stderr
+    env["INV_RELEASE_LEGACY_FOUR"] = "1"
     result = subprocess.run(
         [BASH, pc3_script(), "rollback"],
         cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30, check=False,

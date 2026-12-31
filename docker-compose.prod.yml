@@ -133,7 +133,7 @@ services:
     tmpfs:
       - /run/observer-health:rw,noexec,nosuid,nodev,size=64k,uid=65532,gid=65532,mode=0700
     healthcheck:
-      test: ["CMD", "python", "-B", "-c", "from inv.observer_release import healthy; raise SystemExit(0 if healthy() else 1)"]
+      test: ["CMD", "python", "-ISB", "-c", "import time; raise SystemExit(0 if 0 <= time.monotonic() - float(open('/run/observer-health/last').read()) <= 30 else 1)"]
       interval: 5s
       timeout: 3s
       retries: 2

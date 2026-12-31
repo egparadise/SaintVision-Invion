@@ -18,7 +18,7 @@ def test_observer_uses_only_its_private_volume_and_bounded_local_logs():
     assert service["read_only"] and service["user"] == "65532:65532"
     assert service["restart"] == "unless-stopped" and "ports" not in service
     assert service["cap_drop"] == ["ALL"] and service["security_opt"] == ["no-new-privileges:true"]
-    assert not service.get("privileged") and "healthy" in service["healthcheck"]["test"][-1]
+    assert not service.get("privileged") and "/run/observer-health/last" in service["healthcheck"]["test"][-1]
     assert service["logging"] == {"driver": "local", "options": {"max-size": "5m", "max-file": "4"}}
     assert [entry.split("=")[0] for entry in service["environment"]] == ["INV_RECOVERY_EPOCH"]
     mount, = service["volumes"]

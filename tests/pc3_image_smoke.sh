@@ -34,7 +34,7 @@ docker build -q -t pincheck-observer - <<'EOF'
 FROM postgres:16-alpine
 ENTRYPOINT ["sh","-c","case $# in 0) exit 1;; esac; case $* in *--check) exit 0;; *) exec sleep 1800;; esac","fixture"]
 EOF
-"${pc3[@]}" preflight
+INV_RELEASE_ROLLBACK_MANIFEST= "${pc3[@]}" preflight
 before="$(docker inspect -f '{{.Id}}' saintvision-minio)"
 other="$(docker image inspect --format '{{index .RepoDigests 0}}' postgres:16-alpine)"
 reject() {
@@ -80,3 +80,25 @@ for name in control-plane worker observer; do
 done
 "${pc3[@]}" preflight
 echo 'All five IDs restored, original tags preserved and MinIO verified'
+
+# The previous worker volume exists, but it never had an observer companion.
+docker volume create pincheck-legacy-worker >/dev/null
+export INV_WORKER_CONFIG_VOLUME=pincheck-legacy-worker
+if docker volume inspect pincheck-legacy-worker-observer >/dev/null 2>&1; then exit 1; fi
+if "${pc3[@]}" preflight; then exit 1; fi
+if INV_RELEASE_LEGACY_FOUR=1 "${pc3[@]}" rollback; then exit 1; fi
+python - "$INV_RELEASE_ROLLBACK_MANIFEST" <<'PY'
+import json,sys
+from pathlib import Path
+path=Path(sys.argv[1])
+data=json.loads(path.read_text())
+del data["services"]["observer"]
+path.write_text(json.dumps(data))
+PY
+if "${pc3[@]}" rollback; then exit 1; fi
+export INV_RELEASE_LEGACY_FOUR=1
+"${pc3[@]}" preflight
+"${pc3[@]}" rollback
+[[ "$(docker inspect -f '{{.State.Running}}' saintvision-observer)" == false ]]
+if docker volume inspect pincheck-legacy-worker-observer >/dev/null 2>&1; then exit 1; fi
+echo 'Legacy four restored without observer volume; observer stopped'
