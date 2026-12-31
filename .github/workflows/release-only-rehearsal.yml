@@ -6,6 +6,55 @@ on:
 permissions:
   contents: read
 jobs:
+  failed-upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PYTHONPATH: .:src:services/control-plane/src:tools:tests:tests/integration
+      PRODUCT: ${{ github.sha }}
+      PRIOR: 72af3e4257462a98f6af2e7c55ddae05adbcefed
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Install Python test dependencies and Chromium
+        run: |
+          python -m pip install -q -r requirements-backend.txt -r requirements-test.txt playwright==1.62.0
+          python -m playwright install chromium
+      - name: Check manifest and site evidence
+        run: python -m pytest -q tests/test_on_site_evidence.py tests/test_role_release_tools.py -k "on_site_evidence or release_manifest_image_binding or release_inspection"
+      - name: Fetch pinned rollback inputs and build the previous portal
+        run: |
+          docker pull pgvector/pgvector:pg16
+          git fetch origin agent/codex/pc3-restore-tools agent/codex/r12-rollback-proof
+          git worktree add --detach "$RUNNER_TEMP/old74" 31e466c45ef7c79658b5448b1c03844f0084b49a
+          git worktree add --detach "$RUNNER_TEMP/restore" 82184b9cf8fcec60e8d5c2568ce8cfc48ca2a6ab
+          git show caaf7b692bd828b22bc2f09a146ae7d32dbb3616:tests/rollback-01b1-restore.sh > "$RUNNER_TEMP/rollback-01b1-restore.sh"
+          cd "$RUNNER_TEMP/old74/apps/web"
+          npm ci --ignore-scripts
+          npm run build
+      - name: Return to 0074 after candidate data recreation
+        run: |
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          export INV_PYTHON_NODE_IMAGE="sha256:$(printf '%064d' 1)"
+          mkdir -p apps/web/dist
+          python -m pytest -q -s --tb=short --junitxml=/tmp/failed-upgrade.xml tests/integration/pc3_release_rehearsal.py::test_failed_upgrade
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pc3-failed-upgrade
+          path: |
+            /tmp/failed-upgrade.xml
+            dist/failed-upgrade.json
   first-job:
     name: ${{ matrix.job }}
     strategy:
