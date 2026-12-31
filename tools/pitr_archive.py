@@ -146,7 +146,7 @@ class Site:
     def server(self) -> dict:
         return json.loads(self.sql("""SELECT json_build_object(
             'version', current_setting('server_version_num')::int, 'recovering', pg_is_in_recovery(),
-            'data', current_setting('data_directory'), 'segment', pg_size_bytes(current_setting('wal_segment_size')),
+            'timeline', (SELECT timeline_id FROM pg_control_checkpoint()), 'data', current_setting('data_directory'), 'segment', pg_size_bytes(current_setting('wal_segment_size')),
             'maxWal', pg_size_bytes(current_setting('max_wal_size')),
             'logZone', current_setting('log_timezone'), 'tablespaces', (SELECT count(*) FROM pg_tablespace) - 2,
             'cluster', (SELECT sum(pg_database_size(oid)) FROM pg_database),
@@ -368,7 +368,7 @@ def keep(site: Site, name: str, segment: int, closed: int) -> None:
         need(done.returncode == 0, "a WAL file could not be read from the data volume")
         need(not SEGMENT.fullmatch(name) or partial.stat().st_size == segment, "a WAL file has the wrong size")
         value = digest(partial)
-        os.utime(partial, (closed, closed))  # when PostgreSQL closed it, not when it was collected
+        os.utime(partial, (closed, closed))  # when the archive command copied it, not when it was collected
         if final.exists():
             need(digest(final) == value, "the archive already holds a different file with the same name")
         else:
@@ -497,7 +497,9 @@ def status(site: Site) -> dict:
         dropped = {match[1] for name in names | set(files["spool"]) if (match := GAP.fullmatch(name)) and match[1]}
         holes = len(set(missing(names, backup.start_segment, server["segment"]))
                     | {number(n, server["segment"]) for n in dropped if n[:8] == backup.start_segment[:8] and n >= backup.start_segment})
-        if holes:
+        if int(backup.start_segment[:8], 16) != server["timeline"]:
+            alarm("critical", "BASE_BACKUP_FROM_ANOTHER_TIMELINE")  # its WAL ends where the server branched off
+        elif holes:
             alarm("critical", "WAL_MISSING_AFTER_BACKUP")
         elif (now() - backup.taken_at).days >= retention.DEFAULT_DAYS:
             alarm("warning", "BASE_BACKUP_OLD")
@@ -603,29 +605,51 @@ def capacity(site: Site, *, backup_days: int) -> dict:
             "enough": next(row["enough"] for row in needs if row["keepDays"] == site.keep_days)}
 
 
+def keep_from(kept: list, days: int, at: dt.datetime) -> str | None:
+    """The first WAL file that is needed to return to any moment of the last ``days`` days.
+
+    The moment ``days`` ago is reached from the newest backup that is at least that old, so everything from its start stays.
+    ``pitr_archive_retention.plan`` counts only backups inside the period and would give that backup's WAL away.
+    None: no backup is that old, and nothing may go."""
+    old = [b for b in kept if b.taken_at and b.taken_at <= at - dt.timedelta(days=days)]
+    if not old:
+        return None
+    # A backup of unknown age may be the one someone needs: its WAL stays as well.
+    return min([max(old, key=lambda b: b.taken_at).start_segment, *(b.start_segment for b in kept if not b.taken_at)])
+
+
 def prune(site: Site, *, apply: bool) -> dict:
-    """WAL older than every backup the policy keeps. Base backups, their labels and records are never touched here."""
+    """WAL that no moment of the kept days needs. Base backups, their labels and records are never touched here."""
     with only_one(site):
-        plan = retention.plan(retention.load_archive(site.archive), backups(site), retention_days=site.keep_days, now=now())
-        edge, old = plan.oldest_retained_start_segment, []
+        kept = backups(site)
+        edge, gone, old = keep_from(kept, site.keep_days, now()), [], []
+
+        def needless(name):
+            return edge and WANTED.fullmatch(name) and SEGMENT.fullmatch(name[:24]) and name[:8] == edge[:8] and name[:24] < edge
+        gone = sorted(p.name for p in site.archive.iterdir() if needless(p.name))
         if edge and site.offsite:
-            old = sorted(p for p in offsite_ready(site).glob("*.gz.age") if SEGMENT.fullmatch(p.name[:24])
-                         and p.name[:8] == edge[:8] and p.name[:24] < edge)
+            old = sorted(p for p in offsite_ready(site).glob("*.gz.age") if needless(p.name[:-7]))
         pending = site.archive / PRUNING
-        if apply and (plan.delete_archive or old or pending.exists()):
+        if apply and (gone or old or pending.exists()):
             # Written first and kept as a record: an interruption leaves an alarm and the list of what was to go.
             listed = json.loads(pending.read_text()) if pending.exists() else {"startedAt": now().isoformat(), "wal": []}
             known_names = {row["name"] for row in listed["wal"]}
-            listed["wal"] += [{"name": name, "closedAt": utc((site.archive / name).stat().st_mtime)} for name in plan.delete_archive if name not in known_names]
-            partial = site.archive / (PRUNING + ".tmp")
-            partial.write_text(json.dumps(listed))
-            partial.replace(pending)
-            flush_folder(site.archive)
-            for path in [*(site.archive / name for name in plan.delete_archive), *old]:  # oldest first: what is left stays unbroken
+            listed["wal"] += [{"name": name, "closedAt": utc((site.archive / name).stat().st_mtime)} for name in gone if name not in known_names]
+
+            def save():
+                partial = site.archive / (PRUNING + ".tmp")
+                partial.write_text(json.dumps(listed))
+                partial.replace(pending)
+                flush_folder(site.archive)
+            save()
+            for path in [*(site.archive / name for name in gone), *old]:  # oldest first: what is left stays unbroken
                 path.unlink(missing_ok=True)
+            # What an earlier, interrupted run had listed can be kept by now: the record names only what is gone.
+            listed["wal"] = [row for row in listed["wal"] if not (site.archive / row["name"]).exists()]
+            save()
             pending.replace(site.archive / f".pruned-{now():%Y%m%dT%H%M%S%fZ}.json")
             flush_folder(site.archive)
-        return {"applied": apply, "keepDays": site.keep_days, "retainedBackups": len(plan.retained_backups), "deleteWal": len(plan.delete_archive),
+        return {"applied": apply, "keepDays": site.keep_days, "usableBackups": sum(not edge or b.start_segment >= edge for b in kept), "deleteWal": len(gone),
                 "deleteOffSite": len(old), "keepFrom": edge}
 
 
@@ -657,7 +681,11 @@ def unpack(source: Path, identity: Path, out: Path) -> dict:
             raise Refused("a decrypted file is damaged or could not be written") from None
         count += 1
     need(count, "the encrypted folder holds no WAL")
-    return {"unpacked": count}
+    names = {p.name for p in out.iterdir() if SEGMENT.fullmatch(p.name)}
+    size = max(((out / name).stat().st_size for name in names), default=1)
+    # Recovery to "latest" ends quietly before the first hole, so the holes are said here.
+    holes = sum(len(missing(names, min(n for n in names if n[:8] == line), size)) for line in {n[:8] for n in names})
+    return {"unpacked": count, "missingBetween": holes}
 
 
 def recover(base: Path, wal: Path, data: Path, *, target: str, image: str, name: str, port: int, wait: int = 3600) -> dict:

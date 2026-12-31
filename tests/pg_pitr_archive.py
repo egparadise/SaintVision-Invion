@@ -488,15 +488,28 @@ def test_the_installed_timer_unit_collects_and_reports(place):
 
 
 def test_prune_leaves_a_recoverable_archive(place, monkeypatch):
-    label = place.bases / "base-1" / "backup_label"
-    started = next(line for line in label.read_text().splitlines() if line.startswith("START TIME"))
-    label.write_text(label.read_text().replace(started, f"START TIME: {dt.datetime.now(UTC) - dt.timedelta(days=20):%Y-%m-%d %H:%M:%S} UTC"))
+    def aged(name, days):
+        label = place.bases / name / "backup_label"
+        started = next(line for line in label.read_text().splitlines() if line.startswith("START TIME"))
+        label.write_text(label.read_text().replace(started, f"START TIME: {dt.datetime.now(UTC) - dt.timedelta(days=days):%Y-%m-%d %H:%M:%S} UTC"))
+        return next(b.start_segment for b in tool.backups(place.site) if b.name == name)
+    time.sleep(1.1)
+    place.base_backup("base-3")
+    place.cli("verify", "--switch")
+    # The only backup that reaches seven days back is 20 days old: its WAL stays, and it still recovers after prune.
+    first = aged("base-1", 20)
+    assert place.cli("prune")["keepFrom"] == first
+    assert place.cli("prune", "--apply")["deleteWal"] > 0
+    name, found = place.recover(place.open_backup("base-1"), "latest")
+    assert found.get("recovered"), found
+    docker("rm", "-f", name)
+    second = aged("base-2", 8)
     place.config(keepDays=35)
     longer = place.cli("prune")
+    assert longer["keepFrom"] is None and longer["deleteWal"] == longer["deleteOffSite"] == 0
     place.config()
     planned = place.cli("prune")
-    # With 35 days the 20-day-old backup is kept, and only WAL from before it goes.
-    assert longer["retainedBackups"] == 2 and longer["keepFrom"] < planned["keepFrom"] and longer["deleteWal"] < planned["deleteWal"]
+    assert planned["keepFrom"] == second
     assert not planned["applied"] and planned["deleteWal"] > 0 and planned["deleteOffSite"] > 0
     real, calls = Path.unlink, []
 
@@ -512,7 +525,7 @@ def test_prune_leaves_a_recoverable_archive(place, monkeypatch):
             tool.prune(place.site, apply=True)
     assert codes(place.cli("status", expect=1)) == {"PRUNE_UNFINISHED": "warning"}
     assert place.cli("prune", "--apply")["deleteWal"] == planned["deleteWal"] - 1
-    record = json.loads(next((place.base / "wal").glob(".pruned-*.json")).read_text())
+    record = json.loads(sorted((place.base / "wal").glob(".pruned-*.json"))[-1].read_text())
     assert len(record["wal"]) == planned["deleteWal"]
     assert place.cli("prune")["deleteWal"] == 0 and (place.bases / "base-1.tar.age").is_file()
     assert place.cli("status")["alarms"] == []

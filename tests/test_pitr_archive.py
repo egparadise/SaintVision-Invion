@@ -97,11 +97,14 @@ def test_prune_deletes_only_wal_that_no_existing_kept_backup_needs(tmp_path, mon
     for n in range(1, 9):
         (site.archive / segment(n)).write_bytes(b"w")
     label(site.backups, "old", segment(2), now - dt.timedelta(days=20))
-    label(site.backups, "kept", segment(4), now - dt.timedelta(days=6))
+    label(site.backups, "kept", segment(4), now - dt.timedelta(days=8))
+    label(site.backups, "new", segment(6), now - dt.timedelta(days=1))
     # A label whose encrypted file is gone is no backup: it must not move the boundary.
     label(site.backups, "gone", segment(7), now - dt.timedelta(days=1), encrypted=False)
-    assert tool.prune(site, apply=False) == {"applied": False, "keepDays": 7, "retainedBackups": 1, "deleteWal": 3, "deleteOffSite": 0, "keepFrom": segment(4)}
-    assert tool.prune(tool.Site(config(tmp_path, keepDays=35)), apply=False)["keepFrom"] == segment(2)
+    assert tool.prune(site, apply=False) == {"applied": False, "keepDays": 7, "usableBackups": 2, "deleteWal": 3, "deleteOffSite": 0, "keepFrom": segment(4)}
+    assert tool.prune(tool.Site(config(tmp_path, keepDays=10)), apply=False)["keepFrom"] == segment(2)
+    longer = tool.prune(tool.Site(config(tmp_path, keepDays=35)), apply=False)
+    assert longer["keepFrom"] is None and longer["deleteWal"] == 0  # no backup is that old
     assert len(list(site.archive.iterdir())) == 8
     real, calls = Path.unlink, []
 
@@ -115,11 +118,39 @@ def test_prune_deletes_only_wal_that_no_existing_kept_backup_needs(tmp_path, mon
         tool.prune(site, apply=True)
     monkeypatch.setattr(Path, "unlink", real)
     assert (site.archive / tool.PRUNING).is_file() and tool.kept_since(site, SIZE)[0]
+    # Listed for removal, then kept for longer: it is still there and must not be recorded as gone.
+    tool.prune(tool.Site(config(tmp_path, keepDays=35)), apply=True)
+    first = next(site.archive.glob(".pruned-*"))
+    assert [row["name"] for row in json.loads(first.read_text())["wal"]] == [segment(1)]
+    first.unlink()
     tool.prune(site, apply=True)
     record, *left = sorted(p.name for p in site.archive.iterdir())
     assert left == [segment(n) for n in range(4, 9)]
-    assert [row["name"] for row in json.loads((site.archive / record).read_text())["wal"]] == [segment(n) for n in range(1, 4)]
-    assert {p.name for p in site.backups.iterdir()} == {"old", "old.tar.age", "kept", "kept.tar.age", "gone"}
+    assert [row["name"] for row in json.loads((site.archive / record).read_text())["wal"]] == [segment(n) for n in range(2, 4)]
+    assert {p.name for p in site.backups.iterdir()} == {"old", "old.tar.age", "kept", "kept.tar.age", "new", "new.tar.age", "gone"}
+
+
+@pytest.mark.parametrize("every", [1, 7])
+@pytest.mark.parametrize("age_hours", [1, 23])
+def test_after_prune_every_moment_of_seven_days_can_still_be_reached(tmp_path, monkeypatch, every, age_hours):
+    monkeypatch.setattr(tool, "flush_folder", lambda path: None)
+    monkeypatch.setattr(tool, "only_one", lambda site: __import__("contextlib").nullcontext())
+    site, now = tool.Site(config(tmp_path)), dt.datetime.now(dt.timezone.utc)
+    hours = 30 * 24  # one WAL file an hour, the newest just now
+    closed = {segment(n): now - dt.timedelta(hours=hours - n) for n in range(1, hours + 1)}
+    for name in closed:
+        (site.archive / name).write_bytes(b"w")
+    for n, back in enumerate(range(age_hours, hours - 24, every * 24)):
+        label(site.backups, f"b{n}", segment(hours - back), now - dt.timedelta(hours=back))
+    assert tool.prune(site, apply=True)["deleteWal"] > 0
+    left = {p.name for p in site.archive.iterdir() if tool.SEGMENT.fullmatch(p.name)}
+    for back in (7 * 24, 6 * 24, 25, 1):
+        moment = now - dt.timedelta(hours=back)
+        reach = [b for b in tool.backups(site) if b.taken_at <= moment]
+        start = max(reach, key=lambda b: b.taken_at).start_segment
+        assert {name for name, at in closed.items() if name >= start} <= left, back
+    assert tool.missing(left, min(left), SIZE) == []
+    assert len(left) <= (7 + every) * 24 + 1  # and no more than capacity plans for
 
 
 def test_nothing_is_measured_from_less_than_a_day_and_a_hole_starts_the_row_again(tmp_path):
