@@ -1,4 +1,6 @@
 """Hosted-only signed replacement and renewal using a real Go journal and PostgreSQL."""
+from contextlib import nullcontext
+import errno
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -47,7 +49,7 @@ def signed_files(folder, document, issuer, voters_by_id, prefix=""):
         record(folder/f"{prefix}vote{index}.json", canonical(sign(document, key, person)))
 
 
-def configure_site(s, slot, prior, worker, cid, cohort, state, epoch):
+def configure_site(s, slot, prior, worker, cid, cohort, state, epoch, transport):
     # The local transport models distinct filesystems on one hosted runner.
     # Keep the control key and retirement archive out of the worker settings.
     folder = s.home / ("evidence-" + slot)
@@ -55,7 +57,7 @@ def configure_site(s, slot, prior, worker, cid, cohort, state, epoch):
     site = s.home / (slot + "-site.json")
     common = dict(tenant=s.tenant, node=s.identity, epoch=epoch, previousRoot=str(prior),
                   workerRoot=str(worker), contribution=cid, owner=cohort.owner)
-    record(site, canonical(dict(common, controlKey=str(state/"control-key.pem"), transport="local")))
+    record(site, canonical(dict(common, controlKey=str(state/"control-key.pem"), transport=transport)))
     target = TRUST/"contribution-worker.json"
     if cohort.worker_config is not None:
         if target.is_symlink() or target.read_bytes() != cohort.worker_config:
@@ -71,6 +73,15 @@ def configure_site(s, slot, prior, worker, cid, cohort, state, epoch):
 def replace(request, cycle, slot, cohort):
     # Scenario verifies the runner, workspace, run ID and disposable DB port first.
     s = Scenario(request, slot, cycle.bundle, cycle.output)
+    from contribution_split_transport import split_transport
+    transport = nullcontext("local") if slot == "node2" else split_transport(
+        Path(sys.executable), s.worker.with_name("node_contribution_receiver.py"),
+        s.identity, s.home/("ssh-" + slot))
+    with transport as connection:
+        return enroll(request, cycle, slot, cohort, s, connection)
+
+
+def enroll(request, cycle, slot, cohort, s, connection):
     checkpoint(slot)
     assert not os.path.samefile("/proc/self/ns/mnt", "/proc/1/ns/mnt")
     state = cycle.state
@@ -133,7 +144,7 @@ def replace(request, cycle, slot, cohort):
     prior = s.root
     root = prior.with_name(slot + "-storage")
     root.mkdir(mode=0o700)
-    evidence, site = configure_site(s, slot, prior, root, cid, cohort, state, request["epoch"])
+    evidence, site = configure_site(s, slot, prior, root, cid, cohort, state, request["epoch"], connection)
     program = s.worker.with_name("node_contribution_enrollment.py")
 
     def closed_gate():
@@ -191,6 +202,15 @@ def replace(request, cycle, slot, cohort):
     options = ["--previous-root", prior, "--contribution", cid, "--retirement", retirement]
     issuer = load_pem_private_key((s.home/"offline/approval.key").read_bytes(),
                                   (s.home/"offline/approval.password").read_bytes())
+    from node_host_boot import UNIT_PATH
+    previous = json.loads((prior/"initial-created-start.done").read_bytes())["previous"]
+    fingerprint = measure(request)[0][slot].certificate_sha256
+    admit(s, previous, fingerprint, observer, db, node)
+    boot_action(s, "pause", "--supervision-only")
+    assert (prior/"boot-paused").read_bytes() == b"maintenance"
+    assert UNIT_PATH.read_bytes() == unit_bytes(s, prior)
+    record(prior/"original.service", UNIT_PATH.read_bytes())
+    checkpoint("supervisor-paused")
     authorized = run("authorize", *options)
     raw_stage = (evidence/"stage.json").read_bytes()
     assert authorized == {"stage": "authorization-required", "sha256": hashlib.sha256(raw_stage).hexdigest()}
@@ -230,6 +250,11 @@ def replace(request, cycle, slot, cohort):
         assert active.status == "active" and active.version == plan["registration"]["version"]
     engine.dispose()
     assert run("check", *confirmed, *flags)["stage"] == "active"
+    assert (root/"boot-paused").read_bytes() == b"maintenance"
+    assert (root/"boot-container").read_text("ascii") == s.name
+    assert (prior/"original.service").read_bytes() == unit_bytes(s, prior)
+    check_read_only(s, source)
+    release_unit(s, "replacement.service")
     checkpoint("active")
     return s, plan, args, db, node
 
@@ -237,32 +262,22 @@ def replace(request, cycle, slot, cohort):
 def restart_and_sample(s, plan, current, args, database, node):
     """Use the installed supervisor to recover the same ID on a disposable runner."""
     import time
-    from node_host_boot import PURPOSE, UNIT, UNIT_PATH, admission, pinned
+    from node_host_boot import pinned, UNIT_PATH
     from node_fixed_runtime import docker_action
     from node_host_container import stopped
 
-    if os.environ.get("GITHUB_ACTIONS") != "true" or os.path.lexists(UNIT_PATH):
-        raise RuntimeError("expected an unused disposable supervisor slot")
-    boot = [sys.executable, str(s.worker.with_name("node_host_boot.py"))]
-    common = ["--worker-root", str(s.root)]
     old = plan["previousHost"]["container"]
-    request = subprocess.check_output([*boot, "request", *common, "--previous", old], timeout=30)
-    facts = json.loads(request)
-    assert facts["container"] == s.name and facts["certificate"] == current.certificate_sha256
     client = NodeTLSClient(ca_file=args.ca, certificate_file=args.cert, key_file=args.key)
     observer = NodeObservation(database, client)
-    observer.poll(node)
-    with database.transaction(node.tenant_id) as conn:
-        from node_signed_layout import canonical as encode
-        with conn.cursor(row_factory=psycopg.rows.tuple_row) as cursor:
-            raw = encode(admission(cursor, facts))
-    key = load_pem_private_key((s.home/"offline/approval.key").read_bytes(),
-                               (s.home/"offline/approval.password").read_bytes())
-    record(s.root/"admit.json", raw)
-    record(s.root/"admit.sig", key.sign(PURPOSE.encode()+b"\0"+raw))
+    if os.path.lexists(UNIT_PATH):
+        raise RuntimeError("unexpected systemd unit")
+    record(UNIT_PATH, (s.root/"replacement.service").read_bytes())
+    UNIT_PATH.chmod(0o644)
+    assert UNIT_PATH.read_bytes() == unit_bytes(s, s.root)
+    subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=30)
+    boot_action(s, "unpause")
     try:
-        subprocess.run([*boot, "enable", *common, "--document", s.root/"admit.json",
-                        "--signature", s.root/"admit.sig"], check=True, timeout=45)
+        facts = admit(s, old, current.certificate_sha256, observer, database, node, restored=True)
         before = pinned(s.root)[1]["started"]
         docker_action("stop", s.name)
         until = time.monotonic() + 80
@@ -282,19 +297,72 @@ def restart_and_sample(s, plan, current, args, database, node):
         checkpoint("supervised-sample")
     finally:
         if UNIT_PATH.exists():
-            subprocess.run(["systemctl", "disable", "--now", UNIT], check=True, timeout=60)
-            # One disposable runner has a single systemd unit name. Archive only
-            # the exact unit this exercise generated before testing the next host.
-            expected = subprocess.check_output([
-                sys.executable, "-E", "-s", "-c",
-                "from node_host_boot import unit; from pathlib import Path; import sys; "
-                "sys.stdout.buffer.write(unit(Path(sys.argv[1])))", str(s.root),
-            ], cwd=s.worker.parent, timeout=15)
-            if UNIT_PATH.is_symlink() or UNIT_PATH.read_bytes() != expected:
-                raise RuntimeError("unexpected supervisor unit")
-            record(s.root/"tested-unit.service", expected)
-            UNIT_PATH.unlink()
-            subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=30)
+            release_unit(s, "tested-unit.service")
+
+
+def admit(s, old, fingerprint, observer, database, node, *, restored=False):
+    from node_host_boot import PURPOSE, UNIT_PATH, admission
+
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.path.lexists(UNIT_PATH) != restored:
+        raise RuntimeError("expected an unused disposable supervisor slot")
+    boot = [sys.executable, str(s.worker.with_name("node_host_boot.py"))]
+    common = ["--worker-root", str(s.root)]
+    request = subprocess.check_output([*boot, "request", *common, "--previous", old], timeout=30)
+    facts = json.loads(request)
+    assert facts["container"] == inspect(s.name)["Id"] and facts["certificate"] == fingerprint
+    observer.poll(node)
+    with database.transaction(node.tenant_id) as conn:
+        from node_signed_layout import canonical as encode
+        with conn.cursor(row_factory=psycopg.rows.tuple_row) as cursor:
+            raw = encode(admission(cursor, facts))
+    key = load_pem_private_key((s.home/"offline/approval.key").read_bytes(),
+                               (s.home/"offline/approval.password").read_bytes())
+    record(s.root/"admit.json", raw)
+    record(s.root/"admit.sig", key.sign(PURPOSE.encode()+b"\0"+raw))
+    subprocess.run([*boot, "enable", *common, "--document", s.root/"admit.json",
+                        "--signature", s.root/"admit.sig"], check=True, timeout=45)
+    return facts
+
+
+def unit_bytes(s, root):
+    return subprocess.check_output([
+        sys.executable, "-E", "-s", "-c",
+        "from node_host_boot import unit; from pathlib import Path; import sys; "
+        "sys.stdout.buffer.write(unit(Path(sys.argv[1])))", str(root),
+    ], cwd=s.worker.parent, timeout=15)
+
+
+def boot_action(s, action, *args):
+    subprocess.run([sys.executable, s.worker.with_name("node_host_boot.py"), action,
+                    "--worker-root", s.root, *args], timeout=60, check=True, capture_output=True)
+
+
+def release_unit(s, archive):
+    from node_host_boot import UNIT, UNIT_PATH
+    expected = unit_bytes(s, s.root)
+    if UNIT_PATH.is_symlink() or UNIT_PATH.read_bytes() != expected:
+        raise RuntimeError("unexpected supervisor unit")
+    subprocess.run(["systemctl", "disable", "--now", UNIT], check=True, timeout=60)
+    record(s.root/archive, expected)
+    UNIT_PATH.unlink()
+    subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=30)
+
+
+def check_read_only(s, source):
+    # Check the live mount, not merely the mode bits. Never truncate or write data.
+    entry = inspect(s.name)
+    assert entry["State"]["Running"]
+    view = Path("/proc")/str(entry["State"]["Pid"])/"root/contribution/data.bin"
+    assert view.samefile(source/"data.bin")
+    try:
+        fd = os.open(view, os.O_WRONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        if exc.errno != errno.EROFS:
+            raise
+    else:
+        os.close(fd)
+        raise AssertionError("writable contribution mount")
+    checkpoint("read-only")
 
 
 def renew(request, case):
