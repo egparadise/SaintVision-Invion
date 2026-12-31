@@ -1,15 +1,17 @@
 ---
 doc_id: "WORKBOARD-CODEX-001"
 title: "Codex 작업 현황"
-version: "1.0.369"
+version: "1.0.370"
 status: "review"
 author: "Codex"
-updated: "2026-12-31T11:44:28+09:00"
+updated: "2026-12-31T12:38:16+09:00"
 source_of_truth: "Git"
 active_card: "SUPERVISION-20261104 overall delivery supervision"
 active_card_status: "Train79 pre/post exact lanes passed; independent PG16 tool repair accepted with207 tests; next candidate hosted verification and bounded operations continue"
 active_card_next: "Validate candidate migration and Docs at exact head, land with a normal fast-forward and verify all lanes; finish reviewed attended renewal context while preserving OS/physical blockers"
 ---
+
+2026-12-31 **현장 명령 근거** · 72af3e42 · 40개 문서 183개 블록 분류. 15b DB 대조 21건 통과, Claude B 승인. 두 서버와 현장 RPO는 운영자 확인 대기. [[2026-12-31_06-20-02_KST_정책_하한_확인_Codex]]
 
 2026-12-31 **Git 게시 재검증** · 72af3e42의 별도 시험 52887573412 통과. Claude A와 B에게 인계. [[2026-12-31_06-20-02_KST_정책_하한_확인_Codex]]
 
