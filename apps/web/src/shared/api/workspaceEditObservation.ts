@@ -132,11 +132,7 @@ export function mapWorkspaceFilesToInvItems(
       version: String(editView.revision),
       contentHash: f.sha256,
       contentType: f.path.endsWith('.py') ? 'text/x-python' : 'text/plain',
-      replicas: [],
-      requiredReplicas: 1,
-      isPinned: false,
-      classification: 'internal',
-      updatedAt: new Date().toISOString(),
+      // The checkout says nothing about copies, pinning, classification or the time of change.
       content: decodedContent,
       source: 'kernel-checkout',
       decodeError,

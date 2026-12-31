@@ -79,7 +79,10 @@ describe('WorkspaceEditView contract fixture and workspaceEditObservation consum
     expect(item.contentHash).toBe('ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff');
     expect(item.content).toBe("print('hello')\n");
     expect(item.namespace).toBe('workspaces');
-    expect(item.replicas).toEqual([]);
+    // The checkout does not carry these, so they stay unknown instead of a made-up default.
+    for (const key of ['replicas', 'requiredReplicas', 'isPinned', 'classification', 'updatedAt'] as const) {
+      expect(item[key]).toBeUndefined();
+    }
     expect(item.uri).toBe('inv://workspaces/wsp_0123456789ABCDEFGHJKMNPQRS/src/main.py');
     expect(item.decodeError).toBeUndefined();
   });

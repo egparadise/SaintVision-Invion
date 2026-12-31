@@ -137,11 +137,12 @@ export interface InvFileItem {
   version: string;
   contentHash: string; // SHA-256
   contentType: string;
-  replicas: InvReplicaLocation[];
-  requiredReplicas: number;
-  isPinned: boolean;
-  classification: 'public' | 'internal' | 'confidential' | 'restricted';
-  updatedAt: string;
+  // Absent means that nobody asked the server; it is neither zero copies nor "not pinned".
+  replicas?: InvReplicaLocation[];
+  requiredReplicas?: number;
+  isPinned?: boolean;
+  classification?: 'public' | 'internal' | 'confidential' | 'restricted';
+  updatedAt?: string;
   content?: string | Uint8Array;
   source?: 'kernel-checkout' | 'demo' | 'user';
   decodeError?: string;
