@@ -1,5 +1,6 @@
-"""Hosted disposable trial only. Two Go Nodes with real mTLS and signed OIDC tokens."""
+"""Hosted disposable trial only. Four Go Nodes, two model replicas, with real mTLS and signed OIDC tokens."""
 import base64
+from copy import copy
 from datetime import timedelta
 import json
 import threading
@@ -78,7 +79,17 @@ def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch):
     live.start()
     request.addfinalizer(live.stop)
     client = connector(a, live, tmp_path)
-    for target in (a, b):
+    # Two more live workers have no model replica. Observe their actual
+    # capacity for the four-role reader, without making them model targets.
+    cohort = [a, b]
+    for slot in (3, 4):
+        parent = copy(first)
+        parent.path = first.path / f"other-{slot}"
+        parent.path.mkdir(mode=0o700)
+        idle = model.model_extra.__wrapped__(parent, SimpleNamespace(param=True))
+        cohort.append(next(idle))
+        request.addfinalizer(idle.close)
+    for target in cohort:
         NodeObservation(a.e.db, a.client).poll_resources(target.node)
 
     class TrialProbe(load.FieldProbe):
@@ -88,7 +99,7 @@ def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch):
             self.backup = {"disposable": True}
 
         def health(self):
-            assert all(node.daemon.poll() is None for node in (a, b))
+            assert all(node.daemon.poll() is None for node in cohort)
 
         def idle(self):
             with self.reader() as conn:
@@ -104,6 +115,8 @@ def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch):
     m["placement"].update(tenantId=a.e.tenant, projectId=a.e.project,
                           model=dict(modelId=a.body["modelId"], modelVersion=a.body["version"],
                                      workload=workload))
+    inventory = [target.e.node for target in cohort]
+    before = load.usage(client, inventory)
     start = load.now()
     raw, residue = load.wave(client, probe, m, 2, tmp_path / "wave", threading.Event(),
                              client.expires_at, start.isoformat(), time.monotonic_ns())
@@ -111,9 +124,11 @@ def test_reserve_and_cancel(requester, first, tmp_path, request, monkeypatch):
           "stops", raw["interruptions"], "residue", residue)
     assert not residue, residue
     assert not raw["interruptions"], ([r["error"] for r in raw["requests"]], raw["interruptions"])
-    nodes = {f"worker{i}": load.node_hash(node) for i, node in enumerate(probe.workers, 1)}
-    # The other two slots were not present. Only exercise the per-request replay
-    # here. The separate four-worker synthetic contract test exercises placement().
-    for row in raw["requests"]:
-        assert verifier.replay(row, {**nodes, "worker3": None, "worker4": None}, start)
+    nodes = {f"worker{i}": load.node_hash(node) for i, node in enumerate(inventory, 1)}
+    assert before == load.usage(client, inventory)
+    assert all(before[k] == v for k, v in raw["workers"].items())
+    measured = verifier.placement(dict(raw, workers=before), (load.now() - start) // timedelta(microseconds=1),
+                                  nodes, start)
+    assert measured["concurrency"] == 2
+    assert measured["determinismMismatchCount"] == measured["reservationOverflowCount"] == 0
     probe.idle()

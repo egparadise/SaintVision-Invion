@@ -36,6 +36,7 @@ class Fixture:
     lost = False
 
     def __init__(self):
+        self.arrivals = None
         self.records = {}
         self.responses = {}
         self.active = set()
@@ -57,6 +58,8 @@ class Fixture:
 
     def prepare_model_run(self, body, *, idempotency_key):
         assert body["nodeIds"] == self.workers and "targetNodeId" not in body["workload"]
+        if self.arrivals is not None:
+            self.arrivals.wait(timeout=30)
         with self.lock:
             run = str(len(self.records))
             at = load.now()
@@ -82,6 +85,9 @@ class Fixture:
         return self.records
 
     def unused(self, keys):
+        # An early synthetic response must not finish before the last simulated
+        # client has entered prepare on a busy CI runner. Real HTTP is untouched.
+        self.arrivals = threading.Barrier(len(keys))
         assert not self.responses.keys() & set(keys)
 
     def lookup(self, key):
@@ -179,7 +185,7 @@ def test_full_ladder_exports_only_final_wave(tmp_path):
     m.update(rungs=[20, 35, 50], waves=3)
     result = load.drive(f, f, m, tmp_path / "complete", load.now() + timedelta(minutes=5),
                         threading.Event())
-    assert result["status"] == "COLLECTED" and not result["executionMeasured"]
+    assert result["status"] == "COLLECTED" and not result["executionMeasured"], result
     assert len(f.records) == 315 and not f.active
     axis = json.loads((tmp_path / "complete/placement-axis.json").read_text())
     assert len(axis["raw"]["requests"]) == 50 and not axis["residue"]
@@ -232,3 +238,56 @@ def test_evidence_window_stops_admission_and_preserves_cleanup(monkeypatch, tmp_
         assert report["status"] == "UNMEASURED" and report["interruptions"]
         assert f.records and not f.active
         assert not (tmp_path / "stopped/placement-axis.json").exists()
+
+
+def test_signed_cli_signal_cleans_without_axis(tmp_path, monkeypatch):
+    import base64
+    import signal
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from tools import five_node_http_adapter as http
+
+    key = Ed25519PrivateKey.generate()
+    pub = tmp_path / "key.pub"
+    pub.write_bytes(key.public_key().public_bytes_raw())
+    m = setup()
+    m["placement"]["origin"] = "https://trial.invalid"
+    manifest = tmp_path / "manifest.json"
+    load.save(manifest, m)
+    approval = tmp_path / "approval.json"
+    times = dict(approvedBy="trial", approvedAt="2020-01-01T00:00:00Z",
+                 expiresAt="2099-01-01T00:00:00Z", sourceSha=m["sourceSha"])
+
+    def sign(path, schema, data):
+        signature = base64.b64encode(key.sign(load.plan._canonical(data))).decode()
+        load.save(path, dict(schemaVersion=schema, payload=data, signature=signature))
+
+    sign(approval, load.plan.APPROVAL_SCHEMA, dict(
+        times, runId=m["runId"], manifestSha256=load.plan._digest(m), windows=m["windows"],
+        deviceIds=[d["deviceId"] for d in m["devices"]], requestBudget=load.plan._request_budget(m)))
+    sign(tmp_path / "http-approval.json", http.APPROVAL_SCHEMA, dict(
+        times, tenantId="tenant", projectId="project", dataClass="synthetic",
+        allowedBaseUrls=[m["placement"]["origin"]]))
+    output = tmp_path / "result.json"
+    journal = tmp_path / "journal"
+    args = ["--manifest", str(manifest), "--output", str(output), "--placement-field", str(tmp_path)]
+    assert load.plan.main(args) == 3
+    assert json.loads(output.read_text())["reason"] == "PLAN_ONLY"
+    args += ["--execute", "--journal", str(journal), "--approval-file", str(approval),
+             "--approval-public-key", str(pub)]
+    assert load.plan.main(args) == 3 and not journal.exists()
+    f = Fixture()
+
+    def stop_when_active():
+        if f.active:
+            signal.raise_signal(signal.SIGINT)
+
+    f.health = stop_when_active
+    monkeypatch.setattr(load, "FieldProbe", lambda *_: f)
+    for method in ("resource_usage", "prepare_model_run", "run", "cancel"):
+        monkeypatch.setattr(load.ApprovedHttpAdapter, method, getattr(f, method))
+    previous = signal.getsignal(signal.SIGINT)
+    assert load.plan.main(args + ["--confirm-run", m["runId"]]) == 3
+    assert signal.getsignal(signal.SIGINT) == previous
+    result = json.loads(output.read_text())
+    assert result["interruptions"] and result["residue"] == []
+    assert len(f.records) == 2 and not f.active and not (journal / "placement-axis.json").exists()
