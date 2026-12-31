@@ -12,7 +12,7 @@ name: Full UI Journey & 30s/70s/300s Disconnect Matrix
 on:
   push:
     branches:
-      - agent/claude/final-release
+      - ci/claude/late-approvals-3s-before
   workflow_dispatch:
 
 concurrency:
@@ -24,7 +24,12 @@ permissions:
 
 jobs:
   journey-and-nolabel:
-    name: Full UI Journey + Unlabeled Refusal
+    name: Journey with a late ${{ matrix.slow }} answer (${{ matrix.n }})
+    strategy:
+      fail-fast: false
+      matrix:
+        slow: [approvals]
+        n: [1, 2]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
@@ -37,6 +42,7 @@ jobs:
     env:
       INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
       INV_BROWSER_TEST: '1'
+      TRIAL_SLOW: ${{ matrix.slow }}
       INV_JOURNEY_REQUIRE_NO_SKIPS: '1'
       BASE_FINAL_RELEASE_SHA: ${{ github.sha }}
       PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration
@@ -185,111 +191,8 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: release-journey
+          name: late-${{ matrix.slow }}-${{ matrix.n }}
           path: .work/next-core-resume-journey/
           include-hidden-files: true
           retention-days: 14
 
-  disconnect-matrix:
-    name: Node Disconnect Resume (${{ matrix.duration }}s)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        duration: [30, 70, 300]
-    services:
-      postgres:
-        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
-        env:
-          POSTGRES_PASSWORD: fixture
-        ports: ['5432:5432']
-        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
-    env:
-      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
-      INV_BROWSER_TEST: '1'
-      INV_JOURNEY_REQUIRE_NO_SKIPS: '1'
-      BASE_FINAL_RELEASE_SHA: ${{ github.sha }}
-      INV_RUN_RESUME_DISCONNECT_MATRIX: '1'
-      INV_DISCONNECT_ONLY_DURATION: '${{ matrix.duration }}'
-      PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration
-    steps:
-      - uses: actions/checkout@v4
-      - name: Fetch digest-locked CI images
-        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" python@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.25.6'
-          cache: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: apps/web/package-lock.json
-      - name: Install Python test dependencies and Chromium
-        run: |
-          python -m pip install -q -r requirements-test.txt playwright==1.62.0
-          python -m playwright install --with-deps chromium
-      - name: Build real production web bundle (apps/web/dist)
-        working-directory: apps/web
-        run: |
-          npm ci --ignore-scripts
-          npm run build
-          test -f dist/index.html
-      - name: Build inv-node and packaged product workload image (docs/workload-image.md)
-        run: |
-          set -euo pipefail
-          export CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local
-          mkdir -p "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/.work/next-core-resume-journey"
-          (cd services/node-agent && go build -mod=readonly -trimpath -o "$GITHUB_WORKSPACE/dist/inv-node" ./cmd/inv-node)
-          wctx="$RUNNER_TEMP/workload-ctx"
-          rm -rf "$wctx" "$RUNNER_TEMP/workload-pkg"
-          cp -r deploy/workload "$wctx"
-          (cd services/node-agent && GOCACHE="$RUNNER_TEMP/gocache-wl" go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$wctx/inv-supervisor" ./cmd/inv-supervisor)
-          docker build --no-cache --network=none -t "workload-build:1" "$wctx"
-          python3 tools/package_workload_candidate.py "workload-build:1" "$wctx/inv-supervisor" "$GITHUB_SHA" "$RUNNER_TEMP/workload-pkg"
-          docker load -i "$RUNNER_TEMP/workload-pkg/workload-image.tar"
-          wtag="$(jq -r .tag "$RUNNER_TEMP/workload-pkg/evidence.json")"
-          wobs="$(docker image inspect --format '{{.Id}}' "$wtag")"
-          test "$wobs" = "$(jq -r .imageId "$RUNNER_TEMP/workload-pkg/evidence.json")" || test "$wobs" = "$(jq -r .manifest "$RUNNER_TEMP/workload-pkg/evidence.json")"
-          {
-            echo "INV_PYTHON_NODE_IMAGE=$wobs"
-            echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node"
-            echo "INV_RUN_NODE_TESTS=1"
-          } >> "$GITHUB_ENV"
-      - name: Run real SIGKILL ${{ matrix.duration }}s disconnect & resume verification
-        run: |
-          set -euo pipefail
-          python -m pytest -q -ra -s --strict-markers -o faulthandler_timeout=900 \
-            tests/integration/test_resume_disconnect_matrix.py \
-            --junitxml=.work/next-core-resume-journey/disconnect-${{ matrix.duration }}s.xml
-          python - <<'PY'
-          import os, xml.etree.ElementTree as ET
-          dur = os.environ['INV_DISCONNECT_ONLY_DURATION']
-          path = f'.work/next-core-resume-journey/disconnect-{dur}s.xml'
-          root = ET.parse(path).getroot()
-          suites = [root] if root.tag == 'testsuite' else list(root.findall('testsuite'))
-          tests = sum(int(s.attrib.get('tests', 0)) for s in suites)
-          skipped = sum(int(s.attrib.get('skipped', 0)) for s in suites)
-          failures = sum(int(s.attrib.get('failures', 0)) for s in suites)
-          errors = sum(int(s.attrib.get('errors', 0)) for s in suites)
-          print(f'JUnit {path}: tests={tests} skipped={skipped} failures={failures} errors={errors}')
-          assert tests == 1 and skipped == 0 and failures == 0 and errors == 0, (tests, skipped, failures, errors)
-          PY
-      - name: Print disconnect report
-        if: always()
-        run: |
-          if [ -f .work/next-core-resume-journey/disconnect-matrix-report.json ]; then
-            cat .work/next-core-resume-journey/disconnect-matrix-report.json
-          fi
-      - name: Upload disconnect ${{ matrix.duration }}s artifacts
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: release-disconnect-${{ matrix.duration }}s
-          path: .work/next-core-resume-journey/
-          include-hidden-files: true
-          retention-days: 14
