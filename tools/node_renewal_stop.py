@@ -109,7 +109,25 @@ class Challenge:
         raise TimeoutError("stop response missing")
 
 
-def issue(renewal, request, certificate, signing_key):
+def check_reissue(scope, prior, floor, proposal, now):
+    """The DB pins the exact proposal, including its original overlap deadline."""
+    from datetime import datetime
+    from deploy.lan.peer_policy_phase import strict, match_floor
+
+    if not proposal or hashlib.sha256(proposal).hexdigest() != scope["proposal"]:
+        raise ValueError("original renewal proposal required")
+    manifest = strict(proposal)
+    expires = datetime.fromisoformat(manifest["overlapExpiresAt"].replace("Z", "+00:00"))
+    if (expires.tzinfo is None or now + TTL >= expires.timestamp()
+            or (manifest["tenantId"], manifest["nodeId"], manifest["recoveryEpoch"]) !=
+               (scope["tenant"], scope["node"], scope["epoch"])
+            or prior["process_sha256"] != floor["servingInstanceSHA256"]
+            or prior["executable_sha256"] != floor["servingExecutableSHA256"]):
+        raise ValueError("renewal expired or serving instance differs")
+    match_floor(floor, manifest, "current" if scope["publication"] == "install" else "overlap")
+
+
+def issue(renewal, request, certificate, signing_key, *, proposal=None):
     """The caller publishes only after the transaction has committed."""
     from inv.containment import require_idle_node
     from deploy.lan.peer_policy_phase import verify_floor
@@ -162,6 +180,10 @@ def issue(renewal, request, certificate, signing_key):
             or floor["peerPolicyVersion"] + 1 != s["policy_version"]
         ):
             raise ValueError("pre-stop channel or floor differs")
+        if prior:
+            if request["nonce"] == prior["nonce"]:
+                raise ValueError("fresh stop challenge required")
+            check_reissue(scope, prior, floor, proposal, now)
         body = dict(request, issuedAt=now, expiresAt=now + TTL)
         reply = dict(body=body, signature=signing_key.sign(DOMAIN + canonical(body)).hex())
         c.execute(
