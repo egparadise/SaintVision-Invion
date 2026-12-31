@@ -1197,9 +1197,12 @@ def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
                                 checked_running and result["state"] == "failed" and result["executionConfirmed"]
                             ), result["state"]
                             receipt = result["stopReceipt"]
+                            assert receipt["processStarted"] is True
                             assert receipt["reason"] == ("exited" if scenario == "nonzero" else "timeout"), receipt
                             if scenario == "nonzero":
                                 assert receipt["exitCode"] == 7
+                            else:
+                                assert receipt["exitCode"] == 124 and result["longRun"]["stopCause"] == "total_limit"
                             reason = (result.get("longRun") or {}).get("stopCause") or receipt["reason"]
                             assert result["evidence"]["result"] == "failed"
                             assert not result["sealed"] and not result["output"]
