@@ -89,6 +89,16 @@ previous="$(docker image inspect -f '{{.Id}}' pinfixture:previous)"
 for name in control-plane worker observer; do
   [[ "$(docker inspect -f '{{.Image}}' "saintvision-$name")" == "$current" ]]
 done
+four="$RUNNER_TEMP/first-four.json"
+jq 'del(.services.observer)' "$INV_RELEASE_ROLLBACK_MANIFEST" > "$four"
+observer_before="$(docker inspect -f '{{.Id}} {{.State.StartedAt}} {{.State.Running}}' saintvision-observer)"
+[[ "$observer_before" == *" true" ]]
+INV_RELEASE_LEGACY_FOUR=1 INV_RELEASE_ROLLBACK_MANIFEST="$four" "${pc3[@]}" preflight 2>"$RUNNER_TEMP/first-preview"
+grep -Fq "Data recreation required. Review backup and outage before INV_RECREATE_DATA='postgres minio'" "$RUNNER_TEMP/first-preview"
+if INV_RELEASE_LEGACY_FOUR=1 INV_RELEASE_ROLLBACK_MANIFEST="$four" "${pc3[@]}" rollback 2>"$RUNNER_TEMP/first-refusal"; then exit 1; fi
+grep -Fq "Required INV_RECREATE_DATA='postgres minio'" "$RUNNER_TEMP/first-refusal"
+[[ "$(docker inspect -f '{{.Id}} {{.State.StartedAt}} {{.State.Running}}' saintvision-observer)" == "$observer_before" ]]
+echo "First legacy rollback without recreation consent refused before stopping observer"
 if "${pc3[@]}" rollback 2>"$RUNNER_TEMP/rollback-refusal"; then exit 1; fi
 grep -Fq "Required INV_RECREATE_DATA='postgres minio'" "$RUNNER_TEMP/rollback-refusal"
 INV_RECREATE_DATA='postgres minio' "${pc3[@]}" rollback
