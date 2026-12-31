@@ -17,7 +17,7 @@ import { SealRecordPanel } from './SealRecordPanel';
 import { LongRunStatusPanel } from './LongRunStatusPanel';
 import { RunWaitNotice } from './RunWaitNotice';
 import { TimeLimitNotice } from './TimeLimitNotice';
-import { awaitsReceipt, finishedRunText, readStopReceipt } from './stopReceipt';
+import { awaitsReceipt, finishedRunText, readStopReceipt, stopConfirmation } from './stopReceipt';
 import { StopConfirmationBadge, StopConfirmationNote } from './StopConfirmationBadge';
 import { beforeExecutionReason } from './beforeExecution';
 import { endedByTimeLimit, evaluateLongRunReconnect, isLongRunObservationComplete, LongRunNotice } from './longRunObservation';
@@ -305,6 +305,8 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         runResultRef.current = res;
         setRunResult(res);
         setRunResultError(null);
+        // A revoked Node answers no more: its session stays open in the records, but nothing new can come.
+        if (stopConfirmation(res)?.state === 'unknown') return;
         // The Node's stop receipt can follow the end of the Run, so the page keeps reading until it is there.
         if (!isLongRunObservationComplete(res)) timer = setTimeout(load, 2000);
         else if (awaitsReceipt(res)) timer = setTimeout(load, 5000);

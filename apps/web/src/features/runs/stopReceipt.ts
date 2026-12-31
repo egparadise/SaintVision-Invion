@@ -35,6 +35,16 @@ const FINISHED = ['succeeded', 'failed', 'cancelled'];
 export const OUTCOME_UNKNOWN = 'node-revoked.outcome-unknown.may-have-completed';
 export const OUTCOME_UNKNOWN_TEXT = '기기의 인증서가 회수되어 결과를 알 수 없습니다. 실제로는 끝났을 수 있으며, 자동으로 다시 실행하지 않습니다.';
 
+interface Recorded { action?: string | null }
+
+/**
+ * Only what the server recorded counts. A Run that was already closed keeps its first evidence; the server then
+ * gives the later record apart, as `outcomeUnknownEvidence`.
+ */
+export function outcomeUnknown(result: { evidence?: Recorded | null; outcomeUnknownEvidence?: Recorded | null }): boolean {
+  return result.evidence?.action === OUTCOME_UNKNOWN || result.outcomeUnknownEvidence?.action === OUTCOME_UNKNOWN;
+}
+
 export interface StopConfirmation {
   state: 'confirming' | 'confirmed' | 'unknown';
   text: string;
@@ -49,7 +59,7 @@ export function stopConfirmation(result: RunResultView): StopConfirmation | null
   if (result.stopReceipt) {
     return { state: 'confirmed', text: result.stopReceipt.processStarted ? '정지 확인됨' : '시작되지 않음 확인됨' };
   }
-  if (result.evidence?.action === OUTCOME_UNKNOWN) return { state: 'unknown', text: '정지 확인 못 함' };
+  if (outcomeUnknown(result)) return { state: 'unknown', text: '정지 확인 못 함' };
   // A parent of shards has no command of its own; the resources its shards hold are what is left to stop.
   if (result.commandId || result.resourceReleasePending) return { state: 'confirming', text: '정지 확인 중' };
   return null;

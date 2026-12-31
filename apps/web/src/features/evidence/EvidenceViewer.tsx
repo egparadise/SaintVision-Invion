@@ -4,7 +4,7 @@ import { apiClient } from '@/shared/api/client';
 import type { RunResultView } from '@/contracts/types';
 import { endedByTimeLimit, longRunStopNotice, LongRunNotice } from '../runs/longRunObservation';
 import { beforeExecutionReason } from '../runs/beforeExecution';
-import { OUTCOME_UNKNOWN, OUTCOME_UNKNOWN_TEXT } from '../runs/stopReceipt';
+import { outcomeUnknown, OUTCOME_UNKNOWN_TEXT } from '../runs/stopReceipt';
 
 export interface EvidenceViewerProps {
   runId: string;
@@ -179,16 +179,24 @@ const duringExecutionReasons = new Map([
   ['during-execution.start-unconfirmed', '장비가 실행 시작을 접수했는지 확인할 수 없어 서버가 작업을 종료했습니다.'],
   ['during-execution.renewal-expired', '실행 갱신 기한이 지났습니다. 갱신되지 않은 원인은 확인되지 않았습니다.'],
   ['during-execution.stop-cause-unknown', '작업의 종료 원인을 확인할 수 없습니다.'],
-  [OUTCOME_UNKNOWN, OUTCOME_UNKNOWN_TEXT],
 ]);
 
 export function describeRunFailureNotice(res: {
   evidence?: { result?: string | null; action?: string | null } | null;
+  outcomeUnknownEvidence?: { action?: string | null } | null;
   state?: string | null;
   longRun?: { connectionState?: string; stopCause?: string | null } | null;
   stopReceipt?: { processStarted?: boolean; exitCode?: number; reason?: string } | null;
 }): RunFailureNoticeCopy {
   const action = res.evidence?.action || '';
+  if (!res.stopReceipt && outcomeUnknown(res)) {
+    return {
+      headline: '결과 모름 · 출력 부재 (OUTCOME_UNKNOWN):',
+      summary: OUTCOME_UNKNOWN_TEXT,
+      detailPrefix: '기기의 결과가 아니라 서버의 결정 기록이며',
+      fallbackDetail: OUTCOME_UNKNOWN_TEXT,
+    };
+  }
   const summary = beforeExecutionReason(action);
   if (summary) {
     return {
@@ -395,7 +403,7 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId
         action === 'containment.kill-switch' ||
         action === 'containment.node-drain';
       setFailureNotice(
-        integrityStatus === 'RUN_FAILED' || hasPreOrContainmentNotice
+        integrityStatus === 'RUN_FAILED' || hasPreOrContainmentNotice || (!res.stopReceipt && outcomeUnknown(res))
           ? describeRunFailureNotice(res)
           : null
       );

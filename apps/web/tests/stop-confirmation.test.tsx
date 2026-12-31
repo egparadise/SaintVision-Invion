@@ -4,7 +4,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { describeRunFailureNotice } from '@/features/evidence/EvidenceViewer';
+import { describeRunFailureNotice, EvidenceViewer } from '@/features/evidence/EvidenceViewer';
 import { RunDetail } from '@/features/runs/RunDetail';
 import { RunList } from '@/features/runs/RunList';
 import { awaitsReceipt, finishedRunText, OUTCOME_UNKNOWN, stopConfirmation } from '@/features/runs/stopReceipt';
@@ -75,6 +75,43 @@ describe('a cancelled Run and the stop of its process are two things', () => {
     expect(host.textContent).not.toContain('정지 확인됨');
   });
 
+  const lost = { instanceId: 'i', connectionState: 'lost', lastConfirmedAt: '2026-12-31T00:00:00Z',
+    observedAt: '2026-12-31T00:01:00Z', totalNotAfter: '2026-12-31T01:00:00Z', stopCause: null };
+
+  const unknown = { evidence: { action: OUTCOME_UNKNOWN, result: 'failed' } };
+  // The Run was closed before, so the server keeps that evidence and adds the later record beside it.
+  const later = { evidence: { action: 'containment.kill-switch', result: 'denied' }, outcomeUnknownEvidence: { action: OUTCOME_UNKNOWN, result: 'failed' } };
+
+  it.each([
+    ['run', detail, 'failed', unknown], ['studio', studio, 'failed', unknown],
+    ['run', detail, 'cancelled', later], ['studio', studio, 'cancelled', later],
+  ] as const)('stops reading on the %s page a long Run whose Node was revoked', async (name, page, state, recorded) => {
+    answer = result({ state, ...recorded, longRun: lost });
+    await show(page());
+    expect(at(`${name}-stop-confirmation`)!.textContent).toBe('정지 확인 못 함');
+    expect(at('long-run-stop-notice')!.textContent).toContain('실제로는 끝났을 수 있으며');
+    expect(at('long-run-waiting-node')).toBeNull();
+    const settled = reads;
+    await pass(30000);
+    expect(reads).toBe(settled);
+  });
+
+  it.each([['run', detail], ['studio', studio]] as const)('keeps reading on the %s page every other long Run without a receipt', async (name, page) => {
+    // The server gave no reason, so the page does not guess that the Node was revoked.
+    answer = result({ state: 'failed', evidence: { action: 'during-execution.renewal-authority-lost', result: 'failed' }, longRun: lost });
+    await show(page());
+    expect(at(`${name}-stop-confirmation`)!.textContent).toBe('정지 확인 중');
+    const before = reads;
+    await pass(30000);
+    expect(reads).toBeGreaterThan(before + 3);
+    answer = result({ state: 'failed', stopReceipt: receipt, resourceReleasePending: false, longRun: { ...lost, connectionState: 'ended', stopCause: 'cancelled' } });
+    await pass(6000);
+    expect(at(`${name}-stop-confirmation`)!.textContent).toBe('정지 확인됨');
+    const settled = reads;
+    await pass(30000);
+    expect(reads).toBe(settled);
+  });
+
   it('says nothing about a stop when nothing was sent to a Node or the Run is open', async () => {
     answer = result({ commandId: null, nodeId: null, resourceReleasePending: false });
     await show(detail());
@@ -100,7 +137,15 @@ describe('a cancelled Run and the stop of its process are two things', () => {
     expect(at('run-stop-elsewhere-run_2')).toBeNull();
   });
 
-  it('explains the unknown outcome in the evidence view', () => {
-    expect(describeRunFailureNotice({ state: 'failed', evidence: { action: OUTCOME_UNKNOWN, result: 'failed' } }).summary).toContain('실제로는 끝났을 수 있으며');
+  it('explains the unknown outcome in the evidence view, from either place', () => {
+    for (const recorded of [unknown, later]) {
+      expect(describeRunFailureNotice({ state: 'failed', ...recorded }).summary).toContain('실제로는 끝났을 수 있으며');
+    }
+  });
+
+  it('shows it in the evidence view of a Run that a person had cancelled', async () => {
+    answer = result({ evidence: { action: 'run.cancel', result: 'denied', evidenceId: 'evd_1' }, outcomeUnknownEvidence: later.outcomeUnknownEvidence });
+    await show(<EvidenceViewer runId={RUN} projectId={PROJECT} onBack={() => {}} />);
+    expect(host.textContent).toContain('실제로는 끝났을 수 있으며');
   });
 });
