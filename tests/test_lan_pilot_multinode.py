@@ -1321,3 +1321,46 @@ def test_status_rows_keep_partial_nodes_visible(monkeypatch):
     assert not {"tenantId", "recoveryEpoch", "nonce"} & set(rows[0]["snapshot"])
     assert rows[1]["node"] is None
     assert rows[1]["observed"] is False
+
+
+@pytest.mark.parametrize("entry", ["lan", "worker"])
+def test_observe_logs_only_counts_and_retries_failures(monkeypatch, capsys, entry):
+    from inv.observer_worker import observe_until_stopped
+
+    results = iter([
+        RuntimeError("private-node"),
+        dict(observed=4, unavailable=1, unavailableOnline=0, overdueOnline=1),
+        dict(observed=3, unavailable=2, unavailableOnline=1, overdueOnline=0),
+        dict(observed=4, unavailable=1, unavailableOnline=0, overdueOnline=0),
+        dict(observed=5, unavailable=0, unavailableOnline=0, overdueOnline=0),
+    ])
+    waits = []
+
+    def once(_):
+        result = next(results)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def wait(seconds):
+        waits.append(seconds)
+        if len(waits) == 5:
+            raise StopIteration
+
+    monkeypatch.setattr(lan_pilot, "load", lambda _: {"tenantId": "private-tenant"})
+    monkeypatch.setattr(lan_pilot, "runtime", lambda _: None)
+    monkeypatch.setattr(lan_pilot, "NodeTLSClient", lambda **kwargs: None)
+    monkeypatch.setattr(lan_pilot, "ObservationWorker", lambda *args: Namespace(once=once))
+    monkeypatch.setattr(lan_pilot, "time", Namespace(sleep=wait))
+    with pytest.raises(StopIteration):
+        if entry == "lan":
+            lan_pilot.observe(Namespace(state=Path("."), once=False))
+        else:
+            observe_until_stopped(Namespace(once=once), "private-tenant", Namespace(is_set=lambda: False, wait=wait))
+    assert waits == [1, 1, 1, 5, 5]
+    output = capsys.readouterr().out
+    assert "private" not in output
+    rows = [json.loads(line) for line in output.splitlines()]
+    assert [row["overdueOnline"] for row in rows] == [None, 1, 0, 0, 0]
+    assert all(set(row) <= {"time", "status", "observed", "unavailable", "unavailableOnline", "overdueOnline"}
+               for row in rows)

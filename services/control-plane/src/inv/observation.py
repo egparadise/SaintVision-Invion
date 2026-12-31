@@ -181,6 +181,20 @@ class NodeObservation:
         }
         return self.accept(node, proof, request, response, snapshot=snapshot)
 
+    def online_counts(self, tenant_id, failed_ids):
+        # A plain MVCC count sees the committed state even for a row skipped
+        # under contention. Never wait for a row lock to report a missed SLO.
+        with self.db.transaction(tenant_id) as conn:
+            return conn.execute(
+                """SELECT count(*) FILTER (
+                       WHERE heartbeat_at < statement_timestamp()-interval '60 seconds'
+                   ) AS overdue, count(*) FILTER (
+                       WHERE node_id = ANY(%s::text[])
+                   ) AS failed
+                   FROM inv.nodes WHERE status='online'""",
+                (failed_ids,),
+            ).fetchone()
+
     def mark_offline(self, tenant_id):
         with self.db.transaction(tenant_id) as conn:
             rows = conn.execute(

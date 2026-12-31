@@ -45,7 +45,7 @@ def export_node(a, data):
 def test_actual_node_resource_snapshot_and_observer_loop(remote):
     a = remote
     worker = ObservationWorker(a.e.db, a.client)
-    assert worker.once(a.e.tenant) == {"observed": 1, "unavailable": 0}
+    assert worker.once(a.e.tenant) == {"observed": 1, "unavailable": 0, "unavailableOnline": 0, "overdueOnline": 0}
     with a.e.db.transaction(a.e.tenant) as conn:
         row = conn.execute(
             "SELECT * FROM inv.node_resource_snapshots WHERE node_id=%s", (a.e.node,)
