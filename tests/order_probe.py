@@ -11,7 +11,8 @@ def setup(tmp,tenant,node,epoch,profile,image,addr,port,dsn):
     root="/opt/saintvision"
     run("sudo","mkdir","-p",root+"/current","/etc/saintvision")
     run("sudo","cp","-r","tools","tests","src","services",root+"/current/")
-    run("sudo","chmod","-R","go-w",root+"/current")
+    run("sudo","chmod","-R","go-w,a+rX",root+"/current")
+    run("sudo","chmod","755",root)
     run("sudo","ln","-s",sys.prefix,root+"/venv")
     for f in ("alarm.dsn","alarm.tenant"):
         run("sudo","install","-m600",tmp/f,"/etc/saintvision/"+f)
@@ -21,7 +22,7 @@ def setup(tmp,tenant,node,epoch,profile,image,addr,port,dsn):
     run("sudo","cp","-r","tools","tests","/var/lib/sv-order-tools/")
     run("sudo","chmod","-R","go-w","/var/lib/sv-order-tools")
     root="/var/lib/sv-order-tools"
-    subprocess.run(["sudo","env","SV_HOSTED_ORDER=1","PYTHONPATH="+root+"/current/tools",sys.executable,root+"/current/tests/order_node.py",tmp,tenant,node,epoch,profile,image,addr,str(port)],check=True)
+    subprocess.run(["sudo","env","SV_HOSTED_ORDER=1","PYTHONPATH="+root+"/tools",sys.executable,root+"/tests/order_node.py",tmp,tenant,node,epoch,profile,image,addr,str(port)],check=True)
 def probe(certs,dsn,node,api):
     subprocess.run(["bash","tests/order_timers.sh"],check=True)
     names=["postgres","minio","worker","control-plane","observer","web"]
@@ -84,6 +85,9 @@ def probe(certs,dsn,node,api):
                 expected={"db","heartbeat","cp443","worker-threads","control-plane","observer","node","storage","portal","api-fresh"}
                 if case=="db-late":expected.update(["alarm-unknown","alarm-evaluated","writer-success","maintain-failure","maintain-success"])
                 if expected<=results.keys():break
+            if elapsed()>delay+50 and not results.get("pending"):
+                print("ORDER pending",case,sorted(expected-results.keys()),flush=True)
+                note("pending")
             time.sleep(.6)
         print("ORDER result",case,sorted(expected-results.keys()),flush=True)
         assert all(a!=b for a,b in zip(old,stamp()))

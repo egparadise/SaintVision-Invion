@@ -39,7 +39,8 @@ jobs:
         run: |
           npm ci --ignore-scripts
           docker pull pgvector/pgvector:pg16
-          npm run build
+          npm run validators:generate
+          npx vite build
           test -f dist/index.html
       - name: Build inv-node, packaged product workload image (docs/workload-image.md)
         run: |
@@ -73,6 +74,13 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: Run pc3-first-job on isolated hosted services
         run: python -m pytest -q -s --tb=short --junitxml=/tmp/pc3-first-job.xml tests/integration/pc3_release_rehearsal.py::test_pc3_first_job
+      - if: always()
+        run: |
+          sudo systemctl show saintvision-node.service -p ActiveState -p SubState -p NRestarts
+          for unit in sv-upload-writer sv-upload-maintain sv-alarm-check; do
+            sudo journalctl -u "$unit" -o cat --no-pager | grep -E 'Failed with result|Deactivated successfully|^Upload maintenance unavailable|^Upload safety|status=[0-9]+/' | tail -10 || true
+          done
+          docker ps -a --format "{{.Names}} {{.Status}}" | grep -E "^(saintvision-|order-node)" || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
