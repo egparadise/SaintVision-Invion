@@ -396,57 +396,59 @@ async def list_eval_runs(
     after = _cursor(query.get("after"))
     tenant = principal.tenant_id
     factory = make_session_factory(request.app.state.engine)
-    with factory.begin() as session, tenant_scope(session, tenant), bounded_lock_wait(
-        session, timeout_ms=settings.business_lock_timeout_ms
-    ):
-        _membership(session, principal=principal, project_id=project_id)
-        errored = (
-            select(func.count())
-            .select_from(EvalResult)
-            .where(
-                EvalResult.tenant_id == EvalRun.tenant_id,
-                EvalResult.eval_run_id == EvalRun.eval_run_id,
-                EvalResult.outcome == "errored",
-            )
-            .correlate(EvalRun)
-            .scalar_subquery()
-        )
-        statement = (
-            select(EvalRun, EvalSuite.name, EvalSuite.version, errored)
-            .join(
-                EvalSuite,
-                (EvalSuite.tenant_id == EvalRun.tenant_id)
-                & (EvalSuite.suite_id == EvalRun.suite_id),
-            )
-            .where(EvalRun.tenant_id == tenant, EvalSuite.project_id == project_id)
-        )
-        if after is not None:
-            statement = statement.where(EvalRun.eval_run_id > after)
-        rows = session.execute(
-            statement.order_by(EvalRun.eval_run_id).limit(limit + 1)
-        ).all()
-        return {
-            "items": [
-                {
-                    "projectId": project_id,
-                    "evalRunId": run.eval_run_id,
-                    "suiteId": run.suite_id,
-                    "suiteName": name,
-                    "suiteVersion": version,
-                    "adapter": (run.component_versions or {}).get("adapter"),
-                    "status": run.status,
-                    "totalCases": run.total_cases,
-                    "passedCases": run.passed_cases,
-                    "erroredCases": errors,
-                    "violations": run.violations,
-                    "passedGate": run.passed_gate,
-                    "startedAt": _utc(run.started_at),
-                    "endedAt": _utc(run.ended_at),
+    with factory() as session:
+        with session.begin():
+            with tenant_scope(session, tenant), bounded_lock_wait(
+                session, timeout_ms=settings.business_lock_timeout_ms
+            ):
+                _membership(session, principal=principal, project_id=project_id)
+                errored = (
+                    select(func.count())
+                    .select_from(EvalResult)
+                    .where(
+                        EvalResult.tenant_id == EvalRun.tenant_id,
+                        EvalResult.eval_run_id == EvalRun.eval_run_id,
+                        EvalResult.outcome == "errored",
+                    )
+                    .correlate(EvalRun)
+                    .scalar_subquery()
+                )
+                statement = (
+                    select(EvalRun, EvalSuite.name, EvalSuite.version, errored)
+                    .join(
+                        EvalSuite,
+                        (EvalSuite.tenant_id == EvalRun.tenant_id)
+                        & (EvalSuite.suite_id == EvalRun.suite_id),
+                    )
+                    .where(EvalRun.tenant_id == tenant, EvalSuite.project_id == project_id)
+                )
+                if after is not None:
+                    statement = statement.where(EvalRun.eval_run_id > after)
+                rows = session.execute(
+                    statement.order_by(EvalRun.eval_run_id).limit(limit + 1)
+                ).all()
+                return {
+                    "items": [
+                        {
+                            "projectId": project_id,
+                            "evalRunId": run.eval_run_id,
+                            "suiteId": run.suite_id,
+                            "suiteName": name,
+                            "suiteVersion": version,
+                            "adapter": (run.component_versions or {}).get("adapter"),
+                            "status": run.status,
+                            "totalCases": run.total_cases,
+                            "passedCases": run.passed_cases,
+                            "erroredCases": errors,
+                            "violations": run.violations,
+                            "passedGate": run.passed_gate,
+                            "startedAt": _utc(run.started_at),
+                            "endedAt": _utc(run.ended_at),
+                        }
+                        for run, name, version, errors in rows[:limit]
+                    ],
+                    "nextCursor": rows[limit - 1][0].eval_run_id if len(rows) > limit else None,
                 }
-                for run, name, version, errors in rows[:limit]
-            ],
-            "nextCursor": rows[limit - 1][0].eval_run_id if len(rows) > limit else None,
-        }
 
 
 def register(router: APIRouter) -> None:
