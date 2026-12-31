@@ -1,0 +1,49 @@
+name: Signed contribution installation and interrupted renewal
+'on':
+  push:
+    branches:
+    - ci/codex/storage-journey-ef59b709
+permissions:
+  contents: read
+jobs:
+  fixed-renewal-interruption:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        boundary:
+        - storage-write-before
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+        ref: ef59b7094ba3f50695961256be827b97c33dd90f
+    - name: Fetch digest-locked CI images
+      run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" postgres:16 alpine:3.21 python:3.12-bookworm golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - uses: actions/setup-go@v5
+      with:
+        go-version-file: services/node-agent/go.mod
+        cache-dependency-path: services/node-agent/go.sum
+    - name: Prepare isolated package and binaries
+      run: 'sudo apt-get -o Acquire::Retries=3 update -qq
+
+        sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age
+
+        python -m pip install . ./services/control-plane pytest
+
+        (cd services/node-agent && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/current-node" ./cmd/inv-node)
+
+        git worktree add --detach "$RUNNER_TEMP/previous" 1efea494f026e932360c35ae811b6423d874a2e7
+
+        (cd "$RUNNER_TEMP/previous/services/node-agent" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/old-node" ./cmd/inv-node)
+
+        '
+    - name: Require real interruption and recovery
+      env:
+        BOUNDARY: ${{ matrix.boundary }}
+      run: "parent=\"/var/lib/transition-interruption\"\nsudo install -d -o root -g root -m 0755 \"$parent/product\"\nsudo cp -R \"$GITHUB_WORKSPACE/.\" \"$parent/product/\"\nsudo chmod -R go-w \"$parent/product\"\nsudo git -C \"$parent/product\" worktree add --detach \"$parent/previous\" 1efea494f026e932360c35ae811b6423d874a2e7\nsudo --preserve-env=PATH unshare --mount --propagation private env GITHUB_ACTIONS=true TRANSITION_HARNESS_DIR=\"$parent/product/tools\" TRANSITION_OPERATING_CHECKOUT=\"$parent/previous\" \"$(command -v python)\" \"$parent/product/tests/fixed_renewal_runner.py\" --case \"$BOUNDARY\" --work \"$parent/work\" --node-binary \"$RUNNER_TEMP/current-node\" --old-node-binary \"$RUNNER_TEMP/old-node\" > \"$RUNNER_TEMP/private-interruption.log\" 2>&1 || {\n  result=$?\n  if test -f /var/tmp/sv-survivor-checkpoints; then sudo cat /var/tmp/sv-survivor-checkpoints; fi\n  python tests/transition_failure_location.py \"$RUNNER_TEMP/private-interruption.log\"\n  exit \"$result\"\n}\nif test \"$BOUNDARY\" = expiry-probe || test \"$BOUNDARY\" = replacement-sequence; then\n  sudo cat /var/tmp/sv-survivor-checkpoints\nfi\n"
