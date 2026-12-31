@@ -3,6 +3,11 @@ set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 ACTION="${1:-config}"
+LEGACY="${INV_RELEASE_LEGACY_FOUR:-0}"
+case "$LEGACY:$ACTION" in
+  0:*|1:preflight|1:rollback) ;;
+  *) echo "legacy four is only for explicit rollback and preflight" >&2; exit 2 ;;
+esac
 PROJECT="${INV_RELEASE_COMPOSE_PROJECT:-}"
 [[ "$PROJECT" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo "INV_RELEASE_COMPOSE_PROJECT must be explicit and valid" >&2; exit 2; }
 COMPOSE=(docker compose --project-name "$PROJECT" -f "$ROOT/docker-compose.prod.yml")
@@ -11,7 +16,7 @@ case "${INV_UPLOAD_TLS:-0}" in
   1) COMPOSE+=(-f "$ROOT/deploy/release/pc3-upload-client.compose.yml") ;;
   *) echo "INV_UPLOAD_TLS must be 0 or 1" >&2; exit 2 ;;
 esac
-SERVICES=(postgres minio control-plane worker)
+SERVICES=(postgres minio control-plane worker observer)
 POSTGRES_CONTAINER=saintvision-postgres
 MINIO_CONTAINER=saintvision-minio
 # Independent of the server version. Keep in sync with attest_part_writer.py.
@@ -118,6 +123,21 @@ start_release() {
   "${COMPOSE[@]}" up -d --no-build --pull=never --no-deps "${SERVICES[@]:2}"
 }
 
+require_observer() {
+  "${COMPOSE[@]}" config --services | grep -Fx observer >/dev/null ||
+    { echo "observer service required" >&2; exit 2; }
+  docker volume inspect "${INV_WORKER_CONFIG_VOLUME:?}-observer" >/dev/null 2>&1 ||
+    { echo "observer configuration missing" >&2; exit 2; }
+  local observer_image="${PROJECT}-observer"
+  if [[ -n "${ROLLBACK_ROWS:-}" ]]; then
+    observer_image="$(awk -F '|' '$1=="observer" {print $2}' <<< "$ROLLBACK_ROWS")"
+  fi
+  docker image inspect "$observer_image" >/dev/null 2>&1 ||
+    { echo "observer image missing locally" >&2; exit 2; }
+  "${COMPOSE[@]}" run --rm --no-deps -T --pull never observer python -B -m inv.observer_worker --release --check ||
+    { echo "observer credentials or database unavailable" >&2; exit 2; }
+}
+
 verify_rollback() {
   local service image container actual
   while IFS='|' read -r service image; do
@@ -130,7 +150,7 @@ verify_rollback() {
 rollback_images() {
   local manifest="${INV_RELEASE_ROLLBACK_MANIFEST:-}" service image
   [[ -s "$manifest" ]] || { echo "previous release manifest is required" >&2; exit 2; }
-  ROLLBACK_ROWS="$(python - "$manifest" "$PROJECT" <<'PY'
+  ROLLBACK_ROWS="$(python - "$manifest" "$PROJECT" "$LEGACY" <<'PY'
 import json
 from pathlib import Path
 import re
@@ -141,6 +161,8 @@ if manifest.get("schemaVersion") != "role-release-inspection:1" or manifest.get(
     raise SystemExit("rollback manifest project differs")
 services = manifest.get("services")
 expected = {"postgres", "minio", "control-plane", "worker"}
+if sys.argv[3] != "1":
+    expected.add("observer")
 if not isinstance(services, dict) or set(services) != expected:
     raise SystemExit("rollback manifest must pin every PC3 service")
 for name, service in services.items():
@@ -156,6 +178,10 @@ PY
     [[ "$service" != minio || "$image" == "$MINIO_ID" ]] ||
       { echo "rollback would change MinIO server image" >&2; exit 2; }
   done <<< "$ROLLBACK_ROWS"
+  if [[ "$LEGACY" == 1 ]]; then
+    echo "Legacy four-service rollback: observer will stop. Keep scheduling closed." >&2
+    SERVICES=(postgres minio control-plane worker)
+  fi
   # Compose reads only the previously validated IDs, never mutable tags.
   ROLLBACK_FILE="$(mktemp)"
   trap 'rm -f -- "$ROLLBACK_FILE"' EXIT
@@ -178,6 +204,10 @@ case "$ACTION" in
     require_existing_environment
     require_workspace_data
     require_local_images
+    if [[ "$LEGACY" == 1 || -n "${INV_RELEASE_ROLLBACK_MANIFEST:-}" ]]; then
+      rollback_images
+    fi
+    if [[ "$LEGACY" == 0 ]]; then require_observer; fi
     ;;
   recover-data)
     require_execution_approval
@@ -193,6 +223,7 @@ case "$ACTION" in
     require_local_images
     "${COMPOSE[@]}" config --quiet
     check_data_changes
+    require_observer
     start_release
     ;;
   rollback)
@@ -203,6 +234,8 @@ case "$ACTION" in
     "${COMPOSE[@]}" config --quiet
     rollback_images
     check_data_changes
+    if [[ "$LEGACY" == 0 ]]; then require_observer; fi
+    "${COMPOSE[@]}" stop observer
     start_release
     verify_rollback
     ;;

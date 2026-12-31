@@ -38,7 +38,7 @@ def policy(a, version, pins, *, expiry=None):
     os.replace(temporary, a.peer_policy)
 
 
-def start(a):
+def start(a, *, address="127.0.0.1"):
     # stderr goes to a private file, never an unread pipe. Its text never leaves the
     # runner; a failure shows only the codes and counts node_diagnostics derives from it.
     a.daemon_starts = getattr(a, "daemon_starts", 0) + 1
@@ -49,7 +49,7 @@ def start(a):
                 *a.args,
                 "--serve",
                 "--listen",
-                "127.0.0.1:0",
+                address + ":0",
                 "--tls-cert",
                 str(a.server_files["certificate_file"]),
                 "--tls-key",

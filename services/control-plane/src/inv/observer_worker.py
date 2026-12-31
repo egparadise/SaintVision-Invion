@@ -47,7 +47,13 @@ class ObservationWorker:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--release", action="store_true")
+    parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
+    if args.release:
+        return release(args)
+    if args.check:
+        parser.error("--check requires --release")
     try:
         config = strict_object(trusted_file(os.environ["INV_OBSERVER_CONFIG"]))
         if set(config) != {"tenantId", "tls"}:
@@ -60,8 +66,9 @@ def main():
             recovery_epoch=os.environ["INV_RECOVERY_EPOCH"],
         )
         worker = ObservationWorker(db, NodeTLSClient(**tls))
-        with db.transaction(tenant) as conn:
-            conn.execute("SELECT node_id FROM inv.node_resource_snapshots LIMIT 0")
+        if args.once:
+            with db.transaction(tenant) as conn:
+                conn.execute("SELECT node_id FROM inv.node_resource_snapshots LIMIT 0")
     except Exception:
         raise SystemExit("Explicit observer configuration unavailable") from None
     if args.once:
@@ -73,15 +80,72 @@ def main():
     stop = Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
-    observe_until_stopped(worker, tenant, stop)
+    supervise(worker, tenant, stop, os.environ["INV_RUNTIME_DSN"])
 
 
-def observe_until_stopped(worker, tenant, stop):
+def release(args):
+    from .observer_release import credentials, database, heartbeat, verify_database
+
+    try:
+        db, dsn = database()
+    except Exception:
+        raise SystemExit("observer-db") from None
+    try:
+        tenant, client, expiry = credentials(db)
+    except Exception:
+        raise SystemExit("observer-certificate") from None
+    if args.check:
+        try:
+            verify_database(db, tenant)
+        except Exception:
+            raise SystemExit("observer-db") from None
+        return
+    if args.once:
+        raise SystemExit("observer-configuration")
+    worker = ObservationWorker(db, client)
+    stop = Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.set())
+    supervise(worker, tenant, stop, dsn, pulse=heartbeat, expiry=expiry)
+
+
+def supervise(worker, tenant, stop, dsn, *, pulse=None, expiry=None):
+    from .observer_release import DuplicateObserver, singleton, verify_database
+
+    from datetime import datetime, timezone
+
     while not stop.is_set():
+        if expiry is not None and datetime.now(timezone.utc) >= expiry:
+            raise SystemExit("observer-certificate")
+        try:
+            with singleton(dsn, tenant) as lock:
+                if expiry is not None:
+                    verify_database(worker.db, tenant)
+                observe_until_stopped(worker, tenant, stop, lock=lock, pulse=pulse, expiry=expiry)
+        except DuplicateObserver:
+            raise SystemExit("observer-duplicate") from None
+        except Exception:
+            print(json.dumps({"status": "observer-db", "overdueOnline": None}), flush=True)
+            stop.wait(1)
+
+
+def observe_until_stopped(worker, tenant, stop, *, lock=None, pulse=None, expiry=None):
+    from datetime import datetime, timezone
+    while not stop.is_set():
+        if expiry is not None:
+            remaining = expiry - datetime.now(timezone.utc)
+            if remaining.total_seconds() <= 0:
+                raise SystemExit("observer-certificate")
+        if lock is not None:
+            lock.execute("SELECT 1")
         try:
             result = worker.once(tenant)
+            if pulse is not None:
+                pulse()
         except Exception:
             result = {"status": "observation-unavailable", "overdueOnline": None}
+        if expiry is not None and remaining.days < 7:
+            result["certificateExpiring"] = True
         print(json.dumps(result), flush=True)
         stop.wait(observation_delay(result))
 

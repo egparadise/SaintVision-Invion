@@ -293,7 +293,7 @@ def test_role_gateway_real_uvicorn_nginx_signed_tokens_and_release_tools(api, tm
         report = {
             "schemaVersion": "role-release-synthetic-smoke:2", "dataClass": "synthetic",
             "status": "UNMEASURED", "sourceSha": os.environ.get("ROLE_RELEASE_SOURCE_SHA", "LOCAL"),
-            "pc3Services": ["postgres", "minio", "control-plane", "worker"],
+            "pc3Services": ["postgres", "minio", "control-plane", "worker", "observer"],
             "pc5Services": ["identity", "observer"], "portalLocation": "PC3_EXISTING_443_VIRTUAL_HOST",
             "signedTokenVerified": True, "anonymousRejected": True, "unknownHostRejected": True,
             "upstreamTlsVerified": True, "gatewayApplyLive": True, "gatewayRollbackLive": True,
