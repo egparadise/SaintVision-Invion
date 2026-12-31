@@ -19,6 +19,9 @@ t 0 PLAN_ONLINE_OK plan-online-korean env LANG=ko_KR.UTF-8 LC_ALL=ko_KR.UTF-8 LA
 t 0 AGE_INSTALL_ONLINE_OK install-online run install-online
 t 0 ALREADY_INSTALLED install-online-again run install-online
 t 0 AGE_VERIFY_OK verify run verify
+sudo cp -a /usr/bin/age-keygen "$w/keep"; echo x | sudo tee -a /usr/bin/age-keygen >/dev/null; echo "     dpkg --verify: $(dpkg --verify age; echo rc=$?)"
+t 1 STOP verify-changed-binary run verify
+t 1 STOP install-again-changed-binary run install-online; sudo cp -a "$w/keep" /usr/bin/age-keygen
 t 0 AGE_REMOVE_OK remove run remove
 t 0 ALREADY_REMOVED remove-again run remove
 t 1 STOP verify-when-absent run verify
@@ -39,7 +42,8 @@ mk repo 99 "$arch"; (cd "$w/repo"; f=$(ls *.deb); { dpkg-deb -f "$f"; echo "File
 echo "deb [trusted=yes] file:$w/repo ./" | sudo tee /etc/apt/sources.list.d/trial.list >/dev/null; sudo apt-get update -qq 2>/dev/null
 t 1 "non-official APT origin" foreign-origin run install-online
 sudo rm /etc/apt/sources.list.d/trial.list; sudo apt-get update -qq
-sudo dpkg -i "$w"/repo/*.deb >/dev/null; t 1 "differs from expected" other-version-present run install-online; clean
+sudo dpkg -i "$w"/repo/*.deb >/dev/null; t 1 STOP newer-version-present run install-online; clean
+mk old 0.1 "$arch"; sudo dpkg -i "$w"/old/*.deb >/dev/null; t 1 "differs from expected" older-version-present run install-online; clean
 hook 'DPkg::Post-Invoke {"docker restart -t 0 n1 >/dev/null";};'; t 1 "DO NOT RE-RUN" container-restarted run install-online; unhook; clean
 hook 'DPkg::Post-Invoke {"systemctl restart containerd";};'; t 1 "DO NOT RE-RUN" containerd-restarted run install-online; unhook; clean
 sudo systemctl start docker; sudo docker start n1 >/dev/null
