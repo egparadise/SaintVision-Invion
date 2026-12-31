@@ -21,8 +21,10 @@ Verifies:
      - Pre-commit 503 retry preserving exact Idempotency-Key -> 201 ModelVersionResponse draft.
      - Post-commit unchanged re-submit blocked client-side (0 extra POST / 0 spurious 409).
      - POST /verify (mvm_...), POST /retention-pin, and POST /release (409 GRAPH-0002 -> fix -> 200).
-  5. Run Journey: POST /v1/projects/{project}/runs/{parent}/model-retries (409 MODEL-0003 ->
-     201 ModelRetryPrepareResult with requiresFrozenInputAndApproval=true + post-commit guard).
+  5. Run Journey: a repeat of a failed model run through POST /v1/projects/{project}/model-runs/prepare
+     (409 MODEL-0003 -> the same request once more with its Idempotency-Key -> 201 waiting for two approvals,
+     start disabled, no further POST). The earlier form on /runs/{parent}/model-retries was removed in 2f8cf7ac:
+     it reserved a child run that led to no approval and no start, and must not be called any more.
   6. Responsive fit (1280x800, 1440x900, and 390x844 with optional --require-mobile-desktop-window-fit)
      and Dark/Light WCAG 2.2 AA contrast (>= 4.5:1) with zero pageerrors.
 
@@ -89,11 +91,13 @@ LOC_0_ID = "dtl_01JVFGM0400000000000000000"
 LOC_1_ID = "dtl_01JVFGM0400000000000000001"
 LOC_2_ID = "dtl_01JVFGM0400000000000000002"
 LOC_HEALTHY_ID = "dtl_01JVFGM0400000000000000003"
-RUN_ROOT_ID = "run_01JVFGM0400000000000000000"
+NO_RUN_ID = "run_" + "0" * 26
 RUN_PARENT_ID = "run_01JVFGM0400000000000000001"
 RUN_CHILD_ID = "run_01JVFGM0400000000000000002"
 LEASE_ID = "lse_01JVFGM0400000000000000001"
-RESOURCE_ID = "res_01JVFGM0400000000000000001"
+WORKSPACE_ID = "wsp_01JVFGM0400000000000000001"
+APPROVAL_ID = "apr_01JVFGM0400000000000000001"
+SUBJECT_ID = "oidc:" + "a" * 64
 MEASUREMENT_ID = "mvm_01JVFGM0400000000000000001"
 RECOVERY_EPOCH = "33333333-3333-4333-8333-333333333333"
 TRACE_ID = "0123456789abcdef0123456789abcdef"
@@ -296,7 +300,22 @@ def _build_fixtures(registry: Registry) -> dict[str, Any]:
     }
     validated.append(_validate_contract(registry, CONTRACTS_DIR / "node-page-response.schema.json", nodes_payload))
 
-    workspaces_payload = {"projectId": PROJECT_ID, "workspaces": [], "count": 0}
+    workspaces_payload = {
+        "projectId": PROJECT_ID,
+        "workspaces": [
+            {
+                "workspaceId": WORKSPACE_ID,
+                "projectId": PROJECT_ID,
+                "name": "vfgm04-space",
+                "status": "ready",
+                "nodeId": NODE_1_ID,
+                "toolName": None,
+                "createdAt": _iso_utc(now_utc),
+                "allowedNext": ["suspended", "deleting"],
+            }
+        ],
+        "count": 1,
+    }
     validated.append(
         _validate_contract(
             registry, CONTRACTS_DIR / "project-workspaces-response.schema.json", workspaces_payload
@@ -486,39 +505,68 @@ def _build_fixtures(registry: Registry) -> dict[str, Any]:
         )
     )
 
-    retry_result = {
-        "rootRunId": RUN_ROOT_ID,
-        "parentRunId": RUN_PARENT_ID,
-        "generation": 2,
-        "run": {
-            "runId": RUN_CHILD_ID,
-            "tenantId": TENANT_ID,
-            "projectId": PROJECT_ID,
-            "state": "planned",
-            "version": 1,
-            "attempt": 0,
-        },
-        "placement": {
-            "runId": RUN_CHILD_ID,
+    readiness = {
+        "projectId": PROJECT_ID,
+        "workspaceId": WORKSPACE_ID,
+        "canPrepare": True,
+        "scope": "prepare-request-only-not-execution-approval",
+        "blockedBy": [],
+        "requiredApprovals": 2,
+        "objectiveRequired": False,
+        "profile": {
+            "name": "vfgm04-profile:1",
             "nodeId": NODE_1_ID,
-            "snapshotId": SHARD_0_SHA,
-            "policyVersion": "v1alpha1",
-            "leases": [
-                {
-                    "leaseId": LEASE_ID,
-                    "tenantId": TENANT_ID,
-                    "runId": RUN_CHILD_ID,
-                    "resourceId": RESOURCE_ID,
-                    "amount": 8589934592,
-                    "fencingToken": f"{RECOVERY_EPOCH}:1",
-                    "grantedAt": "2026-12-01T14:15:00Z",
-                    "expiresAt": "2026-12-01T15:00:00Z",
-                }
-            ],
+            "imageDigests": ["sha256:" + "d" * 64],
+            "commands": ["/usr/local/bin/python3"],
+            "maxCpuMillis": 1000,
+            "maxMemoryBytes": 256 * 1024**2,
+            "maxTimeoutSeconds": 15,
+            "terminalAvailable": False,
+            "terminalBlockedBy": ["terminal_disabled"],
+            "renewable": False,
+            "maxSnapshotBytes": 1048576,
+            "maxContentBytes": 1048576,
         },
-        "requiresFrozenInputAndApproval": True,
+        "observedAt": _iso_utc(now_utc),
     }
-    validated.append(_validate_contract(registry, CORE_SCHEMA_PATH, retry_result, "ModelRetryPrepareResult"))
+    validated.append(_validate_contract(registry, CORE_SCHEMA_PATH, readiness, "WorkspaceStartReadiness"))
+
+    # The prepare answer has no schema of its own; its run and approval have one.
+    child_run = {
+        "runId": RUN_CHILD_ID,
+        "tenantId": TENANT_ID,
+        "projectId": PROJECT_ID,
+        "state": "awaiting_approval",
+        "version": 2,
+        "attempt": 0,
+    }
+    validated.append(_validate_contract(registry, CORE_SCHEMA_PATH, child_run, "ControlRunView"))
+    child_run_detail = {**child_run, "resourceReleasePending": False}
+    validated.append(_validate_contract(registry, CORE_SCHEMA_PATH, child_run_detail, "ControlRunDetail"))
+    child_approval = {
+        "approvalId": APPROVAL_ID,
+        "runId": RUN_CHILD_ID,
+        "projectId": PROJECT_ID,
+        "requesterId": SUBJECT_ID,
+        "actionDigest": "e" * 64,
+        "policyVersion": "vfgm04-policy:1",
+        "requiredApprovals": 2,
+        "status": "pending",
+        "expiresAt": _iso_utc(now_utc + datetime.timedelta(minutes=10)),
+        "runVersion": 2,
+        "approvedBy": [],
+    }
+    validated.append(_validate_contract(registry, CORE_SCHEMA_PATH, child_approval, "ApprovalView"))
+    child_approvals = {"items": [child_approval], "nextCursor": None}
+    validated.append(_validate_contract(registry, CORE_SCHEMA_PATH, child_approvals, "ApprovalPage"))
+    retry_prepared = {
+        "run": child_run,
+        "approval": child_approval,
+        "generation": 2,
+        "nodeId": NODE_1_ID,
+        "snapshotId": SHARD_0_SHA,
+        "leases": [{"leaseId": LEASE_ID, "expiresAt": _iso_utc(now_utc + datetime.timedelta(minutes=5))}],
+    }
 
     for prob in [
         _problem(403, "AUTH-0030", "AUTH", "project grant revoked", False),
@@ -541,7 +589,10 @@ def _build_fixtures(registry: Registry) -> dict[str, Any]:
         "manifest_healthy": manifest_healthy,
         "repair_plan_degraded": repair_plan_degraded,
         "repair_plan_healthy": repair_plan_healthy,
-        "retry_result": retry_result,
+        "readiness": readiness,
+        "child_run_detail": child_run_detail,
+        "child_approvals": child_approvals,
+        "retry_prepared": retry_prepared,
         "validatedSchemas": sorted(set(validated)),
     }
 
@@ -709,6 +760,8 @@ def run_verification(
         "releaseMismatchReasons": [],
         "retryCalls": 0,
         "retryKeys": [],
+        "retryBodies": [],
+        "removedRetryRouteCalls": 0,
     }
 
     try:
@@ -725,6 +778,11 @@ def run_verification(
                 if "Failed to load resource: the server responded with a status of" in txt and any(
                     s in txt for s in ("403", "409", "503")
                 ):
+                    injected_http_error_console_count += 1
+                elif "status of 404" in txt and urllib.parse.urlparse(
+                    (msg.location or {}).get("url", "")
+                ).path == f"/v1/projects/{PROJECT_ID}/runs/{NO_RUN_ID}/model-retry-eligibility":
+                    # The screen asks with a run that cannot exist whether this server runs models: 404 is the yes.
                     injected_http_error_console_count += 1
                 else:
                     unexpected_console_errors.append(txt)
@@ -779,7 +837,7 @@ def run_verification(
                         content_type="application/json",
                         body=json.dumps(
                             {
-                                "subjectId": "oidc:" + ("a" * 64),
+                                "subjectId": SUBJECT_ID,
                                 "tenantId": TENANT_ID,
                                 "expiresAt": int(time.time()) + 3000,
                             }
@@ -1010,14 +1068,36 @@ def run_verification(
                     return
 
                 # 5. Model Retry Run Journey
-                if path == f"/v1/projects/{PROJECT_ID}/runs/{RUN_PARENT_ID}/model-retries" and method == "POST":
+                if path.endswith("/model-retries"):
+                    state["removedRetryRouteCalls"] += 1
+
+                if path == f"/v1/projects/{PROJECT_ID}/start-readiness" and method == "GET":
+                    assert query.get("workspaceId") == [WORKSPACE_ID], query
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps(fixtures["readiness"]))
+                    return
+
+                if path.endswith("/model-retry-eligibility") and method == "GET":
+                    asked_run = path.split("/")[-2]
+                    assert asked_run in (NO_RUN_ID, RUN_PARENT_ID), path
+                    if asked_run == NO_RUN_ID:
+                        status, answer = 404, _problem(404, "RES-0004", "RES", "run not found", False)
+                    elif state["retryCalls"]:
+                        status, answer = 200, {"eligible": False, "reason": "MODEL-0003"}
+                    else:
+                        status, answer = 200, {"eligible": True, "reason": None}
+                    route.fulfill(status=status, content_type="application/json", body=json.dumps(answer))
+                    return
+
+                if path == f"/v1/projects/{PROJECT_ID}/model-runs/prepare" and method == "POST":
                     state["retryCalls"] += 1
                     idem = req.headers.get("idempotency-key", "")
-                    assert idem, "Missing Idempotency-Key on POST /model-retries"
+                    assert idem, "Missing Idempotency-Key on POST /model-runs/prepare"
                     state["retryKeys"].append(idem)
                     body = json.loads(req.post_data or "{}")
+                    state["retryBodies"].append(body)
+                    assert set(body) == {"parentRunId", "workload"} and body["parentRunId"] == RUN_PARENT_ID, body
                     runtime_validated_schemas.add(
-                        _validate_contract(registry, CORE_SCHEMA_PATH, body, "ModelRetryPrepareInput")
+                        _validate_contract(registry, CORE_SCHEMA_PATH, body["workload"], "WorkloadSpec")
                     )
                     if state["retryCalls"] == 1:
                         route.fulfill(
@@ -1029,7 +1109,19 @@ def run_verification(
                     route.fulfill(
                         status=201,
                         content_type="application/json",
-                        body=json.dumps(fixtures["retry_result"]),
+                        body=json.dumps(fixtures["retry_prepared"]),
+                    )
+                    return
+
+                if path == f"/v1/projects/{PROJECT_ID}/runs/{RUN_CHILD_ID}" and method == "GET":
+                    route.fulfill(
+                        status=200, content_type="application/json", body=json.dumps(fixtures["child_run_detail"])
+                    )
+                    return
+
+                if path == f"/v1/projects/{PROJECT_ID}/approvals" and query.get("runId") == [RUN_CHILD_ID]:
+                    route.fulfill(
+                        status=200, content_type="application/json", body=json.dumps(fixtures["child_approvals"])
                     )
                     return
 
@@ -1121,8 +1213,18 @@ def run_verification(
             row1_txt = page.locator(f'[data-testid="repair-plan-row-{LOC_1_ID}"]').inner_text()
             row2_txt = page.locator(f'[data-testid="repair-plan-row-{LOC_2_ID}"]').inner_text()
             assert "복제 부족 (under_replicated)" in row0_txt and "Node-01-WinMain" in row0_txt and "stale:1" in row0_txt
-            assert "위험 (at_risk)" in row1_txt and "corrupt:1" in row1_txt
-            assert "무복제 (unreplicated)" in row2_txt and "생존 소스 노드 없음" in row2_txt
+            assert "위험 (at_risk)" in row1_txt and "corrupt:1" in row1_txt and "생존 소스 노드 없음" in row1_txt
+            # No replica record is not proof that no copy or source exists (40458e2d): the row must say exactly that.
+            row2_cells = [
+                cell.strip()
+                for cell in page.locator(f'[data-testid="repair-plan-row-{LOC_2_ID}"] td').all_inner_texts()
+            ]
+            assert row2_cells[1] == "등록된 사본 기록 없음 (No replica records)", row2_cells
+            assert row2_cells[3] == "기록 없음", row2_cells
+            assert "무복제" not in row2_txt and "생존 소스 노드 없음" not in row2_txt, row2_txt
+            assert "사본 기록 없음: 1" in summary_txt, summary_txt
+            no_records_txt = page.locator('[data-testid="repair-plan-no-records-notice"]').inner_text()
+            assert "실제 사본이 없다는 뜻은 아닙니다" in no_records_txt, no_records_txt
 
             # Healthy empty state with replicaFactor=1
             page.locator('[data-testid="repair-factor-input"]').fill("1")
@@ -1222,29 +1324,45 @@ def run_verification(
             assert page.locator('[data-testid="released-version-receipt"]').count() == 0
             assert page.locator('[data-testid="registry-workflow-notice"]').count() == 0
 
-            # --- Journey 5: Run Journey (Model Retry Prepare) ---
+            # --- Journey 5: Run Journey (repeat of a failed model run, two approvals before any start) ---
             page.locator('[data-testid="workbench-tab-run-retry"]').click()
-            assert page.locator('[data-testid="retry-parent-run-input"]').input_value() == RUN_PARENT_ID
+            # The confirmed model is what a first run starts from
+            assert page.locator('[data-testid="model-run-model-id"]').input_value() == MODEL_ID
+            assert page.locator('[data-testid="model-run-model-version"]').input_value() == MODEL_VERSION
+            page.locator('[data-testid="model-run-mode-retry"]').check()
+            page.locator('[data-testid="model-run-parent"]').fill(RUN_PARENT_ID)
+            page.locator('[data-testid="model-run-sample"]').click()
 
-            # 1st POST -> 409 MODEL-0003
-            page.locator('[data-testid="prepare-model-retry-btn"]').click()
-            page.locator('[data-testid="model-retry-error"]').wait_for(state="visible", timeout=10000)
-            assert "MODEL-0003" in page.locator('[data-testid="model-retry-error"]').inner_text()
+            # 1st POST -> 409 MODEL-0003: a repeat exists, possibly this very request
+            prepare_btn = page.locator('[data-testid="model-run-prepare"]')
+            prepare_btn.click()
+            page.locator('[data-testid="model-run-refusal"]').wait_for(state="visible", timeout=10000)
+            assert "MODEL-0003" in page.locator('[data-testid="model-run-refusal"]').inner_text()
+            page.locator('[data-testid="model-run-recheck-note"]').wait_for(state="visible", timeout=10000)
+            assert state["retryCalls"] == 1
 
-            # 2nd POST -> SAME Idempotency-Key -> 201
-            page.locator('[data-testid="prepare-model-retry-btn"]').click()
-            page.locator('[data-testid="model-retry-result"]').wait_for(state="visible", timeout=10000)
+            # 2nd POST -> SAME Idempotency-Key and body -> 201
+            prepare_btn.click()
+            progress = page.locator('[data-testid="model-run-progress"][data-state="awaiting_approval"]')
+            progress.wait_for(state="visible", timeout=10000)
             assert state["retryCalls"] == 2
             assert state["retryKeys"][0] == state["retryKeys"][1]
-            assert RUN_CHILD_ID in page.locator('[data-testid="model-retry-result"]').inner_text()
-            assert "requiresFrozenInputAndApproval: true" in page.locator(
-                '[data-testid="model-retry-approval-gate-notice"]'
+            assert state["retryBodies"][0] == state["retryBodies"][1]
+            assert RUN_CHILD_ID in progress.inner_text()
+            assert f"{RUN_PARENT_ID}의 재시도" in progress.inner_text()
+
+            # Nothing starts without two approvals
+            assert "두 사람의 승인을 기다립니다. 지금 0명이 승인했습니다." in page.locator(
+                '[data-testid="model-run-cannot-start"]'
             ).inner_text()
+            assert page.locator('[data-testid="model-run-start"]').is_disabled()
 
             # 3rd unchanged submit -> blocked client-side (0 extra POST)
-            page.locator('[data-testid="prepare-model-retry-btn"]').click()
+            assert prepare_btn.is_disabled()
+            prepare_btn.evaluate("(button) => button.click()")
             page.wait_for_timeout(150)
             assert state["retryCalls"] == 2
+            assert state["removedRetryRouteCalls"] == 0
 
             # Switch back to manifest tab for responsive & contrast checks
             page.locator('[data-testid="workbench-tab-manifest"]').click()
@@ -1284,6 +1402,18 @@ def run_verification(
                 assert mobile_390["windowRect"] and mobile_390["windowRect"]["right"] <= 391, (
                     f"Combined mobile Model Studio window exceeds 390px: {mobile_390}"
                 )
+
+            # Every workbench tab with the content the journeys left in it, at every width
+            for vw, vh in [(1440, 900), (1280, 800), (768, 1024), (390, 844)]:
+                for tab in ("manifest", "repair-plan", "registry", "run-retry"):
+                    page.locator(f'[data-testid="workbench-tab-{tab}"]').click()
+                    page.locator(f'[data-testid="workbench-panel-{tab}"]').wait_for(state="visible", timeout=5000)
+                    m = _measure_root_fit(page, vw, vh)
+                    viewport_metrics[f"{vw}x{vh}:{tab}"] = m
+                    assert m["rootOverflowPx"] <= 1, f"Model Studio overflow at {vw}x{vh} {tab}: {m}"
+                    assert m["workbenchOverflowPx"] <= 1, f"Workbench overflow at {vw}x{vh} {tab}: {m}"
+                    if require_mobile_desktop_window_fit:
+                        assert m["docScrollWidth"] <= vw + 1, f"Doc overflow at {vw}x{vh} {tab}: {m}"
 
             _assert_no_unexpected_gateway_healthz_requests(unexpected_healthz_requests)
             assert not page_errors, f"Uncaught page errors: {page_errors}"
