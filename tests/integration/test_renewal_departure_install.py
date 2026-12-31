@@ -211,6 +211,11 @@ def exercise_ledger(c, env, operator, login, ext):
         (attempt_id,tenant,epoch,node_id,original_commit,grant_sha,issued_at,expires_at,grant_bytes,signatures)
         VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
         (attempt,env.tenant,env.epoch,env.node,"b"*64,digest(grant),issued,expiry,grant,b"fixture"))
+    survivor = str(uuid4())
+    c.execute("""INSERT INTO sv_transition.overlap_attempts
+        (attempt_id,tenant,epoch,node_id,original_commit,grant_sha,issued_at,expires_at,grant_bytes,signatures)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (survivor,env.tenant,env.epoch,"survivor","b"*64,digest(grant),issued,expiry,grant,b"fixture"))
     c.execute("UPDATE inv.nodes SET status='quarantined' WHERE tenant_id=%s AND node_id=%s",
               (env.tenant, env.node))
     revoke_channel(c, node, expected_version=2)
@@ -242,6 +247,19 @@ def exercise_ledger(c, env, operator, login, ext):
     c.execute("SELECT pg_sleep(greatest(0,extract(epoch from %s::timestamptz-clock_timestamp())))",(expiry,))
     with c.transaction():
         c.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(operator)))
+        with pytest.raises(psycopg.errors.RaiseException,match="settle surviving"), c.transaction():
+            close_record(c, doc, archive)
+    from node_transition_closure import require_settled_recoveries
+    state = dict(tenantId=env.tenant, epoch=env.epoch)
+    with c.transaction():
+        c.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(operator)))
+        with pytest.raises(ValueError,match="settle surviving"):
+            require_settled_recoveries(c,state,{"survivor"})
+    c.execute("UPDATE sv_transition.overlap_attempts SET archive_sha=repeat('d',64) WHERE attempt_id=%s",
+              (survivor,))
+    with c.transaction():
+        c.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(operator)))
+        require_settled_recoveries(c,state,{"survivor"})
         close_record(c, doc, archive)
         close_record(c, doc, archive)
     assert c.execute("SELECT archive_sha,superseded_by FROM sv_transition.overlap_attempts "

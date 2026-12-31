@@ -318,7 +318,7 @@
              raise ValueError("Only a completely switched and Node-finalized batch can retire")
          finalizations = {}
          for receipt_path in args.finalized_receipt:
-@@ -1980,14 +2226,36 @@
+@@ -1980,14 +2226,37 @@
              node_id = value.get("nodeId")
              if node_id not in bundles or node_id in finalizations:
                  raise ValueError("Each finalized Node proof must be supplied exactly once")
@@ -337,7 +337,8 @@
              raise ValueError("Every active Node must supply a signed finalization proof")
          with psycopg.connect(state["adminDSN"]) as conn:
 -            control_key = _current_finalized_batch(path, state, batch, bundles, conn)
-+            from node_transition_closure import verify_device_finalization
++            from node_transition_closure import require_settled_recoveries, verify_device_finalization
++            require_settled_recoveries(conn, state, finalizations)
 +            for node_id, receipt in finalizations.items():
 +                verify_device_finalization(conn,state,json.loads(receipt),bundles[node_id][0],bundles[node_id][2])
 +            disposition = None
@@ -360,7 +361,7 @@
              if journal["phase"] == "finalized":
                  archive_raw = _verify_batch_archive(
                      path, state, journal, batch_raw, batch, bundles, conn
-@@ -2008,6 +2276,12 @@
+@@ -2008,6 +2277,12 @@
                      "batchManifest": batch_raw.decode("utf-8"),
                      "nodeFinalizations": finalizations,
                  }
@@ -373,7 +374,7 @@
                  archive_raw = _canonical_json(
                      {**body, "controlSignature": control_key.sign(_canonical_json(body)).hex()}
                  )
-@@ -2015,7 +2289,17 @@
+@@ -2015,7 +2290,17 @@
                      _batch_archive_path(path, batch), archive_raw, publish=True
                  )
                  getattr(args, "_kill", lambda _point: None)("after-retirement-archive")
@@ -392,7 +393,7 @@
      print(
          json.dumps(
              {
-@@ -2023,6 +2307,7 @@
+@@ -2023,6 +2308,7 @@
                  "phase": "finalized",
                  "archiveSHA256": _rotation_digest(archive_raw),
                  "nodeCount": len(bundles),
@@ -400,7 +401,7 @@
              }
          )
      )
-@@ -2994,12 +3279,109 @@
+@@ -2994,12 +3280,109 @@
      )
 
 
@@ -511,7 +512,7 @@
      csrs = {}
      for csr_path in args.csr:
          raw = csr_path.read_bytes()
-@@ -3011,6 +3393,179 @@
+@@ -3011,6 +3394,179 @@
          raise ValueError("The rotation batch must include every active Node")
      output = args.output.resolve()
      with exclusive_file(path / "leaf-rotation.lock"):
@@ -691,7 +692,7 @@
          # Every selected member must prove its actual floor matches CP-recorded
          # exact bytes BEFORE any child bundle/publication/journal/CAS mutation.
          observation_dir = getattr(args, "peer_floor_observations", None)
-@@ -3537,17 +4092,29 @@
+@@ -3537,17 +4093,29 @@
      return manifest_raw, manifest, files, node, control_key
 
 
@@ -723,7 +724,7 @@
          raise ValueError("Node receipt is not part of this leaf rotation batch")
      bundle = args.bundle.resolve() / f"nodes/{node_id}"
      _raw, manifest, files, node, _control_key = _validate_rotation_receipt(
-@@ -3564,7 +4131,9 @@
+@@ -3564,7 +4132,9 @@
              raise ValueError("A switched leaf rotation batch cannot stage another Node")
          with psycopg.connect(state["adminDSN"]) as conn:
              conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (state["tenantId"],))
@@ -734,7 +735,7 @@
              version, certificate_sha256, _not_after, enabled, endpoint = row
              if (version, certificate_sha256, enabled) == (
                  manifest["currentChannelVersion"],
-@@ -3623,20 +4192,26 @@
+@@ -3623,20 +4193,26 @@
      batch_raw, batch, bundles = _batch_material(batch_path)
      if batch["schemaVersion"] != peer_phase.BATCH_SCHEMA:
          raise ValueError("Live normal commit requires the exact :3 batch contract")
@@ -763,7 +764,7 @@
                  node = node_by_id(state, node_id)
                  row = _channel_row(conn, state, node, lock=True)
                  if (row[0], row[1], row[3]) != (
-@@ -3658,6 +4233,8 @@
+@@ -3658,6 +4234,8 @@
          else:
              raise ValueError("Global Control Plane leaf changed outside this rotation batch")
          for node_id, (_raw, manifest, files) in bundles.items():
@@ -772,7 +773,7 @@
              node = node_by_id(state, node_id)
              atomic_write(node_certificate_path(path, state, node), files["node-cert.pem"])
              atomic_write(node_policy_path(path, state, node), files["peer-policy-final.json"])
-@@ -3668,7 +4245,7 @@
+@@ -3668,7 +4246,7 @@
                  manifest=batch,
                  bundle=batch_path,
                  phase="switched",
@@ -781,7 +782,7 @@
              )
          output.mkdir(parents=True, exist_ok=True)
          if output.is_symlink():
-@@ -3702,7 +4279,7 @@
+@@ -3702,7 +4280,7 @@
                  "committed": True,
                  "idempotentReplay": switched_replay,
                  "batchId": batch["batchId"],
@@ -790,7 +791,7 @@
                  "globalControlLeafSwitched": True,
                  "nodeOverlapFinalizationRequired": True,
              }
-@@ -3724,7 +4301,7 @@
+@@ -3724,7 +4302,7 @@
      with exclusive_file(path / "leaf-rotation.lock"):
          with psycopg.connect(state["adminDSN"]) as conn:
              conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (state["tenantId"],))
@@ -799,7 +800,7 @@
              version, certificate_sha256, _not_after, enabled, endpoint = row
              if (version, certificate_sha256, enabled) == (
                  manifest["currentChannelVersion"],
-@@ -4182,6 +4759,30 @@
+@@ -4182,6 +4760,30 @@
      )
      p.add_argument("--leaf-valid-seconds", type=int, choices=range(60, 518401), default=518400)
      p = commands.add_parser(
@@ -830,7 +831,7 @@
          "prepare-leaf-rotation-recovery-batch",
          help="Supersede one expired partial batch with a fresh exact all-Node batch",
      )
-@@ -4227,20 +4828,39 @@
+@@ -4227,20 +4829,39 @@
          "stage-leaf-rotation-batch",
          help="CAS one restarted Node channel without switching the shared Control Plane leaf",
      )

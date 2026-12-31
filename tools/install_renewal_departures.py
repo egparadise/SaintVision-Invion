@@ -10,7 +10,7 @@ from psycopg import sql
 from node_transition_approval import require
 
 SOURCE = Path(__file__).resolve().parents[1] / "deploy/lan/transition/0090_renewal_departures.sql"
-PIN = "0d1f4dc4c79e9a69f135c80b4b994fc2e723ba826cad292d240540c4339fe41e"
+PIN = "25172b54c6f141d230da6755a67f269341b956c4a8336f78c9f0d41df72185bb"
 READ = "sv_transition.renewal_departure_read(uuid,uuid,text)"
 GUARD = "sv_transition.renewal_departure_guard()"
 TABLES = "inv.renewal_departures, inv.renewal_departure_closures"
@@ -103,7 +103,7 @@ def ready(conn):
             "renewal continuation requires migration 0090")
     for routine, name, sha in (
         (READ, "departure", "37039c4fca05dea316db1f76b29092f3f5f3c40b1533a2ec75c013324819a808"),
-        (GUARD, "departure_guard", "f00b36dd0cb817a490d04922467e6001c5eaac2df2dea6247d67472743cb178f"),
+        (GUARD, "departure_guard", "cc1ef7b9e204d1f918ae2b67f6b1b12135a0cea542aa75f639344350a8971400"),
     ):
         require(conn.execute("""SELECT obj_description(p.oid,'pg_proc'),
             encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex')

@@ -6,7 +6,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 BASE = "2c626540f495499423b707b063a6cab6a53e1be3af8c324f46af88a94ac8f652"
-RESULT = "d2a2f57ee2c253de036846e41c106fc1508d110b0174d16fccb517f61a8dc88a"
+RESULT = "1624309f086f7c64bfbfae747d64c9e20b0ca302d262d1ac0a8567b488d7056c"
 
 
 def build(source):
