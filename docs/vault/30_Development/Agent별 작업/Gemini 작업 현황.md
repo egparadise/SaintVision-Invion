@@ -2220,7 +2220,7 @@ Gemini 작성 source `789999d8`의 F1~F4를 수신·통합했다. F5 작업은 p
   - **Child Run & Lineage 표출**: 루트, 부모, 세대(Generation 1), 신규 자식 Run ID(`planned`), 예약 노드 ID 및 체결된 리스 건수 렌더링.
   - **RFC 9457 Problem Details 대응**: 409 Conflict, 403 Forbidden, 503 Unavailable, 400 Bad Request에 대해 사유 및 대응 안내를 담은 `role="alert"` 경보 표출.
 - **실측 검증 전수 통과**:
-  - `apps/web/tests/model-retry-action.test.tsx` 8대 회귀 시험 100% 통과 (8/8 passed).
+  - 당시 model-retry-action.test.tsx(현재 `apps/web/tests/model-run-panel.test.tsx`) 8대 회귀 시험 100% 통과 (8/8 passed).
   - `npx tsc -b` exit code 0 (타입 에러 0건).
   - `pytest tests/test_route_coverage.py` 38/38 passed (unserved 0건).
   - `python tools/check_frontend_integrity.py` 0 violations (9개 규칙 전수 합격).
@@ -2247,7 +2247,7 @@ Gemini 작성 source `789999d8`의 F1~F4를 수신·통합했다. F5 작업은 p
   3. **requiresFrozenInputAndApproval 정직 고지**: 자동 실행 없음 / 부모 데이터 불변 동결 고지 및 거버넌스 승인 센터(S04) 연계 배너(`role="status"`).
   4. **Child Run & Lineage 표출**: 루트/부모 Run, 세대(Generation), 신규 자식 Run ID(`planned`), 예약 노드/리스 정보 표출.
   5. **RFC 9457 Problem Details 오류 처리**: 409 Conflict(중복/미종단), 403 Forbidden(권한부족), 503 Unavailable(스케줄러/노드부족), 400 Bad Request 경보(`role="alert"`).
-  6. **Vitest 8대 회귀 시험 명세**: `apps/web/tests/model-retry-action.test.tsx` 시험 계획 확립.
+  6. **Vitest 8대 회귀 시험 명세**: 당시 model-retry-action.test.tsx(현재 `apps/web/tests/model-run-panel.test.tsx`) 시험 계획 확립.
 
 ## 2026-09-22 Gemini 오늘 PR 현황 및 Web Desktop UI 불변식 실측 현황 표
 

@@ -37,7 +37,7 @@ Codex 커널 계약(`563c54ce`) 및 코디네이터 지시([PR #54](https://gith
   - `ModelRetryPrepareInput`, `ModelRetryPlacementResult`, `ModelRetryPrepareResult` canonical 타입 re-export.
   - `RunItem` ViewModel 인터페이스에 선택적 `resourceRequest`(`cpuMillis`, `memoryBytes`, `gpuCount`, `minVramBytes`, `requiredBytes`) 필드 추가.
 
-### 2.2 API 어댑터 신설: `apps/web/src/shared/api/modelRetry.ts`
+### 2.2 API 어댑터 신설: 당시 modelRetry.ts(현재 `apps/web/src/shared/api/modelRuns.ts`)
 - `prepareModelRetry(projectId, parentRunId, options)`:
   - 부모 Run의 요구량(`cpuMillis`, `memoryBytes`, `gpuCount`) 또는 안전 기본값(500m, 1GB, container runtime, ttl 30s)을 payload로 조립.
   - 정본 라우트 `/v1/projects/{project}/runs/{parent}/model-retries`로 `POST` 요청 발행.
@@ -56,7 +56,7 @@ Codex 커널 계약(`563c54ce`) 및 코디네이터 지시([PR #54](https://gith
 ## 3. 검증 실측 결과
 
 ### 3.1 Vitest 8대 회귀 시험 전수 합격 (100% GREEN)
-`apps/web/tests/model-retry-action.test.tsx` 신설 및 8대 시나리오 검증:
+당시 model-retry-action.test.tsx(현재 `apps/web/tests/model-run-panel.test.tsx`) 신설 및 8대 시나리오 검증:
 1. `Test 1`: `run.state === 'failed'`에서만 버튼 노출, `succeeded`/`running`/`cancelled`/`scheduled`/`draft`에서 완전 은닉 단언 (PASS).
 2. `Test 2`: `POST /v1/projects/{prj}/runs/{parent}/model-retries` 경로, `Idempotency-Key` 헤더, `ModelRetryPrepareInput` 페이로드 전송 단언 (PASS).
 3. `Test 3`: 요청 중 버튼 `disabled` 및 `배치 예약 준비 중...` 로딩 상태 전이 단언 (PASS).
@@ -126,4 +126,4 @@ Claude의 독립 검토 코멘트에 따라 다음 3건의 수정 요구 및 1�
    - `status` 단독 분기에서 `problem.code` 우선 분기(`MODEL-0003`, `MODEL-0001`, `IDEM-0001`, `AUTH-0030`, `MODEL-0007`/`LEASE-0003`/`MODEL-0002`, `VAL-000x`/422)로 고도화하여 백엔드 에러 원인을 정확히 한국어로 표출.
 5. **단위 테스트 확장 (9/9 passed)**:
    - `Test 9: test_model_retry_disabled_when_resource_specs_unobserved` 추가.
-   - `apps/web/tests/model-retry-action.test.tsx` 9개 시험 전수 통과 (292ms).
+   - 당시 model-retry-action.test.tsx(현재 `apps/web/tests/model-run-panel.test.tsx`) 9개 시험 전수 통과 (292ms).

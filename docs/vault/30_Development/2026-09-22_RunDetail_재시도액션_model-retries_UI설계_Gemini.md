@@ -109,7 +109,7 @@ source_of_truth: "Git"
 
 ## 7. Vitest 단위/회귀 시험 케이스 명세
 
-`apps/web/tests/model-retry-action.test.tsx` 파일에 구현할 8대 회귀 시험 명세:
+당시 model-retry-action.test.tsx(현재 `apps/web/tests/model-run-panel.test.tsx`) 파일에 구현할 8대 회귀 시험 명세:
 
 1. **Test 1 (`test_model_retry_button_visibility_terminal_failed_only`)**:
    - `run.state === 'failed'`일 때 버튼이 DOM에 렌더링되고, `succeeded`, `running`, `cancelled` 등 타 상태에서는 렌더링되지 않음을 단언.
