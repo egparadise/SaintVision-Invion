@@ -584,7 +584,9 @@ describe('VF-GM-02: My Computer / Resource Explorer Fabric & Topology Harness', 
     }
   });
 
-  it('proves Defect Pattern 1 & 2 guard: strictly rejects observation-only node (Node-04) from compute pool enrollment', async () => {
+  it('proves Defect Pattern 1 & 2 guard: rejects a node the server gives no work (Node-04) from compute pool enrollment', async () => {
+    vi.spyOn(fabricApi, 'getNodeJudgements').mockResolvedValue(
+      new Map(cluster5Nodes.map((n) => [n.id, n.id === 'nod_01JABCDEF04' ? 'quarantined' : 'ready'])));
     const addMemberSpy = vi.spyOn(fabricApi, 'addPoolMember').mockResolvedValue({ poolId: 'pool-default', memberCount: 3 });
 
     await act(async () => {
@@ -616,7 +618,7 @@ describe('VF-GM-02: My Computer / Resource Explorer Fabric & Topology Harness', 
     const node4Option = Array.from(select!.options).find((opt) => opt.value === 'nod_01JABCDEF04');
     expect(node4Option).toBeDefined();
     expect(node4Option?.disabled).toBe(true);
-    expect(node4Option?.textContent).toContain('관측 전용 - 편입 불가');
+    expect(node4Option?.textContent).toContain('편입 불가 - 격리됨');
 
     // Simulate selecting Node-04 and clicking add
     await act(async () => {
@@ -638,7 +640,7 @@ describe('VF-GM-02: My Computer / Resource Explorer Fabric & Topology Harness', 
     const poolError = container.querySelector('[data-testid="pool-action-error"]');
     expect(poolError).not.toBeNull();
     expect(poolError?.getAttribute('role')).toBe('alert');
-    expect(poolError?.textContent).toContain('관측 전용(schedulable: false)이므로 연산 풀에 편입할 수 없습니다');
+    expect(poolError?.textContent).toContain('풀에 넣을 수 없습니다 — 격리됨');
 
     // Contrast with legitimate schedulable node (Node-03):
     await act(async () => {

@@ -152,6 +152,7 @@ import {
   createPoolPlan,
   addPoolMember,
   removePoolMember,
+  getNodeJudgements,
   getNodeDetail,
   getNodeResourceUsage,
   getDiscoveryCandidates,
@@ -266,8 +267,26 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   const [poolCapacity, setPoolCapacity] = useState<PoolCapacity | null>(initialPoolCapacity || null);
   const [poolCapacityState, setPoolCapacityState] = useState<'idle' | 'loading' | 'success' | 'error'>(initialPoolCapacityState || 'idle');
   const [poolCapacityError, setPoolCapacityError] = useState<string | null>(initialPoolCapacityError || null);
-  const [poolMembers, setPoolMembers] = useState<string[]>([]);
-  const [memberNodeToAdd, setMemberNodeToAdd] = useState(nodes[0]?.id || '');
+  const poolRequestRef = useRef(0);
+  // Null until the server's judgement is read, and again whenever reading it fails.
+  const [nodeJudgements, setNodeJudgements] = useState<Map<string, string> | null>(null);
+  const [memberNodeToAdd, setMemberNodeToAdd] = useState('');
+  // The list may arrive after this screen opened, so the shown choice is derived from it.
+  const memberChoice = nodes.find((n) => n.id === memberNodeToAdd) ??
+    nodes.find((n) => nodeJudgements?.get(n.id) === 'ready') ?? nodes[0];
+  /** Null when the server accepts this Node into a pool; otherwise why it cannot be chosen. */
+  const memberRefusal = (nodeId: string): string | null => {
+    const reason = nodeJudgements?.get(nodeId);
+    if (reason === 'ready') return null;
+    return reason ? unavailableReasonText(reason) : '서버 판정을 확인하지 못함';
+  };
+  // Capacity names every member: those it counted and those it left out. An answer for another
+  // pool must not be shown here, because removal acts on the pool selected now.
+  const shownCapacity = poolCapacityState !== 'error' && poolCapacity?.poolId === selectedPoolId ? poolCapacity : null;
+  const excludedMembers = shownCapacity?.excludedNodes ?? {};
+  const poolMembers = shownCapacity
+    ? [...new Set([...(shownCapacity.nodes ?? []).map((n) => n.nodeId), ...Object.keys(excludedMembers)])]
+    : [];
   const [placementReq, setPlacementReq] = useState({ cpuMillicores: 2000, ramBytes: 4 * 1024 ** 3, gpuDevices: 1 });
   const [placementPreview, setPlacementPreview] = useState<PlacementPreviewResponse | null>(null);
   const [planRunId, setPlanRunId] = useState('');
@@ -480,16 +499,27 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   }, []);
 
   const loadPoolData = useCallback(async (poolId: string) => {
+    const request = ++poolRequestRef.current;
     setPoolCapacityState('loading');
     setPoolCapacityError(null);
     try {
       const cap = await getPoolCapacity(poolId);
+      if (request !== poolRequestRef.current) return;
       setPoolCapacity(cap);
       setPoolCapacityState('success');
     } catch (err: any) {
+      if (request !== poolRequestRef.current) return;
       setPoolCapacity(null);
       setPoolCapacityError(err?.message || `자원 풀 '${poolId}'의 용량 정보를 조회할 수 없습니다. (오프라인 또는 오류)`);
       setPoolCapacityState('error');
+    }
+  }, []);
+
+  const loadNodeJudgements = useCallback(async () => {
+    try {
+      setNodeJudgements(await getNodeJudgements());
+    } catch {
+      setNodeJudgements(null);
     }
   }, []);
 
@@ -542,6 +572,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
       if (!initialPoolCapacityState) {
         loadPoolData(selectedPoolId);
       }
+      loadNodeJudgements();
     } else if (activeTab === 'nodes' && activeNodeId) {
       if (!initialNodeDetail && !initialNodeDetailError) {
         loadNodeDetailData(activeNodeId);
@@ -558,7 +589,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
         loadDiscoveryCandidates();
       }
     }
-  }, [activeTab, loadStorage, loadPoolData, loadNodeDetailData, loadNodeResourceUsageData, loadDiscoveryCandidates, selectedPoolId, activeNodeId, projectId, initialCandidatesState, initialPoolCapacityState, initialNodeDetail, initialNodeDetailError]);
+  }, [activeTab, loadStorage, loadPoolData, loadNodeJudgements, loadNodeDetailData, loadNodeResourceUsageData, loadDiscoveryCandidates, selectedPoolId, activeNodeId, projectId, initialCandidatesState, initialPoolCapacityState, initialNodeDetail, initialNodeDetailError]);
 
   // ---------------------------------------------------------------------------
   // Handlers for Control Plane Mutations
@@ -651,16 +682,16 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   };
 
   const handleAddMember = async () => {
-    if (!memberNodeToAdd) return;
-    const targetNode = nodes.find((n) => n.id === memberNodeToAdd);
-    if (targetNode?.observationOnly || targetNode?.schedulable === false) {
-      setPoolMessage(`❌ 멤버 추가 거부: 노드 '${targetNode?.hostname || memberNodeToAdd}'은(는) 관측 전용(schedulable: false)이므로 연산 풀에 편입할 수 없습니다.`);
+    if (!memberChoice) return;
+    const refusal = memberRefusal(memberChoice.id);
+    if (refusal) {
+      setPoolMessage(`❌ 멤버 추가 거부: 노드 '${memberChoice.hostname}'을(를) 풀에 넣을 수 없습니다 — ${refusal}`);
       return;
     }
     try {
-      await addPoolMember(selectedPoolId, memberNodeToAdd);
-      setPoolMembers((prev) => Array.from(new Set([...prev, memberNodeToAdd])));
-      setPoolMessage(`✔ 노드 풀 멤버 추가 완료 (${memberNodeToAdd})`);
+      await addPoolMember(selectedPoolId, memberChoice.id);
+      setPoolMessage(`✔ 노드 풀 멤버 추가 완료 (${memberChoice.id})`);
+      await loadPoolData(selectedPoolId);
     } catch (err: any) {
       const msg = err?.problem?.detail || err?.detail || err?.message || '멤버 추가 실패';
       setPoolMessage(`❌ 멤버 추가 실패: ${msg}`);
@@ -670,8 +701,8 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   const handleRemoveMember = async (nodeId: string) => {
     try {
       await removePoolMember(selectedPoolId, nodeId);
-      setPoolMembers((prev) => prev.filter((id) => id !== nodeId));
       setPoolMessage(`✔ 노드 풀 멤버 제거 완료 (${nodeId})`);
+      await loadPoolData(selectedPoolId);
     } catch (err: any) {
       const msg = err?.problem?.detail || err?.detail || err?.message || '멤버 제거 실패';
       setPoolMessage(`❌ 멤버 제거 실패: ${msg}`);
@@ -1954,7 +1985,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
             <button
               type="button"
               data-testid="pool-manual-refresh-btn"
-              onClick={() => loadPoolData(selectedPoolId)}
+              onClick={() => { loadPoolData(selectedPoolId); loadNodeJudgements(); }}
               style={{ padding: '3px 8px', fontSize: '0.6875rem', backgroundColor: 'var(--color-bg-subtle)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', borderRadius: '4px', cursor: 'pointer' }}
             >
               🔄 풀 새로고침
@@ -2122,16 +2153,17 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
               👥 풀 멤버 노드 관리 (PUT/DELETE /v1/pools/{selectedPoolId}/members/{'{node_id}'})
             </h3>
             {(() => {
-              const selectedMemberNode = nodes.find((n) => n.id === memberNodeToAdd);
-              const selectedMemberLabel = selectedMemberNode
-                ? `${selectedMemberNode.hostname} (${selectedMemberNode.id})${selectedMemberNode.observationOnly ? ' [관측 전용 - 편입 불가]' : ''}`
-                : '';
+              const memberLabel = (n: NodeItem) => {
+                const refusal = memberRefusal(n.id);
+                return `${n.hostname} (${n.id})${refusal ? ` [편입 불가 - ${refusal}]` : ''}`;
+              };
+              const selectedMemberLabel = memberChoice ? memberLabel(memberChoice) : '';
               return (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '12px', minWidth: 0, maxWidth: '100%' }}>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', minWidth: 0, maxWidth: '100%' }}>
                     <select
                       className="sv-select-clipped"
-                      value={memberNodeToAdd}
+                      value={memberChoice?.id ?? ''}
                       data-testid="pool-member-select"
                       title={selectedMemberLabel || undefined}
                       onChange={(e) => setMemberNodeToAdd(e.target.value)}
@@ -2141,9 +2173,9 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                         <option
                           key={n.id}
                           value={n.id}
-                          disabled={n.observationOnly || n.schedulable === false}
+                          disabled={memberRefusal(n.id) !== null}
                         >
-                          {n.hostname} ({n.id}){n.observationOnly ? ' [관측 전용 - 편입 불가]' : ''}
+                          {memberLabel(n)}
                         </option>
                       ))}
                     </select>
@@ -2168,12 +2200,27 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
               );
             })()}
 
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+            {(!shownCapacity || poolMembers.length !== shownCapacity.memberCount || poolMembers.length === 0) && (
+              <div role="status" data-testid="pool-members-notice" style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)', marginBottom: '8px' }}>
+                {!shownCapacity
+                  ? (poolCapacityState === 'loading' ? '구성원을 확인하는 중입니다.' : '이 풀의 구성원을 확인하지 못했습니다.')
+                  : poolMembers.length !== shownCapacity.memberCount
+                    ? '서버가 센 구성원 수와 목록이 달라 구성원을 모두 확인하지 못했습니다.'
+                    : '이 풀에는 구성원이 없습니다.'}
+              </div>
+            )}
+
+            <div data-testid="pool-members" style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
               {poolMembers.map((mId) => (
                 <div key={mId} style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '4px 10px', backgroundColor: 'var(--color-bg-subtle)', border: '1px solid var(--color-border-subtle)', borderRadius: '6px', fontSize: '0.75rem' }}>
-                  <span>🖥️ {mId}</span>
+                  <span>
+                    🖥️ {nodes.find((n) => n.id === mId)?.hostname ?? mId}
+                    {excludedMembers[mId] && ` — ${unavailableReasonText(excludedMembers[mId])}`}
+                  </span>
                   <button
                     type="button"
+                    data-testid={`remove-pool-member-${mId}`}
+                    aria-label={`풀에서 빼기: ${mId}`}
                     onClick={() => handleRemoveMember(mId)}
                     style={{ background: 'none', border: 'none', color: 'var(--color-status-offline)', cursor: 'pointer', fontWeight: 700 }}
                   >

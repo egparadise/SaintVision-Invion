@@ -28,6 +28,7 @@ vi.mock('../src/features/desktop/fabricControlApi', async (importOriginal) => {
     createPoolPlan: vi.fn(),
     addPoolMember: vi.fn(),
     removePoolMember: vi.fn(),
+    getNodeJudgements: vi.fn().mockResolvedValue(new Map([['node-01', 'ready']])),
     getNodeDetail: vi.fn(),
     getDiscoveryCandidates: vi.fn().mockResolvedValue({ candidates: [] }),
     broadcastAnnouncement: vi.fn(),
