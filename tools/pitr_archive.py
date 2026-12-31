@@ -16,7 +16,7 @@ and a container recreated on the same volume keeps archiving.
 Commands (all read ``--config``, a JSON file; docs/pitr-operations.md):
 
   check     what would stop ``enable``; changes nothing
-  capacity  measure WAL and the disk seven days need; changes nothing
+  capacity  measure WAL and the disk the kept days need (``--keep-days``, 7); changes nothing
   enable    prepare the spool and store the settings; ``--restart`` also restarts the database
   verify    settings in force and WAL arriving; ``--switch`` closes a segment to see it arrive
   collect   move finished WAL out of the data volume and off-site (the timer runs this)
@@ -526,7 +526,7 @@ def verify(site: Site, *, switch: bool) -> dict:
     return {"verified": True, "segment": segment[:24], **moved}
 
 
-def capacity(site: Site, *, seconds: int, backup_days: int) -> dict:
+def capacity(site: Site, *, seconds: int, backup_days: int, keep_days: int = retention.DEFAULT_DAYS) -> dict:
     ask = """SELECT json_build_object('lsn', pg_wal_lsn_diff(pg_current_wal_insert_lsn(),'0/0')::bigint, 'bytes', wal_bytes::bigint,
              'since', extract(epoch FROM clock_timestamp()-stats_reset), 'now', extract(epoch FROM clock_timestamp())) FROM pg_stat_wal"""
     one = json.loads(site.sql(ask))
@@ -538,21 +538,21 @@ def capacity(site: Site, *, seconds: int, backup_days: int) -> dict:
     # A busy server closes a file at least every archive_timeout, full or not, and a kept file has full size.
     timed = 86400 / ARCHIVE_TIMEOUT * server["segment"]
     daily = math.ceil(max(sampled, average or 0) + timed)
-    # WAL is kept from the oldest retained backup on, and that one can be a whole interval older than seven days.
-    days = retention.DEFAULT_DAYS + backup_days
+    # WAL is kept from the oldest retained backup on, and that one can be a whole interval older than the kept days.
+    days = keep_days + backup_days
     copies = math.ceil(days / backup_days)
     wal, bases = daily * days, copies * server["cluster"]
     return {"sampledSeconds": seconds, "walPerDayGiB": {"sampled": round(sampled / GIB, 2), "average": None if average is None else round(average / GIB, 2),
             "forcedSwitches": round(timed / GIB, 2), "planned": round(daily / GIB, 2)},
-            "retentionDays": retention.DEFAULT_DAYS, "backupEveryDays": backup_days, "archiveNeedsGiB": round(wal / GIB, 1),
+            "retentionDays": keep_days, "backupEveryDays": backup_days, "archiveNeedsGiB": round(wal / GIB, 1),
             "backupsNeedGiB": round(bases / GIB, 1), "archiveDiskFreeGiB": round(shutil.disk_usage(site.archive).free / GIB, 1),
             "enough": shutil.disk_usage(site.archive).free > (wal + bases) * 1.2}
 
 
-def prune(site: Site, *, apply: bool) -> dict:
+def prune(site: Site, *, apply: bool, keep_days: int = retention.DEFAULT_DAYS) -> dict:
     """WAL older than every backup the policy keeps. Base backups, their labels and records are never touched here."""
     with only_one(site):
-        plan = retention.plan(retention.load_archive(site.archive), backups(site), retention_days=retention.DEFAULT_DAYS, now=now())
+        plan = retention.plan(retention.load_archive(site.archive), backups(site), retention_days=keep_days, now=now())
         edge, old = plan.oldest_retained_start_segment, []
         if edge and site.offsite:
             old = sorted(p for p in offsite_ready(site).glob("*.gz.age") if SEGMENT.fullmatch(p.name[:24])
@@ -642,8 +642,11 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("enable", "disable"):
         commands.add_parser(name).add_argument("--restart", action="store_true")
     commands.add_parser("verify").add_argument("--switch", action="store_true")
-    commands.add_parser("prune").add_argument("--apply", action="store_true")
+    old = commands.add_parser("prune")
+    old.add_argument("--apply", action="store_true")
     size = commands.add_parser("capacity")
+    for longer in (old, size):  # never shorter than the retention the readiness check expects
+        longer.add_argument("--keep-days", type=int, default=retention.DEFAULT_DAYS, choices=range(retention.DEFAULT_DAYS, 366), metavar="DAYS")
     size.add_argument("--seconds", type=int, default=60)
     size.add_argument("--backup-every-days", type=int, default=1)
     one = commands.add_parser("unpack")
@@ -667,8 +670,8 @@ def main(argv: list[str] | None = None) -> int:
             result = {"check": lambda: check(site), "collect": lambda: collect(site), "status": lambda: status(site),
                       "offsite-init": lambda: offsite_init(site), "enable": lambda: enable(site, with_restart=args.restart),
                       "disable": lambda: disable(site, with_restart=args.restart), "verify": lambda: verify(site, switch=args.switch),
-                      "prune": lambda: prune(site, apply=args.apply),
-                      "capacity": lambda: capacity(site, seconds=args.seconds, backup_days=args.backup_every_days)}[args.command]()
+                      "prune": lambda: prune(site, apply=args.apply, keep_days=args.keep_days),
+                      "capacity": lambda: capacity(site, seconds=args.seconds, backup_days=args.backup_every_days, keep_days=args.keep_days)}[args.command]()
     except Refused as error:
         print(json.dumps({"refused": str(error)}))
         return 2

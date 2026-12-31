@@ -99,6 +99,9 @@ def test_prune_deletes_only_wal_that_no_existing_kept_backup_needs(tmp_path, mon
     # A label whose encrypted file is gone is no backup: it must not move the boundary.
     label(site.backups, "gone", segment(7), now - dt.timedelta(days=1), encrypted=False)
     assert tool.prune(site, apply=False) == {"applied": False, "retainedBackups": 1, "deleteWal": 3, "deleteOffSite": 0, "keepFrom": segment(4)}
+    assert tool.prune(site, apply=False, keep_days=35)["keepFrom"] == segment(2)
+    with pytest.raises(SystemExit):  # longer is allowed, shorter than seven days is not
+        tool.main(["prune", "--keep-days", "6"])
     assert len(list(site.archive.iterdir())) == 8
     tool.prune(site, apply=True)
     assert sorted(p.name for p in site.archive.iterdir()) == [segment(n) for n in range(4, 9)]

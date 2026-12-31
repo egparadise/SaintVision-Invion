@@ -482,6 +482,7 @@ def test_prune_leaves_a_recoverable_archive(place):
     label = place.bases / "base-1" / "backup_label"
     started = next(line for line in label.read_text().splitlines() if line.startswith("START TIME"))
     label.write_text(label.read_text().replace(started, f"START TIME: {dt.datetime.now(UTC) - dt.timedelta(days=20):%Y-%m-%d %H:%M:%S} UTC"))
+    assert place.cli("prune", "--keep-days", "35")["deleteWal"] == 0
     planned = place.cli("prune")
     assert not planned["applied"] and planned["deleteWal"] > 0 and planned["deleteOffSite"] > 0
     assert place.cli("prune", "--apply")["deleteWal"] == planned["deleteWal"]
