@@ -11,6 +11,8 @@ active_card_status: "Train79 pre/post exact lanes passed; independent PG16 tool 
 active_card_next: "Validate candidate migration and Docs at exact head, land with a normal fast-forward and verify all lanes; finish reviewed attended renewal context while preserving OS/physical blockers"
 ---
 
+2027-01-01 08:16 KST · [[2027-01-01-split-exit-check]] · 제공 노드 격리와 이탈 뒤 4대 마감, 셋째 원복과 재승인 두 경우의 업무 및 5대 마감을 확인했다. 제품 변경 없음.
+
 2027-01-01 07:11 KST · [[2027-01-01-c11-signed-storage]] · 제공 폴더 네 대 갱신과 모델 등록을 사전검사했다. 새 감독 순서와 화면 합본은 확인 중이다. 정식 검사는 보류한다.
 
 2027-01-01 06:16 KST · [[2027-01-01-c11-signed-storage]] · 5대 마감 후 교체 시험과 모델 50건 확인 중. 네 노드의 두 예약과 정리는 통과했다. 정식 검사는 보류한다.
