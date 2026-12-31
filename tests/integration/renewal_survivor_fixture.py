@@ -150,6 +150,9 @@ def signed_departure(c, env, root, monkeypatch):
         for n in ids:
             c.execute("INSERT INTO sv_transition.closed_node_steps VALUES (%s,%s,%s,2,%s)",
                       (operation,n,bundles[n][1]["nextNodeCertificateSHA256"],auth.digest(commits[n])))
+        with pytest.raises(ValueError, match="missing signed renewal"):
+            from node_work_preflight import before_regular_batch
+            before_regular_batch(state,left,pilot=pilot,path=root,revocations=root)
         with pytest.raises(ValueError,match="ordinary finalized"):
             dep.close_after_finalized(c,pilot,root,state,terminal,(raw,batch,bundles),doc,
                                       auth.digest(approval),set(left),apply=False)
@@ -157,8 +160,8 @@ def signed_departure(c, env, root, monkeypatch):
                                   auth.digest(receipt.canonical(closed)),set(left),apply=False)
         assert checked == ids and archive.read_bytes() == initial
         assert not dep.departure_path(archive, closed).exists()
-        with pytest.raises(ValueError, match="missing signed renewal"):
-            from node_work_preflight import before_regular_batch
+        # The dry run now owns the admission lock until this transaction ends.
+        with pytest.raises(ValueError, match="membership writer busy"):
             before_regular_batch(state,left,pilot=pilot,path=root,revocations=root)
         closed_raw = receipt.canonical(closed)
         closed_sigs = dict(requester=people[doc["requester"]].sign(
