@@ -95,7 +95,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - run: git diff --exit-code "$BASE_FINAL_RELEASE_SHA" HEAD -- services apps deploy migrations src tools/package_node_candidate.py tools/package_workload_candidate.py
       - uses: actions/setup-python@v5

@@ -926,6 +926,7 @@ def test_r12_official_cli_only_provisioning_and_ui_run_terminal(monkeypatch, tmp
                         req_page.get_by_role("button", name="Workspaces (S03)", exact=True).click()
                         time.sleep(0.5)
                         req_page.get_by_role("button", name="🚀 개발 Studio (통합)", exact=True).click()
+                        req_page.get_by_test_id("studio-stepper-step-1").click()
                         with req_page.expect_response(lambda r: "/start-readiness" in r.url) as sr2:
                             req_page.get_by_role("button", name="워크스페이스 work-cli-01 선택").click()
                         assert sr2.value.status == 200 and sr2.value.json()["canPrepare"] is True
