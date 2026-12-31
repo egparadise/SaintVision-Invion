@@ -1247,6 +1247,13 @@ class ControlRunView(BaseModel):
     state: RunState
     version: conint(ge=1, le=9007199254740991)
     attempt: conint(ge=0, le=9007199254740991)
+    createdAt: Timestamp | None = Field(
+        None, description='When the Run was created. Filled by the Run list and the Run detail.'
+    )
+    retryOfRunId: RunId | None = Field(
+        None,
+        description='The Run this one retries, or null when it is not a retry. Filled by the Run list and the Run detail.',
+    )
 
 
 class ControlRunPage(BaseModel):
@@ -1267,6 +1274,13 @@ class ControlRunDetail(BaseModel):
     state: RunState
     version: conint(ge=1, le=9007199254740991)
     attempt: conint(ge=0, le=9007199254740991)
+    createdAt: Timestamp | None = Field(
+        None, description='When the Run was created. Filled by the Run list and the Run detail.'
+    )
+    retryOfRunId: RunId | None = Field(
+        None,
+        description='The Run this one retries, or null when it is not a retry. Filled by the Run list and the Run detail.',
+    )
     resourceReleasePending: bool
 
 

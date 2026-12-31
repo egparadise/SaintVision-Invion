@@ -3898,6 +3898,21 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "createdAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When the Run was created. Filled by the Run list and the Run detail."
+        },
+        "retryOfRunId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Run this one retries, or null when it is not a retry. Filled by the Run list and the Run detail."
         }
       },
       "required": [
@@ -3961,6 +3976,21 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "createdAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When the Run was created. Filled by the Run list and the Run detail."
+        },
+        "retryOfRunId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Run this one retries, or null when it is not a retry. Filled by the Run list and the Run detail."
         },
         "resourceReleasePending": {
           "type": "boolean"

@@ -847,6 +847,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               <span data-testid="run-detail-created-at">
                 생성: {run.createdAt ? new Date(run.createdAt).toLocaleString('ko-KR') : '미관측 (CreatedAt Absent)'}
               </span>
+              {run.retryOfRunId && <span data-testid="run-detail-retry-of">재시도 (원래 실행: {run.retryOfRunId})</span>}
               {(run.stateUpdatedAt || runResult?.stateUpdatedAt || run.updatedAt) && (
                 <span data-testid="run-state-updated-at" style={{ color: 'var(--color-brand-hover)' }}>
                   실행 상태 갱신: {new Date(run.stateUpdatedAt || runResult?.stateUpdatedAt || run.updatedAt!).toLocaleString('ko-KR')}
