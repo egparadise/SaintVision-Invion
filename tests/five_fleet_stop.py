@@ -58,6 +58,14 @@ def provision_scope(cycle, request, node, action):
     receipt.parent.mkdir(exist_ok=True, parents=True)
 
     def call(*flags):
+        if options and cycle.bundle.name.startswith("joined-"):
+            import shell_trial as shell
+            shell.bind(SURVIVOR_NODE=node)
+            env = dict(os.environ, INV_PROVISION_DSN=dsn)
+            if flags == ("--check",):
+                return shell.execute("scope_check", worker=login, environment=env)
+            return shell.execute("scope_apply", worker=login, confirm=flags[2], reason=flags[4],
+                                 receipt=receipt, environment=env)
         proc = subprocess.run(
             [sys.executable, str(ROOT / "tools/provision_renewal_scope.py"),
              "--package", cycle.pilot.parents[1], "--state", cycle.state,
