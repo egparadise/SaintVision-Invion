@@ -207,9 +207,16 @@ def walk(j):
                     mark("real_decision",real.status==200)
                     route.abort()
                 p.route("**/containment-approvals/*/decision",drop_response,times=1)
+                # Lose the first decision response and stop just the first application request in transit.
+                def disconnect(route):
+                    mark("automatic_after_decision_loss",route.request.method=="POST")
+                    route.abort()
+                p.route("**/nodes/*/drain",disconnect,times=1)
                 t("containment-propose").click()
-                t("containment-error").wait_for()
-                retry=t("containment-apply-now")
+                t("containment-stop-failed").wait_for()
+                mark("explained",bool(t("containment-stop-failed-reason").inner_text().removeprefix("이유:").strip()))
+                mark("uncertain",t("containment-stop-failed").get_attribute("data-uncertain")=="true")
+                retry=t("containment-stop-retry")
                 mark("retry_offered",retry.is_enabled() and retry.is_visible())
                 retry.click()
             else:
@@ -217,7 +224,7 @@ def walk(j):
             expect(t("containment-status")).to_contain_text(label,timeout=20000)
             mark(op+"_display")
             confirm_once(op)
-        assert d["real_decision"] and d["retry_offered"] and d["quarantine_ok"]
+        assert all(d[key] for key in ("real_decision","automatic_after_decision_loss","explained","uncertain","retry_offered","quarantine_ok"))
         p.close()
         return
     res=press("first",b("비상 정지 바로 적용"))
@@ -233,7 +240,8 @@ def walk(j):
         press("retry",retry)
         mark("still_no_kill",initial==state("retried"))
         raise AssertionError("protective refusal")
-    mark("blocked",see("차단됨",20000))
+    expect(t("containment-status")).to_contain_text("차단됨",timeout=20000)
+    mark("blocked",d["first_ok"] and d["first_key"] and d["first_fields"] and d["first_route"])
     assert d["blocked"] and state("applied")==initial+1 and d["applied_blocked_db"]
     confirm_once("kill")
     if variant=="recent":
@@ -281,7 +289,8 @@ def walk(j):
     if not d["auto_selected"] and t("containment-open-"+aid).is_visible():t("containment-open-"+aid).click()
     expect(t("containment-approval-id")).to_have_text(aid)
     b("승인된 비상 정지 해제 실행").click()
-    mark("applied",see("적용됨",20000))
+    expect(t("containment-status")).to_contain_text("적용됨",timeout=20000)
+    mark("applied")
     confirm_once("clear")
     state("released")
     assert not d["released_blocked_db"]
