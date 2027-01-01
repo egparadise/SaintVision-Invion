@@ -121,7 +121,8 @@ def main(root):
         put(conf,json.dumps(dict(business=True,identity=dict(tenant_id=tenant,issuer=issuer))).encode())
         provision=dict(os.environ,INV_PROVISION_DSN=db,INV_API_CONFIG=str(conf))
         command=[sys.executable,"tools/provision_account.py","--account-only","--tenant",tenant,"--user",account,"--issuer",issuer,"--sub","fixture"]
-        run(*command,"--check",env=provision)
+        unlinked=sp.run([*command,"--check"],env=provision,capture_output=True)
+        assert unlinked.returncode==1 and json.loads(unlinked.stdout)["linked"] is False
         assert json.loads(run(*command,"--apply","--reason","fixture",env=provision))["linked"]
         for item in ('can_approve','can_contain','can_resume'):
             command=[sys.executable,"tools/provision_operator_grants.py","--tenant",tenant,"--user-id",account,"--person-id",principal,"--grant",item]
