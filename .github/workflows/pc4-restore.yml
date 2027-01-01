@@ -29,7 +29,11 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
-          export RESTORE_IMAGE="$(docker image inspect --format '{{.Id}}' postgres:16)"
+          python -m pytest -q --noconftest tests/test_pc4_restore.py
+          pg="$(python -c 'from tools.ci_images import fetch; print(fetch("postgres@sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54"))')"
+          RESTORE_IMAGE="$(docker image inspect --format '{{.Id}}' "$pg")"
+          export RESTORE_IMAGE
+          docker run --rm --network=none --pull=never "$RESTORE_IMAGE" postgres --version | grep -F '16.15'
           export PC4_TOOLS="$(docker image inspect --format '{{.Id}}' pc4-check)"
           python -m pytest -s -q --tb=short --assert=plain 'tests/pg_pc3_restore.py::test_case[extended]' 'tests/pg_pc3_restore.py::test_case[no-ledger]'
       - name: Verify no disposable resources remain
