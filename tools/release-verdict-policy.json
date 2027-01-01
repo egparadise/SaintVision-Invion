@@ -10341,6 +10341,82 @@
   {
    "test": "tests\\.test_first_release_founding::test_switched_successor\\[child\\]",
    "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_manager::test_node5_manager_only",
+   "reason": "PC5 관리 도구는 고정된 이미지와 확인된 재기동만 허용하고 관측 보고서는 판정을 바꾸지 않아야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_manager::test_reject_volume_change\\[change0\\]",
+   "reason": "PC5 관리 도구는 고정된 이미지와 확인된 재기동만 허용하고 관측 보고서는 판정을 바꾸지 않아야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_manager::test_reject_volume_change\\[change1\\]",
+   "reason": "PC5 관리 도구는 고정된 이미지와 확인된 재기동만 허용하고 관측 보고서는 판정을 바꾸지 않아야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_manager::test_reject_volume_change\\[change2\\]",
+   "reason": "PC5 관리 도구는 고정된 이미지와 확인된 재기동만 허용하고 관측 보고서는 판정을 바꾸지 않아야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_manager::test_reject_volume_change\\[change3\\]",
+   "reason": "PC5 관리 도구는 고정된 이미지와 확인된 재기동만 허용하고 관측 보고서는 판정을 바꾸지 않아야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_manager::test_pc3_clock_boundary",
+   "reason": "PC5 관리 도구는 고정된 이미지와 확인된 재기동만 허용하고 관측 보고서는 판정을 바꾸지 않아야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_manager::test_manual_rejects_implicit_founder\\[\\]",
+   "reason": "PC5 관리 도구는 고정된 이미지와 확인된 재기동만 허용하고 관측 보고서는 판정을 바꾸지 않아야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_manager::test_manual_rejects_implicit_founder\\[null\\]",
+   "reason": "PC5 관리 도구는 고정된 이미지와 확인된 재기동만 허용하고 관측 보고서는 판정을 바꾸지 않아야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_manager::test_manual_rejects_implicit_founder\\[False\\]",
+   "reason": "PC5 관리 도구는 고정된 이미지와 확인된 재기동만 허용하고 관측 보고서는 판정을 바꾸지 않아야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_manager::test_manual_rejects_implicit_founder\\[0\\]",
+   "reason": "PC5 관리 도구는 고정된 이미지와 확인된 재기동만 허용하고 관측 보고서는 판정을 바꾸지 않아야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_manager::test_manual_rejects_implicit_founder\\[unapproved\\]",
+   "reason": "PC5 관리 도구는 고정된 이미지와 확인된 재기동만 허용하고 관측 보고서는 판정을 바꾸지 않아야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_manager::test_manual_rejects_implicit_founder\\[missing\\]",
+   "reason": "PC5 관리 도구는 고정된 이미지와 확인된 재기동만 허용하고 관측 보고서는 판정을 바꾸지 않아야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_manager::test_manual_distinguishes_founder\\[None\\]",
+   "reason": "PC5 관리 도구는 고정된 이미지와 확인된 재기동만 허용하고 관측 보고서는 판정을 바꾸지 않아야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_manager::test_manual_distinguishes_founder\\[bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\]",
+   "reason": "PC5 관리 도구는 고정된 이미지와 확인된 재기동만 허용하고 관측 보고서는 판정을 바꾸지 않아야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_manager::test_capture_uses_paused_target_without_starting\\[running\\]",
+   "reason": "PC5 관리 도구는 고정된 이미지와 확인된 재기동만 허용하고 관측 보고서는 판정을 바꾸지 않아야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_manager::test_capture_uses_paused_target_without_starting\\[exited\\]",
+   "reason": "PC5 관리 도구는 고정된 이미지와 확인된 재기동만 허용하고 관측 보고서는 판정을 바꾸지 않아야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_manager::test_capture_uses_paused_target_without_starting\\[changed\\]",
+   "reason": "PC5 관리 도구는 고정된 이미지와 확인된 재기동만 허용하고 관측 보고서는 판정을 바꾸지 않아야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_observation_report::test_five_boundaries_expose_host_and_channel_changes",
+   "reason": "PC5 관리 도구는 고정된 이미지와 확인된 재기동만 허용하고 관측 보고서는 판정을 바꾸지 않아야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_observation_report::test_report_keeps_one_missing_reading_in_a_healthy_window",
+   "reason": "PC5 관리 도구는 고정된 이미지와 확인된 재기동만 허용하고 관측 보고서는 판정을 바꾸지 않아야 합니다"
   }
  ],
  "exceptions": [
