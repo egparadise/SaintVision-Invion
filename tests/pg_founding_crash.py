@@ -625,9 +625,10 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
         if recovery.timed:
             assert recovery.events[-1]["elapsedSeconds"] >= 1200
             assert len([e for e in recovery.events if e["stage"].startswith("issued ")]) == 6
-        print(
-            mode, "restricted stops, unchanged checkpoint, switched successor and five closures verified"
-        )
+        if not initial:
+            print(
+                mode, "restricted stops, unchanged checkpoint, switched successor and five closures verified"
+            )
         return
     if expired:
         cli("close", stop="after")
