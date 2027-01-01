@@ -15,9 +15,6 @@ w.line("Copy-Item C:\\trial\\out\\sites.json .; Copy-Item -Recurse C:\\trial\\ou
 answers = []
 for s in ("node2", "node3", "node4", "node1"):
     answers += [(rf"\[{s}\][^\n]*Enter: ?", ""), (r"8글자: ?", hosts[s]["finger"][-8:])] + ([(OWNER, "owner phrase")] if s != "node2" else []) + [(r"LATER: ?", "LATER")]
-address = hosts["node2"]["host"]
-print(w.line(f"ssh -V; (New-Object Net.Sockets.TcpClient).ConnectAsync('{address}', 22).Wait(5000); ssh-keyscan -v -t ed25519 {address}")[-2500:], flush=True)
-print(at("node2", "ssh -V; sshd -T | grep -i kexalg")[:900], flush=True)
 login = lines["login"][0].replace("<Test-NewLogin.ps1의 경로>", COPY + r"\fieldtrial\Test-NewLogin.ps1").replace("<승인 해시>", sha("pc5/Test-NewLogin.ps1")).replace("<접속 목록 파일>", HOME + r"\sites.json").replace("<조회 열쇠 파일>", HOME + r"\agent-read")
 out = w.line(login, answers)
 check("A0 네 대의 새 접속 확인", all(f"[{s}] NEW LOGIN OK" in out for s in LINUX) and "ALL LOGIN CHECKS DONE" in out, out)

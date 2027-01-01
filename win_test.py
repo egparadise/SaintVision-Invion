@@ -71,6 +71,10 @@ slots = ("node2", "127.0.0.2", False), ("node3", "127.0.0.3", True), ("node4", "
 listing.write_text(json.dumps([dict(slot=s, host=a, user="trial", owner=o) for s, a, o in slots]))
 T = [*PS, "pc5\\Test-NewLogin.ps1", "-List", str(listing), "-ReadKey", str(KEYS / "read")]
 ready, finger, cut, phrase = r"\[node\d\][^\n]*Enter: ?", r"8글자: ?", r"LATER: ?", r"passphrase for key[^\n]*: ?"
+TRUST = H / "SaintVisionIssuance"
+code, out = drive(T, [])
+check("이 PC의 키 폴더가 없으면 시작하지 않음", code not in (0, None) and "키부터 만드세요" in out and not (S / "known_hosts").exists(), (code, out))
+TRUST.mkdir()
 code, out = drive(T, [(ready, ""), (finger, "AAAAAAAA")])
 check("접속 지문이 다르면 아무것도 믿지 않음", code not in (0, None) and not (S / "known_hosts").exists(), (code, out))
 code, out = drive(T, [(ready, ""), (finger, host[-8:]), (cut, ""), (ready, ""), (finger, host[-8:]), (phrase, "owner phrase"), (cut, ""), (phrase, "owner phrase"),
@@ -83,7 +87,7 @@ code, out = drive([*T, "-Start", "node1"], [(ready, ""), (phrase, "owner phrase"
 check("남은 PC부터 이어감", code == 0 and "[node1] LOGIN CHECK OK" in out and "ALL LOGIN CHECKS DONE" in out, (code, out))
 
 real = (PD / "ssh_host_ed25519_key.pub").read_text().split()[:2]
-check("자리마다 한 줄짜리 지문 파일", all((S / f"node{i}.known").exists() and (S / f"node{i}.known").read_text() == f"node{i} " + " ".join(real) + "\n" for i in (1, 2, 3, 4)))
+check("자리마다 한 줄짜리 지문 파일", all((TRUST / f"node{i}.known").exists() and not (S / f"node{i}.known").exists() and (TRUST / f"node{i}.known").read_text() == f"node{i} " + " ".join(real) + "\n" for i in (1, 2, 3, 4)))
 
 # ssh.exe must ask for the passphrase on the console although its input and output are pipes.
 probe = ("import sys; sys.path.insert(0, 'pc5'); import copy_backup as c\n"

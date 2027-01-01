@@ -8,8 +8,28 @@ concurrency:
   group: windows-round
   cancel-in-progress: true
 jobs:
+  clock:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+        python: ['3.12', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python clock.py
   round:
     runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [first, confirm]
     timeout-minutes: 40
     env:
       WSL_UTF8: '1'
@@ -28,6 +48,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Four disposable Linux hosts
+        if: matrix.part == 'first'
         shell: powershell
         run: |
           curl.exe -sSLo u.tar.gz https://cloud-images.ubuntu.com/wsl/releases/24.04/current/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz
@@ -47,7 +68,8 @@ jobs:
           python -m venv 'C:\Program Files\SV Python'; & 'C:\Program Files\SV Python\Scripts\python.exe' -m pip install -q cryptography==46.0.3
           New-Item -ItemType Directory C:\trial, C:\trial\pub, C:\trial\out, C:\trial\copy, C:\trial\copy\fieldtrial, C:\trial\copy\deploy -Force | Out-Null
           Copy-Item -Recurse product\tools C:\trial\copy\tools; Copy-Item -Recurse product\deploy\lan C:\trial\copy\deploy\lan
-          Copy-Item winstub\pc5_manager.py C:\trial\copy\tools\ -Force; Copy-Item pc5\* C:\trial\copy\fieldtrial
+          Copy-Item winstub\pc5_manager.py C:\trial\copy\tools\ -Force; Copy-Item pc5\* C:\trial\copy\fieldtrial; Copy-Item short.py C:\trial
+          python -m pip install -q cryptography==46.0.3
           icacls C:\trial /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
           New-LocalUser pc5 -Password (ConvertTo-SecureString ('Aa1!' + [guid]::NewGuid()) -AsPlainText -Force) | Out-Null
           Add-LocalGroupMember -Group Users -Member pc5 -ErrorAction SilentlyContinue
@@ -59,8 +81,8 @@ jobs:
           New-ItemProperty -Path HKLM:\SOFTWARE\OpenSSH -Name DefaultShell -Value "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Force | Out-Null
           [IO.File]::WriteAllText("$env:ProgramData\ssh\sshd_config", "AuthorizedKeysFile C:/keys/%u`nStrictModes no`nPasswordAuthentication no`n")
           Restart-Service sshd
-      - name: First round
+      - name: The owner's lines
         shell: powershell
         run: |
           $me = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object InterfaceAlias -like '*WSL*').IPAddress
-          python win_round.py first $me; if ($LASTEXITCODE) { exit 1 }
+          python win_round.py ${{ matrix.part }} $me; if ($LASTEXITCODE) { exit 1 }

@@ -155,6 +155,10 @@ for c in stranger no-confirmation no-result other-signer other-confirmation othe
   force; has "명령도 거절: $c" "$(r relay sv-relay "$go")" 'refused: approval'; has "마감도 거절: $c" "$(r relay sv-relay "$fin")" 'refused: approval'; done
 wipe; lay install-over; has '요청 기한이 지나면 열지 않음' "$(acc open $H)" '열지 않았습니다'; force
 has '요청 기한이 지나면 설치 거절' "$(r relay sv-relay "$go")" 'refused: approval: approval expired'; has '겹침 기한 안의 마감은 됨' "$(r relay sv-relay "$fin")" 'ENTRY renewal-endpoint'
+T='sudo -n /opt/saintvision/renewal-step'; has '그때 설치 허가를 놓는 것도 거절' "$(r relay sv-relay "$T put $SLOT $H install $N")" 'approval expired'
+for x in receipt floor; do has "제때 끝난 설치의 $x 는 됨" "$(r relay sv-relay "$T $x $SLOT $H install $N")" "args=[$x $SLOT $H install $N]"; done
+if [ $SLOT = node3 ]; then has '그때 허가를 읽는 것은 거절' "$(r relay sv-relay "$T get $SLOT $H install $N")" 'approval expired'; for x in begin issue; do has "그때 $x 거절" "$(r relay sv-relay "$E $x $SLOT $H install $N")" 'approval expired'; done
+  has '제때 끝난 설치의 확인은 됨' "$(r relay sv-relay "$E check $SLOT $H install $N")" ENTRY; for x in stage verify; do has "제때 끝난 설치의 $x 는 됨" "$(r relay sv-relay "$T $x $SLOT $H install $N")" "args=[$x $SLOT"; done; fi
 wipe; has '계획이 없으면 열지 않음' "$(acc open $(hash good))" '중단'
 lay next; lay good; has '지난 계획이 있으면 열지 않음' "$(acc open $H)" '지난 갱신의 계획'; has '여전히 거절' "$(r relay sv-relay "$go")" 'refused: closed'; sudo rm -r $P/$(hash next)
 has '열기' "$(acc open $H)" "OPEN $SLOT"
@@ -162,7 +166,7 @@ t0=$(date +%s%N); o=$(r relay sv-relay "$go"); echo "     확인을 포함한 �
 has '맞는 확인서는 됨' "$o" "ENTRY renewal-endpoint uid=0 args=[worker $SLOT $H install $N]"; hasnt '갱신에 환경 없음' "$o" SSH_; has '마감도 됨' "$(r relay sv-relay "$fin")" ENTRY
 has '다른 묶음은 거절' "$(r relay sv-relay "$E worker $SLOT $(hash next) install $N")" 'refused: closed'
 has '다른 노드는 거절' "$(r relay sv-relay "$E worker $SLOT $H install nod_$(printf '7%.0s' {1..26})")" 'refused: approval: wrong slot'
-if [ $SLOT = node3 ]; then n5=nod_$(printf '5%.0s' {1..26}); for x in issue begin check; do for a in install finalize; do has "$x $a" "$(r relay sv-relay "$E $x node5 $H $a $n5")" "args=[$x node5"; done; has "$x 다른 노드 거절" "$(r relay sv-relay "$E $x node4 $H install $n5")" 'refused: approval'; done; fi
+if [ $SLOT = node3 ]; then n5=nod_$(printf '5%.0s' {1..26}); for x in issue begin check; do e=renewal-endpoint; [ $x != begin ] || e=renewal-step; for a in install finalize; do has "$x $a" "$(r relay sv-relay "$E $x node5 $H $a $n5")" "ENTRY $e uid=0 args=[$x node5"; done; has "$x 다른 노드 거절" "$(r relay sv-relay "$E $x node4 $H install $n5")" 'refused: approval'; done; fi
 sudo mv $P/$H/approval/confirmation.json /tmp/cf; has '확인서를 빼면 바로 거절' "$(r relay sv-relay "$go")" 'refused: approval'; sudo mv /tmp/cf $P/$H/approval/confirmation.json
 sudo chmod 666 $P/$H/approval/confirmation.json; has '확인서를 누구나 고칠 수 있으면 거절' "$(r relay sv-relay "$go")" 'refused: approval'; sudo chmod 600 $P/$H/approval/confirmation.json
 sudo mv /etc/saintvision/sv-approval/issuance/bootstrap.pub /tmp/bp; has '고정한 공개키가 없으면 거절' "$(r relay sv-relay "$go")" 'refused: approval'; sudo mv /tmp/bp /etc/saintvision/sv-approval/issuance/bootstrap.pub
@@ -173,6 +177,14 @@ has '다른 노드의 허가 파일은 거절' "$(r relay sv-relay "$T put $SLOT
 has '다른 묶음의 허가 파일은 거절' "$(r relay sv-relay "$T put $SLOT $(hash next) install $N")" 'refused: closed'
 if [ $SLOT = node3 ]; then has '제어 서버에서 허가 파일 읽기' "$(r relay sv-relay "$T get $SLOT $H install $N")" "ENTRY renewal-step uid=0 args=[get $SLOT $H install $N]"; has "서명 장비 노드의 허가 파일도 읽기" "$(r relay sv-relay "$T get node5 $H finalize $n5")" "args=[get node5 $H finalize $n5]"; has "자리와 노드가 다르면 읽기 거절" "$(r relay sv-relay "$T get node5 $H install $N")" "refused: approval"; else is '제어 서버가 아니면 읽기 거절' "$(r relay sv-relay "$T get $SLOT $H install $N")" refused; fi
 for c in "$T put node5 $H install $N" "$T get node6 $H install $N" "$T put $SLOT $H install $N x" "$T put $SLOT $H begin $N" "$T put $SLOT $H install $N;id" "$T"; do is "거절: $c" "$(r relay sv-relay "$c")" refused; done
+for a in install finalize; do for x in receipt floor; do has "$x $a" "$(r relay sv-relay "$T $x $SLOT $H $a $N")" "ENTRY renewal-step uid=0 args=[$x $SLOT $H $a $N]"; done; done
+for x in receipt floor; do is "다른 자리의 $x 거절" "$(r relay sv-relay "$T $x node5 $H install nod_$(printf '5%.0s' {1..26})")" refused; has "다른 노드의 $x 거절" "$(r relay sv-relay "$T $x $SLOT $H install nod_$(printf '7%.0s' {1..26})")" 'refused: approval'; done
+if [ $SLOT = node3 ]; then for x in stage verify; do for a in install finalize; do has "$x $a" "$(r relay sv-relay "$T $x node5 $H $a $n5")" "args=[$x node5 $H $a $n5]"; done; has "$x 자리와 노드가 다르면 거절" "$(r relay sv-relay "$T $x node5 $H install $N")" 'refused: approval'; done
+  sudo cp /opt/saintvision/renewal-step /tmp/keep-step; printf '#!/bin/bash\necho "$1"; flock -n /run/sv-round.lock echo FREE || echo HELD; while read -r l; do echo "got $l"; done\n' | sudo tee /opt/saintvision/renewal-step >/dev/null
+  talk(){ printf 'a\nb\n' | timeout 25 ssh -F none -i $K/relay -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR sv-relay@$A "$T $1 node5 $H install $n5" 2>&1 | tr '\n' ' '; }
+  is 'verify는 주고받는 동안 잠금을 쥐지 않음' "$(talk verify)" 'verify FREE got a got b '; is 'stage는 잠금을 쥠' "$(talk stage)" 'stage HELD got a got b '; sudo cp /tmp/keep-step /opt/saintvision/renewal-step
+  sudo touch $P/$H/install/node5/issue/step.lock; sudo flock $P/$H/install/node5/issue/step.lock sleep 4 & sleep 1; has 'verify가 도는 중이면 중단 정리도 기다림' "$(acc pause $H)" busy; wait %% 2>/dev/null
+else for x in stage verify; do is "제어 서버가 아니면 $x 거절" "$(r relay sv-relay "$T $x $SLOT $H install $N")" refused; done; fi
 held(){ sudo flock /run/sv-round.lock sleep $1 & sleep 1; }
 held 4; has '놓는 중이면 기다렸다가 중단함' "$(acc pause $H)" paused; wait %% 2>/dev/null; has '중단 뒤 허가 파일도 거절' "$(r relay sv-relay "$T put $SLOT $H install $N")" 'refused: closed'
 held 4; has '여는 것도 기다렸다가 함' "$(acc open $H)" "OPEN $SLOT"; wait %% 2>/dev/null

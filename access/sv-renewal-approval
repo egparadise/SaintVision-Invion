@@ -25,6 +25,9 @@ PLANS = Path("/etc/saintvision/renewal-relay")
 FIRST = Path("/etc/saintvision/s14")
 SLOTS = ["node1", "node2", "node3", "node4", "node5"]
 PRODUCT = "/opt/saintvision/renewal-endpoint"
+OWN = ("worker", "s14-install", "receipt", "floor")
+# They only read or record what a worker already finished. An install that ended just in time may still be recorded.
+RECORD = ("check", "receipt", "floor", "stage", "verify")
 
 
 def approved(batch):
@@ -88,7 +91,7 @@ def departed(proof, batch, action):
 def match(proof, batch, role, slot, action, node):
     """One placed plan against the approved request and the issued leaves."""
     scope, b, current, leaves, m, rows, _, _ = proof
-    own = role in ("worker", "s14-install")
+    own = role in OWN
     require(scope["nodes"][slot] == node and (slot == scope["slot"] or not own), "wrong slot")
     require(node in rows, "node left the fleet")
     first = role.startswith("s14-")
@@ -169,14 +172,14 @@ def main(role, *args):
         require(re.fullmatch("[0-9a-f]{64}", batch) and action in ("install", "finalize"), "unknown operation")
         proof = approved(batch)
         require(proof[0]["slot"] == "node3", "controller only")
-        in_time(proof, action)
+        in_time(proof, "finalize")      # reading the roster changes nothing
         return
     slot, batch, action, node = (args[0], args[1], "install", args[2]) if role.startswith("s14-") else args
-    require(role in ("worker", "issue", "begin", "check", "s14-check", "s14-install") and slot in SLOTS and re.fullmatch("[0-9a-f]{64}", batch)
+    require(role in {*OWN, *RECORD, "issue", "begin", "s14-check"} and slot in SLOTS and re.fullmatch("[0-9a-f]{64}", batch)
             and action in ("install", "finalize"), "unknown operation")
     proof = approved(batch)
-    require(role in ("worker", "s14-install") or proof[0]["slot"] == "node3", "controller only")
-    in_time(proof, action)
+    require(role in OWN or proof[0]["slot"] == "node3", "controller only")
+    in_time(proof, "finalize" if role in RECORD else action)
     match(proof, batch, role, slot, action, node)
     if role == "begin" and len(active(proof)) < 5:
         departed(proof, batch, action)

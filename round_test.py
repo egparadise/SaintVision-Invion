@@ -184,6 +184,13 @@ check("제어 서버의 검사도 지남", "ENTRY s14-check" in ssh("node3", f"s
 plan = json.loads(at("node3", f"cat /etc/saintvision/s14/{B}/node5/check/plan.json"))
 check("계획이 승인된 도구의 모양", set(plan) == {"slot", "node", "batch", "bundle", "state", "checked"} and at("node3", f"test -s {plan['checked']} && echo yes").strip() == "yes", plan)
 check("서명 장비 노드의 파일도 놓임", {p.name for p in (TRUST / "renewal-node5" / B / "inspect-install").iterdir()} >= {"batch.json", "rotation.json", "node-cert.pem"})
+kept = TRUST / "issuance/exchange" / case["first"]["operation"] / "batch.json"
+check("해시를 대조한 묶음을 이 PC에 보존함", client.digest(kept.read_bytes()) == B)
+same = kept.read_bytes()
+kept.write_bytes(same + b" ")
+code, out = pc5("round", B, answers=[(r"PLACE 를 적으세요: ", "PLACE")])
+check("보존한 묶음과 다르면 아무것도 놓지 않음", code and "다른 묶음이 이미 있습니다" in out and "OPEN" not in out, out)
+kept.write_bytes(same)
 was = at("node3", f"sha256sum /etc/saintvision/s14/{B}/checked.json")
 code, out = pc5("round", B, answers=[(r"PLACE 를 적으세요: ", "PLACE")])
 check("10분이 지나면 같은 명령으로 검사만 새로 함", code == 0 and "ROUND READY" in out and at("node3", f"sha256sum /etc/saintvision/s14/{B}/checked.json") != was, out)

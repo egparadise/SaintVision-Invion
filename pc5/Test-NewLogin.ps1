@@ -4,6 +4,9 @@
 param([Parameter(Mandatory)][string]$List, [Parameter(Mandatory)][string]$ReadKey, [string]$Start = 'node2')
 $ErrorActionPreference = 'Stop'
 $ssh = "$env:SystemRoot\System32\OpenSSH\ssh.exe"; $keys = Join-Path $env:USERPROFILE 'SvSsh'; $known = "$keys\known_hosts"
+# 중계 도구는 이 폴더 안의 지문 파일만 믿는다. 이 PC의 키를 만들 때 생긴다
+$trust = Join-Path $env:USERPROFILE 'SaintVisionIssuance'
+if (-not (Test-Path -LiteralPath $trust -PathType Container)) { throw '중단: SaintVisionIssuance 폴더가 없습니다. 이 PC의 키부터 만드세요' }
 $order = 'node2', 'node3', 'node4', 'node1'
 if ($order -cnotcontains $Start) { throw '중단: Start는 node1~node4입니다' }
 $hosts = @{}; foreach ($h in (Get-Content -Raw -Encoding UTF8 -LiteralPath $List | ConvertFrom-Json)) { $hosts[$h.slot] = $h }
@@ -24,9 +27,12 @@ foreach ($s in $order[$order.IndexOf($Start)..3]) {
   $h = $hosts[$s]; $a = $h.host
   Read-Host "`n[$s] 그 PC의 창에 '기다리는 중: 새 열쇠로 들어온 기록'이 보이면 Enter" | Out-Null
   if (-not (Test-Path -LiteralPath $known) -or -not (Select-String -LiteralPath $known -Pattern "^$([regex]::Escape($a)) " -Quiet)) {
+    # Windows의 ssh-keyscan은 새 Ubuntu와 말이 통하지 않는다. ssh로 로그인하지 않고 지문만 빈 파일에 받는다
+    $scan = "$keys\scan.tmp"; [IO.File]::WriteAllText($scan, '')
     $ErrorActionPreference = 'Continue'
-    $line = @(& "$env:SystemRoot\System32\OpenSSH\ssh-keyscan.exe" -t ed25519 $a 2>$null | Where-Object { $_ -match '^\S+ ssh-ed25519 \S+$' })
+    & $ssh -F none -o BatchMode=yes -o PreferredAuthentications=none -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new -o HashKnownHosts=no -o HostKeyAlgorithms=ssh-ed25519 -o "UserKnownHostsFile=$scan" -o GlobalKnownHostsFile=none "sv-relay@$a" hello 2>&1 | Out-Null
     $ErrorActionPreference = 'Stop'
+    $line = @(Get-Content -LiteralPath $scan | Where-Object { $_ -match "^$([regex]::Escape($a)) ssh-ed25519 \S+$" }); Remove-Item -LiteralPath $scan
     if ($line.Count -ne 1) { throw "중단: $s 의 접속 지문을 읽지 못했습니다" }
     $tmp = [IO.Path]::GetTempFileName(); [IO.File]::WriteAllText($tmp, $line[0] + "`n")
     $print = ((& "$env:SystemRoot\System32\OpenSSH\ssh-keygen.exe" -lf $tmp) -split ' ')[1]; Remove-Item -LiteralPath $tmp
@@ -34,7 +40,7 @@ foreach ($s in $order[$order.IndexOf($Start)..3]) {
     $typed = (Read-Host "[$s] 그 PC의 창에 나온 '접속 지문'의 마지막 8글자").Trim()
     if ($typed -cne $print.Substring($print.Length - 8)) { throw "중단: $s 의 접속 지문이 다릅니다. 다른 PC가 답했을 수 있습니다. 아무것도 믿지 않았습니다" }
     # 중계와 보관 도구는 자리마다 한 줄짜리 파일만 받는다. 확인한 바로 그 지문을 적는다
-    $one = "$keys\$s.known"; if (Test-Path -LiteralPath $one) { throw "중단: $one 이 이미 있습니다. 지우지 말고 알려 주세요" }
+    $one = "$trust\$s.known"; if (Test-Path -LiteralPath $one) { throw "중단: $one 이 이미 있습니다. 지우지 말고 알려 주세요" }
     [IO.File]::WriteAllText($one, "$s " + (($line[0] -split ' ')[1..2] -join ' ') + "`n")
     [IO.File]::AppendAllText($known, $line[0] + "`n")
   }

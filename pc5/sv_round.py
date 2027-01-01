@@ -204,6 +204,11 @@ def renewal(batch):
     print("묶음 SHA256", batch, flush=True)
     typed("이 갱신의 계획과 확인서를 각 PC에 놓고 열려면", "PLACE")
 
+    # 설치와 마감의 남은 시간을 이 PC에서 다시 보려면 해시를 대조한 묶음이 있어야 한다
+    if not (mine / "batch.json").exists():
+        append(mine / "batch.json", papers["batch.json"])
+    require(read(mine / "batch.json") == papers["batch.json"], "이 확인서에 다른 묶음이 이미 있습니다")
+
     def place(slot):
         own = packet["nodes"].get(cfg["nodes"][slot]) if slot != CONTROL else None
         answer = call(cfg, slot, "place", batch, data=dict(first=packet["first"], approval=packet["approval"], files=own))

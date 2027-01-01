@@ -130,5 +130,7 @@ part = sys.argv[1]
 if part == "first":
     exec(Path("win_round_first.py").read_text("utf-8"))
     exec(Path("win_round_rest.py").read_text("utf-8"))
+if part == "confirm":
+    exec(Path("win_confirm.py").read_text("utf-8"))
 print("RESULT winround", f"ok={good} bad={bad}")
 sys.exit(bool(bad))
