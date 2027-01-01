@@ -93,8 +93,8 @@ export function SingleOperatorApproval({ target, facts, digest, expiresAt, revie
     {phase === 'waiting' && <p>남은 기다림: <strong data-testid="single-approval-wait">{minutesText(wait)}</strong> ({clockText(facts.notBefore)}까지)</p>}
     {(phase === 'waiting' || phase === 'ready') && <p>이 요청은 {clockText(expiresAt)}까지 쓸 수 있습니다.</p>}
     <p id={`single-approval-note-${facts.requestId}`}>
-      승인 로그인은 비밀번호와 휴대전화의 일회용 번호를 다시 묻습니다. 이 화면을 떠나 로그인한 뒤, 같은 내용을 한 번 더 보고 승인을 눌러야 끝납니다.
-      그 뒤에는 포털에 다시 로그인합니다. 저장하지 않은 편집이 있으면 먼저 저장하세요.
+      승인 로그인은 비밀번호와 휴대전화의 일회용 번호를 다시 묻습니다. 이 화면을 떠나 로그인한 뒤, 같은 내용을 한 번 더 보고 승인을 눌러야 승인이 끝납니다.
+      승인만으로는 바로 실행되지 않으며, 그 뒤 포털에 다시 로그인해 다음 단계를 진행합니다. 저장하지 않은 편집이 있으면 먼저 저장하세요.
     </p>
     {error && <p role="alert" data-testid="single-approval-error">{error}</p>}
     <div className="single-approval-actions">

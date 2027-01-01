@@ -9,7 +9,7 @@ import { SINGLE_OPERATOR_LABEL, singleOperatorFacts } from '@/shared/api/singleO
 import { SingleDecision, SingleOperatorApproval } from '@/features/approvals/SingleOperatorApproval';
 
 /** What a Git proposal would write: the same words before and after the approval login. */
-export function GitProposal({ view }: {view: RemoteGitView}) {
+export function GitProposal({ view, scrolls = false }: { view: RemoteGitView; scrolls?: boolean }) {
   return <>
       <p>{view.proposal.requesterId} · {view.proposal.mode} · {view.proposal.repository} / {view.proposal.branch}</p>
       <p>기준 커밋 <code>{view.proposal.commit}</code> · 체크아웃 {view.proposal.checkoutId} · 버전 {view.proposal.expectedRevision}</p>
@@ -17,7 +17,7 @@ export function GitProposal({ view }: {view: RemoteGitView}) {
       <details><summary>대상 파일 {view.snapshot.files.length}개</summary>
         {view.snapshot.files.map(file => <details key={file.path}>
           <summary>{file.path} · {file.sizeBytes} B · {file.sha256}</summary>
-          <pre>{new TextDecoder().decode(Uint8Array.from(atob(file.dataBase64), c => c.charCodeAt(0)))}</pre>
+          <pre {...(scrolls && { tabIndex: 0, role: 'group', 'aria-label': file.path })}>{new TextDecoder().decode(Uint8Array.from(atob(file.dataBase64), c => c.charCodeAt(0)))}</pre>
         </details>)}
       </details>
   </>;

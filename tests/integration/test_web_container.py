@@ -204,6 +204,21 @@ def test_callback_secrets_are_absent_from_http_and_https_access_logs(web):
     assert marker not in docker('logs', web.container)
 
 
+def test_approval_code_is_in_no_log_even_when_the_page_cannot_be_read(web):
+    marker, page = 'synthetic-never-log-' + uuid4().hex, '/usr/share/nginx/html/index.html'
+    docker('exec', web.container, 'chmod', '000', page)
+    try:
+        failed = web.client.get('/approval-callback?code=' + marker)
+        assert web.client.get('/index.html').status_code == 403
+    finally:
+        docker('exec', web.container, 'chmod', '644', page)
+    assert failed.status_code == 403; secure(failed)
+    assert failed.headers.get_list('referrer-policy') == ['no-referrer'] and failed.headers['cache-control'] == 'no-store'
+    logs = docker('logs', web.container)
+    assert 'Permission denied' in logs and '/index.html' in logs  # The same fault elsewhere is written down.
+    assert marker not in logs
+
+
 def test_proxy_fails_closed_and_reconnects_after_upstream_restart(web):
     docker('stop', '--time', '2', web.upstream)
     assert web.client.get('/v1/session').status_code in (502, 504)

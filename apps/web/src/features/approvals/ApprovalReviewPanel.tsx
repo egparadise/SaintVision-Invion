@@ -9,7 +9,8 @@ import { fetchApprovalReview, fetchResumeChanges, isBuildReviewSummary, reviewId
 const SETTLED: ReadonlySet<unknown> = new Set(['approved', 'dispatched', 'expired', 'rejected']);
 
 /** What exactly would run: the same words before and after the approval login. */
-export function ReviewedWorkload({ review }: { review: ApprovalReview }) {
+/** `scrolls`: a long command scrolls inside its own box there, so the keyboard has to reach it. */
+export function ReviewedWorkload({ review, scrolls = false }: { review: ApprovalReview; scrolls?: boolean }) {
   return isBuildReviewSummary(review.workload) ? <dl data-testid="build-review-summary">
         <dt>Build target</dt><dd>{review.workload.target}</dd>
         <dt>Policy profile</dt><dd>{review.workload.profileId} v{review.workload.profileVersion}</dd>
@@ -20,7 +21,7 @@ export function ReviewedWorkload({ review }: { review: ApprovalReview }) {
         <dt>Cache mode</dt><dd>{review.workload.cacheMode}</dd>
         <dt>Secret use</dt><dd>{review.workload.usesSecrets ? `yes (${review.workload.secretCount})` : 'no (0)'}</dd>
       </dl> :
-        <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(review.workload.command, null, 2)}</pre>;
+        <pre {...(scrolls && { tabIndex: 0, role: 'group', 'aria-label': '실행할 명령과 입력' })} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(review.workload.command, null, 2)}</pre>;
 }
 
 export function ApprovalReviewPanel(props: ApprovalDetailProps) {

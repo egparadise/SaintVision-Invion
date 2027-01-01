@@ -39,7 +39,7 @@ describe('which rows one operator decides', () => {
   it.each([
     ['an unknown mode', { approvalMode: 'nobody' }], ['two approvals', { requiredApprovals: 2 }], ['no request', { requestId: undefined }],
     ['an unknown risk', { risk: 'low' }], ['no waiting time', { notBefore: undefined }], ['half a decision', { operatorDecision: { decision: 'approve' } }],
-    ['no version', { approvalModeVersion: 0 }],
+    ['no version', { approvalModeVersion: 0 }], ['a version in text', { approvalModeVersion: '1' }], ['half a version', { approvalModeVersion: 1.5 }],
   ])('refuses a row with %s', (_name, over) => {
     expect(() => singleOperatorFacts({ ...row, ...over })).toThrow();
   });

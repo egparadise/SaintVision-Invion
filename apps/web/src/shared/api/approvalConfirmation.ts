@@ -120,10 +120,43 @@ export async function approveConfirmed(tx: ApprovalTransaction, shown: Confirmat
       ...(target.kind === 'run' ? { actionDigest: shown.digest } : { contentDigest: shown.digest }),
     }),
   });
-  const facts = singleOperatorFacts(answer as ApprovalView);
-  if (facts?.requestId !== tx.requestId || facts?.operatorDecision?.decision !== 'approve') {
-    throw new Error('승인 응답을 확인하지 못했습니다.');
+  if (!isApproved(target, answer, tx, shown.digest)) throw new Error('승인 응답을 확인하지 못했습니다.');
+}
+
+/** Only the same thing with the same content, approved. An answer about anything else leaves the outcome open. */
+function isApproved(target: Decidable, answer: unknown, tx: ApprovalTransaction, digest: string): boolean {
+  const facts = singleOperatorFacts(answer as object);
+  if (!facts || facts.requestId !== tx.requestId || facts.operatorDecision?.decision !== 'approve') return false;
+  if (target.kind === 'run') {
+    const it = answer as ApprovalView;
+    return it.approvalId === target.item.id && it.projectId === target.item.projectId && it.runId === target.item.runId &&
+      it.actionDigest === digest && ['approved', 'dispatched'].includes(it.status);
   }
+  if ((answer as { contentDigest?: unknown }).contentDigest !== digest) return false;
+  if (target.kind === 'containment') {
+    return isContainmentApproval(answer) && answer.approvalId === target.approvalId && ['approved', 'consumed'].includes(answer.status);
+  }
+  if (target.kind === 'git') {
+    const it = answer as RemoteGitView;
+    return it.operationId === target.operationId && it.projectId === target.projectId && ['pending', 'dispatched', 'completed'].includes(it.phase);
+  }
+  return isSingleDocument(answer as SingleDocumentView, target.documentId);
+}
+
+/** Sorted keys, no spaces, no line end: the offline signing tool refuses the same JSON written in any other way. */
+const canonicalJson = (value: unknown): string => JSON.stringify(value, (_key, it) =>
+  it && typeof it === 'object' && !Array.isArray(it) ? Object.fromEntries(Object.keys(it).sort().map((key) => [key, it[key]])) : it);
+
+/** The product's signed proof that an issuance plan was approved and used, as the text of the file to carry on. */
+export async function fetchUseProof(view: SingleDocumentView): Promise<string> {
+  const proof = await apiClient<{ receipt?: Record<string, unknown>; productSignature?: unknown }>(
+    `${base({ kind: 'document', documentId: view.documentId })}/use-receipt`, { expectedStatus: 200 });
+  if (!proof || Object.keys(proof).sort().join() !== 'productSignature,receipt' ||
+      typeof proof.productSignature !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(proof.productSignature) ||
+      proof.receipt?.planSha256 !== view.contentDigest || proof.receipt?.requestId !== view.requestId) {
+    throw new Error('받은 제품 증명이 이 문서의 것이 아니어서 저장하지 않았습니다.');
+  }
+  return canonicalJson(proof);
 }
 
 /** Refusing needs neither the wait nor the separate login. */

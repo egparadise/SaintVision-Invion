@@ -53,6 +53,8 @@ server {
     # A location with its own header does not inherit the server's, so all of them are repeated.
     location = /approval-callback {
         access_log off;
+        # An error line would hold the whole request with its code; this location only reads one file.
+        error_log /dev/null emerg;
         add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
         add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://idp.sv.lan; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" always;
         add_header X-Content-Type-Options nosniff always;
