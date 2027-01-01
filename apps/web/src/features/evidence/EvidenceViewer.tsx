@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { Button } from '@/shared/ui/Button';
-import { apiClient } from '@/shared/api/client';
+import { apiClient, ApiError } from '@/shared/api/client';
 import type { RunResultView } from '@/contracts/types';
 import { endedByTimeLimit, longRunStopNotice, LongRunNotice } from '../runs/longRunObservation';
 import { beforeExecutionReason } from '../runs/beforeExecution';
-import { outcomeUnknown, OUTCOME_UNKNOWN_TEXT } from '../runs/stopReceipt';
+import { awaitsReceipt, outcomeUnknown, OUTCOME_UNKNOWN_TEXT } from '../runs/stopReceipt';
+import { StopConfirmationBadge } from '../runs/StopConfirmationBadge';
 
 export interface EvidenceViewerProps {
   runId: string;
@@ -380,19 +381,29 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [copySuccess, setCopySuccess] = useState(false);
+  const [runResult, setRunResult] = useState<RunResultView | null>(null);
+  const latestRead = React.useRef(0);
 
-  const fetchEvidence = React.useCallback(async () => {
+  // `again`: the page is open and reads once more, so what it shows stays until the answer is there.
+  const fetchEvidence = React.useCallback(async (again = false) => {
+    const read = ++latestRead.current;
+    if (!again) setRunResult(null);
     if (!projectId || !projectId.trim()) {
       setIsLoading(false);
       setErrorMessage('프로젝트 식별자(projectId)가 제공되지 않아 증적을 조회할 수 없습니다. (위조 식별자 합성 차단)');
       return;
     }
-    setIsLoading(true);
-    setErrorMessage(null);
-    setLongRunNotice(null);
+    if (!again) {
+      setIsLoading(true);
+      setErrorMessage(null);
+      setLongRunNotice(null);
+    }
     try {
       const prjId = projectId.trim();
       const res = await apiClient<RunResultView>(`/v1/projects/${prjId}/runs/${runId}/result`);
+      if (read !== latestRead.current) return;
+      setRunResult(res);
+      setErrorMessage(null);
       setLongRunNotice(longRunStopNotice(res));
       const integrityStatus = deriveIntegrityStatus(res);
       const digests = resolveEvidenceDigests(res);
@@ -438,19 +449,40 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId
       };
       setEvidenceData(data);
     } catch (err: any) {
+      if (read !== latestRead.current) return;
       console.warn('Evidence load failed:', err);
+      if (again && !(err instanceof ApiError && [401, 403, 404].includes(err.problem.status))) {
+        setErrorMessage('마지막으로 읽은 값이며 지금은 확인하지 못했습니다. 잠시 후 다시 확인합니다.');
+        return;
+      }
+      setRunResult(null);
       // Surface actual backend error; never synthesize fake PASS or mock data on failure
       setEvidenceData(null);
       setFailureNotice(null);
       setErrorMessage(`증거 패키지 로드 실패: ${err?.message || '백엔드 응답을 불러올 수 없습니다.'}`);
     } finally {
-      setIsLoading(false);
+      if (read === latestRead.current) setIsLoading(false);
     }
   }, [runId, projectId]);
 
   useEffect(() => {
     fetchEvidence();
+    return () => { latestRead.current += 1; };
   }, [fetchEvidence]);
+
+  // The Node's stop receipt follows the end of the Run, so the page reads again until nothing more can arrive.
+  const resultOpen = !!runResult && awaitsReceipt(runResult);
+  useEffect(() => {
+    if (!resultOpen) return;
+    let reading = false;
+    const interval = setInterval(async () => {
+      if (reading) return;
+      reading = true;
+      await fetchEvidence(true);
+      reading = false;
+    }, 5000);
+    return () => clearInterval(interval);
+  }, [resultOpen, fetchEvidence]);
 
   const displayId = evidenceData?.evidenceId || '미발급 (미봉인)';
 
@@ -564,6 +596,7 @@ export const EvidenceViewer: React.FC<EvidenceViewerProps> = ({ runId, projectId
                   🔒 불변 봉인 (SEALED)
                 </span>
               )}
+              <StopConfirmationBadge result={runResult} testId="evidence-stop-confirmation" />
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
