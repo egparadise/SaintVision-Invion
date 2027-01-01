@@ -2,7 +2,7 @@ name: Node Five Fleet Harness
 run-name: ${{ inputs.correlation_id || github.workflow }}
 on:
   push:
-    branches: [ci/claude/c14-pull-survey]
+    branches: [ci/claude/c14-pull-survey2]
 permissions:
   contents: read
 jobs:
@@ -47,7 +47,7 @@ jobs:
       fail-fast: false
       matrix:
         scenario: ${{ fromJSON(inputs.long_cpu_acceptance && '["cpu-continuity"]' || '["rollout","cpu-idle-restart","cpu-short-restart"]') }}
-    if: github.event_name == 'workflow_dispatch' && inputs.run_fleet
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - name: Record every image download
@@ -108,7 +108,7 @@ jobs:
           sudo chmod -R go-w "$parent/product"
           test "$(sudo git -C "$parent/product" rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Require commands for full stages
-        if: github.event_name == 'workflow_dispatch' && inputs.bootstrap_only == false
+        if: github.event_name == 'push' && inputs.bootstrap_only == false
         env:
           COMMANDS_PATH: ${{ inputs.commands }}
         run: |
@@ -116,7 +116,7 @@ jobs:
           test -f "$GITHUB_WORKSPACE/tools/node_five_fleet_commands.json"
       - name: Run bootstrap-only or all eight stages
         env:
-          BOOTSTRAP_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.bootstrap_only }}
+          BOOTSTRAP_ONLY: ${{ github.event_name == 'push' && inputs.bootstrap_only }}
         run: |
           PYTHON_BIN=$(command -v python)
           args=(

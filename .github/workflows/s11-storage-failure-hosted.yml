@@ -2,14 +2,14 @@ name: S11 Storage Failure Hosted Reference
 
 on:
   push:
-    branches: [ci/claude/c14-pull-survey]
+    branches: [ci/claude/c14-pull-survey2]
 permissions:
   contents: read
 
 jobs:
   hosted-storage-fault-matrix:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'push' ||
       contains(github.event.pull_request.labels.*.name, 'run-s11-storage')
     runs-on: ubuntu-latest
     timeout-minutes: 20

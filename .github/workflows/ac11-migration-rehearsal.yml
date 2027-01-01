@@ -2,14 +2,14 @@ name: AC-11 Migration Rehearsal
 
 on:
   push:
-    branches: [ci/claude/c14-pull-survey]
+    branches: [ci/claude/c14-pull-survey2]
 permissions:
   contents: read
 
 jobs:
   migration-rehearsal:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'push' ||
       (github.event_name == 'pull_request' && github.event.label.name == 'run-ac11-migration')
     # Pinned, not ubuntu-latest: the snapshot path runs the runner's pg_dump/pg_restore against
     # the postgres:16 service. ubuntu-latest moved to 26.04, whose PostgreSQL 18 client writes

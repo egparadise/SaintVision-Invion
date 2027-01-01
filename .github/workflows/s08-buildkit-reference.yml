@@ -2,7 +2,7 @@ name: S08 BuildKit Reference
 run-name: ${{ inputs.correlation_id || github.workflow }}
 on:
   push:
-    branches: [ci/claude/c14-pull-survey]
+    branches: [ci/claude/c14-pull-survey2]
 permissions:
   contents: read
 
@@ -15,7 +15,7 @@ jobs:
     # Reference evidence only. This does not enable product dispatch or claim
     # LAN builder operational acceptance.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'push' ||
       contains(github.event.pull_request.labels.*.name, 'run-buildkit')
     runs-on: ubuntu-latest
     timeout-minutes: 15

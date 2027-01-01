@@ -10,7 +10,7 @@ run-name: ${{ inputs.correlation_id || github.workflow }}
 # run by CI instead of by a person, which is a thing to do on request, not on every landing.
 on:
   push:
-    branches: [ci/claude/c14-pull-survey]
+    branches: [ci/claude/c14-pull-survey2]
 permissions:
   contents: read
 
@@ -22,7 +22,7 @@ jobs:
     # needs `actions: read`, which the producer below must not hold. No such run is an answer too:
     # the item then stays NOT_OBSERVED. Start this workflow after desktop-browser.yml has finished on the commit.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'push' ||
       contains(github.event.pull_request.labels.*.name, 'run-s12-acceptance')
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -76,7 +76,7 @@ jobs:
     # Opt-in on pull requests: this spends a PostgreSQL server and a runner, and the answer
     # only moves when the acceptance tools or their inputs change.
     if: >-
-      !cancelled() && (github.event_name == 'workflow_dispatch' ||
+      !cancelled() && (github.event_name == 'push' ||
       contains(github.event.pull_request.labels.*.name, 'run-s12-acceptance'))
     runs-on: ubuntu-24.04
     outputs:
@@ -278,7 +278,7 @@ jobs:
   attest-vf-cl-ci-receipt:
     # PR code never receives an OIDC signing token.  Only an explicit workflow_dispatch
     # reaches this job, after the unprivileged producer completed successfully.
-    if: github.event_name == 'workflow_dispatch' && needs.s12-acceptance-evidence.result == 'success'
+    if: false && needs.s12-acceptance-evidence.result == 'success'
     needs: s12-acceptance-evidence
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -373,7 +373,7 @@ jobs:
   # A fresh hosted VM per case. These tests restart Docker and exercise disk loss.
   pitr-archive:
     name: pitr-archive-${{ matrix.name }}
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'run-s12-acceptance')
+    if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'run-s12-acceptance')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
