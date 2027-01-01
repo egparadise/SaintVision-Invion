@@ -5,6 +5,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from db_integrity import suspended_triggers
+from pg_full_schema import upgrade
 import psycopg
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
@@ -24,15 +25,20 @@ def database():
         admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(dbname)))
     dsn = make_conninfo(source, dbname=dbname)
     try:
+        upgrade(dsn, "0091_single_operator_approval")
         with psycopg.connect(dsn, autocommit=True) as setup:
-            for migration in sorted((ROOT/"services/control-plane/src/inv/migrations").glob("*.sql"))[:9]:
-                setup.execute(migration.read_text(encoding="utf-8-sig"))
             for name in ("ledger.sql","preserve_registration.sql"):
                 setup.execute((ROOT/"deploy/lan/transition"/name).read_text(encoding="utf-8-sig"))
         yield dsn
     finally:
         with psycopg.connect(source,autocommit=True) as admin:
             admin.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(dbname)))
+
+
+def legacy_projection(conn):
+    """Recreate the pre-0087 row shape only within a rolled-back projection test."""
+    conn.execute("ALTER TABLE inv.nodes DROP COLUMN observed_version, "
+                 "DROP COLUMN observed_certificate, DROP COLUMN link_guard")
 
 
 def test_integrated_registration_projection(database, grant):
@@ -44,6 +50,7 @@ def test_integrated_registration_projection(database, grant):
         conn.execute("INSERT INTO inv.tenants VALUES(%s,'fixture')", (tenant,))
         conn.execute("INSERT INTO inv.nodes(tenant_id,node_id,recovery_epoch,status,heartbeat_at)"
                      " VALUES(%s,%s,%s,'offline',now()-interval '1 day')", (tenant,node,epoch))
+        legacy_projection(conn)
         assert "columns" not in preservation.proposal(conn, *scope, trust)
         # Omit the CHECK here so a corrupt false value can reach the verifier.
         conn.execute("ALTER TABLE inv.nodes ADD observed_version bigint, ADD observed_certificate text,"
@@ -90,7 +97,7 @@ def test_one_preserved_registration_across_fleet_generations(database, grant):
         register(conn,node)
         with pytest.raises(ValueError,match="registered membership differs"):
             resumed_membership(template,b"example",None,members(conn),active,False)
-        doc["rowDigest"]=preservation.measure(conn,tenant,epoch,node)
+        doc.update(preservation.proposal(conn,tenant,epoch,node,trust))
         with pytest.raises(ValueError,match="signed registration row differs"):
             with conn.transaction():
                 conn.execute("UPDATE inv.nodes SET clock_skew_seconds=1 WHERE node_id=%s",(node,))
@@ -130,6 +137,8 @@ def test_one_preserved_registration_across_fleet_generations(database, grant):
             from five_fleet_enrollment import require_enrolled_members
             require_enrolled_members(members(conn),keep,node,active)
             with conn.transaction(force_rollback=True):
+                assert conn.execute("DELETE FROM inv.node_controls WHERE tenant_id=%s AND node_id=%s",
+                                    (tenant,active[0])).rowcount == 1
                 assert conn.execute("DELETE FROM inv.nodes WHERE tenant_id=%s AND node_id=%s",
                                     (tenant,active[0])).rowcount == 1
                 with pytest.raises(ValueError, match="inventory differ"):
@@ -159,6 +168,7 @@ def test_additive_schema_rebind(database, grant, legacy):
         conn.execute("INSERT INTO inv.nodes(tenant_id,node_id,recovery_epoch,status,heartbeat_at,clock_skew_seconds)"
                      " VALUES(%s,%s,%s,'offline',now()-interval '20 days',1.2000)",(tenant,node,epoch))
         if legacy:
+            legacy_projection(conn)
             conn.execute("SET LOCAL TIME ZONE 'UTC'")
             raw_row = conn.execute("SELECT to_jsonb(n)::text FROM inv.nodes n WHERE tenant_id=%s",(tenant,)).fetchone()[0]
             doc.update(purpose=preservation.LEGACY,rowDigest=preservation.digest(raw_row.encode()))
