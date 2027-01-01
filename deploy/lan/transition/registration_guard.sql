@@ -4,6 +4,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog,pg_temp AS $$
 DECLARE
     active record;
     owner_id oid;
+    founding boolean;
 BEGIN
     IF TG_OP IN ('INSERT','UPDATE') AND EXISTS (
         SELECT FROM sv_transition.membership_cancellations c
@@ -74,18 +75,28 @@ BEGIN
                   AND a.reason_code=r.reason_code AND a.expected_version=c.version
                   AND a.recovery_epoch=OLD.recovery_epoch AND a.status='consumed' AND r.response IS NULL
                   AND a.xmin=pg_current_xact_id()::xid AND r.xmin=pg_current_xact_id()::xid
-                  AND (SELECT count(DISTINCT v.person_id) FROM inv.containment_votes v
+                  AND ((a.approval_mode='single-operator' AND EXISTS (
+                       SELECT FROM inv.single_use_proof(a.tenant_id,'containment',a.approval_id::text) p
+                       WHERE p.decision='approve' AND p.used_now AND p.use_ref=r.request_id::text
+                         AND p.digest=a.content_digest AND p.approval_mode_version=a.approval_mode_version
+                  )) OR (a.approval_mode='independent-two' AND (SELECT count(DISTINCT v.person_id) FROM inv.containment_votes v
                        WHERE v.tenant_id=a.tenant_id AND v.approval_id=a.approval_id
-                         AND v.decision='approve' AND v.person_id <> a.requester_person_id)=2
+                         AND v.decision='approve' AND v.person_id <> a.requester_person_id)=2))
             ) THEN CONTINUE; END IF;
         END IF;
         SELECT role.oid INTO STRICT owner_id FROM sv_transition.installation_authority i
         JOIN pg_catalog.pg_roles role ON role.rolname=i.ledger_operator WHERE i.singleton;
+        founding := false;
+        IF TG_OP='INSERT' AND to_regclass('sv_transition.founding_members') IS NOT NULL THEN
+            SELECT EXISTS (SELECT 1 FROM sv_transition.founding_members f
+                           WHERE f.operation=active.operation AND f.node_id=NEW.node_id
+                             AND f.scope=active.scope) INTO founding;
+        END IF;
         IF TG_OP = 'INSERT' AND pg_has_role(session_user,owner_id,'MEMBER')
            AND current_setting('sv.transition_operation',true) = active.operation::text
            AND active.scope = NEW.tenant_id::text || '/' || NEW.recovery_epoch::text
-           AND EXISTS (SELECT FROM sv_transition.reservations r
-                       WHERE r.operation=active.operation AND r.node_id=NEW.node_id)
+           AND (founding OR EXISTS (SELECT FROM sv_transition.reservations r
+                       WHERE r.operation=active.operation AND r.node_id=NEW.node_id))
         THEN CONTINUE; END IF;
         RAISE EXCEPTION 'reserved registration scope is frozen during transition';
     END LOOP;

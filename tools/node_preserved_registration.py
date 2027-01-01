@@ -206,6 +206,9 @@ def preserve(conn, raw, signatures, trust, tenant, epoch, identity_evidence):
 
 
 def _admit(conn, raw, signatures, trust, tenant, epoch, identity_evidence):
+    from node_authority import require_two
+    conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(tenant,))
+    require_two(conn,tenant)
     doc = verify(raw,signatures,trust,tenant,epoch)
     require(doc["purpose"] != LEGACY, "legacy approvals are read-only")
     require(0 < len(identity_evidence) <= 65536 and digest(identity_evidence) == doc["identityEvidence"],

@@ -76,17 +76,25 @@ def before_regular_batch(state, nodes, *, pending_enrollments=(), authorized_bri
                             "AND phase IN ('claimed','enrolled') LIMIT 1",
                             (state["tenantId"],state["epoch"])).fetchone():
                 raise ValueError("unfinished membership: complete succession or cancel the unstarted claim before renewal")
-        if conn.execute("SELECT to_regclass('sv_transition.preserved_registrations') IS NOT NULL").fetchone()[0]:
+        if state.get("origin") == "fleet-founding":
+            if not conn.execute("""
+                SELECT 1 FROM sv_transition.fleet_foundings f JOIN sv_transition.operations o USING(operation,scope)
+                WHERE o.operation=%s AND o.scope=%s AND o.digest=%s AND o.phase='complete'
+            """, (state["operation"],state["tenantId"]+"/"+state["epoch"],state["approvalDigest"])).fetchone():
+                raise ValueError("founding has not closed")
+        if state.get("origin") == "fleet-founding" or conn.execute("SELECT to_regclass('sv_transition.preserved_registrations') IS NOT NULL").fetchone()[0]:
             from node_preserved_registration import check_inventory, effective_members
             preserved = check_inventory(conn,state["tenantId"],state["epoch"],lock=False)
+            from node_founding_legacy import verified_legacy_ids
+            retired = verified_legacy_ids(conn, state["tenantId"], state["epoch"])
             registered = [row[0] for row in conn.execute(
                 "SELECT node_id FROM inv.nodes WHERE tenant_id=%s ORDER BY node_id",(state["tenantId"],))]
-            actual = set(effective_members(registered, preserved)) - excluded
+            actual = set(effective_members(registered, [*preserved, *retired])) - excluded
             required = set(nodes)
             pending = set(pending_enrollments)
             # The transition monitors pending work on all signed slots, including
             # individually named future enrollments. An ordinary batch has no such slots.
-            if (not pending.issubset(required) or set(preserved).intersection(required)
+            if (not pending.issubset(required) or (set(preserved) | retired).intersection(required)
                     or not required - pending <= actual <= required):
                 raise ValueError("live renewal cohort differs from the preserved registration inventory")
         check_pending_work(conn, state["tenantId"], nodes)

@@ -260,8 +260,10 @@ def validate_inventory(conn, pilot, path, state, records, *, pending=None):
     require(marked == set(records) | set(withdrawn) and set(config) == live | marked and len(live) >= 2,
             "revocation marker and approved history differ")
     preserved = check_inventory(conn, tenant, epoch, lock=False)
+    from node_founding_legacy import verified_legacy_ids
+    retired = verified_legacy_ids(conn, tenant, epoch)
     registered = [r[0] for r in conn.execute("SELECT node_id FROM inv.nodes WHERE tenant_id=%s", (tenant,))]
-    require(set(effective_members(registered, preserved)) == set(config), "registration inventory differs")
+    require(set(effective_members(registered, [*preserved, *retired])) == set(config), "registration inventory differs")
     for name in withdrawn.keys() - records.keys():
         w = withdrawn[name]
         require(w["departure"] is None and w["withdrawnVersion"] == w["revokedVersion"] + 1,

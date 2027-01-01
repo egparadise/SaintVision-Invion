@@ -15,6 +15,7 @@ READ = "sv_transition.renewal_departure_read(uuid,uuid,text)"
 GUARD = "sv_transition.renewal_departure_guard()"
 TABLES = "inv.renewal_departures, inv.renewal_departure_closures"
 READ_RIGHTS = (
+    "EXECUTE ON FUNCTION inv.single_use_proof(uuid,text,text)",
     "USAGE ON SCHEMA inv, sv_transition",
     "SELECT(tenant,epoch,authorization_id,original_commit,removed_node,approval,signatures,applied_at,previous_sha) ON inv.renewal_departures",
     "SELECT(tenant,epoch,authorization_id,archive_sha,closed_at) ON inv.renewal_departure_closures",
@@ -129,7 +130,7 @@ def ready(conn):
             == (3,), "incomplete departure guards")
     require(conn.execute("""SELECT encode(sha256(convert_to(pg_get_functiondef(
         'sv_transition.check_withdrawal_clear(uuid,bigint)'::regprocedure),'UTF8')),'hex')""").fetchone()
-        == ("15736975331baa9f494e0707860860ff17dd5285cec00c222f9c37f42b5b616e",),
+        == ("93382135b42ce2672ccf70beec923c1ee79bccfe7ec478ef81342f351e351452",),
         "missing or mismatched renewal transition extension 0090")
     require(conn.execute("""SELECT encode(sha256(convert_to(pg_get_functiondef(
         'sv_transition.overlap_attempt_fence()'::regprocedure),'UTF8')),'hex')""").fetchone()

@@ -11,11 +11,12 @@
       "device_withdrawal.sql": "5eb60c452da9c98de7b7d25de689a0563780e8b27b8f72038ff5908498c5cdb2",
       "node_overlap_attempts.sql": "9402887b9065c27b6e9f78fd703434644a94fbe6b1bb88137305ec2d2662a268",
       "ledger.sql": "4c06fe62bd5df7ebf13b91706acab6228e1b6467eb3733c2fa130566e13ecabf",
-      "registration_guard.sql": "5cd44824d0d2bcb80413323bbd443bf58af673e3b95e5bdb1652b5ecd466efdb",
+      "registration_guard.sql": "6dbad2dd76ba7598a2379029bb54e2e6833d602b5198cb4d09f4013df3c7e93e",
       "device_resume_binding.sql": "48289b221081ecf2acc227608b1c0bc0f9f49b398b0a0467887cd3d9edca4afb",
       "preserve_registration.sql": "0c5b00c254f8636139d744dbda450ecb5009720def7dd455ec77fcf80635b094",
-      "resume_guard_privileges.sql": "f056370a9f875a1a8d00cf1e50f4246df20bc52bb705e24c4ed292bdf0dfdb48",
-      "0090_renewal_departures.sql": "25172b54c6f141d230da6755a67f269341b956c4a8336f78c9f0d41df72185bb"
+      "resume_guard_privileges.sql": "809eb4940774c0ce933ba8fc2887171d88f59d3f3821a480b14c67b8c5db8b8d",
+      "0090_renewal_departures.sql": "25172b54c6f141d230da6755a67f269341b956c4a8336f78c9f0d41df72185bb",
+      "fleet_founding.sql": "1f5ba4fc42ed901619c9576a2085c0b6a3fba3848b1aa997daa4454ca148d6b3"
     }
   },
   "installationMarker": {
@@ -62,10 +63,11 @@
       ],
       "allowedWrites": [
         "inv.project_nodes(enabled):UPDATE",
+        "inv.resources(offered):UPDATE",
         "sv_transition.withdrawal_clock_us:UPDATE",
         "sv_transition.withdrawal_releases(used_by):UPDATE"
       ],
-      "note": "Cluster-wide NOLOGIN NOINHERIT role created or reused by install_withdrawal. UPDATE(enabled) unlinks a withdrawn node, UPDATE(used_by) consumes a release proof once, sequence UPDATE advances the monotonic withdrawal clock. No other write."
+      "note": "Cluster-wide NOLOGIN NOINHERIT role created or reused by install_withdrawal. UPDATE(enabled) unlinks a withdrawn node, UPDATE(used_by) consumes a release proof once, sequence UPDATE advances the monotonic withdrawal clock. UPDATE(offered) sets retired resource offers to zero. UPDATE(offered) sets retired resource offers to zero. No other write."
     },
     "killProof": {
       "roleTemplate": "sv_kill_proof_{databaseOid}",
@@ -276,7 +278,7 @@
     "sv_transition.guard_registration()": {
       "kind": "trigger",
       "group": "registrationGuard",
-      "definitionSHA256": "fbb4acf301da763500311f8e4e07eb34ac5e67456f04f79a5ef652b1baa473c9",
+      "definitionSHA256": "fd1f3889388827cb77d6d0ec5e4a0af62c16cc5c9b9bc2e36c2241ba02f4f820",
       "config": [
         "search_path=pg_catalog, pg_temp"
       ],
@@ -578,6 +580,42 @@
         }
       ],
       "definerReason": "Serialize withdrawal and regular departure, timestamp immutable approvals and lock current channels."
+    },
+    "sv_transition.guard_legacy()": {
+      "kind": "trigger",
+      "group": null,
+      "definitionSHA256": "f71368b0a6ba6c652ae43b56b5e3f38e1dce3649f4238df820da36ba9fc38949",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "Prevent writes to retired node identities without exposing their snapshots to writers.",
+      "owner": "registrationReader"
+    },
+    "sv_transition.detach_legacy()": {
+      "kind": "trigger",
+      "group": null,
+      "definitionSHA256": "ab6a58e691a34ba012ee72f896bccb2cd94511da0b5d352019297738fe505247",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "Disable only project links and resource offers of an offline retired registration before freezing it.",
+      "owner": "withdrawalGuard"
     }
   },
   "callees": {
@@ -855,6 +893,144 @@
       "relation": "sv_transition.membership_withdrawals",
       "trigger": "renewal_exclusion",
       "function": "sv_transition.renewal_departure_guard()",
+      "type": "BEFORE INSERT FOR EACH ROW"
+    },
+    {
+      "relation": "sv_transition.fleet_foundings",
+      "trigger": "founding_immutable",
+      "function": "sv_transition.guard_legacy()",
+      "type": "BEFORE UPDATE OR DELETE OR TRUNCATE FOR EACH STATEMENT"
+    },
+    {
+      "relation": "sv_transition.legacy_registrations",
+      "trigger": "founding_immutable",
+      "function": "sv_transition.guard_legacy()",
+      "type": "BEFORE UPDATE OR DELETE OR TRUNCATE FOR EACH STATEMENT"
+    },
+    {
+      "relation": "sv_transition.founding_members",
+      "trigger": "founding_immutable",
+      "function": "sv_transition.guard_legacy()",
+      "type": "BEFORE UPDATE OR DELETE OR TRUNCATE FOR EACH STATEMENT"
+    },
+    {
+      "relation": "inv.nodes",
+      "trigger": "founding_fence",
+      "function": "sv_transition.guard_legacy()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.nodes",
+      "trigger": "founding_no_truncate",
+      "function": "sv_transition.guard_legacy()",
+      "type": "BEFORE TRUNCATE FOR EACH STATEMENT"
+    },
+    {
+      "relation": "inv.node_channels",
+      "trigger": "founding_fence",
+      "function": "sv_transition.guard_legacy()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.node_channels",
+      "trigger": "founding_no_truncate",
+      "function": "sv_transition.guard_legacy()",
+      "type": "BEFORE TRUNCATE FOR EACH STATEMENT"
+    },
+    {
+      "relation": "inv.node_channel_audit",
+      "trigger": "founding_fence",
+      "function": "sv_transition.guard_legacy()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.node_channel_audit",
+      "trigger": "founding_no_truncate",
+      "function": "sv_transition.guard_legacy()",
+      "type": "BEFORE TRUNCATE FOR EACH STATEMENT"
+    },
+    {
+      "relation": "inv.project_nodes",
+      "trigger": "founding_fence",
+      "function": "sv_transition.guard_legacy()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.project_nodes",
+      "trigger": "founding_no_truncate",
+      "function": "sv_transition.guard_legacy()",
+      "type": "BEFORE TRUNCATE FOR EACH STATEMENT"
+    },
+    {
+      "relation": "inv.resources",
+      "trigger": "founding_fence",
+      "function": "sv_transition.guard_legacy()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.resources",
+      "trigger": "founding_no_truncate",
+      "function": "sv_transition.guard_legacy()",
+      "type": "BEFORE TRUNCATE FOR EACH STATEMENT"
+    },
+    {
+      "relation": "inv.tool_claims",
+      "trigger": "founding_fence",
+      "function": "sv_transition.guard_legacy()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.tool_claims",
+      "trigger": "founding_no_truncate",
+      "function": "sv_transition.guard_legacy()",
+      "type": "BEFORE TRUNCATE FOR EACH STATEMENT"
+    },
+    {
+      "relation": "inv.execution_deliveries",
+      "trigger": "founding_fence",
+      "function": "sv_transition.guard_legacy()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.execution_deliveries",
+      "trigger": "founding_no_truncate",
+      "function": "sv_transition.guard_legacy()",
+      "type": "BEFORE TRUNCATE FOR EACH STATEMENT"
+    },
+    {
+      "relation": "inv.execution_sessions",
+      "trigger": "founding_fence",
+      "function": "sv_transition.guard_legacy()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.execution_sessions",
+      "trigger": "founding_no_truncate",
+      "function": "sv_transition.guard_legacy()",
+      "type": "BEFORE TRUNCATE FOR EACH STATEMENT"
+    },
+    {
+      "relation": "inv.node_resource_snapshots",
+      "trigger": "founding_fence",
+      "function": "sv_transition.guard_legacy()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.node_resource_snapshots",
+      "trigger": "founding_no_truncate",
+      "function": "sv_transition.guard_legacy()",
+      "type": "BEFORE TRUNCATE FOR EACH STATEMENT"
+    },
+    {
+      "relation": "inv.resource_leases",
+      "trigger": "founding_lease",
+      "function": "sv_transition.guard_legacy()",
+      "type": "BEFORE INSERT OR UPDATE FOR EACH ROW"
+    },
+    {
+      "relation": "sv_transition.legacy_registrations",
+      "trigger": "founding_detach",
+      "function": "sv_transition.detach_legacy()",
       "type": "BEFORE INSERT FOR EACH ROW"
     }
   ]

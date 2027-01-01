@@ -1,0 +1,178 @@
+"""Isolated installed-pilot fixture with synthetic worker and host signatures."""
+
+
+def prepare():
+
+    import sys
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    p = Path(sys.argv[1])
+    sys.path[:0] = [str(p / "normal/tools"), sys.argv[3]]
+    import lan_pilot as pilot
+
+    assert pilot._load_batch_journal(p / "state") is None
+    pilot.prepare_leaf_rotation_batch(
+        SimpleNamespace(
+            state=p / "state",
+            output=p / "next",
+            csr=list(p.glob("*.csr")),
+            ca_key=p / "issuer",
+            ca_key_password_file=p / "password",
+            ca_chain=p / "state/ca.pem",
+            revocations=p / "revocations",
+            safety_window_hours=48,
+            overlap_seconds=3600,
+            leaf_valid_seconds=172800,
+            peer_floor_nonce=sys.argv[2],
+            peer_floor_observations=p / "fresh",
+        )
+    )
+    assert pilot._load_batch_journal(p / "state")["phase"] == "prepared"
+
+
+def retire():
+
+    import sys, json, time
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    p = Path(sys.argv[1])
+    sys.path[:0] = [str(p / "normal/tools"), sys.argv[3]]
+    import lan_pilot as pilot
+    import fixed_worker_leaf_rotation as w
+    import node_fixed_backup as backup
+    import node_fixed_runtime as fixed
+    import peer_policy_phase as peer
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives import serialization as ser
+
+    state = p / "state"
+    saved = pilot.load(state)
+    bundle = p / "next"
+    batch_raw, batch, bundles = pilot._batch_material(bundle)
+    operator = Ed25519PrivateKey.generate()
+    fixed.TRUST = p
+
+    def fixture_path(path):
+        assert path.resolve().is_relative_to(p) and not path.is_symlink()
+        return path
+
+    backup.secure = fixture_path
+    pub = operator.public_key()
+    (p / "operator.pub").write_bytes(
+        pub.public_bytes(ser.Encoding.PEM, ser.PublicFormat.SubjectPublicKeyInfo)
+    )
+    (p / "operator.spki-sha256").write_text(
+        peer.digest(pub.public_bytes(ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo))
+    )
+    cp = ser.load_pem_private_key((state / "control-key.pem").read_bytes(), None)
+    receipts = []
+    for n, (raw, m, files) in bundles.items():
+        key = ser.load_pem_private_key((p / "workers" / (n + ".pem")).read_bytes(), None)
+
+        def floor(phase):
+            d = json.loads((Path(sys.argv[2]) / "observations" / (n + ".json")).read_bytes())
+            del d["nodeSignature"]
+            d.update(
+                schemaVersion="saintvision-node-peer-policy-floor:3",
+                servingInstanceSHA256=peer.digest(phase.encode()),
+                observedAt=int(time.time()),
+                peerPolicyVersion=m[phase + "PeerPolicyVersion"],
+                peerPolicySHA256=m[phase + "PeerPolicySHA256"],
+                certificateDER_SHA256=m[
+                    "currentNodeCertificateSHA256" if phase == "current" else "nextNodeCertificateSHA256"
+                ],
+            )
+            d["nodeSignature"] = key.sign(peer.INSTANCE_DOMAIN + peer.floor_canonical(d)).hex()
+            return d
+
+        before, after, final = map(floor, ("current", "overlap", "final"))
+        identity = dict(
+            rotationId=m["rotationId"],
+            proposalDigest=peer.digest(raw),
+            targetChannelVersion=m["targetChannelVersion"],
+        )
+        receipt = dict(
+            identity,
+            schemaVersion=m["schemaVersion"],
+            nodeId=n,
+            installedNodeCertificateSHA256=m["nextNodeCertificateSHA256"],
+            restartObserved=True,
+            installedAt=m["createdAt"],
+            prePeerFloor=before,
+            postPeerFloor=after,
+            **peer.binding(m),
+        )
+        receipt["nodeSignature"] = key.sign(w._canonical(receipt)).hex()
+        commit = peer.commit_body(m, raw)
+        commit["controlSignature"] = cp.sign(w._canonical(commit)).hex()
+        common = dict(
+            node=n,
+            tenant=saved["tenantId"],
+            epoch=saved["epoch"],
+            generation=1,
+            configSource="/fixture/config",
+            stateSource="/fixture/state",
+            expires=m["overlapExpiresAt"],
+        )
+        layout = w._canonical(dict(common, purpose=fixed.LAYOUT))
+        host = w._canonical(
+            dict(
+                common,
+                purpose=fixed.PURPOSE,
+                layout=peer.digest(layout),
+                workerRoot="/fixture",
+                container="fixture",
+                configObject={},
+                stateObject={},
+                executable="1" * 64,
+            )
+        )
+
+        def sign(purpose, data):
+            return operator.sign(purpose.encode() + b"\0" + data).hex()
+
+        context = dict(
+            host=host.decode(),
+            hostSignature=sign(fixed.PURPOSE, host),
+            layout=layout.decode(),
+            layoutSignature=sign(fixed.LAYOUT, layout),
+        )
+        journal = dict(
+            identity,
+            phase="finalized",
+            restartRequired=False,
+            receipt=receipt,
+            peerSchemaVersion=4,
+            publicationIntent=True,
+            peerPhaseBinding=peer.binding(m),
+            prePeerFloor=before,
+            targetContext=context,
+            finalPeerFloor=final,
+        )
+        data = w._finalized_evidence(
+            dict(manifest=m, files=files), raw, w._canonical(commit), journal, w._canonical(journal)
+        )
+        att = w._finalization_body(m, raw, files, data, final)
+        att.update(evidence=data.decode(), nodeSignature=key.sign(w._canonical(att)).hex())
+        path = p / (n + ".receipt")
+        path.write_bytes(w._canonical(att))
+        receipts.append(path)
+        node = pilot.node_by_id(saved, n)
+        pilot.node_certificate_path(state, saved, node).write_bytes(files["node-cert.pem"])
+        pilot.node_policy_path(state, saved, node).write_bytes(files["peer-policy-final.json"])
+        (state / "control-cert.pem").write_bytes(files["control-cert.pem"])
+    pilot._write_batch_journal(
+        state, manifest_raw=batch_raw, manifest=batch, bundle=bundle, phase="switched", staged=list(bundles)
+    )
+    pilot.retire_leaf_rotation_batch(
+        SimpleNamespace(state=state, bundle=bundle, finalized_receipt=receipts)
+    )
+    assert pilot._load_batch_journal(state)["phase"] == "finalized"
+
+
+if __name__ == "__main__":
+    import sys
+
+    {"prepare": prepare, "retire": retire}[sys.argv[4]]()
