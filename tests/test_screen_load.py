@@ -151,10 +151,13 @@ def drafts(tmp_path, monkeypatch):
     monkeypatch.setattr(screen, "private", lambda p: p)
     monkeypatch.setattr(screen, "persist", lambda p, v: p.write_bytes(screen.plan._canonical(v)))
     tenant, project, epoch = str(uuid4()), new_id("prj"), str(uuid4())
-    manifest = dict(screen=dict(drafts=dict(operator="actor", epoch=epoch, eventCount=1),
+    manifest = dict(screen=dict(drafts=dict(operator="actor", epoch=epoch, eventCount=1, bodySha256=screen.plan._digest({})),
                                 eventRuns=[], policyRuns=[]), sourceSha="a"*40)
-    db, states, cancelled = {}, {}, []
+    db, states, cancelled, prepared = {}, {}, [], {}
     def query(sql, params=None):
+        if "workspace.start.prepare" in sql:
+            assert params[:2] == (tenant, project)
+            return SimpleNamespace(fetchone=lambda:prepared.get(params[2]))
         if "control_epoch" in sql:
             return SimpleNamespace(fetchone=lambda:dict(epoch=epoch))
         assert params[:2] == (tenant, project) and "api.run.create" in sql
@@ -176,9 +179,18 @@ def drafts(tmp_path, monkeypatch):
     http = SimpleNamespace(base_url="https://example.invalid", screen_create=create,
                            run=lambda rid:states[rid], cancel=cancel)
     batch = screen.DraftBatch(manifest, tmp_path, http, probe)
+    batch.lock_connection = SimpleNamespace(execute=lambda sql:None)
     batch.begin()
     batch.body = {}
-    return SimpleNamespace(batch=batch, db=db, states=states, cancelled=cancelled, create=create)
+    def prepare(rid, data, key):
+        from inv.approvals import digest
+        states[rid].update(state="awaiting_approval",version=4)
+        response = dict(run=states[rid].copy(),startId=data["startId"])
+        prepared[key] = dict(request_hash=digest(dict(subject="actor",epoch=epoch,payload=dict(runId=rid,**data))),
+                             response=response)
+        return response
+    return SimpleNamespace(batch=batch, db=db, states=states, cancelled=cancelled, create=create,
+                           prepare=prepare, prepared=prepared)
 
 
 @pytest.mark.parametrize("lost", [False, True])
@@ -226,8 +238,7 @@ def test_prepare_expiry_stops_then_clean_only(drafts):
     called = []
     def prepare(rid, data, key):
         called.append(key)
-        drafts.states[rid].update(state="awaiting_approval",version=4)
-        return dict(run=drafts.states[rid])
+        return drafts.prepare(rid, data, key)
     b.http.screen_prepare = prepare
     def guard():
         if called:
@@ -292,3 +303,60 @@ def test_contract_lookup_failure_is_fixed_before_any_write(tmp_path, monkeypatch
         "--screen-field",str(tmp_path),"--screen-drafts","prepare"]) == 3
     text=capsys.readouterr().out
     assert "APPROVED_INV_CONTRACTS_UNAVAILABLE" in text and "do-not-print" not in text
+
+
+@pytest.mark.parametrize("change", ["event", "draft", "missing", "hash", "startId", "runId", "version", "body", "valid"])
+def test_recovery_only_cancels_owned_version(drafts, change):
+    b = drafts.batch
+    b.create(lambda:None)
+    index = 30 if change == "event" else 0
+    key = b.keys[index]
+    run = drafts.db[key]["response"]
+    rid = run["runId"]
+    if change == "draft":
+        drafts.states[rid]["version"] = 9
+    elif change in ("event", "missing"):
+        drafts.states[rid].update(state="awaiting_approval",version=4)
+    else:
+        reply = drafts.prepare(rid,b.preparation(key,run),"prepare-"+key)
+        if change == "hash":
+            drafts.prepared["prepare-"+key]["request_hash"] = "0"*64
+        if change == "startId":
+            reply["startId"] = "other"
+        if change in ("runId", "version"):
+            reply["run"][change] = "other"
+        if change == "body":
+            b.body = {"stepId":"other"}
+    result = b.clean()
+    assert result["unconfirmed"] == ([] if change=="valid" else [index])
+    assert (rid in drafts.cancelled) == (change=="valid")
+
+
+def test_shared_signature_lock_across_folders(drafts,tmp_path):
+    from contextlib import contextmanager
+    held = set()
+    @contextmanager
+    def reader():
+        def query(sql, params):
+            assert "pg_try_advisory_xact_lock" in sql
+            acquired = params not in held
+            if acquired:
+                held.add(params)
+                mine.append(params)
+            return SimpleNamespace(fetchone=lambda:dict(acquired=acquired))
+        mine = []
+        try:
+            yield SimpleNamespace(execute=query)
+        finally:
+            held.difference_update(mine)
+    batch=drafts.batch
+    batch.probe.reader=reader
+    other=screen.DraftBatch(batch.probe.manifest,tmp_path/"elsewhere",batch.http,batch.probe)
+    with pytest.raises(screen.plan.ManifestError, match="missing signature lock"):
+        other.begin()
+    with batch.exclusive():
+        with pytest.raises(screen.plan.ManifestError, match="already active"):
+            with other.exclusive():
+                pytest.fail("second entry")
+    with other.exclusive():
+        assert len(held)==1
