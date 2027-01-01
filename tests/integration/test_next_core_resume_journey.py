@@ -1,8 +1,9 @@
 """Full End-to-End Production UI Journey Rehearsal on Official-CLI-Only Setup (a539f33d+).
 
-Provisions a disposable PostgreSQL 16 database upgraded from 0074_device_withdrawal to
-0090_renewal_survivors strictly using official operator CLIs and authenticated UI/API calls
-(ZERO direct SQL post-upgrade), launches a real Go `inv-node` + `inv-python-node`, real MinIO,
+official_journey() makes one of two starts: a disposable PostgreSQL 16 database upgraded from
+0074_device_withdrawal to the head, or an empty database with the official LAN installation and
+enrollment. Both use only the official operator CLIs and authenticated UI/API calls after that
+(ZERO direct SQL), then launches a real Go `inv-node` + `inv-python-node`, real MinIO,
 real `saintvision.server:create_app()`, and the real built production web bundle (`apps/web/dist`),
 and verifies all four Coordinator release-journey checks through separate Chromium browsers with
 ZERO workarounds for product bugs:
@@ -39,35 +40,30 @@ from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 import hashlib
 import http.client
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import mimetypes
+from operator import attrgetter
 import os
 from pathlib import Path
 import re
 import secrets
-import select
-import socket
 import ssl
 import subprocess
 import sys
 from threading import Event, Lock, Thread
 import time
 import traceback
-from urllib.parse import parse_qs, urlencode, urlsplit
+from types import SimpleNamespace
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
-from fastapi import HTTPException
-from fastapi.responses import FileResponse
 import httpx
 import psycopg
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict
 import pytest
 from sqlalchemy.engine import URL
-import uvicorn
 
 from inv.db import Database
 from inv.dispatch import DeliveryWorker
@@ -89,6 +85,20 @@ from inv import workspace_config as ws_config_mod
 from jwt_support import jwt_fixture
 from node_polling import poll_resources
 from pki_support import authority, credentials, issue
+from official_install import (
+    clear_initial_stop,
+    disposable_database,
+    extract_run_id,
+    free_port,
+    lan_database,
+    lan_install,
+    mount_prod_spa,
+    multi_actor_synthetic_idp,
+    operations,
+    run_cli,
+    served_prod_app,
+    start_inv_node,
+)
 from saintvision.ids import new_id as business_id
 from saintvision.server import create_app
 from test_approval_browser import ROOT, pytestmark as browser_marks
@@ -102,7 +112,6 @@ pytestmark = [
     ),
 ]
 
-DIST_DIR = ROOT / "apps" / "web" / "dist"
 OUT_DIR = ROOT / ".work" / "next-core-resume-journey"
 SHOT_DIR = OUT_DIR / "screenshots"
 
@@ -424,201 +433,18 @@ POST_RECONNECT_PROGRAM = (
 )
 
 
-def run_cli(
-    args: list[str],
-    *,
-    env_extra: dict[str, str],
-    allowed_codes: tuple[int, ...] = (0,),
-    timeout: int = 90,
-) -> subprocess.CompletedProcess[str]:
-    env = {
-        **os.environ,
-        "PYTHONPATH": os.pathsep.join(str(ROOT / p) for p in ("src", "services/control-plane/src", "tools")),
-        **env_extra,
-    }
-    res = subprocess.run(
-        [sys.executable, *args],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        env=env,
-    )
-    assert res.returncode in allowed_codes, (
-        f"CLI failed (rc={res.returncode}): {' '.join(args)}\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
-    )
-    return res
-
-
 @contextmanager
-def multi_actor_synthetic_idp(jwt_fix, origin: str):
-    codes: dict[str, tuple[str, dict[str, list[str]]]] = {}
+def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewer=False, before_serving=None,
+                     required=()):
+    """Everything a screen journey needs up to a ready Workspace; the with-body is the journey itself.
 
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def do_GET(self):
-            parsed = urlsplit(self.path)
-            params = parse_qs(parsed.query)
-            if parsed.path.startswith("/authorize/"):
-                actor = parsed.path.split("/authorize/", 1)[1]
-                code = secrets.token_urlsafe(32)
-                codes[code] = (actor, params)
-                self.send_response(302)
-                self.send_header("Location", origin + "/callback?" + urlencode({"code": code, "state": params["state"][0]}))
-                self.end_headers()
-                return
-            if parsed.path == "/logout":
-                self.send_response(302)
-                self.send_header("Location", params.get("post_logout_redirect_uri", [origin + "/"])[0])
-                self.end_headers()
-                return
-            self.send_response(404)
-            self.end_headers()
-
-        def do_POST(self):
-            assert self.path == "/token"
-            params = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
-            actor, original = codes.pop(params["code"][0])
-            digest = base64.urlsafe_b64encode(
-                hashlib.sha256(params["code_verifier"][0].encode()).digest()
-            ).decode().rstrip("=")
-            assert original["code_challenge"] == [digest]
-            raw = json.dumps({"access_token": jwt_fix.token(actor), "token_type": "Bearer"}).encode()
-            self.send_response(200)
-            self.send_header("Access-Control-Allow-Origin", origin)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(raw)
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    base = f"http://127.0.0.1:{server.server_port}"
-    try:
-        def config_for(actor: str) -> dict[str, str]:
-            return {
-                "idpAuthorizeUrl": f"{base}/authorize/{actor}",
-                "idpTokenUrl": f"{base}/token",
-                "idpLogoutUrl": f"{base}/logout",
-                "clientId": "synthetic-web",
-                "scope": "inv.api",
-            }
-        yield config_for
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
-
-
-def mount_prod_spa(app):
-    assert (DIST_DIR / "index.html").is_file(), f"Missing built production bundle at {DIST_DIR}"
-    healthz_endpoint = None
-    for route in app.routes:
-        if getattr(route, "path", None) == "/healthz":
-            healthz_endpoint = route.endpoint
-            break
-
-    @app.get("/gateway-healthz", include_in_schema=False)
-    def gateway_healthz():
-        return healthz_endpoint() if healthz_endpoint is not None else {"status": "ok"}
-
-    @app.get("/{full_path:path}", include_in_schema=False)
-    def serve_prod_spa(full_path: str):
-        if full_path.startswith("v1/") or full_path in ("v1", "healthz", "readyz", "gateway-healthz"):
-            raise HTTPException(status_code=404, detail="Not found")
-        candidate = (DIST_DIR / full_path).resolve()
-        if full_path and candidate.is_file() and DIST_DIR.resolve() in candidate.parents:
-            media_type, _ = mimetypes.guess_type(str(candidate))
-            return FileResponse(str(candidate), media_type=media_type)
-        return FileResponse(str(DIST_DIR / "index.html"), media_type="text/html")
-
-
-@contextmanager
-def served_prod_app(app, port: int):
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on"))
-    thread = Thread(target=server.run, daemon=True)
-    thread.start()
-    try:
-        for _ in range(150):
-            if server.started:
-                break
-            time.sleep(0.1)
-        assert server.started, "Production ASGI server failed to start"
-        yield f"http://127.0.0.1:{port}"
-    finally:
-        server.should_exit = True
-        thread.join(timeout=15)
-
-
-def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
-def start_inv_node(
-    *,
-    listen_addr: str,
-    tenant_id: str,
-    node_id: str,
-    epoch_id: str,
-    profile_version: str,
-    python_image: str,
-    state_dir: Path,
-    pub_key_file: Path,
-    limits_file: Path,
-    server_files: dict,
-    peer_policy: Path,
-    stderr_log: Path,
-) -> tuple[subprocess.Popen[str], str]:
-    err_f = stderr_log.open("a", encoding="utf-8")
-    proc = subprocess.Popen(
-        [
-            os.environ["INV_NODE_BINARY"],
-            "--tenant", tenant_id,
-            "--node", node_id,
-            "--epoch", epoch_id,
-            "--profile", profile_version,
-            "--image", python_image,
-            "--executable", "/usr/local/bin/python3",
-            "--state", str(state_dir),
-            "--public-key", str(pub_key_file),
-            "--limits", str(limits_file),
-            "--serve",
-            "--listen", listen_addr,
-            "--tls-cert", str(server_files["certificate_file"]),
-            "--tls-key", str(server_files["key_file"]),
-            "--client-ca", str(server_files["ca_file"]),
-            "--peer-policy", str(peer_policy),
-        ],
-        stdout=subprocess.PIPE,
-        stderr=err_f,
-        text=True,
-    )
-    err_f.close()
-    ready, _, _ = select.select([proc.stdout], [], [], 15)
-    assert ready, f"inv-node startup timed out: {stderr_log.read_text(errors='replace')[-1500:]}"
-    first_line = proc.stdout.readline()
-    assert first_line, f"inv-node exited early: {stderr_log.read_text(errors='replace')[-1500:]}"
-    endpoint = "https://" + json.loads(first_line)["listening"]
-    return proc, endpoint
-
-
-def extract_run_id(resp, data: dict) -> str:
-    if data.get("runId"):
-        return data["runId"]
-    if isinstance(data.get("run"), dict) and data["run"].get("runId"):
-        return data["run"]["runId"]
-    if isinstance(data.get("approval"), dict) and data["approval"].get("runId"):
-        return data["approval"]["runId"]
-    return resp.url.split("/runs/", 1)[1].split("/", 1)[0]
-
-
-def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
-    """Run the complete release UI journey with zero workarounds and zero direct SQL post-upgrade."""
+    fresh: an empty database and the official LAN installation. Otherwise a 0074 database with rows of that
+    time is upgraded, and this is the only place where such rows are written by SQL.
+    eval_stub: the synthetic evaluation adapter is installed. viewer: the fourth person may only look.
+    before_serving: gets what was made so far and returns the server to start in its place.
+    required: checks that must be in the report at the end. After the upgrade or the installation every
+    statement of the harness itself is counted and must only read.
+    """
     from playwright.sync_api import expect, sync_playwright
 
     SHOT_DIR.mkdir(parents=True, exist_ok=True)
@@ -681,66 +507,49 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         except Exception as exc:
             return f"screenshot_error:{exc}"
 
-    admin_base_dsn = os.environ["INV_TEST_ADMIN_DSN"]
-    admin_info = conninfo_to_dict(admin_base_dsn)
-    db_name = f"ui_journey_{uuid4().hex[:12]}"
-    runtime_role = f"inv_uj_rt_{uuid4().hex[:10]}"
-    runtime_pass = secrets.token_hex(12)
-    biz_role = f"inv_uj_bz_{uuid4().hex[:10]}"
-    biz_pass = secrets.token_hex(12)
-
-    owner_dsn = URL.create(
-        "postgresql",
-        username=admin_info["user"],
-        password=admin_info.get("password"),
-        host=admin_info["host"],
-        port=int(admin_info.get("port", 5432)),
-        database=db_name,
-    ).render_as_string(hide_password=False)
-    owner_alembic_dsn = owner_dsn.replace("postgresql://", "postgresql+psycopg://", 1)
-    runtime_dsn = URL.create(
-        "postgresql",
-        username=runtime_role,
-        password=runtime_pass,
-        host=admin_info["host"],
-        port=int(admin_info.get("port", 5432)),
-        database=db_name,
-    ).render_as_string(hide_password=False)
-    biz_dsn = URL.create(
-        "postgresql+psycopg",
-        username=biz_role,
-        password=biz_pass,
-        host=admin_info["host"],
-        port=int(admin_info.get("port", 5432)),
-        database=db_name,
-    ).render_as_string(hide_password=False)
+    if fresh:
+        database = lan_database("resume")
+    else:
+        database = disposable_database(f"ui_journey_{uuid4().hex[:12]}", f"inv_uj_rt_{uuid4().hex[:10]}")
+    admin_base_dsn, db_name = database.admin_dsn, database.name
+    runtime_role, runtime_pass = database.runtime_role, database.runtime_pass
+    biz_role, biz_pass = database.biz_role, database.biz_pass
+    owner_dsn, runtime_dsn, biz_dsn = database.owner_dsn, database.runtime_dsn, database.biz_dsn
 
     daemon_holder: dict[str, subprocess.Popen[str] | None] = {"proc": None}
     node_down = Event()
 
     try:
-        # =====================================================================
-        # PRE-UPGRADE 0074 STATE (existing DB before 0074 -> 0090 upgrade)
-        # =====================================================================
-        with psycopg.connect(admin_base_dsn, autocommit=True) as conn:
-            conn.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(db_name)))
+        alembic_env = database.alembic_env
+        if fresh:
+            # An empty cluster and the official LAN installation.
+            lan = lan_install(tmp_path, database)
+            tenant_id, epoch_id, node_id = lan.tenant, lan.epoch, lan.node
+            node_principal = NodePrincipal(tenant_id, node_id)
+            server_files, client_files = lan.server_files, lan.client_files
+            peer_policy, node_listen = lan.peer_policy, lan.listen
+            cpu_res_id, mem_res_id = new_id("res"), new_id("res")
+            issuer = f"https://synthetic-idp.invalid/{tenant_id}"
+        else:
+            # An existing 0074 database, which is upgraded below.
+            with psycopg.connect(admin_base_dsn, autocommit=True) as conn:
+                conn.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(db_name)))
 
-        alembic_env = {"INV_MIGRATION_DSN": owner_alembic_dsn, "INV_DATABASE_URL": owner_alembic_dsn}
-        run_cli(["-m", "alembic", "upgrade", "0074_device_withdrawal"], env_extra=alembic_env, timeout=180)
+            run_cli(["-m", "alembic", "upgrade", "0074_device_withdrawal"], env_extra=alembic_env, timeout=180)
 
-        tenant_id = str(uuid4())
-        epoch_id = str(uuid4())
-        node_id = new_id("nod")
-        legacy_proj_id = new_id("prj")
-        legacy_user_id = business_id("user")
-        cpu_res_id = new_id("res")
-        mem_res_id = new_id("res")
-        issuer = f"https://synthetic-idp.invalid/{tenant_id}"
-        legacy_subject = oidc_subject_id(issuer, "legacy-pre-0089-viewer")
+            tenant_id = str(uuid4())
+            epoch_id = str(uuid4())
+            node_id = new_id("nod")
+            legacy_proj_id = new_id("prj")
+            legacy_user_id = business_id("user")
+            cpu_res_id = new_id("res")
+            mem_res_id = new_id("res")
+            issuer = f"https://synthetic-idp.invalid/{tenant_id}"
+            legacy_subject = oidc_subject_id(issuer, "legacy-pre-0089-viewer")
 
-        # Start real Go inv-node on FIXED localhost port so we can SIGKILL and restart on the exact same port!
-        node_port = free_port()
-        node_listen = f"127.0.0.1:{node_port}"
+            # Start real Go inv-node on FIXED localhost port so we can SIGKILL and restart on the exact same port!
+            node_port = free_port()
+            node_listen = f"127.0.0.1:{node_port}"
         node_dir = tmp_path / "node"
         node_dir.mkdir(mode=0o700)
         state_dir = node_dir / "state"
@@ -749,27 +558,27 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         renewal_key = Ed25519PrivateKey.generate()
         pub_key_file = node_dir / "public.key"
         pub_key_file.write_bytes(signing_key.public_key().public_bytes_raw())
-
-        ca = authority()
-        node_principal = NodePrincipal(tenant_id, node_id)
-        server_cert = issue(ca, node_uri(node_principal, epoch_id), server=True)
-        control_uri = f"spiffe://saintvision.ai/tenant/{tenant_id}/control-plane/epoch/{epoch_id}"
-        control_cert = issue(ca, control_uri)
-        server_files = credentials(node_dir, ca, server_cert, prefix="server")
-        client_files = credentials(node_dir, ca, control_cert, prefix="control")
-        peer_policy = node_dir / "peer-policy.json"
-        peer_policy.write_text(
-            json.dumps({
-                "version": 1,
-                "tenantId": tenant_id,
-                "nodeId": node_id,
-                "recoveryEpoch": epoch_id,
-                "expiresAt": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
-                "clientFingerprints": [control_cert.fingerprint],
-            }),
-            encoding="utf-8",
-        )
-        peer_policy.chmod(0o600)
+        if not fresh:
+            ca = authority()
+            node_principal = NodePrincipal(tenant_id, node_id)
+            server_cert = issue(ca, node_uri(node_principal, epoch_id), server=True)
+            control_uri = f"spiffe://saintvision.ai/tenant/{tenant_id}/control-plane/epoch/{epoch_id}"
+            control_cert = issue(ca, control_uri)
+            server_files = credentials(node_dir, ca, server_cert, prefix="server")
+            client_files = credentials(node_dir, ca, control_cert, prefix="control")
+            peer_policy = node_dir / "peer-policy.json"
+            peer_policy.write_text(
+                json.dumps({
+                    "version": 1,
+                    "tenantId": tenant_id,
+                    "nodeId": node_id,
+                    "recoveryEpoch": epoch_id,
+                    "expiresAt": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+                    "clientFingerprints": [control_cert.fingerprint],
+                }),
+                encoding="utf-8",
+            )
+            peer_policy.chmod(0o600)
 
         # maxLeaseWindowSeconds=50 (matches CP MAX_LEASE_WINDOW_SECONDS=50); during Check 3
         # we keep inv-node down >60s so both PID 1 renewal_expired (50s) and mark_offline (45s) fire.
@@ -823,56 +632,58 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
             stderr_log=stderr_log,
         )
 
-        # Seed ONLY pre-upgrade 0074 state
-        with psycopg.connect(owner_dsn, autocommit=True) as conn:
-            conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOBYPASSRLS IN ROLE inv_kernel").format(
-                sql.Identifier(runtime_role), sql.Literal(runtime_pass)))
-            conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOBYPASSRLS IN ROLE inv_app").format(
-                sql.Identifier(biz_role), sql.Literal(biz_pass)))
-            conn.execute(
-                "INSERT INTO inv.control_epoch(singleton,epoch) VALUES(true,%s) "
-                "ON CONFLICT(singleton) DO UPDATE SET epoch=excluded.epoch",
-                (epoch_id,),
-            )
-            conn.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,'journey-pilot','Journey Pilot Tenant')", (tenant_id,))
-            conn.execute("INSERT INTO inv.tenants(tenant_id,name) VALUES(%s,'journey-pilot')", (tenant_id,))
-            conn.execute(
-                "INSERT INTO public.nodes(tenant_id,node_id,hostname,os_type,os_version,agent_version,status,heartbeat_sequence,version) "
-                "VALUES(%s,%s,'pc3-journey-node','linux','24.04','0.1.0','active',0,1)",
-                (tenant_id, node_id),
-            )
-            conn.execute(
-                "INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch,clock_skew_seconds) VALUES(%s,%s,'offline',%s,0)",
-                (tenant_id, node_id, epoch_id),
-            )
-            provision_channel(
-                conn,
-                node_principal,
-                epoch=epoch_id,
-                endpoint=node_endpoint,
-                certificate_der=server_cert.der,
-                expected_version=0,
-            )
-            conn.execute("INSERT INTO public.users(tenant_id,user_id,external_subject,display_name) VALUES(%s,%s,%s,'Legacy Viewer')",
-                         (tenant_id, legacy_user_id, legacy_subject))
-            conn.execute("INSERT INTO inv.business_subjects(tenant_id,user_id,subject_id,enabled) VALUES(%s,%s,%s,true)",
-                         (tenant_id, legacy_user_id, legacy_subject))
-            conn.execute("INSERT INTO public.projects(tenant_id,project_id,code,display_name) VALUES(%s,%s,'legacy-0074','Legacy 0074 Project')",
-                         (tenant_id, legacy_proj_id))
-            conn.execute("INSERT INTO inv.projects(tenant_id,project_id) VALUES(%s,%s)", (tenant_id, legacy_proj_id))
-            conn.execute("INSERT INTO inv.business_projects(tenant_id,project_id,enabled) VALUES(%s,%s,true)", (tenant_id, legacy_proj_id))
-            conn.execute("INSERT INTO public.project_members(tenant_id,project_id,user_id,role_code) VALUES(%s,%s,%s,'viewer')",
-                         (tenant_id, legacy_proj_id, legacy_user_id))
-            conn.execute("INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,enabled,can_request,can_approve) VALUES(%s,%s,%s,true,true,false)",
-                         (tenant_id, legacy_proj_id, legacy_subject))
+        if not fresh:
+            # Seed ONLY pre-upgrade 0074 state
+            with psycopg.connect(owner_dsn, autocommit=True) as conn:
+                conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOBYPASSRLS IN ROLE inv_kernel").format(
+                    sql.Identifier(runtime_role), sql.Literal(runtime_pass)))
+                conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOBYPASSRLS IN ROLE inv_app").format(
+                    sql.Identifier(biz_role), sql.Literal(biz_pass)))
+                conn.execute(
+                    "INSERT INTO inv.control_epoch(singleton,epoch) VALUES(true,%s) "
+                    "ON CONFLICT(singleton) DO UPDATE SET epoch=excluded.epoch",
+                    (epoch_id,),
+                )
+                conn.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,'journey-pilot','Journey Pilot Tenant')", (tenant_id,))
+                conn.execute("INSERT INTO inv.tenants(tenant_id,name) VALUES(%s,'journey-pilot')", (tenant_id,))
+                conn.execute(
+                    "INSERT INTO public.nodes(tenant_id,node_id,hostname,os_type,os_version,agent_version,status,heartbeat_sequence,version) "
+                    "VALUES(%s,%s,'pc3-journey-node','linux','24.04','0.1.0','active',0,1)",
+                    (tenant_id, node_id),
+                )
+                conn.execute(
+                    "INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch,clock_skew_seconds) VALUES(%s,%s,'offline',%s,0)",
+                    (tenant_id, node_id, epoch_id),
+                )
+                provision_channel(
+                    conn,
+                    node_principal,
+                    epoch=epoch_id,
+                    endpoint=node_endpoint,
+                    certificate_der=server_cert.der,
+                    expected_version=0,
+                )
+                conn.execute("INSERT INTO public.users(tenant_id,user_id,external_subject,display_name) VALUES(%s,%s,%s,'Legacy Viewer')",
+                             (tenant_id, legacy_user_id, legacy_subject))
+                conn.execute("INSERT INTO inv.business_subjects(tenant_id,user_id,subject_id,enabled) VALUES(%s,%s,%s,true)",
+                             (tenant_id, legacy_user_id, legacy_subject))
+                conn.execute("INSERT INTO public.projects(tenant_id,project_id,code,display_name) VALUES(%s,%s,'legacy-0074','Legacy 0074 Project')",
+                             (tenant_id, legacy_proj_id))
+                conn.execute("INSERT INTO inv.projects(tenant_id,project_id) VALUES(%s,%s)", (tenant_id, legacy_proj_id))
+                conn.execute("INSERT INTO inv.business_projects(tenant_id,project_id,enabled) VALUES(%s,%s,true)", (tenant_id, legacy_proj_id))
+                conn.execute("INSERT INTO public.project_members(tenant_id,project_id,user_id,role_code) VALUES(%s,%s,%s,'viewer')",
+                             (tenant_id, legacy_proj_id, legacy_user_id))
+                conn.execute("INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,enabled,can_request,can_approve) VALUES(%s,%s,%s,true,true,false)",
+                             (tenant_id, legacy_proj_id, legacy_subject))
 
-        # =====================================================================
-        # UPGRADE 0074 -> 0090_renewal_survivors
-        # =====================================================================
         role_chk = json.loads(run_cli(["tools/check_migration_roles.py"], env_extra=alembic_env).stdout)
         assert role_chk["ready"] is True, role_chk
         run_cli(["-m", "alembic", "upgrade", "head"], env_extra=alembic_env, timeout=180)
-        record_cli("00_upgrade_0074_to_0090", "alembic upgrade head", {"pendingRoles": role_chk["pendingRoles"]})
+        record_cli(
+            "00_fresh_install_0090" if fresh else "00_upgrade_0074_to_0090",
+            "alembic upgrade head",
+            {"pendingRoles": role_chk["pendingRoles"]},
+        )
 
         # Instrument psycopg.connect for owner/admin DSNs from this exact point onward so every
         # post-upgrade test-harness SQL statement is genuinely counted and any unexpected write fails.
@@ -966,18 +777,19 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
             "INV_BUSINESS_DSN": biz_dsn,
         }
 
-        # CLI 1: Post-0089 cleanup
-        cln_chk = json.loads(run_cli(
-            ["tools/provision_project_role.py", "--tenant", tenant_id, "--cleanup", "--check"],
-            env_extra=op_env,
-        ).stdout)
-        assert len(cln_chk["changes"]) == 1 and cln_chk["confirm"], cln_chk
-        run_cli(
-            ["tools/provision_project_role.py", "--tenant", tenant_id, "--cleanup",
-             "--apply", "--confirm", cln_chk["confirm"], "--reason", "Post-0089 leftover grant cleanup"],
-            env_extra=op_env,
-        )
-        record_cli("01_post_0089_cleanup", "tools/provision_project_role.py --cleanup", {"cleaned": 1})
+        if not fresh:
+            # CLI 1: Post-0089 cleanup
+            cln_chk = json.loads(run_cli(
+                ["tools/provision_project_role.py", "--tenant", tenant_id, "--cleanup", "--check"],
+                env_extra=op_env,
+            ).stdout)
+            assert len(cln_chk["changes"]) == 1 and cln_chk["confirm"], cln_chk
+            run_cli(
+                ["tools/provision_project_role.py", "--tenant", tenant_id, "--cleanup",
+                 "--apply", "--confirm", cln_chk["confirm"], "--reason", "Post-0089 leftover grant cleanup"],
+                env_extra=op_env,
+            )
+            record_cli("01_post_0089_cleanup", "tools/provision_project_role.py --cleanup", {"cleaned": 1})
 
         # CLI 2: Accounts (requester, approver1, approver2, removed_req, removed_app)
         actors = ("requester", "approver1", "approver2", "removed_req", "removed_app")
@@ -1008,10 +820,12 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         grant_op("requester", "users.manage")
         grant_op("requester", "resources.manage")
         grant_op("requester", "can_contain", str(uuid4()))
+        if fresh:
+            grant_op("requester", "can_resume")
         grant_op("requester", "can_git")
         grant_op("approver1", "can_approve", str(uuid4()))
         grant_op("approver2", "can_approve", str(uuid4()))
-        record_cli("03_operator_grants", "tools/provision_operator_grants.py", {"granted": 6})
+        record_cli("03_operator_grants", "tools/provision_operator_grants.py", {"granted": 7 if fresh else 6})
 
         # CLI 4: Upload limits + initial upload maintenance
         ul_chk = json.loads(run_cli(
@@ -1032,19 +846,20 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         assert maint["errors"] == 0, maint
         record_cli("04_upload_limits", "tools/provision_upload_limits.py + maintain_user_uploads.py", {"errors": 0})
 
-        # CLI 5: Live mTLS node observation + legacy node link
+        # CLI 5: Live mTLS node observation. The LAN installer already enrolled and linked its Node.
         run_cli(["-m", "inv.observer_worker", "--once"], env_extra=op_env)
-        link_review = json.loads(run_cli(
-            ["tools/link_business_node.py", "--tenant", tenant_id, "--node", node_id],
-            env_extra=op_env,
-        ).stdout)
-        assert link_review["reason"] == "ready", link_review
-        link_done = json.loads(run_cli(
-            ["tools/link_business_node.py", "--tenant", tenant_id, "--node", node_id, "--confirm", link_review["confirmation"]],
-            env_extra=op_env,
-        ).stdout)
-        assert link_done["linked"] is True, link_done
-        record_cli("05_node_link", "inv.observer_worker + tools/link_business_node.py", {"linked": True})
+        if not fresh:
+            link_review = json.loads(run_cli(
+                ["tools/link_business_node.py", "--tenant", tenant_id, "--node", node_id],
+                env_extra=op_env,
+            ).stdout)
+            assert link_review["reason"] == "ready", link_review
+            link_done = json.loads(run_cli(
+                ["tools/link_business_node.py", "--tenant", tenant_id, "--node", node_id, "--confirm", link_review["confirmation"]],
+                env_extra=op_env,
+            ).stdout)
+            assert link_done["linked"] is True, link_done
+            record_cli("05_node_link", "inv.observer_worker + tools/link_business_node.py", {"linked": True})
 
         # CLI 6: Node resources & execution limits
         ne_base = [
@@ -1074,8 +889,10 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
 
         monkeypatch.setattr(ws_config_mod, "configured_workspace", capture_workspace)
         OnlyTheHostIsReplaced.install(monkeypatch)
-        eval_stub_info = _install_synthetic_eval_stub(tmp_path, monkeypatch)
-        report["syntheticEvaluationStub"] = {**eval_stub_info, "stubInvocationCount": 0}
+        eval_stub_info = None
+        if eval_stub:
+            eval_stub_info = _install_synthetic_eval_stub(tmp_path, monkeypatch)
+            report["syntheticEvaluationStub"] = {**eval_stub_info, "stubInvocationCount": 0}
 
         monkeypatch.setenv("INV_API_CONFIG", str(api_config_path))
         monkeypatch.setenv("INV_RUNTIME_DSN", runtime_dsn)
@@ -1092,6 +909,8 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         delivery_worker = DeliveryWorker(db_kernel, delivery, output_provider=LocalObjects(snapshot_root))
         renewal_worker = RenewalWorker(db_kernel, tls_client, delivery.channels, renewal_auth)
         observer = NodeObservation(db_kernel, tls_client)
+        if before_serving is not None:
+            app = before_serving(SimpleNamespace(**locals()))
 
         stop_workers = Event()
 
@@ -1168,6 +987,10 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                         record_check("check4_prod_sim_hidden", "PASS" if all(v == 0 for v in hidden_sim.values()) else "FAIL",
                                      {"hiddenCounts": hidden_sim}, take_shot(req_page, "01_login_prod_hidden.png"))
 
+                        control = operations(origin, jwt_fix.token)
+                        if fresh:
+                            clear_initial_stop(control)
+
                         # Create project in UI
                         req_page.get_by_role("button", name="+ 새 프로젝트").click()
                         modal = req_page.locator("[role='dialog'], form").last
@@ -1193,7 +1016,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                         for actor, role_code in (
                             ("approver1", "approver"),
                             ("approver2", "approver"),
-                            ("removed_req", "operator"),
+                            ("removed_req", "viewer" if viewer else "operator"),
                             ("removed_app", "approver"),
                         ):
                             resp = httpx.put(
@@ -1208,7 +1031,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             ("requester", "request"),
                             ("approver1", "approve"),
                             ("approver2", "approve"),
-                            ("removed_req", "request"),
+                            *(() if viewer else (("removed_req", "request"),)),
                             ("removed_app", "approve"),
                         ):
                             pg_res = json.loads(run_cli(
@@ -1218,7 +1041,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 env_extra=op_env,
                             ).stdout)
                             assert pg_res["linked"] is True, pg_res
-                        record_cli("07_project_grants", "tools/provision_account.py --project --grant", {"granted": 5})
+                        record_cli("07_project_grants", "tools/provision_account.py --project --grant", {"granted": 4 if viewer else 5})
 
                         pe_base = [
                             "tools/provision_project_execution.py",
@@ -1255,6 +1078,25 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                         expect(req_page.get_by_text("상태: 준비 완료(ready)")).to_be_visible(timeout=15_000)
                         record_check("setup_workspace_ready", "PASS", {"projectId": project_id, "workspaceId": workspace_id},
                                      take_shot(req_page, "02_workspace_ready.png"))
+
+                        def restart_node():
+                            """Start the real Node again with the same port, state folder and arguments."""
+                            daemon_holder["proc"], restarted_ep = start_inv_node(
+                                listen_addr=node_listen,
+                                tenant_id=tenant_id,
+                                node_id=node_id,
+                                epoch_id=epoch_id,
+                                profile_version=profile.version,
+                                python_image=python_image,
+                                state_dir=state_dir,
+                                pub_key_file=pub_key_file,
+                                limits_file=limits_file,
+                                server_files=server_files,
+                                peer_policy=peer_policy,
+                                stderr_log=stderr_log,
+                            )
+                            assert restarted_ep == node_endpoint
+                            node_down.clear()
 
                         # Helper to prepare a Studio run
                         def studio_prepare_run(
@@ -1415,1559 +1257,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             assert d2.value.status == 200, d2.value.text()
                             take_shot(app2_page, f"{tag}_approver2_done.png")
 
-                        # =====================================================================
-                        # STEP B: Run 1 Prepare + Check 2 (Removed Member Immediate 403 Block)
-                        # =====================================================================
-                        run1_id, run1_approval_id, run1_approval_obj, run1_reqs = studio_prepare_run(
-                            "scripts/run_demo.py",
-                            DEMO_PROGRAM,
-                            "최종 화면 여정 첫 실행",
-                            enable_terminal=False,
-                            check_studio_resume_unsupported=True,
-                        )
-
-                        # Check 2: Remove removed_req & removed_app while run1_approval_id is PENDING (0089 immediate block!)
-                        try:
-                            rem_req_subj = oidc_subject_id(issuer, "removed_req")
-                            rem_app_subj = oidc_subject_id(issuer, "removed_app")
-                            with psycopg.connect(owner_dsn) as conn:
-                                before_grants = conn.execute(
-                                    "SELECT subject_id, enabled, can_request, can_approve FROM inv.project_grants "
-                                    "WHERE tenant_id=%s AND project_id=%s AND subject_id IN (%s, %s)",
-                                    (tenant_id, project_id, rem_req_subj, rem_app_subj),
-                                ).fetchall()
-                            assert len(before_grants) == 2 and all(r[1] for r in before_grants), before_grants
-
-                            # BEFORE removal: removed_app MUST obtain a live approval challenge nonce (NO fallback dummy nonce!)
-                            pre_chal = httpx.post(
-                                f"{origin}/v1/projects/{project_id}/approvals/{run1_approval_id}/challenge",
-                                json={},
-                                headers={"Authorization": "Bearer " + jwt_fix.token("removed_app")},
-                                timeout=15,
-                            )
-                            assert pre_chal.status_code == 200, (
-                                f"Pre-removal approval challenge failed: HTTP {pre_chal.status_code} {pre_chal.text[:300]}"
-                            )
-                            live_nonce = pre_chal.json().get("nonce")
-                            assert isinstance(live_nonce, str) and len(live_nonce) > 0, (
-                                f"Pre-removal approval challenge returned no nonce: {pre_chal.text[:300]}"
-                            )
-
-                            # Remove both via official API (NO manual cleanup CLI!)
-                            for rem_actor in ("removed_req", "removed_app"):
-                                del_resp = httpx.delete(
-                                    f"{origin}/v1/projects/{project_id}/members/{user_ids[rem_actor]}",
-                                    headers={"Authorization": "Bearer " + jwt_fix.token("requester"), "Idempotency-Key": uuid4().hex},
-                                    timeout=15,
-                                )
-                                assert del_resp.status_code == 200, f"DELETE member {rem_actor} failed: {del_resp.status_code} {del_resp.text}"
-
-                            with psycopg.connect(owner_dsn) as conn:
-                                after_grants = conn.execute(
-                                    "SELECT subject_id, enabled, can_request, can_approve FROM inv.project_grants "
-                                    "WHERE tenant_id=%s AND project_id=%s AND subject_id IN (%s, %s)",
-                                    (tenant_id, project_id, rem_req_subj, rem_app_subj),
-                                ).fetchall()
-
-                            # Replay the EXACT schema-valid payloads Studio just sent, using removed_req and removed_app tokens!
-                            valid_create_body = run1_reqs.get("create_run") if isinstance(run1_reqs.get("create_run"), dict) else {}
-                            valid_prep_body = dict(run1_reqs.get("start_prepare") or {})
-                            if "stepId" in valid_prep_body:
-                                valid_prep_body["stepId"] = str(uuid4())
-                            req_create_try = httpx.post(
-                                f"{origin}/v1/projects/{project_id}/runs",
-                                json=valid_create_body,
-                                headers={"Authorization": "Bearer " + jwt_fix.token("removed_req"), "Idempotency-Key": uuid4().hex},
-                                timeout=15,
-                            )
-                            req_prep_try = httpx.post(
-                                f"{origin}/v1/projects/{project_id}/runs/{run1_id}/start/prepare",
-                                json=valid_prep_body,
-                                headers={"Authorization": "Bearer " + jwt_fix.token("removed_req"), "Idempotency-Key": uuid4().hex},
-                                timeout=15,
-                            )
-                            # Immediately test removed_app trying to vote on the live pending run1_approval_id with the LIVE nonce!
-                            app_vote_try = httpx.post(
-                                f"{origin}/v1/projects/{project_id}/approvals/{run1_approval_id}/decision",
-                                json={
-                                    "decision": "approve",
-                                    "nonce": live_nonce,
-                                    "actionDigest": run1_approval_obj["actionDigest"],
-                                },
-                                headers={"Authorization": "Bearer " + jwt_fix.token("removed_app"), "Idempotency-Key": uuid4().hex},
-                                timeout=15,
-                            )
-                            req_create_code = _problem_code(req_create_try)
-                            req_prep_code = _problem_code(req_prep_try)
-                            app_vote_code = _problem_code(app_vote_try)
-                            # Check grants disabled/cleared and ALL three attempts return 403 + exact AUTH-0030!
-                            grants_cleared = all((not r[1]) or (not r[2] and not r[3]) for r in after_grants)
-                            all_403_auth0030 = (
-                                req_create_try.status_code == 403 and req_create_code == "AUTH-0030"
-                                and req_prep_try.status_code == 403 and req_prep_code == "AUTH-0030"
-                                and app_vote_try.status_code == 403 and app_vote_code == "AUTH-0030"
-                            )
-                            check2_ok = grants_cleared and all_403_auth0030
-                            if not check2_ok:
-                                add_finding("check2_removed_member", "PRODUCT_BUG",
-                                            "프로젝트에서 제외한 구성원이 즉시 AUTH-0030(403)으로 차단되지 않음",
-                                            f"grants_cleared={grants_cleared}, statuses=({req_create_try.status_code}/{req_create_code},"
-                                            f"{req_prep_try.status_code}/{req_prep_code},{app_vote_try.status_code}/{app_vote_code}), "
-                                            f"bodies=({req_create_try.text[:160]}, {req_prep_try.text[:160]}, {app_vote_try.text[:160]})")
-                            record_check("check2_removed_member_immediate_block", "PASS" if check2_ok else "FAIL", {
-                                "preRemovalChallengeStatus": pre_chal.status_code,
-                                "preRemovalNonceObtained": True,
-                                "grantsClearedImmediately": grants_cleared,
-                                "removedRequesterCreateRunStatus": req_create_try.status_code,
-                                "removedRequesterCreateRunCode": req_create_code,
-                                "removedRequesterStartPrepareStatus": req_prep_try.status_code,
-                                "removedRequesterStartPrepareCode": req_prep_code,
-                                "removedApproverDecisionStatus": app_vote_try.status_code,
-                                "removedApproverDecisionCode": app_vote_code,
-                            })
-                        except Exception as exc:
-                            add_finding("check2_removed_member", "PRODUCT_BUG", "제외된 구성원 즉시 차단 검증 예외", str(exc))
-                            record_check("check2_removed_member_immediate_block", "FAIL", {"error": str(exc)})
-
-                        # =====================================================================
-                        # STEP C: Check 1 #4 (Approvals), #1 (RunDetail Download + Status + Studio Receipt),
-                        #         #5 (Dark Contrast), #6 (Succeeded Run Edit + 3-Person Git Publish)
-                        # =====================================================================
-                        approve_two_people_strict(run1_approval_id, "04_run1", strict_bug4_audit=True)
-
-                        req_page.get_by_role("button", name="승인 상태 다시 확인", exact=True).click()
-                        expect(req_page.get_by_test_id("studio-start-approval-status")).to_contain_text("approved", timeout=15_000)
-                        with req_page.expect_response(lambda r: r.url.endswith("/start/enqueue")) as enq1:
-                            req_page.get_by_role("button", name="승인된 작업 시작 접수", exact=True).click()
-                        assert enq1.value.status == 202, enq1.value.text()
-
-                        deadline = time.monotonic() + 60.0
-                        while time.monotonic() < deadline:
-                            req_page.get_by_role("button", name="🔄 상태 새로고침").click()
-                            badge = req_page.get_by_test_id("studio-execution-status-badge").inner_text()
-                            if "SUCCEEDED" in badge:
-                                break
-                            time.sleep(1.5)
-                        expect(req_page.get_by_test_id("studio-execution-status-badge")).to_contain_text("SUCCEEDED", timeout=15_000)
-                        expect(req_page.get_by_test_id("studio-stop-receipt")).to_be_visible(timeout=15_000)
-                        studio_stop_receipt_text = req_page.get_by_test_id("studio-stop-receipt").inner_text()
-                        studio_body_text = req_page.locator("body").inner_text()
-                        stale_receipt_bug = "미수신 (정지 영수증 대기 중)" in studio_body_text
-                        studio_exit0_ok = "exitCode: 0" in studio_body_text
-                        shot_studio_done = take_shot(req_page, "05a_studio_run1_succeeded.png")
-
-                        # Navigate to Runs 실행 -> open run1_id -> verify status badge SUCCEEDED, exit code 0, & authenticated artifact download!
-                        req_page.get_by_role("button", name="Runs 실행", exact=True).click()
-                        expect(req_page.get_by_text(run1_id).first).to_be_visible(timeout=15_000)
-                        _open_run_detail_and_wait_shards(req_page, run1_id)
-                        expect(req_page.get_by_test_id("run-detail-status-badge")).to_have_text("SUCCEEDED", timeout=15_000)
-                        expect(req_page.get_by_test_id("run-stop-receipt")).to_be_visible(timeout=15_000)
-                        run1_stop_receipt_text = req_page.get_by_test_id("run-stop-receipt").inner_text()
-                        run1_exit0_ok = ("종료 코드 0" in run1_stop_receipt_text and "프로세스 시작됨" in run1_stop_receipt_text)
-                        req_page.get_by_test_id("tab-artifacts").click()
-                        dl_btn = req_page.get_by_test_id("download-artifact-outputs/result.txt")
-                        expect(dl_btn).to_be_visible(timeout=15_000)
-                        with req_page.expect_response(lambda r: "/artifacts/content" in r.url) as art_resp:
-                            with req_page.expect_download(timeout=20_000) as dl_rd:
-                                dl_btn.click()
-                        dl_fail = dl_rd.value.failure()
-                        dl_bytes = Path(dl_rd.value.path()).read_bytes() if not dl_fail else b""
-                        err_cnt = req_page.get_by_test_id("artifact-download-error").count()
-                        shot_rd = take_shot(req_page, "05b_rundetail_succeeded_download.png")
-                        bug1_ok = (
-                            art_resp.value.status == 200
-                            and dl_fail is None
-                            and b"final-journey-run1-ok" in dl_bytes
-                            and err_cnt == 0
-                            and not stale_receipt_bug
-                            and studio_exit0_ok
-                            and run1_exit0_ok
-                        )
-                        if not bug1_ok:
-                            add_finding("check1_bug1_rundetail_download", "UI_BUG",
-                                        "RunDetail 산출물 다운로드·상태 배지·종료 코드 또는 Studio 영수증 문구 오류",
-                                        f"http={art_resp.value.status}, dl_fail={dl_fail}, err_cnt={err_cnt}, stale_receipt_bug={stale_receipt_bug}, studio_exit0_ok={studio_exit0_ok}, run1_exit0_ok={run1_exit0_ok}, rd_receipt={run1_stop_receipt_text!r}")
-                        record_check("check1_bug1_rundetail_download_and_status", "PASS" if bug1_ok else "FAIL", {
-                            "runDetailBadge": "SUCCEEDED",
-                            "runDetailStopReceipt": run1_stop_receipt_text,
-                            "studioStopReceipt": studio_stop_receipt_text,
-                            "studioExitCodeZero": studio_exit0_ok,
-                            "artifactHttpStatus": art_resp.value.status,
-                            "downloadFailure": dl_fail,
-                            "artifactBytesMatched": b"final-journey-run1-ok" in dl_bytes,
-                            "artifactErrorCount": err_cnt,
-                            "studioStaleReceiptBug": stale_receipt_bug,
-                            "studioShot": shot_studio_done,
-                        }, shot_rd)
-
-                        # Check 1 #5 (Dark mode contrast >= 4.5) + #6 (Succeeded Run Edit & 3-Person Git Publish)
-                        try:
-                            req_page.get_by_test_id("run-open-editor").click()
-                            req_page.evaluate("document.documentElement.setAttribute('data-theme','dark')")
-                            open_files_btn = req_page.get_by_role("button", name="현재 차수의 파일 열기")
-                            expect(open_files_btn).to_be_enabled(timeout=15_000)
-                            with req_page.expect_response(lambda r: r.url.endswith("/files")) as opened_ed:
-                                open_files_btn.click()
-                            assert opened_ed.value.status == 200, opened_ed.value.text()
-                            checkout_id = opened_ed.value.json()["checkoutId"]
-                            expect(req_page.get_by_test_id("workspace-origin")).to_contain_text("실행 1차")
-
-                            # Measure dark-mode WCAG contrast ratio on ALL visible enabled buttons in ConnectedWorkspaceEditor
-                            buttons = req_page.locator("button:visible:enabled")
-                            ratios = {}
-                            for b in buttons.all():
-                                label = (b.inner_text() or "").strip()
-                                if label:
-                                    ratios[label] = round(float(b.evaluate(CONTRAST)), 2)
-                            min_ratio = min(ratios.values()) if ratios else 0.0
-                            shot_dark = take_shot(req_page, "06a_editor_dark_contrast.png")
-                            dark_ok = len(ratios) >= 4 and min_ratio >= 4.5
-                            if not dark_ok:
-                                add_finding("check1_bug5_dark_contrast", "UI_BUG",
-                                            f"어두운 화면(dark) 버튼 명암비가 WCAG 4.5 미만임 (최저 {min_ratio})",
-                                            json.dumps(ratios, ensure_ascii=False))
-                            record_check("check1_bug5_dark_contrast", "PASS" if dark_ok else "FAIL", {
-                                "minContrastRatio": min_ratio,
-                                "buttonCount": len(ratios),
-                                "lowestFive": sorted(ratios.items(), key=lambda kv: kv[1])[:5],
-                            }, shot_dark)
-
-                            # Edit file, save, propose Git, 2 approvers vote & verify same checkout, requester applies!
-                            req_page.get_by_text("run_demo.py", exact=True).first.click()
-                            buf = req_page.get_by_test_id("workspace-buffer")
-                            expect(buf).to_have_value(DEMO_PROGRAM)
-                            edited_code = DEMO_PROGRAM + "# edited after succeeded run 1\n"
-                            buf.fill(edited_code)
-                            with req_page.expect_response(
-                                lambda r: r.url.endswith(f"/checkouts/{checkout_id}/files") and r.request.method == "POST"
-                            ) as save_resp:
-                                req_page.get_by_test_id("editor-save-btn").click()
-                            assert save_resp.value.status == 200 and save_resp.value.json()["revision"] == 1
-
-                            req_page.get_by_test_id("git-propose").click()
-                            req_page.get_by_test_id("git-remote-alias-input").fill("sample")
-                            req_page.get_by_test_id("commit-base-input").fill(OnlyTheHostIsReplaced.base)
-                            with req_page.expect_response(
-                                lambda r: r.url.endswith("/git") and r.request.method == "POST", timeout=30_000
-                            ) as prop_resp:
-                                req_page.get_by_test_id("commit-submit-btn").click()
-                            assert prop_resp.value.status == 201, prop_resp.value.text()
-                            git_op_id = prop_resp.value.json()["operationId"]
-                            expect(req_page.get_by_test_id("git-id")).to_have_text(git_op_id)
-                            expect(req_page.get_by_role("button", name="Git 제안 적용")).to_be_disabled()
-
-                            # Approver 1 & Approver 2 open Editor -> load Git proposal -> vote approve + verify shared checkout
-                            for ap_name, ap_page in (("approver1", app1_page), ("approver2", app2_page)):
-                                ap_page.get_by_role("button", name="개발 에디터 (S06)", exact=True).click()
-                                ap_page.get_by_label("Git 제안 번호").fill(git_op_id)
-                                ap_page.get_by_role("button", name="Git 제안 열기").click()
-                                with ap_page.expect_response(lambda r: r.url.endswith("/votes")) as gv:
-                                    ap_page.get_by_role("button", name="Git 제안 승인").click()
-                                assert gv.value.status == 200, f"{ap_name} git vote failed: {gv.value.text()}"
-                                if ap_name == "approver1":
-                                    ap_page.get_by_label("실행 번호").fill(run1_id)
-                                    ap_page.get_by_role("button", name="현재 차수의 파일 열기").click()
-                                    ap_page.get_by_text("run_demo.py", exact=True).first.click()
-                                    expect(ap_page.get_by_test_id("workspace-buffer")).to_have_value(edited_code)
-
-                            # Requester reloads Git proposal and applies!
-                            req_page.get_by_role("button", name="Git 제안 열기").click()
-                            apply_btn = req_page.get_by_role("button", name="Git 제안 적용")
-                            expect(apply_btn).to_be_enabled(timeout=15_000)
-                            with req_page.expect_response(lambda r: r.url.endswith("/apply"), timeout=30_000) as app_resp:
-                                apply_btn.click()
-                            assert app_resp.value.status == 200, app_resp.value.text()
-                            expect(req_page.get_by_test_id("workspace-git-phase")).to_have_text("completed", timeout=15_000)
-                            git_commit = req_page.get_by_test_id("git-result").inner_text()
-                            shot_git = take_shot(req_page, "06b_editor_git_published.png")
-
-                            # Reset theme back to light for remaining screenshots
-                            req_page.evaluate("document.documentElement.removeAttribute('data-theme')")
-
-                            # Verify original run1 result artifact is completely untouched!
-                            art_recheck = httpx.get(
-                                f"{origin}/v1/projects/{project_id}/runs/{run1_id}/artifacts/content",
-                                params={"path": "outputs/result.txt"},
-                                headers={"Authorization": "Bearer " + jwt_fix.token("requester")},
-                                timeout=15,
-                            )
-                            assert art_recheck.status_code == 200 and b"final-journey-run1-ok" in art_recheck.content
-                            record_check("check1_bug6_succeeded_run_edit_and_git", "PASS", {
-                                "checkoutId": checkout_id,
-                                "gitOperationId": git_op_id,
-                                "publishedCommit": git_commit,
-                                "originalRunResultIntact": True,
-                            }, shot_git)
-                        except Exception as exc:
-                            req_page.evaluate("document.documentElement.removeAttribute('data-theme')")
-                            add_finding("check1_bug6_succeeded_run_edit_and_git", "UI_BUG", "성공 실행 편집 또는 Git 게시 제안 실패", str(exc))
-                            record_check("check1_bug6_succeeded_run_edit_and_git", "FAIL", {"error": traceback.format_exc()[-800:]},
-                                         take_shot(req_page, "06_editor_git_fail.png"))
-
-                        # =====================================================================
-                        # STEP D: Check 1 #3 — Web Terminal AUTO-CONNECT (NO manual retry click!)
-                        # =====================================================================
-                        try:
-                            term_run_id, term_appr_id, _, _ = studio_prepare_run(
-                                "scripts/run_term.py",
-                                TERMINAL_PROGRAM,
-                                "최종 화면 여정 웹 터미널 자동 연결 확인",
-                                enable_terminal=True,
-                            )
-                            # Check 5a (c3ee3661): ApprovalCenter keeps selected item across 5s auto-refresh & manual refresh
-                            try:
-                                app1_page.get_by_role("button", name="승인 센터", exact=True).click()
-                                time.sleep(0.8)
-                                ref_ap = app1_page.get_by_role("button", name="🔄 새로고침")
-                                if ref_ap.count() > 0:
-                                    ref_ap.first.click()
-                                    time.sleep(0.8)
-                                old_ap_item = app1_page.get_by_test_id(f"approval-item-{run1_approval_id}").first
-                                expect(old_ap_item).to_be_visible(timeout=10_000)
-                                old_ap_item.click()
-                                expect(old_ap_item).to_have_attribute("aria-pressed", "true", timeout=5_000)
-                                # Wait across App.tsx's 5s periodic fetchApprovals(true) poll!
-                                time.sleep(6.5)
-                                kept_after_poll = (
-                                    app1_page.get_by_test_id(f"approval-item-{run1_approval_id}").first.get_attribute("aria-pressed") == "true"
-                                )
-                                if ref_ap.count() > 0:
-                                    ref_ap.first.click()
-                                    time.sleep(0.8)
-                                kept_after_manual = (
-                                    app1_page.get_by_test_id(f"approval-item-{run1_approval_id}").first.get_attribute("aria-pressed") == "true"
-                                )
-                                shot_ap_keep = take_shot(app1_page, "07a_approval_selection_kept.png")
-                                ap_keep_ok = kept_after_poll and kept_after_manual
-                                if not ap_keep_ok:
-                                    add_finding("check5a_approval_selection_kept", "UI_BUG",
-                                                "승인 센터에서 보던 안건이 5초 갱신 또는 새로고침 뒤 다른 안건으로 바뀜",
-                                                f"kept_after_poll={kept_after_poll}, kept_after_manual={kept_after_manual}")
-                                record_check("check5a_approval_selection_kept_on_refresh", "PASS" if ap_keep_ok else "FAIL", {
-                                    "selectedApprovalId": run1_approval_id,
-                                    "newerApprovalIdPresent": term_appr_id,
-                                    "keptAfter5sAutoRefresh": kept_after_poll,
-                                    "keptAfterManualRefresh": kept_after_manual,
-                                }, shot_ap_keep)
-                            except Exception as exc:
-                                add_finding("check5a_approval_selection_kept", "UI_BUG", "승인 센터 선택 유지 검증 예외", str(exc))
-                                record_check("check5a_approval_selection_kept_on_refresh", "FAIL", {"error": str(exc)},
-                                             take_shot(app1_page, "07a_approval_selection_fail.png"))
-
-                            approve_two_people_strict(term_appr_id, "07_term")
-                            req_page.get_by_role("button", name="승인 상태 다시 확인", exact=True).click()
-                            expect(req_page.get_by_test_id("studio-start-approval-status")).to_contain_text("approved", timeout=15_000)
-                            with req_page.expect_response(lambda r: r.url.endswith("/start/enqueue")) as enq_t:
-                                req_page.get_by_role("button", name="승인된 작업 시작 접수", exact=True).click()
-                            assert enq_t.value.status == 202, enq_t.value.text()
-                            term_cmd_id = enq_t.value.json()["commandId"]
-
-                            # STRICTLY NO MANUAL CLICK ON '새 티켓으로 재시도'! Wait purely for auto-connect!
-                            # Verify verbatim 05-first-account-to-resume.md 3-line Python example + 0a2ded04 prompt fix!
-                            auto_connected = False
-                            prompt_seen = False
-                            echo_seen = False
-                            attached_notice_seen = False
-                            fake_shell_prompt_seen = False
-                            saw_retry_button = False
-                            t_end = time.monotonic() + 45.0
-                            while time.monotonic() < t_end:
-                                box = req_page.get_by_test_id("web-terminal-container")
-                                if box.count() > 0:
-                                    btxt = box.first.inner_text()
-                                    if "승인된 프로그램에 연결됐습니다" in btxt:
-                                        attached_notice_seen = True
-                                    if "saintvision@" in btxt:
-                                        fake_shell_prompt_seen = True
-                                    if "이름을 넣으세요" in btxt:
-                                        auto_connected = True
-                                        prompt_seen = True
-                                        break
-                                if req_page.get_by_role("button", name="새 티켓으로 재시도").count() > 0:
-                                    saw_retry_button = True
-                                time.sleep(0.5)
-
-                            if prompt_seen:
-                                cmd_input = req_page.get_by_test_id("terminal-command-input")
-                                expect(cmd_input).to_be_enabled(timeout=10_000)
-                                cmd_input.fill("SaintVisionOK")
-                                cmd_input.press("Enter")
-                                t_echo = time.monotonic() + 20.0
-                                while time.monotonic() < t_echo:
-                                    box = req_page.get_by_test_id("web-terminal-container")
-                                    if box.count() > 0:
-                                        btxt = box.first.inner_text()
-                                        if "saintvision@" in btxt:
-                                            fake_shell_prompt_seen = True
-                                        if "받은 글자: SaintVisionOK" in btxt:
-                                            echo_seen = True
-                                            break
-                                    time.sleep(0.3)
-                            shot_term = take_shot(req_page, "07_web_terminal_autoconnect.png")
-
-                            # Wait for terminal run to complete cleanly so node maxConcurrent=1 is freed
-                            term_final_badge = ""
-                            wait_term_done = time.monotonic() + 60.0
-                            while time.monotonic() < wait_term_done:
-                                req_page.get_by_role("button", name="🔄 상태 새로고침").click()
-                                term_final_badge = req_page.get_by_test_id("studio-execution-status-badge").inner_text()
-                                if "SUCCEEDED" in term_final_badge or "FAILED" in term_final_badge:
-                                    break
-                                time.sleep(1.5)
-                            # The end is written by a later answer than the badge; read it within the same limit.
-                            while True:
-                                time.sleep(0.5)
-                                term_box_final = req_page.get_by_test_id("web-terminal-container")
-                                term_box_final_txt = term_box_final.first.inner_text() if term_box_final.count() > 0 else ""
-                                term_studio_final_txt = req_page.locator("main").inner_text()
-                                normal_close_notice_seen = (
-                                    "위 출력은 그대로 남습니다" in term_box_final_txt
-                                    or "프로그램이 끝났습니다" in term_box_final_txt
-                                    or "프로그램이 끝났습니다" in term_studio_final_txt
-                                )
-                                term_exit_zero_seen = "exitCode: 0" in term_studio_final_txt or "종료 코드 0" in term_studio_final_txt
-                                if (normal_close_notice_seen and term_exit_zero_seen) or time.monotonic() >= wait_term_done:
-                                    break
-                            term_err_alert_cnt = req_page.get_by_test_id("terminal-error-alert").count()
-                            shot_term = take_shot(req_page, "07_web_terminal_autoconnect.png")
-
-                            with psycopg.connect(owner_dsn) as conn:
-                                consumed = conn.execute(
-                                    "SELECT count(*) FROM inv.terminal_tickets WHERE command_id=%s AND run_id=%s AND consumed_at IS NOT NULL",
-                                    (term_cmd_id, term_run_id),
-                                ).fetchone()[0]
-                            term_ok = (
-                                auto_connected
-                                and prompt_seen
-                                and echo_seen
-                                and attached_notice_seen
-                                and (not fake_shell_prompt_seen)
-                                and (term_err_alert_cnt == 0)
-                                and normal_close_notice_seen
-                                and term_exit_zero_seen
-                                and ("SUCCEEDED" in term_final_badge)
-                                and consumed >= 1
-                            )
-                            if not term_ok:
-                                add_finding("check1_bug3_terminal_autoconnect", "UI_BUG",
-                                            "셸 없는 제품용 이미지에서 05 문서 3줄 Python 웹 터미널 자동 연결·입력·출력 또는 정상 종료 안내 검증 실패",
-                                            f"auto_connected={auto_connected}, prompt_seen={prompt_seen}, echo_seen={echo_seen}, attached_notice={attached_notice_seen}, fake_shell={fake_shell_prompt_seen}, err_alert={term_err_alert_cnt}, close_notice={normal_close_notice_seen}, exit0={term_exit_zero_seen}, badge={term_final_badge!r}, consumed={consumed}, saw_retry_button={saw_retry_button}")
-                            record_check("check1_bug3_terminal_autoconnect", "PASS" if term_ok else "FAIL", {
-                                "runId": term_run_id,
-                                "autoConnectedWithoutManualClick": auto_connected,
-                                "attachedProgramNoticeSeen": attached_notice_seen,
-                                "fakeShellPromptSeen": fake_shell_prompt_seen,
-                                "docThreeLinePromptSeen": prompt_seen,
-                                "docThreeLineEchoSeen": echo_seen,
-                                "terminalErrorAlertCount": term_err_alert_cnt,
-                                "normalCloseNoticeSeen": normal_close_notice_seen,
-                                "exitCodeZeroSeen": term_exit_zero_seen,
-                                "finalStudioBadge": term_final_badge,
-                                "consumedTickets": consumed,
-                                "sawManualRetryButton": saw_retry_button,
-                            }, shot_term)
-                        except Exception as exc:
-                            add_finding("check1_bug3_terminal_autoconnect", "UI_BUG", "웹 터미널 자동 연결 단계 예외", str(exc))
-                            record_check("check1_bug3_terminal_autoconnect", "FAIL", {"error": str(exc)},
-                                         take_shot(req_page, "07_web_terminal_fail.png"))
-
-                        # =====================================================================
-                        # STEP E: Check 1 #2 — File Upload -> Dataset -> Model Create -> Version ->
-                        #         Measure -> Storage Commitment -> 0083 2-Person Deploy Approval
-                        # =====================================================================
-                        uploaded_uri = ""
-                        uploaded_size = 0
-                        uploaded_sha = ""
-                        try:
-                            run_cli(
-                                ["tools/maintain_user_uploads.py", "--tenant", tenant_id, "--epoch", epoch_id, "--object-store", str(store_json_path)],
-                                env_extra=op_env,
-                            )
-                            req_page.get_by_test_id("header-tab-files").click()
-                            expect(req_page.get_by_test_id("inv-user-files-panel")).to_be_visible(timeout=15_000)
-                            sample_file = tmp_path / "journey-model-and-dataset.bin"
-                            sample_bytes = b"SaintVision-Final-UI-Journey-Model-Weights-V1\n" * 2048
-                            sample_file.write_bytes(sample_bytes)
-                            uploaded_size = len(sample_bytes)
-                            uploaded_sha = hashlib.sha256(sample_bytes).hexdigest()
-                            req_page.get_by_test_id("user-file-input").set_input_files(str(sample_file))
-                            expect(req_page.get_by_test_id("user-upload")).to_have_attribute("data-phase", "ready", timeout=60_000)
-                            req_page.get_by_role("button", name="새로고침", exact=True).click()
-                            listed = req_page.get_by_test_id("user-files-list")
-                            expect(listed).to_contain_text("journey-model-and-dataset.bin", timeout=15_000)
-                            m_uri = re.search(r"inv://files/[0-9a-f-]{36}/[0-9a-f-]{36}", listed.inner_text())
-                            assert m_uri, f"Could not find inv://files URI in {listed.inner_text()!r}"
-                            uploaded_uri = m_uri.group(0)
-                            shot_up = take_shot(req_page, "08a_file_uploaded_minio.png")
-
-                            # Requester registers Dataset & Dataset Version (real URI -> storageMetadataMatched=True)
-                            req_page.get_by_test_id("header-tab-mlops").click()
-                            req_page.get_by_test_id("tab-dataset-commitment").click()
-                            req_page.get_by_test_id("input-dataset-name").fill("journey-dataset-01")
-                            req_page.get_by_test_id("select-dataset-sensitivity").select_option("synthetic")
-                            with req_page.expect_response(lambda r: r.url.endswith("/datasets") and r.request.method == "POST") as ds_r:
-                                req_page.get_by_role("button", name="데이터셋 생성", exact=True).click()
-                            assert ds_r.value.status == 201, ds_r.value.text()
-                            ds_id = ds_r.value.json()["datasetId"]
-
-                            req_page.get_by_test_id("input-dataset-version-tag").fill("1.0.0")
-                            req_page.get_by_test_id("input-dataset-version-bytes").fill(str(uploaded_size))
-                            req_page.get_by_test_id("input-dataset-version-records").fill("2048")
-                            req_page.get_by_test_id("input-dataset-version-sha256").fill(uploaded_sha)
-                            req_page.get_by_test_id("input-dataset-version-uri").fill(uploaded_uri)
-                            with req_page.expect_response(lambda r: r.url.endswith("/versions") and r.request.method == "POST") as dsv_r:
-                                req_page.get_by_role("button", name="데이터셋 버전 등록", exact=True).click()
-                            assert dsv_r.value.status == 201, dsv_r.value.text()
-                            dsv_json = dsv_r.value.json()
-                            assert dsv_json["metadataSource"] == "declared"
-                            assert dsv_json["storageMetadataMatched"] is True
-                            dataset_version_id = dsv_json["datasetVersionId"]
-
-                            # Check requester (can_request only) sees ModelCreatePanel disabled!
-                            req_page.get_by_test_id("tab-register").click()
-                            expect(req_page.get_by_test_id("model-create-panel")).to_be_visible(timeout=10_000)
-                            req_model_btn_disabled = req_page.get_by_test_id("model-create-submit").is_disabled()
-
-                            # Approver 1 opens MLOps -> FIRST creates PASSING & FAILING eval suites and runs BOTH via
-                            # the strictly-local synthetic claude stub (ZERO outbound network requests; NOT real AI eval!).
-                            app1_page.get_by_test_id("header-tab-mlops").click()
-                            app1_page.get_by_test_id("tab-eval-run").click()
-                            expect(app1_page.get_by_test_id("btn-create-suite")).to_be_visible(timeout=15_000)
-
-                            # 1) Create PASSING eval suite in UI + run synthetic stub evaluation -> passedGate=true
-                            app1_page.get_by_test_id("input-suite-name").fill("journey-stub-pass-suite")
-                            app1_page.get_by_test_id("input-suite-version").fill("1.0")
-                            app1_page.get_by_test_id("input-suite-case-key-0").fill("greeting-pass")
-                            app1_page.get_by_test_id("input-suite-case-input-0").fill("인사해 주세요")
-                            app1_page.get_by_test_id("input-suite-case-must-contain-0").fill("안녕")
-                            with app1_page.expect_response(
-                                lambda r: r.url.endswith("/eval/suites") and r.request.method == "POST"
-                            ) as ps_r:
-                                app1_page.get_by_test_id("btn-create-suite").click()
-                            assert ps_r.value.status == 201, ps_r.value.text()
-                            pass_suite_id = ps_r.value.json()["suiteId"]
-                            expect(app1_page.get_by_test_id("created-suite-id")).to_have_text(pass_suite_id, timeout=10_000)
-                            expect(app1_page.get_by_test_id("select-eval-suite")).to_have_value(pass_suite_id, timeout=10_000)
-                            app1_page.get_by_test_id("input-eval-adapter").select_option("claude-code")
-                            expect(app1_page.get_by_test_id("btn-start-eval-run")).to_be_enabled(timeout=15_000)
-                            with app1_page.expect_response(
-                                lambda r: f"/eval/suites/{pass_suite_id}/runs" in r.url and r.request.method == "POST",
-                                timeout=30_000,
-                            ) as pe_r:
-                                app1_page.get_by_test_id("btn-start-eval-run").click()
-                            assert pe_r.value.status == 201, pe_r.value.text()
-                            pass_eval_json = pe_r.value.json()
-                            pass_eval_run_id = pass_eval_json["evalRunId"]
-                            assert pass_eval_json["passedGate"] is True, pass_eval_json
-                            assert pass_eval_json["passedCases"] == 1 and pass_eval_json["totalCases"] == 1, pass_eval_json
-                            expect(app1_page.get_by_test_id("eval-run-id")).to_have_text(pass_eval_run_id, timeout=10_000)
-
-                            # 2) Create FAILING eval suite in UI + run synthetic stub evaluation -> passedGate=false
-                            app1_page.get_by_test_id("input-suite-name").fill("journey-stub-fail-suite")
-                            app1_page.get_by_test_id("input-suite-version").fill("1.0")
-                            app1_page.get_by_test_id("input-suite-case-key-0").fill("greeting-fail")
-                            app1_page.get_by_test_id("input-suite-case-input-0").fill("FAIL_CASE_TRIGGER")
-                            app1_page.get_by_test_id("input-suite-case-must-contain-0").fill("EXPECTED_UNMATCHED_ANSWER")
-                            with app1_page.expect_response(
-                                lambda r: r.url.endswith("/eval/suites") and r.request.method == "POST"
-                            ) as fs_r:
-                                app1_page.get_by_test_id("btn-create-suite").click()
-                            assert fs_r.value.status == 201, fs_r.value.text()
-                            fail_suite_id = fs_r.value.json()["suiteId"]
-                            expect(app1_page.get_by_test_id("created-suite-id")).to_have_text(fail_suite_id, timeout=10_000)
-                            expect(app1_page.get_by_test_id("select-eval-suite")).to_have_value(fail_suite_id, timeout=10_000)
-                            app1_page.get_by_test_id("input-eval-adapter").select_option("claude-code")
-                            expect(app1_page.get_by_test_id("btn-start-eval-run")).to_be_enabled(timeout=15_000)
-                            with app1_page.expect_response(
-                                lambda r: f"/eval/suites/{fail_suite_id}/runs" in r.url and r.request.method == "POST",
-                                timeout=30_000,
-                            ) as fe_r:
-                                app1_page.get_by_test_id("btn-start-eval-run").click()
-                            assert fe_r.value.status == 201, fe_r.value.text()
-                            fail_eval_json = fe_r.value.json()
-                            fail_eval_run_id = fail_eval_json["evalRunId"]
-                            assert fail_eval_json["passedGate"] is False, fail_eval_json
-                            assert fail_eval_json["passedCases"] == 0 and fail_eval_json["totalCases"] == 1, fail_eval_json
-                            expect(app1_page.get_by_test_id("eval-run-id")).to_have_text(fail_eval_run_id, timeout=10_000)
-                            shot_eval = take_shot(app1_page, "08e_model_eval_stub_pass_and_fail.png")
-
-                            # Verify nonexistent eval suite is refused by server with exact 404 RES-0004 (schema-valid body!)
-                            eval_nf_r = httpx.post(
-                                f"{origin}/v1/projects/{project_id}/eval/suites/evs_01JABCDEF1234567890ABCDEFG/runs",
-                                json={"adapter": "claude-code"},
-                                headers={"Authorization": "Bearer " + jwt_fix.token("approver1"), "Idempotency-Key": uuid4().hex},
-                                timeout=15,
-                            )
-                            eval_nf_http = eval_nf_r.status_code
-                            eval_nf_code = _problem_code(eval_nf_r)
-                            eval_nf_body = eval_nf_r.text[:400]
-                            eval_refusal_ok = (
-                                eval_nf_http == 404
-                                and eval_nf_code == "RES-0004"
-                                and "No such eval suite." in eval_nf_body
-                            )
-                            if not eval_refusal_ok:
-                                add_finding(
-                                    "check1_bug2_eval_refusal",
-                                    "PRODUCT_BUG",
-                                    f"존재하지 않는 평가 묶음 실행 시 기대한 404/RES-0004 거절 불일치 (HTTP {eval_nf_http}, code={eval_nf_code})",
-                                    eval_nf_body,
-                                )
-
-                            # 3) Switch to tab-register: verify register-eval-refused shows fail_eval_run_id!
-                            app1_page.get_by_test_id("tab-register").click()
-                            expect(app1_page.get_by_test_id("model-create-panel")).to_be_visible(timeout=15_000)
-                            expect(app1_page.get_by_test_id("register-eval-refused")).to_contain_text(fail_eval_run_id, timeout=15_000)
-                            ui_eval_refused_text = app1_page.get_by_test_id("register-eval-refused").inner_text()
-
-                            # Create primary model in UI (ModelCreatePanel)
-                            app1_page.get_by_test_id("model-create-name").fill("journey-model-v1")
-                            app1_page.get_by_test_id("model-create-task").fill("classification")
-                            with app1_page.expect_response(lambda r: r.url.endswith("/models") and r.request.method == "POST") as mod_r:
-                                app1_page.get_by_test_id("model-create-submit").click()
-                            assert mod_r.value.status == 201, mod_r.value.text()
-                            model_id = mod_r.value.json()["modelId"]
-                            expect(app1_page.get_by_test_id("model-create-notice")).to_be_visible(timeout=10_000)
-
-                            # Wait up to 8s for App.tsx's 5s runs poll to populate select-register-run with run1_id
-                            sel_run = app1_page.get_by_test_id("select-register-run")
-                            expect(sel_run).to_be_visible(timeout=10_000)
-                            select_run_auto_populated = False
-                            needed_runs_tab_refresh = False
-                            poll_run_deadline = time.monotonic() + 8.0
-                            while time.monotonic() < poll_run_deadline:
-                                if sel_run.locator(f"option[value='{run1_id}']").count() > 0:
-                                    select_run_auto_populated = True
-                                    break
-                                time.sleep(0.5)
-                            if not select_run_auto_populated:
-                                needed_runs_tab_refresh = True
-                                app1_page.get_by_role("button", name="Runs 실행", exact=True).click()
-                                time.sleep(1.5)
-                                app1_page.get_by_test_id("header-tab-mlops").click()
-                                app1_page.get_by_test_id("tab-register").click()
-                                expect(app1_page.get_by_test_id("select-register-run")).to_be_visible(timeout=10_000)
-
-                            # Register version 1.0.0 of primary model in UI WITH run1_id + dataset + Git + passing stub eval!
-                            app1_page.get_by_test_id("input-model-id").fill(model_id)
-                            app1_page.get_by_test_id("input-register-version").fill("1.0.0")
-                            app1_page.get_by_test_id("input-register-sha256").fill(uploaded_sha)
-                            app1_page.get_by_test_id("input-register-bytesize").fill(str(uploaded_size))
-                            without_run_cb_visible = app1_page.get_by_test_id("register-without-run").is_visible()
-                            without_run_btn_disabled = app1_page.get_by_test_id("btn-register-version").is_disabled()
-                            assert without_run_cb_visible and without_run_btn_disabled, (
-                                f"Expected register-without-run guard: cb={without_run_cb_visible}, disabled={without_run_btn_disabled}"
-                            )
-                            app1_page.get_by_test_id("select-register-run").select_option(run1_id)
-                            if app1_page.get_by_test_id("select-register-dataset-version").count() > 0:
-                                expect(
-                                    app1_page.get_by_test_id("select-register-dataset-version").locator(f"option[value='{dataset_version_id}']")
-                                ).to_have_count(1, timeout=15_000)
-                                app1_page.get_by_test_id("select-register-dataset-version").select_option(dataset_version_id)
-                            else:
-                                app1_page.get_by_test_id("input-register-dataset-version").fill(dataset_version_id)
-                            # Before choosing Git & Eval, verify register-evidence-missing warns clearly!
-                            expect(app1_page.get_by_test_id("register-evidence-missing")).to_be_visible(timeout=10_000)
-                            # Now select the REAL published Git operation (from Step C) and PASSING stub evaluation!
-                            expect(
-                                app1_page.get_by_test_id("select-register-git-operation").locator(f"option[value='{git_op_id}']")
-                            ).to_have_count(1, timeout=15_000)
-                            app1_page.get_by_test_id("select-register-git-operation").select_option(git_op_id)
-                            expect(
-                                app1_page.get_by_test_id("select-register-eval-run").locator(f"option[value='{pass_eval_run_id}']")
-                            ).to_have_count(1, timeout=15_000)
-                            app1_page.get_by_test_id("select-register-eval-run").select_option(pass_eval_run_id)
-                            expect(app1_page.get_by_test_id("register-evidence-missing")).to_have_count(0, timeout=5_000)
-                            expect(app1_page.get_by_test_id("btn-register-version")).to_be_enabled(timeout=5_000)
-                            register_run_note_text = app1_page.get_by_test_id("register-run-note").inner_text()
-                            shot_mod_create = take_shot(app1_page, "08b_model_created_panel.png")
-                            with app1_page.expect_response(lambda r: r.url.endswith("/versions") and r.request.method == "POST") as mv_r:
-                                app1_page.get_by_test_id("btn-register-version").click()
-                            assert mv_r.value.status == 201, mv_r.value.text()
-
-                            # 4) Measure stored file & complete Storage Commitment in UI (tab-dataset-commitment)
-                            app1_page.get_by_test_id("tab-dataset-commitment").click()
-                            app1_page.get_by_test_id("input-commitment-model-id").fill(model_id)
-                            app1_page.get_by_test_id("input-commitment-version").fill("1.0.0")
-                            app1_page.get_by_test_id("input-measurement-uri").fill(uploaded_uri)
-                            with app1_page.expect_response(lambda r: r.url.endswith("/storage-measurement")) as meas_r:
-                                app1_page.get_by_test_id("btn-measure-stored-model").click()
-                            assert meas_r.value.status == 201, meas_r.value.text()
-                            meas_id = app1_page.get_by_test_id("stored-measurement-id").inner_text()
-
-                            app1_page.get_by_test_id("input-commitment-license").fill("Apache-2.0")
-                            with app1_page.expect_response(lambda r: r.url.endswith("/storage-commitment")) as comm_r:
-                                app1_page.get_by_test_id("btn-commit-stored-model").click()
-                            commit_http = comm_r.value.status
-                            commit_body = comm_r.value.text()[:500]
-                            commit_json = comm_r.value.json() if commit_http == 201 else {}
-                            commit_result_visible = False
-                            commit_truth_warning_text = ""
-                            if commit_http == 201:
-                                expect(app1_page.get_by_test_id("storage-commitment-result")).to_be_visible(timeout=10_000)
-                                commit_result_visible = True
-                                if app1_page.get_by_test_id("storage-commitment-truth-warning").count() > 0:
-                                    commit_truth_warning_text = app1_page.get_by_test_id("storage-commitment-truth-warning").inner_text()
-                            shot_commit = take_shot(app1_page, "08c_storage_commitment.png")
-                            commit_semantics_ok = (
-                                commit_http == 201
-                                and commit_result_visible
-                                and commit_json.get("committed") is True
-                                and commit_json.get("evidenceKind") == "stored-object-v1"
-                                and commit_json.get("provesNodeReadiness") is False
-                                and commit_json.get("executionVerified") is False
-                                and commit_json.get("sourceRunId") == run1_id
-                            )
-                            if not commit_semantics_ok:
-                                add_finding(
-                                    "check1_bug2_model_commitment",
-                                    "UI_BUG",
-                                    f"실행({run1_id})을 연결한 모델 버전의 저장 모델 확정(POST /storage-commitment)이 기대와 다름 (HTTP {commit_http})",
-                                    f"commit_result_visible={commit_result_visible}, body={commit_body}",
-                                )
-
-                            # 5) BEFORE Retention Pin: UI shows release-missing-conditions & disabled btn-release-model,
-                            #    AND server refuses schema-valid POST /release with exact 409 GRAPH-0002 (retention pinned)!
-                            app1_page.get_by_test_id("input-model-id").fill(model_id)
-                            app1_page.get_by_test_id("input-version").fill("1.0.0")
-                            app1_page.get_by_test_id("tab-release").click()
-                            app1_page.get_by_test_id("input-release-license").fill("Apache-2.0")
-                            expect(app1_page.get_by_test_id("release-missing-conditions")).to_be_visible(timeout=15_000)
-                            expect(app1_page.get_by_test_id("btn-release-model")).to_be_disabled(timeout=10_000)
-                            rel_pre_ui_reason = app1_page.get_by_test_id("release-missing-conditions").inner_text()
-                            rel_pre_api = httpx.post(
-                                f"{origin}/v1/projects/{project_id}/models/{model_id}/versions/1.0.0/release",
-                                json={"licensePolicy": "Apache-2.0", "classification": "internal"},
-                                headers={"Authorization": "Bearer " + jwt_fix.token("approver1"), "Idempotency-Key": uuid4().hex},
-                                timeout=15,
-                            )
-                            rel_pre_http = rel_pre_api.status_code
-                            rel_pre_code = _problem_code(rel_pre_api)
-                            rel_pre_body = rel_pre_api.text[:400]
-                            rel_pre_ok = (
-                                rel_pre_http == 409
-                                and rel_pre_code == "GRAPH-0002"
-                                and "retention pinned" in rel_pre_body
-                                and bool(rel_pre_ui_reason)
-                            )
-                            if not rel_pre_ok:
-                                add_finding(
-                                    "check1_bug2_release_pre_pin_refusal",
-                                    "PRODUCT_BUG",
-                                    f"보존 고정 전 릴리스 시 기대한 409/GRAPH-0002 거절 불일치 (HTTP {rel_pre_http}, code={rel_pre_code})",
-                                    f"ui_reason={rel_pre_ui_reason!r}, body={rel_pre_body}",
-                                )
-
-                            # 6) Apply W4 Retention Pin (tab-pin) -> 200 -> RELEASE in UI (btn-release-model) -> 200 SUCCEEDED!
-                            app1_page.get_by_test_id("tab-pin").click()
-                            app1_page.get_by_test_id("input-pin-until").fill("2027-12-31T23:59:59Z")
-                            with app1_page.expect_response(lambda r: r.url.endswith("/retention-pin") and r.request.method == "POST") as pin_r:
-                                app1_page.get_by_test_id("btn-pin-retention").click()
-                            pin_http = pin_r.value.status
-                            assert pin_http == 200, pin_r.value.text()
-
-                            app1_page.get_by_test_id("tab-release").click()
-                            app1_page.get_by_test_id("input-release-license").fill("Apache-2.0")
-                            expect(app1_page.get_by_test_id("btn-release-model")).to_be_enabled(timeout=15_000)
-                            with app1_page.expect_response(lambda r: r.url.endswith("/release") and r.request.method == "POST") as rel_ok_r:
-                                app1_page.get_by_test_id("btn-release-model").click()
-                            rel_success_http = rel_ok_r.value.status
-                            rel_success_body = rel_ok_r.value.text()[:400]
-                            expect(app1_page.get_by_test_id("registry-release-success")).to_be_visible(timeout=15_000)
-                            expect(app1_page.get_by_test_id("release-stored-evidence")).to_be_visible(timeout=10_000)
-                            rel_stored_ev_text = app1_page.get_by_test_id("release-stored-evidence").inner_text()
-                            rel_general_alert_cnt = app1_page.get_by_test_id("registry-general-alert").count()
-                            rel_success_ok = (
-                                rel_success_http == 200
-                                and rel_general_alert_cnt == 0
-                                and bool(rel_stored_ev_text)
-                            )
-                            if not rel_success_ok:
-                                add_finding(
-                                    "check1_bug2_model_release_success",
-                                    "PRODUCT_BUG",
-                                    f"Git+대역 통과 평가를 연결한 모델 릴리스(POST /release) 실패 또는 화면 오류 알림 표시 (HTTP {rel_success_http}, alert_cnt={rel_general_alert_cnt})",
-                                    f"stored_ev={rel_stored_ev_text!r}, body={rel_success_body}",
-                                )
-                            shot_rel = take_shot(app1_page, "08f_model_v1_released_via_stub_eval.png")
-
-                            # 7) 0083 2-Person Deployment Approval & Deployment Record (POST /deployments) -> 201 SUCCEEDED in UI!
-                            req_page.get_by_test_id("input-model-id").fill(model_id)
-                            req_page.get_by_test_id("input-version").fill("1.0.0")
-                            req_page.get_by_test_id("tab-deploy").click()
-                            req_page.get_by_test_id("input-deploy-content-sha256").fill(uploaded_sha)
-                            with req_page.expect_response(lambda r: r.url.endswith("/deployment-approvals") and r.request.method == "POST") as dep_req:
-                                req_page.get_by_test_id("btn-request-deployment-approval").click()
-                            dep_req_status = dep_req.value.status
-                            assert dep_req_status == 201, dep_req.value.text()
-                            dep_approval_id = dep_req.value.json()["approvalId"]
-                            expect(req_page.get_by_test_id("deploy-approval-requester-self-notice")).to_be_visible()
-                            assert req_page.get_by_test_id("btn-vote-deployment-approval").count() == 0
-                            dep_record_status = None
-                            dep_record_body = ""
-                            dep_record_id = None
-                            for idx, ap_page in enumerate((app1_page, app2_page), 1):
-                                ap_page.get_by_test_id("header-tab-mlops").click()
-                                ap_page.get_by_test_id("input-model-id").fill(model_id)
-                                ap_page.get_by_test_id("input-version").fill("1.0.0")
-                                ap_page.get_by_test_id("tab-deploy").click()
-                                ap_page.get_by_test_id("input-deploy-approval-id").fill(dep_approval_id)
-                                with ap_page.expect_response(lambda r: f"/deployment-approvals/{dep_approval_id}" in r.url and r.request.method == "GET"):
-                                    ap_page.get_by_test_id("btn-load-deployment-approval").click()
-                                with ap_page.expect_response(lambda r: r.url.endswith("/votes") and r.request.method == "POST") as dv:
-                                    ap_page.get_by_test_id("btn-vote-deployment-approval").click()
-                                assert dv.value.status in (200, 201), dv.value.text()
-                                if idx == 2:
-                                    expect(ap_page.get_by_test_id("btn-record-deployment")).to_be_enabled(timeout=15_000)
-                                    with ap_page.expect_response(lambda r: r.url.endswith("/deployments") and r.request.method == "POST") as dr:
-                                        ap_page.get_by_test_id("btn-record-deployment").click()
-                                    dep_record_status = dr.value.status
-                                    dep_record_body = dr.value.text()[:400]
-                                    if dep_record_status == 201:
-                                        dep_record_id = dr.value.json().get("deploymentId")
-                            dep_success_ok = (dep_record_status == 201 and bool(dep_record_id))
-                            if not dep_success_ok:
-                                add_finding(
-                                    "check1_bug2_model_deploy_success",
-                                    "PRODUCT_BUG",
-                                    f"릴리스된 모델의 2인 승인 뒤 배포 기록(POST /deployments) 실패 (HTTP {dep_record_status})",
-                                    dep_record_body,
-                                )
-                            shot_dep = take_shot(app2_page, "08d_model_0083_deploy_succeeded.png")
-
-                            # 8) Negative Refusal Cases (NO SQL!):
-                            #    (a) Missing code_commit & eval_run -> UI shows release-missing-conditions & deploy-missing-conditions
-                            #        and disables buttons, AND server refuses POST /release & POST /deployments with 409 GRAPH-0002!
-                            #    (b) Failed evaluation (passedGate=false) -> server refuses POST /release with 409 GRAPH-0002!
-                            app1_headers = {"Authorization": "Bearer " + jwt_fix.token("approver1")}
-                            inc_mod_r = httpx.post(
-                                f"{origin}/v1/projects/{project_id}/models",
-                                json={"name": "journey-model-incomplete", "task": "classification"},
-                                headers={**app1_headers, "Idempotency-Key": uuid4().hex},
-                                timeout=15,
-                            )
-                            assert inc_mod_r.status_code == 201, inc_mod_r.text
-                            inc_model_id = inc_mod_r.json()["modelId"]
-                            inc_mv_r = httpx.post(
-                                f"{origin}/v1/projects/{project_id}/models/{inc_model_id}/versions",
-                                json={
-                                    "version": "1.0.0",
-                                    "contentSha256": uploaded_sha,
-                                    "byteSize": uploaded_size,
-                                    "producedByRunId": run1_id,
-                                    "lineage": [{"kind": "dataset_version", "subjectId": dataset_version_id}],
-                                },
-                                headers={**app1_headers, "Idempotency-Key": uuid4().hex},
-                                timeout=15,
-                            )
-                            assert inc_mv_r.status_code == 201, inc_mv_r.text
-                            inc_meas_r = httpx.post(
-                                f"{origin}/v1/projects/{project_id}/models/{inc_model_id}/versions/1.0.0/storage-measurement",
-                                json={"fileUri": uploaded_uri},
-                                headers={**app1_headers, "Idempotency-Key": uuid4().hex},
-                                timeout=15,
-                            )
-                            assert inc_meas_r.status_code == 201, inc_meas_r.text
-                            inc_comm_r = httpx.post(
-                                f"{origin}/v1/projects/{project_id}/models/{inc_model_id}/versions/1.0.0/storage-commitment",
-                                json={
-                                    "licensePolicy": "Apache-2.0",
-                                    "classification": "internal",
-                                },
-                                headers={**app1_headers, "Idempotency-Key": uuid4().hex},
-                                timeout=15,
-                            )
-                            assert inc_comm_r.status_code == 201, inc_comm_r.text
-                            inc_pin_r = httpx.post(
-                                f"{origin}/v1/projects/{project_id}/models/{inc_model_id}/versions/1.0.0/retention-pin",
-                                json={"until": "2027-12-31T23:59:59Z"},
-                                headers={**app1_headers, "Idempotency-Key": uuid4().hex},
-                                timeout=15,
-                            )
-                            assert inc_pin_r.status_code == 200, inc_pin_r.text
-
-                            # Verify UI disables release & shows missing reason for incomplete model!
-                            app1_page.get_by_test_id("input-model-id").fill(inc_model_id)
-                            app1_page.get_by_test_id("input-version").fill("1.0.0")
-                            app1_page.get_by_test_id("tab-release").click()
-                            expect(app1_page.get_by_test_id("release-missing-conditions")).to_be_visible(timeout=15_000)
-                            expect(app1_page.get_by_test_id("btn-release-model")).to_be_disabled(timeout=10_000)
-                            inc_rel_ui_reason = app1_page.get_by_test_id("release-missing-conditions").inner_text()
-                            shot_inc_rel = take_shot(app1_page, "08g_model_incomplete_refused.png")
-
-                            inc_rel_api = httpx.post(
-                                f"{origin}/v1/projects/{project_id}/models/{inc_model_id}/versions/1.0.0/release",
-                                json={"licensePolicy": "Apache-2.0", "classification": "internal"},
-                                headers={**app1_headers, "Idempotency-Key": uuid4().hex},
-                                timeout=15,
-                            )
-                            inc_rel_http = inc_rel_api.status_code
-                            inc_rel_code = _problem_code(inc_rel_api)
-                            inc_rel_body = inc_rel_api.text[:400]
-                            inc_rel_ok = (
-                                inc_rel_http == 409
-                                and inc_rel_code == "GRAPH-0002"
-                                and "code_commit" in inc_rel_body
-                                and "eval_run" in inc_rel_body
-                                and bool(inc_rel_ui_reason)
-                            )
-                            if not inc_rel_ok:
-                                add_finding(
-                                    "check1_bug2_incomplete_release_refusal",
-                                    "PRODUCT_BUG",
-                                    f"code_commit/eval_run 누락 모델 릴리스 거절 불일치 (HTTP {inc_rel_http}, code={inc_rel_code})",
-                                    f"ui={inc_rel_ui_reason!r}, body={inc_rel_body}",
-                                )
-
-                            # Verify UI disables deployment record & server refuses POST /deployments with 409 GRAPH-0002 for unreleased draft!
-                            app1_page.get_by_test_id("tab-deploy").click()
-                            expect(app1_page.get_by_test_id("deploy-missing-conditions")).to_be_visible(timeout=15_000)
-                            inc_dep_ui_reason = app1_page.get_by_test_id("deploy-missing-conditions").inner_text()
-                            inc_dep_req = httpx.post(
-                                f"{origin}/v1/projects/{project_id}/models/{inc_model_id}/versions/1.0.0/deployment-approvals",
-                                json={"environment": "staging", "contentSha256": uploaded_sha},
-                                headers={"Authorization": "Bearer " + jwt_fix.token("requester"), "Idempotency-Key": uuid4().hex},
-                                timeout=15,
-                            )
-                            assert inc_dep_req.status_code == 201, inc_dep_req.text
-                            inc_dep_json = inc_dep_req.json()
-                            inc_dep_appr_id = inc_dep_json["approvalId"]
-                            inc_dep_digest = inc_dep_json["approvalDigest"]
-                            for voter in ("approver1", "approver2"):
-                                vr = httpx.post(
-                                    f"{origin}/v1/projects/{project_id}/models/{inc_model_id}/versions/1.0.0/deployment-approvals/{inc_dep_appr_id}/votes",
-                                    json={"approvalDigest": inc_dep_digest},
-                                    headers={"Authorization": "Bearer " + jwt_fix.token(voter), "Idempotency-Key": uuid4().hex},
-                                    timeout=15,
-                                )
-                                assert vr.status_code in (200, 201), vr.text
-                            inc_dep_api = httpx.post(
-                                f"{origin}/v1/projects/{project_id}/models/{inc_model_id}/versions/1.0.0/deployments",
-                                json={"environment": "staging", "approvalId": inc_dep_appr_id},
-                                headers={"Authorization": "Bearer " + jwt_fix.token("approver2"), "Idempotency-Key": uuid4().hex},
-                                timeout=15,
-                            )
-                            inc_dep_http = inc_dep_api.status_code
-                            inc_dep_code = _problem_code(inc_dep_api)
-                            inc_dep_body = inc_dep_api.text[:400]
-                            inc_dep_ok = (
-                                inc_dep_http == 409
-                                and inc_dep_code == "GRAPH-0002"
-                                and bool(inc_dep_ui_reason)
-                            )
-                            if not inc_dep_ok:
-                                add_finding(
-                                    "check1_bug2_unreleased_deploy_refusal",
-                                    "PRODUCT_BUG",
-                                    f"미릴리스 모델 배포 기록 거절 불일치 (HTTP {inc_dep_http}, code={inc_dep_code})",
-                                    f"ui={inc_dep_ui_reason!r}, body={inc_dep_body}",
-                                )
-
-                            # (b) Failed evaluation (passedGate=false) linked to a model version -> server MUST refuse POST /release with 409 GRAPH-0002!
-                            fe_mod_r = httpx.post(
-                                f"{origin}/v1/projects/{project_id}/models",
-                                json={"name": "journey-model-failed-eval", "task": "classification"},
-                                headers={**app1_headers, "Idempotency-Key": uuid4().hex},
-                                timeout=15,
-                            )
-                            assert fe_mod_r.status_code == 201, fe_mod_r.text
-                            fe_model_id = fe_mod_r.json()["modelId"]
-                            fe_mv_r = httpx.post(
-                                f"{origin}/v1/projects/{project_id}/models/{fe_model_id}/versions",
-                                json={
-                                    "version": "1.0.0",
-                                    "contentSha256": uploaded_sha,
-                                    "byteSize": uploaded_size,
-                                    "producedByRunId": run1_id,
-                                    "gitOperationId": git_op_id,
-                                    "lineage": [
-                                        {"kind": "dataset_version", "subjectId": dataset_version_id},
-                                        {"kind": "eval_run", "subjectId": fail_eval_run_id},
-                                    ],
-                                },
-                                headers={**app1_headers, "Idempotency-Key": uuid4().hex},
-                                timeout=15,
-                            )
-                            assert fe_mv_r.status_code == 201, fe_mv_r.text
-                            fe_meas_r = httpx.post(
-                                f"{origin}/v1/projects/{project_id}/models/{fe_model_id}/versions/1.0.0/storage-measurement",
-                                json={"fileUri": uploaded_uri},
-                                headers={**app1_headers, "Idempotency-Key": uuid4().hex},
-                                timeout=15,
-                            )
-                            assert fe_meas_r.status_code == 201, fe_meas_r.text
-                            fe_comm_r = httpx.post(
-                                f"{origin}/v1/projects/{project_id}/models/{fe_model_id}/versions/1.0.0/storage-commitment",
-                                json={
-                                    "licensePolicy": "Apache-2.0",
-                                    "classification": "internal",
-                                },
-                                headers={**app1_headers, "Idempotency-Key": uuid4().hex},
-                                timeout=15,
-                            )
-                            assert fe_comm_r.status_code == 201, fe_comm_r.text
-                            fe_pin_r = httpx.post(
-                                f"{origin}/v1/projects/{project_id}/models/{fe_model_id}/versions/1.0.0/retention-pin",
-                                json={"until": "2027-12-31T23:59:59Z"},
-                                headers={**app1_headers, "Idempotency-Key": uuid4().hex},
-                                timeout=15,
-                            )
-                            assert fe_pin_r.status_code == 200, fe_pin_r.text
-                            fe_rel_api = httpx.post(
-                                f"{origin}/v1/projects/{project_id}/models/{fe_model_id}/versions/1.0.0/release",
-                                json={"licensePolicy": "Apache-2.0", "classification": "internal"},
-                                headers={**app1_headers, "Idempotency-Key": uuid4().hex},
-                                timeout=15,
-                            )
-                            fe_rel_http = fe_rel_api.status_code
-                            fe_rel_code = _problem_code(fe_rel_api)
-                            fe_rel_body = fe_rel_api.text[:400]
-                            fe_rel_ok = (
-                                fe_rel_http == 409
-                                and fe_rel_code == "GRAPH-0002"
-                                and "eval_run" in fe_rel_body
-                                and fail_eval_run_id in fe_rel_body
-                            )
-                            if not fe_rel_ok:
-                                add_finding(
-                                    "check1_bug2_failed_eval_release_refusal",
-                                    "PRODUCT_BUG",
-                                    f"통과하지 못한 평가(passedGate=false)를 연결한 모델의 릴리스를 서버가 409/GRAPH-0002로 거절하지 않음 (HTTP {fe_rel_http}, code={fe_rel_code})",
-                                    fe_rel_body,
-                                )
-
-                            stub_log_file = Path(eval_stub_info["stubCallLogPath"])
-                            stub_calls = stub_log_file.read_text(encoding="utf-8").splitlines() if stub_log_file.exists() else []
-                            report["syntheticEvaluationStub"]["stubInvocationCount"] = len(stub_calls)
-
-                            bug2_ok = (
-                                req_model_btn_disabled
-                                and bool(model_id)
-                                and bool(meas_id)
-                                and commit_semantics_ok
-                                and eval_refusal_ok
-                                and rel_pre_ok
-                                and rel_success_ok
-                                and dep_success_ok
-                                and inc_rel_ok
-                                and inc_dep_ok
-                                and fe_rel_ok
-                                and len(stub_calls) >= 2
-                            )
-                            record_check("check1_bug2_model_stub_eval_release_deploy_and_refusals", "PASS" if bug2_ok else "FAIL", {
-                                "evaluationAdapterIsSyntheticStub": True,
-                                "realAiEvaluationEvidence": False,
-                                "stubOutboundNetworkPossible": False,
-                                "stubInvocationCount": len(stub_calls),
-                                "scopeNote": "평가는 외부 요청이 없는 시험용 대역(claude stub)이며 실제 외부 AI 평가 근거로 사용하지 않음. 평가 묶음 생성·대역 평가 통과/미통과·Git+평가 버전 등록·저장 확정·보존 고정·릴리스 성공(200)·2인 승인·배포 기록 성공(201)과 조건 누락/미통과 평가 서버 거절(404/409)을 SQL 입력 없이 검증.",
-                                "datasetId": ds_id,
-                                "datasetVersionId": dataset_version_id,
-                                "gitOperationId": git_op_id,
-                                "passSuiteId": pass_suite_id,
-                                "passEvalRunId": pass_eval_run_id,
-                                "failSuiteId": fail_suite_id,
-                                "failEvalRunId": fail_eval_run_id,
-                                "uiEvalRefusedText": ui_eval_refused_text,
-                                "requesterModelCreateDisabled": req_model_btn_disabled,
-                                "withoutRunCheckboxRequired": without_run_cb_visible and without_run_btn_disabled,
-                                "selectRunAutoPopulated": select_run_auto_populated,
-                                "neededRunsTabRefresh": needed_runs_tab_refresh,
-                                "registerRunNote": register_run_note_text,
-                                "modelId": model_id,
-                                "producedByRunId": run1_id,
-                                "measurementId": meas_id,
-                                "storageCommitmentHttp": commit_http,
-                                "storageCommitmentSemanticsOk": commit_semantics_ok,
-                                "storageCommitmentEvidenceKind": commit_json.get("evidenceKind"),
-                                "storageCommitmentSourceRunId": commit_json.get("sourceRunId"),
-                                "storageCommitmentTruthWarning": commit_truth_warning_text,
-                                "nonexistentEvalHttp": eval_nf_http,
-                                "nonexistentEvalCode": eval_nf_code,
-                                "releasePrePinHttp": rel_pre_http,
-                                "releasePrePinCode": rel_pre_code,
-                                "releasePrePinUiReason": rel_pre_ui_reason,
-                                "retentionPinHttp": pin_http,
-                                "releaseSuccessHttp": rel_success_http,
-                                "releaseStoredEvidenceText": rel_stored_ev_text,
-                                "releaseGeneralAlertCount": rel_general_alert_cnt,
-                                "deployApprovalRequestHttp": dep_req_status,
-                                "deployApprovalId": dep_approval_id,
-                                "deployRecordSuccessHttp": dep_record_status,
-                                "deploymentId": dep_record_id,
-                                "incompleteModelReleaseHttp": inc_rel_http,
-                                "incompleteModelReleaseCode": inc_rel_code,
-                                "incompleteModelReleaseUiReason": inc_rel_ui_reason,
-                                "incompleteModelDeployHttp": inc_dep_http,
-                                "incompleteModelDeployCode": inc_dep_code,
-                                "incompleteModelDeployUiReason": inc_dep_ui_reason,
-                                "failedEvalReleaseHttp": fe_rel_http,
-                                "failedEvalReleaseCode": fe_rel_code,
-                                "failedEvalReleaseBody": fe_rel_body,
-                                "uploadShot": shot_up,
-                                "modelCreateShot": shot_mod_create,
-                                "commitmentShot": shot_commit,
-                                "evalStubShot": shot_eval,
-                                "releaseSuccessShot": shot_rel,
-                                "incompleteRefusalShot": shot_inc_rel,
-                            }, shot_dep)
-                        except Exception as exc:
-                            add_finding("check1_bug2_model_stub_eval_release_deploy_and_refusals", "UI_BUG", "모델 대역 평가·등록·릴리스·배포 및 거절 검증 단계 예외", str(exc))
-                            record_check("check1_bug2_model_stub_eval_release_deploy_and_refusals", "FAIL", {"error": traceback.format_exc()[-800:]},
-                                         take_shot(app1_page, "08_model_fail.png"))
-
-                        # =====================================================================
-                        # STEP F: Check 3 — Live Checkpoint (labeled image) -> Node SIGKILL Disconnect
-                        #         -> Offline/Leases/UI -> Reconnect -> RECOVERING -> Editor Fix
-                        #         -> 2-Approver Diff Review -> Resume Enqueue -> Attempt #2 SUCCEEDED
-                        #         (Unconditional — skip branch removed per review)
-                        # =====================================================================
-                        try:
-                            ckpt_code = CHECKPOINT_PROGRAM.replace("여기에-작업공간-번호", workspace_id)
-                            disc_run_id, disc_appr_id, _, _ = studio_prepare_run(
-                                "main.py",
-                                ckpt_code,
-                                "저장점 참여 실행 끊김 및 재개 검증",
-                                extra_files=[("inv-checkpoint-v1.enabled", "1")],
-                                enable_terminal=False,
-                            )
-                            approve_two_people_strict(disc_appr_id, "09_disc")
-                            req_page.get_by_role("button", name="승인 상태 다시 확인", exact=True).click()
-                            expect(req_page.get_by_test_id("studio-start-approval-status")).to_contain_text("approved", timeout=15_000)
-                            with req_page.expect_response(lambda r: r.url.endswith("/start/enqueue")) as enq_d:
-                                req_page.get_by_role("button", name="승인된 작업 시작 접수", exact=True).click()
-                            assert enq_d.value.status == 202, enq_d.value.text()
-
-                            # Wait until real Go inv-node is running AND DeliveryWorker has pinned 2 live checkpoints!
-                            ckpt_deadline = time.monotonic() + 45.0
-                            ckpt_count = 0
-                            while time.monotonic() < ckpt_deadline:
-                                with psycopg.connect(owner_dsn) as conn:
-                                    row = conn.execute(
-                                        "SELECT r.state, COALESCE(s.acked_sequence, 0), "
-                                        "(SELECT count(*) FROM inv.checkpoints c WHERE c.run_id=r.run_id AND c.attempt=1), "
-                                        "s.container_id "
-                                        "FROM inv.runs r LEFT JOIN inv.execution_sessions s ON s.run_id=r.run_id "
-                                        "WHERE r.run_id=%s",
-                                        (disc_run_id,),
-                                    ).fetchone()
-                                if row and row[0] == "running" and row[1] >= 1 and row[2] >= 2 and row[3]:
-                                    ckpt_count = row[2]
-                                    disc_container_id = row[3]
-                                    break
-                                time.sleep(0.5)
-                            assert ckpt_count >= 2, f"Expected >=2 live checkpoints before disconnect, got row={row}"
-
-                            # SIGKILL the real Go inv-node!
-                            node_down.set()
-                            killed_at = time.monotonic()
-                            daemon_holder["proc"].kill()
-                            daemon_holder["proc"].communicate(timeout=5)
-                            daemon_holder["proc"] = None
-
-                            # A stale heartbeat can precede the supervisor's lease deadline.
-                            # Wait for this attempt's PID 1 and keep the entire check within 75s.
-                            offline_deadline = killed_at + 75.0
-                            exit_code = subprocess.check_output(
-                                ["docker", "wait", disc_container_id], text=True,
-                                timeout=offline_deadline - time.monotonic(),
-                            ).strip()
-                            assert exit_code == "123", f"Expected lease expiry, got exit {exit_code}"
-                            while True:
-                                remaining = offline_deadline - time.monotonic()
-                                assert remaining > 0, "Disconnect, offline and held leases not confirmed within 75s"
-                                with psycopg.connect(owner_dsn) as conn:
-                                    node_status_down, run_state_down, leases_held_down = conn.execute(
-                                        "SELECT n.status, r.state, (SELECT count(*) FROM inv.resource_leases l "
-                                        "WHERE l.run_id=r.run_id AND l.released_at IS NULL) "
-                                        "FROM inv.runs r JOIN inv.nodes n ON n.tenant_id=r.tenant_id "
-                                        "WHERE r.run_id=%s AND n.node_id=%s", (disc_run_id, node_id),
-                                    ).fetchone()
-                                disconnected_for = time.monotonic() - killed_at
-                                if 60 < disconnected_for <= 75 and node_status_down == "offline" and leases_held_down >= 1:
-                                    break
-                                time.sleep(max(0.0, min(2.0, offline_deadline - time.monotonic())))
-
-                            # Capture Chromium UI while node is disconnected: Nodes 인벤토리 OFFLINE badge
-                            with req_page.expect_response(
-                                lambda r: urlsplit(r.url).path == f"/v1/projects/{project_id}/nodes"
-                                and r.request.method == "GET", timeout=8_000,
-                            ) as inventory:
-                                req_page.get_by_role("button", name="Nodes 인벤토리", exact=True).click()
-                            assert inventory.value.status == 200
-                            assert any(item["nodeId"] == node_id and item["status"] == "offline"
-                                       for item in inventory.value.json()["items"])
-                            node_badge_el = req_page.get_by_test_id(f"node-status-badge-{node_id}")
-                            expect(node_badge_el).to_be_visible(timeout=8_000)
-                            expect(node_badge_el).to_have_text("OFFLINE", timeout=8_000)
-                            header_text_down = req_page.locator("header").inner_text()
-                            node_badge_down = node_badge_el.first.inner_text() if node_badge_el.count() > 0 else ""
-                            node_badge_down_ok = bool(node_badge_down) and ("ONLINE" not in node_badge_down.upper())
-                            shot_nodes_down = take_shot(
-                                req_page,
-                                "09a_node_disconnected_nodes_ui.png",
-                                allow_alert_substrings=("오프라인", "offline", "자원 조회 실패", "동기화 실패"),
-                            )
-                            if not node_badge_down_ok:
-                                add_finding("check3_disconnected_node_badge", "UI_BUG",
-                                            f"끊긴 노드가 Nodes 인벤토리 카드에서 여전히 {node_badge_down!r}로 표시됨",
-                                            f"header={header_text_down[:200]!r}")
-
-                            req_page.get_by_role("button", name="Runs 실행", exact=True).click()
-                            expect(req_page.get_by_text(disc_run_id).first).to_be_visible(timeout=15_000)
-                            _open_run_detail_and_wait_shards(req_page, disc_run_id)
-                            time.sleep(1.0)
-                            rundetail_badge_down = req_page.get_by_test_id("run-detail-status-badge").inner_text()
-                            shot_run_down = take_shot(req_page, "09b_node_disconnected_rundetail_ui.png")
-
-                            # Restart real Go inv-node on the EXACT same port + --state directory!
-                            daemon_holder["proc"], restarted_ep = start_inv_node(
-                                listen_addr=node_listen,
-                                tenant_id=tenant_id,
-                                node_id=node_id,
-                                epoch_id=epoch_id,
-                                profile_version=profile.version,
-                                python_image=python_image,
-                                state_dir=state_dir,
-                                pub_key_file=pub_key_file,
-                                limits_file=limits_file,
-                                server_files=server_files,
-                                peer_policy=peer_policy,
-                                stderr_log=stderr_log,
-                            )
-                            assert restarted_ep == node_endpoint
-                            node_down.clear()
-
-                            # Wait for DeliveryWorker + ObservationWorker to collect stop receipt, release leases,
-                            # mark node online, and transition checkpoint-participating run to 'recovering'!
-                            settle_deadline = time.monotonic() + 60.0
-                            run_state_after = "running"
-                            leases_after = -1
-                            node_status_after = "offline"
-                            stop_cause_after = None
-                            while time.monotonic() < settle_deadline:
-                                with psycopg.connect(owner_dsn) as conn:
-                                    run_state_after = conn.execute(
-                                        "SELECT state FROM inv.runs WHERE run_id=%s", (disc_run_id,)
-                                    ).fetchone()[0]
-                                    leases_after = conn.execute(
-                                        "SELECT count(*) FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL",
-                                        (disc_run_id,),
-                                    ).fetchone()[0]
-                                    node_status_after = conn.execute(
-                                        "SELECT status FROM inv.nodes WHERE node_id=%s", (node_id,)
-                                    ).fetchone()[0]
-                                    sc_row = conn.execute(
-                                        "SELECT stop_cause FROM inv.execution_sessions WHERE run_id=%s ORDER BY created_at DESC LIMIT 1",
-                                        (disc_run_id,),
-                                    ).fetchone()
-                                    stop_cause_after = sc_row[0] if sc_row else None
-                                if run_state_after == "recovering" and leases_after == 0 and node_status_after == "online":
-                                    break
-                                time.sleep(1.5)
-
-                            # Refresh RunDetail in Chromium: verify RECOVERING + resume-live-checkpoint (checkpoint 2) + exitCode 123!
-                            req_page.get_by_role("button", name="Runs 실행", exact=True).click()
-                            time.sleep(1.0)
-                            _open_run_detail_and_wait_shards(req_page, disc_run_id)
-                            expect(req_page.get_by_test_id("run-detail-status-badge")).to_contain_text("RECOVERING", timeout=15_000)
-                            expect(req_page.get_by_test_id("resume-live-checkpoint")).to_contain_text("마지막으로 확정한 2번 저장점부터", timeout=15_000)
-                            expect(req_page.get_by_test_id("resume-live-checkpoint")).to_contain_text("가져오지 못한 저장은 포함되지 않습니다")
-                            expect(req_page.get_by_test_id("resume-unavailable")).to_have_count(0)
-                            rundetail_badge_after = req_page.get_by_test_id("run-detail-status-badge").inner_text()
-                            resume_ckpt_notice = req_page.get_by_test_id("resume-live-checkpoint").inner_text()
-                            shot_run_recovering = take_shot(req_page, "09c_resume_recovering_rundetail.png")
-
-                            # Edit file in ConnectedWorkspaceEditor purely in Chromium (Section 12 doc wording audit)!
-                            added_line = 'Path("corrected.txt").write_text("yes")\n'
-                            open_ed_label = req_page.get_by_test_id("run-open-editor").inner_text()
-                            req_page.get_by_test_id("run-open-editor").click()
-                            with req_page.expect_response(lambda r: r.url.endswith("/files")) as opened_res:
-                                req_page.get_by_role("button", name="현재 차수의 파일 열기").click()
-                            assert opened_res.value.status == 200, opened_res.value.text()
-                            res_checkout_id = opened_res.value.json()["checkoutId"]
-                            req_page.get_by_text("main.py", exact=True).first.click()
-                            res_buf = req_page.get_by_test_id("workspace-buffer")
-                            expect(res_buf).to_have_value(re.compile("inv-checkpoint-v1"))
-                            res_buf.fill(res_buf.input_value() + added_line)
-                            with req_page.expect_response(
-                                lambda r: r.url.endswith(f"/checkouts/{res_checkout_id}/files") and r.request.method == "POST"
-                            ) as saved_res:
-                                req_page.get_by_test_id("editor-save-btn").click()
-                            assert saved_res.value.status == 200, saved_res.value.text()
-                            shot_res_edit = take_shot(req_page, "09d_resume_editor_corrected.png")
-
-                            # Return to RunDetail and prepare Resume purely in Chromium!
-                            req_page.get_by_role("button", name="Runs 실행", exact=True).click()
-                            time.sleep(0.8)
-                            req_page.get_by_text(disc_run_id).first.click()
-                            expect(req_page.get_by_test_id("resume-prepare")).to_be_visible(timeout=15_000)
-                            res_prep_btn_label = req_page.get_by_test_id("resume-prepare").inner_text()
-                            with req_page.expect_response(
-                                lambda r: r.url.endswith(f"/v1/runs/{disc_run_id}/bindings") and r.request.method == "POST"
-                            ) as bind_resp:
-                                req_page.get_by_test_id("resume-prepare").click()
-                            assert bind_resp.value.status == 201, bind_resp.value.text()
-                            bind_json = bind_resp.value.json()
-                            resume_binding_id = bind_json["bindingId"]
-                            resume_approval_id = bind_json["approval"]["approvalId"]
-                            expect(req_page.get_by_test_id("resume-progress")).to_contain_text("pending", timeout=15_000)
-                            expect(req_page.get_by_test_id("resume-edit-lock")).to_be_visible(timeout=10_000)
-                            res_prep_notice_text = req_page.locator("main").inner_text()[:1200]
-                            shot_res_prep = take_shot(req_page, "09e_resume_prepared_pending.png")
-
-                            # Two distinct approvers inspect the exact file diff (resume-changes) & approve in Chromium!
-                            approver_diff_texts = {}
-                            for idx_ap, (ap_name, ap_page) in enumerate((("approver1", app1_page), ("approver2", app2_page)), 1):
-                                ap_page.get_by_role("button", name="승인 센터", exact=True).click()
-                                time.sleep(0.8)
-                                ref_b = ap_page.get_by_role("button", name="🔄 새로고침")
-                                if ref_b.count() > 0:
-                                    ref_b.first.click()
-                                    time.sleep(0.8)
-                                ap_page.get_by_test_id(f"approval-item-{resume_approval_id}").first.click()
-                                changes_el = ap_page.get_by_test_id("resume-changes")
-                                expect(changes_el).to_be_visible(timeout=15_000)
-                                expect(changes_el).to_contain_text("저장점과 달라진 파일 1개")
-                                expect(changes_el).to_contain_text("main.py · 수정")
-                                expect(changes_el).to_contain_text("+" + added_line.strip())
-                                expect(ap_page.get_by_test_id("resume-changes-unavailable")).to_have_count(0)
-                                approver_diff_texts[ap_name] = changes_el.inner_text()[:400]
-                                take_shot(ap_page, f"09f_resume_{ap_name}_diff.png")
-                                btn_ap = (
-                                    ap_page.get_by_role("button", name="2차 최종 승인 확정", exact=True)
-                                    if idx_ap == 2 and ap_page.get_by_role("button", name="2차 최종 승인 확정", exact=True).count() > 0
-                                    else ap_page.get_by_role("button", name="승인 확정", exact=True)
-                                )
-                                expect(btn_ap).to_be_enabled(timeout=15_000)
-                                with ap_page.expect_response(lambda r: r.url.endswith("/decision")) as dec_r:
-                                    btn_ap.click()
-                                assert dec_r.value.status == 200, dec_r.value.text()
-
-                            # Requester enqueues the approved Resume purely in Chromium!
-                            req_page.get_by_role("button", name="Runs 실행", exact=True).click()
-                            time.sleep(0.8)
-                            req_page.get_by_text(disc_run_id).first.click()
-                            enq_res_btn = req_page.get_by_test_id("resume-enqueue")
-                            expect(enq_res_btn).to_be_visible(timeout=15_000)
-                            res_enq_btn_label = enq_res_btn.inner_text()
-                            with req_page.expect_response(lambda r: r.url.endswith("/enqueue")) as res_enq:
-                                enq_res_btn.click()
-                            assert res_enq.value.url.endswith(f"/v1/bindings/{resume_binding_id}/enqueue")
-                            assert res_enq.value.status == 202, res_enq.value.text()
-
-                            # Wait for Attempt #2 to continue from checkpoint 2 (done=200 -> 1000) and reach SUCCEEDED!
-                            res_done_deadline = time.monotonic() + 60.0
-                            res_final_state = "recovering"
-                            res_final_attempt = 1
-                            while time.monotonic() < res_done_deadline:
-                                with psycopg.connect(owner_dsn) as conn:
-                                    rr = conn.execute(
-                                        "SELECT state, attempt FROM inv.runs WHERE run_id=%s", (disc_run_id,)
-                                    ).fetchone()
-                                if rr:
-                                    res_final_state, res_final_attempt = rr[0], rr[1]
-                                if res_final_state == "succeeded" and res_final_attempt == 2:
-                                    break
-                                time.sleep(1.0)
-
-                            # Decode Attempt #2 snapshot from SnapshotStore to verify checkpoint continuation + edited line!
-                            with psycopg.connect(owner_dsn) as conn:
-                                step2_row = conn.execute(
-                                    "SELECT step_id FROM inv.checkpoint_objects WHERE run_id=%s AND attempt=2 ORDER BY step_id DESC LIMIT 1",
-                                    (disc_run_id,),
-                                ).fetchone()
-                                res_unreleased_leases = conn.execute(
-                                    "SELECT count(*) FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL",
-                                    (disc_run_id,),
-                                ).fetchone()[0]
-                                res_unreleased_locks = conn.execute(
-                                    "SELECT count(*) FROM public.workspace_edit_locks WHERE run_id=%s AND released_at IS NULL",
-                                    (disc_run_id,),
-                                ).fetchone()[0]
-                                res_attempt_cmds = conn.execute(
-                                    "SELECT count(DISTINCT command_id), count(*) FROM inv.execution_attempts WHERE run_id=%s",
-                                    (disc_run_id,),
-                                ).fetchone()
-                            resumed_files = {}
-                            if step2_row:
-                                raw_snap = SnapshotStore(db_kernel, LocalObjects(snapshot_root)).restore(
-                                    tenant_id, project_id, disc_run_id, 2, step2_row[0]
-                                )
-                                resumed_files = {
-                                    k: v.decode("utf-8", errors="replace")
-                                    for k, v in decode_snapshot(raw_snap, workspace_id)[1].items()
-                                    if k in ("started_from.txt", "result.txt", "corrected.txt", "progress.txt")
-                                }
-
-                            # Verify RunDetail UI shows SUCCEEDED + Attempt #2 + exitCode 0 + no active lock!
-                            req_page.get_by_role("button", name="Runs 실행", exact=True).click()
-                            time.sleep(1.0)
-                            _open_run_detail_and_wait_shards(req_page, disc_run_id)
-                            expect(req_page.get_by_test_id("run-detail-status-badge")).to_contain_text("SUCCEEDED", timeout=15_000)
-                            expect(req_page.get_by_test_id("resume-progress")).to_contain_text("실행 2차 · succeeded", timeout=15_000)
-                            expect(req_page.get_by_test_id("run-stop-receipt")).to_contain_text("종료 코드 0", timeout=15_000)
-                            expect(req_page.get_by_test_id("resume-live-checkpoint")).to_have_count(0)
-                            expect(req_page.get_by_test_id("resume-edit-lock")).to_have_count(0)
-                            res_final_stop_receipt = req_page.get_by_test_id("run-stop-receipt").inner_text()
-                            shot_res_ok = take_shot(req_page, "09h_resume_attempt2_succeeded.png")
-
-                            check3_ok = (
-                                ckpt_count >= 2
-                                and node_status_down == "offline"
-                                and node_badge_down_ok
-                                and leases_held_down >= 1
-                                and run_state_after == "recovering"
-                                and leases_after == 0
-                                and node_status_after == "online"
-                                and stop_cause_after == "renewal_expired"
-                                and res_final_state == "succeeded"
-                                and res_final_attempt == 2
-                                and resumed_files.get("started_from.txt") == "200"
-                                and resumed_files.get("result.txt") == "500500"
-                                and resumed_files.get("corrected.txt") == "yes"
-                                and res_unreleased_leases == 0
-                                and res_unreleased_locks == 0
-                                and res_attempt_cmds == (2, 2)
-                            )
-                            if not check3_ok:
-                                add_finding("check3_checkpoint_disconnect_and_resume", "PRODUCT_BUG",
-                                            "저장점 수집·노드 끊김·편집·2인 차이 승인·재개 완료 중 기대와 다른 결과 발생",
-                                            f"ckpt={ckpt_count}, down=({node_status_down},{node_badge_down!r},{leases_held_down}), after=({node_status_after},{run_state_after},{leases_after},{stop_cause_after}), final=({res_final_state},{res_final_attempt},{resumed_files},{res_unreleased_leases},{res_unreleased_locks},{res_attempt_cmds})")
-                            record_check("check3_checkpoint_disconnect_and_resume", "PASS" if check3_ok else "FAIL", {
-                                "runId": disc_run_id,
-                                "checkpointsPinnedBeforeDisconnect": ckpt_count,
-                                "uiLabelsObserved": {
-                                    "openEditorButton": open_ed_label,
-                                    "resumePrepareButton": res_prep_btn_label,
-                                    "resumeEnqueueButton": res_enq_btn_label,
-                                },
-                                "disconnected": {
-                                    "confirmedAfterSeconds": disconnected_for,
-                                    "containerExitCode": int(exit_code),
-                                    "nodeStatus": node_status_down,
-                                    "nodeInventoryBadge": node_badge_down,
-                                    "nodeInventoryBadgeNotOnline": node_badge_down_ok,
-                                    "runState": run_state_down,
-                                    "unreleasedLeasesHeld": leases_held_down,
-                                    "runDetailBadge": rundetail_badge_down,
-                                    "nodesUiShot": shot_nodes_down,
-                                    "runDetailUiShot": shot_run_down,
-                                },
-                                "recovering": {
-                                    "nodeStatus": node_status_after,
-                                    "runState": run_state_after,
-                                    "unreleasedLeasesAfter": leases_after,
-                                    "stopCause": stop_cause_after,
-                                    "runDetailBadge": rundetail_badge_after,
-                                    "liveCheckpointNotice": resume_ckpt_notice,
-                                    "recoveringShot": shot_run_recovering,
-                                },
-                                "resumeApprovalAndAttempt2": {
-                                    "checkoutId": res_checkout_id,
-                                    "bindingId": resume_binding_id,
-                                    "approvalId": resume_approval_id,
-                                    "approverDiffSeen": approver_diff_texts,
-                                    "preparedNoticeSnippet": res_prep_notice_text[:500],
-                                    "finalState": res_final_state,
-                                    "finalAttempt": res_final_attempt,
-                                    "resumedSnapshotFiles": resumed_files,
-                                    "finalStopReceipt": res_final_stop_receipt,
-                                    "unreleasedLeases": res_unreleased_leases,
-                                    "unreleasedEditLocks": res_unreleased_locks,
-                                    "distinctCommandsAndAttempts": list(res_attempt_cmds) if res_attempt_cmds else None,
-                                    "editorShot": shot_res_edit,
-                                    "preparedShot": shot_res_prep,
-                                },
-                            }, shot_res_ok)
-                        except Exception as exc:
-                            node_down.clear()
-                            add_finding("check3_checkpoint_disconnect_and_resume", "PRODUCT_BUG", "저장점 재개 검증 예외", str(exc))
-                            record_check("check3_checkpoint_disconnect_and_resume", "FAIL", {"error": traceback.format_exc()[-800:]},
-                                         take_shot(req_page, "09_resume_fail.png"))
-
-                        # Check 5b (c3ee3661): Closed terminal tab in Web Desktop TerminalSessionView does NOT reopen across 5s refresh
-                        try:
-                            req_page.get_by_role("button", name=re.compile(r"Web Desktop")).click()
-                            dock_term = req_page.get_by_test_id("desktop-dock-tile-terminal")
-                            expect(dock_term).to_be_visible(timeout=15_000)
-                            dock_term.click()
-                            term_view = req_page.get_by_test_id("terminal-session-view-container")
-                            expect(term_view).to_be_visible(timeout=15_000)
-                            tabs_loc = req_page.locator("[data-testid^='session-tab-']")
-                            close_loc = req_page.locator("[data-testid^='close-session-']")
-                            tabs_initial = tabs_loc.count()
-                            # Add tabs until at least 2 tabs are open (close buttons appear when sessions.length > 1)
-                            while tabs_loc.count() < max(2, tabs_initial + 1):
-                                req_page.get_by_test_id("new-session-select").select_option(f"ide:{node_id}")
-                                time.sleep(0.5)
-                            tabs_after_add = tabs_loc.count()
-                            assert tabs_after_add >= 2, f"Expected >=2 tabs: initial={tabs_initial}, after_add={tabs_after_add}"
-                            expect(close_loc.last).to_be_visible(timeout=5_000)
-                            close_loc.last.click()
-                            time.sleep(0.5)
-                            tabs_after_close = tabs_loc.count()
-                            # Wait across App.tsx's 5s periodic fetchNodes/fetchWorkspaces poll!
-                            time.sleep(6.5)
-                            tabs_after_poll = tabs_loc.count()
-                            shot_tab_closed = take_shot(req_page, "09e_terminal_tab_stays_closed.png")
-                            tab_ok = (tabs_after_close == tabs_after_add - 1 and tabs_after_poll == tabs_after_close)
-                            if not tab_ok:
-                                add_finding("check5b_closed_terminal_tab", "UI_BUG",
-                                            "닫은 터미널 탭이 5초 갱신 뒤 다시 열림",
-                                            f"initial={tabs_initial}, after_add={tabs_after_add}, after_close={tabs_after_close}, after_poll={tabs_after_poll}")
-                            record_check("check5b_closed_terminal_tab_stays_closed", "PASS" if tab_ok else "FAIL", {
-                                "tabsInitial": tabs_initial,
-                                "tabsAfterAdd": tabs_after_add,
-                                "tabsAfterClose": tabs_after_close,
-                                "tabsAfter5sRefresh": tabs_after_poll,
-                            }, shot_tab_closed)
-                            req_page.get_by_test_id("desktop-mode-switcher").click()
-                            expect(req_page.get_by_test_id("header-tab-mlops")).to_be_visible(timeout=15_000)
-                        except Exception as exc:
-                            try:
-                                if req_page.get_by_test_id("desktop-mode-switcher").count() > 0:
-                                    req_page.get_by_test_id("desktop-mode-switcher").click()
-                            except Exception:
-                                pass
-                            add_finding("check5b_closed_terminal_tab", "UI_BUG", "닫은 터미널 탭 유지 검증 예외", str(exc))
-                            record_check("check5b_closed_terminal_tab_stays_closed", "FAIL", {"error": str(exc)},
-                                         take_shot(req_page, "09e_terminal_tab_fail.png"))
-
-                        # =====================================================================
-                        # STEP G: Check 4 — Unsupported Notices (Verify & Deployment) + Logout
-                        # =====================================================================
-                        try:
-                            req_page.get_by_test_id("header-tab-mlops").click()
-                            req_page.get_by_test_id("tab-verify").click()
-                            node_ver_notice = req_page.get_by_test_id("node-verification-unsupported")
-                            expect(node_ver_notice).to_be_visible(timeout=15_000)
-                            node_ver_text = node_ver_notice.inner_text()
-                            shot_ver = take_shot(req_page, "10a_unsupported_node_verify.png")
-
-                            req_page.get_by_test_id("header-tab-deployment").click()
-                            dep_acc_notice = req_page.get_by_test_id("deployment-acceptance-unsupported")
-                            expect(dep_acc_notice).to_be_visible(timeout=15_000)
-                            dep_acc_text = dep_acc_notice.inner_text()
-                            shot_dep_un = take_shot(req_page, "10b_unsupported_deployment_acceptance.png")
-
-                            record_check("check4_unsupported_notices", "PASS", {
-                                "nodeVerificationNotice": node_ver_text,
-                                "deploymentAcceptanceNotice": dep_acc_text,
-                                "nodeVerifyShot": shot_ver,
-                            }, shot_dep_un)
-                        except Exception as exc:
-                            add_finding("check4_unsupported_notices", "UI_BUG", "미지원 안내 표시 검증 실패", str(exc))
-                            record_check("check4_unsupported_notices", "FAIL", {"error": str(exc)},
-                                         take_shot(req_page, "10_unsupported_fail.png"))
-
-                        # Logout & back-button protection
-                        req_page.get_by_role("button", name="로그아웃").click()
-                        expect(req_page.get_by_role("button", name="조직 계정으로 로그인")).to_be_visible(timeout=15_000)
-                        req_page.go_back()
-                        time.sleep(0.8)
-                        still_login = req_page.get_by_role("button", name="조직 계정으로 로그인").count() > 0
-                        record_check("logout_and_back_protection", "PASS" if still_login else "FAIL",
-                                     {"stillOnLoginScreen": still_login}, take_shot(req_page, "11_logout_back.png"))
+                        yield SimpleNamespace(**locals())
                     finally:
                         for ctx in contexts.values():
                             ctx.close()
@@ -2978,6 +1268,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
             renewal_worker.close()
 
         failed_checks = {k: v["status"] for k, v in report["checks"].items() if v["status"] != "PASS"}
+        assert set(required) <= report["checks"].keys(), report["findings"]
         unexpected_sql_writes = report["postUpgradeSqlAudit"]["unexpectedWriteSql"]
         report["status"] = (
             "PASS"
@@ -3031,6 +1322,1625 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         (OUT_DIR / "journey-report.json").write_text(
             json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
+
+
+def _full_journey(j):
+    """The release journey on the screens, the same after an upgrade and after a new installation."""
+    import card25_lineage_release as proof  # These need Playwright, which Core and Backend do not install.
+    from card25_stop_attempts import attempts
+
+    (
+        add_finding, app1_page, app2_page, approve_two_people_strict, biz_dsn, daemon_holder, db_kernel,
+        epoch_id, eval_stub_info, expect, issuer, jwt_fix, node_down, node_id, op_env, origin, owner_dsn,
+        project_id, record_check, report, req_page, restart_node, snapshot_root, store_json_path,
+        studio_prepare_run, take_shot, tenant_id, tmp_path, user_ids, workspace_id
+    ) = attrgetter(*"""
+        add_finding app1_page app2_page approve_two_people_strict biz_dsn daemon_holder db_kernel epoch_id
+        eval_stub_info expect issuer jwt_fix node_down node_id op_env origin owner_dsn project_id
+        record_check report req_page restart_node snapshot_root store_json_path studio_prepare_run take_shot
+        tenant_id tmp_path user_ids workspace_id
+    """.split())(j)
+    # =====================================================================
+    # STEP B: Run 1 Prepare + Check 2 (Removed Member Immediate 403 Block)
+    # =====================================================================
+    run1_id, run1_approval_id, run1_approval_obj, run1_reqs = studio_prepare_run(
+        "scripts/run_demo.py",
+        DEMO_PROGRAM,
+        "최종 화면 여정 첫 실행",
+        enable_terminal=False,
+        check_studio_resume_unsupported=True,
+    )
+
+    # Check 2: Remove removed_req & removed_app while run1_approval_id is PENDING (0089 immediate block!)
+    try:
+        rem_req_subj = oidc_subject_id(issuer, "removed_req")
+        rem_app_subj = oidc_subject_id(issuer, "removed_app")
+        with psycopg.connect(owner_dsn) as conn:
+            before_grants = conn.execute(
+                "SELECT subject_id, enabled, can_request, can_approve FROM inv.project_grants "
+                "WHERE tenant_id=%s AND project_id=%s AND subject_id IN (%s, %s)",
+                (tenant_id, project_id, rem_req_subj, rem_app_subj),
+            ).fetchall()
+        assert len(before_grants) == 2 and all(r[1] for r in before_grants), before_grants
+
+        # BEFORE removal: removed_app MUST obtain a live approval challenge nonce (NO fallback dummy nonce!)
+        pre_chal = httpx.post(
+            f"{origin}/v1/projects/{project_id}/approvals/{run1_approval_id}/challenge",
+            json={},
+            headers={"Authorization": "Bearer " + jwt_fix.token("removed_app")},
+            timeout=15,
+        )
+        assert pre_chal.status_code == 200, (
+            f"Pre-removal approval challenge failed: HTTP {pre_chal.status_code} {pre_chal.text[:300]}"
+        )
+        live_nonce = pre_chal.json().get("nonce")
+        assert isinstance(live_nonce, str) and len(live_nonce) > 0, (
+            f"Pre-removal approval challenge returned no nonce: {pre_chal.text[:300]}"
+        )
+
+        # Remove both via official API (NO manual cleanup CLI!)
+        for rem_actor in ("removed_req", "removed_app"):
+            del_resp = httpx.delete(
+                f"{origin}/v1/projects/{project_id}/members/{user_ids[rem_actor]}",
+                headers={"Authorization": "Bearer " + jwt_fix.token("requester"), "Idempotency-Key": uuid4().hex},
+                timeout=15,
+            )
+            assert del_resp.status_code == 200, f"DELETE member {rem_actor} failed: {del_resp.status_code} {del_resp.text}"
+
+        with psycopg.connect(owner_dsn) as conn:
+            after_grants = conn.execute(
+                "SELECT subject_id, enabled, can_request, can_approve FROM inv.project_grants "
+                "WHERE tenant_id=%s AND project_id=%s AND subject_id IN (%s, %s)",
+                (tenant_id, project_id, rem_req_subj, rem_app_subj),
+            ).fetchall()
+
+        # Replay the EXACT schema-valid payloads Studio just sent, using removed_req and removed_app tokens!
+        valid_create_body = run1_reqs.get("create_run") if isinstance(run1_reqs.get("create_run"), dict) else {}
+        valid_prep_body = dict(run1_reqs.get("start_prepare") or {})
+        if "stepId" in valid_prep_body:
+            valid_prep_body["stepId"] = str(uuid4())
+        req_create_try = httpx.post(
+            f"{origin}/v1/projects/{project_id}/runs",
+            json=valid_create_body,
+            headers={"Authorization": "Bearer " + jwt_fix.token("removed_req"), "Idempotency-Key": uuid4().hex},
+            timeout=15,
+        )
+        req_prep_try = httpx.post(
+            f"{origin}/v1/projects/{project_id}/runs/{run1_id}/start/prepare",
+            json=valid_prep_body,
+            headers={"Authorization": "Bearer " + jwt_fix.token("removed_req"), "Idempotency-Key": uuid4().hex},
+            timeout=15,
+        )
+        # Immediately test removed_app trying to vote on the live pending run1_approval_id with the LIVE nonce!
+        app_vote_try = httpx.post(
+            f"{origin}/v1/projects/{project_id}/approvals/{run1_approval_id}/decision",
+            json={
+                "decision": "approve",
+                "nonce": live_nonce,
+                "actionDigest": run1_approval_obj["actionDigest"],
+            },
+            headers={"Authorization": "Bearer " + jwt_fix.token("removed_app"), "Idempotency-Key": uuid4().hex},
+            timeout=15,
+        )
+        req_create_code = _problem_code(req_create_try)
+        req_prep_code = _problem_code(req_prep_try)
+        app_vote_code = _problem_code(app_vote_try)
+        # Check grants disabled/cleared and ALL three attempts return 403 + exact AUTH-0030!
+        grants_cleared = all((not r[1]) or (not r[2] and not r[3]) for r in after_grants)
+        all_403_auth0030 = (
+            req_create_try.status_code == 403 and req_create_code == "AUTH-0030"
+            and req_prep_try.status_code == 403 and req_prep_code == "AUTH-0030"
+            and app_vote_try.status_code == 403 and app_vote_code == "AUTH-0030"
+        )
+        check2_ok = grants_cleared and all_403_auth0030
+        if not check2_ok:
+            add_finding("check2_removed_member", "PRODUCT_BUG",
+                        "프로젝트에서 제외한 구성원이 즉시 AUTH-0030(403)으로 차단되지 않음",
+                        f"grants_cleared={grants_cleared}, statuses=({req_create_try.status_code}/{req_create_code},"
+                        f"{req_prep_try.status_code}/{req_prep_code},{app_vote_try.status_code}/{app_vote_code}), "
+                        f"bodies=({req_create_try.text[:160]}, {req_prep_try.text[:160]}, {app_vote_try.text[:160]})")
+        record_check("check2_removed_member_immediate_block", "PASS" if check2_ok else "FAIL", {
+            "preRemovalChallengeStatus": pre_chal.status_code,
+            "preRemovalNonceObtained": True,
+            "grantsClearedImmediately": grants_cleared,
+            "removedRequesterCreateRunStatus": req_create_try.status_code,
+            "removedRequesterCreateRunCode": req_create_code,
+            "removedRequesterStartPrepareStatus": req_prep_try.status_code,
+            "removedRequesterStartPrepareCode": req_prep_code,
+            "removedApproverDecisionStatus": app_vote_try.status_code,
+            "removedApproverDecisionCode": app_vote_code,
+        })
+    except Exception as exc:
+        add_finding("check2_removed_member", "PRODUCT_BUG", "제외된 구성원 즉시 차단 검증 예외", str(exc))
+        record_check("check2_removed_member_immediate_block", "FAIL", {"error": str(exc)})
+
+    # =====================================================================
+    # STEP C: Check 1 #4 (Approvals), #1 (RunDetail Download + Status + Studio Receipt),
+    #         #5 (Dark Contrast), #6 (Succeeded Run Edit + 3-Person Git Publish)
+    # =====================================================================
+    approve_two_people_strict(run1_approval_id, "04_run1", strict_bug4_audit=True)
+
+    req_page.get_by_role("button", name="승인 상태 다시 확인", exact=True).click()
+    expect(req_page.get_by_test_id("studio-start-approval-status")).to_contain_text("approved", timeout=15_000)
+    with req_page.expect_response(lambda r: r.url.endswith("/start/enqueue")) as enq1:
+        req_page.get_by_role("button", name="승인된 작업 시작 접수", exact=True).click()
+    assert enq1.value.status == 202, enq1.value.text()
+
+    deadline = time.monotonic() + 60.0
+    while time.monotonic() < deadline:
+        req_page.get_by_role("button", name="🔄 상태 새로고침").click()
+        badge = req_page.get_by_test_id("studio-execution-status-badge").inner_text()
+        if "SUCCEEDED" in badge:
+            break
+        time.sleep(1.5)
+    expect(req_page.get_by_test_id("studio-execution-status-badge")).to_contain_text("SUCCEEDED", timeout=15_000)
+    expect(req_page.get_by_test_id("studio-stop-receipt")).to_be_visible(timeout=15_000)
+    studio_stop_receipt_text = req_page.get_by_test_id("studio-stop-receipt").inner_text()
+    studio_body_text = req_page.locator("body").inner_text()
+    stale_receipt_bug = "미수신 (정지 영수증 대기 중)" in studio_body_text
+    studio_exit0_ok = "exitCode: 0" in studio_body_text
+    shot_studio_done = take_shot(req_page, "05a_studio_run1_succeeded.png")
+
+    # Navigate to Runs 실행 -> open run1_id -> verify status badge SUCCEEDED, exit code 0, & authenticated artifact download!
+    req_page.get_by_role("button", name="Runs 실행", exact=True).click()
+    expect(req_page.get_by_text(run1_id).first).to_be_visible(timeout=15_000)
+    _open_run_detail_and_wait_shards(req_page, run1_id)
+    expect(req_page.get_by_test_id("run-detail-status-badge")).to_have_text("SUCCEEDED", timeout=15_000)
+    expect(req_page.get_by_test_id("run-stop-receipt")).to_be_visible(timeout=15_000)
+    run1_stop_receipt_text = req_page.get_by_test_id("run-stop-receipt").inner_text()
+    run1_exit0_ok = ("종료 코드 0" in run1_stop_receipt_text and "프로세스 시작됨" in run1_stop_receipt_text)
+    req_page.get_by_test_id("tab-artifacts").click()
+    dl_btn = req_page.get_by_test_id("download-artifact-outputs/result.txt")
+    expect(dl_btn).to_be_visible(timeout=15_000)
+    with req_page.expect_response(lambda r: "/artifacts/content" in r.url) as art_resp:
+        with req_page.expect_download(timeout=20_000) as dl_rd:
+            dl_btn.click()
+    dl_fail = dl_rd.value.failure()
+    dl_bytes = Path(dl_rd.value.path()).read_bytes() if not dl_fail else b""
+    err_cnt = req_page.get_by_test_id("artifact-download-error").count()
+    shot_rd = take_shot(req_page, "05b_rundetail_succeeded_download.png")
+    bug1_ok = (
+        art_resp.value.status == 200
+        and dl_fail is None
+        and b"final-journey-run1-ok" in dl_bytes
+        and err_cnt == 0
+        and not stale_receipt_bug
+        and studio_exit0_ok
+        and run1_exit0_ok
+    )
+    if not bug1_ok:
+        add_finding("check1_bug1_rundetail_download", "UI_BUG",
+                    "RunDetail 산출물 다운로드·상태 배지·종료 코드 또는 Studio 영수증 문구 오류",
+                    f"http={art_resp.value.status}, dl_fail={dl_fail}, err_cnt={err_cnt}, stale_receipt_bug={stale_receipt_bug}, studio_exit0_ok={studio_exit0_ok}, run1_exit0_ok={run1_exit0_ok}, rd_receipt={run1_stop_receipt_text!r}")
+    record_check("check1_bug1_rundetail_download_and_status", "PASS" if bug1_ok else "FAIL", {
+        "runDetailBadge": "SUCCEEDED",
+        "runDetailStopReceipt": run1_stop_receipt_text,
+        "studioStopReceipt": studio_stop_receipt_text,
+        "studioExitCodeZero": studio_exit0_ok,
+        "artifactHttpStatus": art_resp.value.status,
+        "downloadFailure": dl_fail,
+        "artifactBytesMatched": b"final-journey-run1-ok" in dl_bytes,
+        "artifactErrorCount": err_cnt,
+        "studioStaleReceiptBug": stale_receipt_bug,
+        "studioShot": shot_studio_done,
+    }, shot_rd)
+
+    # Check 1 #5 (Dark mode contrast >= 4.5) + #6 (Succeeded Run Edit & 3-Person Git Publish)
+    try:
+        req_page.get_by_test_id("run-open-editor").click()
+        req_page.evaluate("document.documentElement.setAttribute('data-theme','dark')")
+        open_files_btn = req_page.get_by_role("button", name="현재 차수의 파일 열기")
+        expect(open_files_btn).to_be_enabled(timeout=15_000)
+        with req_page.expect_response(lambda r: r.url.endswith("/files")) as opened_ed:
+            open_files_btn.click()
+        assert opened_ed.value.status == 200, opened_ed.value.text()
+        checkout_id = opened_ed.value.json()["checkoutId"]
+        expect(req_page.get_by_test_id("workspace-origin")).to_contain_text("실행 1차")
+
+        # Measure dark-mode WCAG contrast ratio on ALL visible enabled buttons in ConnectedWorkspaceEditor
+        buttons = req_page.locator("button:visible:enabled")
+        ratios = {}
+        for b in buttons.all():
+            label = (b.inner_text() or "").strip()
+            if label:
+                ratios[label] = round(float(b.evaluate(CONTRAST)), 2)
+        min_ratio = min(ratios.values()) if ratios else 0.0
+        shot_dark = take_shot(req_page, "06a_editor_dark_contrast.png")
+        dark_ok = len(ratios) >= 4 and min_ratio >= 4.5
+        if not dark_ok:
+            add_finding("check1_bug5_dark_contrast", "UI_BUG",
+                        f"어두운 화면(dark) 버튼 명암비가 WCAG 4.5 미만임 (최저 {min_ratio})",
+                        json.dumps(ratios, ensure_ascii=False))
+        record_check("check1_bug5_dark_contrast", "PASS" if dark_ok else "FAIL", {
+            "minContrastRatio": min_ratio,
+            "buttonCount": len(ratios),
+            "lowestFive": sorted(ratios.items(), key=lambda kv: kv[1])[:5],
+        }, shot_dark)
+
+        # Edit file, save, propose Git, 2 approvers vote & verify same checkout, requester applies!
+        req_page.get_by_text("run_demo.py", exact=True).first.click()
+        buf = req_page.get_by_test_id("workspace-buffer")
+        expect(buf).to_have_value(DEMO_PROGRAM)
+        edited_code = DEMO_PROGRAM + "# edited after succeeded run 1\n"
+        buf.fill(edited_code)
+        with req_page.expect_response(
+            lambda r: r.url.endswith(f"/checkouts/{checkout_id}/files") and r.request.method == "POST"
+        ) as save_resp:
+            req_page.get_by_test_id("editor-save-btn").click()
+        assert save_resp.value.status == 200 and save_resp.value.json()["revision"] == 1
+
+        req_page.get_by_test_id("git-propose").click()
+        req_page.get_by_test_id("git-remote-alias-input").fill("sample")
+        req_page.get_by_test_id("commit-base-input").fill(OnlyTheHostIsReplaced.base)
+        with req_page.expect_response(
+            lambda r: r.url.endswith("/git") and r.request.method == "POST", timeout=30_000
+        ) as prop_resp:
+            req_page.get_by_test_id("commit-submit-btn").click()
+        assert prop_resp.value.status == 201, prop_resp.value.text()
+        git_op_id = prop_resp.value.json()["operationId"]
+        expect(req_page.get_by_test_id("git-id")).to_have_text(git_op_id)
+        expect(req_page.get_by_role("button", name="Git 제안 적용")).to_be_disabled()
+
+        # Approver 1 & Approver 2 open Editor -> load Git proposal -> vote approve + verify shared checkout
+        for ap_name, ap_page in (("approver1", app1_page), ("approver2", app2_page)):
+            ap_page.get_by_role("button", name="개발 에디터 (S06)", exact=True).click()
+            ap_page.get_by_label("Git 제안 번호").fill(git_op_id)
+            ap_page.get_by_role("button", name="Git 제안 열기").click()
+            with ap_page.expect_response(lambda r: r.url.endswith("/votes")) as gv:
+                ap_page.get_by_role("button", name="Git 제안 승인").click()
+            assert gv.value.status == 200, f"{ap_name} git vote failed: {gv.value.text()}"
+            if ap_name == "approver1":
+                ap_page.get_by_label("실행 번호").fill(run1_id)
+                ap_page.get_by_role("button", name="현재 차수의 파일 열기").click()
+                ap_page.get_by_text("run_demo.py", exact=True).first.click()
+                expect(ap_page.get_by_test_id("workspace-buffer")).to_have_value(edited_code)
+
+        # Requester reloads Git proposal and applies!
+        req_page.get_by_role("button", name="Git 제안 열기").click()
+        apply_btn = req_page.get_by_role("button", name="Git 제안 적용")
+        expect(apply_btn).to_be_enabled(timeout=15_000)
+        with req_page.expect_response(lambda r: r.url.endswith("/apply"), timeout=30_000) as app_resp:
+            apply_btn.click()
+        assert app_resp.value.status == 200, app_resp.value.text()
+        expect(req_page.get_by_test_id("workspace-git-phase")).to_have_text("completed", timeout=15_000)
+        git_commit = req_page.get_by_test_id("git-result").inner_text()
+        shot_git = take_shot(req_page, "06b_editor_git_published.png")
+
+        # Reset theme back to light for remaining screenshots
+        req_page.evaluate("document.documentElement.removeAttribute('data-theme')")
+
+        # Verify original run1 result artifact is completely untouched!
+        art_recheck = httpx.get(
+            f"{origin}/v1/projects/{project_id}/runs/{run1_id}/artifacts/content",
+            params={"path": "outputs/result.txt"},
+            headers={"Authorization": "Bearer " + jwt_fix.token("requester")},
+            timeout=15,
+        )
+        assert art_recheck.status_code == 200 and b"final-journey-run1-ok" in art_recheck.content
+        record_check("check1_bug6_succeeded_run_edit_and_git", "PASS", {
+            "checkoutId": checkout_id,
+            "gitOperationId": git_op_id,
+            "publishedCommit": git_commit,
+            "originalRunResultIntact": True,
+        }, shot_git)
+    except Exception as exc:
+        req_page.evaluate("document.documentElement.removeAttribute('data-theme')")
+        add_finding("check1_bug6_succeeded_run_edit_and_git", "UI_BUG", "성공 실행 편집 또는 Git 게시 제안 실패", str(exc))
+        record_check("check1_bug6_succeeded_run_edit_and_git", "FAIL", {"error": traceback.format_exc()[-800:]},
+                     take_shot(req_page, "06_editor_git_fail.png"))
+
+    # =====================================================================
+    # STEP D: Check 1 #3 — Web Terminal AUTO-CONNECT (NO manual retry click!)
+    # =====================================================================
+    try:
+        term_run_id, term_appr_id, _, _ = studio_prepare_run(
+            "scripts/run_term.py",
+            TERMINAL_PROGRAM,
+            "최종 화면 여정 웹 터미널 자동 연결 확인",
+            enable_terminal=True,
+        )
+        # Check 5a (c3ee3661): ApprovalCenter keeps selected item across 5s auto-refresh & manual refresh
+        try:
+            app1_page.get_by_role("button", name="승인 센터", exact=True).click()
+            time.sleep(0.8)
+            ref_ap = app1_page.get_by_role("button", name="🔄 새로고침")
+            if ref_ap.count() > 0:
+                ref_ap.first.click()
+                time.sleep(0.8)
+            old_ap_item = app1_page.get_by_test_id(f"approval-item-{run1_approval_id}").first
+            expect(old_ap_item).to_be_visible(timeout=10_000)
+            old_ap_item.click()
+            expect(old_ap_item).to_have_attribute("aria-pressed", "true", timeout=5_000)
+            # Wait across App.tsx's 5s periodic fetchApprovals(true) poll!
+            time.sleep(6.5)
+            kept_after_poll = (
+                app1_page.get_by_test_id(f"approval-item-{run1_approval_id}").first.get_attribute("aria-pressed") == "true"
+            )
+            if ref_ap.count() > 0:
+                ref_ap.first.click()
+                time.sleep(0.8)
+            kept_after_manual = (
+                app1_page.get_by_test_id(f"approval-item-{run1_approval_id}").first.get_attribute("aria-pressed") == "true"
+            )
+            shot_ap_keep = take_shot(app1_page, "07a_approval_selection_kept.png")
+            ap_keep_ok = kept_after_poll and kept_after_manual
+            if not ap_keep_ok:
+                add_finding("check5a_approval_selection_kept", "UI_BUG",
+                            "승인 센터에서 보던 안건이 5초 갱신 또는 새로고침 뒤 다른 안건으로 바뀜",
+                            f"kept_after_poll={kept_after_poll}, kept_after_manual={kept_after_manual}")
+            record_check("check5a_approval_selection_kept_on_refresh", "PASS" if ap_keep_ok else "FAIL", {
+                "selectedApprovalId": run1_approval_id,
+                "newerApprovalIdPresent": term_appr_id,
+                "keptAfter5sAutoRefresh": kept_after_poll,
+                "keptAfterManualRefresh": kept_after_manual,
+            }, shot_ap_keep)
+        except Exception as exc:
+            add_finding("check5a_approval_selection_kept", "UI_BUG", "승인 센터 선택 유지 검증 예외", str(exc))
+            record_check("check5a_approval_selection_kept_on_refresh", "FAIL", {"error": str(exc)},
+                         take_shot(app1_page, "07a_approval_selection_fail.png"))
+
+        approve_two_people_strict(term_appr_id, "07_term")
+        req_page.get_by_role("button", name="승인 상태 다시 확인", exact=True).click()
+        expect(req_page.get_by_test_id("studio-start-approval-status")).to_contain_text("approved", timeout=15_000)
+        with req_page.expect_response(lambda r: r.url.endswith("/start/enqueue")) as enq_t:
+            req_page.get_by_role("button", name="승인된 작업 시작 접수", exact=True).click()
+        assert enq_t.value.status == 202, enq_t.value.text()
+        term_cmd_id = enq_t.value.json()["commandId"]
+
+        # STRICTLY NO MANUAL CLICK ON '새 티켓으로 재시도'! Wait purely for auto-connect!
+        # Verify verbatim 05-first-account-to-resume.md 3-line Python example + 0a2ded04 prompt fix!
+        auto_connected = False
+        prompt_seen = False
+        echo_seen = False
+        attached_notice_seen = False
+        fake_shell_prompt_seen = False
+        saw_retry_button = False
+        t_end = time.monotonic() + 45.0
+        while time.monotonic() < t_end:
+            box = req_page.get_by_test_id("web-terminal-container")
+            if box.count() > 0:
+                btxt = box.first.inner_text()
+                if "승인된 프로그램에 연결됐습니다" in btxt:
+                    attached_notice_seen = True
+                if "saintvision@" in btxt:
+                    fake_shell_prompt_seen = True
+                if "이름을 넣으세요" in btxt:
+                    auto_connected = True
+                    prompt_seen = True
+                    break
+            if req_page.get_by_role("button", name="새 티켓으로 재시도").count() > 0:
+                saw_retry_button = True
+            time.sleep(0.5)
+
+        if prompt_seen:
+            cmd_input = req_page.get_by_test_id("terminal-command-input")
+            expect(cmd_input).to_be_enabled(timeout=10_000)
+            cmd_input.fill("SaintVisionOK")
+            cmd_input.press("Enter")
+            t_echo = time.monotonic() + 20.0
+            while time.monotonic() < t_echo:
+                box = req_page.get_by_test_id("web-terminal-container")
+                if box.count() > 0:
+                    btxt = box.first.inner_text()
+                    if "saintvision@" in btxt:
+                        fake_shell_prompt_seen = True
+                    if "받은 글자: SaintVisionOK" in btxt:
+                        echo_seen = True
+                        break
+                time.sleep(0.3)
+        shot_term = take_shot(req_page, "07_web_terminal_autoconnect.png")
+
+        # Wait for terminal run to complete cleanly so node maxConcurrent=1 is freed
+        term_final_badge = ""
+        wait_term_done = time.monotonic() + 60.0
+        while time.monotonic() < wait_term_done:
+            req_page.get_by_role("button", name="🔄 상태 새로고침").click()
+            term_final_badge = req_page.get_by_test_id("studio-execution-status-badge").inner_text()
+            if "SUCCEEDED" in term_final_badge or "FAILED" in term_final_badge:
+                break
+            time.sleep(1.5)
+        # The end is written by a later answer than the badge; read it within the same limit.
+        while True:
+            time.sleep(0.5)
+            term_box_final = req_page.get_by_test_id("web-terminal-container")
+            term_box_final_txt = term_box_final.first.inner_text() if term_box_final.count() > 0 else ""
+            term_studio_final_txt = req_page.locator("main").inner_text()
+            normal_close_notice_seen = (
+                "위 출력은 그대로 남습니다" in term_box_final_txt
+                or "프로그램이 끝났습니다" in term_box_final_txt
+                or "프로그램이 끝났습니다" in term_studio_final_txt
+            )
+            term_exit_zero_seen = "exitCode: 0" in term_studio_final_txt or "종료 코드 0" in term_studio_final_txt
+            if (normal_close_notice_seen and term_exit_zero_seen) or time.monotonic() >= wait_term_done:
+                break
+        term_err_alert_cnt = req_page.get_by_test_id("terminal-error-alert").count()
+        shot_term = take_shot(req_page, "07_web_terminal_autoconnect.png")
+
+        with psycopg.connect(owner_dsn) as conn:
+            consumed = conn.execute(
+                "SELECT count(*) FROM inv.terminal_tickets WHERE command_id=%s AND run_id=%s AND consumed_at IS NOT NULL",
+                (term_cmd_id, term_run_id),
+            ).fetchone()[0]
+        term_ok = (
+            auto_connected
+            and prompt_seen
+            and echo_seen
+            and attached_notice_seen
+            and (not fake_shell_prompt_seen)
+            and (term_err_alert_cnt == 0)
+            and normal_close_notice_seen
+            and term_exit_zero_seen
+            and ("SUCCEEDED" in term_final_badge)
+            and consumed >= 1
+        )
+        if not term_ok:
+            add_finding("check1_bug3_terminal_autoconnect", "UI_BUG",
+                        "셸 없는 제품용 이미지에서 05 문서 3줄 Python 웹 터미널 자동 연결·입력·출력 또는 정상 종료 안내 검증 실패",
+                        f"auto_connected={auto_connected}, prompt_seen={prompt_seen}, echo_seen={echo_seen}, attached_notice={attached_notice_seen}, fake_shell={fake_shell_prompt_seen}, err_alert={term_err_alert_cnt}, close_notice={normal_close_notice_seen}, exit0={term_exit_zero_seen}, badge={term_final_badge!r}, consumed={consumed}, saw_retry_button={saw_retry_button}")
+        record_check("check1_bug3_terminal_autoconnect", "PASS" if term_ok else "FAIL", {
+            "runId": term_run_id,
+            "autoConnectedWithoutManualClick": auto_connected,
+            "attachedProgramNoticeSeen": attached_notice_seen,
+            "fakeShellPromptSeen": fake_shell_prompt_seen,
+            "docThreeLinePromptSeen": prompt_seen,
+            "docThreeLineEchoSeen": echo_seen,
+            "terminalErrorAlertCount": term_err_alert_cnt,
+            "normalCloseNoticeSeen": normal_close_notice_seen,
+            "exitCodeZeroSeen": term_exit_zero_seen,
+            "finalStudioBadge": term_final_badge,
+            "consumedTickets": consumed,
+            "sawManualRetryButton": saw_retry_button,
+        }, shot_term)
+    except Exception as exc:
+        add_finding("check1_bug3_terminal_autoconnect", "UI_BUG", "웹 터미널 자동 연결 단계 예외", str(exc))
+        record_check("check1_bug3_terminal_autoconnect", "FAIL", {"error": str(exc)},
+                     take_shot(req_page, "07_web_terminal_fail.png"))
+
+    # =====================================================================
+    # STEP E: Check 1 #2 — File Upload -> Dataset -> Model Create -> Version ->
+    #         Measure -> Storage Commitment -> 0083 2-Person Deploy Approval
+    # =====================================================================
+    uploaded_uri = ""
+    uploaded_size = 0
+    uploaded_sha = ""
+    try:
+        run_cli(
+            ["tools/maintain_user_uploads.py", "--tenant", tenant_id, "--epoch", epoch_id, "--object-store", str(store_json_path)],
+            env_extra=op_env,
+        )
+        req_page.get_by_test_id("header-tab-files").click()
+        expect(req_page.get_by_test_id("inv-user-files-panel")).to_be_visible(timeout=15_000)
+        sample_file = tmp_path / "journey-model-and-dataset.bin"
+        sample_bytes = b"SaintVision-Final-UI-Journey-Model-Weights-V1\n" * 2048
+        sample_file.write_bytes(sample_bytes)
+        uploaded_size = len(sample_bytes)
+        uploaded_sha = hashlib.sha256(sample_bytes).hexdigest()
+        req_page.get_by_test_id("user-file-input").set_input_files(str(sample_file))
+        expect(req_page.get_by_test_id("user-upload")).to_have_attribute("data-phase", "ready", timeout=60_000)
+        req_page.get_by_role("button", name="새로고침", exact=True).click()
+        listed = req_page.get_by_test_id("user-files-list")
+        expect(listed).to_contain_text("journey-model-and-dataset.bin", timeout=15_000)
+        m_uri = re.search(r"inv://files/[0-9a-f-]{36}/[0-9a-f-]{36}", listed.inner_text())
+        assert m_uri, f"Could not find inv://files URI in {listed.inner_text()!r}"
+        uploaded_uri = m_uri.group(0)
+        shot_up = take_shot(req_page, "08a_file_uploaded_minio.png")
+
+        # Requester registers Dataset & Dataset Version (real URI -> storageMetadataMatched=True)
+        req_page.get_by_test_id("header-tab-mlops").click()
+        req_page.get_by_test_id("tab-dataset-commitment").click()
+        req_page.get_by_test_id("input-dataset-name").fill("journey-dataset-01")
+        req_page.get_by_test_id("select-dataset-sensitivity").select_option("synthetic")
+        with req_page.expect_response(lambda r: r.url.endswith("/datasets") and r.request.method == "POST") as ds_r:
+            req_page.get_by_role("button", name="데이터셋 생성", exact=True).click()
+        assert ds_r.value.status == 201, ds_r.value.text()
+        ds_id = ds_r.value.json()["datasetId"]
+        expect(req_page.get_by_test_id("created-dataset-id")).to_have_text(ds_id)
+
+        req_page.get_by_test_id("input-dataset-version-tag").fill("1.0.0")
+        req_page.get_by_test_id("input-dataset-version-bytes").fill(str(uploaded_size))
+        req_page.get_by_test_id("input-dataset-version-records").fill("2048")
+        req_page.get_by_test_id("input-dataset-version-sha256").fill(uploaded_sha)
+        req_page.get_by_test_id("input-dataset-version-uri").fill(uploaded_uri)
+        with req_page.expect_response(lambda r: r.url.endswith("/versions") and r.request.method == "POST") as dsv_r:
+            req_page.get_by_role("button", name="데이터셋 버전 등록", exact=True).click()
+        assert dsv_r.value.status == 201, dsv_r.value.text()
+        dsv_json = dsv_r.value.json()
+        assert dsv_json["metadataSource"] == "declared"
+        assert dsv_json["storageMetadataMatched"] is True
+        dataset_version_id = dsv_json["datasetVersionId"]
+        proof.dataset(req_page, dsv_json, ds_id, uploaded_sha, uploaded_size, uploaded_uri)
+        take_shot(req_page, "card25-dataset.png")
+
+        # Check requester (can_request only) sees ModelCreatePanel disabled!
+        req_page.get_by_test_id("tab-register").click()
+        expect(req_page.get_by_test_id("model-create-panel")).to_be_visible(timeout=10_000)
+        req_model_btn_disabled = req_page.get_by_test_id("model-create-submit").is_disabled()
+
+        # Approver 1 opens MLOps -> FIRST creates PASSING & FAILING eval suites and runs BOTH via
+        # the strictly-local synthetic claude stub (ZERO outbound network requests; NOT real AI eval!).
+        app1_page.get_by_test_id("header-tab-mlops").click()
+        app1_page.get_by_test_id("tab-eval-run").click()
+        expect(app1_page.get_by_test_id("btn-create-suite")).to_be_visible(timeout=15_000)
+
+        # 1) Create PASSING eval suite in UI + run synthetic stub evaluation -> passedGate=true
+        app1_page.get_by_test_id("input-suite-name").fill("journey-stub-pass-suite")
+        app1_page.get_by_test_id("input-suite-version").fill("1.0")
+        app1_page.get_by_test_id("input-suite-case-key-0").fill("greeting-pass")
+        app1_page.get_by_test_id("input-suite-case-input-0").fill("인사해 주세요")
+        app1_page.get_by_test_id("input-suite-case-must-contain-0").fill("안녕")
+        with app1_page.expect_response(
+            lambda r: r.url.endswith("/eval/suites") and r.request.method == "POST"
+        ) as ps_r:
+            app1_page.get_by_test_id("btn-create-suite").click()
+        assert ps_r.value.status == 201, ps_r.value.text()
+        pass_suite_id = ps_r.value.json()["suiteId"]
+        expect(app1_page.get_by_test_id("created-suite-id")).to_have_text(pass_suite_id, timeout=10_000)
+        expect(app1_page.get_by_test_id("select-eval-suite")).to_have_value(pass_suite_id, timeout=10_000)
+        app1_page.get_by_test_id("input-eval-adapter").select_option("claude-code")
+        expect(app1_page.get_by_test_id("btn-start-eval-run")).to_be_enabled(timeout=15_000)
+        with app1_page.expect_response(
+            lambda r: f"/eval/suites/{pass_suite_id}/runs" in r.url and r.request.method == "POST",
+            timeout=30_000,
+        ) as pe_r:
+            app1_page.get_by_test_id("btn-start-eval-run").click()
+        assert pe_r.value.status == 201, pe_r.value.text()
+        pass_eval_json = pe_r.value.json()
+        pass_eval_run_id = pass_eval_json["evalRunId"]
+        assert pass_eval_json["passedGate"] is True, pass_eval_json
+        assert pass_eval_json["passedCases"] == 1 and pass_eval_json["totalCases"] == 1, pass_eval_json
+        expect(app1_page.get_by_test_id("eval-run-id")).to_have_text(pass_eval_run_id, timeout=10_000)
+
+        # 2) Create FAILING eval suite in UI + run synthetic stub evaluation -> passedGate=false
+        app1_page.get_by_test_id("input-suite-name").fill("journey-stub-fail-suite")
+        app1_page.get_by_test_id("input-suite-version").fill("1.0")
+        app1_page.get_by_test_id("input-suite-case-key-0").fill("greeting-fail")
+        app1_page.get_by_test_id("input-suite-case-input-0").fill("FAIL_CASE_TRIGGER")
+        app1_page.get_by_test_id("input-suite-case-must-contain-0").fill("EXPECTED_UNMATCHED_ANSWER")
+        with app1_page.expect_response(
+            lambda r: r.url.endswith("/eval/suites") and r.request.method == "POST"
+        ) as fs_r:
+            app1_page.get_by_test_id("btn-create-suite").click()
+        assert fs_r.value.status == 201, fs_r.value.text()
+        fail_suite_id = fs_r.value.json()["suiteId"]
+        expect(app1_page.get_by_test_id("created-suite-id")).to_have_text(fail_suite_id, timeout=10_000)
+        expect(app1_page.get_by_test_id("select-eval-suite")).to_have_value(fail_suite_id, timeout=10_000)
+        app1_page.get_by_test_id("input-eval-adapter").select_option("claude-code")
+        expect(app1_page.get_by_test_id("btn-start-eval-run")).to_be_enabled(timeout=15_000)
+        with app1_page.expect_response(
+            lambda r: f"/eval/suites/{fail_suite_id}/runs" in r.url and r.request.method == "POST",
+            timeout=30_000,
+        ) as fe_r:
+            app1_page.get_by_test_id("btn-start-eval-run").click()
+        assert fe_r.value.status == 201, fe_r.value.text()
+        fail_eval_json = fe_r.value.json()
+        fail_eval_run_id = fail_eval_json["evalRunId"]
+        assert fail_eval_json["passedGate"] is False, fail_eval_json
+        assert fail_eval_json["passedCases"] == 0 and fail_eval_json["totalCases"] == 1, fail_eval_json
+        expect(app1_page.get_by_test_id("eval-run-id")).to_have_text(fail_eval_run_id, timeout=10_000)
+        shot_eval = take_shot(app1_page, "08e_model_eval_stub_pass_and_fail.png")
+
+        # Verify nonexistent eval suite is refused by server with exact 404 RES-0004 (schema-valid body!)
+        eval_nf_r = httpx.post(
+            f"{origin}/v1/projects/{project_id}/eval/suites/evs_01JABCDEF1234567890ABCDEFG/runs",
+            json={"adapter": "claude-code"},
+            headers={"Authorization": "Bearer " + jwt_fix.token("approver1"), "Idempotency-Key": uuid4().hex},
+            timeout=15,
+        )
+        eval_nf_http = eval_nf_r.status_code
+        eval_nf_code = _problem_code(eval_nf_r)
+        eval_nf_body = eval_nf_r.text[:400]
+        eval_refusal_ok = (
+            eval_nf_http == 404
+            and eval_nf_code == "RES-0004"
+            and "No such eval suite." in eval_nf_body
+        )
+        if not eval_refusal_ok:
+            add_finding(
+                "check1_bug2_eval_refusal",
+                "PRODUCT_BUG",
+                f"존재하지 않는 평가 묶음 실행 시 기대한 404/RES-0004 거절 불일치 (HTTP {eval_nf_http}, code={eval_nf_code})",
+                eval_nf_body,
+            )
+
+        # 3) Switch to tab-register: verify register-eval-refused shows fail_eval_run_id!
+        app1_page.get_by_test_id("tab-register").click()
+        expect(app1_page.get_by_test_id("model-create-panel")).to_be_visible(timeout=15_000)
+        expect(app1_page.get_by_test_id("register-eval-refused")).to_contain_text(fail_eval_run_id, timeout=15_000)
+        ui_eval_refused_text = app1_page.get_by_test_id("register-eval-refused").inner_text()
+
+        # Create primary model in UI (ModelCreatePanel)
+        app1_page.get_by_test_id("model-create-name").fill("journey-model-v1")
+        app1_page.get_by_test_id("model-create-task").fill("classification")
+        with app1_page.expect_response(lambda r: r.url.endswith("/models") and r.request.method == "POST") as mod_r:
+            app1_page.get_by_test_id("model-create-submit").click()
+        assert mod_r.value.status == 201, mod_r.value.text()
+        model_id = mod_r.value.json()["modelId"]
+        expect(app1_page.get_by_test_id("model-create-notice")).to_be_visible(timeout=10_000)
+        created_model = mod_r.value.json()
+        with app1_page.expect_response(
+            lambda r: r.request.method == "GET" and r.url.split("?")[0] == mod_r.value.url
+        ) as model_list:
+            app1_page.get_by_test_id("model-list-load").click()
+        assert model_list.value.status == 200
+        listed_model, = (m for m in model_list.value.json()["items"] if m["modelId"] == model_id)
+        assert listed_model["name"] == created_model["name"]
+        expect(app1_page.get_by_test_id("model-list")).to_have_value(model_id)
+        expect(app1_page.get_by_test_id("model-list").locator("option:checked")).to_have_text(
+            f"{created_model['name']} ({model_id})")
+
+        # Wait up to 8s for App.tsx's 5s runs poll to populate select-register-run with run1_id
+        sel_run = app1_page.get_by_test_id("select-register-run")
+        expect(sel_run).to_be_visible(timeout=10_000)
+        select_run_auto_populated = False
+        needed_runs_tab_refresh = False
+        poll_run_deadline = time.monotonic() + 8.0
+        while time.monotonic() < poll_run_deadline:
+            if sel_run.locator(f"option[value='{run1_id}']").count() > 0:
+                select_run_auto_populated = True
+                break
+            time.sleep(0.5)
+        if not select_run_auto_populated:
+            needed_runs_tab_refresh = True
+            app1_page.get_by_role("button", name="Runs 실행", exact=True).click()
+            time.sleep(1.5)
+            app1_page.get_by_test_id("header-tab-mlops").click()
+            app1_page.get_by_test_id("tab-register").click()
+            expect(app1_page.get_by_test_id("select-register-run")).to_be_visible(timeout=10_000)
+
+        # Register version 1.0.0 of primary model in UI WITH run1_id + dataset + Git + passing stub eval!
+        app1_page.get_by_test_id("input-model-id").fill(model_id)
+        app1_page.get_by_test_id("input-register-version").fill("1.0.0")
+        app1_page.get_by_test_id("input-register-sha256").fill(uploaded_sha)
+        app1_page.get_by_test_id("input-register-bytesize").fill(str(uploaded_size))
+        without_run_cb_visible = app1_page.get_by_test_id("register-without-run").is_visible()
+        without_run_btn_disabled = app1_page.get_by_test_id("btn-register-version").is_disabled()
+        assert without_run_cb_visible and without_run_btn_disabled, (
+            f"Expected register-without-run guard: cb={without_run_cb_visible}, disabled={without_run_btn_disabled}"
+        )
+        app1_page.get_by_test_id("select-register-run").select_option(run1_id)
+        if app1_page.get_by_test_id("select-register-dataset-version").count() > 0:
+            expect(
+                app1_page.get_by_test_id("select-register-dataset-version").locator(f"option[value='{dataset_version_id}']")
+            ).to_have_count(1, timeout=15_000)
+            app1_page.get_by_test_id("select-register-dataset-version").select_option(dataset_version_id)
+        else:
+            app1_page.get_by_test_id("input-register-dataset-version").fill(dataset_version_id)
+        # Before choosing Git & Eval, verify register-evidence-missing warns clearly!
+        expect(app1_page.get_by_test_id("register-evidence-missing")).to_be_visible(timeout=10_000)
+        # Now select the REAL published Git operation (from Step C) and PASSING stub evaluation!
+        expect(
+            app1_page.get_by_test_id("select-register-git-operation").locator(f"option[value='{git_op_id}']")
+        ).to_have_count(1, timeout=15_000)
+        app1_page.get_by_test_id("select-register-git-operation").select_option(git_op_id)
+        expect(
+            app1_page.get_by_test_id("select-register-eval-run").locator(f"option[value='{pass_eval_run_id}']")
+        ).to_have_count(1, timeout=15_000)
+        app1_page.get_by_test_id("select-register-eval-run").select_option(pass_eval_run_id)
+        expect(app1_page.get_by_test_id("register-evidence-missing")).to_have_count(0, timeout=5_000)
+        expect(app1_page.get_by_test_id("btn-register-version")).to_be_enabled(timeout=5_000)
+        register_run_note_text = app1_page.get_by_test_id("register-run-note").inner_text()
+        shot_mod_create = take_shot(app1_page, "08b_model_created_panel.png")
+        with app1_page.expect_response(lambda r: r.url.endswith("/versions") and r.request.method == "POST") as mv_r:
+            app1_page.get_by_test_id("btn-register-version").click()
+        assert mv_r.value.status == 201, mv_r.value.text()
+        version_data = mv_r.value.json()
+        assert version_data["contentSha256"] == uploaded_sha and version_data["byteSize"] == uploaded_size
+        proof.cells(app1_page.get_by_test_id("registry-register-success"),
+                    [version_data["modelVersionId"], uploaded_sha[:16] + "...", version_data["uri"]])
+        trace_evidence = proof.lineage(app1_page, origin, project_id, model_id, version_data,
+                                       run1_id, dataset_version_id, uploaded_sha, uploaded_uri)
+        record_check("card25_lineage", "PASS", trace_evidence, take_shot(app1_page, "card25-lineage.png"))
+
+        # 4) Measure stored file & complete Storage Commitment in UI (tab-dataset-commitment)
+        app1_page.get_by_test_id("tab-dataset-commitment").click()
+        app1_page.get_by_test_id("input-commitment-model-id").fill(model_id)
+        app1_page.get_by_test_id("input-commitment-version").fill("1.0.0")
+        app1_page.get_by_test_id("input-measurement-uri").fill(uploaded_uri)
+        with app1_page.expect_response(lambda r: r.url.endswith("/storage-measurement")) as meas_r:
+            app1_page.get_by_test_id("btn-measure-stored-model").click()
+        assert meas_r.value.status == 201, meas_r.value.text()
+        meas_id = app1_page.get_by_test_id("stored-measurement-id").inner_text()
+
+        app1_page.get_by_test_id("input-commitment-license").fill("Apache-2.0")
+        with app1_page.expect_response(lambda r: r.url.endswith("/storage-commitment")) as comm_r:
+            app1_page.get_by_test_id("btn-commit-stored-model").click()
+        commit_http = comm_r.value.status
+        commit_body = comm_r.value.text()[:500]
+        commit_json = comm_r.value.json() if commit_http == 201 else {}
+        commit_result_visible = False
+        commit_truth_warning_text = ""
+        if commit_http == 201:
+            expect(app1_page.get_by_test_id("storage-commitment-result")).to_be_visible(timeout=10_000)
+            commit_result_visible = True
+            if app1_page.get_by_test_id("storage-commitment-truth-warning").count() > 0:
+                commit_truth_warning_text = app1_page.get_by_test_id("storage-commitment-truth-warning").inner_text()
+        shot_commit = take_shot(app1_page, "08c_storage_commitment.png")
+        storage = proof.commitment(app1_page, meas_r.value.json(), commit_json, version_data, run1_id)
+        record_check("card25_storage", "PASS", dict(storage, dataset=ds_id, model=model_id), shot_commit)
+        commit_semantics_ok = (
+            commit_http == 201
+            and commit_result_visible
+            and commit_json.get("committed") is True
+            and commit_json.get("evidenceKind") == "stored-object-v1"
+            and commit_json.get("provesNodeReadiness") is False
+            and commit_json.get("executionVerified") is False
+            and commit_json.get("sourceRunId") == run1_id
+        )
+        if not commit_semantics_ok:
+            add_finding(
+                "check1_bug2_model_commitment",
+                "UI_BUG",
+                f"실행({run1_id})을 연결한 모델 버전의 저장 모델 확정(POST /storage-commitment)이 기대와 다름 (HTTP {commit_http})",
+                f"commit_result_visible={commit_result_visible}, body={commit_body}",
+            )
+
+        # 5) BEFORE Retention Pin: UI shows release-missing-conditions & disabled btn-release-model,
+        #    AND server refuses schema-valid POST /release with exact 409 GRAPH-0002 (retention pinned)!
+        app1_page.get_by_test_id("input-model-id").fill(model_id)
+        app1_page.get_by_test_id("input-version").fill("1.0.0")
+        app1_page.get_by_test_id("tab-release").click()
+        app1_page.get_by_test_id("input-release-license").fill("Apache-2.0")
+        expect(app1_page.get_by_test_id("release-missing-conditions")).to_be_visible(timeout=15_000)
+        expect(app1_page.get_by_test_id("btn-release-model")).to_be_disabled(timeout=10_000)
+        rel_pre_ui_reason = app1_page.get_by_test_id("release-missing-conditions").inner_text()
+        rel_pre_api = httpx.post(
+            f"{origin}/v1/projects/{project_id}/models/{model_id}/versions/1.0.0/release",
+            json={"licensePolicy": "Apache-2.0", "classification": "internal"},
+            headers={"Authorization": "Bearer " + jwt_fix.token("approver1"), "Idempotency-Key": uuid4().hex},
+            timeout=15,
+        )
+        rel_pre_http = rel_pre_api.status_code
+        rel_pre_code = _problem_code(rel_pre_api)
+        rel_pre_body = rel_pre_api.text[:400]
+        rel_pre_ok = (
+            rel_pre_http == 409
+            and rel_pre_code == "GRAPH-0002"
+            and "retention pinned" in rel_pre_body
+            and bool(rel_pre_ui_reason)
+        )
+        if not rel_pre_ok:
+            add_finding(
+                "check1_bug2_release_pre_pin_refusal",
+                "PRODUCT_BUG",
+                f"보존 고정 전 릴리스 시 기대한 409/GRAPH-0002 거절 불일치 (HTTP {rel_pre_http}, code={rel_pre_code})",
+                f"ui_reason={rel_pre_ui_reason!r}, body={rel_pre_body}",
+            )
+
+        # 6) Apply W4 Retention Pin (tab-pin) -> 200 -> RELEASE in UI (btn-release-model) -> 200 SUCCEEDED!
+        app1_page.get_by_test_id("tab-pin").click()
+        app1_page.get_by_test_id("input-pin-until").fill("2027-12-31T23:59:59Z")
+        with app1_page.expect_response(lambda r: r.url.endswith("/retention-pin") and r.request.method == "POST") as pin_r:
+            app1_page.get_by_test_id("btn-pin-retention").click()
+        pin_http = pin_r.value.status
+        assert pin_http == 200, pin_r.value.text()
+        pin = pin_r.value.json()
+        assert pin["modelVersionId"] == version_data["modelVersionId"] and pin["modelId"] == model_id
+        pin_panel = app1_page.get_by_test_id("registry-pin-success")
+        proof.cells(pin_panel, [pin["modelVersionId"]])
+        expect(pin_panel).to_contain_text(pin["retentionPinnedUntil"])
+        expect(app1_page.get_by_test_id("pin-extended-flag")).to_have_text(str(pin["extended"]).lower())
+        take_shot(app1_page, "card25-pin.png")
+
+        app1_page.get_by_test_id("tab-release").click()
+        app1_page.get_by_test_id("input-release-license").fill("Apache-2.0")
+        expect(app1_page.get_by_test_id("btn-release-model")).to_be_enabled(timeout=15_000)
+        with app1_page.expect_response(lambda r: r.url.endswith("/release") and r.request.method == "POST") as rel_ok_r:
+            app1_page.get_by_test_id("btn-release-model").click()
+        rel_success_http = rel_ok_r.value.status
+        rel_success_body = rel_ok_r.value.text()[:400]
+        expect(app1_page.get_by_test_id("registry-release-success")).to_be_visible(timeout=15_000)
+        expect(app1_page.get_by_test_id("release-stored-evidence")).to_be_visible(timeout=10_000)
+        rel_stored_ev_text = app1_page.get_by_test_id("release-stored-evidence").inner_text()
+        rel_general_alert_cnt = app1_page.get_by_test_id("registry-general-alert").count()
+        rel_success_ok = (
+            rel_success_http == 200
+            and rel_general_alert_cnt == 0
+            and bool(rel_stored_ev_text)
+        )
+        if not rel_success_ok:
+            add_finding(
+                "check1_bug2_model_release_success",
+                "PRODUCT_BUG",
+                f"Git+대역 통과 평가를 연결한 모델 릴리스(POST /release) 실패 또는 화면 오류 알림 표시 (HTTP {rel_success_http}, alert_cnt={rel_general_alert_cnt})",
+                f"stored_ev={rel_stored_ev_text!r}, body={rel_success_body}",
+            )
+        shot_rel = take_shot(app1_page, "08f_model_v1_released_via_stub_eval.png")
+        released = rel_ok_r.value.json()
+        assert released["modelVersionId"] == version_data["modelVersionId"] and released["stage"] == "released"
+        assert released["contentSha256"] == uploaded_sha
+        release_panel = app1_page.get_by_test_id("registry-release-success")
+        proof.cells(release_panel, [released["modelVersionId"], uploaded_sha[:16] + "..."])
+        expect(release_panel).to_contain_text("Stage: " + released["stage"])
+
+        # 7) 0083 2-Person Deployment Approval & Deployment Record (POST /deployments) -> 201 SUCCEEDED in UI!
+        req_page.get_by_test_id("input-model-id").fill(model_id)
+        req_page.get_by_test_id("input-version").fill("1.0.0")
+        req_page.get_by_test_id("tab-deploy").click()
+        req_page.get_by_test_id("input-deploy-content-sha256").fill(uploaded_sha)
+        with req_page.expect_response(lambda r: r.url.endswith("/deployment-approvals") and r.request.method == "POST") as dep_req:
+            req_page.get_by_test_id("btn-request-deployment-approval").click()
+        dep_req_status = dep_req.value.status
+        assert dep_req_status == 201, dep_req.value.text()
+        dep_approval_id = dep_req.value.json()["approvalId"]
+        expect(req_page.get_by_test_id("deploy-approval-requester-self-notice")).to_be_visible()
+        assert req_page.get_by_test_id("btn-vote-deployment-approval").count() == 0
+        proof.approval(req_page, dep_req.value.json(), version_data, dep_approval_id, 0)
+        dep_record_status = None
+        dep_record_body = ""
+        dep_record_id = None
+        for idx, ap_page in enumerate((app1_page, app2_page), 1):
+            ap_page.get_by_test_id("header-tab-mlops").click()
+            ap_page.get_by_test_id("input-model-id").fill(model_id)
+            ap_page.get_by_test_id("input-version").fill("1.0.0")
+            ap_page.get_by_test_id("tab-deploy").click()
+            ap_page.get_by_test_id("input-deploy-approval-id").fill(dep_approval_id)
+            with ap_page.expect_response(lambda r: f"/deployment-approvals/{dep_approval_id}" in r.url and r.request.method == "GET"):
+                ap_page.get_by_test_id("btn-load-deployment-approval").click()
+            with ap_page.expect_response(lambda r: r.url.endswith("/votes") and r.request.method == "POST") as dv:
+                ap_page.get_by_test_id("btn-vote-deployment-approval").click()
+            assert dv.value.status in (200, 201), dv.value.text()
+            proof.approval(ap_page, dv.value.json(), version_data, dep_approval_id, idx)
+            take_shot(ap_page, f"card25-vote-{idx}.png")
+            if idx == 2:
+                expect(ap_page.get_by_test_id("btn-record-deployment")).to_be_enabled(timeout=15_000)
+                with ap_page.expect_response(lambda r: r.url.endswith("/deployments") and r.request.method == "POST") as dr:
+                    ap_page.get_by_test_id("btn-record-deployment").click()
+                dep_record_status = dr.value.status
+                dep_record_body = dr.value.text()[:400]
+                if dep_record_status == 201:
+                    dep_record_id = dr.value.json().get("deploymentId")
+                    deployment = proof.deployed(ap_page, dr.value.json(), version_data, dep_req.value.json())
+                    record_check("card25_release_deployment", "PASS",
+                                 dict(deployment, beforePin=rel_pre_http, pinnedUntil=pin["retentionPinnedUntil"],
+                                      stage=released["stage"]), take_shot(ap_page, "card25-deployed.png"))
+        dep_success_ok = (dep_record_status == 201 and bool(dep_record_id))
+        if not dep_success_ok:
+            add_finding(
+                "check1_bug2_model_deploy_success",
+                "PRODUCT_BUG",
+                f"릴리스된 모델의 2인 승인 뒤 배포 기록(POST /deployments) 실패 (HTTP {dep_record_status})",
+                dep_record_body,
+            )
+        shot_dep = take_shot(app2_page, "08d_model_0083_deploy_succeeded.png")
+
+        # 8) Negative Refusal Cases (NO SQL!):
+        #    (a) Missing code_commit & eval_run -> UI shows release-missing-conditions & deploy-missing-conditions
+        #        and disables buttons, AND server refuses POST /release & POST /deployments with 409 GRAPH-0002!
+        #    (b) Failed evaluation (passedGate=false) -> server refuses POST /release with 409 GRAPH-0002!
+        app1_headers = {"Authorization": "Bearer " + jwt_fix.token("approver1")}
+        inc_mod_r = httpx.post(
+            f"{origin}/v1/projects/{project_id}/models",
+            json={"name": "journey-model-incomplete", "task": "classification"},
+            headers={**app1_headers, "Idempotency-Key": uuid4().hex},
+            timeout=15,
+        )
+        assert inc_mod_r.status_code == 201, inc_mod_r.text
+        inc_model_id = inc_mod_r.json()["modelId"]
+        inc_mv_r = httpx.post(
+            f"{origin}/v1/projects/{project_id}/models/{inc_model_id}/versions",
+            json={
+                "version": "1.0.0",
+                "contentSha256": uploaded_sha,
+                "byteSize": uploaded_size,
+                "producedByRunId": run1_id,
+                "lineage": [{"kind": "dataset_version", "subjectId": dataset_version_id}],
+            },
+            headers={**app1_headers, "Idempotency-Key": uuid4().hex},
+            timeout=15,
+        )
+        assert inc_mv_r.status_code == 201, inc_mv_r.text
+        inc_meas_r = httpx.post(
+            f"{origin}/v1/projects/{project_id}/models/{inc_model_id}/versions/1.0.0/storage-measurement",
+            json={"fileUri": uploaded_uri},
+            headers={**app1_headers, "Idempotency-Key": uuid4().hex},
+            timeout=15,
+        )
+        assert inc_meas_r.status_code == 201, inc_meas_r.text
+        inc_comm_r = httpx.post(
+            f"{origin}/v1/projects/{project_id}/models/{inc_model_id}/versions/1.0.0/storage-commitment",
+            json={
+                "licensePolicy": "Apache-2.0",
+                "classification": "internal",
+            },
+            headers={**app1_headers, "Idempotency-Key": uuid4().hex},
+            timeout=15,
+        )
+        assert inc_comm_r.status_code == 201, inc_comm_r.text
+        inc_pin_r = httpx.post(
+            f"{origin}/v1/projects/{project_id}/models/{inc_model_id}/versions/1.0.0/retention-pin",
+            json={"until": "2027-12-31T23:59:59Z"},
+            headers={**app1_headers, "Idempotency-Key": uuid4().hex},
+            timeout=15,
+        )
+        assert inc_pin_r.status_code == 200, inc_pin_r.text
+
+        # Verify UI disables release & shows missing reason for incomplete model!
+        app1_page.get_by_test_id("input-model-id").fill(inc_model_id)
+        app1_page.get_by_test_id("input-version").fill("1.0.0")
+        app1_page.get_by_test_id("tab-release").click()
+        expect(app1_page.get_by_test_id("release-missing-conditions")).to_be_visible(timeout=15_000)
+        expect(app1_page.get_by_test_id("btn-release-model")).to_be_disabled(timeout=10_000)
+        inc_rel_ui_reason = app1_page.get_by_test_id("release-missing-conditions").inner_text()
+        shot_inc_rel = take_shot(app1_page, "08g_model_incomplete_refused.png")
+
+        inc_rel_api = httpx.post(
+            f"{origin}/v1/projects/{project_id}/models/{inc_model_id}/versions/1.0.0/release",
+            json={"licensePolicy": "Apache-2.0", "classification": "internal"},
+            headers={**app1_headers, "Idempotency-Key": uuid4().hex},
+            timeout=15,
+        )
+        inc_rel_http = inc_rel_api.status_code
+        inc_rel_code = _problem_code(inc_rel_api)
+        inc_rel_body = inc_rel_api.text[:400]
+        inc_rel_ok = (
+            inc_rel_http == 409
+            and inc_rel_code == "GRAPH-0002"
+            and "code_commit" in inc_rel_body
+            and "eval_run" in inc_rel_body
+            and bool(inc_rel_ui_reason)
+        )
+        if not inc_rel_ok:
+            add_finding(
+                "check1_bug2_incomplete_release_refusal",
+                "PRODUCT_BUG",
+                f"code_commit/eval_run 누락 모델 릴리스 거절 불일치 (HTTP {inc_rel_http}, code={inc_rel_code})",
+                f"ui={inc_rel_ui_reason!r}, body={inc_rel_body}",
+            )
+
+        # Verify UI disables deployment record & server refuses POST /deployments with 409 GRAPH-0002 for unreleased draft!
+        app1_page.get_by_test_id("tab-deploy").click()
+        expect(app1_page.get_by_test_id("deploy-missing-conditions")).to_be_visible(timeout=15_000)
+        inc_dep_ui_reason = app1_page.get_by_test_id("deploy-missing-conditions").inner_text()
+        inc_dep_req = httpx.post(
+            f"{origin}/v1/projects/{project_id}/models/{inc_model_id}/versions/1.0.0/deployment-approvals",
+            json={"environment": "staging", "contentSha256": uploaded_sha},
+            headers={"Authorization": "Bearer " + jwt_fix.token("requester"), "Idempotency-Key": uuid4().hex},
+            timeout=15,
+        )
+        assert inc_dep_req.status_code == 201, inc_dep_req.text
+        inc_dep_json = inc_dep_req.json()
+        inc_dep_appr_id = inc_dep_json["approvalId"]
+        inc_dep_digest = inc_dep_json["approvalDigest"]
+        for voter in ("approver1", "approver2"):
+            vr = httpx.post(
+                f"{origin}/v1/projects/{project_id}/models/{inc_model_id}/versions/1.0.0/deployment-approvals/{inc_dep_appr_id}/votes",
+                json={"approvalDigest": inc_dep_digest},
+                headers={"Authorization": "Bearer " + jwt_fix.token(voter), "Idempotency-Key": uuid4().hex},
+                timeout=15,
+            )
+            assert vr.status_code in (200, 201), vr.text
+        inc_dep_api = httpx.post(
+            f"{origin}/v1/projects/{project_id}/models/{inc_model_id}/versions/1.0.0/deployments",
+            json={"environment": "staging", "approvalId": inc_dep_appr_id},
+            headers={"Authorization": "Bearer " + jwt_fix.token("approver2"), "Idempotency-Key": uuid4().hex},
+            timeout=15,
+        )
+        inc_dep_http = inc_dep_api.status_code
+        inc_dep_code = _problem_code(inc_dep_api)
+        inc_dep_body = inc_dep_api.text[:400]
+        inc_dep_ok = (
+            inc_dep_http == 409
+            and inc_dep_code == "GRAPH-0002"
+            and bool(inc_dep_ui_reason)
+        )
+        if not inc_dep_ok:
+            add_finding(
+                "check1_bug2_unreleased_deploy_refusal",
+                "PRODUCT_BUG",
+                f"미릴리스 모델 배포 기록 거절 불일치 (HTTP {inc_dep_http}, code={inc_dep_code})",
+                f"ui={inc_dep_ui_reason!r}, body={inc_dep_body}",
+            )
+
+        # (b) Failed evaluation (passedGate=false) linked to a model version -> server MUST refuse POST /release with 409 GRAPH-0002!
+        fe_mod_r = httpx.post(
+            f"{origin}/v1/projects/{project_id}/models",
+            json={"name": "journey-model-failed-eval", "task": "classification"},
+            headers={**app1_headers, "Idempotency-Key": uuid4().hex},
+            timeout=15,
+        )
+        assert fe_mod_r.status_code == 201, fe_mod_r.text
+        fe_model_id = fe_mod_r.json()["modelId"]
+        fe_mv_r = httpx.post(
+            f"{origin}/v1/projects/{project_id}/models/{fe_model_id}/versions",
+            json={
+                "version": "1.0.0",
+                "contentSha256": uploaded_sha,
+                "byteSize": uploaded_size,
+                "producedByRunId": run1_id,
+                "gitOperationId": git_op_id,
+                "lineage": [
+                    {"kind": "dataset_version", "subjectId": dataset_version_id},
+                    {"kind": "eval_run", "subjectId": fail_eval_run_id},
+                ],
+            },
+            headers={**app1_headers, "Idempotency-Key": uuid4().hex},
+            timeout=15,
+        )
+        assert fe_mv_r.status_code == 201, fe_mv_r.text
+        fe_meas_r = httpx.post(
+            f"{origin}/v1/projects/{project_id}/models/{fe_model_id}/versions/1.0.0/storage-measurement",
+            json={"fileUri": uploaded_uri},
+            headers={**app1_headers, "Idempotency-Key": uuid4().hex},
+            timeout=15,
+        )
+        assert fe_meas_r.status_code == 201, fe_meas_r.text
+        fe_comm_r = httpx.post(
+            f"{origin}/v1/projects/{project_id}/models/{fe_model_id}/versions/1.0.0/storage-commitment",
+            json={
+                "licensePolicy": "Apache-2.0",
+                "classification": "internal",
+            },
+            headers={**app1_headers, "Idempotency-Key": uuid4().hex},
+            timeout=15,
+        )
+        assert fe_comm_r.status_code == 201, fe_comm_r.text
+        fe_pin_r = httpx.post(
+            f"{origin}/v1/projects/{project_id}/models/{fe_model_id}/versions/1.0.0/retention-pin",
+            json={"until": "2027-12-31T23:59:59Z"},
+            headers={**app1_headers, "Idempotency-Key": uuid4().hex},
+            timeout=15,
+        )
+        assert fe_pin_r.status_code == 200, fe_pin_r.text
+        fe_rel_api = httpx.post(
+            f"{origin}/v1/projects/{project_id}/models/{fe_model_id}/versions/1.0.0/release",
+            json={"licensePolicy": "Apache-2.0", "classification": "internal"},
+            headers={**app1_headers, "Idempotency-Key": uuid4().hex},
+            timeout=15,
+        )
+        fe_rel_http = fe_rel_api.status_code
+        fe_rel_code = _problem_code(fe_rel_api)
+        fe_rel_body = fe_rel_api.text[:400]
+        fe_rel_ok = (
+            fe_rel_http == 409
+            and fe_rel_code == "GRAPH-0002"
+            and "eval_run" in fe_rel_body
+            and fail_eval_run_id in fe_rel_body
+        )
+        if not fe_rel_ok:
+            add_finding(
+                "check1_bug2_failed_eval_release_refusal",
+                "PRODUCT_BUG",
+                f"통과하지 못한 평가(passedGate=false)를 연결한 모델의 릴리스를 서버가 409/GRAPH-0002로 거절하지 않음 (HTTP {fe_rel_http}, code={fe_rel_code})",
+                fe_rel_body,
+            )
+
+        stub_log_file = Path(eval_stub_info["stubCallLogPath"])
+        stub_calls = stub_log_file.read_text(encoding="utf-8").splitlines() if stub_log_file.exists() else []
+        report["syntheticEvaluationStub"]["stubInvocationCount"] = len(stub_calls)
+
+        bug2_ok = (
+            req_model_btn_disabled
+            and bool(model_id)
+            and bool(meas_id)
+            and commit_semantics_ok
+            and eval_refusal_ok
+            and rel_pre_ok
+            and rel_success_ok
+            and dep_success_ok
+            and inc_rel_ok
+            and inc_dep_ok
+            and fe_rel_ok
+            and len(stub_calls) >= 2
+        )
+        record_check("check1_bug2_model_stub_eval_release_deploy_and_refusals", "PASS" if bug2_ok else "FAIL", {
+            "evaluationAdapterIsSyntheticStub": True,
+            "realAiEvaluationEvidence": False,
+            "stubOutboundNetworkPossible": False,
+            "stubInvocationCount": len(stub_calls),
+            "scopeNote": "평가는 외부 요청이 없는 시험용 대역(claude stub)이며 실제 외부 AI 평가 근거로 사용하지 않음. 평가 묶음 생성·대역 평가 통과/미통과·Git+평가 버전 등록·저장 확정·보존 고정·릴리스 성공(200)·2인 승인·배포 기록 성공(201)과 조건 누락/미통과 평가 서버 거절(404/409)을 SQL 입력 없이 검증.",
+            "datasetId": ds_id,
+            "datasetVersionId": dataset_version_id,
+            "gitOperationId": git_op_id,
+            "passSuiteId": pass_suite_id,
+            "passEvalRunId": pass_eval_run_id,
+            "failSuiteId": fail_suite_id,
+            "failEvalRunId": fail_eval_run_id,
+            "uiEvalRefusedText": ui_eval_refused_text,
+            "requesterModelCreateDisabled": req_model_btn_disabled,
+            "withoutRunCheckboxRequired": without_run_cb_visible and without_run_btn_disabled,
+            "selectRunAutoPopulated": select_run_auto_populated,
+            "neededRunsTabRefresh": needed_runs_tab_refresh,
+            "registerRunNote": register_run_note_text,
+            "modelId": model_id,
+            "producedByRunId": run1_id,
+            "measurementId": meas_id,
+            "storageCommitmentHttp": commit_http,
+            "storageCommitmentSemanticsOk": commit_semantics_ok,
+            "storageCommitmentEvidenceKind": commit_json.get("evidenceKind"),
+            "storageCommitmentSourceRunId": commit_json.get("sourceRunId"),
+            "storageCommitmentTruthWarning": commit_truth_warning_text,
+            "nonexistentEvalHttp": eval_nf_http,
+            "nonexistentEvalCode": eval_nf_code,
+            "releasePrePinHttp": rel_pre_http,
+            "releasePrePinCode": rel_pre_code,
+            "releasePrePinUiReason": rel_pre_ui_reason,
+            "retentionPinHttp": pin_http,
+            "releaseSuccessHttp": rel_success_http,
+            "releaseStoredEvidenceText": rel_stored_ev_text,
+            "releaseGeneralAlertCount": rel_general_alert_cnt,
+            "deployApprovalRequestHttp": dep_req_status,
+            "deployApprovalId": dep_approval_id,
+            "deployRecordSuccessHttp": dep_record_status,
+            "deploymentId": dep_record_id,
+            "incompleteModelReleaseHttp": inc_rel_http,
+            "incompleteModelReleaseCode": inc_rel_code,
+            "incompleteModelReleaseUiReason": inc_rel_ui_reason,
+            "incompleteModelDeployHttp": inc_dep_http,
+            "incompleteModelDeployCode": inc_dep_code,
+            "incompleteModelDeployUiReason": inc_dep_ui_reason,
+            "failedEvalReleaseHttp": fe_rel_http,
+            "failedEvalReleaseCode": fe_rel_code,
+            "failedEvalReleaseBody": fe_rel_body,
+            "uploadShot": shot_up,
+            "modelCreateShot": shot_mod_create,
+            "commitmentShot": shot_commit,
+            "evalStubShot": shot_eval,
+            "releaseSuccessShot": shot_rel,
+            "incompleteRefusalShot": shot_inc_rel,
+        }, shot_dep)
+    except Exception as exc:
+        add_finding("check1_bug2_model_stub_eval_release_deploy_and_refusals", "UI_BUG", "모델 대역 평가·등록·릴리스·배포 및 거절 검증 단계 예외", str(exc))
+        record_check("check1_bug2_model_stub_eval_release_deploy_and_refusals", "FAIL", {"error": traceback.format_exc()[-800:]},
+                     take_shot(app1_page, "08_model_fail.png"))
+
+    # =====================================================================
+    # STEP F: Check 3 — Live Checkpoint (labeled image) -> Node SIGKILL Disconnect
+    #         -> Offline/Leases/UI -> Reconnect -> RECOVERING -> Editor Fix
+    #         -> 2-Approver Diff Review -> Resume Enqueue -> Attempt #2 SUCCEEDED
+    #         (Unconditional — skip branch removed per review)
+    # =====================================================================
+    try:
+        ckpt_code = CHECKPOINT_PROGRAM.replace("여기에-작업공간-번호", workspace_id)
+        disc_run_id, disc_appr_id, _, _ = studio_prepare_run(
+            "main.py",
+            ckpt_code,
+            "저장점 참여 실행 끊김 및 재개 검증",
+            extra_files=[("inv-checkpoint-v1.enabled", "1")],
+            enable_terminal=False,
+        )
+        approve_two_people_strict(disc_appr_id, "09_disc")
+        req_page.get_by_role("button", name="승인 상태 다시 확인", exact=True).click()
+        expect(req_page.get_by_test_id("studio-start-approval-status")).to_contain_text("approved", timeout=15_000)
+        with req_page.expect_response(lambda r: r.url.endswith("/start/enqueue")) as enq_d:
+            req_page.get_by_role("button", name="승인된 작업 시작 접수", exact=True).click()
+        assert enq_d.value.status == 202, enq_d.value.text()
+
+        # Wait until real Go inv-node is running AND DeliveryWorker has pinned 2 live checkpoints!
+        ckpt_deadline = time.monotonic() + 45.0
+        ckpt_count = 0
+        while time.monotonic() < ckpt_deadline:
+            with psycopg.connect(owner_dsn) as conn:
+                row = conn.execute(
+                    "SELECT r.state, COALESCE(s.acked_sequence, 0), "
+                    "(SELECT count(*) FROM inv.checkpoints c WHERE c.run_id=r.run_id AND c.attempt=1), "
+                    "s.container_id "
+                    "FROM inv.runs r LEFT JOIN inv.execution_sessions s ON s.run_id=r.run_id "
+                    "WHERE r.run_id=%s",
+                    (disc_run_id,),
+                ).fetchone()
+            if row and row[0] == "running" and row[1] >= 1 and row[2] >= 2 and row[3]:
+                ckpt_count = row[2]
+                disc_container_id = row[3]
+                break
+            time.sleep(0.5)
+        assert ckpt_count >= 2, f"Expected >=2 live checkpoints before disconnect, got row={row}"
+
+        # SIGKILL the real Go inv-node!
+        node_down.set()
+        killed_at = time.monotonic()
+        daemon_holder["proc"].kill()
+        daemon_holder["proc"].communicate(timeout=5)
+        daemon_holder["proc"] = None
+
+        # A stale heartbeat can precede the supervisor's lease deadline.
+        # Wait for this attempt's PID 1 and keep the entire check within 75s.
+        offline_deadline = killed_at + 75.0
+        exit_code = subprocess.check_output(
+            ["docker", "wait", disc_container_id], text=True,
+            timeout=offline_deadline - time.monotonic(),
+        ).strip()
+        assert exit_code == "123", f"Expected lease expiry, got exit {exit_code}"
+        while True:
+            remaining = offline_deadline - time.monotonic()
+            assert remaining > 0, "Disconnect, offline and held leases not confirmed within 75s"
+            with psycopg.connect(owner_dsn) as conn:
+                node_status_down, run_state_down, leases_held_down = conn.execute(
+                    "SELECT n.status, r.state, (SELECT count(*) FROM inv.resource_leases l "
+                    "WHERE l.run_id=r.run_id AND l.released_at IS NULL) "
+                    "FROM inv.runs r JOIN inv.nodes n ON n.tenant_id=r.tenant_id "
+                    "WHERE r.run_id=%s AND n.node_id=%s", (disc_run_id, node_id),
+                ).fetchone()
+            disconnected_for = time.monotonic() - killed_at
+            if 60 < disconnected_for <= 75 and node_status_down == "offline" and leases_held_down >= 1:
+                break
+            time.sleep(max(0.0, min(2.0, offline_deadline - time.monotonic())))
+
+        # Capture Chromium UI while node is disconnected: Nodes 인벤토리 OFFLINE badge
+        with req_page.expect_response(
+            lambda r: urlsplit(r.url).path == f"/v1/projects/{project_id}/nodes"
+            and r.request.method == "GET", timeout=8_000,
+        ) as inventory:
+            req_page.get_by_role("button", name="Nodes 인벤토리", exact=True).click()
+        assert inventory.value.status == 200
+        assert any(item["nodeId"] == node_id and item["status"] == "offline"
+                   for item in inventory.value.json()["items"])
+        node_badge_el = req_page.get_by_test_id(f"node-status-badge-{node_id}")
+        expect(node_badge_el).to_be_visible(timeout=8_000)
+        expect(node_badge_el).to_have_text("OFFLINE", timeout=8_000)
+        header_text_down = req_page.locator("header").inner_text()
+        node_badge_down = node_badge_el.first.inner_text() if node_badge_el.count() > 0 else ""
+        node_badge_down_ok = bool(node_badge_down) and ("ONLINE" not in node_badge_down.upper())
+        shot_nodes_down = take_shot(
+            req_page,
+            "09a_node_disconnected_nodes_ui.png",
+            allow_alert_substrings=("오프라인", "offline", "자원 조회 실패", "동기화 실패"),
+        )
+        if not node_badge_down_ok:
+            add_finding("check3_disconnected_node_badge", "UI_BUG",
+                        f"끊긴 노드가 Nodes 인벤토리 카드에서 여전히 {node_badge_down!r}로 표시됨",
+                        f"header={header_text_down[:200]!r}")
+
+        req_page.get_by_role("button", name="Runs 실행", exact=True).click()
+        expect(req_page.get_by_text(disc_run_id).first).to_be_visible(timeout=15_000)
+        _open_run_detail_and_wait_shards(req_page, disc_run_id)
+        time.sleep(1.0)
+        rundetail_badge_down = req_page.get_by_test_id("run-detail-status-badge").inner_text()
+        shot_run_down = take_shot(req_page, "09b_node_disconnected_rundetail_ui.png")
+
+        # Restart real Go inv-node on the EXACT same port + --state directory!
+        restart_node()
+
+        # Wait for DeliveryWorker + ObservationWorker to collect stop receipt, release leases,
+        # mark node online, and transition checkpoint-participating run to 'recovering'!
+        settle_deadline = time.monotonic() + 60.0
+        run_state_after = "running"
+        leases_after = -1
+        node_status_after = "offline"
+        stop_cause_after = None
+        while time.monotonic() < settle_deadline:
+            with psycopg.connect(owner_dsn) as conn:
+                run_state_after = conn.execute(
+                    "SELECT state FROM inv.runs WHERE run_id=%s", (disc_run_id,)
+                ).fetchone()[0]
+                leases_after = conn.execute(
+                    "SELECT count(*) FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL",
+                    (disc_run_id,),
+                ).fetchone()[0]
+                node_status_after = conn.execute(
+                    "SELECT status FROM inv.nodes WHERE node_id=%s", (node_id,)
+                ).fetchone()[0]
+                sc_row = conn.execute(
+                    "SELECT stop_cause FROM inv.execution_sessions WHERE run_id=%s ORDER BY created_at DESC LIMIT 1",
+                    (disc_run_id,),
+                ).fetchone()
+                stop_cause_after = sc_row[0] if sc_row else None
+            if run_state_after == "recovering" and leases_after == 0 and node_status_after == "online":
+                break
+            time.sleep(1.5)
+
+        # Refresh RunDetail in Chromium: verify RECOVERING + resume-live-checkpoint (checkpoint 2) + exitCode 123!
+        req_page.get_by_role("button", name="Runs 실행", exact=True).click()
+        time.sleep(1.0)
+        _open_run_detail_and_wait_shards(req_page, disc_run_id)
+        expect(req_page.get_by_test_id("run-detail-status-badge")).to_contain_text("RECOVERING", timeout=15_000)
+        expect(req_page.get_by_test_id("resume-live-checkpoint")).to_contain_text("마지막으로 확정한 2번 저장점부터", timeout=15_000)
+        expect(req_page.get_by_test_id("resume-live-checkpoint")).to_contain_text("가져오지 못한 저장은 포함되지 않습니다")
+        expect(req_page.get_by_test_id("resume-unavailable")).to_have_count(0)
+        rundetail_badge_after = req_page.get_by_test_id("run-detail-status-badge").inner_text()
+        resume_ckpt_notice = req_page.get_by_test_id("resume-live-checkpoint").inner_text()
+        shot_run_recovering = take_shot(req_page, "09c_resume_recovering_rundetail.png")
+
+        # Edit file in ConnectedWorkspaceEditor purely in Chromium (Section 12 doc wording audit)!
+        added_line = 'Path("corrected.txt").write_text("yes")\n'
+        open_ed_label = req_page.get_by_test_id("run-open-editor").inner_text()
+        req_page.get_by_test_id("run-open-editor").click()
+        with req_page.expect_response(lambda r: r.url.endswith("/files")) as opened_res:
+            req_page.get_by_role("button", name="현재 차수의 파일 열기").click()
+        assert opened_res.value.status == 200, opened_res.value.text()
+        res_checkout_id = opened_res.value.json()["checkoutId"]
+        req_page.get_by_text("main.py", exact=True).first.click()
+        res_buf = req_page.get_by_test_id("workspace-buffer")
+        expect(res_buf).to_have_value(re.compile("inv-checkpoint-v1"))
+        res_buf.fill(res_buf.input_value() + added_line)
+        with req_page.expect_response(
+            lambda r: r.url.endswith(f"/checkouts/{res_checkout_id}/files") and r.request.method == "POST"
+        ) as saved_res:
+            req_page.get_by_test_id("editor-save-btn").click()
+        assert saved_res.value.status == 200, saved_res.value.text()
+        shot_res_edit = take_shot(req_page, "09d_resume_editor_corrected.png")
+
+        # Return to RunDetail and prepare Resume purely in Chromium!
+        req_page.get_by_role("button", name="Runs 실행", exact=True).click()
+        time.sleep(0.8)
+        req_page.get_by_text(disc_run_id).first.click()
+        expect(req_page.get_by_test_id("resume-prepare")).to_be_visible(timeout=15_000)
+        res_prep_btn_label = req_page.get_by_test_id("resume-prepare").inner_text()
+        with req_page.expect_response(
+            lambda r: r.url.endswith(f"/v1/runs/{disc_run_id}/bindings") and r.request.method == "POST"
+        ) as bind_resp:
+            req_page.get_by_test_id("resume-prepare").click()
+        assert bind_resp.value.status == 201, bind_resp.value.text()
+        bind_json = bind_resp.value.json()
+        resume_binding_id = bind_json["bindingId"]
+        resume_approval_id = bind_json["approval"]["approvalId"]
+        expect(req_page.get_by_test_id("resume-progress")).to_contain_text("pending", timeout=15_000)
+        expect(req_page.get_by_test_id("resume-edit-lock")).to_be_visible(timeout=10_000)
+        res_prep_notice_text = req_page.locator("main").inner_text()[:1200]
+        shot_res_prep = take_shot(req_page, "09e_resume_prepared_pending.png")
+
+        # Two distinct approvers inspect the exact file diff (resume-changes) & approve in Chromium!
+        approver_diff_texts = {}
+        for idx_ap, (ap_name, ap_page) in enumerate((("approver1", app1_page), ("approver2", app2_page)), 1):
+            ap_page.get_by_role("button", name="승인 센터", exact=True).click()
+            time.sleep(0.8)
+            ref_b = ap_page.get_by_role("button", name="🔄 새로고침")
+            if ref_b.count() > 0:
+                ref_b.first.click()
+                time.sleep(0.8)
+            ap_page.get_by_test_id(f"approval-item-{resume_approval_id}").first.click()
+            changes_el = ap_page.get_by_test_id("resume-changes")
+            expect(changes_el).to_be_visible(timeout=15_000)
+            expect(changes_el).to_contain_text("저장점과 달라진 파일 1개")
+            expect(changes_el).to_contain_text("main.py · 수정")
+            expect(changes_el).to_contain_text("+" + added_line.strip())
+            expect(ap_page.get_by_test_id("resume-changes-unavailable")).to_have_count(0)
+            approver_diff_texts[ap_name] = changes_el.inner_text()[:400]
+            take_shot(ap_page, f"09f_resume_{ap_name}_diff.png")
+            btn_ap = (
+                ap_page.get_by_role("button", name="2차 최종 승인 확정", exact=True)
+                if idx_ap == 2 and ap_page.get_by_role("button", name="2차 최종 승인 확정", exact=True).count() > 0
+                else ap_page.get_by_role("button", name="승인 확정", exact=True)
+            )
+            expect(btn_ap).to_be_enabled(timeout=15_000)
+            with ap_page.expect_response(lambda r: r.url.endswith("/decision")) as dec_r:
+                btn_ap.click()
+            assert dec_r.value.status == 200, dec_r.value.text()
+
+        # Requester enqueues the approved Resume purely in Chromium!
+        req_page.get_by_role("button", name="Runs 실행", exact=True).click()
+        time.sleep(0.8)
+        req_page.get_by_text(disc_run_id).first.click()
+        enq_res_btn = req_page.get_by_test_id("resume-enqueue")
+        expect(enq_res_btn).to_be_visible(timeout=15_000)
+        res_enq_btn_label = enq_res_btn.inner_text()
+        with req_page.expect_response(lambda r: r.url.endswith("/enqueue")) as res_enq:
+            enq_res_btn.click()
+        assert res_enq.value.url.endswith(f"/v1/bindings/{resume_binding_id}/enqueue")
+        assert res_enq.value.status == 202, res_enq.value.text()
+
+        # Wait for Attempt #2 to continue from checkpoint 2 (done=200 -> 1000) and reach SUCCEEDED!
+        res_done_deadline = time.monotonic() + 60.0
+        res_final_state = "recovering"
+        res_final_attempt = 1
+        while time.monotonic() < res_done_deadline:
+            with psycopg.connect(owner_dsn) as conn:
+                rr = conn.execute(
+                    "SELECT state, attempt FROM inv.runs WHERE run_id=%s", (disc_run_id,)
+                ).fetchone()
+            if rr:
+                res_final_state, res_final_attempt = rr[0], rr[1]
+            if res_final_state == "succeeded" and res_final_attempt == 2:
+                break
+            time.sleep(1.0)
+
+        # Decode Attempt #2 snapshot from SnapshotStore to verify checkpoint continuation + edited line!
+        with psycopg.connect(owner_dsn) as conn:
+            step2_row = conn.execute(
+                "SELECT step_id FROM inv.checkpoint_objects WHERE run_id=%s AND attempt=2 ORDER BY step_id DESC LIMIT 1",
+                (disc_run_id,),
+            ).fetchone()
+            res_unreleased_leases = conn.execute(
+                "SELECT count(*) FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL",
+                (disc_run_id,),
+            ).fetchone()[0]
+            res_unreleased_locks = conn.execute(
+                "SELECT count(*) FROM public.workspace_edit_locks WHERE run_id=%s AND released_at IS NULL",
+                (disc_run_id,),
+            ).fetchone()[0]
+            res_attempt_cmds = conn.execute(
+                "SELECT count(DISTINCT command_id), count(*) FROM inv.execution_attempts WHERE run_id=%s",
+                (disc_run_id,),
+            ).fetchone()
+        resumed_files = {}
+        if step2_row:
+            raw_snap = SnapshotStore(db_kernel, LocalObjects(snapshot_root)).restore(
+                tenant_id, project_id, disc_run_id, 2, step2_row[0]
+            )
+            resumed_files = {
+                k: v.decode("utf-8", errors="replace")
+                for k, v in decode_snapshot(raw_snap, workspace_id)[1].items()
+                if k in ("started_from.txt", "result.txt", "corrected.txt", "progress.txt")
+            }
+
+        # Verify RunDetail UI shows SUCCEEDED + Attempt #2 + exitCode 0 + no active lock!
+        req_page.get_by_role("button", name="Runs 실행", exact=True).click()
+        time.sleep(1.0)
+        _open_run_detail_and_wait_shards(req_page, disc_run_id)
+        expect(req_page.get_by_test_id("run-detail-status-badge")).to_contain_text("SUCCEEDED", timeout=15_000)
+        expect(req_page.get_by_test_id("resume-progress")).to_contain_text("실행 2차 · succeeded", timeout=15_000)
+        expect(req_page.get_by_test_id("run-stop-receipt")).to_contain_text("종료 코드 0", timeout=15_000)
+        expect(req_page.get_by_test_id("resume-live-checkpoint")).to_have_count(0)
+        expect(req_page.get_by_test_id("resume-edit-lock")).to_have_count(0)
+        res_final_stop_receipt = req_page.get_by_test_id("run-stop-receipt").inner_text()
+        shot_res_ok = take_shot(req_page, "09h_resume_attempt2_succeeded.png")
+        history = attempts(req_page, origin, project_id, disc_run_id, node_id)
+        record_check("card25_attempts", "PASS", history, take_shot(req_page, "card25-attempts.png"))
+
+        check3_ok = (
+            ckpt_count >= 2
+            and node_status_down == "offline"
+            and node_badge_down_ok
+            and leases_held_down >= 1
+            and run_state_after == "recovering"
+            and leases_after == 0
+            and node_status_after == "online"
+            and stop_cause_after == "renewal_expired"
+            and res_final_state == "succeeded"
+            and res_final_attempt == 2
+            and resumed_files.get("started_from.txt") == "200"
+            and resumed_files.get("result.txt") == "500500"
+            and resumed_files.get("corrected.txt") == "yes"
+            and res_unreleased_leases == 0
+            and res_unreleased_locks == 0
+            and res_attempt_cmds == (2, 2)
+        )
+        if not check3_ok:
+            add_finding("check3_checkpoint_disconnect_and_resume", "PRODUCT_BUG",
+                        "저장점 수집·노드 끊김·편집·2인 차이 승인·재개 완료 중 기대와 다른 결과 발생",
+                        f"ckpt={ckpt_count}, down=({node_status_down},{node_badge_down!r},{leases_held_down}), after=({node_status_after},{run_state_after},{leases_after},{stop_cause_after}), final=({res_final_state},{res_final_attempt},{resumed_files},{res_unreleased_leases},{res_unreleased_locks},{res_attempt_cmds})")
+        record_check("check3_checkpoint_disconnect_and_resume", "PASS" if check3_ok else "FAIL", {
+            "runId": disc_run_id,
+            "checkpointsPinnedBeforeDisconnect": ckpt_count,
+            "uiLabelsObserved": {
+                "openEditorButton": open_ed_label,
+                "resumePrepareButton": res_prep_btn_label,
+                "resumeEnqueueButton": res_enq_btn_label,
+            },
+            "disconnected": {
+                "confirmedAfterSeconds": disconnected_for,
+                "containerExitCode": int(exit_code),
+                "nodeStatus": node_status_down,
+                "nodeInventoryBadge": node_badge_down,
+                "nodeInventoryBadgeNotOnline": node_badge_down_ok,
+                "runState": run_state_down,
+                "unreleasedLeasesHeld": leases_held_down,
+                "runDetailBadge": rundetail_badge_down,
+                "nodesUiShot": shot_nodes_down,
+                "runDetailUiShot": shot_run_down,
+            },
+            "recovering": {
+                "nodeStatus": node_status_after,
+                "runState": run_state_after,
+                "unreleasedLeasesAfter": leases_after,
+                "stopCause": stop_cause_after,
+                "runDetailBadge": rundetail_badge_after,
+                "liveCheckpointNotice": resume_ckpt_notice,
+                "recoveringShot": shot_run_recovering,
+            },
+            "resumeApprovalAndAttempt2": {
+                "checkoutId": res_checkout_id,
+                "bindingId": resume_binding_id,
+                "approvalId": resume_approval_id,
+                "approverDiffSeen": approver_diff_texts,
+                "preparedNoticeSnippet": res_prep_notice_text[:500],
+                "finalState": res_final_state,
+                "finalAttempt": res_final_attempt,
+                "resumedSnapshotFiles": resumed_files,
+                "finalStopReceipt": res_final_stop_receipt,
+                "unreleasedLeases": res_unreleased_leases,
+                "unreleasedEditLocks": res_unreleased_locks,
+                "distinctCommandsAndAttempts": list(res_attempt_cmds) if res_attempt_cmds else None,
+                "editorShot": shot_res_edit,
+                "preparedShot": shot_res_prep,
+            },
+        }, shot_res_ok)
+    except Exception as exc:
+        node_down.clear()
+        add_finding("check3_checkpoint_disconnect_and_resume", "PRODUCT_BUG", "저장점 재개 검증 예외", str(exc))
+        record_check("check3_checkpoint_disconnect_and_resume", "FAIL", {"error": traceback.format_exc()[-800:]},
+                     take_shot(req_page, "09_resume_fail.png"))
+
+    # Check 5b (c3ee3661): Closed terminal tab in Web Desktop TerminalSessionView does NOT reopen across 5s refresh
+    try:
+        req_page.get_by_role("button", name=re.compile(r"Web Desktop")).click()
+        dock_term = req_page.get_by_test_id("desktop-dock-tile-terminal")
+        expect(dock_term).to_be_visible(timeout=15_000)
+        dock_term.click()
+        term_view = req_page.get_by_test_id("terminal-session-view-container")
+        expect(term_view).to_be_visible(timeout=15_000)
+        tabs_loc = req_page.locator("[data-testid^='session-tab-']")
+        close_loc = req_page.locator("[data-testid^='close-session-']")
+        tabs_initial = tabs_loc.count()
+        # Add tabs until at least 2 tabs are open (close buttons appear when sessions.length > 1)
+        while tabs_loc.count() < max(2, tabs_initial + 1):
+            req_page.get_by_test_id("new-session-select").select_option(f"ide:{node_id}")
+            time.sleep(0.5)
+        tabs_after_add = tabs_loc.count()
+        assert tabs_after_add >= 2, f"Expected >=2 tabs: initial={tabs_initial}, after_add={tabs_after_add}"
+        expect(close_loc.last).to_be_visible(timeout=5_000)
+        close_loc.last.click()
+        time.sleep(0.5)
+        tabs_after_close = tabs_loc.count()
+        # Wait across App.tsx's 5s periodic fetchNodes/fetchWorkspaces poll!
+        time.sleep(6.5)
+        tabs_after_poll = tabs_loc.count()
+        shot_tab_closed = take_shot(req_page, "09e_terminal_tab_stays_closed.png")
+        tab_ok = (tabs_after_close == tabs_after_add - 1 and tabs_after_poll == tabs_after_close)
+        if not tab_ok:
+            add_finding("check5b_closed_terminal_tab", "UI_BUG",
+                        "닫은 터미널 탭이 5초 갱신 뒤 다시 열림",
+                        f"initial={tabs_initial}, after_add={tabs_after_add}, after_close={tabs_after_close}, after_poll={tabs_after_poll}")
+        record_check("check5b_closed_terminal_tab_stays_closed", "PASS" if tab_ok else "FAIL", {
+            "tabsInitial": tabs_initial,
+            "tabsAfterAdd": tabs_after_add,
+            "tabsAfterClose": tabs_after_close,
+            "tabsAfter5sRefresh": tabs_after_poll,
+        }, shot_tab_closed)
+        req_page.get_by_test_id("desktop-mode-switcher").click()
+        expect(req_page.get_by_test_id("header-tab-mlops")).to_be_visible(timeout=15_000)
+    except Exception as exc:
+        try:
+            if req_page.get_by_test_id("desktop-mode-switcher").count() > 0:
+                req_page.get_by_test_id("desktop-mode-switcher").click()
+        except Exception:
+            pass
+        add_finding("check5b_closed_terminal_tab", "UI_BUG", "닫은 터미널 탭 유지 검증 예외", str(exc))
+        record_check("check5b_closed_terminal_tab_stays_closed", "FAIL", {"error": str(exc)},
+                     take_shot(req_page, "09e_terminal_tab_fail.png"))
+
+    # =====================================================================
+    # STEP G: Check 4 — Unsupported Notices (Verify & Deployment) + Logout
+    # =====================================================================
+    try:
+        req_page.get_by_test_id("header-tab-mlops").click()
+        req_page.get_by_test_id("tab-verify").click()
+        node_ver_notice = req_page.get_by_test_id("node-verification-unsupported")
+        expect(node_ver_notice).to_be_visible(timeout=15_000)
+        node_ver_text = node_ver_notice.inner_text()
+        shot_ver = take_shot(req_page, "10a_unsupported_node_verify.png")
+
+        release_evidence = proof.releases(req_page, origin, biz_dsn, tenant_id, user_ids["approver1"])
+        record_check("card25_releases", "PASS", release_evidence, take_shot(req_page, "card25-releases.png"))
+        dep_acc_notice = req_page.get_by_test_id("deployment-acceptance-unsupported")
+        expect(dep_acc_notice).to_be_visible(timeout=15_000)
+        dep_acc_text = dep_acc_notice.inner_text()
+        shot_dep_un = take_shot(req_page, "10b_unsupported_deployment_acceptance.png")
+
+        record_check("check4_unsupported_notices", "PASS", {
+            "nodeVerificationNotice": node_ver_text,
+            "deploymentAcceptanceNotice": dep_acc_text,
+            "nodeVerifyShot": shot_ver,
+        }, shot_dep_un)
+    except Exception as exc:
+        add_finding("check4_unsupported_notices", "UI_BUG", "미지원 안내 표시 검증 실패", str(exc))
+        record_check("check4_unsupported_notices", "FAIL", {"error": str(exc)},
+                     take_shot(req_page, "10_unsupported_fail.png"))
+
+    # Logout & back-button protection
+    req_page.get_by_role("button", name="로그아웃").click()
+    expect(req_page.get_by_role("button", name="조직 계정으로 로그인")).to_be_visible(timeout=15_000)
+    req_page.go_back()
+    time.sleep(0.8)
+    still_login = req_page.get_by_role("button", name="조직 계정으로 로그인").count() > 0
+    record_check("logout_and_back_protection", "PASS" if still_login else "FAIL",
+                 {"stillOnLoginScreen": still_login}, take_shot(req_page, "11_logout_back.png"))
+
+
+
+JOURNEY_CHECKS = {"card25_attempts", "card25_storage", "card25_lineage", "card25_release_deployment", "card25_releases"}
+
+
+def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
+    """The complete release journey on a 0074 database that is upgraded to the head with the official commands."""
+    with official_journey(monkeypatch, tmp_path, fresh=False, required=JOURNEY_CHECKS) as j:
+        _full_journey(j)
+
+
+def test_fresh_install_full_journey(monkeypatch, tmp_path):
+    """The same journey on an empty database and the official LAN installation. Only the login is synthetic."""
+    with official_journey(monkeypatch, tmp_path, required=JOURNEY_CHECKS) as j:
+        _full_journey(j)
+
 
 
 def test_unlabeled_image_refuses_checkpoint_run_on_screen(monkeypatch, tmp_path):

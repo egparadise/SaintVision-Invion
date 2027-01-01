@@ -1004,7 +1004,7 @@
    ]
   },
   {
-   "title": "시간 제한·복구 계획·운영 통제·격리·이어 올리기 화면",
+   "title": "시간 제한·복구 계획·운영 통제·격리·폐기된 인증서·이어 올리기 화면",
    "workflow": "supplement-screen.yml",
    "start": [
     {
@@ -1026,6 +1026,10 @@
     },
     {
      "name": "Supplement screen (quarantine)",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Supplement screen (revoked)",
      "minimumPassed": 1
     },
     {
@@ -1057,6 +1061,12 @@
      "minimumPassed": 1,
      "artifact": "supplement-screen-quarantine",
      "job": "Supplement screen (quarantine)"
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "supplement-screen-revoked",
+     "job": "Supplement screen (revoked)"
     },
     {
      "file": "journey\\.xml",
@@ -1135,6 +1145,23 @@
      "job": "Supplement screen (quarantine)"
     },
     {
+     "title": "revoked",
+     "file": "journey-report\\.json",
+     "artifact": "supplement-screen-revoked",
+     "pass": {
+      "scenario": [
+       "revoked"
+      ],
+      "checks.revoked.status": [
+       "PASS"
+      ],
+      "status": [
+       "PASS"
+      ]
+     },
+     "job": "Supplement screen (revoked)"
+    },
+    {
      "title": "upload",
      "file": "journey-report\\.json",
      "artifact": "supplement-screen-upload",
@@ -1154,7 +1181,7 @@
    ]
   },
   {
-   "title": "전체 화면 여정과 노드 끊김",
+   "title": "전체 화면 여정, 새 설치의 카드 25 화면과 노드 끊김",
    "workflow": "next-core-resume-journey.yml",
    "start": [
     {
@@ -1167,6 +1194,54 @@
      "minimumPassed": 2
     },
     {
+     "name": "Fresh Install Journey",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Long Run Node Cut (short)",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Long Run Node Cut (expired)",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Long Run Node Cut (no-checkpoint)",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Missing Model Conditions",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Evaluation Gate",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Approval Expiry",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Model Run (default node)",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Model Run (chosen node)",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Run Logs",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Sealed Files",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Folder Samples",
+     "minimumPassed": 1
+    },
+    {
      "name": "Node Disconnect Resume (30s)",
      "minimumPassed": 1
     },
@@ -1176,6 +1251,18 @@
     },
     {
      "name": "Node Disconnect Resume (300s)",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Node Disconnect Resume (70s-locks)",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Node Disconnect Resume (70s-leaver)",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Node Disconnect Resume (70s-git)",
      "minimumPassed": 1
     }
    ],
@@ -1209,28 +1296,190 @@
        "PASS"
       ]
      }
+    },
+    {
+     "title": "끊김 뒤 재개 30s",
+     "job": "Node Disconnect Resume (30s)",
+     "artifact": "release-disconnect-30s",
+     "file": "disconnect-matrix-report\\.json",
+     "pass": {
+      "status": [
+       "PASS"
+      ],
+      "scenario": [
+       ""
+      ],
+      "cases.30s.status": [
+       "PASS"
+      ]
+     }
+    },
+    {
+     "title": "끊김 뒤 재개 70s-locks",
+     "job": "Node Disconnect Resume (70s-locks)",
+     "artifact": "release-disconnect-70s-locks",
+     "file": "disconnect-matrix-report\\.json",
+     "pass": {
+      "status": [
+       "PASS"
+      ],
+      "scenario": [
+       "locks"
+      ],
+      "cases.70s.status": [
+       "PASS"
+      ]
+     }
+    },
+    {
+     "title": "끊김 뒤 재개 70s-leaver",
+     "job": "Node Disconnect Resume (70s-leaver)",
+     "artifact": "release-disconnect-70s-leaver",
+     "file": "disconnect-matrix-report\\.json",
+     "pass": {
+      "status": [
+       "PASS"
+      ],
+      "scenario": [
+       "leaver"
+      ],
+      "cases.70s.status": [
+       "PASS"
+      ]
+     }
+    },
+    {
+     "title": "끊김 뒤 재개 70s-git",
+     "job": "Node Disconnect Resume (70s-git)",
+     "artifact": "release-disconnect-70s-git",
+     "file": "disconnect-matrix-report\\.json",
+     "pass": {
+      "status": [
+       "PASS"
+      ],
+      "scenario": [
+       "git"
+      ],
+      "cases.70s.status": [
+       "PASS"
+      ]
+     }
     }
    ],
    "junit": [
     {
      "file": "journey\\.xml",
      "minimumPassed": 2,
-     "artifact": "release-journey"
+     "artifact": "release-journey",
+     "job": "Full UI Journey + Unlabeled Refusal"
     },
     {
-     "file": "disconnect-30s\\.xml",
+     "file": "journey\\.xml",
      "minimumPassed": 1,
-     "artifact": "release-disconnect-30s"
+     "artifact": "fresh-journey",
+     "job": "Fresh Install Journey"
     },
     {
-     "file": "disconnect-70s\\.xml",
+     "file": "journey\\.xml",
      "minimumPassed": 1,
-     "artifact": "release-disconnect-70s"
+     "artifact": "node-cut-short",
+     "job": "Long Run Node Cut (short)"
     },
     {
-     "file": "disconnect-300s\\.xml",
+     "file": "journey\\.xml",
      "minimumPassed": 1,
-     "artifact": "release-disconnect-300s"
+     "artifact": "node-cut-expired",
+     "job": "Long Run Node Cut (expired)"
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "node-cut-no-checkpoint",
+     "job": "Long Run Node Cut (no-checkpoint)"
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "model-conditions",
+     "job": "Missing Model Conditions"
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "evaluation-gate",
+     "job": "Evaluation Gate"
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "approval-expiry",
+     "job": "Approval Expiry"
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "model-run-default",
+     "job": "Model Run (default node)"
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "model-run-chosen",
+     "job": "Model Run (chosen node)"
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "run-logs",
+     "job": "Run Logs"
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "sealed-files",
+     "job": "Sealed Files"
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "folder-samples",
+     "job": "Folder Samples"
+    },
+    {
+     "file": "disconnect\\-30s\\.xml",
+     "minimumPassed": 1,
+     "artifact": "release-disconnect-30s",
+     "job": "Node Disconnect Resume (30s)"
+    },
+    {
+     "file": "disconnect\\-70s\\.xml",
+     "minimumPassed": 1,
+     "artifact": "release-disconnect-70s",
+     "job": "Node Disconnect Resume (70s)"
+    },
+    {
+     "file": "disconnect\\-300s\\.xml",
+     "minimumPassed": 1,
+     "artifact": "release-disconnect-300s",
+     "job": "Node Disconnect Resume (300s)"
+    },
+    {
+     "file": "disconnect\\-70s\\.xml",
+     "minimumPassed": 1,
+     "artifact": "release-disconnect-70s-locks",
+     "job": "Node Disconnect Resume (70s-locks)"
+    },
+    {
+     "file": "disconnect\\-70s\\.xml",
+     "minimumPassed": 1,
+     "artifact": "release-disconnect-70s-leaver",
+     "job": "Node Disconnect Resume (70s-leaver)"
+    },
+    {
+     "file": "disconnect\\-70s\\.xml",
+     "minimumPassed": 1,
+     "artifact": "release-disconnect-70s-git",
+     "job": "Node Disconnect Resume (70s-git)"
     }
    ]
   },
@@ -1962,6 +2211,9 @@
       "tests/integration/test_storage_sample_browser.py": "product-browser.yml",
       "tests/integration/test_business_resume_browser.py": "product-browser.yml",
       "tests/integration/test_next_core_resume_journey.py": "next-core-resume-journey.yml",
+      "tests/integration/test_card25_journeys.py": "next-core-resume-journey.yml",
+      "tests/integration/test_card25_local_model.py": "next-core-resume-journey.yml",
+      "tests/integration/test_card25_records.py": "next-core-resume-journey.yml",
       "tests/integration/test_resume_disconnect_matrix.py": "next-core-resume-journey.yml",
       "tests/integration/test_live_renewal.py": "long-run-node.yml",
       "tests/integration/test_live_renewal_load.py": "long-run-node.yml",
@@ -2964,6 +3216,74 @@
   {
    "test": "tests\\.integration\\.test_supplement_screen::test_supplement_screen",
    "reason": "실제 노드와 서버로 화면 보강 시험을 실행하고 각 시나리오의 결과를 따로 확인합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_next_core_resume_journey::test_final_ui_full_journey_official_cli",
+   "reason": "0074에서 올린 DB의 전체 화면 여정을 실제로 실행해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_next_core_resume_journey::test_unlabeled_image_refuses_checkpoint_run_on_screen",
+   "reason": "저장점 표시가 없는 이미지를 시작 전에 거절하는 화면을 실제로 실행해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_next_core_resume_journey::test_fresh_install_full_journey",
+   "reason": "공식 초기 설치에서 시작한 전체 화면 여정을 실제로 실행해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_card25_journeys::test_node_cut_during_long_run\\[short\\]",
+   "reason": "카드 25의 화면 시험을 공식 초기 설치에서 실제로 실행해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_card25_journeys::test_node_cut_during_long_run\\[expired\\]",
+   "reason": "카드 25의 화면 시험을 공식 초기 설치에서 실제로 실행해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_card25_journeys::test_node_cut_during_long_run\\[no\\-checkpoint\\]",
+   "reason": "카드 25의 화면 시험을 공식 초기 설치에서 실제로 실행해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_card25_journeys::test_model_conditions_are_missing",
+   "reason": "카드 25의 화면 시험을 공식 초기 설치에서 실제로 실행해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_card25_journeys::test_evaluation_gate",
+   "reason": "카드 25의 화면 시험을 공식 초기 설치에서 실제로 실행해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_card25_journeys::test_approvals_are_rejected_outdated_and_expire",
+   "reason": "카드 25의 화면 시험을 공식 초기 설치에서 실제로 실행해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_card25_local_model::test_local_model_runs_and_is_repeated\\[default\\]",
+   "reason": "카드 25의 화면 시험을 공식 초기 설치에서 실제로 실행해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_card25_local_model::test_local_model_runs_and_is_repeated\\[chosen\\]",
+   "reason": "카드 25의 화면 시험을 공식 초기 설치에서 실제로 실행해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_card25_records::test_row29_logs",
+   "reason": "카드 25의 화면 시험을 공식 초기 설치에서 실제로 실행해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_card25_records::test_row32_sealed_files",
+   "reason": "카드 25의 화면 시험을 공식 초기 설치에서 실제로 실행해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_card25_records::test_row52_folder_samples",
+   "reason": "카드 25의 화면 시험을 공식 초기 설치에서 실제로 실행해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_screen_actions::test_cancel_overlap_and_capacity",
+   "reason": "대기, 취소, 정지 확인과 증거 보기의 정지 표시를 실제 노드로 실행해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_fabric_screen_proof::test_fabric_and_run_record_screen",
+   "reason": "풀 선택과 자원, 봉인 화면을 실제 노드로 실행해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_resume_disconnect_matrix::test_resume_disconnect_durations_matrix",
+   "reason": "노드 끊김 뒤의 재개와 편집 잠금, Git 게시를 실제 노드로 실행하고 각 시나리오의 결과를 따로 확인합니다"
   },
   {
    "test": "tests\\.integration\\.test_live_checkpoint_node::test_two_published_checkpoints_restart_and_fresh_approval\\[empty_resources\\]",
@@ -4952,6 +5272,14 @@
   {
    "test": "tests\\.test_hosted_gateway_port::test_owner_changed_during_probe",
    "reason": "GitHub 임시 실행기의 443 포트 소유자 확인과 시험용 관문 주소 제한을 검사합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_business_start_real_pg::test_remove_waits_for_readers_without_holding_project",
+   "reason": "구성원 제외가 읽기 요청에 밀리지 않고, 시간이 지나면 되돌아가 같은 요청으로 다시 할 수 있는지 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_business_start_real_pg::test_remove_timeout_rolls_back_and_same_key_can_commit",
+   "reason": "구성원 제외가 읽기 요청에 밀리지 않고, 시간이 지나면 되돌아가 같은 요청으로 다시 할 수 있는지 확인해야 합니다"
   }
  ],
  "exceptions": [

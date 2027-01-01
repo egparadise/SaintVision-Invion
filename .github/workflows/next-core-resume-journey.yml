@@ -1,12 +1,15 @@
 name: Full UI Journey & 30s/70s/300s Disconnect Matrix
 
-# Runs 4 parallel jobs on the checked-out revision:
-#   1) journey-and-nolabel: full UI journey with freshly built inv-node + packaged
-#      product workload image (docs/workload-image.md), synthetic stub evaluation
-#      (zero outbound network requests; NOT real external AI eval evidence),
-#      05 doc 3-line Python terminal example, AND unlabeled image refusal.
-#   2-4) disconnect-matrix (30s, 70s, 300s in parallel): real SIGKILL node disconnects with
-#      periodic DB state transition timeline and full Chromium UI resume verification (exact 15s wait).
+# Runs parallel jobs on the checked-out revision, each with the production web bundle, the real inv-node and the
+# packaged product workload image (docs/workload-image.md):
+#   screen-journeys: the full UI journey on an upgraded 0074 database and on a new official installation, the
+#      refusal of an unlabeled image, and the card 25 cases on a new official installation: a Node that is cut
+#      off during a long run, missing model conditions, evaluation, approval expiry, a model run on a Node that
+#      the server or the person chose, logs, sealed files and folder samples. Evaluation is a synthetic stub
+#      (zero outbound network requests; NOT real external AI eval evidence).
+#   disconnect-matrix: real SIGKILL node disconnects of 30s, 70s and 300s with a periodic DB state timeline and
+#      the resume on screen (exact 15s wait), and after 70s also the edit locks, a holder who leaves, and Git.
+# Every job is far from its 30 minutes: the longest, approval expiry, waits for the real 10-minute deadline.
 # operationalAcceptance is strictly false; this does NOT replace human acceptance.
 
 on:
@@ -23,19 +26,64 @@ permissions:
   contents: read
 
 jobs:
-  journey-and-nolabel:
-    name: Full UI Journey + Unlabeled Refusal
+  screen-journeys:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Full UI Journey + Unlabeled Refusal
+            artifact: release-journey
+            tests: >-
+              tests/integration/test_next_core_resume_journey.py::test_final_ui_full_journey_official_cli
+              tests/integration/test_next_core_resume_journey.py::test_unlabeled_image_refuses_checkpoint_run_on_screen
+          - name: Fresh Install Journey
+            artifact: fresh-journey
+            tests: tests/integration/test_next_core_resume_journey.py::test_fresh_install_full_journey
+          - name: Long Run Node Cut (short)
+            artifact: node-cut-short
+            tests: tests/integration/test_card25_journeys.py::test_node_cut_during_long_run[short]
+          - name: Long Run Node Cut (expired)
+            artifact: node-cut-expired
+            tests: tests/integration/test_card25_journeys.py::test_node_cut_during_long_run[expired]
+          - name: Long Run Node Cut (no-checkpoint)
+            artifact: node-cut-no-checkpoint
+            tests: tests/integration/test_card25_journeys.py::test_node_cut_during_long_run[no-checkpoint]
+          - name: Missing Model Conditions
+            artifact: model-conditions
+            tests: tests/integration/test_card25_journeys.py::test_model_conditions_are_missing
+          - name: Evaluation Gate
+            artifact: evaluation-gate
+            tests: tests/integration/test_card25_journeys.py::test_evaluation_gate
+          - name: Approval Expiry
+            artifact: approval-expiry
+            tests: tests/integration/test_card25_journeys.py::test_approvals_are_rejected_outdated_and_expire
+          - name: Model Run (default node)
+            artifact: model-run-default
+            tests: tests/integration/test_card25_local_model.py::test_local_model_runs_and_is_repeated[default]
+          - name: Model Run (chosen node)
+            artifact: model-run-chosen
+            tests: tests/integration/test_card25_local_model.py::test_local_model_runs_and_is_repeated[chosen]
+          - name: Run Logs
+            artifact: run-logs
+            tests: tests/integration/test_card25_records.py::test_row29_logs
+          - name: Sealed Files
+            artifact: sealed-files
+            tests: tests/integration/test_card25_records.py::test_row32_sealed_files
+          - name: Folder Samples
+            artifact: folder-samples
+            tests: tests/integration/test_card25_records.py::test_row52_folder_samples
     services:
       postgres:
         image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
-          POSTGRES_PASSWORD: fixture
+          POSTGRES_PASSWORD: "fafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafa"
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
     env:
-      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafa@127.0.0.1:5432/postgres
       INV_BROWSER_TEST: '1'
       INV_JOURNEY_REQUIRE_NO_SKIPS: '1'
       BASE_FINAL_RELEASE_SHA: ${{ github.sha }}
@@ -69,9 +117,13 @@ jobs:
           python -m playwright install --with-deps chromium
       - name: Build real production web bundle (apps/web/dist) and run frontend unit tests
         working-directory: apps/web
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
         run: |
           npm ci --ignore-scripts
-          npx vitest run --reporter=verbose tests/list-refresh-keeps-selection.test.tsx tests/business-resume.test.tsx tests/resume-changes.test.tsx tests/next-screen-fixes.test.tsx tests/final-screen-fixes.test.tsx tests/terminal-session-dom.test.tsx tests/long-run-observation.test.ts
+          if [ "$ARTIFACT" = release-journey ]; then
+            npx vitest run --reporter=verbose tests/list-refresh-keeps-selection.test.tsx tests/business-resume.test.tsx tests/resume-changes.test.tsx tests/next-screen-fixes.test.tsx tests/final-screen-fixes.test.tsx tests/terminal-session-dom.test.tsx tests/long-run-observation.test.ts
+          fi
           npm run build
           test -f dist/index.html
       - name: Build inv-node, packaged product workload image (docs/workload-image.md), and unlabeled counterpart
@@ -158,22 +210,22 @@ jobs:
             LIVE="$INV_PART_WRITER_PROOF" nohup sh "$RUNNER_TEMP/attest.sh" > "$RUNNER_TEMP/attest.log" 2>&1 &
           for _ in $(seq 1 60); do test -s "$INV_PART_WRITER_PROOF" && exit 0; sleep 1; done
           cat "$RUNNER_TEMP/attest.log"; exit 1
-      - name: Run full UI journey + unlabeled image refusal
+      - name: Run the screen journey
+        env:
+          TESTS: ${{ matrix.tests }}
         run: |
           set -euo pipefail
-          python -m pytest -q -ra -s --strict-markers -o faulthandler_timeout=500 \
-            tests/integration/test_next_core_resume_journey.py \
+          read -ra tests <<< "$TESTS"
+          python -m pytest -q -ra -s --strict-markers -o faulthandler_timeout=900 "${tests[@]}" \
             --junitxml=.work/next-core-resume-journey/journey.xml
           python - <<'PY'
-          import xml.etree.ElementTree as ET
-          root = ET.parse('.work/next-core-resume-journey/journey.xml').getroot()
-          suites = [root] if root.tag == 'testsuite' else list(root.findall('testsuite'))
-          tests = sum(int(s.attrib.get('tests', 0)) for s in suites)
-          skipped = sum(int(s.attrib.get('skipped', 0)) for s in suites)
-          failures = sum(int(s.attrib.get('failures', 0)) for s in suites)
-          errors = sum(int(s.attrib.get('errors', 0)) for s in suites)
-          print(f'JUnit journey.xml: tests={tests} skipped={skipped} failures={failures} errors={errors}')
-          assert tests == 2 and skipped == 0 and failures == 0 and errors == 0, (tests, skipped, failures, errors)
+          import os, xml.etree.ElementTree as ET
+          cases = ET.parse('.work/next-core-resume-journey/journey.xml').findall('.//testcase')
+          names = sorted(case.get('name') for case in cases)
+          assert names == sorted(test.split('::')[1] for test in os.environ['TESTS'].split()), names
+          bad = [case.get('name') for case in cases if any(case.find(t) is not None for t in ('failure', 'error', 'skipped'))]
+          assert not bad, bad
+          print('passed:', *names)
           PY
       - name: Print reports
         if: always()
@@ -185,33 +237,40 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: release-journey
+          name: ${{ matrix.artifact }}
           path: .work/next-core-resume-journey/
           include-hidden-files: true
           retention-days: 14
 
   disconnect-matrix:
-    name: Node Disconnect Resume (${{ matrix.duration }}s)
+    name: Node Disconnect Resume (${{ matrix.label }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        duration: [30, 70, 300]
+        include:
+          - {label: 30s, duration: 30, scenario: ''}
+          - {label: 70s, duration: 70, scenario: ''}
+          - {label: 300s, duration: 300, scenario: ''}
+          - {label: 70s-locks, duration: 70, scenario: locks}
+          - {label: 70s-leaver, duration: 70, scenario: leaver}
+          - {label: 70s-git, duration: 70, scenario: git}
     services:
       postgres:
         image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
-          POSTGRES_PASSWORD: fixture
+          POSTGRES_PASSWORD: "fafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafa"
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
     env:
-      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafa@127.0.0.1:5432/postgres
       INV_BROWSER_TEST: '1'
       INV_JOURNEY_REQUIRE_NO_SKIPS: '1'
       BASE_FINAL_RELEASE_SHA: ${{ github.sha }}
       INV_RUN_RESUME_DISCONNECT_MATRIX: '1'
       INV_DISCONNECT_ONLY_DURATION: '${{ matrix.duration }}'
+      INV_CARD25_SCENARIO: '${{ matrix.scenario }}'
       PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration
     steps:
       - uses: actions/checkout@v4
@@ -260,6 +319,18 @@ jobs:
             echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node"
             echo "INV_RUN_NODE_TESTS=1"
           } >> "$GITHUB_ENV"
+      - name: Point the fixed GitHub address of this runner at the Git server of the test
+        if: matrix.scenario == 'git'
+        run: |
+          set -euo pipefail
+          tls="$RUNNER_TEMP/git-tls"
+          python tests/integration/card25_git_host.py "$tls"
+          sudo install -m 644 "$tls/ca.crt" /usr/local/share/ca-certificates/card25-runner.crt
+          sudo update-ca-certificates
+          sudo sysctl -q -w net.ipv4.ip_unprivileged_port_start=443
+          echo '127.0.0.1 api.github.com' | sudo tee -a /etc/hosts >/dev/null
+          test "$(getent ahostsv4 api.github.com | awk '{print $1}' | sort -u)" = 127.0.0.1
+          echo "CARD25_GIT_TLS=$tls" >> "$GITHUB_ENV"
       - name: Run real SIGKILL ${{ matrix.duration }}s disconnect & resume verification
         run: |
           set -euo pipefail
@@ -279,6 +350,12 @@ jobs:
           print(f'JUnit {path}: tests={tests} skipped={skipped} failures={failures} errors={errors}')
           assert tests == 1 and skipped == 0 and failures == 0 and errors == 0, (tests, skipped, failures, errors)
           PY
+      - name: Give the GitHub address back
+        if: always() && matrix.scenario == 'git'
+        run: |
+          sudo sed -i '/ api\.github\.com$/d' /etc/hosts
+          sudo rm -f /usr/local/share/ca-certificates/card25-runner.crt
+          sudo update-ca-certificates --fresh >/dev/null
       - name: Print disconnect report
         if: always()
         run: |
@@ -289,7 +366,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: release-disconnect-${{ matrix.duration }}s
+          name: release-disconnect-${{ matrix.label }}
           path: .work/next-core-resume-journey/
           include-hidden-files: true
           retention-days: 14

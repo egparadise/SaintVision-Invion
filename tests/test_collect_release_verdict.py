@@ -1,10 +1,12 @@
 """The release verdict must fail on everything that is not an observed pass."""
 
+import ast
 import copy
 import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
@@ -906,7 +908,7 @@ def test_supplement_requires_every_scenario_and_its_own_artifacts():
     entry = next(row for row in policy["runs"] if row["workflow"] == workflow)
     spec = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8"))
     cases = spec["jobs"]["screen-proof"]["strategy"]["matrix"]["scenario"]
-    assert set(cases) == {"timeout", "repair", "control", "quarantine", "upload"}
+    assert set(cases) == {"timeout", "repair", "control", "quarantine", "revoked", "upload"}
     assert any(row["test"] == r"tests\.integration\.test_supplement_screen::test_supplement_screen"
                for row in policy["requiredTests"])
     for case in cases:
@@ -916,6 +918,72 @@ def test_supplement_requires_every_scenario_and_its_own_artifacts():
         report = next(row for row in entry["reports"] if row["artifact"] == artifact)
         assert report["job"] == f"Supplement screen ({case})"
         assert report["pass"] == {"scenario": [case], f"checks.{case}.status": ["PASS"], "status": ["PASS"]}
+
+
+def _journey():
+    """The journey workflow as written: its screen cases, its disconnect cases and its policy entry."""
+    workflow = "next-core-resume-journey.yml"
+    policy = json.loads(verdict.POLICY.read_text(encoding="utf-8"))
+    jobs = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8"))["jobs"]
+    return (policy, next(row for row in policy["runs"] if row["workflow"] == workflow),
+            *(jobs[name]["strategy"]["matrix"]["include"] for name in ("screen-journeys", "disconnect-matrix")))
+
+
+def _screen_tests():
+    return [test for case in _journey()[2] for test in case["tests"].split()]
+
+
+def test_every_screen_case_has_its_job_junit_and_required_tests():
+    policy, entry, screens, cuts = _journey()
+    wanted = [(case["name"], case["artifact"], r"journey\.xml", len(case["tests"].split())) for case in screens]
+    wanted += [(f"Node Disconnect Resume ({case['label']})", "release-disconnect-" + case["label"],
+                rf"disconnect\-{case['duration']}s\.xml", 1) for case in cuts]
+    assert entry["jobs"] == [{"name": name, "minimumPassed": count} for name, _, _, count in wanted]
+    assert entry["junit"] == [{"file": file, "minimumPassed": count, "artifact": artifact, "job": name}
+                              for name, artifact, file, count in wanted]
+    for test in _screen_tests():
+        name = test.replace("/", ".").replace(".py::", "::")
+        assert sum(bool(re.fullmatch(row["test"], name)) for row in policy["requiredTests"]) == 1, name
+    for case in cuts:
+        report = next(row for row in entry["reports"] if row["artifact"] == "release-disconnect-" + case["label"])
+        assert report["job"] == f"Node Disconnect Resume ({case['label']})"
+        assert report["pass"]["status"] == report["pass"][f"cases.{case['duration']}s.status"] == ["PASS"]
+        assert report["pass"].get("scenario", [""]) == [case["scenario"]]
+
+
+def test_no_screen_test_file_holds_a_test_that_no_case_runs():
+    run_here = {test.split("::")[0]: set() for test in _screen_tests()}
+    for test in _screen_tests():
+        path, name = test.split("::")
+        run_here[path].add(name.split("[")[0])
+    for path, names in run_here.items():
+        tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
+        assert {node.name for node in tree.body if isinstance(node, ast.FunctionDef)
+                and node.name.startswith("test_")} == names, path
+    # Core skips these files, so the collection report must leave each of them to this workflow.
+    left = [row["filesRunElsewhere"] for run in _journey()[0]["runs"] for row in run.get("reports", [])
+            if "filesRunElsewhere" in row]
+    assert len(left) == 1
+    assert {path for path, where in left[0].items() if where == "next-core-resume-journey.yml"} == {
+        *run_here, "tests/integration/test_resume_disconnect_matrix.py"}
+
+
+@pytest.mark.parametrize("state,expected", [("passed", "PASS"), ("skipped", "FAIL"), ("absent", "FAIL")])
+def test_each_new_screen_test_must_pass(saved, state, expected):
+    policy = json.loads(verdict.POLICY.read_text(encoding="utf-8"))
+    names = [test.replace("/", ".").replace(".py::", "::") for test in _screen_tests()]
+    names += ["tests.integration." + name for name in (
+        "test_screen_actions::test_cancel_overlap_and_capacity", "test_fabric_screen_proof::test_fabric_and_run_record_screen",
+        "test_resume_disconnect_matrix::test_resume_disconnect_durations_matrix")]
+    for name in names:
+        saved.policy["requiredTests"] = [row for row in policy["requiredTests"] if re.fullmatch(row["test"], name)]
+        assert len(saved.policy["requiredTests"]) == 1, name
+        module, case = name.split("::")
+        inner = {"passed": "", "skipped": '<skipped message="Explicit browser test opt-in required"/>'}.get(state)
+        saved.put(2, "screen.xml", "<testsuite>" + (
+            f'<testcase classname="{module}" name="{case}">{inner}</testcase>' if inner is not None else "") + "</testsuite>")
+        saved.log(2, LIVE if state != "skipped" else LIVE.replace("1 passed", "1 passed, 1 skipped"))
+        assert saved.judge()["verdict"] == expected, name
 
 
 @pytest.mark.parametrize("current,expected", [("PASS", "PASS"), ("FAIL", "FAIL"), (None, "FAIL")])
