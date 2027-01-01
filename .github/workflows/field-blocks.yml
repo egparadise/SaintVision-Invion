@@ -29,7 +29,7 @@ jobs:
         with: {python-version: '3.12'}
       - name: Images, packages and earlier sources
         run: |
-          python tools/ci_images.py postgres:16-alpine python:3.12-slim "$MINIO_IMAGE" & images=$!
+          python tools/ci_images.py postgres:16-alpine python:3.12-slim pgvector/pgvector:pg16 "$MINIO_IMAGE" & images=$!
           python -m pip install -q -r requirements-backend.txt -r requirements-test.txt playwright==1.62.0 & packages=$!
           git worktree add -q --detach "$RUNNER_TEMP/old74" 31e466c45ef7c79658b5448b1c03844f0084b49a
           git worktree add -q --detach "$RUNNER_TEMP/restore" "$PRODUCT"
