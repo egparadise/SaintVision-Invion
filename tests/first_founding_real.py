@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives import serialization as ser
 from node_transition_approval import TRUST, digest
 from node_founding_approval import canonical
 from five_fleet_regular_cycle import RegularCycle, checked_json, publish_json, retain_control_certificate
-from five_fleet_stop import publication
+from five_fleet_stop import publication, stop_login
 from package_normal_renewal import package
 import node_fixed_backup as backup
 import node_first_release_cli as cli
@@ -343,13 +343,16 @@ def run(linux, doc):
     normal = home / "normal"
     with tarfile.open(home / "regular.tar") as tar:
         tar.extractall(normal, filter="data")
+    handover = getattr(r, "handover", None)
+    if handover:
+        stop_dsn = handover.stop_login("create")
+        handover.stop_login("check")
     old = os.umask(0o077)
     try:
         archives(linux, doc)
     finally:
         os.umask(old)
     r.mark("encrypted recovery set")
-    handover = getattr(r, "handover", None)
     if handover:
         handover.restart()
     secret = secrets.token_hex(32).encode()
@@ -365,7 +368,10 @@ def run(linux, doc):
     for slot, node in linux.ids.items():
         csrs[node] = home / (slot + ".csr")
         r.put(csrs[node], linux.csrs[slot])
-    for number, label in enumerate(["five-renew", "five-rerenew"], 1):
+    if not handover:
+        _, stop_dsn = stop_login(linux.state, r.owner)
+    labels = ["five-renew"] if handover else ["five-renew", "five-rerenew"]
+    for number, label in enumerate(labels, 1):
         cycle = RegularCycle(
             pilot=normal / "tools/lan_pilot.py",
             worker=normal / "deploy/lan/worker_leaf_rotation.py",
@@ -460,6 +466,16 @@ def run(linux, doc):
                 == [(i, 5) for i in range(1, number + 2)]
             )
         r.mark(label + " five finalized and retired")
-        if handover:
-            assert number == 1
-            return
+
+    if handover:
+        handover.stop_login("revoke")
+    else:
+        stop_login(linux.state, r.owner, "revoke")
+        stop_login(linux.state, r.owner, "revoke")
+        stop_login(linux.state, r.owner, reject=True)
+    try:
+        with psycopg.connect(stop_dsn, connect_timeout=5):
+            raise AssertionError("retired connection accepted")
+    except psycopg.OperationalError:
+        pass
+    r.mark("RENEWAL_LOGIN_LIFECYCLE_OK")

@@ -1,6 +1,6 @@
 {
   "schemaVersion": "1.0.0",
-  "verifiedAt": "2027-01-02T02:07:08+09:00",
+  "verifiedAt": "2027-01-02T05:47:29+09:00",
   "definerReview": {
     "policyRevision": "0091_single_operator_approval",
     "reviewDocument": "docs/vault/30_Development/S11_AC11_SEC_DEF_001_allowlist_보안검토_Codex.md",
@@ -10,6 +10,7 @@
       "inv.decide_single_request(uuid, uuid, text, text, text, text, text, timestamp with time zone, text[])",
       "inv.enforce_approval_mode()",
       "inv.finish_login_measurement(uuid, uuid, text, text, text, timestamp with time zone, text[])",
+      "inv.grant_new_project_operator()",
       "inv.issue_single_challenge(uuid, uuid, text, text, text)",
       "inv.lock_approval_mode(uuid)",
       "inv.open_single_request(uuid, text, text)",

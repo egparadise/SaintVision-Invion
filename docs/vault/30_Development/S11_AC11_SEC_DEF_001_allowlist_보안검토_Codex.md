@@ -169,6 +169,7 @@ superuser, BYPASSRLS, 상속이 꺼져 있고 소속 관계와 소유한 표가 
 | `inv.decide_single_request(uuid, uuid, text, text, text, text, text, timestamp with time zone, text[])` | inv_kernel | 확인값과 재로그인 증거, 대기 시간과 현재 권한을 대조한 뒤 결정을 기록한다. |
 | `inv.enforce_approval_mode()` | 별도 부여 없음 | 상태 변경 때 승인 방식과 그 방식의 결정·사용 조건을 적용한다. |
 | `inv.finish_login_measurement(uuid, uuid, text, text, text, timestamp with time zone, text[])` | inv_kernel | 발급한 측정과 새 로그인 시각·인증 수단을 대조해 측정을 끝낸다. |
+| `inv.grant_new_project_operator()` | 별도 부여 없음 | 0082의 전용 생성 역할이 프로젝트 최초 소유자의 요청 권한을 넣을 때만 실행하는 트리거다. 검색 경로는 `pg_catalog,pg_temp`로 고정한다. 같은 조직의 지정 운영자와 사람, 활성 계정과 소유자 자격, 승인 권한을 잠금 아래 대조한다. 단독 방식으로 부여한 승인에는 방식 번호를 기록하고 두 사람 방식으로 복귀할 때 회수한다. 기존 수동 권한은 유지한다. |
 | `inv.issue_single_challenge(uuid, uuid, text, text, text)` | inv_kernel | 대기 시간이 지난 요청에 지정 운영자용 확인값을 연결한다. |
 | `inv.lock_approval_mode(uuid)` | inv_kernel | 해당 조직의 방식 행을 공유 잠금하고 이력과 버전을 대조한다. |
 | `inv.open_single_request(uuid, text, text)` | inv_kernel | 등록된 작업에 대해 지정 운영자의 승인 대기 요청을 만든다. |
@@ -185,3 +186,5 @@ superuser, BYPASSRLS, 상속이 꺼져 있고 소속 관계와 소유한 표가 
 | `inv.suggest_containment(uuid, uuid, text, text, text, text)` | inv_kernel | 제어 제안을 기록해 실제 제어 명령과 구분한다. |
 
 v2 검토 원본의 서명을 정렬하고 `python tools/write_ac11_security_allowlist.py`로 생성한 뒤 `--check`로 대조한다. 함수 정책과 검사기의 Git blob, 허용 목록의 Git blob과 정규화 SHA-256, 서명 수를 같이 고정한다. 브라우저 검증과 RLS 예외는 바꾸지 않는다. 0090 영수증은 원본 커밋에 당시 검사기·함수 정책·허용 목록·표 목록이 함께 있을 때만 재판정한다.
+
+0091의 이전 43개 서명으로 만든 영수증은 해당 소스의 함수 정책, 검사기, 허용 목록, RLS 표 목록이 모두 당시 고정값과 일치할 때만 재판정한다. 새 목록은 기존 43개와 생성 트리거를 합친 44개다.

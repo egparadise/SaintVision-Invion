@@ -322,6 +322,60 @@ class Handover:
         )
         print("ISOLATED_RESTORE_OK", directory.name, flush=True)
 
+    def stop_login(self, step):
+        """The separate installer answers NB-181. Never pass that DSN to rotation."""
+        import pexpect
+
+        path = Path("/etc/saintvision/stop-permit/worker.dsn")
+        if step == "create":
+            assert not os.path.lexists(path.parent)
+        else:
+            prior = sha(path)
+        source = "".join(
+            (BLOCKS / ("NB-" + n + ".bash")).read_text(encoding="utf-8") for n in ("T0", "T1", "181")
+        )
+        params = dict(
+            REPO=Path.cwd(),
+            APPROVED_SHA=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+            PYTHON_BIN=sys.executable,
+            PRIVATE=self.r.tmp,
+            STEP=step,
+            DBA=conninfo_to_dict(self.r.owner)["user"],
+        )
+        source = re.sub(
+            r"([A-Z_]+)='(?:<[^'>]+>|/opt/saintvision/venv/bin/python)'",
+            lambda m: m[1] + "=" + shlex.quote(str(params[m[1]])),
+            source,
+        )
+        script = self.r.tmp / ("stop-login-" + step)
+        self.r.put(script, source.encode())
+        child = pexpect.spawn(
+            "/bin/bash", [str(script)], env=clean(), encoding="utf-8", timeout=45, echo=False
+        )
+        try:
+            child.expect_exact("DSN(화면에 나오지 않음): ")
+            child.sendline(self.r.owner)
+            child.expect_exact("DB=" + self.name + " 로그인=")
+            child.expect(r"(sv_stop_[a-f0-9]{24}) ")
+            worker = child.match[1]
+            if step != "check":
+                child.expect(r"번호 ([0-9]{4}): ")
+                child.sendline(worker + " " + child.match[1])
+            child.expect_exact(
+                ("STOP_LOGIN_RETIRED " if step == "revoke" else "STOP_LOGIN_READY ") + worker
+            )
+            child.expect(pexpect.EOF)
+        except (pexpect.EOF, pexpect.TIMEOUT):
+            raise RuntimeError("NB-181 failed: " + step) from None
+        finally:
+            child.close(force=True)
+        assert child.exitstatus == 0 and sha(self.live) == self.after
+        assert step == "create" or sha(path) == prior
+        dsn = path.read_text().strip()
+        assert conninfo_to_dict(dsn)["user"] == worker and worker != self.role
+        print("NB181_OK", step, flush=True)
+        return dsn
+
     def restart(self):
         from founding_linux import docker
         from inv.db import Database

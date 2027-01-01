@@ -8890,6 +8890,18 @@
    "reason": "한 사람 방식에서 지정한 운영자가 만든 프로젝트에만 승인 권한을 주고, 방식이 끝나면 거두고 기록해야 합니다."
   },
   {
+   "test": "tests\\.integration\\.test_transition_operator_rights_real_pg::test_the_listed_rights_are_enough",
+   "reason": "전환 담당 계정의 권한이 안내서의 표와 정확히 같아야 하며 빠지거나 더해지면 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_transition_operator_rights_real_pg::test_the_guide_shows_how_to_read_the_rights_back",
+   "reason": "전환 담당 계정의 권한이 안내서의 표와 정확히 같아야 하며 빠지거나 더해지면 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_transition_operator_rights_real_pg::test_each_listed_read_is_needed",
+   "reason": "전환 담당 계정의 권한이 안내서의 표와 정확히 같아야 하며 빠지거나 더해지면 거절해야 합니다."
+  },
+  {
    "test": "tests\\.integration\\.test_single_renewal_departure::test_single_departure_four_survivors_and_withdrawal\\[False\\-head\\]",
    "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
   },
