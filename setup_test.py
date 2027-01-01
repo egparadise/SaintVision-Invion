@@ -322,6 +322,11 @@ ThreadingHTTPServer(('0.0.0.0', {port}), H).serve_forever()"""], stdout=subproce
 
     values = lambda: root(f"for u in owner root sv-relay sv-read; do sshd -T -C user=$u,host={HERE},addr={HERE}; done").stdout
     was = values()
+    root(f"sed 's/^reload() {{/reload() {{ return 1/' /root/whole > {tool}")
+    for again in ("처음", "다시"):
+        code, out = owner(SC + "remove")
+        check("회수의 끝에서 sshd가 다시 읽지 못하면 끝났다고 하지 않음: " + again, code and "REMOVED" not in out and root(f"ls {made}").stdout and not root("ls /etc/ssh/sshd_config.d/*sv-screen* 2>/dev/null").stdout, out)
+    root(f"cp /root/whole {tool}")
     code, out = owner(SC + "remove")
     check("회수하면 열린 통로도 끊김", code == 0 and "SCREEN REMOVED" in out and p.wait(20) is not None, out)
     check("회수 뒤 거절", "Permission denied" in end(way(*good)))
@@ -350,10 +355,17 @@ ThreadingHTTPServer(('0.0.0.0', {port}), H).serve_forever()"""], stdout=subproce
     root(f"sed 's/^  reload() /x/; s/^reload() {{/reload() {{ return 1/' {tool} > /root/noreload; cp /root/noreload {tool}")
     code, out = owner(SC + f"add {HERE} {D}/screen.pub")
     check("새로 놓다 실패하면 되돌림", code and "방금 놓은" in out and not root(f"ls {live} {made} 2>/dev/null").stdout and sh("id sv-screen").returncode, out)
-    root(f"cp /root/whole {tool}; sed -i 's/^  record \"$(id -u .*/  exit 9/' {tool}")
+    # cut off right after the account was made, before its number is on record: nobody can tell whose it is
+    root(f"cp /root/whole {tool}; sed -i 's/^    record \"$(id -u .*/    exit 9; fi/' {tool}")
     code, out = owner(SC + f"add {HERE} {D}/screen.pub")
     root(f"cp /root/whole {tool}")
-    check("등록하다 끊김", code == 9 and root(f"head -n 1 {made}").stdout == "making\n" and owner(SC + "on")[0], out)
+    said = [owner(SC + word) for word in (f"add {HERE} {D}/screen.pub", "remove", "on")]
+    check("계정의 번호를 적기 전에 끊기면 이어 쓰지도 지우지도 않음", code == 9 and root(f"head -n 1 {made}").stdout == "making\n" and all(c for c, _ in said) and not sh("id sv-screen").returncode and root("ls -d /home/sv-screen").stdout, (out, said))
+    root("deluser --quiet sv-screen; rm -rf /home/sv-screen")
+    root(f"sed 's/^  install -d -o root -g root -m 0755 \"$H\".*/  exit 9/' /root/whole > {tool}")
+    code, out = owner(SC + f"add {HERE} {D}/screen.pub")
+    root(f"cp /root/whole {tool}")
+    check("번호를 적은 뒤 끊김", code == 9 and root(f"head -n 1 {made}").stdout == root("id -u sv-screen").stdout and owner(SC + "on")[0], out)
     for again in ("끊긴 데서 이어 등록", "같은 등록은 그대로"):
         code, out = owner(SC + f"add {HERE} {D}/screen.pub")
         check(again, code == 0 and "SCREEN CLOSED" in out, out)
