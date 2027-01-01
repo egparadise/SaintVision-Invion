@@ -42,6 +42,9 @@ class Renewal:
         return dict(container_id="b" * 64, proposal_sha256="c" * 64, channel_version=2, policy_version=2)
 
     def status(self):
+        if (self.db.root / "wait").exists():
+            return dict.fromkeys("reason actor held_at wait_until overdue restart_at ended_at".split()) | {
+                "phase": "restarting"}
         return dict.fromkeys("reason actor held_at wait_until overdue restart_at ended_at".split()) | {
             "phase": "verified" if (self.db.root / "worker/completed").exists() else "restarting"}
 
