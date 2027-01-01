@@ -542,6 +542,28 @@ The database rehearsal checks content, grants, the role rebind and the reviewed
 definer profile before running its transactional service probes. Operational
 assignment and service startup still require the separate recovery procedure.
 
+### First release signed on the operator's Windows PC
+
+When the backup custodian does not hold the operator key, run `node_first_release_cli.py issue`
+with `--sign-exchange DIR` instead of `--operator-key`. After reading every backup it writes
+`DIR/NONCE/request.json`, prints the request digest on stderr and waits with its measurement,
+backups and issuance lock in place. Carry the request unchanged into a private folder under
+`SaintVisionIssuance` on the Windows PC and run there:
+
+```
+python tools/node_first_release_signing.py --folder FOLDER --request-sha256 DIGEST
+```
+
+Take DIGEST from the custodian's screen, never from the carried file. Check the displayed target,
+deadline and hashes, type SIGN and enter the passphrase of the existing operator key. Return
+`response.json` to the same `DIR/NONCE` as a root-owned file, renamed into place once complete.
+The custodian measures again, verifies the signature and then publishes the permit as before.
+
+The permit still lives for at most five minutes from the request, including the node's own
+finalization. The answer can be read only by the process that asked. After a timeout, a stopped
+custodian or an interrupted signature, run `issue` again: it makes a new request, and no earlier
+request or answer can be used. Each request is signed once.
+
 ### Interrupted post-overlap publication
 
 Finish normal publication before the signed overlap deadline. Once that policy
