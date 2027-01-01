@@ -176,7 +176,7 @@ def serve(role, source, sink):
 
 
 @contextmanager
-def connection(role):
+def connection(role,deadline=None):
     from renewal_relay import ssh, ENTRY, decode
     cfg = decode(read(TRUST/"issuance-transfer.json"))
     require(set(cfg) == {"node2","node3"} and cfg["node2"]["host"] != cfg["node3"]["host"]
@@ -188,11 +188,18 @@ def connection(role):
     cmd[-1] = "/opt/saintvision/issuance-transfer-"+role
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as proc:
+        timer=None
+        if deadline is not None:
+            import threading,time
+            timer=threading.Timer(max(0,deadline-time.monotonic()),proc.kill)
+            timer.daemon=True
+            timer.start()
         try:
             yield proc.stdout, proc.stdin
             proc.stdin.close()
             require(proc.wait(timeout=15) == 0 and not proc.stdout.read(1), "remote failure")
         finally:
+            if timer is not None:timer.cancel()
             if proc.poll() is None:
                 proc.kill()
 
@@ -253,7 +260,9 @@ def client(mode, token):
             warn()
 
 def backup(token):
-    with connection("node3") as (src,out):
+    import time
+    deadline=time.monotonic()+45
+    with connection("node3",deadline) as (src,out):
         send(out,canonical(dict(mode="todo",token=token)))
         jobs=parse(receive(src))["jobs"]
         require(type(jobs) is list and len(jobs)<=64,"invalid list")
@@ -262,10 +271,10 @@ def backup(token):
         raw,proof=read(p[0]),read(p[1])
         result=read(p[2]) if os.path.lexists(p[2]) else b"spent"
         expected=recovery.live(sys.modules[__name__],raw,proof,result,"node5")
-        with connection("node2") as (src,out):
+        with connection("node2",deadline) as (src,out):
             send(out,canonical(dict(mode="ledger",token=job)))
             require(receive(src)==expected,"original ledger differs")
-        with connection("node3") as (src,out):
+        with connection("node3",deadline) as (src,out):
             send(out,canonical(dict(mode="archive",token=job)))
             send(out,proof)
             send(out,expected)

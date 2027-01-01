@@ -172,6 +172,15 @@ def regular_test(owner,tenant,count):
     with patch("builtins.input",return_value=t.digest(req)):
         t.client("request",job)
     assert (t.EX/job/"request.json").read_bytes()==req
+    if count==4:
+        original=state/("renewal-"+body["operation"]+".request")
+        original.write_bytes(t.canonical(dict(request=body,source="changed")))
+        with patch("builtins.input",return_value=t.digest(req)),patch.object(t,"warn") as warning:
+            t.client("request",job)
+            warning.assert_called_once()
+        original.write_bytes(req)
+        print("same-count substitution warned without blocking retry",flush=True)
+
     (box/job).rename(box/("pc3-"+job))
     (box/job).mkdir()
     time.sleep(61)
@@ -247,6 +256,25 @@ def regular_test(owner,tenant,count):
             fail(lambda:t.recovery.compare_local(t,folder,state))
             lost.rename(state/"isolated")
             print("lost pending detected against CP",flush=True)
+            extra=uid()
+            orphan=box/extra
+            orphan.mkdir()
+            alt=dict(body,operation=uid())
+            alt["serials"]=r.serials(alt)
+            ar=t.canonical(dict(request=alt,source=sign(r.SOURCE,alt,control)))
+            (orphan/"request.json").write_bytes(ar)
+            (orphan/"recovery-pending.json").write_bytes(t.canonical(dict(operation=alt["operation"],request=t.digest(ar))))
+            fail(lambda:t.recovery.compare_local(t,folder,state))
+            fail(lambda:t.recovery.finalize(t,state,job))
+            orphan.rename(box/("orphan-"+extra))
+            original=state/("renewal-"+body["operation"]+".request")
+            original.write_bytes(smaller)
+            fail(lambda:t.recovery.compare_local(t,folder,state))
+            fail(lambda:t.recovery.finalize(t,state,job))
+            original.write_bytes(req)
+            assert (seq,sha)==t.recovery.finalize(t,state,job)
+            print("orphan marker and same-count substitution refused, exact copy resumed",flush=True)
+
             with patch("sys.argv",["owner_custody.py","audit",str(seq),sha,"pc2","9"*64,"8"*64,t.digest(other)]):
                 fail(owner_custody.main)
             assert not list((pub/"rescue").glob("*.release"))
@@ -458,7 +486,11 @@ def main():
     fail(lambda:get_box(secret))
     fail(lambda:get_box(t.canonical(dict(vault.header("pc2",tenant),blob=base64.b64encode(secret).decode()))))
     print("sealed copy through forced command only, renamed and encoded key rejected",flush=True)
-    for count in (4,2,3,5):regular_test(owner,uid(),count)
+    for count in (4,2,3,5):
+        regular_test(owner,uid(),count)
+        for home in list(box.iterdir()):
+            if (home/"recovery-pending.json").exists():home.rename(box/("prior-"+home.name))
+
 
 
 if __name__=="__main__":
