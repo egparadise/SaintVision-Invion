@@ -9,7 +9,7 @@ hasnt(){ if grep -qF -- "$3" <<<"$2"; then fail "$1" "$2"; else pass "$1"; fi; }
 . /etc/os-release; echo "$PRETTY_NAME"; sudo -V 2>&1 | head -1; sudo sshd -V 2>&1 | head -1 || true
 sudo systemctl enable --now ssh >/dev/null 2>&1; sudo mkdir -p /run/sshd
 sudo adduser --quiet --disabled-password --gecos '' owner; echo "owner:$PW" | sudo chpasswd
-sudo usermod -aG sudo,docker owner
+sudo usermod -aG docker owner   # 비밀번호가 필요한 sudo 그룹은 로그인 시험 때 넣는다
 echo 'owner ALL=(ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/zz-trial >/dev/null
 K=$(mktemp -d); for k in agent-old agent-read relay issue owner other; do ssh-keygen -q -t ed25519 -N '' -C $k -f $K/$k; done
 sudo cp -r access $D; sudo cp $K/{agent-old,agent-read,relay,issue,owner}.pub $D/
@@ -39,6 +39,7 @@ has 'SSH 창에서 create 거절' "$(r agent-old owner "bash $D/sv-access.sh cre
 has 'SSH 표시를 지워도 거절' "$(r agent-old owner "env -u SSH_CONNECTION bash $D/sv-access.sh create $SLOT $A")" 'SSH에서 시작한 창'
 own "echo '# x' >> $D/sv-read-gate" ; has '바뀐 파일 거절' "$(acc create $SLOT $A)" '승인된 것과 다릅니다'; sudo cp access/sv-read-gate $D/; sudo chown owner: $D/sv-read-gate
 has 'create' "$(acc create $SLOT $A)" 'ACCOUNTS OK'
+id sv-relay >/dev/null 2>&1 || { echo 'RESULT 준비 실패'; exit 1; }
 has 'create 되풀이 거절' "$(acc create $SLOT $A)" '이미 있습니다'
 for u in sv-read sv-relay; do is "$u 그룹" "$(id -nG $u | tr ' ' '\n' | grep -vx users | sort | paste -sd' ')" "$u"
   is "$u 홈에 root 것이 아닌 파일 없음" "$(sudo find /home/$u ! -user root | wc -l)" 0
@@ -110,9 +111,9 @@ kill -0 $held 2>/dev/null && fail '옛 접속이 남음' || pass '옛 접속이 
 is '옛 열쇠가 목록에 없음' "$(sudo grep -cF "$(cut -d' ' -f2 $K/agent-old.pub)" $HOMEDIR/.ssh/authorized_keys)" 0
 has '옛 열쇠 거절' "$(r agent-old owner id)" 'Permission denied'; has '다른 열쇠 그대로' "$(r other owner 'echo OK1')" OK1; has '사용자 열쇠 그대로' "$(r owner owner 'echo OK2')" OK2; has '조회 그대로' "$(r agent-read sv-read host)" NTPSynchronized
 has '되풀이 cut 거절' "$(acc cut)" '바꾸지 않았습니다'
-sudo rm /etc/sudoers.d/zz-trial
+sudo rm /etc/sudoers.d/zz-trial; sudo usermod -aG sudo owner
 is '비밀번호 로그인과 sudo가 그대로' "$(printf '%s\n' "$PW" | sudo -u nobody su owner -c 'id -un' 2>/dev/null | tail -1):$(sudo -u owner bash -c "sudo -k; printf '%s\n' '$PW' | sudo -S -p '' id -u" 2>/dev/null)" 'owner:0'
-echo 'owner ALL=(ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/zz-trial >/dev/null
+sudo gpasswd -d owner sudo >/dev/null; echo 'owner ALL=(ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/zz-trial >/dev/null
 
 echo '== 키가 생긴 뒤, 제한, 조용한지, 지우기'
 sudo mkdir -p /srv/saintvision-node/$SLOT/config; sudo touch /srv/saintvision-node/$SLOT/config/node-key.pem; now=$(AK)
