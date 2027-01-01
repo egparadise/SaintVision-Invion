@@ -156,6 +156,7 @@ describe('evaluation to release on the screen', () => {
     expect(find('register-evidence-missing')!.textContent).toContain('Git 게시, 통과한 평가');
     await fill('input-register-version', '1.0.0');
     await fill('input-register-sha256', DIGEST);
+    await fill('input-register-bytesize', '42');
     await fill('select-register-run', RUN);
     await fill('select-register-dataset-version', 'dsv_1');
     await fill('select-register-git-operation', GIT);

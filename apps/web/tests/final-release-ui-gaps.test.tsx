@@ -647,6 +647,7 @@ describe('Final Release UI Gaps (Deliverables 1, 2, 3)', () => {
       await act(async () => {
         setInputValue(regVer, '1.0.1');
         setInputValue(regSha, 'a'.repeat(64));
+        setInputValue(container.querySelector<HTMLInputElement>('[data-testid="input-register-bytesize"]')!, '42');
       });
       await act(async () => {
         container.querySelector<HTMLInputElement>('[data-testid="register-without-run"]')!.click();

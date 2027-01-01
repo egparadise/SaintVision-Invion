@@ -100,7 +100,40 @@ describe('registering a model version with the Run that made it', () => {
     await click('tab-register');
     await set('input-register-version', '1.0.0');
     await set('input-register-sha256', 'a'.repeat(64));
+    await set('input-register-bytesize', '42');
   };
+
+  it('uses only a matching verified artifact from the selected Run', async () => {
+    await open();
+    vi.mocked(client.apiClient).mockResolvedValueOnce({
+      source: 'execution-kernel', runId: 'run_ok', count: 2, verifiedCount: 2,
+      artifacts: [
+        { verified: true, checksumSha256: 'b'.repeat(64), byteSize: 5 },
+        { verified: true, checksumSha256: 'a'.repeat(64), byteSize: 77 },
+      ],
+    });
+    await set('select-register-run', 'run_ok');
+    const size = at('input-register-bytesize') as HTMLInputElement;
+    expect(size.value).toBe('77');
+    expect(size.readOnly).toBe(true);
+    await click('btn-register-version');
+    expect(sent[0]!.body.byteSize).toBe(77);
+    await set('input-register-sha256', 'c'.repeat(64));
+    expect(size.value).toBe('');
+    expect((at('btn-register-version') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('blocks missing, zero and unsafe sizes when the server cannot match the file', async () => {
+    await open();
+    await click('register-without-run');
+    for (const size of ['', '0', '9007199254740992']) {
+      await set('input-register-bytesize', size);
+      const button = at('btn-register-version') as HTMLButtonElement;
+      expect(button.disabled).toBe(true);
+      await act(async () => { button.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+      expect(sent).toEqual([]);
+    }
+  });
 
   it('offers only succeeded Runs of this project and says what registering without one means', async () => {
     await open();
@@ -117,8 +150,9 @@ describe('registering a model version with the Run that made it', () => {
     await set('input-register-sha256', 'b'.repeat(64));
     expect(button.disabled).toBe(true);
     await set('input-register-sha256', 'a'.repeat(64));
+    await set('input-register-bytesize', '42');
     await click('btn-register-version');
-    expect(sent[0]!.body).toEqual({ version: '1.0.0', contentSha256: 'a'.repeat(64), byteSize: 0 });
+    expect(sent[0]!.body).toEqual({ version: '1.0.0', contentSha256: 'a'.repeat(64), byteSize: 42 });
   });
 
   it('sends the chosen Run and data version, with a new key for every change and the same key for a retry', async () => {
@@ -143,6 +177,7 @@ describe('registering a model version with the Run that made it', () => {
     await open();
     await set('select-register-run', 'run_ok');
     await set('input-project-id', 'prj_2');
+    await set('input-register-bytesize', '42');
     expect((at('select-register-run') as HTMLSelectElement).value).toBe('');
     expect((at('btn-register-version') as HTMLButtonElement).disabled).toBe(true);
     await click('register-without-run');
