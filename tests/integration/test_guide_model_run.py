@@ -55,7 +55,7 @@ def login(a, k, person):
 def tab(k, page):
     k.press(page, "Web Desktop")
     if not k.sees(page, TAB, 2):
-        k.press(page, "AI Model Studio")
+        k.press(page, "Model Studio")  # the dock names it so; the window it opens is called AI Model Studio
     k.press(page, TAB)
 
 
