@@ -192,6 +192,8 @@ def verify_relocation(*, raw, signature, node, tenant, epoch, previous, generati
             and type(approval["generation"]) is int and approval["generation"] == generation + 1,
             "relocation predecessor or generation differs")
     measured = snapshot(directory)
+    require("objects" not in checkpoint and "objects" not in measured,
+            "founding marker relocation is unsupported")
     require(approval["from"] == checkpoint and approval["to"] == measured
             and measured["journal"] == checkpoint["journal"], "restored journal or source differs")
     require((measured["device"], measured["inode"]) != (checkpoint["device"], checkpoint["inode"]),
