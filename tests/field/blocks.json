@@ -1,0 +1,239 @@
+{
+ "document": "4e679db4",
+ "blocks": {
+  "T0": {
+   "line": 175,
+   "lang": "bash",
+   "sha256": "4a4ddeb737e6fe3e617aba7573f936932b5dcad3e5838b330410f941992fd4d6",
+   "text": "filled() { local a; for a; do case \"$a\" in \"\") echo \"중단: 빈 값이 있습니다\" >&2; return 2;; *\"<\"*\">\"*) echo \"중단: 채우지 않은 값: $a\" >&2; return 2;; esac; done; }\nfiles() { local f; filled \"$@\" || return; for f; do [[ $f = /* && -f $f && ! -L $f ]] || { echo \"중단: 절대 경로의 파일이 아닙니다: $f\" >&2; return 2; }; done; }\nready() { local n v ok; for n; do v=\"${!n-}\"; ok=0; case \"$n\" in\n    *SHA) [[ $v =~ ^[0-9a-f]{40}$ ]] && ok=1;; PY|*PYTHON*) [[ $v = /* && -x $v ]] && ok=1;; *NODE) filled \"$v\" && ok=1;;\n    *) [[ $v = /* && $v != /tmp && $v != /tmp/* && -d $v && ! -L $v ]] && ok=1;; esac\n  if [ $ok = 1 ]; then echo \"$n=$v\"; else echo \"중단: $n 값을 고쳐 다시 붙이세요: $v\" >&2; unset \"$n\"; fi; done; }\nstart() { set -euo pipefail; exec </dev/null; trap 'echo \"종료 코드 $?\"' EXIT; }\nreadenv() { local f=\"$1\"; shift; files \"$f\"; readonly REPO APPROVED_SHA \"$@\"; exec 3>&2; trap 'echo \"중단: 환경 파일을 읽지 못했습니다. 종료 코드 $?\" >&3' EXIT; set -a; . \"$f\" >/dev/null 2>&1; set +a; exec 3>&-; trap 'echo \"종료 코드 $?\"' EXIT; }\ntooldir() { filled \"$@\" \"${APPROVED_SHA-}\" || return; unset PYTHONPATH; export PYTHONDONTWRITEBYTECODE=1\n  cd -P -- \"$1\" && [ -O . ] && [ -O tools/pc3_restore.py ] && [ \"$(git rev-parse HEAD)\" = \"$APPROVED_SHA\" ] && [ -z \"$(git status --porcelain --untracked-files=all --ignored -- tools || echo x)\" ] && [ -z \"$(git ls-files -v -- tools | grep -v '^H ')\" ] || { echo '중단: 복원 도구 폴더가 이 계정이 소유한 승인 커밋의 깨끗한 체크아웃이 아닙니다' >&2; return 2; }\n  [ -z \"${2-}\" ] || [[ $PWD/ != \"$(cd -P -- \"$2\" && pwd)\"/* ]] || { echo '중단: 복원 도구 폴더가 운영 폴더와 분리되지 않았습니다' >&2; return 2; }; }\nrestored() { \"$1\" -I -c 'import json, sys\nr = json.load(open(sys.argv[1]))\nif r.get(\"pinConfirmed\") is not True or r.get(\"contentMatched\") is not True: raise SystemExit(\"중단: 복원 확인 값이 true가 아닙니다\")\nprint(\"RESTORE_OK\", r[\"revision\"], \"manifestSha256=\" + r[\"manifestSha256\"], \"archiveSha256=\" + r[\"archiveSha256\"])' \"$2\"; }\nrun() { filled \"$@\" || return; \"$@\"; }\nsave() { local name=\"$1\" dir rc=0; filled \"$@\" || return; shift\n  case \"$name\" in */*|.*|-*) echo \"중단: 파일 이름이 잘못됨: $name\" >&2; return 2;; esac\n  dir=\"$(mktemp -d \"${PRIVATE:?}/out.XXXXXX\")\" || return; (umask 077; \"$@\" >\"$dir/$name\") || rc=$?\n  [ $rc != 0 ] || [ -s \"$dir/$name\" ] || rc=1\n  if [ $rc = 0 ]; then echo \"저장: $dir/$name\"; else mv \"$dir/$name\" \"$dir/$name.failed\"; echo \"실패: 저장하지 않았습니다\" >&2; fi; return $rc; }\nsure() { local what=\"$1\" target=\"$2\" why=\"$3\" again code; filled \"$@\" || return; shift 3\n  printf '%s\\n  대상: %s\\n  사유: %s\\n' \"$what\" \"$target\" \"$why\"\n  while read -r -s -t 0.2 -N 4096 again </dev/tty; do :; done\n  code=\"$(od -An -N4 -tu4 /dev/urandom)\"; code=$(( code % 9000 + 1000 ))\n  read -r -p \"대상 이름과 번호를 한 칸 띄어 적으세요. 번호 $code: \" again </dev/tty\n  [ \"$again\" = \"$target $code\" ] || { echo \"중단: 대상이나 번호가 다릅니다. 실행하지 않았습니다\" >&2; return 2; }; \"$@\"; }\naskdsn() { read -r -s -p 'DSN(화면에 나오지 않음): ' INV_PROVISION_DSN </dev/tty; echo\n  [ -n \"$INV_PROVISION_DSN\" ] || { echo '중단: DSN이 비었습니다' >&2; return 2; }; }\n"
+  },
+  "T1": {
+   "line": 211,
+   "lang": "bash",
+   "sha256": "bce0256cc2d57dd9cd1f3949324979bb613657ff594a06ab7edc266541296b10",
+   "text": "export REPO='<후보 저장소 폴더>'\nexport PYTHON_BIN='/opt/saintvision/venv/bin/python'\nexport APPROVED_SHA='<최종 승인 SHA 40자>'\nexport PRIVATE='<비공개 작업 폴더>'\nready REPO PYTHON_BIN APPROVED_SHA PRIVATE\n"
+  },
+  "T2": {
+   "line": 221,
+   "lang": "bash",
+   "sha256": "e6a97d3ad7fd2546b44bbca6ad1b2e4a83b66f56c2a2396550b43ac313876bee",
+   "text": "export NORMAL='<대조한 정기갱신 패키지 폴더>'\nexport STATE='<state 폴더>'\nexport BUNDLE='<이번 묶음 폴더>'\nready NORMAL STATE BUNDLE\nexport PYTHONPATH=\"$NORMAL/deploy/lan:$NORMAL/tools:$REPO:$REPO/src:$REPO/services/control-plane/src\"\n"
+  },
+  "P": {
+   "line": 233,
+   "lang": "bash",
+   "sha256": "d83064ff46750dfaa99644584543713dc9f034c55c3bbe7ce25e26496dbbecb0",
+   "text": "( start || exit\nrun \"$PYTHON_BIN\" - \"${REPO:?}/services/control-plane/src/inv\" <<'PY'\nimport hashlib, pathlib, sys\nimport cryptography, psycopg, inv\ndef tree(root):\n    return {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()\n            for p in root.rglob(\"*.py\") if \"__pycache__\" not in p.parts}\nwant, got = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(inv.__file__).resolve().parent\nif not tree(want) or tree(want) != tree(got):\n    raise SystemExit(f\"inv 패키지가 후보와 다름: {got}\")\nprint(\"GUARD_P_OK\", sys.executable, got, len(tree(got)))\nPY\n)\n"
+  },
+  "inspection-dsn": {
+   "line": 416,
+   "lang": "bash",
+   "sha256": "ed5ba80f63515207041032b92a5e4311881e9607142e6cefa1b2ebea9b35395b",
+   "text": "bash -euo pipefail -c '\n  set +x\n  umask 077\n  f=/etc/saintvision/upload/inspection.dsn\n  case \"${INV_MIGRATION_DSN:?DB 이전용 접속 미설정}\" in postgresql+psycopg://*|postgresql://*) ;; *) echo \"접속 형식 불일치\" >&2; exit 2 ;; esac\n  test ! -e \"$f\"\n  test ! -L \"$f\"\n  printf \"%s\\n\" \"${INV_MIGRATION_DSN/#postgresql+psycopg:/postgresql:}\" > \"$f\"\n  test \"$(stat -c %a \"$f\")\" = 600\n  echo \"검사 접속 파일 준비 완료\"\n' </dev/null\n"
+  },
+  "NB-07": {
+   "line": 701,
+   "lang": "bash",
+   "sha256": "f7b763b7122e16627663135826f248fb1fd6d1ae3550d614a15bc1a31eb5e456",
+   "text": "( start || exit\naskdsn\nINV_PROVISION_DSN=\"$INV_PROVISION_DSN\" run \"$PYTHON_BIN\" \"${REPO:?}/tools/install_renewal_departures.py\"\n)\n"
+  },
+  "NB-01": {
+   "line": 852,
+   "lang": "bash",
+   "sha256": "3f5100bc625b60cc8a42a98245e7ae760e78b64e9578e6c2176cef78ccfd0697",
+   "text": "( start || exit\nRECEIPT='<3-2번에서 정한 유효한 영수증>'\nMANIFEST='<이전 4서비스 manifest>'\nRECREATE='<none, postgres, minio, postgres minio 중 하나>'\ncase \"$RECREATE\" in none|postgres|minio|'postgres minio') ;; *) echo '중단: RECREATE 값이 허용한 네 가지가 아닙니다' >&2; exit 2;; esac\nfiles \"$RECEIPT\" \"$MANIFEST\"; cd \"${REPO:?}\"\nreadenv /etc/saintvision/upload/previous.env RECEIPT MANIFEST RECREATE\nPATH=\"${PYTHON_BIN%/*}:$PATH\"; [ \"$(command -v python)\" = \"$PYTHON_BIN\" ] || { echo '중단: python이 PYTHON_BIN과 다릅니다' >&2; exit 2; }\nunset INV_WORKSPACE_BACKUP_DIR INV_RECREATE_DATA; export INV_UPLOAD_TLS=0\nexport INV_RELEASE_EXECUTE=1 INV_RELEASE_SOURCE_SHA=\"${APPROVED_SHA:?}\" INV_RELEASE_APPROVED_SHA=\"${APPROVED_SHA:?}\"\nexport INV_RELEASE_BACKUP_RECEIPT=\"$RECEIPT\" INV_RELEASE_ROLLBACK_MANIFEST=\"$MANIFEST\" INV_RELEASE_LEGACY_FOUR=1\npf_out=\"$(bash deploy/release/pc3-services.sh preflight 2>&1)\" || { printf '%s\\n' \"$pf_out\" >&2; exit 2; }\nprintf '%s\\n' \"$pf_out\"\nif [ \"$RECREATE\" = none ]; then want='Data recreation not required.'; else want=\"INV_RECREATE_DATA='$RECREATE'\"; export INV_RECREATE_DATA=\"$RECREATE\"; fi\ngrep -Fq \"$want\" <<<\"$pf_out\" || { echo 'preflight 재생성 목록 불일치. rollback 중단' >&2; exit 2; }\nbash deploy/release/pc3-services.sh rollback\nunset INV_RELEASE_LEGACY_FOUR INV_RELEASE_ROLLBACK_MANIFEST INV_RECREATE_DATA\nbash deploy/release/pc3-services.sh ps\necho '01b-1 되돌리기 4번 복귀 완료'\n)\n"
+  },
+  "link-node": {
+   "line": 957,
+   "lang": "bash",
+   "sha256": "8815768b637a7a17f1bc1a8658ab36424ac449bad1e85804a42301d1304a4825",
+   "text": "bash -euo pipefail -c '\n  tenant=\"${1:?조직UUID 미지정}\" node=\"${2:?노드ID 미지정}\" confirm=\"${3:?confirmation 해시 미지정}\"\n  /opt/saintvision/venv/bin/python tools/link_business_node.py --tenant \"$tenant\" --node \"$node\" --confirm \"$confirm\"\n  /opt/saintvision/venv/bin/python tools/link_business_node.py --tenant \"$tenant\"\n' _ '<조직UUID>' '<노드ID>' '<confirmation해시>'\n"
+  },
+  "role-cleanup": {
+   "line": 976,
+   "lang": "bash",
+   "sha256": "9e8d7f002175cddd2f928e47f52c8fa663b960e8638ca81cde6c8037efc27d2c",
+   "text": "bash -euo pipefail -c '\n  tenant=\"${1:?조직UUID 미지정}\" confirm=\"${2:?확인값 미지정}\" reason=\"${3:?사유 미지정}\"\n  /opt/saintvision/venv/bin/python tools/provision_project_role.py --tenant \"$tenant\" --cleanup --apply --confirm \"$confirm\" --reason \"$reason\"\n  /opt/saintvision/venv/bin/python tools/provision_project_role.py --tenant \"$tenant\" --cleanup --check\n' _ '<조직UUID>' '<확인값>' '<사유>'\n"
+  },
+  "upload-limits": {
+   "line": 1008,
+   "lang": "bash",
+   "sha256": "0c4027b8816ef17343bb3b5b08780a22e4cc9ebd48fb25b6dea142b2349b0cb9",
+   "text": "/opt/saintvision/venv/bin/python tools/provision_upload_limits.py --tenant '<조직UUID>' --max-bytes 1073741824 --max-active 2 --apply --confirm '<확인값>' --reason '<사유>'\n"
+  },
+  "image-load": {
+   "line": 1191,
+   "lang": "bash",
+   "sha256": "57d0c9c9edad784883b5f6960fb2a321de4f95bf013e6807060b5525a5bba83d",
+   "text": "bash -euo pipefail -c '\n  expected_sha=\"${1:?최종 SHA 미지정}\"\n  test -f evidence.json\n  test ! -L evidence.json\n  test -f workload-image.tar\n  test ! -L workload-image.tar\n  test \"$(jq -er .revision evidence.json)\" = \"$expected_sha\"\n  printf \"%s  %s\\n\" \"$(jq -er .archive evidence.json)\" \"workload-image.tar\" | sha256sum -c -\n  tag=\"$(jq -er .tag evidence.json)\"\n  image_id=\"$(jq -er .imageId evidence.json)\"\n  manifest=\"$(jq -er .manifest evidence.json)\"\n  docker load -i workload-image.tar\n  loaded=\"$(docker image inspect \"$tag\" --format \"{{.Id}}\")\"\n  if test \"$loaded\" != \"$image_id\" && test \"$loaded\" != \"$manifest\"; then\n    echo \"적재한 이미지 ID가 evidence.json의 imageId·manifest와 다릅니다. 진행하지 않습니다.\" >&2\n    exit 1\n  fi\n  docker image inspect \"$tag\" --format \"{{.Id}} {{json .Config.Labels}} {{json .Config.Entrypoint}} {{json .Config.User}} {{json .Config.Volumes}}\"\n' _ '<최종 SHA>'\n"
+  },
+  "window-check": {
+   "line": 1236,
+   "lang": "bash",
+   "sha256": "1cedf1fd2aa1da393444dd0a16d4525b5525b69ab89e746e8475bb14c28c1341",
+   "text": "(\nset -eu\nset +x\n: \"${SOURCE_SERVICE:?원본 DB의 서비스 이름 미지정}\" \"${REVIEW_SERVICE:?관리 DB의 서비스 이름 미지정}\"\nro() {\n  PGSERVICE=\"$1\" PGOPTIONS='-c default_transaction_read_only=on -c search_path=pg_catalog -c statement_timeout=4000' psql -X -qAt -v ON_ERROR_STOP=1 -c \"$2\"\n}\nidentity=\"SELECT (pg_control_system()).system_identifier::text || '/' || (pg_control_checkpoint()).timeline_id || '/' || extract(epoch FROM pg_postmaster_start_time()) FROM pg_database WHERE datname=current_database() AND NOT pg_is_in_recovery() AND current_setting('server_version_num')::int BETWEEN 160000 AND 169999\"\nsource_id=$(ro \"$SOURCE_SERVICE\" \"$identity\")\nreview_id=$(ro \"$REVIEW_SERVICE\" \"$identity\")\ntest -n \"$source_id\" && test \"$source_id\" = \"$review_id\" || { echo \"중단: 두 서비스가 같은 PG16 주 서버가 아닙니다\" >&2; exit 1; }\nsource_oid=$(ro \"$SOURCE_SERVICE\" \"SELECT oid FROM pg_database WHERE datname=current_database()\")\nreview_oid=$(ro \"$REVIEW_SERVICE\" \"SELECT oid FROM pg_database WHERE datname=current_database()\")\ntest \"$source_oid\" != \"$review_oid\" || { echo \"중단: 두 서비스가 같은 DB입니다. 관리 DB의 서비스를 확인하세요\" >&2; exit 1; }\nro \"$REVIEW_SERVICE\" \"SELECT coalesce(installed_version,'ABSENT') FROM pg_available_extensions WHERE name='pg_walinspect'\"\necho \"확인 끝\"\n)\n"
+  },
+  "wal-position": {
+   "line": 1306,
+   "lang": "sql",
+   "sha256": "0582ba5c933678958c4532d4baf4910e4f9759d8f124eab42b81e785d251874b",
+   "text": "SELECT pg_walfile_name(pg_current_wal_insert_lsn());\nSELECT archived_count, failed_count, last_archived_wal FROM pg_stat_archiver;\n"
+  },
+  "review-scan": {
+   "line": 1324,
+   "lang": "sh",
+   "sha256": "3febd73e3abee550c0adf8e4e177457cf100c0134b76f716a6b6fe0cb7afdc4c",
+   "text": "/opt/saintvision/venv/bin/python tools/node_first_record_command.py review-scan --capture-dir STATE/capture-N --approval APPROVAL --guard-key KEY\n"
+  },
+  "reconcile": {
+   "line": 1333,
+   "lang": "sh",
+   "sha256": "b948b9469931c45d93b0faeb80c65d7c7790e54e8659be9b3f9a684a18be20b3",
+   "text": "/opt/saintvision/venv/bin/python tools/node_first_record_command.py reconcile --approval <승인파일> --restore-report <복원보고서>\n"
+  },
+  "authorized-key": {
+   "line": 1877,
+   "lang": "text",
+   "sha256": "7e7a52e07777c58dd04b973d5e78a959d8f576cee800831a9bb486c1e9df69e8",
+   "text": "restrict,command=\"<영구Python> -E -s -B <패키지>/deploy/lan/node_contribution_receiver.py\" ssh-ed25519 <전용공개키>\n"
+  },
+  "NB-60": {
+   "line": 1886,
+   "lang": "bash",
+   "sha256": "74cee4d9f5d05ef175a8e5b40b1a33acefd47e100802032c7cac732f68094ed7",
+   "text": "enroll_guard() {\n  ROLE=\"$1\"\n  PC='<현재 역할 PC의 hostname 출력>' NODE='<대상 노드 번호>' TOOLS='<독립 도구 체크아웃>' NORMAL='<승인 패키지 폴더>' PIN='<승인 패키지 목록 SHA256>'\n  OLD='<기존 작업 폴더>' NEW='<새 작업 폴더>' WHY='<비밀이 없는 작업 사유>'\n  filled \"$PC\" \"$NODE\" \"$TOOLS\" \"$NORMAL\" \"$PIN\" \"$OLD\" \"$NEW\" \"$WHY\" \"${PYTHON_BIN-}\" \"${REPO-}\"\n  [[ $EUID = 0 && $(hostname) = \"$PC\" && $NODE =~ ^nod_[0-9A-HJKMNP-TV-Z]{26}$ && $PIN =~ ^[0-9a-f]{64}$ && $OLD != \"$NEW\" ]]\n  tooldir \"$TOOLS\" \"$REPO\"\n  LAN=\"$NORMAL/deploy/lan\"\n  files \"$NORMAL/manifest.json\" \"$LAN/node_contribution_enrollment.py\" \"$LAN/node_host_boot.py\" \"$LAN/node_contribution_receiver.py\"\n  \"$PYTHON_BIN\" -I - \"$NORMAL\" \"$PIN\" \"$OLD\" \"$NEW\" \"$NODE\" \"$ROLE\" <<'PY'\nimport hashlib, json, pathlib, sys\nbase, pin, old, new, node, role = sys.argv[1:]\nbase, old, new = map(pathlib.Path, (base, old, new))\ndef protected(p):\n    if not p.is_absolute() or p.resolve(strict=True) != p or any(q.stat().st_uid or q.stat().st_mode & 0o022 for q in (p, *p.parents)): raise SystemExit(2)\nfor p in (base, base/'manifest.json'): protected(p)\nif role == 'node':\n    for p in (old,new,old/'fixed-host.json'): protected(p)\nif (role == 'node' and not new.is_dir()) or old in new.parents or new in old.parents: raise SystemExit(2)\ndata = (base/'manifest.json').read_bytes()\nif hashlib.sha256(data).hexdigest() != pin: raise SystemExit(2)\nitems = json.loads(data)['files']\nif not {'deploy/lan/node_contribution_enrollment.py','deploy/lan/node_contribution_history.py','deploy/lan/node_contribution_receiver.py','deploy/lan/node_contribution_control.py','deploy/lan/node_contribution_wire.py','deploy/lan/node_host_boot.py'} <= items.keys(): raise SystemExit(2)\nfor name, sha in items.items():\n    p = base/name\n    protected(p)\n    if base not in p.parents or hashlib.sha256(p.read_bytes()).hexdigest() != sha: raise SystemExit(2)\nif any(p.relative_to(base).as_posix() not in items for p in base.rglob('*.py')): raise SystemExit(2)\nif role == 'pc3': raise SystemExit(0)\nif role != 'node': raise SystemExit(2)\nhost = json.loads((old/'fixed-host.json').read_bytes())\nif host['node'] != node or host['workerRoot'] != str(old): raise SystemExit(2)\nPY\n}\nenroll_pc3() {\n  enroll_guard pc3\n  SITE='<PC3 전용 설정 파일>' CASE='<PC3의 이번 노드 전용 증거 폴더>'\n  files \"$SITE\"\n  filled \"$CASE\"\n  [[ $CASE = /* && -d $CASE && ! -L $CASE && $(stat -c '%u:%a' \"$CASE\") = 0:700 ]]\n  \"$PYTHON_BIN\" -I - \"$SITE\" \"$NODE\" \"$OLD\" \"$NEW\" <<'PY'\nimport json,sys\ns=json.load(open(sys.argv[1]))\nif [s[k] for k in ('node','previousRoot','workerRoot')] != sys.argv[2:]: raise SystemExit(2)\nPY\n}\nenroll_disk() {\n  DB='<DB 자료 폴더>' WAL='<WAL 실제 폴더>' BACKUP='<백업 폴더>' EVIDENCE='<증거 폴더>' KEYS='<키 폴더>' CONF='<설정 폴더>'\n  BASE=/srv/saintvision-contributions\n  filled \"$DB\" \"$WAL\" \"$BACKUP\" \"$EVIDENCE\" \"$KEYS\" \"$CONF\"\n  \"$PYTHON_BIN\" -I - \"$BASE\" \"$DB\" \"$WAL\" \"$BACKUP\" \"$EVIDENCE\" \"$KEYS\" \"$CONF\" \"$OLD\" \"$NEW\" \"$NORMAL\" \"$TOOLS\" \"$REPO\" <<'PY'\nimport pathlib, sys\nbase, *dirs = map(pathlib.Path, sys.argv[1:])\nfor p in (base, *dirs):\n    if not p.is_absolute() or not p.is_dir() or p.resolve(strict=True) != p: raise SystemExit(2)\nfor p in dirs:\n    if p == base or base in p.parents or p in base.parents: raise SystemExit(2)\nfor p in (base,*base.parents):\n    if p.stat().st_uid or p.stat().st_mode & 0o022: raise SystemExit(2)\nfor line in pathlib.Path('/proc/self/mountinfo').read_text().splitlines():\n    p = pathlib.Path(line.split()[4])\n    if p in (base,base.parent) or base in p.parents: raise SystemExit(2)\nPY\n  df -hP -- \"$BASE\"\n}\nenroll_run() {\n  filled \"$@\"\n  set +x\n  askdsn\n  filled \"$INV_PROVISION_DSN\"\n  INV_PROVISION_DSN=\"$INV_PROVISION_DSN\" \"$PYTHON_BIN\" -E -s \"$LAN/node_contribution_enrollment.py\" \"$@\" --site \"$SITE\"\n}\necho ENROLL_HELPERS_DEFINED\n"
+  },
+  "NB-61": {
+   "line": 1966,
+   "lang": "bash",
+   "sha256": "9100536338dc5229e990f1b52f43f0a38692935076537423451a8063f665e00d",
+   "text": "( start || exit\nenroll_guard node\nenroll_disk\nsystemctl is-enabled saintvision-node.service\nsystemctl is-active saintvision-node.service\nsure '등록 전 여유 공간과 노드 확인' \"$NODE\" \"$WHY\" true\necho DISK_REVIEWED\n)\n"
+  },
+  "NB-62": {
+   "line": 1983,
+   "lang": "bash",
+   "sha256": "2b9da41944e8a171f3361718252b1852f1e567e5659b369704b0243128517c5e",
+   "text": "( start || exit\nenroll_guard node\nenroll_disk\nsure '기존 감독만 정지' \"$NODE\" \"$WHY\" \"$PYTHON_BIN\" -E -s \"$LAN/node_host_boot.py\" pause --worker-root \"$OLD\" --supervision-only\n)\n"
+  },
+  "NB-63": {
+   "line": 1997,
+   "lang": "bash",
+   "sha256": "213602d9768424c3b40cf9c3189ffe02a5b3697bc5ed97dbb12153e94c268563",
+   "text": "( start || exit\nACTION='<authorize 또는 prepare 또는 status 또는 resume>'\nCID='<대기 중인 제공 폴더 번호>' RETIRE='<다섯 대 초기 전환 최종 마감 파일>'\nfilled \"$ACTION\" \"$CID\"; files \"$RETIRE\"\n[[ $CID =~ ^stc_[0-9A-HJKMNP-TV-Z]{26}$ ]]\nenroll_pc3\n\"$PYTHON_BIN\" -I -c 'import json,sys\nif json.load(open(sys.argv[1]))[\"contribution\"] != sys.argv[2]: raise SystemExit(2)' \"$SITE\" \"$CID\"\ncase \"$ACTION\" in\n  authorize|prepare) opts=(--previous-root \"$OLD\" --contribution \"$CID\" --retirement \"$RETIRE\");;\n  status) opts=();;\n  resume) SHA='<실측 제안서 SHA256>'; [[ $SHA =~ ^[0-9a-f]{64}$ ]]; opts=(--confirm \"$SHA\");;\n  *) exit 2;;\nesac\nsure \"제공 노드 $ACTION\" \"$NODE\" \"$WHY\" enroll_run \"$ACTION\" --root \"$CASE\" \"${opts[@]}\"\n)\n"
+  },
+  "NB-64": {
+   "line": 2022,
+   "lang": "bash",
+   "sha256": "01ce9cba51e94474daad0ed4c69edc2ad882fe325ff5bd7a7196fe64a7526d10",
+   "text": "( start || exit\nTOOLS='<독립 도구 체크아웃>' PLAN='<받은 제안서 원문 파일>' SHA='<독립 대조한 제안서 SHA256>' PERSON='<본인 UUID>' ACTION='<issue 또는 approve>'\nKEY='<본인 서명 키 파일>' PASS='<본인 키 암호 파일>' OUT='<새 서명 결과 절대 경로>' WHY='<비밀이 없는 승인 사유>'\nfilled \"$TOOLS\" \"$PERSON\" \"$SHA\" \"$ACTION\" \"$OUT\" \"$WHY\" \"${PYTHON_BIN-}\"\nfiles \"$PLAN\" \"$KEY\" \"$PASS\"\ntooldir \"$TOOLS\" \"${REPO:?}\"\n[[ $SHA =~ ^[0-9a-f]{64}$ && $(sha256sum <\"$PLAN\") = \"$SHA  -\" && $OUT = /* && $PERSON =~ ^[0-9a-f-]{36}$ ]]\ncase \"${PLAN##*/}\" in stage.json) prefix=stage-;; proposal.json) prefix=\"\";; *) exit 2;; esac\nextra=()\ncase \"$ACTION\" in issue) [[ ${OUT##*/} = \"${prefix}\"issuer.json ]];; approve) [[ ${OUT##*/} = \"${prefix}\"vote[12].json ]]; extra=(--person \"$PERSON\");; *) exit 2;; esac\nsure '같은 제안서에 서명' \"$SHA\" \"$WHY\" \"$PYTHON_BIN\" -E -s -B \"$TOOLS/tools/node_contribution_approval.py\" \"$ACTION\" --proposal \"$PLAN\" --confirm \"$SHA\" --key \"$KEY\" --password \"$PASS\" --output \"$OUT\" \"${extra[@]}\"\nfiles \"$OUT\"\necho SIGNATURE_SAVED\n)\n"
+  },
+  "NB-65": {
+   "line": 2043,
+   "lang": "bash",
+   "sha256": "b0efaddeed3ac508c04f352e7e4e9ac9ed86525c8b998151641215c0461557b3",
+   "text": "( start || exit\nSHA='<준비 때 대조한 제안서 SHA256>'\n[[ $SHA =~ ^[0-9a-f]{64}$ ]]\nenroll_pc3\nfiles \"$CASE/proposal.json\" \"$CASE/issuer.json\" \"$CASE/vote1.json\" \"$CASE/vote2.json\"\nsure '기동 뒤 철회하면 이 버전에서 이 노드는 업무에 다시 쓸 수 없습니다. 두 승인과 마감 기록 재대조 후 교체' \"$NODE\" \"$WHY\" enroll_run install --root \"$CASE\" --confirm \"$SHA\"\n)\n"
+  },
+  "NB-66": {
+   "line": 2057,
+   "lang": "bash",
+   "sha256": "c9e060d5f949877801f12df2dc991ef7baa1d1a36e91be5962388992ba1325bd",
+   "text": "( start || exit\nSHA='<제안서 SHA256>' PROJECT='<프로젝트 번호>' RUN='<진행 중인 실행 번호>' FILE='<제공 파일 상대 경로>' SIZE='<파일 바이트 수>' HASH='<원본 SHA256>'\nCA='<제어 서버 CA 파일>' CERT='<제어 서버 인증서 파일>' KEY='<제어 서버 통신 키 파일>'\nfilled \"$SHA\" \"$PROJECT\" \"$RUN\" \"$FILE\" \"$SIZE\" \"$HASH\"; files \"$CA\" \"$CERT\" \"$KEY\"\n[[ $SHA =~ ^[0-9a-f]{64}$ && $HASH =~ ^[0-9a-f]{64}$ && $SIZE =~ ^(0|[1-9][0-9]{0,6})$ && $SIZE -le 1048576 && $FILE != /* ]]\n[[ $FILE = data.bin && $SIZE = 5 ]]\nenroll_pc3\nsure '실제 노드의 서명 표본 확인' \"$NODE\" \"$WHY\" enroll_run check --root \"$CASE\" --confirm \"$SHA\" --project \"$PROJECT\" --run \"$RUN\" --path \"$FILE\" --size \"$SIZE\" --sha256 \"$HASH\" --ca \"$CA\" --cert \"$CERT\" --key \"$KEY\"\n)\n"
+  },
+  "NB-68": {
+   "line": 2081,
+   "lang": "bash",
+   "sha256": "55e6ab8e32fe62e59725112dbb073fe25243632caaa4a6bc097fd10b9ad77d74",
+   "text": "( start || exit\nCID='<제공 폴더 번호>' SHA='<제안서 SHA256 또는 no-proposal>'\nfilled \"$CID\" \"$SHA\"\nenroll_pc3\n[[ $CID =~ ^stc_[0-9A-HJKMNP-TV-Z]{26}$ ]]\nfiles \"$CASE/stage.json\"\nif [[ $SHA = no-proposal ]]; then\n  [[ ! -e $CASE/proposal.json && ! -L $CASE/proposal.json ]]\n  opts=(--previous-root \"$OLD\" --contribution \"$CID\")\nelse\n  [[ $SHA =~ ^[0-9a-f]{64}$ ]]\n  files \"$CASE/proposal.json\"\n  \"$PYTHON_BIN\" -I -c 'import json,sys\nif json.load(open(sys.argv[1]))[\"registration\"][\"contribution_id\"] != sys.argv[2]: raise SystemExit(2)' \"$CASE/proposal.json\" \"$CID\"\n  opts=(--confirm \"$SHA\")\nfi\nsure '준비 취소와 이전 노드 복귀' \"$NODE\" \"$WHY\" enroll_run cancel --root \"$CASE\" \"${opts[@]}\"\n)\n"
+  },
+  "NB-69a": {
+   "line": 2106,
+   "lang": "bash",
+   "sha256": "bca9f0b7ff6694c5648097eea84fa0e874e7f9c411f6a5091cdbb03b3ca92102",
+   "text": "( start || exit\nSHA='<설치에 사용한 제안서 SHA256>'\n[[ $SHA =~ ^[0-9a-f]{64}$ ]]\nenroll_pc3\nfiles \"$CASE/proposal.json\"\nsure '기동 실패 후 이전 배치로 복귀' \"$NODE\" \"$WHY\" enroll_run rollback --root \"$CASE\" --confirm \"$SHA\"\n)\n"
+  },
+  "NB-69b": {
+   "line": 2120,
+   "lang": "bash",
+   "sha256": "3b971e4c16c209778d7f3d9d2700d9c0328c39aa07dc8ef5eddf9be2ba8cd039",
+   "text": "( start || exit\nSIDE='<기존이면 old 교체 뒤면 new>'\nenroll_guard node\ncase \"$SIDE\" in old) TARGET=\"$OLD\";; new) TARGET=\"$NEW\";; *) exit 2;; esac\nfiles \"$TARGET/boot-paused\"\nsure '감독 재승인 준비' \"$NODE\" \"$WHY\" \"$PYTHON_BIN\" -E -s \"$LAN/node_host_boot.py\" unpause --worker-root \"$TARGET\"\necho REAPPROVAL_REQUIRED\n)\n"
+  },
+  "NB-57b": {
+   "line": 2209,
+   "lang": "bash",
+   "sha256": "6957bb293f9ad0afe3e85fc82db17c089d487d67771261021e226a9d8358e346",
+   "text": "( start || exit\nTENANT='<조직 UUID>' PROJECT='<프로젝트 번호 prj_>' RUN='<진행 중인 실행 번호 run_>' NODE='<제공 노드 번호 nod_>'\nCONTRIBUTION='<제공 폴더 번호 stc_>' FOLDER='<제품에 등록된 제공 폴더의 절대 경로>' ROOT_VERSION='<표본 정책의 폴더 판본>'\nLOCATION='<파일 위치 번호 dtl_>' LOCATION_VERSION='<위치 판본. 새 위치는 1>' FILE='<폴더 안의 상대 경로>'\nBYTES='<NB-57a의 BYTES>' SHA256='<NB-57a의 SHA256>' REASON='<사유. 개인 정보와 비밀 값은 적지 않음>'\nCA='<제어 서버 CA 파일>' CERT='<제어 서버 인증서 파일>' KEY='<제어 서버 비공개키 파일>'\nfilled \"$TENANT\" \"$PROJECT\" \"$RUN\" \"$NODE\" \"$CONTRIBUTION\" \"$FOLDER\" \"$LOCATION\" \"$FILE\" \"$REASON\"; files \"$CA\" \"$CERT\" \"$KEY\" \"${REPO:?}/tools/provision_storage_baseline.py\"\n[[ $BYTES =~ ^(0|[1-9][0-9]{0,6})$ && $BYTES -le 1048576 ]] || { echo \"중단: BYTES가 숫자가 아니거나 1 MiB를 넘습니다: $BYTES\" >&2; exit 2; }\n[[ $SHA256 =~ ^[0-9a-f]{64}$ && $ROOT_VERSION =~ ^[1-9][0-9]*$ && $LOCATION_VERSION =~ ^[1-9][0-9]*$ ]] || { echo '중단: SHA256이나 판본의 형식이 다릅니다' >&2; exit 2; }\nbaseline() { INV_PROVISION_DSN=\"$INV_PROVISION_DSN\" PYTHONDONTWRITEBYTECODE=1 \"${PYTHON_BIN:?}\" \"$REPO/tools/provision_storage_baseline.py\" --tenant \"$TENANT\" --project \"$PROJECT\" --run \"$RUN\" --node \"$NODE\" --contribution \"$CONTRIBUTION\" --root \"$FOLDER\" --root-version \"$ROOT_VERSION\" --location \"$LOCATION\" --version \"$LOCATION_VERSION\" --path \"$FILE\" --size \"$BYTES\" --sha256 \"$SHA256\" --reason \"$REASON\" \"$@\"; }\nprintf '%s\\n' \"폴더: $FOLDER\" \"파일: $FILE\" \"크기: $BYTES\" \"SHA256: $SHA256\"; askdsn\nsure '이 값을 파일의 첫 기준으로 등록하고 노드에서 확인합니다. 확인된 기준은 바꿀 수 없습니다.' \"$NODE\" \"$REASON\" true\nout=\"$(baseline --register)\" || { echo \"$out\"; [[ $out != *BASELINE_ALREADY_SET* ]] || echo '이미 확인된 위치입니다. 다시 쓰지 않았습니다. 위치 목록의 크기, SHA-256, 확인 시각을 대조하세요.'; exit 2; }\necho \"$out\"; [[ $out =~ ^\\{\\\"registration\\\":\\ \\\"([0-9a-f]{64})\\\",\\ \\\"ready\\\":\\ false\\}$ ]] || { echo '중단: 등록 결과의 형식이 다릅니다' >&2; exit 2; }\nout=\"$(baseline --verify \"${BASH_REMATCH[1]}\" --ca \"$CA\" --cert \"$CERT\" --key \"$KEY\")\" || { echo \"$out\"; echo '중단: 아직 확인되지 않았습니다. 아래 표를 보세요.' >&2; exit 2; }\necho \"$out\"; [[ $out = *'\"ready\": true}' ]] || { echo '중단: 확인 결과의 형식이 다릅니다' >&2; exit 2; }\necho \"BASELINE_OK $LOCATION $BYTES $SHA256\"\n)\n"
+  },
+  "NB-44r": {
+   "line": 2466,
+   "lang": "bash",
+   "sha256": "e7c2ab43eafd32e445b952f4ac8571dd3aeb2828473a3eee250a786855c3ef58",
+   "text": "( start || exit\nold=\"$(mktemp -d \"${PRIVATE:?}/old-approval.XXXXXX\")\"\nfor f in approval.json signatures.json; do [ ! -e \"${DIR:?}/$f\" ] || mv \"$DIR/$f\" \"$old/\"; done\necho \"옮긴 곳: $old\"\n)\n"
+  },
+  "NB-47": {
+   "line": 2575,
+   "lang": "bash",
+   "sha256": "12f4fc3a6043ac5709a7f5970add7c7d0f91d0837b3263b7db80ab8dcba1724c",
+   "text": "( start || exit\nrun \"$PYTHON_BIN\" \"${NORMAL:?}/deploy/lan/node_overlap_command.py\" settle --node '<남은 노드 ID>' --grant '<복구 승인서>' --signature '<승인 서명>'\n)\n"
+  },
+  "NB-04": {
+   "line": 2746,
+   "lang": "bash",
+   "sha256": "3e93e18f117287754f83a9a06ac44b3d7508078cbc54cbe8e67a7a55adaaa1a1",
+   "text": "( start || exit\nENV_FILE='<지금 쓰는 후보 환경 파일>'\nRECEIPT='<마지막 정상 영수증>'\nIMAGE='<sha256:으로 시작하는 기록한 PostgreSQL 이미지 ID>'\n[[ $IMAGE =~ ^sha256:[0-9a-f]{64}$ ]] || { echo '중단: IMAGE는 sha256: 뒤에 소문자 16진수 64자리여야 합니다' >&2; exit 2; }\nfiles \"$RECEIPT\"; cd \"${REPO:?}\"\nunset INV_WORKSPACE_BACKUP_DIR INV_RELEASE_ROLLBACK_MANIFEST INV_RELEASE_LEGACY_FOUR INV_RECREATE_DATA\nreadenv \"$ENV_FILE\" RECEIPT IMAGE\nPATH=\"${PYTHON_BIN%/*}:$PATH\"; [ \"$(command -v python)\" = \"$PYTHON_BIN\" ] || { echo '중단: python이 PYTHON_BIN과 다릅니다' >&2; exit 2; }\nexport INV_RELEASE_EXECUTE=1 INV_RELEASE_SOURCE_SHA=\"${APPROVED_SHA:?}\" INV_RELEASE_APPROVED_SHA=\"${APPROVED_SHA:?}\"\nexport INV_RELEASE_BACKUP_RECEIPT=\"$RECEIPT\" INV_POSTGRES_IMAGE_ID=\"$IMAGE\"\nbash deploy/release/pc3-services.sh recover-data\ndocker exec saintvision-postgres pg_isready -U postgres -d saintvision\ncurl -fsS http://127.0.0.1:9000/minio/health/live\n)\n"
+  },
+  "NB-120": {
+   "line": 646,
+   "lang": "bash",
+   "sha256": "b31227938ad9096c872b7f4eb1a668ff526fa3407c598aca6db4411008a47da2",
+   "text": "( start || exit\nset +x\numask 077\nMODE='<0090 또는 migration-only 또는 extended>'\nCHECK='<새 판 precheck.py 절대 경로>'\nRESTORE_PYTHON='<복원 가상 환경 bin/python 절대 경로>'\nPYTHON_TARGET='<별도 승인된 최종 Python 실행 파일 절대 경로>'\nRESTORE_TOOLS_DIR='<승인한 복원 도구 체크아웃 절대 경로>'\nCHECK_SETTINGS='<관리자 설정 파일 절대 경로>'\nAPPROVED_SOURCE_FILE='<두 세션이 확인한 approved 절대 경로>'\nCHECK_OUTPUT='<새 빈 관리자 전용 폴더 절대 경로>'\ncase \"$MODE\" in 0090|migration-only|extended) ;; *) echo 'UNKNOWN unconfirmed 0'; exit 2;; esac\ntrusted_path() {\n  local p=\"$1\" owner bits\n  while :; do\n    [[ ! -L $p ]] || return 1\n    owner=\"$(stat -c %u -- \"$p\")\" || return 1\n    bits=\"$(stat -c %a -- \"$p\")\" || return 1\n    [[ $owner = 0 || $owner = \"$EUID\" ]] && (( (8#$bits & 0022) == 0 )) || return 1\n    [[ $p != / ]] || break\n    p=\"${p%/*}\"; p=\"${p:-/}\"\n  done\n}\npython_ok() {\n  local p=\"$RESTORE_PYTHON\" parent link uid hops=0\n  [[ $p = /* && -x $p && -f $p && $PYTHON_TARGET = /* ]] || return 1\n  [[ $(readlink -e -- \"$p\") = \"$PYTHON_TARGET\" ]] || return 1\n  while [[ -L $p ]]; do\n    (( ++hops <= 40 )) || return 1\n    parent=\"${p%/*}\"; parent=\"${parent:-/}\"\n    [[ $(readlink -e -- \"$parent\") = \"$parent\" ]] && trusted_path \"$parent\" || return 1\n    uid=\"$(stat -c %u -- \"$p\")\" || return 1\n    [[ $uid = 0 || $uid = \"$EUID\" ]] || return 1\n    link=\"$(readlink -- \"$p\")\" || return 1\n    if [[ $link = /* ]]; then p=\"$link\"; else p=\"$parent/$link\"; fi\n  done\n  [[ $p = \"$PYTHON_TARGET\" && -f $p && -x $p ]] && trusted_path \"$p\"\n}\nif ! (\n  files \"$CHECK\" \"$CHECK_SETTINGS\" \"$APPROVED_SOURCE_FILE\" &&\n  filled \"$RESTORE_PYTHON\" \"$PYTHON_TARGET\" && python_ok &&\n  [[ -O $CHECK && $CHECK_OUTPUT != \"$RESTORE_TOOLS_DIR\" ]] &&\n  filled \"$RESTORE_TOOLS_DIR\" \"$CHECK_OUTPUT\" &&\n  [[ $RESTORE_TOOLS_DIR = /* && $CHECK_OUTPUT = /* && -d $CHECK_OUTPUT && ! -L $CHECK_OUTPUT ]] &&\n  [[ $(sha256sum <\"$CHECK\") = '3642ae5d13452f44b843fbc6783aca55d383e9ca63cd6619437dd6c7e57e3c8c  -' ]]\n) >/dev/null 2>&1; then echo 'UNKNOWN unconfirmed 0'; exit 2; fi\nexport RESTORE_TOOLS_DIR CHECK_SETTINGS APPROVED_SOURCE_FILE CHECK_OUTPUT\nprintf 'NB-120 %s\\n' \"$MODE\"\ntimeout -k 5s 45s \"$RESTORE_PYTHON\" -I -B \"$CHECK\" \"$MODE\" 2>/dev/null\n)\n"
+  },
+  "NB-05": {
+   "line": 1258,
+   "lang": "bash",
+   "sha256": "eaab0b948d5ff672a9299fdc55c759d91eace45fc0c5dbca13e791a62cd115a7",
+   "text": "( start || exit\nSOURCE='<원본 DB의 PGSERVICE>'\nREVIEW='<관리 DB의 PGSERVICE>'\nfilled \"$SOURCE\" \"$REVIEW\"\nro() { PGSERVICE=\"$1\" PGOPTIONS='-c default_transaction_read_only=on -c search_path=pg_catalog -c statement_timeout=4000' psql -X -qAt -v ON_ERROR_STOP=1 -c \"$2\"; }\nidentity=\"SELECT (pg_control_system()).system_identifier::text || '/' || (pg_control_checkpoint()).timeline_id || '/' || extract(epoch FROM pg_postmaster_start_time()) FROM pg_database WHERE datname=current_database() AND NOT pg_is_in_recovery() AND current_setting('server_version_num')::int BETWEEN 160000 AND 169999\"\nname='SELECT current_database()'\na=\"$(ro \"$SOURCE\" \"$identity\")\"; b=\"$(ro \"$REVIEW\" \"$identity\")\"; source_db=\"$(ro \"$SOURCE\" \"$name\")\"; review_db=\"$(ro \"$REVIEW\" \"$name\")\"\n[ -n \"$a\" ] && [ \"$a\" = \"$b\" ] || { echo '중단: 두 서비스가 같은 PG16 주 서버가 아님' >&2; exit 2; }\n[ \"$source_db\" != \"$review_db\" ] || { echo \"중단: 두 서비스가 같은 DB $source_db\" >&2; exit 2; }\nPGSERVICE=\"$REVIEW\" sure 'pg_walinspect 설치' \"$review_db\" \"관리 DB에만 설치. 원본 DB는 $source_db\" psql -X -v ON_ERROR_STOP=1 <<'SQL'\nBEGIN;\nSET LOCAL search_path = pg_catalog;\nCREATE SCHEMA sv_wal_review AUTHORIZATION CURRENT_USER;\nREVOKE ALL ON SCHEMA sv_wal_review FROM PUBLIC;\nCREATE EXTENSION pg_walinspect WITH SCHEMA sv_wal_review;\nCOMMIT;\nSQL\n)\n"
+  },
+  "NB-06": {
+   "line": 1282,
+   "lang": "bash",
+   "sha256": "2c2ecf28879c7e8824cc2bc7ae81d5d5f144befcf01cb2d18bf0cc6beee3a7c4",
+   "text": "( start || exit\nREVIEW='<관리 DB의 PGSERVICE>'\nfilled \"$REVIEW\"\nready=\"$(PGSERVICE=\"$REVIEW\" PGOPTIONS='-c default_transaction_read_only=on -c search_path=pg_catalog -c statement_timeout=4000' psql -X -qAt -v ON_ERROR_STOP=1 -c \"SELECT 'READY'\nFROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace\nJOIN pg_proc p ON p.pronamespace=n.oid\nJOIN pg_depend d ON d.classid='pg_proc'::regclass AND d.objid=p.oid\n AND d.refclassid='pg_extension'::regclass AND d.refobjid=e.oid AND d.deptype='e'\nWHERE e.extname='pg_walinspect'\n AND p.oid=to_regprocedure(format('%I.pg_get_wal_records_info(pg_lsn,pg_lsn)', n.nspname))\n AND has_schema_privilege(n.oid,'USAGE') AND has_function_privilege(p.oid,'EXECUTE')\n AND pg_current_wal_flush_lsn() IS NOT NULL\n AND NOT EXISTS (SELECT FROM aclexplode(coalesce(n.nspacl,acldefault('n',n.nspowner))) a\n WHERE privilege_type='CREATE' AND grantee<>n.nspowner)\")\"\n[ \"$ready\" = READY ] || { echo '중단: 준비되지 않음' >&2; exit 1; }\necho READY\n)\n"
+  },
+  "NB-121": {
+   "line": 1638,
+   "lang": "bash",
+   "sha256": "aeb5721685a40b8a629f8d860d807ded46f4c019ad7419af1277cec6b6c3c616",
+   "text": "( start || exit\nset +x\numask 077\nMODE='extended'\nCHECK='<새 판 precheck.py 절대 경로>'\nRESTORE_PYTHON='<복원 가상 환경 bin/python 절대 경로>'\nPYTHON_TARGET='<별도 승인된 최종 Python 실행 파일 절대 경로>'\nRESTORE_TOOLS_DIR='<승인한 복원 도구 체크아웃 절대 경로>'\nCHECK_SETTINGS='<관리자 설정 파일 절대 경로>'\nAPPROVED_SOURCE_FILE='<두 세션이 확인한 approved 절대 경로>'\nCHECK_OUTPUT='<새 빈 관리자 전용 폴더 절대 경로>'\ncase \"$MODE\" in extended) ;; *) echo 'UNKNOWN unconfirmed 0'; exit 2;; esac\ntrusted_path() {\n  local p=\"$1\" owner bits\n  while :; do\n    [[ ! -L $p ]] || return 1\n    owner=\"$(stat -c %u -- \"$p\")\" || return 1\n    bits=\"$(stat -c %a -- \"$p\")\" || return 1\n    [[ $owner = 0 || $owner = \"$EUID\" ]] && (( (8#$bits & 0022) == 0 )) || return 1\n    [[ $p != / ]] || break\n    p=\"${p%/*}\"; p=\"${p:-/}\"\n  done\n}\npython_ok() {\n  local p=\"$RESTORE_PYTHON\" parent link uid hops=0\n  [[ $p = /* && -x $p && -f $p && $PYTHON_TARGET = /* ]] || return 1\n  [[ $(readlink -e -- \"$p\") = \"$PYTHON_TARGET\" ]] || return 1\n  while [[ -L $p ]]; do\n    (( ++hops <= 40 )) || return 1\n    parent=\"${p%/*}\"; parent=\"${parent:-/}\"\n    [[ $(readlink -e -- \"$parent\") = \"$parent\" ]] && trusted_path \"$parent\" || return 1\n    uid=\"$(stat -c %u -- \"$p\")\" || return 1\n    [[ $uid = 0 || $uid = \"$EUID\" ]] || return 1\n    link=\"$(readlink -- \"$p\")\" || return 1\n    if [[ $link = /* ]]; then p=\"$link\"; else p=\"$parent/$link\"; fi\n  done\n  [[ $p = \"$PYTHON_TARGET\" && -f $p && -x $p ]] && trusted_path \"$p\"\n}\nif ! (\n  files \"$CHECK\" \"$CHECK_SETTINGS\" \"$APPROVED_SOURCE_FILE\" &&\n  filled \"$RESTORE_PYTHON\" \"$PYTHON_TARGET\" && python_ok &&\n  [[ -O $CHECK && $CHECK_OUTPUT != \"$RESTORE_TOOLS_DIR\" ]] &&\n  filled \"$RESTORE_TOOLS_DIR\" \"$CHECK_OUTPUT\" &&\n  [[ $RESTORE_TOOLS_DIR = /* && $CHECK_OUTPUT = /* && -d $CHECK_OUTPUT && ! -L $CHECK_OUTPUT ]] &&\n  [[ $(sha256sum <\"$CHECK\") = '3642ae5d13452f44b843fbc6783aca55d383e9ca63cd6619437dd6c7e57e3c8c  -' ]]\n) >/dev/null 2>&1; then echo 'UNKNOWN unconfirmed 0'; exit 2; fi\nexport RESTORE_TOOLS_DIR CHECK_SETTINGS APPROVED_SOURCE_FILE CHECK_OUTPUT\nprintf 'NB-121 %s\\n' \"$MODE\"\ntimeout -k 5s 45s \"$RESTORE_PYTHON\" -I -B \"$CHECK\" \"$MODE\" 2>/dev/null\n)\n"
+  },
+  "NB-56a": {
+   "line": 1693,
+   "lang": "bash",
+   "sha256": "7cbce33d3b3cec4b4c4efbe8fbee7165106a7f4ce3cd2dce8ce5ba16e640983b",
+   "text": "( start || exit\n[ \"$(id -u)\" = 0 ] || { echo '중단: root 셸에서 NB-T0과 NB-T1부터 다시 붙입니다' >&2; exit 2; }\nSERVICE='<원본 DB의 PGSERVICE>' SERVICE_FILE='<서비스 파일>' PASS_FILE='<암호 파일>'\nAPPROVAL='<11단계 승인서 파일>' SIGNATURE='<11단계 승인서의 서명 파일>'\nfilled \"$SERVICE\"; files \"$SERVICE_FILE\" \"$PASS_FILE\" \"$APPROVAL\" \"$SIGNATURE\"; tooldir '<승인 SHA 복원 도구 체크아웃 폴더>' \"${REPO:?}\"\necho '98df4263beb460bf2597e2d503ef084a8e61539eab163d2e590a60a78ba7b115  tools/pc3_restore.py' | sha256sum -c\nunset \"${!PG@}\"; echo \"백업할 서비스: $SERVICE\"\nPGSERVICE=\"$SERVICE\" PGSERVICEFILE=\"$SERVICE_FILE\" PGPASSFILE=\"$PASS_FILE\" run '<복원 도구 python>' tools/pc3_restore.py backup --directory '<아직 없는 새 백업 폴더>' --revision 0090_renewal_survivors --expect-renewal extended --ledger-owner '<승인된 운영자 역할>' --approval \"$APPROVAL\" --signature \"$SIGNATURE\"\n)\n"
+  },
+  "NB-56b": {
+   "line": 1707,
+   "lang": "bash",
+   "sha256": "32d7d4c6fab7aba54b396060eeae1972ace081aaadb54f970a3f0c15a1ac81c0",
+   "text": "( start || exit\nPRIVATE='<이 서버의 비공개 작업 폴더>'; APPROVED_SHA='<최종 승인 SHA 40자>'; ready PRIVATE APPROVED_SHA\nPIN='<백업이 준 transferSha256>' IMAGE='<sha256:으로 시작하는 원본 PG16 이미지 ID>' TOOL_PYTHON='<복원 도구 python>' REPORT='<아직 없는 새 보고서 파일>'\ntooldir '<승인 SHA 복원 도구 체크아웃 폴더>'\necho '98df4263beb460bf2597e2d503ef084a8e61539eab163d2e590a60a78ba7b115  tools/pc3_restore.py' | sha256sum -c\nout=\"$(save restore-result.json \"$TOOL_PYTHON\" tools/pc3_restore.py restore --directory '<옮긴 백업 사본 폴더>' --image \"$IMAGE\" --manifest-sha256 \"$PIN\" --expect-renewal extended --ledger-owner '<승인된 운영자 역할>' --restore-report \"$REPORT\")\"; echo \"$out\"\nrestored \"$TOOL_PYTHON\" \"${out#저장: }\"; sha256sum \"$REPORT\"\n)\n"
+  },
+  "NB-131": {
+   "line": 1352,
+   "lang": "bash",
+   "sha256": "b3da5040885cc1b7a56f7899725a26007d53750f5b355cf8fa04814f8b5cff7a",
+   "text": "( start || exit\n[ \"$(id -u)\" = 0 ] || { echo '중단: root 셸에서 NB-T0과 NB-T1부터 다시 붙입니다' >&2; exit 2; }\nSERVICE='<원본 DB의 PGSERVICE>' SERVICE_FILE='<서비스 파일>' PASS_FILE='<암호 파일>'\nfilled \"$SERVICE\"; files \"$SERVICE_FILE\" \"$PASS_FILE\"; tooldir '<승인 SHA 복원 도구 체크아웃 폴더>' \"${REPO:?}\"\nunset \"${!PG@}\"; export PGSERVICE=\"$SERVICE\" PGSERVICEFILE=\"$SERVICE_FILE\" PGPASSFILE=\"$PASS_FILE\"\nDB=\"$(psql -X -qAtw -v ON_ERROR_STOP=1 -c 'SELECT current_database()')\"\nsure '검사 로그인 발급. 15분 뒤 만료. 이 DB의 일반 접속을 막음' \"$DB\" '11단계 첫 기록' \"${PYTHON_BIN:?}\" -I -B - \"${PRIVATE:?}\" \"$PWD/tools\" <<'PY'\nimport json, os, pathlib, secrets, sys, time\nimport psycopg\nfrom psycopg import sql\nprivate, tools = map(pathlib.Path, sys.argv[1:])\nsys.path.insert(0, str(tools))\nimport node_first_record as first\nsaved, keys = private / \"first-record-access.json\", private / \"first-record-login\"\nsys.excepthook = lambda kind, error, trace: print(\"중단:\", kind.__name__, getattr(error, \"sqlstate\", None) or \"\", file=sys.stderr)\ndef need(ok, why):\n    if not ok: print(\"중단: \" + why, file=sys.stderr); sys.exit(2)\ndef write(path, text):\n    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), \"w\", encoding=\"utf-8\") as out:\n        out.write(text); out.flush(); os.fsync(out.fileno())\ndef access(conn, login):\n    system, oid, name, limit, acl = conn.execute(\"\"\"SELECT (pg_control_system()).system_identifier::text, d.oid::int8, d.datname::text, d.datconnlimit,\n        (SELECT coalesce(jsonb_agg(jsonb_build_array(x.grantor::int8, x.grantee::int8, x.privilege_type, x.is_grantable) ORDER BY x.grantor, x.grantee, x.privilege_type), '[]')\n           FROM aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) x WHERE x.grantee <> (SELECT oid FROM pg_roles WHERE rolname=%s))\n        FROM pg_database d WHERE d.datname=current_database()\"\"\", (login,)).fetchone()\n    return {\"system\": system, \"oid\": oid, \"name\": name, \"limit\": limit, \"acl\": acl}\ndef fenced(state):\n    return dict(state, limit=1, acl=[x for x in state[\"acl\"] if (x[1], x[2]) != (0, \"CONNECT\")])\nwith psycopg.connect(\"\", autocommit=True, connect_timeout=5) as conn:\n    need(conn.execute(\"\"\"SELECT current_user=session_user AND r.rolsuper AND n.nspowner=r.oid AND NOT pg_is_in_recovery()\n        FROM pg_roles r JOIN pg_namespace n ON n.nspname='sv_transition' WHERE r.rolname=current_user\"\"\").fetchone() == (True,), \"DB 설치 담당자의 접속이 아닙니다\")\n    names = first.roles(conn); login = names[0]; role = sql.Identifier(login)\n    need(conn.execute(\"SELECT rolcanlogin FROM pg_roles WHERE rolname=%s\", (login,)).fetchone() == (False,) and not keys.exists(), \"검사 로그인이 없거나 이미 발급돼 있습니다. 이미 발급했으면 NB-132로 먼저 회수합니다\")\n    need(conn.execute(\"\"\"SELECT (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND backend_type='client backend' AND pid<>pg_backend_pid())\n        + (SELECT count(*) FROM pg_prepared_xacts WHERE database=current_database())\"\"\").fetchone() == (0,), \"이 DB에 다른 접속이나 준비된 거래가 남아 있습니다\")\n    need(conn.execute(\"\"\"SELECT count(*) FROM pg_roles u WHERE rolcanlogin AND NOT rolsuper AND rolname<>%s AND EXISTS (SELECT FROM pg_database d,\n        aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) x WHERE d.datname=current_database() AND x.privilege_type='CONNECT' AND x.grantee<>0\n        AND pg_has_role(u.oid, x.grantee, 'USAGE'))\"\"\", (login,)).fetchone() == (0,), \"접속 권한을 따로 받은 다른 로그인이 있습니다. 바꾸지 않았습니다. 멈추고 보고합니다\")\n    now = access(conn, login)\n    if saved.exists():\n        old = json.loads(saved.read_text(\"utf-8\")); need(now in (old, fenced(old)), \"접속 설정이 저장해 둔 원래 값과도, 막은 값과도 다릅니다\")\n    else:\n        need(now != fenced(now), \"이미 접속이 막혀 있는데 저장해 둔 원래 값이 없습니다\"); write(saved, json.dumps(now))\n    password, got, info = secrets.token_urlsafe(36), conn.info.get_parameters(), conn.info\n    host = info.host if info.host and info.host[0] not in \"/@\" else \"127.0.0.1\"\n    extra = \"\".join(f\"{k}={got[k]}\\n\" for k in (\"hostaddr\", \"sslmode\", \"sslrootcert\", \"sslcrl\") if got.get(k))\n    keys.mkdir(mode=0o700); write(keys / \"pass\", f\"*:*:*:{login}:{password}\\n\")\n    write(keys / \"service.conf\", f\"[first-record]\\nhost={host}\\nport={info.port}\\ndbname={now['name']}\\nuser={login}\\npassfile={keys / 'pass'}\\n{extra}\")\n    verifier = conn.pgconn.encrypt_password(password.encode(), login.encode(), b\"scram-sha-256\").decode()\n    db = sql.Identifier(now[\"name\"])\n    with conn.transaction():\n        for name, value in ((\"lock_timeout\", \"5s\"), (\"log_statement\", \"none\"), (\"log_duration\", \"off\"), (\"log_min_duration_statement\", \"-1\"), (\"log_min_duration_sample\", \"-1\"),\n                            (\"log_transaction_sample_rate\", \"0\"), (\"log_min_error_statement\", \"panic\"), (\"pg_stat_statements.track_utility\", \"off\"), (\"pgaudit.log\", \"none\")):\n            conn.execute(\"SELECT set_config(%s, %s, true)\", (name, value))\n        for name, value in {\"statement_timeout\": \"120s\", \"idle_in_transaction_session_timeout\": \"15s\", \"idle_session_timeout\": \"30s\", \"client_connection_check_interval\": \"1s\",\n                            \"tcp_keepalives_idle\": \"10\", \"tcp_keepalives_interval\": \"3\", \"tcp_keepalives_count\": \"3\"}.items():\n            conn.execute(sql.SQL(\"ALTER ROLE {} SET {} TO {}\").format(role, sql.Identifier(name), sql.Literal(value)))\n        conn.execute(sql.SQL(\"REVOKE CONNECT ON DATABASE {} FROM PUBLIC\").format(db))\n        conn.execute(sql.SQL(\"ALTER DATABASE {} CONNECTION LIMIT 1\").format(db))\n        conn.execute(sql.SQL(\"GRANT CONNECT ON DATABASE {} TO {}\").format(db, role))\n        until, = conn.execute(\"SELECT (clock_timestamp() + interval '15 minutes')::text\").fetchone()\n        conn.execute(sql.SQL(\"ALTER ROLE {} LOGIN PASSWORD {} VALID UNTIL {}\").format(role, sql.Literal(verifier), sql.Literal(until)))\nos.environ[\"PGSERVICEFILE\"] = str(keys / \"service.conf\")\nfor left in range(9, -1, -1):\n    try:\n        with psycopg.connect(\"service=first-record\", autocommit=True, connect_timeout=5) as conn:\n            first.login_contract(conn, names)\n        break\n    except Exception as error:\n        need(left and isinstance(error, psycopg.OperationalError), f\"발급한 로그인의 확인에 실패했습니다({getattr(error, 'code', None) or type(error).__name__}). 바로 NB-132를 실행합니다\")\n        time.sleep(0.5)\nprint(\"FIRST_RECORD_LOGIN_ISSUED 만료\", until)\nPY\n)\n"
+  },
+  "NB-132": {
+   "line": 1438,
+   "lang": "bash",
+   "sha256": "8ac9bd1d2f8b62b7fcaac24767c973cf9622d2688549705fca88aa8635552f3b",
+   "text": "( start || exit\n[ \"$(id -u)\" = 0 ] || { echo '중단: root 셸에서 NB-T0과 NB-T1부터 다시 붙입니다' >&2; exit 2; }\nSERVICE='<원본 DB의 PGSERVICE>' SERVICE_FILE='<서비스 파일>' PASS_FILE='<암호 파일>'\nfilled \"$SERVICE\"; files \"$SERVICE_FILE\" \"$PASS_FILE\"\nunset \"${!PG@}\"; export PGSERVICE=\"$SERVICE\" PGSERVICEFILE=\"$SERVICE_FILE\" PGPASSFILE=\"$PASS_FILE\"\n\"${PYTHON_BIN:?}\" -I - \"${PRIVATE:?}\" <<'PY'\nimport pathlib, sys\nimport psycopg\nfrom psycopg import sql\nkeys = pathlib.Path(sys.argv[1]) / \"first-record-login\"\nsys.excepthook = lambda kind, error, trace: print(\"중단:\", kind.__name__, getattr(error, \"sqlstate\", None) or \"\", file=sys.stderr)\ndef need(ok, why):\n    if not ok: print(\"중단: \" + why, file=sys.stderr); sys.exit(2)\nACL = \"\"\"SELECT x.grantor::int8, x.grantee::int8, x.privilege_type, x.is_grantable FROM pg_database d, aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) x\n    WHERE d.datname=current_database() ORDER BY 1, 2, 3\"\"\"\nwith psycopg.connect(\"\", autocommit=True, connect_timeout=5) as conn:\n    name, login, oid = conn.execute(\"\"\"SELECT d.datname::text, r.rolname::text, r.oid::int8 FROM pg_database d LEFT JOIN pg_roles r ON r.rolname='sv_cutover_login_' || d.oid\n        WHERE d.datname=current_database()\"\"\").fetchone()\n    need(login, \"이 DB에는 검사 로그인이 없습니다. 접속한 DB를 확인합니다\")\n    conn.execute(\"SET lock_timeout='5s'\")\n    conn.execute(sql.SQL(\"ALTER ROLE {} NOLOGIN PASSWORD NULL\").format(sql.Identifier(login)))\n    conn.execute(\"SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE usesysid=%s\", (oid,)).fetchall()\n    before = conn.execute(ACL).fetchall()\n    conn.execute(sql.SQL(\"REVOKE CONNECT ON DATABASE {} FROM {}\").format(sql.Identifier(name), sql.Identifier(login)))\n    after = conn.execute(ACL).fetchall()\n    need(after == [x for x in before if (x[1], x[2]) != (oid, \"CONNECT\")], \"회수 뒤 접속 권한이 예상과 다릅니다\")\n    need(conn.execute(\"\"\"SELECT NOT rolcanlogin AND rolpassword IS NULL AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE usesysid=%s)\n        FROM pg_authid WHERE oid=%s\"\"\", (oid, oid)).fetchone() == (True,), \"로그인, 암호, 세션 가운데 남은 것이 있습니다\")\nfor part in (\"pass\", \"service.conf\"): (keys / part).unlink(missing_ok=True)\nif keys.exists(): keys.rmdir()\nprint(\"FIRST_RECORD_LOGIN_WITHDRAWN 로그인 금지, 암호 없음, 세션 0, 이 로그인의 접속 권한 없음\")\nPY\n)\n"
+  },
+  "NB-133": {
+   "line": 1482,
+   "lang": "bash",
+   "sha256": "41e2a3404720a660774caf8150b5e353aab2d512fe5be8a46fc2290f6c312579",
+   "text": "( start || exit\n[ \"$(id -u)\" = 0 ] || { echo '중단: root 셸에서 NB-T0과 NB-T1부터 다시 붙입니다' >&2; exit 2; }\nSERVICE='<원본 DB의 PGSERVICE>' SERVICE_FILE='<서비스 파일>' PASS_FILE='<암호 파일>'\nfilled \"$SERVICE\"; files \"$SERVICE_FILE\" \"$PASS_FILE\" \"${PRIVATE:?}/first-record-access.json\"\nunset \"${!PG@}\"; export PGSERVICE=\"$SERVICE\" PGSERVICEFILE=\"$SERVICE_FILE\" PGPASSFILE=\"$PASS_FILE\"\nDB=\"$(psql -X -qAtw -v ON_ERROR_STOP=1 -c 'SELECT current_database()')\"\nsure '일반 접속을 다시 엶. 저장해 둔 권한과 접속 한도로 되돌림' \"$DB\" '첫 기록 확인 뒤 또는 원래 서비스 복귀' \"${PYTHON_BIN:?}\" -I - \"$PRIVATE\" <<'PY'\nimport json, pathlib, sys, time\nimport psycopg\nfrom psycopg import sql\nsaved = pathlib.Path(sys.argv[1]) / \"first-record-access.json\"\nsys.excepthook = lambda kind, error, trace: print(\"중단:\", kind.__name__, getattr(error, \"sqlstate\", None) or \"\", file=sys.stderr)\ndef need(ok, why):\n    if not ok: print(\"중단: \" + why, file=sys.stderr); sys.exit(2)\ndef access(conn):\n    system, oid, name, limit, acl = conn.execute(\"\"\"SELECT (pg_control_system()).system_identifier::text, d.oid::int8, d.datname::text, d.datconnlimit,\n        (SELECT coalesce(jsonb_agg(jsonb_build_array(x.grantor::int8, x.grantee::int8, x.privilege_type, x.is_grantable) ORDER BY x.grantor, x.grantee, x.privilege_type), '[]')\n           FROM aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) x)\n        FROM pg_database d WHERE d.datname=current_database()\"\"\").fetchone()\n    return {\"system\": system, \"oid\": oid, \"name\": name, \"limit\": limit, \"acl\": acl}\nold = json.loads(saved.read_text(\"utf-8\"))\nclosed = dict(old, limit=1, acl=[x for x in old[\"acl\"] if (x[1], x[2]) != (0, \"CONNECT\")])\nwith psycopg.connect(\"\", autocommit=True, connect_timeout=5) as conn:\n    need(conn.execute(\"\"\"SELECT NOT rolcanlogin AND rolpassword IS NULL AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE usesysid=a.oid)\n        FROM pg_authid a WHERE rolname='sv_cutover_login_' || (SELECT oid FROM pg_database WHERE datname=current_database())\"\"\").fetchone() == (True,), \"검사 로그인이 아직 열려 있습니다. NB-132를 먼저 실행합니다\")\n    now = access(conn)\n    need(now in (old, closed), \"접속 설정이 저장해 둔 원래 값과도, 막은 값과도 다릅니다. 바꾸지 않았습니다\")\n    if now != old:\n        db = sql.Identifier(old[\"name\"])\n        with conn.transaction():\n            conn.execute(\"SET LOCAL lock_timeout='5s'\")\n            conn.execute(sql.SQL(\"ALTER DATABASE {} CONNECTION LIMIT {}\").format(db, sql.Literal(old[\"limit\"])))\n            if old[\"acl\"] != closed[\"acl\"]: conn.execute(sql.SQL(\"GRANT CONNECT ON DATABASE {} TO PUBLIC\").format(db))\n            need(access(conn) == old, \"되돌린 값이 저장해 둔 값과 다릅니다. 바꾸지 않았습니다\")\nsaved.rename(saved.with_name(time.strftime(\"first-record-access.restored-%Y%m%dT%H%M%SZ.json\", time.gmtime())))\nprint(\"DATABASE_ACCESS_RESTORED 접속 한도\", old[\"limit\"])\nPY\n)\n"
+  }
+ }
+}
