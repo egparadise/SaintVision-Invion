@@ -109,7 +109,7 @@ SELF, COPIER = sha("pc5/sv_round.py"), sha("pc5/copy_backup.py")
 
 
 def filled(name, **more):
-    words = {"<배포 사본>": COPY, "<PC5의 python>": PY, "<접속 목록 파일>": HOME + r"\sites.json", "<승인 해시>": COPIER if name == "copy" else SELF, **more}
+    words = {"<배포 사본>": COPY, "<서명 장비의 python>": PY, "<접속 목록 파일>": HOME + r"\sites.json", "<승인 해시>": COPIER if name == "copy" else SELF, **more}
     out = []
     for text in lines[name]:
         for a, b in words.items():
@@ -129,5 +129,6 @@ PLACE, BACKUP, PHRASE, OWNER = r"PLACE 를 적으세요: ", r"BACKUP DONE 를 �
 part = sys.argv[1]
 if part == "first":
     exec(Path("win_round_first.py").read_text("utf-8"))
+    exec(Path("win_round_rest.py").read_text("utf-8"))
 print("RESULT winround", f"ok={good} bad={bad}")
 sys.exit(bool(bad))

@@ -1,10 +1,10 @@
 {
  "round": [
   "$F = '<배포 사본>\\fieldtrial\\sv_round.py'; if ((Get-FileHash $F).Hash -ne '<승인 해시>') { throw '중단: 승인된 파일이 아닙니다' }",
-  "function Invoke-SvRound { & '<PC5의 python>' -B $F @args }"
+  "function Invoke-SvRound { & '<서명 장비의 python>' -B $F @args }"
  ],
  "copy": [
-  "$F = '<배포 사본>\\fieldtrial\\copy_backup.py'; if ((Get-FileHash $F).Hash -ne '<승인 해시>') { throw '중단: 승인된 파일이 아닙니다' }; & '<PC5의 python>' -B $F '<접속 목록 파일>' '<PC3의 백업 폴더>'"
+  "$F = '<배포 사본>\\fieldtrial\\copy_backup.py'; if ((Get-FileHash $F).Hash -ne '<승인 해시>') { throw '중단: 승인된 파일이 아닙니다' }; & '<서명 장비의 python>' -B $F '<접속 목록 파일>' '<제어 서버의 백업 폴더>'"
  ],
  "login": [
   "$F = '<Test-NewLogin.ps1의 경로>'; if ((Get-FileHash $F).Hash -ne '<승인 해시>') { throw '중단: 승인된 파일이 아닙니다' }; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $F -List '<접속 목록 파일>' -ReadKey '<조회 열쇠 파일>'"
