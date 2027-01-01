@@ -39,6 +39,7 @@ REFUSES_WITH_RECORDS = {
     "0087_business_node_links",
     "0088_account_only",
     "0090_renewal_survivors",
+    "0091_single_operator_approval",
 }
 # 0079 stays hardened when it goes back: safer function search paths, and no temporary tables for
 # everybody. Nothing else may change, neither up nor down.

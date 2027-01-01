@@ -205,6 +205,10 @@
     {
       "revision": "0090_renewal_survivors",
       "expected": "PRESERVED"
+    },
+    {
+      "revision": "0091_single_operator_approval",
+      "expected": "PRESERVED"
     }
   ]
 }

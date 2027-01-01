@@ -690,7 +690,7 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
         assert role_chk["ready"] is True, role_chk
         run_cli(["-m", "alembic", "upgrade", "head"], env_extra=alembic_env, timeout=180)
         record_cli(
-            "00_fresh_install_0090" if fresh else "00_upgrade_0074_to_0090",
+            "00_fresh_install_0091" if fresh else "00_upgrade_0074_to_0091",
             "alembic upgrade head",
             {"pendingRoles": role_chk["pendingRoles"]},
         )

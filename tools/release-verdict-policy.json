@@ -6511,6 +6511,14 @@
    "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
   },
   {
+   "test": "tests\\.integration\\.test_recovery_cohort_revision_pin::test_mismatched_database_revision_fails_closed\\[0090_renewal_survivors\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_recovery_cohort_revision_pin::test_mismatched_database_revision_fails_closed\\[0091_single_operator_approval_x\\]",
+   "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
+  },
+  {
    "test": "tests\\.integration\\.test_regular_renewal_fence::test_revoked_restart_requires_handoff_before_survivor_hold",
    "reason": "후보에 추가한 회귀 시험의 개별 통과를 확인합니다."
   },
