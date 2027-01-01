@@ -3,39 +3,27 @@
 from __future__ import annotations
 
 import base64
-from contextlib import contextmanager
 from dataclasses import asdict
 
 import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import mimetypes
 import os
 from pathlib import Path
 import re
 
-import secrets
-import select
-import socket
 import subprocess
 import sys
-from threading import Event, Thread
+from threading import Event, Thread, Lock
 import time
 
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
-from fastapi import HTTPException
-from fastapi.responses import FileResponse
 import httpx
 import psycopg
-from psycopg import sql
-from psycopg.conninfo import conninfo_to_dict
 import pytest
-from sqlalchemy.engine import URL
-import uvicorn
 
 from inv.db import Database
 from inv.dispatch import DeliveryWorker
@@ -57,6 +45,19 @@ from node_polling import poll_resources
 
 from saintvision.ids import new_id as business_id
 from saintvision.server import create_app
+from official_install import (
+    clear_initial_stop,
+    extract_run_id,
+    free_port,
+    lan_database,
+    lan_install,
+    mount_prod_spa,
+    multi_actor_synthetic_idp,
+    operations,
+    run_cli,
+    served_prod_app,
+    start_inv_node,
+)
 from test_approval_browser import ROOT, pytestmark as browser_marks
 
 pytestmark = [
@@ -70,227 +71,8 @@ pytestmark = [
     ),
 ]
 
-DIST_DIR = ROOT / "apps" / "web" / "dist"
 OUT_DIR = ROOT / ".work" / "screen-actions"
 SHOT_DIR = OUT_DIR / "screenshots"
-
-
-def run_cli(
-    args: list[str],
-    *,
-    env_extra: dict[str, str],
-    allowed_codes: tuple[int, ...] = (0,),
-    timeout: int = 90,
-) -> subprocess.CompletedProcess[str]:
-    env = {
-        **os.environ,
-        "PYTHONPATH": os.pathsep.join(
-            str(ROOT / p) for p in ("src", "services/control-plane/src", "tools")
-        ),
-        **env_extra,
-    }
-    res = subprocess.run(
-        [sys.executable, *args],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        env=env,
-    )
-    assert (
-        res.returncode in allowed_codes
-    ), f"CLI failed (rc={res.returncode}): {' '.join(args)}\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
-    return res
-
-
-@contextmanager
-def multi_actor_synthetic_idp(jwt_fix, origin: str):
-    codes: dict[str, tuple[str, dict[str, list[str]]]] = {}
-
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def do_GET(self):
-            parsed = urlsplit(self.path)
-            params = parse_qs(parsed.query)
-            if parsed.path.startswith("/authorize/"):
-                actor = parsed.path.split("/authorize/", 1)[1]
-                code = secrets.token_urlsafe(32)
-                codes[code] = (actor, params)
-                self.send_response(302)
-                self.send_header(
-                    "Location",
-                    origin + "/callback?" + urlencode({"code": code, "state": params["state"][0]}),
-                )
-                self.end_headers()
-                return
-            if parsed.path == "/logout":
-                self.send_response(302)
-                self.send_header("Location", params.get("post_logout_redirect_uri", [origin + "/"])[0])
-                self.end_headers()
-                return
-            self.send_response(404)
-            self.end_headers()
-
-        def do_POST(self):
-            assert self.path == "/token"
-            params = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
-            actor, original = codes.pop(params["code"][0])
-            digest = (
-                base64.urlsafe_b64encode(hashlib.sha256(params["code_verifier"][0].encode()).digest())
-                .decode()
-                .rstrip("=")
-            )
-            assert original["code_challenge"] == [digest]
-            raw = json.dumps({"access_token": jwt_fix.token(actor), "token_type": "Bearer"}).encode()
-            self.send_response(200)
-            self.send_header("Access-Control-Allow-Origin", origin)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(raw)
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    base = f"http://127.0.0.1:{server.server_port}"
-    try:
-
-        def config_for(actor: str) -> dict[str, str]:
-            return {
-                "idpAuthorizeUrl": f"{base}/authorize/{actor}",
-                "idpTokenUrl": f"{base}/token",
-                "idpLogoutUrl": f"{base}/logout",
-                "clientId": "synthetic-web",
-                "scope": "inv.api",
-            }
-
-        yield config_for
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
-
-
-def mount_prod_spa(app):
-    assert (DIST_DIR / "index.html").is_file(), f"Missing built production bundle at {DIST_DIR}"
-    healthz_endpoint = None
-    for route in app.routes:
-        if getattr(route, "path", None) == "/healthz":
-            healthz_endpoint = route.endpoint
-            break
-
-    @app.get("/gateway-healthz", include_in_schema=False)
-    def gateway_healthz():
-        return healthz_endpoint()
-
-    @app.get("/{full_path:path}", include_in_schema=False)
-    def serve_prod_spa(full_path: str):
-        if full_path.startswith("v1/") or full_path in ("v1", "healthz", "readyz", "gateway-healthz"):
-            raise HTTPException(status_code=404, detail="Not found")
-        candidate = (DIST_DIR / full_path).resolve()
-        if full_path and candidate.is_file() and DIST_DIR.resolve() in candidate.parents:
-            media_type, _ = mimetypes.guess_type(str(candidate))
-            return FileResponse(str(candidate), media_type=media_type)
-        return FileResponse(str(DIST_DIR / "index.html"), media_type="text/html")
-
-
-@contextmanager
-def served_prod_app(app, port: int):
-    server = uvicorn.Server(
-        uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    )
-    thread = Thread(target=server.run, daemon=True)
-    thread.start()
-    try:
-        for _ in range(150):
-            if server.started:
-                break
-            time.sleep(0.1)
-        assert server.started, "Production ASGI server failed to start"
-        yield f"http://127.0.0.1:{port}"
-    finally:
-        server.should_exit = True
-        thread.join(timeout=15)
-
-
-def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
-def start_inv_node(
-    *,
-    listen_addr: str,
-    tenant_id: str,
-    node_id: str,
-    epoch_id: str,
-    profile_version: str,
-    python_image: str,
-    state_dir: Path,
-    pub_key_file: Path,
-    limits_file: Path,
-    server_files: dict,
-    peer_policy: Path,
-    stderr_log: Path,
-) -> tuple[subprocess.Popen[str], str]:
-    err_f = stderr_log.open("a", encoding="utf-8")
-    proc = subprocess.Popen(
-        [
-            os.environ["INV_NODE_BINARY"],
-            "--tenant",
-            tenant_id,
-            "--node",
-            node_id,
-            "--epoch",
-            epoch_id,
-            "--profile",
-            profile_version,
-            "--image",
-            python_image,
-            "--executable",
-            "/usr/local/bin/python3",
-            "--state",
-            str(state_dir),
-            "--public-key",
-            str(pub_key_file),
-            "--limits",
-            str(limits_file),
-            "--serve",
-            "--listen",
-            listen_addr,
-            "--tls-cert",
-            str(server_files["certificate_file"]),
-            "--tls-key",
-            str(server_files["key_file"]),
-            "--client-ca",
-            str(server_files["ca_file"]),
-            "--peer-policy",
-            str(peer_policy),
-        ],
-        stdout=subprocess.PIPE,
-        stderr=err_f,
-        text=True,
-    )
-    err_f.close()
-    ready, _, _ = select.select([proc.stdout], [], [], 15)
-    assert ready, f"inv-node startup timed out: {stderr_log.read_text(errors='replace')[-1500:]}"
-    first_line = proc.stdout.readline()
-    assert first_line, f"inv-node exited early: {stderr_log.read_text(errors='replace')[-1500:]}"
-    endpoint = "https://" + json.loads(first_line)["listening"]
-    return proc, endpoint
-
-
-def extract_run_id(resp, data: dict) -> str:
-    if data.get("runId"):
-        return data["runId"]
-    if isinstance(data.get("run"), dict) and data["run"].get("runId"):
-        return data["run"]["runId"]
-    if isinstance(data.get("approval"), dict) and data["approval"].get("runId"):
-        return data["approval"]["runId"]
-    return resp.url.split("/runs/", 1)[1].split("/", 1)[0]
 
 
 def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
@@ -327,39 +109,8 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
         except Exception as exc:
             return f"screenshot_error:{exc}"
 
-    admin_base_dsn = os.environ["INV_TEST_ADMIN_DSN"]
-    admin_info = conninfo_to_dict(admin_base_dsn)
-    db_name = "saintvision_lan_screen"
-    runtime_role = "inv_lan_runtime_screen"
-    runtime_pass = secrets.token_hex(32)
-    biz_role = f"inv_uj_bz_{uuid4().hex[:10]}"
-    biz_pass = secrets.token_hex(12)
-
-    owner_dsn = URL.create(
-        "postgresql",
-        username=admin_info["user"],
-        password=admin_info.get("password"),
-        host=admin_info["host"],
-        port=int(admin_info.get("port", 5432)),
-        database=db_name,
-    ).render_as_string(hide_password=False)
-    owner_alembic_dsn = owner_dsn.replace("postgresql://", "postgresql+psycopg://", 1)
-    runtime_dsn = URL.create(
-        "postgresql",
-        username=runtime_role,
-        password=runtime_pass,
-        host=admin_info["host"],
-        port=int(admin_info.get("port", 5432)),
-        database=db_name,
-    ).render_as_string(hide_password=False)
-    biz_dsn = URL.create(
-        "postgresql+psycopg",
-        username=biz_role,
-        password=biz_pass,
-        host=admin_info["host"],
-        port=int(admin_info.get("port", 5432)),
-        database=db_name,
-    ).render_as_string(hide_password=False)
+    database = lan_database("screen")
+    owner_dsn, runtime_dsn, biz_dsn = database.owner_dsn, database.runtime_dsn, database.biz_dsn
 
     daemon_holder: dict[str, subprocess.Popen[str] | None] = {"proc": None}
     node_down = Event()
@@ -368,86 +119,14 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
         # =====================================================================
         # Empty cluster and new official LAN installation
         # =====================================================================
-        with psycopg.connect(admin_base_dsn, autocommit=True) as conn:
-            conn.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(db_name)))
-
-        alembic_env = {"INV_MIGRATION_DSN": owner_alembic_dsn, "INV_DATABASE_URL": owner_alembic_dsn}
-        from cryptography import x509
-        from cryptography.x509.oid import NameOID
-        from lan_pki import private_pem
-        from psycopg.conninfo import make_conninfo
-
-        pilot = tmp_path / "pilot"
-
-        def dsnfile(user, password):
-            pw = tmp_path / (user + ".pass")
-            pw.write_text(f"127.0.0.1:5432:{db_name}:{user}:{password}\n")
-            pw.chmod(0o600)
-            path = tmp_path / (user + ".dsn")
-            path.write_text(
-                make_conninfo(host="127.0.0.1", port=5432, user=user, dbname=db_name, passfile=str(pw))
-            )
-            path.chmod(0o600)
-            return str(path)
-
-        port0 = free_port()
-        ip = subprocess.check_output(
-            ["docker", "network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"],
-            text=True,
-        ).strip()
-        cli = ["tools/lan_pilot.py", "--state", str(pilot)]
-        run_cli(
-            [
-                *cli,
-                "init",
-                "--server-ip",
-                ip,
-                "--node-ip",
-                ip,
-                "--allow-server-node-colocation",
-                "--node-port",
-                str(port0),
-                "--admin-dsn-file",
-                dsnfile("postgres", admin_info["password"]),
-                "--runtime-dsn-file",
-                dsnfile(runtime_role, runtime_pass),
-            ],
-            env_extra=alembic_env,
-            timeout=180,
-        )
-        state = json.loads((pilot / "private-state.json").read_text())
-        tenant_id, epoch_id, node_id = state["tenantId"], state["epoch"], state["nodeId"]
-        key = Ed25519PrivateKey.generate()
-        csr = (
-            x509.CertificateSigningRequestBuilder()
-            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, node_id)]))
-            .sign(key, None)
-        )
-        (tmp_path / "node.csr").write_bytes(csr.public_bytes(Encoding.PEM))
-        run_cli([*cli, "enroll", "--csr", str(tmp_path / "node.csr")], env_extra=alembic_env)
-        print("PILOT initialized and enrolled", flush=True)
-        node_key = tmp_path / "node.key"
-        node_key.write_bytes(private_pem(key))
-        node_key.chmod(0o600)
+        alembic_env = database.alembic_env
+        lan = lan_install(tmp_path, database)
+        tenant_id, epoch_id, node_id = lan.tenant, lan.epoch, lan.node
         node_principal = NodePrincipal(tenant_id, node_id)
-        server_files = dict(
-            ca_file=pilot / "ca.pem", certificate_file=pilot / "public/node-cert.pem", key_file=node_key
-        )
-        client_files = dict(
-            ca_file=pilot / "ca.pem",
-            certificate_file=pilot / "control-cert.pem",
-            key_file=pilot / "control-key.pem",
-        )
-        peer_policy = pilot / "peer-policy.json"
-        node_listen = f"{ip}:{port0}"
+        server_files, client_files = lan.server_files, lan.client_files
+        peer_policy, node_listen = lan.peer_policy, lan.listen
         cpu_res_id, mem_res_id = new_id("res"), new_id("res")
         issuer = f"https://synthetic-idp.invalid/{tenant_id}"
-        with psycopg.connect(owner_dsn, autocommit=True) as conn:
-            conn.execute(
-                sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOBYPASSRLS IN ROLE inv_app").format(
-                    sql.Identifier(biz_role), sql.Literal(biz_pass)
-                )
-            )
         node_dir = tmp_path / "node"
         node_dir.mkdir(mode=0o700)
         state_dir = node_dir / "state"
@@ -788,12 +467,14 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
         observer = NodeObservation(db_kernel, tls_client)
 
         stop_workers = Event()
+        sweep_lock = Lock()
 
         def run_workers():
             last_obs = 0.0
             while not stop_workers.is_set():
                 try:
-                    delivery_worker.once(tenant_id)
+                    with sweep_lock:
+                        delivery_worker.once(tenant_id)
                 except Exception as exc:
                     if not node_down.is_set():
                         report["workerErrors"].append(f"delivery:{type(exc).__name__}:{exc}")
@@ -867,34 +548,8 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                             pages["approver2"],
                         )
 
-                        def control(actor, path, body=None):
-                            h = {
-                                "Authorization": "Bearer " + jwt_fix.token(actor),
-                                "Idempotency-Key": uuid4().hex,
-                            }
-                            url = origin + "/v1/operations/" + path
-                            resp = (
-                                httpx.get(url, headers=h)
-                                if body is None
-                                else httpx.post(url, json=body, headers=h)
-                            )
-                            assert resp.is_success, (path, resp.status_code, resp.text[:350])
-                            return resp.json()
-
-                        gate = control("requester", "kill-switch")
-                        assert gate["killSwitchActive"]
-                        args = {"expectedVersion": gate["version"], "reasonCode": "maintenance"}
-                        path = "containment-approvals"
-                        v = control("requester", path, dict(args, operation="clear", nodeId=None))
-                        path += "/" + v["approvalId"]
-                        for who in ["approver1", "approver2"]:
-                            challenge = control(who, path + "/challenge", {})
-                            vote = control(who, path + "/decision", dict(challenge, decision="approve"))
-                        assert vote["status"] == "approved"
-                        assert not control(
-                            "requester", "kill-switch/clear", dict(args, approvalId=v["approvalId"])
-                        )["control"]["killSwitchActive"]
-                        print("CONTROL two approvals and clear", flush=True)
+                        control = operations(origin, jwt_fix.token)
+                        clear_initial_stop(control)
 
                         hidden_sim = {
                             "분산 복구": req_page.get_by_text("분산 복구").count(),
@@ -1564,17 +1219,43 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                                     prepare_posts.append(request)
 
                             req_page.on("request", observe_prepare)
+                            from card25_stop_attempts import open_detail, slots, stop_views
+                            contexts["cancel"] = browser.new_context(viewport={"width": 1520, "height": 980})
+                            cancel_page = contexts["cancel"].new_page()
+                            cancel_page.on("pageerror", lambda err: report["pageErrors"].append(str(err)))
+                            login_actor("requester", cancel_page)
                             run = launch("cancel", 80)
-                            detail(run)
-                            expect(req_page.get_by_test_id("run-detail-status-badge")).to_have_text(
-                                "RUNNING"
-                            )
-                            req_page.get_by_role("button", name="⛔ Run 취소 (S04)").click()
+                            result_url = origin + f"/v1/projects/{project_id}/runs/{run}/result"
+                            req_page.get_by_role("button", name="🔄 상태 새로고침").click()
+                            expect(req_page.get_by_test_id("studio-execution-status-badge")).to_have_text("RUNNING")
+                            open_detail(cancel_page, run)
+                            open_detail(app1_page, run)
+                            before = slots(app2_page, origin, project_id, node_id, 1)
+                            take_shot(app2_page, "slots-before.png")
+                            cancel_page.get_by_role("button", name="⛔ Run 취소 (S04)").click()
+                            command = str(evidence(run)[1])
                             assert name(evidence(run)[1]) in containers()
-                            with req_page.expect_response(lambda r: r.url.endswith("/cancel")) as cancel:
-                                req_page.get_by_role("button", name="즉시 취소 실행").click()
-                            print("CANCEL", cancel.value.status, flush=True)
-                            assert cancel.value.status == 200
+                            # Hold the test worker between sweeps. The real API still owns cancellation and receipt handling.
+                            with sweep_lock:
+                                with cancel_page.expect_response(lambda r: r.url == result_url[:-6] + "cancel" and r.request.method == "POST") as cancel:
+                                    cancel_page.get_by_role("button", name="즉시 취소 실행").click()
+                                print("CANCEL", cancel.value.status, flush=True)
+                                assert cancel.value.status == 200
+                                pending = stop_views(req_page, cancel_page, app1_page, result_url, run, command, False, take_shot)
+                                assert evidence(run)[3] is None
+                            until(lambda: evidence(run)[2] == "stopped", 40)
+                            confirmed = stop_views(req_page, cancel_page, app1_page, result_url, run, command, True, take_shot)
+                            after = slots(app2_page, origin, project_id, node_id, 0)
+                            take_shot(app2_page, "slots-after.png")
+                            record_check("card25_slot_drop", "PASS", dict(run=run, before=before, after=after))
+                            record_check("card25_stop_observations", "PASS", dict(run=run, pending=pending, confirmed=confirmed,
+                                         evidenceConfirmationMet=confirmed["explicitConfirmation"]))
+                            print("EVIDENCE_STOP", json.dumps(dict(pending=pending, confirmed=confirmed), ensure_ascii=False), flush=True)
+                            assert pending["badge"] == confirmed["offlineBadge"] == "정지 확인 중"
+                            assert "마지막으로 읽은 값" in confirmed["offlineAlert"]
+                            assert confirmed["openBadge"] == confirmed["badge"] == "정지 확인됨"
+                            cancel_page.close()
+                            detail(run)
                             finished(run, "cancel", "cancelled")
 
                             a = launch("alpha", 60)
