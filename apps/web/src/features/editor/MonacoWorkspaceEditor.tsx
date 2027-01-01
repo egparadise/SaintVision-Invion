@@ -1,6 +1,7 @@
 import { mayEdit } from './expiryDrafts';
 import { isResumed, forgetCheckout } from './editorDrafts';
 import React, { useState, useEffect, useRef } from 'react';
+import { flushSync } from 'react-dom';
 import { EditorFile, WorkspaceEditView } from '@/contracts/types';
 import { Button } from '@/shared/ui/Button';
 import {
@@ -103,6 +104,8 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       if (!view) return;
       if (!active) return;
       if (workspaceId && view.snapshot.workspaceId !== workspaceId) throw new Error('작업공간이 일치하지 않습니다.');
+      // Read before a save of this screen was taken: the screen is ahead of it.
+      if (source.current?.checkoutId === view.checkoutId && view.revision < source.current.revision) return;
       source.current = view;
       const items = mapWorkspaceFilesToInvItems(view);
       const decodeFailure = items.find((item) => item.decodeError);
@@ -118,17 +121,21 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
         etag: item.contentHash,
         isDirty: false,
       }));
-      const merged = withDrafts(scope, loaded);
-      setFiles(merged);
-      setActiveFilePath((path) => (merged.some((file) => file.path === path) ? path : merged[0]?.path || ''));
-      const unsaved = merged.filter((file) => file.isDirty).length;
-      if (unsaved > 0) {
-        if (restoring) setSaveNotice(`로그인 만료 전 편집 ${unsaved}개를 복원했습니다. 서버에는 저장하지 않았습니다.`);
-        else setSaveNotice(`저장하지 않은 편집 ${unsaved}개를 그대로 두었습니다.`);
-      }
-      setBaseContents(Object.fromEntries(loaded.map((file) => [file.path, file.content])));
-      setRevision(view.revision);
-      setServerSha256(view.sha256);
+      // Drawn at once: a key pressed between taking the answer in and drawing it would put the old text over it,
+      // and the next save would replace what someone else saved without asking.
+      flushSync(() => {
+        const merged = withDrafts(scope, loaded);
+        setFiles(merged);
+        setActiveFilePath((path) => (merged.some((file) => file.path === path) ? path : merged[0]?.path || ''));
+        const unsaved = merged.filter((file) => file.isDirty).length;
+        if (unsaved > 0) {
+          if (restoring) setSaveNotice(`로그인 만료 전 편집 ${unsaved}개를 복원했습니다. 서버에는 저장하지 않았습니다.`);
+          else setSaveNotice(`저장하지 않은 편집 ${unsaved}개를 그대로 두었습니다.`);
+        }
+        setBaseContents(Object.fromEntries(loaded.map((file) => [file.path, file.content])));
+        setRevision(view.revision);
+        setServerSha256(view.sha256);
+      });
     }).catch((error) => {
       if (active && restoring && [403, 404].includes(error?.problem?.status)) forgetCheckout(scope);
       if (active) setFileLoadError(error?.message || '실제 작업공간 파일을 불러오지 못했습니다.');
