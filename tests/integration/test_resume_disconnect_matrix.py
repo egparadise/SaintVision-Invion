@@ -662,7 +662,7 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                             mount_prod_spa(app)
                             serving.enter_context(served_prod_app(app, port))
 
-                        def join(actor, role_code="operator", grant="request"):
+                        def add_member(actor, role_code):
                             r = httpx.put(
                                 f"{origin}/v1/projects/{project_id}/members/{user_ids[actor]}",
                                 json={"roleCode": role_code},
@@ -670,7 +670,21 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                 timeout=15,
                             )
                             assert r.status_code == 200, r.text
+
+                        def join(actor, role_code="operator", grant="request"):
+                            add_member(actor, role_code)
                             provision(actor, grant)
+
+                        def rejoin(actor):
+                            """Leaving turned the grant off; the operator's role tool turns an existing one on again."""
+                            add_member(actor, "operator")
+                            role = ["tools/provision_project_role.py", "--tenant", tenant_id, "--project", project_id,
+                                    "--user-id", user_ids[actor], "--role", "operator"]
+                            found = json.loads(run_cli([*role, "--check"], env_extra=op_env).stdout)
+                            assert found["confirm"], found
+                            done = json.loads(run_cli([*role, "--apply", "--confirm", found["confirm"],
+                                                       "--reason", "Joined again"], env_extra=op_env).stdout)
+                            assert done["applied"] is True, done
 
                         def provision(actor, grant):
                             run_cli(
@@ -680,11 +694,11 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                 env_extra=op_env,
                             )
 
-                        c.join = join
+                        c.rejoin = rejoin
                         provision("requester", "request")
                         for actor in ("approver1", "approver2"):
                             join(actor, "approver", "approve")
-                        if scenario == "leaver":
+                        if scenario in {"locks", "leaver"}:
                             join("member")
                         pe_base = [
                             "tools/provision_project_execution.py", "--tenant", tenant_id, "--project", project_id,

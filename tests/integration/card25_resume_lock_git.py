@@ -47,6 +47,13 @@ def refused(answer, status):
     return answer.json()["code"]
 
 
+def not_the_holder(c, method, path, body=None):
+    """Someone who may only approve, and someone who may request work here but did not take the lock."""
+    codes = {who: refused(call(c, who, method, path, body), 403) for who in ("approver1", "member")}
+    checked(codes, {"approver1": "AUTH-0030", "member": "AUTH-0045"}, {"approver1": "AUTH-0030", "member": "AUTH-0030"})
+    return codes
+
+
 def snap(c, page, name):
     page.screenshot(path=str(c.shots / name), full_page=True)
     return "screenshots/" + name
@@ -112,8 +119,7 @@ def unbound_lock(c, run, last_line):
     expect(other.get_by_test_id("resume-live-checkpoint")).to_be_visible()
     time.sleep(3.5)  # One more refresh of the resume panel.
     expect(other.get_by_test_id("resume-unbound-lock")).to_have_count(0)
-    result["otherReleaseRefused"] = refused(call(c, "approver1", "DELETE", f"/v1/edit-locks/{lock}"), 403)
-    assert result["otherReleaseRefused"] == "AUTH-0045"
+    result["otherReleaseRefused"] = not_the_holder(c, "DELETE", f"/v1/edit-locks/{lock}")
     checked(locks(c, run), (before[0] + 1, 1), (before[0] + 1, 0))
 
     checkout, problem = edit_main(c, page, "# refused while locked\n", 409)
@@ -158,8 +164,8 @@ def bound_lock(c, run, binding, phase):
     shown, before = text.inner_text(), locks(c, run)
     path = f"/v1/bindings/{binding}/reconcile"
     holder = refused(call(c, "requester", "POST", path, {}), 409)
-    other = refused(call(c, "approver1", "POST", path, {}), 403)
-    assert holder == "GRAPH-0003" and other in {"AUTH-0045", "AUTH-0030"}, (holder, other)
+    other = not_the_holder(c, "POST", path, {})
+    assert holder == "GRAPH-0003", holder
     checked(locks(c, run), before, (before[0], 0))
     assert before[1] == 1
     view = call(c, "requester", "GET", f"/v1/bindings/{binding}").json()
@@ -212,7 +218,7 @@ def holder_leaves(c, run):
     checked(reopened(c, run), [(first, c.subject("member"), "holder_after_losing_project")],
             [(first, c.subject("member"), "holder")])
 
-    c.join("member")
+    c.rejoin("member")
     member, second, code = leave_a_lock()
     assert second != first
     result["second"] = {"lock": second, "runReadRefused": code}
@@ -228,6 +234,7 @@ def holder_leaves(c, run):
     checked(locks(c, run), (2, 1), (3, 2))
     snap(c, page, "leaver_still_locked.png")
     result["otherReleaseRefused"] = refused(call(c, "requester", "DELETE", f"/v1/edit-locks/{second}"), 403)
+    assert result["otherReleaseRefused"] == "AUTH-0045"
     page.get_by_role("button", name="Run 취소").click()
     expect(page.get_by_test_id("cancel-ends-resume")).to_contain_text("다시 재개할 수 없습니다")
     with page.expect_response(lambda r: r.url.endswith(f"/runs/{run}/cancel")) as cancelled:
