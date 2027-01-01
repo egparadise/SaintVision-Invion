@@ -158,7 +158,16 @@ def journey(linux, cycle, request):
     for proc in procs.values():
         open_window(proc,batch)
     r.mark("FOUR_ACCESS_OPEN wrong confirmation rejected")
+    archive, = (cycle.state/"leaf-rotation-finalized").glob("*.departure.json")
+    absent = archive.with_suffix(".missing")
+    archive.rename(absent)
+    try:
+        refusal = sp.run([*relay.ssh(hosts["node3"]), "roster",batch,"install"],capture_output=True)
+        assert refusal.returncode==1 and b"refused" in refusal.stderr
+    finally:
+        absent.rename(archive)
     assert relay.approved_slots(cfg,batch,"install") == SLOTS
+    r.mark("FOUR_ARCHIVE_MISSING_REFUSED_THEN_RESTORED")
     cp = relay.ssh(hosts["node3"])
     denied = sp.run([*cp,"begin","node5",batch,"install",linux.ids["node5"]], capture_output=True)
     assert denied.returncode == 64 and not (home("node3",batch)/"install/node5").exists()
@@ -185,6 +194,7 @@ def journey(linux, cycle, request):
                     procs[slot].terminate()
                     procs[slot].wait(timeout=10)
                     assert launch().wait(timeout=140)==1
+                    assert authz.status()["phase"]=="restarting"
                     assert not (work/"completed").exists()
                     assert not (home("node3", batch)/action/"node2/issue/lock").exists()
                     r.mark("FOUR_ACTIVE_UNREACHABLE_STOPPED")
@@ -218,11 +228,35 @@ def journey(linux, cycle, request):
             r.mark("FOUR_VERIFIED "+slot+" "+action)
         assert proc.wait(timeout=45)==0
         if action=="install":
+            installed = time.time()
+            expires = datetime.fromisoformat(json.loads((cycle.output/"request.json").read_bytes())["request"]["expires"]).timestamp()
+            end = datetime.fromisoformat(json.loads((cycle.bundle/"batch.json").read_bytes())["overlapExpiresAt"]).timestamp()
+            assert installed < expires < end
             retain_control_certificate(cycle.state,r.tmp/"retired-control")
             cycle.cp("commit-leaf-rotation-batch","--bundle",cycle.bundle,"--output",cycle.output/"commits")
+            for server in procs.values():
+                sp.run(["nsenter","-t",str(server.pid),"-m","bash",ACCESS/"sv-access.sh","pause",batch],
+                       capture_output=True,check=True)
+            time.sleep(max(0,expires-time.time()+1))
+            for server in procs.values():
+                open_window(server,batch)
+            reopened = time.time()
+            assert expires < reopened < end
+            print("FOUR_CLOCK",int(installed),int(expires),int(reopened),int(end),flush=True)
+            late = sp.run([*relay.ssh(hosts["node1"]),"worker","node1",batch,"install",linux.ids["node1"]],
+                          capture_output=True)
+            assert late.returncode==64 and b"approval expired" in late.stderr
+            r.mark("FOUR_LATE_INSTALL_REFUSED")
     for slot in SLOTS:
         res=sp.run([*relay.ssh(hosts[slot])[:-3], "sv-finish",batch], capture_output=True,check=True)
         assert res.stdout.strip()==b"archived"
+        open_window(procs[slot], batch, True)
+        refused = sp.run([*relay.ssh(hosts[slot]), "worker", slot, batch, "finalize", linux.ids[slot]],
+                         capture_output=True)
+        assert refused.returncode==64 and b"closed" in refused.stderr
+        assert sp.run([*relay.ssh(hosts[slot])[:-3], "sv-finish",batch], capture_output=True,
+                      check=True).stdout.strip()==b"archived"
+        r.mark("FOUR_FINISHED_REOPEN_AND_WRITE_REFUSED "+slot)
         procs[slot].terminate()
         procs[slot].wait(timeout=10)
     flags=[]

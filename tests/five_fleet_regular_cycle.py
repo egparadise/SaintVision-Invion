@@ -34,12 +34,12 @@ def checked_json(program, *args):
         for line in result.stderr.decode("ascii", errors="replace").splitlines():
             if fleet_child.public_child(line) or public_refusal(line):
                 print(line, file=sys.stderr)
-        if program.name in ("node_created_start.py", "node_fleet_preflight.py"):
+        if program.name in ("node_created_start.py", "node_fleet_preflight.py", "lan_pilot.py"):
             from transition_failure_location import CHILD_ERRORS
             sources = {p.name for p in (Path(__file__).resolve().parents[1] / "tools").glob("*.py")}
             for line in result.stderr.decode("utf-8", errors="replace").splitlines():
                 frame = re.fullmatch(r' *File "([^"]+)", line ([0-9]{1,6}), in .+', line)
-                if frame and Path(frame[1]).parent == program.parent and Path(frame[1]).name in sources:
+                if frame and Path(frame[1]).name in sources:
                     print(f"worker-frame {Path(frame[1]).name}:{frame[2]}", file=sys.stderr)
                 kind = line.partition(":")[0].rsplit(".", 1)[-1]
                 if ":" in line and kind in CHILD_ERRORS:

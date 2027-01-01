@@ -92,7 +92,7 @@ jobs:
           sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS,INV_TEST_ADMIN_DSN,INV_INITIAL_WINDOW,INV_FOUR_RELAY,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH \
             env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals \
             --junitxml="$PWD/dist/five-node-founding-${{ matrix.case }}.xml" tests/pg_founding_restricted.py > "$RUNNER_TEMP/founding.log" 2>&1 || {
-              grep -E '(^FOUNDING_DRY FOUR_|^FOUR_|[.]py:[0-9]+:|^[a-zA-Z_/]+[.]py:[0-9]+: in |^E +[a-zA-Z_.]+Error:$|^worker-frame|^FAILED |^STOP |^open refusal class)' "$RUNNER_TEMP/founding.log" | cut -c1-106 | tail -40
+              grep -E '(^FOUNDING_DRY FOUR_|^FOUR_|[.]py:[0-9]+:|^[a-zA-Z_/]+[.]py:[0-9]+: in |^E +[a-zA-Z_.]+Error:$|^worker-error|^worker-frame|^fleet-child|^FAILED |^STOP |^open refusal class)' "$RUNNER_TEMP/founding.log" | cut -c1-106 | tail -40
               sudo grep -hE '(^refused:|^sshd:|^mount:|^sudo:|^bash:|^fatal:)' /root/four/*.log | cut -c1-100 || true
               exit 1
             }

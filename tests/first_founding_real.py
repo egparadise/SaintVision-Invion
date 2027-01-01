@@ -279,6 +279,18 @@ def split(linux, cycle, csrs, number, secret):
 
     cycle.cp("request-leaf-renewal", *inputs())
     raw = request.read_bytes()
+    if os.getenv("INV_FOUR_RELAY") == "1" and number == 2:
+        # Synthetic CP fixture only. Shorten before any confirmation or issuance;
+        # the normal validators, DB, stop TTL and clocks are unchanged.
+        from datetime import timedelta
+        body = renewal.parse(raw)["request"]
+        body["expires"] = renewal.stamp(renewal.utc(body["created"])+timedelta(minutes=5))
+        body["serials"] = renewal.serials(body)
+        key_cp = ser.load_pem_private_key((cycle.state/"control-key.pem").read_bytes(), None)
+        raw = renewal.canonical(dict(request=body, source=renewal.sign(renewal.SOURCE, body, key_cp)))
+        r.put(cycle.state/("renewal-"+body["operation"]+".request"), raw)
+        r.put(request, raw)
+        r.mark("FOUR_SYNTHETIC_FIVE_MINUTE_REQUEST")
     import io, contextlib
     r.mark("renewal request and confirmation wait start")
     with (
