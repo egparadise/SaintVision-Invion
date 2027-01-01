@@ -25,7 +25,8 @@ FIXED_HELPERS = ("node_authority.py", "node_contribution_control.py", "node_cont
                  "node_requester_identity.py","node_overlap_command.py","node_overlap_receiver.py","node_overlap_attempt.py",
                  "node_departure_receipt.py","node_withdrawal_membership.py","node_device_withdrawal.py","node_fixed_relocation.py","node_created_start.py","node_fixed_host.py", "node_fixed_backup.py", "node_signed_layout.py",
                  "node_transition_approval.py", "node_fixed_files.py", "node_fixed_runtime.py",
-                 "node_finalization_release.py", "node_first_release_cli.py", "node_first_release_lineage.py")
+                 "node_finalization_release.py", "node_first_release_cli.py", "node_first_release_lineage.py",
+                 "node_first_release_founding.py", "node_founding_approval.py")
 FIXED_MODULES = ("worker_leaf_rotation.py", "worker_plain_rotation.py")
 
 

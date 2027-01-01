@@ -97,7 +97,7 @@ def measure(pilot, conn, args, scope):
         body = dict(archive)
         signature = bytes.fromhex(body.pop("controlSignature"))
         x509.load_pem_x509_certificate(control).public_key().verify(signature, DOMAIN+pilot._canonical_json(body))
-    previous, recovery_nodes, history = lineage(conn,scope,sorted(bundles),verify_closure)
+    previous, recovery_nodes, history = lineage(conn,scope,sorted(bundles),verify_closure,bundles)
     journal = pilot._load_batch_journal(args.state)
     pilot._assert_batch_journal(journal, manifest_raw=raw, manifest=batch, bundle=args.batch)
     members = sorted(bundles)
