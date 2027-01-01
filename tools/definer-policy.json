@@ -1,7 +1,7 @@
 {
   "version": 1,
   "revision": "0091_single_operator_approval",
-  "referenceSource": "f1f292de4f76980ecc66221b342cdb92de545216",
+  "referenceSource": "915da18e8b30ebc0b208e3d685109d3d1b3ec245",
   "scope": "Exact catalogue definitions and execute grants; runtime authorization tests remain required",
   "functions": {
     "inv.operator_quarantine_now()": {
@@ -176,7 +176,7 @@
       "kind": "single-operator-approval"
     },
     "inv.consume_single_document(uuid, text, uuid, text, text)": {
-      "definitionSHA256": "cb320a82249c1eafd2cb7d652501322bf3e991f4a58e259cbc101c977aed462e",
+      "definitionSHA256": "42585cac930c741b7cf71cd25e994a77cc5a8b2b80e833cd04a6c5ea43621bdf",
       "executeRoles": [],
       "kind": "single-operator-approval"
     },
@@ -236,12 +236,12 @@
       "kind": "single-operator-approval"
     },
     "inv.register_single_document(uuid, text, uuid, bytea)": {
-      "definitionSHA256": "33dc3cd5e99464c40fbd0ffc65bc78f3b5b70c85639ee3ef9241f1bde7d6e48f",
+      "definitionSHA256": "1ffdd7a8e5e0aa7aeaaff1a30b34293e30e1df83d59a66fa87c9e1c392eb94e5",
       "executeRoles": [],
       "kind": "single-operator-approval"
     },
     "inv.require_single_document_use()": {
-      "definitionSHA256": "833f23b057effc758c809e5b0b840adc232da043f5a5ee9ea086f83fa55249f6",
+      "definitionSHA256": "c15553c34f8988653cabddfe8d57b6afdcb22b2a0d0726961178b3e5d07d1a08",
       "executeRoles": [],
       "kind": "single-operator-approval"
     },
