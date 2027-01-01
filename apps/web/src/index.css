@@ -380,3 +380,29 @@ a:hover {
   flex-wrap: wrap;
   gap: 8px;
 }
+
+/* In a phone-sized window, or a 1280 one at 400%, the text, fields and buttons of every portal page stay within
+   its width (WCAG 1.4.10): columns become one, rows go on to the next line and nothing keeps a wider fixed size.
+   Tables are left alone, and so are rows that scroll by themselves, the code editor, the terminal and every wider
+   window. */
+@media (max-width: 640px) {
+  main {
+    overflow-wrap: anywhere;
+  }
+
+  main [style*='grid-template-columns'] {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  main [style*='display: flex']:not([style*='flex-direction: column'], [style*='overflow-x']) {
+    flex-wrap: wrap;
+  }
+
+  main [style*='min-width']:not(table, table *, .monaco-editor *, .xterm *) {
+    min-width: 0 !important;
+  }
+
+  main :is(select, input, textarea, button, [style*='width']):not(table, table *, .monaco-editor *, .xterm *) {
+    max-width: 100%;
+  }
+}
