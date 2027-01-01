@@ -439,12 +439,12 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
       data-testid="desktop-shell-container"
       style={{
         position: 'fixed',
-        top: 0,
+        top: 'var(--expiry-bar)',
         left: 0,
         right: 0,
         bottom: 0,
         width: '100vw',
-        height: '100vh',
+        height: 'calc(100vh - var(--expiry-bar))',
         overflow: 'hidden',
         backgroundColor: 'var(--color-bg-canvas)',
         backgroundImage: `radial-gradient(circle at 50% 30%, var(--color-brand-subtle) 0%, var(--color-bg-surface) 50%, var(--color-bg-canvas) 100%)`,
@@ -587,7 +587,7 @@ export const DesktopShell: React.FC<DesktopShellProps> = ({
             left: '16px',
             width: '280px',
             maxWidth: 'calc(100vw - 32px)',
-            maxHeight: 'calc(100vh - 120px)',
+            maxHeight: 'calc(100vh - 120px - var(--expiry-bar))',
             overflowY: 'auto',
             backgroundColor: 'var(--color-bg-surface)',
             backdropFilter: 'blur(20px)',
