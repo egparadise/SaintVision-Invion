@@ -107,10 +107,10 @@ jobs:
           sudo env PATH="$PATH" python -m pytest --noconftest -q tests/test_pc5_renewal.py
           docker version --format '{{.Client.Version}} {{.Server.Version}} {{.Server.APIVersion}}'
           python tools/pc5_volume_check.py before --image "$(cat /tmp/manager-id)" > /tmp/pc5-check
+          sudo systemctl restart docker
           python tools/pc5_volume_check.py after --image "$(cat /tmp/manager-id)" --proof "$(tail -1 /tmp/pc5-check | awk '{print $NF}')"
           sudo env PATH="$PATH" PYTHONPATH=tools python tests/pc5_founding_live.py
   fleet:
-    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -164,3 +164,4 @@ jobs:
           sudo cat /var/tmp/pc5-steps
           test "$(sudo grep -Fxc install /var/tmp/pc5-steps)" -ge 1
           test "$(sudo grep -Fxc finalize /var/tmp/pc5-steps)" -ge 1
+          test "$(sudo grep -Fxc restored-first-result /var/tmp/pc5-steps)" -eq 1

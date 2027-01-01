@@ -105,13 +105,17 @@ out, _ = proc.communicate(input=canonical(dict(live=live, sig=sign(live)))+b"\n"
 assert proc.returncode == 0 and json.loads(out) == {"running":digest(canonical(grant))}
 print("actual Go node cold start, signed observation and first completion", flush=True)
 
-sp.run(["docker","stop",cid], check=True, stdout=sp.DEVNULL)
+sp.run(["systemctl","restart","docker"],check=True)
+m.inspect_volume(m.engine())
+assert sp.check_output(["docker","inspect","--format","{{.State.Status}}",cid]).strip()==b"exited"
+print("daemon restarted without auto-start",flush=True)
 start = [*cmd, m.MANUAL, "start", node, "1", "--founding-without-predecessor"]
 lost=home/"etc"/"offline-lost"
 (home/"worker").rename(lost)
 (home/"worker").mkdir()
 assert sp.run(start, capture_output=True).returncode
-(home/"worker").rmdir()
+assert {x.name for x in (home/"worker").iterdir()} <= {"boot.lock","leaf-rotation.lock.v4"}
+(home/"worker").rename(home/"empty-with-locks")
 lost.rename(home/"worker")
 print("refused return with empty worker state",flush=True)
 block = home/"worker/boot-isolated"

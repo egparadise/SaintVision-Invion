@@ -51,7 +51,16 @@ def handoff(root, image, args):
         for name,dest in [("first-release","first-release.json"),("first-release-signature","first-release.sig"),("commit-receipt","commit-receipt.json")]:
             shutil.copyfile(arg(name), source/dest)
     command("renew",step,key,*extra)
-    value=json.loads((target/"results"/(step+suffix+".json")).read_bytes())
+    result=target/"results"/(step+suffix+".json")
+    value=json.loads(result.read_bytes())
+    if step=="finalize":
+        stamp=(root/"first-fixed-finalized.json").stat().st_mtime_ns
+        result.unlink()
+        command("renew","export-finalize",key)
+        assert json.loads(result.read_bytes())==value
+        assert (root/"first-fixed-finalized.json").stat().st_mtime_ns==stamp
+        with trace.open("a") as log:
+            print("restored-first-result",file=log)
     with trace.open("a") as log:
         print(step,file=log)
     return value
@@ -62,7 +71,7 @@ if __name__=="__main__":
     p=Path("tools/pc5_renewal.py")
     p.write_text(p.read_text().replace('ROOT = HOME / "worker"','ROOT = Path("/var/lib/transition-interruption/work/operator/workers/node5")'))
     p=Path("tools/pc5_manager.py")
-    p.write_text(p.read_text().replace('    return [*cmd, image]', '''    if not setup:
+    p.write_text(p.read_text().replace('    return [*cmd, image]', '''    if not setup or source is None and Path("/var/lib/transition-interruption/work/operator/workers/node5").exists():
         for name in ("operator/workers/node5","nodes/node5/config"):
             path="/var/lib/transition-interruption/work/"+name
             cmd.extend(["--mount",f"type=bind,src={path},dst={path}"])

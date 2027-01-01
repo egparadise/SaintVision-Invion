@@ -159,4 +159,8 @@ if __name__ == "__main__":
         for frame in traceback.extract_tb(exc.__traceback__):
             print(Path(frame.filename).name, frame.lineno, file=sys.stderr)
         print("PC5 refused", type(exc).__name__, file=sys.stderr)
+        for line in (getattr(exc,"stderr",None) or b"").decode(errors="ignore").splitlines():
+            match = re.fullmatch(r' *File ".*/([a-z_0-9]+\.py)", line ([0-9]+), in .+',line)
+            if match:
+                print(match[1], match[2], file=sys.stderr)
         sys.exit(1)

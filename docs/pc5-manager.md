@@ -83,6 +83,8 @@ BATCH는 승인한 batch.json 원문 SHA-256이다. 매번 새 SaintVisionIssuan
 
 검사 결과 results/inspect-install-HEX.json을 PC3에 전달해 설치 허가를 받고, results/install.json을 PC3에 반영한 뒤에만 마감한다. 첫 회에는 마감 전 PC4 승인과 PC5 서명을 마친다. results/finalize.json과 results/attest-finalized.json도 같은 회차 아래에 있다. 설치 허가 60초와 첫 마감 허가 최대 5분은 발급 시각 기준이다. 만료되면 재발급하고 같은 단계 폴더의 허가 자료를 교체해 다시 실행한다.
 
+첫 마감이 완료됐지만 결과를 저장하기 전에 PC5가 끊기면 같은 회차에서 `python tools/pc5_manager.py renew export-finalize BATCH`를 실행한다. 완료 표시와 허가 소비 기록, 원문과 보관 해시, 현재 마감 장부가 모두 같을 때만 결과를 복구한다. 마감이나 정지를 반복하지 않는다.
+
 둘째 회부터는 install과 finalize 각각에 해당 PC3의 scope.json도 둔다. 이때 두 명령은 자료를 준비하고 멈춘다. 각 단계에서 [정지 허가 중계](renewal-relay.md)를 실행하고, 중계 중 PC3에 영수증을 반영할 때 `python tools/pc5_manager.py renew export-install BATCH` 또는 `python tools/pc5_manager.py renew export-finalize BATCH`로 해당 공개 결과만 가져온다. 전달 중단 기록이 남았으면 먼저 상태를 조사한다.
 
 ## Docker 제어 권한
