@@ -65,6 +65,9 @@ def archives(linux, doc):
     signature = relay.sign(data, doc, r.operator, pin, expires)
     (TRUST/"first-release-inventories").mkdir(mode=0o700,exist_ok=True)
     assert b.finish(path, identity, doc, signature) == digest(data)
+    if hasattr(r, "handover"):
+        from founding_restore_trial import after_close
+        after_close(r, doc, path, identity)
     print("BACKUP_11_OK MARKERS_15_OK", flush=True)
 
 
@@ -281,18 +284,6 @@ def split(linux, cycle, csrs, number, secret):
 
     cycle.cp("request-leaf-renewal", *inputs())
     raw = request.read_bytes()
-    if os.getenv("INV_FOUR_RELAY") == "1" and number == 2:
-        # Synthetic CP fixture only. Shorten before any confirmation or issuance;
-        # the normal validators, DB, stop TTL and clocks are unchanged.
-        from datetime import timedelta
-        body = renewal.parse(raw)["request"]
-        body["expires"] = renewal.stamp(renewal.utc(body["created"])+timedelta(minutes=5))
-        body["serials"] = renewal.serials(body)
-        key_cp = ser.load_pem_private_key((cycle.state/"control-key.pem").read_bytes(), None)
-        raw = renewal.canonical(dict(request=body, source=renewal.sign(renewal.SOURCE, body, key_cp)))
-        r.put(cycle.state/("renewal-"+body["operation"]+".request"), raw)
-        r.put(request, raw)
-        r.mark("FOUR_SYNTHETIC_FIVE_MINUTE_REQUEST")
     import io, contextlib
     r.mark("renewal request and confirmation wait start")
     with (
@@ -382,7 +373,7 @@ def run(linux, doc):
         r.put(csrs[node], linux.csrs[slot])
     if not handover:
         _, stop_dsn = stop_login(linux.state, r.owner)
-    labels = ["five-renew"] if handover else ["five-renew", "five-rerenew"]
+    labels = ["five-renew", "five-rerenew"]
     for number, label in enumerate(labels, 1):
         cycle = RegularCycle(
             pilot=normal / "tools/lan_pilot.py",
@@ -397,6 +388,11 @@ def run(linux, doc):
         )
         split(linux, cycle, csrs, number, secret)
         r.mark(label + " prepared")
+        if handover and number == 2:
+            from handover_second import journey
+            handover.stop_login("check")
+            journey(linux, cycle, doc)
+            break
         if os.getenv("INV_FOUR_RELAY") == "1" and number == 2:
             from four_live import journey
             linux.operation = doc["operation"]
@@ -434,13 +430,15 @@ def run(linux, doc):
             def stage(value):
                 receipt = cycle.output / "installed" / (node + ".json")
                 publish_json(receipt, value)
-                cycle.cp("stage-leaf-rotation-batch", "--bundle", cycle.bundle, "--node-receipt", receipt)
+                from four_field import field
+                field(cycle,"140",receipt)
 
             publication(cycle, req, node, "install", install, stage)
         r.mark(label + " five installed")
         commits = cycle.output / "commits"
         retain_control_certificate(linux.state, home / "retired-control")
-        cycle.cp("commit-leaf-rotation-batch", "--bundle", cycle.bundle, "--output", commits)
+        from four_field import field
+        field(cycle,"141",commits)
         r.mark(label + " switched")
         receipts = []
         for node, root in cycle.workers.items():
@@ -484,9 +482,9 @@ def run(linux, doc):
             )
         r.mark(label + " five finalized and retired")
         if os.getenv("INV_FOUR_RELAY") == "1":
-            from four_live import depart
+            from four_live import depart, REMOVED
             depart(linux, cycle)
-            del csrs[linux.ids["node5"]]
+            del csrs[linux.ids[REMOVED]]
 
     if handover:
         handover.stop_login("revoke")
@@ -499,4 +497,6 @@ def run(linux, doc):
             raise AssertionError("retired connection accepted")
     except psycopg.OperationalError:
         pass
+    if handover:
+        handover.check()
     r.mark("RENEWAL_LOGIN_LIFECYCLE_OK")

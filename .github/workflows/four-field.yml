@@ -1,0 +1,120 @@
+name: Four approved nodes via field blocks
+on:
+  push:
+    branches: [ci/codex/four-field]
+permissions:
+  contents: read
+jobs:
+  rehearsal:
+    if: github.ref == 'refs/heads/ci/codex/four-field'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        pending: ["0", "1"]
+    env:
+      INV_PENDING: ${{ matrix.pending }}
+      INV_FOUR_RELAY: "1"
+      INV_REMOVED: node2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install disposable test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y age
+          python -m pip install . ./services/control-plane pytest httpx uvicorn pexpect
+          PYTHONPATH=tools python -m pytest -q tests/test_node_approval_server.py tests/test_node_approval_target.py
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ce1e360536cc91e8869fff3965a3a9cad93b007b
+          path: access-trial
+      - name: Prepare isolated relay
+        run: |
+          echo '098f804a0e4cd160fb4ab016b792eb84c91328346696094cdf60d42a03cc2512  tests/site_renewal_step.py' | sha256sum -c
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS env PATH="$PATH" bash tests/handover_relay_setup.sh init
+      - name: Build deployment recipes and prepare isolated services
+        run: |
+          set -euo pipefail
+          python tools/ci_images.py postgres:16 python:3.12-slim
+          minio=$(python tools/ci_images.py --ref coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629)
+          go_image=$(python tools/ci_images.py --ref golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0)
+          sed "1s|^FROM golang@[^ ]* |FROM $go_image |" deploy/lan/Dockerfile.node.transition-remote > "$RUNNER_TEMP/Node"
+          docker build --pull=false -f "$RUNNER_TEMP/Node" -t founding-node:trial .
+          mkdir "$RUNNER_TEMP/probe"
+          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/probe:/out" -w /src/services/node-agent -e CGO_ENABLED=0 "$go_image" sh -ec 'go build -buildvcs=false -trimpath -o /out/probe ./tests/probe && go build -buildvcs=false -trimpath -o /out/inv-supervisor ./cmd/inv-supervisor'
+          docker build --pull=false --network=none -f deploy/lan/Dockerfile.probe -t founding-probe:trial "$RUNNER_TEMP/probe"
+          docker build --pull=false -f deploy/Dockerfile.backend -t founding-api:trial .
+          cid=$(docker create founding-node:trial)
+          sudo install -d -m 700 /root/founding-bin
+          sudo docker cp "$cid:/inv-node" /root/founding-bin/inv-node
+          docker rm "$cid"
+          docker network create founding
+          docker run --name saintvision-minio --network founding -d "$minio" server /data
+          export POSTGRES_PASSWORD=$(openssl rand -hex 20)
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          docker run --name saintvision-postgres --network founding -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD postgres:16
+          for n in {1..60}; do
+            if docker exec saintvision-postgres pg_isready -h 127.0.0.1 -U postgres; then break; fi
+            sleep 1
+          done
+          docker exec saintvision-postgres pg_isready -h 127.0.0.1 -U postgres
+          echo "INV_TEST_ADMIN_DSN=host=127.0.0.1 port=5432 dbname=postgres user=postgres password=$POSTGRES_PASSWORD" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 1efea494f026e932360c35ae811b6423d874a2e7
+          path: baseline
+      - name: Verify real API and five agents
+        env:
+          INV_FOUNDING_REAL_WAIT: "1"
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$PWD:$PWD/tools:$PWD/services/control-plane/src:$PWD/tests:$PWD/deploy/lan:$PWD/src:$PWD/contracts/proposed/fleet5-node-ca-r3"
+          export INV_FOUNDING_CONTAINERS=1 INV_INITIAL_WINDOW=1
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          pg_restore --version | grep -F ' 16.'
+          echo 'e887d461c2b0108b9d1cada989fc7777ecde7eff510abb5a4e2c4c1abece556c  tests/begin_rollback.py' | sha256sum -c
+          sudo git config --global --add safe.directory "$PWD/baseline"
+          sudo git config --global --add safe.directory "$PWD"
+          sudo git clone -q --no-hardlinks --no-checkout "$PWD" /root/approved-tools
+          sudo git -C /root/approved-tools checkout -q --detach "$GITHUB_SHA"
+          python tools/package_normal_renewal.py --repository "$PWD/baseline" --output "$RUNNER_TEMP/n.tar"
+          mkdir "$RUNNER_TEMP/n"
+          tar xf "$RUNNER_TEMP/n.tar" -C "$RUNNER_TEMP/n"
+          docker buildx build --load --build-context renewal="$RUNNER_TEMP/n" -f deploy/Dockerfile.pc5-manager -t layout-manager:trial .
+          echo 'cae83bef76b4319fe8986144d957153d69f366b34e59055f6577ec6adfecae2e  tests/founding_blocks/NB-182.bash' | sha256sum -c
+          echo '9f6d94a2fe8ca94947a39b74fcb20caa5cc6a4a39581d8ad9b0c97416e53c74d  access-trial/pc5/sv_round.py' | sha256sum -c
+          sudo --preserve-env=RUNNER_ENVIRONMENT,INV_PENDING,INV_FOUR_RELAY,INV_REMOVED,INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals --junitxml=/root/hosted.xml tests/pg_founding_handover.py > "$RUNNER_TEMP/founding.log" 2>&1 || {
+            grep -E '(^FOUNDING_TIME|^FIELD_BLOCK_OK|^SECOND_RELAY_|^NB182_|^NEXT_SLOT_|^DEPARTED_WRITE_|^RESUMED_|^NO_FRESH_|^FINALIZE_|^tests/[a-zA-Z_]+[.]py:[0-9]+|^E +[[:alnum:]_.]+Error:|^FAILED |^STOP )' "$RUNNER_TEMP/founding.log" | sed -E 's/[0-9a-f]{8,}/HASH/g' | cut -c1-135 | tail -32
+            exit 1
+          }
+          grep -E '^(FOUNDING_TIME|FIELD_BLOCK_OK|SECOND_RELAY_|NB182_|NEXT_SLOT_|DEPARTED_WRITE_|RESUMED_|NO_FRESH_|FINALIZE_|.*passed in)' "$RUNNER_TEMP/founding.log" | cut -c1-135
+          grep -F S3_READER_S4_INSTALLER_S9_FOUNDING_FIRST_RENEWAL_OK "$RUNNER_TEMP/founding.log"
+          grep -F NB180_UNSWAPPED_REJECTED "$RUNNER_TEMP/founding.log"
+          test "$(grep -cF FIRST_RELAY_SEALED "$RUNNER_TEMP/founding.log")" = 5
+          for label in "incomplete rejected" "other-epoch rejected" "prior-S8 rejected" "S11 restored, compared, removed"; do
+            test "$(grep -Fc "NB137A $label" "$RUNNER_TEMP/founding.log")" = 1
+          done
+          test "$(grep -Fc COLD_RESTORE_OK "$RUNNER_TEMP/founding.log")" = 1
+          for mark in "OVERLAP_SECONDS_OK 1 14400" "OVERLAP_SECONDS_OK 2 21600" OVERLAP_14400_REJECTED_NO_CHANGE S3_SECOND_RENEWAL_RETIRED_OK RENEWAL_LOGIN_LIFECYCLE_OK; do
+            test "$(grep -Fc "$mark" "$RUNNER_TEMP/founding.log")" = 1
+          done
+          for marker in NO_FRESH_HEARTBEAT_BLOCKED FINALIZE_INTERRUPTED FOUR_DEPARTURE_CLOSED; do
+            grep -F "$marker" "$RUNNER_TEMP/founding.log"
+          done
+          if test "$INV_PENDING" = 1; then grep -F FOUR_PENDING_CLOSED_OTHER_TENANT_INTACT_ROLLBACK_OK "$RUNNER_TEMP/founding.log"; fi
+          for stage in install finalize; do
+            for marker in DEPARTED_WRITE_REFUSED NEXT_SLOT_REFUSED RESUMED_SAME_RECEIPT; do grep -F "$marker $stage" "$RUNNER_TEMP/founding.log"; done
+            test "$(grep -Fc "NB182_SCOPES_OK $stage 4" "$RUNNER_TEMP/founding.log")" = 1
+            for slot in node1 node3 node4 node5; do
+              test "$(grep -Fc "SECOND_RELAY_VERIFIED $stage $slot" "$RUNNER_TEMP/founding.log")" = 1
+              test "$(grep -Fc "ONLY_STOP_LOGIN_ACCEPTED $stage $slot" "$RUNNER_TEMP/founding.log")" = 1
+            done
+          done

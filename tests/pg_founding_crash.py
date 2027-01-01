@@ -245,7 +245,7 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
         conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (tenant,))
         return conn
 
-    assert db.info.host == "127.0.0.1" and db.info.dbname.startswith("inv_test_")
+    assert db.info.host == "127.0.0.1" and (db.info.dbname.startswith("inv_test_") or (containers and handover and db.info.dbname == "saintvision"))
     actor, person, kill, req = (str(uuid4()) for _ in range(4))
     if mode:
         from pg_founding_restricted import Recovery
