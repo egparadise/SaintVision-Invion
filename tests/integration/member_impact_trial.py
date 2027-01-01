@@ -194,3 +194,39 @@ def test_running_kill_during_removal(linked,remote,monkeypatch):
         tick=monotonic()
         containment.test_running_kill_preempts_network_call_and_releases_only_after_real_stop(remote)
         stamp("kill_scenario_with_stop_receipt",tick)
+
+
+def test_extended_project_lock(linked,monkeypatch):
+    """Measure a deliberately stalled existing project row, without changing any timeout."""
+    a=linked
+    a.people={n:Principal(a.e.tenant,a.jwt.subject(n)) for n in a.users}
+    run,body=new_request(a)
+    row=prepare(a,run,body,status=201).json()["approval"]
+    url=f"{a.base}/approvals/{row['approvalId']}"
+    nonce=call(a,"POST",url+"/challenge",{},"bob",status=200).json()["nonce"]
+    vote={"decision":"approve","nonce":nonce,"actionDigest":row["actionDigest"]}
+    other=call(a,"POST",a.base+"/runs",{},status=201).json()
+    checks={
+        "read": ("GET",a.base+"/approvals",None,"bob",uuid4().hex),
+        "approve": ("POST",url+"/decision",vote,"bob",uuid4().hex),
+        "cancel": ("POST",f"{a.base}/runs/{other['runId']}/cancel",
+                   {"expectedVersion":other["version"]},"requester",uuid4().hex),
+    }
+    def invoke(name):
+        tick=monotonic()
+        response=call(a,*checks[name])
+        stamp("stalled_"+name,tick,status=response.status_code,code=response.json().get("code"))
+        return response
+    with held_removal(a,monkeypatch,after_project=True):
+        with ThreadPoolExecutor(3) as pool:
+            answers=list(pool.map(invoke,checks))
+        tick=monotonic()
+        quarantine(a,True,"stop-not-confirmed")
+        stamp("stalled_quarantine",tick)
+    for name,answer in zip(checks,answers):
+        if answer.status_code==503:
+            assert answer.json()["retryable"] and answer.json()["code"]=="RES-0007"
+            call(a,*checks[name],status=200)
+        else:
+            assert answer.status_code==200
+    print("IMPACT after_release all successful",flush=True)
