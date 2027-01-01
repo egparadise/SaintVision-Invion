@@ -135,7 +135,7 @@ def go_client(cert, key, host, ca):
     try:
         done = subprocess.run(["docker", "run", "--pull=never", "--rm", "--network", "host", "--add-host", host + ":127.0.0.1", "--mount", f"type=bind,src={ca},dst=/root/.mc/certs/CAs/storage.crt,readonly",
                                "--env", "SSL_CERT_FILE=/root/.mc/certs/CAs/storage.crt", "--env", f"MC_HOST_x=https://synthetic:synthetic-pass@{host}:9555", "--entrypoint", "mc",
-                               MINIO, "--json", "ls", "x/b"], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+                               MINIO, "--json", "ls", "x/synthetic"], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         done = subprocess.CompletedProcess([], 1, "timeout", "")
     finally:
