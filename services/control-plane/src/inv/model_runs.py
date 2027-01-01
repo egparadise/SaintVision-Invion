@@ -442,7 +442,8 @@ class ModelRuns:
                 """SELECT m.workload FROM inv.model_runtime_inputs m
                    JOIN inv.approval_requests a USING(project_id,run_id,requester_id)
                    WHERE m.project_id=%s AND m.run_id=%s AND m.requester_id=%s
-                     AND a.approval_id=%s AND a.required_approvals=2""",
+                     AND a.approval_id=%s AND ((a.approval_mode='independent-two' AND a.required_approvals=2)
+                       OR (a.approval_mode='single-operator' AND a.required_approvals=1))""",
                 (project, run_id, principal.subject_id, approval)
             ).fetchone()
             if not row:

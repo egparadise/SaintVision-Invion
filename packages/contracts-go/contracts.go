@@ -382,6 +382,8 @@ type ResourceLease struct {
 }
 
 type PolicyDecision struct {
+    ApprovalMode *ApprovalMode `json:"approvalMode,omitempty"`
+    ApprovalModeVersion *int64 `json:"approvalModeVersion,omitempty"`
     DecisionId string `json:"decisionId"`
     TenantId TenantId `json:"tenantId"`
     ProjectId ProjectId `json:"projectId"`
@@ -490,11 +492,92 @@ type ApprovalId string
 
 type CommandId string
 
+type ApprovalMode string
+
+type ApprovalModeView struct {
+    ApprovalMode ApprovalMode `json:"approvalMode"`
+    ApprovalModeVersion int64 `json:"approvalModeVersion"`
+    ChangedAt *Timestamp `json:"changedAt"`
+}
+
+type OperatorDecision struct {
+    Decision string `json:"decision"`
+    OperatorSubject string `json:"operatorSubject"`
+    SelfRequested bool `json:"selfRequested"`
+    DecidedAt Timestamp `json:"decidedAt"`
+}
+
+type ApprovalLogin struct {
+    Client_id string `json:"client_id"`
+    Nonce ApprovalNonce `json:"nonce"`
+    Redirect_uri string `json:"redirect_uri"`
+    Scope string `json:"scope"`
+    Prompt string `json:"prompt"`
+    Max_age int64 `json:"max_age"`
+    Response_type string `json:"response_type"`
+    Code_challenge_method string `json:"code_challenge_method"`
+}
+
+type ApprovalLoginStart struct {
+    MeasurementId string `json:"measurementId"`
+    ExpiresAt Timestamp `json:"expiresAt"`
+    Login ApprovalLogin `json:"login"`
+}
+
+type ApprovalLoginResult struct {
+    MeasurementId string `json:"measurementId"`
+    ClientId string `json:"clientId"`
+    AuthTime *int64 `json:"authTime"`
+    Amr []string `json:"amr"`
+    Passed bool `json:"passed"`
+    ResultSha256 ActionDigest `json:"resultSha256"`
+}
+
+type SingleChallenge struct {
+    RequestId string `json:"requestId"`
+    Nonce ApprovalNonce `json:"nonce"`
+    ExpiresAt Timestamp `json:"expiresAt"`
+    Login ApprovalLogin `json:"login"`
+}
+
+type SingleDecisionInput struct {
+    Decision string `json:"decision"`
+    ContentDigest ActionDigest `json:"contentDigest"`
+    Nonce *ApprovalNonce `json:"nonce,omitempty"`
+}
+
+type SingleDocumentView struct {
+    DocumentId string `json:"documentId"`
+    Document string `json:"document"`
+    ContentDigest ActionDigest `json:"contentDigest"`
+    ExpiresAt Timestamp `json:"expiresAt"`
+    ApprovalMode ApprovalMode `json:"approvalMode"`
+    ApprovalModeVersion int64 `json:"approvalModeVersion"`
+    RequestId string `json:"requestId"`
+    Risk string `json:"risk"`
+    NotBefore Timestamp `json:"notBefore"`
+    OperatorDecision *OperatorDecision `json:"operatorDecision"`
+}
+
+type ContainmentSuggestionInput struct {
+    Operation string `json:"operation"`
+    NodeId *NodeId `json:"nodeId,omitempty"`
+    ReasonCode string `json:"reasonCode"`
+}
+
+type ContainmentSuggestionView struct {
+    SuggestionId string `json:"suggestionId"`
+    Accepted bool `json:"accepted"`
+    Applied bool `json:"applied"`
+}
+
 type ApprovalNonce string
 
 type ActionDigest string
 
 type ApprovalChallenge struct {
+    Login *ApprovalLogin `json:"login,omitempty"`
+    RequestId *string `json:"requestId,omitempty"`
     ApprovalId ApprovalId `json:"approvalId"`
     Nonce ApprovalNonce `json:"nonce"`
     ExpiresAt Timestamp `json:"expiresAt"`
@@ -507,6 +590,12 @@ type ApprovalDecisionInput struct {
 }
 
 type ApprovalView struct {
+    ApprovalMode *ApprovalMode `json:"approvalMode,omitempty"`
+    ApprovalModeVersion *int64 `json:"approvalModeVersion,omitempty"`
+    RequestId *string `json:"requestId,omitempty"`
+    Risk *string `json:"risk,omitempty"`
+    NotBefore *Timestamp `json:"notBefore,omitempty"`
+    OperatorDecision **OperatorDecision `json:"operatorDecision,omitempty"`
     ApprovalId ApprovalId `json:"approvalId"`
     RunId RunId `json:"runId"`
     ProjectId ProjectId `json:"projectId"`
@@ -1053,6 +1142,8 @@ type ContainmentView struct {
 }
 
 type ContainmentResult struct {
+    Accepted *bool `json:"accepted,omitempty"`
+    Applied *bool `json:"applied,omitempty"`
     RequestId string `json:"requestId"`
     Operation string `json:"operation"`
     Control ContainmentView `json:"control"`
@@ -1088,6 +1179,12 @@ type OperatorQuarantineSource struct {
 }
 
 type ContainmentApprovalView struct {
+    ApprovalMode *ApprovalMode `json:"approvalMode,omitempty"`
+    ApprovalModeVersion *int64 `json:"approvalModeVersion,omitempty"`
+    RequestId *string `json:"requestId,omitempty"`
+    Risk *string `json:"risk,omitempty"`
+    NotBefore *Timestamp `json:"notBefore,omitempty"`
+    OperatorDecision **OperatorDecision `json:"operatorDecision,omitempty"`
     ApprovalId string `json:"approvalId"`
     Operation string `json:"operation"`
     NodeId *NodeId `json:"nodeId"`
@@ -1215,6 +1312,8 @@ type WorkspaceStartProfile struct {
 }
 
 type WorkspaceStartReadiness struct {
+    ApprovalMode *ApprovalMode `json:"approvalMode,omitempty"`
+    ApprovalModeVersion *int64 `json:"approvalModeVersion,omitempty"`
     ProjectId ProjectId `json:"projectId"`
     WorkspaceId WorkspaceId `json:"workspaceId"`
     CanPrepare bool `json:"canPrepare"`
@@ -1477,6 +1576,12 @@ type RemoteGitObservation struct {
 }
 
 type RemoteGitView struct {
+    ApprovalMode *ApprovalMode `json:"approvalMode,omitempty"`
+    ApprovalModeVersion *int64 `json:"approvalModeVersion,omitempty"`
+    RequestId *string `json:"requestId,omitempty"`
+    Risk *string `json:"risk,omitempty"`
+    NotBefore *Timestamp `json:"notBefore,omitempty"`
+    OperatorDecision **OperatorDecision `json:"operatorDecision,omitempty"`
     OperationId string `json:"operationId"`
     ProjectId ProjectId `json:"projectId"`
     RunId RunId `json:"runId"`

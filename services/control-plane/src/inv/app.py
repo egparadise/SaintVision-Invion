@@ -390,6 +390,23 @@ def create_app(
             raise service_refused()
         return identity
 
+    def approval_reader(request: Request):
+        try:
+            return authenticated(request)
+        except DomainError as original:
+            header = request.headers.get("authorization", "")
+            if (not getattr(database, "approval_origin", None) or not header.startswith("Bearer ")
+                    or header.count(" ") != 1 or not hasattr(tokens, "verify_approval")):
+                raise
+            try:
+                identity = tokens.verify_approval(header[7:])
+            except DomainError:
+                raise original from None
+            request.state.actor_type = "user"
+            request.state.actor_id = identity.principal.subject_id
+            request.state.tenant_id = identity.principal.tenant_id
+            return identity
+
     def node_list_reader(request: Request, project: str):
         identity = resolve(request)
         if isinstance(identity, ServiceIdentity) and project != identity.project_id:
@@ -477,6 +494,49 @@ def create_app(
     def projects(identity=Depends(authenticated)):
         return control.projects(identity.principal)
 
+    from . import single_approval as sa
+    single_ops = sa.Operations(database)
+
+    def check_review(identity, kind, ref):
+        if sa.dedicated(identity):
+            with database.transaction(identity.principal.tenant_id) as conn:
+                sa.bind_reader(conn, identity, kind, ref)
+
+    @api.get("/v1/operations/approval-mode")
+    def approval_mode(identity=Depends(authenticated)):
+        return single_ops.current(identity.principal)
+
+    @api.post("/v1/operations/approval-login")
+    async def start_login(request: Request, identity=Depends(authenticated)):
+        validate_contract("EmptyRequest", await request.json())
+        return await run_in_threadpool(single_ops.start, identity.principal)
+
+    @api.post("/v1/operations/approval-login/{measurement_id}/finish")
+    async def finish_login(measurement_id: str, request: Request, identity=Depends(approval_reader)):
+        validate_contract("EmptyRequest", await request.json())
+        return await run_in_threadpool(single_ops.finish, identity, measurement_id)
+
+    @api.post("/v1/operations/containment-suggestions", status_code=202)
+    async def containment_suggestion(request: Request, identity=Depends(authenticated)):
+        return await run_in_threadpool(single_ops.suggest, identity.principal, await request.json())
+
+    @api.get("/v1/operations/single-documents/{document_id}")
+    def single_document(document_id: str, identity=Depends(approval_reader)):
+        return single_ops.document(identity, document_id, "view")
+
+    @api.get("/v1/operations/single-documents/{document_id}/use-receipt")
+    def use_receipt(document_id: str, identity=Depends(authenticated)):
+        return single_ops.document(identity, document_id, "receipt")
+
+    @api.post("/v1/operations/single-documents/{document_id}/challenge")
+    async def document_challenge(document_id: str, request: Request, identity=Depends(authenticated)):
+        validate_contract("EmptyRequest", await request.json())
+        return await run_in_threadpool(single_ops.document, identity, document_id, "challenge")
+
+    @api.post("/v1/operations/single-documents/{document_id}/decision")
+    async def document_decision(document_id: str, request: Request, identity=Depends(approval_reader)):
+        return await run_in_threadpool(single_ops.document, identity, document_id, "decision", await request.json())
+
     @api.get("/v1/operations/kill-switch")
     def kill_status(identity=Depends(authenticated)):
         from .containment import Containment
@@ -501,7 +561,8 @@ def create_app(
         return ControlApprovals(database).pending(identity.principal)
 
     @api.get("/v1/operations/containment-approvals/{approval_id}")
-    def containment_approval(approval_id: str, identity=Depends(authenticated)):
+    def containment_approval(approval_id: str, identity=Depends(approval_reader)):
+        check_review(identity, "containment", approval_id)
         from .containment_approvals import ControlApprovals
 
         return ControlApprovals(database).get(identity.principal, approval_id)
@@ -519,7 +580,7 @@ def create_app(
 
     @api.post("/v1/operations/containment-approvals/{approval_id}/decision")
     async def decide_containment(
-        approval_id: str, request: Request, identity=Depends(authenticated)
+        approval_id: str, request: Request, identity=Depends(approval_reader)
     ):
         from .containment_approvals import ControlApprovals
 
@@ -529,6 +590,7 @@ def create_app(
             approval_id,
             await request.json(),
             key(request),
+            login=identity,
         )
 
     @api.get("/v1/operations/long-run-gate")
@@ -900,7 +962,8 @@ def create_app(
         )
 
     @api.get("/v1/projects/{project}/approvals/{approval_id}/review")
-    def approval_review(project: str, approval_id: str, identity=Depends(authenticated)):
+    def approval_review(project: str, approval_id: str, identity=Depends(approval_reader)):
+        check_review(identity, "run", approval_id)
         from fastapi.responses import JSONResponse
 
         return JSONResponse(
@@ -909,7 +972,8 @@ def create_app(
         )
 
     @api.get("/v1/projects/{project}/approvals/{approval_id}/changes")
-    def resume_changes(project: str, approval_id: str, identity=Depends(authenticated)):
+    def resume_changes(project: str, approval_id: str, identity=Depends(approval_reader)):
+        check_review(identity, "run", approval_id)
         from fastapi.responses import JSONResponse
         from .resume_changes import review_changes
 
@@ -983,17 +1047,19 @@ def create_app(
         project: str,
         approval_id: str,
         request: Request,
-        identity=Depends(authenticated),
+        identity=Depends(approval_reader),
     ):
         data = await request.json()
-        validate_contract("ApprovalDecisionInput", data)
+        if not (isinstance(data, dict) and set(data) == {"decision", "actionDigest"} and data["decision"] == "reject"):
+            validate_contract("ApprovalDecisionInput", data)
         return await run_in_threadpool(
             control.approvals.decide,
             identity.principal,
             project,
             approval_id,
             data["decision"],
-            data["nonce"],
+            data.get("nonce"),
+            identity=identity,
             action_digest=data["actionDigest"],
             key=key(request),
         )
@@ -1044,14 +1110,22 @@ def create_app(
         )
 
     @api.get("/v1/projects/{project}/git/{operation_id}")
-    def get_git(project: str, operation_id: str, identity=Depends(authenticated)):
+    def get_git(project: str, operation_id: str, identity=Depends(approval_reader)):
+        check_review(identity, "git", operation_id)
         from .workspace_git import WorkspaceGit
 
         return WorkspaceGit(workspace_service()).get(identity.principal, project, operation_id)
 
+    @api.post("/v1/projects/{project}/git/{operation_id}/challenge")
+    async def challenge_git(project: str, operation_id: str, request: Request, identity=Depends(authenticated)):
+        from .workspace_git import WorkspaceGit
+
+        validate_contract("EmptyRequest", await request.json())
+        return await run_in_threadpool(WorkspaceGit(workspace_service()).challenge, identity.principal, project, operation_id)
+
     @api.post("/v1/projects/{project}/git/{operation_id}/votes")
     async def vote_git(
-        project: str, operation_id: str, request: Request, identity=Depends(authenticated)
+        project: str, operation_id: str, request: Request, identity=Depends(approval_reader)
     ):
         from .workspace_git import WorkspaceGit
 
@@ -1061,6 +1135,7 @@ def create_app(
             project,
             operation_id,
             await request.json(),
+            login=identity,
         )
 
     @api.post("/v1/projects/{project}/git/{operation_id}/apply")
@@ -1516,6 +1591,7 @@ def create_configured_app():
             <= {
                 "identity",
                 "allowedOrigins",
+                "approvalLogin",
                 "workspace",
                 "business",
                 "modelRegistryPolicy",
@@ -1541,6 +1617,9 @@ def create_configured_app():
             registry_binding_policy=registry_policy,
             placement_short_commit=settings.get("placementShortCommit", False),
         )
+        if "approvalLogin" in settings:
+            from .single_approval import configure
+            configure(database, settings["approvalLogin"], settings.get("allowedOrigins", []))
         workspace = None
         if "workspace" in settings:
             from .workspace_config import configured_workspace

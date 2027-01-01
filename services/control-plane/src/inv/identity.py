@@ -78,6 +78,7 @@ class Identity:
     # receipt records them (#282 §2-1); nothing else here reads them.
     issuer: str | None = None
     client_id: str | None = None
+    approval_nonce: str | None = None
 
 
 # This verifier normalises; it does not decide which methods are strong enough.
@@ -197,6 +198,8 @@ class AccessTokens:
             raise ValueError("Explicit issuer, audience and clients required")
         self.issuer, self.audience = issuer, audience
         self.client_ids = frozenset(client_ids)
+        if "sv-approval" in self.client_ids or (isinstance(node_observer, dict) and node_observer.get("client_id") == "sv-approval"):
+            raise ValueError("Approval client must be isolated")
         self.jwks_file = Path(jwks_file)
         # Off unless configured: without it no token is ever read as a service principal.
         self.node_observer = (
@@ -305,7 +308,7 @@ class AccessTokens:
             claims = self._verified_claims(token)
             # A user token never carries a service role; one that does is refused outright
             # rather than read as a person.
-            if claims["client_id"] not in self.client_ids or SERVICE_ROLE_CLAIM in claims:
+            if claims["client_id"] not in self.client_ids or claims.get("azp") == "sv-approval" or SERVICE_ROLE_CLAIM in claims:
                 raise ValueError()
             auth_time, amr = _fresh_auth_claims(claims)
             return Identity(
@@ -320,6 +323,22 @@ class AccessTokens:
             raise DomainError(
                 "AUTH-0050", "A current access token is required", 401
             ) from None
+
+    def verify_approval(self, token):
+        """Only explicitly opted-in approval endpoints call this verifier."""
+        try:
+            claims = self._verified_claims(token)
+            nonce = claims.get("nonce")
+            if (claims["client_id"] != "sv-approval" or claims.get("azp") != "sv-approval"
+                    or SERVICE_ROLE_CLAIM in claims or not isinstance(nonce, str)
+                    or not re.fullmatch(r"[A-Za-z0-9_-]{43}", nonce)
+                    or claims["exp"] - claims["iat"] > 300):
+                raise ValueError()
+            auth_time, amr = _fresh_auth_claims(claims)
+            return Identity(Principal(self.tenant_id, public_subject(self.issuer, claims["sub"])),
+                            claims["exp"], auth_time, amr, self.issuer, "sv-approval", nonce)
+        except self._REJECTED:
+            raise DomainError("AUTH-0082", "Fresh approval login required", 403) from None
 
     def verify_service(self, token):
         """The configured node observer, and only when client, audience, issuer and role match.

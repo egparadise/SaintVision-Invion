@@ -8,6 +8,7 @@ only after those records prove safety, under the same Run lock as admission.
 import hashlib
 from uuid import uuid4
 
+from . import single_approval as sa
 from .approvals import ApprovalStore, digest, view as approval_view
 from .business_auth import active_account, permission
 from .contracts import validate_contract
@@ -201,7 +202,7 @@ def status(conn, binding, lock, run):
         "boundRunVersion": binding["bound_run_version"],
         "inputSha256": lock["content_sha256"],
         "inputSizeBytes": lock["input_size_bytes"],
-        "approval": approval_view(approval),
+        "approval": approval_view(approval, conn),
         "state": state,
         "run": public(run),
         "commandId": str(delivery["command_id"]) if delivery else None,
@@ -321,6 +322,8 @@ class BusinessHandoff:
             self.workspace.working.locked() as root_fd,
             self.db.transaction(principal.tenant_id) as conn,
         ):
+            if sa.mode(conn, principal.tenant_id)["mode"] == sa.SINGLE:
+                raise DomainError("AUTH-0045", "Business handoff requires independent approval", 403)
             prior = self.ledger._ledger(
                 conn, principal, project, "business.prepare", key, {"runId": run_id, **data}
             )
@@ -404,6 +407,8 @@ class BusinessHandoff:
 
     def enqueue(self, principal, binding_id, key):
         with self.db.transaction(principal.tenant_id) as conn:
+            if sa.mode(conn, principal.tenant_id)["mode"] == sa.SINGLE:
+                raise DomainError("AUTH-0045", "Business handoff requires independent approval", 403)
             row, lock, _, _, _ = load(conn, self.db, principal, binding_id, "can_request")
             if lock["held_by_subject_id"] != principal.subject_id:
                 raise DomainError("AUTH-0045", "Binding requester required", 403)
@@ -419,6 +424,8 @@ class BusinessHandoff:
     def approved(self, principal, binding_id, data):
         validate_contract("BusinessApprovalInput", data)
         with self.db.transaction(principal.tenant_id) as conn:
+            if sa.mode(conn, principal.tenant_id)["mode"] == sa.SINGLE:
+                raise DomainError("AUTH-0045", "Business handoff requires independent approval", 403)
             row, lock, run, _, _ = load(conn, self.db, principal, binding_id, "can_approve")
             result = status(conn, row, lock, run)
             if (

@@ -9,6 +9,7 @@ from uuid import uuid4, UUID
 import base64
 import json
 from psycopg.types.json import Jsonb
+from . import single_approval as sa
 from .approvals import ApprovalStore
 from .errors import CheckpointUnsupported, DomainError
 from .leases import assert_fences, lock_resources, lock_run
@@ -128,11 +129,13 @@ def current_authority(db, conn, row, run, claim, *, starting, renewal_cutoff=Non
         "SELECT actor_id FROM inv.approval_votes WHERE approval_id=%s AND decision='approve' ORDER BY actor_id",
         (approval["approval_id"],),
     ).fetchall()
-    actors = {v["actor_id"] for v in voters}
+    actors = sa.run_actors(conn, approval, voters, used=True)
     requester = approval["requester_id"]
-    if requester in actors or len(actors) < approval["required_approvals"]:
+    if (requester in actors and not sa.single(approval)) or len(actors) < approval["required_approvals"]:
         raise DomainError("AUTH-0033", "Distinct approval quorum is missing", 403)
     store = ApprovalStore(db)
+    if requester in actors:
+        store._grant(conn, row["project_id"], requester, "can_approve")
     for actor in sorted(actors | {requester}):
         store._grant(
             conn,

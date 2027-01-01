@@ -11,7 +11,7 @@ from __future__ import annotations
 import datetime as dt
 
 from fastapi import APIRouter, Depends, Header, Query, Request
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 from ...config import Settings
@@ -37,6 +37,14 @@ from ..lock_wait import bounded_lock_wait
 router = APIRouter(prefix="/v1", tags=["storage"])
 
 _CONTRIBUTION_PATH_UNIQUE = "uq_storage_contributions_node_id_normalized_path"
+
+
+def _contribution_refusal(error: DBAPIError) -> None:
+    state = getattr(error.orig, "sqlstate", None)
+    if state == "SA084":
+        raise InvError("AUTH-0033", "Contribution registration and activation require independent approval", status=403) from None
+    if state == "SA085":
+        raise InvError("AUTH-0031", "Approval mode unavailable", status=503) from None
 
 
 def _constraint_name(error: IntegrityError) -> str | None:
@@ -144,6 +152,9 @@ def register_contribution(
                     status=409,
                 ) from None
             raise
+        except DBAPIError as error:
+            _contribution_refusal(error)
+            raise
 
         body = {"contribution": _contribution_body(contribution)}
 
@@ -191,12 +202,16 @@ def activate_contribution(
 ) -> dict:
     if session.info.get("integrated"):
         storage_service.require_manager(session, principal.tenant_id, principal.user_id)
-    contribution = storage_service.activate_contribution(
-        session,
-        tenant_id=principal.tenant_id,
-        contribution_id=contribution_id,
-        owner_user_id=principal.user_id,
-    )
+    try:
+        contribution = storage_service.activate_contribution(
+            session,
+            tenant_id=principal.tenant_id,
+            contribution_id=contribution_id,
+            owner_user_id=principal.user_id,
+        )
+    except DBAPIError as error:
+        _contribution_refusal(error)
+        raise
     return {"contribution": _contribution_body(contribution)}
 
 

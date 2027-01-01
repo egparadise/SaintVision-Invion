@@ -380,6 +380,8 @@ export interface ResourceLease {
 }
 
 export interface PolicyDecision {
+  approvalMode?: ApprovalMode;
+  approvalModeVersion?: number;
   decisionId: string;
   tenantId: TenantId;
   projectId: ProjectId;
@@ -488,11 +490,92 @@ export type ApprovalId = string;
 
 export type CommandId = string;
 
+export type ApprovalMode = "independent-two" | "single-operator";
+
+export interface ApprovalModeView {
+  approvalMode: ApprovalMode;
+  approvalModeVersion: number;
+  changedAt: (Timestamp | null);
+}
+
+export interface OperatorDecision {
+  decision: "approve" | "reject" | "protective";
+  operatorSubject: string;
+  selfRequested: boolean;
+  decidedAt: Timestamp;
+}
+
+export interface ApprovalLogin {
+  client_id: "sv-approval";
+  nonce: ApprovalNonce;
+  redirect_uri: string;
+  scope: "openid inv.api";
+  prompt: "login";
+  max_age: 300;
+  response_type: "code";
+  code_challenge_method: "S256";
+}
+
+export interface ApprovalLoginStart {
+  measurementId: string;
+  expiresAt: Timestamp;
+  login: ApprovalLogin;
+}
+
+export interface ApprovalLoginResult {
+  measurementId: string;
+  clientId: "sv-approval";
+  authTime: (number | null);
+  amr: Array<string>;
+  passed: boolean;
+  resultSha256: ActionDigest;
+}
+
+export interface SingleChallenge {
+  requestId: string;
+  nonce: ApprovalNonce;
+  expiresAt: Timestamp;
+  login: ApprovalLogin;
+}
+
+export interface SingleDecisionInput {
+  decision: "approve" | "reject" | "protective";
+  contentDigest: ActionDigest;
+  nonce?: ApprovalNonce;
+}
+
+export interface SingleDocumentView {
+  documentId: string;
+  document: string;
+  contentDigest: ActionDigest;
+  expiresAt: Timestamp;
+  approvalMode: ApprovalMode;
+  approvalModeVersion: number;
+  requestId: string;
+  risk: "normal" | "high" | "protective";
+  notBefore: Timestamp;
+  operatorDecision: (OperatorDecision | null);
+}
+
+export interface ContainmentSuggestionInput {
+  operation: "kill" | "drain" | "quarantine";
+  nodeId?: NodeId;
+  reasonCode: "maintenance" | "incident" | "operator_request";
+}
+
+export interface ContainmentSuggestionView {
+  suggestionId: string;
+  accepted: true;
+  applied: false;
+}
+
 export type ApprovalNonce = string;
 
 export type ActionDigest = string;
 
 export interface ApprovalChallenge {
+  login?: ApprovalLogin;
+  requestId?: string;
   approvalId: ApprovalId;
   nonce: ApprovalNonce;
   expiresAt: Timestamp;
@@ -505,6 +588,12 @@ export interface ApprovalDecisionInput {
 }
 
 export interface ApprovalView {
+  approvalMode?: ApprovalMode;
+  approvalModeVersion?: number;
+  requestId?: string;
+  risk?: "normal" | "high" | "protective";
+  notBefore?: Timestamp;
+  operatorDecision?: (OperatorDecision | null);
   approvalId: ApprovalId;
   runId: RunId;
   projectId: ProjectId;
@@ -1051,6 +1140,8 @@ export interface ContainmentView {
 }
 
 export interface ContainmentResult {
+  accepted?: boolean;
+  applied?: boolean;
   requestId: string;
   operation: "kill" | "clear" | "drain" | "resume" | "quarantine";
   control: ContainmentView;
@@ -1086,6 +1177,12 @@ export interface OperatorQuarantineSource {
 }
 
 export interface ContainmentApprovalView {
+  approvalMode?: ApprovalMode;
+  approvalModeVersion?: number;
+  requestId?: string;
+  risk?: "normal" | "high" | "protective";
+  notBefore?: Timestamp;
+  operatorDecision?: (OperatorDecision | null);
   approvalId: string;
   operation: "kill" | "clear" | "drain" | "resume" | "quarantine";
   nodeId: (NodeId | null);
@@ -1095,7 +1192,7 @@ export interface ContainmentApprovalView {
   contentDigest: string;
   status: "pending" | "approved" | "rejected" | "consumed";
   expiresAt: string;
-  requiredApprovals: 2;
+  requiredApprovals: 1 | 2;
   quarantine?: OperatorQuarantineEvidence;
   requestedBy?: string;
   currentApprovals?: number;
@@ -1213,13 +1310,15 @@ export interface WorkspaceStartProfile {
 }
 
 export interface WorkspaceStartReadiness {
+  approvalMode?: ApprovalMode;
+  approvalModeVersion?: number;
   projectId: ProjectId;
   workspaceId: WorkspaceId;
   canPrepare: boolean;
   scope: "prepare-request-only-not-execution-approval";
   blockedBy: Array<"execution_stopped" | "workspace_not_ready" | "node_not_in_project" | "node_unavailable" | "node_draining" | "result_storage_unavailable" | "resource_ceiling_reached" | "long_runs_unsupported" | "long_runs_closed" | "short_profile_timeout_exceeded">;
   operatorCommand?: "provision_project_execution";
-  requiredApprovals: 2;
+  requiredApprovals: 1 | 2;
   objectiveRequired: boolean;
   profile: WorkspaceStartProfile;
   observedAt: Timestamp;
@@ -1475,13 +1574,19 @@ export interface RemoteGitObservation {
 }
 
 export interface RemoteGitView {
+  approvalMode?: ApprovalMode;
+  approvalModeVersion?: number;
+  requestId?: string;
+  risk?: "normal" | "high" | "protective";
+  notBefore?: Timestamp;
+  operatorDecision?: (OperatorDecision | null);
   operationId: string;
   projectId: ProjectId;
   runId: RunId;
   phase: "pending" | "rejected" | "dispatched" | "completed";
   contentDigest: string;
   expiresAt: string;
-  requiredApprovals: 2;
+  requiredApprovals: 1 | 2;
   votes: Array<RemoteGitVoteView>;
   proposal: RemoteGitProposal;
   snapshot: WorkspaceSnapshot;

@@ -203,6 +203,20 @@ def collect(directory, *, model_verifier_file=None, storage_sample=False):
             api_reference(target["signingKeyFile"], secret=True)
             for name in ("ca_file", "certificate_file", "key_file"):
                 api_reference(target["tls"][name], secret=name == "key_file")
+    approval = config.get("approvalLogin")
+    receipt = None
+    if "approvalLogin" in config:
+        if not isinstance(approval, dict) or set(approval) - {"portalOrigin", "receiptKeyFile"}:
+            raise ValueError("Invalid approval login configuration")
+        origin = approval.get("portalOrigin")
+        if (not isinstance(origin, str) or not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?", origin)
+                or origin not in config.get("allowedOrigins", [])):
+            raise ValueError("Invalid approval portal origin")
+        if "sv-approval" in config["identity"].get("client_ids", []):
+            raise ValueError("Approval client cannot be a portal client")
+        if "receiptKeyFile" in approval:
+            receipt = approval["receiptKeyFile"]
+            api_reference(receipt, secret=True)
     worker_path = directory / "worker.json"
     if worker_path.exists():
         worker_files["worker.json"] = read_regular(worker_path)
@@ -287,6 +301,23 @@ def collect(directory, *, model_verifier_file=None, storage_sample=False):
             signing = {identity(api_files[Path(t["signingKeyFile"]).name]) for t in targets}
             if any(identity(worker_files[Path(key).name]) in signing for key in worker["renewal"]["keyFiles"]):
                 raise ValueError("Renewal and start keys must differ")
+    if receipt is not None:
+        from cryptography.hazmat.primitives import serialization as ser
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        def private(raw):
+            return ser.load_pem_private_key(raw, password=None)
+        def spki(key):
+            return key.public_key().public_bytes(ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo)
+        signing_key = private(api_files[Path(receipt).name])
+        if not isinstance(signing_key, Ed25519PrivateKey):
+            raise ValueError("Ed25519 receipt key required")
+        keys = [api_files[Path(value).name] for target in (targets if workspace is not None else [])
+                for value in (target["signingKeyFile"], target["tls"]["key_file"])]
+        if worker_files:
+            keys.append(worker_files[Path(worker["tls"]["key_file"]).name])
+            keys.extend(worker_files[Path(value).name] for value in worker.get("renewal", {}).get("keyFiles", []))
+        if any(spki(private(raw)) == spki(signing_key) for raw in keys):
+            raise ValueError("Receipt and execution or TLS keys must differ")
     return api_files, api_private, worker_files, worker_private
 
 
@@ -320,6 +351,10 @@ for name in data['private']: private_key(root/name)
 assert not (root/'worker.json').exists()
 config=strict_object(trusted_file(root/'api.json'))
 AccessTokens(**config['identity'])._keys()
+if 'approvalLogin' in config:
+    from inv.single_approval import configure
+    from types import SimpleNamespace
+    configure(SimpleNamespace(), config['approvalLogin'], config.get('allowedOrigins', []))
 if 'modelVerifier' in config:
     from inv.model_manifest import ConfiguredModelVerifier
     from inv.model_registry_config import configured_model_roots

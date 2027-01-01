@@ -1811,6 +1811,13 @@
     "PolicyDecision": {
       "type": "object",
       "properties": {
+        "approvalMode": {
+          "$ref": "#/$defs/ApprovalMode"
+        },
+        "approvalModeVersion": {
+          "type": "integer",
+          "minimum": 0
+        },
         "decisionId": {
           "type": "string",
           "minLength": 1
@@ -2280,6 +2287,350 @@
       "type": "string",
       "format": "uuid"
     },
+    "ApprovalMode": {
+      "type": "string",
+      "enum": [
+        "independent-two",
+        "single-operator"
+      ]
+    },
+    "ApprovalModeView": {
+      "type": "object",
+      "properties": {
+        "approvalMode": {
+          "$ref": "#/$defs/ApprovalMode"
+        },
+        "approvalModeVersion": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "changedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "approvalMode",
+        "approvalModeVersion",
+        "changedAt"
+      ],
+      "additionalProperties": false
+    },
+    "OperatorDecision": {
+      "type": "object",
+      "properties": {
+        "decision": {
+          "type": "string",
+          "enum": [
+            "approve",
+            "reject",
+            "protective"
+          ]
+        },
+        "operatorSubject": {
+          "type": "string",
+          "minLength": 1
+        },
+        "selfRequested": {
+          "type": "boolean"
+        },
+        "decidedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "decision",
+        "operatorSubject",
+        "selfRequested",
+        "decidedAt"
+      ],
+      "additionalProperties": false
+    },
+    "ApprovalLogin": {
+      "type": "object",
+      "properties": {
+        "client_id": {
+          "type": "string",
+          "const": "sv-approval"
+        },
+        "nonce": {
+          "$ref": "#/$defs/ApprovalNonce"
+        },
+        "redirect_uri": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "type": "string",
+          "const": "openid inv.api"
+        },
+        "prompt": {
+          "type": "string",
+          "const": "login"
+        },
+        "max_age": {
+          "type": "integer",
+          "const": 300
+        },
+        "response_type": {
+          "type": "string",
+          "const": "code"
+        },
+        "code_challenge_method": {
+          "type": "string",
+          "const": "S256"
+        }
+      },
+      "required": [
+        "client_id",
+        "nonce",
+        "redirect_uri",
+        "scope",
+        "prompt",
+        "max_age",
+        "response_type",
+        "code_challenge_method"
+      ],
+      "additionalProperties": false
+    },
+    "ApprovalLoginStart": {
+      "type": "object",
+      "properties": {
+        "measurementId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "expiresAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "login": {
+          "$ref": "#/$defs/ApprovalLogin"
+        }
+      },
+      "required": [
+        "measurementId",
+        "expiresAt",
+        "login"
+      ],
+      "additionalProperties": false
+    },
+    "ApprovalLoginResult": {
+      "type": "object",
+      "properties": {
+        "measurementId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "clientId": {
+          "type": "string",
+          "const": "sv-approval"
+        },
+        "authTime": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "amr": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "resultSha256": {
+          "$ref": "#/$defs/ActionDigest"
+        }
+      },
+      "required": [
+        "measurementId",
+        "clientId",
+        "authTime",
+        "amr",
+        "passed",
+        "resultSha256"
+      ],
+      "additionalProperties": false
+    },
+    "SingleChallenge": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "nonce": {
+          "$ref": "#/$defs/ApprovalNonce"
+        },
+        "expiresAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "login": {
+          "$ref": "#/$defs/ApprovalLogin"
+        }
+      },
+      "required": [
+        "requestId",
+        "nonce",
+        "expiresAt",
+        "login"
+      ],
+      "additionalProperties": false
+    },
+    "SingleDecisionInput": {
+      "type": "object",
+      "properties": {
+        "decision": {
+          "type": "string",
+          "enum": [
+            "approve",
+            "reject",
+            "protective"
+          ]
+        },
+        "contentDigest": {
+          "$ref": "#/$defs/ActionDigest"
+        },
+        "nonce": {
+          "$ref": "#/$defs/ApprovalNonce"
+        }
+      },
+      "required": [
+        "decision",
+        "contentDigest"
+      ],
+      "additionalProperties": false
+    },
+    "SingleDocumentView": {
+      "type": "object",
+      "properties": {
+        "documentId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "document": {
+          "type": "string",
+          "minLength": 1
+        },
+        "contentDigest": {
+          "$ref": "#/$defs/ActionDigest"
+        },
+        "expiresAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "approvalMode": {
+          "$ref": "#/$defs/ApprovalMode"
+        },
+        "approvalModeVersion": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "requestId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "risk": {
+          "type": "string",
+          "enum": [
+            "normal",
+            "high",
+            "protective"
+          ]
+        },
+        "notBefore": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "operatorDecision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OperatorDecision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "documentId",
+        "document",
+        "contentDigest",
+        "expiresAt",
+        "approvalMode",
+        "approvalModeVersion",
+        "requestId",
+        "risk",
+        "notBefore",
+        "operatorDecision"
+      ],
+      "additionalProperties": false
+    },
+    "ContainmentSuggestionInput": {
+      "type": "object",
+      "properties": {
+        "operation": {
+          "type": "string",
+          "enum": [
+            "kill",
+            "drain",
+            "quarantine"
+          ]
+        },
+        "nodeId": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "reasonCode": {
+          "type": "string",
+          "enum": [
+            "maintenance",
+            "incident",
+            "operator_request"
+          ]
+        }
+      },
+      "required": [
+        "operation",
+        "reasonCode"
+      ],
+      "additionalProperties": false
+    },
+    "ContainmentSuggestionView": {
+      "type": "object",
+      "properties": {
+        "suggestionId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "accepted": {
+          "type": "boolean",
+          "const": true
+        },
+        "applied": {
+          "type": "boolean",
+          "const": false
+        }
+      },
+      "required": [
+        "suggestionId",
+        "accepted",
+        "applied"
+      ],
+      "additionalProperties": false
+    },
     "ApprovalNonce": {
       "type": "string",
       "pattern": "^[A-Za-z0-9_-]{43}$"
@@ -2291,6 +2642,13 @@
     "ApprovalChallenge": {
       "type": "object",
       "properties": {
+        "login": {
+          "$ref": "#/$defs/ApprovalLogin"
+        },
+        "requestId": {
+          "type": "string",
+          "format": "uuid"
+        },
         "approvalId": {
           "$ref": "#/$defs/ApprovalId"
         },
@@ -2335,6 +2693,38 @@
     "ApprovalView": {
       "type": "object",
       "properties": {
+        "approvalMode": {
+          "$ref": "#/$defs/ApprovalMode"
+        },
+        "approvalModeVersion": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "requestId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "risk": {
+          "type": "string",
+          "enum": [
+            "normal",
+            "high",
+            "protective"
+          ]
+        },
+        "notBefore": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "operatorDecision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OperatorDecision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "approvalId": {
           "$ref": "#/$defs/ApprovalId"
         },
@@ -4750,6 +5140,12 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "accepted": {
+          "type": "boolean"
+        },
+        "applied": {
+          "type": "boolean"
+        },
         "requestId": {
           "type": "string",
           "format": "uuid"
@@ -4914,7 +5310,66 @@
     "ContainmentApprovalView": {
       "type": "object",
       "additionalProperties": false,
+      "if": {
+        "required": [
+          "approvalMode"
+        ],
+        "properties": {
+          "approvalMode": {
+            "type": "string",
+            "const": "single-operator"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "requiredApprovals": {
+            "type": "integer",
+            "const": 1
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "requiredApprovals": {
+            "type": "integer",
+            "const": 2
+          }
+        }
+      },
       "properties": {
+        "approvalMode": {
+          "$ref": "#/$defs/ApprovalMode"
+        },
+        "approvalModeVersion": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "requestId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "risk": {
+          "type": "string",
+          "enum": [
+            "normal",
+            "high",
+            "protective"
+          ]
+        },
+        "notBefore": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "operatorDecision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OperatorDecision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "approvalId": {
           "type": "string",
           "format": "uuid"
@@ -4976,7 +5431,7 @@
         },
         "requiredApprovals": {
           "type": "integer",
-          "const": 2
+          "enum": [1, 2]
         },
         "quarantine": {
           "$ref": "#/$defs/OperatorQuarantineEvidence"
@@ -5522,7 +5977,41 @@
       "description": "Whether start/prepare may be requested now (ADR-104). It is not an execution approval: two approvals and every check of start/prepare and start/enqueue still follow, and may refuse.",
       "type": "object",
       "additionalProperties": false,
+      "if": {
+        "required": [
+          "approvalMode"
+        ],
+        "properties": {
+          "approvalMode": {
+            "type": "string",
+            "const": "single-operator"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "requiredApprovals": {
+            "type": "integer",
+            "const": 1
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "requiredApprovals": {
+            "type": "integer",
+            "const": 2
+          }
+        }
+      },
       "properties": {
+        "approvalMode": {
+          "$ref": "#/$defs/ApprovalMode"
+        },
+        "approvalModeVersion": {
+          "type": "integer",
+          "minimum": 0
+        },
         "projectId": {
           "$ref": "#/$defs/ProjectId"
         },
@@ -5562,7 +6051,7 @@
         },
         "requiredApprovals": {
           "type": "integer",
-          "const": 2
+          "enum": [1, 2]
         },
         "objectiveRequired": {
           "type": "boolean",
@@ -6893,7 +7382,66 @@
     },
     "RemoteGitView": {
       "type": "object",
+      "if": {
+        "required": [
+          "approvalMode"
+        ],
+        "properties": {
+          "approvalMode": {
+            "type": "string",
+            "const": "single-operator"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "requiredApprovals": {
+            "type": "integer",
+            "const": 1
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "requiredApprovals": {
+            "type": "integer",
+            "const": 2
+          }
+        }
+      },
       "properties": {
+        "approvalMode": {
+          "$ref": "#/$defs/ApprovalMode"
+        },
+        "approvalModeVersion": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "requestId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "risk": {
+          "type": "string",
+          "enum": [
+            "normal",
+            "high",
+            "protective"
+          ]
+        },
+        "notBefore": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "operatorDecision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OperatorDecision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "operationId": {
           "type": "string",
           "format": "uuid"
@@ -6923,7 +7471,7 @@
         },
         "requiredApprovals": {
           "type": "integer",
-          "const": 2
+          "enum": [1, 2]
         },
         "votes": {
           "type": "array",

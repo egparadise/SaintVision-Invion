@@ -738,3 +738,39 @@ def test_model_verifier_read_only_candidate_mount(monkeypatch):
         mount = f"type=bind,source={module.MODEL_ROOT},target={module.MODEL_ROOT},readonly"
         assert mount not in calls[-2]
         assert (mount in calls[-1]) == bool(data)
+
+
+def test_dedicated_approval_settings_and_distinct_receipt_key(tmp_path):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives import serialization as ser
+
+    def key():
+        return Ed25519PrivateKey.generate().private_bytes(
+            ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption())
+
+    write_minimal_worker_bundle(tmp_path)
+    path = tmp_path / "api.json"
+    config = json.loads(path.read_text())
+    origin = "https://portal.invalid"
+    config["allowedOrigins"] = [origin]
+    config["identity"]["client_ids"] = ["portal"]
+    config["approvalLogin"] = dict(portalOrigin=origin, receiptKeyFile="/run/saintvision/proof.key")
+    path.write_text(json.dumps(config))
+    receipt = key()
+    (tmp_path / "proof.key").write_bytes(receipt)
+    (tmp_path / "worker.key").write_bytes(key())
+    api, private, worker, _ = module.collect(tmp_path)
+    assert api["proof.key"] == receipt and "proof.key" in private and "proof.key" not in worker
+    (tmp_path / "worker.key").write_bytes(receipt)
+    with pytest.raises(ValueError, match="must differ"):
+        module.collect(tmp_path)
+    (tmp_path / "worker.key").write_bytes(key())
+    config["identity"]["client_ids"].append("sv-approval")
+    path.write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="portal client"):
+        module.collect(tmp_path)
+    config["identity"]["client_ids"].pop()
+    config["approvalLogin"]["portalOrigin"] = "https://elsewhere.invalid"
+    path.write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="portal origin"):
+        module.collect(tmp_path)

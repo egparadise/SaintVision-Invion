@@ -15,6 +15,7 @@ from time import perf_counter_ns
 
 import psycopg
 from psycopg.types.json import Jsonb
+from . import single_approval as sa
 from .approvals import ApprovalStore, digest, view
 from .business_handoff import scope as business_scope
 from .containment import require_execution
@@ -375,6 +376,7 @@ class WorkspaceStart:
             linked = conn.execute(
                 "SELECT 1 FROM inv.business_projects WHERE project_id=%s", (project,)
             ).fetchone()
+            approval_mode = sa.mode(conn, principal.tenant_id)
             from .user_uploads import project_storage_used
             from .observation import HEARTBEAT_SILENCE_SECONDS
 
@@ -428,7 +430,9 @@ class WorkspaceStart:
             "canPrepare": not blocked,
             "scope": "prepare-request-only-not-execution-approval",
             "blockedBy": blocked,
-            "requiredApprovals": 2,
+            "approvalMode": approval_mode["mode"],
+            "approvalModeVersion": approval_mode["version"],
+            "requiredApprovals": 1 if approval_mode["mode"] == sa.SINGLE else 2,
             "objectiveRequired": bool(linked),
             "profile": {
                 "name": profile.version,
@@ -488,7 +492,7 @@ class WorkspaceStart:
                 startId=start_id,
                 workload=row["workload"],
                 run=public(run),
-                approval=view(approval) if approval else None,
+                approval=view(approval, conn) if approval else None,
                 frozenFiles=[
                     {k: f[k] for k in ("path", "sizeBytes", "sha256")} for f in manifest["files"]
                 ],
