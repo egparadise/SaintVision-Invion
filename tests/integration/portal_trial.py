@@ -62,7 +62,8 @@ def via_gateway(app,port,idp):
             s=render((source/"portal-gateway.conf.template").read_text(),"127.0.0.1",idp.issuer,port,backend,
                 tls/"server-chain.pem",tls/"server-key.pem",idp.ca)
             import re
-            s=re.sub(r"server_name [^;]+;",f"server_name {host};",s)
+            s=s.replace("server_name portal.sv.lan;",f"server_name {host};")
+            assert f"server_name {host};" in s and s.count("proxy_ssl_server_name on;")==5
             if host=="127.0.0.1":
                 s=s.replace(f"listen {port} ssl;",f"listen 127.0.0.1:{port} ssl;")
                 assert f"listen 127.0.0.1:{port} ssl;" in s
@@ -72,10 +73,12 @@ def via_gateway(app,port,idp):
             (work/"nginx.conf").write_text("pid "+str(work/"nginx.pid")+";\nerror_log "+str(work/"error.log")+";\n"+base+s+"\n}\n")
             args=["nginx","-e","stderr","-p",str(work),"-c",str(work/"nginx.conf")]
             old=work/"legacy.conf"
-            old.write_text((work/"nginx.conf").read_text().replace("access_log off;\nclient_body_temp_path","client_body_temp_path"))
+            old.write_text(re.sub(r"server_name [^;]+;","server_name portal.test;",(work/"nginx.conf").read_text().replace("access_log off;\nclient_body_temp_path","client_body_temp_path")))
             legacy=subprocess.run(["nginx","-p",str(work),"-c",str(old),"-t"],capture_output=True)
-            if b"/var/log/nginx/access.log" in legacy.stderr and b"Permission denied" in legacy.stderr and legacy.returncode:
-                (Path(os.environ["RUNNER_TEMP"])/"legacy-access-denied").touch()
+            if legacy.returncode and b"invalid value" in legacy.stderr and b"portal.test" in legacy.stderr:
+                line=int(re.search(rb"legacy.conf:(\d+)",legacy.stderr).group(1))
+                assert old.read_text().splitlines()[line-1].strip()=="proxy_ssl_server_name portal.test;"
+                (Path(os.environ["RUNNER_TEMP"])/"legacy-invalid-ssl-directive").touch()
             dry=subprocess.run([*args,"-t"],capture_output=True)
             if dry.returncode:
                 errors=dry.stderr.decode(errors="ignore")

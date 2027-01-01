@@ -193,7 +193,7 @@ jobs:
           python - <<'PY'
           import os,re,json,pathlib
           print("lifecycle_ok",str((pathlib.Path(os.environ["RUNNER_TEMP"])/"lifecycle-ok").exists()).lower())
-          print("legacy_access_denied",str((pathlib.Path(os.environ["RUNNER_TEMP"])/"legacy-access-denied").exists()).lower())
+          print("legacy_invalid_ssl_directive",str((pathlib.Path(os.environ["RUNNER_TEMP"])/"legacy-invalid-ssl-directive").exists()).lower())
           d=json.loads((pathlib.Path(os.environ['RUNNER_TEMP'])/'guide.json').read_bytes())
           for key,value in d.items():
               assert re.fullmatch('[a-z0-9_]{1,70}',key) and type(value) is bool
