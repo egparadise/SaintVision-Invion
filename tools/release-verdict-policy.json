@@ -10086,6 +10086,186 @@
   {
    "test": "tests\\.test_pc4_restore::test_founding_readiness\\[docker\\-error\\]",
    "reason": "PC4의 별도 복원 도구가 원본을 바꾸지 않고 복사본만 정리해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_relay::test_separate_custodian_and_signer",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_target::test_refuse_before_publication\\[missing\\]",
+   "reason": "승인 전용 서버의 대상 파일은 유일한 만료 창설에서만 읽기 전용으로 만들어야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_target::test_refuse_before_publication\\[multiple\\]",
+   "reason": "승인 전용 서버의 대상 파일은 유일한 만료 창설에서만 읽기 전용으로 만들어야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_target::test_refuse_before_publication\\[prepared\\]",
+   "reason": "승인 전용 서버의 대상 파일은 유일한 만료 창설에서만 읽기 전용으로 만들어야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_target::test_refuse_before_publication\\[other\\]",
+   "reason": "승인 전용 서버의 대상 파일은 유일한 만료 창설에서만 읽기 전용으로 만들어야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_target::test_refuse_before_publication\\[invalid\\]",
+   "reason": "승인 전용 서버의 대상 파일은 유일한 만료 창설에서만 읽기 전용으로 만들어야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_target::test_refuse_before_publication\\[live\\]",
+   "reason": "승인 전용 서버의 대상 파일은 유일한 만료 창설에서만 읽기 전용으로 만들어야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_target::test_refuse_before_publication\\[changed_plan\\]",
+   "reason": "승인 전용 서버의 대상 파일은 유일한 만료 창설에서만 읽기 전용으로 만들어야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_target::test_refuse_before_publication\\[expired_new\\]",
+   "reason": "승인 전용 서버의 대상 파일은 유일한 만료 창설에서만 읽기 전용으로 만들어야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_target::test_refuse_before_publication\\[two\\]",
+   "reason": "승인 전용 서버의 대상 파일은 유일한 만료 창설에서만 읽기 전용으로 만들어야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_target::test_refuse_before_publication\\[used\\]",
+   "reason": "승인 전용 서버의 대상 파일은 유일한 만료 창설에서만 읽기 전용으로 만들어야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_target::test_target_failure_is_generic",
+   "reason": "승인 전용 서버의 대상 파일은 유일한 만료 창설에서만 읽기 전용으로 만들어야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_measure_requires_exact_committed_peer_policy",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_lost_response_recovers_same_permit",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_expired_permit_reissued_only_for_same_evidence",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_expiry_does_not_reset_binding\\[operation\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_expiry_does_not_reset_binding\\[node\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_expiry_does_not_reset_binding\\[epoch\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_expiry_does_not_reset_binding\\[tenant\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_expiry_does_not_reset_binding\\[generation\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_expiry_does_not_reset_binding\\[batch\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_expiry_does_not_reset_binding\\[inventory\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_expiry_does_not_reset_binding\\[checkpoint\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_expiry_does_not_reset_binding\\[controlCommit\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_expiry_does_not_reset_binding\\[restoreEvidence\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_incomplete_oversized_or_ambiguous_measurement_rejected\\[duplicate\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_incomplete_oversized_or_ambiguous_measurement_rejected\\[truncated\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_incomplete_oversized_or_ambiguous_measurement_rejected\\[oversized\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_measurement_round_trip",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_encrypted_signing_key_stays_encrypted",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_issue_takes_exactly_one_way_to_sign",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_issue_with_slow_backup_reads\\[False\\-False\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_issue_with_slow_backup_reads\\[False\\-True\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_issue_with_slow_backup_reads\\[True\\-False\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_issue_with_slow_backup_reads\\[True\\-True\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_signing::test_signed_elsewhere_gives_the_same_permit_as_a_local_key",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_signing::test_measurement_changed_while_the_operator_signed",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_signing::test_a_restarted_issue_cannot_use_the_earlier_answer",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_signing::test_operator_signs_a_request_once",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_signing::test_interrupted_signature_leaves_the_request_spent",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_signing::test_wrong_passphrase_or_refusal_does_not_spend_the_request",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_signing::test_changed_request_is_not_signed",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_signing::test_partly_copied_answer_is_not_judged_early",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_signing::test_forged_answer_is_refused",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_signing::test_no_signature_before_the_deadline",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
   }
  ],
  "exceptions": [
