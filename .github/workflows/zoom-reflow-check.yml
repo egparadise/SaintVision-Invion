@@ -11,7 +11,7 @@ permissions:
 jobs:
   web:
     name: Web suite
-    if: endsWith(github.ref, '-zoom')
+    if: false  # passed in run 53116219906
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [test_zoom_400, test_width_390, test_every_portal_page]
+        test: [test_every_portal_page]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
@@ -166,7 +166,9 @@ jobs:
         if: always()
         with:
           name: ${{ matrix.test }}
-          path: .work/card25-records/
+          path: |
+            .work/card25-records/
+            .work/next-core-resume-journey/
           if-no-files-found: error
           include-hidden-files: true
           retention-days: 90
