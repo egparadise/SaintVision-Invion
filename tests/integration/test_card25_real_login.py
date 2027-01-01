@@ -51,6 +51,7 @@ def _journey(j, idp):
     from card25_real_login import OIDC
 
     expect, page, facts = j.expect, j.req_page, idp.facts
+    raise AssertionError("stopped on purpose after the logins")
     run, approval, _, _ = j.studio_prepare_run("scripts/run_demo.py", DEMO_PROGRAM, "실제 로그인 여정")
     j.approve_two_people_strict(approval, "04_run1", strict_bug4_audit=True)
     status, content = first_run_ends(j, run)
