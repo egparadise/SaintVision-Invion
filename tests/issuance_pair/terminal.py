@@ -134,17 +134,18 @@ def windows():
     regular=pub/"regular"/tenant
     prior=backup.snapshot(1,json.loads(result["plan"])["operation"],"0"*64)
     wire("pc5-seal",seal=backup.box)
-    for turn in ("fresh","two"):
+    for turn in ("one","fresh","two"):
         work=ex/turn
         package=wire("renew-"+turn)
-        if turn=="fresh":
+        if turn=="one":
             put(regular/"ca.pem",package["chain"])
         assert (regular/"ca.pem").read_bytes()==package["chain"].encode()
         current=regular/"current.sha256"
         if turn=="two":
             assert current.read_text()!=package["pin"]
             current.rename(regular/"first.sha256")
-        put(current,package["pin"])
+        if turn=="fresh": assert current.read_text()==package["pin"]
+        else: put(current,package["pin"])
         put(work/"request.json",package["request"])
         assert sha((work/"request.json").read_bytes())==package["digest"]
         run("confirm",("Retype request SHA256:",package["digest"]),unlock)
@@ -297,7 +298,7 @@ def linux():
         ledger=dump(dict(scope,caDigest=sha(chain),controlSpki=control["spki"],status=status,leaves=leaves))
         put(home/"use01b.json",ledger)
         end=expiry(42)
-        schedule=dict(controlExpiry=end,nodeExpiries=dict.fromkeys(members,end),overlapSeconds=3600)
+        schedule=dict(controlExpiry=end,nodeExpiries=dict.fromkeys(members,end),overlapSeconds=14400)
         raw=dump(dict(common,operation=op,approvalModeVersion=int(bool(leaves)),expires=expiry(2),
                       renewal=schedule if leaves else None,use01b=dict(status=status,leaves=leaves,recordDigest=sha(ledger.encode()))))
         put(home/"plan.json",raw)

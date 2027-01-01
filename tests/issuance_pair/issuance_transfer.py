@@ -12,7 +12,7 @@ from uuid import UUID
 
 PRODUCT = (Path.home()/"SaintVisionIssuance"/"product" if os.name == "nt"
            else Path("/opt/saintvision"))
-sys.path[:0] = [str(PRODUCT/"tools"), str(PRODUCT/"deploy/lan")]
+sys.path[:0] = [str(PRODUCT/"tools"), str(PRODUCT/"deploy/lan"),str(Path(__file__).resolve().parent)]
 
 import node_bootstrap_exchange as boot
 import node_offline_renewal as regular
@@ -24,7 +24,7 @@ from node_bootstrap_issuance import secure
 TRUST = regular.TRUST
 EX = TRUST/"issuance"/"exchange"
 LIMIT = 65536
-MODES = {"bootstrap":"node2", "request":"node3", "issue":"node2", "import":"node3", "sealed":"node2"}
+MODES = {"bootstrap":"node2", "request":"node3", "issue":"node2", "import":"node3", "sealed":"node2", "take":"node2", "release":"node3"}
 NAMES = ("request.json", "approval.json", "response.json")
 
 
@@ -111,6 +111,13 @@ def serve(role, source, sink):
     frame = parse(receive(source))
     mode, token = frame["mode"], frame["token"]
     require(set(frame) == {"mode","token"} and MODES[mode] == role, "not permitted on this host")
+    if mode in ("take","release"):
+        import owner_restore as restore
+        if mode=="take":
+            restore.take(sys.modules[__name__],token,source,sink)
+        else:
+            restore.release(sys.modules[__name__],token,sink)
+        return
     if mode=="sealed":
         send(sink,vault.load_box(sys.modules[__name__],"pc2",token))
         return
