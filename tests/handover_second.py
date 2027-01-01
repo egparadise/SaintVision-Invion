@@ -96,7 +96,7 @@ def prepare(linux, cycle, batch, servers):
         config = directory/"settings/sv-approval"
         write(config/"slot",slot.encode())
         for key in ("bootstrap.pub","bootstrap.spki-sha256"):
-            write(config/key,(TRUST/"issuance"/key).read_bytes())
+            write(config/"issuance"/key,(TRUST/"issuance"/key).read_bytes())
         write(config/"ca.pem",(cycle.state/"ca.pem").read_bytes())
         write(config/"scope.json",canonical(dict(tenant=r.tenant,epoch=r.epoch,nodes=linux.ids)))
         port = 24301+i
@@ -143,7 +143,7 @@ def round_command(*args):
     finally:
         proc.close(force=True)
     if proc.exitstatus != 0:
-        raise RuntimeError("round failed",args[0],re.findall(r"(?:node[1-5] [a-z]+|refused: [a-zA-Z ]+)",answer))
+        raise RuntimeError("round failed",args[0],re.findall(r"(?:node[1-5] [a-z]+|refused: [a-zA-Z :]+)",answer))
     return answer
 
 

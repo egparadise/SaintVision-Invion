@@ -30,13 +30,13 @@ mount --bind "$dir/keys" /home/sv-relay/.ssh
 mount --bind "$dir/archive" /var/lib/sv-renewal-archive
 touch "$dir/round.lock"
 mount --bind "$dir/round.lock" /run/sv-round.lock
-for name in node-transition-approval stop-permit renewal-relay; do
-    mkdir -p "$dir/settings/$name"
-    if [ "$slot" = node3 ]; then
-        mount --bind "/etc/saintvision/$name" "$dir/settings/$name"
-    elif [ "$name" = node-transition-approval ]; then
-        cp /etc/saintvision/node-transition-approval/operator.{pub,spki-sha256} "$dir/settings/$name/"
-    fi
-done
-mount --rbind "$dir/settings" /etc/saintvision
+if [ "$slot" = node3 ]; then
+    # sv-round publishes by rename from ETC to PLANS. Keep both on the same mount.
+    mkdir -p /etc/saintvision/sv-approval
+    mount --bind "$dir/settings/sv-approval" /etc/saintvision/sv-approval
+else
+    mkdir -p "$dir/settings/node-transition-approval" "$dir/settings/renewal-relay"
+    cp /etc/saintvision/node-transition-approval/operator.{pub,spki-sha256} "$dir/settings/node-transition-approval/"
+    mount --rbind "$dir/settings" /etc/saintvision
+fi
 exec /usr/sbin/sshd -D -e -f /dev/null -o ListenAddress=127.0.0.1 -o UsePAM=yes -o PasswordAuthentication=no -o DisableForwarding=yes -o PidFile="$dir/sshd.pid" -o AllowUsers=sv-relay -h "$dir/host" -p "$2"
