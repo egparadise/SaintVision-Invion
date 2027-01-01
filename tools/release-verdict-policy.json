@@ -2710,6 +2710,22 @@
      "minimumPassed": 1
     },
     {
+     "name": "Login Expiry in the Studio",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Login Expiry in the Editor",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Expiry Warning Covers Nothing",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Save Conflict of Two People",
+     "minimumPassed": 1
+    },
+    {
      "name": "Real Login Journey",
      "minimumPassed": 1
     },
@@ -3047,6 +3063,50 @@
      "tests": {
       "tests.integration.test_editor_file_keys": [
        "test_second_file_by_keyboard"
+      ]
+     }
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "login-expiry-studio",
+     "job": "Login Expiry in the Studio",
+     "tests": {
+      "tests.integration.test_expiry_warning": [
+       "test_expiry_in_studio"
+      ]
+     }
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "login-expiry-editor",
+     "job": "Login Expiry in the Editor",
+     "tests": {
+      "tests.integration.test_expiry_warning": [
+       "test_expiry_in_editor"
+      ]
+     }
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "expiry-warning-cover",
+     "job": "Expiry Warning Covers Nothing",
+     "tests": {
+      "tests.integration.test_expiry_warning": [
+       "test_warning_covers_nothing"
+      ]
+     }
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "save-conflict",
+     "job": "Save Conflict of Two People",
+     "tests": {
+      "tests.integration.test_expiry_warning": [
+       "test_save_conflict"
       ]
      }
     },
@@ -4460,7 +4520,8 @@
       "tests/integration/test_live_renewal_load.py": "long-run-node.yml",
       "tests/integration/test_model_run_browser.py": "product-browser.yml",
       "tests/integration/test_zoom_reflow.py": "next-core-resume-journey.yml",
-      "tests/integration/test_editor_file_keys.py": "next-core-resume-journey.yml"
+      "tests/integration/test_editor_file_keys.py": "next-core-resume-journey.yml",
+      "tests/integration/test_expiry_warning.py": "next-core-resume-journey.yml"
      }
     }
    ]
@@ -5988,6 +6049,22 @@
   {
    "test": "tests\\.integration\\.test_editor_file_keys::test_second_file_by_keyboard",
    "reason": "편집기의 두 번째 파일을 키보드만으로 열고 고쳐 저장할 수 있어야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_expiry_warning::test_expiry_in_studio",
+   "reason": "Studio에서 편집 중에도 만료 1분 전 안내가 보이고, 다시 로그인하면 저장 전 내용이 400%와 390px에서도 돌아와야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_expiry_warning::test_expiry_in_editor",
+   "reason": "편집기에서 편집 중에도 만료 1분 전 안내가 보이고, 다시 로그인하면 저장 전 내용이 400%와 390px에서도 돌아와야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_expiry_warning::test_warning_covers_nothing",
+   "reason": "만료 안내가 떠 있는 동안 어느 화면에서도 단추나 초점을 가리지 않고 한 번만 알려야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_expiry_warning::test_save_conflict",
+   "reason": "다른 사람이 먼저 저장하면 거절하고, 내 것 유지와 서버 것 받기가 모두 되어야 합니다"
   },
   {
    "test": "tests\\.integration\\.test_screen_actions::test_cancel_overlap_and_capacity",
