@@ -70,5 +70,4 @@ sql("INSERT INTO inv.control_epoch(singleton,epoch) VALUES(true,%s) ON CONFLICT(
 sql("INSERT INTO inv.tenants VALUES (%s,'fixture')",(tenant,))
 sql("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,'trial','Trial')",(tenant,))
 sql("INSERT INTO public.users(tenant_id,user_id,external_subject,display_name) VALUES(%s,%s,'test','Test')",(tenant,user))
-sp.run([py,"-Bu","fieldtrial/source.py"],check=True)
-upgrade("head")
+sp.run(["sudo","env","PYTHONDONTWRITEBYTECODE=1","PYTHONPATH="+os.environ["PYTHONPATH"],"PATH="+os.environ["PATH"],"GIT_CONFIG_COUNT=1","GIT_CONFIG_KEY_0=safe.directory","GIT_CONFIG_VALUE_0="+str(Path.cwd()),"GITHUB_ACTIONS=true","GITHUB_REF="+os.environ["GITHUB_REF"],py,"-Bu","fieldtrial/meter.py"],check=True)
