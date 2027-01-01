@@ -1,5 +1,6 @@
 name: Lane-only tests
-# Run the five files outside normal pytest discovery.
+# Run the five files outside normal pytest discovery, the founding files that need their own
+# PostgreSQL cluster, and the cases that only Windows can run.
 on:
   push:
     branches: [agent/claude/final-release]
@@ -241,4 +242,104 @@ jobs:
         with:
           name: lane-only-upload-tls
           path: dist/measure-upload-tls.xml
+          if-no-files-found: error
+  # Each suite installs the cluster-wide transition roles, so each one has its own cluster.
+  founding:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [fleet, enroll, crash]
+    services:
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      PGPASSWORD: fixture
+      INV_TEST_ADMIN_DSN: host=127.0.0.1 dbname=postgres user=postgres
+      FOUNDING_TEST_DSN: host=127.0.0.1 dbname=founding_fixture user=postgres
+      PYTHONPATH: src:services/control-plane/src:tools:tests:deploy/lan:contracts/proposed/fleet5-node-ca-r3:.
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - run: python -m pip install -q -r requirements-test.txt
+      - name: Prepare the database that the fleet founding file names
+        if: matrix.suite == 'fleet'
+        run: |
+          python - <<'PY'
+          import os
+          import psycopg
+          from install_transition_guards import install
+          from pg_full_schema import upgrade
+          with psycopg.connect(os.environ["INV_TEST_ADMIN_DSN"], autocommit=True) as db:
+              assert db.info.server_version // 10000 == 16
+              db.execute("CREATE DATABASE founding_fixture")
+              db.execute("CREATE ROLE founding_ops LOGIN NOINHERIT PASSWORD 'fixture'")
+              db.execute("GRANT CREATE ON DATABASE founding_fixture TO founding_ops")
+          upgrade(os.environ["FOUNDING_TEST_DSN"])
+          with psycopg.connect(os.environ["FOUNDING_TEST_DSN"], autocommit=True) as db:
+              install(db, "founding_ops")
+          PY
+      - name: Found, enroll, renew and close on PostgreSQL
+        run: |
+          python -m pytest -q --noconftest --strict-markers --tb=short \
+            --junitxml=dist/founding-${{ matrix.suite }}.xml ${{ matrix.suite == 'fleet' && 'tests/pg_fleet_founding.py' || format('tests/pg_founding_{0}.py', matrix.suite) }}
+      - name: Require every case of the file, none skipped
+        if: '!cancelled()'
+        run: |
+          python - "${{ matrix.suite }}" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          cases = ET.parse(f"dist/founding-{sys.argv[1]}.xml").findall(".//testcase")
+          assert len(cases) == {"fleet": 2, "enroll": 7, "crash": 3}[sys.argv[1]], len(cases)
+          assert all(case.find(tag) is None for case in cases for tag in ("skipped", "error", "failure"))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lane-only-founding-${{ matrix.suite }}
+          path: dist
+          if-no-files-found: error
+  # Linux runs of these two files declare these cases skipped. They read real NTFS owners and ACLs.
+  windows-files:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+      PYTHONPATH: src;services/control-plane/src;tools;tests;deploy/lan;contracts/proposed/fleet5-node-ca-r3;.
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -r requirements-test.txt
+      - name: Refuse a file that another account can read
+        run: python -m pytest -q --noconftest --strict-markers --tb=short -k "test_pc5_operator_rejects_additional_system_read or test_pc5_real_acl_rejects_another_reader" --junitxml=dist/windows-files.xml tests/test_node_writer_evidence.py tests/test_single_founding_issuance.py
+      - name: Require both cases, none skipped
+        if: '!cancelled()'
+        shell: python
+        run: |
+          import xml.etree.ElementTree as ET
+          cases = ET.parse("dist/windows-files.xml").findall(".//testcase")
+          assert len(cases) == 2, len(cases)
+          assert all(case.find(tag) is None for case in cases for tag in ("skipped", "error", "failure"))
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lane-only-windows-files
+          path: dist
           if-no-files-found: error
