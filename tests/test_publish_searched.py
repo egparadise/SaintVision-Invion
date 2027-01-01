@@ -3,6 +3,7 @@
 The steps are the ones of the workflow file. They run here with a small test in place of the journey.
 """
 import base64
+import hashlib
 import html
 import json
 import os
@@ -22,6 +23,16 @@ CODE = "k3J9_opaque-login-code-77421"
 OUT = ".work/next-core-resume-journey"
 
 
+def whole(*values):
+    """The list as the login test leaves it, with its closing line."""
+    lines = b"".join(json.dumps(value).encode() + b"\n" for value in values)
+    return lines + json.dumps({"values": len(values), "sha256": hashlib.sha256(lines).hexdigest()}).encode() + b"\n"
+
+
+def cut(content, *numbers):
+    return b"".join(line for number, line in enumerate(content.splitlines(keepends=True)) if number not in numbers)
+
+
 def steps():
     workflow = yaml.safe_load((ROOT / ".github/workflows/next-core-resume-journey.yml").read_text(encoding="utf-8"))
     return workflow["jobs"]["screen-journeys"]["steps"]
@@ -36,7 +47,7 @@ def one(name):
 def search(tmp_path):
     folder, values = tmp_path / "wanted", tmp_path / "values"
     folder.mkdir()
-    values.write_text(json.dumps(VALUE) + "\n" + json.dumps(CODE) + "\n", encoding="utf-8")
+    values.write_bytes(whole(VALUE, CODE))
     (folder / "journey.xml").write_text("<testsuite/>")
     (folder / "journey-report.json").write_text('{"status": "PASS", "people": 5}')
 
@@ -73,8 +84,14 @@ def test_a_secret_is_found_in_every_form_and_only_its_file_is_named(search, text
 
 @pytest.mark.parametrize("change, said", [
     (lambda s: s.values.unlink(), "the search was not finished: FileNotFoundError"),
-    (lambda s: s.values.write_text('"cut off in the mid'), "the search was not finished: JSONDecodeError"),
-    (lambda s: s.values.write_text('"short"\n'), "the search was not finished: ValueError"),
+    (lambda s: s.values.write_text('"cut off in the mid'), "the search was not finished: Incomplete"),
+    (lambda s: s.values.write_bytes(b""), "the search was not finished: Incomplete"),
+    (lambda s: s.values.write_bytes(cut(whole(VALUE, CODE), 2)), "the search was not finished: Incomplete"),  # no closing line
+    (lambda s: s.values.write_bytes(cut(whole(VALUE, CODE), 1)), "the search was not finished: Incomplete"),  # the last value is gone
+    (lambda s: s.values.write_bytes(cut(whole(VALUE, CODE), 1, 2)), "the search was not finished: Incomplete"),
+    (lambda s: s.values.write_bytes(whole(VALUE, CODE).replace(b"77421", b"77422")), "the search was not finished: Incomplete"),
+    (lambda s: s.values.write_bytes(whole(VALUE) + whole(CODE)), "the search was not finished: Incomplete"),
+    (lambda s: s.values.write_bytes(whole("short")), "the search was not finished: ValueError"),
     (lambda s: s.out.mkdir(), "the search was not finished: FileExistsError"),
     (lambda s: (s.folder / "trace.zip").write_bytes(b"PK"), "trace.zip: this kind of file cannot be searched"),
     (lambda s: (s.folder / "shot.png").write_bytes(b"x"), "shot.png: this kind of file cannot be searched"),
@@ -95,9 +112,14 @@ def journey(tmp_path, body):
     (work / OUT).mkdir(parents=True)
     temp.mkdir()
     (work / "test_small.py").write_text("import json, os, pathlib\n"
-                                        "def remember(value):\n"
-                                        "    with open(os.environ['INV_LOGIN_SECRET_VALUES'], 'a') as kept: kept.write(json.dumps(value) + '\\n')\n"
-                                        f"def test_journey():\n{body}", encoding="utf-8")
+                                        "from card25_real_login import KEPT\n"
+                                        "remember = KEPT.add\n"
+                                        "def test_journey():\n    try:\n        journey()\n    finally:\n        KEPT.close()\n"
+                                        f"def journey():\n{body}", encoding="utf-8")
+    # The list is kept by the class that the real journey uses. Its module also holds what only Linux has.
+    source = (ROOT / "tests/integration/card25_real_login.py").read_text(encoding="utf-8")
+    (work / "card25_real_login.py").write_text("import hashlib, json, os\n" + source[source.index("class KeptValues"):source.index("class RealLogin")],
+                                               encoding="utf-8")
     shutil.copytree(ROOT / "tools/browser_checks", work / "tools/browser_checks", ignore=shutil.ignore_patterns("__pycache__"))
     python = temp / "bin"
     python.mkdir()
@@ -145,8 +167,14 @@ def test_a_planted_value_stops_the_log_and_the_upload(tmp_path, body, files):
     assert [line.split(": ")[1] for line in log.splitlines() if line.startswith("not published: ")] == files
 
 
-def test_a_run_that_lost_its_values_publishes_nothing(tmp_path):
-    passed, log, uploaded = journey(tmp_path, "    os.remove(os.environ['INV_LOGIN_SECRET_VALUES'])\n")
+@pytest.mark.parametrize("body", [
+    "    remember('first-value-of-it'); os.remove(os.environ['INV_LOGIN_SECRET_VALUES'])\n",
+    "    remember('first-value-of-it'); open(os.environ['INV_LOGIN_SECRET_VALUES'], 'w').close()\n",
+    "    remember('first-value-of-it'); open(os.environ['INV_LOGIN_SECRET_VALUES'], 'w').close(); assert False\n",
+    "    os._exit(3)\n",  # killed: nobody says that the list is whole
+])
+def test_a_run_that_lost_its_values_publishes_nothing(tmp_path, body):
+    passed, log, uploaded = journey(tmp_path, body)
     assert not passed and uploaded == [] and "the search was not finished" in log
 
 

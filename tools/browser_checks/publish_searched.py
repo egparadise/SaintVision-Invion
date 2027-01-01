@@ -3,11 +3,14 @@
     python tools/browser_checks/publish_searched.py <folder> <values> <new folder>
 
 ``values`` is the private file of the login test: one JSON string per line, written before each value is used.
+Its last line is written when the test has ended, passed or failed: how many values there are and the SHA-256 of
+the lines before. Without it, or when it does not fit, a value could be missing and nothing is published.
 The copies are the very bytes that were searched, so nothing written later is published unsearched. Exit 0:
 every file was searched and holds nothing. Exit 1: something was found, or the search could not be finished;
 then the new folder does not exist. Only file names are printed, never what was found.
 """
 import base64
+import hashlib
 import html
 import json
 from pathlib import Path
@@ -49,9 +52,24 @@ def found_in(content: bytes, values: list[str]) -> str | None:
     return None
 
 
+class Incomplete(ValueError):
+    """The list of values does not say that it is whole."""
+
+
+def complete(content: bytes) -> list[str]:
+    *lines, last = content.splitlines(keepends=True) or [b""]
+    try:
+        values, end = [json.loads(line) for line in lines], json.loads(last)
+    except ValueError:
+        raise Incomplete from None
+    if not last.endswith(b"\n") or end != {"values": len(values), "sha256": hashlib.sha256(b"".join(lines)).hexdigest()}:
+        raise Incomplete
+    return values
+
+
 def search(folder: Path, values_file: Path) -> tuple[dict[str, bytes], list[str]]:
     """The searched files, and what stands in the way of publishing them."""
-    values = [json.loads(line) for line in values_file.read_text(encoding="utf-8").splitlines()]
+    values = complete(values_file.read_bytes())
     if not all(isinstance(value, str) and len(value) >= 8 for value in values):
         raise ValueError
     files, trouble = {}, []

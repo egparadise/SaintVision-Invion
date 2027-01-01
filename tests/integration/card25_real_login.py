@@ -37,6 +37,33 @@ class LoginStepFailed(AssertionError):
     pass
 
 
+class KeptValues:
+    """The private list for the search after the test. What was written is also remembered here, so that the
+    closing line shows when the file has lost something."""
+
+    def __init__(self):
+        self.lines: list[bytes] = []
+        self.closed = False
+
+    def _write(self, record):
+        line = json.dumps(record).encode() + b"\n"
+        with open(os.environ["INV_LOGIN_SECRET_VALUES"], "ab") as kept:
+            kept.write(line)
+        return line
+
+    def add(self, value: str):
+        assert not self.closed, "a login value was made after the list was closed"
+        self.lines.append(json.dumps(value).encode() + b"\n")  # first: a failed write must not go unnoticed
+        self._write(value)
+
+    def close(self):
+        self.closed = True
+        self._write({"values": len(self.lines), "sha256": hashlib.sha256(b"".join(self.lines)).hexdigest()})
+
+
+KEPT = KeptValues()
+
+
 class RealLogin:
     actors = ("requester", "approver1", "approver2", "viewer", "unassigned")
     audience, client_id, issuer = "sv-api", "sv-portal", ISSUER
@@ -65,8 +92,7 @@ class RealLogin:
     def secret(self, value: str) -> str:
         """Remember a value before it is used, also for the search that comes after the test has ended."""
         if value not in self.secrets:
-            with open(os.environ["INV_LOGIN_SECRET_VALUES"], "a", encoding="utf-8") as kept:
-                kept.write(json.dumps(value) + "\n")
+            KEPT.add(value)
         self.secrets.add(value)
         return value
 

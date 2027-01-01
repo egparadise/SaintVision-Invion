@@ -30,6 +30,8 @@ SHA (``--on-site``). Without that bundle they are open.
   the archive GitHub names. After "re-run failed jobs" the other jobs' artifacts are therefore
   missing: re-run all jobs instead.
 * The skipped tests in the logs of a run must be the ones its JUnit files name.
+* A run holds exactly the number of report and JUnit files that an entry names, each in the folder where its
+  job writes it. What Core copies into its joined evidence has entries of its own.
 * Every JUnit file must have one entry in the policy and hold exactly the tests, with their parameters, that
   the entry names for that artifact (``tests``). Where a job gets its case from its settings, the test writes
   the case down and the entry names it (``properties``). A whole suite is compared with what another suite
@@ -660,6 +662,20 @@ def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None, aga
             raise
         except Exception:
             raise Unreadable("AC-11 field verification refused") from None
+
+    def matching(wanted: dict, sources: set, kind: str, subject: str) -> list[tuple[int, str, Path]]:
+        """(run, artifact, file) of one entry. Each run holds exactly ``count`` of them, each at its own place."""
+        found = [(run, artifact, path) for run in sorted(sources) for artifact, path in files[run]
+                 if re.fullmatch(wanted["file"], path.name) and re.fullmatch(wanted.get("artifact", ".*"), artifact)]
+        for run, number in sorted(Counter(run for run, _, _ in found).items()):
+            if number != wanted.get("count", 1):
+                differs(kind, subject, f"run {run} holds {number} of them, exactly {wanted.get('count', 1)} allowed", "wrong number")
+        for run, artifact, path in found:
+            place = path.relative_to(folder / "artifacts" / str(run) / artifact).parent.as_posix()
+            if place != wanted.get("folder", "."):
+                differs(kind, subject, f"{artifact}/{place}/{path.name} is not where its job writes it", "wrong place")
+        return found
+
     outcomes: dict[str, dict[str, list]] = {key: defaultdict(list) for key in ("passed", "failed", "skipped")}
     contents: dict[tuple, list[dict]] = defaultdict(list)  # (run, artifact, file) -> what the policy says it holds
     reports, junit_rows, handed_over, acceptance, lane_only, copies = [], [], [], [], set(), set()
@@ -670,9 +686,8 @@ def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None, aga
         for wanted in entry.get("reports", []):
             # A report of one matrix case comes from the run chosen for that case, not from an older one.
             sources = mine if "job" not in wanted else {by_job.get(f"{entry['workflow']} / {wanted['job']}")} - {None}
-            matches = [path for run in sorted(sources) for artifact, path in files[run]
-                       if re.fullmatch(wanted["file"], path.name) and re.fullmatch(wanted.get("artifact", ".*"), artifact)]
             subject = f"{entry['workflow']} / {wanted['title']}"
+            matches = [path for _run, _artifact, path in matching(wanted, sources, "report", subject)]
             documents = []
             if len(matches) < wanted.get("count", 1):
                 differs("report", subject, f"{len(matches)} of {wanted.get('count', 1)} reports", "missing")
@@ -734,8 +749,7 @@ def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None, aga
         for wanted in entry.get("junit", []):
             subject = f"{entry['workflow']} / {wanted['file']}"
             sources = mine if "job" not in wanted else {by_job.get(f"{entry['workflow']} / {wanted['job']}")} - {None}
-            named = [(run, artifact, path) for run in sorted(sources) for artifact, path in files[run]
-                     if re.fullmatch(wanted["file"], path.name) and re.fullmatch(wanted.get("artifact", ".*"), artifact)]
+            named = matching(wanted, sources, "count", subject)
             matches = [path for _run, _artifact, path in named]
             for one in named:
                 contents[one].append(wanted)
@@ -770,9 +784,9 @@ def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None, aga
     for run in sorted(chosen_runs):
         workflow, suite = chosen_runs[run]["workflow"], parts.get(run)
         for artifact, path in files[run]:
-            if path.suffix != ".xml" or path in copies or (
-                    suite and artifact.startswith(suite["part"]) and path.name == suite["junit"]):
-                continue  # a part, or a copy of one: split_problems() compared them with the collection
+            if path.suffix != ".xml" or (suite and (artifact == suite["joined"] or artifact.startswith(suite["part"]))
+                                         and path == folder / "artifacts" / str(run) / artifact / suite["junit"]):
+                continue  # a part, or the parts joined: split_problems() compared them with the collection
             subject = f"{workflow} / {artifact.replace(sha, 'SHA')} / {path.name}"
             rules = contents.get((run, artifact, path), [])
             if not rules and any("job" in row and re.fullmatch(row["file"], path.name) and re.fullmatch(row.get("artifact", ".*"), artifact)

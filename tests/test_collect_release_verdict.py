@@ -7,6 +7,7 @@ import io
 import json
 from pathlib import Path
 import re
+import shutil
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
@@ -57,7 +58,7 @@ def held(path):
 
 def rule(row):
     """A JUnit entry of the policy without what its file holds, which has tests of its own below."""
-    return {key: value for key, value in row.items() if key not in ("tests", "properties")}
+    return {key: value for key, value in row.items() if key not in ("tests", "properties", "folder")}
 
 
 @pytest.fixture
@@ -566,6 +567,7 @@ def test_two_parts_that_changed_places_fail(tmp_path):
 def test_the_verdict_uses_the_parts_and_counts_their_skips_once(saved):
     policy = saved.policy["runs"][0]
     policy["split"] = {**SPLIT, "part": "evidence-", "parts": 1, "junit": "suite.xml"}
+    policy["junit"][0]["artifact"] = "joined"
     skipped = suite(["tests/a.py::one", "tests/live.py::two"], ["tests/live.py::two"])
     for folder in ("evidence-0", "joined"):
         path = saved.folder / "artifacts/1" / folder / "suite.xml"
@@ -1157,7 +1159,7 @@ def journeys(saved):
         for job in one["jobs"]:
             (saved.folder / "logs" / f"{job['id']}.log").write_text("1 passed in 1.00s\n", encoding="utf-8")
         for row in rows:
-            path = saved.folder / "artifacts/3" / row["artifact"] / row["file"].replace("\\", "")
+            path = saved.folder / "artifacts/3" / row["artifact"] / row.get("folder", ".") / row["file"].replace("\\", "")
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(written(row), encoding="utf-8")
             paths.append(path)
@@ -1209,6 +1211,62 @@ def test_a_junit_file_holds_exactly_its_own_tests(saved, change):
         "case": text.replace("upload", "timeout"), "no case": written(dict(row, properties={}))}[change])
     found = [problem for problem in saved.problems() if problem[0] != "test file"]  # a file nobody ran is one more
     assert found == [("content", "suite.yml / evidence / suite.xml")] * (2 if change in ("renamed", "parameter", "module") else 1)
+
+
+@pytest.mark.parametrize("name", ["journey.xml", "journey-report.json"])
+def test_a_second_copy_or_another_place_of_a_result_fails(saved, journeys, name):
+    """An exact copy has the right tests and the right case, and still nobody knows which job wrote it."""
+    workflow = "supplement-screen.yml"
+    paths = journeys(workflow)
+    entry = next(row for row in _shipped_junit()[0]["runs"] if row["workflow"] == workflow)
+    saved.policy["runs"][-1]["reports"] = entry["reports"]
+    for path in paths:
+        case = path.parent.name.rpartition("-")[2]
+        (path.parent / "journey-report.json").write_text(json.dumps(
+            {"scenario": case, "status": "PASS", "checks": {case: {"status": "PASS"}}}), encoding="utf-8")
+    assert saved.problems() == []
+    original = paths[0].parent / name
+    extra = original.parent / "extra" / name
+    extra.parent.mkdir()
+    shutil.copy(original, extra)
+    found = saved.judge()["problems"]
+    kind = "count" if name.endswith(".xml") else "report"
+    assert {problem["kind"] for problem in found} == {kind}
+    assert any("holds 2 of them, exactly 1 allowed" in problem["detail"] for problem in found)
+    original.unlink()
+    found = saved.judge()["problems"]
+    assert [problem["kind"] for problem in found] == [kind] and "is not where its job writes it" in found[0]["detail"]
+
+
+def test_core_copies_and_entries_of_several_files_are_told_from_an_extra_copy(saved):
+    saved.exact = True
+    core = saved.policy["runs"][0]
+    core["split"] = {**SPLIT, "part": "part-", "parts": 1, "junit": "suite.xml"}
+    early = {"file": r"early\.xml", "minimumPassed": 1, "folder": "own", "tests": {"tests.live": ["two"]}}
+    core["junit"] = [dict(early, artifact="joined"), dict(early, artifact="before"),
+                     {"file": r"wave-\d\.xml", "artifact": "before", "count": 2, "minimumPassed": 1, "tests": {"tests.a": ["one"]}}]
+    root = saved.folder / "artifacts/1"
+    (root / "evidence/suite.xml").unlink()
+
+    def put(name, text):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    nodes = ["tests/a.py::one", "tests/live.py::two"]
+    for name in ("part-0/suite.xml", "joined/suite.xml"):
+        put(name, suite(nodes))
+    put("part-0/collection.json", json.dumps(nodes))
+    for name in ("before/own/early.xml", "joined/own/early.xml"):
+        put(name, suite(nodes[1:]))
+    for name in ("before/wave-1.xml", "before/wave-2.xml"):
+        put(name, suite(nodes[:1]))
+    saved.log(1, "2026-01-01T00:00:00.0Z 9 passed in 1.00s\n")
+    assert saved.problems() == []
+    for name, text in (("joined/extra/early.xml", suite(nodes[1:])), ("joined/extra/suite.xml", suite(nodes)),
+                       ("part-0/extra/suite.xml", suite(nodes)), ("before/wave-3.xml", suite(nodes[:1]))):
+        put(name, text)
+        assert saved.problems(), name
+        (root / name).unlink()
+    assert saved.problems() == []
 
 
 def test_a_junit_file_that_the_policy_does_not_describe_fails(saved):
@@ -1295,7 +1353,7 @@ def test_jobs_that_run_the_same_tests_with_other_settings_are_told_apart():
     _, rows = _shipped_junit()
     same = {}
     for entry, row in rows:
-        if "tests" in row and not row.get("artifact", "").startswith("core-preflight"):
+        if "tests" in row and entry["workflow"] != "core.yml":  # Core copies its own early results, unchanged
             key = (entry["workflow"], json.dumps(row["tests"], sort_keys=True))
             same.setdefault(key, []).append(json.dumps(row.get("properties"), sort_keys=True))
     assert all(len(set(cases)) == len(cases) for cases in same.values()), [key for key, cases in same.items() if len(set(cases)) != len(cases)]
