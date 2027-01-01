@@ -318,20 +318,28 @@ class Linux:
             assert path.is_relative_to(folder)
             return secure(path)
         expires=datetime.fromisoformat(doc["expires"]).strftime("%Y-%m-%dT%H:%M:%SZ")
-        orig_call=fleet.call
-        def diagnostic(cmd,frame):
+        trace=r.tmp/"stage.txt"
+        probe="""import sys,traceback,pathlib
+path=pathlib.Path(sys.argv.pop(1))
+sys.argv.pop(0)
+sys.path.insert(0,str(pathlib.Path(sys.argv[0]).parent))
+try:
+    __import__(pathlib.Path(sys.argv[0]).stem).main()
+except Exception as exc:
+    path.write_text(type(exc).__name__+str([(pathlib.Path(f.filename).name,f.lineno) for f in traceback.extract_tb(exc.__traceback__)]))
+    raise SystemExit(1)
+"""
+        gate[1:1]=["-c",probe,str(trace)]
+        import contextlib
+        @contextlib.contextmanager
+        def diagnostic():
             try:
-                return orig_call(cmd,frame)
-            except subprocess.CalledProcessError:
-                import traceback
-                from node_layout_endpoint import measure
-                try:
-                    measure(frame["query"])
-                except Exception as exc:
-                    print("LAYOUT_STAGE", type(exc).__name__,[(Path(f.filename).name,f.lineno) for f in traceback.extract_tb(exc.__traceback__)],file=sys.stderr,flush=True)
-                raise
-        with patch.object(fleet,"call",diagnostic),patch.object(fleet,"ENTRY",endpoint),patch.object(fleet,"TRUST",folder),patch.object(fleet,"secure",protected),patch.object(fleet,"password",lambda:secret.encode()),patch("builtins.input",return_value="START FIVE"),redirect_stdout(io.StringIO()):
-            fleet.run(doc,self.ids,{slot:[sys.executable,endpoint] for slot in self.ids},self.node_image,expires,gate=gate,founding=digest(canonical(doc)))
+                yield
+            finally:
+                if trace.exists():
+                    print("LAYOUT_STAGE",trace.read_text(),file=sys.stderr,flush=True)
+        with diagnostic(),patch.object(fleet,"ENTRY",endpoint),patch.object(fleet,"TRUST",folder),patch.object(fleet,"secure",protected),patch.object(fleet,"password",lambda:secret.encode()),patch("builtins.input",return_value="START FIVE"),redirect_stdout(io.StringIO()):
+            fleet.run(doc,self.ids,{slot:[sys.executable,"-c",probe,str(trace),endpoint] for slot in self.ids},self.node_image,expires,gate=gate,founding=digest(canonical(doc)))
         for slot,root in self.workers.items():
             assert (root/"founding-start.done").read_bytes()==(root/"founding-start.json").read_bytes()
             assert docker("inspect","--format","{{.State.Status}}",self.live[slot][0])=="running"

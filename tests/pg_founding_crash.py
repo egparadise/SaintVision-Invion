@@ -63,10 +63,12 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None):
         ) and not path.is_symlink()
         return path
 
-    monkeypatch.setattr(approval, "secure", fixture_path)
+    if not containers:
+        monkeypatch.setattr(approval, "secure", fixture_path)
     import node_founding_approval
 
-    monkeypatch.setattr(node_founding_approval, "secure", fixture_path)
+    if not containers:
+        monkeypatch.setattr(node_founding_approval, "secure", fixture_path)
     if os.name == "nt":
         # lstat on NTFS does not expose chmod(0600). Confine this substitute to the fixture.
         real_lstat = Path.lstat
