@@ -1,0 +1,15 @@
+name: Disposable rollback guard trial
+on:
+  push:
+    branches: [ci/codex/swapback-identity-c15]
+permissions:
+  contents: read
+jobs:
+  trial:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: PostgreSQL 16 disposable pair
+        run: bash tests/swap-trial/run.sh
