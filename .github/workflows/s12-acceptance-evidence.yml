@@ -410,20 +410,23 @@ jobs:
           sudo systemctl enable --now sv-pitr-offsite.service
           connected() { for _ in $(seq 40); do findmnt -no FSTYPE /mnt/pitr-sshfs && return; sleep 1; done; journalctl -u sv-pitr-offsite.service --no-pager | tail -20; return 1; }
           connected
-          first=$(systemctl show -P InvocationID sv-pitr-offsite.service); mark=$(uuidgen)
+          first=$(systemctl show -P InvocationID sv-pitr-offsite.service)
+          [ -n "$first" ]
+          mark=$(uuidgen)
           sudo systemctl kill -s KILL sv-pitr-offsite.service   # a lost connection process comes back by itself
           sleep 5
           # Between the two connections the folder is a plain local one, so a write that succeeds proves nothing:
           # wait for a new start of the service, its sshfs mount, and this very mark in the folder on the far side.
           back() {
             systemctl is-active -q sv-pitr-offsite.service &&
-              [ "$(systemctl show -P InvocationID sv-pitr-offsite.service)" != "$first" ] &&
+              now=$(systemctl show -P InvocationID sv-pitr-offsite.service) && [ -n "$now" ] && [ "$now" != "$first" ] &&
               [ "$(findmnt -no FSTYPE /mnt/pitr-sshfs)" = fuse.sshfs ] &&
               echo "$mark" 2>/dev/null >/mnt/pitr-sshfs/again &&
               [ "$(cat "$PITR_OFFSITE/again" 2>/dev/null)" = "$mark" ]
           }
-          for _ in $(seq 40); do back && break; sleep 1; done
-          back || { journalctl -u sv-pitr-offsite.service --no-pager | tail -20; exit 1; }
+          returned=
+          for _ in $(seq 40); do back && { returned=yes; break; }; sleep 1; done
+          [ -n "$returned" ] || { journalctl -u sv-pitr-offsite.service --no-pager | tail -20; exit 1; }
           rm "$PITR_OFFSITE/again"
           echo "PITR_OFFSITE=/mnt/pitr-sshfs" >> "$GITHUB_ENV"
 
