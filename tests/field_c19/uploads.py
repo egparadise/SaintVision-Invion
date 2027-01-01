@@ -153,7 +153,7 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         compose(file, "up", "-d", "--no-build", "--pull", "never", "control-plane", "worker")
         for _ in range(60):
             try:
-                if call("GET", f"/v1/projects/{project}/storage/files", actors[0])[0] == 200:
+                if call("GET", f"/v1/projects/{project}/runs", actors[0])[0] == 200:
                     return
             except OSError:
                 pass
@@ -299,7 +299,7 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         assert status == 503 and call("GET", content, actors[0])[1] == body, (status, closed)
         run("systemctl", "start", "sv-upload-writer.timer", "sv-upload-maintain.timer", "sv-upload-writer.service", "sv-upload-maintain.service")
         t.ok("NB-186", (), "UPLOADS_ON")
-        # Back to the configuration without uploads; what was stored stays readable.
+        # Back to the configuration without uploads: stored files are closed too, and open again when it is on again.
         t.no("on again", "NB-185a", values("on", "again", env=on, source=box / "on"), "이미 그 상태입니다")
         t.no("another source folder", "NB-185a", values("off", "off", env=on), "SOURCE가 지금 서버의 설정과 다릅니다")
         t.ok("NB-185a", values("off", "off", env=on, source=box / "on"), "UPLOAD_CONFIG_READY off off-api off-worker", limit=240)
@@ -307,6 +307,9 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         serve(box / "off.env")
         t.no("turned off", "NB-186", (), "UPLOADS_OFF", 3)
         status, closed = call("POST", at + "/uploads", actors[0], dict(name="after.bin", sizeBytes=3), "after")
-        assert status >= 400 and call("GET", content, actors[0])[1] == body, (status, closed)
-        note("OFF", status)
+        read, listed = call("GET", content, actors[0]), call("GET", at + "/files", actors[0])
+        assert (status, read[0], listed[0]) == (503, 503, 503), (status, closed, read[0], listed[0])
+        serve(on)
+        assert call("GET", content, actors[0]) == (200, body)
+        note("OFF", status, "ON_AGAIN 200")
     note("uploads PASS")

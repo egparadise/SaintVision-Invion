@@ -269,6 +269,9 @@ def main():
     assert started_in_store
     five(box, image, dsn, pem(Ed25519PrivateKey.generate()), {k: v.read_bytes() for k, v in files.items()})
     limits(box, image)
+    from login_keys import login_keys
+    run("bash", "-c", "docker rm -f saintvision-control-plane || true")
+    login_keys(image, issue, pem, text, put, jwks)
     note("config PASS")
 
 
@@ -361,10 +364,11 @@ def limits(box, image):
         t.no("PC5 in the Linux block", "NB-190a", {slot: "node5"}, "자리를 고쳐", 2)
         said = t.ok("NB-190c", values("table"), "NODE_LIMITS_OK table")
         sha = re.search(r"TABLE_SHA256 ([0-9a-f]{64})", said)[1]
-        assert "node1 | " + wide + " | 4000 | 전체의 절반 | 17179869184 | 절반 | 1 |" in said and "node5 | " + desk + " | 4000 | 전체의 절반 | 8589934592 | 절반 | 1 |" in said and not out.exists()
+        assert "node1 | " + wide + " | 4000 | 전체의 절반 | 17179869184 | 절반 | 3 | 1500 201326592 |" in said and "node3 | " + wide + " | 4000 | 전체의 절반 | 17179869184 | 절반 | 1 | 500 67108864 |" in said and "node5 | " + desk + " | 4000 | 전체의 절반 | 8589934592 | 절반 | 3 | 1500 201326592 |" in said and not out.exists()
         t.no("another renewal key", "NB-190c", values("table", public=put(box / "other-public.json", dict(renewalPublicKeys=[dict(state="active", publicKey=base64.b64encode(b"k" * 32).decode())]))), "갱신 키와 다릅니다")
-        t.no("a small PC", "NB-190c", values("table", node3="2:34359738368"), "node3의 한도가 승인된 실행 프로필보다 작습니다")
-        t.no("little memory", "NB-190c", values("table", node5="8:2147483648:34359738368"), "node5의 한도가 승인된 실행 프로필보다 작습니다")
+        t.no("a small PC", "NB-190c", values("table", node3="2:34359738368"), "node3의 한도가 승인된 실행 프로필 1개의 합보다 작습니다")
+        t.no("room for two jobs only", "NB-190c", values("table", node2="3:34359738368"), "node2의 한도가 승인된 실행 프로필 3개의 합보다 작습니다")
+        t.no("little memory", "NB-190c", values("table", node5="8:2147483648:34359738368"), "node5의 한도가 승인된 실행 프로필 3개의 합보다 작습니다")
         t.no("no Windows memory", "NB-190c", values("table", node5=wide), "NODE5는", 2)
         t.no("made without an approval", "NB-190c", values("make", folder=out), "승인된 표의 해시", 2)
         t.no("a PC changed after the approval", "NB-190c", values("make", sha, out, node4="16:34359738368"), "승인된 표와 다릅니다")
@@ -377,7 +381,7 @@ def limits(box, image):
         file = out / (name + ".json")
         assert hashlib.sha256(file.read_bytes()).hexdigest() == want and file.stat().st_mode & 0o777 == 0o600
     one = json.loads((out / "node5.json").read_bytes())
-    assert one["maxConcurrent"] == 1 and one["totalMemoryBytes"] == 1 << 33 and one["renewalPublicKeys"] == json.loads((box / "next/renewal-public.json").read_bytes())["renewalPublicKeys"]
+    assert one["maxConcurrent"] == 3 and json.loads((out / "node3.json").read_bytes())["maxConcurrent"] == 1 and one["totalMemoryBytes"] == 1 << 33 and one["renewalPublicKeys"] == json.loads((box / "next/renewal-public.json").read_bytes())["renewalPublicKeys"]
     run("docker", "rm", "-f", "saintvision-worker")
     note("OK limits for five nodes from synthetic sizes")
 
