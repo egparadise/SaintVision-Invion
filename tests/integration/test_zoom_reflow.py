@@ -298,8 +298,12 @@ def test_width_390(a):
 
 
 @installed
-def test_survey(a):
-    """What is out of reach on the other screens at 400% and at 390. It is recorded; it is not judged here."""
+def test_every_portal_page(a):
+    """Every page of the portal at 400% and at 390: no control is covered, and no text or button lies past the edge.
+
+    Tables may need both directions (WCAG 1.4.10). Text squeezed to a letter or two a line and the Web Desktop,
+    whose windows lie over its icons as on any desktop, are only recorded.
+    """
     run = sealed_run(a)
     folder = a.out / "browser"
     folder.mkdir()
@@ -326,6 +330,11 @@ def test_survey(a):
             for tab in tabs:
                 go(f'[data-testid="{tab}"]')
                 look(tab.removeprefix("header-tab-"))
+            go('[data-testid="header-tab-mlops"]')
+            page.wait_for_timeout(800)
+            for tab in page.locator('main [data-testid^="tab-"]').evaluate_all("els => els.map(el => el.dataset.testid)"):
+                go(f'[data-testid="{tab}"]')
+                look("mlops-" + tab)
             go('[data-testid="header-tab-runs"]')
             go(f'[data-testid="run-select-btn-{run}"]')
             look("run-detail")
@@ -353,3 +362,14 @@ def test_survey(a):
         for view in views.values():
             view.context.close()
         shutil.rmtree(folder)
+    trouble = []
+    for prefix in views:
+        for name, page_seen in a.seen[f"{prefix} survey"].items():
+            if isinstance(page_seen, str):
+                trouble.append([prefix, name, page_seen])
+            elif not name.startswith("web-desktop"):
+                trouble += [[prefix, name, "covered", *each] for each in page_seen["unreachable"]]
+                trouble += [[prefix, name, "past the edge", each["right"], each["text"], each["path"]]
+                            for each in page_seen["past"] if not each["table"]]
+    a.seen["trouble"] = trouble
+    assert not trouble, json.dumps(trouble[:40], ensure_ascii=False)
