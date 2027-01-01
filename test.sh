@@ -17,7 +17,7 @@ sudo install -d -m 700 $HOMEDIR/.ssh; { printf '# note\n'; cat $K/other.pub $K/a
 sudo chmod 600 $HOMEDIR/.ssh/authorized_keys; sudo chown -R owner:owner $HOMEDIR
 # 받는 쪽 대역: 받은 인자와 환경을 그대로 보여 준다
 sudo mkdir -p /opt/saintvision
-for e in layout-endpoint layout-gate renewal-endpoint s12-observe s12-close first-release-endpoint s14-check s14-install issuance-transfer-node2 issuance-transfer-node3; do
+for e in layout-endpoint layout-gate renewal-endpoint s12-observe s12-close first-release-endpoint founding-backup-endpoint s14-check s14-install issuance-transfer-node2 issuance-transfer-node3; do
   printf '#!/bin/bash\necho "ENTRY %s uid=$(id -u) args=[$*]"; env | sort\n' $e | sudo tee /opt/saintvision/$e >/dev/null; done; sudo chmod 755 /opt/saintvision/*
 sudo cp -r product /opt/saintvision/repo; sudo chown -R root:root /opt/saintvision/repo; sudo chmod -R go-w /opt/saintvision/repo
 sudo python3 -m venv /opt/saintvision/venv; sudo /opt/saintvision/venv/bin/pip -q install 'cryptography==46.0.3' 'psycopg[binary]' || echo 'FAIL pip'
@@ -61,7 +61,22 @@ H=$(printf 'a%.0s' {1..64}); N=nod_01ARZ3NDEKTSV4RRFFQ69G5FAV; E='sudo -n /opt/s
 has 'layout-endpoint' "$(r relay sv-relay "$L")" 'ENTRY layout-endpoint uid=0 args=[]'
 has 's12-observe' "$(r relay sv-relay "$S-observe")" 'ENTRY s12-observe uid=0 args=[]'
 hasnt '창설 전에는 갱신 중계가 닫힘' "$(r relay sv-relay "$E worker $SLOT $H install $N")" ENTRY
-no=("$S-observe close" "$F fetch ${H}a" "$F fetch" "$F remove $H" "$F fetch $H;id" "$E worker node5 $H install $N" "$L x" "$L;id" "$L && id" "$E worker $SLOT $H install $N;id" "$E worker $SLOT $H install $N"$'\n'id "$E worker $SLOT ${H}a install $N" "$E worker $SLOT $H remove $N" "$E worker $SLOT $H install nod_x" "$E worker $SLOT \$(id) install $N" "$E hold $SLOT $H install $N" "sudo -n -E ${L#sudo -n }" "sudo -n LD_PRELOAD=/tmp/x ${L#sudo -n }" "LD_PRELOAD=/tmp/x $L" 'sudo -n docker ps' 'docker ps' 'sudo -n bash' bash '' 'sftp' 'scp -f /etc/passwd' "$E --help" 'sudo -n /opt/saintvision/issuance-transfer-node2')
+BK='sudo -n /opt/saintvision/founding-backup-endpoint'
+for x in config state; do has "백업 보내기 $x" "$(r relay sv-relay "$BK send $H $SLOT $x")" "ENTRY founding-backup-endpoint uid=0 args=[send $H $SLOT $x]"; done
+hasnt '백업에 환경 없음' "$(r relay sv-relay "$BK send $H $SLOT config")" SSH_
+no=("$BK recipient" "$BK create-identity" "$BK send $H node5 config" "$BK send $H $SLOT all" "$BK send $H $SLOT config x" "$BK send $H $SLOT config;id" "$BK send ${H}a $SLOT config" "$BK receive $H node5 db" "$BK draft $H $SLOT db" "$BK finish $H node5 all")
+if [ $SLOT = node3 ]; then has '백업 보내기 db' "$(r relay sv-relay "$BK send $H node3 db")" "args=[send $H node3 db]"; else no+=("$BK send $H node3 db" "$BK send $H $SLOT db"); fi
+bk=("receive $H node1 config" "receive $H node5 state" "receive $H node3 db" "draft $H node4 all" "finish $H node4 all")
+if [ $SLOT = node4 ]; then for x in "${bk[@]}"; do has "백업 $x" "$(r relay sv-relay "$BK $x")" "args=[$x]"; done; else for x in "${bk[@]}"; do no+=("$BK $x"); done; fi
+for x in recipient create-identity "send $H node3 all" "send $H node1 db" 'send x node1 config'; do sudo -u sv-relay sudo -n /usr/local/sbin/sv-founding-backup $x >/dev/null 2>&1; [ $? = 64 ] && pass "백업 sudo 인자 거절: ${x:0:16}" || fail "백업 sudo 인자: $x"; done
+sudo -u sv-relay sudo -n /opt/saintvision/founding-backup-endpoint recipient >/dev/null 2>&1; [ $? != 0 ] && pass '백업 제품 명령을 바로 부를 수 없음' || fail '백업 제품 명령을 바로 부름'
+# 64MB를 실제 접속으로 보내고 받아 글자 하나도 바뀌지 않는지 본다
+sudo cp /opt/saintvision/founding-backup-endpoint /tmp/bkkeep; head -c 67108864 /dev/urandom > /tmp/blob; sudo chmod 644 /tmp/blob; printf '#!/bin/bash\n[ $1 = send ] && exec cat /tmp/blob\nexec sha256sum\n' | sudo tee /opt/saintvision/founding-backup-endpoint >/dev/null
+raw(){ timeout 60 ssh -F none -i $K/relay -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR sv-relay@$A "$1"; }
+want=$(sha256sum < /tmp/blob); is '백업 보내기: 그대로 나옴' "$(raw "$BK send $H $SLOT state" </dev/null | sha256sum)" "$want"
+[ $SLOT != node4 ] || is '백업 보내고 받기: 그대로 들어감' "$(raw "$BK send $H node4 state" </dev/null | raw "$BK receive $H node4 state")" "$want"
+sudo cp /tmp/bkkeep /opt/saintvision/founding-backup-endpoint; rm -f /tmp/blob
+no+=("$S-observe close" "$F fetch ${H}a" "$F fetch" "$F remove $H" "$F fetch $H;id" "$E worker node5 $H install $N" "$L x" "$L;id" "$L && id" "$E worker $SLOT $H install $N;id" "$E worker $SLOT $H install $N"$'\n'id "$E worker $SLOT ${H}a install $N" "$E worker $SLOT $H remove $N" "$E worker $SLOT $H install nod_x" "$E worker $SLOT \$(id) install $N" "$E hold $SLOT $H install $N" "sudo -n -E ${L#sudo -n }" "sudo -n LD_PRELOAD=/tmp/x ${L#sudo -n }" "LD_PRELOAD=/tmp/x $L" 'sudo -n docker ps' 'docker ps' 'sudo -n bash' bash '' 'sftp' 'scp -f /etc/passwd' "$E --help" 'sudo -n /opt/saintvision/issuance-transfer-node2')
 if [ $SLOT = node4 ]; then hasnt "첫 마감은 limit 전에 닫힘" "$(r relay sv-relay "$F fetch $H")" ENTRY; else no+=("$F fetch $H" "$F return $H"); fi
 [ $SLOT = node1 ] && no+=("$E worker node4 $H install $N") || no+=("$E worker node1 $H install $N")
 if [ $SLOT = node3 ]; then
@@ -182,6 +197,7 @@ lay next; has '다음 갱신은 열림' "$(acc open $H)" "OPEN $SLOT"; has '다�
 for a in "worker $SLOT $H install $N" "finish $H" "pause $H"; do sudo -u sv-read sudo -n /usr/local/sbin/sv-renewal-window $a >/dev/null 2>&1; [ $? != 0 ] && pass '조회 계정은 갱신 명령 불가' || fail '조회 계정이 갱신 명령 가능'; done
 sudo -u sv-relay sudo -n /opt/saintvision/renewal-endpoint x >/dev/null 2>&1; [ $? != 0 ] && pass '제품 명령을 바로 부를 수 없음' || fail '제품 명령을 바로 부름'
 if [ $SLOT = node4 ]; then for x in fetch return; do has "첫 마감 $x" "$(r relay sv-relay "$F $x $H")" "ENTRY first-release-endpoint uid=0 args=[$x $H]"; done; else is '첫 마감은 node4만' "$(r relay sv-relay "$F fetch $H")" refused; fi
+for x in "send $H $SLOT config" "receive $H node1 config" "draft $H node4 all" "finish $H node4 all"; do hasnt "limit 뒤 백업 닫힘: ${x%% *}" "$(r relay sv-relay "$BK $x")" ENTRY; done
 hasnt 's12-observe 닫힘' "$(r relay sv-relay "$S-observe")" ENTRY; hasnt 's12-close 닫힘' "$(r relay sv-relay "$S-close")" ENTRY
 hasnt '배치 명령은 닫힘' "$(r relay sv-relay "$L")" ENTRY; hasnt '기동 관문은 닫힘' "$(r relay sv-relay "$G")" ENTRY
 sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer fwupd-refresh.timer apt-daily.service apt-daily-upgrade.service fwupd-refresh.service 2>/dev/null

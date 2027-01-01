@@ -1,6 +1,6 @@
 #!/bin/bash
 # 설치: /usr/local/bin/sv-relay-gate root:root 0755. 인자는 이 장비의 자리(node1~node4) 하나다. node3은 제어 서버를 겸한다.
-# 제품의 renewal_relay.py, node_layout_fleet.py, pc5_manager.py, first_release_relay.py와 S12 현장 도구가 보내는 글자와 정확히 같을 때만 실행한다.
+# 제품의 renewal_relay.py, node_layout_fleet.py, pc5_manager.py, first_release_relay.py, node_founding_backup_relay.py와 S12 현장 도구가 보내는 글자와 정확히 같을 때만 실행한다.
 set -euf
 PATH=/usr/bin:/bin; LC_ALL=C; export PATH LC_ALL
 slot="${1-}"; c="${SSH_ORIGINAL_COMMAND-}"
@@ -12,6 +12,10 @@ node='nod_[0-9A-HJKMNP-TV-Z]{26}'; tail="[0-9a-f]{64} (install|finalize) $node"
 E='sudo -n /opt/saintvision/renewal-endpoint'
 if [ "$c" = 'sudo -n /opt/saintvision/layout-endpoint' ]; then exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /opt/saintvision/layout-endpoint
 elif [ "$c" = 'sudo -n /opt/saintvision/s12-observe' ]; then exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /opt/saintvision/s12-observe
+elif [[ $c =~ ^sudo\ -n\ /opt/saintvision/founding-backup-endpoint\ (send\ [0-9a-f]{64}\ "$slot"\ (config|state))$ ||
+  ( $slot = node3 && $c =~ ^sudo\ -n\ /opt/saintvision/founding-backup-endpoint\ (send\ [0-9a-f]{64}\ node3\ db)$ ) ||
+  ( $slot = node4 && $c =~ ^sudo\ -n\ /opt/saintvision/founding-backup-endpoint\ (receive\ [0-9a-f]{64}\ (node[1-5]\ (config|state)|node3\ db)|(draft|finish)\ [0-9a-f]{64}\ node4\ all)$ ) ]]; then
+  set -- ${BASH_REMATCH[1]}; exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /usr/local/sbin/sv-founding-backup "$@"
 elif [[ $slot = node4 && $c =~ ^sudo\ -n\ /opt/saintvision/first-release-endpoint\ (fetch|return)\ ([0-9a-f]{64})$ ]]; then
   exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n "$W" first-release "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
 elif [[ $c =~ ^"$E"\ worker\ "$slot"\ $tail$ ]]; then :
