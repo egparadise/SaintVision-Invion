@@ -164,6 +164,41 @@ def _verify_short_reconnect(url, headers, node_id, previous, owner_dsn, case):
     raise AssertionError("No fresh heartbeat after 30s disconnect")
 
 
+def _watch_starts(node_id: str, path: Path) -> subprocess.Popen:
+    """Write down every process start of this Node from the container engine itself, by the command it ran for."""
+    with path.open("w") as out:
+        return subprocess.Popen(
+            ["docker", "events", "--since", str(int(time.time())), "--filter", "type=container", "--filter", "event=start",
+             "--filter", "label=ai.saintvision.node=" + node_id,
+             "--format", '{{index .Actor.Attributes "ai.saintvision.command"}}'], stdout=out)
+
+
+def _ran_once_per_attempt(watch, path: Path, url: str, token: str, attempts: int, *, succeeded=True) -> dict:
+    """Going on and resuming are both right after a cut. Running the same work twice is not.
+
+    The server's list must hold exactly these attempts, and the engine must have started one process for each.
+    """
+    answer = httpx.get(url, headers={"Authorization": "Bearer " + token}, timeout=15)
+    assert answer.status_code == 200, answer.text
+    rows = answer.json()["attempts"]
+    assert [row["attemptNumber"] for row in rows] == list(range(1, attempts + 1)), rows
+    assert not succeeded or [row["exitCode"] == 0 for row in rows] == [False] * (attempts - 1) + [True], rows
+    time.sleep(1)
+    assert watch.poll() is None, "the watch on the container engine ended early"
+    watch.terminate()
+    watch.wait(timeout=10)
+    started, commands = path.read_text().split(), [row["commandId"] for row in rows]
+    assert len(set(commands)) == attempts, commands
+
+    def same(seen):
+        assert seen == commands, {"started": seen, "attempts": commands}
+
+    same(started)
+    with pytest.raises(AssertionError):
+        same(started + started[-1:])  # the same command started a second time
+    return {"attempts": attempts, "processStarts": len(started), "rejectsSecondStart": True}
+
+
 def _sample_db_state(owner_dsn: str, node_id: str, run_id: str, elapsed_s: float) -> dict:
     with psycopg.connect(owner_dsn) as conn:
         node_status = conn.execute(
@@ -687,6 +722,7 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                             disc_sec = spec["disconnectSeconds"]
                             sample_int = spec["sampleInterval"]
                             timeline: list[dict] = []
+                            starts = None
                             case_rec: dict = {"label": label, "targetDisconnectSeconds": disc_sec, "timeline": timeline}
                             try:
                                 assert observer_process.poll() is None
@@ -724,6 +760,14 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                 run_id = extract_run_id(pr.value, pj)
                                 appr_id = pj["approval"]["approvalId"]
                                 case_rec["runId"] = run_id
+
+                                starts_log = tmp_path / f"starts_{label}.txt"
+                                starts = _watch_starts(node_id, starts_log)
+
+                                def ran_once(count, **options):
+                                    return _ran_once_per_attempt(
+                                        starts, starts_log, f"{origin}/v1/projects/{project_id}/runs/{run_id}/attempts",
+                                        jwt_fix.token("requester"), count, **options)
 
                                 approve_two(appr_id)
                                 req_page.get_by_role("button", name="승인 상태 다시 확인", exact=True).click()
@@ -829,12 +873,14 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                     _open_run_detail_and_wait_shards(req_page, run_id)
                                     expect(req_page.get_by_test_id("run-detail-status-badge")).to_contain_text("SUCCEEDED", timeout=15_000)
                                     case_rec["finalShot"] = take_shot(req_page, f"disc_{label}_succeeded.png")
+                                    case_rec["executions"] = ran_once(1)
                                     ok = stayed_running and actual_disc >= disc_sec
                                     case_rec["status"] = "PASS" if ok else "FAIL"
                                 elif post_state == "recovering" and scenario == "leaver":
                                     card25.open_run(c, req_page, run_id)
                                     expect(req_page.get_by_test_id("run-detail-status-badge")).to_contain_text("RECOVERING")
                                     case_rec["leaver"] = card25.holder_leaves(c, run_id)
+                                    case_rec["executions"] = ran_once(1, succeeded=False)
                                     case_rec["outcome"] = "holder_left_and_another_member_cancelled"
                                     case_rec["status"] = "PASS" if stayed_running and saw_offline else "FAIL"
                                 elif post_state == "recovering":
@@ -939,6 +985,7 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                     case_rec["attempt2Files"] = files2
                                     case_rec["attempt2Leases"] = rem_leases
                                     case_rec["attempt2Locks"] = rem_locks
+                                    case_rec["executions"] = ran_once(2)
                                     case_rec["outcome"] = "recovered_and_resumed_succeeded"
                                     ok = (
                                         actual_disc >= disc_sec
@@ -989,6 +1036,8 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                     "summary": f"{label} 끊김 검증 예외",
                                     "detail": str(exc),
                                 })
+                            if starts is not None and starts.poll() is None:
+                                starts.kill()
                             report["cases"][label] = case_rec
                     finally:
                         for ctx in contexts.values():
