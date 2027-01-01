@@ -14,12 +14,15 @@ def shell():
     c.expect_exact(prompt)
     run(c,176)
     return c
-def run(c,n,*args,rc=0,word=None):
+def run(c,n,*args,rc=0,word=None,dsn=None):
     line=blocks[str(n)].replace('{{NEXT_CANDIDATE_SHA}}',sha).replace('/opt/saintvision/venv/bin/python',sys.executable)
     for v in args:
         line=re.sub('<[^<>\\n]+>',lambda m:str(v),line,count=1)
     print('start',n,flush=True)
     c.send('\033[200~'+line.rstrip('\n')+'\033[201~\r')
+    if dsn:
+        c.expect_exact('DSN(화면에 나오지 않음): ')
+        c.sendline(dsn)
     c.expect_exact(prompt)
     out=c.before.replace('\r','')
     c.sendline('printf "STATUS=%d PID=%d\\n" "$?" "$$"')
@@ -27,6 +30,19 @@ def run(c,n,*args,rc=0,word=None):
     assert f'STATUS={rc} PID={c.pid}' in c.before,(n,rc)
     if word: assert word in out,(n,'marker')
     print('terminal',n,rc,'same PID',flush=True)
+    return out
+def limits(e,tmp):
+    c=shell()
+    run(c,245,root,tmp)
+    run(c,2776)
+    assert len(list(tmp.glob('workspace.*/*.tar')))==3
+    def attempt(project,expected,action='--check'):
+        return run(c,2750,action,e.tenant,project,5,100,rc=expected,dsn=str(e.owner))
+    attempt(e.tenant,2)
+    result=attempt(e.project,1)
+    code=re.search(r'"confirm": "([a-f0-9]{16})"',result)[1]
+    attempt(e.project,0,"--apply' '--confirm' '"+code+"' '--reason' 'synthetic terminal trial")
+    attempt(e.project,0)
 def database():
     from pg_full_schema import upgrade
     import psycopg

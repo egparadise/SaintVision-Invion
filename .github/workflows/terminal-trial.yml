@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [source, gateway]
+        target: [limits]
     env:
       INV_ENV: test
       PYTHONDONTWRITEBYTECODE: '1'
@@ -40,7 +40,7 @@ jobs:
             grep -E 'File .*termtest.py|^AssertionError: \([0-9]+,' "$RUNNER_TEMP/error" || true
             exit 1
           }
-      - if: matrix.target == 'gateway'
+      - if: matrix.target == 'limits'
         run: |
           set -euo pipefail
           python tools/ci_images.py nginx:1.27-alpine
@@ -50,9 +50,96 @@ jobs:
           export INV_TEST_DATABASE_URL=postgresql+psycopg://invowner@127.0.0.1:5432/invdev
           export INV_TEST_ADMIN_DSN=postgresql://invowner@127.0.0.1:5432/invdev
           python "$RUNNER_TEMP/trial/inject.py"
-          python -m pytest -s -q --tb=short tests/integration/test_role_gateway_live.py >"$RUNNER_TEMP/out" 2>&1 || {
+          for x in working objects restore; do sudo mkdir -p /var/lib/saintvision/$x; sudo touch /var/lib/saintvision/$x/synthetic-trial; done
+          python -m pytest -s -q --tb=short tests/integration/test_project_execution_provisioning.py::test_terminal_limits >"$RUNNER_TEMP/out" 2>&1 || {
             grep -E '^start |^terminal |termtest.py:[0-9]|^E +AssertionError: \([0-9]+,|^FAILED |^ERROR ' "$RUNNER_TEMP/out" | cut -c1-105 || true
             exit 1
           }
           grep -E '^(start |terminal |1 passed)' "$RUNNER_TEMP/out"
-          grep -q 'terminal 2845 0' "$RUNNER_TEMP/out"
+          grep -q 'terminal 2750 0' "$RUNNER_TEMP/out"
+  fleet:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch digest-locked CI images
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" postgres:16 alpine:3.21 python:3.12-bookworm golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0
+      - name: Read immutable product revision
+        id: product
+        shell: bash
+        run: |
+          revision="c34b6577cce419c1d336641d18ff825305efff36"
+          printf "%s\n" "$revision" > "$RUNNER_TEMP/product.sha"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: c34b6577cce419c1d336641d18ff825305efff36
+          path: product
+          persist-credentials: false
+      - name: Verify product checkout
+        env:
+          EXPECTED: ${{ steps.product.outputs.revision }}
+        run: test "$(git -C product rev-parse HEAD)" = "$EXPECTED"
+      - uses: actions/checkout@v4
+        with:
+          ref: 1efea494f026e932360c35ae811b6423d874a2e7
+          path: previous-node
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+          cache-dependency-path: services/node-agent/go.sum
+      - run: python -m pip install -e ./product ./product/services/control-plane pytest
+      - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/inv-node" ./cmd/inv-node
+        working-directory: product/services/node-agent
+      - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/previous-inv-node" ./cmd/inv-node
+        working-directory: previous-node/services/node-agent
+      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age
+      - name: Add test-only terminal checks
+        run: |
+          python -m pip install pexpect
+          cp tests/terminal_trial/{commands.json,termtest.py,termfleet.py} product/tests/
+          sed -i '/^assert os.environ/d; s/^    print(/    # print(/' product/tests/termtest.py
+          sed -i '/^        workers = list(self.workers.items())/i\        if self.bundle.name == "three-renew":\n            from termfleet import prove\n            prove(self)' product/tests/five_fleet_regular_cycle.py
+          git -C product diff --exit-code -- tools src deploy services
+      - name: Create the root-owned protected harness parent
+        run: |
+          parent="/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          sudo install -d -o root -g root -m 0755 "$parent"
+          sudo cp -R previous-node "$parent/previous-node"
+          sudo chown -R root:root "$parent/previous-node"
+          sudo chmod -R go-w "$parent/previous-node"
+          test "$(sudo git -C "$parent/previous-node" rev-parse HEAD)" = "1efea494f026e932360c35ae811b6423d874a2e7"
+          sudo cp -R product "$parent/product"
+          sudo chown -R root:root "$parent/product"
+          sudo chmod -R go-w "$parent/product"
+          test "$(sudo git -C "$parent/product" rev-parse HEAD)" = "c34b6577cce419c1d336641d18ff825305efff36"
+      - name: Run bootstrap-only or all eight stages
+        env:
+          BOOTSTRAP_ONLY: 'false'
+        run: |
+          PYTHON_BIN=$(command -v python)
+          args=(
+            --root "/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/product"
+            --work "/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/work"
+            --output "$RUNNER_TEMP/private-fleet-result.json"
+            --scenario "rollout"
+            --old-node-binary "$RUNNER_TEMP/previous-inv-node"
+            --node-binary "$RUNNER_TEMP/inv-node"
+          )
+          if [ "$BOOTSTRAP_ONLY" = "true" ]; then
+            args+=(--bootstrap-only)
+          else
+            args+=(--commands "$GITHUB_WORKSPACE/tools/node_five_fleet_commands.json")
+          fi
+          sudo --preserve-env=PATH unshare --mount --propagation private env GITHUB_ACTIONS=true "TRANSITION_ADMISSION_LOG=$RUNNER_TEMP/first-record-attempts" "HARNESS_FAILURE_LINES=$RUNNER_TEMP/harness-failure-lines.json" "TRANSITION_OPERATING_CHECKOUT=/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/previous-node" "$PYTHON_BIN" tools/node_five_fleet_diagnostics.py "${args[@]}" > "$RUNNER_TEMP/private-harness-output" 2>&1
+      - if: always()
+        run: |
+          sudo grep -E '^(start [0-9]+|terminal [0-9]+ 0|fleet completed)$' /var/lib/terminal-labels
+          sudo grep -qx 'fleet completed' /var/lib/terminal-labels
