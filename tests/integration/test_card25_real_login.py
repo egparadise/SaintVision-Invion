@@ -27,6 +27,15 @@ ENTER = "조직 계정으로 로그인"
 
 
 def test_real_login_journey(monkeypatch, tmp_path):
+    from card25_real_login import KEPT
+
+    try:
+        _whole_journey(monkeypatch, tmp_path)
+    finally:
+        KEPT.close()  # passed or failed: the list of values is whole
+
+
+def _whole_journey(monkeypatch, tmp_path):
     from card25_real_login import LoginStepFailed, RealLogin
 
     made = []
