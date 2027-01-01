@@ -19,7 +19,16 @@ def trial():
     work=Path('/opt/sv-gateway-trial')
     work.mkdir()
     os.environ.update(INV_GATEWAY_MANAGER='systemd:nginx.service',INV_GATEWAY_IPV4='127.0.0.1',PORTAL_DECISION='APPROVED-PC5-ONLY')
-    pc5=run('docker','network','inspect','bridge','-f','{{(index .IPAM.Config 0).Gateway}}').decode().strip()
+    # Two isolated endpoints; no external routes in the second namespace.
+    pc3,pc5="192.168.254.241","192.168.254.242"
+    run("ip","netns","add","trial5")
+    run("ip","link","add","sv3","type","veth","peer","name","sv5")
+    run("ip","link","set","sv5","netns","trial5")
+    run("ip","addr","add",pc3+"/30","dev","sv3")
+    run("ip","link","set","sv3","up")
+    run("ip","-n","trial5","addr","add",pc5+"/30","dev","sv5")
+    run("ip","-n","trial5","link","set","sv5","up")
+    run("ip","-n","trial5","link","set","lo","up")
     origin='https://field.test'
     issuer='https://idp.test:8443/realms/saintvision'
     liveca=Path(sys.argv[1])
@@ -32,7 +41,7 @@ def trial():
     run('openssl','req','-x509','-newkey','rsa:2048','-nodes','-keyout',key,'-out',ca,
         '-days','1','-subj','/CN=field.test','-addext','subjectAltName=DNS:field.test,DNS:login.test,DNS:api.test')
     with Path('/etc/hosts').open('a') as f:
-        f.write('\n'+pc5+' field.test login.test api.test\n')
+        f.write('\n'+pc3+' field.test login.test api.test\n')
     Path('/usr/share/nginx/portal-assets').symlink_to(live/'portal-assets')
     base=Path('deploy/release/nginx/nginx.conf').read_text()
     Path('/etc/nginx/nginx.conf').write_text('user www-data;\npid /run/nginx.pid;\n'+base)
@@ -105,12 +114,9 @@ def trial():
             unchanged()
         def verify():
             doc=folder/'stage/pc5.json'
-            for idx,(name,digest) in enumerate(json.loads(doc.read_bytes())["files"].items()):
-                status,data=fetch("field","/"+name)
-                print("probe",idx,status,sha(data)==digest,flush=True)
-                if name!="readyz" and not name.endswith(".map") and (status!=200 or sha(data)!=digest):
-                    raise type("Probe"+str(idx)+"Status"+str(status),(Exception,),{})()
-            portal_pc5.verify(doc,sha(doc.read_bytes()),str(ca))
+            probe=Path(__file__).with_name("portal_pc5.py")
+            run("ip","netns","exec","trial5","python3",probe,doc,sha(doc.read_bytes()),ca)
+            print("verified from client namespace",flush=True)
             assert fetch("field","/",("127.0.0.1",0))[0]==403
         return act,verify
     before=st.gate._tree_digest(live)
