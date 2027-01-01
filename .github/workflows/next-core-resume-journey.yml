@@ -87,6 +87,18 @@ jobs:
           - name: Editor Files by Keyboard
             artifact: editor-file-keys
             tests: tests/integration/test_editor_file_keys.py::test_second_file_by_keyboard
+          - name: Login Expiry in the Studio
+            artifact: login-expiry-studio
+            tests: tests/integration/test_expiry_warning.py::test_expiry_in_studio
+          - name: Login Expiry in the Editor
+            artifact: login-expiry-editor
+            tests: tests/integration/test_expiry_warning.py::test_expiry_in_editor
+          - name: Expiry Warning Covers Nothing
+            artifact: expiry-warning-cover
+            tests: tests/integration/test_expiry_warning.py::test_warning_covers_nothing
+          - name: Save Conflict of Two People
+            artifact: save-conflict
+            tests: tests/integration/test_expiry_warning.py::test_save_conflict
           - name: Real Login Journey
             artifact: real-login
             tests: tests/integration/test_card25_real_login.py::test_real_login_journey
