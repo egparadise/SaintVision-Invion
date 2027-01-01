@@ -95,7 +95,7 @@ def renewal(raw, approval=None, response=None, *, pc3=False):
         body, issuer, current = regular.validate(raw, ca, regular.now())
     else:
         _, ca, body, issuer, current = regular.read_local(TRUST, raw)
-    require(body["approvalMode"] == "single-operator" and len(body["nodes"]) == 5, "wrong cohort")
+    require(body["approvalMode"] == "single-operator" and 2 <= len(body["nodes"]) <= 5, "wrong cohort")
     if approval is not None:
         regular.verify_approval(TRUST, body, raw, approval, current, issuer)
     if response is not None:

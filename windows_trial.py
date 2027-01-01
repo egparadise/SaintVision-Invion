@@ -102,6 +102,7 @@ def serve(conn,n):
             assert b.endswith(b'\n') and not b.endswith(b'\r\n')
             return json.loads(b)
         a=g.cmd.split()
+        print("command",n,Path(a[2]).name,flush=True)
         assert a[:2]==['sudo','-n']
         if g.user=='sv-issue':
             assert n=='node2' and a[2:]==['/opt/saintvision/issuance-transfer-node2']
@@ -164,11 +165,15 @@ def cli(name,*args,ok=True,timeout=100):
     print(name,r.returncode,round(time.monotonic()-before,2),flush=True)
     if (r.returncode==0)!=ok:
         print(r.stderr[-650:].decode(errors='replace'))
+        if name=='s12':
+            import s12
+            s12.run(cfg,dict(operation=uid(),approvalDigest=batch))
         raise AssertionError()
     return r.stdout
 def slow():
     start=time.monotonic()
     cli('s12',uid(),'9'*64,ok=False,timeout=337)
+    if 'slow' not in flags:print("slow challenge not seen",flush=True)
     assert 'slow' in flags and 300<=time.monotonic()-start<337
     print('S12 300s deadline enforced',flush=True)
 def console(args,actions,success):
@@ -214,6 +219,8 @@ def test():
     acl(keys/'issue',['/remove:g','*S-1-1-0'])
     echo()
     flags['binary']=False
+    import s12
+    s12.run(cfg,dict(operation=uid(),approvalDigest=batch))
     assert b'S12 CLOSED' in cli('s12',uid(),batch)
     assert b'Receipt SHA256' in cli('s14','install','node1',batch)
     print('S12 LF, five slots and S14 install passed',flush=True)
