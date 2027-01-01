@@ -19,7 +19,7 @@ import select
 import socket
 import subprocess
 import sys
-from threading import Event, Thread
+from threading import Event, Thread, Lock
 import time
 
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -786,12 +786,14 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
         observer = NodeObservation(db_kernel, tls_client)
 
         stop_workers = Event()
+        sweep_lock = Lock()
 
         def run_workers():
             last_obs = 0.0
             while not stop_workers.is_set():
                 try:
-                    delivery_worker.once(tenant_id)
+                    with sweep_lock:
+                        delivery_worker.once(tenant_id)
                 except Exception as exc:
                     if not node_down.is_set():
                         report["workerErrors"].append(f"delivery:{type(exc).__name__}:{exc}")
@@ -1562,17 +1564,39 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                                     prepare_posts.append(request)
 
                             req_page.on("request", observe_prepare)
+                            from card25_stop_attempts import open_detail, slots, stop_views
+                            contexts["cancel"] = browser.new_context(viewport={"width": 1520, "height": 980})
+                            cancel_page = contexts["cancel"].new_page()
+                            cancel_page.on("pageerror", lambda err: report["pageErrors"].append(str(err)))
+                            login_actor("requester", cancel_page)
                             run = launch("cancel", 80)
-                            detail(run)
-                            expect(req_page.get_by_test_id("run-detail-status-badge")).to_have_text(
-                                "RUNNING"
-                            )
-                            req_page.get_by_role("button", name="⛔ Run 취소 (S04)").click()
+                            result_url = origin + f"/v1/projects/{project_id}/runs/{run}/result"
+                            req_page.get_by_role("button", name="🔄 상태 새로고침").click()
+                            expect(req_page.get_by_test_id("studio-execution-status-badge")).to_have_text("RUNNING")
+                            open_detail(cancel_page, run)
+                            open_detail(app1_page, run)
+                            before = slots(app2_page, origin, project_id, node_id, 1)
+                            take_shot(app2_page, "slots-before.png")
+                            cancel_page.get_by_role("button", name="⛔ Run 취소 (S04)").click()
+                            command = str(evidence(run)[1])
                             assert name(evidence(run)[1]) in containers()
-                            with req_page.expect_response(lambda r: r.url.endswith("/cancel")) as cancel:
-                                req_page.get_by_role("button", name="즉시 취소 실행").click()
-                            print("CANCEL", cancel.value.status, flush=True)
-                            assert cancel.value.status == 200
+                            # Hold the test worker between sweeps. The real API still owns cancellation and receipt handling.
+                            with sweep_lock:
+                                with cancel_page.expect_response(lambda r: r.url == result_url[:-6] + "cancel" and r.request.method == "POST") as cancel:
+                                    cancel_page.get_by_role("button", name="즉시 취소 실행").click()
+                                print("CANCEL", cancel.value.status, flush=True)
+                                assert cancel.value.status == 200
+                                pending = stop_views(req_page, cancel_page, app1_page, result_url, run, command, False, take_shot)
+                                assert evidence(run)[3] is None
+                            until(lambda: evidence(run)[2] == "stopped", 40)
+                            confirmed = stop_views(req_page, cancel_page, app1_page, result_url, run, command, True, take_shot)
+                            after = slots(app2_page, origin, project_id, node_id, 0)
+                            take_shot(app2_page, "slots-after.png")
+                            record_check("card25_slot_drop", "PASS", dict(run=run, before=before, after=after))
+                            record_check("card25_stop_observations", "PASS", dict(run=run, pending=pending, confirmed=confirmed,
+                                         evidenceConfirmationMet=confirmed["explicitConfirmation"]))
+                            cancel_page.close()
+                            detail(run)
                             finished(run, "cancel", "cancelled")
 
                             a = launch("alpha", 60)
