@@ -1,0 +1,210 @@
+from approval_login_trial import Trial, ACTOR, REALM, checks, check, invoke
+from test_approval_only_postgres import transition, kill
+from test_approvals import approval
+from inv.identity import AccessTokens
+from inv.approval_only import create
+from inv.app import create_app
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from official_install import served_prod_app, free_port
+from test_portal_login_journey_harness import _generate_server_cert, _generate_test_ca
+from render_portal_idp_config import render_security_headers
+from playwright.sync_api import sync_playwright, expect
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from contextlib import contextmanager
+from pathlib import Path
+from uuid import uuid4
+import hashlib,json,os,psycopg,pytest,re,subprocess,time,traceback,httpx
+
+def setup(login, tmp, a, token):
+    e=a.e
+    a.jwt=SimpleNamespace(subject=lambda actor:login.api.verify(token).principal.subject_id)
+    a.headers=lambda key:{"Authorization":"Bearer "+token,"Idempotency-Key":key}
+    e.db.approval_origin=login.origin
+    with TestClient(create_app(e.db,login.api,allowed_origins=[login.origin])) as a.client:
+        gate=[1,kill(a,True)]
+    old=json.dumps(dict(planDigest="a"*64)).encode()
+    prev=dict(operation=str(uuid4()),digest=hashlib.sha256(old).hexdigest(),phase="prepared",checkpoint="e"*64)
+    scope=e.tenant+"/"+e.epoch
+    common=dict(epoch=e.epoch,operation=str(uuid4()),approvalMode="single-operator",approvalModeVersion=1)
+    plan=dict(common,purpose="saintvision/node-fleet-founding/issuance/v1",tenant=e.tenant,
+              requester=str(uuid4()),expires=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat(),
+              renewal={},control={"spki":"0"*64},members={f"node{i}":{"spki":str(i)*64} for i in range(1,6)})
+    raw=json.dumps(plan,sort_keys=True,separators=(",",":")).encode()
+    digest=hashlib.sha256(raw).hexdigest()
+    options=dict(common,purpose="leaf-issuance",newLeaf=True,planDigest=digest,documentDigest=digest,predecessor=prev,kill=gate)
+    with psycopg.connect(e.owner) as conn:
+        conn.execute("INSERT INTO sv_transition.operations VALUES(%s,%s,NULL,%s,%s,'prepared')",(scope,prev["operation"],prev["digest"],"a"*64))
+        conn.execute("INSERT INTO sv_transition.fleet_foundings VALUES(%s,%s,'begin',%s)",(scope,prev["operation"],old))
+        conn.execute("SELECT set_config('inv.tenant_id',%s,false)",(e.tenant,))
+        before=time.monotonic()
+        doc,=conn.execute("SELECT document_id FROM inv.register_single_document(%s,%s,%s,%s)",(e.tenant,"leaf-issuance",plan["operation"],raw)).fetchone()
+    return create(e.db,login.api,options,[login.origin]), str(doc), plan, raw, digest, before
+
+@contextmanager
+def gateway(login,tmp,port,app):
+    cp=free_port()
+    key,ca,pem,_=_generate_test_ca("Disposable Upstream")
+    _,crt,priv=_generate_server_cert(key,ca,"cp.sv.lan")
+    for name,value in [("server-chain.pem",crt),("server-key.pem",priv),("ca-bundle.crt",pem)]:
+        (tmp/name).write_bytes(value)
+    root=Path("deploy/intranet/portal")
+    dist=Path("apps/web/dist").resolve()
+    (dist/"auth-config.js").write_text(login.config)
+    (tmp/"security-headers.conf").write_text(render_security_headers((root/"security-headers.conf").read_text(),"https://idp.test:8443"))
+    (tmp/"upstream.conf").write_text((root/"conf.d/upstream.conf").read_text().replace("cp.sv.lan:443",f"127.0.0.1:{cp}"))
+    tls=login.tls["portal.test"]
+    config=(root/"nginx.conf").read_text()
+    for old,new in [("/etc/nginx/certs/portal.crt",tls/"server-chain.pem"),("/etc/nginx/certs/portal.key",tls/"server-key.pem"),
+                    ("/etc/nginx/certs/ca-bundle.crt",tmp/"ca-bundle.crt"),("/etc/nginx/conf.d/",str(tmp)+"/"),
+                    ("/etc/nginx/security-headers.conf",tmp/"security-headers.conf"),("/usr/share/nginx/html",dist),
+                    ("listen 80;",f"listen 127.0.0.1:{free_port()};"),("listen [::]:80;",""),
+                    ("listen 443 ssl;",f"listen 127.0.0.1:{port} ssl;"),("listen [::]:443 ssl;",""),
+                    ("/dev/stdout",tmp/"access"),("/dev/stderr",tmp/"errors")]:
+        config=config.replace(old,str(new))
+    conf=tmp/"nginx.conf"
+    conf.write_text(config)
+    with served_prod_app(app,cp,tmp):
+        nginx=subprocess.Popen(["/usr/sbin/nginx","-c",str(conf),"-g","daemon off;"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        try:
+            for _ in range(50):
+                assert nginx.poll() is None
+                try:
+                    if httpx.get(login.origin+"/healthz").is_success:break
+                except httpx.TransportError:pass
+                time.sleep(.1)
+            check("nginx",httpx.get(login.origin+"/").is_success)
+            yield
+        finally:
+            nginx.terminate()
+            nginx.wait(timeout=10)
+
+def journey(tmp,mp,a):
+    port=free_port()
+    login=Trial(tmp,port,mp)
+    login.api=AccessTokens(tenant_id=a.e.tenant,issuer=login.issuer,audience=login.audience,client_ids=[login.client_id],jwks_file=login.path)
+    check("version",b"Keycloak 26.4.7" in login._command("docker","exec","sv-idp","/opt/keycloak/bin/kc.sh","--version"))
+    for name in login.actors:
+        login.write("update","users/"+login.subject(name),{"requiredActions":[]})
+    private=tmp/"state"
+    private.mkdir(mode=0o700)
+    for k,v in dict(REALM=REALM,ORIGIN=login.origin,OWNER_ID=login.subject(ACTOR),PRIVATE=str(private),
+        IDP_ID=login._command("docker","inspect","--format","{{.Id}}","sv-idp").decode().strip(),
+        REALM_ID=json.loads(login._kc("get","realms/"+REALM,"--fields","id"))["id"]).items():mp.setenv(k,v)
+    invoke("inspect")
+    mp.setenv("IMPACT_ACCEPTED","yes")
+    invoke("open")
+    invoke("assign")
+    with sync_playwright() as pw:
+        browser=login.browser=pw.chromium.launch(env={**os.environ,"HOME":str(login.home)})
+        initial=FastAPI()
+        login.add_return_address(initial)
+        with served_prod_app(initial,port,login.tls["portal.test"]):
+            token=login._ask_token(ACTOR)
+        for step in ("close","flow","password","otp","client","enable"):invoke(step)
+        check("installed",True)
+        app,doc,plan,raw,digest,before=setup(login,tmp,a,token)
+        check("registered",True)
+        logs=[]
+        forbidden={token,*login.passwords.values()}
+        def response(r):
+            if r.url.endswith("/protocol/openid-connect/token") and r.ok:
+                data=r.json()
+                forbidden.update(data[k] for k in ("access_token","refresh_token","id_token") if data.get(k))
+        def scan(p):
+            storage=p.evaluate("JSON.stringify([localStorage, sessionStorage])")
+            visible=[p.url,p.locator("body").inner_text(),storage,*logs]
+            for file in (tmp/"access",tmp/"errors"):
+                if file.exists():visible.append(file.read_text())
+            return not any(value in s for s in visible for value in forbidden) and not re.search(r'eyJ[\w-]+\.eyJ[\w-]+\.'," ".join(visible))
+        def enter():
+            ctx=browser.new_context(viewport={"width":1550,"height":980},accept_downloads=True)
+            p=ctx.new_page()
+            p.on("console",lambda m:logs.append(m.text))
+            p.on("pageerror",lambda err:logs.append(str(err)))
+            p.on("response",response)
+            p.goto(login.origin+"/")
+            p.get_by_role("button",name="조직 계정으로 로그인").click()
+            login.sign_in(p,ACTOR)
+            p.get_by_role("button",name="보안·감사 (S08)").click()
+            p.get_by_test_id("single-document-id").fill(doc)
+            p.get_by_test_id("single-document-open").click()
+            expect(p.get_by_test_id("single-document")).to_contain_text(digest,timeout=15000)
+            return p
+        def pending(p):
+            expect(p.get_by_test_id("single-approval")).to_have_attribute("data-phase","waiting",timeout=15000)
+            assert p.get_by_test_id("single-approval-login").is_disabled()
+        with gateway(login,tmp,port,app):
+            p=enter()
+            pending(p)
+            check("portal",scan(p))
+            p.context.close()
+            p=enter()
+            pending(p)
+            check("reopened",p.get_by_test_id("single-approval-wait").is_visible())
+            p.wait_for_timeout(315000)
+            expired_text=p.locator("body").inner_text()
+            checks["portal_timeout_guidance"]=("로그인" in expired_text)
+            p.context.close()
+            time.sleep(max(0,before+602-time.monotonic()))
+            p=enter()
+            expect(p.get_by_test_id("single-approval-login")).to_be_enabled(timeout=15000)
+            check("ten_minutes",time.monotonic()-before>=600)
+            p.get_by_test_id("single-approval-login").click()
+            p.locator("#password").wait_for()
+            p.go_back()
+            p.wait_for_timeout(2200)
+            checks["cancel_hint"]="로그인" in p.locator("body").inner_text()
+            checks["cancel_cleared"]=not p.evaluate("!!sessionStorage.getItem('saintvision.approval.transaction')")
+            check("cancel_private",scan(p))
+            p.context.close()
+            def review():
+                p=enter()
+                p.get_by_test_id("single-approval-login").click()
+                p.locator("#password").wait_for()
+                p.wait_for_timeout(1200)
+                login.sign_in(p,ACTOR)
+                expect(p.get_by_test_id("approval-confirm-digest")).to_have_text(digest,timeout=15000)
+                assert raw.decode() in p.locator("body").inner_text()
+                assert p.url==login.origin+"/approval-callback"
+                assert not p.evaluate("!!sessionStorage.getItem('saintvision.approval.transaction')")
+                check("clean_callback",scan(p))
+                return p
+            p=review()
+            check("review",p.get_by_test_id("approval-confirm-approve").is_enabled())
+            p.wait_for_timeout(306000)
+            checks["expired_hint"]="다시" in p.locator("body").inner_text() and not p.locator('[data-testid=approval-confirm-approve]:enabled').count()
+            p.context.close()
+            p=review()
+            p.get_by_test_id("approval-confirm-approve").click()
+            expect(p.get_by_test_id("approval-confirm")).to_have_attribute("data-phase","done",timeout=20000)
+            check("approved",scan(p) and len(forbidden)>7)
+            p.context.close()
+            with psycopg.connect(a.e.owner) as conn:
+                conn.execute("SELECT set_config('inv.tenant_id',%s,false)",(a.e.tenant,))
+                conn.execute("SELECT * FROM inv.consume_single_document(%s,'leaf-issuance',%s,%s,%s)",(a.e.tenant,plan["operation"],digest,digest))
+            check("consumed",True)
+            # DOWNLOAD
+        browser.close()
+
+@pytest.mark.postgres
+def test_product_login(approval, transition):
+    assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    assert os.environ["GITHUB_REF"] == "refs/heads/ci/codex/single-approval-browser"
+    assert not any(k.startswith("SV_IDP_") for k in os.environ)
+    os.umask(0o077)
+    output = Path(os.environ["RUNNER_TEMP"]) / "claims-check.json"
+    try:
+        with tempfile.TemporaryDirectory() as folder, pytest.MonkeyPatch.context() as mp:
+            journey(Path(folder), mp, approval)
+        checks["completed"] = True
+    except Exception as error:
+        import traceback
+        for frame in traceback.extract_tb(error.__traceback__):
+            if frame.filename.endswith("approval_browser.py"):
+                checks["line_" + str(frame.lineno)] = False
+        raise
+    finally:
+        checks.setdefault("completed", False)
+        output.write_text(json.dumps(checks))

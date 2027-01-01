@@ -1,3 +1,4 @@
+import { singleOperatorFacts } from '@/shared/api/singleOperator';
 import { mayEdit } from './expiryDrafts';
 import { isResumed, forgetCheckout } from './editorDrafts';
 import React, { useState, useEffect, useRef } from 'react';
@@ -284,7 +285,7 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       expectedRevision: revision, expectedSha256: serverSha256,
     });
     onProposed?.(operation);
-    setGitNotice(`Git 제안 ${operation.operationId}이 등록됐습니다. 두 사람의 승인 전에는 원격에 적용되지 않습니다.`);
+    setGitNotice(`Git 제안 ${operation.operationId}이 등록됐습니다. ${singleOperatorFacts(operation) ? '운영자의' : '두 사람의'} 승인 전에는 원격에 적용되지 않습니다.`);
     setShowCommitModal(false);
   };
 

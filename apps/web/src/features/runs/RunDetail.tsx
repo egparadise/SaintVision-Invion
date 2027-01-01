@@ -1,4 +1,5 @@
 import { ResumeProgress } from '@/features/runs/ResumeProgress';
+import { singleOperatorFacts } from '@/shared/api/singleOperator';
 import { ResumeSource } from '@/features/runs/ResumeSource';
 import { workspaceProblem } from '@/shared/api/workspaceProblem';
 import React, { useState, useEffect, useRef } from 'react';
@@ -215,7 +216,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       }
       const prepared = await submitWorkspaceResume(operation);
       answerFor(identity, () => setResumeNotice(
-        `✓ Workspace 복원·checkout·재개 준비 완료: 승인 ${prepared.approval.approvalId}. 두 사람의 승인 후 재개 상태에서 실행하세요.`
+        `✓ Workspace 복원·checkout·재개 준비 완료: 승인 ${prepared.approval.approvalId}. ${singleOperatorFacts(prepared.approval) ? '운영자의' : '두 사람의'} 승인 후 재개 상태에서 실행하세요.`
       ));
       onRefreshRun?.();
     } catch (err: any) {

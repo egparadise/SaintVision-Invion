@@ -1,8 +1,9 @@
 import type { ApprovalItem } from '@/contracts/types';
 import type { ApprovalReviewView, ResumeApprovalChanges } from '../../../../../packages/contracts-ts/src';
-import { apiClient } from './client';
+import { apiClient, type RequestOptions } from './client';
 import { decideApproval } from './kernelMutations';
 import { requireServerTime } from './serverClock';
+import { singleOperatorFacts } from './singleOperator';
 export type ApprovalReview = ApprovalReviewView;
 type ReviewedWorkload = ApprovalReview['workload'];
 type BuildReviewSummary = Extract<ReviewedWorkload, { kind: 'build' }>;
@@ -68,13 +69,19 @@ function validWorkloadSpec(workload: Exclude<ReviewedWorkload, BuildReviewSummar
       typeof workload.resources[k] === 'number' && Number.isFinite(workload.resources[k]) && workload.resources[k] >= 0);
 }
 export function reviewIdentity(item: ApprovalItem): string {
+  const single = singleOperatorFacts(item);
   return JSON.stringify([item.projectId, item.id, item.runId, item.actionDigest, item.boundRunVersion,
-    item.requestedBy, item.requiredApprovals, item.policyReason, item.expiresAt, item.status]);
+    item.requestedBy, item.requiredApprovals, item.policyReason, item.expiresAt, item.status,
+    ...(single ? [single.requestId] : [])]);
 }
 export async function fetchApprovalReview(item: ApprovalItem): Promise<ApprovalReview> {
   const expected = { ...item }; // Capture the displayed binding before awaiting the response.
   if (!expected.projectId || !sha256(expected.actionDigest)) throw new Error('승인 검토 정보가 불완전합니다.');
   const result = await apiClient<ApprovalReview>(`/v1/projects/${encodeURIComponent(expected.projectId)}/approvals/${encodeURIComponent(expected.id)}/review`);
+  return checkApprovalReview(result, expected);
+}
+/** The answer of a review, only when it is the request `expected` describes. */
+export function checkApprovalReview(result: ApprovalReview, expected: ApprovalItem): ApprovalReview {
   const a = result?.approval; const w: unknown = result?.workload;
   const workloadRecord = isRecord(w) ? w : null;
   const projectedBuild = workloadRecord?.kind === 'build'
@@ -82,24 +89,24 @@ export async function fetchApprovalReview(item: ApprovalItem): Promise<ApprovalR
     : null;
   const workloadValid = projectedBuild !== null ||
     (workloadRecord?.kind === 'Workload' &&
-      validWorkloadSpec(w as Exclude<ReviewedWorkload, BuildReviewSummary>, expected.projectId));
+      validWorkloadSpec(w as Exclude<ReviewedWorkload, BuildReviewSummary>, expected.projectId ?? ''));
   if (!a || a.approvalId !== expected.id || a.projectId !== expected.projectId || a.runId !== expected.runId ||
       a.actionDigest !== expected.actionDigest || a.runVersion !== expected.boundRunVersion ||
       a.requesterId !== expected.requestedBy || a.requiredApprovals !== expected.requiredApprovals ||
       a.policyVersion !== expected.policyReason || a.expiresAt !== expected.expiresAt || a.status !== expected.status ||
       !sha256(result.policyDigest) || !['L0', 'L1', 'L2'].includes(result.riskLevel) ||
-      !workloadValid) {
+      singleOperatorFacts(a)?.requestId !== singleOperatorFacts(expected)?.requestId || !workloadValid) {
     throw new Error('표시할 승인 내용이 현재 안건과 일치하지 않습니다. 목록을 새로고침하세요.');
   }
   return projectedBuild ? { ...result, workload: projectedBuild } : result;
 }
 /** The files a resume changed since its checkpoint, for exactly the input in the review. Null when it is no resume. */
-export async function fetchResumeChanges(review: ApprovalReview): Promise<ResumeApprovalChanges | null> {
+export async function fetchResumeChanges(review: ApprovalReview, options?: RequestOptions): Promise<ResumeApprovalChanges | null> {
   const { approval, workload } = review;
   const input = isBuildReviewSummary(workload) ? undefined : workload.workspaceResume;
   if (!input) return null;
   const changes = await apiClient<ResumeApprovalChanges>(
-    `/v1/projects/${encodeURIComponent(approval.projectId)}/approvals/${encodeURIComponent(approval.approvalId)}/changes`);
+    `/v1/projects/${encodeURIComponent(approval.projectId)}/approvals/${encodeURIComponent(approval.approvalId)}/changes`, ...(options ? [options] : []));
   if (changes.approvalId !== approval.approvalId || changes.actionDigest !== approval.actionDigest ||
       changes.resumeId !== input.resumeId || changes.inputSha256 !== input.inputSha256 ||
       changes.inputSizeBytes !== input.inputSizeBytes || (changes.comparable && !(changes.files && changes.directories && changes.source))) {

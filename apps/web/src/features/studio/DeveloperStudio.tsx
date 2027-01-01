@@ -1,4 +1,5 @@
 import { mayEdit, takeStudio, trackStudio, waitingFor } from '@/features/editor/expiryDrafts';
+import { SINGLE_OPERATOR_LABEL, singleOperatorFacts } from '@/shared/api/singleOperator';
 import { ResumeProgress } from '@/features/runs/ResumeProgress';
 import { ResumeSource } from '@/features/runs/ResumeSource';
 import { workspaceProblem } from '@/shared/api/workspaceProblem';
@@ -657,7 +658,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       onRefreshRuns?.();
       setLogs((previous) => [...previous, {
         timestamp: new Date().toLocaleTimeString(), level: 'SUCCESS',
-        message: `[Prepared] Run '${prepared.run.runId}' 입력이 고정되었습니다. 두 사람의 승인 전까지 실행되지 않습니다.`,
+        message: `[Prepared] Run '${prepared.run.runId}' 입력이 고정되었습니다. ${prepared.approval && singleOperatorFacts(prepared.approval) ? '운영자의' : '두 사람의'} 승인 전까지 실행되지 않습니다.`,
       }]);
       setCurrentStep(4);
     } catch (error: any) {
@@ -1000,7 +1001,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       }]);
       setStudioActionNotice({
         type: 'status',
-        message: '복원 입력이 고정되어 승인 요청이 만들어졌습니다. 두 사람의 승인 후 재개 상태에서 실행하세요.',
+        message: `복원 입력이 고정되어 승인 요청이 만들어졌습니다. ${singleOperatorFacts(prepared.approval) ? '운영자의' : '두 사람의'} 승인 후 재개 상태에서 실행하세요.`,
       });
       onRefreshRuns?.();
     } catch (err: any) {
@@ -2200,7 +2201,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                 )}
                 {startReadiness && (
                   <p data-testid="studio-start-profile" style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
-                    서버 승인 프로필: {startReadiness.profile.name} · 노드 {startReadiness.profile.nodeId} · 필수 승인 {startReadiness.requiredApprovals}명
+                    서버 승인 프로필: {startReadiness.profile.name} · 노드 {startReadiness.profile.nodeId} · {startReadiness.approvalMode === 'single-operator' ? SINGLE_OPERATOR_LABEL : <>필수 승인 {startReadiness.requiredApprovals}명</>}
                   </p>
                 )}
               </div>
@@ -2235,7 +2236,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                 </p>
               )}
               <p data-testid="studio-start-approval-notice" style={{ fontSize: '0.8125rem', color: 'var(--color-status-degraded)' }}>
-                이 값은 실행 승인이 아닙니다. 요청 뒤 두 사람의 승인과 서버의 최종 검사가 남아 있습니다.
+                이 값은 실행 승인이 아닙니다. 요청 뒤 {startReadiness?.approvalMode === 'single-operator' ? '운영자의 승인' : '두 사람의 승인'}과 서버의 최종 검사가 남아 있습니다.
               </p>
 
               <div style={{ display: 'flex', gap: '8px' }}>
@@ -2556,7 +2557,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                     <h3 style={{ fontSize: '1.125rem', fontWeight: 700, color: 'var(--color-status-degraded)' }}>
                       거버넌스 승인 대기 중 (Awaiting Governance Approval)
                     </h3>
-                    {matchedApproval?.riskLevel ? <RiskBadge level={matchedApproval.riskLevel} /> : <span>위험도 미관측</span>}
+                    {matchedApproval?.riskLevel ? <RiskBadge level={matchedApproval.riskLevel} singleOperator={singleOperatorFacts(matchedApproval) !== null} /> : <span>위험도 미관측</span>}
                   </div>
                   <p style={{ fontSize: '0.875rem', color: 'var(--color-text-secondary)', marginBottom: '12px', lineHeight: 1.5 }}>
                     {matchedApproval?.policyReason || '원격 노드 실행 또는 특권 자원 접근 정책(Rule No. 304)에 따라 검토자의 승인이 완료되어야 실행이 재개됩니다.'}

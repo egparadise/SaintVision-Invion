@@ -8,6 +8,21 @@ import { fetchApprovalReview, fetchResumeChanges, isBuildReviewSummary, reviewId
 /** Nobody votes on these any more, so nothing is being held back when the review is not served. */
 const SETTLED: ReadonlySet<unknown> = new Set(['approved', 'dispatched', 'expired', 'rejected']);
 
+/** What exactly would run: the same words before and after the approval login. */
+export function ReviewedWorkload({ review }: { review: ApprovalReview }) {
+  return isBuildReviewSummary(review.workload) ? <dl data-testid="build-review-summary">
+        <dt>Build target</dt><dd>{review.workload.target}</dd>
+        <dt>Policy profile</dt><dd>{review.workload.profileId} v{review.workload.profileVersion}</dd>
+        <dt>Source revision</dt><dd>{review.workload.sourceRevision}</dd>
+        <dt>Context digest</dt><dd><code>{review.workload.contextDigest}</code></dd>
+        <dt>Dockerfile digest</dt><dd><code>{review.workload.dockerfileDigest}</code></dd>
+        <dt>Network mode</dt><dd>{review.workload.networkMode}</dd>
+        <dt>Cache mode</dt><dd>{review.workload.cacheMode}</dd>
+        <dt>Secret use</dt><dd>{review.workload.usesSecrets ? `yes (${review.workload.secretCount})` : 'no (0)'}</dd>
+      </dl> :
+        <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(review.workload.command, null, 2)}</pre>;
+}
+
 export function ApprovalReviewPanel(props: ApprovalDetailProps) {
   const identity = reviewIdentity(props.approval);
   const [loaded, setLoaded] = useState<{ identity: string; review: ApprovalReview; changes: ResumeApprovalChanges | null } | null>(null);
@@ -49,17 +64,7 @@ export function ApprovalReviewPanel(props: ApprovalDetailProps) {
     {review && <div>
       <h3>승인할 작업 스냅샷</h3>
       <p>명령은 인자 배열 그대로 표시됩니다. 작업·정책 결속은 서버가 검증합니다.</p>
-      {isBuildReviewSummary(review.workload) ? <dl data-testid="build-review-summary">
-        <dt>Build target</dt><dd>{review.workload.target}</dd>
-        <dt>Policy profile</dt><dd>{review.workload.profileId} v{review.workload.profileVersion}</dd>
-        <dt>Source revision</dt><dd>{review.workload.sourceRevision}</dd>
-        <dt>Context digest</dt><dd><code>{review.workload.contextDigest}</code></dd>
-        <dt>Dockerfile digest</dt><dd><code>{review.workload.dockerfileDigest}</code></dd>
-        <dt>Network mode</dt><dd>{review.workload.networkMode}</dd>
-        <dt>Cache mode</dt><dd>{review.workload.cacheMode}</dd>
-        <dt>Secret use</dt><dd>{review.workload.usesSecrets ? `yes (${review.workload.secretCount})` : 'no (0)'}</dd>
-      </dl> :
-        <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(review.workload.command, null, 2)}</pre>}
+      <ReviewedWorkload review={review} />
       {loaded?.changes && <ResumeChanges changes={loaded.changes} />}
       <p>정책 다이제스트: <code>{review.policyDigest}</code></p>
     </div>}

@@ -10,6 +10,7 @@ import {
   type ContainmentApproval, type ContainmentOperation, type ControlResult, type ControlView,
 } from '@/shared/api/containment';
 import { ContainmentApprovalPanel, type ContainmentPreset } from './ContainmentApprovalPanel';
+import { ApprovalModePanel } from './ApprovalModePanel';
 import { ContainmentProgress } from './ContainmentProgress';
 import { LongRunGatePanel } from './LongRunGatePanel';
 
@@ -690,6 +691,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
           onApproval={rememberApproval}
           onResult={applyResult}
         />
+        <ApprovalModePanel actor={actor} />
       </div>
 
       {/* Node drain, resume and quarantine (ADR-054) */}

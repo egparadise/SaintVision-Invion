@@ -53,7 +53,7 @@ self.addEventListener('fetch', (event) => {
     url.origin !== self.location.origin ||
     event.request.method !== 'GET' ||
     url.pathname.startsWith('/v1') ||
-    ['/auth-config.js', '/callback', '/healthz', '/gateway-healthz', '/readyz'].includes(url.pathname)
+    ['/auth-config.js', '/callback', '/approval-callback', '/healthz', '/gateway-healthz', '/readyz'].includes(url.pathname)
   ) {
     return;
   }

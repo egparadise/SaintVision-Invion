@@ -4,6 +4,7 @@ import { readFailureText, type ReadFailure } from '@/shared/api/readFailure';
 import type { ApprovalItem } from '@/contracts/types';
 import { ApprovalReviewPanel } from './ApprovalReviewPanel';
 import { reviewIdentity } from '@/shared/api/approvalReview';
+import { SINGLE_OPERATOR_LABEL, singleOperatorFacts } from '@/shared/api/singleOperator';
 import { RiskBadge } from '@/shared/ui/RiskBadge';
 import { EmptyState } from '@/shared/ui/EmptyState';
 
@@ -321,6 +322,7 @@ export const ApprovalCenter: React.FC<ApprovalCenterProps> = ({
               {approvals.map((item) => {
                 const isSelected = item.id === selectedApproval?.id;
                 const statusCfg = getApprovalStatusConfig(item.status);
+                const single = singleOperatorFacts(item) !== null;
                 const isTwoPerson = item.requiredApprovals === 2;
                 const isWaitingSecond = isTwoPerson && item.status === 'pending' &&
                   Boolean(item.firstApprovedBy && !item.secondApprovedBy);
@@ -350,7 +352,7 @@ export const ApprovalCenter: React.FC<ApprovalCenterProps> = ({
                     }}
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                      {item.riskLevel ? <RiskBadge level={item.riskLevel} /> : <span>위험도 미관측</span>}
+                      {item.riskLevel ? <RiskBadge level={item.riskLevel} singleOperator={single} /> : <span>위험도 미관측</span>}
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                         {isTwoPerson && (
                           <span
@@ -390,6 +392,7 @@ export const ApprovalCenter: React.FC<ApprovalCenterProps> = ({
                     <code style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)' }}>
                       {item.id}
                     </code>
+                    {single && <p data-testid={`approval-single-${item.id}`} className="approval-single-note">{SINGLE_OPERATOR_LABEL}</p>}
                   </div>
                 );
               })}
