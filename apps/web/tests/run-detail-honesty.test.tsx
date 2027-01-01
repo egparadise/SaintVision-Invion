@@ -87,7 +87,10 @@ describe('RunDetail server-only observation', () => {
     });
     expect(container.textContent).toContain('actual-output.txt');
     expect(container.textContent).not.toContain('build-output-manifest.tar.gz');
-    const fetchContent = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('', { status: 404 }));
+    const fetchContent = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      type: 'about:blank', title: 'RES-0004', status: 404, code: 'RES-0004', category: 'RES', retryable: false,
+      detail: 'Committed output file unavailable', traceId: '0'.repeat(32), causeRef: null, evidenceId: null,
+    }), { status: 404, headers: { 'content-type': 'application/problem+json' } }));
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="download-artifact-actual-output.txt"]')!.click();
     });
