@@ -297,6 +297,9 @@ def split(linux, cycle, csrs, number, secret):
         r.put(request, raw)
         r.mark("FOUR_SYNTHETIC_FIVE_MINUTE_REQUEST")
     import io, contextlib
+    if hasattr(r,"handover"):
+        from second_live import note
+        note(linux,raw,ca,number)
     r.mark("renewal request and confirmation wait start")
     with (
         contextlib.redirect_stdout(io.StringIO()),
@@ -313,6 +316,10 @@ def split(linux, cycle, csrs, number, secret):
     approval = cycle.output / "approval.json"
     r.put(response, answer)
     r.put(approval, proof)
+    if hasattr(r,"handover"):
+        slot = TRUST/"issuance/exchange"/json.loads(raw)["request"]["operation"]
+        r.put(slot/"approval.json",proof)
+        r.put(slot/"response.json",answer)
     assert json.loads(raw)["request"]["overlapSeconds"] == args.overlap_seconds
     if number == 2:
         journal = cycle.state / "leaf-rotation-batch.json"
@@ -452,6 +459,10 @@ def run(linux, doc):
         retain_control_certificate(linux.state, home / "retired-control")
         cycle.cp("commit-leaf-rotation-batch", "--bundle", cycle.bundle, "--output", commits)
         r.mark(label + " switched")
+        if handover:
+            from second_live import Servers
+            linux.svc=Servers(linux)
+            linux.svc.boot(1)
         receipts = []
         for node, root in cycle.workers.items():
             flags = []
@@ -492,6 +503,9 @@ def run(linux, doc):
                 ).fetchall()
                 == [(i, 5) for i in range(1, number + 2)]
             )
+        if handover:
+            from second_live import backup
+            backup(linux,cycle,1)
         r.mark(label + " five finalized and retired")
         if os.getenv("INV_FOUR_RELAY") == "1":
             from four_live import depart

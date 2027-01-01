@@ -175,6 +175,8 @@ def journey(linux, cycle, doc):
         assert "ROUND READY 5" in round_command("round",batch)
         assert sha(exchange/"batch.json")==batch
         r.mark("SECOND_ROUND_READY")
+        svc=linux.svc
+        svc.drain("out")
         receipts = []
         for action in ("install","finalize"):
             pins = field_scope(linux,cycle,batch,action)
@@ -194,8 +196,9 @@ def journey(linux, cycle, doc):
                 print("SECOND_RELAY_VERIFIED",action,slot,flush=True)
             if action=="install":
                 retain_control_certificate(linux.state,r.tmp/"retired-control")
-                cycle.cp("commit-leaf-rotation-batch","--bundle",cycle.bundle,"--output",PLANS/batch/"commits")
-        cycle.cp("retire-leaf-rotation-batch","--bundle",cycle.bundle,*receipts)
+                svc.block(141,NORMAL=cycle.pilot.parents[1],BUNDLE=cycle.bundle,COMMITS=PLANS/batch/"commits")
+                svc.boot(2)
+        svc.finish(cycle,receipts)
         with psycopg.connect(r.handover.live.read_text().strip()) as db:
             rows = db.execute("SELECT channel_version,node_id FROM sv_transition.closed_node_steps WHERE operation=%s",
                               (doc["operation"],)).fetchall()
