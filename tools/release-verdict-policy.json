@@ -10563,6 +10563,62 @@
   {
    "test": "tests\\.test_node_layout_fleet::test_no_mixed_or_missing_completion",
    "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_execution::test_release_image_missing_is_not_a_manual_override",
+   "reason": "새 노드의 실행 자원은 승인된 입력과 실제로 잰 값만 등록해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_execution::test_profile_from_evidence_matches_reviewed_bytes_only",
+   "reason": "새 노드의 실행 자원은 승인된 입력과 실제로 잰 값만 등록해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_execution::test_policy_conflict_shows_both_values_and_never_rewrites",
+   "reason": "새 노드의 실행 자원은 승인된 입력과 실제로 잰 값만 등록해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_execution::test_limits_are_required_and_never_created\\[None\\]",
+   "reason": "새 노드의 실행 자원은 승인된 입력과 실제로 잰 값만 등록해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_execution::test_limits_are_required_and_never_created\\[old1\\]",
+   "reason": "새 노드의 실행 자원은 승인된 입력과 실제로 잰 값만 등록해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_execution::test_limits_are_required_and_never_created\\[old2\\]",
+   "reason": "새 노드의 실행 자원은 승인된 입력과 실제로 잰 값만 등록해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_material::test_bytes_pinned\\[ca\\.pem\\]",
+   "reason": "PC5는 확인된 창설 자료만 들여오고 생성 계획을 마지막에 게시해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_material::test_bytes_pinned\\[founding\\.json\\]",
+   "reason": "PC5는 확인된 창설 자료만 들여오고 생성 계획을 마지막에 게시해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_material::test_bytes_pinned\\[node\\-cert\\.pem\\]",
+   "reason": "PC5는 확인된 창설 자료만 들여오고 생성 계획을 마지막에 게시해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_material::test_bytes_pinned\\[node\\-key\\.pem\\]",
+   "reason": "PC5는 확인된 창설 자료만 들여오고 생성 계획을 마지막에 게시해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_material::test_bytes_pinned\\[peer\\-policy\\.json\\]",
+   "reason": "PC5는 확인된 창설 자료만 들여오고 생성 계획을 마지막에 게시해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_material::test_bytes_pinned\\[signer\\.pub\\]",
+   "reason": "PC5는 확인된 창설 자료만 들여오고 생성 계획을 마지막에 게시해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_material::test_wrong_node_and_extra_files",
+   "reason": "PC5는 확인된 창설 자료만 들여오고 생성 계획을 마지막에 게시해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_material::test_offline_import_command",
+   "reason": "PC5는 확인된 창설 자료만 들여오고 생성 계획을 마지막에 게시해야 합니다"
   }
  ],
  "exceptions": [
