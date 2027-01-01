@@ -158,7 +158,7 @@ class Handover:
             ]
         else:
             args.extend(["--temporary", "--requester", self.r.person])
-        code, out = terminal(args, replies, clean())
+        code, out = terminal(args, replies, dict(clean(), PGOPTIONS="-c default_transaction_read_only=on"))
         if code != 0:
             raise RuntimeError(
                 (
@@ -292,6 +292,35 @@ class Handover:
         )
         print("S5_S6_INSTALLER_OK", flush=True)
 
+    def restore_check(self, directory, pin):
+        from founding_linux import command, docker
+
+        image = docker("inspect", "--format", "{{.Image}}", "saintvision-postgres")
+        result = json.loads(
+            command(
+                sys.executable,
+                "tools/pc3_restore.py",
+                "restore",
+                "--directory",
+                directory,
+                "--image",
+                image,
+                "--manifest-sha256",
+                pin,
+                "--ledger-owner",
+                self.role,
+                "--expect-renewal",
+                "extended",
+                env=clean(),
+            )
+        )
+        assert result["manifestSha256"] == pin and result["revision"] == HEAD
+        assert all(
+            result[k]
+            for k in ("removed", "contentMatched", "ownerAclMatched", "sequencesMatched", "rebind")
+        )
+        print("ISOLATED_RESTORE_OK", directory.name, flush=True)
+
     def restart(self):
         from founding_linux import docker
         from inv.db import Database
@@ -362,7 +391,7 @@ def test_read_only_to_founding_first_renewal(tmp_path, monkeypatch, request):
     assert d["host"] == "127.0.0.1" and d["dbname"] == "postgres"
     name = "inv_test_" + uuid4().hex[:28]
     epoch = str(uuid4())
-    role = "reader_" + uuid4().hex[:12]
+    role = "inv_lan_runtime"
     password = uuid4().hex
     with psycopg.connect(dsn, autocommit=True) as admin:
         assert admin.info.server_version // 10000 == 16
@@ -372,16 +401,10 @@ def test_read_only_to_founding_first_renewal(tmp_path, monkeypatch, request):
     with psycopg.connect(installer, autocommit=True) as db:
         db.execute("INSERT INTO inv.control_epoch(epoch) VALUES(%s)", (epoch,))
         db.execute(
-            sql.SQL("CREATE ROLE {} LOGIN NOINHERIT PASSWORD {}").format(
+            sql.SQL("CREATE ROLE {} LOGIN IN ROLE inv_kernel PASSWORD {}").format(
                 sql.Identifier(role), sql.Literal(password)
             )
         )
-        for stmt in [
-            "GRANT USAGE ON SCHEMA inv TO {}",
-            "GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO {}",
-            "GRANT SELECT ON inv.control_epoch,inv.nodes,inv.node_channels,inv.node_channel_audit TO {}",
-        ]:
-            db.execute(sql.SQL(stmt).format(sql.Identifier(role)))
         reader = make_conninfo(installer, user=role, password=password)
         exercise(
             (db, reader, epoch), tmp_path, monkeypatch, request, True, "single-operator", handover=Handover

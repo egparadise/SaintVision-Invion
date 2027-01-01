@@ -255,7 +255,9 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
             import node_writer_evidence
             assert containers and recovery.timed
             person = recovery.person
-            with tx() as conn:
+            with psycopg.connect(runtime) as conn:
+                conn.read_only = True
+                conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (tenant,))
                 rows = snapshot(conn, tenant)
             doc, leaves = material(1)
             recovery.linux = Linux(recovery, state, keys, root, issuer, ids, hosts, servers)
@@ -483,6 +485,7 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
     if initial:
         db.close()
         if handover:
+            recovery.linux.backup(before_plan=True)
             recovery.handover.check()
         approval_path = recovery.linux.documents(doc, cli, leaves)
         recovery.linux.backup()

@@ -692,7 +692,7 @@ class Linux:
             assert cli("status")["predecessor"] == doc["predecessor"] and r.runs == 3
         return path
 
-    def backup(self):
+    def backup(self, *, before_plan=False):
         r = self.r
         params = psycopg.conninfo.conninfo_to_dict(r.owner)
         assert params["host"] == "127.0.0.1" and params["dbname"].startswith("inv_test_")
@@ -701,7 +701,7 @@ class Linux:
         r.put(service, ("[trial]\n" + "".join(k+"="+params[k]+"\n" for k in ("dbname","host","port","user","password"))).encode())
         env = {k:v for k,v in os.environ.items() if not k.startswith(("PG","INV_"))}
         env.update(PGSERVICEFILE=str(service),PGSERVICE="trial")
-        directory = r.tmp/"before-begin"
+        directory = r.tmp/("before-plan" if before_plan else "before-begin")
         args = ["--directory",directory,"--ledger-owner",operator]
         r.mark("NB-51a backup start")
         summary = json.loads(command(sys.executable,"tools/pc3_restore.py","backup", *args,
@@ -709,7 +709,11 @@ class Linux:
         r.mark("NB-51a backup complete")
         pin = summary["transferSha256"]
         assert pin == digest((directory/"manifest.json").read_bytes())
-        # Full restoration belongs to the separate field timing run.
+        if hasattr(r, "handover"):
+            r.handover.restore_check(directory, pin)
+        if before_plan:
+            assert self.count == 0
+            return
         assert summary["archiveBytes"] > 0
         assert self.count==0
         r.mark("single stop proof start")
