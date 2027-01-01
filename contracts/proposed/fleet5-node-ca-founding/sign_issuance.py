@@ -1,5 +1,6 @@
 """Offline signature for an installation, a temporary control plan, or a product receipt."""
 import argparse
+import os
 from base64 import b64encode
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,11 +13,17 @@ else:
 
 from node_bootstrap_issuance import CP_DOMAIN, DOMAIN, FIELDS
 from node_issuance_authority import append, parse, transfer, unlock, verify
-from node_transition_approval import TRUST, digest, require
+from node_transition_approval import digest, require
+if os.name == "nt":
+    from node_bootstrap_windows import TRUST
+    from node_bootstrap_issuance import read as read_input
+else:
+    from node_transition_approval import TRUST
+    read_input = gate.read
 
 
 def sign(args):
-    raw = gate.read(args.plan)
+    raw = read_input(args.plan)
     require(digest(raw) == args.reviewed_sha256, "reviewed bytes differ")
     install = args.action == "installation"
     doc = gate.document(raw, FIELDS if install else gate.FIELDS)
@@ -26,7 +33,7 @@ def sign(args):
     now = datetime.now(timezone.utc)
     require(now < gate.utc(doc["expires"]), "expired document")
     if args.action == "transfer":
-        proof = parse(gate.read(args.proof))
+        proof = parse(read_input(args.proof))
         require(gate.utc(proof["receipt"]["usedAt"]) <= now < gate.utc(proof["receipt"]["expires"]),
                 "product proof is not current")
         return transfer(doc, raw, proof, key, TRUST)
@@ -34,7 +41,7 @@ def sign(args):
         require(doc["purpose"] == DOMAIN[:-1].decode(), "wrong installation purpose")
         msg = DOMAIN + raw
     else:
-        grant = gate.read(args.installation)
+        grant = read_input(args.installation)
         scope = gate.document(grant, FIELDS)
         require(doc["purpose"] == gate.PURPOSE and doc["approvalMode"] == "single-operator"
                 and doc["approvalModeVersion"] == 0 and doc["renewal"] is None

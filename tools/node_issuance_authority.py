@@ -7,7 +7,7 @@ import os
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from node_overlap_authorization import public_key, utc, uuid_text
+from node_overlap_authorization import public_key as linux_public_key, utc, uuid_text
 from node_overlap_recovery import canonical
 from node_transition_approval import digest, require, secure, unique
 
@@ -57,6 +57,18 @@ def sign_receipt(doc, key):
     return dict(receipt=doc, productSignature=sign(PRODUCT, doc, key))
 
 
+def public_key(directory, name, pin):
+    if os.name != "nt":
+        return linux_public_key(directory, name, pin)
+    from cryptography.hazmat.primitives import serialization
+    from node_bootstrap_issuance import pin as fingerprint
+    from node_bootstrap_windows import secure as windows_secure
+    key = serialization.load_pem_public_key(windows_secure(directory / name).read_bytes())
+    value = fingerprint(key)
+    require(windows_secure(directory / pin).read_text("ascii").strip() == value, "wrong PC5 key")
+    return key, value
+
+
 def verify(trust, role, signature, message):
     key, pin = public_key(trust / "issuance", role + ".pub", role + ".spki-sha256")
     raw = b64decode(signature, validate=True)
@@ -102,7 +114,11 @@ def verify_issuance(plan, raw, signatures, trust):
 
 def append(path, data):
     """A reservation remains spent even if writing or signing later fails."""
-    secure(path.parent)
+    if os.name == "nt":
+        from node_bootstrap_windows import secure as check
+    else:
+        check = secure
+    check(path.parent)
     with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
         stream.write(data)
         stream.flush()
@@ -127,8 +143,12 @@ def unlock(path):
     import warnings
     from cryptography.hazmat.primitives import serialization
 
-    require(sys.stdin.isatty() and secure(path).is_file() and not path.stat().st_mode & 0o077,
-            "private encrypted key and interactive terminal required")
+    require(sys.stdin.isatty(), "interactive terminal required")
+    if os.name == "nt":
+        from node_bootstrap_windows import secure as check
+        require(check(path).is_file(), "private key required")
+    else:
+        require(secure(path).is_file() and not path.stat().st_mode & 0o077, "private key required")
     data = path.read_bytes()
     require(data.startswith(b"-----BEGIN ENCRYPTED PRIVATE KEY-----"), "encrypted PKCS8 required")
     with warnings.catch_warnings():
@@ -141,30 +161,20 @@ def unlock(path):
 
 def close_bootstrap(conn, tenant, closed_by, trust):
     """Caller owns the DB transaction. A DB rollback never unlocks the offline ledger."""
-    from node_bootstrap_issuance import locked, read, write_both
+    from node_bootstrap_exchange import verify_closure
     require(not conn.autocommit or conn.info.transaction_status.name == "INTRANS",
             "bootstrap closure requires a transaction")
     tenant = str(tenant)
-    with locked(trust, tenant) as (homes, plan, state):
-        _, certs, _, closed = state
-        require(set(certs) == {"root", "issuer", "CP"}, "actual bootstrap certificates required")
-        row = conn.execute("SELECT system_identifier::text AS cluster, current_database() AS db "
-                           "FROM pg_control_system()").fetchone()
-        identity = (row["cluster"], row["db"]) if isinstance(row, dict) else tuple(row)
-        require(identity == (plan["systemIdentifier"], plan["database"]), "wrong bootstrap database")
-        plan_hash = digest(canonical(plan))
-        inventory = {p.name: digest(read(p)) for p in homes[0].iterdir() if p.name != "closed"}
-        ledger_hash = digest(canonical(inventory))
-        result = dict(planSha256=plan_hash, ledgerSha256=ledger_hash)
-        if closed is None:
-            row = conn.execute("SELECT epoch::text AS epoch FROM inv.control_epoch "
-                               "WHERE singleton FOR SHARE").fetchone()
-            require(row is not None and (row["epoch"] if isinstance(row, dict) else row[0]) == plan["epoch"],
-                    "bootstrap epoch missing or changed")
-            write_both(homes, "closed", canonical(result))
-        else:
-            # A restore may advance the epoch. Only replay the exact sealed closure.
-            require(closed == canonical(result), "conflicting bootstrap closure")
-        row = conn.execute("SELECT inv.record_bootstrap_closure(%s,%s,%s,%s) AS closed_at",
-                           (tenant, plan_hash, ledger_hash, closed_by)).fetchone()
-        return dict(result, closedAt=stamp(row["closed_at"] if isinstance(row, dict) else row[0]))
+    plan, ledger_hash = verify_closure(trust, tenant)
+    row = conn.execute("SELECT system_identifier::text AS cluster, current_database() AS db "
+                       "FROM pg_control_system()").fetchone()
+    identity = (row["cluster"], row["db"]) if isinstance(row, dict) else tuple(row)
+    require(identity == (plan["systemIdentifier"], plan["database"]), "wrong bootstrap database")
+    row = conn.execute("SELECT epoch::text AS epoch FROM inv.control_epoch WHERE singleton FOR SHARE").fetchone()
+    require(row is not None and (row["epoch"] if isinstance(row, dict) else row[0]) == plan["epoch"],
+            "bootstrap epoch missing or changed")
+    plan_hash = digest(canonical(plan))
+    row = conn.execute("SELECT inv.record_bootstrap_closure(%s,%s,%s,%s) AS closed_at",
+                       (tenant, plan_hash, ledger_hash, closed_by)).fetchone()
+    return dict(planSha256=plan_hash, ledgerSha256=ledger_hash,
+                closedAt=stamp(row["closed_at"] if isinstance(row, dict) else row[0]))
