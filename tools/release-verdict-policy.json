@@ -161,7 +161,7 @@
    "junit": [
     {
      "file": "core-tests\\.xml",
-     "minimumPassed": 12404,
+     "minimumPassed": 12415,
      "artifact": "saintvision-core-evidence"
     },
     {
@@ -944,7 +944,7 @@
    "junit": [
     {
      "file": "backend-tests\\.xml",
-     "minimumPassed": 11915,
+     "minimumPassed": 11926,
      "artifact": "backend-test-distribution-3\\.12-.*",
      "job": "backend (3.12)",
      "properties": {
@@ -966,7 +966,7 @@
     },
     {
      "file": "backend-tests\\.xml",
-     "minimumPassed": 11915,
+     "minimumPassed": 11926,
      "artifact": "backend-test-distribution-3\\.14-.*",
      "job": "backend (3.14)",
      "properties": {
@@ -4722,7 +4722,7 @@
    "junit": [
     {
      "file": "node\\-boot\\.xml",
-     "minimumPassed": 208,
+     "minimumPassed": 215,
      "job": "boot",
      "artifact": "node-boot-junit",
      "tests": {
@@ -4827,6 +4827,13 @@
        "test_fleet_child_public_categories",
        "test_missing_mount_or_unknown_observer_errors_end_first_start[FileNotFoundError]",
        "test_missing_mount_or_unknown_observer_errors_end_first_start[PermissionError]",
+       "test_missing_recovery_floor[duplicate-active-ValueError]",
+       "test_missing_recovery_floor[duplicate-grant-ValueError]",
+       "test_missing_recovery_floor[duplicate-journal-ValueError]",
+       "test_missing_recovery_floor[old-policy-None]",
+       "test_missing_recovery_floor[other-proposal-None]",
+       "test_missing_recovery_floor[replaced-42]",
+       "test_missing_recovery_floor[stopped-43]",
        "test_only_public_batch_timeout_coordinates_survive",
        "test_renewal_refusal_redacts_untrusted_fields",
        "test_restart_after_first_completion_requires_authority",
@@ -7941,6 +7948,50 @@
   {
    "test": "tests\\.integration\\.test_business_start_real_pg::test_remove_timeout_rolls_back_and_same_key_can_commit",
    "reason": "구성원 제외가 읽기 요청에 밀리지 않고, 시간이 지나면 되돌아가 같은 요청으로 다시 할 수 있는지 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_fixed_host::test_missing_recovery_floor\\[stopped\\-43\\]",
+   "reason": "끊긴 복구의 증거를 읽을 때 중복 항목을 거절하고 정책 하한을 바르게 정해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_fixed_host::test_missing_recovery_floor\\[replaced\\-42\\]",
+   "reason": "끊긴 복구의 증거를 읽을 때 중복 항목을 거절하고 정책 하한을 바르게 정해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_fixed_host::test_missing_recovery_floor\\[old\\-policy\\-None\\]",
+   "reason": "끊긴 복구의 증거를 읽을 때 중복 항목을 거절하고 정책 하한을 바르게 정해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_fixed_host::test_missing_recovery_floor\\[other\\-proposal\\-None\\]",
+   "reason": "끊긴 복구의 증거를 읽을 때 중복 항목을 거절하고 정책 하한을 바르게 정해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_fixed_host::test_missing_recovery_floor\\[duplicate\\-active\\-ValueError\\]",
+   "reason": "끊긴 복구의 증거를 읽을 때 중복 항목을 거절하고 정책 하한을 바르게 정해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_fixed_host::test_missing_recovery_floor\\[duplicate\\-journal\\-ValueError\\]",
+   "reason": "끊긴 복구의 증거를 읽을 때 중복 항목을 거절하고 정책 하한을 바르게 정해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_fixed_host::test_missing_recovery_floor\\[duplicate\\-grant\\-ValueError\\]",
+   "reason": "끊긴 복구의 증거를 읽을 때 중복 항목을 거절하고 정책 하한을 바르게 정해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_field_probe_backup::test_backup_preflight\\[recent\\]",
+   "reason": "사전 점검이 실제 PostgreSQL의 백업 기록을 읽어 보관 기간과 시각을 바르게 판단해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_field_probe_backup::test_backup_preflight\\[old\\-retained\\]",
+   "reason": "사전 점검이 실제 PostgreSQL의 백업 기록을 읽어 보관 기간과 시각을 바르게 판단해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_field_probe_backup::test_backup_preflight\\[expired\\]",
+   "reason": "사전 점검이 실제 PostgreSQL의 백업 기록을 읽어 보관 기간과 시각을 바르게 판단해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_field_probe_backup::test_backup_preflight\\[future\\]",
+   "reason": "사전 점검이 실제 PostgreSQL의 백업 기록을 읽어 보관 기간과 시각을 바르게 판단해야 합니다"
   }
  ],
  "exceptions": [
