@@ -107,6 +107,13 @@ def plans(ids, state, bundle, founding, checked):
             old.mkdir(mode=0o700)
             t.no("an unfinished batch in " + base.name, "NB-174", check, "앞 묶음이 닫히지 않았습니다", 1)
             old.rmdir()
+        t.no("no package", "NB-177", (), "lan_pilot.py", 2)
+        put(CLI.parents[2] / "tools/lan_pilot.py", "", 0o644)
+        put(TRUST / "layout-state", str(state) + "\n")
+        t.ok("NB-177", (), "RENEWAL_PACKAGE_FIXED /opt/saintvision/normal")
+        fixed = TRUST / "renewal-package"
+        assert fixed.read_text() == "/opt/saintvision/normal\n" and fixed.stat().st_mode & 0o777 == 0o600
+        t.no("second time", "NB-177", (), "덮어쓰지 않습니다", 2)
         names = {"endpoint, observe, backup, gate, close, s14-check, s14-install, release 중 하나": None, "root 소유의 후보 tools 폴더": REPO / "tools",
                  "승인된 Python의 절대 경로": PY, "PC5가 이 PC에 접속할 때 쓰는 기존 계정. 접속 관문을 쓰면 none": "none",
                  "gate와 close면 창설 상태 폴더의 절대 경로. 나머지는 none": "none"}

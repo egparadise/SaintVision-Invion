@@ -74,6 +74,18 @@ jobs:
         with:
           persist-credentials: false
       - *install
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 1efea494f026e932360c35ae811b6423d874a2e7
+          path: baseline
+      - name: The manager image of the fifth node
+        run: |
+          set -euo pipefail
+          python3 tools/package_normal_renewal.py --repository "$PWD/baseline" --output "$RUNNER_TEMP/n.tar"
+          mkdir "$RUNNER_TEMP/n"
+          tar xf "$RUNNER_TEMP/n.tar" -C "$RUNNER_TEMP/n"
+          docker buildx build --load --build-context renewal="$RUNNER_TEMP/n" -f deploy/Dockerfile.pc5-manager -t layout-manager:trial .
       - name: Build deployment recipes and prepare isolated services
         run: |
           set -euo pipefail

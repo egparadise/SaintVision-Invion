@@ -156,36 +156,32 @@ def fifth(self, pin):
     import tarfile
     from lan_pki import private_pem
     import pc5_material as material
-    source = self.field["work"] / "node5"
+    home = Path("/etc/saintvision")  # where the product's manager looks on Linux; SaintVisionIssuance on PC5
+    source = home / "node5"
     raw = (self.field["work"] / "bundles/node5.tar").read_bytes()
     assert digest(raw) == pin
     with tarfile.open(self.field["work"] / "bundles/node5.tar") as tar:
         assert sorted(tar.getnames()) == ["node5"] + ["node5/" + n for n in sorted(material.FILES - {"node-key.pem"})]
-        tar.extractall(self.field["work"], filter="data")
+        tar.extractall(home, filter="data")
     self.servers["node5"].server_close()
     self.r.put(source / "node-key.pem", private_pem(self.keys["node5"]))
     self.r.put(source / "limits.json", (self.limits / "node5.json").read_bytes())
-    pinned = digest((source / "limits.json").read_bytes())
+    self.manager = dict(nodes=self.ids, hosts={}, managerImage=docker("image", "inspect", "-f", "{{.Id}}", "layout-manager:trial"), generation=1, previous=None)
+    self.r.put(home / "relay.json", canonical(self.manager))
+    self.r.put(home / "operator-node5/operator.pub", (TRUST / "operator.pub").read_bytes())
     docker("volume", "create", "--driver", "local", "sv-pc5-fixed")
-    # A fresh process: this one confines the product's path check to the founding fixture.
-    script = """import json, sys
-from pathlib import Path
-import pc5_linux
-import pc5_material as material
-from node_host_container import create_founding
-from node_transition_approval import digest, secure
-source, pin, *rest = sys.argv[1:]
-pc5_linux.prepare()
-files = material.inputs(Path(source), pin, secure)
-plan = material.check(files, rest[0], digest(files["founding.json"]), *rest[1:], pin)
-material.install(pc5_linux.HOME, files, plan)
-print(create_founding(slot="node5", **json.loads(plan)))
-"""
-    got = subprocess.run([sys.executable, "-B", "-c", script, str(source), pinned, self.ids["node5"], self.node_image, self.job_image, PROFILE, "/probe"],
-                         capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    assert got.returncode == 0, got.stderr[-1500:]
-    self.field["cid"]["node5"] = got.stdout.split()[-1]
-    note("OK node5 bundle accepted by the import check")
+
+    def manage(*args):
+        """The same commands as NB-151c and NB-171, in a fresh process."""
+        got = subprocess.run([PY, "-B", str(REPO / "tools/pc5_manager.py"), *args], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                             env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(REPO / "deploy/lan")})
+        assert got.returncode == 0, (args[0], got.stdout[-500:], got.stderr[-900:])
+        note("OK pc5_manager", args[0])
+        return got.stdout
+    manage("import-node5", "--sha256", digest((source / "founding.json").read_bytes()), "--image", self.node_image, "--cpu-image", self.job_image,
+           "--profile", PROFILE, "--executable", "/probe", "--limits-sha256", digest((source / "limits.json").read_bytes()))
+    self.field["cid"]["node5"] = manage("create-founding").split()[-1]
+    manage("trust-operator", "--pin", (TRUST / "operator.spki-sha256").read_text().strip())
 
 
 def start(self, doc):
@@ -198,6 +194,8 @@ def start(self, doc):
     import node_layout_fleet as fleet
     login = LOGIN
     routes = {slot: [*login, fleet.ENTRY] for slot in self.ids}
+    import pc5_manager
+    routes["node5"] = [*pc5_manager.manager(self.manager), fleet.ENTRY]
     expires = (datetime.now(timezone.utc) + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
     shown = io.StringIO()
     plain = fleet.call
