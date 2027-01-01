@@ -1,0 +1,97 @@
+name: Field blocks word for word
+on:
+  push:
+    branches: [ci/claude/field-blocks-c13]
+permissions:
+  contents: read
+env:
+  PRODUCT: 17d75f6a6254f92a21f70d2dc54fefe45b324167
+  MINIO_IMAGE: docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      REHEARSE_RETRY: '0'
+      PRIOR: 72af3e4257462a98f6af2e7c55ddae05adbcefed
+      PYTHONPATH: .:src:services/control-plane/src:tools:tests:tests/integration
+      FIELD_BLOCKS: ${{ github.workspace }}/field/field_blocks
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: 17d75f6a6254f92a21f70d2dc54fefe45b324167, fetch-depth: 0, persist-credentials: false}
+      - name: A separate clean candidate folder owned by root
+        run: |
+          test "$(git rev-parse HEAD)" = "$PRODUCT"
+          sudo mkdir -p /opt/field && sudo cp -R "$GITHUB_WORKSPACE" /opt/field/candidate && sudo chown -R root:root /opt/field
+      - uses: actions/checkout@v4
+        with: {path: field, persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - name: Images, packages and earlier sources
+        run: |
+          python tools/ci_images.py postgres:16-alpine python:3.12-slim "$MINIO_IMAGE" & images=$!
+          python -m pip install -q -r requirements-backend.txt -r requirements-test.txt playwright==1.62.0 & packages=$!
+          git worktree add -q --detach "$RUNNER_TEMP/old74" 31e466c45ef7c79658b5448b1c03844f0084b49a
+          git worktree add -q --detach "$RUNNER_TEMP/restore" "$PRODUCT"
+          git fetch -q origin caaf7b692bd828b22bc2f09a146ae7d32dbb3616
+          git show caaf7b692bd828b22bc2f09a146ae7d32dbb3616:tests/rollback-01b1-restore.sh > "$RUNNER_TEMP/rollback-01b1-restore.sh"
+          wait "$images"; wait "$packages"
+      - name: The terminal tells success, failure and an unanswered question apart
+        run: sudo --preserve-env=PATH "$(command -v python)" -B field/field_blocks/selftest.py
+      - name: Six release blocks in one upgrade and return
+        run: |
+          export PATH="/usr/lib/postgresql/16/bin:$PATH" INV_PYTHON_NODE_IMAGE="sha256:$(printf '%064d' 1)"
+          mkdir -p apps/web/dist
+          python field/field_blocks/overlay.py
+          bash tests/release_journey.sh failed-upgrade
+  certificate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      PROXY: nginx@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: 17d75f6a6254f92a21f70d2dc54fefe45b324167, fetch-depth: 2, path: product, persist-credentials: false}
+      - uses: actions/checkout@v4
+        with: {path: field, persist-credentials: false}
+      - name: Root-owned product folder and a store on the private network
+        run: |
+          python3 product/tools/ci_images.py "$MINIO_IMAGE" "$PROXY"
+          sudo mkdir -p /opt/field && sudo cp -R product /opt/field/product && sudo chown -R root:root /opt/field
+          docker network create field_saintvision-net
+          docker run -d --name field-store --network field_saintvision-net --network-alias minio -v /data \
+            -e MINIO_ROOT_USER=field -e MINIO_ROOT_PASSWORD="$(openssl rand -hex 20)" "$MINIO_IMAGE" server /data --address :9000
+      - name: Certificate block
+        run: sudo --preserve-env=PATH,RUNNER_ENVIRONMENT,PROXY python3 -B field/field_blocks/certificate.py
+  node:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      FIELD_HOME: /var/lib/field-blocks
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: 17d75f6a6254f92a21f70d2dc54fefe45b324167, fetch-depth: 0, path: product, persist-credentials: false}
+      - uses: actions/checkout@v4
+        with: {path: field, persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: product/services/node-agent/go.mod, cache-dependency-path: product/services/node-agent/go.sum}
+      - name: Node image, renewal package and a permanent Python
+        run: |
+          python -B product/tools/ci_images.py alpine:3.21 golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0 & images=$!
+          mkdir image && cp product/deploy/lan/Dockerfile.node image/Dockerfile
+          (cd product/services/node-agent && CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/image/inv-node" ./cmd/inv-node)
+          wait "$images"; docker build -q -t field-node:1 image
+          python -B product/tools/package_normal_renewal.py --repository product --output bundle.tar
+          sudo "$(command -v python)" -m venv /opt/saintvision/venv
+          sudo /opt/saintvision/venv/bin/python -m pip install -q cryptography 'psycopg[binary]'
+          sudo install -d -m 0755 "$FIELD_HOME" "$FIELD_HOME/normal"
+          sudo tar -xf bundle.tar -C "$FIELD_HOME/normal" --no-same-owner
+          sudo cp -R product "$FIELD_HOME/product"; sudo cp -R product "$FIELD_HOME/operating"
+          sudo chown -R root:root "$FIELD_HOME" /opt/saintvision; sudo chmod -R go-w "$FIELD_HOME" /opt/saintvision
+          echo "BUNDLE_PIN=$(sha256sum "$FIELD_HOME/normal/manifest.json" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - name: Node blocks
+        run: |
+          echo "package list $BUNDLE_PIN"
+          sudo --preserve-env=PATH,RUNNER_ENVIRONMENT,FIELD_HOME,BUNDLE_PIN env NODE_BINARY=/bin/true /opt/saintvision/venv/bin/python -B field/field_blocks/node.py
