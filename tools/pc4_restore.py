@@ -32,7 +32,73 @@ def volumes(name):
     return docker("volume", "ls", "-q", "--filter", "name=^" + name + "$").strip()
 
 
-class Target:
+LABEL = "org.saintvision.pc4.run"
+
+
+class Owned:
+    """Never adopt a name after create failed or the original ID disappeared."""
+
+    def __init__(self, prefix):
+        self.name = prefix + uuid.uuid4().hex
+        self.token = uuid.uuid4().hex
+        self.cid = None
+        self.removed = self.dropped = self.linked = False
+
+    def volume_owned(self):
+        meta = json.loads(docker("volume", "inspect", self.name))[0]
+        require(meta["Name"] == self.name and meta["Labels"].get(LABEL) == self.token, "volume identity")
+
+    def create(self, args, *, volume=False):
+        require(not containers(self.name) and not volumes(self.name), "object collision")
+        label = LABEL + "=" + self.token
+        if volume:
+            require(docker("volume", "create", "--label", label, self.name).strip() == self.name.encode(),
+                    "volume creation")
+            self.volume_owned()
+        cid = docker("create", "--pull=never", "--network=none", "--label", label,
+                     "--name", self.name, *args).decode().strip()
+        require(re.fullmatch("[0-9a-f]{64}", cid), "container ID")
+        self.cid = cid
+        info = self.inspect()
+        require(info["HostConfig"]["NetworkMode"] == "none", "network")
+        if volume:
+            self.volume_owned()
+            require(any(m["Type"] == "volume" and m["Name"] == self.name
+                        and m["Destination"] == "/var/lib/postgresql/data" for m in info["Mounts"]),
+                    "volume binding")
+            self.linked = True
+
+    def inspect(self):
+        require(self.cid and containers(self.name) == self.cid.encode(), "container replaced or absent")
+        info = json.loads(docker("inspect", self.cid))[0]
+        require(info["Id"] == self.cid and info["Name"] == "/" + self.name
+                and info["Config"]["Labels"].get(LABEL) == self.token, "container identity")
+        return info
+
+    def remove(self):
+        self.inspect()
+        answer = docker("rm", "-fv", self.cid)
+        self.removed = True
+        return answer
+
+    def drop(self):
+        require(self.linked and self.removed and not self.dropped and not containers(self.name),
+                "volume ownership uncertain")
+        self.volume_owned()
+        require(not docker("ps", "-aq", "--filter", "volume=" + self.name).strip(), "volume attached")
+        result = docker("volume", "rm", self.name)
+        self.dropped = True
+        return result
+
+    def clean(self):
+        if self.cid and not self.removed:
+            self.remove()
+        if self.linked and not self.dropped:
+            self.drop()
+        require(not containers(self.name) and not volumes(self.name), "unconfirmed resource retained")
+
+
+class Target(Owned):
     """The peer cannot supply a host path, executable, image, mount or Docker option."""
 
     def __init__(self, home, image):
@@ -40,9 +106,8 @@ class Target:
         self.socket = home / "pg"
         self.socket.mkdir()
         self.socket.chmod(0o777)  # enclosed by the host's private 0700 directory
-        self.name = "pc3-restore-" + uuid.uuid4().hex
-        self.alias = self.cid = None
-        self.removed = self.dropped = False
+        super().__init__("pc3-restore-")
+        self.alias = None
 
     def request(self, a):
         require(type(a) is list and a and all(type(x) is str for x in a), "request")
@@ -55,12 +120,11 @@ class Target:
             require(a == head + [alias, "--mount", "type=bind,src=/run/pg,dst=/socket", "-d",
                                   "--mount", f"type=volume,src={alias},dst=/var/lib/postgresql/data"] + tail,
                     "target launch")
-            require(not containers(self.name) and not volumes(self.name), "target collision")
+            self.create(["--mount", f"type=bind,src={self.socket},dst=/socket",
+                         "--mount", f"type=volume,src={self.name},dst=/var/lib/postgresql/data", *tail],
+                        volume=True)
             self.alias = alias
-            self.cid = docker(*head, self.name, "--mount", f"type=bind,src={self.socket},dst=/socket",
-                              "-d", "--mount", f"type=volume,src={self.name},dst=/var/lib/postgresql/data",
-                              *tail).decode().strip()
-            require(re.fullmatch("[0-9a-f]{64}", self.cid), "container identity")
+            docker("start", self.cid)
             return self.cid.encode()
         if self.cid and not self.removed:
             if a == ["inspect", "-f", "{{.HostConfig.NetworkMode}}", self.cid]:
@@ -70,26 +134,14 @@ class Target:
             if a == ["exec", self.cid, "df", "-Pk", "/var/lib/postgresql/data"]:
                 return docker("exec", self.cid, "df", "-Pk", "/var/lib/postgresql/data")
             if a == ["rm", "-fv", self.alias]:
-                result = docker("rm", "-fv", self.cid)
-                self.removed = True
-                return result
+                return self.remove()
         if self.removed and not self.dropped and a == ["volume", "rm", "-f", self.alias]:
-            result = docker("volume", "rm", "-f", self.name)
-            self.dropped = True
-            return result
+            return self.drop()
         if self.dropped and a == ["volume", "ls", "-q", "--filter", "name=" + self.alias]:
             return volumes(self.name)
         if self.dropped and a == ["ps", "-aq", "--filter", "name=^/" + self.alias + "$"]:
             return containers(self.name)
         raise ValueError("unsupported target operation")
-
-    def clean(self):
-        if self.alias:
-            if containers(self.name):
-                docker("rm", "-fv", self.name)
-            if volumes(self.name):
-                docker("volume", "rm", self.name)
-            require(not containers(self.name) and not volumes(self.name), "target cleanup")
 
 
 def serve(listener, target, proc):
@@ -130,17 +182,16 @@ def verify(args, home):
         require(re.fullmatch("sha256:[0-9a-f]{64}", image)
                 and docker("image", "inspect", "-f", "{{.Id}}", image).decode().strip() == image, "image pin")
     target = Target(home, args.postgres)
-    name = "pc4-verify-" + uuid.uuid4().hex
-    require(not containers(name), "tool collision")
-    print("temporary objects", name, target.name, file=sys.stderr, flush=True)
+    tool = Owned("pc4-verify-")
+    print("temporary objects", tool.name, target.name, file=sys.stderr, flush=True)
     data = home / "data"
     data.mkdir()
     (data / "snapshot").mkdir()
     bridge = home / "bridge"
     bridge.mkdir()
-    cmd = ["docker", "run", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
+    cmd = ["--read-only", "--tmpfs", "/var/lib/postgresql/data:rw,noexec,nosuid,nodev", "--cap-drop=ALL",
            "--security-opt=no-new-privileges", "--user", f"{os.getuid()}:{os.getgid()}",
-           "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,mode=1777", "--name", name,
+           "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,mode=1777",
            "--mount", f"type=bind,src={bridge},dst=/run/verify,readonly",
            "--mount", f"type=bind,src={target.socket},dst=/run/pg,readonly",
            "--mount", f"type=bind,src={data},dst=/data",
@@ -154,24 +205,23 @@ def verify(args, home):
         listener.listen(1)
         listener.settimeout(.25)
         try:
-            with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out) as proc:
+            tool.create(cmd)
+            with subprocess.Popen(["docker", "start", "-a", tool.cid], stdin=subprocess.DEVNULL, stdout=out) as proc:
                 try:
                     serve(listener, target, proc)
                 finally:
                     if proc.poll() is None:
                         proc.kill()
             require(proc.returncode == 0 and target.dropped, "restore rejected")
-            require(docker("inspect", "-f", "{{.HostConfig.NetworkMode}}", name).strip() == b"none",
-                    "tool network")
+            state = tool.inspect()["State"]
+            require(state["Status"] == "exited" and state["ExitCode"] == 0, "tool failed")
             out.seek(0)
             report = json.load(out)
             require(report["manifestSha256"] == args.pin and report["network"] == "none"
                     and report["removed"] is True and report["pinConfirmed"] is True, "restore result")
         finally:
             try:
-                if containers(name):
-                    docker("rm", "-fv", name)
-                require(not containers(name), "tool cleanup")
+                tool.clean()
             finally:
                 target.clean()
     return report
