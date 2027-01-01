@@ -177,9 +177,29 @@ button {
   }
 }
 
-.portal-header {
+/* One minute before the login ends the page gives up the height of this bar (ExpiryWarning.tsx), so that the
+   bar covers nothing: what sticks or floats starts below it, and what is scrolled to comes to rest below it. */
+.expiry-warning {
   position: sticky;
   top: 0;
+  z-index: 1200;
+  padding: 4px 12px;
+  border-bottom: 2px solid var(--color-risk-l2);
+  background-color: var(--color-bg-surface);
+  color: var(--color-text-primary);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+html {
+  --expiry-bar: 0px;
+  scroll-padding-top: var(--expiry-bar);
+}
+
+.portal-header {
+  position: sticky;
+  top: var(--expiry-bar);
 }
 
 /* In a small window, or a large one magnified (1280 by 1024 at 400% is about 320 by 256), the wrapped
@@ -193,6 +213,7 @@ button {
 /* A dialog taller than the window scrolls, so that its buttons stay in reach. One that fits stays centred:
    the margins do that, because a centred flex item that is too tall cannot be scrolled to its top. */
 [role="dialog"][aria-modal="true"]:not(#desktop-start-menu-dropdown) {
+  top: var(--expiry-bar) !important;
   align-items: flex-start !important;
   overflow-y: auto;
   overflow-wrap: anywhere;
