@@ -245,8 +245,21 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   const [newContribMode, setNewContribMode] = useState<'read_write' | 'read_only'>('read_write');
   const [newContribCapacityGB, setNewContribCapacityGB] = useState('');
   const contributionNode = nodes.find((node) => node.id === (newContribNode || nodes[0]?.id));
-  const pathExample = contributionNode?.os === 'linux' ? '예: /srv/storage'
-    : contributionNode?.os === 'windows' ? '예: C:\\SaintVision\\StorageData' : '선택한 노드의 절대 경로';
+  // Project-scoped lists may omit the OS. Never borrow another node's example.
+  const lookupId = activeTab === 'storage' && contributionNode?.os === 'unknown' ? contributionNode.id : undefined;
+  const [folderOs, setFolderOs] = useState<{ id: string; os: string } | null>(null);
+  useEffect(() => {
+    setFolderOs(null);
+    if (!lookupId) return;
+    let current = true;
+    getNodeDetail(lookupId).then(({ node }) => {
+      if (current && node.nodeId === lookupId) setFolderOs({ id: lookupId, os: node.osType });
+    }).catch(() => { /* Keep the generic absolute-path hint. */ });
+    return () => { current = false; };
+  }, [lookupId]);
+  const selectedOs = folderOs && folderOs.id === lookupId ? folderOs.os : contributionNode?.os;
+  const pathExample = selectedOs === 'linux' ? '예: /srv/storage'
+    : selectedOs === 'windows' ? '예: C:\\SaintVision\\StorageData' : '선택한 노드의 절대 경로';
   const canRegister = Boolean(contributionNode && newContribPath.trim());
   const contribIdempotencyKeyRef = useRef<string | null>(null);
 
