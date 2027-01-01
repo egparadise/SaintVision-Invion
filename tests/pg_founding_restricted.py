@@ -286,6 +286,35 @@ class Recovery:
         if self.single:
             registered = cli("register", path)
             self.mark(purpose + " registered")
+            if not getattr(getattr(self,"linux",None),"initial",False):
+                import node_approval_server as companion
+                from node_founding_approval import parse
+                previous = self.trust/"founding"/doc["predecessor"]["operation"]/"approval.json"
+                with self.monkeypatch.context() as patch:
+                    if os.name == "nt":
+                        import node_founding_status, node_bootstrap_windows
+                        for module in (companion,node_founding_status,node_bootstrap_windows):
+                            patch.setattr(module,"secure",lambda p: p.resolve(strict=True).relative_to(self.tmp) and p)
+                    dsn = (self.tmp/"state/admin.dsn").read_text()
+                    clock = companion.db_time
+                    if os.name=="nt": patch.setattr(companion, "db_time", lambda c: clock(c)+timedelta(minutes=60))
+                    with psycopg.connect(dsn) as c:
+                        result = companion.verified_target(c,previous.read_bytes(),raw,self.trust)
+                        assert c.execute("SHOW transaction_read_only").fetchone()==("on",)
+                        assert c.execute("SHOW transaction_isolation").fetchone()==("repeatable read",)
+                        assert result==options
+                    altered = parse(raw)
+                    if issuing:
+                        altered["members"]["node3"]["endpoint"]="https://192.0.2.10:1234"
+                    else:
+                        altered["predecessor"]["checkpoint"]="0"*64
+                    with pytest.raises(ValueError), psycopg.connect(dsn) as c:
+                        companion.verified_target(c,previous.read_bytes(),canonical(altered),self.trust)
+                    if hasattr(self,"linux"):
+                        self.linux.input_document=path
+                        self.linux.input_approval=previous
+                    options = result
+                    print("READ_ONLY_TARGET",purpose,flush=True)
         with self.linux.api(options) if hasattr(self, "linux") else self.server(options) as api:
             route = "/v1/operations/single-documents/"
             headers = {"Authorization": "Bearer " + self.jwt.token(), "Idempotency-Key": "test-key"}

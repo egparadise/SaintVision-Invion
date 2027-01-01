@@ -184,7 +184,17 @@ class Linux:
                 yield client
             return
         path = self.r.tmp / (options["purpose"] + ".json")
-        self.r.put(path, canonical(options))
+        args=("node_approval_server","target","--approval",self.input_approval,"--document",self.input_document,
+              "--dsn-file",self.state/"admin.dsn","--out",path)
+        assert tool(*args).startswith(b"APPROVAL_TARGET_READY ")
+        assert json.loads(path.read_bytes())==options and path.stat().st_mode & 0o777 == 0o600
+        try:
+            tool(*args)
+        except RuntimeError:
+            assert json.loads(path.read_bytes())==options
+        else:
+            raise AssertionError("target overwritten")
+        print("TARGET_CLI_OK",options["purpose"],flush=True)
         assert tool("node_approval_server", "start", "--target", path) == b"APPROVAL_ONLY_READY"
         self.r.mark("restricted startup")
         try:

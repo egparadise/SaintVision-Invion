@@ -290,6 +290,8 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None):
 
     if containers:
         recovery.linux = Linux(recovery, state, keys, root, issuer, ids, hosts, servers)
+        if not recovery.linux.initial:
+            doc["expires"]=(datetime.now(timezone.utc)+timedelta(minutes=11)).isoformat()
         recovery.linux.seed(doc)
         recovery.linux.deploy()
     hooks = tmp_path / "hooks"
@@ -481,7 +483,11 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None):
             recovery.stopped(now)
         cli("begin")
         cli("enroll", stop="after")
-        active = True
+        if containers:
+            import time
+            print("Waiting for actual predecessor expiry",flush=True)
+            time.sleep(max(0,(datetime.fromisoformat(doc["expires"])-datetime.now(timezone.utc)).total_seconds()+1))
+        active = not containers
         cli("resume", reject=True)
         active = False
         prior = cli("status")["predecessor"]
