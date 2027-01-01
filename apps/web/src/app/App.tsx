@@ -29,6 +29,7 @@ import { EvidenceViewer } from '@/features/evidence/EvidenceViewer';
 import { ApprovalCenter } from '@/features/approvals/ApprovalCenter';
 import { RunTerminal } from '@/features/terminal/RunTerminal';
 import { loginIdentity } from '@/features/auth/Login';
+import { ExpiryWarning } from '@/app/ExpiryWarning';
 import { forgetEdits, suspendEdits, takeDeniedNotice } from '@/features/editor/expiryDrafts';
 import { clearDrafts } from '@/features/editor/editorDrafts';
 import { Login } from '@/features/auth/Login';
@@ -156,7 +157,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
       window.removeEventListener('pagehide', forgetEdits);
     };
   }, []);
-  const warning = expiring && <p role="alert" data-testid="session-expiring">로그인이 1분 안에 끝납니다. 편집을 저장하세요. 만료 뒤에는 이 탭에서 같은 계정으로 다시 로그인하세요.</p>;
+  const warning = expiring && <ExpiryWarning />;
   const editorOwner = React.useRef<string | null>(null);
   React.useEffect(() => {
     if (!currentUser) return;
@@ -1016,8 +1017,9 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
   );
 
   return (
+    <>
+    {warning}
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
-      {warning}
       {globalErrorBanner}
       <Header
         onSwitchToDesktop={currentUser && projectId ? () => {
@@ -1626,5 +1628,6 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
         SaintVision-Invion Intranet Web Portal · Owned by Gemini (Antigravity) · Strict Governance L0~L3
       </footer>
     </div>
+    </>
   );
 };
