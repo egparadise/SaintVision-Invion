@@ -625,9 +625,24 @@ def test_supplement_screen(monkeypatch, tmp_path):
         # refuse the one that began first and ended last, so the two callers here take turns.
         observing = Lock()
 
+        revoked = Event()
+
         def observe():
+            from inv.errors import DomainError
+
             with observing:
-                poll_resources(observer, node_principal, report)
+                if not revoked.is_set():
+                    return poll_resources(observer, node_principal, report)
+                try:
+                    poll_resources(observer, node_principal, report)
+                except DomainError as error:
+                    if (error.code, error.status, error.detail) != (
+                        "NODE-0033", 403, "Node channel authority changed or expired"
+                    ):
+                        raise
+                    report["revokedPollRefused"] = True
+                else:
+                    raise AssertionError("revoked channel still permitted observation")
 
         def run_workers():
             last_obs = 0.0
@@ -1238,9 +1253,26 @@ def test_supplement_screen(monkeypatch, tmp_path):
                                 expect(tid("kill-switch-active-banner")).to_have_count(0)
                             else:
                                 page.get_by_role("button", name="노드 Drain 통제 (ADR-054)", exact=True).click()
-                                tid(f"request-quarantine-btn-{node_id}").click()
-                                expect(tid("quarantine-certificate")).to_have_text(re.compile(".+"))
-                                apply_action("quarantine", "/quarantine", 202, node_id)
+                                from card25_pool_revoked import revoked_source, check_receipt, matches
+
+                                report["card25"] = "source"
+                                with observing:
+                                    facts = revoked_source(page, node_id, pilot, run_cli)
+                                    revoked.set()
+                                observe()
+                                assert report["revokedPollRefused"] is True
+                                take_shot(page, "already-revoked.png")
+                                report["card25"] = "approval"
+                                with page.expect_response(
+                                    lambda r: matches(r, "POST", "operations/containment-approvals")
+                                ) as proposed, page.expect_response(
+                                    lambda r: matches(r, "POST", f"nodes/{node_id}/quarantine"), timeout=90000
+                                ) as executed:
+                                    apply_action("quarantine", "/quarantine", 202, node_id)
+                                report["card25"] = "receipt"
+                                control = api("GET", f"nodes/{node_id}/control")
+                                check_receipt(page, node_id, facts, proposed, executed, control)
+                                report["card25"] = "already revoked, two approvals and receipt matched; wrong mode and version rejected"
                                 assert details["quarantine"] == "quarantined"
                                 expect(tid("quarantine-receipt")).to_be_visible()
                                 app1_page.get_by_role("button", name="노드 Drain 통제 (ADR-054)", exact=True).click()
