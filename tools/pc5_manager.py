@@ -42,7 +42,9 @@ def manager(cfg, *, setup=False, source=None):
             "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m",
             "--mount", f"type=volume,source={VOLUME},target={BASE},volume-nocopy"]
     if source is not None:
-        require(setup and source.name in ("node5", "operator-node5", "backup-node5") and not any(c in str(source) for c in ',\r\n"'),
+        round_input = (source.name in ("inspect-install", "install", "finalize")
+                       and HEX.fullmatch(source.parent.name) and source.parent.parent.name == "renewal-node5")
+        require(setup and (round_input or source.name in ("node5", "operator-node5", "backup-node5")) and not any(c in str(source) for c in ',\r\n"'),
                 "fixed offline input only")
         cmd = [v for v in cmd if not v.startswith(("--cap-add=", "--cap-drop="))]
         cmd.extend("--cap-drop=" + cap for cap in ("AUDIT_WRITE", "FSETID", "KILL", "MKNOD",
@@ -110,6 +112,9 @@ def main():
     action, *args = sys.argv[1:]
     home = Path.home() / "SaintVisionIssuance" if os.name == "nt" else Path("/etc/saintvision")
     cfg = decode(protected(home / "relay.json").read_bytes())
+    if action == "renew":
+        from pc5_renewal import run
+        return run(cfg, home, args)
     if action in ("trust-operator", "backup-setup"):
         from pc5_material import provision
         return provision(cfg, home, action, args)

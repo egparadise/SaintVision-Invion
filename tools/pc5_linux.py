@@ -99,9 +99,16 @@ def main(entry, *args):
         prepare()
         receive(HOME, *args)
         return
+    if entry == PREFIX + "renew-import" or (entry == PREFIX + "renew-worker" and args[0].startswith("export-")):
+        from pc5_renewal import receive, execute
+        require(not os.path.lexists(SOCKET), "offline transfer only")
+        return (receive if entry.endswith("import") else execute)(*args)
     info = os.stat(SOCKET, follow_symlinks=False)
     require(stat.S_ISSOCK(info.st_mode) and 0 < info.st_gid < 2**32 - 1, "invalid Docker socket group")
     require(os.path.samefile(HOME / "etc", "/etc/saintvision"), "trust mount differs")
+    if entry == PREFIX + "renew-worker":
+        from pc5_renewal import execute
+        return execute(*args)
     if entry == MANUAL:
         manual(*args)
     elif entry == PREFIX + "layout-endpoint" and not args:
