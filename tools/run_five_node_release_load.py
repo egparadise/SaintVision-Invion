@@ -22,6 +22,10 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+if __name__ == "__main__":
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from tools import placement_benchmark
 from tools.long_run_load import reconnect_matches
 
@@ -411,7 +415,7 @@ def _public_key(path: Path) -> Ed25519PublicKey:
 
 
 def load_approval(manifest: dict[str, Any], path: Path, public_key_path: Path, *,
-                  now: datetime | None = None) -> dict[str, Any]:
+                  now: datetime | None = None, cleanup_only: bool = False) -> dict[str, Any]:
     try:
         document = _object(json.loads(Path(path).read_text(encoding="utf-8")), "approval")
         _require(set(document) == {"schemaVersion", "payload", "signature"},
@@ -439,7 +443,7 @@ def load_approval(manifest: dict[str, Any], path: Path, public_key_path: Path, *
     current = now or datetime.now(timezone.utc)
     approved_at = _time(payload["approvedAt"], "approvedAt")
     expires_at = _time(payload["expiresAt"], "expiresAt")
-    _require(approved_at <= current < expires_at, "approval is not currently valid")
+    _require(approved_at <= current and approved_at < expires_at and (cleanup_only or current < expires_at), "approval is not currently valid")
     return payload
 
 
@@ -850,6 +854,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--approval-file", type=Path)
     parser.add_argument("--approval-public-key", type=Path)
     parser.add_argument("--journal", type=Path)
+    parser.add_argument("--screen-drafts", choices=("prepare", "clean"),
+                        help="manage signed synthetic probes during observation, or only reconcile them")
     parser.add_argument("--screen-field", type=Path, help="observe ten signed runs without starting work")
     parser.add_argument("--placement-field", type=Path, help="private S05 operator input directory")
     parser.add_argument("--recover-only", action="store_true", help="reconcile interrupted reservations only")
@@ -861,8 +867,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.execute and (args.approval_file is None or args.approval_public_key is None or args.journal is None):
             raise ManifestError("execute requires approval file, approval public key and resource journal")
         manifest = _read_json(args.manifest)
-        if args.execute and (args.screen_field or "screen" in manifest):
+        if args.execute and (args.screen_field or args.screen_drafts or "screen" in manifest):
             try:
+                if args.screen_drafts:
+                    import sys
+                    root = Path(__file__).resolve().parents[1]
+                    sys.path[:0] = [str(root), str(root / "services/control-plane/src")]
                 from tools.screen_load import run
                 _require(args.screen_field and "screen" in manifest, "screen mode required")
                 result = run(manifest, args)
@@ -879,15 +889,22 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             result = plan(manifest)
-        _write_json(args.output, result)
+        if args.screen_drafts and args.execute:
+            if not args.screen_field or not hasattr(os, "geteuid"):
+                return 3
+            from tools.screen_load import persist, private
+            _require(args.output == private(args.screen_field, True) / "summary.json", "private summary required")
+            persist(args.output, result)
+        else:
+            _write_json(args.output, result)
     except (ManifestError, OSError) as error:
         result = {"schemaVersion": RESULT_SCHEMA, "status": "REJECTED", "reason": str(error)}
-        if args.manifest.resolve() != args.output.resolve():
+        if not args.screen_drafts and args.manifest.resolve() != args.output.resolve():
             _write_json(args.output, result)
         print(json.dumps(result, sort_keys=True))
         return 2
     print(json.dumps(result, sort_keys=True))
-    if result["status"] in {"MEETS_TARGET", "COLLECTED"}:
+    if result["status"] in {"MEETS_TARGET", "COLLECTED", "CLEANED"}:
         return 0
     return 3 if result["status"] == "UNMEASURED" else 1
 

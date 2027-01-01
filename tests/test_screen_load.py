@@ -139,3 +139,117 @@ def test_matching_cancel_and_calibrated_elapsed(change):
             screen.observe_event(*args)
     else:
         assert screen.observe_event(*args).get("referenceMs") == (1500 if change=="valid" else None)
+
+
+
+@pytest.fixture
+def drafts(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from inv.ids import new_id
+    from uuid import uuid4
+    # Only the disk primitive is replaced on Windows. The Linux trial uses fsync and flock.
+    monkeypatch.setattr(screen, "private", lambda p: p)
+    monkeypatch.setattr(screen, "persist", lambda p, v: p.write_bytes(screen.plan._canonical(v)))
+    tenant, project, epoch = str(uuid4()), new_id("prj"), str(uuid4())
+    manifest = dict(screen=dict(drafts=dict(operator="actor", epoch=epoch, eventCount=1),
+                                eventRuns=[], policyRuns=[]), sourceSha="a"*40)
+    db, states, cancelled = {}, {}, []
+    def query(sql, params=None):
+        if "control_epoch" in sql:
+            return SimpleNamespace(fetchone=lambda:dict(epoch=epoch))
+        assert params[:2] == (tenant, project) and "api.run.create" in sql
+        return SimpleNamespace(fetchall=lambda:[db[k] for k in params[2] if k in db])
+    probe = SimpleNamespace(tenant=tenant, project=project, manifest=manifest, running=lambda:None,
+                            reader=lambda:nullcontext(SimpleNamespace(execute=query)))
+    def create(key):
+        progress = json.loads((tmp_path/"progress.json").read_bytes())
+        assert progress["attempted"] == len(db)+1 and (tmp_path/"intent.json").is_file()
+        rid = new_id("run")
+        row = dict(tenantId=tenant, projectId=project, runId=rid, version=1, state="draft", attempt=0)
+        db[key] = dict(key=key, request_hash=batch.request_hash, response=row)
+        states[rid] = dict(row, resourceReleasePending=False)
+        return row
+    def cancel(rid, version, idempotency_key):
+        assert version == states[rid]["version"]
+        cancelled.append(rid)
+        states[rid]["state"] = "cancelled"
+    http = SimpleNamespace(base_url="https://example.invalid", screen_create=create,
+                           run=lambda rid:states[rid], cancel=cancel)
+    batch = screen.DraftBatch(manifest, tmp_path, http, probe)
+    batch.begin()
+    batch.body = {}
+    return SimpleNamespace(batch=batch, db=db, states=states, cancelled=cancelled, create=create)
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_creation_interrupt_uses_only_scoped_ledger(drafts, lost):
+    b = drafts.batch
+    def interrupt(key):
+        if lost:
+            drafts.create(key)
+        raise KeyboardInterrupt
+    b.http.screen_create = interrupt
+    with pytest.raises(KeyboardInterrupt):
+        b.create(lambda:None)
+    (b.journal/"drafts.json").write_text('{"runId":"unrelated"}')
+    assert b.clean()["unconfirmed"] == ([] if lost else [0])
+    assert drafts.cancelled == list(drafts.states)
+    assert b.clean()["unconfirmed"] == ([] if lost else [0])
+    assert drafts.cancelled == list(drafts.states)
+
+
+@pytest.mark.parametrize("bad", ["actor", "projectId", "tenantId", "intent", "other_state", "pending"])
+def test_clean_refuses_mismatch_or_unreturned(drafts, bad):
+    b = drafts.batch
+    b.checkpoint("creating", 1)
+    row = drafts.create(b.keys[0])
+    if bad == "actor":
+        drafts.db[b.keys[0]]["request_hash"] = "0"*64
+    elif bad == "intent":
+        (b.journal/"intent.json").write_text("{}")
+    elif bad in ("pending","other_state"):
+        drafts.states[row["runId"]].update(state="cancelled" if bad=="pending" else "running",
+                                           resourceReleasePending=True)
+        assert b.clean()["unconfirmed"] == [0]
+        assert not drafts.cancelled
+        return
+    else:
+        row[bad] = "other"
+    with pytest.raises(screen.plan.ManifestError):
+        b.clean()
+    assert not drafts.cancelled
+
+
+def test_prepare_expiry_stops_then_clean_only(drafts):
+    b = drafts.batch
+    b.create(lambda:None)
+    called = []
+    def prepare(rid, data, key):
+        called.append(key)
+        drafts.states[rid].update(state="awaiting_approval",version=4)
+        return dict(run=drafts.states[rid])
+    b.http.screen_prepare = prepare
+    def guard():
+        if called:
+            raise screen.plan.ManifestError("expired")
+    with pytest.raises(screen.plan.ManifestError, match="expired"):
+        b.prepare(guard)
+    assert len(called)==1 and len(drafts.cancelled)==1
+    assert b.clean()["unconfirmed"] == [] and len(drafts.cancelled)==31
+
+
+def test_expired_http_approval_is_only_for_reconciliation(tmp_path):
+    from test_five_node_http_adapter import approval
+    from tools.five_node_http_adapter import ApprovalError
+    path = approval(tmp_path, 1234, expiresAt="2021-01-01T00:00:00Z")
+    args = dict(approval_path=path, approval_public_key=tmp_path/"approval.pub",
+                source_sha="a"*40, project_id="project", tenant_id="tenant",
+                base_url="http://127.0.0.1:1234", token_provider=lambda:pytest.fail("unexpected token"))
+    with pytest.raises(ApprovalError):
+        screen.ApprovedHttpAdapter(**args)
+    adapter = screen.ApprovedHttpAdapter(**args, cleanup_only=True)
+    for op in ("screen_create","screen_prepare","create_run","prepare_model_run"):
+        with pytest.raises(ApprovalError):
+            adapter._approval_for_operation(op)
+    for op in ("session","run","cancel"):
+        adapter._approval_for_operation(op)

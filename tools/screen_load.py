@@ -1,4 +1,4 @@
-"""Read-only observer for PLAN-BACKEND-001. Never launches or cancels user work."""
+"""Observe ten runs. Optional signed synthetic drafts never vote or enqueue."""
 from __future__ import annotations
 
 import hashlib
@@ -7,6 +7,9 @@ import math
 import os
 import signal
 import time
+import stat
+from pathlib import Path
+from uuid import uuid4, uuid5, NAMESPACE_URL
 
 from tools import run_five_node_release_load as plan
 from tools.five_node_http_adapter import ApprovedHttpAdapter
@@ -210,13 +213,16 @@ def policy_ready():
     print("POLICY_READY", flush=True)
 
 
-def observe_policy(probe, guard, record):
+def observe_policy(probe, guard, record, batch=None):
     guard()
     probe.running()
     require(all(r["state"] == "draft" and not r["event_id"] for r in probe.decisions().values()),
             "expected unused policy drafts")
     guard()
-    policy_ready()
+    if batch is None:
+        policy_ready()
+    else:
+        batch.prepare(guard)
     observed = set()
     while True:
         guard()
@@ -259,7 +265,7 @@ def summarize(rows, expected, complete):
     return metrics
 
 
-def collect(probe, http, journal, guard, ready):
+def collect(probe, http, journal, guard, ready, batch=None):
     from playwright.sync_api import sync_playwright
 
     spec = probe.manifest["screen"]
@@ -267,7 +273,7 @@ def collect(probe, http, journal, guard, ready):
     rows = []
     expected = dict(read=120, policy=len(spec["policyRuns"]), event=len(spec["eventRuns"]))
     result = dict(schemaVersion="screen-observation:2", status="UNMEASURED",
-                  manifestSha256=plan._digest(probe.manifest), startedAt=now().isoformat(),
+                  manifestSha256=batch.digest if batch else plan._digest(probe.manifest), startedAt=now().isoformat(),
                   sourceSha=probe.manifest["sourceSha"], formalAcceptance=False, complete=False,
                   reasons=[], samples=rows)
 
@@ -315,7 +321,7 @@ def collect(probe, http, journal, guard, ready):
                     record(row)
                     require("referenceMs" in row, "read failed")
             stage = "policy"
-            observe_policy(probe, guard, record)
+            observe_policy(probe, guard, record, batch)
             for index, rid in enumerate(spec["eventRuns"]):
                 stage = "event"
                 probe.running()
@@ -349,7 +355,11 @@ def collect(probe, http, journal, guard, ready):
                     metric.update(status="REFERENCE_ONLY", p95Ms=None)
             if result["status"] != "UNMEASURED":
                 result["status"] = "REFERENCE_ONLY"
-        save(journal / "screen.json", result)
+        if batch is None:
+            save(journal / "screen.json", result)
+        else:
+            # Never publish a positive verdict before final reconciliation.
+            persist(journal / "observation.json", dict(result, status="UNMEASURED", cleanupPending=True))
     return {k: v for k, v in result.items() if k != "samples"}
 
 
@@ -357,25 +367,268 @@ def ready(index):
     print(f"SCREEN_READY {index+1}", flush=True)
 
 
+def private(path, directory=False):
+    st = path.lstat()
+    require(path.resolve() == path.absolute() and st.st_uid == os.geteuid()
+            and stat.S_IMODE(st.st_mode) == (0o700 if directory else 0o600)
+            and (stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode) and st.st_nlink == 1),
+            "unsafe private input")
+    return path
+
+
+def persist(path, value):
+    # A crash before replace must not leave a partial intent or block reconciliation.
+    tmp = path.parent / (".pending-" + uuid4().hex)
+    with os.fdopen(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
+        stream.write(plan._canonical(value))
+        stream.flush()
+        os.fsync(stream.fileno())
+    tmp.replace(path)
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+class DraftBatch:
+    """One observer owns all writes. Only the server's scoped create ledger supplies IDs."""
+
+    def __init__(self, manifest, journal, http, probe):
+        from inv.approvals import digest
+        self.http, self.probe, self.journal = http, probe, journal
+        self.spec = manifest["screen"]["drafts"]
+        self.digest = plan._digest(manifest)
+        self.actor = self.spec["operator"]
+        self.epoch = self.spec["epoch"]
+        self.request_hash = digest(dict(subject=self.actor, epoch=self.epoch, payload={}))
+        self.keys = [f"screen-{self.digest}-{i}" for i in range(30+self.spec["eventCount"])]
+        self.intent = dict(manifest=self.digest, tenant=probe.tenant, project=probe.project,
+                           origin=http.base_url, sha=manifest["sourceSha"], drafts=self.spec, keys=self.keys)
+
+    def ledger(self, keys):
+        with self.probe.reader() as conn:
+            epoch = conn.execute("SELECT epoch FROM inv.control_epoch WHERE singleton").fetchone()
+            require(str(epoch["epoch"]) == self.epoch, "epoch differs")
+            rows = conn.execute("""
+                SELECT key,request_hash,response FROM inv.idempotency
+                WHERE tenant_id=%s AND project_id=%s AND operation='api.run.create' AND key=ANY(%s)
+                """, (self.probe.tenant, self.probe.project, keys)).fetchall()
+        found = {}
+        for row in rows:
+            run = row["response"]
+            require(row["request_hash"] == self.request_hash and row["key"] in keys
+                    and run["tenantId"] == self.probe.tenant and run["projectId"] == self.probe.project
+                    and run["state"] == "draft" and run["attempt"] == 0, "wrong draft owner")
+            from inv.contracts import validate_contract
+            validate_contract("ControlRunView", run)
+            found[row["key"]] = run
+        require(len({r["runId"] for r in found.values()}) == len(rows), "duplicate draft")
+        return found
+
+    def begin(self):
+        require(not self.ledger(self.keys), "keys already used")
+        persist(self.journal/"intent.json", self.intent)
+        self.checkpoint("creating", 0)
+
+    def checkpoint(self, stage, count):
+        persist(self.journal/"progress.json", dict(stage=stage, attempted=count, manifest=self.digest))
+
+    def create(self, guard):
+        spec = self.probe.manifest["screen"]
+        for i, key in enumerate(self.keys):
+            guard()
+            self.probe.running()
+            self.checkpoint("creating", i+1)
+            guard()
+            result = self.http.screen_create(key)
+            require(self.ledger([key])[key] == result, "unconfirmed creation")
+            spec["policyRuns" if i < 30 else "eventRuns"].append(result["runId"])
+        self.checkpoint("observing", len(self.keys))
+
+    def cancel(self, key, created):
+        rid = created["runId"]
+        current = self.http.run(rid)
+        require(current["runId"] == rid and current["tenantId"] == self.probe.tenant and current["projectId"] == self.probe.project
+                and current["attempt"] == 0 and current["state"] in ("draft", "awaiting_approval", "cancelled"),
+                "unexpected work")
+        if current["state"] != "cancelled":
+            self.http.cancel(rid, current["version"], idempotency_key="cancel-"+key)
+        final = self.http.run(rid)
+        require(final["runId"] == rid and final["tenantId"] == self.probe.tenant
+                and final["projectId"] == self.probe.project
+                and final["state"] == "cancelled" and final["resourceReleasePending"] is False,
+                "cancellation unconfirmed")
+
+    def prepare(self, guard):
+        self.checkpoint("preparing", len(self.keys))
+        for i, rid in enumerate(self.probe.manifest["screen"]["policyRuns"]):
+            key = self.keys[i]
+            created = self.ledger([key])[key]
+            require(created["runId"] == rid, "policy draft differs")
+            data = dict(self.body, expectedVersion=created["version"], startId=str(uuid5(NAMESPACE_URL, key)))
+            self.probe.running()
+            guard()
+            response = self.http.screen_prepare(rid, data, "prepare-"+key)
+            require(response["run"]["runId"] == rid and response["run"]["state"] == "awaiting_approval",
+                    "unexpected preparation")
+            self.cancel(key, created)
+        self.checkpoint("events", len(self.keys))
+
+    def trigger(self, index):
+        key = self.keys[30+index]
+        created = self.ledger([key])[key]
+        require(created["runId"] == self.probe.manifest["screen"]["eventRuns"][index], "event differs")
+        self.cancel(key, created)
+
+    def clean(self):
+        require(plan._canonical(plan._read_json(private(self.journal/"intent.json"))) == plan._canonical(self.intent), "intent differs")
+        progress = plan._read_json(private(self.journal/"progress.json"))
+        count = progress["attempted"]
+        require(progress["manifest"] == self.digest and type(count) is int and 0 <= count <= len(self.keys),
+                "invalid progress")
+        found = self.ledger(self.keys)
+        require(set(found) <= set(self.keys[:count]), "unexpected ledger entry")
+        self.checkpoint("cleaning", count)
+        pending = []
+        for i,key in enumerate(self.keys[:count]):
+            try:
+                self.cancel(key, found[key])
+            except Exception:
+                pending.append(i)
+        result = dict(status="UNMEASURED" if pending else "CLEANED", attempted=count,
+                      unconfirmed=pending, formalAcceptance=False)
+        persist(self.journal/"cleanup.json", result)
+        return result
+
+
+def managed(manifest, args, topology, approval, window):
+    import fcntl
+    from inv import contracts
+    from tools.placement_field_probe import checkout
+
+    folder, journal = private(args.screen_field, True), args.journal
+    root = Path(__file__).resolve().parents[1]
+    require(Path(contracts.__file__).resolve() == root/"services/control-plane/src/inv/contracts.py"
+            and checkout()[0] == manifest["sourceSha"], "wrong checkout")
+    require(journal == folder/"draft-journal" and args.output == folder/"summary.json"
+            and not args.output.is_symlink(), "private paths required")
+    if args.output.exists():
+        private(args.output)
+    spec, scope = manifest["screen"], manifest["placement"]
+    cfg = spec["drafts"]
+    require(set(spec) == {"runs", "drafts", "window"}
+            and set(cfg) == {"operator", "epoch", "policyCount", "eventCount", "bodySha256"}
+            and type(cfg["eventCount"]) is int and 1 <= cfg["eventCount"] <= 30
+            and type(cfg["policyCount"]) is int and cfg["policyCount"] == 30, "invalid draft scope")
+    clean = args.screen_drafts == "clean"
+    token = plan._read_json(private(folder/"operator.json"))
+    token_end = plan._time(token["expiresAt"])
+    http = ApprovedHttpAdapter(base_url=scope["origin"], project_id=scope["projectId"],
+                               tenant_id=scope["tenantId"], source_sha=manifest["sourceSha"],
+                               approval_path=private(folder/"http-approval.json"),
+                               approval_public_key=args.approval_public_key,
+                               token_provider=lambda: token, cleanup_only=clean)
+    http.disable_redirects()
+    session = http.session()
+    contracts.validate_contract("SessionView", session)
+    require(session["tenantId"] == scope["tenantId"] and session["subjectId"] == cfg["operator"]
+            and min(session["expiresAt"], token_end.timestamp()) > now().timestamp()+120, "operator differs")
+    # No mutable list is accepted. Derive IDs in signed key order from the creation ledger.
+    effective = dict(manifest, screen=dict(spec, policyRuns=[], eventRuns=[]))
+    if clean:
+        from types import SimpleNamespace
+        probe = SimpleNamespace(tenant=http.tenant_id, project=http.project_id,
+                                dsn=os.environ["INV_PLACEMENT_READ_DSN"])
+        probe.reader = lambda: FieldProbe.reader(probe)
+    else:
+        probe = Observation(effective, topology, folder)
+    batch = DraftBatch(manifest, journal, http, probe)
+    end = min(plan._time(window["end"]), http.expires_at, plan._time(approval["expiresAt"]), token_end)
+
+    def guard():
+        probe.health()
+        current = now()
+        require(plan._time(window["start"]) <= current < end
+                and current.timestamp() < session["expiresAt"], "outside approved observation")
+
+    if not clean:
+        body = plan._read_json(private(folder/"policy-body.json"))
+        require(plan._digest(body) == cfg["bodySha256"] and body["targetNodeId"] in probe.workers
+                and body["workload"]["tenantId"] == http.tenant_id
+                and body["workload"]["projectId"] == http.project_id
+                and set(body) - {"objective"} == {"workload","snapshotBase64","targetNodeId","stepId"},
+                "unsigned policy body")
+        contracts.validate_contract("WorkspaceStartPrepareInput", dict(body, expectedVersion=1, startId=str(uuid4())))
+        batch.body = body
+        guard()
+        probe.preflight()
+        journal.mkdir(mode=0o700)
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    lock = os.open(private(journal, True), os.O_RDONLY | os.O_DIRECTORY)
+    previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if clean:
+            return batch.clean()
+        batch.begin()
+        try:
+            batch.create(guard)
+            result = collect(probe, http, journal, guard, batch.trigger, batch=batch)
+        except (Exception, KeyboardInterrupt) as exc:
+            result = dict(status="UNMEASURED", failureClass=type(exc).__name__, formalAcceptance=False)
+        finally:
+            for sig in previous:
+                signal.signal(sig, signal.SIG_IGN)
+            cleanup = batch.clean()
+        result["cleanup"] = cleanup
+        if cleanup["unconfirmed"]:
+            result["status"] = "UNMEASURED"
+        raw = journal/"observation.json"
+        if raw.exists():
+            result["samples"] = plan._read_json(private(raw))["samples"]
+        persist(journal/"screen.json", result)
+        result.pop("samples", None)
+        return result
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        os.close(lock)
+
+
 def run(manifest, args):
-    """Separate signed observation. No S05 load, no permission to start or cancel."""
+    """Separate signed observation. No S05 load or execution permission."""
     from inv.contracts import validate_contract
 
     _, topology = plan.validate_manifest(manifest)
     require(topology.ready and not args.recover_only and not args.placement_field
             and args.confirm_run == manifest["runId"], "screen confirmation required")
-    approval = plan.load_approval(manifest, args.approval_file, args.approval_public_key)
+    action = getattr(args, "screen_drafts", None)
+    approval = plan.load_approval(manifest, args.approval_file, args.approval_public_key,
+                                  cleanup_only=action == "clean")
     spec, scope, folder = manifest["screen"], manifest["placement"], args.screen_field
+    ids = spec["runs"]
+    require(type(ids) is list and len(ids) == len(set(ids)) == 10, "screen runs differ")
+    for rid in ids:
+        validate_contract("RunId", rid)
+    validate_contract("ProjectId", scope["projectId"])
+    window = plan._window(spec["window"], "screen window")
+    require(all(not plan._overlaps(window, w) for w in manifest["windows"].values()),
+            "screen window overlaps existing load")
+    if action:
+        previous_mask = os.umask(0o077)
+        try:
+            return managed(manifest, args, topology, approval, window)
+        finally:
+            os.umask(previous_mask)
     ids, events, policies = spec["runs"], spec["eventRuns"], spec["policyRuns"]
     require(type(ids) is list and type(events) is list and len(ids) == 10
             and 1 <= len(events) <= 30 and type(policies) is list and len(policies) == 30
             and len(set(ids + events + policies)) == 40+len(events), "screen inputs differ")
     for rid in ids + events + policies:
         validate_contract("RunId", rid)
-    validate_contract("ProjectId", scope["projectId"])
-    window = plan._window(spec["window"], "screen window")
-    require(all(not plan._overlaps(window, w) for w in manifest["windows"].values()),
-            "screen window overlaps existing load")
     http = ApprovedHttpAdapter(base_url=scope["origin"], project_id=scope["projectId"],
                                tenant_id=scope["tenantId"], source_sha=manifest["sourceSha"],
                                approval_path=folder / "http-approval.json",
