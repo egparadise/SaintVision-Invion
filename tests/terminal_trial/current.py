@@ -71,9 +71,10 @@ def back(rc=0):
 def stop():
     run(c,779,root)
     assert not any(map(running,jobs)) and all(map(running,('postgres','minio')))
+retained=[]
 def intact():
     assert snap()==current and snap('trial_other')==other
-    assert not sql("select oid from pg_database where datname like '%restore_stage_%'","postgres")
+    assert sql("select oid,datconnlimit from pg_database where datname like '%restore_stage_%'","postgres")==retained
     assert hashlib.sha256((source/'manifest.json').read_bytes()).hexdigest()==pin
     assert hashlib.sha256((source/'snapshot.dump').read_bytes()).hexdigest()==json.loads((source/'manifest.json').read_bytes())['archiveSha256']
 units=('sv-alarm-check','sv-upload-maintain','sv-upload-writer')
@@ -99,7 +100,10 @@ restored(rc=1)
 intact()
 print('verified wrong target refused')
 export(SWAP_RECORD=tmp/'failed.json',TARGET_DB='saintvision',EXPECTED_RECOVERY_EPOCH=str(uuid.uuid4()))
-assert 'CREATE DATABASE' in restored(rc=1)
+failure=restored(rc=1)
+assert 'CREATE DATABASE' in failure and 'RESTORE_NOT_CONFIRMED' in failure
+retained=sql("select oid,datconnlimit from pg_database where datname like '%restore_stage_%'","postgres")
+assert len(retained)==1 and retained[0][1]==0
 intact()
 print('verified failed stage preserved')
 record=tmp/'record.json'
