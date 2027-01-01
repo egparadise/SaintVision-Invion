@@ -4,6 +4,11 @@ STEP='<check 또는 make>'
 OLD_ENV='<지금 서버를 켤 때 쓴 환경 파일의 절대 경로>'
 IMAGE='<승인된 backend 이미지의 sha256: ID>'
 ORIGIN='<포털 주소. https:// 로 시작하고 끝에 /가 없음>'
+POLICY='<허가를 갱신할 승인된 정책 이름>'
+PROFILE='<허가를 갱신할 승인된 실행 프로필 이름>'
+SPACE='<옛 설정에 작업 공간이 있으면 keep, 없으면 later>'
+BUSINESS='<옛 설정에 업무 기능이 있으면 keep, 없으면 on>'
+MINIO='<옛 환경 파일에 INV_MINIO_IMAGE가 있으면 none, 없으면 승인된 저장소@sha256:64자>'
 # 아래는 make에서만 쓴다. check에서는 고치지 않아도 된다
 CA='<S3의 루트 공개 인증서 파일>'
 CERT='<S3의 임시 서버 인증서 파일. 발급 CA 인증서가 이어져 있음>'
@@ -18,6 +23,9 @@ WORKER_VOLUME='<새 worker 설정 볼륨 이름>'
 [[ $STEP =~ ^(check|make)$ ]] || { echo '중단: STEP은 check 또는 make입니다' >&2; exit 2; }
 files "$OLD_ENV"; [[ $ORIGIN =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || { echo '중단: ORIGIN 형식이 아닙니다' >&2; exit 2; }
 [[ $IMAGE =~ ^sha256:[0-9a-f]{64}$ ]] || { echo '중단: IMAGE는 sha256: 뒤에 64자여야 합니다' >&2; exit 2; }
+for v in "$POLICY" "$PROFILE"; do [[ $v =~ ^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$ ]] || { echo '중단: POLICY와 PROFILE을 적으세요' >&2; exit 2; }; done
+[[ $SPACE =~ ^(keep|later)$ && $BUSINESS =~ ^(keep|on)$ ]] || { echo '중단: SPACE는 keep 또는 later, BUSINESS는 keep 또는 on입니다' >&2; exit 2; }
+[[ $MINIO =~ ^(none|[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64})$ ]] || { echo '중단: MINIO는 none 또는 저장소@sha256:64자입니다' >&2; exit 2; }
 if [ "$STEP" = make ]; then
   files "$CA" "$CERT" "$KEY" "$PRODUCT" "$JWKS" "$DSN_FILE"
   for p in "$DIR" "$NEW_ENV"; do
@@ -30,13 +38,20 @@ if [ "$STEP" = make ]; then
     FOUND="$(docker volume ls -q --filter "name=^$v\$")"; [ -z "$FOUND" ] || { echo "중단: 이미 있는 볼륨입니다: $v" >&2; exit 2; }
   done
 fi
-"$PYTHON_BIN" -I -B - "$STEP" "$OLD_ENV" "$IMAGE" "$ORIGIN" "$CA" "$CERT" "$KEY" "$PRODUCT" "$JWKS" "$DIR" "$NEW_ENV" "$API_VOLUME" "$WORKER_VOLUME" <<'PY'
-import base64, datetime, json, os, re, subprocess, sys, time
+"$PYTHON_BIN" -I -B - "$STEP" "$OLD_ENV" "$IMAGE" "$ORIGIN" "$CA" "$CERT" "$KEY" "$PRODUCT" "$JWKS" "$DIR" "$NEW_ENV" "$API_VOLUME" "$WORKER_VOLUME" "${REPO:?}" "$POLICY" "$PROFILE" "$SPACE" "$BUSINESS" "$MINIO" <<'PY'
+import base64, datetime, hashlib, json, os, re, subprocess, sys, time
 from pathlib import Path
 from cryptography import x509
+from cryptography.hazmat.primitives import serialization as ser
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 step, old_env, image, origin = sys.argv[1:5]
-API, WORK = "/run/saintvision", "/run/saintvision-worker"
+repo, policy, profile, space_choice, business_choice, minio = sys.argv[14:20]
+API, WORK, DATA = "/run/saintvision", "/run/saintvision-worker", "/var/lib/saintvision/"
+OLD_API = {"identity", "allowedOrigins", "workspace", "business", "modelRegistryPolicy", "modelVerifier", "placementShortCommit",
+           "configurationReadiness", "buildCapsuleProviderId", "buildPlanAuthority", "storageSample"}
+OLD_WORKER = {"tenantId", "tls", "outputRoot", "buildExecution"}
+NEW = [OLD_API | {"approvalLogin", "userUploads"}, OLD_WORKER | {"renewal", "lanes"}]
 def stop(text):
     raise SystemExit("중단: " + text)
 text = Path(old_env).read_text("utf-8")
@@ -45,14 +60,27 @@ def line(name):
     if len(found) != 1 or len(re.findall(r"(?m)^\s*(?:export\s+)?" + name + r"=", text)) != 1:
         stop(name + " 줄이 환경 파일에 정확히 한 번 있어야 합니다")
     return found[0]
+def docker(*args, what="Docker"):
+    done = subprocess.run(["docker", *args], capture_output=True, timeout=90)
+    if done.returncode:
+        stop("읽지 못했습니다: " + what)
+    return done.stdout
+def about(container, form):
+    return docker("inspect", "--type", "container", "--format", form, container, what=container).decode().strip()
+def accepted(name):
+    # The source is read, never imported: nothing of the server runs here.
+    code = ("import ast,json,importlib.util as u,pathlib\n"
+            "root=pathlib.Path(u.find_spec('inv').submodule_search_locations[0])\n"
+            "def sets(tree): return [{c.value for c in n.elts} for n in ast.walk(tree) if isinstance(n,ast.Set) and all(isinstance(c,ast.Constant) for c in n.elts)]\n"
+            "app=[n for n in ast.parse((root/'app.py').read_text('utf-8')).body if isinstance(n,ast.FunctionDef) and n.name=='create_configured_app']\n"
+            "api=[s for s in sets(app[0]) if {'identity','allowedOrigins'}<=s]\n"
+            "work=[sets(n.value) for n in ast.parse((root/'worker.py').read_text('utf-8')).body if isinstance(n,ast.Assign) and n.targets[0].id=='WORKER_KEYS']\n"
+            "assert len(app)==len(api)==len(work)==len(work[0])==1\n"
+            "print(json.dumps([sorted(api[0]),sorted(work[0][0])]))")
+    return [set(row) for row in json.loads(docker("run", "--rm", "--network", "none", "--read-only", "--user", "65532:65532", "--entrypoint", "python", name, "-c", code, what="이미지의 설정 키 목록"))]
 def load(name, container, root):
     volume = line(name)[3]
-    def docker(*args):
-        done = subprocess.run(["docker", *args], capture_output=True, timeout=90)
-        if done.returncode:
-            stop("지금 서버의 설정을 읽지 못했습니다: " + container)
-        return done.stdout
-    mounts = json.loads(docker("inspect", "--type", "container", "--format", "{{json .Mounts}}", container))
+    mounts = json.loads(about(container, "{{json .Mounts}}"))
     if [m.get("Name") for m in mounts if m["Destination"] == root] != [volume]:
         stop("환경 파일의 볼륨이 " + container + "가 실제로 쓰는 볼륨과 다릅니다")
     code = ("import base64,json,pathlib;print(json.dumps({p.name:base64.b64encode(p.read_bytes()).decode() "
@@ -60,6 +88,11 @@ def load(name, container, root):
     raw = docker("run", "--rm", "--network", "none", "--read-only", "--user", "65532:65532", "--mount",
                  f"type=volume,source={volume},target=/old,readonly,volume-nocopy", image, "python", "-c", code)
     return {name: base64.b64decode(value) for name, value in json.loads(raw).items()}
+for container in ("saintvision-control-plane", "saintvision-worker"):
+    if accepted(about(container, "{{.Image}}")) != [OLD_API, OLD_WORKER]:
+        stop("옛 이미지가 받는 설정 키가 0074와 다릅니다: " + container)
+if accepted(image) != NEW:
+    stop("새 이미지가 받는 설정 키가 이 블록의 표와 다릅니다")
 first, second = load("INV_CONFIG_VOLUME", "saintvision-control-plane", API), load("INV_WORKER_CONFIG_VOLUME", "saintvision-worker", WORK)
 if "api.json" not in first or "worker.json" not in second:
     stop("api.json이나 worker.json이 없습니다")
@@ -67,31 +100,76 @@ if set(first) & set(second):
     stop("두 볼륨에 같은 이름의 파일이 있어 한 폴더에 담을 수 없습니다")
 held = {**first, **second}
 api, worker = json.loads(held["api.json"]), json.loads(held["worker.json"])
+for name, now, old, new in (("api.json", api, OLD_API, NEW[0]), ("worker.json", worker, OLD_WORKER, NEW[1])):
+    for key in sorted(new | set(now)):
+        print("KEY", name, key, "0074", "yes" if key in old else "no", "new", "yes" if key in new else "no", "now", "yes" if key in now else "no")
+    if set(now) - old:
+        stop("옛 서버가 받지 않는 키가 옛 설정에 있습니다: " + name + " " + " ".join(sorted(set(now) - old)))
 gaps, wanted = [], {}
 def base(value):
     return value.rsplit("/", 1)[1]
 space = api.get("workspace") or {}
 targets = [space, *space.get("destinations", [])] if space else []
-if not space:
-    gaps.append("api.json에 작업 공간(workspace) 설정이 없음")
-if api.get("business") is not True:
-    gaps.append("api.json에 업무 기능(business) 설정이 없음")
-renewal = worker.get("renewal") or {}
+if ("workspace" in api) != (space_choice == "keep"):
+    gaps.append("SPACE가 옛 설정과 다름. 지금 작업 공간(workspace): " + ("있음" if "workspace" in api else "없음"))
+if (api.get("business") is True) != (business_choice == "keep"):
+    gaps.append("BUSINESS가 옛 설정과 다름. 지금 업무 기능(business): " + ("켜짐" if api.get("business") is True else "없음"))
+print("S0_DECISION SPACE=" + ("keep" if "workspace" in api else "later"), "BUSINESS=" + ("keep" if api.get("business") is True else "on"))
+if "workspace" not in api:
+    left = []
+    for name in ("working", "restore"):
+        folder = Path(DATA + name)
+        if folder.is_symlink() or (folder.exists() and (not folder.is_dir() or any(folder.iterdir()))):
+            left.append(name)
+    rows = docker("exec", "-e", "PGOPTIONS=-c default_transaction_read_only=on", "saintvision-postgres", "psql", "-U", "postgres", "-d", "S4DB", "-X", "-v", "ON_ERROR_STOP=1", "-Atc",
+                  "SELECT " + " + ".join(f"(SELECT count(*) FROM inv.workspace_{name})" for name in ("checkouts", "edits", "restores", "starts", "resumptions")), what="DB의 작업 공간 기록").decode().strip()
+    if rows != "0":
+        left.append("DB 기록 " + rows + "개")
+    if left:
+        gaps.append("작업 공간 설정은 없는데 작업 데이터가 남아 있음: " + ", ".join(left))
+for key in ("modelVerifier", "storageSample"):
+    if key in api and "workspace" not in api:
+        gaps.append(key + "는 새 서버에서 작업 공간 설정이 있어야 함")
+if "modelVerifier" in api:
+    print("NOTICE modelVerifier는 노드 번호에 묶입니다. NB-154 전에 새 노드 번호로 다시 정해야 합니다")
+if profile != json.loads((Path(repo) / "deploy/release/training-profile.example.json").read_bytes())["version"]:
+    gaps.append("PROFILE이 후보의 실행 프로필 이름과 다름")
+if any(t["policyVersion"] != policy for t in targets):
+    gaps.append("POLICY가 작업 공간의 정책 이름과 다름")
+if worker.get("outputRoot", DATA + "objects") != DATA + "objects":
+    gaps.append("결과 저장 경로(outputRoot)가 새 서버가 받는 경로와 다름")
 if worker["tenantId"] != api["identity"]["tenant_id"]:
     gaps.append("api.json과 worker.json의 조직이 다름")
-if not renewal.get("keyFiles"):
-    gaps.append("worker.json에 허가 갱신 키가 없음")
-if any(t["profile"]["version"] not in renewal.get("profileVersions", []) or t["policyVersion"] not in renewal.get("policyVersions", []) for t in targets):
-    gaps.append("worker.json의 갱신 목록에 지금 실행 프로필이나 정책이 없음")
 if "sv-approval" in api["identity"].get("client_ids", []):
     gaps.append("승인 전용 클라이언트가 보통 로그인 목록에 있음")
 for name, root in (("working", "workingRoot"), ("objects", "snapshotObjectRoot"), ("restore", "restoreRoot")):
-    if space and space.get(root) != "/var/lib/saintvision/" + name:
+    if space and space.get(root) != DATA + name:
         gaps.append("작업 공간 경로가 다름: " + root)
 if ("objectStore" in (api.get("configurationReadiness") or {})) == ("outputRoot" in worker):
     gaps.append("결과 저장 위치는 하나만 정해야 함")
-print("OLD_CONFIG files", len(held), "workspace", len(targets), "approvalLogin", "yes" if "approvalLogin" in api else "no",
-      "portalOrigin", "yes" if origin in api.get("allowedOrigins", []) else "will be added")
+added = {}
+def given(name):
+    rows = re.findall(r"(?m)^[ \t]*(?:export[ \t]+)?" + name + r"=[ \t]*(['\"]?)([^\r\n]*?)\1[ \t]*\r?$", text)
+    if len(rows) > 1:
+        stop(name + " 줄이 환경 파일에 두 번 있습니다")
+    return rows[0][1] if rows else ""
+for name, container, root in (("INV_POSTGRES_VOLUME", "saintvision-postgres", "/var/lib/postgresql/data"), ("INV_MINIO_VOLUME", "saintvision-minio", "/data")):
+    live = [m["Name"] for m in json.loads(about(container, "{{json .Mounts}}")) if m["Destination"] == root and m["Type"] == "volume"]
+    if len(live) != 1 or given(name) not in ("", live[0]):
+        gaps.append(name + "이 지금 " + container + "가 쓰는 볼륨과 다름")
+    elif not given(name):
+        added[name] = live[0]
+server = given("INV_MINIO_IMAGE")
+if bool(server) != (minio == "none"):
+    gaps.append("MINIO가 옛 환경 파일과 다름. 지금 INV_MINIO_IMAGE 줄: " + ("있음" if server else "없음"))
+elif (server or minio) not in json.loads(docker("image", "inspect", "--format", "{{json .RepoDigests}}", about("saintvision-minio", "{{.Image}}"), what="저장소 이미지")):
+    gaps.append("INV_MINIO_IMAGE가 지금 켜진 저장소의 이미지가 아님")
+elif not server:
+    added["INV_MINIO_IMAGE"] = minio
+for name in sorted(set(re.findall(r"\$\{([A-Z0-9_]+):\?", (Path(repo) / "docker-compose.prod.yml").read_text("utf-8")))):
+    if name != "INV_MINIO_IMAGE" and name not in added and not given(name) and not name.endswith(("POSTGRES_VOLUME", "MINIO_VOLUME")):
+        gaps.append("환경 파일에 새 서버가 요구하는 줄이 없음: " + name)
+print("OLD_CONFIG files", len(held), "workspace", len(targets), "portalOrigin", "yes" if origin in api.get("allowedOrigins", []) else "will be added")
 for gap in gaps:
     print("GAP", gap)
 if gaps:
@@ -128,11 +206,18 @@ ready = api.get("configurationReadiness") or {}
 if "nodeMtlsCaBundle" in ready:
     use(ready["nodeMtlsCaBundle"], ca)
 use(api["identity"]["jwks_file"], jwks)
-past = (api.get("approvalLogin") or {}).get("receiptKeyFile")
-receipt = base(past) if past else "product-receipt.pem"
-if receipt in wanted or (not past and receipt in held):
-    stop("제품 증명 키의 파일 이름이 다른 파일과 겹칩니다")
+receipt, renew = "product-receipt.pem", "renewal-key.pem"
+if {receipt, renew, "renewal-public.json"} & {*held, *wanted}:
+    stop("새로 만들 파일의 이름이 옛 파일과 겹칩니다")
+fresh = Ed25519PrivateKey.generate()
+public = fresh.public_key()
 wanted[receipt] = product.read_bytes()
+wanted[renew] = fresh.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption())
+wanted["renewal-public.json"] = (json.dumps({"renewalPublicKeys": [{"state": "active", "publicKey": base64.b64encode(public.public_bytes_raw()).decode()}]}) + "\n").encode()
+worker["renewal"] = dict(keyFiles=[WORK + "/" + renew], policyVersions=[policy], profileVersions=sorted({profile, *(t["profile"]["version"] for t in targets)}))
+wanted["worker.json"] = (json.dumps(worker, ensure_ascii=False, indent=1) + "\n").encode()
+if business_choice == "on":
+    api["business"] = True
 api["approvalLogin"] = dict(portalOrigin=origin, receiptKeyFile=API + "/" + receipt)
 if origin not in api.setdefault("allowedOrigins", []):
     api["allowedOrigins"].append(origin)
@@ -145,8 +230,13 @@ for name, raw in {**held, **wanted}.items():
     put(home / name, raw)
 for name, volume in (("INV_CONFIG_VOLUME", sys.argv[12]), ("INV_WORKER_CONFIG_VOLUME", sys.argv[13])):
     row = line(name); text = text[:row.start()] + row[1] + volume + text[row.end():]
+if added:
+    lead = "export " if line("INV_CONFIG_VOLUME")[1].startswith("export ") else ""
+    text = text.rstrip("\r\n") + "\n" + "".join(lead + name + "=" + value + "\n" for name, value in added.items())
 put(new_env.parent / ("." + new_env.name + ".draft"), text.encode())
 print("S4_CONFIG_FILES_READY", len(held), "replaced", len(wanted))
+print("ENV_ADDED", *(added or ["none"]))
+print("RENEWAL_KEY_ID", hashlib.sha256(public.public_bytes(ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo)).hexdigest()[:16])
 print("서버 인증서 끝:", chain[0].not_valid_after_utc.isoformat(), "로그인 공개키 끝:", datetime.datetime.fromtimestamp(trust["expiresAt"], datetime.timezone.utc).isoformat())
 PY
 [ "$STEP" = make ] || exit 0

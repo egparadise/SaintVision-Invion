@@ -16,7 +16,9 @@ def config(home, origin, issuer):
     identity=api["identity"]
     need(api.get("business") is True, "business")
     space=api.get("workspace")
-    need(isinstance(space,dict) and space, "workspace")
+    mode=os.environ["SPACE"]
+    need((mode=="keep" and isinstance(space,dict) and space) or (mode=="later" and "workspace" not in api), "workspace")
+    need(worker["renewal"]["keyFiles"] and worker["renewal"]["profileVersions"] and worker["renewal"]["policyVersions"],"worker renewal")
     need(identity["tenant_id"]==worker["tenantId"],"tenant")
     need(identity["audience"]=="sv-api" and isinstance(identity["client_ids"],list)
          and "sv-portal" in identity["client_ids"] and "sv-approval" not in identity["client_ids"],"login")
@@ -37,11 +39,29 @@ def config(home, origin, issuer):
     def public(file):
         return load_pem_private_key(file.read_bytes(),None).public_key().public_bytes(Encoding.DER,PublicFormat.SubjectPublicKeyInfo)
     receipt=public(key(login["receiptKeyFile"]))
-    for target in [space,*space.get("destinations",[])]:
+    for target in ([space,*space.get("destinations",[])] if space else []):
         need(receipt!=public(key(target["signingKeyFile"])),"separate signing keys")
         need(target["profile"]["version"] in worker["renewal"]["profileVersions"] and
              target["policyVersion"] in worker["renewal"]["policyVersions"],"worker")
     need(("objectStore" in (api.get("configurationReadiness") or {})) != ("outputRoot" in worker),"storage")
+
+def previous(env):
+    # Observe current mounts before stopping, and recheck the same source before migration.
+    data=json.loads(subprocess.check_output(["docker","inspect","--format","{{json .Mounts}}","saintvision-control-plane"],text=True))
+    volume,=[m["Name"] for m in data if m["Destination"]=="/run/saintvision" and m["Type"]=="volume"]
+    need(re.fullmatch(r"[a-z][a-z0-9_-]{2,90}",volume),"prior volume")
+    code="import json,pathlib; p=pathlib.Path('/old/api.json'); assert not p.is_symlink(); a=json.loads(p.read_bytes()); assert isinstance(a,dict); print('keep' if 'workspace' in a else 'later')"
+    actual=subprocess.check_output(["docker","run","--rm","--pull=never","--read-only","--network","none","--user","65532:65532","--mount","type=volume,source="+volume+",target=/old,readonly,volume-nocopy","--entrypoint","python",env["CONTROL_PLANE_ID"],"-IBc",code],text=True,timeout=30).strip()
+    need(actual==env["SPACE"] and actual in ("keep","later"),"S0 workspace")
+    if actual=="later":
+        for m in data:
+            target=m["Destination"]
+            if target.startswith("/var/lib/saintvision/"):
+                need(m["Type"]=="bind" and m["Source"]==target and target.split("/")[-1] in ("working","objects","restore"),"unknown storage")
+        for k in ("working","objects","restore"):
+            path=Path("/var/lib/saintvision")/k
+            need(not path.is_symlink() and not path.parent.is_symlink() and (not os.path.lexists(path) or (path.is_dir() and not any(path.iterdir()))),"existing workspace data")
+    print("S0_WORKSPACE",actual)
 
 def gate():
     env=os.environ
@@ -70,6 +90,7 @@ def gate():
     need(m["services"]["minio"]["repoDigest"]==env["INV_MINIO_IMAGE"],"minio")
     for entry in m["configFiles"].values():
         need(sha(Path(entry["path"]))==entry["sha256"],"config pin")
+    if env["S4_PHASE"] in ("pins","ready","upgrade","start"): previous(env)
     if sys.argv[1]=="ready":
         config(Path(env["DIR"]),env["ORIGIN"],env["ISSUER"])
         from sqlalchemy.engine import make_url

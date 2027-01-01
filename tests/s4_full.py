@@ -27,6 +27,10 @@ def put(p,v):
 def run(*args,env=None,stdin=None,reject=False):
     r=sp.run(args,input=stdin,capture_output=True,text=True,env=env)
     if bool(r.returncode)!=reject:
+        for item in (driver/'founding_blocks').glob('*.bash'):
+            loc=[i for i,line in enumerate(item.read_text().splitlines(),1) if any(len(m)>5 and m in r.stdout+r.stderr for m in re.findall(r'["\x27]([^"\x27]+)["\x27]',line) if any(ord(k)>127 for k in m))]
+            if loc:log(item.stem,loc[:7])
+        log('codes',[(i,n) for i,n in enumerate(['GAP','S0_DECISION','Permission denied','Connection refused','not found','unhealthy','docker','mismatch','address already in use','port is already allocated','CANDIDATE','previous','preflight','INV_RECREATE_DATA','07','redirect','--manifest']) if n in (r.stdout+r.stderr)])
         log('command',Path(args[0]).name,r.returncode,re.findall(r'line \d+|STOP target \w+|STOP 01b \w+|[A-Za-z]+Error|ERROR:  [a-z]+|Stopped: \w+ \w+:\d+|[A-Z_]{6,}_OK',r.stdout+r.stderr)[-8:])
         raise RuntimeError()
     return r.stdout+r.stderr
@@ -44,8 +48,6 @@ ns=dict(vars(fu))
 exec(setup,ns)
 log('old-build')
 def prev(*args,**kwargs):
-    if 'tools/prepare_server_config.py' in args:
-        args=[args[0],'-c','import sys;sys.path.insert(0,"tools");import prepare_server_config as t;t.prepare(sys.argv[2],sys.argv[4],sys.argv[1],worker_volume=sys.argv[3])',args[3],args[5],args[7],args[9]]
     r=sp.run(args,**kwargs,capture_output=True,text=True)
     if r.returncode:
         log('old-failure',re.findall(r'[A-Za-z]+Error|line [0-9]+|unhealthy|Permission denied|address already in use',r.stderr)[-10:])
@@ -72,7 +74,8 @@ with psycopg.connect(owner_dsn) as con:
         con.execute('insert into inv.runs(tenant_id,project_id,run_id) values(%s,%s,%s)',(tenant_id,proj,rid))
     for status in ['validated','planned','awaiting_approval']:
         con.execute('update inv.runs set state=%s,version=version+1 where tenant_id=%s and run_id=%s',(status,tenant_id,rid))
-for_target=dict(env,CONTROL_PLANE_ID=env['BACKEND'],INV_AUDIT_DSN=owner_dsn)
+mode="later" if env["CASE"]=="later" else "keep"
+for_target=dict(env,SPACE=mode,CONTROL_PLANE_ID=env['BACKEND'],INV_AUDIT_DSN=owner_dsn)
 probe=(driver/'01b-step.sh').read_text().split("python -I -B - <<'PY'\n")[1].split('\nPY\n')[0]
 def target(role=None,dsn=None):
     out=run(sys.executable,'-IB','-',stdin=probe,env=for_target if not role else dict(for_target,**{'INV_'+role+'_DSN':dsn}),reject=bool(role))
@@ -117,13 +120,42 @@ def block(n,**v):
     s=re.sub(r"([A-Z_]+)='(?:<[^'>]+>|/opt/saintvision/venv/bin/python)'",lambda m:m[1]+'='+shlex.quote(str(values[m[1]])),s)
     s=s.replace('S4DB',database)
     s=s.replace('{{C19_PC3_RESTORE_SHA256}}',h.sha(Path('tools/pc3_restore.py')))
-    args=[Path('/root/restore'),sys.executable,values.get('BACKUP')] if n=='54a' else [Path('/root/restore'),values.get('BACKUP')] if n=='54b' else []
+    args=[Path('/root/restore'),sys.executable,values.get('BACKUP'),a.role] if n=='51a' else [Path('/root/restore'),sys.executable,values.get('BACKUP'),env['INV_POSTGRES_IMAGE_ID'],values.get('PIN'),a.role] if n=='51b' else [Path('/root/restore'),sys.executable,values.get('BACKUP')] if n=='54a' else [Path('/root/restore'),values.get('BACKUP')] if n=='54b' else []
+    if n=='restore':s=re.sub(r"([A-Z_0-9]+)=''",lambda m:m[1]+'='+shlex.quote(str(values[m[1]])),s)
     for item in args:s=re.sub(r"'<[^']+>'",shlex.quote(str(item)),s,count=1)
     f=root/('field-'+n+uuid4().hex)
     put(f,s.encode())
     out=run('bash',f,env=h.clean())
     log('NB-'+n)
     return out
+cfg=dict(OLD_ENV=old,IMAGE=env['BACKEND'],ORIGIN=origin,POLICY='journey-policy:1',PROFILE=profile.version,SPACE=mode,BUSINESS='keep',MINIO='none',CA=bundle/'ca.pem',CERT=bundle/'client.pem',KEY=bundle/'client.key',PRODUCT=root/'receipt.pem',JWKS=bundle/'jwks.json',DSN_FILE=dsn,DIR=root/'settings',NEW_ENV=root/'candidate.env',API_VOLUME='candidate_api',WORKER_VOLUME='candidate_work')
+put(cfg['PRODUCT'],Ed25519PrivateKey.generate().private_bytes(Encoding.PEM,PrivateFormat.PKCS8,NoEncryption()))
+legacy=root/'previous.json'
+m=json.loads(legacy.read_bytes())
+m.update(sourceSha=env['PRODUCT'],alembicVersion=h.HEAD)
+ids={}
+for service in ['control-plane','worker','observer']:
+    image=run('docker','image','inspect','-f','{{.Id}}',env['INV_RELEASE_COMPOSE_PROJECT']+'-'+service).strip()
+    m['services'][service]=dict(container='saintvision-'+service,imageId=image)
+    ids[service.upper().replace('-','_')+'_ID']=image
+manifest=root/'candidate.json'
+put(manifest,json.dumps(m).encode())
+card=root/'card'
+receipt=root/'workspace.original/receipt.json'
+fields=dict(**ids,SPACE=mode,APPROVED_SHA=env['PRODUCT'],MANIFEST_SHA256=h.sha(manifest),REPO=Path.cwd(),PYTHON_BIN=sys.executable,CANDIDATE=manifest,OLD_ENV=old,LEGACY=legacy,NEW_ENV=cfg['NEW_ENV'],DIR=cfg['DIR'],ORIGIN=origin,ISSUER=issuer,RECEIPT=receipt,MIGRATION_FILE=root/'migration',AUDIT_FILE=root/'audit')
+put(fields['MIGRATION_FILE'],env['INV_MIGRATION_DSN'].encode())
+put(fields['AUDIT_FILE'],owner_dsn.encode())
+def phase(name,*args,reject=False):
+    out=run('bash',driver/'01b-step.sh',name,card,*args,env=dict(PATH=env['PATH'],HOME='/root'),reject=reject)
+    log(name,'refused' if reject else 'accepted')
+    return out
+put(card,render(dict(fields,SPACE='keep' if mode=='later' else 'later')))
+assert 'STOP 01b S0 workspace' in phase('pins',reject=True)
+card.write_bytes(render(fields))
+phase('pins')
+assert 'S0_DECISION SPACE='+mode in block('184',STEP='check',**cfg)
+
+
 log('pre-stop')
 start=last=now()
 assert 'WRITERS_STOPPED_OK' in block('135',STEP='stop',MIGRATED='no',CONFIRMED='YES')
@@ -137,3 +169,78 @@ result,=root.glob('out.*/restore-result.json')
 assert json.loads(result.read_bytes())['manifestSha256']==pin
 block('12e')
 log('backup-ok')
+def frozen(receipt):
+    folder,=[p for p in root.glob('workspace.*') if not (p/'receipt.json').exists()]
+    folder.rename(receipt.parent)
+    meta=json.loads(Path(env['INV_RELEASE_BACKUP_RECEIPT']).read_bytes())
+    store=receipt.parent/'store.tar'
+    with store.open('xb') as dst:sp.run(['docker','run','--rm','-v',env['INV_MINIO_VOLUME']+':/data:ro','postgres:16-alpine','tar','-C','/data','-cf','-','.'],stdout=dst,check=True)
+    assert run('tar','tf',store).strip()
+    for k in ('working','objects','restore'):
+        file=receipt.parent/(k+'.tar')
+        if mode=='later':assert run('tar','tf',file).strip()==k+'/'
+        meta['workspaceData'][k]=dict(state='backed-up',archiveSha256=h.sha(file))
+    meta['backupCompletedAt']=datetime.now(timezone.utc).isoformat()
+    put(receipt,json.dumps(meta).encode())
+    log('archives')
+frozen(receipt)
+assert 'S4_CONFIG_READY' in block('184',STEP='make',**cfg)
+phase('ready')
+assert 'BASE_PROFILE_OK' in phase('upgrade','APPROVE_0074_TO_0091')
+a.install()
+log('guards-login')
+principal=str(uuid4())
+provision=dict(env,INV_PROVISION_DSN=owner_dsn,INV_API_CONFIG=str(cfg['DIR']/'api.json'))
+for item in ('can_approve','can_contain','can_resume'):
+    cmd=[sys.executable,"tools/provision_operator_grants.py","--tenant",tenant_id,"--user-id",fu.USER,"--person-id",principal,"--grant",item]
+    plan=json.loads(run(*cmd,"--check",env=provision))
+    assert plan['confirm'] and set(plan['after'])-set(plan['before'])=={item}
+    assert json.loads(run(*cmd,"--apply","--reason","fixture","--confirm",plan['confirm'],env=provision))['applied']
+    assert json.loads(run(*cmd,"--check",env=provision))['confirm'] is None
+log('grants')
+assert 'WRITERS_STOPPED_OK' in block('135',STEP='check',MIGRATED='yes',CONFIRMED='YES')
+if env['CASE']!='rollback':
+    assert 'CANDIDATE_UP_CONFIRMED' in phase('start','WRITERS_STOPPED_OK')
+    for _ in range(90):
+        if run('docker','inspect','--format','{{.State.Health.Status}}','saintvision-observer').strip()=='healthy':break
+        time.sleep(1)
+    assert 'CANDIDATE_VERIFIED' in phase('verify')
+    readapi()
+    log('candidate-session-and-project')
+    sys.exit(0)
+with socket.create_server(('127.0.0.1',8080)):
+    err=phase('start','WRITERS_STOPPED_OK',reject=True)
+    assert any(m in err.lower() for m in ('address already in use','port is already allocated','failed to bind host port'))
+rollback=now()
+assert 'WRITERS_STOPPED_OK' in block('135',STEP='stop',MIGRATED='yes',CONFIRMED='YES')
+hold=root/'held'
+block('51a',PGSERVICE='trial',PGSERVICEFILE=a.service,PGPASSFILE=a.password,BACKUP=hold)
+hp=h.sha(hold/'manifest.json')
+block('51b',BACKUP=hold,PIN=hp)
+assert any(json.loads(f.read_bytes())['manifestSha256']==hp for f in root.glob('out.*/restore-result.json'))
+with a.password.open('a') as f:f.write(a.password.read_text().replace(':'+a.name+':',':'+a.name+'_restore_stage_trial:'))
+assert 'ROLLBACK_RESTORE_OK' in block('restore',SERVICE='trial',SERVICE_FILE=a.service,PASS_FILE=a.password,CARDS=driver,SCRIPT_SHA256=h.sha(driver/'01b-restore.sh'),BACKUP_DIR=backup,VERIFIED_RESULT=result,EXPECTED_MANIFEST_SHA256=pin,EXPECTED_RECOVERY_EPOCH=epoch_id,PG_CONTAINER='saintvision-postgres',TARGET_DB=database,PRESERVE_SUFFIX='trial',PC2_SEAL_STATUS='confirmed-open',STOP_CONFIRMED='yes')
+a.block('restore')
+a.block('read')
+assert h.sha(live)==a.before
+log('restored-login')
+fresh=root/'fresh'
+block('54a',SERVICE='trial',SERVICE_FILE=a.service,PASS_FILE=a.password,OWNER='',BACKUP=fresh)
+fp=h.sha(fresh/'manifest.json')
+block('54b',OWNER='',PIN=fp,IMAGE=env['INV_POSTGRES_IMAGE_ID'],TOOL_PYTHON=sys.executable,BACKUP=fresh)
+block('12e')
+newreceipt=root/'workspace.final/receipt.json'
+frozen(newreceipt)
+block('01',RECEIPT=newreceipt,MANIFEST=legacy,RECREATE='postgres minio')
+for _ in range(90):
+    try:
+        hd=readapi()
+        break
+    except (AssertionError,httpx.HTTPError):time.sleep(1)
+else:raise RuntimeError()
+phase('pins')
+with httpx.Client(base_url='http://127.0.0.1:8080',headers=hd) as client:
+    wr=client.post('/v1/projects',json=dict(code='recovered',displayName='Recovered'))
+    log('post',wr.status_code)
+    assert wr.status_code in (200,201) and 'recovered' in client.get('/v1/projects').text
+log('rollback-read-write',round(now()-rollback,3))

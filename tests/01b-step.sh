@@ -13,6 +13,9 @@ readonly card
 source "$card" >/dev/null 2>&1
 : "${APPROVED_SHA:?}" "${CONTROL_PLANE_ID:?}" "${WORKER_ID:?}" "${OBSERVER_ID:?}" "${MANIFEST_SHA256:?}"
 : "${REPO:?}" "${PYTHON_BIN:?}" "${CANDIDATE:?}" "${OLD_ENV:?}" "${LEGACY:?}"
+S4_PHASE=$step
+readonly S4_PHASE SPACE
+export S4_PHASE SPACE
 readonly APPROVED_SHA CONTROL_PLANE_ID WORKER_ID OBSERVER_ID MANIFEST_SHA256 REPO PYTHON_BIN CANDIDATE OLD_ENV LEGACY NEW_ENV DIR ORIGIN ISSUER RECEIPT
 export APPROVED_SHA CONTROL_PLANE_ID WORKER_ID OBSERVER_ID MANIFEST_SHA256 CANDIDATE DIR ORIGIN ISSUER
 cd -P -- "$REPO"
@@ -124,6 +127,13 @@ for dsn in json.loads(sys.stdin.readline()):
                     p.stdin.close()
                     try: p.wait(timeout=8)
                     except sp.TimeoutExpired: p.kill()
+        if os.environ["SPACE"]=="later":
+            c.execute("set local row_security=off")
+            for table in ("public.workspaces","public.workspace_volumes","public.artifacts","public.data_locations",
+                          "inv.storage_objects","inv.checkpoints","inv.checkpoint_objects","inv.workspace_restores",
+                          "inv.output_ingestions","inv.workspace_checkouts","inv.workspace_resumptions","inv.workspace_edits","inv.workspace_starts"):
+                if c.execute("select exists(select from "+table+")").fetchone()!=(False,):
+                    raise SystemExit("STOP existing storage records")
         if c.execute("select version_num from public.alembic_version").fetchall()!=[("0074_device_withdrawal",)] or c.execute("select epoch::text from inv.control_epoch where singleton").fetchall()!=[(os.environ["INV_RECOVERY_EPOCH"],)] or c.execute("select to_regnamespace('sv_transition') is null").fetchone()!=(True,): raise SystemExit("STOP source")
 try: prove()
 except Exception as e: raise SystemExit("STOP target "+type(e).__name__) from None
