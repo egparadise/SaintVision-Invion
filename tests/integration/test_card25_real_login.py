@@ -14,6 +14,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
+from official_install import run_cli
 from test_card25_journeys import compare
 from test_next_core_resume_journey import (
     DEMO_PROGRAM,
@@ -103,7 +104,7 @@ def _edits_after_expiry(j, idp):
     expect = j.expect
     # A second person who may edit: until now this one could only look.
     _member(j, "viewer", "operator")
-    linked = json.loads(j.run_cli(
+    linked = json.loads(run_cli(
         ["tools/provision_account.py", "--tenant", j.tenant_id, "--project", j.project_id, "--user", j.user_ids["viewer"],
          "--issuer", j.jwt_fix.issuer, "--sub", j.subject("viewer"), "--grant", "request", "--apply", "--reason",
          "Official CLI project grant request"], env_extra=j.op_env).stdout)
