@@ -1,0 +1,78 @@
+import os,sys,subprocess as sp,re,json,tempfile,hashlib,time,shutil
+from pathlib import Path
+import pexpect
+assert os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted'
+assert os.environ['GITHUB_REF']=='refs/heads/ci/codex/c15-terminal-audit'
+root=Path.cwd()
+sha='c34b6577cce419c1d336641d18ff825305efff36'
+assert sp.check_output(['git','rev-parse','HEAD'],text=True).strip()==sha
+here=Path(__file__).resolve().parent
+blocks=json.loads((here/'commands.json').read_text())
+prompt='TRIAL_READY> '
+def shell():
+    c=pexpect.spawn('/bin/bash',['--norc','--noprofile','-i'],env={**os.environ,'PS1':prompt,'PS2':'','TERM':'xterm','HISTFILE':'/dev/null'},encoding='utf8',dimensions=(45,220),timeout=75)
+    c.expect_exact(prompt)
+    run(c,176)
+    return c
+def run(c,n,*args,rc=0,word=None):
+    line=blocks[str(n)].replace('{{NEXT_CANDIDATE_SHA}}',sha).replace('/opt/saintvision/venv/bin/python',sys.executable)
+    for v in args:
+        line=re.sub('<[^<>\\n]+>',lambda m:str(v),line,count=1)
+    print('start',n,flush=True)
+    c.send('\033[200~'+line.rstrip('\n')+'\033[201~\r')
+    c.expect_exact(prompt)
+    out=c.before.replace('\r','')
+    c.sendline('printf "STATUS=%d PID=%d\\n" "$?" "$$"')
+    c.expect_exact(prompt)
+    assert f'STATUS={rc} PID={c.pid}' in c.before,(n,rc)
+    if word: assert word in out,(n,'marker')
+    print('terminal',n,rc,'same PID',flush=True)
+def database():
+    from pg_full_schema import upgrade
+    import psycopg
+    with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
+        p=Path(tmp)
+        os.umask(0o077)
+        (p/'identity').mkdir()
+        (p/'README.md').write_text(blocks['inner'])
+        (p/'precheck.py').write_bytes((here/'precheck.py').read_bytes())
+        (p/'service').write_text('[trial]\nhost=127.0.0.1\nport=54961\nuser=postgres\ndbname=saintvision\n')
+        (p/'pass').touch()
+        dsn='postgresql://postgres@127.0.0.1:54961/saintvision'
+        upgrade(dsn,'0074_device_withdrawal')
+        with psycopg.connect(dsn,autocommit=True) as db:
+            db.execute('CREATE ROLE trial_operator LOGIN NOINHERIT')
+            db.execute('GRANT CREATE ON DATABASE saintvision TO trial_operator')
+        first,second=shell(),shell()
+        run(first,245,root,p)
+        run(first,267,word='GUARD_P_OK')
+        for c,slot in [(first,'first'),(second,'second')]:
+            run(c,397,p,slot,p/'identity','terminaltrial','terminaldata',word='READ_OK')
+        run(second,409,p,p/'identity',word='APPROVED_FILE_OK')
+        run(second,409,p,p/'identity',rc=1)
+        for service,rc in [('other',2),('trial',0)]:
+            run(first,420,p,'trial',service,p/'service',p/'pass','trial_operator',p/'identity',root,sys.executable,rc=rc,word='MATCH' if not rc else 'UNKNOWN')
+def gateway(live,cert,container,backup=None):
+    c=shell()
+    run(c,245,root,live)
+    run(c,287,'container:'+container,'127.0.0.1',live)
+    run(c,2818,word='portalPresent')
+    if backup:
+        run(c,2845,backup,'docker exec '+container+' nginx -s reload','docker exec '+container+' nginx -t',word='ROLLED_BACK')
+        run(c,2836,cert/'ca.crt',cert/'portal.crt',cert/'cp.crt',word='VERIFIED')
+    else:
+        portal=live/'portal-gateway.conf'
+        assets=live/'portal-assets'
+        for x in [portal,assets]: x.rename(live.parent/x.name)
+        def reload():
+            sp.run(['docker','exec',container,'nginx','-s','reload'],check=True)
+            time.sleep(1)
+        reload()
+        run(c,2827,cert/'ca.crt',cert/'cp.crt',word='VERIFIED')
+        for x in [portal,assets]: (live.parent/x.name).rename(x)
+        reload()
+        run(c,2827,cert/'ca.crt',cert/'cp.crt',rc=1,word='REJECTED')
+        run(c,2836,cert/'ca.crt',cert/'portal.crt',cert/'cp.crt',word='VERIFIED')
+    c.close(force=True)
+if __name__=='__main__':
+    database()
