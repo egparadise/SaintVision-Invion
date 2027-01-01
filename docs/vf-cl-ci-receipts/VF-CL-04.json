@@ -3,11 +3,11 @@
   "card": "VF-CL-04",
   "repository": "egparadise/SaintVision-Invion",
   "workflowPath": ".github/workflows/s12-acceptance-evidence.yml",
-  "runId": "49489620860",
+  "runId": "53068383431",
   "runAttempt": "1",
   "event": "workflow_dispatch",
-  "headSha": "c94a968c14f3779f87d7c164f582cc1b5b1f367c",
-  "headRef": "refs/heads/integration/all-agents-unified",
+  "headSha": "b711929c8321dc7f0f494cfc052be93d9df50ca0",
+  "headRef": "refs/heads/ci/claude/vf-cl-04-renewal",
   "producerJob": {
     "name": "s12-acceptance-evidence",
     "conclusion": "success"
@@ -19,12 +19,12 @@
     "Upload the acceptance evidence"
   ],
   "evidenceArtifact": {
-    "id": "16855371196",
-    "name": "s12-acceptance-c94a968c14f3779f87d7c164f582cc1b5b1f367c",
-    "digest": "sha256:1d57f776b7beee0976c9446c6598c2785eafca0664fe843f26cc3f2dc458f5c8",
-    "createdAt": "2026-12-15T07:38:00Z",
-    "expiresAt": "2027-01-14T07:38:00Z"
+    "id": "18372077969",
+    "name": "s12-acceptance-b711929c8321dc7f0f494cfc052be93d9df50ca0",
+    "digest": "sha256:501e8a316244dddd826e49ca95b0347ac598814adf607dc99aa7e4cf12a737af",
+    "createdAt": "2027-01-01T01:24:37Z",
+    "expiresAt": "2027-04-01T01:20:42Z"
   },
-  "recordedAt": "2026-12-15T07:38:14.367915Z",
-  "receiptSha256": "046e9d4ba3c2017abd95e42b8aa8e37558b91d55a176b0d1414c5b94141c92e2"
+  "recordedAt": "2027-01-01T01:28:27.942387Z",
+  "receiptSha256": "9e44e96081ba17b1dc859c07310e784026b737751ee34eb98494c9470f597b93"
 }

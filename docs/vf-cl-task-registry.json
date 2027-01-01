@@ -177,15 +177,15 @@
      ]
     }
    ],
-   "ciVerifiedNote": "Run 49489620860 explicitly dispatched .github/workflows/s12-acceptance-evidence.yml at exact landed head c94a968c14f3779f87d7c164f582cc1b5b1f367c on refs/heads/integration/all-agents-unified. Its unprivileged producer ran tools/collect_s12_acceptance_evidence.py and shape-checked the S12 evidence bundle, then the dispatch-only OIDC job created the authoritative VF-CL-04 receipt, signed it through GitHub artifact attestation, and verified the Sigstore identity, workflow, branch, head SHA, and exact receipt bytes. Kimi independently downloaded the receipt and bundle and re-ran tools/verify_vf_cl_ci_attestation.py with the same exact expectations; it returned VERIFIED with receiptSha256 046e9d4ba3c2017abd95e42b8aa8e37558b91d55a176b0d1414c5b94141c92e2. A negative expected-head probe using fd1530d9b46e6b90a708daa59b4394599684309a was refused with exit 2. This proves the card's hosted CI derivation only. It does not grant operational acceptance or change the 48-task score.",
+   "ciVerifiedNote": "Run 53068383431 explicitly dispatched .github/workflows/s12-acceptance-evidence.yml at exact head b711929c8321dc7f0f494cfc052be93d9df50ca0 on refs/heads/ci/claude/vf-cl-04-renewal, a branch on candidate 12 (45dd9eee) that only raised the evidence retention to the repository maximum of ninety days. It is not a landed integration head, so a release that carries this claim must contain that commit unchanged. Its unprivileged producer ran tools/collect_s12_acceptance_evidence.py and shape-checked the S12 evidence bundle (verdict PASS_MEASURED_PARTIAL: eight of the nine items this workflow lists passed, and web-smoke-journeys was NOT_OBSERVED because desktop-browser did not run on that head), then the dispatch-only OIDC job created the authoritative VF-CL-04 receipt, signed it through GitHub artifact attestation, and verified the Sigstore identity, workflow, branch, head SHA, and exact receipt bytes. Claude downloaded the receipt and bundle and re-ran tools/verify_vf_cl_ci_attestation.py with the same exact expectations; it returned VERIFIED with receiptSha256 9e44e96081ba17b1dc859c07310e784026b737751ee34eb98494c9470f597b93. A negative expected-head probe using 45dd9eee3dc88b2db2e9e2fbe545bbeb9b74cada was refused with exit 2. This proves the card's hosted CI derivation only. It does not grant operational acceptance or change the 48-task score.",
    "ciVerifiedAttestation": {
-    "runId": "49489620860",
-    "headSha": "c94a968c14f3779f87d7c164f582cc1b5b1f367c",
-    "headRef": "refs/heads/integration/all-agents-unified",
+    "runId": "53068383431",
+    "headSha": "b711929c8321dc7f0f494cfc052be93d9df50ca0",
+    "headRef": "refs/heads/ci/claude/vf-cl-04-renewal",
     "evidenceArtifact": {
-     "id": "16855371196",
-     "digest": "sha256:1d57f776b7beee0976c9446c6598c2785eafca0664fe843f26cc3f2dc458f5c8",
-     "expiresAt": "2027-01-14T07:38:00Z"
+     "id": "18372077969",
+     "digest": "sha256:501e8a316244dddd826e49ca95b0347ac598814adf607dc99aa7e4cf12a737af",
+     "expiresAt": "2027-04-01T01:20:42Z"
     },
     "receipt": "docs/vf-cl-ci-receipts/VF-CL-04.json",
     "bundle": "docs/vf-cl-ci-attestations/VF-CL-04.bundle.json"
