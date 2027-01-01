@@ -215,7 +215,7 @@ for name, container, root in (("INV_POSTGRES_VOLUME", "saintvision-postgres", "/
 server = given("INV_MINIO_IMAGE")
 if bool(server) != (minio == "none"):
     gaps.append("MINIO가 옛 환경 파일과 다름. 지금 INV_MINIO_IMAGE 줄: " + ("있음" if server else "없음"))
-elif (server or minio) not in json.loads(docker("image", "inspect", "--format", "{{json .RepoDigests}}", about("saintvision-minio", "{{.Image}}"), what="저장소 이미지")):
+elif (server or minio).removeprefix("docker.io/") not in [str(d).removeprefix("docker.io/") for d in json.loads(docker("image", "inspect", "--format", "{{json .RepoDigests}}", about("saintvision-minio", "{{.Image}}"), what="저장소 이미지"))]:  # Docker Hub omits its own name in some versions
     gaps.append("INV_MINIO_IMAGE가 지금 켜진 저장소의 이미지가 아님")
 elif not server:
     added["INV_MINIO_IMAGE"] = minio
