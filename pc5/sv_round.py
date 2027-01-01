@@ -1,6 +1,7 @@
 """서명 장비에서 사용자가 직접 시작한다. 공개 파일만, 이미 있는 중계 접속으로만 옮긴다.
 
 gather            S3: 다섯 노드의 공개 파일을 모아 제어 서버에 놓는다
+carry             S3~S12: 그때까지 만들어진 창설용 공개 파일을 기다리는 PC로 나른다. 몇 번을 해도 같고, 이미 간 것은 건너뛴다
 seal              S12의 백업 바로 다음: 대상과 CA를 보고 한 번 서명해 네 PC에 정기 갱신만 남긴다
 observe           S14: 다섯 노드를 새로 관측해 제어 서버에 놓는다. 요청 직전과 반입 직전에 한 번씩
 round <묶음 해시>  S14와 그 뒤의 갱신: 계획과 확인서를 놓고, 열고, 설치 전 검사까지 한다
@@ -34,6 +35,19 @@ LIMIT = 1 << 20
 PAUSE = 3
 PAPERS = {"request.json": "request.json", "response.json": "response.json", "confirmation.json": "approval.json"}
 FIRST = {"receipt": "설치 영수증", "proof": "마감 증명", "commit": "서버의 커밋", "permit": "첫 마감 허가"}
+PLAN = {"plan.json": ("node3", ["node2", "node5"]), "legacy.json": ("node3", ["node2", "node5"]), "use01b.json": ("node3", ["node2", "node5"]),
+        "plan-signatures.json": ("node5", ["node2", "node3"])}
+# 창설 때 한 PC가 만들고 다른 PC가 읽는 공개 파일: 폴더 -> 파일 -> (만드는 자리, 받는 자리). 두 쪽의 표는 같아야 한다
+FLOW = {
+    "installation": {"installation.json": ("node3", ["node2", "node5"]), "installation.sha256": ("node3", ["node2", "node5"]),
+                     "inventory.json": ("node3", ["node5"]), "installation.sig": ("node5", ["node2", "node3"]), "chain.pem": ("node2", ["node3"])},
+    "history-temporary": {"history.json": ("node2", ["node3"])},
+    "plan-temporary": {**PLAN, "CP.pem": ("node2", ["node3"])},
+    "closure": {"closure.json": ("node2", ["node3"])},
+    "history-full": {"history.json": ("node2", ["node3"])},
+    "plan-full": {**PLAN, "proof.json": ("node3", ["node5"]), **{role + ".pem": ("node2", ["node3"]) for role in ("CP", "node1", "node2", "node3", "node4", "node5")}},
+    "bundles": {slot + ".tar": ("node3", [slot]) for slot in ("node1", "node2", "node4", "node5")},
+}
 NODE5 = ["node5.csr", "node5.json", "node5.argv.json", "bootstrap.pub", "bootstrap.spki-sha256", "transfer.pub", "transfer.spki-sha256"]
 
 
@@ -104,6 +118,40 @@ def gather():
     answer = call(cfg, CONTROL, "public-receive", data=files)
     print("GATHERED", answer["files"], "파일, 제어 서버의", answer["folder"])
     print("제어 서버에서 확인을 물을 때 적을 해시는 이 화면이 아니라 각 PC의 화면에서 읽으세요.")
+    private(TRUST / "handover")
+
+
+def private(path):
+    """Takes over the checked permissions of the folder above it."""
+    path.mkdir(exist_ok=True)
+    return secure(path)
+
+
+def carry():
+    cfg, home = config(nodes=False), private(TRUST / "handover")
+    found = {slot: answer["sets"] for slot, answer in everyone(lambda slot: call(cfg, slot, "handover-list"), LINUX).items()}
+    found["node5"] = {name: {f: digest(public(read(home / name / f))) for f in files if os.path.lexists(home / name / f)} for name, files in FLOW.items()}
+    rows = [(name, f, maker, reader) for name, files in FLOW.items() for f, (maker, readers) in files.items()
+            for reader in readers if f in found[maker].get(name, {})]
+    wrong = [row for row in rows if found[row[3]].get(row[0], {}).get(row[1], found[row[2]][row[0]][row[1]]) != found[row[2]][row[0]][row[1]]]
+    for name, f, maker, reader in wrong:
+        print("  서로 다름:", name + "/" + f, maker, "와", reader, file=sys.stderr)
+    require(not wrong, "받는 쪽에 내용이 다른 파일이 이미 있습니다. 아무것도 옮기지 않았습니다. 지우지 말고 알려 주세요")
+    todo = [row for row in rows if row[1] not in found[row[3]].get(row[0], {})]
+    for name, f, maker, reader in todo:
+        want = found[maker][name][f]
+        raw = read(home / name / f) if maker == "node5" else b64decode(call(cfg, maker, "handover-send", name, f)["files"][f], validate=True)
+        require(digest(public(raw)) == want, name + "/" + f + ": 옮기는 사이에 바뀌었습니다")
+        if reader == "node5":
+            append(private(home / name) / f, raw)
+            kept = digest(read(home / name / f))
+        else:
+            kept = call(cfg, reader, "handover-store", name, f, data=dict(files={f: b64encode(raw).decode("ascii")}))["sha256"]
+        require(kept == want, name + "/" + f + ": 놓인 파일이 다릅니다")
+        print(" ", maker, "→", reader, name + "/" + f, want, flush=True)
+    print("CARRIED", len(todo), "파일" if todo else "파일. 새로 옮길 것이 없습니다")
+    if todo:
+        print("받은 PC는 아직 이 파일을 믿지 않습니다. 안내가 묻는 해시는 만든 PC의 화면에서 읽으세요.")
 
 
 def seal():
@@ -343,6 +391,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("gather")
+    commands.add_parser("carry")
     commands.add_parser("seal")
     commands.add_parser("observe").add_argument("--without", action="append", choices=SLOTS, default=[])
     commands.add_parser("round").add_argument("batch")
@@ -361,7 +410,7 @@ def main():
     elif args.action == "observe":
         observe(args.without)
     else:
-        {"gather": gather, "seal": seal}[args.action]()
+        {"gather": gather, "carry": carry, "seal": seal}[args.action]()
 
 
 if __name__ == "__main__":

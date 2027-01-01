@@ -122,6 +122,46 @@ check("링크는 따라가지 않음", "refused" in raw("node1", "public-send"))
 at("node1", "rm /etc/saintvision/founding-node/public/node1.json; umask 077; echo 'public node1 node1.json' > /etc/saintvision/founding-node/public/node1.json")
 check("받기는 node3만", "refused" in raw("node1", "public-receive", data={}))
 
+# S3 to S12: the public founding files between the hosts
+E = "/etc/saintvision/handover"
+make = lambda slot, name, *files: at(slot, f"umask 077; mkdir -p {E}/{name}; " + "; ".join(f"echo '{slot} {name} {f}' > {E}/{name}/{f}" for f in files))
+pc = TRUST / "handover"
+code, out = pc5("carry")
+check("아직 없으면 옮기지 않음", code == 0 and "CARRIED 0" in out, out)
+make("node3", "installation", "installation.json", "installation.sha256", "inventory.json")
+code, out = pc5("carry")
+check("설치 계획이 두 곳으로 감", code == 0 and "CARRIED 5" in out and (pc / "installation/inventory.json").read_text() == "node3 installation inventory.json\n"
+      and at("node2", f"ls {E}/installation; stat -c %a:%u {E} {E}/installation {E}/installation/installation.json").split() == ["installation.json", "installation.sha256", "700:0", "700:0", "600:0"], out)
+code, out = pc5("carry")
+check("다시 해도 그대로", code == 0 and "CARRIED 0" in out, out)
+fd = os.open(pc / "installation/installation.sig", os.O_CREAT | os.O_WRONLY, 0o600); os.write(fd, b"signature"); os.close(fd)
+make("node2", "installation", "chain.pem")
+make("node2", "history-temporary", "history.json")
+code, out = pc5("carry")
+check("서명과 체인과 이력", code == 0 and "CARRIED 4" in out and at("node3", f"cat {E}/installation/installation.sig") == "signature" and "node2 installation chain.pem" in at("node3", f"cat {E}/installation/chain.pem"), out)
+make("node3", "plan-full", "plan.json", "legacy.json", "use01b.json", "proof.json")
+make("node2", "plan-full", *(r + ".pem" for r in ("CP", "node1", "node2", "node3", "node4", "node5")))
+make("node3", "bundles", *(s + ".tar" for s in ("node1", "node2", "node4", "node5")))
+at("node2", "umask 077; mkdir -p /etc/saintvision/node-transition-approval/issuance/bootstrap/trial; echo sealed > /etc/saintvision/node-transition-approval/issuance/bootstrap/trial/closure.json")
+code, out = pc5("carry")
+check("본 계획, 인증서, 봉인, 노드 묶음", code == 0 and "CARRIED 18" in out and at("node3", f"cat {E}/closure/closure.json") == "sealed" and at("node1", f"ls {E}/bundles") == "node1.tar" and at("node4", f"ls {E}/bundles") == "node4.tar", out)
+at("node2", f"echo other > {E}/plan-full/legacy.json")
+make("node2", "plan-temporary", "CP.pem")
+code, out = pc5("carry")
+check("내용이 다르면 아무것도 옮기지 않음", code and "서로 다름: plan-full/legacy.json" in out and "CARRIED" not in out and not at("node3", f"ls {E}/plan-temporary 2>/dev/null"), out)
+make("node3", "plan-full", "legacy.json"); at("node2", f"rm {E}/plan-full/legacy.json; echo '-----BEGIN PRIVATE KEY-----' > {E}/plan-temporary/CP.pem")
+code, out = pc5("carry")
+check("개인키는 나르지 않음", code and "public file required" in out and not at("node3", f"ls {E}/plan-temporary 2>/dev/null"), out)
+at("node2", f"rm {E}/plan-temporary/CP.pem; ln -s /etc/shadow {E}/plan-temporary/CP.pem")
+code, out = pc5("carry")
+check("링크는 나르지 않음", code and "CARRIED" not in out, out)
+at("node2", f"rm {E}/plan-temporary/CP.pem")
+code, out = pc5("carry")
+check("고친 뒤 이어 감", code == 0 and "CARRIED 1" in out, out)
+for slot, words in (("node1", ("handover-store", "plan-full", "plan.json")), ("node3", ("handover-store", "plan-full", "plan.json")), ("node2", ("handover-send", "plan-full", "plan.json")),
+                    ("node3", ("handover-send", "plan-full", "../x.json")), ("node3", ("handover-send", "other", "plan.json")), ("node1", ("handover-store", "bundles", "node2.tar"))):
+    check("표에 없는 것은 거절: " + slot + " " + " ".join(words), "refused" in raw(slot, *words, data=dict(files={words[2]: "eA=="})) or "거절" in raw(slot, *words, data={}))
+
 # before the seal
 (TRUST / "relay.json").write_text(json.dumps(cfg))
 check("닫기 전에는 갱신 명령이 안 됨", all("refused" in raw("node3", *w, data={}) or "거절" in raw("node3", *w, data={}) for w in (("observe", "source", "a" * 64), ("place", B), ("export", B))))

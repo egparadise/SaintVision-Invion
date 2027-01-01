@@ -43,6 +43,7 @@ PLANS, FIRST, BUNDLES, PROOFS = ETC / "renewal-relay", ETC / "s14", ETC / "renew
 WINDOW, ARCHIVE = ETC / "sv-renewal-window", Path("/var/lib/sv-renewal-archive")
 FILES = ETC / "s14-files"                    # first renewal: BATCH/{commits,permits} by the product, the rest by first-store
 SEND, RECEIVE = ETC / "founding-node/public", ETC / "founding-public"
+HANDOVER = ETC / "handover"
 NORMAL = Path("/opt/saintvision/normal")
 WORKERS = Path("/srv/saintvision-node")      # node_layout_endpoint.LINUX
 SUDOERS, RENEWAL = Path("/etc/sudoers.d/sv-relay"), Path("/usr/local/share/sv-access/sudoers-sv-relay-renewal")
@@ -55,6 +56,19 @@ NEED = {"rotation.json", "ca.pem", "node-cert.pem", "control-cert.pem", "previou
 MAY = NEED | {"peer-policy-overlap.json", "peer-policy-final.json", "peer-floor-observation.json"}
 CARRY = {"receipt": ("receipts", {"receipt.json"}), "proof": ("proofs", {"proof.json"}),
          "commit": ("finalize", {"commit-receipt.json"}), "permit": ("finalize", {"permit.json", "permit.sig"})}
+PLAN = {"plan.json": ("node3", ["node2", "node5"]), "legacy.json": ("node3", ["node2", "node5"]), "use01b.json": ("node3", ["node2", "node5"]),
+        "plan-signatures.json": ("node5", ["node2", "node3"])}
+# Public founding files one host makes and another reads: folder -> file -> (maker, readers). sv_round.py holds the same table.
+FLOW = {
+    "installation": {"installation.json": ("node3", ["node2", "node5"]), "installation.sha256": ("node3", ["node2", "node5"]),
+                     "inventory.json": ("node3", ["node5"]), "installation.sig": ("node5", ["node2", "node3"]), "chain.pem": ("node2", ["node3"])},
+    "history-temporary": {"history.json": ("node2", ["node3"])},
+    "plan-temporary": {**PLAN, "CP.pem": ("node2", ["node3"])},
+    "closure": {"closure.json": ("node2", ["node3"])},
+    "history-full": {"history.json": ("node2", ["node3"])},
+    "plan-full": {**PLAN, "proof.json": ("node3", ["node5"]), **{role + ".pem": ("node2", ["node3"]) for role in ("CP", "node1", "node2", "node3", "node4", "node5")}},
+    "bundles": {slot + ".tar": ("node3", [slot]) for slot in ("node1", "node2", "node4", "node5")},
+}
 PAPERS = {"request.json", "response.json", "confirmation.json", "batch.json"}
 EXTRA = {"node2": ["root.pub", "root.spki-sha256", "issuer.pub", "issuer.spki-sha256"],
          "node3": ["CP.json", "CP.csr", "signer.pub"],
@@ -196,7 +210,43 @@ def public_receive():
     folder(RECEIVE)
     for name, raw in files.items():
         put(RECEIVE / name, raw)
+    folder(HANDOVER)
     give(dict(folder=str(RECEIVE), files=len(files)))
+
+
+def handed(name, file):
+    """The path of one file here, or None. The seal keeps its own fixed place; it is read there."""
+    if name == "closure" and here() == "node2":
+        top = HOME / "issuance/bootstrap"
+        found = [p / file for p in top.iterdir() if os.path.lexists(p / file)] if top.exists() else []
+        require(len(found) < 2, "more than one seal")
+        return found[0] if found else None
+    path = HANDOVER / name / file
+    return path if os.path.lexists(path) else None
+
+
+def handover_list():
+    slot = here()
+    require(not (HOME / "scope.json").exists(), "the founding is closed here")
+    folder(HANDOVER)
+    found = {name: {f: p for f, (maker, readers) in files.items() if slot in (maker, *readers) and (p := handed(name, f))} for name, files in FLOW.items()}
+    give(dict(slot=slot, sets={name: {f: digest(public(read(p))) for f, p in files.items()} for name, files in found.items() if files}))
+
+
+def handover_send(name, file):
+    require(FLOW[name][file][0] == here() and not (HOME / "scope.json").exists(), "not made here")
+    path = handed(name, file)
+    require(path is not None, "not there yet")
+    give(dict(files=pack({file: read(path)})))
+
+
+def handover_store(name, file):
+    """Into the waiting folder only. Nothing here is trusted or used until the reader has checked it."""
+    require(here() in FLOW[name][file][1] and not (HOME / "scope.json").exists(), "not for this host")
+    raw = unpack(take("files")["files"], {file})[file]
+    folder(HANDOVER)
+    put(folder(HANDOVER / name) / file, raw)
+    give(dict(path=str(HANDOVER / name / file), sha256=digest(read(HANDOVER / name / file))))
 
 
 def prepared(batch):
@@ -515,7 +565,7 @@ def first_store(kind, slot, batch):
 def main(mode, *args):
     require(os.geteuid() == 0, "root only")
     os.umask(0o077)
-    plain = {"facts": lambda: give(facts()), "seal": seal, "public-send": public_send, "public-receive": public_receive}
+    plain = {"facts": lambda: give(facts()), "seal": seal, "public-send": public_send, "public-receive": public_receive, "handover-list": handover_list}
     with open("/run/sv-round.lock", "a") as lock:
         # Observing several nodes may overlap on one host only when that host is asked twice.
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -525,6 +575,8 @@ def main(mode, *args):
             {"export": export, "place": place}[mode](*args)
         elif mode in ("scope", "scopes") and len(args) == 2 and args[0] in ("install", "finalize") and HEX.fullmatch(args[1]):
             {"scope": scope, "scopes": scopes}[mode](*args)
+        elif mode in ("handover-send", "handover-store") and len(args) == 2 and args[1] in FLOW.get(args[0], {}):
+            {"handover-send": handover_send, "handover-store": handover_store}[mode](*args)
         elif mode == "first-have" and len(args) == 1 and HEX.fullmatch(args[0]):
             first_have(*args)
         elif mode in ("first-send", "first-store") and len(args) == 3 and args[0] in CARRY and args[1] in SLOTS and HEX.fullmatch(args[2]):
