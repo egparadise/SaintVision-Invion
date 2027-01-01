@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RunDetail } from '../src/features/runs/RunDetail';
 import * as client from '../src/shared/api/client';
+import * as artifactObservation from '../src/shared/api/runArtifactObservation';
 import * as shardObservation from '../src/shared/api/shardObservation';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -35,6 +36,8 @@ const problem = (status: number, code: string, detail: string) => new client.Api
   type: 'about:blank', title: code, status, code, category: code.split('-')[0], detail, retryable: false,
   traceId: '0'.repeat(32), causeRef: null, evidenceId: null } as any);
 
+const refusedDownload = (status: number, code: string, detail: string) => new Response(
+  JSON.stringify(problem(status, code, detail).problem), { status, headers: { 'content-type': 'application/problem+json' } });
 const REFUSALS: Record<number, [string, string, string]> = {
   401: ['AUTH-0001', 'Sign in again', '다시 로그인'],
   403: ['AUTH-0030', 'Project permission is unavailable', '볼 권한이 없습니다'],
@@ -135,7 +138,7 @@ describe.each([401, 403, 404])('a Run whose reads are refused with %i', (status)
     expect(byId('artifact-row-before.txt')).not.toBeNull();
     const signedOut = vi.fn();
     client.onUnauthorized(signedOut);
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status })));
+    vi.stubGlobal('fetch', vi.fn(async () => refusedDownload(status, REFUSALS[status]![0], REFUSALS[status]![1])));
     await press('download-artifact-before.txt');
     expect(byId('artifact-row-before.txt')).toBeNull();
     nothingStays(status);
@@ -265,14 +268,12 @@ describe('an answer that arrives after access was lost', () => {
   });
 
   it('does not save the file of a download', async () => {
-    const save = vi.spyOn(URL, 'createObjectURL');
-    const bytes = new TextEncoder().encode('x');
-    const sha = '2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881';
+    const save = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:x');
     let give!: () => void;
-    vi.stubGlobal('fetch', vi.fn(() => new Promise((done) => {
-      give = () => done(new Response(bytes, { status: 200, headers: { 'X-Content-SHA256': sha } }));
-    })));
-    const settle = () => act(async () => { give(); await vi.advanceTimersByTimeAsync(50); await new Promise((done) => { setImmediate(done); }); });
+    vi.spyOn(artifactObservation, 'downloadAndVerifyArtifact').mockImplementation(() => new Promise((done) => {
+      give = () => done({ blob: new Blob(['x']), fileName: 'before.txt', calculatedSha256: SHA, expectedSha256: SHA, integrity: 'verified' });
+    }));
+    const settle = () => act(async () => { give(); });
     await open();
     await press('tab-artifacts');
     await press('download-artifact-before.txt');
@@ -308,6 +309,20 @@ describe('an answer that arrives after access was lost', () => {
 describe('a refusal that is about one part of the Run only', () => {
   beforeEach(open);
 
+  it('keeps the page when a 404 does not come from the server itself', async () => {
+    await press('tab-logs');
+    await press('tab-attempts');
+    const read = vi.mocked(client.apiClient).getMockImplementation()!;
+    vi.mocked(client.apiClient).mockImplementation(async (url: string, init?: any) => {
+      if (url.endsWith('/logs')) throw problem(404, 'NET-0404', '<html>not found</html>');
+      return read(url, init);
+    });
+    await press('tab-logs');
+    expect(byId('run-logs-earlier')).not.toBeNull();
+    expect(byId('run-log-stdout')).not.toBeNull();
+    expect(byId('run-stop-receipt')).not.toBeNull();
+  });
+
   it('keeps the page when the Run is not sealed and has no context bundle', async () => {
     const record = answers['/record'];
     delete answers['/record'];
@@ -327,9 +342,7 @@ describe('a refusal that is about one part of the Run only', () => {
 
   it('keeps the file list when one file is not available', async () => {
     await press('tab-artifacts');
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(
-      JSON.stringify(problem(404, 'RES-0004', 'Committed output file unavailable').problem),
-      { status: 404, headers: { 'content-type': 'application/problem+json' } })));
+    vi.stubGlobal('fetch', vi.fn(async () => refusedDownload(404, 'RES-0004', 'Committed output file unavailable')));
     await press('download-artifact-before.txt');
     expect(byId('artifact-download-error')!.textContent).toContain('404');
     expect(byId('artifact-row-before.txt')).not.toBeNull();

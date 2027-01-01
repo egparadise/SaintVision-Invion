@@ -185,14 +185,14 @@ describe('long run accessible panels', () => {
     expect(resultRequests).toBe(1);
   });
 
-  it('labels a cached result as stale and backs off after a 503', async () => {
+  it('labels a cached result as stale and backs off after a 404', async () => {
     vi.useFakeTimers();
     let resultRequests = 0;
     vi.spyOn(client, 'apiClient').mockImplementation(async (url: string) => {
       if (url.endsWith('/result')) {
         resultRequests += 1;
         if (resultRequests === 2) {
-          throw new client.ApiError({ status: 503, title: 'unavailable', detail: 'try again' } as any);
+          throw new client.ApiError({ status: 404, title: 'missing', detail: 'not found' } as any);
         }
         return {
           ...result, state: 'running', longRun: {
