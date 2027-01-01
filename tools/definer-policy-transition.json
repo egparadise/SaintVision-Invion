@@ -16,7 +16,8 @@
       "preserve_registration.sql": "0c5b00c254f8636139d744dbda450ecb5009720def7dd455ec77fcf80635b094",
       "resume_guard_privileges.sql": "b8683eb46200050f631d575ed5bd44dd3eca7f52f3a1a01eebcea304594071cc",
       "0090_renewal_departures.sql": "25172b54c6f141d230da6755a67f269341b956c4a8336f78c9f0d41df72185bb",
-      "fleet_founding.sql": "c74b010c8e3ddf1854d75019c63a491ba525114872eb5d50c3826cd95ddb8c67"
+      "fleet_founding.sql": "c74b010c8e3ddf1854d75019c63a491ba525114872eb5d50c3826cd95ddb8c67",
+      "approval_target.sql": "42342eb500e366b64cae54d0e92d1414a8f8937b2077eade1aeadc63ca79ad7c"
     }
   },
   "installationMarker": {
@@ -194,6 +195,23 @@
         "inv.node_channels(lock_sentinel):UPDATE"
       ],
       "note": "Serialize withdrawal and regular departure, timestamp immutable approvals and lock current channels."
+    },
+    "foundingTargetReader": {
+      "role": "sv_founding_target_reader",
+      "attributes": {
+        "rolcanlogin": false,
+        "rolsuper": false,
+        "rolinherit": false,
+        "rolcreaterole": false,
+        "rolcreatedb": false,
+        "rolreplication": false,
+        "rolbypassrls": false
+      },
+      "noWriteSchemas": [
+        "inv",
+        "sv_transition"
+      ],
+      "allowedWrites": []
     }
   },
   "accessRoles": {
@@ -616,6 +634,30 @@
       ],
       "definerReason": "Disable only project links and resource offers of an offline retired registration before freezing it.",
       "owner": "withdrawalGuard"
+    },
+    "sv_transition.approval_target_matches(uuid, uuid, uuid, text, text, text, boolean)": {
+      "kind": "founding-target-proof",
+      "owner": "foundingTargetReader",
+      "group": null,
+      "definitionSHA256": "07352b067fe7cd67aff861bd558b5c8d660601d11f31a0441ee7ca3f21ee7cf0",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        },
+        {
+          "grantee": "inv_kernel",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "The product login learns only whether the record it is asked to approve a successor of is the single current founding record of its own tenant and epoch, without reading the ledger. Reads only; it takes the founding scope lock without waiting and answers false when the lock is held."
     }
   },
   "callees": {

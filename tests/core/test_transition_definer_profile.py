@@ -74,7 +74,7 @@ def test_profile_binds_the_installer_pins_and_the_committed_bytes():
 def test_profile_lists_exactly_the_declared_definers_with_their_search_path():
     declared = declared_functions()
     definers = {sig for sig, spec in declared.items() if spec["definer"]}
-    assert definers == set(PROFILE["functions"]) and len(definers) == 19
+    assert definers == set(PROFILE["functions"]) and len(definers) == 20
     for signature, spec in PROFILE["functions"].items():
         assert spec["config"] == declared[signature]["config"], signature
         assert spec["config"] == ["search_path=pg_catalog, pg_temp"], signature
@@ -102,8 +102,15 @@ def test_profile_owner_and_grants_match_the_privilege_sql():
     for signature in owned:
         name = signature.split("(")[0]
         assert re.search(r"REVOKE ALL ON FUNCTION [^;]*" + re.escape(name) + r"\(", revoked), signature
-        assert not re.search(r"GRANT EXECUTE ON FUNCTION [^;]*" + re.escape(name) + r"\(", revoked), signature
+        # Everyone else is granted by the installer; the SQL itself names only the grantees written out in the profile.
+        grants = re.findall(r"GRANT EXECUTE ON FUNCTION ([^;]*" + re.escape(name) + r"\([^;]*) TO ([^;]*);", revoked)
+        fixed = [e["grantee"] for e in PROFILE["functions"].get(signature, {"acl": []})["acl"] if e["grantee"][0] != "@"]
+        assert grants == [(signature.replace(", ", ","), grantee) for grantee in fixed], signature
     assert f"GRANT EXECUTE ON FUNCTION sv_transition.resume_device_lock(uuid,text) TO {READER};" in revoked
+    (target,) = owned_by("foundingTargetReader")
+    assert PROFILE["functionOwners"]["foundingTargetReader"]["allowedWrites"] == []
+    assert [e["grantee"] for e in PROFILE["functions"][target]["acl"]] == ["@owner", "inv_kernel"]
+    assert f"ALTER FUNCTION {target.replace(', ', ',')} OWNER TO sv_founding_target_reader;" in revoked
 
 
 def test_installer_owners_operator_grants_and_owner_writes_match_the_profile():
