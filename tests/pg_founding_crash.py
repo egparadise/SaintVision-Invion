@@ -482,15 +482,29 @@ def test_crash(database, tmp_path, monkeypatch, request, expired):
     assert len(result["nodes"]) == 5 and result["retired"] == [dict(node=legacy[:12], verified=True)]
     assert all(row["channelVersion"] == version and row["hashOK"] for row in result["nodes"])
     assert "RETIRED" in cli("table")
-    if not expired:
-        # Only the disposable fixture owner changes rows. The real CLI still uses the operator DSN.
-        assert db.info.dbname.startswith("inv_test_") and db.info.host == "127.0.0.1"
+    # Only the disposable fixture owner changes rows. The real CLI still uses the operator DSN.
+    assert db.info.dbname.startswith("inv_test_") and db.info.host == "127.0.0.1"
 
-        def damage(query, args):
-            with db.transaction():
-                db.execute("SET LOCAL session_replication_role=replica")
-                return db.execute(query, args).fetchone()
+    def damage(query, args):
+        with db.transaction():
+            db.execute("SET LOCAL session_replication_role=replica")
+            return db.execute(query, args).fetchone()
 
+    if expired:
+        other = db.execute(
+            """SELECT operation FROM sv_transition.fleet_foundings
+            WHERE kind='begin' AND operation<>%s LIMIT 1""",
+            (op,),
+        ).fetchone()
+        replace_origin = """UPDATE sv_transition.fleet_foundings SET origin_operation=%s
+            WHERE operation=%s RETURNING 1"""
+        damage(replace_origin, (other[0] if other else uuid4(), new))
+        try:
+            assert cli("complete", reject=True)["errors"] == ["ORIGIN"]
+        finally:
+            damage(replace_origin, (op, new))
+        assert cli("complete") == result
+    else:
         row = damage(
             "DELETE FROM sv_transition.closed_node_steps WHERE operation=%s AND node_id=%s RETURNING *",
             (op, ids["node3"]),
