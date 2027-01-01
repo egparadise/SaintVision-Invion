@@ -57,13 +57,33 @@ assert (home / "config/node-key.pem").stat().st_mode & 0o777 == 0o400
 assert not any((home / "worker").iterdir())
 print("verified import, denied extra keys, mismatch and conflict, resumed prefix, identical retry", flush=True)
 
+probe = sp.run(["docker","create","--mount",f"type=bind,src={home}/config,dst=/config,readonly,bind-propagation=rprivate",args[2]],capture_output=True)
+print("explicit rprivate",probe.returncode,probe.stderr.decode()[:350],flush=True)
+if not probe.returncode:
+    print(sp.check_output(["docker","inspect","--format","{{(index .Mounts 0).Propagation}}",probe.stdout.strip()]))
 cmd = m.manager(cfg)
 cid = sp.check_output([*cmd, m.PREFIX+"create-founding"], text=True).strip()
 assert len(cid) == 64
 signer = Ed25519PrivateKey.generate()
-(trust / "operator.pub").write_bytes(signer.public_key().public_bytes(
-    ser.Encoding.PEM, ser.PublicFormat.SubjectPublicKeyInfo))
-(trust / "operator.spki-sha256").write_text(spki(signer.public_key()))
+station = Path("/etc/saintvision")
+station.mkdir(mode=0o700,exist_ok=True)
+cfg["nodes"]={"node5":node}
+(station/"relay.json").write_bytes(canonical(cfg))
+operator=station/"operator-node5"
+operator.mkdir()
+cli=[sys.executable,"tools/pc5_manager.py"]
+pin=spki(signer.public_key())
+trust_cmd=[*cli,"trust-operator","--pin",pin]
+assert sp.run(trust_cmd,capture_output=True).returncode
+(operator/"operator.pub").write_bytes(signer.public_key().public_bytes(ser.Encoding.PEM,ser.PublicFormat.SubjectPublicKeyInfo))
+assert sp.run([*trust_cmd[:-1],"0"*64],capture_output=True).returncode
+assert not (trust/"operator.pub").exists()
+sp.check_call(trust_cmd)
+sp.check_call(trust_cmd)
+other=Ed25519PrivateKey.generate().public_key()
+(operator/"operator.pub").write_bytes(other.public_bytes(ser.Encoding.PEM,ser.PublicFormat.SubjectPublicKeyInfo))
+assert sp.run([*trust_cmd[:-1],spki(other)],capture_output=True).returncode
+assert (trust/"operator.spki-sha256").read_text()==pin
 expires = (datetime.now(timezone.utc)+timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
 row = doc["members"]["node5"]
 q = dict(slot="node5", node=node, tenant=doc["tenant"], epoch=doc["epoch"], expires=expires,
@@ -109,9 +129,9 @@ recipient = sp.check_output(["docker","run","--rm","--network=none","--entrypoin
                             cfg["managerImage"]],stderr=sp.DEVNULL)
 pub = sp.check_output(["docker","run","--rm","-i","--network=none","--entrypoint","/usr/bin/age-keygen",
                       cfg["managerImage"],"-y"],input=recipient).decode().strip()
-(trust/"founding.json").write_bytes(files["founding.json"])
-(trust/"founding-backup.json").write_bytes(canonical(dict(slot="node5", approvalSHA256=args[1],
-    recipient=pub, approval="/etc/saintvision/node-transition-approval/founding.json",workerRoot=str(home/"worker"))))
+(station/"backup-node5").mkdir()
+(station/"backup-node5/founding.json").write_bytes(files["founding.json"])
+sp.check_call([*cli,"backup-setup","--sha256",args[1],"--recipient",pub])
 for role in ("config", "state"):
     encrypted = sp.check_output([*backup,"node5",role])
     assert encrypted.startswith(b"age-encryption.org/v1") and b"PRIVATE KEY" not in encrypted
