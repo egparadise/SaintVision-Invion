@@ -67,6 +67,9 @@ def issue_checked(key, slot, csr, chain, raw, signatures, trust, now, *, initial
             "founding issuer key mismatch")
 
     def make():
+        if plan["approvalMode"] == "single-operator" and initial_01b:
+            from node_bootstrap_exchange import clock
+            check(slot, csr, chain, raw, signatures, trust, clock(), initial_01b=True)
         return issue(key, issuer, public, uri, address=address, now=now, valid_for=expiry - now)
 
     plan = gate.document(raw, gate.FIELDS)

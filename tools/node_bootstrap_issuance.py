@@ -1,7 +1,7 @@
 """Offline first-installation ledger. No discovery, automatic initialization or DB fallback."""
 from contextlib import contextmanager
 from datetime import timedelta
-from pathlib import Path
+import os
 import re
 
 from cryptography import x509
@@ -9,14 +9,17 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
-from node_issuance_authority import append, parse, verify
+from node_issuance_authority import parse, verify
 from node_overlap_authorization import utc, uuid_text
 from node_overlap_recovery import canonical
-from node_transition_approval import digest, HEX, require, secure
+from node_transition_approval import digest, HEX, require
+if os.name == "nt":
+    from node_bootstrap_windows import secure
+else:
+    from node_transition_approval import secure
 
 DOMAIN = b"saintvision/first-installation/v1\0"
 CP_DOMAIN = b"saintvision/first-control/v1\0"
-MIRROR = Path("/mnt/saintvision-bootstrap-mirror")
 FIELDS = set("purpose planId tenant epoch systemIdentifier database inventorySha256 backupSha256 targets expires".split())
 LIMITS = {"root": 1, "issuer": 1, "CP": 3}
 
@@ -26,13 +29,9 @@ def pin(key):
     return digest(key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo))
 
 
-def locations(trust, tenant):
+def location(trust, tenant):
     uuid_text(tenant)
-    local = secure(trust / "issuance" / "bootstrap" / tenant)
-    remote = secure(MIRROR / tenant)
-    require(MIRROR.is_mount() and local.stat().st_dev != remote.stat().st_dev,
-            "independent installation mirror required")
-    return local, remote
+    return secure(trust / "issuance" / "bootstrap" / tenant)
 
 
 def read(path):
@@ -41,8 +40,8 @@ def read(path):
 
 
 def installation(trust, tenant):
-    homes = locations(trust, tenant)
-    raw = read(homes[0] / "installation.json")
+    home = location(trust, tenant)
+    raw = read(home / "installation.json")
     plan = parse(raw)
     require(set(plan) == FIELDS and plan["purpose"] == DOMAIN[:-1].decode()
             and plan["tenant"] == tenant and uuid_text(plan["planId"]).version == 4
@@ -52,14 +51,10 @@ def installation(trust, tenant):
             "invalid installation scope")
     uuid_text(plan["epoch"])
     utc(plan["expires"])
-    for home in homes:
-        require(read(home / "installation.json") == raw
-                and read(home / "installation.sha256").decode().strip() == digest(raw),
-                "installation pin differs")
-    signature = read(homes[0] / "installation.sig")
-    require(read(homes[1] / "installation.sig") == signature, "installation signatures differ")
+    require(read(home / "installation.sha256").decode().strip() == digest(raw), "installation pin differs")
+    signature = read(home / "installation.sig")
     owner = verify(trust, "bootstrap", signature.decode(), DOMAIN + raw)
-    require(read(homes[1] / "bootstrap.spki-sha256").decode().strip() == owner,
+    require(read(home / "bootstrap.spki-sha256").decode().strip() == owner,
             "independent owner pin differs")
     targets = plan["targets"]
     require(set(targets) == set(LIMITS), "unexpected bootstrap target")
@@ -69,7 +64,7 @@ def installation(trust, tenant):
                 and type(target["count"]) is int and 1 <= target["count"] <= maximum,
                 "invalid target or quantity")
     require(len({owner, *(t["spki"] for t in targets.values())}) == 4, "bootstrap role collision")
-    return homes, plan, owner
+    return home, plan, owner
 
 
 def verify_control(plan, raw, signature, trust):
@@ -107,72 +102,22 @@ def check_cert(plan, role, cert, certs):
                 "wrong first CA profile")
 
 
-def entry(plan, role, number):
-    return canonical(dict(planId=plan["planId"], planSha256=digest(canonical(plan)), target=role, number=number))
-
-
-def ledger(homes, plan):
-    records = [{p.name: read(p) for p in home.iterdir()} for home in homes]
-    require(records[0] == records[1], "bootstrap copies differ")
-    files = records[0]
-    for name in ("installation.json", "installation.sha256", "installation.sig", "bootstrap.spki-sha256"):
-        del files[name]
-    closed = files.pop("closed", None)
-    certs, counts, leaves = {}, {}, []
-    for role in LIMITS:
-        counts[role] = 0
-        for i in range(1, plan["targets"][role]["count"] + 1):
-            name = f"{role}-{i}"
-            if name not in files:
-                break
-            require(files.pop(name) == entry(plan, role, i), "reservation differs")
-            counts[role] = i
-            der = files.pop(name + ".der", None)
-            if der is not None:
-                cert = x509.load_der_x509_certificate(der)
-                check_cert(plan, role, cert, certs)
-                certs[role] = cert
-                if role == "CP":
-                    require(digest(der) not in leaves, "repeated temporary control leaf")
-                    leaves.append(digest(der))
-    require(not files, "unknown or out-of-order bootstrap evidence")
-    return counts, certs, leaves, closed
-
-
-def write_both(homes, name, raw):
-    for home in homes:
-        append(home / name, raw)
-
-
 @contextmanager
 def locked(trust, tenant):
-    import fcntl
-    local, _ = locations(trust, tenant)
-    with secure(local / "installation.json").open("rb") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        homes, plan, owner = installation(trust, tenant)
-        yield homes, plan, ledger(homes, plan)
+    home = location(trust, tenant)
+    with secure(home / "installation.json").open("rb") as lock:
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(65537)  # Lock beyond the bounded document, leaving its bytes readable.
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield installation(trust, tenant)
 
 
 def issue_once(trust, tenant, role, public, now, make, *, chain=None, founding=None):
+    from node_bootstrap_exchange import issue_reserved
     require(role in LIMITS, "unsupported bootstrap target")
-    with locked(trust, tenant) as (homes, plan, state):
-        counts, certs, leaves, closed = state
-        number = counts[role] + 1
-        target = plan["targets"][role]
-        require(closed is None and now < utc(plan["expires"]) and number <= target["count"]
-                and pin(public) == target["spki"], "closed, expired or exhausted installation")
-        if role == "issuer":
-            require("root" in certs and certs["root"] == chain, "wrong first root")
-        if role == "CP":
-            require("issuer" in certs and chain == [certs["issuer"], certs["root"]]
-                    and founding["epoch"] == plan["epoch"] and founding["use01b"]["leaves"] == leaves,
-                    "temporary control history differs")
-        name = f"{role}-{number}"
-        write_both(homes, name, entry(plan, role, number))
-        cert = make()
-        check_cert(plan, role, cert, certs)
-        der = cert.public_bytes(serialization.Encoding.DER)
-        require(digest(der) not in leaves, "reused temporary control leaf")
-        write_both(homes, name + ".der", der)
-        return cert
+    with locked(trust, tenant) as (home, plan, owner):
+        return issue_reserved(trust, home, plan, role, public, now, make, chain, founding)
