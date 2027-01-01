@@ -84,7 +84,7 @@ export async function approvalLoginUrl(
     nonce: login.nonce, confirmBy: answer.expiresAt, state, verifier,
     redirectUri: login.redirect_uri, tokenUrl: config.idpTokenUrl, createdAt: Date.now(),
   };
-  sessionStorage.setItem(APPROVAL_STORAGE_KEY, JSON.stringify(transaction));
+  try { sessionStorage.setItem(APPROVAL_STORAGE_KEY, JSON.stringify(transaction)); } catch { throw new Error(NO_STORAGE); }
   return url.href;
 }
 
@@ -95,13 +95,20 @@ export async function goToApprovalLogin(...args: Parameters<typeof approvalLogin
 
 export const isApprovalCallback = () => window.location.pathname === APPROVAL_CALLBACK_PATH;
 
+const NO_STORAGE = '브라우저가 이 사이트의 저장소를 막아 승인 로그인을 할 수 없습니다. 브라우저 설정에서 이 사이트의 데이터 저장을 허용한 뒤 다시 하세요.';
+
+/** A browser that keeps nothing for this site has nothing to forget, and the portal has to open all the same. */
+function forgetApprovalLogin(): void {
+  try { sessionStorage.removeItem(APPROVAL_STORAGE_KEY); } catch { /* Nothing was kept. */ }
+}
+
 /**
  * For every other page: whoever is back in the portal without finishing the login gave it up, so its verifier goes.
  * The back button may also bring the portal back from memory, without loading it again.
  */
 export function dropUnfinishedApprovalLogin(): void {
-  sessionStorage.removeItem(APPROVAL_STORAGE_KEY);
-  window.addEventListener('pageshow', (event) => { if (event.persisted) sessionStorage.removeItem(APPROVAL_STORAGE_KEY); });
+  forgetApprovalLogin();
+  window.addEventListener('pageshow', (event) => { if (event.persisted) forgetApprovalLogin(); });
 }
 
 const AGAIN = '포털로 돌아가 승인 로그인을 처음부터 다시 하세요.';
@@ -112,9 +119,10 @@ export class UsedApprovalLoginError extends Error {}
 /** Takes the returned login once: a reload or the back button finds neither the code nor what it was for. */
 export function takeApprovalLogin(): TakenApprovalLogin {
   const params = new URLSearchParams(window.location.search);
-  const saved = sessionStorage.getItem(APPROVAL_STORAGE_KEY);
-  sessionStorage.removeItem(APPROVAL_STORAGE_KEY);
-  window.history.replaceState({}, '', APPROVAL_CALLBACK_PATH);
+  window.history.replaceState({}, '', APPROVAL_CALLBACK_PATH); // First, so that no failure leaves the code in the address.
+  let saved: string | null;
+  try { saved = sessionStorage.getItem(APPROVAL_STORAGE_KEY); } catch { throw new Error(NO_STORAGE); }
+  forgetApprovalLogin();
   let tx: ApprovalTransaction | null = null;
   try { tx = JSON.parse(saved ?? 'null') as ApprovalTransaction | null; } catch { /* Nothing usable was kept. */ }
   if (!tx) throw new UsedApprovalLoginError('이 승인 로그인은 이미 쓰였거나 시작한 기록이 없습니다. 포털에 다시 로그인해 요청의 상태를 확인하세요. 승인되지 않았다면 승인 로그인을 처음부터 다시 하세요.');
