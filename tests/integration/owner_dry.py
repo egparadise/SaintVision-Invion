@@ -17,6 +17,10 @@ class Login(RealLogin):
     def enroll(self,browser):
         super().enroll(browser)
         mark("enrolled")
+        # Finish the multi-person factory bootstrap while /setup-return still exists.
+        if self.factory_gate:
+            self.factory_gate()
+            mark("factory_gate")
         private=self.folder/"private-state"
         private.mkdir(mode=0o700)
         os.environ.update(REALM=REALM,ORIGIN=self.origin,OWNER_ID=self.subject(ACTOR),PRIVATE=str(private),

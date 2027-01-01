@@ -984,6 +984,7 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
                     browser = p.chromium.launch(
                         headless=True, **({"env": {**os.environ, "HOME": str(idp.home)}} if idp else {}))
                     if idp:
+                        idp.factory_gate = (lambda: clear_initial_stop(operations(origin, jwt_fix.token))) if fresh else None
                         idp.enroll(browser)
                         activate()
                     contexts = {}
@@ -1027,7 +1028,7 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
                                      {"hiddenCounts": hidden_sim}, take_shot(req_page, "01_login_prod_hidden.png"))
 
                         control = operations(origin, jwt_fix.token)
-                        if fresh:
+                        if fresh and not idp:
                             clear_initial_stop(control)
 
                         from single_operator_db import enable_single
@@ -1058,12 +1059,12 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
                         )
 
                         # Add project members via official API + official CLIs
-                        for actor, role_code in (
+                        for actor, role_code in (() if idp else (
                             ("approver1", "approver"),
                             ("approver2", "approver"),
                             *((("viewer", "viewer"),) if idp else (
                                 ("removed_req", "viewer" if viewer else "operator"), ("removed_app", "approver"))),
-                        ):
+                        )):
                             resp = httpx.put(
                                 f"{origin}/v1/projects/{project_id}/members/{user_ids[actor]}",
                                 json={"roleCode": role_code},
@@ -1072,7 +1073,7 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
                             )
                             assert resp.status_code == 200, f"Member add {actor} failed: {resp.status_code} {resp.text}"
 
-                        grants = (
+                        grants = () if idp else (
                             # Do not provision the creator here. The product creates this grant.
                             ("approver1", "approve"),
                             ("approver2", "approve"),
@@ -1102,7 +1103,7 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
                         run_cli([*pe_base, "--apply", "--confirm", pe_chk["confirm"], "--reason", "Official CLI project node assignment"], env_extra=op_env)
                         record_cli("08_project_node_assignment", "tools/provision_project_execution.py", {"assignedNode": True})
 
-                        for actor in ("approver1", "approver2"):
+                        for actor in (() if idp else ("approver1", "approver2")):
                             login_actor(actor, pages[actor])
 
                         # Create Workspace -> ready
