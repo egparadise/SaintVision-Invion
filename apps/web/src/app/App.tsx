@@ -19,6 +19,7 @@ import { PlacementSimulator } from '@/features/placement/PlacementSimulator';
 import { ConnectedWorkspaceEditor } from '@/features/editor/ConnectedWorkspaceEditor';
 import { DistributedRecoveryView } from '@/features/recovery/DistributedRecoveryView';
 import { AdminSecurityConsole } from '@/features/admin/AdminSecurityConsole';
+import { fetchApprovalMode } from '@/shared/api/approvalMode';
 import { NaturalLanguageRunView } from '@/features/agent/NaturalLanguageRunView';
 import { ModelLineageView } from '@/features/mlops/ModelLineageView';
 import { ReleaseCandidateView } from '@/features/release/ReleaseCandidateView';
@@ -324,6 +325,16 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
     });
     return () => unsubscribe();
   }, [resetAuthenticatedState]);
+
+  // Only for sentences shown before a request exists; every request says itself how it is approved.
+  useEffect(() => {
+    if (!currentUser) return;
+    const controller = new AbortController();
+    const read = () => void fetchApprovalMode({ signal: controller.signal }).catch(() => { /* The words for two people stay. */ });
+    read();
+    const timer = setInterval(read, 60_000);
+    return () => { clearInterval(timer); controller.abort(); };
+  }, [currentUser]);
 
   const selectedProject = projects.find(p => p.id === projectId);
   const chooseProject = (id: string) => {

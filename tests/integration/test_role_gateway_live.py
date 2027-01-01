@@ -314,6 +314,16 @@ def test_role_gateway_real_uvicorn_nginx_signed_tokens_and_release_tools(api, tm
         assert status == 200 and b"SaintVision-Invion Portal" in body
         assert "idp.sv.lan" in headers["content-security-policy"]
         assert "cp.sv.lan" not in headers["content-security-policy"]
+        marker = "synthetic-never-log-approval"
+        status, approval_headers, page = request(gateway_port, "portal.sv.lan", "/approval-callback?code=" + marker)
+        assert status == 200 and page == body
+        assert approval_headers["cache-control"] == "no-store"
+        for name in ("content-security-policy", "strict-transport-security", "referrer-policy",
+                     "x-content-type-options", "x-frame-options"):
+            assert approval_headers[name] == headers[name]
+        logged = subprocess.run(["docker", "logs", container], capture_output=True, text=True, check=True)
+        assert marker not in logged.stdout + logged.stderr
+        assert "/approval-callback" not in logged.stdout + logged.stderr
         _, auth_headers, auth_config = request(gateway_port, "portal.sv.lan", "/auth-config.js")
         assert b"https://portal.sv.lan/callback" in auth_config
         assert b"https://cp.sv.lan/callback" not in auth_config

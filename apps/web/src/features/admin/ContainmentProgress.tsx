@@ -22,7 +22,7 @@ export const PROGRESS_POLL_MS = 5000;
 const remainingWork = (view: ControlView) =>
   `자원 점유 ${view.activeLeases}건 · 전달 대기 ${view.pendingDeliveries}건 · 끝나지 않은 작업 ${view.unsettledRuns}건`;
 
-function stillApplies(operation: ContainmentOperation, view: ControlView): boolean {
+export function stillApplies(operation: ContainmentOperation, view: ControlView): boolean {
   if (operation === 'kill') return view.killSwitchActive;
   if (operation === 'clear') return !view.killSwitchActive;
   if (operation === 'drain') return view.nodeStatus === 'draining';

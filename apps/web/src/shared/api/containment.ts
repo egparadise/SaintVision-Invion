@@ -1,5 +1,6 @@
 import type { ContainmentInput, ContainmentView } from '@/contracts/types';
 import { ApiError, apiClient, generateTraceId } from './client';
+import { APPROVAL_MODE_KEYS, singleOperatorFacts, type ApprovalModeFields } from './singleOperator';
 
 /**
  * Operator containment client: two-person approvals and the controls they unlock.
@@ -55,13 +56,13 @@ export interface ContainmentProposal {
   quarantine?: QuarantineEvidence;
 }
 
-export interface ContainmentApproval extends ContainmentProposal {
+export interface ContainmentApproval extends ContainmentProposal, ApprovalModeFields {
   approvalId: string;
   gateVersion: number;
   contentDigest: string;
   status: 'pending' | 'approved' | 'rejected' | 'consumed';
   expiresAt: string;
-  requiredApprovals: 2;
+  requiredApprovals: 1 | 2;
   /** Reads carry these two; the answers to a request or a vote do not. */
   requestedBy?: string;
   currentApprovals?: number;
@@ -198,6 +199,8 @@ const ALLOWED_CONTAINMENT_RESULT_KEYS = new Set([
   'approvalId',
   'control',
   'quarantineReceipt',
+  'accepted',
+  'applied',
 ]);
 
 export function isValidContainmentResult(
@@ -213,6 +216,8 @@ export function isValidContainmentResult(
     if (!ALLOWED_CONTAINMENT_RESULT_KEYS.has(k)) return false;
   }
 
+  // A result says what was done, so an answer that it was only noted down is not one.
+  if (('accepted' in res && res.accepted !== true) || ('applied' in res && res.applied !== true)) return false;
   if (!isValidUuid(res.requestId)) return false;
   if (res.operation !== expectedOperation) return false;
   if (!isValidUuid(res.approvalId)) return false;
@@ -259,17 +264,31 @@ export function isValidContainmentResult(
   return true;
 }
 
+/** Stopping is applied at once; starting again always waits. A request that says otherwise is not shown as either. */
+export const isProtective = (operation: ContainmentOperation) => operation !== 'clear' && operation !== 'resume';
+
+function hasKnownMode(value: Fields): boolean {
+  try {
+    const single = singleOperatorFacts(value);
+    return single
+      ? single.risk === (isProtective(value.operation as ContainmentOperation) ? 'protective' : 'high')
+      : value.requiredApprovals === 2;
+  } catch {
+    return false;
+  }
+}
+
 export function isContainmentApproval(value: unknown): value is ContainmentApproval {
   if (!isObject(value) || !hasKeys(value, ['approvalId', 'operation', 'nodeId', 'expectedVersion', 'gateVersion',
     'reasonCode', 'contentDigest', 'status', 'expiresAt', 'requiredApprovals'],
-  ['quarantine', 'requestedBy', 'currentApprovals'])) return false;
+  ['quarantine', 'requestedBy', 'currentApprovals', ...APPROVAL_MODE_KEYS])) return false;
   const operation = value.operation as ContainmentOperation;
   return isValidUuid(value.approvalId) && OPERATIONS.includes(operation) &&
     (isGlobalOperation(operation) ? value.nodeId === null : isValidNodeId(value.nodeId)) &&
     isCount(value.expectedVersion) && isCount(value.gateVersion) &&
     REASONS.includes(value.reasonCode as string) && isSha256(value.contentDigest) &&
     APPROVAL_STATES.includes(value.status as string) && isInstant(value.expiresAt) &&
-    value.requiredApprovals === 2 &&
+    hasKnownMode(value) &&
     (!('requestedBy' in value) || (typeof value.requestedBy === 'string' && value.requestedBy !== '')) &&
     (!('currentApprovals' in value) || (isCount(value.currentApprovals) && value.currentApprovals <= 2)) &&
     (operation === 'quarantine' ? isQuarantineEvidence(value.quarantine) : !('quarantine' in value));
@@ -284,6 +303,7 @@ export function isSameApprovalContent(a: ContainmentApproval, b: ContainmentAppr
   return a.approvalId === b.approvalId && a.operation === b.operation && a.nodeId === b.nodeId &&
     a.expectedVersion === b.expectedVersion && a.gateVersion === b.gateVersion &&
     a.reasonCode === b.reasonCode && a.contentDigest === b.contentDigest && a.expiresAt === b.expiresAt &&
+    singleOperatorFacts(a)?.requestId === singleOperatorFacts(b)?.requestId &&
     evidenceText(a.quarantine) === evidenceText(b.quarantine);
 }
 
@@ -405,6 +425,17 @@ export async function decideContainment(
       body: JSON.stringify({ decision, contentDigest: shown.contentDigest, nonce }),
     }));
   if (!isSameApprovalContent(shown, approval)) throw new Error('결정 응답이 화면의 승인 내용과 다릅니다.');
+  return approval;
+}
+
+/** A stop by the one operator: the next step is to carry it out. */
+export async function applyProtective(shown: ContainmentApproval): Promise<ContainmentApproval> {
+  const approval = checkedApproval(await apiClient<unknown>(
+    `${APPROVALS}/${encodeURIComponent(shown.approvalId)}/decision`, {
+      method: 'POST', expectedStatus: 200,
+      body: JSON.stringify({ decision: 'protective', contentDigest: shown.contentDigest }),
+    }));
+  if (!isSameApprovalContent(shown, approval)) throw new Error('결정 응답이 화면의 요청 내용과 다릅니다.');
   return approval;
 }
 

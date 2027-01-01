@@ -7,8 +7,9 @@ import type {
 } from '../../../../../packages/contracts-ts/src';
 import { problemText } from './problemText';
 import { requireServerTime } from './serverClock';
+import { singleOperatorFacts, type ApprovalModeFields } from './singleOperator';
 
-interface ApprovalIntent {
+interface ApprovalIntent extends ApprovalModeFields {
   id: string;
   projectId?: string;
   actionDigest?: string;
@@ -103,6 +104,8 @@ export async function decideApproval(
   const base = `${scope(intent.projectId)}/approvals/${encodeURIComponent(intent.id)}`;
   const actionDigest = intent.actionDigest;
   if (!actionDigest) throw new Error('승인 내용을 새로고침한 뒤 다시 시도하세요.');
+  const single = singleOperatorFacts(intent) !== null;
+  if (single && decision === 'approve') throw new Error('한 사람 승인은 승인 로그인 뒤의 확인 화면에서만 합니다.');
   // The PC may sleep between the two requests, so this is asked before each. Rejecting is always allowed.
   const { expiresAt } = intent;
   const since = decision === 'approve' ? requireServerTime(expiresAt) : undefined;
@@ -116,6 +119,11 @@ export async function decideApproval(
     // Invariant: Once dispatched, retry uses the authoritative cached key and payload (C2)
     idempotencyKey = cached.idempotencyKey;
     input = cached.input;
+  } else if (single) {
+    // One operator refuses at once: no wait, no confirmation value.
+    idempotencyKey = options?.idempotencyKey || generateTraceId();
+    input = { decision, actionDigest } as ApprovalDecisionInput;
+    decisionMutationCache.set(opKey, { idempotencyKey, input });
   } else {
     const challenge = await apiClient<ApprovalChallenge>(`${base}/challenge`, {
       method: 'POST', body: JSON.stringify({}),

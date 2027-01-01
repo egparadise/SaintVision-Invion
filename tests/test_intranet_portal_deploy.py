@@ -178,6 +178,39 @@ def test_nginx_conf_privacy_logging():
     assert "access_log off;" in match.group(1)
 
 
+def location_block(content: str, path: str) -> list[str]:
+    """The directives of one exact location, without comments."""
+    match = re.search(r"location = " + re.escape(path) + r" \{([^}]*)\}", content)
+    assert match, f"location = {path} block must exist"
+    return [line.strip() for line in match.group(1).splitlines() if line.strip() and not line.strip().startswith("#")]
+
+
+def test_approval_callback_is_kept_out_of_logs_and_caches_in_every_portal_server():
+    for conf in (NGINX_CONF, REPO_ROOT / "apps/web/nginx.conf"):
+        content = read_file(conf)
+        approval = location_block(content, "/approval-callback")
+        assert approval == location_block(content, "/callback")
+        assert {"access_log off;", "try_files /index.html =404;", 'add_header Cache-Control "no-store" always;'} <= set(approval)
+
+    content = read_file(REPO_ROOT / "deploy/release/nginx/portal-gateway.conf.template")
+    approval = location_block(content, "/approval-callback")
+    # The header of its own must not drop the ones the server sends with /callback.
+    server = [line.strip() for line in content[:content.index("location = /healthz")].splitlines()]
+    headers = [line for line in server if line.startswith("add_header ")]
+    assert len(headers) == 5
+    assert sorted(approval) == sorted([
+        *location_block(content, "/callback"), *headers, "add_header Cache-Control no-store always;",
+    ])
+
+
+def test_every_nginx_server_that_answers_the_login_callback_answers_the_approval_callback():
+    listed = subprocess.run(["git", "grep", "-l", "location = /callback", "--", "apps", "deploy", "docker-compose*"],
+                            cwd=REPO_ROOT, capture_output=True, text=True, check=True).stdout.split()
+    assert listed
+    for name in listed:
+        location_block(read_file(REPO_ROOT / name), "/approval-callback")
+
+
 def test_nginx_conf_fixed_https_redirect_and_healthz():
     content = read_file(NGINX_CONF)
     # HTTP port 80 strictly redirects to https://portal.sv.lan$request_uri
