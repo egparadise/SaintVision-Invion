@@ -49,11 +49,18 @@ def status(copy):
 BLOCK = Path("block.ps1.txt").read_text(encoding="utf-8")
 
 
-def block(copy, pin_sha, do, window=None, tool_sha=None):
+def register(copy, pin_sha):
+    """The filled copy of the registration, kept outside the candidate."""
+    doc = copy / "fieldtrial/observer-registration.md"
+    doc.write_text(f"| 위 값을 담은 등록 값 파일의 SHA-256 | `{pin_sha}` |\n", encoding="utf-8")
+    return sha(doc)
+
+
+def block(copy, pin_sha, do, window=None, tool_sha=None, doc_sha=None):
     """The owner's pasted block, in Windows PowerShell 5.1, with only the blanks filled in."""
-    values = {"<check, start, after 중 하나>": do, "<예약 작업에 등록한 Python 3.14의 절대 경로>": NEW,
+    values = {"<check, start, after 중 하나>": do, "<NB-201이 낸 Python의 절대 경로>": NEW,
               "<fieldtrial이 든 배포 사본 폴더의 절대 경로>": str(copy),
-              "<사전 등록에 적은 등록 값 파일의 SHA-256 64자>": pin_sha,
+              "<승인 기록에 적힌 채운 사전 등록 사본의 SHA-256 64자>": doc_sha or register(copy, pin_sha),
               sha(TOOL): tool_sha or sha(TOOL)}
     if window:
         values["<after에서만. start가 알려 준 창 번호 32자>"] = window
@@ -222,6 +229,10 @@ for name, args in (("블록 도구 해시 다름", ("start", None, "0" * 64)), (
 code, out = block(fixture, "0" * 64, "start")
 ok("블록 등록 값 해시 다름", code != 0 and "STARTED" not in out, out)
 ok("블록 거절 뒤 새 요청 없음", not (ROOT / "request.json").exists())
+code, out = block(fixture, H2, "start", doc_sha="0" * 64)
+ok("블록 사전 등록 사본 해시 다름", code != 0 and "사본이 승인된 것과 다릅니다" in out and not (ROOT / "request.json").exists(), out)
+code, out = block(fixture, "없음", "start")
+ok("사본에 등록 값 해시가 없음", code != 0 and "해시가 없습니다" in out and not (ROOT / "request.json").exists(), out)
 code, out = block(fixture, H2, "start")
 ok("맞으면 시작", code == 0 and "STARTED " in out, out)
 window = out.split("STARTED ")[-1].split()[0] if "STARTED " in out else "0" * 32
