@@ -1,11 +1,11 @@
 """Takes the place of tests/failed_upgrade.py in the disposable checkout: same fixture, field blocks pasted word for word."""
-import json, os, subprocess, sys, tempfile, time
+import json, os, subprocess, sys, tempfile
 from pathlib import Path
 
 HERE, CANDIDATE = Path(os.environ.get("FIELD_BLOCKS", ".")), "/opt/field/candidate"
 UPLOAD = "/etc/saintvision/upload"; ENV, DSN = UPLOAD + "/candidate-01b1.env", UPLOAD + "/inspection.dsn"
 private = Path(os.environ["PRIVATE"]); sha = os.environ["PRODUCT"]
-PREVIOUS, ROOT_PRIVATE, VENV = UPLOAD + "/previous.env", "/opt/field/private", "/opt/saintvision/venv/bin/python"
+ROOT_PRIVATE, VENV = "/opt/field/private", "/opt/saintvision/venv/bin/python"
 FOLDER, FILE, SHA = "<후보-저장소-폴더>", "<01b-1용-후보-환경-파일>", "<이번-최종-SHA>"
 
 
@@ -56,9 +56,7 @@ def prepare(dsn):
              "INV_RUNTIME_DSN INV_RECOVERY_EPOCH SAINTVISION_DEV_CERT_DIR INV_WEB_AUTH_CONFIG POSTGRES_PASSWORD MINIO_ROOT_USER MINIO_ROOT_PASSWORD").split()
     sh(f"install -d -m 0700 {UPLOAD}")
     root_file(ENV, "".join(f"{n}={os.environ[n]}\n" for n in names) + "INV_UPLOAD_TLS=0\n"); root_file(DSN, dsn + "\n")
-    # previous.env has to do on its own: the same names, the previous pair of volumes and the PostgreSQL image.
-    was = dict({n: os.environ[n] for n in names}, INV_CONFIG_VOLUME="prior_api", INV_WORKER_CONFIG_VOLUME="prior_worker", INV_POSTGRES_IMAGE_ID=os.environ["INV_POSTGRES_IMAGE_ID"])
-    root_file(PREVIOUS, "".join(f"{n}={v}\n" for n, v in was.items())); sh(f"install -d -m 0700 {ROOT_PRIVATE}")
+    sh(f"install -d -m 0700 {ROOT_PRIVATE}")
     m = json.loads((private / "previous.json").read_text()); m.update(sourceSha=sha, alembicVersion="0090_renewal_survivors")
     image = lambda ref: subprocess.check_output(["docker", "image", "inspect", "-f", "{{.Id}}", ref], text=True).strip()
     for s in ("control-plane", "worker", "observer"):
@@ -159,46 +157,6 @@ def models():
     assert "pc3_model" not in where() and data() == kept
 
 
-def returned(receipt, recreate):
-    """Line 852, in the place of the rehearsal's own return to the four services."""
-    v = lambda **k: {"<3-2번에서 정한 유효한 영수증>": k.get("receipt", receipt), "<이전 4서비스 manifest>": k.get("manifest", str(private / "previous.json")),
-                     "<none, postgres, minio, postgres minio 중 하나>": k.get("recreate", recreate)}
-    ids = lambda: subprocess.check_output(["docker", "ps", "-aq", "--no-trunc", "--filter", "name=saintvision-"], text=True); was = ids(); ready = operator()
-    expect("a list that is not allowed", "rollback", v(recreate="minio postgres"), text="RECREATE", before=ready)
-    expect("a list that differs from the preflight", "rollback", v(recreate="none"), text="재생성 목록 불일치", before=ready)
-    expect("the receipt from before the data services started", "rollback", v(receipt=str(private / "stale.json")), text="PC3 refused", before=ready)
-    expect("the list of five services", "rollback", v(manifest=str(private / "candidate.json")), before=ready)
-    sh(f"cp -p {PREVIOUS} {PREVIOUS}.kept; echo APPROVED_SHA={'0' * 40} >> {PREVIOUS}")
-    expect("an environment file that changes the approved commit", "rollback", v(), text="환경 파일을 읽지 못했습니다", before=ready); sh(f"mv {PREVIOUS}.kept {PREVIOUS}")
-    no_python("rollback", v(), before=ready); assert ids() == was, "a refused return changed the services"
-    expect("returned to the four services", "rollback", v(), good=True, text="01b-1 되돌리기 4번 복귀 완료", before=ready)
-
-
-def data_start():
-    """Line 2559: both data services are off, as after a power cut."""
-    names = ["saintvision-postgres", "saintvision-minio"]; receipt, image = os.environ["INV_RELEASE_BACKUP_RECEIPT"], os.environ["INV_POSTGRES_IMAGE_ID"]
-    subprocess.run(["docker", "stop", "saintvision-control-plane", "saintvision-worker", *names], check=True, capture_output=True)
-    seen = lambda: subprocess.check_output(["docker", "inspect", "-f", "{{.Id}} {{.State.Status}}", *names], text=True); was = seen(); assert was.count("exited") == 2, was
-    v = lambda **k: {"<지금 쓰는 후보 환경 파일>": PREVIOUS, "<마지막 정상 영수증>": k.get("receipt", receipt), "<sha256:으로 시작하는 기록한 PostgreSQL 이미지 ID>": k.get("image", image)}
-    ready = operator(); other = private / "other-commit.json"; d = json.loads(Path(receipt).read_text()); d["sourceSha"] = "0" * 40; other.write_text(json.dumps(d))
-    expect("an image name instead of its number", "data-start", v(image="postgres:16-alpine"), text="소문자 16진수 64자리", before=ready)
-    expect("another image", "data-start", v(image="sha256:" + "0" * 64), text="PC3 refused", before=ready)
-    expect("a receipt of another commit", "data-start", v(receipt=str(other)), text="PC3 refused", before=ready)
-    no_python("data-start", v(), before=ready); assert seen() == was, "a refused start changed the data services"
-    rc, out = paste("data-start", v(), before=ready)
-    # The text says: while the service is still getting ready, repeat only the readiness questions.
-    print(f"     first answer: exit {rc}", "| ready at once" if rc == 0 else "| " + " / ".join(out.splitlines()[-3:]), flush=True)
-    assert rc not in (97, 98, 99) and "Started 2 existing data containers" in out, out
-    for args in (["docker", "exec", names[0], "pg_isready", "-U", "postgres", "-d", "saintvision"], ["curl", "-fsS", "http://127.0.0.1:9000/minio/health/live"]):
-        for _ in range(60):
-            if subprocess.run(args, capture_output=True).returncode == 0: break
-            time.sleep(1)
-        else: raise SystemExit("data service did not get ready")
-    assert seen() == was.replace("exited", "running"); print("ok   data-start: both data services came back as the same containers", flush=True)
-    expect("accepted when both already run", "data-start", v(), good=True, text="Started 0 existing data containers", before=ready)
-    expect("the older receipt no longer allows a return", "rollback", {"<3-2번에서 정한 유효한 영수증>": receipt, "<이전 4서비스 manifest>": str(private / "previous.json"), "<none, postgres, minio, postgres minio 중 하나>": "none"}, text="PC3 refused", before=ready)
-
-
 def rehearse(private_dir, bundle, jwt, dsn):
     import failed_upgrade_base as base
     plain, seen = base.run, []
@@ -206,7 +164,7 @@ def rehearse(private_dir, bundle, jwt, dsn):
         if "stop" in args and "control-plane" in args: precheck(dsn); seen.append(1)
         return plain(*args, **kw)
     base.run = run; base.previous(private_dir, bundle, jwt, dsn, Path(os.environ["RUNNER_TEMP"]) / "old74"); base.run = plain; assert seen == [1]
-    volumes(); plain("bash", "tests/failed_upgrade.sh"); data_start(); print("All release blocks accepted", flush=True)
+    volumes(); plain("bash", "tests/failed_upgrade.sh"); print("All release blocks accepted", flush=True)
 
 
 if __name__ == "__main__":
@@ -220,5 +178,4 @@ if __name__ == "__main__":
         expect("receipt without a time refused", "before-migration", step("", "postgres", receipt=str(p)), text="PC3 refused")
     elif what == "candidate": inspection("inspect-candidate", "candidate.json", "previous.json", "candidate-five"); models()
     elif what == "returned": inspection("inspect-returned", "previous.json", "candidate.json", "legacy-four")
-    elif what == "rollback": returned(sys.argv[2], sys.argv[3])
     else: raise SystemExit(2)

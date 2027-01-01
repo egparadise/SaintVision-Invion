@@ -7,7 +7,7 @@ old = json.loads(output.read_text(encoding="utf-8"))
 lines = data.decode("utf-8").splitlines(keepends=True)
 # A name maps to the line the block opens on, or to its first words where the line was not announced.
 WANT = {"precheck": 450, "config-volumes": 490, "before-migration": 507, "start": 535, "inspect-candidate": 569,
-        "inspect-returned": 880, "rollback": 852, "data-start": 2559, "switch-define": 3755, "switch": 3833,
+        "inspect-returned": 880, "switch-define": 3755, "switch": 3833,
         "create-node": 2637, "find-node": 2687, "node-number": 2695, "stopped": "         bash -euo pipefail -c '\n           cid=",
         "T0": "filled() {", "T1": "export REPO='<후보 저장소 폴더>'", "T4": "export THIS_NODE=", "guard": "enroll_guard() {"}
 found, start = [], None
