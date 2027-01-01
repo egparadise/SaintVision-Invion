@@ -42,6 +42,8 @@ export interface MonacoWorkspaceEditorProps {
   onSaveSuccess?: (result: WorkspaceEditView) => void;
   /** The files are being read again: nothing is changed or saved until they are on the screen. */
   reading?: boolean;
+  /** Set at once while a read or a save is under way, before the screen can show it. */
+  taken?: React.RefObject<boolean>;
   /** Told when a save starts and when it has ended, however it ends. */
   onSaving?: (saving: boolean) => void;
 }
@@ -53,8 +55,10 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
   checkoutId = '',
   currentRevision = 0,
   currentSha256 = '',
-  initialView, onProposed, onSaveSuccess, reading = false, onSaving,
+  initialView, onProposed, onSaveSuccess, reading = false, taken, onSaving,
 }) => {
+  const own = useRef(false);
+  const underWay = taken ?? own;
   const [files, setFiles] = useState<OpenFile[]>([]);
   const [activeFilePath, setActiveFilePath] = useState('');
   const [baseContents, setBaseContents] = useState<Record<string, string>>({});
@@ -175,13 +179,13 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
   };
 
   const continueOverServer = () => {
-    if (!scope || isReading || isSaving) return;
+    if (!scope || isReading || underWay.current) return;
     keepDraft(scope, activeFile.path, { content: activeFile.content, baseSha256: activeFile.etag });
     setFiles((prev) => prev.map((f) => (f.path === activeFile.path ? { ...f, conflict: undefined } : f)));
   };
 
   const discardEdit = () => {
-    if (!scope || isReading || isSaving) return;
+    if (!scope || isReading || underWay.current) return;
     const { path, conflict } = activeFile;
     dropDraft(scope, path);
     setFiles((prev) => (conflict === 'deleted' ? prev.filter((f) => f.path !== path)
@@ -195,7 +199,8 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
     return () => { mountedScope.current = null; };
   }, [scope]);
   const handleSaveFile = async () => {
-    if (!activeFile.path || activeFile.conflict || !scope || isReading || isSaving) return;
+    if (!activeFile.path || activeFile.conflict || !scope || isReading || underWay.current) return;
+    underWay.current = true;
     setSaveError(null);
     setSaveNotice(null);
     const currentContent = activeFile.content;
@@ -247,8 +252,6 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
     } catch (err: any) {
       if (mountedScope.current !== scope) return;
       const refused = err instanceof ApiError && err.problem.status < 500;
-      // Certainly not saved: text that was put back is what the server had, and no edit.
-      if (refused && readDraft(scope, activeFile.path)?.content === baseContents[activeFile.path]) dropDraft(scope, activeFile.path);
       if (err instanceof ApiError && err.problem.status === 403) {
         forgetCheckout(scope);
         setFiles([]); setBaseContents({}); setActiveFilePath('');
@@ -258,10 +261,13 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
         ? await within(saveRefusal(projectId, runId, err), 10).catch(() => err.message)
         : sent && !refused ? `저장됐는지 확인하지 못했습니다. 편집은 그대로 있습니다. 체크아웃을 다시 열어 확인하세요. (${err?.message || '응답 없음'})`
           : err?.message || '커널 체크아웃 저장에 실패했습니다.';
+      // Certainly not saved: text that was put back, until now, is what the server had, and no edit.
+      if (refused && readDraft(scope, activeFile.path)?.content === baseContents[activeFile.path]) dropDraft(scope, activeFile.path);
       // Another checkout may have been opened while the server was asked about the lock.
       if (mountedScope.current === scope && openScope.current === scope) setSaveError(shown);
     } finally {
       // Drawn at once, so that the next key belongs to the saved version.
+      underWay.current = false;
       flushSync(() => { setSavingPath(null); onSaving?.(false); });
     }
   };

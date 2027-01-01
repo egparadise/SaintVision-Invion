@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import type { RemoteGitView } from '../../../../../packages/contracts-ts/src';
 import type { WorkspaceEditView } from '@/contracts/types';
 import { fetchWorkspaceEditView } from '@/shared/api/workspaceEditObservation';
@@ -6,7 +6,7 @@ import { MonacoWorkspaceEditor } from './MonacoWorkspaceEditor';
 import { currentResumption, createWorkspaceResumeOperation, restoreWorkspaceCheckout } from '@/shared/api/workspaceResume';
 import { ResumeAlreadyPreparedError, workspaceProblem } from '@/shared/api/workspaceProblem';
 import { ApiError } from '@/shared/api/client';
-import { within } from '@/shared/api/within';
+import { NoAnswerError, within } from '@/shared/api/within';
 import { GitReview } from './GitReview';
 import { Button } from '@/shared/ui/Button';
 
@@ -50,12 +50,14 @@ function EditorSession({projectId, workspaceId, runId = ''}: Props) {
   const [loaded, setLoaded] = useState<{run: string; view: WorkspaceEditView; attempt?: number}>();
   const [proposed, setProposed] = useState<RemoteGitView>();
   // A read and a save of the same files never run at once: each waits until the other has ended.
+  const taken = useRef(false);
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const open = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (busy || saving) return;
+    if (taken.current) return;
+    taken.current = true;
     setBusy(true);
     setError('');
     try {
@@ -70,8 +72,8 @@ function EditorSession({projectId, workspaceId, runId = ''}: Props) {
       if (workspaceId && view.snapshot.workspaceId !== workspaceId) throw new Error('workspace');
       setLoaded({run:id,view,attempt});
     } catch (reason) {
-      setError(workspaceProblem(reason, '체크아웃을 열지 못했습니다. 프로젝트와 작업공간, 실행 번호를 확인하세요.'));
-    } finally { setBusy(false); }
+      setError(reason instanceof NoAnswerError ? `${reason.message} 잠시 뒤 다시 여세요.` : workspaceProblem(reason, '체크아웃을 열지 못했습니다. 프로젝트와 작업공간, 실행 번호를 확인하세요.'));
+    } finally { taken.current = false; setBusy(false); }
   };
   return <div style={{overflow:'auto',height:'100%'}}>
     <form onSubmit={open}>
@@ -89,6 +91,6 @@ function EditorSession({projectId, workspaceId, runId = ''}: Props) {
     {loaded && <MonacoWorkspaceEditor key={loaded.run + loaded.view.checkoutId}
       projectId={projectId} workspaceId={loaded.view.snapshot.workspaceId} runId={loaded.run}
       checkoutId={loaded.view.checkoutId} initialView={loaded.view} currentRevision={loaded.view.revision}
-      currentSha256={loaded.view.sha256} onProposed={setProposed} reading={busy} onSaving={setSaving}/>}
+      currentSha256={loaded.view.sha256} onProposed={setProposed} reading={busy} taken={taken} onSaving={setSaving}/>}
   </div>;
 }
