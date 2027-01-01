@@ -37,5 +37,5 @@ jobs:
           set -eu
           umask 077
           export METRICS="$RUNNER_TEMP/steps"
-          trap 'sudo cat "$METRICS" || true' EXIT
-          sudo -E env PATH="/usr/lib/postgresql/16/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD" "$(which python)" tests/trial_01b.py >"$RUNNER_TEMP/internal" 2>&1
+          trap 'sudo cat "$METRICS" || grep -Eo "^[a-zA-Z]+Error|line [0-9]+|error while loading shared libraries" "$RUNNER_TEMP/internal"' EXIT
+          sudo -E env LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" METRICS="$METRICS" PYTHONPATH="$PYTHONPATH" PATH="/usr/lib/postgresql/16/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD" "$(which python)" tests/trial_01b.py >"$RUNNER_TEMP/internal" 2>&1

@@ -2,6 +2,10 @@ import sys, os, subprocess as sp, inspect, tempfile, json, time, traceback
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
+def fail(kind, value, tb):
+    with open(os.environ['METRICS'],'a') as out:
+        print('0.00',kind.__name__,[(Path(f.filename).name,f.lineno) for f in traceback.extract_tb(tb)[-6:]],file=out)
+sys.excepthook=fail
 import pg_founding_handover as h
 from psycopg.conninfo import make_conninfo
 import psycopg, pc3_restore as pc
