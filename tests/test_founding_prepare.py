@@ -48,7 +48,7 @@ def results(root, f):
             )
         )
     )
-    (root / "restore.json").write_bytes(
+    (root / "result.json").write_bytes(
         canonical(
             dict(
                 common,
@@ -57,6 +57,9 @@ def results(root, f):
                 finalHeads=["after"],
                 differentTenantNodesVisible=0,
                 cleanup={"status": "confirmed-removed"},
+                independentClusterRestore=True,
+                securitySchemaMatched=True,
+                restoreExactRows=True,
                 oldColumnRowsPreserved=True,
                 replayExactRows=True,
                 permissionGroupsSafe=True,
@@ -68,9 +71,19 @@ def results(root, f):
             )
         )
     )
+    (root / "witness.json").write_bytes(
+        canonical(
+            dict(
+                backup=str(root),
+                manifest=sha((root / "manifest.json").read_bytes()),
+                archive=sha(archive),
+                result=sha((root / "result.json").read_bytes()),
+            )
+        )
+    )
     return SimpleNamespace(
-        backup=root,
-        restore=root / "restore.json",
+        legacy=root,
+        restore=root,
         search=root / "search.md",
         confirm_not_found=sha(report),
         out=root / "evidence",
@@ -80,9 +93,9 @@ def results(root, f):
 @pytest.mark.parametrize("case", ["missing", "failed", "other", "incomplete", "search", "archive"])
 def test_evidence_fails_closed(local, tmp_path, f, case):
     args = results(tmp_path, f)
-    receipt = json.loads(args.restore.read_bytes())
+    receipt = json.loads((args.restore / "result.json").read_bytes())
     if case == "missing":
-        args.restore.unlink()
+        (args.restore / "result.json").unlink()
     elif case == "search":
         args.confirm_not_found = sha(b"another report")
     elif case == "archive":
@@ -95,7 +108,7 @@ def test_evidence_fails_closed(local, tmp_path, f, case):
                 "incomplete": {"replayExactRows": False},
             }[case]
         )
-        args.restore.write_bytes(canonical(receipt))
+        (args.restore / "result.json").write_bytes(canonical(receipt))
     with pytest.raises((ValueError, FileNotFoundError)):
         prep.evidence(args)
     assert not args.out.exists()
@@ -109,6 +122,35 @@ def test_prepare_until_begin(local, boot, tmp_path, monkeypatch):
     public.mkdir()
     (tmp_path / "executables").mkdir()
     monkeypatch.setattr(prep.socket, "socket", lambda *a: DummySocket())
+    for role, key in (
+        ("root", f.root),
+        ("issuer", f.issuer),
+        ("bootstrap", f.owner),
+        ("transfer", f.transfer),
+    ):
+        (public / (role + ".pub")).write_bytes(
+            key.public_key().public_bytes(ser.Encoding.PEM, ser.PublicFormat.SubjectPublicKeyInfo)
+        )
+        (public / (role + ".spki-sha256")).write_text(prep.bootstrap.pin(key.public_key()))
+        if role in ("root", "issuer"):
+            (public / role).mkdir()
+            for ext in (".pub", ".spki-sha256"):
+                (public / role / (role + ext)).write_bytes((public / (role + ext)).read_bytes())
+    layout = tmp_path / "layout"
+    layout.write_bytes(
+        canonical(
+            [
+                "--client-ca",
+                "/config/client-ca.pem",
+                "--tls-cert",
+                "/config/node-cert.pem",
+                "--tls-key",
+                "/config/node-key.pem",
+                "--peer-policy",
+                "/state/peer-policy.json",
+            ]
+        )
+    )
     for index, slot in enumerate(prep.ROLES):
         executable = tmp_path / "executables" / slot.lower()
         executable.write_bytes(slot.encode())
@@ -118,6 +160,8 @@ def test_prepare_until_begin(local, boot, tmp_path, monkeypatch):
             executable=executable,
             slot=slot,
             port=8443,
+            layout=layout,
+            local=public if index in (2, 3, 5) else None,
             ip=f"192.0.2.{index+1}",
             out=state,
         )
@@ -128,23 +172,38 @@ def test_prepare_until_begin(local, boot, tmp_path, monkeypatch):
             assert b"PRIVATE KEY" not in path.read_bytes()
             (public / path.name).write_bytes(path.read_bytes())
         f.csrs[slot] = (public / (slot + ".csr")).read_bytes()
-    for role, key in (("root", f.root), ("issuer", f.issuer), ("bootstrap", f.owner)):
-        (public / (role + ".pub")).write_bytes(
-            key.public_key().public_bytes(ser.Encoding.PEM, ser.PublicFormat.SubjectPublicKeyInfo)
-        )
-        (public / (role + ".spki-sha256")).write_text(prep.bootstrap.pin(key.public_key()))
     scope = dict(tenant=f.tenant, epoch=f.plan["epoch"], systemIdentifier="123", database="test")
-    f.grant, _ = prep.installation(public, scope, args.out, f.now)
-    seed(f)
-    start(f)
-    (public / "chain.pem").write_bytes(f.chain)
-    roles, observations = prep.collect(public)
     retired = new_key()
     old_pem = leaf.pem(ca(retired, retired, f.now, True))
     (public / "old-chain.pem").write_bytes(old_pem)
     (public / "old-devices.pem").write_bytes(old_pem)
     (public / "old-signer.pub").write_bytes(new_key().public_key().public_bytes_raw())
     old = prep.legacy_keys(public, [])
+    for x, y in (
+        ("ca.pem", "old-chain.pem"),
+        ("signer.pub", "old-signer.pub"),
+        ("devices.pem", "old-devices.pem"),
+    ):
+        (tmp_path / x).write_bytes((public / y).read_bytes())
+    (args.out / "confirmed.json").write_bytes(
+        canonical({slot: prep.bundle(public, slot) for slot in prep.SLOTS})
+    )
+    f.grant, _ = prep.installation(public, scope, args.out, f.now)
+    for path in (
+        tmp_path / "manifest.json",
+        tmp_path / "result.json",
+        tmp_path / "signer.pub",
+        public / "node2.json",
+    ):
+        saved = path.read_bytes()
+        path.write_bytes(saved + b" ")
+        with pytest.raises(ValueError):
+            prep.installation(public, scope, args.out, f.now)
+        path.write_bytes(saved)
+    seed(f)
+    start(f)
+    (public / "chain.pem").write_bytes(f.chain)
+    roles, observations = prep.collect(public)
     ids = ["nod_" + "8" * 26]
     records, closing = prep.exchange.local_state(f.trust)
     assert closing is None
@@ -293,3 +352,17 @@ def full(f):
         expires=f.now + timedelta(hours=1),
     )
     return auth.transfer(f.plan, raw, auth.sign_receipt(receipt, f.product), f.transfer, f.trust)
+
+
+@pytest.mark.parametrize("status,removed", [("remove-error", True), ("confirmed-removed", False)])
+def test_restore_cleanup_must_finish_before_publishing(local, tmp_path, monkeypatch, status, removed):
+    import sys
+
+    report = dict(status="passed", cleanup={"status": status}, disposableClusterRemoved=removed)
+    monkeypatch.setitem(sys.modules, "rehearse_independent_restore", SimpleNamespace(rehearse=lambda *a: report))
+    (tmp_path / "manifest.json").write_bytes(b"{}")
+    (tmp_path / "snapshot.dump").write_bytes(b"PGDMP")
+    args = SimpleNamespace(out=tmp_path / "result", backup=tmp_path, image="unused")
+    with pytest.raises(ValueError, match="restore incomplete"):
+        prep.restore(args)
+    assert not list(args.out.iterdir())

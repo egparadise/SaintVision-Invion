@@ -1,4 +1,4 @@
-﻿# 다섯 노드의 창설 자료 준비
+# 다섯 노드의 창설 자료 준비
 
 기준 8c139864. 각 명령은 승인된 배포본에서 실행한다. 실행 중 다음 명령에 표시되는 꺾쇠는 실제 경로와 검토값으로 바꾼다. 오류가 나면 다음 단계로 넘어가지 않는다. 같은 개인 키를 다시 만들거나 다른 PC에서 가져오지 않는다.
 
@@ -7,36 +7,38 @@
 - PC3 서버, DB와 증거는 Linux에서 관리한다. PC2는 Linux 발급 전용이고 PC5는 Windows 서명과 대조를 맡는다. 다섯 PC의 노드 키는 각각 그 PC에서 만든다.
 - Linux는 절대 경로, root 소유, 그룹과 타인 쓰기 금지인 경로를 쓴다. Windows 노드는 기존 PC5 보호 검사에 맞는 사용자 프로필 아래 SaintVisionIssuance 전용 NTFS 영역에 실행 파일과 출력 상위 폴더를 둔다. Windows 노드도 실행 파일은 실제 배포할 것과 동일해야 한다. 개인 키 폴더는 공유하거나 동기화하지 않는다.
 - 아래의 P는 PC3에서 조립하는 공개 파일 폴더, E는 PC3 내부 증거 폴더, D는 PC3의 보호된 admin.dsn, T는 기존 node-transition-approval 신뢰 폴더다. 모든 --out은 새 폴더다. 승인·발급 도구가 쓰는 T는 도구에 고정되어 있다. 시스템 식별자 조회 권한과 기존 운영 DB 역할이 필요하다. 명령이 실패한 뒤 이미 만든 파일은 조사할 때까지 보존한다.
-- 기존 prepare-worker.sh는 manifest.json, 정책, 인증서와 배포 묶음을 요구하고 기존 키를 재사용하므로 새 창설에는 먼저 실행하지 않는다. 이 도구는 발급, 서비스 시작, DB 변경, 정지 증명, 승인 소비를 하지 않는다.
+- 기존 prepare-worker.sh는 manifest.json, 정책, 인증서와 배포 묶음을 요구하고 기존 키를 재사용하므로 새 창설에는 먼저 실행하지 않는다. restore는 별도 임시 DB에서 복원 시험을 수행한다. 이 도구는 발급, 운영 서비스 시작, 운영 DB 변경, 정지 증명, 승인 소비를 하지 않는다.
 
 ## 최초 준비
 
 1. PC3에서 서버 상태 폴더와 공개 요청을 만든다. 이후 같은 폴더에 관리자가 보호된 admin.dsn을 설치한다. 서버와 노드는 같은 PC에서도 서로 다른 폴더에 둔다.
 
 ~~~text
-python tools/founding_prepare.py server --ip <현장 서버 IPv4> --executable <서버 실행파일> --out <새 상태 폴더>
+python tools/founding_prepare.py server --ip <ip> --executable <binary> --out <state>
 ~~~
 
-2. 각 노드에서 해당 한 자리만 실행한다. 주소는 로컬 바인딩으로 확인하고 포트는 승인된 배포 설정에서 가져온다. node1부터 node5까지 각 한 번이다.
+2. 각 노드에서 해당 한 자리만 실행한다. 주소는 로컬 바인딩으로 확인한다. 승인된 외부 포트를 확인해 --port로 지정한다. node1~5를 각각 PC1~5에 대응시킨다. PC2와 PC5는 기존 안내서로 로컬 키를 먼저 만든다. PC1과 PC4는 첫째 줄, PC2·3·5는 둘째 줄만 실행한다. --local은 각각 PC2 발급 키 상위 폴더, PC3 서버의 public, PC5 보호 영역의 issuance 폴더다. --layout에는 배포 대상의 실제 컨테이너 명령을 docker inspect --format '{{json .Config.Cmd}}'로 추출한 UTF-8 파일을 쓴다. 기록이 없거나 경로가 맞지 않으면 중단한다.
 
 ~~~text
-python tools/founding_prepare.py node --slot <node1..node5> --ip <현장 노드 IPv4> --port <포트> --executable <노드 실행파일> --out <새 노드 폴더>
+python tools/founding_prepare.py node --slot <slot> --ip <ip> --port <port> --layout <argv> --executable <binary> --out <node>
+python tools/founding_prepare.py node --slot <slot> --ip <ip> --port <port> --layout <argv> --executable <binary> --local <local> --out <node>
 ~~~
 
-PC3의 control-key.pem, signer-key.pem 및 노드별 node-key.pem은 계속 제자리에 둔다. P에는 각 public 하위 폴더의 CP.json, CP.csr, signer.pub, nodeN.json, nodeN.csr만 모은다. 설치 담당은 승인된 실행 파일을 PC3의 T/executables/cp와 T/executables/node1부터 node5까지에 놓고 로그인 CA 공개 묶음을 T/login-ca.pem에 둔다. 실행 파일 해시는 조립 때 다시 대조한다.
+PC3의 control-key.pem, signer-key.pem 및 노드별 node-key.pem은 계속 제자리에 둔다. P에는 각 노드의 public 하위 파일만 모은다. PC3 노드 묶음은 서버 공개 자료도 포함한다. 각 화면에 표시된 Review nodeN의 SHA-256 한 개씩을 공개 파일과 다른 경로로 전달한다. PC3에서 installation이 요구할 때 다섯 값을 순서대로 직접 입력한다. 첫 수집 때 틀린 값이 있으면 계획을 내지 않는다. 설치 담당은 승인된 실행 파일을 PC3의 T/executables/cp와 T/executables/node1부터 node5까지에 놓고 로그인 CA 공개 묶음을 T/login-ca.pem에 둔다. 실행 파일 해시는 조립 때 다시 대조한다.
 
 3. PC3에서 실제 탐색 기록을 읽고 원본 원장을 찾지 못했음이 확실할 때만 검토한 보고서의 SHA-256을 지정한다. 조사 누락, 원장 발견, 복원 PC 부재 또는 결과 부재 시 중단한다. 도구는 보고서 내용에 대한 사람의 결론을 대신 내리지 않는다.
 
 ~~~text
-python tools/founding_prepare.py evidence --search <UTF-8 탐색보고서> --confirm-not-found <검토한 보고서 SHA256> --backup <백업폴더> --restore <복원결과파일> --out E
+python tools/founding_prepare.py restore --backup <backup> --out <witness>
+python tools/founding_prepare.py evidence --search <search> --confirm-not-found <reviewed> --legacy <originals> --restore <witness> --out E
 ~~~
 
-기존 rehearse_lan_upgrade.py가 보존한 manifest.json과 snapshot.dump, rehearse_independent_restore.py가 남긴 성공 결과가 필요하다. 아카이브와 결과의 SHA-256, 크기, 시간, 행 보존, 재실행, 권한, 격리 클러스터 제거를 대조한다. 이 명령은 복원을 실행하지 않는다. 결과의 운영 인수·외부 보관·시점 복원 여부는 바꾸지 않는다. E의 search.md, search.json, backup.json, restore.json, provenance.json과 원본 백업은 PC3 안에서만 보존한다.
+기존 rehearse_lan_upgrade.py가 보존한 manifest.json과 snapshot.dump, rehearse_independent_restore.py가 남긴 성공 결과가 필요하다. 아카이브와 결과의 SHA-256, 크기, 시간, 행 보존, 재실행, 권한, 격리 클러스터 제거를 대조한다. restore는 기존 복원 도구를 실행한다. 기본 postgres:16 이미지를 로컬에 준비한다. 성공한 실행만 별도 보호 폴더에 result.json과 witness.json을 남긴다. manifest·덤프·결과 파일의 원문 해시를 고정하고 evidence와 설치 계획 생성, 이후 계획·조립에서 원본을 다시 읽는다. 해당 폴더와 원본 백업을 이동하지 않는다. --legacy에는 원래 배포에서 조사한 ca.pem, signer.pub, devices.pem이 있는 보호 폴더를 지정한다. P의 복사본과 다른 원본 경로여야 한다. 결과의 운영 인수·외부 보관·시점 복원 여부는 바꾸지 않는다. E의 search.md, search.json, backup.json, restore.json, provenance.json과 원본 백업은 PC3 안에서만 보존한다.
 
-4. P에 PC2가 만든 root.pub, issuer.pub와 PC5의 bootstrap.pub 및 각 이름의 .spki-sha256을 독립 확인해 놓는다. 기존 CA 공개 묶음 원본 old-chain.pem, 기존 서버와 노드 이력의 모든 공개 인증서를 이은 old-devices.pem, 기존 실행 서명 공개키 원본 32바이트 old-signer.pub도 필요하다. 발급 당시 공개 자료를 확인할 수 없으면 멈춘다. 장치 인증서와 DB에 남은 채널·감사 지문을 대조한다.
+4. P에 PC2가 만든 root.pub, issuer.pub와 PC5의 bootstrap.pub 및 각 이름의 .spki-sha256을 독립 확인해 놓는다. 기존 CA 공개 묶음 원본 old-chain.pem, 기존 서버와 노드 이력의 모든 공개 인증서를 이은 old-devices.pem, 기존 실행 서명 공개키 원본 32바이트 old-signer.pub도 필요하다. 발급 당시 공개 자료를 확인할 수 없으면 멈춘다. 장치 인증서와 DB에 남은 채널·감사 지문을 대조한다. E/sources.json은 원본 경로를 기록하는 PC3 전용 자료다. 설치 서명은 inventory.json을 통해 기존 세 원본의 지문과 다섯 묶음의 확인값, 실제 배치 조사값을 고정한다.
 
 ~~~text
-python tools/founding_prepare.py installation --public P --dsn-file D --evidence E --out <설치계획폴더>
+python tools/founding_prepare.py installation --public P --dsn-file D --evidence E --out <installation>
 ~~~
 
 PC3 DB 시계에서 24시간 뒤로 보수적으로 만료를 정하고 루트와 발급 CA 각 한 번, 같은 CP 공개키 최대 세 번을 예약한다. inventory.json과 installation.json을 대조한다. PC5의 기존 sign_issuance.py installation으로 서명하고 세 PC의 설치 원장에 installation.json, installation.sha256, installation.sig, bootstrap.spki-sha256을 설치한다. 공개키와 독립 지문 설치 및 PC2 루트·발급 CA 발급은 기존 안내서를 따른다. P에 PC2의 chain.pem을 추가한다.
@@ -46,14 +48,14 @@ PC3 DB 시계에서 24시간 뒤로 보수적으로 만료를 정하고 루트�
 임시 CP 발급 직전마다 PC2에서 원장을 잠그고 검증해 공개 이력을 내보낸다. history.json만 PC3 P로 옮긴다. PC3에서 임시 계획을 만든다.
 
 ~~~text
-python tools/founding_prepare.py history --installation <설치원문> --out <새이력폴더>
-python tools/founding_prepare.py plan --temporary --public P --dsn-file D --evidence E --requester <요청자 UUID> --out <임시계획폴더>
+python tools/founding_prepare.py history --installation <installed> --out <history>
+python tools/founding_prepare.py plan --temporary --public P --dsn-file D --evidence E --requester <requester> --out <temporary>
 ~~~
 
 PC5에서 기존 sign_issuance.py control로 서명하고 PC2에서 기존 prepare_leaf.py로 CP만 발급한다. 임시와 본 계획은 매번 새 작업 번호와 plan.json, legacy.json, use01b.json을 생성한다. 세 파일과 서명 plan-signatures.json은 해당 작업 번호의 T/founding 하위에 설치한다. 임시 발급 이력은 PC2가 다시 대조한다. 01b 뒤 PC2의 봉인 결과 closure.json을 PC3 설치 원장에 전달하고 기존 폐쇄 등록과 한 사람 방식 활성화를 완료한다.
 
 ~~~text
-python tools/founding_prepare.py plan --public P --dsn-file D --evidence E --requester <요청자 UUID> --out <본계획폴더>
+python tools/founding_prepare.py plan --public P --dsn-file D --evidence E --requester <requester> --out <full>
 ~~~
 
 계획 만료는 DB 시각부터 4시간이고 임시 계획은 설치 만료를 넘지 않는다. 본 계획은 71시간 뒤 리프 만료와 4시간 겹침을 제안하고 기존 첫 갱신 시간 검사를 적용한다. PC3의 제품 등록·승인·영수증과 PC5 전달 서명을 받은 뒤 PC2에서 CP와 node1부터 node5까지 발급한다. P에 본 계획 세 파일과 plan-signatures.json, 작업번호-CP.pem과 작업번호-nodeN.pem을 모은다. 계획별 폴더를 구분하며 이전 원문을 덮어쓰지 않는다.
@@ -61,7 +63,7 @@ python tools/founding_prepare.py plan --public P --dsn-file D --evidence E --req
 ## PC3 원문 조립
 
 ~~~text
-python tools/founding_prepare.py assemble --public P --dsn-file D --evidence E --out <새원문폴더>
+python tools/founding_prepare.py assemble --public P --dsn-file D --evidence E --out <assembled>
 ~~~
 
 차단 승인, 이전 등록, 발급 계획·영수증과 DB 사용 이력, 실행 파일, CA와 인증서, 노드별 정책을 검사한다. T/founding/작업번호 아래에 증거와 material을 배치한다. 같은 경로의 다른 내용은 거절한다. 배포 프로필은 기존 분리형 /config 인증서와 /state/peer-policy.json이다. 해당 배치가 아닌 현장은 진행하지 않는다. 기존 read_approval을 통과해야 founding.json이 나온다. PC3에서 이 원문을 별도 제품 승인한 뒤 정지·잠금·begin 절차를 따른다. 준비 명령의 성공은 실제 begin이나 운영 인수가 아니다.
