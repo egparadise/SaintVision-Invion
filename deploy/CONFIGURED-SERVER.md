@@ -18,9 +18,11 @@ Compose는 자동 DB 초기화/마이그레이션/운영 로그인 생성을 수
 {
   "identity": {
     "tenant_id": "11111111-1111-4111-8111-111111111111",
-    "issuer": "https://identity.example.invalid/realm",
-    "audience": "saintvision-api",
-    "client_ids": ["approved-web-client"],
+    "issuer": "https://identity.example.invalid/realms/example",
+    "audience": "sv-api",
+    "client_ids": [
+      "sv-portal"
+    ],
     "jwks_file": "/run/saintvision/jwks.json"
   },
   "configurationReadiness": {
@@ -34,11 +36,59 @@ Compose는 자동 DB 초기화/마이그레이션/운영 로그인 생성을 수
       "prefix": "production"
     }
   },
-  "allowedOrigins": ["https://studio.example.invalid"]
+  "allowedOrigins": [
+    "https://studio.example.invalid"
+  ],
+  "business": true,
+  "userUploads": false,
+  "approvalLogin": {
+    "portalOrigin": "https://studio.example.invalid",
+    "receiptKeyFile": "/run/saintvision/product-receipt.pem"
+  },
+  "workspace": {
+    "workingRoot": "/var/lib/saintvision/working",
+    "snapshotObjectRoot": "/var/lib/saintvision/objects",
+    "restoreRoot": "/var/lib/saintvision/restore",
+    "nodeId": "nod_00000000000000000000000000",
+    "resources": {
+      "cpu": "res_00000000000000000000000001",
+      "memory": "res_00000000000000000000000002"
+    },
+    "profile": {
+      "version": "training:renewable:2",
+      "images": [
+        "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "executables": [
+        "/usr/local/bin/python3"
+      ],
+      "max_cpu_millis": 500,
+      "max_memory_bytes": 67108864,
+      "max_timeout_seconds": 3600,
+      "allow_terminal": true,
+      "renewable": true
+    },
+    "policyVersion": "example-policy:1",
+    "signingKeyFile": "/run/saintvision/signer-key.pem",
+    "tls": {
+      "ca_file": "/run/saintvision/ca.pem",
+      "certificate_file": "/run/saintvision/control-cert.pem",
+      "key_file": "/run/saintvision/control-key.pem"
+    },
+    "gitRepositories": [],
+    "destinations": []
+  }
 }
 ```
 
-`jwks.json`은 관리자가 검증한 공개 RSA 키만 포함하는 로컬 신뢰 묶음이다. `{ "issuer": "동일 issuer", "expiresAt": 정수 Unix 시각, "keys": [RS256 공개 JWK] }` 형식이며 만료는 현재부터 7일 이내다. 실제 issuer/audience/client와 키 출처를 확인한 뒤 배포한다. 개인 키를 서버 설정 디렉터리에 넣지 않는다. 네트워크에서 임의 키를 자동 신뢰하지 않는다.
+위 예시는 일반 서버에 기본 노드 한 대와 업무 API를 구성하는 형식이다. 예시 주소, 조직과 노드·자원 ID, 정책 버전, 영으로 채운 이미지 해시를 실제 승인값으로 바꾼다. 창설 전에는 실행하지 않는다. 창설 마감 후 기본 노드와 나머지 네 대의 destinations, 등록된 자원, TLS 신원과 시작 키를 다시 대조한다. worker.json의 renewal.profileVersions와 policyVersions에도 같은 버전을 넣는다. 실행 서명과 TLS, 영수증은 서로 다른 키를 쓰고 영수증에는 별도 Ed25519 개인 키를 쓴다.
+
+기본 로그인 설정에서 aud는 단일 문자열 sv-api이고 일반 클라이언트는 sv-portal이다. 별도 재인증 클라이언트 sv-approval은 client_ids에 넣지 않는다. allowedOrigins와 approvalLogin.portalOrigin에는 같은 HTTPS 출처를 넣고 일반 로그인은 그 출처의 /callback, 승인 로그인은 /approval-callback만 각각 등록한다. 이 설정은 승인 방식을 전환하거나 포털을 공개하지 않는다.
+
+빈 gitRepositories는 Git 반영을 허용하지 않는다. userUploads가 false이면 사용자 파일 올리기와 이에 의존하는 자료 등록은 사용할 수 없다. 파일을 쓰는 현장에서는 객체 저장소 TLS와 쓰기 증거를 준비하고 userUploads를 true로 바꿔 별도로 검증한다.
+
+
+`jwks.json`은 관리자가 검증한 공개 RSA 키만 포함하는 로컬 신뢰 묶음이다. `{ "issuer": "동일 issuer", "expiresAt": 정수 Unix 시각, "keys": [RS256 공개 JWK] }` 형식이며 만료는 현재부터 7일 이내다. 실제 issuer/audience/client와 키 출처를 확인한 뒤 배포한다. 로그인 서버의 개인 키는 넣지 않는다. 네트워크에서 임의 키를 자동 신뢰하지 않는다.
 
 `configurationReadiness.nodeMtlsCaBundle`이 참조하는 파일은 같은 입력 디렉터리에 두며 `tools/prepare_server_config.py`가 검증된 Linux config volume으로 복사한다. 운영 route는 경로 문자열 존재만 보지 않고 PEM을 읽어 `BasicConstraints.ca=true` 인증서가 하나 이상인지 확인한다. `objectStore`의 여섯 안쪽 키는 exact set이며 오타·미지 키·누락 키는 startup을 거부한다. endpoint는 자격증명 없는 root HTTP(S) URL, bucket·region·prefix는 canonical 값이어야 한다. `object-store.json`은 정확히 `accessKeyId`와 `secretAccessKey`만 가진 0600·single-link·bounded regular file이다. 값·경로·자격 내용은 응답에 나오지 않고, 실패하면 `INV_NODE_MTLS_CA_BUNDLE`, `INV_OBJECT_STORE_ENDPOINT`, `INV_OBJECT_STORE_BUCKET`, `INV_OBJECT_STORE_CREDENTIAL_FILE` 중 해당 호환 이름만 `unresolvedSettings`에 남는다. 과거 `objectStoreEndpoint`와 새 `objectStore` 블록을 동시에 지정하면 호환 fallback 없이 startup을 거부한다.
 
