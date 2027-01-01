@@ -76,6 +76,19 @@ def database():
         run(second,409,p,p/'identity',rc=1)
         for service,rc in [('other',2),('trial',0)]:
             run(first,420,p,'trial',service,p/'service',p/'pass','trial_operator',p/'identity',root,sys.executable,rc=rc,word='MATCH' if not rc else 'UNKNOWN')
+        upgrade(dsn)
+        cfg=p/'settings'
+        cfg.write_text(json.dumps(dict(service='trial',expected='trial',operator='trial_operator',services=str(p/'service'),passwords=str(p/'pass'))))
+        def check(n,mode):
+            out=p/(mode+str(n))
+            out.mkdir()
+            group=[mode] if n==680 else []
+            run(first,n,*group,here/'precheck_v2.py',Path(os.environ['FIELD_VENV'])/'bin/python','/usr/bin/python3.12',root,cfg,p/'identity/approved',out,word='MATCH checked 0')
+        check(680,'0090')
+        for action in ('install','sync-reader'):
+            sp.run([sys.executable,'tools/install_transition_guards.py',action,'--ledger-owner','trial_operator'],check=True,capture_output=True,env=dict(os.environ,PGSERVICE='trial',PGSERVICEFILE=str(p/'service')))
+        for n in (680,1677,2384):
+            check(n,'extended')
 def gateway(live,cert,container,backup=None):
     c=shell()
     run(c,245,root,live)

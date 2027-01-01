@@ -5,46 +5,42 @@ on:
 permissions:
   contents: read
 jobs:
-  trial:
+  terminal:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [source]
+    env:
+      INV_ENV: test
+      PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - uses: actions/checkout@v4
         with:
-          path: suite
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          ref: c34b6577cce419c1d336641d18ff825305efff36
-          path: product
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          ref: fb14c92251db3b42f4263601b77e044c1ce899b6
-          path: reference
-          sparse-checkout: tests/fixtures/terminal
-          persist-credentials: false
+          fetch-depth: 8
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - working-directory: product
+      - name: Prepare isolated environment
         run: |
           set -euo pipefail
-          cp -r ../suite/tests/terminal_trial ../trial
-          python -m pip install -q pexpect -r requirements-test.txt
-          python tools/ci_images.py postgres:16 python:3.12-slim
-          docker build -q -f deploy/Dockerfile.backend --build-arg "INV_RELEASE_SOURCE_SHA=$(git rev-parse HEAD)" -t trial-control-plane .
-          docker run -d --rm --name trial-db -p 127.0.0.1:5432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16 >/dev/null
-          sudo mkdir -p /var/lib/saintvision/{working,restore,objects,trialproof}
-          export INV_TEST_ADMIN_DSN=postgresql://postgres@127.0.0.1:5432/postgres
-          export PYTHONPATH="$PWD:$PWD/src:$PWD/tools:$PWD/services/control-plane/src:$PWD/tests:$PWD/tests/integration:$PWD/../trial"
-          export PYTHONDONTWRITEBYTECODE=1
-          cp ../trial/compose.py tests/integration/test_trial_toggle.py
-          git clone -ql . ../clean
-          cd ../clean
-          python -m pytest -s -q --tb=short ../product/tests/integration/test_trial_toggle.py >"$RUNNER_TEMP/out" 2>&1 || {
-            grep -E '^terminal |^start |^ready confirmed|^.*(test_trial_toggle|termtest).py:[0-9]+|^E +[A-Za-z]+Error:' "$RUNNER_TEMP/out" | sed -E 's/^E +([A-Za-z]+Error):.*/\1/;s/\.py:([0-9]+).*/.py:\1/' | cut -c1-86 || true
+          cp -r tests/terminal_trial "$RUNNER_TEMP/trial"
+          git checkout -q --detach c34b6577cce419c1d336641d18ff825305efff36
+          python -m pip install -q pexpect -r requirements-backend.txt -r requirements-docs.txt . ./services/control-plane
+          echo "PYTHONPATH=$RUNNER_TEMP/trial:$PWD/tests:$PWD:$PWD/src:$PWD/services/control-plane/src" >> "$GITHUB_ENV"
+          python tools/ci_images.py postgres:16
+      - if: matrix.target == 'source'
+        run: |
+          set -euo pipefail
+          docker run --rm -d --name trial-db -p 127.0.0.1:54961:5432 --label com.docker.compose.project=terminaltrial --label com.docker.compose.service=postgres -v terminaldata:/var/lib/postgresql/data -e POSTGRES_DB=saintvision -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16 >/dev/null
+          trap 'docker stop trial-db >/dev/null' EXIT
+          for i in {1..50}; do docker exec trial-db pg_isready -h 127.0.0.1 -U postgres >/dev/null && break; sleep 1; done
+          export FIELD_VENV="$(sudo mktemp -d /field-venv.XXXXXXXX)"
+          sudo chown "$(id -u):$(id -g)" "$FIELD_VENV"
+          /usr/bin/python3.12 -m venv --without-pip --symlinks "$FIELD_VENV"
+          python -m pip --python "$FIELD_VENV/bin/python" install 'psycopg[binary]' cryptography >/dev/null
+          python -u "$RUNNER_TEMP/trial/termtest.py" 2>"$RUNNER_TEMP/error" || {
+            grep -E 'File .*termtest.py|^AssertionError: \([0-9]+,' "$RUNNER_TEMP/error" || true
             exit 1
           }
-          grep -E '^terminal [0-9]+ [0-9]+ same PID$|^ready confirmed' "$RUNNER_TEMP/out"
-          grep -q 'terminal 3862 0' "$RUNNER_TEMP/out"
