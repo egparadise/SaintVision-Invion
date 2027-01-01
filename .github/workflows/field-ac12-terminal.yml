@@ -1,0 +1,74 @@
+name: Disposable acceptance terminal
+on:
+  push:
+    branches: [ci/codex/c15-proof-ac12-04b23ba9]
+permissions:
+  contents: read
+jobs:
+  terminal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up the isolated synthetic realm
+        run: |
+          set -eu
+          python -m pip install -q httpx sqlalchemy 'psycopg[binary]' cryptography playwright 'pyjwt[crypto]'
+          python -m playwright install chromium
+          cp -r tests/fixtures/terminal "$RUNNER_TEMP/demo"
+          cd "$RUNNER_TEMP/demo"
+          curl -fsSL https://github.com/keycloak/keycloak/releases/download/26.4.7/keycloak-26.4.7.zip -o kc.zip
+          echo "dd9834c023460be856f731423d86228c23b5d002194a2064642bec0cc6573eaa  kc.zip" | sha256sum -c -
+          unzip -q kc.zip
+          sha256sum -c SHA256SUMS
+          git -C "$GITHUB_WORKSPACE" status --porcelain
+          export PATH="$(pg_config --bindir):$PATH"
+          PGDIR="$(mktemp -d)"
+          initdb -D "$PGDIR/db" --no-locale --encoding=UTF8 --auth-local=trust >/dev/null
+          pg_ctl -D "$PGDIR/db" -l "$PGDIR/pg.log" -o "-k $PGDIR -c listen_addresses='' " start
+          createdb -h "$PGDIR" synthetic_ac12
+          export AC12_SYNTHETIC_DSN="host=$PGDIR dbname=synthetic_ac12"
+          python -B test_sequence.py
+          (
+            cd "$GITHUB_WORKSPACE"
+            export PYTHONDONTWRITEBYTECODE=1
+            export INV_READINESS_DSN="$AC12_SYNTHETIC_DSN"
+            export PYTHONPATH="$PWD/tools:$PWD/src:$PWD"
+            rc=0
+            python tools/collect_s12_acceptance_evidence.py --executor synthetic-terminal --tenant 00000000-0000-0000-0000-000000000001 --release "rel_AAAAAAAAAAAAAAAAAAAAAAAAAA" --out-dir "$PGDIR/official" >"$PGDIR/results" || rc=$?
+            echo "Synthetic collection exit $rc"
+            python - "$PGDIR" <<'PY'
+          import json,sys,os
+          from pathlib import Path
+          from collect_release_verdict import on_site_bundle
+          p=Path(sys.argv[1])
+          wanted=json.loads(Path("tools/release-verdict-policy.json").read_text())["onSite"]
+          src,=(p/"official").glob("s12-acceptance-*.json")
+          other=p/"preview"
+          other.mkdir()
+          (other/"ac12-preview.json").write_bytes(src.read_bytes())
+          sha=os.environ["GITHUB_SHA"]
+          assert on_site_bundle(other,wanted,sha)[0] is None
+          assert on_site_bundle(p/"official",wanted,"0"*40)[0] is None
+          doc,problem=on_site_bundle(p/"official",wanted,sha)
+          assert doc and doc["verdict"]!="PASS",problem
+          print("PASS formal S12 bundle read, preview and wrong SHA rejected, synthetic verdict",doc["verdict"])
+          PY
+          )
+          pg_ctl -D "$PGDIR/db" stop
+          python setup_lab.py
+          chmod +x keycloak-26.4.7/bin/kc.sh
+          keycloak-26.4.7/bin/kc.sh start-dev --import-realm --http-enabled=false --http-host=127.0.0.1 --https-port=37443 --https-certificate-file="$PWD/lab.crt" --https-certificate-key-file="$PWD/lab.key" --hostname=https://127.0.0.1:37443 >idp.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          for i in $(seq 90); do if curl --cacert lab.crt -fs https://127.0.0.1:37443/realms/ac12b/.well-known/openid-configuration >/dev/null; then break; fi; sleep 2; done
+          python -Bu paste.py "$GITHUB_WORKSPACE" "$GITHUB_SHA"
