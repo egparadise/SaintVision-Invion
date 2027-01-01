@@ -2190,3 +2190,32 @@ def test_unknown_browser_workflow_is_rejected_before_policy_lookup(allowlist):
     assert tool._security_observations(
         security_envelope(allowlist), allowlist, NOW, UnknownWorkflowGit(), SOURCE
     ) is tool.Verdict.INVALID_RUN
+
+
+def test_0091_creator_grant_replay_requires_matching_policy(allowlist, monkeypatch):
+    from write_ac11_security_allowlist import git_blob, render
+    previous = copy.deepcopy(allowlist)
+    previous["definerPolicySignatures"].remove("inv.grant_new_project_operator()")
+    previous["verifiedAt"] = "2027-01-02T02:07:08+09:00"
+    assert git_blob(render(previous).encode()) == tool.V2_0091_43_BLOB
+    assert tool._policy_digest(previous) == tool.V2_0091_43_DIGEST
+    assert tool._signature_count(previous) == len(previous["definerPolicySignatures"]) == 43
+
+    class Replay(FakeGit):
+        def show(self, commit, path):
+            if path == tool.ALLOWLIST_REPO_PATH:
+                return render(previous)
+            return super().show(commit, path)
+
+    old = security_envelope(previous)
+    old["observations"][0]["toolFiles"] = copy.deepcopy(tool.V2_0091_43_DEFINER_FILES)
+    current = security_envelope(allowlist)
+    assert axis_result(old, allowlist, Replay()).verdict is tool.Verdict.INVALID_RUN
+    monkeypatch.setitem(TOOL_BLOBS, tool.ALLOWLIST_REPO_PATH, tool.V2_0091_43_BLOB)
+    assert axis_result(old, allowlist, Replay()).verdict is tool.Verdict.INVALID_RUN
+    for row in tool.V2_0091_43_DEFINER_FILES:
+        monkeypatch.setitem(TOOL_BLOBS, row["path"], row["blob"])
+    assert axis_result(old, allowlist, Replay()).verdict is tool.Verdict.MEASURED_PASS
+    assert axis_result(current, allowlist, Replay()).verdict is tool.Verdict.INVALID_RUN
+    monkeypatch.setitem(TOOL_BLOBS, tool.ALLOWLIST_REPO_PATH, tool.ALLOWLIST_BLOB)
+    assert axis_result(current, allowlist, Replay()).verdict is tool.Verdict.INVALID_RUN
