@@ -104,6 +104,36 @@ def journey(tmp,mp,a):
             token=login._ask_token(ACTOR)
         for step in ("close","flow","password","otp","client","enable"):invoke(step)
         check("installed",True)
+        from inv.approval_only import Restricted
+        from inv.errors import DomainError
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        original=Restricted.transaction
+        phase="boot"
+        active=set()
+        @contextmanager
+        def trace(self,tenant):
+            marker=object()
+            active.add(marker)
+            started=time.monotonic()
+            try:
+                with original(self,tenant) as con:
+                    yield con
+            except Exception as exc:
+                frames=traceback.extract_tb(exc.__traceback__)
+                same=any(f.filename.endswith("approval_only.py") and f.lineno==105 for f in frames)
+                checks[phase+"_target"]=same
+                checks[phase+"_parallel"]=len(active)>1 or checks.get(phase+"_parallel",False)
+                checks[phase+"_short"]=time.monotonic()-started<.5
+                checks[phase+"_domain"]=isinstance(exc,DomainError) and exc.code=="AUTH-0031"
+                if not same:
+                    for f in frames:
+                        if f.filename.endswith(("approval_only.py","db.py")):
+                            checks["line_"+str(f.lineno)]=False
+                raise
+            finally:
+                active.discard(marker)
+        mp.setattr(Restricted,"transaction",trace)
         app,doc,plan,raw,digest,before=setup(login,tmp,a,token)
         check("registered",True)
         logs=[]
@@ -118,8 +148,8 @@ def journey(tmp,mp,a):
                     checks["mode_http_"+str(r.status)]=True
             for path,name in (("/callback?","portal_headers"),("/approval-callback?","approval_headers")):
                 if r.url.startswith(login.origin+path):
-                    headers=r.headers
-                    checks[name]=checks.get(name,True) and (headers.get("referrer-policy","").split(",")[-1].strip()=="no-referrer" and "no-store" in headers.get("cache-control",""))
+                    policies=[v.strip() for h in r.header_values("referrer-policy") for v in re.split(r"[,\n]",h) if v.strip()]
+                    checks[name]=checks.get(name,True) and policies[-1:]==["no-referrer"] and "no-store" in r.header_values("cache-control")
             if r.url.endswith("/protocol/openid-connect/token") and r.ok:
                 data=r.json()
                 forbidden.update(data[k] for k in ("access_token","refresh_token","id_token") if data.get(k))
@@ -189,6 +219,33 @@ def journey(tmp,mp,a):
             expect(p.get_by_test_id("single-document")).to_contain_text(digest,timeout=15000)
             return p
         with gateway(login,tmp,port,app):
+            mode="/v1/operations/approval-mode"
+            def read(path):
+                r=httpx.get(login.origin+path,headers={"Authorization":"Bearer "+token},timeout=10)
+                return r.status_code, r.json().get("code")
+            phase="serial"
+            check("serial_ok",all(read(mode)==(200,None) for _ in range(5)))
+            phase="held"
+            with psycopg.connect(a.e.owner) as con:
+                con.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",(a.e.tenant+"/"+a.e.epoch,))
+                check("held_refused",read(mode)==(503,"AUTH-0031"))
+            check("released_ok",read(mode)==(200,None))
+            phase="paired"
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                def together(path):
+                    barrier.wait(timeout=10)
+                    return read(path)
+                for pair in ((mode,mode),("/v1/session",mode)):
+                    key="two_mode" if pair[0]==mode else "session_mode"
+                    for _ in range(12):
+                        barrier=threading.Barrier(2)
+                        results=list(pool.map(together,pair))
+                        assert all(r in ((200,None),(503,"AUTH-0031")) for r in results)
+                        if (503,"AUTH-0031") in results:
+                            checks[key]=True
+                            break
+            check("serial_after",read(mode)==(200,None))
+            phase="natural"
             for attempt in range(8):
                 observed.clear()
                 p=enter()
