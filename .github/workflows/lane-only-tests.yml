@@ -456,3 +456,85 @@ jobs:
           for line in 'wrong pin refused' 'disconnect no stop' 'expired no stop' 'fresh resumption, five slots, both actions'; do
             grep -F "$line" "$RUNNER_TEMP/relay.log"
           done
+  # Five real node containers, the real approval-only server and the real API. One case founds the
+  # fleet and closes two renewals, the other replaces a founding that really expired (11 minutes).
+  # The 10-minute approval wait is shortened and the test says so. The full wait is measured apart.
+  five-node-founding:
+    name: five-node-founding (${{ matrix.case }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: initial-two-renewals
+            window: '1'
+            done: FIVE_FOUNDING_TWO_RENEWALS_OK
+          - case: expired-switched-succession
+            window: '0'
+            done: FIVE_RESTRICTED_SUCCESSION_OK
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install disposable test dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age
+          python -m pip install . ./services/control-plane pytest httpx uvicorn
+      - name: Build deployment recipes and prepare isolated services
+        run: |
+          set -euo pipefail
+          python tools/ci_images.py postgres:16 python:3.12-slim
+          minio=$(python tools/ci_images.py --ref coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629)
+          go_image=$(python tools/ci_images.py --ref golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0)
+          sed "1s|^FROM golang@[^ ]* |FROM $go_image |" deploy/lan/Dockerfile.node.transition-remote > "$RUNNER_TEMP/Node"
+          docker build --pull=false -f "$RUNNER_TEMP/Node" -t founding-node:trial .
+          docker build --pull=false -f deploy/Dockerfile.backend -t founding-api:trial .
+          cid=$(docker create founding-node:trial)
+          sudo install -d -m 700 /root/founding-bin
+          sudo docker cp "$cid:/inv-node" /root/founding-bin/inv-node
+          docker rm "$cid"
+          docker network create founding
+          docker run --name saintvision-minio --network founding -d "$minio" server /data
+          export POSTGRES_PASSWORD=$(openssl rand -hex 20)
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          docker run --name saintvision-postgres --network founding -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD postgres:16
+          for n in {1..60}; do
+            if docker exec saintvision-postgres pg_isready -h 127.0.0.1 -U postgres; then break; fi
+            sleep 1
+          done
+          docker exec saintvision-postgres pg_isready -h 127.0.0.1 -U postgres
+          echo "INV_TEST_ADMIN_DSN=host=127.0.0.1 port=5432 dbname=postgres user=postgres password=$POSTGRES_PASSWORD" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 1efea494f026e932360c35ae811b6423d874a2e7
+          path: baseline
+      - name: Found five nodes and run the case
+        env:
+          INV_FOUNDING_CONTAINERS: '1'
+          INV_FOUNDING_REAL_WAIT: '0'
+          INV_INITIAL_WINDOW: ${{ matrix.window }}
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$PWD:$PWD/tools:$PWD/services/control-plane/src:$PWD/tests:$PWD/deploy/lan:$PWD/src:$PWD/contracts/proposed/fleet5-node-ca-r3"
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          pg_restore --version | grep -F ' 16.'
+          sudo git config --global --add safe.directory "$PWD/baseline"
+          mkdir -p dist
+          trap 'sudo chown -R "$(id -u):$(id -g)" dist' EXIT
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS,INV_TEST_ADMIN_DSN,INV_INITIAL_WINDOW,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH \
+            env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals \
+            --junitxml="$PWD/dist/five-node-founding-${{ matrix.case }}.xml" tests/pg_founding_restricted.py | tee "$RUNNER_TEMP/founding.log"
+          grep -F '${{ matrix.done }}' "$RUNNER_TEMP/founding.log"
+          test "$(grep -cF SHORTENED_10_MINUTE_APPROVAL_WAIT "$RUNNER_TEMP/founding.log")" = 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lane-only-five-node-founding-${{ matrix.case }}
+          path: dist
+          if-no-files-found: error

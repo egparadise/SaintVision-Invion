@@ -3346,6 +3346,14 @@
     },
     {
      "name": "relay-ssh"
+    },
+    {
+     "name": "five-node-founding (initial-two-renewals)",
+     "minimumPassed": 1
+    },
+    {
+     "name": "five-node-founding (expired-switched-succession)",
+     "minimumPassed": 1
     }
    ],
    "reports": [
@@ -3508,6 +3516,28 @@
       "tests.test_node_founding_backup": [
        "test_bad_transfer",
        "test_closed_founding"
+      ]
+     }
+    },
+    {
+     "file": "five\\-node\\-founding\\-initial\\-two\\-renewals\\.xml",
+     "job": "five-node-founding (initial-two-renewals)",
+     "artifact": "lane-only-five-node-founding-initial-two-renewals",
+     "minimumPassed": 1,
+     "tests": {
+      "tests.pg_founding_restricted": [
+       "test_hosted_founding[initial-two-renewals]"
+      ]
+     }
+    },
+    {
+     "file": "five\\-node\\-founding\\-expired\\-switched\\-succession\\.xml",
+     "job": "five-node-founding (expired-switched-succession)",
+     "artifact": "lane-only-five-node-founding-expired-switched-succession",
+     "minimumPassed": 1,
+     "tests": {
+      "tests.pg_founding_restricted": [
+       "test_hosted_founding[expired-switched-succession]"
       ]
      }
     }
