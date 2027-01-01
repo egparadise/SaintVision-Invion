@@ -1,0 +1,37 @@
+name: Check renewal package on Linux
+on:
+  push:
+    branches: [ci/codex/c15-proof-package-04b23ba9]
+permissions:
+  contents: read
+jobs:
+  package:
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch digest-locked CI images
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" postgres:16 alpine:3.21
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install . ./services/control-plane pytest
+      - uses: actions/checkout@v4
+        with:
+          ref: 1efea494f026e932360c35ae811b6423d874a2e7
+          path: previous-node
+          persist-credentials: false
+      - name: Verify packaged operator commands from the operating revision
+        run: python tests/run_required_transition.py tests/normal_renewal_package.py tests/five_fleet_image_layout_contract.py tests/five_fleet_runner_contract.py tests/five_fleet_tls_evidence.py tests/five_fleet_bootstrap_contract.py
+        env:
+          TRANSITION_OPERATING_CHECKOUT: previous-node
+          TRANSITION_FIXTURE_DSN: postgresql://postgres:fixture@localhost/postgres
