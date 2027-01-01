@@ -70,10 +70,44 @@ def walk(j):
         try:expect(p.locator("body")).to_contain_text(txt,timeout=ms)
         except AssertionError:return False
         return True
+    stage="entry"
+    def capture():
+        if p.url.startswith(j.origin):
+            for label in p.evaluate("() => Array.from(window.guideVisible || [])"):mark("visible_"+label)
+    p.add_init_script("""(() => {
+      if (window.top !== window) return;
+      const labels={res:"RES-0004",auth:"AUTH-0031",shard:"Shard plan not found",approval:"Approval is expired, stale, or unavailable",
+        checkpoint:"Workspace checkpoint not found",output:"Committed output file unavailable"};
+      const shown=window.guideVisible=new Set();
+      document.addEventListener("DOMContentLoaded", () => {
+        let busy=false;
+        new MutationObserver(() => {
+          if (busy) return;
+          busy=true;
+          requestAnimationFrame(() => {
+            busy=false;
+            const txt=document.body?.innerText || "";
+            for (const [key,value] of Object.entries(labels)) if(txt.includes(value))shown.add(key);
+          });
+        }).observe(document.documentElement,{childList:true,characterData:true,subtree:true});
+      });
+    })()""")
     def response(r):
         if "/v1/" in r.url and r.status>=400:
             try:code=r.json()["code"]
             except Exception:code=""
+            if code in ("RES-0004","AUTH-0031"):
+                path=r.url.split("?",1)[0]
+                segment=path.split("/")[-1]
+                known={"shards","result","logs","changes","review","artifacts","attempts","checkpoint","start","checkpoints","challenge","decision","model-retry-eligibility","resume","builds","evidence","plan","storage-samples","handoff"}
+                target=segment if segment in known else "id"
+                target=target.replace("-","_")
+                prefix="res" if code=="RES-0004" else "auth"
+                mark(prefix+"_"+stage+"_"+target)
+                mark(prefix+"_get",r.request.method=="GET")
+                detail=r.json().get("detail")
+                for key,value in {"shard":"Shard plan not found","expired":"Approval is expired, stale, or unavailable","checkpoint":"Workspace checkpoint not found","output":"Committed output file unavailable","run":"Run not found","workspace":"Workspace unavailable"}.items():
+                    if detail==value:mark(prefix+"_cause_"+key)
             for category in ("workspace","terminal","approvals","artifacts","session","nodes","runs","projects","operations"):
                 if "/"+category in r.url.split("?",1)[0]:
                     mark(category+"_"+str(r.status))
@@ -109,6 +143,7 @@ def walk(j):
     for status in ("ACTIVE","ONLINE","DRAINING","UNKNOWN","OFFLINE","LOST"):
         mark("badge_"+status.lower(),card.get_by_text(status,exact=True).count()>0)
     mark("cert_date",bool(re.search(r"인증서 만료 \(KST\):\s*20[0-9]{2}",card.inner_text())))
+    mark("cert_unexpired","만료됨" not in card.inner_text())
     mark("beat_value","미관측 (Heartbeat Absent)" not in card.inner_text())
     p.get_by_text("📑 클래식 포털 뷰로 전환",exact=True).first.click()
     mark("classic")
@@ -117,6 +152,7 @@ def walk(j):
         t("run-select-btn-"+rid).first.click()
     for n,program in enumerate(PROGRAMS):
         k=["main","wait"][n]
+        stage=k+"_edit"
         b("🚀 개발 Studio (통합)").click()
         if n and not b("워크스페이스 work-journey-01 선택").is_visible():
             t("studio-stepper-step-1").click()
@@ -148,11 +184,13 @@ def walk(j):
         aid=data["approval"]["approvalId"]
         b("작업 내용 확인 및 승인").wait_for()
         mark(k+"_no_start",not b("승인된 작업 시작 접수").is_visible())
+        stage=k+"_request"
         b("작업 내용 확인 및 승인").click()
         if not see("남은 기다림:",3000):t("approval-item-"+aid).first.click()
         btn=t("single-approval-login")
         mark(k+"_waiting",btn.is_disabled() and see("남은 기다림:"))
         expect(btn).to_be_enabled(timeout=80000)
+        capture()
         btn.click()
         p.locator("#password").wait_for()
         p.wait_for_timeout(1200)
@@ -177,8 +215,11 @@ def walk(j):
         b("이 내용을 승인합니다").click()
         mark(k+"_approved",see("승인했습니다") and see("아직 실행되지 않았습니다."))
         p.get_by_text("포털로 돌아가 로그인하기",exact=True).click()
+        stage=k+"_portal"
         portal(k)
+        stage=k+"_runs"
         runs(rid)
+        stage=k+"_studio"
         b("Developer Studio에서 열기").click()
         with p.expect_response(lambda r:r.url.endswith("/runs/"+rid+"/start") and r.request.method=="GET") as refreshed:
             b("승인 상태 다시 확인").click()
@@ -189,6 +230,7 @@ def walk(j):
         with p.expect_response(lambda r:r.url.endswith("/start/enqueue")) as accepted:
             b("승인된 작업 시작 접수").click()
         mark(k+"_accepted",accepted.value.status==202)
+        stage=k+"_running"
         mark(k+"_started")
         if not n:
             for _ in range(30):
@@ -196,6 +238,7 @@ def walk(j):
                 if see("SUCCEEDED",1400):break
             mark("success",see("SUCCEEDED"))
             mark("verified",see("산출물 검증 완료"))
+            stage="artifacts"
             runs(rid)
             p.get_by_text("3. 산출물 (Artifacts)",exact=True).click()
             mark("artifact",see("3. 산출물 (Artifacts)") and see("outputs/result.txt"))
@@ -203,9 +246,12 @@ def walk(j):
             mark("download",dl.value.path().read_bytes()==b"OK")
             b("불변 증거 열람").click()
             mark("evidence",see("evd_") and see("출력 무결성 검증 통과 (PASS)"))
+            stage="center"
             b("승인 센터").click()
             t("approval-item-"+aid).first.click()
             mark("same",see("요청한 사람과 결정한 사람이 같습니다."))
+            p.wait_for_timeout(1000)
+            capture()
         else:
             box=t("web-terminal-container")
             try:expect(box).to_contain_text("Type a name",timeout=45000)
@@ -223,6 +269,7 @@ def walk(j):
             b("즉시 취소 실행").click()
             mark("cancel",see("CANCELLED"))
             mark("stop",see("정지 확인됨",40000))
+    capture()
     mark("warning",see("로그인이 1분 안에 끝납니다.",270000))
     mark("expired",see("인증 세션이 만료되었습니다. 다시 로그인하세요.",80000))
     portal("final")
