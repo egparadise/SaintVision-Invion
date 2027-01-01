@@ -163,6 +163,9 @@ ThreadingHTTPServer(('0.0.0.0', {port}), H).serve_forever()"""], stdout=subproce
         check("통로 거절: " + name, "PAGE" not in got, got + seen)
 
     good = ("-L", "127.0.0.1:18081:127.0.0.1:8080")
+    check("처음에는 닫혀 있음", "Permission denied" in end(way(*good)))
+    code, out = owner(SC + "on")
+    check("열기", code == 0 and "SCREEN OPEN" in out, out)
     p = way(*good)
     check("통로: 정한 곳 하나는 됨", page(18081) == "PAGE8080" and p.poll() is None, end(p) if p.poll() is not None else "")
     for name, to in (("다른 포트", "127.0.0.1:8081"), ("SSH 포트", "127.0.0.1:22"), ("이 PC의 다른 주소", me + ":8080"), ("다른 이름", "localhost:8080")):
@@ -196,7 +199,7 @@ ThreadingHTTPServer(('0.0.0.0', {port}), H).serve_forever()"""], stdout=subproce
     code, out = owner(SC + "off")
     check("다시 닫아도 괜찮음", code == 0 and "SCREEN CLOSED" in out, out)
     code, out = owner(SC + f"add {HERE} {D}/screen.pub")
-    check("닫힌 것을 add로 열지 못함", code and "on을 씁니다" in out, out)
+    check("닫힌 것을 add로 열지 못함", code == 0 and "SCREEN CLOSED" in out, out)
     code, out = owner(SC + "on")
     p = way(*good)
     check("다시 열면 됨", code == 0 and "SCREEN OPEN" in out and page(18081) == "PAGE8080", out)
@@ -231,10 +234,11 @@ ThreadingHTTPServer(('0.0.0.0', {port}), H).serve_forever()"""], stdout=subproce
     check("다른 데 쓰는 열쇠는 거절", code and "화면 전용 열쇠가 아닙니다" in out and sh("id sv-screen").returncode, out)
     for again in ("나중에 따로 등록", "같은 등록은 그대로"):
         code, out = owner(SC + f"add {HERE} {D}/screen.pub")
-        check(again, code == 0 and "SCREEN OPEN" in out, out)
+        check(again, code == 0 and "SCREEN CLOSED" in out, out)
     code, out = owner(SC + f"add 10.9.9.9 {D}/screen.pub")
     check("다른 주소로 바꾸지 않음", code and "이미 등록되어" in out, out)
     check("등록하는 동안 열린 접속이 끊기지 않음", keep.poll() is None and "IN" in ssh("other", "owner", "echo IN"))
+    owner(SC + "on")
     p = way(*good)
     check("따로 등록한 통로가 됨", page(18081) == "PAGE8080", end(p))
     end(keep) if keep.stdout else keep.kill()
