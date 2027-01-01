@@ -479,6 +479,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - case: four-relay
+            pending: '0'
+            window: '1'
+            done: FOUR_FOUNDED_RELAY_OK
+          - case: four-pending
+            pending: '1'
+            window: '1'
+            done: FOUR_FOUNDED_RELAY_OK
           - case: initial-two-renewals
             window: '1'
             done: FIVE_FOUNDING_TWO_RENEWALS_OK
@@ -497,6 +505,17 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age
           python -m pip install . ./services/control-plane pytest httpx uvicorn
+      - uses: actions/checkout@v4
+        if: startsWith(matrix.case, 'four-')
+        with:
+          persist-credentials: false
+          ref: 22139b46713d727ca45a62a147dad43ce9ce8168
+          path: access-trial
+      - name: Check isolated local SSH service
+        if: startsWith(matrix.case, 'four-')
+        run: |
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS env PATH="$PATH" bash tests/four_live_setup.sh init
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS env PATH="$PATH" bash tests/four_live_setup.sh smoke
       - name: Build deployment recipes and prepare isolated services
         run: |
           set -euo pipefail
@@ -534,6 +553,8 @@ jobs:
           path: baseline
       - name: Found five nodes and run the case
         env:
+          INV_PENDING: ${{ matrix.pending }}
+          INV_FOUR_RELAY: ${{ startsWith(matrix.case, 'four-') && '1' || '0' }}
           INV_FOUNDING_CONTAINERS: '1'
           INV_FOUNDING_REAL_WAIT: '0'
           INV_INITIAL_WINDOW: ${{ matrix.window }}
@@ -551,10 +572,21 @@ jobs:
           fi
           mkdir -p dist
           trap 'sudo chown -R "$(id -u):$(id -g)" dist' EXIT
-          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS,INV_TEST_ADMIN_DSN,INV_INITIAL_WINDOW,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH \
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS,INV_TEST_ADMIN_DSN,INV_INITIAL_WINDOW,INV_FOUR_RELAY,INV_PENDING,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH \
             env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals \
             --junitxml="$PWD/dist/five-node-founding-${{ matrix.case }}.xml" tests/pg_founding_restricted.py | tee "$RUNNER_TEMP/founding.log"
           grep -F '${{ matrix.done }}' "$RUNNER_TEMP/founding.log"
+          if test "$INV_FOUR_RELAY" = 1; then
+            for line in FOUR_WRONG_DATABASE_TENANT_EPOCH_REFUSED FOUR_DEPARTURE_CLOSED FOUR_ACCESS_OPEN FOUR_ARCHIVE_MISSING_REFUSED_THEN_RESTORED FOUR_REMOVED_WRITE_REFUSED FOUR_ACTIVE_UNREACHABLE_STOPPED FOUR_CLOCK FOUR_LATE_INSTALL_REFUSED FOUR_FINALIZE_DISCONNECTED FOUR_RELAY_RETIRED; do
+              grep -F "$line" "$RUNNER_TEMP/founding.log"
+            done
+            test "$(grep -cF FOUR_VERIFIED "$RUNNER_TEMP/founding.log")" = 8
+            test "$(grep -cF FOUR_FINISHED_REOPEN_AND_WRITE_REFUSED "$RUNNER_TEMP/founding.log")" = 4
+            if test "$INV_PENDING" = 1; then
+              grep -F FOUR_MIXED_GENERATION_REFUSED "$RUNNER_TEMP/founding.log"
+              grep -F FOUR_PENDING_CLOSED_OTHER_TENANT_INTACT_ROLLBACK_OK "$RUNNER_TEMP/founding.log"
+            fi
+          fi
           test "$(grep -cF SHORTENED_10_MINUTE_APPROVAL_WAIT "$RUNNER_TEMP/founding.log")" = 2
           if test "$INV_INITIAL_WINDOW" = 1; then
             test "$(grep -cF FIRST_RELAY_SEALED "$RUNNER_TEMP/founding.log")" = 5
