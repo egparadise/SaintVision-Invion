@@ -170,7 +170,7 @@ def unbound_lock(c, run, last_line):
     assert saved_in == checkout
 
     # Someone else saves the same file meanwhile: only now does the screen say that it changed.
-    _, buffer = open_main(page)
+    buffer = page.get_by_test_id("workspace-buffer")  # Still open from the save above.
     original = call(c, "requester", "GET", f"/v1/projects/{c.project}/runs/{run}/checkouts/{checkout}/files").json()
     main, = (f for f in original["snapshot"]["files"] if f["path"] == "main.py")
     import base64
