@@ -61,7 +61,7 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
   }, [expiresAtMs]);
 
   const isExpired = approval.status === 'expired' || (trusted && secondsRemaining === 0);
-  const isEnding = trusted && !isExpired && secondsRemaining <= 60;
+  const isEnding = trusted && !isExpired && secondsRemaining <= 61;
   // Changing the reduced-motion setting would otherwise start the five flashes again.
   const timeRef = useRef<HTMLSpanElement>(null);
   const [isFlashing, setIsFlashing] = useState(false);
