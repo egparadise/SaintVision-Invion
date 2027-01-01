@@ -1,5 +1,5 @@
 """Site only. PC5 advances one authorized regular renewal slot per command."""
-import argparse
+from uuid import UUID
 from datetime import datetime, timezone
 import os
 from pathlib import Path
@@ -21,6 +21,7 @@ ROOT=Path("/etc/saintvision/renewal-relay")
 TRUST=Path("/etc/saintvision/node-transition-approval")
 ENTRY="/opt/saintvision/renewal-step"
 NORMAL=BASE/"normal"
+sys.path.extend([str(NORMAL/"tools"),str(NORMAL/"deploy/lan")])
 FILES={"install":"fleet-check.json","finalize":"commit-receipt.json"}
 
 
@@ -135,10 +136,14 @@ def cp(h,step,slot,node):
     bundle=secure(Path(j["bundlePath"]))
     m,rows=manifest(read(bundle/"batch.json"),h,node)
     require(time.time()<utc(m["overlapExpiresAt"]),"closed window")
+    ids=relay.decode(read(Path("/etc/saintvision/sv-approval/scope.json")))["nodes"]
+    require(set(ids)==set(relay.SLOTS) and len(set(ids.values()))==5,"wrong slot map")
     plans=[]
     for s in relay.SLOTS:
         if (ROOT/h/step/s/"issue"/"plan.json").exists():
             d,p,q=local_plan(h,step,s,"issue")
+            require(ids[s]==p["node"] and p["dsn-file"]=="/etc/saintvision/stop-permit/worker.dsn"
+                    and str(UUID(q["attempt"]))==q["attempt"],"wrong issue plan")
             plans.append((s,d,p,q))
     require(len(plans)==len(rows) and {p["node"] for _,_,p,_ in plans}==set(rows),"incomplete roster")
     for s,d,p,q in plans:
@@ -154,9 +159,13 @@ def linux(role,slot,h,step,node):
     require(os.geteuid()==0 and HEX.fullmatch(h) and step in FILES and slot in relay.SLOTS
             and NODE.fullmatch(node),"bad operation")
     os.umask(0o077)
-    if role in ("get","stage","verify"):
+    if role in ("begin","get","stage","verify"):
         state,bundle,j,rows,d,p,q=cp(h,step,slot,node)
         part=bundle/"nodes"/node
+        if role=="begin":
+            import renewal_endpoint as endpoint
+            require(not sys.stdin.buffer.read(1),"unexpected input")
+            return endpoint.main("begin",slot,h,step,node)
         if role=="get":
             require(not sys.stdin.buffer.read(1),"unexpected input")
             if step=="install":
@@ -229,10 +238,12 @@ def advance(home,cfg,step,h,slot):
         print(name,datetime.fromtimestamp(end,timezone.utc).isoformat(),int(end-time.time()),"seconds left",flush=True)
     for prev in slots[:slots.index(slot)]:
         require(relay.phase(cmds,"check",prev,h,step,cfg["nodes"][prev])==b"verified","earlier node pending")
-    if relay.phase(cmds,"begin",*tail)==b"verified":
+    require(time.time()<close,"overlap ended")
+    resume_only=step=="install" and time.time()>=install
+    if relay.phase(cmds,"check" if resume_only else "begin",*tail)==b"verified":
         print(slot,"already verified")
         return
-    require(time.time()<(install if step=="install" else close),"deadline passed")
+
     deliver(home,cfg,cmds,tail,rows,slots,install,close)
     require(relay.phase(cmds,"check",*tail)==b"verified","PC3 did not verify")
     print(slot,"verified",flush=True)
@@ -261,7 +272,8 @@ def worker_result(role,d,p,q,part,step):
         raw=result(raw,"install" if step=="install" else "attest-finalized",
                    {k:read(part/k) for k in ({"rotation.json","node-cert.pem"} if step=="install" else PROPOSAL|{"rotation.json"})},None)
     else:
-        require(relay.decode(raw)["nodeId"]==p["node"],"wrong floor")
+        import peer_policy_phase as phase
+        phase.verify_floor(relay.decode(raw),read(part/"node-cert.pem"),relay.decode(read(part/"rotation.json")),nonce=nonce)
     sys.stdout.buffer.write(canonical(relay.decode(raw)))
 
 
@@ -361,6 +373,7 @@ def deliver(home,cfg,cmds,tail,rows,slots,install,close):
     slot,h,step,node=tail
     receipt=received(home,cmds,tail)
     if receipt==b"pending":
+        require(time.time()<(install if step=="install" else close),"no completed receipt before deadline")
         for attempt in range(2):
             require(relay.approved_slots(cfg,h,step)==slots,"roster changed")
             raw=call(cmds,"node3","get",tail)

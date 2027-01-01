@@ -35,12 +35,18 @@ def session(sock):
         if out:ch.sendall(out)
         ch.send_exit_status(0)
         ch.shutdown_write()
+        for _ in range(200):
+            if ch.closed:break
+            time.sleep(.01)
         ch.close()
     except (EOFError,OSError,paramiko.SSHException):
         pass
     except Exception as e:
         print("fixture refusal",type(e).__name__,flush=True)
-        if tr.is_active() and ch:ch.send_exit_status(1)
+        if tr.is_active() and ch:
+            ch.send_exit_status(1)
+            ch.shutdown_write()
+            time.sleep(.1)
     finally:tr.close()
 
 
@@ -61,6 +67,7 @@ def handler(words,inp,ch):
     slot,h,action,node=words[4:]
     assert h==batch and slot in slots and node==ids[slot]
     key=(slot,action)
+    if mode=="begin":begins.append(key)
     if mode in ("begin","check"):
         return b"verified\n" if key in verified else b"restarting\n"
     if mode=="receipt":return receipts.get(key,b"pending")
@@ -141,6 +148,11 @@ def exercise(count):
             refused(lambda:step("node1"))
             assert not interrupt and ("node1",action) in staged
             refused(lambda:step("node2"))
+            saved=begins[:],seen[:]
+            with patch.object(app.time,"time",return_value=now.timestamp()+14401):
+                step("node1")
+                refused(lambda:step("node2"))
+            assert saved==(begins,seen) and ("node1",action) in verified
         for slot in slots:step(slot)
         step(slots[-1])
         assert [s for s,a in seen if a==action]==list(slots)
@@ -155,6 +167,7 @@ if __name__=="__main__":
     sys.modules["node_offline_renewal"]=types.SimpleNamespace(PURPOSE=purpose)
     tenant,epoch=str(uuid4()),str(uuid4())
     ids={s:"nod_"+str(i)*26 for i,s in enumerate(relay.SLOTS,1)}
+    begins=[]
     seen,placed,receipts,staged,verified=[],set(),{},set(),set()
     with tempfile.TemporaryDirectory() as d:
         home=Path(d)
