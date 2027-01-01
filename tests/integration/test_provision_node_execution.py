@@ -1,5 +1,6 @@
 """Installer transactions on PG. The Linux workspace tests exercise the real TLS endpoint."""
 import base64
+from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -9,6 +10,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from inv.sandbox import SandboxProfile
 from inv.ids import new_id
 from tools.provision_node_execution import provision, Refused
 from test_regular_renewal_fence import scope
@@ -71,15 +73,25 @@ def test_confirm_live_limits(env, tmp_path):
     key = Ed25519PrivateKey.generate().public_key()
     der = key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
     client.kid = hashlib.sha256(der).hexdigest()[:16]
-    client.settings = dict(maxConcurrent=2)
+    profile = SandboxProfile("training", frozenset({"sha256:" + "a"*64}), frozenset({"/python"}),
+                             max_cpu_millis=500, max_memory_bytes=2**26, renewable=True)
+    client.settings = dict(maxConcurrent=2, maxCpuMillisPerExecution=500, maxMemoryBytesPerExecution=2**26)
     limits = tmp_path / "limits.json"
-    limits.write_text(json.dumps(dict(protocols=[1, 2], maxConcurrent=2, renewalPublicKeys=[dict(
+    limits.write_text(json.dumps(dict(protocols=[1, 2], **client.settings, renewalPublicKeys=[dict(
         publicKey=base64.b64encode(key.public_bytes_raw()).decode(), state="active")])))
     with psycopg.connect(env.owner) as conn:
-        def run(**kw):
-            return provision(conn, env.tenant, env.node, client, limits=limits, **kw)
+        def run(profile=profile, **kw):
+            return provision(conn, env.tenant, env.node, client, limits=limits, profile=profile, **kw)
 
         args = dict(apply=True, confirm=run()["confirm"], reason="activate")
+        for field in ("max_cpu_millis", "max_memory_bytes"):
+            larger = replace(profile, **{field: getattr(profile, field) + 1})
+            for mode in ({}, args):
+                with pytest.raises(Refused, match="PROFILE_EXCEEDS_NODE server=.*node=500mCPU/67108864B"):
+                    run(profile=larger, **mode)
+        with pytest.raises(Refused, match="CHECK_AGAIN"):
+            run(profile=replace(profile, max_cpu_millis=499), **args)
+        assert not run()["existing"]
         client.count = 1
         with pytest.raises(Refused, match="BUSY"):
             run(**args)

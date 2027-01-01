@@ -89,7 +89,20 @@ def test_screen_renewable_python_work(operated):
     run, body = new_request(a, files={"src/app.py": program})
     body["workload"]["command"].append("src/app.py")
     body["workload"]["resources"] = f.workload["resources"]
-    prepared = prepare(a, run, body, status=201).json()
+    from dataclasses import replace
+    # A later server configuration change must not bypass the live per-run limit.
+    f.runtime.profile = replace(f.runtime.profile, max_cpu_millis=1000, max_memory_bytes=2**29)
+    for field in ("cpuMillis", "memoryBytes"):
+        resources = dict(f.workload["resources"])
+        resources[field] += 1
+        body["workload"]["resources"] = resources
+        error = prepare(a, run, body, key="same-prepare", status=422).json()
+        assert error["code"] == "SANDBOX-0002" and "500 mCPU, 67108864" in error["detail"]
+        for table in ("business_runs", "workspace_starts", "approval_requests"):
+            assert own(a, f"SELECT count(*) FROM inv.{table} WHERE run_id=%s", (run,)) == [(0,)]
+    body["workload"]["resources"] = f.workload["resources"]
+    prepared = prepare(a, run, body, key="same-prepare", status=201).json()
+    assert prepare(a, run, body, key="same-prepare", status=201).json() == prepared
     request = {"startId": body["startId"], "approvalId": prepared["approval"]["approvalId"],
                "expectedVersion": prepared["run"]["version"]}
     approve(a, prepared["approval"])
@@ -151,7 +164,8 @@ def renewable_node(operated):
     f.daemon.terminate()
     f.daemon.communicate(timeout=12)
     key = Ed25519PrivateKey.generate()
-    f.runtime.profile = replace(f.profile, renewable=True, max_timeout_seconds=90)
+    f.runtime.profile = replace(f.profile, renewable=True, max_timeout_seconds=90,
+                                          max_cpu_millis=500, max_memory_bytes=64 * 1024**2)
     limits = f.path / "limits.json"
     limits.write_text(json.dumps(dict(
         protocols=[1, 2], maxConcurrent=1, totalCpuMillis=1000,

@@ -453,6 +453,8 @@ def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
             frozenset({"/usr/local/bin/python3"}),
             max_timeout_seconds=120,
             allow_terminal=True,
+            max_cpu_millis=500,
+            max_memory_bytes=128 * 1024**2,
             renewable=True,
         )
         stderr_log = node_dir / "inv-node-stderr.log"
