@@ -25,7 +25,7 @@ async function lockedBy(projectId: string, runId: string): Promise<string> {
     if (now.preparedResumeId) {
       return `준비된 재개 ${now.preparedResumeId}의 입력으로 고정되어 있습니다. 그 실행이 멈추고 자원이 반납될 때까지 기다리세요.`;
     }
-    return '이 실행에서 내가 건 잠금은 아니며, 누가 걸었는지는 서버가 알려 주지 않습니다. 잠금을 건 사람이 풀거나 그 재개가 끝날 때까지 기다리세요.';
+    return '다시 조회한 시점에 이 실행에서 내가 건 편집 잠금은 확인되지 않습니다. 누가 걸었는지는 서버가 알려 주지 않습니다. 그사이 풀렸을 수 있으니 다시 저장해 보고, 계속 잠겨 있으면 잠금을 건 사람이 풀거나 그 재개가 끝날 때까지 기다리세요.';
   } catch {
     return '누가 걸었는지는 확인하지 못했습니다. 실행 화면의 재개 상태를 확인하고, 잠금이 풀린 뒤 다시 저장하세요.';
   }
