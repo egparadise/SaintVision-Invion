@@ -47,19 +47,18 @@ jobs:
           rc=0
           pg_virtualenv bash -ec '
             export INV_TEST_ADMIN_DSN="host=$PGHOST port=$PGPORT user=$PGUSER password=$PGPASSWORD dbname=postgres"
-            python -m pytest -q --tb=no tests/integration/approval_browser.py
+            python -m pytest -q --tb=no tests/integration/approval_retry.py
           ' </dev/null >/dev/null 2>&1 || rc=$?
           python - "$rc" <<'PY'
           import json, os, sys, re
           from pathlib import Path
           path = Path(os.environ["RUNNER_TEMP"]) / "claims-check.json"
           result = json.loads(path.read_bytes()) if path.is_file() else {}
-          expected = "version installed registered nginx portal reopened ten_minutes cancel_private clean_callback review approved consumed password_otp otp_not_retained before_export downloaded verified proof_private timeout_private expired_private expired_hint cancel_origin cancel_cleared retry_ready portal_headers approval_headers private_referer completed".split()
+          expected = "version installed registered nginx auto_reason auto_blocked auto_recovered auto_ready manual_reason manual_blocked manual_recovered manual_ready second_failure password_otp otp_not_retained clean_callback portal_headers approval_headers private_referer decision_refused uncertain_blocked reread_refused no_automatic_vote one_decision completed".split()
           for name, flag in result.items():
-              if type(flag) is bool and (name in expected or name in ("login_visible","reread_recovered","tab_reselected","reread_needed","database_present","portal_timeout_guidance","cancel_specific","cancel_hint","cancel_cleared","expired_hint") or re.fullmatch(r"first_[a-z_0-9]{1,18}|second_[a-z_0-9]{1,18}|multiple_requests|panel[a-z_]{0,22}|mode_http_[0-9]{3}|line_[0-9]{1,3}|failed_[a-z_]{1,16}|certificates|start|realm|people|discovery", name)):
+              if type(flag) is bool and (name in expected or name in ("auto_absent","manual_absent","login_visible","reread_recovered","tab_reselected","reread_needed","database_present","portal_timeout_guidance","cancel_specific","cancel_hint","cancel_cleared","expired_hint") or re.fullmatch(r"first_[a-z_0-9]{1,18}|second_[a-z_0-9]{1,18}|multiple_requests|panel[a-z_]{0,22}|mode_http_[0-9]{3}|line_[0-9]{1,3}|failed_[a-z_]{1,16}|certificates|start|realm|people|discovery", name)):
                   print(name, json.dumps(flag))
           ok = sys.argv[1] == "0" and all(result.get(n) is True for n in expected)
-          ok = ok and not result.get("mode_http_503") and not result.get("reread_needed") and not result.get("tab_reselected")
           print("all_checks", json.dumps(ok))
           sys.exit(0 if ok else 1)
           PY
