@@ -90,6 +90,8 @@ def check_window(conn, spec):
                           "(datname = current_database() OR usename::text=ANY(%s)))",
                           (logins,)).fetchone()
     require(active == (False,), "writer database session exists; pause maintenance")
+    require(conn.execute("SELECT NOT EXISTS (SELECT FROM pg_catalog.pg_prepared_xacts "
+                         "WHERE database=current_database())").fetchone() == (True,), "unsettled transaction")
 
 
 def approved_kill(conn, tenant, epoch):

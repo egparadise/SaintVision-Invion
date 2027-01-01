@@ -1,0 +1,201 @@
+"""Synthetic certificates, no live keys, hardware or network."""
+from base64 import b64encode
+from datetime import timedelta
+from pathlib import Path
+import sys
+from uuid import uuid4
+
+import pytest
+from cryptography import x509
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization as ser
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.x509.oid import NameOID
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / p) for p in ("tools", "deploy/lan", "contracts/proposed/fleet5-node-ca-r3")]
+from rehearse import authority
+import lan_pki
+import node_offline_renewal as r
+import node_bootstrap_issuance as boot
+import node_bootstrap_windows as windows
+import node_issuance_authority as auth
+import node_overlap_authorization as votes
+import node_requester_identity as requesters
+
+
+def public(folder, role):
+    folder.mkdir(exist_ok=True, parents=True)
+    key = Ed25519PrivateKey.generate()
+    (folder / (role+".pub")).write_bytes(key.public_key().public_bytes(ser.Encoding.PEM, ser.PublicFormat.SubjectPublicKeyInfo))
+    (folder / (role+".spki-sha256")).write_text(r.pin(key.public_key()))
+    return key
+
+
+def packet(b, cp):
+    b["serials"] = r.serials(b)
+    return r.canonical(dict(request=b, source=r.sign(r.SOURCE, b, cp)))
+
+
+@pytest.fixture
+def sample(tmp_path, monkeypatch):
+    for mod in (boot, windows, auth, votes, requesters, r):
+        monkeypatch.setattr(mod, "secure", lambda p: p if p.is_relative_to(tmp_path) else pytest.fail())
+    monkeypatch.setattr(auth, "public_key", auth.linux_public_key)
+    root = authority("root", 30)
+    issuer = authority("issuer", 14, root)
+    ca = r.pem(issuer[1])+r.pem(root[1])
+    cp = Ed25519PrivateKey.generate()
+    t = r.now().replace(microsecond=0)
+    b = dict(tenant=str(uuid4()), epoch=str(uuid4()), operation=str(uuid4()), purpose=r.PURPOSE,
+             approvalMode=r.ONE, approvalModeVersion=1, requester=None, caDigest=r.digest(ca),
+             created=r.stamp(t-timedelta(minutes=2)), expires=r.stamp(t+timedelta(hours=1)),
+             leafSeconds=172800, overlapSeconds=3600, safetyHours=48, nodes={})
+    def current(key, slot, address=None):
+        uri = r.identity(b, slot)[0][0].value
+        return r.pem(lan_pki.issue(*issuer, key.public_key(), uri, address=address,
+                                   valid_for=timedelta(hours=24))).decode()
+    b["control"] = current(cp, "CP")
+    for i in range(1, 6):
+        slot = "nod_"+str(i)*26
+        key = Ed25519PrivateKey.generate()
+        csr = x509.CertificateSigningRequestBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, slot)]))
+        row = b["nodes"][slot] = dict(channel=1, address=f"10.0.0.{i}", policy="d"*64, policyVersion=1,
+                                      csr=b64encode(csr.sign(key, None).public_bytes(ser.Encoding.PEM)).decode())
+        row["current"] = current(key, slot, row["address"])
+    raw = packet(b, cp)
+    owner = public(tmp_path/"issuance", "bootstrap")
+    home = tmp_path/"issuance"/"regular"/b["tenant"]
+    home.mkdir(parents=True)
+    (home/"ca.pem").write_bytes(ca)
+    (home/"current.sha256").write_text(r.inventory(b))
+    ack = r.confirmation(b, raw, t)
+    proof = r.canonical(dict(confirmation=ack, signature=r.sign(r.CONFIRM, ack, owner)))
+    monkeypatch.setattr(r, "unlock", lambda p: issuer[0] if p == "issuer" else pytest.fail())
+    return tmp_path, b, raw, proof, ca, cp, home
+
+
+def test_exact_replay_and_no_relabel(sample):
+    trust, b, raw, proof, ca, cp, home = sample
+    response = r.authorize(trust, raw, proof, "issuer")
+    assert r.authorize(trust, raw, proof, None) == response
+    b["operation"] = str(uuid4())
+    other = packet(b, cp)
+    result = r.parse(response)
+    result["requestHash"] = r.digest(other)
+    with pytest.raises(ValueError):
+        r.check_result(other, r.canonical(result), ca, r.now())
+    for key in ("CP", *b["nodes"]):
+        result = r.parse(response)
+        del result["leaves"][key]
+        with pytest.raises(ValueError):
+            r.check_result(raw, r.canonical(result), ca, r.now())
+
+
+@pytest.mark.parametrize("case", ["early", "signature", "serial", "generation", "missing", "mode", "duration",
+                                  "expired", "chain", "csr", "purpose", "version", "pin"])
+def test_refuse_before_unlock(sample, case):
+    trust, b, raw, proof, ca, cp, home = sample
+    first, second = list(b["nodes"])[:2]
+    if case == "early":
+        ack = r.parse(proof)
+        ack["confirmation"]["confirmedAt"] = b["created"]
+        proof = r.canonical(ack)
+    elif case == "signature":
+        proof = r.canonical(dict(r.parse(proof), signature=r.sign(boot.DOMAIN, b, cp)))
+    elif case == "serial":
+        b["serials"][first] = b["serials"][second]
+        raw = r.canonical(dict(request=b, source=r.sign(r.SOURCE, b, cp)))
+    else:
+        if case == "generation": b["epoch"] = str(uuid4())
+        if case == "missing": del b["nodes"][first]
+        if case == "mode": b.update(approvalMode=r.TWO, requester=str(uuid4()))
+        if case == "duration": b["leafSeconds"] = 518401
+        if case == "expired": b["expires"] = b["created"]
+        if case == "chain": b["caDigest"] = "a"*64
+        if case == "csr": b["nodes"][first]["csr"] = b["nodes"][second]["csr"]
+        if case == "purpose": b["purpose"] = auth.PLAN
+        if case == "version": b["approvalModeVersion"] += 1
+        if case == "pin": (home/"current.sha256").write_text("a"*64)
+        raw = packet(b, cp)
+    with pytest.raises((ValueError, InvalidSignature)):
+        r.authorize(trust, raw, proof, None)
+    assert not list(home.glob("issue-*"))
+
+
+def test_interrupted_spent(sample, monkeypatch):
+    trust, b, raw, proof, ca, cp, home = sample
+    monkeypatch.setattr(r, "issue", lambda *a: (_ for _ in ()).throw(OSError()))
+    with pytest.raises(OSError):
+        r.authorize(trust, raw, proof, "issuer")
+    with pytest.raises(ValueError, match="incomplete"):
+        r.authorize(trust, raw, proof, None)
+
+
+def test_publication_requires_unexpired_request_and_both_generations(sample, monkeypatch):
+    import node_renewal_exchange as host
+    trust, b, raw, proof, ca, cp, home = sample
+    response = r.authorize(trust, raw, proof, "issuer")
+    at = r.now()
+    _, _, previous = r.validate(raw, ca, at)
+    _, leaves = r.check_result(raw, response, ca, at)
+    ctx = dict(request=b, previous=previous, leaves=leaves)
+    manifest = dict(overlapExpiresAt=r.stamp(at+timedelta(hours=1)))
+    host.publication_window(ctx, manifest)
+    with monkeypatch.context() as patch:
+        patch.setattr(host, "now", lambda: r.utc(b["expires"]))
+        with pytest.raises(ValueError, match="expired before publication"):
+            host.publication_window(ctx, manifest)
+    for group in (previous, leaves):
+        with monkeypatch.context() as patch:
+            from types import SimpleNamespace
+            patch.setitem(group, "CP", SimpleNamespace(not_valid_before_utc=at, not_valid_after_utc=at+timedelta(minutes=30)))
+            with pytest.raises(ValueError, match="no longer covered"):
+                host.publication_window(ctx, manifest)
+
+
+def test_reserved_serial_blocks_whole_request(sample):
+    trust, b, raw, proof, ca, cp, home = sample
+    issuer = r.chain(ca, r.now())
+    marker = home / ("serial-"+r.pin(issuer.public_key())+"-"+b["serials"]["CP"])
+    marker.write_bytes(b"reserved")
+    with pytest.raises(FileExistsError):
+        r.authorize(trust, raw, proof, None)
+    assert not list(home.glob("*.result"))
+
+
+def test_confirmation_wait_and_single_use(sample, monkeypatch):
+    from types import SimpleNamespace
+    trust, b, raw, _, ca, cp, home = sample
+    owner = public(trust/"issuance", "bootstrap")
+    monkeypatch.setattr(r, "sys", SimpleNamespace(stdin=SimpleNamespace(isatty=lambda: True)))
+    monkeypatch.setattr(r, "input", lambda _: r.digest(raw), raising=False)
+    monkeypatch.setattr(r, "unlock", lambda _: owner)
+    ticks = iter([0, 59, 60, 120])
+    monkeypatch.setattr(r, "time", SimpleNamespace(monotonic=lambda: next(ticks), sleep=lambda n: None))
+    with pytest.raises(ValueError, match="not confirmed"):
+        r.confirm(trust, raw, None)
+    assert not list(home.glob("confirm-*"))
+    proof = r.confirm(trust, raw, None)
+    assert (home/("confirm-"+b["operation"]+".ack")).read_bytes() == proof
+    with pytest.raises(ValueError, match="already confirmed"):
+        r.confirm(trust, raw, None)
+
+
+def test_independent_two(sample):
+    trust, b, raw, proof, ca, cp, home = sample
+    b.update(approvalMode=r.TWO, requester=str(uuid4()), approvalModeVersion=0)
+    (home/"current.sha256").write_text(r.inventory(b))
+    raw = packet(b, cp)
+    requester = public(trust/"requesters"/b["requester"], "requester")
+    evidence = dict(requester=requester.sign(requesters.request_message(r.PURPOSE, raw)).hex(), approvals={})
+    for _ in range(2):
+        person = str(uuid4())
+        folder = trust/"overlap-approvers"/person
+        voter = public(folder, "approver")
+        (folder/"custody").write_text("offline-independent")
+        with pytest.raises(ValueError):
+            r.authorize(trust, raw, r.canonical(evidence), None)
+        evidence["approvals"][person] = voter.sign(r.PURPOSE.encode()+b"/approve\0"+raw).hex()
+    result = r.authorize(trust, raw, r.canonical(evidence), "issuer")
+    assert len(r.check_result(raw, result, ca, r.now())[1]) == 6

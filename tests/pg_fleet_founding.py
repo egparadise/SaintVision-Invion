@@ -354,6 +354,21 @@ def test_found_disposable(tmp_path, monkeypatch):
         grant = evidence.evidence(conn,tenant)
         assert grant["epoch"] == epoch and "evidence_fixture" in grant["logins"]
         assert conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+        if int(conn.execute("SHOW max_prepared_transactions").fetchone()[0]) > 0:
+            spec = {key: grant[key] for key in ("writers", "logins")}
+            with psycopg.connect(dsn) as writer:
+                xid = writer.xid(17, uuid4().hex, "writer")
+                writer.tpc_begin(xid)
+                writer.execute("SELECT pg_current_xact_id()")
+                writer.tpc_prepare()
+                writer.close()  # Disconnect without committing the prepared transaction.
+            try:
+                with pytest.raises(ValueError, match="unsettled transaction"):
+                    evidence.window.check_window(conn, spec)
+            finally:
+                with psycopg.connect(dsn) as cleanup:
+                    cleanup.tpc_rollback(xid)
+            evidence.window.check_window(conn, spec)
 
 
 def test_single_consumption_and_receipt(tmp_path, monkeypatch, capsys):

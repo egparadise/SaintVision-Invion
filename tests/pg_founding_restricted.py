@@ -74,6 +74,8 @@ class Recovery:
             )
         )
         self.runtime = psycopg.conninfo.make_conninfo(self.owner, user=self.login, password=password)
+        import node_writer_evidence
+        self.logins = node_writer_evidence.logins(db)
         self.container = uuid4().hex * 2
         self.window = trust / "writer-windows" / tenant / epoch
         self.single = False
@@ -86,6 +88,7 @@ class Recovery:
 
     def mark(self, label):
         if not self.timed:
+            print("FOUNDING_DRY", label, flush=True)
             return
         now = time.monotonic()
         if self.started is None:
@@ -172,7 +175,7 @@ class Recovery:
                 tenant=self.tenant,
                 epoch=self.epoch,
                 writers={"fixture": record},
-                logins=[self.login],
+                logins=self.logins,
             )
         )
         self.put(self.window / "stopped.json", raw)

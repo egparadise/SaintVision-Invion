@@ -26,6 +26,8 @@ from node_writer_window import PURPOSE
 def command(*args, env=None):
     proc = subprocess.run(args, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=100)
     if proc.returncode:
+        import re
+        print([line for line in proc.stderr.splitlines() if re.fullmatch(rb"PROBE [a-z_]+[.]py [0-9]+", line)][-10:])
         raise RuntimeError(
             (
                 str(args[0]),
@@ -40,7 +42,19 @@ def command(*args, env=None):
 def tool(name, *args):
     env = os.environ.copy()
     env.pop("INV_TEST_ADMIN_DSN", None)
-    return command(sys.executable, "tools/" + name + ".py", *args, env=env)
+    # Capture only source locations on failure, never argument values or exception text.
+    import tempfile
+    with tempfile.TemporaryDirectory() as hooks:
+        Path(hooks, "sitecustomize.py").write_text("""
+import sys, os
+def trace(frame,event,arg):
+    if event == 'exception' and '/tools/' in frame.f_code.co_filename:
+        print('PROBE',os.path.basename(frame.f_code.co_filename),frame.f_lineno,file=sys.stderr)
+    return trace
+sys.settrace(trace)
+""")
+        env["PYTHONPATH"] = hooks + os.pathsep + env["PYTHONPATH"]
+        return command(sys.executable, "tools/" + name + ".py", *args, env=env)
 
 
 def docker(*args, env=None):
@@ -67,7 +81,7 @@ class Linux:
         self.public = r.tmp / "public"
         self.public.mkdir()
         self.evidence = r.tmp / "evidence"
-        self.evidence.mkdir()
+
         self.node_image = docker("image", "inspect", "--format", "{{.Id}}", "founding-node:trial")
         self.executable = Path("/root/founding-bin/inv-node").read_bytes()
         self.csrs = {}
@@ -201,7 +215,7 @@ class Linux:
         for name, data in (
             ("node-cert.pem", (source / slot / "node-cert.pem").read_bytes()),
             ("node-key.pem", private_pem(self.keys[slot])),
-            ("ca.pem", (source / "ca.pem").read_bytes()),
+            ("client-ca.pem", (source / "ca.pem").read_bytes()),
             ("peer-policy.json", (source / slot / "peer-policy.json").read_bytes()),
             ("signer.pub", (self.state / "signer.pub").read_bytes()),
         ):
@@ -218,9 +232,9 @@ class Linux:
             "--peer-policy",
             "/state/peer-policy.json",
             "--tls-cert",
-            "/state/node-cert.pem",
+            "/config/node-cert.pem",
             "--tls-key",
-            "/state/node-key.pem",
+            "/config/node-key.pem",
         ]
         cid = docker(
             "run",
@@ -232,6 +246,7 @@ class Linux:
             "no-new-privileges",
             "--mount",
             f"type=bind,source={path},target=/state",
+            "--mount", f"type=bind,source={path},target=/config,readonly",
             "--publish",
             f"{self.hosts[slot]}:{port}:18443",
             self.node_image,
@@ -242,7 +257,7 @@ class Linux:
             "--public-key",
             "/state/signer.pub",
             "--client-ca",
-            "/state/ca.pem",
+            "/config/client-ca.pem",
             "--profile",
             "lan-observe-v1",
             "--image",
@@ -269,7 +284,12 @@ class Linux:
 
     def seed(self, doc):
         """Pre-existing installation history for the isolated synthetic tenant."""
+        # The earlier R3 fixtures use a different module with the same basename.
+        sys.modules.pop("issuance_gate", None)
         import founding_prepare as prep
+        assert Path(prep.gate.__file__).parent.name == "fleet5-node-ca-founding"
+        from types import SimpleNamespace
+        from tests.test_founding_prepare import results
         import node_bootstrap_exchange as ex
         import node_bootstrap_issuance as boot
         from lan_pki import issue
@@ -283,26 +303,23 @@ class Linux:
                 "SELECT system_identifier::text,current_database() FROM pg_control_system()"
             ).fetchone()
         before = TRUST / "founding" / doc["operation"]
-        for name in ("provenance", "backup", "restore"):
-            data = canonical(
-                dict(
-                    scope,
-                    archiveSha256=digest(b"synthetic"),
-                    archiveBytes=9,
-                    status="passed",
-                    disposableClusterRemoved=True,
-                )
-            )
-            doc[("restoreReceipt" if name == "restore" else name) + "Digest"] = r.put(
-                before / (name + ".json"), data
-            )
+        originals = r.tmp / "originals"
+        originals.mkdir(mode=0o700)
+        args = results(originals, SimpleNamespace(now=now, plan=scope))
+        for path in originals.iterdir():
+            path.chmod(0o600)
+        self.evidence = args.out
+        prep.evidence(args)
         for name in ("search.md", "search.json", "provenance.json", "backup.json", "restore.json"):
-            r.put(self.evidence / name, (before / name).read_bytes())
+            checksum = r.put(before / name, (self.evidence / name).read_bytes())
+            if name.endswith(".json"):
+                doc[("restoreReceipt" if name == "restore.json" else name[:-5]) + "Digest"] = checksum
         scope.update(systemIdentifier=system, database=db)
         for name, key in (
             ("root", self.root[0]),
             ("issuer", self.issuer[0]),
             ("bootstrap", r.bootstrap),
+            ("transfer", r.transfer),
         ):
             r.put(
                 self.public / (name + ".pub"),
@@ -321,10 +338,13 @@ class Linux:
                 entry = doc["members"][slot]
                 entry["csr"] = digest(csr)
                 entry["executable"] = r.put(TRUST / "executables" / slot, self.executable)
-                entry["layout"] = dict(
-                    directory="/state", ca="ca.pem", leaf="node-cert.pem", policy="peer-policy.json"
-                )
+                argv = canonical(["--client-ca", "/config/client-ca.pem", "--tls-cert",
+                                  "/config/node-cert.pem", "--tls-key", "/config/node-key.pem",
+                                  "--peer-policy", "/state/peer-policy.json"])
+                r.put(self.public / (slot + ".argv.json"), argv)
+                entry["layout"] = prep.observed_layout(argv)
                 observation = dict(
+                    layout=entry["layout"], commandDigest=digest(argv),
                     id=self.ids[slot],
                     ip=self.hosts[slot],
                     port=self.servers[slot].server_port,
@@ -339,6 +359,9 @@ class Linux:
             self.public / "old-signer.pub", Ed25519PrivateKey.generate().public_key().public_bytes_raw()
         )
         r.put(self.public / "chain.pem", pem(self.issuer[1]) + pem(self.root[1]))
+        for target, source in (("ca.pem","old-chain.pem"),("devices.pem","old-devices.pem"),("signer.pub","old-signer.pub")):
+            r.put(originals / target, (self.public / source).read_bytes())
+        r.put(self.evidence / "confirmed.json", canonical({slot: prep.bundle(self.public,slot) for slot in prep.SLOTS}))
         grant, _ = prep.installation(self.public, scope, self.evidence, now)
         home = TRUST / "issuance/bootstrap" / r.tenant
         raw = canonical(grant)

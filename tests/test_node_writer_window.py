@@ -25,6 +25,7 @@ class Database:
         self.monitor = ("fixture_monitor", False, True)
         self.known = [("fixture_writer",)]
         self.connected = False
+        self.prepared = False
 
     def execute(self, query, params=None):
         if "pg_is_in_recovery" in query:
@@ -34,6 +35,9 @@ class Database:
             return Result(self.known)
         if "pg_stat_clear_snapshot" in query:
             return Result([()])
+        if "pg_catalog.pg_prepared_xacts" in query:
+            assert "WHERE database=current_database()" in query
+            return Result([(not self.prepared,)])
         assert "pg_stat_activity" in query
         assert params == (["fixture_writer"],)
         return Result([(self.connected,)])
@@ -82,4 +86,11 @@ def test_unknown_writer_login_denied(stopped):
     db, spec, _ = stopped
     db.known = []
     with pytest.raises(ValueError, match="login inventory"):
+        window.check_window(db, spec)
+
+def test_prepared_after_capture_survives_client_disconnect(stopped):
+    db, spec, _ = stopped
+    window.check_window(db, spec)
+    db.prepared = True
+    with pytest.raises(ValueError, match="unsettled transaction"):
         window.check_window(db, spec)

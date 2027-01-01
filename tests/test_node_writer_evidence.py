@@ -63,11 +63,15 @@ def test_limited_server_history(stopped,tmp_path):
     names[evidence.LIMITED] = "exited"
     row = window.inspect_stopped(evidence.LIMITED)
     start = row.copy()
+    start[1] = "running"
     start[3] = True
     record = dict(started=start,stopped=row,operation=str(uuid4()),purpose="fixture")
     path = folder/"latest.json"
     path.write_text(json.dumps(record))
     assert len(evidence.inventory(epoch)) == 4
+    path.write_text(json.dumps(dict(record, started=[start[0], "exited", *start[2:]])))
+    with pytest.raises(ValueError, match="stop history"):
+        evidence.inventory(epoch)
     for wrong in (None, row[:-1], ["f"*64]+row[1:]):
         path.write_text(json.dumps(dict(record,stopped=wrong)))
         with pytest.raises(ValueError):

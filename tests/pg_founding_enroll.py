@@ -514,7 +514,7 @@ def test_enrollment_to_regular_close(database, tmp_path, monkeypatch, request, s
         ).fetchall() == [(version, 5), (version + 1, 5)]
 
 
-def prepare_batch(tmp, keys, ids, issuer, folder, e, put):
+def prepare_batch(tmp, keys, ids, issuer, folder, e, put, *, offline=False):
     import subprocess
     import sys
     import tarfile
@@ -544,6 +544,9 @@ def prepare_batch(tmp, keys, ids, issuer, folder, e, put):
             x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, n)])
         )
         put(tmp / (slot + ".csr"), csr.sign(keys[slot], None).public_bytes(ser.Encoding.PEM))
+        if offline:
+            from lan_pki import private_pem
+            put(tmp / "workers" / (n + ".pem"), private_pem(keys[slot]))
         body = json.loads((folder / "observations" / (n + ".json")).read_bytes())
         del body["nodeSignature"]
         body["nonce"] = source_nonce(nonce)
@@ -560,7 +563,7 @@ def prepare_batch(tmp, keys, ids, issuer, folder, e, put):
             str(tmp),
             nonce,
             str(repo / "services/control-plane/src"),
-            "prepare",
+            "offline" if offline else "prepare",
         ],
         check=True,
     )
