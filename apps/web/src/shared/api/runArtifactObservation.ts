@@ -82,7 +82,7 @@ export async function downloadAndVerifyArtifact(
   const url = getArtifactDownloadUrl(projectId, runId, path);
   const res = await fetch(url, { headers });
   if (!res.ok) {
-    throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+    throw Object.assign(new Error(`HTTP ${res.status}: ${res.statusText}`), { status: res.status });
   }
 
   // 1. Determine final filename using Content-Disposition if present

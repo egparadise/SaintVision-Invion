@@ -29,6 +29,12 @@ import {
   type WorkspaceResumeOperation,
 } from '@/shared/api/workspaceResume';
 
+const NO_ACCESS = '볼 권한이 없습니다. 이전에 읽은 내용은 표시하지 않습니다.';
+
+/** The HTTP status of a read that the server answered with a refusal. */
+const refusedStatus = (error: unknown): number | undefined =>
+  error instanceof ApiError ? error.problem.status : (error as { status?: number } | null)?.status;
+
 export interface RunDetailProps {
   run: RunItem;
   nodes?: NodeItem[];
@@ -132,6 +138,27 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [actionNotice, setActionNotice] = useState<{ type: 'error' | 'success' | 'info'; message: string } | null>(null);
   const [cancelError, setCancelError] = useState<string | null>(null);
 
+  /** Any refused read means this person may no longer see the Run, so nothing read before stays on screen. */
+  const hideIfDenied = (error: unknown): boolean => {
+    if (refusedStatus(error) !== 403) return false;
+    runResultRef.current = null;
+    setRunResult(null);
+    setReconnectNotice(null);
+    setCanRequest(false);
+    setShowCancelModal(false);
+    setSelectedReceipt(null);
+    setLogView(null);
+    setArtifactList(null);
+    setAttemptList(null);
+    setShardObservation(null);
+    setShards([]);
+    setLogError(NO_ACCESS);
+    setArtifactError(NO_ACCESS);
+    setAttemptError(NO_ACCESS);
+    setRunResultError('작업 결과를 볼 권한이 없습니다. 이전 작업 내용은 표시하지 않습니다.');
+    return true;
+  };
+
   const downloadArtifact = async (path: string) => {
     const task = `download:${identity}`;
     setBusy((now) => ({ ...now, [task]: path }));
@@ -145,7 +172,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       }
       saveBlob(received.blob, path.split('/').pop() || received.fileName);
     } catch (error) {
-      answerFor(identity, () => setDownloadError(`${path}: ${error instanceof Error ? error.message : '내려받지 못했습니다.'}`));
+      answerFor(identity, () => hideIfDenied(error) || setDownloadError(`${path}: ${error instanceof Error ? error.message : '내려받지 못했습니다.'}`));
     } finally {
       setBusy((now) => ({ ...now, [task]: undefined }));
     }
@@ -219,7 +246,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
           setLogReadAt(new Date());
         })
         .catch((err) => {
-          if (mounted) setLogError(err?.message || '로그 조회 실패');
+          if (mounted && !hideIfDenied(err)) setLogError(err?.message || '로그 조회 실패');
         })
         .finally(() => {
           if (mounted) setIsLoadingLogs(false);
@@ -279,20 +306,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         else if (awaitsReceipt(res)) timer = setTimeout(load, 5000);
       } catch (error) {
         if (!active) return;
-        if (error instanceof ApiError && error.problem.status === 403) {
-          runResultRef.current = null;
-          setRunResult(null);
-          setReconnectNotice(null);
-          setCanRequest(false);
-          setShowCancelModal(false);
-          setLogView(null);
-          setArtifactList(null);
-          setAttemptList(null);
-          setShardObservation(null);
-          setShards([]);
-          setRunResultError('작업 결과를 볼 권한이 없습니다. 이전 작업 내용은 표시하지 않습니다.');
-          return;
-        }
+        if (hideIfDenied(error)) return;
         const stale = runResultRef.current
           ? '마지막으로 읽은 값이며 지금은 확인하지 못했습니다.'
           : '작업 상태를 확인하지 못했습니다.';
@@ -356,20 +370,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         disconnectedAtRef.current = null;
       } catch (error) {
         if (!active) return;
-        if (error instanceof ApiError && error.problem.status === 403) {
-          runResultRef.current = null;
-          setRunResult(null);
-          setReconnectNotice(null);
-          setCanRequest(false);
-          setShowCancelModal(false);
-          setLogView(null);
-          setArtifactList(null);
-          setAttemptList(null);
-          setShardObservation(null);
-          setShards([]);
-          setRunResultError('작업 결과를 볼 권한이 없습니다. 이전 작업 내용은 표시하지 않습니다.');
-          return;
-        }
+        if (hideIfDenied(error)) return;
         const stale = runResultRef.current
           ? '마지막으로 읽은 값이며 지금은 확인하지 못했습니다.'
           : '작업 상태를 확인하지 못했습니다.';
@@ -408,7 +409,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
           if (mounted) setArtifactList(res);
         })
         .catch((err) => {
-          if (mounted) setArtifactError(err?.message || '산출물 조회 실패');
+          if (mounted && !hideIfDenied(err)) setArtifactError(err?.message || '산출물 조회 실패');
         })
         .finally(() => {
           if (mounted) setIsLoadingArtifacts(false);
@@ -436,7 +437,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
           setAttemptsReadAt(new Date());
         })
         .catch((err) => {
-          if (mounted) setAttemptError(err?.message || '시도 이력 조회 실패');
+          if (mounted && !hideIfDenied(err)) setAttemptError(err?.message || '시도 이력 조회 실패');
         })
         .finally(() => {
           if (mounted) setIsLoadingAttempts(false);
@@ -480,8 +481,10 @@ export const RunDetail: React.FC<RunDetailProps> = ({
     try {
       await refreshShardState();
       await onRefreshRun?.();
-    } catch {
-      setReclaimNotice({ type: 'error', message: '샤드 상태 새로고침에 실패했습니다. 마지막 확인 상태를 표시합니다.' });
+    } catch (error) {
+      if (runIdentity.current !== identity) return;
+      if (hideIfDenied(error)) setReclaimNotice({ type: 'error', message: NO_ACCESS });
+      else setReclaimNotice({ type: 'error', message: '샤드 상태 새로고침에 실패했습니다. 마지막 확인 상태를 표시합니다.' });
     } finally {
       setIsReclaiming(false);
     }
@@ -499,6 +502,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         const read = await readStopReceipt(run.projectId, run.id);
         if (runIdentity.current !== identity) return;
         if (read.error !== undefined) {
+          if (hideIfDenied(read)) return;
           setSelectedReceipt(null);
           setActionNotice({ type: 'error', message: `물리 정지 영수증(NodeStopReceipt) 조회 실패: ${read.error}` });
           return;
@@ -1874,7 +1878,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
 
       {/* Tab 7: Seal Record */}
       {activeTab === 'seal' && (
-        <SealRecordPanel projectId={run.projectId} runId={run.id} />
+        <SealRecordPanel projectId={run.projectId} runId={run.id} onRefused={hideIfDenied} />
       )}
     </div>
   );
