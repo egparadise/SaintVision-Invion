@@ -188,7 +188,7 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
         assert role_chk["ready"] is True, role_chk
         run_cli(["-m", "alembic", "upgrade", "head"], env_extra=alembic_env, timeout=180)
         record_cli(
-            "00_fresh_install_0090", "alembic upgrade head", {"pendingRoles": role_chk["pendingRoles"]}
+            "00_fresh_install_0091", "alembic upgrade head", {"pendingRoles": role_chk["pendingRoles"]}
         )
 
         # =====================================================================

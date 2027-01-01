@@ -18,7 +18,7 @@ from recovery_drill import DIGESTED  # noqa: E402
 
 SHA, NOW = "a" * 40, dt.datetime(2027, 1, 5, 12, tzinfo=dt.timezone.utc)
 COMMITTED = NOW - dt.timedelta(days=2)
-SYSTEM, EPOCH, REVISION = "1" * 64, "00000000-0000-4000-8000-000000000001", "0090_renewal_survivors"
+SYSTEM, EPOCH, REVISION = "1" * 64, "00000000-0000-4000-8000-000000000001", "0091_single_operator_approval"
 IMAGES = {name: "sha256:" + str(i) * 64 for i, name in enumerate(
     ("control-plane", "worker", "observer", "postgres", "minio"), 1)}
 NODES = [f"nod_{index:026d}" for index in range(5)]
