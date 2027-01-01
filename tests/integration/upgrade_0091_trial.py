@@ -84,13 +84,16 @@ def seed(db, fleet, work, monkeypatch):
                          certificate_sha256,certificate_not_after,enabled) VALUES(%s,%s,%s,1,%s,%s,%s,true)""",
                       (tenant,node,epoch,"https://"+item["nodeIP"]+":8443",peer.fingerprint,peer.cert.not_valid_after_utc))
             c.execute("INSERT INTO inv.node_channel_audit VALUES(%s,%s,1,'provision',%s,%s)",(tenant,node,peer.fingerprint,then))
-        for state in ["draft"]*3+["awaiting_approval"]:
+        for _ in range(4):
             run = new_id("run")
-            c.execute("INSERT INTO inv.runs(tenant_id,project_id,run_id,state) VALUES(%s,%s,%s,%s)",(tenant,project,run,state))
+            c.execute("INSERT INTO inv.runs(tenant_id,project_id,run_id) VALUES(%s,%s,%s)",(tenant,project,run))
+        for state in ("validated", "planned", "awaiting_approval"):
+            c.execute("UPDATE inv.runs SET state=%s,version=version+1 WHERE tenant_id=%s AND run_id=%s",
+                      (state,tenant,run))
         expires = datetime.now(timezone.utc)+timedelta(days=1 if os.environ["PENDING"]=="live" else -47)
         c.execute("""INSERT INTO inv.approval_requests(tenant_id,project_id,run_id,approval_id,requester_id,
                      action_digest,policy_decision_id,policy_version,recovery_epoch,bound_run_version,required_approvals,
-                     expires_at,created_at) VALUES(%s,%s,%s,%s,'operator',%s,%s,'v1',%s,1,2,%s,%s)""",
+                     expires_at,created_at) VALUES(%s,%s,%s,%s,'operator',%s,%s,'v1',%s,4,2,%s,%s)""",
                   (tenant,project,run,new_id("apr"),single.nonce_hash(),str(uuid4()),epoch,expires,expires-timedelta(days=2)))
         assert c.execute("SELECT kill_switch FROM inv.tenant_controls").fetchone()==(False,)
     lan_state = dict(adminDSN=db.owner, runtimeDSN=db.runtime, container=os.environ["TRIAL_CONTAINER"],
