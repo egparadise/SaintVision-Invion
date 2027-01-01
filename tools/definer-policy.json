@@ -199,6 +199,11 @@
       ],
       "kind": "single-operator-approval"
     },
+    "inv.grant_new_project_operator()": {
+      "definitionSHA256": "dd57fa8a2caecbf501b9d2e0f88269edfd3d82cffac988d6f059c50d8f37a79f",
+      "executeRoles": [],
+      "kind": "single-operator-approval"
+    },
     "inv.issue_single_challenge(uuid, uuid, text, text, text)": {
       "definitionSHA256": "535a845cfdf74357af365826dde1a08a732d152a9670e020fb07bfdbe6ff89ce",
       "executeRoles": [

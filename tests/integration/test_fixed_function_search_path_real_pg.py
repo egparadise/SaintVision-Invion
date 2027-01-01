@@ -51,6 +51,7 @@ LATER = {
     "inv.decide_single_request(uuid, uuid, text, text, text, text, text, timestamp with time zone, text[])",
     "inv.enforce_approval_mode()",
     "inv.finish_login_measurement(uuid, uuid, text, text, text, timestamp with time zone, text[])",
+    "inv.grant_new_project_operator()",
     "inv.guard_single_closure()",
     "inv.issue_single_challenge(uuid, uuid, text, text, text)",
     "inv.lock_approval_mode(uuid)",
