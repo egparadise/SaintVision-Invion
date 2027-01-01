@@ -386,7 +386,13 @@ def test_save_conflict(a):
             page.locator('label:has-text("실행 번호") input').fill(run)
             if checkout:
                 page.locator('label:has-text("체크아웃 번호") input').fill(checkout)
-            page.get_by_role("button", name="체크아웃 열기" if checkout else "현재 차수의 파일 열기").click()
+            # An editor that is open already keeps the files it has until the server's answer is in.
+            with page.expect_response(lambda r: r.request.method == "GET" and "/checkouts/" in r.url and r.url.endswith("/files")) as answer:
+                page.get_by_role("button", name="체크아웃 열기" if checkout else "현재 차수의 파일 열기").click()
+            assert answer.value.ok, answer.value.status
+            page.locator('button[type="submit"]:enabled', has_text="체크아웃 열기").wait_for()
+            page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+            page.get_by_text("실제 작업공간 파일을 불러오는 중입니다.").wait_for(state="detached")
             page.locator(BUFFER).wait_for()
             page.locator(row).first.click()
             return page.locator('label:has-text("체크아웃 번호") input').input_value()
