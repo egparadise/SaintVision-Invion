@@ -159,16 +159,22 @@ def windows():
     for name,expected in [("!",2),("<empty>",None)]:
         args=iter([tool,sys.executable,name,A,P/"absent",P/"result"])
         script=re.sub(r"<[^<>\n]+>",lambda _:str(next(args)),B["44"])
+        script="if ($PSVersionTable.PSVersion.Major -ne 5) {exit 91}\n"+script
         script+="\nif ($null -eq $LASTEXITCODE) {exit 77}\nexit $LASTEXITCODE\n"
         ps=put(P/"block.ps1",script.encode("utf-8-sig"))
         args=["powershell.exe","-NoProfile","-File",ps]
         piped=sp.run(args,capture_output=True)
-        print("redirect",piped.returncode,"encoding",b"UnicodeEncodeError" in piped.stderr)
+        print("diagnostic",piped.returncode,[k for k in ["UnicodeEncodeError","RuntimeException","CommandNotFoundException","NativeCommandError","ParserError","FileNotFoundError","SyntaxError","ErrorRecord","UnauthorizedAccess","Exception","Error","Traceback"] if k.encode() in piped.stderr])
+        print("diagnostic",re.findall(rb"[A-Za-z]+(?:Error|Exception|Failed|NotFound)\\b",piped.stderr)[:5])
+        print("diagnostic",re.findall(rb"line [0-9]+",piped.stderr)[:6])
         startup=sp.STARTUPINFO()
         startup.dwFlags |= sp.STARTF_USESHOWWINDOW
         startup.wShowWindow=sp.SW_HIDE
         r=sp.run(args,creationflags=sp.CREATE_NEW_CONSOLE,startupinfo=startup)
         print("block 44",r.returncode)
+        if r.returncode!=(expected or 77):
+            probe=sp.run([sys.executable,"-I",tool,"api","--run",name,"--candidate",A,"--site",P/"absent","--out",P/"result"],capture_output=True)
+            print("diagnostic direct",probe.returncode,"encoding",b"UnicodeEncodeError" in probe.stderr,re.findall(rb"line [0-9]+",probe.stderr)[:6])
         assert r.returncode==(expected or 77) and not (P/"result").exists()
 def docker(*args):return cmd("docker",*args)
 def start(name,*args):

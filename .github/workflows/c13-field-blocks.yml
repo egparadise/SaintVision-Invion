@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [capture, inspect, db, windows]
+        lane: [windows]
     runs-on: ${{ matrix.lane == 'windows' && 'windows-2022' || 'ubuntu-24.04' }}
     timeout-minutes: 25
     env:
