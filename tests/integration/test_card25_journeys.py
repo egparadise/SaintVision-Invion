@@ -258,11 +258,11 @@ def test_approvals_are_rejected_outdated_and_expire(monkeypatch, tmp_path):
     """A rejection, a target that changed after the approvals, and the real ten-minute deadline."""
     with official_journey(monkeypatch, tmp_path, required={"expiry"}) as j:
         (
-            app1_page, app2_page, browser, contexts, control, dt, jwt_fix, login_actor, node_id, origin,
-            project_id, record_check, report, req_page, studio_prepare_run, take_shot, tz
+            app1_page, app2_page, browser, contexts, control, jwt_fix, login_actor, node_id, origin,
+            project_id, record_check, report, req_page, studio_prepare_run, take_shot
         ) = attrgetter(*"""
-            app1_page app2_page browser contexts control dt jwt_fix login_actor node_id origin project_id
-            record_check report req_page studio_prepare_run take_shot tz
+            app1_page app2_page browser contexts control jwt_fix login_actor node_id origin project_id
+            record_check report req_page studio_prepare_run take_shot
         """.split())(j)
         expect = j.expect
 
