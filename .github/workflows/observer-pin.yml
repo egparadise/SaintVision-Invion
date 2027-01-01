@@ -1,0 +1,34 @@
+name: Observer start trial
+on:
+  push:
+    branches: [ci/claude/observer-pin]
+permissions:
+  contents: read
+jobs:
+  start:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 60644895d135bcac8afde090782a2faa4985cbd7
+          path: product
+          sparse-checkout: |
+            tools
+            deploy/release
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v5
+        id: old
+        with: {python-version: '3.12'}
+      - uses: actions/setup-python@v5
+        id: new
+        with: {python-version: '3.14'}
+      - run: python -B pin_trial.py "${{ steps.new.outputs.python-path }}" "${{ steps.old.outputs.python-path }}"
+        env: {PYTHONUTF8: '1'}

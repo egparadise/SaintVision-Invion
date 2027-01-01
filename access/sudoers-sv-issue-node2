@@ -1,2 +1,0 @@
-# /etc/sudoers.d/sv-issue root:root 0440
-sv-issue ALL=(root) NOPASSWD: /opt/saintvision/issuance-transfer-node2 ""
