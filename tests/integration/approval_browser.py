@@ -118,8 +118,8 @@ def journey(tmp,mp,a):
                     checks["mode_http_"+str(r.status)]=True
             for path,name in (("/callback?","portal_headers"),("/approval-callback?","approval_headers")):
                 if r.url.startswith(login.origin+path):
-                    headers=r.headers
-                    checks[name]=checks.get(name,True) and (headers.get("referrer-policy","").split(",")[-1].strip()=="no-referrer" and "no-store" in headers.get("cache-control",""))
+                    policies=[v.strip() for h in r.header_values("referrer-policy") for v in re.split(r"[,\n]",h) if v.strip()]
+                    checks[name]=checks.get(name,True) and policies[-1:]==["no-referrer"] and "no-store" in r.header_values("cache-control")
             if r.url.endswith("/protocol/openid-connect/token") and r.ok:
                 data=r.json()
                 forbidden.update(data[k] for k in ("access_token","refresh_token","id_token") if data.get(k))
@@ -137,13 +137,16 @@ def journey(tmp,mp,a):
             if any(re.search(r"[?&#](?:code|id_token|access_token|refresh_token)=",s) for s in visible):
                 return False
             return not any(value in s for s in visible for value in forbidden) and not re.search(r'eyJ[\w-]+\.eyJ[\w-]+\.'," ".join(visible))
+        observed=[]
         def enter():
+            observed.clear()
             ctx=browser.new_context(viewport={"width":1550,"height":980},accept_downloads=True)
             p=ctx.new_page()
             p.on("console",lambda m:logs.append(m.text))
             p.on("pageerror",lambda err:logs.append(str(err)))
             p.on("response",response)
             p.on("request",request)
+            p.on("request",lambda req:observed.append(req) if req.method=="GET" and req.url.endswith("/v1/operations/approval-mode") else None)
             p.goto(login.origin+"/")
             p.get_by_role("button",name="조직 계정으로 로그인").click()
             login.sign_in(p,ACTOR)
@@ -154,6 +157,33 @@ def journey(tmp,mp,a):
             tab.click()
             panel=p.get_by_test_id("approval-mode-panel")
             p.wait_for_timeout(1800)
+            if not p.get_by_test_id("single-document-id").is_visible():
+                p.wait_for_timeout(4000)
+            if not p.get_by_test_id("single-document-id").is_visible():
+                checks["first_requested"]=bool(observed)
+                checks["multiple_requests"]=len(observed)>1
+                for prefix,req in zip(("first","second"),observed[:2]):
+                    checks[prefix+"_failed"]=bool(req.failure)
+                    checks[prefix+"_cancelled"]=req.failure=="net::ERR_ABORTED"
+                    resp=req.response()
+                    if resp is not None:
+                        checks[prefix+"_http_"+str(resp.status)]=True
+                        try: data=resp.json()
+                        except Exception: data={}
+                        if isinstance(data,dict):
+                            code=data.get("code","")
+                            checks[prefix+"_code_present"]=bool(code)
+                            if re.fullmatch(r"[A-Z]{2,8}-[0-9]{4}",str(code)):
+                                checks[prefix+"_"+code.lower().replace("-","_")]=True
+                            checks[prefix+"_single"]=data.get("approvalMode")=="single-operator"
+                checks["panel"]=panel.is_visible()
+                if checks["panel"]:
+                    mode=panel.get_attribute("data-mode")
+                    for name in ("unknown","independent-two","single-operator"):
+                        checks["panel_"+name.replace("-","_")]=mode==name
+                    label=p.get_by_test_id("approval-mode-text").inner_text()
+                    checks["panel_label_unknown"]="아직 확인하지 못했습니다" in label
+                    checks["panel_label_two"]="두 사람 승인" in label
             if not panel.is_visible():
                 checks["login_visible"]=p.get_by_role("button",name="조직 계정으로 로그인").is_visible()
                 checks["tab_reselected"]=True
