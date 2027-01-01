@@ -41,9 +41,13 @@ def test_progress(linked, load):
 
     with ThreadPoolExecutor(6) as pool:
         signals = [Event() for _ in range({"screen": 1, "stream": 6, "overlap": 4}[load])]
-        tasks = [pool.submit(reader, ready) for ready in signals]
+        tasks = []
         try:
-            assert all(ready.wait(5) for ready in signals)
+            for ready in signals:
+                tasks.append(pool.submit(reader, ready))
+                assert ready.wait(5)
+                if load == "overlap":
+                    time.sleep(.02)
             start = time.monotonic()
             response = call(a, "DELETE", target, key=key)
             elapsed = time.monotonic() - start
