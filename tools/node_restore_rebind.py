@@ -627,10 +627,10 @@ def audit_rebound(conn, operator):
 
 
 def extension_ready(conn, revision):
-    # The 0090 release's own extension is judged by its archived profile; ready() pins the current text.
-    if revision == REV91:
-        from install_renewal_departures import ready
-        ready(conn)
+    """The same complete check for both releases; they differ in the text of one guard only."""
+    from install_renewal_departures import ready
+    guard = profile_for(revision)["functions"]["sv_transition.check_withdrawal_clear(uuid, bigint)"]
+    ready(conn, clear=guard["definitionSHA256"])
 
 
 def _rebind(conn, operator, *, expected=None, public_restore=False, confirmed=None,

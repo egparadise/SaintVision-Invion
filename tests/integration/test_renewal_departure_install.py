@@ -137,6 +137,22 @@ def test_archives_of_the_0090_release_stay_restorable(postgres, monkeypatch, tmp
             sql.Identifier(c.info.dbname), sql.Identifier(operator)))
         c.execute(sql.SQL("GRANT USAGE ON SCHEMA inv TO {}").format(sql.Identifier(operator)))
         released_0090.install(postgres.owner, operator)
+        import pc3_restore as pc3
+        login = "sv_overlap_operator_" + str(c.execute(
+            "SELECT oid FROM pg_database WHERE datname=current_database()").fetchone()[0])
+        pc3.check_renewal(c, operator, "extended", "0090_renewal_survivors")
+        for change in ("ALTER TABLE inv.renewal_departures DISABLE TRIGGER renewal_admit",
+                       "DROP TRIGGER renewal_exclusion ON sv_transition.membership_withdrawals",
+                       "ALTER FUNCTION sv_transition.renewal_departure_guard() OWNER TO CURRENT_USER",
+                       f"REVOKE EXECUTE ON FUNCTION sv_transition.renewal_departure_read(uuid,uuid,text) FROM {login}",
+                       "ALTER FUNCTION sv_transition.check_withdrawal_clear(uuid,bigint) RESET search_path",
+                       "ALTER TABLE inv.renewal_departure_closures NO FORCE ROW LEVEL SECURITY"):
+            with pytest.raises(ValueError), c.transaction(force_rollback=True):
+                c.execute(change)
+                pc3.check_renewal(c, operator, "extended", "0090_renewal_survivors")
+        # The two releases never pass for each other.
+        with pytest.raises(ValueError, match="missing or mismatched"):
+            pc3.check_renewal(c, operator, "extended", "0091_single_operator_approval")
         verify_restore(c, postgres.owner, operator, tmp_path)
         released_0090.extension(postgres.owner, remove=True)
         migrate(postgres.owner, "downgrade", "0089_project_authority")
@@ -358,6 +374,21 @@ def exercise_ledger(c, env, operator, login, ext):
     with pytest.raises(ValueError, match="cannot remove"):
         ext.install(c, remove=True)
 
+
+def single_guard_changes(revision):
+    """Each keeps the number of triggers on the table."""
+    if not revision.startswith("0091"):
+        return ()
+    table, name = "inv.renewal_departures", "single_document_use"
+    guard = "FOR EACH ROW {} EXECUTE FUNCTION inv.require_single_document_use()"
+    return (f"ALTER TABLE {table} DISABLE TRIGGER {name}", f"ALTER TABLE {table} ENABLE REPLICA TRIGGER {name}",
+            f"DROP TRIGGER {name} ON {table}; CREATE TRIGGER {name} AFTER UPDATE ON {table} " + guard.format(""),
+            f"DROP TRIGGER {name} ON {table}; CREATE TRIGGER {name} AFTER INSERT ON {table} "
+            + guard.format("WHEN (NEW.generation>1)"),
+            f"DROP TRIGGER {name} ON {table}; CREATE TRIGGER {name} AFTER INSERT ON {table} "
+            "FOR EACH ROW EXECUTE FUNCTION inv.renewal_departure_immutable()")
+
+
 @pytest.mark.parametrize("postgres", ["0074_device_withdrawal"], indirect=True, scope="function")
 def test_pc3_preledger_upgrade(postgres, monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "tools"))
@@ -391,7 +422,8 @@ def test_pc3_preledger_upgrade(postgres, monkeypatch, tmp_path):
                     for stmt in ("ALTER TABLE inv.renewal_departure_closures NO FORCE ROW LEVEL SECURITY",
                                  "GRANT SELECT ON inv.renewal_departures TO inv_kernel",
                                  "DROP POLICY tenant_isolation ON inv.renewal_departures",
-                                 "DROP FUNCTION inv.renewal_departure_immutable() CASCADE"):
+                                 "DROP FUNCTION inv.renewal_departure_immutable() CASCADE",
+                                 *single_guard_changes(revision)):
                         with pytest.raises(pc3.Refused), c.transaction(force_rollback=True):
                             c.execute(stmt)
                             pc3.check_base_renewal(c, revision)

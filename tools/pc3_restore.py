@@ -422,6 +422,12 @@ def check_base_renewal(conn, revision=REVISIONS[-1]):
             ("(tenant = (NULLIF(current_setting('inv.tenant_id'::text, true), ''::text))::uuid)",
              2 if revision == rebind.REV91 and table == "inv.renewal_departures" else 1, table)
             ).fetchone() == (True,), "pre-ledger protections differ")
+        if revision == rebind.REV91 and table == "inv.renewal_departures":
+            # AFTER INSERT FOR EACH ROW, without a condition or a column list.
+            require(conn.execute("""SELECT tgtype=5 AND tgenabled='O' AND tgqual IS NULL AND tgattr=''::int2vector
+                AND tgfoid='inv.require_single_document_use()'::regprocedure AND NOT tgdeferrable
+                FROM pg_trigger WHERE tgrelid=%s::regclass AND tgname='single_document_use'""", (table,)).fetchone()
+                == (True,), "pre-ledger document guard differs")
         require(conn.execute("SELECT 1 FROM " + table + " LIMIT 1").fetchone() is None, "unexpected renewal evidence")
 
 
