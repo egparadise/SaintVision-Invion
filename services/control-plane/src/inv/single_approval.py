@@ -236,7 +236,7 @@ class Operations:
                                 data.get("nodeId"), data["reasonCode"])).fetchone()
             return dict(suggestionId=str(row["suggestion_id"]), accepted=True, applied=False)
 
-    def document(self, identity, document_id, action, data=None):
+    def document(self, identity, document_id, action, data=None, *, check_document=None):
         from .containment import operator
         p = identity.principal
         with self.db.transaction(p.tenant_id) as conn:
@@ -250,6 +250,8 @@ class Operations:
             raw = bytes(row["document"])
             if hashlib.sha256(raw).hexdigest() != row["sha256"]:
                 raise DomainError("AUTH-0032", "Document hash differs", 403)
+            if check_document is not None:
+                check_document(row, raw)
             if action == "receipt":
                 from .single_receipt import sign
                 return sign(conn, self.db, row, ref, raw)

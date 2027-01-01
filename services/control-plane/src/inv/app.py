@@ -1585,6 +1585,10 @@ def create_configured_app():
     """Production factory: explicit operator configuration, never seeded demo data."""
     try:
         settings = strict_object(trusted_file(os.environ["INV_API_CONFIG"]))
+        if "approvalOnly" in settings:
+            # A separate composition, before constructing any business or node services.
+            from .approval_only import configured
+            return configured(settings, os.environ)
         if (
             not {"identity"}
             <= settings.keys()
