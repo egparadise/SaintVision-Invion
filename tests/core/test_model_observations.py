@@ -1,12 +1,17 @@
 """Resource probes share the measurement only, with no result cache."""
 import asyncio
+from contextlib import nullcontext
+from copy import deepcopy
 from threading import Event
 from types import SimpleNamespace
+from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 
 from inv.errors import DomainError
-from inv.model_runs import ResourceObservations
+from inv.ids import new_id
+from inv.model_runs import ModelRuns, ResourceObservations
 from inv.observation import NodeObservation
 
 
@@ -17,6 +22,43 @@ def runtime(name, tenant="one", timeout=3):
 
 async def connected():
     return False
+
+
+@pytest.mark.parametrize("includes_root", [True, False])
+@pytest.mark.parametrize("retry", [False, True])
+def test_model_preflight_keeps_default_first_without_rewriting_input(includes_root, retry):
+    tenant, project = str(uuid4()), new_id("prj")
+    root, other = new_id("nod"), new_id("nod")
+    actor = SimpleNamespace(tenant_id=tenant, subject_id="requester")
+    workload = dict(apiVersion="inv.saintvision.ai/v1alpha1", kind="Workload",
+                    tenantId=tenant, projectId=project, workspaceId=new_id("wsp"),
+                    workloadId=new_id("wld"), imageDigest="sha256:" + "a" * 64,
+                    command=["python"], timeoutSeconds=10,
+                    resources=dict(cpuMillis=100, memoryBytes=134217728, gpuCount=0, minVramBytes=0))
+    model = new_id("mdl")
+    data = dict(workload=workload, **(dict(parentRunId=new_id("run")) if retry else
+                                    dict(modelId=model, modelVersion="1.0.0")))
+    original = deepcopy(data)
+    targets = {n: Mock(node=SimpleNamespace(node_id=n)) for n in (root, other)}
+    primary = targets[root]
+    primary.destinations = {other: targets[other]}
+    if includes_root:
+        primary.destinations[root] = primary
+    primary.for_workload.side_effect = lambda w: targets[w["targetNodeId"]]
+    conn, store = Mock(), Mock()
+    store.db.transaction.return_value = nullcontext(conn)
+    store.auth._ledger.return_value = None
+    store._scope.return_value = (None, None, 2, dict(model_id=model, model_version="1.0.0"))
+    conn.execute.return_value.fetchall.return_value = [{"node_id": n} for n in targets]
+    service = ModelRuns(store, SimpleNamespace(runtime=primary))
+    service._preflight(actor, project, data, "key")
+    assert conn.execute.call_args.args[1] == (project, [root, other])
+    assert data == original
+    for target in targets.values():
+        target.policy.assert_called_once_with(actor, workload, for_approval=True)
+    with pytest.raises(DomainError, match="Unique nodes required") as err:
+        service._preflight(actor, project, dict(data, nodeIds=[other, other]), "dup")
+    assert (err.value.status, err.value.code) == (422, "VAL-0003")
 
 
 @pytest.mark.parametrize("size", [2, 50])
