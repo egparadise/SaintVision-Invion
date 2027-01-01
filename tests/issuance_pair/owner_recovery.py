@@ -161,6 +161,29 @@ def active(t,state):
     require(len(found)==1,"ambiguous or missing retired exchange")
     return found[0]
 
+def originals(t,state):
+    import re
+    actual={}
+    for path in state.glob("renewal-*.request"):
+        raw=t.read(path)
+        operation=parse(raw)["request"]["operation"]
+        uuid_text(operation)
+        require(path.name=="renewal-"+operation+".request","wrong operation filename")
+        actual[operation]=digest(raw)
+    seen=set()
+    for home in t.secure(t.EX).iterdir():
+        if not re.fullmatch("[0-9a-f-]{36}",home.name):continue
+        p=t.paths("request",home.name)[0]
+        marker=p.parent/"recovery-pending.json"
+        if not os.path.lexists(marker):continue
+        raw=t.read(p)
+        op=parse(raw)["request"]["operation"]
+        require(op not in seen and actual.get(op)==digest(raw) and
+                t.read(marker)==canonical(dict(operation=op,request=digest(raw))),"orphan or different pending request")
+        seen.add(op)
+    return actual
+
+
 def compare_local(t,folder,state):
     """The product writes a second copy before publication, independent of the transfer account."""
     records={}
@@ -169,8 +192,7 @@ def compare_local(t,folder,state):
         uuid_text(row["operation"])
         require(row["operation"] not in records,"duplicate operation")
         records[row["operation"]]=row["request"]
-    actual={p.name:digest(t.read(p)) for p in state.glob("renewal-*.request")}
-    require(actual=={"renewal-"+op+".request":sha for op,sha in records.items()},
+    require(originals(t,state)==records,
             "local CP request missing or additional pending operation")
 
 
@@ -182,7 +204,10 @@ def note(t,token,raw):
     folder,b,seed=scope(t,raw)
     n,_,names=chain(t,folder,seed)
     state=t.secure(Path(t.read(t.TRUST/"layout-state").decode("utf8").strip()))
-    bad=bool(names) or len(list(state.glob("renewal-*.request")))!=n
+    history=[parse(t.read(folder/(str(i)+".pending"))) for i in range(1,n)]
+    wanted={row["operation"]:row["request"] for row in history}
+    wanted[req["operation"]]=digest(raw)
+    bad=bool(names) or len(wanted)!=n or originals(t,state)!=wanted
     return b"HOLD" if bad else b"NOTED"
 
 
@@ -242,7 +267,11 @@ def missing(t,token,raw):
     seq,_,names=chain(t,folder,seed)
     known={parse(t.read(folder/(str(i)+".pending")))["operation"] for i in range(1,seq)}
     state=t.secure(Path(t.read(t.TRUST/"layout-state").decode("utf8").strip()))
-    wanted={digest(t.read(p)) for p in state.glob("renewal-*.request") if p.name[8:-8] not in known}
+    actual=originals(t,state)
+    for i in range(1,seq):
+        row=parse(t.read(folder/(str(i)+".pending")))
+        require(actual.get(row["operation"])==row["request"],"closed source differs")
+    wanted={sha for op,sha in actual.items() if op not in known}
     jobs={}
     for home in t.secure(t.EX).iterdir():
         import re

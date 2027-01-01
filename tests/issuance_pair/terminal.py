@@ -71,6 +71,9 @@ def windows():
                     if reject and "Renewal stopped" in buf and proc.wait()!=0:
                         ok("confirmed request rejected")
                         return
+                    if name=="confirm":
+                        ok("confirm stop stage "+str([x for x in ("Wait 60 seconds","Retype request SHA256","Key passphrase","Renewal stopped") if x in seen+buf]))
+                        ok("confirm record present "+str((regular/("confirm-"+json.loads(package["request"])["request"]["operation"])).exists()))
                     for tag in ("READY","STOP","TypeError","ValueError","FileNotFoundError","ModuleNotFoundError","RuntimeError","ParserError","Owner","ACL","UnauthorizedAccess","Exception","Traceback","ImportError","KEY OK"):
                         if tag in buf: ok(tag)
                     for path in (pub.parent,pub,book,ex):
@@ -88,7 +91,14 @@ def windows():
             buf=buf.split(prompt,1)[1]
             if value is not None:
                 time.sleep(.35)
-                proc.write(value+"\r")
+                if name=="confirm" and prompt.startswith("Retype"):
+                    ok("confirm prompted hash")
+                if name=="confirm" and prompt.startswith("Key"):
+                    ok("confirm prompted unlock")
+                for n in range(0,len(value),16):
+                    proc.write(value[n:n+16])
+                    time.sleep(.025)
+                proc.write("\r")
         if name=="confirm":
             assert "Renewal confirm complete. SHA256" in seen and sha((work/"approval.json").read_bytes()) in seen
         if name in ("installation","control","transfer"): assert "True" in seen
