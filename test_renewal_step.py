@@ -36,8 +36,9 @@ def session(sock):
         if out:ch.sendall(out)
         ch.send_exit_status(0)
         ch.shutdown_write()
-        for _ in range(200):
-            if ch.closed:break
+        ch.close()
+        for _ in range(60):
+            if not tr.is_active():break
             time.sleep(.01)
         ch.close()
     except (EOFError,OSError,paramiko.SSHException):
@@ -124,7 +125,9 @@ def handler(words,inp,ch):
 
 def refused(fn):
     try:fn()
-    except (ValueError,subprocess.CalledProcessError,EOFError):return
+    except (ValueError,subprocess.CalledProcessError,EOFError) as e:
+        print("expected refusal",type(e).__name__,getattr(e,"returncode",None),flush=True)
+        return
     raise AssertionError("unexpected success")
 
 
@@ -177,11 +180,12 @@ if __name__=="__main__":
     seen,placed,receipts,staged,verified=[],set(),{},set(),set()
     with tempfile.TemporaryDirectory() as d:
         home=Path(d)
+        keygen=str(Path(os.environ["SystemRoot"])/"System32/OpenSSH/ssh-keygen.exe") if os.name=="nt" else "/usr/bin/ssh-keygen"
         private=home/"transport"
-        subprocess.run(["ssh-keygen","-q","-t","ed25519","-N","","-f",str(private)],check=True)
+        subprocess.run([keygen,"-q","-t","ed25519","-N","","-f",str(private)],check=True)
         client=paramiko.Ed25519Key.from_private_key_file(str(private))
         server=home/"server"
-        subprocess.run(["ssh-keygen","-q","-t","ed25519","-N","","-f",str(server)],check=True)
+        subprocess.run([keygen,"-q","-t","ed25519","-N","","-f",str(server)],check=True)
         host=paramiko.Ed25519Key.from_private_key_file(str(server))
         listener=socket.socket()
         listener.bind(("127.0.0.1",0))
@@ -194,6 +198,9 @@ if __name__=="__main__":
             hosts[s]=dict(host="127.0.0.1",port=listener.getsockname()[1],user="sv-relay",identity=str(private),
                           alias=s,knownHosts=str(pin))
         cfg=dict(nodes=ids,hosts={s:hosts[s] for s in relay.SLOTS[:-1]},managerImage="fixture")
+        if os.name=="nt":
+            for key in (private,server):
+                subprocess.run(["icacls",str(key),"/inheritance:r","/grant:r",os.environ["USERNAME"]+":F"],check=True,stdout=subprocess.DEVNULL)
         call=app.call
         receive=app.received
         local=lambda:relay.ssh(hosts["node5"])[:-1]

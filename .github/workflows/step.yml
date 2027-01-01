@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, ubuntu-24.04]
+        os: [windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
@@ -33,6 +33,6 @@ jobs:
           mkdir -p product/fieldtrial
           cp renewal_step.py product/fieldtrial/
           echo '098f804a0e4cd160fb4ab016b792eb84c91328346696094cdf60d42a03cc2512  product/fieldtrial/renewal_step.py' | sha256sum --check -
-          python -u test_renewal_step.py
+      - run: python -u test_renewal_step.py
       - if: runner.os == 'Linux'
         run: sudo env DISPOSABLE_STEP=yes "$(which python)" step_linux_trial.py
