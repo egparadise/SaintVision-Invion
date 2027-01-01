@@ -211,12 +211,59 @@ def result(raw, step, bundle, nonce):
     return canonical(value)
 
 
+def first_result(root, bundle, batch, node, generation):
+    """Recover a committed first result without requesting or consuming a new permit."""
+    from node_finalization_release import validate_scope
+    from node_fixed_runtime import exclusive
+    proposal = bundle["rotation.json"]
+    m = strict(proposal)
+    require(re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", m["rotationId"]), "invalid rotation id")
+    with exclusive(ROOT/"leaf-rotation.lock", existing_only=True):
+        marker = strict(secure(ROOT/"first-fixed-finalized.json").read_bytes())
+        archive = secure(ROOT/"leaf-rotation-finalized"/(m["rotationId"]+".json")).read_bytes()
+        proof = strict(archive)
+        journal = secure(ROOT/"leaf-rotation.json").read_bytes()
+        require(marker == dict(node=node, tenant=m["tenantId"], epoch=m["recoveryEpoch"],
+                               version=m["targetChannelVersion"], proposal=digest(proposal), result=digest(archive))
+                and proof["rotationManifest"].encode() == proposal and proof["journalRaw"].encode() == journal
+                and proof["journal"] == strict(journal) and proof["journal"]["phase"] == "finalized"
+                and proof["journal"]["proposalDigest"] == digest(proposal)
+                and proof["files"] == {k:bundle[k].decode() for k in PROPOSAL}, "archive differs")
+        history = secure(ROOT/"release-history")
+        for folder in secure(root/"finalize").iterdir():
+            if not HEX.fullmatch(folder.name) or not (folder/"ready").exists():
+                continue
+            files = load(folder, "finalize", False, batch, node)
+            grant = strict(files["first-release.json"])
+            scope = dict(operation=grant["operation"], batch=batch, node=node, generation=int(generation),
+                         tenant=m["tenantId"], epoch=m["recoveryEpoch"])
+            validate_scope(scope)
+            slot = digest(canonical(scope))
+            done = history/(slot+".done")
+            if not done.exists():
+                continue
+            request = dict(scope=slot, permit=digest(files["first-release.json"]+files["first-release.sig"]),
+                           commit=digest(files["commit-receipt.json"]))
+            if strict(secure(done).read_bytes()) != dict(request, result=digest(archive)):
+                continue
+            require(all(grant[k] == v for k,v in scope.items())
+                    and str(UUID(grant["nonce"])) == grant["nonce"]
+                    and strict(secure(history/(grant["nonce"]+".use")).read_bytes()) == request
+                    and proof["commitReceipt"].encode() == files["commit-receipt.json"], "release differs")
+            return canonical(dict(finalized=True, channelVersion=marker["version"], archiveSHA256=marker["result"]))
+    raise ValueError("no matching finalization")
+
+
 def execute(step, batch, node, generation, key, nonce):
     require(HEX.fullmatch(batch) and NODE.fullmatch(node) and step in (*STEPS, *EXPORTS, "attest-finalized")
             and (HEX.fullmatch(nonce) if step == INSPECT else nonce == "-"), "bad worker request")
     root = secure(HOME/"rounds"/batch)
     bundle = load(root/INSPECT, INSPECT, False, batch, node)
-    if step in EXPORTS:
+    if (step == "export-finalize" and
+            strict(secure(ROOT/"first-fixed-finalized.json").read_bytes())["proposal"] == digest(bundle["rotation.json"])):
+        raw = first_result(root, bundle, batch, node, generation)
+        step = "finalize"
+    elif step in EXPORTS:
         step = step.removeprefix("export-")
         base = relay_base(batch, step)
         scope = strict(secure(base/"scope.json").read_bytes())
@@ -246,6 +293,37 @@ def execute(step, batch, node, generation, key, nonce):
                              "--first-release-signature", str(folder/"first-release.sig")])
         raw = subprocess.run(args, stdin=subprocess.DEVNULL, check=True, capture_output=True).stdout
     sys.stdout.buffer.write(result(raw, step, bundle, nonce))
+
+
+def export(target, data, protect):
+    import tempfile
+    if not os.path.lexists(target):
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as out:
+            temp = Path(out.name)
+            try:
+                out.write(data)
+                out.flush()
+                os.fsync(out.fileno())
+            except BaseException:
+                out.close()
+                temp.unlink(missing_ok=True)
+                raise
+        try:
+            require(protect(temp).read_bytes() == data, "export changed")
+            if os.name == "nt":
+                os.rename(temp, target)  # Windows refuses an existing destination.
+            else:
+                import ctypes
+                require(ctypes.CDLL(None).renameat2(-100, os.fsencode(temp), -100, os.fsencode(target), 1) == 0,
+                        "cannot publish result exclusively")
+                fd = os.open(target.parent, os.O_DIRECTORY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+        finally:
+            temp.unlink(missing_ok=True)
+    require(protect(target).read_bytes() == data, "different result already exists")
 
 
 def run(cfg, home, args):
@@ -280,10 +358,5 @@ def run(cfg, home, args):
     out.mkdir(mode=0o700, exist_ok=True)
     name = step.removeprefix("export-") + ("-"+nonce if step == INSPECT else "") + ".json"
     target = protected(out)/name
-    if os.path.lexists(target):
-        require(protected(target).read_bytes() == data, "different result already exists")
-    else:
-        with target.open("xb") as stream:
-            stream.write(data)
-        require(protected(target).read_bytes() == data, "export changed")
+    export(target, data, protected)
     print("PC5 result", name)

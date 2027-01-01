@@ -79,3 +79,68 @@ def test_no_missing_volume_creation(monkeypatch):
     with pytest.raises(RuntimeError, match="missing"):
         pc5_manager.manager({"managerImage":"sha256:"+"b"*64})
     assert len(calls)==1 and calls[0][-3:] == ["volume","inspect",pc5_manager.VOLUME]
+
+
+def test_export_interrupted(tmp_path, monkeypatch):
+    target = tmp_path/"finalize.json"
+    def lost(fd):
+        raise InterruptedError()
+    with monkeypatch.context() as patch:
+        patch.setattr(r.os,"fsync",lost)
+        with pytest.raises(InterruptedError):
+            r.export(target, b"{}", lambda p:p)
+    assert not list(tmp_path.iterdir())
+    r.export(target, b"{}", lambda p:p)
+    r.export(target, b"{}", lambda p:p)
+    with pytest.raises(ValueError):
+        r.export(target, b"other", lambda p:p)
+    assert target.read_bytes() == b"{}"
+
+
+def test_lost_first_result_checks_active_archive_and_consumption(monkeypatch, tmp_path):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    import json
+    monkeypatch.setitem(sys.modules, "node_fixed_runtime", SimpleNamespace(exclusive=lambda *a,**kw:nullcontext()))
+    monkeypatch.setattr(r, "ROOT", tmp_path)
+    monkeypatch.setattr(r, "secure", lambda p:p)
+    proposal = r.canonical(dict(tenantId=str(uuid4()),recoveryEpoch=str(uuid4()),targetChannelVersion=2,
+                                rotationId=str(uuid4()),nodeId=NODE))
+    manifest = json.loads(proposal)
+    bundle = {k:b"public" for k in r.PROPOSAL}
+    bundle["rotation.json"] = proposal
+    scope = dict(operation=str(uuid4()),node=NODE,tenant=manifest["tenantId"],epoch=manifest["recoveryEpoch"],
+                 batch=BATCH,generation=1)
+    grant = dict(scope,nonce=str(uuid4()))
+    files = {"first-release.json":r.canonical(grant),"first-release.sig":b"s"*64,"commit-receipt.json":b"{}"}
+    monkeypatch.setattr(r, "load", lambda *a:files)
+    folder = tmp_path/"finalize"/r.fingerprint(files)
+    folder.mkdir(parents=True)
+    (folder/"ready").touch()
+    journal = dict(proposalDigest=r.digest(proposal), phase="finalized")
+    (tmp_path/"leaf-rotation.json").write_bytes(r.canonical(journal))
+    archive = r.canonical(dict(rotationManifest=proposal.decode(),journal=journal,journalRaw=r.canonical(journal).decode(),
+                               files={k:"public" for k in r.PROPOSAL},commitReceipt="{}"))
+    path = tmp_path/"leaf-rotation-finalized"/(manifest["rotationId"]+".json")
+    path.parent.mkdir()
+    path.write_bytes(archive)
+    marker = dict(node=NODE,tenant=scope["tenant"],epoch=scope["epoch"],version=2,
+                  proposal=r.digest(proposal),result=r.digest(archive))
+    (tmp_path/"first-fixed-finalized.json").write_bytes(r.canonical(marker))
+    history = tmp_path/"release-history"
+    history.mkdir()
+    slot = r.digest(r.canonical(scope))
+    request = dict(scope=slot,permit=r.digest(files["first-release.json"]+files["first-release.sig"]),commit=r.digest(b"{}"))
+    (history/(slot+".done")).write_bytes(r.canonical(dict(request,result=r.digest(archive))))
+    used = history/(grant["nonce"]+".use")
+    used.write_bytes(r.canonical(request))
+    def recover():
+        return r.first_result(tmp_path,bundle,BATCH,NODE,"1")
+    assert json.loads(recover()) == dict(finalized=True,channelVersion=2,archiveSHA256=r.digest(archive))
+    used.write_bytes(b"{}")
+    with pytest.raises(ValueError):
+        recover()
+    used.write_bytes(r.canonical(request))
+    path.write_bytes(archive+b" ")
+    with pytest.raises(ValueError):
+        recover()
