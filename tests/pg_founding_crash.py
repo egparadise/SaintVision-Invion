@@ -15,8 +15,8 @@ from pg_fleet_founding import h
 from node_work_preflight import before_regular_batch
 
 
-@pytest.mark.parametrize("expired", [False, True])
-def test_crash(database, tmp_path, monkeypatch, request, expired):
+@pytest.mark.parametrize("expired,offline", [(False, False), (True, False), (False, True)])
+def test_crash(database, tmp_path, monkeypatch, request, expired, offline):
     import ssl
     import time
     import threading
@@ -555,7 +555,7 @@ def test_crash(database, tmp_path, monkeypatch, request, expired):
 
     with tx() as conn:
         assert validate_inventory(conn, pilot, state, saved, {}) == set(ids.values())
-    bundles_for_next = prepare_batch(tmp_path, keys, ids, issuer, folder, e, put)
+    bundles_for_next = prepare_batch(tmp_path, keys, ids, issuer, folder, e, put, offline=offline)
     from inv.tooling import NodePrincipal
 
     with tx() as conn:
