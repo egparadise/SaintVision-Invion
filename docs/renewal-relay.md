@@ -34,3 +34,15 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin PYTHONPATH=/opt/saintvision/repo:/opt/sa
 설치 전 각 노드의 기존 검사와 허가 준비를 마친다. PC5는 매 자리마다 PC3의 status와 필요한 hold를 먼저 실행한다. 노드는 원래 패키지로 실행하고 PC3는 기존 issue로 서명한다. PC5는 요청과 허가의 원문만 전달하며 TTL은 20초다. worker completed는 노드 명령 종료만 뜻한다. 해당 자리 worker/delivering에 기록된 하위 폴더의 receipt가 노드 표준 출력이다. 설치 때 기존 stage-leaf-rotation-batch로 설치 영수증을 반영하고 매번 기존 PC3 verify의 새 관측과 확인 절차를 수행한다. 별도 관측과 영수증은 이 중계로 전송하지 않는다. PC5는 15분을 기준으로 PC3 verified를 기다리며 마지막 5초 대기와 상태 조회(제한 130초)만큼 더 걸릴 수 있다. PC3에서 verified를 확인한 뒤에만 다음 자리로 간다. 다섯 설치 확인 뒤에만 기존 commit을 진행하고 마감 중계를 실행한다. 마감 증명과 retire는 기존 순서를 유지한다.
 
 오류가 나면 마지막 pending 자리에서 멈춘다. PC3 status와 노드 기록을 조사한다. 허가 전달 전 끊겼다면 미사용 허가 만료를 PC3에서 확인하고 출력된 같은 명령을 실행한다. 새 일회용 폴더와 nonce를 사용하며 이전 응답은 재사용하지 않는다. 전달 후 completed가 있으면 재실행 시 노드 명령을 반복하지 않는다. delivering만 있으면 정지가 일어났을 수 있으므로 해당 기록을 지우지 말고 기존 중단 복구와 독립 verify를 수행한다. 이미 verified인 자리는 PC3에서 재확인하고 건너뛴다. 대기 시간은 서명 기한을 늘리지 않는다.
+
+## 첫 마감의 선택적 왕복
+
+분리 서명 도구 node_first_release_signing.py와 같은 버전의 node_finalization_release.py가 두 PC에 설치된 경우만 쓴다. PC4에는 위 래퍼의 이름을 /opt/saintvision/first-release-endpoint로, Python 파일을 tools/first_release_relay.py로 바꿔 별도 설치한다. PC4 issue의 --sign-exchange는 root 소유 0700인 /etc/saintvision/first-release-exchange로 고정한다. 이 기능은 PC3의 정기 갱신 정지 허가와 별개다.
+
+PC4 화면에 나온 requestSHA256을 HASH 자리에 직접 입력한다. 전송된 파일에서 계산한 값으로 대신하지 않는다.
+
+```
+python tools/first_release_relay.py HASH
+```
+
+PC5에서 화면에 표시된 별도 서명 명령을 다른 터미널에서 실행한다. 운영자가 내용을 확인하고 서명하면 중계가 같은 요청에 묶인 봉인 응답만 PC4로 돌려준다. 서명키나 암호를 중계에 입력하지 않는다. 전송 성공 뒤 PC4 issue의 최종 허가 결과를 확인한다. 전송이 끊겼다면 동일한 유효 요청에만 같은 명령을 반복한다. 이미 응답이 있다면 다시 서명하지 않는다. 5분 이내의 원래 기한이 지나거나 PC4 대기 작업이 끝났다면 새 issue부터 시작한다.
