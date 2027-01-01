@@ -593,6 +593,7 @@ class Linux:
         assert now<min(self.deadline,self.stop_end)
         print("CLOCK_BUDGET",json.dumps(dict(planElapsed=(now-self.deadline).total_seconds()+14400,
                                              planRemaining=(self.deadline-now).total_seconds(),
+                                             stopElapsed=(now-self.stop_end).total_seconds()+3600,
                                              stopRemaining=(self.stop_end-now).total_seconds())),flush=True)
 
     def small_job(self):

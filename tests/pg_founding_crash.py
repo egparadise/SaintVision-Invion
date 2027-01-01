@@ -588,6 +588,8 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None):
             recovery.linux.small_job()
             import first_founding_real
             first_founding_real.run(recovery.linux,doc)
+            recovery.linux.budget(doc)
+            assert recovery.linux.count == 1
         if recovery.timed:
             assert recovery.events[-1]["elapsedSeconds"] >= 1200
             assert len([e for e in recovery.events if e["stage"].startswith("issued ")]) == 6

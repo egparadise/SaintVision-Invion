@@ -220,7 +220,7 @@ def split(linux, cycle, csrs, number, secret):
         ca_chain=cycle.state / "ca.pem",
         revocations=r.tmp / "revoked",
         safety_window_hours=48,
-        leaf_valid_seconds=258900,
+        leaf_valid_seconds=171000 if number == 1 else 258900,
         overlap_seconds=14400,
     )
     with psycopg.connect(state["adminDSN"]) as locked:
@@ -325,7 +325,7 @@ def run(linux, doc):
     for slot, node in linux.ids.items():
         csrs[node] = home / (slot + ".csr")
         r.put(csrs[node], linux.csrs[slot])
-    for number, label in enumerate(["five-renew"], 1):
+    for number, label in enumerate(["five-renew", "five-rerenew"], 1):
         cycle = RegularCycle(
             pilot=normal / "tools/lan_pilot.py",
             worker=normal / "deploy/lan/worker_leaf_rotation.py",
@@ -341,8 +341,20 @@ def run(linux, doc):
         r.mark(label + " prepared")
         cycle.preflight()
         for node, root in cycle.workers.items():
+            print("INSTALL_SLOT", number, next(k for k,v in linux.ids.items() if v == node), flush=True)
             permit = cycle.install_check(node)
 
+            if number == 1 and node == linux.ids["node5"]:
+                from fixed_renewal_interruptions import command, inspect
+                common = ["--worker-root",root,"--bundle",cycle.bundle/"nodes"/node]
+                command(cycle.worker, ["install",*common,"--fleet-check",permit], case="stopped", output=cycle.output)
+                cid=linux.live["node5"][0]
+                assert not inspect(cid)["State"]["Running"]
+                command(cycle.worker, ["rollback",*common], reject=True)
+                assert not inspect(cid)["State"]["Running"]
+                command(cycle.worker, ["resume-publication",*common])
+                assert inspect(cid)["State"]["Running"]
+                r.mark("PC5 stopped SIGKILL rollback refused publication resumed")
             def install(*extra):
                 return checked_json(
                     cycle.worker,
@@ -369,8 +381,10 @@ def run(linux, doc):
         r.mark(label + " switched")
         receipts = []
         for node, root in cycle.workers.items():
-            flags = authorize(linux, doc, cycle, node, commits)
-            r.mark("first sealed release " + str(len(receipts) // 2 + 1))
+            flags = []
+            if number == 1:
+                flags = authorize(linux, doc, cycle, node, commits)
+                r.mark("first sealed release " + str(len(receipts) // 2 + 1))
             target = cycle.bundle / "nodes" / node
 
             def finalize(*extra):

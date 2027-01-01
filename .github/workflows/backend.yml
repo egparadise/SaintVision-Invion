@@ -314,6 +314,8 @@ jobs:
               # The closed founding backup needs root and its own PostgreSQL and runs there too (founding-backup).
               'native NTFS owner and DACL test': 2,
               'dedicated disposable postgres and root required': 1,
+              # The expired PC5 install needs root and runs in the same job (pc5-renewal.xml).
+              'Linux-only inode and lock checks': 1,
           })
           from tools.browser_checks.opt_in_skips import require_browser_skips
           require_browser_skips(root, "backend")
