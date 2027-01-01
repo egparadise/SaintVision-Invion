@@ -1,5 +1,5 @@
 import type { RunArtifactList } from '@/contracts/types';
-import { apiClient, readRefusal } from './client';
+import { apiClient, currentSessionGeneration, readRefusal } from './client';
 import { calculateSha256 } from '@/shared/utils/crypto';
 
 export interface ArtifactDownloadVerification {
@@ -80,9 +80,10 @@ export async function downloadAndVerifyArtifact(
   }
 
   const url = getArtifactDownloadUrl(projectId, runId, path);
+  const generation = currentSessionGeneration();
   const res = await fetch(url, { headers });
   if (!res.ok) {
-    const { problem } = await readRefusal(res);
+    const { problem } = await readRefusal(res, undefined, generation);
     throw Object.assign(new Error(`HTTP ${res.status}: ${res.statusText}`), { status: res.status, problem });
   }
 

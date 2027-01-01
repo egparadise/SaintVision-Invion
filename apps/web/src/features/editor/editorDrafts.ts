@@ -9,7 +9,15 @@ interface Draft { content: string; baseSha256: string }
  * Unsaved text by checkout, so reopening a checkout or leaving the editor does not lose it.
  * Memory only: source code is never written to browser storage.
  */
-const checkouts = new Map<string, Map<string, Draft>>();
+const resumed = new Set<string>();
+export const isResumed = (scope: string) => resumed.has(scope);
+export function forgetCheckout(scope: string) {
+  checkouts.delete(scope);
+  resumed.delete(scope);
+  guard();
+}
+
+let checkouts = new Map<string, Map<string, Draft>>();
 
 const warnBeforeLeaving = (event: BeforeUnloadEvent) => { event.preventDefault(); };
 
@@ -19,8 +27,8 @@ function guard() {
   if (checkouts.size > 0) window.addEventListener('beforeunload', warnBeforeLeaving);
 }
 
-export const draftScope = (projectId: string, runId: string, checkoutId: string) =>
-  JSON.stringify([projectId, runId, checkoutId]);
+export const draftScope = (projectId: string, runId: string, checkoutId: string, workspaceId = "") =>
+  JSON.stringify([projectId, runId, checkoutId, workspaceId]);
 
 export function readDraft(scope: string, path: string): Draft | undefined {
   return checkouts.get(scope)?.get(path);
@@ -36,11 +44,12 @@ export function keepDraft(scope: string, path: string, draft: Draft) {
 export function dropDraft(scope: string, path: string) {
   const files = checkouts.get(scope);
   files?.delete(path);
-  if (files?.size === 0) checkouts.delete(scope);
+  if (files?.size === 0) forgetCheckout(scope);
   guard();
 }
 
 export function clearDrafts() {
+  resumed.clear();
   checkouts.clear();
   guard();
 }
@@ -71,4 +80,18 @@ export function withDrafts(scope: string, server: EditorFile[]): OpenFile[] {
     }
   }
   return files;
+}
+
+export function detachDrafts() {
+  resumed.clear();
+  const pending = checkouts;
+  checkouts = new Map();
+  guard();
+  return pending;
+}
+
+export function restoreCheckout(scope: string, drafts: Map<string, Draft>) {
+  resumed.add(scope);
+  checkouts.set(scope, drafts);
+  guard();
 }

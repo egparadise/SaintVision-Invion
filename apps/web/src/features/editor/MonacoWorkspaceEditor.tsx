@@ -1,3 +1,5 @@
+import { mayEdit } from './expiryDrafts';
+import { isResumed, forgetCheckout } from './editorDrafts';
 import React, { useState, useEffect, useRef } from 'react';
 import { EditorFile, WorkspaceEditView } from '@/contracts/types';
 import { Button } from '@/shared/ui/Button';
@@ -61,7 +63,7 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
   const [gitNotice, setGitNotice] = useState<string | null>(null);
 
   const activeFile: OpenFile = files.find((f) => f.path === activeFilePath) || files[0] || EMPTY_FILE;
-  const scope = projectId && runId && checkoutId ? draftScope(projectId, runId, checkoutId) : null;
+  const scope = projectId && runId && checkoutId ? draftScope(projectId, runId, checkoutId, workspaceId) : null;
   const openScope = useRef<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
@@ -87,7 +89,18 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       return () => { active = false; };
     }
     setIsLoadingFiles(true);
-    (initialView ? Promise.resolve(initialView) : fetchWorkspaceEditView(projectId, runId, checkoutId)).then((view) => {
+    const restoring = isResumed(scope);
+    const freshView = async () => {
+      if (restoring && !(await mayEdit(projectId))) {
+        if (active) forgetCheckout(scope);
+        throw new Error('편집 권한이 없어 저장 전 편집을 버렸습니다.');
+      }
+      if (!active) return;
+      if (!restoring && initialView) return initialView;
+      return fetchWorkspaceEditView(projectId, runId, checkoutId);
+    };
+    freshView().then((view) => {
+      if (!view) return;
       if (!active) return;
       if (workspaceId && view.snapshot.workspaceId !== workspaceId) throw new Error('작업공간이 일치하지 않습니다.');
       source.current = view;
@@ -110,18 +123,20 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       setActiveFilePath((path) => (merged.some((file) => file.path === path) ? path : merged[0]?.path || ''));
       const unsaved = merged.filter((file) => file.isDirty).length;
       if (unsaved > 0) {
-        setSaveNotice(`저장하지 않은 편집 ${unsaved}개를 그대로 두었습니다.`);
+        if (restoring) setSaveNotice(`로그인 만료 전 편집 ${unsaved}개를 복원했습니다. 서버에는 저장하지 않았습니다.`);
+        else setSaveNotice(`저장하지 않은 편집 ${unsaved}개를 그대로 두었습니다.`);
       }
       setBaseContents(Object.fromEntries(loaded.map((file) => [file.path, file.content])));
       setRevision(view.revision);
       setServerSha256(view.sha256);
     }).catch((error) => {
+      if (active && restoring && [403, 404].includes(error?.problem?.status)) forgetCheckout(scope);
       if (active) setFileLoadError(error?.message || '실제 작업공간 파일을 불러오지 못했습니다.');
     }).finally(() => {
       if (active) setIsLoadingFiles(false);
     });
     return () => { active = false; };
-  }, [projectId, runId, checkoutId, initialView]);
+  }, [projectId, runId, checkoutId, initialView, workspaceId]);
 
   // Handle File Content Change
   const handleContentChange = (newContent: string) => {
@@ -151,6 +166,11 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
   };
 
   // Handle File Save with ETag / Concurrency check & Backend wiring
+  const mountedScope = useRef<string | null>(null);
+  React.useLayoutEffect(() => {
+    mountedScope.current = scope;
+    return () => { mountedScope.current = null; };
+  }, [scope]);
   const handleSaveFile = async () => {
     if (!activeFile.path || activeFile.conflict || !scope) return;
     setSaveError(null);
@@ -166,6 +186,7 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       const contentSha = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
       const b64Data = btoa(Array.from(new TextEncoder().encode(currentContent), b => String.fromCharCode(b)).join(''));
 
+      if (mountedScope.current !== scope) return;
       const editResult = await saveWorkspaceEditView(projectId, runId, checkoutId, {
         expectedRevision: revision,
         expectedSha256: serverSha256,
@@ -179,6 +200,7 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
         ],
       });
 
+      if (mountedScope.current !== scope) return;
       const newEtag = editResult.snapshot.files.find(file => file.path === activeFile.path)?.sha256;
       if (newEtag !== contentSha || editResult.snapshot.workspaceId !== source.current?.snapshot.workspaceId) throw new Error('저장 결과가 일치하지 않습니다.');
       source.current = editResult;
@@ -196,11 +218,17 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       setSaveNotice(`✔ 커널 체크아웃 파일 저장 완료 (Revision: ${editResult.revision}, SHA: ${editResult.sha256.slice(0, 8)})`);
       onSaveSuccess?.(editResult);
     } catch (err: any) {
+      if (mountedScope.current !== scope) return;
+      if (err instanceof ApiError && err.problem.status === 403) {
+        forgetCheckout(scope);
+        setFiles([]); setBaseContents({}); setActiveFilePath('');
+        setSaveNotice(null);
+      }
       const shown = err instanceof ApiError && err.problem.status === 409
         ? await saveRefusal(projectId, runId, err)
         : err?.message || '커널 체크아웃 저장에 실패했습니다.';
       // Another checkout may have been opened while the server was asked about the lock.
-      if (openScope.current === scope) setSaveError(shown);
+      if (mountedScope.current === scope && openScope.current === scope) setSaveError(shown);
     } finally {
       setIsSaving(false);
     }
@@ -284,6 +312,10 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
           ❌ 저장 오류: {saveError}
         </div>
       )}
+      {scope && isResumed(scope) && activeFile.isDirty && !activeFile.conflict &&
+        <button type="button" disabled={isSaving} onClick={() => {
+          discardEdit(); setSaveNotice('선택한 파일의 편집을 버렸습니다.');
+        }}>이 파일의 복원한 편집 버리기</button>}
       {saveNotice && (
         <div
           role="status"

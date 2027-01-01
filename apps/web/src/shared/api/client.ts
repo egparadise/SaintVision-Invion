@@ -90,6 +90,14 @@ export function isProblemDetails(value: unknown, expectedStatus?: number): value
     (!('instance' in problem) || problem.instance === null || (typeof problem.instance === 'string' && problem.instance.length <= 500));
 }
 
+let sessionGeneration = 0;
+export const currentSessionGeneration = () => sessionGeneration;
+let paused = false;
+
+export function pauseExpiredRequests() {
+  paused = true;
+}
+
 let inMemoryAuthToken: string | null = null;
 
 /**
@@ -97,6 +105,8 @@ let inMemoryAuthToken: string | null = null;
  * Strict adherence to memory-only storage: NEVER persisted to localStorage/sessionStorage.
  */
 export function setAuthToken(token: string | null): void {
+  sessionGeneration++;
+  if (token) paused = false;
   inMemoryAuthToken = token;
 }
 
@@ -134,6 +144,7 @@ export function onAuthTeardown(listener: () => void): () => void {
  * Clear the in-memory access token on logout and notify teardown listeners.
  */
 export function clearAuthToken(): void {
+  sessionGeneration++;
   inMemoryAuthToken = null;
   globalThis.__sv_auth_teardown_listeners?.forEach((fn) => {
     try {
@@ -199,7 +210,7 @@ export function isRouteNotFoundError(err: any): boolean {
  * What a refused request was answered. A 401 also ends the session, whichever way the request was made, so a
  * request that cannot go through apiClient (a file download) reads its refusal here.
  */
-export async function readRefusal(response: Response, traceId: string = generateTraceId()): Promise<ApiError> {
+export async function readRefusal(response: Response, traceId: string = generateTraceId(), generation = sessionGeneration): Promise<ApiError> {
   let problem: ProblemDetails;
   try {
     const contentType = response.headers.get('content-type') || '';
@@ -239,7 +250,7 @@ export async function readRefusal(response: Response, traceId: string = generate
       true,
     );
   }
-  if (problem.status === 401 && unauthorizedHandler) {
+  if (problem.status === 401 && unauthorizedHandler && generation === sessionGeneration && !paused) {
     unauthorizedHandler(problem);
   }
   return new ApiError(problem);
@@ -249,6 +260,10 @@ export async function readRefusal(response: Response, traceId: string = generate
  * Robust fetch wrapper with W3C traceparent injection, Bearer auth, and RFC 9457 Problem Details error handling.
  */
 export async function apiClient<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
+  const generation = sessionGeneration;
+  if (paused && !new Headers(options.headers).has('Authorization')) {
+    throw new Error('로그인이 만료되었습니다.');
+  }
   const traceId = options.traceId && /^[0-9a-f]{32}$/.test(options.traceId)
     ? options.traceId
     : generateTraceId();
@@ -275,7 +290,7 @@ export async function apiClient<T>(endpoint: string, options: RequestOptions = {
   });
   if (response.ok) noteServerDate(response.headers?.get('date'), read);
 
-  if (!response.ok) throw await readRefusal(response, traceId);
+  if (!response.ok) throw await readRefusal(response, traceId, generation);
 
   if (options.expectedStatus !== undefined) {
     const expected = Array.isArray(options.expectedStatus) ? options.expectedStatus : [options.expectedStatus];
