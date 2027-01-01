@@ -63,11 +63,11 @@ def scope(t, raw):
 def chain(t, folder, previous):
     names = {p.name for p in folder.iterdir()}-{"origin.json"}
     n = 1
-    while str(n)+".closed" in names or str(n)+".spent" in names:
+    while str(n)+".closed" in names or str(n)+".spent" in names or str(n)+".historical" in names:
         stem = str(n)
         pending = t.read(folder/(stem+".pending"))
         staged = t.read(folder/(stem+".ready"))
-        terminal="spent" if stem+".spent" in names else "closed"
+        terminal="spent" if stem+".spent" in names else ("historical" if stem+".historical" in names else "closed")
         receipt = t.read(folder/(stem+"."+terminal))
         require((terminal=="spent")== (t.read(folder/(stem+".response"))==b"spent"),"wrong terminal record")
         request = parse(pending)
@@ -211,7 +211,7 @@ def live(t,raw,proof,result,role):
     return evidence(t,raw,proof,result,issuer,role)
 
 
-def archive(t,token,raw,proof,result,record):
+def archive(t,token,raw,proof,result,record,*,local=False,current=None):
     source=t.paths("request",token)[0]
     b=parse(raw)["request"]
     state=t.secure(Path(t.read(t.TRUST/"layout-state").decode("utf8").strip()))
@@ -224,12 +224,17 @@ def archive(t,token,raw,proof,result,record):
                 "import files missing")
     else:
         require(not os.path.lexists(source.parent/"response.json"),"completed request")
+    if not local:
+        t.save(source.parent/"backup-proof.json",proof)
+        t.save(source.parent/"backup-ledger.json",record)
+        return
+    require(current is not None,"local finalization required")
     stage(t,token,raw,proof,result,record)
-    if result==b"spent":
+    if token!=current:
         folder,_,initial=scope(t,raw)
         n,_,_=chain(t,folder,initial)
         ready=t.read(folder/(str(n)+".ready"))
-        t.save(folder/(str(n)+".spent"),canonical(dict(sequence=n,ready=digest(ready),operation=b["operation"])))
+        t.save(folder/(str(n)+(".spent" if result==b"spent" else ".historical")),canonical(dict(sequence=n,ready=digest(ready),operation=b["operation"])))
 
 
 def missing(t,token,raw):
@@ -255,3 +260,16 @@ def missing(t,token,raw):
         order.remove(first)
         order.insert(0,first)
     return order
+
+def finalize(t,state,token):
+    require(active(t,state)==token,"current retirement required")
+    raw=t.read(t.paths("request",token)[0])
+    folder,_,_=scope(t,raw)
+    for job in missing(t,token,raw):
+        source,approval,result=t.paths("import",job)
+        proof=t.read(source.parent/"backup-proof.json")
+        record=t.read(source.parent/"backup-ledger.json")
+        response=t.read(result) if os.path.lexists(result) else b"spent"
+        archive(t,job,t.read(source),proof,response,record,local=True,current=token)
+    compare_local(t,folder,state)
+    return retired(t,token,state)

@@ -402,7 +402,10 @@ def exercise(db,runtime,keys,plan,kill,k,trust,cmd,wire,password,ok):
             ok("spent history archived without reissue")
         else:assert todo==[token]
         custody.archive(tr,token,raw,approval,response,custody.live(tr,raw,approval,response,"node2"))
-        custody.compare_local(tr,ledger_home,state)
+        assert (slot/"backup-ledger.json").exists()
+        try:custody.compare_local(tr,ledger_home,state)
+        except ValueError:ok("unclosed history blocks recovery")
+        else:raise AssertionError()
         hashes("beforeImport",[approval,response])
         command("import",dict(args,RequestOverlap="3600"),True)
         batch=command("import",args)
@@ -426,11 +429,17 @@ def exercise(db,runtime,keys,plan,kill,k,trust,cmd,wire,password,ok):
             raise ValueError()
         with tx() as c:
             assert c.execute("SELECT count(*) FROM sv_transition.closed_node_steps WHERE operation=%s AND channel_version=%s",(op,version+1)).fetchone()==(5,)
-        seq,tip=retired(tr,token,state)
+        seq,tip=custody.finalize(tr,state,token)
         assert seq==version+1 and latest(tr,raw,seq,tip)==ledger_home
-        assert (seq,tip)==retired(tr,token,state)
+        assert (seq,tip)==custody.finalize(tr,state,token)
         ok("actual retire matched ledger "+str(seq))
+        if version==1:
+            assert (ledger_home/"1.spent").is_file()
+            first_tip=tip
         if version==2:
+            try:latest(tr,raw,2,first_tip)
+            except ValueError:ok("old receipt refused after recovery")
+            else:raise AssertionError()
             removed=anchor/"detached"
             removed.mkdir()
             for f in list(ledger_home.glob("3.*")):

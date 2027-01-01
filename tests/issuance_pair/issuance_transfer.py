@@ -24,7 +24,7 @@ from node_bootstrap_issuance import secure
 TRUST = regular.TRUST
 EX = TRUST/"issuance"/"exchange"
 LIMIT = 65536
-MODES = {"bootstrap":"node2", "request":"node3", "issue":"node2", "import":"node3", "sealed":"node2", "take":"node2", "release":"node3"}
+MODES = {"bootstrap":"node2", "request":"node3", "issue":"node2", "import":"node3", "sealed":"node2", "take":"node2", "release":"node3","todo":"node3","ledger":"node2","archive":"node3"}
 NAMES = ("request.json", "approval.json", "response.json")
 
 
@@ -122,6 +122,22 @@ def serve(role, source, sink):
         send(sink,vault.load_box(sys.modules[__name__],"pc2",token))
         return
     p = paths(mode,token)
+    t=sys.modules[__name__]
+    if mode=="todo":
+        send(sink,canonical(dict(jobs=recovery.missing(t,token,read(p[0])))))
+        return
+    if mode=="ledger":
+        raw,proof=read(p[0]),read(p[1])
+        result=read(p[2]) if os.path.lexists(p[2]) else b"spent"
+        send(sink,recovery.live(t,raw,proof,result,"node2"))
+        return
+    if mode=="archive":
+        raw=read(p[0])
+        proof,record=receive(source),receive(source)
+        result=read(p[2]) if os.path.lexists(p[2]) else b"spent"
+        recovery.archive(t,token,raw,proof,result,record)
+        send(sink,digest(record).encode())
+        return
     if mode == "bootstrap":
         raw = read(p[0])
         reservation(raw,token)
@@ -134,8 +150,12 @@ def serve(role, source, sink):
     elif mode == "request":
         raw = read(p[0])
         renewal(raw,pc3=True)
-        recovery.start(sys.modules[__name__],token,raw)
+        try:
+            status=recovery.note(t,token,raw)
+        except Exception:
+            status=b"HOLD"
         send(sink,raw)
+        send(sink,status)
     elif mode == "issue":
         raw, approval = receive(source), receive(source)
         renewal(raw,approval)
@@ -146,15 +166,10 @@ def serve(role, source, sink):
         require(read(p[0]) == raw and read(p[1]) == approval, "changed source")
         result = read(p[2])
         issuer=renewal(raw,approval,result)
-        ledger=recovery.evidence(sys.modules[__name__],raw,approval,result,issuer,"node2")
         send(sink,result)
-        send(sink,ledger)
     else:
         raw, approval, result = read(p[0]), receive(source), receive(source)
         issuer=renewal(raw,approval,result,pc3=True)
-        ledger=receive(source)
-        require(ledger==recovery.evidence(sys.modules[__name__],raw,approval,result,issuer,None),"ledger mismatch")
-        recovery.stage(sys.modules[__name__],token,raw,approval,result,ledger)
         save(p[1],approval)
         save(p[2],result)
         send(sink,digest(approval+result).encode())
@@ -207,6 +222,7 @@ def client(mode, token):
         elif mode == "request":
             raw = receive(source)
             renewal(raw)
+            if receive(source)!=b"NOTED":warn()
             confirmed(p[0],raw)
             save(p[0],raw)
         else:
@@ -221,31 +237,57 @@ def client(mode, token):
                 send(sink,b"GET")
                 result = receive(source)
                 issuer=renewal(raw,approval,result)
-                ledger=receive(source)
-                require(ledger==recovery.evidence(sys.modules[__name__],raw,approval,result,issuer,"node5"),"ledger mismatch")
-                save(p[0].parent/"ledger.json",ledger)
                 confirmed(p[2],result)
                 save(p[2],result)
             else:
                 result = read(p[2])
                 issuer=renewal(raw,approval,result)
-                ledger=read(p[0].parent/"ledger.json")
-                require(ledger==recovery.evidence(sys.modules[__name__],raw,approval,result,issuer,"node5"),"unverified ledger")
                 send(sink,approval)
                 send(sink,result)
-                send(sink,ledger)
                 require(receive(source) == digest(approval+result).encode(), "import files differ")
-    print("Transfer complete",mode)
+    print("Transfer complete",mode,flush=True)
+    if mode=="import":
+        try:
+            backup(token)
+        except Exception:
+            warn()
+
+def backup(token):
+    with connection("node3") as (src,out):
+        send(out,canonical(dict(mode="todo",token=token)))
+        jobs=parse(receive(src))["jobs"]
+        require(type(jobs) is list and len(jobs)<=64,"invalid list")
+    for job in jobs:
+        p=paths("import",job)
+        raw,proof=read(p[0]),read(p[1])
+        result=read(p[2]) if os.path.lexists(p[2]) else b"spent"
+        expected=recovery.live(sys.modules[__name__],raw,proof,result,"node5")
+        with connection("node2") as (src,out):
+            send(out,canonical(dict(mode="ledger",token=job)))
+            require(receive(src)==expected,"original ledger differs")
+        with connection("node3") as (src,out):
+            send(out,canonical(dict(mode="archive",token=job)))
+            send(out,proof)
+            send(out,expected)
+            require(receive(src)==digest(expected).encode(),"missing backup receipt")
+    print("Ledger copies checked. Recovery requires PC3 closure.",flush=True)
+
+
+def warn():
+    print("WARNING: RECOVERY ON HOLD. Keep original keys, ledgers and exchange folders. Renewal can continue.",file=sys.stderr,flush=True)
+
+
 
 
 def main():
     if os.name == "nt":
         parser = argparse.ArgumentParser(allow_abbrev=False)
-        parser.add_argument("mode",choices=("bootstrap","request","issue","import"))
+        parser.add_argument("mode",choices=("bootstrap","request","issue","import","backup"))
         parser.add_argument("token")
         args = parser.parse_args()
         require(sys.stdin.isatty(), "interactive PC5 required")
-        client(args.mode,args.token)
+        if args.mode=="backup":backup(args.token)
+        else:client(args.mode,args.token)
     else:
         import fcntl
         require(sys.platform=="linux" and os.geteuid()==0 and sys.argv[1:] in (["node2"],["node3"]),
