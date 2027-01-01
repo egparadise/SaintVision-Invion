@@ -1,0 +1,50 @@
+name: Isolated approval login
+on:
+  push:
+    branches: [ci/codex/single-approval-oidc]
+permissions:
+  contents: read
+jobs:
+  claims:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare the disposable browser
+        run: |
+          set -euo pipefail
+          python -m pip install -q -r requirements-test.txt playwright==1.62.0
+          python -m playwright install --with-deps chromium
+          sudo apt-get install -y -qq libnss3-tools
+          echo '127.0.0.1 portal.test idp.test' | sudo tee -a /etc/hosts >/dev/null
+      - name: Check signed access-token properties
+        env:
+          PYTHONPATH: .:src:services/control-plane/src:tools:tests:tests/integration
+          INV_BROWSER_TEST: '1'
+          INV_ENV: test
+        run: |
+          set -euo pipefail
+          umask 077
+          rc=0
+          python tests/integration/approval_login_trial.py </dev/null >/dev/null 2>&1 || rc=$?
+          python - "$rc" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          path = Path(os.environ["RUNNER_TEMP"]) / "claims-check.json"
+          result = json.loads(path.read_bytes()) if path.is_file() else {}
+          names = """certificates start realm people discovery version otp_reuse_disabled registration_closed portal_no_mapper required_pair bound
+          portal_unchanged started_first otp_form_first authorized_first signed_nonce_first nonce_matches_first no_refresh_first first_both existing_rejected
+          started_second otp_form_second authorized_second signed_nonce_second nonce_matches_second no_refresh_second second_both portal_sso portal_no_nonce
+          refresh_rejected password_rejected no_enrollment completed""".split()
+          for name in names:
+              if type(result.get(name)) is bool:
+                  print(name, json.dumps(result[name]))
+          ok = sys.argv[1] == "0" and set(result) == set(names) and all(result[n] is True for n in names)
+          print("all_checks", json.dumps(ok))
+          sys.exit(0 if ok else 1)
+          PY
