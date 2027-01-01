@@ -31,6 +31,7 @@ AK(){ sudo sha256sum $HOMEDIR/.ssh/authorized_keys | cut -c1-64; }
 
 echo '== 준비와 순서'
 before=$(AK)
+sudo touch /etc/sudoers.d/zz-bad; sudo chmod 644 /etc/sudoers.d/zz-bad; has '기존 sudo 설정이 틀리면 시작 안 함' "$(acc create $SLOT $A)" '지금 있는 sudo 설정'; sudo rm /etc/sudoers.d/zz-bad; sudo find /etc/sudoers.d -type f -exec chmod 440 {} +
 has 'check' "$(acc check $A)" 'CHECK OK'
 is 'check는 아무것도 바꾸지 않음' "$(AK)" "$before"
 has '이른 cut 거절' "$(acc cut)" '들어와 본 기록이 없습니다'

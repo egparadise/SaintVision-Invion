@@ -42,6 +42,7 @@ fingerprint() { ssh-keygen -lf "$SRC/$1" | cut -d' ' -f2; }
 check() {
   local addr="$1" u conf old
   address "$addr"; bundle; keyfile; old="$(blob agent-old.pub)"; sudo -v
+  sudo visudo -c >/dev/null || die '지금 있는 sudo 설정에 오류가 있습니다. 바꾸지 않았습니다. 알려 주세요'
   for u in "$ME" sv-read sv-relay sv-issue; do
     conf="$(sudo sshd -T -C "user=$u,host=$addr,addr=$addr")"
     grep -Eqx 'authorizedkeysfile \.ssh/authorized_keys( \.ssh/authorized_keys2)?' <<<"$conf" || die '열쇠 목록의 위치가 기본값이 아닙니다'
