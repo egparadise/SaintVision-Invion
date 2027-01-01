@@ -114,6 +114,8 @@ storage soak target은 정본 registry에 추가하지 않는다. #157의 물리
 
 ### 4.3 `s11-st-actual-pitr-archive-failure-v0`
 
+> 2027-01-02: 새 기준은 [[S11_ST_storage_failure_target_v1]]이다. 고장 세 가지는 운영 보관소가 아니라 운영 자료를 복사한 별도 PC에서 일으키고 `faultArchiveKind=operational-copy`로 적는다. 주간 복원과 35일 보존은 계속 실제 운영 보관소에서 잰다. 숫자는 바뀌지 않았다. 아래는 v0의 기록이다.
+
 - axis: `actual-pitr-rpo-rto-retention`.
 - 목적: RPO 900초, RTO 3,600초, 35일 보존, 매주 restore smoke를 archive·retention 장애 뒤에도 만족하는지 검증한다.
 - requiredEnvironment: `topology=physical`, `failureDomain=separate`, `archiveKind=operational`, `sameHost=false`, `faultInjection=controlled-v1`.
