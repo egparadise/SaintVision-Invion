@@ -1,0 +1,66 @@
+name: Disposable field entry point checks
+on:
+  push:
+    branches: [ci/codex/field-paths-15]
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      PYTHONPATH: .:src:services/control-plane/src:tools:tests:tests/integration
+      PYTHONDONTWRITEBYTECODE: '1'
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - run: python -m pip install -q -r requirements-test.txt
+
+      - name: Selected existing tests with function tracing
+        run: |
+          set -eu
+          export PYTHONPATH="$PWD/tests/field_trace:$PYTHONPATH" TRACE_DIR="$RUNNER_TEMP/before"
+          mkdir "$TRACE_DIR"
+          python -m pytest -q --tb=short tests/test_{ac11_field_input,collect_release_verdict,collect_s12_acceptance_evidence,contribution_history,contribution_split,external_monotonic_observer,external_observer_api_reader,independent_restore,lan_leaf_rotation,lan_pilot_multinode,node_contribution_enrollment,node_fleet_preflight,node_host_boot,node_inventory_readers,node_preserved_registration,node_replacement_registration,node_workspace_profile_digest,off_site_backup,on_site_evidence,operational_readiness,overlap_command_wait,pitr_archive,pitr_archive_retention,pitr_opt_in_dry_run,pitr_readiness,placement_load,recovery_drill_prerequisites,renewal_survivors,role_release_tools,run_ac11_composite_long_soak,run_five_node_release_load,screen_load,select_web_smoke_run,verify_five_node_browser_acceptance,verify_portal_login_acceptance}.py tests/integration/test_{five_node_lab_preflight,field_probe_backup}.py
+      - name: Isolated disposable service containers with real labels
+        if: always()
+        run: |
+          set -eu
+          sudo install -d -m 700 -o "$(id -un)" /run/saintvision
+          for role in postgres minio observer control-plane worker; do
+            docker run --network none --name "saintvision-$role" --label com.docker.compose.project=synthetic --label org.opencontainers.image.revision="$GITHUB_SHA" -d --entrypoint sleep postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084 600
+          done
+      - name: Execute real field chain
+        if: always()
+        run: |
+          set -eu
+          export PYTHONPATH="$PWD/tests/field_trace:$PYTHONPATH" TRACE_DIR="$RUNNER_TEMP/after"
+          mkdir "$TRACE_DIR"
+          python -m pytest -vv -m docker_host --tb=short tests/integration/test_field_chain_ci.py
+      - name: Summarize called functions only
+        if: always()
+        run: |
+          for group in before after; do
+            cat "$RUNNER_TEMP/$group"/*.txt | sort -u | sed "s/^/FUNCTION $group /"
+          done
+  memory:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -I tests/field_memory_ci.py
