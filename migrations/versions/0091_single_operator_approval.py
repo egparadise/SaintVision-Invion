@@ -1014,11 +1014,14 @@ def create_installer_functions():
         -- Only permissions issued for this mode. Preserve manually held rights and all request flags.
         WITH removed AS (
           UPDATE inv.project_grants SET can_approve=false,single_approval_version=NULL
-          WHERE tenant_id=p_tenant AND single_approval_version IS NOT NULL
+          WHERE tenant_id=p_tenant AND single_approval_version IS NOT NULL AND can_approve
           RETURNING project_id,subject_id
         )
         SELECT coalesce(jsonb_agg(jsonb_build_object('projectId',project_id,'subject',subject_id)
                         ORDER BY project_id,subject_id),'[]'::jsonb) INTO revoked FROM removed;
+        -- 0089 may have withdrawn authority before this transition.
+        UPDATE inv.project_grants SET single_approval_version=NULL
+          WHERE tenant_id=p_tenant AND single_approval_version IS NOT NULL AND NOT can_approve;
       END IF;
       INSERT INTO inv.approval_mode_changes(tenant_id,version,mode,operator_person_id,operator_subject,operator_client_id,
           measurement_id,receipt_spki,document,document_sha256,signature,reason,changed_by,changed_at,revoked_project_approvals)

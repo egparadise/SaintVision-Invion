@@ -112,6 +112,19 @@ def test_reconcile_restore_and_replace(site):
     assert rights(a, a.create())[1] is False and rights(a, new)[1] is False
 
 
+def test_earlier_membership_loss_is_not_counted_again(site):
+    a = site
+    version = enable(a)
+    project = a.create()
+    assert rights(a, project) == (True, True, True, version)
+    a.c.execute("DELETE FROM public.project_members WHERE project_id=%s", (project,))
+    assert rights(a, project) == (False, False, True, version)
+    after = single.change_mode(a.c, a.tenant, "independent-two", version)
+    assert rights(a, project) == (False, False, True, None)
+    assert a.c.execute("""SELECT revoked_project_approvals FROM inv.approval_mode_changes
+        WHERE tenant_id=%s AND version=%s""", (a.tenant, after)).fetchone() == ([],)
+
+
 def test_restore_keeps_manual_grant_but_refuses_self(site):
     a = site
     a.c.execute("UPDATE public.project_members SET role_code='owner' WHERE user_id=%s", (uid(a, "requester"),))
