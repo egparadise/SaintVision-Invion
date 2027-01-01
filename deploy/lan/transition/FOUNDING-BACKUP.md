@@ -5,7 +5,7 @@
 ## 한 번 준비할 것
 
 - Linux 각 장비에 승인된 도구와 Python, cryptography, age를 설치한다. PC3은 psycopg와 서버 버전에 맞는 pg_dump, PC4는 같은 버전 이상 pg_restore가 필요하다. PC3의 로컬 PostgreSQL 서비스 이름 하나로 창설 마감과 채널을 읽고 같은 스냅샷으로 전체 DB를 덤프할 수 있어야 한다. 접속 파일과 암호는 PC3에 둔다. 읽기 권한이나 행 보안 때문에 전체 덤프가 안 되면 진행하지 않는다.
-- PC5는 기존 `SaintVisionIssuance/relay.json`의 node1~4 호스트 키 고정 SSH 설정과 node5의 지정된 Linux 배포판, 기존 `writer-operator`의 암호화된 operator.pk8과 공개키·지문을 쓴다. PC4의 `operator.pub`와 `operator.spki-sha256`도 그 키와 일치시킨다. **서명 키를 만들지 않는다.** 정지 중계의 64KiB 메시지 채널로 백업을 보내지 않는다.
+- PC5는 기존 `SaintVisionIssuance/relay.json`의 node1~4 호스트 키 고정 SSH 설정과 node5의 고정된 managerImage를 사용하는 PC5 관리 이미지 경로(renewal_relay.routes → pc5_manager.manager), 기존 `writer-operator`의 암호화된 operator.pk8과 공개키·지문을 쓴다. PC4의 `operator.pub`와 `operator.spki-sha256`도 그 키와 일치시킨다. **서명 키를 만들지 않는다.** 정지 중계의 64KiB 메시지 채널로 백업을 보내지 않는다.
 - root 소유이고 다른 사용자가 쓸 수 없는 도구 트리에서 `/opt/saintvision/founding-backup-endpoint`를 아래 고정 실행 파일로 설치한다. 경로는 현장 설치 경로에 맞춘다. 기존 정지 중계 권한만으로 이 명령을 실행할 수 없다면 관리자가 이 고정 명령만 허용할 때까지 중단한다. 일반 셸·임의 Python 실행 권한을 부여하지 않는다. 새 공유 폴더나 DB 포트는 필요 없다.
 
 ```sh
