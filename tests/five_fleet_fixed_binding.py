@@ -27,6 +27,10 @@ def install(request, slot, cid):
     key = serialization.load_pem_private_key((home/"offline/approval.key").read_bytes(),
                                              (home/"offline/approval.password").read_bytes())
     entry,gid = inspect_projection(cid)
+    if slot=="node5":
+        with Path("/var/tmp/pc5-steps").open("a") as log:
+            for a in entry["HostConfig"]["Mounts"]:
+                print("host fields",a["Type"],sorted(a),sorted((a.get("VolumeOptions") or {})),file=log)
     measured = {"image":entry["Image"], "config":entry["Config"], "host":entry["HostConfig"],
                 "mounts":sorted(entry["Mounts"],key=lambda row:row["Destination"])}
     execution = request["execution"]

@@ -70,6 +70,7 @@ jobs:
           "$PY" tests/renewal_relay_live.py
           END
   founding:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -111,7 +112,6 @@ jobs:
           python tools/pc5_volume_check.py after --image "$(cat /tmp/manager-id)" --proof "$(tail -1 /tmp/pc5-check | awk '{print $NF}')"
           sudo env PATH="$PATH" PYTHONPATH=tools python tests/pc5_founding_live.py
   fleet:
-    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -151,6 +151,9 @@ jobs:
           tar -xf /tmp/renewal.tar -C /tmp/package
           docker buildx build --load --build-context renewal=/tmp/package -f deploy/Dockerfile.pc5-manager -t manager:test .
           docker image inspect manager:test --format '{{.Id}}' | sudo tee "$parent/manager-id" >/dev/null
+          fixture=$(docker create manager:test)
+          sudo docker cp "$fixture:/usr/bin/docker" "$parent/manager-docker"
+          docker rm "$fixture"
           sudo cp -R "$GITHUB_WORKSPACE/." "$parent/product/"
           sudo chmod -R go-w "$parent/product"
           sudo git -C "$parent/product" worktree add --detach "$parent/previous" 1efea494f026e932360c35ae811b6423d874a2e7

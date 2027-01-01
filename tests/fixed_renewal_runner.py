@@ -139,6 +139,10 @@ def main():
                 assert {r[0] for r in seeded}=={fleet.node_ids[s] for s in ("node2","node3","node4")}
             if args.case.startswith("storage-") or args.case in ("renewal-continuity", "renewal-installation", "renewal-idle", "renewal-work"):
                 for stage in STAGES[:6]:
+                    if stage.name=="add-pc5":
+                        # Use the manager's pinned CLI also for the host-side replacement fixture.
+                        import subprocess as lab
+                        lab.run(["mount","--bind","/var/lib/transition-interruption/manager-docker","/usr/bin/docker"],check=True)
                     fleet.run_stage(stage)
                 return
                 if args.case == "renewal-work":
