@@ -289,7 +289,14 @@ def test():
             s14.client(root,'sign','node1',batch,digest(request))
     except ValueError as e:
         print("sign preflight",str(e)[:85],flush=True)
-        if str(e)!="not confirmed":raise
+        if str(e)!="not confirmed":
+            path=root/("first-"+digest(request))
+            a=sp.run(['powershell.exe','-NoProfile','-NonInteractive','-Command',win.CHECK],env=dict(os.environ,SV_CHECK_PATH=str(path),SV_OWNER_ONLY='0'),capture_output=True)
+            print(a.stderr[:450].decode(errors="replace"),flush=True)
+            sp.run(['powershell.exe','-NoProfile','-Command',r"""$acl=Get-Acl -LiteralPath $env:SV_CHECK_PATH
+$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -eq [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$acl.Access | ForEach-Object { $_.FileSystemRights; $_.IsInherited }"""],env=dict(os.environ,SV_CHECK_PATH=str(path)))
+            raise
     console(cmd('s14',*args),[('with SIGN','SIGN\r'),('key password',password+'\r'),('Sealed response delivered',None)],True)
     assert flags['signed']==digest((root/('first-'+digest(request))/'response.json').read_bytes())
     print('S14 301s and expired refused, 300s valid encrypted response verified',flush=True)
@@ -297,8 +304,8 @@ def test():
 pool=ThreadPoolExecutor(1)
 future=pool.submit(slow)
 try:
-    test()
-    future.result()
+    try:test()
+    finally:future.result()
 except BaseException as exc:
     for f in traceback.extract_tb(exc.__traceback__):print(Path(f.filename).name,f.lineno)
     print(type(exc).__name__,flush=True)
