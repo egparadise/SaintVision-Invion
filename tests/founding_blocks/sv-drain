@@ -9,12 +9,13 @@ back … keep   그사이 바뀐 것은 바뀐 대로 두고 나머지만 다시
 창설 계정(admin.dsn)과 업무 계정은 이 일을 할 권한이 없어 쓰지 않는다. 접속 정보는 파일과 화면과 기록에 남기지 않는다.
 """
 import fcntl
-from getpass import getpass
+from getpass import GetPassWarning, getpass
 import os
 from pathlib import Path
 import secrets
 import sys
 import time
+import warnings
 
 REPO = Path("/opt/saintvision/repo")
 sys.path[:0] = [str(REPO / "tools"), str(REPO / "deploy/lan")]
@@ -62,10 +63,10 @@ def confirmed(text):
         stop("바꾸지 않았습니다")
 
 
-def change(conn, tenant, project, node, assign, reason):
+def remove(conn, tenant, project, node, reason):
     """One project. The product refuses while work remains, so wait and ask it again."""
     end = time.monotonic() + WAIT
-    t = product.target(tenant, project, **{"assign" if assign else "unassign": node})
+    t = product.target(tenant, project, unassign=node)
     while True:
         plan = product.inspect(conn, t)
         busy = [b for b in plan["blockers"] if b["code"] == "NODE_BUSY"]
@@ -75,7 +76,7 @@ def change(conn, tenant, project, node, assign, reason):
             try:
                 done = product.apply(conn, t, reason=reason, confirm=plan["confirm"])
                 if done["applied"]:
-                    print("  넣음" if assign else "  뺌", project, flush=True)
+                    print("  뺌", project, flush=True)
                 return
             except product.Refused as error:
                 if not {b["code"] for b in error.blockers} <= {"NODE_BUSY", "CONFIRM"}:
@@ -90,13 +91,20 @@ def connect():
     import psycopg
     for name in [n for n in os.environ if n.startswith("PG")]:
         del os.environ[name]        # nothing but the typed connection decides where this goes
-    dsn = os.environ.pop("INV_PROVISION_DSN", "") or getpass("DBA의 DSN(화면에 나오지 않음): ")
+    dsn = os.environ.pop("INV_PROVISION_DSN", "")
+    if not dsn:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", GetPassWarning)
+            try:
+                dsn = getpass("DBA의 DSN(화면에 나오지 않음): ")
+            except GetPassWarning:
+                stop("입력을 숨길 수 없는 창입니다. 접속을 입력하지 않았습니다. 터미널에서 다시 합니다")
     if not dsn:
         stop("접속이 비었습니다")
     return psycopg.connect(dsn, autocommit=True, connect_timeout=10)
 
 
-def right_place(conn, tenant, epoch):
+def right_place(conn, tenant, epoch, nodes):
     """The intended database, and an account that sees every row and may change assignments."""
     from psycopg.errors import InsufficientPrivilege
     try:
@@ -107,6 +115,9 @@ def right_place(conn, tenant, epoch):
         stop("이 현장의 운영 DB가 아닙니다")
     if conn.execute("SELECT NOT has_table_privilege('inv.project_nodes','INSERT,UPDATE') OR NOT pg_has_role(current_user,'inv_app','SET')").fetchone()[0]:
         stop("이 DB 계정은 배정을 바꿀 수 없습니다. DBA의 접속이어야 합니다")
+    if conn.execute("""SELECT (SELECT count(*) FROM inv.tenant_controls WHERE tenant_id=%s),
+            (SELECT count(*) FROM inv.nodes WHERE tenant_id=%s AND node_id=ANY(%s))""", (tenant, tenant, nodes)).fetchone() != (1, len(nodes)):
+        stop("이 DB에 이 현장의 조직과 노드가 없습니다")
 
 
 def assigned(conn, tenant, node):
@@ -122,11 +133,16 @@ def last_change(conn, tenant, project, node):
     return (row[0] or "", row[1] == "true") if row else ("", None)
 
 
-def load(record, node):
+def load(record, whose):
     saved = parse(read(record))
-    if set(saved) != {"node", "token", "projects"} or saved["node"] != node:
-        stop("다른 노드의 기록이 남아 있습니다. 지우지 말고 알려 주세요")
+    if set(saved) != {*whose, "token", "projects"} or any(saved[k] != v for k, v in whose.items()):
+        stop("다른 조직, 세대, 노드의 기록이 남아 있습니다. 지우지 말고 알려 주세요")
     return saved
+
+
+def taken(slot, token):
+    """The whole reason of a removal by this round. The product keeps it in its own audit record."""
+    return f"갱신 전 {slot} 배정 빼기 {token}"
 
 
 def out(conn, tenant, scope, slots):
@@ -135,7 +151,7 @@ def out(conn, tenant, scope, slots):
         node, record = scope["nodes"][slot], RECORD / (slot + ".json")
         rows, token = assigned(conn, tenant, node), secrets.token_hex(8)
         if record.exists():
-            saved = load(record, node)
+            saved = load(record, dict(tenant=tenant, epoch=scope["epoch"], node=node))
             rows, token = sorted(set(rows) | set(saved["projects"])), saved["token"]
         jobs.append((slot, node, record, rows, token))
     total = sum(len(rows) for _, _, _, rows, _ in jobs)
@@ -146,7 +162,7 @@ def out(conn, tenant, scope, slots):
         if rows:
             fresh = RECORD / ".new"
             with fresh.open("wb") as file:
-                file.write(canonical({"node": node, "token": token, "projects": rows}))
+                file.write(canonical(dict(tenant=tenant, epoch=scope["epoch"], node=node, token=token, projects=rows)))
                 file.flush()
                 os.fsync(file.fileno())
             os.replace(fresh, record)
@@ -155,7 +171,7 @@ def out(conn, tenant, scope, slots):
     os.close(folder)
     for slot, node, record, rows, token in jobs:
         for project in rows:
-            change(conn, tenant, project, node, False, f"갱신 전 {slot} 배정 빼기 {token}")
+            remove(conn, tenant, project, node, taken(slot, token))
     left = []
     for slot, node, *_ in jobs:
         now = counts(conn, tenant, node)
@@ -166,41 +182,69 @@ def out(conn, tenant, scope, slots):
     print("DRAINED", " ".join(slots), time.strftime("%FT%TZ", time.gmtime()))
 
 
-def back(conn, tenant, scope, slots, keep):
-    jobs, changed, refused = [], [], []
-    for slot in slots:
-        node, record = scope["nodes"][slot], RECORD / (slot + ".json")
-        if not record.exists():
-            continue
-        saved = load(record, node)
-        present, todo = set(assigned(conn, tenant, node)), []
+def judge(conn, tenant, jobs):
+    """What can go back as it was, what somebody changed meanwhile, and what is newly there. Only reads."""
+    todo, other, new = [], [], []
+    for slot, node, _, saved in jobs:
+        present = set(assigned(conn, tenant, node))
+        new += [f"  {slot} {project}: 그사이 새로 배정된 것이라 건드리지 않습니다" for project in sorted(present - set(saved["projects"]))]
         for project in saved["projects"]:
             if project in present:
                 continue        # already back, or never taken out
-            reason, on = last_change(conn, tenant, project, node)
-            if on is not False or not reason.endswith(" " + saved["token"]):
-                changed.append(f"{slot} {project}: 누군가 이 배정을 뺐습니다")
+            if last_change(conn, tenant, project, node) != (taken(slot, saved["token"]), False):
+                other.append(f"{slot} {project}: 누군가 이 배정을 뺐습니다")
                 continue
-            blockers = product.inspect(conn, product.target(tenant, project, assign=node))["blockers"]
-            if blockers:
-                refused.append(f"{slot} {project}: " + "; ".join(b["message"] for b in blockers))
-                continue
-            todo.append(project)
-        for project in sorted(present - set(saved["projects"])):
-            print(f"  {slot} {project}: 그사이 새로 배정된 것이라 건드리지 않습니다")
-        jobs.append((slot, node, record, todo, saved["token"]))
+            todo.append((project, slot, node, saved["token"]))
+    return sorted(todo), other, new
+
+
+def differs(other, keep):
+    for text in other:
+        print("  그대로 둘 것:" if keep else "  달라진 것:", text)
+    if other and not keep:
+        stop("그사이 바뀐 것이 있어 아무것도 바꾸지 않았습니다. 바뀐 대로 두고 나머지만 되돌리려면 같은 명령 끝에 keep을 붙이세요")
+
+
+def back(conn, tenant, scope, slots, keep):
+    import psycopg
+    jobs = [(slot, node, record, load(record, dict(tenant=tenant, epoch=scope["epoch"], node=node)))
+            for slot in slots if (record := RECORD / (slot + ".json")).exists() for node in [scope["nodes"][slot]]]
     if not jobs:
         stop("뺀 기록이 없습니다")
-    for text in changed + refused:
-        print("  그대로 둘 것:" if keep else "  달라진 것:", text)
-    if (changed or refused) and not keep:
-        stop("그사이 바뀐 것이 있어 아무것도 바꾸지 않았습니다. 바뀐 대로 두고 나머지만 되돌리려면 같은 명령 끝에 keep을 붙이세요")
-    total = sum(len(todo) for *_, todo, _ in jobs)
-    if total or keep:
-        confirmed(f"{', '.join(job[0] for job in jobs)}을 배정 {total}건에 다시 넣습니다.")
-    for slot, node, record, todo, token in jobs:
-        for project in todo:
-            change(conn, tenant, project, node, True, f"갱신 뒤 {slot} 배정 되돌리기 {token}")
+    first, other, new = judge(conn, tenant, jobs)
+    shown = {}
+    for row in first:       # the product's own look and its confirmation, before the transaction that writes
+        t = product.target(tenant, row[0], assign=row[2])
+        plan = product.inspect(conn, t)
+        if plan["blockers"]:
+            other.append(f"{row[1]} {row[0]}: " + "; ".join(b["message"] for b in plan["blockers"]))
+        else:
+            shown[row] = (t, plan["confirm"])
+    for text in new:
+        print(text)
+    differs(other, keep)
+    if shown or keep:
+        confirmed(f"{', '.join(job[0] for job in jobs)}을 배정 {len(shown)}건에 다시 넣습니다.")
+    try:
+        # All or nothing, under the lock that every use of the product's command takes first. The list and the last
+        # audit record are read again once nobody else can change them, and the product checks its confirmation as well.
+        with conn.transaction():
+            conn.execute("SET LOCAL lock_timeout='5s'")
+            for project in sorted({p for *_, saved in jobs for p in saved["projects"]}):
+                conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"project-execution:{tenant}:{project}",))
+            todo, now, _ = judge(conn, tenant, jobs)
+            differs([text for text in now if text not in other], keep)
+            todo = [row for row in todo if row in shown]
+            for row in todo:
+                t, confirm = shown[row]
+                product.apply(conn, t, reason=f"갱신 뒤 {row[1]} 배정 되돌리기 {row[3]}", confirm=confirm)
+    except product.Refused as error:
+        stop(f"아무것도 바꾸지 않았습니다. {error}")
+    except (psycopg.errors.LockNotAvailable, psycopg.errors.DeadlockDetected):
+        stop("다른 사람이 배정을 바꾸는 중이라 아무것도 바꾸지 않았습니다. 잠시 뒤 같은 명령을 다시 합니다")
+    for project, slot, *_ in todo:
+        print("  넣음", slot, project)
+    for slot, node, record, _ in jobs:
         os.replace(record, RECORD / f"{slot}.done-{int(time.time())}")
         show(slot, counts(conn, tenant, node))
     print("RESTORED", " ".join(job[0] for job in jobs))
@@ -225,7 +269,7 @@ def main(action, *slots):
         except OSError:
             stop("다른 창에서 같은 일을 하는 중입니다")
         with connect() as conn:
-            right_place(conn, tenant, scope["epoch"])
+            right_place(conn, tenant, scope["epoch"], list(scope["nodes"].values()))
             for slot in slots:
                 show(slot, counts(conn, tenant, scope["nodes"][slot]))
             if action == "out":

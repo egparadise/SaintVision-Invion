@@ -69,7 +69,7 @@ jobs:
           sudo git config --global --add safe.directory "$PWD"
           (cd custody-trial && sha256sum --strict --check ../tests/founding_blocks/custody.sha256)
           sudo install -m600 custody-trial/{owner_*.py,issuance_transfer.py} /opt/saintvision/
-          echo 'e1cf750b12b92b050f7c310fb3c0a5e4a0e309c595bf43a8aca3846f3ea18c3a  tests/founding_blocks/sv-drain' | sha256sum -c
+          echo 'c6005c30984621d336139f20d60adab894ccb6a1416db679a0057d74230a563d  tests/founding_blocks/sv-drain' | sha256sum -c
           sudo install -m755 tests/founding_blocks/sv-drain /usr/local/sbin/
           sudo git clone --no-hardlinks --no-checkout -q "$PWD" /root/meta
           sudo cp -r /root/meta/.git /opt/saintvision/repo/

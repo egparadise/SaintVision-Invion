@@ -97,7 +97,7 @@ PY
 else
   fleet before || { echo "중단: 차단이 닫혀 있고 켜진 등록이 $EXPECT, 임대가 0이어야 합니다. 서버를 켜지 않았습니다" >&2; exit 3; }
 fi
-docker run --rm --pull=never --network none --read-only --user 65532:65532 --entrypoint /bin/cat --mount "type=volume,source=$API_VOLUME,target=/c,readonly,volume-nocopy" "$(docker inspect --type container --format '{{.Image}}' saintvision-postgres)" /c/api.json |
+docker run --rm --log-driver=none --pull=never --network none --read-only --user 65532:65532 --entrypoint /bin/cat --mount "type=volume,source=$API_VOLUME,target=/c,readonly,volume-nocopy" "$(docker inspect --type container --format '{{.Image}}' saintvision-postgres)" /c/api.json |
   "$PYTHON_BIN" -I -c 'import json,sys; w=json.load(sys.stdin).get("workspace") or {}; n={t["nodeId"] for t in [w, *w.get("destinations", [])]} if w else set(); print("WORKSPACE_NODES", len(n)); sys.exit(sorted(n) != json.loads(sys.argv[1]))' "$NODES" ||
   { echo '중단: 새 설정의 작업 공간이 켜진 노드와 다릅니다. NB-154부터 합니다. 서버를 켜지 않았습니다' >&2; exit 3; }
 if docker run --rm --pull=never --network none --read-only --user 65532:65532 --entrypoint /bin/grep --mount "type=volume,source=$API_VOLUME,target=/c,readonly,volume-nocopy" "$(docker inspect --type container --format '{{.Image}}' saintvision-postgres)" -Eq '"userUploads": *true' /c/api.json; then
@@ -135,7 +135,7 @@ done
 for c in control-plane worker observer; do docker inspect --format '{{.Name}} {{.Image}} {{.RestartCount}}' "saintvision-$c"; done
 fleet after || { echo '중단: 켠 뒤 상태가 다릅니다. PC5에서 비상 정지를 누르고 서버를 멈춥니다' >&2; exit 3; }
 [ "$GATE" = closed ] || { kill -0 "${HOLD_PID:-0}" 2>/dev/null || { echo '중단: 켜는 동안 배정 잠금이 풀렸습니다. 비상 정지를 누르고 알립니다' >&2; exit 3; }; printf 'ROLLBACK;\n\\q\n' >&"${HOLD[1]}"; echo 'ASSIGNMENT_LOCK_RELEASED'; }
-KEYS=/etc/saintvision/login-keys/login_keys.py; printf '%s  %s\n' 'f4d9ca5002ad746d0633f4e819ee1cda1ed6451a0eb5ee1e4879c5ec8a5e625f' "$KEYS" | sha256sum -c --status || { echo '중단: 로그인 공개키 도구가 없거나 승인된 파일이 아닙니다. NB-198a부터 봅니다. 여기서 멈췄습니다' >&2; exit 2; } # 로그인 공개키
+KEYS=/etc/saintvision/login-keys/login_keys.py; printf '%s  %s\n' '44c177ebf4d4b3713b2ce9f013e75874f054cbbcd7fab58636a2d1e9e7d1c636' "$KEYS" | sha256sum -c --status || { echo '중단: 로그인 공개키 도구가 없거나 승인된 파일이 아닙니다. NB-198a부터 봅니다. 여기서 멈췄습니다' >&2; exit 2; } # 로그인 공개키
 "$PYTHON_BIN" -I -B "$KEYS" "${REPO:?}" need 72 # 로그인 공개키
 echo "FOUNDED_SERVER_READY $(date -u +%FT%TZ)"
 )

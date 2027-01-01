@@ -35,7 +35,9 @@ def field_scope(linux, cycle, batch, action):
     values = dict(REPO=Path.cwd(), APPROVED_SHA=sp.check_output(["git","rev-parse","HEAD"],text=True).strip(),
                   PYTHON_BIN=sys.executable, PRIVATE=r.tmp, STAGE=action, BATCH=batch, BUNDLE=cycle.bundle,
                   PREVIOUS=r.tmp/"five-renew", FOUNDING=founding, FOUNDING_SHA=sha(founding),
-                  STATE=cycle.state, DBA=psycopg.conninfo.conninfo_to_dict(r.owner)["user"], REASON="renew")
+                  STATE=cycle.state, DBA=psycopg.conninfo.conninfo_to_dict(r.owner)["user"], REASON="renew",
+                  DRAIN="/usr/local/sbin/sv-drain" if action=="install" else "none",
+                  SLOTS="all" if action=="install" else "none")
     body = "".join((BLOCKS/f"NB-{n}.bash").read_text() for n in ("T0","T1","182"))
     script = re.sub(r"([A-Z_]+)='(?:<[^'>]+>|/opt/saintvision/venv/bin/python)'",
                     lambda m:m[1]+"="+shlex.quote(str(values[m[1]])), body)
@@ -45,6 +47,11 @@ def field_scope(linux, cycle, batch, action):
     try:
         proc.expect_exact("DSN(화면에 나오지 않음): ")
         proc.sendline(r.owner)
+        if action=="install":
+            proc.expect(r"번호 (\d{4})를 적으세요: ")
+            proc.sendline(proc.match[1])
+            proc.expect_exact("DRAINED node1 node2 node3 node4 node5")
+            linux.svc.mark("drained-all")
         proc.expect("확인 코드: ([0-9a-f]{8})")
         answer = proc.match[1]
         proc.expect_exact("확인 코드를 적으세요: ")
@@ -180,6 +187,7 @@ def journey(linux, cycle, doc):
         receipts = []
         for action in ("install","finalize"):
             pins = field_scope(linux,cycle,batch,action)
+            svc.mark("scopes-"+action)
             result = round_command("scope",action,batch)
             assert pins == dict(re.findall(r"SCOPE (node[1-5]) ([0-9a-f]{64})",result))
             for slot in SLOTS:
@@ -194,6 +202,7 @@ def journey(linux, cycle, doc):
                 if action=="finalize":
                     receipts.extend(["--finalized-receipt",receipt])
                 print("SECOND_RELAY_VERIFIED",action,slot,flush=True)
+            svc.mark("verified-"+action)
             if action=="install":
                 retain_control_certificate(linux.state,r.tmp/"retired-control")
                 svc.block(141,NORMAL=cycle.pilot.parents[1],BUNDLE=cycle.bundle,COMMITS=PLANS/batch/"commits")

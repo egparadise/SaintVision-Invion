@@ -16,6 +16,7 @@ import pexpect
 import psycopg
 from psycopg.conninfo import make_conninfo, conninfo_to_dict
 
+from inv.observation import HEARTBEAT_SILENCE_SECONDS
 import founding_execution as fe
 from node_offline_renewal import canonical
 from node_transition_approval import TRUST, digest
@@ -153,8 +154,16 @@ class Servers:
         with psycopg.connect(self.r.owner) as db:
             db.execute("LOCK TABLE inv.project_nodes IN ROW EXCLUSIVE MODE NOWAIT")
 
+    @staticmethod
+    def holders(db):
+        return db.execute("""SELECT l.pid,a.backend_start,a.xact_start FROM pg_locks l
+               JOIN pg_stat_activity a USING(pid) WHERE l.database=(SELECT oid FROM pg_database WHERE datname=current_database())
+               AND l.relation='inv.project_nodes'::regclass AND l.mode='ShareLock' AND l.granted
+               AND a.application_name='psql' AND a.state='idle in transaction'""").fetchall()
+
     def locked(self):
         with psycopg.connect(self.r.owner) as db:
+            self.holder,=self.holders(db)
             try:
                 with db.transaction(force_rollback=True):
                     db.execute("SET LOCAL lock_timeout='500ms'")
@@ -180,15 +189,14 @@ class Servers:
         self.first_live=threading.Event()
         self.failure=[]
         self.age=0
-        self.count=0
+        self.beats={node:[] for node in self.l.ids.values()}
         def observe():
             try:
                 with psycopg.connect(self.r.owner,autocommit=True) as db:
                     start=db.execute("SELECT clock_timestamp()").fetchone()[0]
                     while not self.end.is_set():
-                        held,kill,leases,assigned,sending=db.execute("""SELECT
-                         EXISTS(SELECT FROM pg_locks WHERE relation='inv.project_nodes'::regclass
-                         AND mode='ShareLock' AND granted),kill_switch,
+                        held=self.holders(db)==[self.holder]
+                        kill,leases,assigned,sending=db.execute("""SELECT kill_switch,
                          EXISTS(SELECT FROM inv.resource_leases WHERE released_at IS NULL),
                          EXISTS(SELECT FROM inv.project_nodes WHERE enabled),
                          EXISTS(SELECT FROM inv.execution_deliveries WHERE phase IN ('queued','uncertain'))
@@ -197,10 +205,16 @@ class Servers:
                         rows=self.sample(db)
                         if all(s=="online" and ts>start and v==3 and ok for _,s,ts,v,ok,_ in rows):
                             if not self.first_live.is_set():
-                                assert held
+                                assert held and self.holders(db)==[self.holder]
                                 self.first_live.set()
                                 self.mark("five-probes-under-lock")
-                            self.count+=1
+                            for node,_,stamp,_,_,age in rows:
+                                prior=self.beats[node]
+                                assert 0<=age<=HEARTBEAT_SILENCE_SECONDS
+                                if not prior or stamp!=prior[-1]:
+                                    if prior:
+                                        assert 0<(stamp-prior[-1]).total_seconds()<=HEARTBEAT_SILENCE_SECONDS
+                                    prior.append(stamp)
                             self.age=max(self.age,max(float(row[-1]) for row in rows))
                         elif self.first_live.is_set():
                             raise RuntimeError("lost authenticated heartbeat")
@@ -234,8 +248,10 @@ class Servers:
         if n==2:
             assert "ASSIGNMENT_LOCK_RELEASED" in out and self.first_live.is_set() and not self.failure
         self.unlocked()
+        self.started={}
         for name in WRITERS:
             spec=info(name)
+            self.started[name]=(spec["Id"],spec["State"]["StartedAt"])
             assert spec["RestartCount"]==0 and spec["State"]["Running"]
             mount=next(x for x in spec["Mounts"] if x["Destination"].startswith("/run/saintvision"))
             assert (self.l.state/"control-cert.pem").read_bytes() in [
@@ -292,6 +308,7 @@ class Servers:
             r.put(home/"scope.json",canonical(dict(tenant=r.tenant,epoch=r.epoch,nodes=self.l.ids)))
             r.put(home/"slot",b"node3")
             self.t=time.monotonic()
+            return  # NB-182 itself executes out, in the same terminal as the DBA prompt.
         p=pexpect.spawn("/usr/local/sbin/sv-drain",[action,"all"],encoding="utf8",echo=False,
                         env=dict(clean(),INV_PROVISION_DSN=r.owner,SV_DRAIN_WAIT="15"),timeout=70)
         try:
@@ -318,8 +335,19 @@ class Servers:
         self.online(3)
         self.end.set()
         self.thread.join(5)
-        assert not self.thread.is_alive() and not self.failure and self.count
-        print("HEARTBEAT_WINDOW",self.count,self.age,flush=True)
+        assert not self.thread.is_alive() and not self.failure
+        for name in WRITERS:
+            spec=info(name)
+            assert (spec["Id"],spec["State"]["StartedAt"])==self.started[name]
+            assert spec["State"]["Running"] and spec["RestartCount"]==0
+            if name==WRITERS[2]:
+                assert spec["State"]["Health"]["Status"]=="healthy"
+        assert run("curl","--noproxy","*","-fsS","-o","/dev/null","-w","%{http_code}","--max-time","5","http://127.0.0.1:8080/readyz")=="200"
+        self.unlocked()
+        counts=[len(group) for group in self.beats.values()]
+        assert min(counts)>1
+        gap=max((b-a).total_seconds() for group in self.beats.values() for a,b in zip(group,group[1:]))
+        print("HEARTBEAT_WINDOW",counts,self.age,gap,flush=True)
         self.drain("back")
         backup(self.l,cycle,2)
 
