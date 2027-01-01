@@ -126,6 +126,28 @@ def inspect(conn, raw, expected, trust):
         return bool(ok)
 
     check(phase == expected, "PHASE")
+    origins = conn.execute(
+        """
+        SELECT f.operation::text,f.origin_operation::text,f.approval,o.digest
+        FROM sv_transition.fleet_foundings f JOIN sv_transition.operations o USING(operation,scope)
+        WHERE f.scope=%s AND f.kind='begin'""",
+        (scope(doc),),
+    ).fetchall()
+    if len(origins) == 1:
+        first, source, original, pin = origins[0]
+        original = bytes(original)
+        start = parse(original)
+        check(
+            tip[3] == first == source == start["operation"]
+            and digest(original) == pin
+            and scope(start) == scope(doc)
+            and ACTIONS[start["purpose"]] == "begin"
+            and start["predecessor"] is None,
+            "ORIGIN",
+        )
+    else:
+        errors.append("ORIGIN")
+
     metadata = conn.execute(
         """SELECT o.batch,o.plan_digest,o.predecessor::text,f.ca_digest,f.control_certificate,
             f.control_spki,f.signer_spki,f.backup_digest,f.restore_receipt_digest
