@@ -132,7 +132,7 @@ def install(home, files, plan):
         items = [(config / "client-ca.pem", files["ca.pem"], 0, 0o444),
                  (config / "node-cert.pem", files["node-cert.pem"], 0, 0o444),
                  (config / "launch-signer.pub", files["signer.pub"], 0, 0o444),
-                 (state / "peer-policy.json", files["peer-policy.json"], 1000, 0o600)]
+                 (state / "peer-policy.json", files["peer-policy.json"], 0, 0o444)]
         if "limits.json" in files:
             items.append((config / "limits.json", files["limits.json"], 0, 0o444))
         else:
