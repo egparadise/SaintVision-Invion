@@ -51,6 +51,14 @@ if ($LASTEXITCODE -ne 0) { throw 'STOP' }
 
 조직, 세대, operation(최종 창설 작업 번호), previousBatch(그 창설 원문의 planDigest), 장비 다섯 대, 만료, 파일 11개를 대조한다. 맞으면 표시된 목록 해시를 다시 입력하고 기존 운영자 키 암호를 입력한다. PC4가 check_cutover로 재검증한 뒤 `Verified and pinned`와 같은 해시를 확인한다. PC4의 폴더에는 확장자가 .tar 또는 .dump인 **암호문** 11개와 backup.json, backup.sig가 남는다. 신뢰 폴더의 `first-release-inventories/<작업 번호>.sha256`에는 backup.json의 해시가 남는다. 첫 마감까지 이동·덮어쓰기·권한 변경을 하지 않는다.
 
+## 표식이 있는 새 창설의 백업과 복원
+
+PC4에는 이 판의 node_fixed_host와 node_signed_layout도 필요하다. 백업할 때 원래 노드는 서명된 배치와 실제 폴더를 전후로 검사한다. config 묶음은 최상위 .sv-founding-id, transition-layout/layout.json과 layout.sig 및 별도 .sv-host-evidence/fixed-host.json과 fixed-host.sig를 담는다. 마지막 두 파일은 workerRoot에서 가져온 증거이므로 config에 그대로 설치하지 않는다. state 묶음은 최상위와 journal 아래의 .sv-founding-id를 보존한다. 세 표식은 각각 root:root 0400인 32바이트 파일이다.
+
+PC4는 목록을 만들거나 재개할 때 메모리에서 두 배치 서명과 조직·세대·장비·실행 파일·경로·배치 해시 및 세 표식의 SHA256을 대조한다. 누락, 다른 장비의 값, 서명이나 권한 불일치가 있으면 서명 단계로 가지 않는다. 이 확인은 백업 시점의 원본을 입증한다. 과거 배치에 표식을 임의로 추가하거나 기존 서명을 고치지 않는다.
+
+**디스크를 잃은 뒤에는 복원 사본으로 기동하지 않는다.** 정상 재부팅으로 세 폴더와 표식 파일의 inode 및 표식 내용이 유지되면 기존 식별 검사를 통과할 수 있다. 새 디스크에 같은 내용을 풀어 inode가 바뀌면 node_fixed_host.check_sources가 거절한다. 배정을 보류하고 암호문, 서명과 원장을 그대로 보관한다. node_fixed_relocation.verify_relocation은 증거 검사 함수이며 이 판에는 이를 호출해 새 위치를 승인하는 운영 명령이 없다. 이미 완료한 창설은 node_founding_enroll.recover_committed로 재게시할 수 없다. 새 위치를 승인할 절차가 마련되기 전에는 기존 장비로 재등록하거나 새 창설을 임의로 실행하지 않는다.
+
 ## 끊겼을 때
 
 - PC5에 온전한 backup.json이 있다면 입력값과 폴더를 그대로 두고 위 명령의 `collect`만 `resume`으로 바꾼다. PC4에서 다시 읽어 원문과 같을 때만 같은 서명과 핀을 확인한다.
