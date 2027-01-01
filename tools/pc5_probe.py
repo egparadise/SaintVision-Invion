@@ -48,7 +48,7 @@ def prove(docker, manager, image, port, existing):
     def container():
         doc, = json.loads(docker("inspect","--type=container",cid))
         require(doc["Id"]==cid and doc["Name"]=="/"+name and doc["Image"]==image
-                and doc["Config"]["Labels"][LABEL]==token, "trial container changed")
+                and (doc["Config"]["Labels"] or {}).get(LABEL)==token, "trial container changed")
         return doc
 
     def mount(path,sub="",ro=False):
@@ -57,6 +57,18 @@ def prove(docker, manager, image, port, existing):
 
     common = ["--pull=never","--read-only","--security-opt=no-new-privileges","--cap-drop=ALL",
               "--pids-limit=64","--label",label]
+
+    helpers = set()
+
+    def clean_helpers():
+        for ident in docker("ps","-aq","--no-trunc","--filter","label="+label).split():
+            if ident==cid:
+                continue
+            require(HEX.fullmatch(ident),"invalid helper ID")
+            info, = json.loads(docker("inspect","--type=container",ident))
+            require(info["Id"]==ident and info["Name"] in helpers and info["Image"]==manager
+                    and info["Config"]["Labels"][LABEL]==token,"unrecognized helper")
+            require(docker("rm","-f",ident)==ident,"helper cleanup")
 
     def helper(*args, source=None, peer=False, entry=False):
         check_volume()
@@ -71,7 +83,9 @@ def prove(docker, manager, image, port, existing):
         if not entry:
             options += ["--entrypoint","/usr/local/bin/python"]
             args = ("-B",SCRIPT,*args)
-        return docker("run","--rm",*common,*options,manager,*args)
+        helper_name = name+"-"+secrets.token_hex(8)
+        helpers.add("/"+helper_name)
+        return docker("run","--rm","--name",helper_name,*common,*options,manager,*args)
 
     def boot(phase,index):
         check_volume()
@@ -129,9 +143,12 @@ def prove(docker, manager, image, port, existing):
         boot("second",1)
     finally:
         try:
-            if cid and HEX.fullmatch(cid):
-                container()
-                require(docker("rm","-f",cid)==cid,"trial cleanup")
+            try:
+                clean_helpers()
+            finally:
+                if cid and HEX.fullmatch(cid):
+                    container()
+                    require(docker("rm","-f",cid)==cid,"trial cleanup")
         finally:
             try:
                 if network and HEX.fullmatch(network):
@@ -141,7 +158,8 @@ def prove(docker, manager, image, port, existing):
                 if volume:
                     check_volume()
                     require(docker("volume","rm",name)==name,"volume cleanup")
-    require(inventory(docker,port)==existing and name not in docker("volume","ls","-q").splitlines()
+    require(not docker("ps","-aq","--no-trunc","--filter","label="+label)
+            and inventory(docker,port)==existing and name not in docker("volume","ls","-q").splitlines()
             and VOLUME not in docker("volume","ls","-q").splitlines()
             and name not in docker("network","ls","--format","{{.Name}}").splitlines(),"cleanup differs")
     return round(time.monotonic()-started,2)

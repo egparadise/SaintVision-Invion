@@ -23,7 +23,7 @@ jobs:
       - run: |
           set -euo pipefail
           python -m pip install cryptography pytest
-          python -m pytest --noconftest -q tests/test_pc5_ready.py
+          python -m pytest --noconftest -q tests/test_pc5_ready.py tests/test_pc5_probe.py
           python tools/package_normal_renewal.py --repository "$PWD/baseline" --output "$RUNNER_TEMP/n.tar"
           mkdir "$RUNNER_TEMP/n"
           tar xf "$RUNNER_TEMP/n.tar" -C "$RUNNER_TEMP/n"

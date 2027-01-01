@@ -153,6 +153,19 @@ def heartbeat(pin,phase):
             pass
         else:
             raise ValueError("retired root accepted")
+        stale=ssl.create_default_context(cafile="/peer/next-ca.pem")
+        stale.load_cert_chain("/peer/cert.pem","/peer/key.pem")
+        denied=http.client.HTTPSConnection("127.0.0.1",8443,context=stale,timeout=5)
+        try:
+            denied.request("POST","/v1/heartbeats",canonical(dict(nonce=secrets.token_hex(32))),
+                           {"Content-Type":"application/json"})
+            require(denied.getresponse().status in (401,403), "retired client accepted")
+        except ssl.SSLError as error:
+            require(error.reason in ("TLSV1_ALERT_UNKNOWN_CA","SSLV3_ALERT_BAD_CERTIFICATE",
+                                     "TLSV13_ALERT_CERTIFICATE_REQUIRED","SSLV3_ALERT_HANDSHAKE_FAILURE",
+                                     "TLSV1_ALERT_CERTIFICATE_UNKNOWN"),"unexpected TLS failure")
+        finally:
+            denied.close()
     ctx = ssl.create_default_context(cafile=prefix+"ca.pem")
     ctx.load_cert_chain(prefix+"cert.pem","/peer/key.pem")
     c = http.client.HTTPSConnection("127.0.0.1",8443,context=ctx,timeout=5)
