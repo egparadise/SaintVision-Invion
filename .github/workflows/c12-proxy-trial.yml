@@ -1,0 +1,92 @@
+name: C12 rehearsal on a runner with the outbound proxy
+'on':
+  push:
+    branches:
+    - ci/claude/c12-proxy3-6ea253af
+permissions:
+  contents: read
+jobs:
+  proxy:
+    name: ${{ matrix.job }}-${{ matrix.n }}
+    strategy:
+      fail-fast: false
+      matrix:
+        n:
+        - 1
+        - 2
+        - 3
+        - 4
+        - 5
+        - 6
+        job:
+        - first-job
+        - start-order
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PYTHONPATH: .:src:services/control-plane/src:tools:tests:tests/integration
+      PRODUCT: ${{ github.sha }}
+      PRIOR: 72af3e4257462a98f6af2e7c55ddae05adbcefed
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Continue only where the runner has the outbound proxy
+      run: python3 -c 'import sys; sys.path.insert(0, "tests"); import hosted_gateway_port as p; found = p.owner(); print("RUNNER_PROXY", "present" if found else "absent"); print("HAS_PROXY=" + ("1" if found else "0"), file=open(__import__("os").environ["GITHUB_ENV"], "a"))'
+    - name: Fetch digest-locked CI images
+      run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" postgres:16-alpine python:3.12-slim docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629 nginx:1.27-alpine python@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd
+      if: env.HAS_PROXY == '1'
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+      if: env.HAS_PROXY == '1'
+    - uses: actions/setup-go@v5
+      with:
+        go-version: 1.25.6
+        cache: false
+      if: env.HAS_PROXY == '1'
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+        cache-dependency-path: apps/web/package-lock.json
+      if: env.HAS_PROXY == '1'
+    - name: Install Python test dependencies and Chromium
+      run: 'python -m pip install -q -r requirements-backend.txt -r requirements-test.txt playwright==1.62.0
+
+        python -m playwright install chromium
+
+        '
+      if: env.HAS_PROXY == '1'
+    - name: Build real production web bundle (apps/web/dist)
+      working-directory: apps/web
+      run: 'npm ci --ignore-scripts
+
+        python3 "$GITHUB_WORKSPACE/tools/ci_images.py" pgvector/pgvector:pg16
+
+        npm run build
+
+        test -f dist/index.html
+
+        '
+      if: env.HAS_PROXY == '1'
+    - name: Build inv-node, packaged product workload image (docs/workload-image.md)
+      run: "set -euo pipefail\nexport CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local\nimage=\"$GITHUB_WORKSPACE/.work/node-image\"\nmkdir -p \"$image\" \"$GITHUB_WORKSPACE/dist\" \"$GITHUB_WORKSPACE/.work/fabric-screen-proof\"\n\n(cd services/node-agent && go build -mod=readonly -trimpath -o \"$GITHUB_WORKSPACE/dist/inv-node\" ./cmd/inv-node)\nwctx=\"$RUNNER_TEMP/workload-ctx\"\nrm -rf \"$wctx\" \"$RUNNER_TEMP/workload-pkg\"\ncp -r deploy/workload \"$wctx\"\n(cd services/node-agent && go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o \"$wctx/inv-supervisor\" ./cmd/inv-supervisor)\ndocker build --no-cache --network=none -t \"workload-build:1\" \"$wctx\"\npython3 tools/package_workload_candidate.py \"workload-build:1\" \"$wctx/inv-supervisor\" \"$GITHUB_SHA\" \"$RUNNER_TEMP/workload-pkg\"\ndocker load -i \"$RUNNER_TEMP/workload-pkg/workload-image.tar\"\nwtag=\"$(jq -r .tag \"$RUNNER_TEMP/workload-pkg/evidence.json\")\"\nwobs=\"$(docker image inspect --format '{{.Id}}' \"$wtag\")\"\ntest \"$wobs\" = \"$(jq -r .imageId \"$RUNNER_TEMP/workload-pkg/evidence.json\")\" || test \"$wobs\" = \"$(jq -r .manifest \"$RUNNER_TEMP/workload-pkg/evidence.json\")\"\ncp \"$RUNNER_TEMP/workload-pkg/evidence.json\" \"$GITHUB_WORKSPACE/.work/fabric-screen-proof/workload-image-evidence.json\"\ndocker run --rm --network none --read-only --tmpfs /tmp --tmpfs /workspace --workdir /workspace \\\n  --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \\\n  --entrypoint /usr/local/bin/python3 \"$wtag\" -I -c \\\n  \"import shutil; assert all(shutil.which(x, path='/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/') is None for x in ('sh','bash','git','pip')); print('product-workload-shell-free-ok')\"\n\n\n{\n  echo \"INV_PYTHON_NODE_IMAGE=$wobs\"\n  echo \"INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node\"\n  echo \"INV_RUN_NODE_TESTS=1\"\n} >> \"$GITHUB_ENV\"\n"
+      if: env.HAS_PROXY == '1'
+    - name: Run pc3-${{ matrix.job }} on isolated hosted services
+      run: python -m pytest -q -s --tb=short --junitxml=/tmp/pc3-${{ matrix.job }}.xml tests/integration/pc3_release_rehearsal.py::test_pc3_${{ matrix.job == 'first-job' && 'first_job' || 'start_order' }}
+      if: env.HAS_PROXY == '1'
+    - uses: actions/upload-artifact@v4
+      if: env.HAS_PROXY == '1' && (always())
+      with:
+        name: pc3-${{ matrix.job }}-junit-${{ matrix.n }}
+        path: /tmp/pc3-${{ matrix.job }}.xml
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v4
+      if: env.HAS_PROXY == '1' && (failure() && matrix.job == 'first-job')
+      continue-on-error: true
+      with:
+        name: first-job-events
+        path: ${{ runner.temp }}/first-job-events.jsonl
+        if-no-files-found: warn
