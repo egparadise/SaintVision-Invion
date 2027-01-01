@@ -3,6 +3,7 @@ import base64
 import datetime
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -131,8 +132,11 @@ def main():
     assert prepare("odd", full, dict(worker, renewal=renewal), REPO, image) and prepare("early", dict(full, userUploads=False), worker, REPO, image)
     assert prepare("moved", full, dict(worker, outputRoot=BASE + "elsewhere"))
     # The data services only lend their volume names and the image that is running.
-    donor = json.loads(run("docker", "image", "inspect", "--format", "{{json .RepoDigests}}", "python:3.12-slim"))[0]
-    run("docker", "create", "--name", "saintvision-minio", "--mount", "type=volume,source=synthetic_minio_data,target=/data", "python:3.12-slim")
+    server, root = os.environ["MINIO_IMAGE"], ("synthetic-root", "synthetic-root-secret")
+    donor = json.loads(run("docker", "image", "inspect", "--format", "{{json .RepoDigests}}", server))[0]
+    run("docker", "network", "create", "synthetic-net")
+    run("docker", "run", "-d", "--name", "saintvision-minio", "--network", "synthetic-net", "--network-alias", "minio", "-e", "MINIO_ROOT_USER=" + root[0], "-e", "MINIO_ROOT_PASSWORD=" + root[1],
+        "--mount", "type=volume,source=synthetic_minio_data,target=/data", server, "server", "/data")
     run("docker", "run", "-d", "--name", "saintvision-postgres", "--network", "none", "-e", "POSTGRES_DB=saintvision", "-e", "POSTGRES_PASSWORD=synthetic-other-secret",
         "--mount", "type=volume,source=synthetic_postgres_data,target=/var/lib/postgresql/data", "postgres:16-alpine")
     sql = lambda text: run("docker", "exec", "saintvision-postgres", "psql", "-h", "127.0.0.1", "-U", "postgres", "-d", "saintvision", "-X", "-v", "ON_ERROR_STOP=1", "-Atc", text)
@@ -142,7 +146,7 @@ def main():
             break
         except subprocess.CalledProcessError:
             time.sleep(1)
-    sql("CREATE SCHEMA inv; " + " ".join(f"CREATE TABLE inv.workspace_{name}(x int);" for name in ("checkouts", "edits", "restores", "starts", "resumptions")))
+    sql("CREATE SCHEMA inv; " + " ".join(f"CREATE TABLE inv.workspace_{name}(x int);" for name in ("checkouts", "edits", "restores", "starts", "resumptions")) + " CREATE TABLE inv.storage_objects(provider_id text, state text);")
     wanted = set(re.findall(r"\$\{([A-Z0-9_]+):\?", (OLD_REPO / "docker-compose.prod.yml").read_text("utf-8")))
     later = set(re.findall(r"\$\{([A-Z0-9_]+):\?", (REPO / "docker-compose.prod.yml").read_text("utf-8"))) - wanted
     assert later == {"INV_POSTGRES_VOLUME", "INV_MINIO_VOLUME", "INV_MINIO_IMAGE"}, later
@@ -164,17 +168,18 @@ def main():
                  product=put(box / "product.pem", pem(product)), jwks=put(box / "jwks.json", jwks(6)))
 
     def values(step, tag="next", **change):
-        row = dict(env=env, policy="policy-v1", profile="training:renewable:2", space="keep", business="keep", minio=donor, **files)
+        row = dict(env=env, policy="policy-v1", profile="training:renewable:2", space="keep", business="keep", minio=donor, store="local", key_file="none", **files)
         row.update(change)
         return {"check, env, make 가운데 하나": step, "지금 서버를 켤 때 쓴 환경 파일의 절대 경로": row["env"], "승인된 backend 이미지의 sha256: ID": image,
                 "포털 주소. https:// 로 시작하고 끝에 /가 없음": PORTAL, "허가를 갱신할 승인된 정책 이름": row["policy"], "허가를 갱신할 승인된 실행 프로필 이름": row["profile"],
                 "옛 설정에 작업 공간이 있으면 keep, 없으면 later": row["space"], "옛 설정에 업무 기능이 있으면 keep, 없으면 on": row["business"],
                 "옛 환경 파일에 INV_MINIO_IMAGE가 있으면 none, 없으면 승인된 저장소@sha256:64자": row["minio"], "S3의 루트 공개 인증서 파일": row["ca"],
+                "check가 S0_DECISION에 낸 STORE. remote, start, local 가운데 하나": row["store"], "NB-188이 만든 object-store.json의 절대 경로. 없으면 none": row["key_file"],
                 "S3의 임시 서버 인증서 파일. 발급 CA 인증서가 이어져 있음": row["cert"], "S3에서 만든 서버 개인키 파일": row["key"],
                 "NB-145의 product.pem 절대 경로": row["product"], "새로 받아 대조한 로그인 공개키 묶음 jwks.json": row["jwks"],
                 "실행용 접속 문자열 파일의 절대 경로": dsn, "새로 만들 S4 설정 폴더의 절대 경로": box / tag, "새로 만들 환경 파일의 절대 경로": box / (tag + ".env"),
                 "새 API 설정 볼륨 이름": tag + "-api", "새 worker 설정 볼륨 이름": tag + "-worker"}
-    with Site(pc3=True, hide=["synthetic-secret-value", "synthetic-other-secret"]) as t:
+    with Site(pc3=True, hide=["synthetic-secret-value", "synthetic-other-secret", "synthetic-root-secret", "synthetic-writer-secret"]) as t:
         for tag, words in (("odd", "worker.json renewal"), ("early", "api.json userUploads")):
             containers(tag)
             t.no("a key 0074 never took", "NB-184", values("check", env=envs[tag]), "옛 설정에 있습니다: " + words)
@@ -186,7 +191,7 @@ def main():
         containers("bare")
         choice = dict(env=envs["bare"], space="later", business="on")
         out = t.no("no workspace and no business, undecided", "NB-184", values("check", env=envs["bare"]), "GAP SPACE가 옛 설정과 다름")
-        assert "GAP BUSINESS가" in out and "S0_DECISION SPACE=later BUSINESS=on" in out
+        assert "GAP BUSINESS가" in out and "S0_DECISION SPACE=later BUSINESS=on STORE=local" in out
         folder = Path(BASE + "restore/generation-synthetic")
         folder.mkdir(parents=True)
         t.no("restored files without a workspace", "NB-184", values("check", **choice), "작업 데이터가 남아 있음: restore")
@@ -207,11 +212,12 @@ def main():
                 ("a line twice", dict(env=twice), "정확히 한 번", None), ("a missing line", dict(env=short), "요구하는 줄이 없음: POSTGRES_PASSWORD", None),
                 ("another data volume", dict(env=wrong), "GAP INV_POSTGRES_VOLUME", None)):
             t.no(label, "NB-184", values("check", **change), words, code)
-        out = t.ok("NB-184", values("check"), "S0_DECISION SPACE=keep BUSINESS=keep")
+        out = t.ok("NB-184", values("check"), "S0_DECISION SPACE=keep BUSINESS=keep STORE=local")
         assert "OLD_CONFIG_USABLE" in out
         for row in ("worker.json renewal 0074 no new yes now no", "worker.json lanes 0074 no new yes now no", "api.json approvalLogin 0074 no new yes now no",
                     "api.json userUploads 0074 no new yes now no", "api.json workspace 0074 yes new yes now yes", "api.json business 0074 yes new yes now yes"):
             assert "KEY " + row in out, row
+        started_in_store = stores(t, box, values, containers, sql, full, worker, old, prepare, envs)
         # The stop block and the way back call the new release's compose file with the old environment.
         compose = lambda file: subprocess.run(["bash", "-c", "set -a; . \"$1\"; docker compose -f docker-compose.prod.yml config -q", "x", file], cwd=REPO, capture_output=True, stdin=subprocess.DEVNULL).returncode
         t.ok("NB-184", values("check", env=complete, minio="none"), "OLD_CONFIG_USABLE")
@@ -256,12 +262,80 @@ def main():
     assert (box / "next.env").read_bytes() == env.read_bytes().replace(b"'now-worker'", b"next-worker").replace(b"now-", b"next-") + added
     assert (box / "next.env").stat().st_mode & 0o777 == 0o600
     # The start code of each release decides, not this check: new takes new, 0074 still takes its own, and never the new one.
-    seen = {name: started(*row) for name, row in dict(new=(image, "next-api", "next-worker"), plain=(image, "plain-api", "plain-worker"), back=(before74, "now-api", "now-worker"),
+    seen = {name: started(*row) for name, row in dict(new=(image, "next-api", "next-worker"), plain=(image, "plain-api", "plain-worker"), store=(image, "first-api", "first-worker"), back=(before74, "now-api", "now-worker"),
                                                       barely=(before74, "bare-api", "bare-worker"), crossed=(before74, "next-api", "next-worker")).items()}
     note("STARTED", json.dumps(seen))
-    assert all(seen[name] == ["ok", "ok"] for name in ("new", "plain", "back", "barely")) and all(row.startswith("refused") for row in seen["crossed"])
+    assert all(seen[name] == ["ok", "ok"] for name in ("new", "plain", "store", "back", "barely")) and all(row.startswith("refused") for row in seen["crossed"])
+    assert started_in_store
     five(box, image, dsn, pem(Ed25519PrivateKey.generate()), {k: v.read_bytes() for k, v in files.items()})
     note("config PASS")
+
+
+def stores(t, box, values, containers, sql, full, worker, old, prepare, envs):
+    """Where results are kept now: the three cases, and a first result in the object store for the second."""
+    mc = lambda lines, text="": subprocess.run(["docker", "exec", "-i", "saintvision-minio", "sh", "-ec", 'export MC_HOST_local="http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@127.0.0.1:9000"; ' + lines],
+                                              input=text, text=True, check=True, capture_output=True, timeout=60)
+    writer = dict(accessKeyId="synthetic-writer", secretAccessKey="synthetic-writer-secret")
+    key = put(box / "object-store.json", writer)
+    run("docker", "cp", REPO / "deploy/intranet/storage/product-policy.json", "saintvision-minio:/tmp/product.json")
+    mc('read -r user; read -r pass; mc admin policy create local saintvision-product /tmp/product.json; printf "%s\\n%s\\n" "$user" "$pass" | mc admin user add local; mc admin policy attach local saintvision-product --user "$user"',
+       "\n".join(writer.values()) + "\n")
+    unmet = "S17의 파일 항목과 05의 9~11은 미충족"
+    objects = Path(BASE + "objects")
+    objects.mkdir(parents=True, exist_ok=True)
+    out = t.ok("NB-184", values("check"), "STORE_CASE 2")
+    assert "전용 쓰기 계정의 접속 파일이 없음" in out and unmet in out
+    t.no("the store without an account", "NB-184", values("check", store="start"), "GAP STORE가 지금 상태와 다름. 적을 값: local")
+    for label, change, words in (("no bucket", {}, "버킷 saintvision-objects가 없음"), ("another secret", dict(key_file=put(box / "wrong-store.json", dict(writer, secretAccessKey="another"))), "저장소를 읽지 못함"),
+                                 ("another form", dict(key_file=put(box / "odd-store.json", dict(writer, region="x"))), "접속 파일의 형식이 다름")):
+        out = t.no(label, "NB-184", values("check", **dict(dict(store="start", key_file=key), **change)), "적을 값: local")
+        assert "저장소로 시작할 수 없음: " in out and words in out, label
+    mc("mc mb local/saintvision-objects")
+    start = dict(store="start", key_file=key)
+    sql("INSERT INTO inv.storage_objects VALUES ('local-bounded-v1','deleted'),('s3-compatible-v1','ready')")
+    out = t.ok("NB-184", values("check", **start), "STORE_CASE 2")
+    assert "S4에서 저장소로 시작함" in out and "STORE=start" in out and unmet not in out
+    t.no("the folder kept although the store works", "NB-184", values("check", key_file=key), "적을 값: start")
+    # One result anywhere is the third case, also when it appears between S0 and S4.
+    sql("INSERT INTO inv.storage_objects VALUES ('local-bounded-v1','ready')")
+    out = t.no("a recorded result", "NB-184", values("make", "first", **start), "적을 값: local")
+    assert "STORE_CASE 3 로컬 폴더에 결과가 있음. DB 1 파일 0" in out and unmet in out and not (box / "first").exists()
+    t.ok("NB-184", values("check", key_file=key), "STORE_CASE 3")
+    sql("DELETE FROM inv.storage_objects WHERE provider_id='local-bounded-v1' AND state='ready'")
+    left = put(objects / ("obj-" + "a" * 32), b"result")
+    out = t.no("a result file", "NB-184", values("make", "first", **start), "적을 값: local")
+    assert "DB 0 파일 1" in out and left.read_bytes() == b"result"
+    left.unlink()
+    out = t.ok("NB-184", values("make", "first", **start), "S4_CONFIG_READY first-api first-worker", limit=240)
+    assert "STORE start" in out
+    api, job = (json.loads((box / "first" / name).read_bytes()) for name in ("api.json", "worker.json"))
+    assert "outputRoot" not in job and api["configurationReadiness"]["objectStore"]["bucket"] == "saintvision-objects" and "userUploads" not in api
+    # The new worker's own provider, from these volumes, keeps one result and reads it back.
+    code = ("import json,hashlib,uuid\n"
+            "from inv.worker import _output_provider\n"
+            "p=_output_provider(json.load(open('/run/saintvision-worker/worker.json')))\n"
+            "at=p.locator(str(uuid.uuid4()),'prj_'+'0'*26,'run-outputs',str(uuid.uuid4())); d=hashlib.sha256(b'abc').hexdigest()\n"
+            "p.put(at,b'abc',d); assert p.get(at,d,3)==b'abc'; p.delete(at); print('KEPT',p.provider_id)")
+    said = run("docker", "run", "--rm", "--network", "synthetic-net", "--user", "65532:65532", "-e", "INV_API_CONFIG=" + API + "/api.json", "--mount", f"type=volume,source=first-api,target={API},readonly",
+               "--mount", f"type=volume,source=first-worker,target={WORK},readonly", IMAGE, "python", "-c", code)
+    assert said == "KEPT s3-compatible-v1", said
+    # The first case: the old server already used the store.
+    remote = dict(full, configurationReadiness=dict(objectStore=dict(api["configurationReadiness"]["objectStore"], credentialFile=API + "/old-store.json")))
+    put(old / "old-store.json", writer)
+    plain = {k: v for k, v in worker.items() if k != "outputRoot"}
+    for tag, prefix, words in (("kept", "saintvision/product", "계획대로 켬"), ("apart", "another", "켤 수 없음")):
+        remote["configurationReadiness"]["objectStore"]["prefix"] = prefix
+        assert prepare(tag, remote, plain)
+        containers(tag)
+        file = put(box / (tag + "-old.env"), envs["now"].read_bytes().replace(b"now-", tag.encode() + b"-"))
+        out = t.ok("NB-184", values("check", env=file, store="remote"), "STORE_CASE 1 이미 저장소를 씀")
+        assert words in out and "STORE=remote" in out
+    t.no("a store taken for a folder", "NB-184", values("check", env=file), "적을 값: remote")
+    (old / "old-store.json").unlink()
+    put(old / "api.json", full)
+    put(old / "worker.json", worker)
+    containers("now")
+    return True
 
 
 def five(box, image, dsn, signer, files):

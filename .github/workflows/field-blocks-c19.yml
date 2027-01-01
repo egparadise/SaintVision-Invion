@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [keys, login, session, quiet, access, config, timer]
+        part: [keys, login, session, quiet, access, config, timer, uploads]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,20 +46,54 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/ci_images.py python:3.12-slim postgres:16-alpine
+          echo "MINIO_IMAGE=$(python3 tools/ci_images.py --ref coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629)" >> "$GITHUB_ENV"
           docker build --pull=false -f deploy/Dockerfile.backend -t founding-api:trial .
           # The release that served schema 0074, from its own commit and its own build file.
           git fetch -q --depth=1 origin 31e466c45ef7c79658b5448b1c03844f0084b49a
           sudo install -d -m 755 /opt/saintvision/old74
           git archive 31e466c45ef7c79658b5448b1c03844f0084b49a | sudo sh -c 'umask 022; tar -x --no-same-permissions -C /opt/saintvision/old74'
           docker build --pull=false -f /opt/saintvision/old74/deploy/Dockerfile.backend -t old74:trial /opt/saintvision/old74
+      - name: The product's own data services, server image and storage proxy
+        if: matrix.part == 'uploads'
+        run: |
+          set -euo pipefail
+          sudo /opt/saintvision/venv/bin/pip install -q -r requirements-test.txt
+          python3 tools/ci_images.py python:3.12-slim postgres:16-alpine
+          minio=$(python3 tools/ci_images.py --ref coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629)
+          proxy=$(python3 tools/ci_images.py --ref nginx@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce)
+          docker build --pull=false -f deploy/Dockerfile.backend -t founding-api:trial -t sv-control-plane -t sv-worker .
+          docker volume create sv_pg && docker volume create sv_minio
+          secret=$(openssl rand -hex 20); pass=$(openssl rand -hex 20); user=$(openssl rand -hex 9)
+          echo "::add-mask::$secret"; echo "::add-mask::$pass"; echo "::add-mask::$user"
+          sudo install -d -m 700 /root/field-private
+          {
+            printf '%s=%s\n' INV_RELEASE_COMPOSE_PROJECT sv INV_POSTGRES_VOLUME sv_pg INV_MINIO_VOLUME sv_minio INV_MINIO_IMAGE "$minio" POSTGRES_PASSWORD "$secret" MINIO_ROOT_USER "$user" MINIO_ROOT_PASSWORD "$pass" \
+              SAINTVISION_DEV_CERT_DIR /unused INV_WEB_AUTH_CONFIG /unused/a.js
+          } | sudo sh -c 'umask 077; cat > /root/field-private/data.env'
+          sudo bash -euo pipefail -c 'set -a; . /root/field-private/data.env; INV_CONFIG_VOLUME=x; INV_WORKER_CONFIG_VOLUME=x; INV_BUSINESS_DSN=x; INV_RUNTIME_DSN=x; INV_RECOVERY_EPOCH=x; set +a
+            docker compose -p sv -f docker-compose.prod.yml up -d --no-build postgres minio'
+          for n in {1..60}; do docker exec saintvision-postgres pg_isready -h 127.0.0.1 -U postgres && break; sleep 1; done
+          echo "INV_TEST_ADMIN_DSN=host=127.0.0.1 port=5432 dbname=postgres user=postgres password=$secret" >> "$GITHUB_ENV"
+          echo "MINIO_IMAGE=$minio" >> "$GITHUB_ENV"; echo "PROXY_IMAGE=$proxy" >> "$GITHUB_ENV"
+      - name: Turn file uploads on and off
+        if: matrix.part == 'uploads'
+        run: |
+          set -euo pipefail
+          cd /opt/saintvision/repo
+          paths="$PWD/tests/field_c19:$PWD/tests:$PWD/tests/integration:$PWD/tools:$PWD/src:$PWD/services/control-plane/src"
+          sudo --preserve-env=INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,MINIO_IMAGE,PROXY_IMAGE,CI env PYTHONPATH="$paths" /opt/saintvision/venv/bin/python -B -m pytest -p no:cacheprovider --import-mode=importlib \
+            --basetemp=/root/uploads-trial -q --tb=line --no-showlocals tests/field_c19/uploads.py > "$RUNNER_TEMP/log" 2>&1 || { sudo cat /var/tmp/field-steps || true; grep -oE '^(E   )?[A-Za-z.]*(Error|Exception)|[0-9]+ (passed|failed|error).*' "$RUNNER_TEMP/log" | tail -8; exit 1; }
+          sudo cat /var/tmp/field-steps
+          sudo grep -qx 'uploads PASS' /var/tmp/field-steps
       - name: Paste the blocks
+        if: matrix.part != 'uploads'
         env:
           PART: ${{ matrix.part }}
         run: |
           set -euo pipefail
           cd /opt/saintvision/repo
           case "$PART" in keys) file=keys.py want=3;; login) file=login.py want=1;; access) file=access.py want=1;; config) file=server_config.py want=1;; timer) file=timer.py want=1;; *) file=hygiene.py want=1;; esac
-          sudo --preserve-env=INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_WORKSPACE env PYTHONPATH="$PWD/tests/field_c19" \
+          sudo --preserve-env=INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_WORKSPACE,MINIO_IMAGE env PYTHONPATH="$PWD/tests/field_c19" \
             /opt/saintvision/venv/bin/python -B "tests/field_c19/$file" "$PART" > "$RUNNER_TEMP/log" 2>&1 || { sudo cat /var/tmp/field-steps || true; exit 1; }
           sudo cat /var/tmp/field-steps
           test "$(sudo grep -c ' PASS$' /var/tmp/field-steps)" = "$want"
