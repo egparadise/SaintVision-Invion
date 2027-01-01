@@ -33,8 +33,9 @@ def assert_used_once(w, purpose, raw):
     doc = json.loads(raw)
     with w.c.transaction():
         authority.verify_document_use(w.c, doc, raw, purpose)
-    with pytest.raises(psycopg.Error), w.c.transaction(force_rollback=True):
+    with pytest.raises(psycopg.Error) as duplicate, w.c.transaction(force_rollback=True):
         authority.authorize_operation(w.c, doc, raw, None, None, purpose, None)
+    assert duplicate.value.sqlstate == "SA084"
 
 
 def withdraw(w, node):
@@ -78,7 +79,7 @@ def withdraw(w, node):
 @pytest.mark.parametrize("postgres", ["head"], indirect=True, scope="function")
 @pytest.mark.parametrize("installing", [False, True])
 def test_single_departure_four_survivors_and_withdrawal(fleet, installing):
-    from single_operator_db import enable_single
+    from single_operator_db import change_mode, enable_single
     from node_work_preflight import before_regular_batch
 
     w = fleet
@@ -109,6 +110,19 @@ def test_single_departure_four_survivors_and_withdrawal(fleet, installing):
         assert w.counts()[2:] == (0, 0, 0)
     path.write_bytes(raw)
     assert not w.cmd(folder, "check")["applied"] and w.counts()[2:] == (0, 0, 0)
+    # A mode change between decision and use invalidates this grant, even with
+    # otherwise identical bytes. Roll back the branch to continue the same trial.
+    import node_authority as authority
+    with w.c.transaction(force_rollback=True):
+        change_mode(w.c, w.env.tenant, "independent-two", version)
+        with pytest.raises(ValueError, match="approval mode changed"):
+            authority.authorize_operation(w.c, doc, raw, None, None, "node-departure", None)
+    with w.c.transaction(force_rollback=True):
+        journal = w.pilot._load_batch_journal(w.root)
+        w.dep.authorize(w.c, w.pilot, w.root, w.state, journal, w.bundles_at[str(w.cur)],
+                        folder, w.root, apply=True)
+        authority.verify_document_use(w.c, doc, raw, "node-departure", current=True)
+    assert w.counts()[2:] == (0, 0, 0)
     assert w.cmd(folder, "apply")["applied"]
     assert_used_once(w, "node-departure", raw)
     if installing:
@@ -121,4 +135,8 @@ def test_single_departure_four_survivors_and_withdrawal(fleet, installing):
     before_regular_batch(w.state, live, pilot=w.pilot, path=w.root, revocations=w.root, leaf_seconds=7200)
     withdraw(w, removed)
     assert w.counts()[2:] == (1, 1, 1)
+    before_regular_batch(w.state, live, pilot=w.pilot, path=w.root, revocations=w.root, leaf_seconds=7200)
+    with w.c.transaction():
+        change_mode(w.c, w.env.tenant, "independent-two", version)
+    # Existing history must still verify without consuming the decision again.
     before_regular_batch(w.state, live, pilot=w.pilot, path=w.root, revocations=w.root, leaf_seconds=7200)
