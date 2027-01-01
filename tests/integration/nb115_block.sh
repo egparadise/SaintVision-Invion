@@ -28,7 +28,7 @@ if [ "$ACTION" = prepare ]; then
   export INV_RELEASE_INSPECTION_DSN
 fi
 run_id="$("$PYTHON_BIN" -I -B -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["runId"])' "$S/manifest.json" 2>/dev/null)" || { echo '중단: manifest.json을 읽지 못했습니다' >&2; exit 2; }
-out="$S/.this-run.json"; rm -f -- "$out"; : >"$out"
+out="$(umask 077; mktemp "$S/.this-run.XXXXXX" 2>/dev/null)" || { echo '중단: 결과를 받을 파일을 만들지 못했습니다' >&2; exit 2; }
 screen_drafts() {
   trap : INT
   "$PYTHON_BIN" -I -B tools/run_five_node_release_load.py --execute --manifest "$S/manifest.json" \
@@ -37,10 +37,14 @@ screen_drafts() {
 }
 rc=0
 sure "$what" "$run_id" "$why" screen_drafts || rc=$?
-"$PYTHON_BIN" -I -B - "$S" "$APPROVED_SHA" "$rc" "$ACTION" <<'PY'
+"$PYTHON_BIN" -I -B - "$S" "$APPROVED_SHA" "$rc" "$ACTION" "$out" <<'PY'
 import json, os, sys
 S, sha, rc, clean = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4] == "clean"
-J, out = os.path.join(S, "draft-journal"), os.path.join(S, ".this-run.json")
+J, out = os.path.join(S, "draft-journal"), sys.argv[5]
+def broken(*_):
+    print("중단: 이번 실행의 결과를 읽거나 지우지 못했습니다. 측정과 정리 모두 미확인입니다.", flush=True)
+    os._exit(2)
+sys.excepthook = broken
 def load(path):
     try:
         with open(path, encoding="utf-8") as f:

@@ -54,15 +54,24 @@ def shell(root):
 def execute(child, root, mode, run_id=None):
     out = root/"screen"
     journal = out/"draft-journal"
-    action = "clean" if mode in ("clean","again","no-intent","no-progress","contracts","clean-expired") else "prepare"
+    action = "clean" if mode in ("clean","again","no-intent","no-progress","contracts","clean-expired","read-error","delete-error","overlap","no-journal") else "prepare"
     block = (HERE/"nb115_block.sh").read_text()
     assert block.count("<prepare 또는 clean>")==1
     block = block.replace("<prepare 또는 clean>",action)
+    prior=set(out.glob(".this-run.*"))
     started=time.monotonic()
     print("TEST ONLY begin",mode,flush=True)
     paste(child, block)
     prompt = child.expect([r"번호 ([0-9]{4}): ",re.escape(PROMPT)])
     if prompt==0:
+        tmp,=set(out.glob(".this-run.*"))-prior
+        assert tmp.stat().st_mode & 0o777==0o600
+        if mode=="read-error":
+            tmp.chmod(0o200)
+        if mode=="delete-error":
+            out.chmod(0o500)
+        if mode=="overlap":
+            assert len(prior)==1 and tmp not in prior
         child.sendline(run_id + " " + child.match.group(1))
         if mode in ("kill","ctrl-c"):
             # Only interrupt after all creations are committed, before policy processing.
@@ -95,6 +104,26 @@ def execute(child, root, mode, run_id=None):
     assert child.isalive() and child.pid == pid
     child.expect_exact(PROMPT)
     print("TEST ONLY",mode,"terminal alive",rc,"block seconds",round(elapsed,2),flush=True)
+    if mode in ("read-error","delete-error"):
+        assert rc==2 and "종료 코드 2" in output and "미확인" in output
+        assert "Traceback" not in output and str(root) not in output and tmp.name not in output
+        assert "초안 정리: 끝남" not in output
+        if mode=="read-error":
+            assert "이번 실행의 결과가 없습니다(종료 코드 0)" in output and not tmp.exists()
+        else:
+            assert "이번 실행의 결과를 읽거나 지우지 못했습니다" in output and tmp.is_file()
+            assert json.loads(tmp.read_text())["reason"]=="APPROVED_INV_CONTRACTS_UNAVAILABLE"
+            out.chmod(0o700)
+            tmp.unlink()
+        return
+    assert set(out.glob(".this-run.*"))==prior
+    if mode in ("no-journal","overlap"):
+        assert rc==3 and "초안 정리: 미확인" in output and "초안 정리: 끝남" not in output
+        if mode=="no-journal":
+            assert "draft-journal이 없습니다" in output
+        else:
+            assert "BlockingIOError" in output
+        return
     if mode in ("clean","again"):
         assert rc==0 and "초안 정리: 끝남" in output
         r=json.loads((out/"summary.json").read_text())
@@ -291,8 +320,16 @@ def sample(a, nodes, jobs, path, containers, terminal):
     root.mkdir(mode=0o700)
     workspace = WorkspaceAPI(a.e.db, WorkingGenerations(root), runtime)
     app=create_app(a.e.db, jwt.auth, workspace=workspace)
+    from asyncio import sleep as pause
+    held,release,delay=Event(),Event(),Event()
     statuses=[]
     async def observe(scope,receive,send):
+        if delay.is_set() and "/runs/" in scope.get("path","") and not held.is_set():
+            held.set()
+            for _ in range(350):
+                if release.is_set():
+                    break
+                await pause(.01)
         async def forward(message):
             if message["type"]=="http.response.start" and scope["path"]=="/v1/session":
                 statuses.append(message["status"])
@@ -367,6 +404,7 @@ def sample(a, nodes, jobs, path, containers, terminal):
         assert statuses and statuses[-1] in (401,403)
         print("TEST ONLY http",statuses[-1],flush=True)
         issue()
+        execute(terminal,path,"no-journal",rid)
         (folder/"summary.json").unlink(missing_ok=True)
         print("TEST ONLY stage preflight",flush=True)
         execute(terminal,path,"kill",rid)
@@ -388,16 +426,32 @@ def sample(a, nodes, jobs, path, containers, terminal):
         verify("draft")
         issue()
         (folder/"release.dsn").unlink()
-        for action in ("clean","again"):
-            execute(terminal,path,action,rid)
-            verify("cancelled")
+        second=shell(path)
+        try:
+            with ThreadPoolExecutor(1) as workers:
+                delay.set()
+                first=workers.submit(execute,terminal,path,"clean",rid)
+                try:
+                    assert held.wait(12)
+                    execute(second,path,"overlap",rid)
+                finally:
+                    release.set()
+                first.result(timeout=120)
+        finally:
+            second.close(force=True)
+        verify("cancelled")
+        execute(terminal,path,"again",rid)
+        execute(terminal,path,"read-error",rid)
+        verify("cancelled")
         put(folder/"release.dsn",a.e.owner)
         contracts=REPO/"services/control-plane/src/inv/contracts.py"
         original=contracts.stat().st_mode
         try:
             contracts.chmod(0)
             execute(terminal,path,"contracts",rid)
+            execute(terminal,path,"delete-error",rid)
         finally:
+            folder.chmod(0o700)
             contracts.chmod(original)
         folder.rename(path/"test-only-interrupted")
         folder.mkdir(mode=0o700)
