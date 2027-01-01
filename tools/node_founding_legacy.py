@@ -80,8 +80,8 @@ def verified_legacy_ids(conn, tenant, epoch):
             check(last == 1, "revocation audit differs")
         check(sha(audit) == history, "channel history differs")
     ids = {row[0] for row in old}
-    check(not conn.execute("""
+    check(conn.execute("""
         SELECT FROM inv.resources WHERE tenant_id=%s AND node_id=ANY(%s) AND offered<>0
         UNION ALL SELECT FROM inv.project_nodes WHERE tenant_id=%s AND node_id=ANY(%s) AND enabled LIMIT 1
-    """,(tenant,sorted(ids),tenant,sorted(ids))).fetchone(), "retired capacity or assignment active")
+    """,(tenant,sorted(ids),tenant,sorted(ids))).fetchone() is None, "retired capacity or assignment active")
     return ids
