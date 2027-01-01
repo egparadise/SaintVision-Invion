@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -152,8 +153,6 @@ class Flow:
         self.ready_for_backup("", "NB-121", None, 0, "NB-121 extended", "MATCH checked 0")
         self.steady("NB-121")
         self.proof = self.independent()
-        # The fixture admission reads only this one value before its command list is replaced below.
-        write(folder(Path(request["workspace"]) / "operator/independent") / "backup.sha256", self.proof["sha"].encode())
 
     def independent(self, services=""):
         from node_transition_approval import TRUST
@@ -170,12 +169,6 @@ class Flow:
         if not again:
             self.paste("with a blank left", "NB-56a", dump(None), 2, "채우지 않은 값")
             assert not (base / "backup").exists()
-        else:
-            # The written withdrawal is only NOLOGIN, no password and no session. The login's own
-            # CONNECT right from its issue is still on the database, and the backup tool stops on it.
-            self.paste("second round, CONNECT right left", "NB-56a", dump(), 2, f'Unlisted roles: ["sv_cutover_login_{self.oid}"]')
-            assert not (base / "backup").exists()
-            self.connect("REVOKE", "FROM")
         pin = last_json(self.paste("second round" if again else "", "NB-56a", dump(), 0, "백업할 서비스: source",
                                    limit=300))["transferSha256"]
         self.steady("NB-56a", services)
@@ -210,10 +203,6 @@ class Flow:
         installed.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         write(installed, digest.encode())
         return dict(report=report, dump=base / "backup/snapshot.dump", sha=sha)
-
-    def connect(self, action, side):
-        self.sql(sql.SQL(f"{action} CONNECT ON DATABASE {{}} {side} {{}}").format(
-            sql.Identifier(self.info["dbname"]), sql.Identifier(f"sv_cutover_login_{self.oid}")))
 
     # -- WAL position and the two preparations -------------------------------------------------
     def quiet(self):
@@ -263,80 +252,232 @@ class Flow:
         note("FAIL wal-position", label)
         raise AssertionError("no quiet interval in three preparations")
 
-    # -- first record --------------------------------------------------------------------------
-    def capture(self, original, state, home, initial, trust, execute, capture, limit, review=None):
+    # -- NB-131, NB-132, NB-133 and the first record -------------------------------------------
+    def access(self):
+        """Everything these three blocks may change, read by an own administrator connection."""
+        return self.sql("""SELECT d.datconnlimit, (SELECT jsonb_agg(jsonb_build_array(x.grantor::int8,x.grantee::int8,
+              x.privilege_type,x.is_grantable) ORDER BY x.grantor,x.grantee,x.privilege_type)
+              FROM aclexplode(coalesce(d.datacl,acldefault('d',d.datdba))) x),
+            r.rolcanlogin, r.rolpassword, r.rolvaliduntil::text, r.oid::int8,
+            (SELECT setconfig FROM pg_db_role_setting WHERE setrole=r.oid AND setdatabase=0),
+            (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.oid) FROM pg_authid o WHERE o.oid<>r.oid)
+            FROM pg_database d JOIN pg_authid r ON r.rolname='sv_cutover_login_'||d.oid
+            WHERE d.datname=current_database()""")
+
+    def without(self, state, role):
+        return [row for row in state[1] if (row[1], row[2]) != (role, "CONNECT")]
+
+    def login_block(self, label, name, code, *words, **options):
+        values = {"원본 DB의 PGSERVICE": "source", "서비스 파일": self.home / ".pg_service.conf",
+                  "암호 파일": self.home / ".pgpass"}
+        if name == "NB-131":
+            values["승인 SHA 복원 도구 체크아웃 폴더"] = self.tools
+        if name != "NB-132" and not options:
+            options = {"target": self.info["dbname"]}
+        return self.paste(label, name, values, code, *words, asked=int(name != "NB-132"), limit=90, **options)
+
+    def unchanged(self, label, name, *words, **options):
+        before, files = self.access(), self.files()
+        self.login_block(label, name, 2, *words, **options)
+        assert self.access() == before and self.files() == files, label
+
+    def files(self):
+        return {str(p): p.read_bytes() if p.is_file() else None for p in
+                (self.private / "first-record-access.json", *sorted(self.keys.glob("*")), self.keys) if p.exists()}
+
+    def issue(self, label):
+        before = self.access()
+        out = self.login_block(label, "NB-131", 0, "FIRST_RECORD_LOGIN_ISSUED")
+        password = (self.keys / "pass").read_text().strip().rsplit(":", 1)[1]
+        assert len(password) == 48 and password not in self.passwords and password not in out
+        self.passwords.append(password)
+        self.term.hide.append(password)
+        now = self.access()
+        role, mine = now[5], [row for row in now[1] if row[1] == now[5]]
+        assert now[0] == 1 and now[2] and now[3].startswith("SCRAM-SHA-256$") and [r[2] for r in mine] == ["CONNECT"]
+        assert self.without(now, role) == [row for row in before[1] if (row[1], row[2]) != (0, "CONNECT")]
+        assert now[7] == before[7]
+        left, = self.sql("SELECT extract(epoch FROM rolvaliduntil-clock_timestamp()) FROM pg_authid WHERE oid=%s", (role,))
+        assert 840 < left <= 900, left
+        assert self.keys.stat().st_mode & 0o777 == 0o700
+        assert all(p.stat().st_mode & 0o777 == 0o600 and p.stat().st_uid == 0 for p in self.keys.iterdir())
+        self.clean_tools(label)
+        self.steady("NB-131")
+
+    def clean_tools(self, label):
+        """NB-56a and NB-131 refuse a tool folder with any extra file, so no block may leave one."""
+        left = subprocess.check_output(["git", "-C", str(self.tools), "status", "--porcelain", "--untracked-files=all",
+                                        "--ignored", "--", "tools"], text=True).splitlines()
+        if left:
+            note("FAIL the restore tool folder is no longer clean after NB-131", label, left)
+            raise AssertionError(label)
+        assert not (self.tools / "tools/__pycache__").exists()
+        note("ok   restore tool folder clean after NB-131", label)
+
+    def withdraw(self, label):
+        before = self.access()
+        self.login_block(label, "NB-132", 0, "FIRST_RECORD_LOGIN_WITHDRAWN")
+        now = self.access()
+        role = now[5]
+        assert (now[0], now[1]) == (before[0], self.without(before, role)) and now[2:4] == (False, None)
+        assert now[7] == before[7] and not self.keys.exists()
+        assert self.sql("SELECT count(*) FROM pg_stat_activity WHERE usesysid=%s", (role,)) == (0,)
+        self.steady("NB-132")
+
+    def command(self, label, action, *words, limit=180):
+        """The written prefix, then the product's own command. A subshell hides the test's short pause from bash."""
+        common = ["--guard-key", self.state / "key", "--inventory", self.state / "relations.json", "--generation", "1",
+                  "--approval", self.approval, "--signature", self.signature, "--restore-report", self.proof["report"],
+                  "--independent-backup", self.proof["dump"], "--backup-sha256", self.proof["sha"]]
+        return self.term.paste('( PGSERVICEFILE="$PRIVATE/first-record-login/service.conf" PGSERVICE=first-record '
+                               '"$PYTHON_BIN" tools/node_first_record_command.py '
+                               + shlex.join(map(str, (action, *common, *words))) + "; exit $? )", limit=limit)
+
+    def execute(self, action, *words):
+        import five_fleet_first_record as admission
+        code, out, _ = self.command(action, action, *words)
+        if code:
+            match = re.search(r"First-record admission refused \(([A-Za-z_]+)\)\.", out)
+            if not match:
+                note("FAIL", action, f"exit={code}", out[-800:])
+                raise AssertionError(action)
+            raise admission.FixtureGuardRefusal(action, match[1])
+
+    def capture(self, reader):
+        """The inspection backup through the same service file, as written for the new backup."""
+        import five_fleet_backup as backup
+        real = subprocess.run
+
+        def run(command, **options):
+            if command[:2] == ["docker", "exec"] and "pg_dump" in command:
+                env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
+                env.update(PGSERVICEFILE=str(self.keys / "service.conf"), PGSERVICE="first-record")
+                command = ["pg_dump", "--role", reader, "--no-password", "-Fc"]
+                options["env"] = env
+            return real(command, **options)
+        with patch.object(backup.subprocess, "run", run):
+            backup.recovery_set(self.request, create=True, inspection=("", reader, ""))
+
+    def record(self, request, initial):
         import five_fleet_first_record as admission
         from node_first_record import roles
-        cells = dict(zip(execute.__code__.co_freevars, (c.cell_contents for c in execute.__closure__)))
-        common = cells["common"]
-
-        def use(proof):
-            for option, value in (("--restore-report", proof["report"]), ("--independent-backup", proof["dump"]),
-                                  ("--backup-sha256", proof["sha"])):
-                common[common.index(option) + 1] = str(value)
-
-        def run(action, *words):
-            if action != "baseline":
-                return execute(action, *words)
-            left, = self.sql("SELECT extract(epoch FROM rolvaliduntil-now()) FROM pg_authid WHERE rolname=%s", (login,))
-            assert left > 360, left
-            # The document's two preparations were just done; drop only the fixture's own extra one.
-            with patch.object(admission, "psycopg"):
-                return execute(action, *words)
+        self.keys, self.passwords = self.private / "first-record-login", []
+        for setting in ("log_statement='all'", "log_min_duration_statement=0"):
+            self.sql("ALTER SYSTEM SET " + setting)
+        self.sql("SELECT pg_reload_conf()")
+        self.prepared(request, initial)
+        home = Path(request["workspace"]) / "operator"
+        self.state = folder(home / "first-record")
+        folder(self.state / "attempts")
+        names, = self.sql("""SELECT array_agg(n.nspname||'.'||c.relname) FROM pg_class c JOIN pg_namespace n
+            ON n.oid=c.relnamespace WHERE c.relkind IN ('r','p','S','m','f')
+            AND NOT (n.nspname IN ('pg_catalog','information_schema') AND c.oid<16384)
+            AND NOT (n.nspname='pg_toast' AND EXISTS(SELECT FROM pg_class p WHERE p.reltoastrelid=c.oid))""")
+        write(self.state / "relations.json",
+              json.dumps({name: admission.CATEGORIES.get(name, "other") for name in names}).encode())
+        write(self.state / "key", os.urandom(32))
         with psycopg.connect(self.dsn) as conn:
-            login = roles(conn)[0]
-        verifier, = self.sql("SELECT rolpassword FROM pg_authid WHERE rolname=%s", (login,))
-        ident = sql.Identifier(login)
-        use(self.proof)
+            login, reader, _ = roles(conn)
+        self.first_issue()
+        original = self.original
         self.prepare("first round")
         for trial in range(1, 5):
-            attempt = folder(state / "capture-1")
-            if (interrupt_scan(run, attempt, self.dsn, login)
+            attempt = folder(self.state / "capture-1")
+            if (interrupt_scan(self.execute, attempt, self.dsn, login)
                     and only_one_record(self.dsn, attempt, "sv_wal_review.pg_get_wal_records_info")):
                 break
-            attempt.rename(state / f"unused-{trial}")
+            attempt.rename(self.state / f"unused-{trial}")
         else:
             raise AssertionError("no single-record interval in four real scans")
-        self.sql(sql.SQL("ALTER ROLE {} NOLOGIN PASSWORD NULL").format(ident))
-        self.sql("SELECT pg_terminate_backend(pid,5000) FROM pg_stat_activity WHERE usename=%s", (login,))
-
-        def scan(label, code, word):
-            self.paste(label, "review-scan", (), code, word, bare={
-                "STATE/capture-N": attempt, "APPROVAL": self.approval, "KEY": state / "key"})
-        self.type("source service", "export PGSERVICE=source", 0)
-        # The source may not decide, even when everything else it needs is there.
-        for statement in ("CREATE SCHEMA sv_wal_review", "REVOKE ALL ON SCHEMA sv_wal_review FROM PUBLIC",
-                          "CREATE EXTENSION pg_walinspect WITH SCHEMA sv_wal_review"):
-            self.sql(statement)
-        self.paste("on the source, extension installed for this case", "NB-06", {"관리 DB의 PGSERVICE": "source"}, 0, "READY")
-        scan("on the source with the extension", 1, "refused (DURING_SCAN_CHANGE)")
-        assert not (attempt / "restart-only").exists()
-        self.sql("DROP EXTENSION pg_walinspect")
-        self.sql("DROP SCHEMA sv_wal_review")
+        self.unchanged("before the withdrawal", "NB-133", "NB-132를 먼저 실행합니다")
+        service = dict(host=self.info["host"], port=self.info["port"], dbname=self.info["dbname"])
+        session = psycopg.connect(**service, user=login, password=self.passwords[-1], autocommit=True)
+        assert session.execute("SELECT session_user::text").fetchone() == (login,)
+        self.withdraw("with an open session")
+        try:
+            session.execute("SELECT 1")
+            raise AssertionError("the session survived")
+        except psycopg.OperationalError:
+            session.close()
+        self.withdraw("again")
+        try:
+            psycopg.connect(**service, user=login, password=self.passwords[-1], connect_timeout=5).close()
+            raise AssertionError("the old password still opens the database")
+        except psycopg.OperationalError:
+            note("ok   the withdrawn password is refused")
         self.type("review service", "export PGSERVICE=review", 0)
-        scan("on the review database", 0, "RESTART_FROM_BASELINE_ONLY")
-        attempt.rename(state / "refused-1")
-        # Restart as written: a new backup, a new restore, a new pin, a new login, the same preparation.
-        self.proof = self.independent("PGSERVICE")
-        use(self.proof)
-        self.connect("GRANT", "TO")
-        self.sql(sql.SQL("ALTER ROLE {} LOGIN PASSWORD {} VALID UNTIL {}").format(
-            ident, sql.Literal(verifier), sql.Literal(self.sql("SELECT (now()+interval '15 minutes')::text")[0])))
+        self.paste("on the review database", "review-scan", (), 0, "RESTART_FROM_BASELINE_ONLY", bare={
+            "STATE/capture-N": attempt, "APPROVAL": self.approval, "KEY": self.state / "key"})
+        self.type("review service removed", "unset PGSERVICE", 0)
+        # No right is taken away by hand here: the second backup must pass after NB-132 alone.
+        self.proof = self.independent()
+        saved = (self.private / "first-record-access.json").read_bytes()
+        self.issue("second round")
+        assert (self.private / "first-record-access.json").read_bytes() == saved
         self.prepare("second round")
-        began = time.monotonic()
-        original(state, home, initial, trust, run, capture, limit, review=review)
-        note("ok   first record", f"captures={len(list(state.glob('capture-*')))} seconds={time.monotonic() - began:.0f}")
-
-    def after(self):
+        attempt = folder(self.state / "capture-2")
+        left, = self.sql("SELECT extract(epoch FROM rolvaliduntil-clock_timestamp()) FROM pg_authid WHERE rolname=%s", (login,))
+        assert left > 360, left
+        began, recovery = time.monotonic(), home / "recovery"
+        self.execute("baseline", "--output", attempt / "before", "--capture-dir", attempt)
+        self.capture(reader)
+        self.execute("seal", "--before", attempt / "before", "--output", attempt / "sealed", "--recovery", recovery,
+                     "--capture-dir", attempt)
+        self.execute("insert", "--attempts", self.state / "attempts", "--recovery", recovery, "--sealed",
+                     attempt / "sealed", "--confirm", admission.CONFIRM, "--capture-dir", attempt)
+        note("ok   baseline, backup, seal, insert", f"seconds={time.monotonic() - began:.0f} login left={left:.0f}")
+        self.withdraw("after the record")
         assert self.sql("SELECT count(*) FROM sv_transition.first_records") == (1,)
+        self.type("source service", "export PGSERVICE=source", 0)
+        self.paste("after the record", "reconcile", (), 0, "RECORDED_FULL_RESTORE_CLOSED", bare={
+            "<승인파일>": self.approval, "<복원보고서>": self.proof["report"]})
+        self.type("source service removed", "unset PGSERVICE", 0)
+        database = sql.Identifier(self.info["dbname"])
+        self.sql(sql.SQL("ALTER DATABASE {} CONNECTION LIMIT 7").format(database))
+        self.unchanged("with another limit", "NB-133", "저장해 둔 원래 값과도, 막은 값과도 다릅니다")
+        self.sql(sql.SQL("ALTER DATABASE {} CONNECTION LIMIT 1").format(database))
+        self.unchanged("with another name", "NB-133", "대상이나 번호가 다릅니다", target=REVIEW_DB)
+        self.login_block("", "NB-133", 0, "DATABASE_ACCESS_RESTORED 접속 한도")
+        now = self.access()
+        assert now[:2] == original[:2] and now[2:4] == (False, None) and now[7] == original[7], "not restored"
+        assert not (self.private / "first-record-access.json").exists()
+        assert len(list(self.private.glob("first-record-access.restored-*.json"))) == 1
+        self.steady("NB-133")
+        self.search()
 
-        def reconcile(label, code, word):
-            self.paste(label, "reconcile", (), code, word, bare={
-                "<승인파일>": self.approval, "<복원보고서>": self.proof["report"]})
-        reconcile("with the review service left", 2, "INDETERMINATE")
-        self.type("source service again", "export PGSERVICE=source", 0)
-        reconcile("after the record", 0, "RECORDED_FULL_RESTORE_CLOSED")
-        self.steady("the first record", "PGSERVICE")
+    def first_issue(self):
+        self.original = self.access()
+        database, other = sql.Identifier(self.info["dbname"]), sql.Identifier("field_other_login")
+        with psycopg.connect(self.dsn):
+            self.unchanged("with another connection", "NB-131", "다른 접속이나 준비된 거래가 남아 있습니다")
+        self.sql(sql.SQL("CREATE ROLE {} LOGIN").format(other))
+        self.sql(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(database, other))
+        self.unchanged("with another login's own right", "NB-131", "따로 받은 다른 로그인이 있습니다")
+        self.sql(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM {}").format(database, other))
+        self.sql(sql.SQL("DROP ROLE {}").format(other))
+        self.unchanged("with another name", "NB-131", "대상이나 번호가 다릅니다", target=REVIEW_DB)
+        self.unchanged("with another number", "NB-131", "대상이나 번호가 다릅니다",
+                       answer=lambda number: f"{self.info['dbname']} {int(number) % 9000 + 1000}")
+        assert self.access() == self.original and not self.files()
+        self.issue("first round")
+        self.unchanged("while already issued", "NB-131", "이미 발급돼 있습니다")
+
+    def search(self):
+        """The issued passwords must be nowhere but in the two removed files."""
+        shown = self.home / "history"
+        self.type("command history", f"history -w {shown}", 0)
+        typed = shown.read_text(encoding="utf-8")
+        container = "sv5h-" + self.request["runId"] + "-pg"
+        logs = subprocess.run(["docker", "logs", container], capture_output=True, check=True)
+        text = (logs.stdout + logs.stderr).decode("utf-8", "replace")
+        assert "FIRST_RECORD_LOGIN_ISSUED" in typed and "NOLOGIN PASSWORD NULL" in text and "REVOKE CONNECT" in text
+        counts = [(typed.count(p), text.count(p)) for p in self.passwords]
+        note("ok  " if counts == [(0, 0)] * 2 else "FAIL", "issued passwords in the history and the database log", counts,
+             "stored verifiers in the log", text.count("SCRAM-SHA-256$"))
+        assert counts == [(0, 0)] * 2
+        left = [str(p) for p in self.private.rglob("*") if p.is_file()
+                and any(w.encode() in p.read_bytes() for w in self.passwords)]
+        assert not left, left
         assert not self.term.closed
 
 
@@ -351,20 +492,16 @@ def stage():
 
     request = json.loads(Path(os.environ["NODE_FIVE_FLEET_INPUT"]).read_bytes())
     flow = Flow(request)
-    original, attempts = admission.admit, admission.capture_attempts
 
     def install(conn, owner):
         flow.before(owner, "fixture_writer_" + request["runId"])
 
     def admit(request, path):
-        original(request, path)
-        flow.after()
+        flow.record(request, path)
         raise Done
 
     try:
-        with (where(), patch.object(guards, "install", install), patch.object(admission, "admit", admit),
-              patch.object(admission, "independent_restore", flow.prepared),
-              patch.object(admission, "capture_attempts", lambda *a, **k: flow.capture(attempts, *a, **k))):
+        with where(), patch.object(guards, "install", install), patch.object(admission, "admit", admit):
             try:
                 initial.run(request)
             except Done:

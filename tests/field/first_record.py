@@ -34,7 +34,7 @@ def reader_process():
                 words = (entry / "cmdline").read_bytes().split(b"\0")
             except OSError:
                 continue
-            if len(words) > 2 and words[1].endswith(b"first_record_wal_diagnostics.py") and words[2] == b"baseline":
+            if len(words) > 2 and words[1].endswith((b"first_record_wal_diagnostics.py", b"node_first_record_command.py")) and words[2] == b"baseline":
                 return int(entry.name)
     return None
 
