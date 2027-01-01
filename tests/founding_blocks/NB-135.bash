@@ -1,11 +1,12 @@
 ( start || exit
+ENV_FILE='<이전 판 환경 파일. S0의 NB-184가 만든 보완본이 있으면 그 파일의 절대 경로>'
 STEP='<stop 또는 check>'
 MIGRATED='<DB 이전 전이면 no, 이전 뒤면 yes>'
 CONFIRMED='<위 세 가지를 모두 확인했으면 YES>'
 case "$STEP" in stop|check) ;; *) echo '중단: STEP에는 stop 또는 check만 적습니다' >&2; exit 2;; esac
 case "$MIGRATED" in no) want_rev=0074_device_withdrawal;; yes) want_rev=0091_single_operator_approval;; *) echo '중단: MIGRATED에는 no 또는 yes만 적습니다' >&2; exit 2;; esac
 [ "$CONFIRMED" = YES ] || { echo '중단: 세 가지를 먼저 확인하세요' >&2; exit 2; }
-cd "${REPO:?}"; readenv /etc/saintvision/upload/previous.env STEP MIGRATED want_rev
+files "$ENV_FILE"; cd "${REPO:?}"; readenv "$ENV_FILE" STEP MIGRATED want_rev
 compose() { docker compose --project-name "${INV_RELEASE_COMPOSE_PROJECT:?}" -f docker-compose.prod.yml "$@"; }
 q() { docker exec -e PGOPTIONS='-c default_transaction_read_only=on' saintvision-postgres psql -U postgres -d S4DB -X -v ON_ERROR_STOP=1 -Atc "$1"; }
 up() { local names; names="$(docker ps --format '{{.Names}}')" || { echo '중단: 켜진 컨테이너를 조회하지 못했습니다' >&2; exit 2; }; grep -Fxq "saintvision-$1" <<<"$names"; }

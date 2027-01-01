@@ -61,6 +61,16 @@ def previous(env):
         for k in ("working","objects","restore"):
             path=Path("/var/lib/saintvision")/k
             need(not path.is_symlink() and not path.parent.is_symlink() and (not os.path.lexists(path) or (path.is_dir() and not any(path.iterdir()))),"existing workspace data")
+        if env["S4_PHASE"]!="pins":
+            import tarfile
+            receipt=Path(env["RECEIPT"])
+            entries=json.loads(receipt.read_bytes())["workspaceData"]
+            for name in ("working","objects","restore"):
+                file=receipt.parent/(name+".tar")
+                need(entries[name]==dict(state="backed-up",archiveSha256=sha(file)),"archive receipt")
+                with tarfile.open(file,"r:") as tar:
+                    member,=tar.getmembers()
+                    need(member.isdir() and member.name==name,"nonempty workspace archive")
     print("S0_WORKSPACE",actual)
 
 def gate():

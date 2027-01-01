@@ -15,7 +15,7 @@ def log(*args):
     last=stamp
 metrics=os.fdopen(3,'w')
 def fail(t,e,tb):
-    log('FAIL',t.__name__,[(Path(x.filename).name,x.lineno) for x in traceback.extract_tb(tb)[-6:]],getattr(e,'sqlstate',None))
+    log('FAIL',getattr(globals().get('realm'),'facts',{}).get('step','noidp'),t.__name__,[(Path(x.filename).name,x.lineno) for x in traceback.extract_tb(tb)[-6:]],getattr(e,'sqlstate',None))
 sys.excepthook=fail
 assert os.getuid()==0 and os.environ['RUNNER_ENVIRONMENT']=='github-hosted'
 os.umask(0o077)
@@ -25,7 +25,7 @@ env=os.environ
 def put(p,v):
     with p.open('wb' if p.name.startswith('terminal-') else 'xb') as f:f.write(v)
 def run(*args,env=None,stdin=None,reject=False):
-    r=sp.run(args,input=stdin,capture_output=True,text=True,env=env)
+    r=sp.run(args,timeout=240,input=stdin,capture_output=True,text=True,env=env)
     if bool(r.returncode)!=reject:
         for item in (driver/'founding_blocks').glob('*.bash'):
             loc=[i for i,line in enumerate(item.read_text().splitlines(),1) if any(len(m)>5 and m in r.stdout+r.stderr for m in re.findall(r'["\x27]([^"\x27]+)["\x27]',line) if any(ord(k)>127 for k in m))]
@@ -34,21 +34,41 @@ def run(*args,env=None,stdin=None,reject=False):
         log('command',Path(args[0]).name,r.returncode,re.findall(r'line \d+|STOP target \w+|STOP 01b \w+|[A-Za-z]+Error|ERROR:  [a-z]+|Stopped: \w+ \w+:\d+|[A-Z_]{6,}_OK',r.stdout+r.stderr)[-8:])
         raise RuntimeError()
     return r.stdout+r.stderr
-jwt_fix.audience='sv-api'
-jwt_fix.bundle['expiresAt']=int(time.time())+172800
-(bundle/'jwks.json').write_text(json.dumps(jwt_fix.bundle))
+from card25_real_login import RealLogin
+from official_install import served_prod_app,free_port
+from inv.identity import public_subject
+from fastapi import FastAPI
+import pytest
+env['INV_LOGIN_SECRET_VALUES']=str(root/'secrets-local')
+auth=root/'auth'
+auth.mkdir()
+port=free_port()
+realm=RealLogin.__new__(RealLogin)
+realm.__init__(auth,port,pytest.MonkeyPatch())
+origin,issuer=realm.origin,realm.issuer
+login_app=FastAPI()
+realm.add_return_address(login_app)
+callback=served_prod_app(login_app,port,realm.tls['portal.test'])
+callback.__enter__()
+pw=sync_playwright().start()
+realm.browser=pw.chromium.launch(headless=True,env={**env,'HOME':str(realm.home)})
+jwt_fix=NS(issuer=issuer,audience=realm.audience,subject=lambda actor:public_subject(issuer,realm.subject(actor)),token=lambda **kwargs:realm._ask_token('requester'))
+shutil.copyfile(realm.path,bundle/'jwks.json')
+log('keycloak-tls-ready')
 api=json.loads(api_config_path.read_bytes())
-api['identity'].update(audience=jwt_fix.audience,client_ids=['sv-portal'])
+api['identity'].update(issuer=issuer,audience=jwt_fix.audience,client_ids=['sv-portal'])
 api['workspace']['profile']={k:v for k,v in profile_dict.items() if k in 'version images executables max_cpu_millis max_memory_bytes max_timeout_seconds allow_terminal'.split()}
 api_config_path.write_text(json.dumps(api))
 setup=inspect.getsource(fu.previous).split('    run(*compose, "stop"')[0].replace('del api["workspace"]','pass').replace('("jwks.json",','("sign.key","ca.pem","client.key","client.pem","jwks.json",').replace('("tenantId", "tls")','("tenantId", "tls","outputRoot")')
 if env['CASE']=='later':
     setup=setup.replace('    pass\n','    del api["workspace"]\n').replace('"sign.key","ca.pem","client.key","client.pem",','')
-ns=dict(vars(fu))
+setup=setup.replace('"--sub", "requester"', '"--sub", realm.subject("requester")')
+ns=dict(vars(fu),realm=realm)
 exec(setup,ns)
 log('old-build')
 def prev(*args,**kwargs):
-    r=sp.run(args,**kwargs,capture_output=True,text=True)
+    log('old-step',Path(args[0]).name,len(args))
+    r=sp.run(args,**kwargs,capture_output=True,text=True,timeout=260)
     if r.returncode:
         log('old-failure',re.findall(r'[A-Za-z]+Error|line [0-9]+|unhealthy|Permission denied|address already in use',r.stderr)[-10:])
         raise RuntimeError()
@@ -97,7 +117,7 @@ run('docker','rm','-f','s4-other')
 log('targets-verified')
 old=Path('/etc/saintvision/upload/previous.env')
 old.parent.mkdir(parents=True)
-settings={k:v for k,v in env.items() if k.startswith(('INV_','MINIO_ROOT_','POSTGRES_PASSWORD','SAINTVISION_')) and not k.startswith(('INV_RELEASE_BACKUP','INV_MIGRATION','INV_RELEASE_EXECUTE','INV_RELEASE_APPROVED','INV_RELEASE_SOURCE'))}
+settings={k:v for k,v in env.items() if k.startswith(('INV_','MINIO_ROOT_','POSTGRES_PASSWORD','SAINTVISION_')) and not k.startswith(('INV_LOGIN_','INV_RELEASE_BACKUP','INV_MIGRATION','INV_RELEASE_EXECUTE','INV_RELEASE_APPROVED','INV_RELEASE_SOURCE'))}
 settings.update(INV_CONFIG_VOLUME='prior_api',INV_WORKER_CONFIG_VOLUME='prior_worker',INV_ROLLBACK_CONFIG_VOLUME='prior_api',INV_ROLLBACK_WORKER_CONFIG_VOLUME='prior_worker',INV_ROLLBACK_LOCAL_MODELS='0',INV_LOCAL_MODELS='0')
 def render(v):return ''.join(k+'='+shlex.quote(str(x))+'\n' for k,x in v.items()).encode()
 put(old,render(settings))
@@ -115,6 +135,7 @@ a=Driver(NS(tmp=root,tenant=tenant_id,epoch=epoch_id,owner=owner_dsn,put=put),NS
 log('read-login')
 def block(n,**v):
     values=dict(REPO=Path.cwd(),PYTHON_BIN=sys.executable,APPROVED_SHA=env['PRODUCT'],PRIVATE=root)
+    values['ENV_FILE']=old
     values.update(v)
     s=''.join((driver/'founding_blocks'/('NB-'+key+'.bash')).read_text() for key in ['T0','T1',n])
     s=re.sub(r"([A-Z_]+)='(?:<[^'>]+>|/opt/saintvision/venv/bin/python)'",lambda m:m[1]+'='+shlex.quote(str(values[m[1]])),s)
@@ -153,9 +174,15 @@ put(card,render(dict(fields,SPACE='keep' if mode=='later' else 'later')))
 assert 'STOP 01b S0 workspace' in phase('pins',reject=True)
 card.write_bytes(render(fields))
 phase('pins')
+if mode=='later':
+    marker=Path('/var/lib/saintvision/objects/test-marker')
+    put(marker,b'x')
+    assert 'STOP 01b existing workspace data' in phase('pins',reject=True)
+    marker.unlink()
 assert 'S0_DECISION SPACE='+mode in block('184',STEP='check',**cfg)
 
 
+assert 'ENV_COMPLETE' in block('184',STEP='env',**cfg)
 log('pre-stop')
 start=last=now()
 assert 'WRITERS_STOPPED_OK' in block('135',STEP='stop',MIGRATED='no',CONFIRMED='YES')
@@ -205,7 +232,14 @@ if env['CASE']!='rollback':
         if run('docker','inspect','--format','{{.State.Health.Status}}','saintvision-observer').strip()=='healthy':break
         time.sleep(1)
     assert 'CANDIDATE_VERIFIED' in phase('verify')
-    readapi()
+    hd=readapi()
+    assert realm.facts['oneTimeCodeAccepted']
+    for path in ('/healthz','/readyz'):
+        assert httpx.get('http://127.0.0.1:8080'+path).status_code==200
+    if mode=='later':
+        status=httpx.get('http://127.0.0.1:8080/v1/projects/'+fu.PROJECT+'/execution-limits',headers=hd)
+        log('limits',status.status_code)
+        assert status.status_code==503
     log('candidate-session-and-project')
     sys.exit(0)
 with socket.create_server(('127.0.0.1',8080)):

@@ -1,6 +1,6 @@
 ( start || exit
 [ "$(id -u)" = 0 ] || { echo '중단: root 셸에서 NB-T0과 NB-T1부터 다시 붙입니다' >&2; exit 2; }
-STEP='<check 또는 make>'
+STEP='<check, env, make 가운데 하나>'
 OLD_ENV='<지금 서버를 켤 때 쓴 환경 파일의 절대 경로>'
 IMAGE='<승인된 backend 이미지의 sha256: ID>'
 ORIGIN='<포털 주소. https:// 로 시작하고 끝에 /가 없음>'
@@ -9,7 +9,7 @@ PROFILE='<허가를 갱신할 승인된 실행 프로필 이름>'
 SPACE='<옛 설정에 작업 공간이 있으면 keep, 없으면 later>'
 BUSINESS='<옛 설정에 업무 기능이 있으면 keep, 없으면 on>'
 MINIO='<옛 환경 파일에 INV_MINIO_IMAGE가 있으면 none, 없으면 승인된 저장소@sha256:64자>'
-# 아래는 make에서만 쓴다. check에서는 고치지 않아도 된다
+# 아래는 make에서 쓴다. env는 NEW_ENV만 쓴다. check에서는 고치지 않아도 된다
 CA='<S3의 루트 공개 인증서 파일>'
 CERT='<S3의 임시 서버 인증서 파일. 발급 CA 인증서가 이어져 있음>'
 KEY='<S3에서 만든 서버 개인키 파일>'
@@ -20,18 +20,21 @@ DIR='<새로 만들 S4 설정 폴더의 절대 경로>'
 NEW_ENV='<새로 만들 환경 파일의 절대 경로>'
 API_VOLUME='<새 API 설정 볼륨 이름>'
 WORKER_VOLUME='<새 worker 설정 볼륨 이름>'
-[[ $STEP =~ ^(check|make)$ ]] || { echo '중단: STEP은 check 또는 make입니다' >&2; exit 2; }
+[[ $STEP =~ ^(check|env|make)$ ]] || { echo '중단: STEP은 check, env, make 가운데 하나입니다' >&2; exit 2; }
 files "$OLD_ENV"; [[ $ORIGIN =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || { echo '중단: ORIGIN 형식이 아닙니다' >&2; exit 2; }
 [[ $IMAGE =~ ^sha256:[0-9a-f]{64}$ ]] || { echo '중단: IMAGE는 sha256: 뒤에 64자여야 합니다' >&2; exit 2; }
 for v in "$POLICY" "$PROFILE"; do [[ $v =~ ^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$ ]] || { echo '중단: POLICY와 PROFILE을 적으세요' >&2; exit 2; }; done
 [[ $SPACE =~ ^(keep|later)$ && $BUSINESS =~ ^(keep|on)$ ]] || { echo '중단: SPACE는 keep 또는 later, BUSINESS는 keep 또는 on입니다' >&2; exit 2; }
 [[ $MINIO =~ ^(none|[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64})$ ]] || { echo '중단: MINIO는 none 또는 저장소@sha256:64자입니다' >&2; exit 2; }
-if [ "$STEP" = make ]; then
-  files "$CA" "$CERT" "$KEY" "$PRODUCT" "$JWKS" "$DSN_FILE"
-  for p in "$DIR" "$NEW_ENV"; do
+if [ "$STEP" != check ]; then
+  NEWS=("$NEW_ENV"); [ "$STEP" = env ] || NEWS+=("$DIR")
+  for p in "${NEWS[@]}"; do
     [[ $p = /* && ! -e $p && ! -L $p ]] || { echo '중단: DIR과 NEW_ENV는 아직 없는 절대 경로여야 합니다' >&2; exit 2; }
     [ "$(stat -c '%u:%a' -- "$(dirname -- "$p")")" = 0:700 ] || { echo '중단: 새 폴더와 새 파일의 부모는 root 소유 0700이어야 합니다' >&2; exit 2; }
   done
+fi
+if [ "$STEP" = make ]; then
+  files "$CA" "$CERT" "$KEY" "$PRODUCT" "$JWKS" "$DSN_FILE"
   [ "$API_VOLUME" != "$WORKER_VOLUME" ] || { echo '중단: 두 볼륨 이름이 같습니다' >&2; exit 2; }
   for v in "$API_VOLUME" "$WORKER_VOLUME" "$WORKER_VOLUME-observer"; do
     [[ $v =~ ^[a-z][a-z0-9_-]{2,90}$ ]] || { echo '중단: 볼륨 이름을 고치세요' >&2; exit 2; }
@@ -166,7 +169,7 @@ elif (server or minio) not in json.loads(docker("image", "inspect", "--format", 
     gaps.append("INV_MINIO_IMAGE가 지금 켜진 저장소의 이미지가 아님")
 elif not server:
     added["INV_MINIO_IMAGE"] = minio
-for name in sorted(set(re.findall(r"\$\{([A-Z0-9_]+):\?", (Path(repo) / "docker-compose.prod.yml").read_text("utf-8")))):
+for name in sorted({"INV_RELEASE_COMPOSE_PROJECT"} | set(re.findall(r"\$\{([A-Z0-9_]+):\?", (Path(repo) / "docker-compose.prod.yml").read_text("utf-8")))):
     if name != "INV_MINIO_IMAGE" and name not in added and not given(name) and not name.endswith(("POSTGRES_VOLUME", "MINIO_VOLUME")):
         gaps.append("환경 파일에 새 서버가 요구하는 줄이 없음: " + name)
 print("OLD_CONFIG files", len(held), "workspace", len(targets), "portalOrigin", "yes" if origin in api.get("allowedOrigins", []) else "will be added")
@@ -174,8 +177,20 @@ for gap in gaps:
     print("GAP", gap)
 if gaps:
     stop("위의 부족한 것을 먼저 정해야 합니다. 아무것도 바꾸지 않았습니다")
-if step == "check":
-    print("OLD_CONFIG_USABLE"); raise SystemExit
+def put(path, raw):
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as out:
+        out.write(raw); out.flush(); os.fsync(out.fileno())
+def extended(text):
+    if not added:
+        return text
+    lead = "export " if line("INV_CONFIG_VOLUME")[1].startswith("export ") else ""
+    return text.rstrip("\r\n") + "\n" + "".join(lead + name + "=" + value + "\n" for name, value in added.items())
+if step != "make":
+    print("OLD_CONFIG_USABLE")
+    print("ENV_TO_ADD" if step == "check" else "ENV_ADDED", *(added or ["none"]))
+    if step == "env" and added:
+        target = Path(sys.argv[11]); put(target.parent / ("." + target.name + ".draft"), extended(text).encode())
+    raise SystemExit
 ca, cert, key, product, jwks, home, new_env = map(Path, sys.argv[5:12])
 now = datetime.datetime.now(datetime.timezone.utc)
 chain, roots = x509.load_pem_x509_certificates(cert.read_bytes()), x509.load_pem_x509_certificates(ca.read_bytes())
@@ -222,25 +237,24 @@ api["approvalLogin"] = dict(portalOrigin=origin, receiptKeyFile=API + "/" + rece
 if origin not in api.setdefault("allowedOrigins", []):
     api["allowedOrigins"].append(origin)
 wanted["api.json"] = (json.dumps(api, ensure_ascii=False, indent=1) + "\n").encode()
-def put(path, raw):
-    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as out:
-        out.write(raw); out.flush(); os.fsync(out.fileno())
 home.mkdir(mode=0o700)
 for name, raw in {**held, **wanted}.items():
     put(home / name, raw)
 for name, volume in (("INV_CONFIG_VOLUME", sys.argv[12]), ("INV_WORKER_CONFIG_VOLUME", sys.argv[13])):
     row = line(name); text = text[:row.start()] + row[1] + volume + text[row.end():]
-if added:
-    lead = "export " if line("INV_CONFIG_VOLUME")[1].startswith("export ") else ""
-    text = text.rstrip("\r\n") + "\n" + "".join(lead + name + "=" + value + "\n" for name, value in added.items())
+text = extended(text)
 put(new_env.parent / ("." + new_env.name + ".draft"), text.encode())
 print("S4_CONFIG_FILES_READY", len(held), "replaced", len(wanted))
 print("ENV_ADDED", *(added or ["none"]))
 print("RENEWAL_KEY_ID", hashlib.sha256(public.public_bytes(ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo)).hexdigest()[:16])
 print("서버 인증서 끝:", chain[0].not_valid_after_utc.isoformat(), "로그인 공개키 끝:", datetime.datetime.fromtimestamp(trust["expiresAt"], datetime.timezone.utc).isoformat())
 PY
+place() { mv -nT -- "$(dirname -- "$NEW_ENV")/.$(basename -- "$NEW_ENV").draft" "$NEW_ENV"; [ -f "$NEW_ENV" ] || { echo '중단: 새 환경 파일을 놓지 못했습니다' >&2; exit 1; }; }
+if [ "$STEP" = env ]; then
+  [ -e "$(dirname -- "$NEW_ENV")/.$(basename -- "$NEW_ENV").draft" ] || { echo 'ENV_COMPLETE 원본을 그대로 씁니다'; exit 0; }
+  place; echo "ENV_READY $NEW_ENV"; exit 0
+fi
 [ "$STEP" = make ] || exit 0
 run "$PYTHON_BIN" -B "${REPO:?}/tools/prepare_server_config.py" --directory "$DIR" --volume "$API_VOLUME" --worker-volume "$WORKER_VOLUME" --image "$IMAGE" --observer-dsn-file "$DSN_FILE"
-mv -nT -- "$(dirname -- "$NEW_ENV")/.$(basename -- "$NEW_ENV").draft" "$NEW_ENV"; [ -f "$NEW_ENV" ] || { echo '중단: 새 환경 파일을 놓지 못했습니다' >&2; exit 1; }
-echo "S4_CONFIG_READY $API_VOLUME $WORKER_VOLUME"
+place; echo "S4_CONFIG_READY $API_VOLUME $WORKER_VOLUME"
 )

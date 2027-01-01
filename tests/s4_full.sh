@@ -15,6 +15,7 @@ umask 077
 cd "$GITHUB_WORKSPACE"
 mkdir -p apps/web/dist
 export PYTHONPATH="$PYTHONPATH:$DRIVER"
+export HOME=/root
 python - <<'PY'
 from pathlib import Path
 s=Path('tests/release_journey.sh').read_text().replace('private=$(mktemp -d)','private=$(mktemp -d /root/s4.XXXXXX)')
