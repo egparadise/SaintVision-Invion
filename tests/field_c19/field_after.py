@@ -3,6 +3,7 @@
 Two things here are not the product's own state: a hand-written "first renewal finished" journal, and the channel
 version rule of the disposable copy of founding_execution.py (2 -> 1). The first renewal itself is tested elsewhere.
 """
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -247,10 +248,14 @@ def renewed(self, home, path):
         t.ok("NB-154", values, "SERVER_CONFIG_READY", limit=240)
         # A missing device without a signed, closed departure: a smaller count alone is never accepted.
         text = __import__("terminal").BLOCKS["NB-155"]["text"]
-        part = text[text.index("q() { docker"):text.index("for c in control-plane worker observer")]
-        fleet = f"( start || exit\ncd \"${{REPO:?}}\"; TENANT={r.tenant}\n{part}echo FLEET $EXPECT\n)"
+        part = text[text.index("q() { docker"):text.index("docker run --rm --pull=never --network none")]
+
+        def gate(kind, *more):
+            return "\n".join((f'( start || exit\ncd "${{REPO:?}}"; TENANT={r.tenant} GATE={kind}\n{part}', *more, "echo FLEET $EXPECT\n)"))
+        fleet = gate("closed")
         code, out, _ = t.paste(fleet)
         assert code == 0 and "FLEET 5" in out, out[-500:]
+        drained(self, t, gate, rows, batch, record)
         with psycopg.connect(self.site) as c:
             c.execute("SET session_replication_role=replica")
             c.execute("UPDATE inv.node_channels SET enabled=false WHERE tenant_id=%s AND node_id=%s", (r.tenant, self.ids["node5"]))
@@ -260,3 +265,47 @@ def renewed(self, home, path):
             note("REFUSED", "NB-155", "four nodes,", tries, re.search(r"DEPARTURE_NOT_PROVED .*", out)[0][:160])
             t.no("four nodes, " + tries, "NB-154", {**values, "새 API 설정 볼륨 이름": "field-api-3", "새 worker 설정 볼륨 이름": "field-worker-3"}, "적은 대수로는 넘어가지 않습니다")
             r.put(TRUST / "renewal-package", b"/opt/saintvision/normal-trial")
+
+
+def drained(self, t, gate, rows, batch, record):
+    """The start without the kill switch: only after the switch of a later renewal, and only with nothing assigned or running."""
+    tenant = self.r.tenant
+
+    def sql(text, *values):
+        with psycopg.connect(self.site) as c:
+            c.execute("SET session_replication_role=replica")
+            return c.execute(text, values).rowcount
+
+    def refused(label, wanted):
+        code, out, _ = t.paste(gate("drained"))
+        assert code == 3 and wanted in out and "FLEET" not in out, (label, code, out[-700:])
+        note("REFUSED", "NB-155", "drained,", label)
+    refused("the first renewal", "the first renewal keeps the closed gate")
+    later = [dict(row, targetChannelVersion=row["targetChannelVersion"] + 5) for row in batch["nodes"]]
+    end = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    record(dict(batch, nodes=later, overlapExpiresAt="2026-01-01T00:00:00Z"))
+    refused("after the overlap", "the overlap has ended")
+    record(dict(batch, nodes=later, overlapExpiresAt=end, recoveryEpoch="00000000-0000-4000-8000-000000000000"))
+    refused("another recovery epoch", "another founding or epoch")
+    record(dict(batch, nodes=later, overlapExpiresAt=end))
+    with psycopg.connect(self.site) as c:
+        assigned = [r[0] for r in c.execute("SELECT ctid::text FROM inv.project_nodes WHERE tenant_id=%s AND enabled", (tenant,))]
+        was = c.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s", (tenant,)).fetchone()[0]
+    assert assigned, "the site has assignments to take away"
+    refused("still assigned", "비어 있지 않거나")
+    assert sql("UPDATE inv.project_nodes SET enabled=false WHERE tenant_id=%s AND enabled", tenant) == len(assigned)
+    busy = "docker exec saintvision-postgres psql -U postgres -d saintvision -X -v ON_ERROR_STOP=1 -c \"SET lock_timeout='1s'; UPDATE inv.project_nodes SET enabled=true\" && echo ASSIGNED_ANYWAY || echo ASSIGNMENT_WAITS"
+    for switch in (True, False):
+        sql("UPDATE inv.tenant_controls SET kill_switch=%s WHERE tenant_id=%s", switch, tenant)
+        code, out, _ = t.paste(gate("drained", busy))
+        assert code == 0 and "FLEET 5" in out and "ASSIGNMENT_WAITS" in out and "ASSIGNED_ANYWAY" not in out, out[-900:]
+        with psycopg.connect(self.site) as c:
+            assert c.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s", (tenant,)).fetchone()[0] is switch
+    code, out, _ = t.paste(gate("closed"))
+    assert code == 3 and "FLEET" not in out, out[-500:]
+    note("PASS", "NB-155", "drained start condition, assignment locked until the end, kill switch untouched")
+    with psycopg.connect(self.site) as c:
+        c.execute("SET session_replication_role=replica")
+        c.execute("UPDATE inv.project_nodes SET enabled=true WHERE tenant_id=%s", (tenant,))
+        c.execute("UPDATE inv.tenant_controls SET kill_switch=%s WHERE tenant_id=%s", (was, tenant))
+    record(batch)

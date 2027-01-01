@@ -68,8 +68,11 @@ def volume(name):
     return json.loads(run("docker", "run", "--rm", "--network", "none", "--mount", f"type=volume,source={name},target=/v,readonly", IMAGE, "python", "-c", code))
 
 
+STARTED_EPOCH = str(uuid4())
+
+
 def started(image, api, worker):
-    """Does this image's own start code accept these volumes? No database is contacted."""
+    """Does this image's own start code accept these volumes? It reaches only the synthetic database, over that container's loopback."""
     code = ("import json\n"
             "from inv.app import create_configured_app\n"
             "from inv.identity import trusted_file\n"
@@ -79,8 +82,8 @@ def started(image, api, worker):
             "    except Exception as e: return 'refused %s / %s' % (type(e).__name__, type(e.__context__).__name__)\n"
             "print('RESULT'+json.dumps([tried(create_configured_app), tried(lambda: validated_worker_configuration(trusted_file('/run/saintvision-worker/worker.json')))]))")
     dsn = "postgresql+psycopg://{}:synthetic@127.0.0.1:5432/saintvision"
-    args = ["docker", "run", "--rm", "--network", "none", "--user", "65532:65532", "-e", "INV_API_CONFIG=" + API + "/api.json", "-e", "INV_RUNTIME_DSN=" + dsn.format("runtime"),
-            "-e", "INV_BUSINESS_DSN=" + dsn.format("business"), "-e", "INV_RECOVERY_EPOCH=" + str(uuid4())]
+    args = ["docker", "run", "--rm", "--network", "container:saintvision-postgres", "--user", "65532:65532", "-e", "INV_API_CONFIG=" + API + "/api.json", "-e", "INV_RUNTIME_DSN=" + dsn.format("runtime").replace("+psycopg", ""),
+            "-e", "INV_BUSINESS_DSN=" + dsn.format("business"), "-e", "INV_RECOVERY_EPOCH=" + STARTED_EPOCH]
     for name in ("working", "objects", "restore"):
         args += ["--tmpfs", BASE + name + ":uid=65532,gid=65532,mode=0700"]
     for name, root in ((api, API), (worker, WORK)):
@@ -267,6 +270,15 @@ def main():
     assert (box / "next.env").read_bytes() == env.read_bytes().replace(b"'now-worker'", b"next-worker").replace(b"now-", b"next-") + added
     assert (box / "next.env").stat().st_mode & 0o777 == 0o600
     # The start code of each release decides, not this check: new takes new, 0074 still takes its own, and never the new one.
+    for group, login in (("inv_kernel", "runtime"), ("inv_app", "business")):
+        for name, kind in ((group, "NOLOGIN"), (login, "LOGIN PASSWORD 'synthetic'")):
+            if not sql(f"SELECT 1 FROM pg_roles WHERE rolname='{name}'"):
+                sql(f"CREATE ROLE {name} {kind}")
+        sql(f"GRANT {group} TO {login}")
+    # What the product's own first transaction reads; the rest of the schema is not needed to accept a configuration.
+    sql(f"CREATE TABLE inv.control_epoch(singleton boolean, epoch uuid); INSERT INTO inv.control_epoch VALUES (true, '{STARTED_EPOCH}'); "
+        f"CREATE TABLE inv.tenant_controls(tenant_id uuid); INSERT INTO inv.tenant_controls VALUES ('{TENANT}'); "
+        "GRANT USAGE ON SCHEMA inv TO inv_kernel; GRANT SELECT, UPDATE ON inv.control_epoch, inv.tenant_controls TO inv_kernel")
     seen = {name: started(*row) for name, row in dict(new=(image, "next-api", "next-worker"), plain=(image, "plain-api", "plain-worker"), store=(image, "first-api", "first-worker"), back=(before74, "now-api", "now-worker"),
                                                       barely=(before74, "bare-api", "bare-worker"), crossed=(before74, "next-api", "next-worker")).items()}
     note("STARTED", json.dumps(seen))

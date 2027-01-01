@@ -277,7 +277,7 @@ def again(error, out):
         rows = open(path, errors="replace").read().splitlines()
         first = max((i for i, x in enumerate(rows) if 'execve("/inv-node"' in x), default=0)
         last = min((i for i, x in enumerate(rows) if i > first and "NODE-00" in x), default=len(rows))
-        print("trace", *(x[:230] for x in rows[max(first, last - 45):last + 1]), sep="\n", file=out)
+        print("trace", *(x[:230] for x in rows[max(first, last - 45):last + 1]), sep="\\n", file=out)
     try: traced()
     except Exception as e: print("trace", type(e).__name__, str(e)[:200], file=out)
     once("in the same process"); look("the same command"); look("through systemd", ["systemd-run", "-q", "--wait", "--pipe"])
