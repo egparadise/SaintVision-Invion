@@ -107,20 +107,20 @@ def prepare(self, doc):
         t.no("nodes running", "NB-169a", (), "켜져 있는 노드 컨테이너", 3)
 
 
-ROLE, STATE = "endpoint, observe, backup, gate, close 중 하나", "gate와 close면 창설 상태 폴더의 절대 경로. 나머지는 none"
+ROLE, STATE = "endpoint, observe, backup, gate, close, s14-check, s14-install, release 중 하나", "gate와 close면 창설 상태 폴더의 절대 경로. 나머지는 none"
 LOGIN = ["/usr/bin/sudo", "-u", USER, "/usr/bin/sudo", "-n"]
 
 
 def role(name, state="none", tools=None):
-    return {ROLE: name, TOOLS: tools or REPO / "tools", PYTHON: PY, "PC5가 이 PC에 접속할 때 쓰는 기존 계정": USER, STATE: state}
+    return {ROLE: name, TOOLS: tools or REPO / "tools", PYTHON: PY, "PC5가 이 PC에 접속할 때 쓰는 기존 계정. 접속 관문을 쓰면 none": USER, STATE: state}
 
 
 def commands():
     """A new account that can do nothing else with sudo."""
     run("useradd", "--create-home", USER)
     with Site() as t:
-        t.no("unknown role", "NB-151a", role("shell"), "다섯 가지 중", 2)
-        t.no("root account", "NB-151a", {**role("endpoint"), "PC5가 이 PC에 접속할 때 쓰는 기존 계정": "root"}, "일반 계정", 2)
+        t.no("unknown role", "NB-151a", role("shell"), "표에 있는 것 하나만", 2)
+        t.no("root account", "NB-151a", {**role("endpoint"), "PC5가 이 PC에 접속할 때 쓰는 기존 계정. 접속 관문을 쓰면 none": "root"}, "일반 계정", 2)
         loose = Path("/var/tmp/loose-tools")
         loose.mkdir()
         (loose / "node_layout_endpoint.py").write_bytes(b"")
@@ -132,7 +132,7 @@ def commands():
         tool = REPO / "fieldtrial/s12.py"
         tool.parent.mkdir()
         tool.write_bytes(b"changed")
-        t.no("another closing tool", "NB-151a", role("observe"), "검토된 파일과", 2)
+        t.no("another closing tool", "NB-151a", role("observe"), "검토된 파일과 다릅니다", 2)
         tool.write_bytes((REPO / "tests/field_c19/s12.py").read_bytes())
         for name in ("observe", "backup"):
             t.ok("NB-151a", role(name), "LAYOUT_COMMAND_READY " + name)
@@ -153,11 +153,7 @@ def gate_ready(self):
 def fifth(self, pin):
     """The PC5 import and creation with the product functions; Windows itself is not here."""
     import tarfile
-    import pc5_linux
     import pc5_material as material
-    from node_host_container import create_founding
-    docker("volume", "create", "--driver", "local", "sv-pc5-fixed")
-    pc5_linux.prepare()
     source = self.field["work"] / "node5"
     raw = (self.field["work"] / "bundles/node5.tar").read_bytes()
     assert digest(raw) == pin
@@ -168,10 +164,25 @@ def fifth(self, pin):
     self.r.put(source / "node-key.pem", private_pem(self.keys["node5"]))
     self.r.put(source / "limits.json", (self.limits / "node5.json").read_bytes())
     pinned = digest((source / "limits.json").read_bytes())
-    files = material.inputs(source, pinned, lambda p: p)
-    plan = material.check(files, self.ids["node5"], digest(files["founding.json"]), self.node_image, self.job_image, PROFILE, "/probe", pinned)
-    material.install(pc5_linux.HOME, files, plan)
-    self.field["cid"]["node5"] = create_founding(slot="node5", **json.loads(plan))
+    docker("volume", "create", "--driver", "local", "sv-pc5-fixed")
+    # A fresh process: this one confines the product's path check to the founding fixture.
+    script = """import json, sys
+from pathlib import Path
+import pc5_linux
+import pc5_material as material
+from node_host_container import create_founding
+from node_transition_approval import digest, secure
+source, pin, *rest = sys.argv[1:]
+pc5_linux.prepare()
+files = material.inputs(Path(source), pin, secure)
+plan = material.check(files, rest[0], digest(files["founding.json"]), *rest[1:], pin)
+material.install(pc5_linux.HOME, files, plan)
+print(create_founding(slot="node5", **json.loads(plan)))
+"""
+    got = subprocess.run([sys.executable, "-B", "-c", script, str(source), pinned, self.ids["node5"], self.node_image, self.job_image, PROFILE, "/probe"],
+                         capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    assert got.returncode == 0, got.stderr[-1500:]
+    self.field["cid"]["node5"] = got.stdout.split()[-1]
     note("OK node5 bundle accepted by the import check")
 
 

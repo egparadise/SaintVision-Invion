@@ -94,9 +94,10 @@ def record(revision):
         for run_id, state in zip(ids, ["draft"] * 3 + ["awaiting_approval", "succeeded"]):
             c.execute("INSERT INTO inv.runs(tenant_id,project_id,run_id,state) VALUES(%s,%s,%s,%s)", (tenant, project, run_id, state))
         c.execute("INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request) VALUES(%s,%s,'hidden-requester',true)", (tenant, project))
-        c.execute("""INSERT INTO inv.approval_requests(tenant_id,project_id,run_id,approval_id,requester_id,action_digest,policy_decision_id,
-            policy_version,recovery_epoch,bound_run_version,required_approvals,status,created_at,expires_at)
-            VALUES(%s,%s,%s,%s,'hidden-requester',%s,'d','v',%s,1,2,'pending',now()-interval '2 days',now()-interval '1 day')""",
+        mode = ("", "") if revision != "head" else (",approval_mode,approval_mode_version", ",'independent-two',0")
+        c.execute(f"""INSERT INTO inv.approval_requests(tenant_id,project_id,run_id,approval_id,requester_id,action_digest,policy_decision_id,
+            policy_version,recovery_epoch,bound_run_version,required_approvals,status,created_at,expires_at{mode[0]})
+            VALUES(%s,%s,%s,%s,'hidden-requester',%s,'d','v',%s,1,2,'pending',now()-interval '2 days',now()-interval '1 day'{mode[1]})""",
                   (tenant, project, ids[3], "apr_" + "0" * 26, "1" * 64, epoch))
         c.execute("INSERT INTO inv.approval_nonces(tenant_id,approval_id,actor_id,nonce_hash,expires_at) VALUES(%s,%s,'hidden-actor',%s,now())",
                   (tenant, "apr_" + "0" * 26, "2" * 64))

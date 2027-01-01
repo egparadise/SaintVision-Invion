@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [keys, session, quiet]
+        part: [keys, session, quiet, access]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -47,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           cd /opt/saintvision/repo
-          if [ "$PART" = keys ]; then file=keys.py want=3; else file=hygiene.py want=1; fi
+          case "$PART" in keys) file=keys.py want=3;; access) file=access.py want=1;; *) file=hygiene.py want=1;; esac
           sudo --preserve-env=INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_WORKSPACE env PYTHONPATH="$PWD/tests/field_c19" \
             /opt/saintvision/venv/bin/python -B "tests/field_c19/$file" "$PART" > "$RUNNER_TEMP/log" 2>&1 || { sudo cat /var/tmp/field-steps || true; exit 1; }
           sudo cat /var/tmp/field-steps

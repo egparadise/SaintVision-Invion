@@ -1,0 +1,310 @@
+"""NB-174 and NB-175a-f with a real SSH server on the runner. The measuring program is a stand-in; every key is thrown away."""
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import re
+import select
+import subprocess
+import time
+
+from common import PRIVATE, PY, REPO, Site, note, run
+from terminal import where
+
+TRUST, TREE = Path("/etc/saintvision/node-transition-approval"), REPO
+S14, RELAY = Path("/etc/saintvision/s14"), Path("/etc/saintvision/renewal-relay")
+CLI = Path("/opt/saintvision/normal/deploy/lan/node_first_release_cli.py")
+USER, SERVER, PC4, OTHER = "sv-relay", "127.0.0.2", "127.0.0.3", "127.0.0.4"
+LIST = Path(f"/home/{USER}/.ssh/authorized_keys")
+MEASURE, RULE, RECORD = Path("/opt/saintvision/s14-measure"), Path("/etc/sudoers.d/saintvision-s14-measure"), Path("/etc/saintvision/s14-access")
+BATCH = "따로 적어 둔 batch.json의 SHA-256 64자"
+STATE = "check면 창설 상태 폴더, install이면 none"
+STAND_IN = '''import os, sys
+print("MEASURE", os.getuid(), sys.stdin.isatty(), " ".join(sys.argv[1:]), sorted(k for k in os.environ if k.startswith("SSH")), flush=True)
+for line in sys.stdin: print("ECHO", line.strip(), flush=True)
+'''
+
+
+def put(path, data, mode=0o600):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data if isinstance(data, bytes) else data.encode())
+    path.chmod(mode)
+    return path
+
+
+def sha(path):
+    return run("sha256sum", str(path)).split()[0].lstrip("\\")
+
+
+def canon(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+
+
+def fixture():
+    for d in (PRIVATE, Path("/etc/saintvision"), TRUST):
+        d.mkdir(parents=True, exist_ok=True)
+        d.chmod(0o755 if d.name == "saintvision" else 0o700)
+    state, bundle, commits = PRIVATE / "state", PRIVATE / "bundle", PRIVATE / "commits"
+    put(state / "admin.dsn", "synthetic")
+    ids = {f"node{i}": "nod_" + str(i) * 26 for i in range(1, 6)}
+    rows = []
+    for node in ids.values():
+        rotation = put(bundle / "nodes" / node / "rotation.json", canon(dict(node=node)))
+        rows.append(dict(nodeId=node, proposalDigest=sha(rotation)))
+        put(commits / (node + ".json"), "{}")
+    put(bundle / "batch.json", canon(dict(nodes=rows)))
+    founding = put(PRIVATE / "founding.json", canon(dict(members={s: dict(id=n) for s, n in ids.items()})))
+    checked = put(PRIVATE / "checked.json", canon(dict(made=1)))
+    for name in ("request", "response", "confirmation"):
+        put(PRIVATE / "approval" / (name + ".json"), canon(dict(name=name)))
+    (PRIVATE / "worker").mkdir()
+    for p in (state, bundle, commits, PRIVATE / "approval", PRIVATE / "worker", bundle / "nodes"):
+        p.chmod(0o700)
+    put(CLI, STAND_IN, 0o644)
+    put(CLI.with_name("worker_leaf_rotation.py"), "", 0o644)
+    put(REPO / "fieldtrial/s14.py", (REPO / "tests/field_c19/s14.py").read_bytes(), 0o644)
+    for p in (REPO / "fieldtrial", *list(CLI.parents)[:3]):
+        p.chmod(0o755)
+    return ids, state, bundle, commits, founding, checked
+
+
+def plans(ids, state, bundle, founding, checked):
+    batch = sha(bundle / "batch.json")
+    common = {BATCH: batch, "batch.json과 nodes 폴더가 있는 묶음 폴더의 절대 경로": bundle, "승인된 founding.json의 절대 경로": founding,
+              "따로 적어 둔 창설 원문의 SHA-256 64자": sha(founding), "fieldtrial이 든 배포 사본 폴더": TREE, "승인된 Python의 절대 경로": PY,
+              "request.json, response.json, confirmation.json이 든 폴더의 절대 경로": PRIVATE / "approval"}
+    role, slot, worker = "PC3면 check, 노드 PC면 install", "check면 all, install이면 이 PC의 자리 node1~node4", "install이면 이 노드의 worker 폴더, check면 none"
+    kept = "check면 NB-12c-1이 저장한 checked.json, install이면 none"
+    check = {**common, role: "check", slot: "all", STATE: state, kept: checked, worker: "none"}
+    install = {**common, role: "install", slot: "node3", STATE: "none", kept: "none", worker: PRIVATE / "worker"}
+    with Site() as t:
+        t.no("another batch digest", "NB-174", {**check, BATCH: "0" * 64}, "묶음의 해시", 1)
+        t.no("PC5 slot", "NB-174", {**install, slot: "node5"}, "ROLE에 맞는 칸만", 2)
+        assert not S14.exists() and not RELAY.exists()
+        out = t.ok("NB-174", check, "S14_PLAN_READY check")
+        assert out.count("PLAN node") == 5
+        t.ok("NB-174", install, "S14_PLAN_READY install")
+        for one, node in ids.items():
+            plan = json.loads((S14 / batch / one / "check/plan.json").read_bytes())
+            assert plan == dict(slot=one, node=node, batch=batch, bundle=str(bundle), state=str(state), checked=str(S14 / batch / "checked.json"))
+        plan = json.loads((S14 / batch / "node3/install/plan.json").read_bytes())
+        assert plan == {"slot": "node3", "node": ids["node3"], "batch": batch, "bundle": str(bundle), "worker-root": str(PRIVATE / "worker")}
+        papers = RELAY / batch / "approval"
+        assert sorted(p.name for p in papers.iterdir()) == ["batch.json", "confirmation.json", "request.json", "response.json"]
+        assert all((p.stat().st_uid, p.stat().st_mode & 0o777) == (0, 0o600) for p in papers.iterdir())
+        assert all((p.stat().st_uid, p.stat().st_mode & 0o777) == (0, 0o700) for p in (RELAY, RELAY / batch, papers))
+        put(checked, canon(dict(made=2)))
+        t.ok("NB-174", check, "S14_PLAN_READY check")
+        assert (S14 / batch / "checked.json").read_bytes() == checked.read_bytes()
+        note("OK NB-174 again after a new NB-12c-1")
+        put(PRIVATE / "approval/confirmation.json", canon(dict(name="changed")))
+        t.no("another confirmation", "NB-174", check, "다른 갱신 확인서", 1)
+        put(PRIVATE / "approval/confirmation.json", canon(dict(name="confirmation")))
+        for base in (S14, RELAY):
+            old = base / ("1" * 64)
+            old.mkdir(mode=0o700)
+            t.no("an unfinished batch in " + base.name, "NB-174", check, "앞 묶음이 닫히지 않았습니다", 1)
+            old.rmdir()
+        names = {"endpoint, observe, backup, gate, close, s14-check, s14-install, release 중 하나": None, "root 소유의 후보 tools 폴더": REPO / "tools",
+                 "승인된 Python의 절대 경로": PY, "PC5가 이 PC에 접속할 때 쓰는 기존 계정. 접속 관문을 쓰면 none": "none",
+                 "gate와 close면 창설 상태 폴더의 절대 경로. 나머지는 none": "none"}
+        before = sorted(os.listdir("/etc/sudoers.d"))
+        for r in ("s14-check", "s14-install", "release"):
+            t.ok("NB-151a", {**names, next(iter(names)): r}, "LAYOUT_COMMAND_READY " + r)
+        assert sorted(os.listdir("/etc/sudoers.d")) == before
+        note("OK no sudo rule was added with SSH_USER none")
+    got = subprocess.run(["/opt/saintvision/s14-check", "node1", batch, ids["node1"], "extra"], capture_output=True, stdin=subprocess.DEVNULL)
+    assert got.returncode == 1
+    got = subprocess.run(["/opt/saintvision/s14-install", "node5", batch, ids["node5"]], capture_output=True, stdin=subprocess.DEVNULL)
+    assert got.returncode and b"ModuleNotFoundError" not in got.stderr, got.stderr[-400:]
+    note("REFUSED s14-check with four arguments, s14-install for node5")
+    return batch
+
+
+def server():
+    """The clock of the field PCs is not UTC; expiry-time is read in local time."""
+    run("ln", "-sf", "/usr/share/zoneinfo/Asia/Seoul", "/etc/localtime")
+    os.environ.pop("TZ", None)
+    time.tzset()
+    run("ssh-keygen", "-A")
+    run("useradd", "--create-home", "--shell", "/bin/bash", USER)
+    home = Path("/home") / USER
+    run("chown", "-R", "root:root", str(home))
+    (home / ".ssh").mkdir()
+    run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "someone-else", "-f", str(PRIVATE / "someone"))
+    put(LIST, "# kept\nrestrict,command=\"/bin/true\" " + (PRIVATE / "someone.pub").read_text(), 0o644)
+    for p in (home, home / ".ssh"):
+        p.chmod(0o755)
+    run("systemctl", "restart", "ssh.service")
+
+
+def ssh(*extra, source=PC4, command="measure-first-release", popen=False, data=b""):
+    """The options of the product's issue command."""
+    argv = ["/usr/bin/ssh", "-F", "/dev/null", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "HostKeyAlias=release-control",
+            "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UpdateHostKeys=no", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+            "-o", "ConnectTimeout=10", "-o", f"UserKnownHostsFile={TRUST}/release-cp.known_hosts", "-i", f"{TRUST}/release-cp.identity", "-b", source,
+            *(() if extra else ("-o", "ClearAllForwardings=yes")), *extra, "-p", "22", "-l", USER, SERVER, *([command] if command else [])]
+    if popen:
+        return subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    got = subprocess.run(argv, input=data, capture_output=True, timeout=40)
+    return got.returncode, got.stdout.decode(), got.stderr.decode()
+
+
+def refused(label, got, *words):
+    code, out, err = got
+    assert code and "MEASURE" not in out and all(w in err for w in words), (label, code, out[-300:], err[-300:])
+    note("REFUSED ssh", label, code)
+
+
+def session():
+    p = ssh(popen=True)
+    assert select.select([p.stdout], [], [], 20)[0]
+    assert p.stdout.readline().startswith(b"MEASURE 0 "), p.stderr.read()
+    return p
+
+
+def ended(p, seconds):
+    try:
+        return p.wait(seconds)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        raise AssertionError("the open measurement went on")
+
+
+def stamp(seconds):
+    return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def host(t, folder):
+    out = t.ok("NB-175a", {"새로 만들 보호 폴더의 절대 경로": folder}, "HOST_KEY_SHOWN")
+    return {"옮겨 온 pc3-host.pub의 절대 경로": folder / "pc3-host.pub", "PC3 화면을 보고 적은 지문. SHA256:으로 시작": re.search(r"SHA256:\S+", out)[0]}
+
+
+def access(state, bundle, commits, batch):
+    original = LIST.read_bytes()
+    hidden = []
+    with Site() as t:
+        t.no("never registered", "NB-175f", (), "확인 안 됨", 3)
+        t.ok("NB-175d", (), "MEASURE_ACCESS_ABSENT")
+        make = {**host(t, PRIVATE / "host1"), BATCH: batch}
+        wrong = {**make, "PC3 화면을 보고 적은 지문. SHA256:으로 시작": "SHA256:" + "A" * 43}
+        t.no("another fingerprint", "NB-175b", wrong, "아무것도 만들지 않았습니다", 2)
+        assert not list(TRUST.glob("release-cp.*"))
+        out = t.ok("NB-175b", make, "RELEASE_KEY_READY")
+        pin = re.search(r"SHA256:\S+", out)[0]
+        hidden += (TRUST / "release-cp.identity").read_text().splitlines()[1:-1]
+        assert (TRUST / "release-cp.identity").stat().st_mode & 0o777 == 0o600
+        t.no("an old key is there", "NB-175b", make, "앞의 키가 남아 있습니다", 2)
+        refused("before registration", ssh(), "Permission denied")
+        names = {"PC3에 이미 있는 중계 계정. 예: sv-relay": USER, "PC4의 고정 IPv4 주소": PC4,
+                 "옮겨 온 release-cp.identity.pub의 절대 경로": TRUST / "release-cp.identity.pub", "PC4 화면을 보고 적은 지문. SHA256:으로 시작": pin,
+                 BATCH: batch, "만료 시각. 예: 2027-01-31T05:00:00Z": stamp(3600), "창설 상태 폴더의 절대 경로": state,
+                 "이번 묶음 폴더의 절대 경로": bundle, "NB-141의 COMMITS 폴더": commits, "root 소유의 배포 사본 폴더": TREE, "승인된 Python의 절대 경로": PY}
+        account, address, key, expiry = list(names)[:3] + [list(names)[5]]
+        yes = dict(answer=lambda number: f"{USER} {number}")
+        t.no("no such account", "NB-175c", {**names, account: "nobody-here"}, "새로 만들지 않습니다", 2)
+        t.no("root account", "NB-175c", {**names, account: "root"}, "고치세요", 2)
+        t.no("another fingerprint", "NB-175c", {**names, list(names)[3]: "SHA256:" + "A" * 43}, "등록하지 않았습니다", 2)
+        t.no("seven hours", "NB-175c", {**names, expiry: stamp(7 * 3600)}, "6시간 안", 2)
+        t.no("already over", "NB-175c", {**names, expiry: stamp(-60)}, "6시간 안", 2)
+        t.no("another batch", "NB-175c", {**names, BATCH: "0" * 64}, "묶음의 해시", 2)
+        LIST.parent.chmod(0o777)
+        t.no("a list others can replace", "NB-175c", names, "root만 바꿀 수", 2)
+        LIST.parent.chmod(0o755)
+        t.no("wrong answer", "NB-175c", names, "실행하지 않았습니다", 2, answer=lambda number: "other " + number)
+        assert LIST.read_bytes() == original and not MEASURE.exists() and not RULE.exists() and not (RECORD / "open").exists()
+        names[expiry] = stamp(3600)
+        t.ok("NB-175c", names, "MEASURE_ACCESS_OPEN", **yes)
+        assert LIST.read_bytes().endswith(original) and LIST.read_bytes().count(b"\n") == original.count(b"\n") + 1
+        t.no("registered twice", "NB-175c", names, "앞의 등록이 남아 있습니다", 2)
+
+        code, out, err = ssh(data=b"one\n")
+        assert code == 0 and f"MEASURE 0 False serve --state {state} --batch {bundle} --commits {commits} []" in out and "ECHO one" in out, (code, out, err)
+        note("OK ssh the measurement with the product's options, both directions")
+        refused("another command", ssh(command="id"))
+        refused("the command with an argument", ssh(command="measure-first-release x"))
+        refused("the command and another", ssh(command="measure-first-release; id"))
+        refused("a login shell", ssh(command=None))
+        refused("another address", ssh(source=OTHER), "Permission denied")
+        refused("sftp", ssh("-s", command="sftp"))
+        copy = subprocess.run(["/usr/bin/scp", "-O", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "HostKeyAlias=release-control",
+                               "-o", f"UserKnownHostsFile={TRUST}/release-cp.known_hosts", "-o", "IdentitiesOnly=yes", "-o", f"BindAddress={PC4}",
+                               "-i", f"{TRUST}/release-cp.identity", "/etc/hostname", f"{USER}@{SERVER}:/tmp/copied"], capture_output=True, stdin=subprocess.DEVNULL, timeout=40)
+        assert copy.returncode and not Path("/tmp/copied").exists()
+        note("REFUSED ssh scp", copy.returncode)
+        refused("a port through the server", ssh("-W", "127.0.0.1:22", command=None), "administratively prohibited")
+        refused("a port back", ssh("-o", "ExitOnForwardFailure=yes", "-R", "127.0.0.1:2299:127.0.0.1:22"), "forwarding failed")
+        code, out, err = ssh("-tt")
+        assert "PTY allocation request failed" in err and "MEASURE 0 True" not in out, (code, out, err)
+        note("REFUSED ssh a terminal")
+        agent = subprocess.run(["ssh-agent", "-s"], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
+        os.environ["SSH_AUTH_SOCK"] = re.search(r"SSH_AUTH_SOCK=([^;]+)", agent)[1]
+        listing = lambda: set(Path("/tmp").glob("ssh-*/agent.*"))  # noqa: E731
+        had, p = listing(), ssh("-A", popen=True)
+        assert p.stdout.readline().startswith(b"MEASURE") and listing() == had
+        p.stdin.close()
+        ended(p, 20)
+        note("REFUSED ssh agent forwarding")
+        got = subprocess.run(["sudo", "-u", USER, "sudo", "-n", str(MEASURE), "x"], capture_output=True, stdin=subprocess.DEVNULL)
+        other = subprocess.run(["sudo", "-u", USER, "sudo", "-n", "/usr/bin/id"], capture_output=True, stdin=subprocess.DEVNULL)
+        write = subprocess.run(["sudo", "-u", USER, "sh", "-c", f"echo x >>{LIST}"], capture_output=True, stdin=subprocess.DEVNULL)
+        assert got.returncode and other.returncode and write.returncode
+        note("REFUSED sudo with an argument, another sudo command, writing the key list")
+        known = TRUST / "release-cp.known_hosts"
+        good = known.read_bytes()
+        put(known, "release-control " + " ".join((PRIVATE / "someone.pub").read_text().split()[:2]) + "\n")
+        refused("another host key", ssh(), "Host key verification failed")
+        put(known, good)
+
+        t.no("still registered", "NB-175f", (), "남음", 3)
+        for nb in ("NB-160", "NB-161"):
+            values = {m: "none" for m in re.findall(r"'<([^'<>]+)>'", __import__("terminal").BLOCKS[nb]["text"])}
+            with Site(pc3=True) as s:
+                s.no("before removal", nb, values, "임시 접속이 남아 있습니다", 2)
+        p = session()
+        t.ok("NB-175d", (), "열쇠 목록이 등록 전과 똑같습니다")
+        ended(p, 15)
+        assert LIST.read_bytes() == original and not MEASURE.exists() and not RULE.exists()
+        note("OK removal ends an open measurement; the list is byte for byte the old one")
+        refused("after removal", ssh(), "Permission denied")
+        t.ok("NB-175d", (), "MEASURE_ACCESS_ABSENT")
+        t.ok("NB-175f", (), "NO_MEASURE_ACCESS")
+        t.ok("NB-175e", (), "RELEASE_KEY_REMOVED")
+        assert not list(TRUST.glob("release-cp.*"))
+
+        make.update(host(t, PRIVATE / "host2"))
+        names[list(names)[3]] = re.search(r"SHA256:\S+", t.ok("NB-175b", make, "RELEASE_KEY_READY"))[0]
+        names[expiry] = stamp(40)
+        t.ok("NB-175c", names, "MEASURE_ACCESS_OPEN", **yes)
+        p = session()
+        ended(p, 60)
+        assert stamp(0) >= names[expiry]
+        note("OK the open measurement ended at the expiry")
+        time.sleep(2)
+        refused("after the expiry", ssh(), "Permission denied")
+        with LIST.open("a") as out:
+            out.write("# added meanwhile\n")
+        t.ok("NB-175d", (), "등록 뒤에 다른 줄이 바뀌었습니다")
+        assert LIST.read_bytes() == original + b"# added meanwhile\n"
+        t.ok("NB-175f", (), "NO_MEASURE_ACCESS")
+
+        # Stopped after the record and before the key was added.
+        put(LIST, original, 0o644)
+        names[expiry] = stamp(600)
+        t.ok("NB-175c", names, "MEASURE_ACCESS_OPEN", **yes)
+        put(LIST, original, 0o644)
+        RULE.unlink()
+        t.ok("NB-175d", (), "MEASURE_ACCESS_REMOVED")
+        t.ok("NB-175f", (), "NO_MEASURE_ACCESS")
+        assert LIST.read_bytes() == original
+    log = Path("/var/tmp/field-steps").read_text()
+    assert not any(line in log for line in hidden)
+    note("access PASS")
+
+
+if __name__ == "__main__":
+    with where():
+        ids, state, bundle, commits, founding, checked = fixture()
+        batch = plans(ids, state, bundle, founding, checked)
+        server()
+        access(state, bundle, commits, batch)

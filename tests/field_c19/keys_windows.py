@@ -80,7 +80,7 @@ def main():
     assert (home / "operator.pk8").read_bytes().startswith(b"-----BEGIN ENCRYPTED PRIVATE KEY-----")
     code, out = paste("NB-146", at)
     assert code and "이미 만든" in out, out[-800:]
-    sys.path.insert(0, str(REPO / "tools"))
+    sys.path[:0] = [str(REPO / "tools"), str(REPO / "deploy/lan")]
     import getpass
     import node_issuance_authority as authority
     real, getpass.getpass = getpass.getpass, lambda *_: phrase
