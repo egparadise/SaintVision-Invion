@@ -39,6 +39,8 @@ def source():
     with psycopg.connect(dsn + "saintvision", autocommit=True) as c:
         c.execute("INSERT INTO inv.control_epoch(singleton,epoch) VALUES(true,%s) ON CONFLICT(singleton) DO UPDATE SET epoch=excluded.epoch", (epoch,))
         c.execute("INSERT INTO inv.tenants VALUES(%s,'pc3-fixture')", (tenant,))
+        from inv.ids import new_id
+        c.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch,clock_skew_seconds) VALUES(%s,%s,'online',%s,0)", (tenant, new_id("nod"), epoch))
     backup = subprocess.run([PY, "tools/pc3_restore.py", "backup", "--directory", "/root/s1-backup", "--revision", "0074_device_withdrawal"],
                             cwd=REPO, check=True, capture_output=True, text=True,
                             env={k: v for k, v in env.items() if not k.startswith("PG")} | dict(PGSERVICE="fixture", PGSERVICEFILE=str(service), PGPASSFILE=str(secret)))

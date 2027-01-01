@@ -1,0 +1,277 @@
+"""The founding tables and the change of the founding database login, in a disposable database."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+from uuid import uuid4
+
+import psycopg
+from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+from common import PRIVATE, PY, REPO, Site, note, run
+from terminal import block, where
+
+OWNER, READER = "field_ledger", "field_reader"
+STEP, STATE = "read, swap, check, restore 중 하나", "창설 상태 폴더의 절대 경로"
+NAME, BEFORE = "NB-138의 창설 표 계정 이름. read면 none", "지금 파일의 해시. read와 check면 none"
+DBA = ("swap이면 DBA의 PGSERVICE, 나머지는 none", "swap이면 서비스 파일, 나머지는 none", "swap이면 암호 파일, 나머지는 none")
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def put(path, text):
+    path.touch(0o600)
+    path.write_text(text)
+
+
+KIND, WHO = "create, check, revoke 중 하나", "직접 접속할 DBA 계정 이름"
+
+
+def stop_login(dsn, secret, epoch, tenant):
+    """The real login tool, then the scope block against a stand-in for the scope command and the renewal package."""
+    import common
+    made = Path("/etc/saintvision/stop-permit/worker.dsn")
+    Path("/etc/saintvision").mkdir(mode=0o755, exist_ok=True)
+    with psycopg.connect(dsn, autocommit=True) as c:
+        c.execute(f"CREATE ROLE other_admin SUPERUSER LOGIN PASSWORD '{secret}'")
+    weak = make_conninfo(dsn, user=READER)
+    with psycopg.connect(dsn, autocommit=True) as c:
+        c.execute(sql.SQL("ALTER ROLE {} PASSWORD {}").format(sql.Identifier(READER), sql.Literal(secret)))
+
+    def values(step, who="postgres"):
+        return {KIND: step, WHO: who}
+    with Site(pc3=True, hide=[secret]) as t:
+        t.no("not created", "NB-181", values("check"), "root만 여는 폴더가 아닙니다", 2)
+        t.no("not a DBA", "NB-181", values("create", READER), "DBA의 직접 접속이 아닙니다", dsn=weak)
+        t.no("another DBA", "NB-181", values("create", "other_admin"), "DBA의 직접 접속이 아닙니다", dsn=dsn)
+        t.no("a switched role", "NB-181", values("create", "other_admin"), "DBA의 직접 접속이 아닙니다", dsn=make_conninfo(dsn, options="-c role=other_admin"))
+        t.no("still missing", "NB-181", values("check"), "로그인이 아직 없습니다", 3, dsn=dsn)
+        t.no("not confirmed", "NB-181", values("create"), "실행하지 않았습니다", dsn=dsn, answer=lambda n: "no " + n)
+        assert not made.exists()
+        named = {}
+
+        def same(number):
+            return named["worker"] + " " + number
+        out = t.no("another name typed", "NB-181", values("create"), "", dsn=dsn, answer=lambda n: "x " + n)
+        named["worker"] = re.search(r"로그인=(\S+)", out)[1]
+        t.ok("NB-181", values("create"), "STOP_LOGIN_READY " + named["worker"], dsn=dsn, answer=same)
+        assert stat.S_IMODE(made.stat().st_mode) == 0o600
+        raw = made.read_bytes()
+        t.ok("NB-181", values("create"), "STOP_LOGIN_READY", dsn=dsn, answer=same)
+        t.ok("NB-181", values("check"), "STOP_LOGIN_READY", dsn=dsn)
+        assert made.read_bytes() == raw
+    scopes(dsn, secret, epoch, tenant)
+    with Site(pc3=True, hide=[secret, conninfo_to_dict(raw.decode().strip())["password"]]) as t:
+        t.ok("NB-181", values("revoke"), "STOP_LOGIN_RETIRED", dsn=dsn, answer=same)
+        t.no("after the retirement", "NB-181", values("check"), "", dsn=dsn)
+        t.no("made again", "NB-181", values("create"), "", dsn=dsn)
+    assert common.SHA
+
+
+STANDIN = """import argparse, json, os, sys
+p = argparse.ArgumentParser()
+for n in ("package", "state", "previous", "node", "worker", "receipt", "reason", "confirm"): p.add_argument("--" + n)
+p.add_argument("--check", action="store_true"); p.add_argument("--apply", action="store_true")
+a = p.parse_args()
+mode = json.load(open(a.state + "/stand-in.json"))
+name = a.state + "/made." + mode["publication"] + "." + a.node
+old = os.path.exists(name)
+plan = dict(publication=mode["publication"], channelVersion=3, policyVersion=7, existing=old, blocked=a.node == mode.get("busy"))
+if a.node == mode.get("refuse"): print(json.dumps(dict(refused="CLOSED_STEP_REQUIRED"))); sys.exit(2)
+if a.check: print(json.dumps(dict(plan, confirm=None if old or plan["blocked"] else "c" * 24))); sys.exit(int(plan["blocked"]))
+assert a.reason and a.receipt and (old or a.confirm == "c" * 24)
+open(name, "a").close()
+raw = json.dumps(dict(attempt="00000000-0000-4000-8000-" + a.node[-12:].lower().rjust(12, "0"), batch=mode["batch"], publication=mode["publication"]), sort_keys=True)
+if os.path.exists(a.receipt): assert open(a.receipt).read() == raw
+else:
+    with open(a.receipt, "x") as out: out.write(raw)
+if a.node == mode.get("lost"): sys.exit(2)
+print(json.dumps(dict(plan, applied=not old)))
+"""
+
+
+def scopes(dsn, secret, epoch, tenant):
+    import common
+    (REPO / "tools/provision_renewal_scope.py").write_text(STANDIN)
+    run("git", "-C", str(REPO), "-c", "user.name=field", "-c", "user.email=field@example.invalid", "commit", "-qam", "stand-in")
+    real, common.SHA = common.SHA, run("git", "-C", str(REPO), "rev-parse", "HEAD")
+    home, state = PRIVATE / "renewal", PRIVATE / "renewal-state"
+    bundle, previous = home / "now", home / "before"
+    nodes = {f"node{i}": "nod_" + "0" * 25 + str(i) for i in range(1, 6)}
+    for folder in (home, state, bundle, previous, bundle / "nodes"):
+        folder.mkdir(mode=0o700)
+    for name in ("private-state.json", "control-key.pem", "control-cert.pem", "ca.pem"):
+        put(state / name, "{}")
+    for node in nodes.values():
+        (bundle / "nodes" / node).mkdir(mode=0o700)
+        for name in ("previous-node-cert.pem", "node-cert.pem", "rotation.json"):
+            put(bundle / "nodes" / node / name, node + name)
+    put(previous / "batch.json", "{}")
+    put(bundle / "batch.json", json.dumps(dict(tenantId=tenant, recoveryEpoch=epoch, nodes=[dict(nodeId=n) for n in nodes.values()])))
+    put(home / "founding.json", json.dumps(dict(tenant=tenant, epoch=epoch, members={s: dict(id=n) for s, n in nodes.items()})))
+    batch = digest(bundle / "batch.json")
+
+    def mode(stage, **more):
+        put(state / "stand-in.json", json.dumps(dict(publication=stage, batch=batch, **more)))
+
+    def values(stage, **change):
+        return {"설치 전이면 install, 서버 인증서를 바꾼 뒤면 finalize": stage, "따로 적어 둔 batch.json의 SHA-256 64자": batch, "이번 묶음 폴더의 절대 경로": bundle,
+                "바로 앞에서 마감한 묶음 폴더의 절대 경로": previous, "승인된 founding.json의 절대 경로": home / "founding.json",
+                "따로 적어 둔 창설 원문의 SHA-256 64자": digest(home / "founding.json"), "창설 상태 폴더의 절대 경로": state, WHO: "postgres", "기록에 남길 사유": "field check", **change}
+    relay, same = Path("/etc/saintvision/renewal-relay"), str
+    with Site(pc3=True, hide=[secret]) as t:
+        mode("install")
+        t.no("another batch", "NB-182", values("install", **{"따로 적어 둔 batch.json의 SHA-256 64자": "0" * 64}), "묶음의 해시", dsn=dsn)
+        t.no("not a DBA", "NB-182", values("install", **{WHO: READER}), "DBA의 직접 접속이 아닙니다", dsn=make_conninfo(dsn, user=READER))
+        t.no("the other stage", "NB-182", values("finalize"), "지금 단계는 install", dsn=dsn)
+        mode("install", busy=nodes["node4"])
+        t.no("a node at work", "NB-182", values("install"), "진행 중인 작업", dsn=dsn)
+        mode("install", refuse=nodes["node2"])
+        t.no("refused by the command", "NB-182", values("install"), "CLOSED_STEP_REQUIRED", dsn=dsn)
+        mode("install")
+        t.no("wrong code", "NB-182", values("install"), "아무것도 만들지 않았습니다", dsn=dsn, confirm=lambda code: "00000000")
+        assert not relay.exists() and not list(state.glob("made.*"))
+        mode("install", lost=nodes["node3"])
+        t.no("an answer was lost", "NB-182", values("install"), "승인된 명령이 거절했습니다", dsn=dsn, confirm=same)
+        mode("install")
+        t.ok("NB-182", values("install"), "RENEWAL_SCOPES_READY install 5", dsn=dsn, confirm=same)
+        t.ok("NB-182", values("install"), "RENEWAL_SCOPES_READY install 5", dsn=dsn, confirm=same)
+        mode("finalize")
+        t.ok("NB-182", values("finalize"), "RENEWAL_SCOPES_READY finalize 5", dsn=dsn, confirm=same)
+    for stage, leaf in (("install", "previous-node-cert.pem"), ("finalize", "node-cert.pem")):
+        for slot, node in nodes.items():
+            place = relay / batch / stage / slot / "issue"
+            plan, scope = (json.loads((place / n).read_bytes()) for n in ("plan.json", "scope.json"))
+            assert plan["node"] == node and plan["node-cert"].endswith(node + "/" + leaf) and scope["publication"] == stage and scope["batch"] == batch
+            assert all(stat.S_IMODE((place / n).stat().st_mode) == 0o600 for n in ("plan.json", "scope.json"))
+    note("OK ten scopes and plans; the scope command here is a stand-in")
+    common.SHA = real
+    run("git", "-C", str(REPO), "reset", "-q", "--hard", real)
+
+
+def main():
+    assert os.environ["GITHUB_ACTIONS"] == "true" and os.geteuid() == 0
+    sys.path[:0] = [str(REPO / "tests"), str(REPO / "tools")]
+    from pg_full_schema import upgrade
+    from transition_operator_rights import operator_check, operator_rights
+    from inv.ids import new_id
+    PRIVATE.mkdir(mode=0o700)
+    admin = os.environ["INV_TEST_ADMIN_DSN"]
+    secret, reader_secret = conninfo_to_dict(admin)["password"], uuid4().hex
+    with psycopg.connect(admin, autocommit=True) as c:
+        c.execute("CREATE DATABASE saintvision")
+        c.execute("ALTER SYSTEM SET log_statement='all'")
+        c.execute("SELECT pg_reload_conf()")
+    dsn = make_conninfo(admin, dbname="saintvision")
+    upgrade(dsn, "0091_single_operator_approval")
+    tenant, epoch = str(uuid4()), str(uuid4())
+    with psycopg.connect(dsn, autocommit=True) as c:
+        c.execute("INSERT INTO inv.control_epoch(singleton,epoch) VALUES(true,%s) ON CONFLICT(singleton) DO UPDATE SET epoch=excluded.epoch", (epoch,))
+        c.execute("INSERT INTO inv.tenants VALUES(%s,'fixture')", (tenant,))
+        c.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch,clock_skew_seconds) VALUES(%s,%s,'online',%s,0)", (tenant, new_id("nod"), epoch))
+        c.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(READER), sql.Literal(reader_secret)))
+        c.execute(f"GRANT USAGE ON SCHEMA inv TO {READER}")
+        c.execute(f"GRANT SELECT ON inv.nodes,inv.control_epoch TO {READER}")
+    service, passwords, state = PRIVATE / "service", PRIVATE / "password", PRIVATE / "state"
+    put(service, "[fixture]\nhost=127.0.0.1\nport=5432\nuser=postgres\ndbname=saintvision\n")
+    put(passwords, f"127.0.0.1:5432:*:postgres:{secret}\n")
+    state.mkdir(mode=0o700)
+    live, new, old = (state / n for n in ("admin.dsn", "admin.dsn.new", "admin.dsn.before-founding"))
+    put(live, make_conninfo(dsn, user=READER, password=reader_secret) + "\n")
+    first = digest(live)
+
+    def values(step, **change):
+        row = {STEP: step, STATE: state, "조직 UUID": tenant, "복구 세대 UUID": epoch, NAME: "none" if step == "read" else OWNER,
+               BEFORE: digest(live) if step in ("swap", "restore") else "none",
+               **dict(zip(DBA, ("fixture", service, passwords) if step == "swap" else ("none",) * 3))}
+        return {**row, **change}
+
+    def unchanged():
+        assert digest(live) == first and not old.exists()
+
+    with Site(pc3=True, hide=[secret, reader_secret]) as t:
+        def install():
+            text = block("NB-138", {"원본 DB의 PGSERVICE": "fixture", "서비스 파일": service, "암호 파일": passwords, "창설 표 계정 이름": OWNER},
+                         bare={"{{C19_INSTALL_GUARDS_SHA256}}": digest(REPO / "tools/install_transition_guards.py")})
+            return t.paste(text, target="saintvision", limit=180)
+        out = t.ok("NB-180", values("read"), "ADMIN_DSN 계정=" + READER)
+        assert "sha256=" + first in out
+        t.no("no founding login yet", "NB-180", values("check"), "창설 표 계정의 접속이 아닙니다")
+        t.no("before the tables", "NB-180", values("swap"), "창설 표 계정이 없습니다", target=OWNER)
+        unchanged()
+        code, out, _ = install()
+        note("NB-138", code, re.sub(r"[0-9a-f]{32,}", "<hex>", out)[-500:])
+        assert code == 0 and "FOUNDING_TABLES_INSTALLED" in out
+        code, out, _ = install()
+        assert code == 2 and "이미 있습니다" in out
+        note("OK NB-138 and its refusal the second time")
+        t.no("another file", "NB-180", values("swap", **{BEFORE: "0" * 64}), "바꾸지 않았습니다", target=OWNER)
+        t.no("a DBA for reading only", "NB-180", values("check", **{DBA[0]: "fixture"}), "swap에서만", 2)
+        t.no("unknown step", "NB-180", values("read", **{STEP: "drop"}), "STEP에 맞는", 2)
+        put(state / "private-state.json", "{}")
+        t.no("founding already started", "NB-180", values("swap"), "창설이 이미 시작됐습니다", target=OWNER)
+        (state / "private-state.json").unlink()
+        run("docker", "run", "-d", "--name", "saintvision-worker", "postgres:16", "sleep", "600")
+        t.no("a running server", "NB-180", values("swap"), "켜진 서버", 2)
+        run("docker", "rm", "-f", "saintvision-worker")
+        t.no("another organisation", "NB-180", values("swap", **{"조직 UUID": str(uuid4())}), "노드 등록이 보이지", target=OWNER)
+        t.no("another recovery epoch", "NB-180", values("swap", **{"복구 세대 UUID": str(uuid4())}), "복구 세대가", target=OWNER)
+        t.no("not confirmed", "NB-180", values("swap"), answer=lambda n: "no " + n)
+        assert not new.exists()
+        unchanged()
+        t.no("business rights missing", "NB-180", values("swap"), "DB 명령이 거절", target=OWNER)
+        unchanged()
+        assert stat.S_IMODE(new.stat().st_mode) == 0o600
+        with psycopg.connect(dsn, autocommit=True) as c:
+            for line in operator_rights(OWNER):
+                c.execute(line)
+            c.execute(f"REVOKE pg_read_all_stats FROM {OWNER}")
+        t.no("one right missing", "NB-180", values("swap"), "권한이 모자랍니다: 접속 조회", target=OWNER)
+        unchanged()
+        with psycopg.connect(dsn, autocommit=True) as c:
+            c.execute(f"GRANT pg_read_all_stats TO {OWNER} WITH INHERIT TRUE, SET FALSE")
+            c.execute(f"GRANT UPDATE ON sv_transition.fleet_foundings TO {OWNER}")
+        t.no("one right too many", "NB-180", values("swap"), "지우거나 고칠 수 있는", target=OWNER)
+        unchanged()
+        with psycopg.connect(dsn, autocommit=True) as c:
+            c.execute(f"REVOKE UPDATE ON sv_transition.fleet_foundings FROM {OWNER}")
+            query, wanted = operator_check(OWNER)
+            assert c.execute(query).fetchall() == wanted
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("PG", "INV_"))}
+        got = subprocess.run([PY, "-B", "tools/check_transition_definer_profile.py", "--expect", "transition", "--operator-role", OWNER], cwd=REPO, capture_output=True, text=True,
+                             env=dict(env, PGSERVICE="fixture", PGSERVICEFILE=str(service), PGPASSFILE=str(passwords), INV_AUDIT_DSN=dsn))
+        note("FACT definer profile", got.returncode, re.sub(r"[0-9a-f]{32,}", "<hex>", got.stdout + got.stderr).replace(secret, "<>")[-400:])
+        out = t.ok("NB-180", values("swap"), "FOUNDING_LOGIN_OK 계정=" + OWNER, target=OWNER)
+        made = conninfo_to_dict(live.read_text().strip())
+        assert made["user"] == OWNER and made["dbname"] == "saintvision" and len(made["password"]) >= 32 and made["password"] not in out
+        assert stat.S_IMODE(live.stat().st_mode) == 0o600 and live.stat().st_uid == 0 and digest(old) == first and not new.exists()
+        second = digest(live)
+        t.ok("NB-180", values("check"), "sha256=" + second)
+        t.no("changed already", "NB-180", values("swap"), "이미 창설 표 계정", target=OWNER)
+        put(state / "private-state.json", "{}")
+        t.no("no return after the start", "NB-180", values("restore"), "창설이 이미 시작됐습니다", target=OWNER)
+        t.ok("NB-180", values("check"), "FOUNDING_LOGIN_OK")
+        (state / "private-state.json").unlink()
+        out = t.ok("NB-180", values("restore"), "ADMIN_DSN_RESTORED 계정=" + READER, target=OWNER)
+        assert digest(live) == first and digest(new) == second
+        t.no("the old login", "NB-180", values("check"), "창설 표 계정의 접속이 아닙니다")
+        t.ok("NB-180", values("swap"), "FOUNDING_LOGIN_OK", target=OWNER)
+        assert digest(live) == second
+    logs = subprocess.run(["docker", "logs", "saintvision-postgres"], capture_output=True, stdin=subprocess.DEVNULL)
+    text = (logs.stdout + logs.stderr).decode()
+    assert "CREATE ROLE" in text and made["password"] not in text and "SCRAM-SHA-256$" not in text
+    note("OK the password is on neither the screen nor the database log")
+    stop_login(dsn, secret, epoch, tenant)
+    note("login PASS")
+
+
+if __name__ == "__main__":
+    with where():
+        main()

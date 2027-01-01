@@ -237,6 +237,21 @@ else: print("measured by hand")
                 logs = subprocess.run(["docker", "logs", "--tail", "15", cid], capture_output=True, stdin=subprocess.DEVNULL)
                 note("FACT launch", slot, type(error).__name__, str(error), docker("inspect", "--format", "{{json .State}}", cid),
                      "\nerrors", told.read_bytes().decode()[-2500:], "\nnode", (logs.stdout + logs.stderr).decode()[-1200:])
+                script = """import json, secrets, sys, traceback
+sys.path[:0] = sys.argv[1:]
+import node_layout_endpoint as e, node_fixed_host as h, node_fixed_runtime as r, node_first_launch as f
+frame = json.load(sys.stdin); q = frame["query"]; root = e.paths(q["slot"])[1]; binding = frame["documents"]["host"]
+wanted = r.expected_floor(f.read(binding, "peer-policy.json"))
+for name, step in (("floor", lambda: r.wait_for_published_floor(binding, None, wanted)), ("observe", lambda: h.observe(root, secrets.token_hex(32))),
+                   ("measure", lambda: e.measure(q) == frame["documents"])):
+    try: print(name, "value", step() if name == "measure" else "read")
+    except BaseException as error:
+        print(name, type(error).__name__, str(error)[:200], *(x.filename.rsplit("/", 1)[-1] + ":" + str(x.lineno) for x in traceback.extract_tb(error.__traceback__)))
+print("files", sorted(x.name for x in root.iterdir()))
+"""
+                got = subprocess.run([PY, "-B", "-c", script, str(REPO / "tools"), str(REPO / "deploy/lan")], input=canonical(frame), capture_output=True,
+                                     env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"})
+                note("FACT by hand", got.stdout.decode()[-1800:], got.stderr.decode()[-600:])
                 raise
     with patch.object(fleet, "launch", launch), patch.object(fleet, "call", call), patch.object(fleet, "unlock", return_value=self.r.operator), patch.object(builtins, "input", return_value="START FIVE"), redirect_stdout(shown):
         fleet.run(doc, self.ids, routes, self.node_image, expires, gate=[*login, "/opt/saintvision/layout-gate"], founding=digest(canonical(doc)))
