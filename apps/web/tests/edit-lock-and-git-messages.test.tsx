@@ -90,7 +90,7 @@ describe('a save the server refuses', () => {
   it.each([
     ['my own lock', () => now({ editLock: { lockId: 'l', checkoutId: 'chk_1' } }), ['내가 재개를 준비하며', '편집 잠금 풀기']],
     ['a prepared resume', () => now({ preparedResumeId: 'resume-7' }), ['준비된 재개 resume-7', '자원이 반납될 때까지 기다리세요']],
-    ['a lock the server does not explain', () => now({}), ['내가 건 잠금은 아니며', '서버가 알려 주지 않습니다']],
+    ['a lock the server does not explain', () => now({}), ['다시 조회한 시점에 이 실행에서 내가 건 편집 잠금은 확인되지 않습니다', '서버가 알려 주지 않습니다', '다시 저장해 보고', '기다리세요']],
     ['a lock state that cannot be read', () => { throw new Error('offline'); }, ['확인하지 못했습니다']],
     ['a lock state of another Run', () => now({ runId: 'run_2', editLock: { lockId: 'l' } }), ['확인하지 못했습니다']],
   ])('names %s and never says the files changed', async (_name, state, words) => {
@@ -160,8 +160,8 @@ describe('a Git request without a result', () => {
     await reopen();
     expect(at('git-unconfirmed')).toBeNull();
     await press(named('Git 제안 적용'));
-    expect(at('git-unconfirmed')!.textContent).toMatch(/결과를 확인하지 못했습니다.*알 수 없습니다.*이유는 서버가 알려 주지 않습니다/);
-    expect(at('git-unconfirmed')!.textContent).not.toMatch(/권한|거절/);
+    expect(at('git-unconfirmed')!.textContent).toMatch(/게시 절차를 시작했지만 결과를 확인하지 못했습니다.*알 수 없습니다.*이유는 서버가 알려 주지 않습니다/);
+    expect(at('git-unconfirmed')!.textContent).not.toMatch(/권한|거절|보냈/);
     expect(at('git-result')).toBeNull();
   });
 
@@ -174,6 +174,11 @@ describe('a Git request without a result', () => {
     ['remote not read', problem(503, 'STORE-0024', 'Remote Git result requires observation; no automatic retry'),
       /답을 확인하지 못했습니다.*이유는 서버가 알려 주지 않습니다/, /권한|거절/],
     ['a check the server explains', problem(409, 'VERIFY-0024', 'Remote branch scope differs'), /서버가 알린 이유: Remote branch scope differs/, /권한|거절했/],
+    ['approvals that no longer hold', problem(403, 'AUTH-0071', 'Current independent Git approvals required'),
+      /유효한 독립 승인을 확인할 수 없습니다/, /권한|바뀌었/],
+    ['a server failure, maybe after the remote write', problem(500, 'SYS-0001', 'Internal error'), /처리됐는지 알 수 없습니다.*다시 열어/, /마치지 못|처리하지 않|Internal/],
+    ['an unavailable server', problem(503, 'STORE-0001', 'Database unavailable'), /처리됐는지 알 수 없습니다.*다시 열어/, /마치지 못|처리하지 않|Database/],
+    ['an answer in an unexpected form', problem(403, 'NET-0403', '<html>proxy</html>'), /처리됐는지 알 수 없습니다.*다시 열어/, /권한|html/],
     ['no answer', new TypeError('Failed to fetch'), /처리됐는지 알 수 없습니다/, /권한|거절|fetch/],
   ])('tells apart: %s', async (_name, error, shown, never) => {
     answer = () => { throw error; };
