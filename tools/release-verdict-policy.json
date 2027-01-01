@@ -5272,6 +5272,14 @@
   {
    "test": "tests\\.test_hosted_gateway_port::test_owner_changed_during_probe",
    "reason": "GitHub 임시 실행기의 443 포트 소유자 확인과 시험용 관문 주소 제한을 검사합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_business_start_real_pg::test_remove_waits_for_readers_without_holding_project",
+   "reason": "구성원 제외가 읽기 요청에 밀리지 않고, 시간이 지나면 되돌아가 같은 요청으로 다시 할 수 있는지 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_business_start_real_pg::test_remove_timeout_rolls_back_and_same_key_can_commit",
+   "reason": "구성원 제외가 읽기 요청에 밀리지 않고, 시간이 지나면 되돌아가 같은 요청으로 다시 할 수 있는지 확인해야 합니다"
   }
  ],
  "exceptions": [
