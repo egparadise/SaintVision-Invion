@@ -1,7 +1,7 @@
-name: S14 disposable timings
+name: S14 disposable measurement SSH
 on:
   push:
-    branches: [ci/codex/s14-field]
+    branches: [ci/codex/s14-measure]
 permissions:
   contents: read
 jobs:

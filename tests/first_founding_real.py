@@ -18,6 +18,7 @@ from five_fleet_stop import publication
 from package_normal_renewal import package
 sys.path.insert(0,str(Path("fieldtrial").resolve()))
 import hosted_s14
+import measure_ssh
 import node_fixed_backup as backup
 import node_first_release_cli as cli
 
@@ -58,43 +59,26 @@ def archives(linux, doc):
 def authorize(linux, doc, cycle, node, commits):
     r=linux.r
     layout=r.tmp/next(s for s,n in linux.ids.items() if n==node)/"transition-layout"
-    name=cycle.worker.with_name("node_first_release_cli.py")
-    # Local pipes replace the cross-machine SSH transport only. Use the packaged
-    # CP process and the real durable issuer, including its final locked sample.
-    @contextmanager
-    def pipes(args,scope):
-        with subprocess.Popen([sys.executable,"-c",
-                "import sys;sys.path.insert(0,sys.argv.pop(1));import node_first_release_cli as c;"
-                "from types import SimpleNamespace as S;from pathlib import Path as P;"
-                "c.serve(S(state=P(sys.argv[1]),batch=P(sys.argv[2]),commits=P(sys.argv[3])))",
-                str(name.parent),cycle.state,cycle.bundle,commits],
-                stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as proc:
-            try:
-                cli.send_frame(proc.stdin,scope)
-                def sample(action="measure"):
-                    cli.send_frame(proc.stdin,action)
-                    return cli.read_frame(proc.stdout)
-                yield sample
-                cli.send_frame(proc.stdin,"close")
-                assert proc.wait(timeout=5)==0
-            finally:
-                proc.stdin.close()
-                if proc.poll() is None:
-                    proc.terminate()
-                import re
-                for filename, line in re.findall(rb'File ".*?/([a-z_]+.py)", line ([0-9]+)',proc.stderr.read()):
-                    print("measure frame", filename, line,flush=True)
-    original=cli.observer
-    cli.observer=pipes
+    if node==next(iter(cycle.workers)):
+        cycle.access=measure_ssh.start(cycle,commits)
+        endpoint=SimpleNamespace(cp_host="127.0.0.1",cp_port=measure_ssh.PORT,cp_user="sv-relay")
+        scope=dict(operation=doc["operation"],node=node,batch="0"*64,tenant=r.tenant,epoch=r.epoch,generation=1)
+        cli.release.validate_scope(scope)
+        try:
+            with cli.observer(endpoint,scope) as read:
+                read()
+        except ValueError as e:
+            assert str(e)=="invalid measurement frame"
+            print("S14_SSH refused other batch",flush=True)
+        else:
+            raise AssertionError("unexpected bundle accepted")
     output=r.tmp/("permit-"+node)
-    try:
-        hosted_s14.sign(linux,cycle,node,cli.issue,SimpleNamespace(confirm=backup.CONFIRM,layout=layout/"layout.json",
+    hosted_s14.sign(linux,cycle,node,cli.issue,SimpleNamespace(cp_host="127.0.0.1",cp_port=measure_ssh.PORT,cp_user="sv-relay",confirm=backup.CONFIRM,layout=layout/"layout.json",
             layout_signature=layout/"layout.sig",inventory=r.tmp/"inventory",inventory_signature=r.tmp/"inventory.sig",
             backup_directory=r.tmp/"sealed",age_identity=r.tmp/"age.key",operator_key=r.tmp/"approval.key",
             operator_key_password_file=r.tmp/"approval.pw",operation=doc["operation"],node=node,
             batch_digest=digest((cycle.bundle/"batch.json").read_bytes()),output_root=output))
-    finally:
-        cli.observer=original
+
     permit,=output.glob("*/permit.json")
     return ["--first-operation",doc["operation"],"--first-batch-manifest",cycle.bundle/"batch.json",
             "--first-release",permit,"--first-release-signature",permit.with_suffix(".sig")]
@@ -158,6 +142,7 @@ def run(linux,doc):
             receipt=cycle.output/"settled"/(node+".json")
             publish_json(receipt,proof)
             receipts.extend(["--finalized-receipt",receipt])
+        measure_ssh.finish(*cycle.access)
         cycle.cp("retire-leaf-rotation-batch","--bundle",cycle.bundle,*receipts)
         with psycopg.connect(r.owner) as db:
             assert db.execute("""SELECT channel_version,count(DISTINCT node_id) FROM sv_transition.closed_node_steps
