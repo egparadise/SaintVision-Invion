@@ -90,7 +90,7 @@ def trial():
             doc=folder/'stage/pc5.json'
             print("access read",run("runuser","-u","www-data","--","test","-r","/usr/share/nginx/portal-assets/index.html")==b"")
             for idx,(name,digest) in enumerate(json.loads(doc.read_bytes())["files"].items()):
-                status,data=fetch("field","/"+name)
+                status,data=fetch("portal","/"+name)
                 print("probe",idx,status,sha(data)==digest,flush=True)
             portal_pc5.verify(doc,sha(doc.read_bytes()),str(ca))
             assert fetch("portal","/",("127.0.0.1",0))[0]==403
