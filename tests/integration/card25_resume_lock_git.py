@@ -5,6 +5,7 @@ SQL here only reads. The one fault put in is a lost answer: the real server comm
 the browser does not get the reply.
 """
 import json
+import re
 from pathlib import Path
 import time
 from uuid import uuid4
@@ -94,7 +95,8 @@ def open_main(page):
         button.click()
     assert opened.value.status == 200, opened.value.text()
     checkout = opened.value.json()["checkoutId"]
-    page.get_by_text("main.py", exact=True).first.click()
+    # The list adds "(충돌)" to a file whose kept edit met a changed one.
+    page.get_by_text(re.compile(r"^main\.py( \(충돌\))?$")).first.click()
     return checkout, page.get_by_test_id("workspace-buffer")
 
 
@@ -196,6 +198,7 @@ def unbound_lock(c, run, last_line):
     result["conflict"] = conflict.inner_text()
     page.get_by_test_id("conflict-discard").click()
     expect(conflict).to_have_count(0)
+    assert page.get_by_test_id("workspace-buffer").input_value().endswith("# another tab\n")
     result["savedAfterRelease"] = {"checkout": checkout, "revision": view["revision"]}
     open_run(c, page, run)
     return result

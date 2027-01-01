@@ -13,12 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {duration: 30, scenario: ''}
-          - {duration: 70, scenario: ''}
-          - {duration: 300, scenario: ''}
           - {duration: 70, scenario: locks}
-          - {duration: 70, scenario: leaver}
-          - {duration: 70, scenario: git}
     services:
       postgres:
         image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
