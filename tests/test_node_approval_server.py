@@ -13,6 +13,7 @@ def rig(tmp_path, monkeypatch):
     if m.os.name == "nt":
         # Windows lacks directory fsync. Exercise the same serialization in this fixture only.
         monkeypatch.setattr(m, "write", lambda path, value, *args: path.write_text(json.dumps(value)))
+    monkeypatch.setattr(m, "deployment_config", lambda path: m.read(path / "api.json"))
     root = tmp_path / "approval-only"
     root.mkdir()
     monkeypatch.setattr(m, "ROOT", root)

@@ -71,6 +71,35 @@ def environment(row):
     return dict(item.split("=", 1) for item in row["Config"]["Env"])
 
 
+def deployment_config(directory):
+    """prepare_server_config.py installs the volume as 65532:65532, 0700/0600."""
+    import stat
+
+    secure(directory.parent)
+    fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        root = os.fstat(fd)
+        require(
+            root.st_uid == root.st_gid == 65532 and stat.S_IMODE(root.st_mode) == 0o700,
+            "unexpected volume owner",
+        )
+        with os.fdopen(
+            os.open("api.json", os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDONLY, dir_fd=fd), "rb"
+        ) as stream:
+            entry = os.fstat(stream.fileno())
+            require(
+                stat.S_ISREG(entry.st_mode)
+                and entry.st_uid == entry.st_gid == 65532
+                and stat.S_IMODE(entry.st_mode) == 0o600
+                and entry.st_nlink == 1
+                and entry.st_size <= 65536,
+                "unexpected API config",
+            )
+            return json.loads(stream.read(65537), object_pairs_hook=unique)
+    finally:
+        os.close(fd)
+
+
 def settings(main, target):
     from uuid import UUID
 
@@ -109,7 +138,7 @@ def settings(main, target):
         "API scope differs",
     )
     # Read only the public identity and paths. Never copy login or receipt secrets to the journal.
-    config = read(Path(mount["Source"]) / "api.json")
+    config = deployment_config(Path(mount["Source"]))
     restricted = {k: config[k] for k in ("identity", "allowedOrigins")}
     if target["approvalMode"] == "single-operator":
         restricted["approvalLogin"] = config["approvalLogin"]

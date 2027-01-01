@@ -108,10 +108,9 @@ class Linux:
             ("product.pem", private_pem(r.product)),
         ):
             r.put(folder / name, data)
-            if name == "api.json":
-                (folder / name).chmod(0o444)
-            else:
-                os.chown(folder / name, 65532, 65532)
+            os.chown(folder / name, 65532, 65532)
+        os.chown(folder, 65532, 65532)
+        folder.chmod(0o700)
         env = dict(
             os.environ,
             INV_RUNTIME_DSN=psycopg.conninfo.make_conninfo(
