@@ -56,7 +56,7 @@ python tools/pc5_manager.py create-founding
 
 파일을 다시 읽어 소유자와 권한, 내용이 모두 일치할 때만 신뢰 폴더에 create-founding.json을 마지막으로 게시한다. 중단 시 같은 입력으로 다시 실행한다. 기존 파일이 다르거나 이미 저널이 사용 중이면 중단한다. 생성 명령은 빈 worker가 필요하고 created에서 끝난다. 기존 노드 교체용 create와 initial을 창설에 쓰지 않는다.
 
-3. 다섯 자리의 생성이 끝나면 기존 운영자 공개키 및 독립 핀을 신뢰 폴더에 설치하고 PC3 창설 상태 확인을 준비한다. PC5에서 배치 담당의 최초 기동 명령을 실행한다.
+3. 다섯 자리의 생성이 끝나면 보호된 SaintVisionIssuance/operator-node5에 기존 operator.pub 한 개만 둔다. 키 생성 때 따로 기록한 SPKI SHA-256을 사용해 `python tools/pc5_manager.py trust-operator --pin HEX`를 실행한다. 그 자리에서 공개키를 해시한 값을 입력하지 않는다. 기존 키나 핀이 다르면 교체하지 않는다. PC3 창설 상태 확인을 준비한다. PC5에서 배치 담당의 최초 기동 명령을 실행한다.
 
 ```powershell
 python tools/node_layout_fleet.py --first --founding FILE --sha256 FOUNDING_SHA --image NODE_IMAGE --expires UTC_Z
@@ -67,3 +67,5 @@ python tools/node_layout_fleet.py --first --founding FILE --sha256 FOUNDING_SHA 
 ## Docker 제어 권한
 
 prepare와 import-node5는 소켓을 받지 않는다. 배치 측정·생성·시작·마감·재기동·상태 및 암호화 백업의 전후 신원 대조는 Docker inspect, exec, start, stop 등이 필요해서 소켓을 받는다. 이 권한은 데몬 전체에 영향을 줄 수 있다. 승인한 이미지와 고정 경로만 사용한다. 소켓 GID가 0이거나 동일 절대 경로의 bind, 볼륨 하위 경로 마운트, Linux 파일 소유권이 지원되지 않으면 중단한다. 실제 Desktop 설정은 현장에서 확인해야 한다.
+
+첫 갱신 전에는 SaintVisionIssuance/backup-node5에 승인된 founding.json만 넣는다. 원문 승인 해시와 백업 담당의 독립 확인된 공개 수신자로 python tools/pc5_manager.py backup-setup --sha256 HEX --recipient AGE 를 실행한다. 복구용 개인 키는 받지 않는다.

@@ -89,6 +89,10 @@ def main(entry, *args):
     if entry == PREFIX + "prepare" and not args:
         prepare()
         return
+    if entry in (PREFIX + "trust-operator", PREFIX + "backup-setup"):
+        from pc5_material import receive_public
+        require(not os.path.lexists(SOCKET), "offline import only")
+        return receive_public(HOME, entry[len(PREFIX):], *args)
     if entry == PREFIX + "import-node5":
         from pc5_material import receive
         require(not os.path.lexists(SOCKET), "offline import only")

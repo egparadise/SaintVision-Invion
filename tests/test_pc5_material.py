@@ -79,3 +79,22 @@ def test_offline_import_command(monkeypatch, tmp_path):
     assert not any("docker.sock" in x or "cap-add" in x or "privileged" in x for x in run)
     assert [x for x in run if x.startswith("type=bind")] == [
         f"type=bind,source={tmp_path/'node5'},target=/input-node5,readonly"]
+
+
+def test_independent_operator_pin(tmp_path):
+    key = Ed25519PrivateKey.generate().public_key()
+    def check(pin):
+        return material.public_files(tmp_path, lambda p:p, "trust-operator", pin, "nod_"+"5"*26, "-")
+    pin = material.spki(key)
+    with pytest.raises(ValueError):
+        check(pin)
+    raw = key.public_bytes(ser.Encoding.PEM, ser.PublicFormat.SubjectPublicKeyInfo)
+    (tmp_path/"operator.pub").write_bytes(raw)
+    with pytest.raises(ValueError):
+        check("")
+    with pytest.raises(ValueError):
+        check("0"*64)
+    assert check(pin)["operator.spki-sha256"] == pin.encode()
+    (tmp_path/"operator.pub").write_bytes(raw + raw)
+    with pytest.raises(ValueError):
+        check(pin)
