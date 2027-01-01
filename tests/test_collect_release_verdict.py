@@ -27,7 +27,7 @@ POLICY = {
     "runs": [
         {"title": "Suite", "workflow": "suite.yml", "jobs": [{"name": "suite", "minimumPassed": 2}],
          "reports": [{"title": "report", "file": r"report\.json", "pass": {"verdict": ["PASS"], "unmeasured": [[]]}}],
-         "junit": [{"file": r"suite\.xml", "minimumPassed": 1}]},
+         "junit": [{"file": r"suite\.xml", "minimumPassed": 1, "tests": {"tests.a": ["one"], "tests.live": ["two"]}}]},
         {"title": "Live", "workflow": "live.yml", "jobs": [{"name": "live"}]},
     ],
     "exceptions": [],
@@ -47,6 +47,19 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def held(path):
+    tests = {}
+    for name, _ in verdict.cases(path):
+        where, test = name.split("::", 1)
+        tests.setdefault(where, []).append(test)
+    return tests
+
+
+def rule(row):
+    """A JUnit entry of the policy without what its file holds, which has tests of its own below."""
+    return {key: value for key, value in row.items() if key not in ("tests", "properties")}
+
+
 @pytest.fixture
 def saved(tmp_path, monkeypatch):
     # The synthetic policy asks nothing of devices or people; the shipped table has its own test.
@@ -54,6 +67,7 @@ def saved(tmp_path, monkeypatch):
 
     class Saved:
         files = ["tests/a.py", "tests/live.py"]
+        exact = False  # True: the policy itself has to say what every JUnit file holds
         folder, runs, policy = tmp_path, [run(1, "suite.yml", "suite"), run(2, "live.yml", "live")], copy.deepcopy(POLICY)
 
         def put(self, number, name, content):
@@ -79,9 +93,25 @@ def saved(tmp_path, monkeypatch):
                      "files": {path.relative_to(folder).as_posix(): digest(path) for path in folder.rglob("*") if path.is_file()}}
                     for number, folder in enumerate(sorted(folders))])
             (tmp_path / "runs.json").write_text(json.dumps({"sha": SHA, "runs": runs, "testFiles": self.files}), encoding="utf-8")
-            result = verdict.judge(SHA, tmp_path, self.policy)
+            result = verdict.judge(SHA, tmp_path, self.policy if self.exact else self.accept_contents())
             assert verdict.markdown(result).startswith("# ")
             return result
+
+        def accept_contents(self):
+            """The policy, saying of each JUnit file that it holds what it does hold: most tests are about other rules."""
+            policy = copy.deepcopy(self.policy)
+            entries = {entry["workflow"]: entry for entry in policy["runs"]}
+            for one in self.runs:
+                for path in (tmp_path / "artifacts" / str(one["id"])).rglob("*.xml"):
+                    artifact = path.relative_to(tmp_path / "artifacts" / str(one["id"])).parts[0]
+                    rows = entries[one["workflow"]].setdefault("junit", [])
+                    row = next((row for row in rows if re.fullmatch(row["file"], path.name)
+                                and re.fullmatch(row.get("artifact", ".*"), artifact)), None)
+                    if row is None:
+                        row = {"file": re.escape(path.name), "artifact": re.escape(artifact), "minimumPassed": 0}
+                        rows.append(row)
+                    row["tests"] = held(path)
+            return policy
 
         def problems(self):
             return [(p["kind"], p["subject"]) for p in self.judge()["problems"]]
@@ -511,6 +541,28 @@ def test_a_part_that_is_missing_or_overlaps_fails(split, change, said):
     assert any(said in problem for problem in split(change)[0])
 
 
+def test_two_parts_that_changed_places_fail(tmp_path):
+    files = []
+    for number, nodes in enumerate((NODES[:2], NODES[2:])):
+        for name, text in (("collection.json", json.dumps(NODES)), ("core.xml", suite(nodes).replace(
+                "<testsuite>", f'<testsuite><properties><property name="part" value="{number}"/></properties>'))):
+            path = tmp_path / f"body-{number}" / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            files.append((f"body-{number}", path))
+    joined = tmp_path / "joined/core.xml"
+    joined.parent.mkdir()
+    joined.write_text(suite(NODES), encoding="utf-8")
+    files.append(("joined", joined))
+    wanted = {**SPLIT, "recorded": "part"}
+    assert verdict.split_problems(wanted, files)[0] == []
+    first, second = (path for artifact, path in files if path.name == "core.xml" and artifact != "joined")
+    one, two = first.read_bytes(), second.read_bytes()
+    first.write_bytes(two)
+    second.write_bytes(one)
+    assert verdict.split_problems(wanted, files)[0] == [f"body-{number}: its JUnit file was written by another part" for number in (0, 1)]
+
+
 def test_the_verdict_uses_the_parts_and_counts_their_skips_once(saved):
     policy = saved.policy["runs"][0]
     policy["split"] = {**SPLIT, "part": "evidence-", "parts": 1, "junit": "suite.xml"}
@@ -532,7 +584,7 @@ def test_the_policy_names_the_jobs_and_parts_of_the_core_workflow():
     entry, = [entry for entry in policy["runs"] if entry["workflow"] == "core.yml"]
     jobs = yaml.safe_load((ROOT / ".github/workflows/core.yml").read_text(encoding="utf-8"))["jobs"]
     numbers = jobs["core-body"]["strategy"]["matrix"]["shard"]
-    assert numbers == list(range(entry["split"]["parts"]))
+    assert numbers == list(range(entry["split"]["parts"])) and entry["split"]["recorded"] == "part"
     names = [name for job in jobs for name in ([f"{job} ({n})" for n in numbers] if job == "core-body" else [job])]
     assert sorted(names) == sorted(job["name"] for job in entry["jobs"])
     uploads = {job: [step["with"]["name"] for step in body["steps"] if "upload-artifact" in step.get("uses", "")] for job, body in jobs.items()}
@@ -914,7 +966,9 @@ def test_supplement_requires_every_scenario_and_its_own_artifacts():
     for case in cases:
         artifact = "supplement-screen-" + case
         assert {"name": f"Supplement screen ({case})", "minimumPassed": 1} in entry["jobs"]
-        assert {"job": f"Supplement screen ({case})", "artifact": artifact, "file": r"journey\.xml", "minimumPassed": 1} in entry["junit"]
+        assert {"job": f"Supplement screen ({case})", "artifact": artifact, "file": r"journey\.xml", "minimumPassed": 1,
+                "tests": {"tests.integration.test_supplement_screen": ["test_supplement_screen"]},
+                "properties": {"scenario": case}} in entry["junit"]
         report = next(row for row in entry["reports"] if row["artifact"] == artifact)
         assert report["job"] == f"Supplement screen ({case})"
         assert report["pass"] == {"scenario": [case], f"checks.{case}.status": ["PASS"], "status": ["PASS"]}
@@ -939,8 +993,15 @@ def test_every_screen_case_has_its_job_junit_and_required_tests():
     wanted += [(f"Node Disconnect Resume ({case['label']})", "release-disconnect-" + case["label"],
                 rf"disconnect\-{case['duration']}s\.xml", 1) for case in cuts]
     assert entry["jobs"] == [{"name": name, "minimumPassed": count} for name, _, _, count in wanted]
-    assert entry["junit"] == [{"file": file, "minimumPassed": count, "artifact": artifact, "job": name}
-                              for name, artifact, file, count in wanted]
+    assert list(map(rule, entry["junit"])) == [{"file": file, "minimumPassed": count, "artifact": artifact, "job": name}
+                                               for name, artifact, file, count in wanted]
+    # Each file holds exactly the tests that the workflow gives to that case, or the cut that it asks for.
+    for case, row in zip(screens, entry["junit"]):
+        named = [f"{where.replace('.', '/')}.py::{test}" for where, tests in row["tests"].items() for test in tests]
+        assert sorted(named) == sorted(case["tests"].split()) and "properties" not in row
+    for case, row in zip(cuts, entry["junit"][len(screens):], strict=True):
+        assert row["tests"] == {"tests.integration.test_resume_disconnect_matrix": ["test_resume_disconnect_durations_matrix"]}
+        assert row["properties"] == {"case": case["label"]}
     for test in _screen_tests():
         name = test.replace("/", ".").replace(".py::", "::")
         assert sum(bool(re.fullmatch(row["test"], name)) for row in policy["requiredTests"]) == 1, name
@@ -1017,7 +1078,7 @@ def test_supplement_junit_must_also_come_from_selected_job_run(saved, current):
     for number in ([1, 3] if current else [1]):
         path = saved.folder / f"artifacts/{number}/supplement-screen-upload/journey.xml"
         path.parent.mkdir(parents=True)
-        path.write_text('<testsuite><testcase classname="tests.a" name="one"/></testsuite>')
+        path.write_text(written(junit))
     assert saved.judge()["verdict"] == ("PASS" if current else "FAIL")
 
 
@@ -1039,7 +1100,7 @@ def test_pc3_start_order_requires_its_own_job_artifact_and_test_name():
         "artifact": "pc3-start-order-junit",
         "file": r"pc3\-start\-order\.xml",
         "minimumPassed": 1,
-    } in entry["junit"]
+    } in map(rule, entry["junit"])
     assert r"tests\.integration\.pc3_release_rehearsal::test_pc3_start_order" in {
         row["test"] for row in policy["requiredTests"]
     }
@@ -1051,7 +1112,203 @@ def test_each_rollback_path_requires_its_own_job_and_junit():
     for job in ("failed-upgrade", "failed-upgrade-retry"):
         assert {"name": job} in entry["jobs"]
         assert {"job": job, "artifact": "pc3-" + job, "file": r"failed\-upgrade\.xml",
-                "minimumPassed": 1} in entry["junit"]
+                "minimumPassed": 1} in map(rule, entry["junit"])
     assert r"tests\.integration\.pc3_release_rehearsal::test_failed_upgrade" in {
         row["test"] for row in policy["requiredTests"]
     }
+
+
+# ---- what each JUnit file holds
+
+def written(row):
+    """A JUnit file that holds exactly what this entry of the policy names."""
+    root = ET.Element("testsuite")
+    for name, value in row.get("properties", {}).items():
+        ET.SubElement(ET.SubElement(root, "properties"), "property", name=name, value=value)
+    for where, tests in row["tests"].items():
+        for test in tests:
+            ET.SubElement(root, "testcase", classname=where, name=test)
+    return ET.tostring(root, encoding="unicode")
+
+
+def _shipped_junit():
+    policy = json.loads(verdict.POLICY.read_text(encoding="utf-8"))
+    return policy, [(entry, row) for entry in policy["runs"] for row in entry.get("junit", [])]
+
+
+@pytest.fixture
+def journeys(saved):
+    """The shipped entries of some workflows, each with the files that its jobs write."""
+    saved.exact = True
+    saved.put(1, "suite.xml", '<testsuite><testcase classname="tests.a" name="one"/></testsuite>')
+    saved.policy["runs"][0]["junit"][0]["tests"] = {"tests.a": ["one"]}
+    saved.log(1, "2026-01-01T00:00:00.0Z 2 passed in 1.00s\n")
+
+    def use(workflow):
+        entry = copy.deepcopy(next(row for row in _shipped_junit()[0]["runs"] if row["workflow"] == workflow))
+        rows = [row for row in entry["junit"] if "job" in row]
+        saved.policy["runs"].append({"title": workflow, "workflow": workflow, "junit": rows,
+                                     "jobs": [{"name": job} for job in dict.fromkeys(row["job"] for row in rows)]})
+        one = run(3, workflow, "-")
+        one["jobs"] = [dict(one["jobs"][0], id=300 + number, name=job["name"])
+                       for number, job in enumerate(saved.policy["runs"][-1]["jobs"])]
+        saved.runs.append(one)
+        paths = []
+        for job in one["jobs"]:
+            (saved.folder / "logs" / f"{job['id']}.log").write_text("1 passed in 1.00s\n", encoding="utf-8")
+        for row in rows:
+            path = saved.folder / "artifacts/3" / row["artifact"] / row["file"].replace("\\", "")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(written(row), encoding="utf-8")
+            paths.append(path)
+        return paths
+    return use
+
+
+def test_two_results_that_changed_places_fail(saved, journeys):
+    """Names, counts and hashes are right, and every test passed somewhere; only the places are wrong."""
+    paths = {path.parent.name: path for path in journeys("next-core-resume-journey.yml")}
+    assert saved.problems() == []
+    fresh, cut = paths["fresh-journey"], paths["node-cut-short"]
+    first, second = fresh.read_bytes(), cut.read_bytes()
+    fresh.write_bytes(second)
+    cut.write_bytes(first)
+    workflow = "next-core-resume-journey.yml / "
+    assert set(saved.problems()) == {("content", workflow + "fresh-journey / journey.xml"), ("content", workflow + "node-cut-short / journey.xml")}
+
+
+@pytest.mark.parametrize("workflow", ["next-core-resume-journey.yml", "supplement-screen.yml", "fabric-screen-proof.yml",
+                                      "release-only-rehearsal.yml", "post-overlap-attempts.yml", "node-restore-rebind.yml"])
+def test_any_two_cases_of_a_workflow_that_changed_places_fail(saved, journeys, workflow):
+    paths = journeys(workflow)
+    assert saved.problems() == []
+    content = [path.read_bytes() for path in paths]
+    for first in range(len(paths)):
+        second = (first + 1) % len(paths)
+        paths[first].write_bytes(content[second])
+        paths[second].write_bytes(content[first])
+        assert len([kind for kind, _ in saved.problems() if kind == "content"]) >= 2, (paths[first], paths[second])
+        paths[first].write_bytes(content[first])
+        paths[second].write_bytes(content[second])
+
+
+@pytest.mark.parametrize("change", ["missing", "added", "repeated", "renamed", "parameter", "module", "case", "no case"])
+def test_a_junit_file_holds_exactly_its_own_tests(saved, change):
+    saved.exact = True
+    row = saved.policy["runs"][0]["junit"][0]
+    row.update(tests={"tests.a": ["one[x-1]", "other"]}, properties={"scenario": "upload"})
+    saved.log(1, "2026-01-01T00:00:00.0Z 2 passed in 1.00s\n")
+    saved.put(1, "suite.xml", written(row))
+    assert saved.problems() == []
+    text = written(row)
+    extra = '<testcase classname="tests.a" name="{}"/></testsuite>'
+    saved.put(1, "suite.xml", {
+        "missing": written(dict(row, tests={"tests.a": ["one[x-1]"]})), "added": text.replace("</testsuite>", extra.format("new")),
+        "repeated": text.replace("</testsuite>", extra.format("other")), "renamed": text.replace('"other"', '"another"'),
+        "parameter": text.replace("x-1", "x-2"), "module": text.replace("tests.a", "tests.live"),
+        "case": text.replace("upload", "timeout"), "no case": written(dict(row, properties={}))}[change])
+    found = [problem for problem in saved.problems() if problem[0] != "test file"]  # a file nobody ran is one more
+    assert found == [("content", "suite.yml / evidence / suite.xml")] * (2 if change in ("renamed", "parameter", "module") else 1)
+
+
+def test_a_junit_file_that_the_policy_does_not_describe_fails(saved):
+    saved.exact = True
+    assert saved.problems() == []
+    saved.put(2, "more.xml", '<testsuite><testcase classname="tests.a" name="one"/></testsuite>')
+    assert saved.problems() == [("unlisted", "live.yml / evidence / more.xml")]
+    saved.policy["runs"][1]["junit"] = [{"file": r".*\.xml", "minimumPassed": 1, "tests": {"tests.a": ["one"]}}] * 2
+    assert saved.problems() == [("unlisted", "live.yml / evidence / more.xml")]
+
+
+def test_a_whole_suite_is_compared_with_what_the_other_suite_collected(saved):
+    saved.exact = True
+    saved.files += ["tests/b.py", "tests/left.py", "tests/own.py"]
+    core = saved.policy["runs"][0]
+    core["split"] = {**SPLIT, "part": "part-", "parts": 1, "junit": "suite.xml"}
+    core["junit"] = [{"file": r"own\.xml", "minimumPassed": 1, "tests": {"tests.own": ["alone"]}}]
+    core["reports"][0]["filesRunIn"] = {"leftToCore": "suite.yml"}
+    saved.put(1, "report.json", {"verdict": "PASS", "unmeasured": [], "leftToCore": ["tests/left.py"]})
+    saved.put(1, "own.xml", suite(["tests/own.py::alone"]))
+    (saved.folder / "artifacts/1/evidence/suite.xml").unlink()
+    nodes = ["tests/a.py::one", "tests/b.py::Group::case[1]", "tests/left.py::node", "tests/live.py::two"]
+    for name, text in (("part-0/suite.xml", suite(nodes)), ("joined/suite.xml", suite(nodes)), ("part-0/collection.json", json.dumps(nodes))):
+        path = saved.folder / "artifacts/1" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    saved.log(1, "2026-01-01T00:00:00.0Z 9 passed in 1.00s\n")
+    saved.policy["runs"][1]["junit"] = [{"file": r"whole\.xml", "minimumPassed": 1,
+                                         "collectedBy": {"workflow": "suite.yml", "without": ["tests/live.py"]}}]
+    whole = ["tests/a.py::one", "tests/b.py::Group::case[1]", "tests/own.py::alone"]
+    saved.put(2, "whole.xml", suite(whole))
+    assert saved.problems() == []
+    for wrong in (whole[:2], [*whole, nodes[2]], [*whole, whole[0]], ["tests/a.py::one", "tests/b.py::Group::case[2]", whole[2]]):
+        saved.put(2, "whole.xml", suite(wrong))
+        assert {kind for kind, _ in saved.problems()} == {"content"}, wrong
+    saved.put(2, "whole.xml", suite(whole))
+    saved.files.append("tests/unknown.py")
+    assert ("content", "live.yml / evidence / whole.xml") in saved.problems()
+
+
+#: Test files of which a job runs only the tests that its command names.
+PARTLY_RUN = {"tests/integration/" + name for name in (
+    "test_account_only.py", "test_business_journeys.py", "test_business_start_real_pg.py", "test_dispatch_node.py", "test_workspace_start.py",
+)} | {"tests/" + name for name in (
+    "test_check_kernel_docker_hygiene.py", "test_cli_adapters.py", "test_intranet_pki.py", "test_lan_pilot_multinode.py")}
+
+
+def test_the_policy_says_what_every_junit_file_holds():
+    """A test that is added to or removed from a listed file has to be added here too, before a long release run."""
+    _, rows = _shipped_junit()
+    listed, here = {}, {".github/workflows/" + path.name for path in (ROOT / ".github/workflows").glob("*.yml")}
+    for entry, row in rows:
+        subject = f"{entry['workflow']} / {row['file']}"
+        assert ".github/workflows/" + entry["workflow"] in here, subject
+        if "split" in entry and row["file"] == re.escape(entry["split"]["junit"]).replace(r"\-", "-"):
+            continue  # the joined copy of the parts
+        assert ("tests" in row) != ("collectedBy" in row), subject
+        for where, tests in row.get("tests", {}).items():
+            assert tests and len(set(tests)) == len(tests), subject
+            for at, inner in ((where, ""), (where.rpartition(".")[0], where.rpartition(".")[2])):
+                path = at.replace(".", "/") + ".py"
+                if at.startswith("tests.") and (ROOT / path).is_file():
+                    listed.setdefault(path, set()).update((inner, test.split("[")[0]) for test in tests)
+                    break
+            else:
+                assert not where.startswith("tests."), f"{subject}: {where} is no test file"
+        assert row["minimumPassed"] >= sum(map(len, row.get("tests", {}).values())) - (entry["workflow"] == "ac11-accessibility-e2e.yml")
+    assert len(listed) > 60
+    partly = set()
+    for path, names in listed.items():
+        body = ast.parse((ROOT / path).read_text(encoding="utf-8-sig")).body
+        functions = (ast.FunctionDef, ast.AsyncFunctionDef)
+        there = {("", node.name) for node in body if isinstance(node, functions) and node.name.startswith("test_")}
+        there |= {(node.name, inner.name) for node in body if isinstance(node, ast.ClassDef) and node.name.startswith("Test")
+                  for inner in node.body if isinstance(inner, functions) and inner.name.startswith("test_")}
+        assert names <= there, f"{path} no longer holds {sorted(names - there)}"
+        if names != there:
+            partly.add(path)
+    assert partly == PARTLY_RUN
+
+
+def test_jobs_that_run_the_same_tests_with_other_settings_are_told_apart():
+    """Equal names need something else in the file: the case that the test itself wrote down."""
+    _, rows = _shipped_junit()
+    same = {}
+    for entry, row in rows:
+        if "tests" in row and not row.get("artifact", "").startswith("core-preflight"):
+            key = (entry["workflow"], json.dumps(row["tests"], sort_keys=True))
+            same.setdefault(key, []).append(json.dumps(row.get("properties"), sort_keys=True))
+    assert all(len(set(cases)) == len(cases) for cases in same.values()), [key for key, cases in same.items() if len(set(cases)) != len(cases)]
+
+
+def test_json_reports_of_sibling_cases_name_their_case():
+    """The same file name in several artifacts, or the same verdict in several files, needs a field that differs."""
+    policy = json.loads(verdict.POLICY.read_text(encoding="utf-8"))
+    for workflow in ("supplement-screen.yml", "fabric-screen-proof.yml", "next-core-resume-journey.yml", "node-five-fleet-harness.yml", "frontend.yml"):
+        entry = next(row for row in policy["runs"] if row["workflow"] == workflow)
+        accepted = [json.dumps(row["pass"], sort_keys=True) for row in entry["reports"]]
+        assert len(set(accepted)) == len(accepted), workflow
+    # The polling time is what the workflow gives to each of the two screen cases that both end in PASS.
+    text = (ROOT / ".github/workflows/frontend.yml").read_text(encoding="utf-8")
+    for case, seconds in (("normal", 6), ("transient-error", 12)):
+        assert f"--scenario {case} --poll-duration {seconds} --report-path artifacts/five-node-browser-acceptance/{case}-result.json" in text

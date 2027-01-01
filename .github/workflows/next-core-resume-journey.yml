@@ -75,6 +75,15 @@ jobs:
           - name: Folder Samples
             artifact: folder-samples
             tests: tests/integration/test_card25_records.py::test_row52_folder_samples
+          - name: Zoom and Narrow Windows
+            artifact: zoom-reflow
+            tests: >-
+              tests/integration/test_zoom_reflow.py::test_zoom_400
+              tests/integration/test_zoom_reflow.py::test_width_390
+              tests/integration/test_zoom_reflow.py::test_every_portal_page
+          - name: Real Login Journey
+            artifact: real-login
+            tests: tests/integration/test_card25_real_login.py::test_real_login_journey
     services:
       postgres:
         image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
@@ -210,11 +219,24 @@ jobs:
             LIVE="$INV_PART_WRITER_PROOF" nohup sh "$RUNNER_TEMP/attest.sh" > "$RUNNER_TEMP/attest.log" 2>&1 &
           for _ in $(seq 1 60); do test -s "$INV_PART_WRITER_PROOF" && exit 0; sleep 1; done
           cat "$RUNNER_TEMP/attest.log"; exit 1
+      - name: Prepare the names and certificate tool of the real login server
+        if: matrix.artifact == 'real-login'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libnss3-tools
+          echo '127.0.0.1 portal.test idp.test' | sudo tee -a /etc/hosts
       - name: Run the screen journey
         env:
           TESTS: ${{ matrix.tests }}
+          ARTIFACT: ${{ matrix.artifact }}
+          INV_LOGIN_SECRET_VALUES: ${{ runner.temp }}/login-secret-values
         run: |
           set -euo pipefail
+          if [ "$ARTIFACT" = real-login ]; then
+            echo 'The output of this step is shown below, once it has been searched for login secrets.'
+            install -m 600 /dev/null "$INV_LOGIN_SECRET_VALUES"
+            exec > .work/next-core-resume-journey/journey-output.txt 2>&1
+          fi
           read -ra tests <<< "$TESTS"
           python -m pytest -q -ra -s --strict-markers -o faulthandler_timeout=900 "${tests[@]}" \
             --junitxml=.work/next-core-resume-journey/journey.xml
@@ -227,18 +249,24 @@ jobs:
           assert not bad, bad
           print('passed:', *names)
           PY
+      - name: Search everything of the real login for its secrets before any of it is published
+        id: searched
+        if: always() && matrix.artifact == 'real-login'
+        run: python tools/browser_checks/publish_searched.py .work/next-core-resume-journey "$RUNNER_TEMP/login-secret-values" "$RUNNER_TEMP/searched"
       - name: Print reports
-        if: always()
+        if: always() && (matrix.artifact != 'real-login' || steps.searched.outcome == 'success')
+        env:
+          FOLDER: ${{ matrix.artifact == 'real-login' && format('{0}/searched', runner.temp) || '.work/next-core-resume-journey' }}
         run: |
-          for f in .work/next-core-resume-journey/journey-report.json .work/next-core-resume-journey/nolabel-report.json; do
+          for f in "$FOLDER/journey-output.txt" "$FOLDER/journey-report.json" "$FOLDER/nolabel-report.json"; do
             if [ -f "$f" ]; then echo "=== $f ==="; cat "$f"; fi
           done
       - name: Upload journey & nolabel artifacts
         uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && (matrix.artifact != 'real-login' || steps.searched.outcome == 'success')
         with:
           name: ${{ matrix.artifact }}
-          path: .work/next-core-resume-journey/
+          path: ${{ matrix.artifact == 'real-login' && format('{0}/searched', runner.temp) || '.work/next-core-resume-journey' }}/
           include-hidden-files: true
           retention-days: 14
 

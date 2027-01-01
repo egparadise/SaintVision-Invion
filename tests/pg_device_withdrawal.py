@@ -23,7 +23,8 @@ import node_device_withdrawal as tool
 import withdrawal_departure_fixture as departures
 
 
-def test_committed_chain_and_unknown_work():
+def test_committed_chain_and_unknown_work(record_testsuite_property):
+    record_testsuite_property("isolationOnly", os.environ.get("OVERLAP_ISOLATION_ONLY", "0"))
     assert os.environ.get("WITHDRAWAL_DISPOSABLE")=="1"
     dsn=os.environ["TRANSITION_FIXTURE_DSN"]
     tenant,epoch,requester=[str(uuid4()) for _ in range(3)]

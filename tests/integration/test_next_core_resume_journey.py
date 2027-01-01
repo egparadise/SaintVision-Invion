@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import base64
 import concurrent.futures
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -435,13 +435,15 @@ POST_RECONNECT_PROGRAM = (
 
 @contextmanager
 def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewer=False, before_serving=None,
-                     required=()):
+                     required=(), login=None):
     """Everything a screen journey needs up to a ready Workspace; the with-body is the journey itself.
 
     fresh: an empty database and the official LAN installation. Otherwise a 0074 database with rows of that
     time is upgraded, and this is the only place where such rows are written by SQL.
     eval_stub: the synthetic evaluation adapter is installed. viewer: the fourth person may only look.
     before_serving: gets what was made so far and returns the server to start in its place.
+    login: makes a real login server (RealLogin). Its people are the three, one who may only look and one who is
+    in no project. Without it the login server is synthetic and two more members can be removed later.
     required: checks that must be in the report at the end. After the upgrade or the installation every
     statement of the harness itself is counted and must only read.
     """
@@ -500,6 +502,8 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
             allow_substrings=allow_alert_substrings,
             add_finding_fn=add_finding,
         )
+        if login is not None:
+            return "not kept: real login"
         try:
             page.evaluate("window.scrollTo(0, 0)")
             page.screenshot(path=str(SHOT_DIR / filename), full_page=True)
@@ -518,6 +522,12 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
 
     daemon_holder: dict[str, subprocess.Popen[str] | None] = {"proc": None}
     node_down = Event()
+    idp = None
+
+    def save_report():
+        OUT_DIR.mkdir(parents=True, exist_ok=True)
+        text = json.dumps(report, indent=2, ensure_ascii=False)
+        (OUT_DIR / "journey-report.json").write_text((idp.clean(text) if idp else text) + "\n", encoding="utf-8")
 
     try:
         alembic_env = database.alembic_env
@@ -702,7 +712,13 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
         origin = f"http://127.0.0.1:{port}"
         realm = tmp_path / "realm"
         realm.mkdir(mode=0o700)
-        jwt_fix = jwt_fixture(realm, tenant_id, issuer=issuer)
+        if login is None:
+            jwt_fix = jwt_fixture(realm, tenant_id, issuer=issuer)
+            client_id, subject = "synthetic-web", str
+        else:
+            jwt_fix = idp = login(tmp_path, port, monkeypatch)
+            origin, issuer, client_id, subject = idp.origin, idp.issuer, idp.client_id, idp.subject
+            report["login"] = idp.facts
 
         key_file = tmp_path / "workspace-signer.pem"
         key_file.write_bytes(signing_key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
@@ -732,7 +748,7 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
                     "tenant_id": tenant_id,
                     "issuer": jwt_fix.issuer,
                     "audience": jwt_fix.audience,
-                    "client_ids": ["synthetic-web"],
+                    "client_ids": [client_id],
                     "jwks_file": str(jwt_fix.path),
                 },
                 "allowedOrigins": [origin],
@@ -790,12 +806,12 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
             record_cli("01_post_0089_cleanup", "tools/provision_project_role.py --cleanup", {"cleaned": 1})
 
         # CLI 2: Accounts (requester, approver1, approver2, removed_req, removed_app)
-        actors = ("requester", "approver1", "approver2", "removed_req", "removed_app")
+        actors = idp.actors if idp else ("requester", "approver1", "approver2", "removed_req", "removed_app")
         user_ids = {actor: business_id("user") for actor in actors}
         for actor in actors:
             acc_res = json.loads(run_cli(
                 ["tools/provision_account.py", "--tenant", tenant_id, "--user", user_ids[actor],
-                 "--issuer", jwt_fix.issuer, "--sub", actor, "--account-only", "--apply",
+                 "--issuer", jwt_fix.issuer, "--sub", subject(actor), "--account-only", "--apply",
                  "--reason", "Official CLI account bootstrap"],
                 env_extra=op_env,
             ).stdout)
@@ -898,6 +914,8 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
         monkeypatch.setenv("INV_BUSINESS_DSN", biz_dsn)
 
         app = create_app()
+        if idp:
+            idp.add_return_address(app)
         mount_prod_spa(app)
 
         db_kernel = Database(runtime_dsn, recovery_epoch=epoch_id)
@@ -945,9 +963,13 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
         worker_thread.start()
 
         try:
-            with served_prod_app(app, port), multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
+            with (served_prod_app(app, port, idp.tls["portal.test"] if idp else None),
+                  nullcontext() if idp else multi_actor_synthetic_idp(jwt_fix, origin) as idp_for):
                 with sync_playwright() as p:
-                    browser = p.chromium.launch(headless=True)
+                    browser = p.chromium.launch(
+                        headless=True, **({"env": {**os.environ, "HOME": str(idp.home)}} if idp else {}))
+                    if idp:
+                        idp.enroll(browser)
                     contexts = {}
                     pages = {}
                     for actor in ("requester", "approver1", "approver2"):
@@ -959,19 +981,22 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
                         pages[actor] = page
 
                     def login_actor(actor: str, page):
-                        cfg = idp_for(actor)
-                        page.add_init_script(f"window.__SAINTVISION_CONFIG__ = {json.dumps(cfg)};")
+                        page.add_init_script(
+                            idp.config if idp else f"window.__SAINTVISION_CONFIG__ = {json.dumps(idp_for(actor))};")
                         page.goto(origin + "/", wait_until="domcontentloaded")
                         btn = page.get_by_role("button", name="조직 계정으로 로그인")
                         expect(btn).to_be_visible(timeout=15_000)
                         btn.click()
+                        if idp:
+                            idp.sign_in(page, actor)
                         expect(page.get_by_role("button", name="로그아웃")).to_be_visible(timeout=20_000)
 
                     try:
                         # =====================================================================
                         # STEP A: Login + Check 4 (prod hides simulation tabs) + Project & Members
                         # =====================================================================
-                        for actor in ("requester", "approver1", "approver2"):
+                        # At the real server each login costs a one-time code; the approvers come after their grants.
+                        for actor in ("requester",) if idp else ("requester", "approver1", "approver2"):
                             login_actor(actor, pages[actor])
                         req_page, app1_page, app2_page = pages["requester"], pages["approver1"], pages["approver2"]
 
@@ -1014,8 +1039,8 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
                         for actor, role_code in (
                             ("approver1", "approver"),
                             ("approver2", "approver"),
-                            ("removed_req", "viewer" if viewer else "operator"),
-                            ("removed_app", "approver"),
+                            *((("viewer", "viewer"),) if idp else (
+                                ("removed_req", "viewer" if viewer else "operator"), ("removed_app", "approver"))),
                         ):
                             resp = httpx.put(
                                 f"{origin}/v1/projects/{project_id}/members/{user_ids[actor]}",
@@ -1025,21 +1050,22 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
                             )
                             assert resp.status_code == 200, f"Member add {actor} failed: {resp.status_code} {resp.text}"
 
-                        for actor, grant in (
+                        grants = (
                             ("requester", "request"),
                             ("approver1", "approve"),
                             ("approver2", "approve"),
-                            *(() if viewer else (("removed_req", "request"),)),
-                            ("removed_app", "approve"),
-                        ):
+                            *(() if viewer or idp else (("removed_req", "request"),)),
+                            *(() if idp else (("removed_app", "approve"),)),
+                        )
+                        for actor, grant in grants:
                             pg_res = json.loads(run_cli(
                                 ["tools/provision_account.py", "--tenant", tenant_id, "--project", project_id,
-                                 "--user", user_ids[actor], "--issuer", jwt_fix.issuer, "--sub", actor,
+                                 "--user", user_ids[actor], "--issuer", jwt_fix.issuer, "--sub", subject(actor),
                                  "--grant", grant, "--apply", "--reason", f"Official CLI project grant {grant}"],
                                 env_extra=op_env,
                             ).stdout)
                             assert pg_res["linked"] is True, pg_res
-                        record_cli("07_project_grants", "tools/provision_account.py --project --grant", {"granted": 4 if viewer else 5})
+                        record_cli("07_project_grants", "tools/provision_account.py --project --grant", {"granted": len(grants)})
 
                         pe_base = [
                             "tools/provision_project_execution.py",
@@ -1297,10 +1323,7 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
         raise
     finally:
         sql_teardown_flag["active"] = True
-        OUT_DIR.mkdir(parents=True, exist_ok=True)
-        (OUT_DIR / "journey-report.json").write_text(
-            json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
+        save_report()
         proc = daemon_holder["proc"]
         if proc is not None and proc.poll() is None:
             proc.terminate()
@@ -1317,9 +1340,78 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
             conn.execute(sql.SQL("DROP DATABASE IF EXISTS {}").format(sql.Identifier(db_name)))
             conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(runtime_role)))
             conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(biz_role)))
-        (OUT_DIR / "journey-report.json").write_text(
-            json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
+        save_report()
+
+
+def first_run_ends(j, run1_id):
+    """The approved run is started, ends with code 0, and its result file is downloaded from its record."""
+    add_finding, expect, record_check, req_page, take_shot = (
+        j.add_finding, j.expect, j.record_check, j.req_page, j.take_shot)
+    req_page.get_by_role("button", name="승인 상태 다시 확인", exact=True).click()
+    expect(req_page.get_by_test_id("studio-start-approval-status")).to_contain_text("approved", timeout=15_000)
+    with req_page.expect_response(lambda r: r.url.endswith("/start/enqueue")) as enq1:
+        req_page.get_by_role("button", name="승인된 작업 시작 접수", exact=True).click()
+    assert enq1.value.status == 202, enq1.value.text()
+
+    deadline = time.monotonic() + 60.0
+    while time.monotonic() < deadline:
+        req_page.get_by_role("button", name="🔄 상태 새로고침").click()
+        badge = req_page.get_by_test_id("studio-execution-status-badge").inner_text()
+        if "SUCCEEDED" in badge:
+            break
+        time.sleep(1.5)
+    expect(req_page.get_by_test_id("studio-execution-status-badge")).to_contain_text("SUCCEEDED", timeout=15_000)
+    expect(req_page.get_by_test_id("studio-stop-receipt")).to_be_visible(timeout=15_000)
+    studio_stop_receipt_text = req_page.get_by_test_id("studio-stop-receipt").inner_text()
+    studio_body_text = req_page.locator("body").inner_text()
+    stale_receipt_bug = "미수신 (정지 영수증 대기 중)" in studio_body_text
+    studio_exit0_ok = "exitCode: 0" in studio_body_text
+    shot_studio_done = take_shot(req_page, "05a_studio_run1_succeeded.png")
+
+    # Navigate to Runs 실행 -> open run1_id -> verify status badge SUCCEEDED, exit code 0, & authenticated artifact download!
+    req_page.get_by_role("button", name="Runs 실행", exact=True).click()
+    expect(req_page.get_by_text(run1_id).first).to_be_visible(timeout=15_000)
+    _open_run_detail_and_wait_shards(req_page, run1_id)
+    expect(req_page.get_by_test_id("run-detail-status-badge")).to_have_text("SUCCEEDED", timeout=15_000)
+    expect(req_page.get_by_test_id("run-stop-receipt")).to_be_visible(timeout=15_000)
+    run1_stop_receipt_text = req_page.get_by_test_id("run-stop-receipt").inner_text()
+    run1_exit0_ok = ("종료 코드 0" in run1_stop_receipt_text and "프로세스 시작됨" in run1_stop_receipt_text)
+    req_page.get_by_test_id("tab-artifacts").click()
+    dl_btn = req_page.get_by_test_id("download-artifact-outputs/result.txt")
+    expect(dl_btn).to_be_visible(timeout=15_000)
+    with req_page.expect_response(lambda r: "/artifacts/content" in r.url) as art_resp:
+        with req_page.expect_download(timeout=20_000) as dl_rd:
+            dl_btn.click()
+    dl_fail = dl_rd.value.failure()
+    dl_bytes = Path(dl_rd.value.path()).read_bytes() if not dl_fail else b""
+    err_cnt = req_page.get_by_test_id("artifact-download-error").count()
+    shot_rd = take_shot(req_page, "05b_rundetail_succeeded_download.png")
+    bug1_ok = (
+        art_resp.value.status == 200
+        and dl_fail is None
+        and b"final-journey-run1-ok" in dl_bytes
+        and err_cnt == 0
+        and not stale_receipt_bug
+        and studio_exit0_ok
+        and run1_exit0_ok
+    )
+    if not bug1_ok:
+        add_finding("check1_bug1_rundetail_download", "UI_BUG",
+                    "RunDetail 산출물 다운로드·상태 배지·종료 코드 또는 Studio 영수증 문구 오류",
+                    f"http={art_resp.value.status}, dl_fail={dl_fail}, err_cnt={err_cnt}, stale_receipt_bug={stale_receipt_bug}, studio_exit0_ok={studio_exit0_ok}, run1_exit0_ok={run1_exit0_ok}, rd_receipt={run1_stop_receipt_text!r}")
+    record_check("check1_bug1_rundetail_download_and_status", "PASS" if bug1_ok else "FAIL", {
+        "runDetailBadge": "SUCCEEDED",
+        "runDetailStopReceipt": run1_stop_receipt_text,
+        "studioStopReceipt": studio_stop_receipt_text,
+        "studioExitCodeZero": studio_exit0_ok,
+        "artifactHttpStatus": art_resp.value.status,
+        "downloadFailure": dl_fail,
+        "artifactBytesMatched": b"final-journey-run1-ok" in dl_bytes,
+        "artifactErrorCount": err_cnt,
+        "studioStaleReceiptBug": stale_receipt_bug,
+        "studioShot": shot_studio_done,
+    }, shot_rd)
+    return art_resp.value.status, dl_bytes
 
 
 def _full_journey(j):
@@ -1458,70 +1550,7 @@ def _full_journey(j):
     # =====================================================================
     approve_two_people_strict(run1_approval_id, "04_run1", strict_bug4_audit=True)
 
-    req_page.get_by_role("button", name="승인 상태 다시 확인", exact=True).click()
-    expect(req_page.get_by_test_id("studio-start-approval-status")).to_contain_text("approved", timeout=15_000)
-    with req_page.expect_response(lambda r: r.url.endswith("/start/enqueue")) as enq1:
-        req_page.get_by_role("button", name="승인된 작업 시작 접수", exact=True).click()
-    assert enq1.value.status == 202, enq1.value.text()
-
-    deadline = time.monotonic() + 60.0
-    while time.monotonic() < deadline:
-        req_page.get_by_role("button", name="🔄 상태 새로고침").click()
-        badge = req_page.get_by_test_id("studio-execution-status-badge").inner_text()
-        if "SUCCEEDED" in badge:
-            break
-        time.sleep(1.5)
-    expect(req_page.get_by_test_id("studio-execution-status-badge")).to_contain_text("SUCCEEDED", timeout=15_000)
-    expect(req_page.get_by_test_id("studio-stop-receipt")).to_be_visible(timeout=15_000)
-    studio_stop_receipt_text = req_page.get_by_test_id("studio-stop-receipt").inner_text()
-    studio_body_text = req_page.locator("body").inner_text()
-    stale_receipt_bug = "미수신 (정지 영수증 대기 중)" in studio_body_text
-    studio_exit0_ok = "exitCode: 0" in studio_body_text
-    shot_studio_done = take_shot(req_page, "05a_studio_run1_succeeded.png")
-
-    # Navigate to Runs 실행 -> open run1_id -> verify status badge SUCCEEDED, exit code 0, & authenticated artifact download!
-    req_page.get_by_role("button", name="Runs 실행", exact=True).click()
-    expect(req_page.get_by_text(run1_id).first).to_be_visible(timeout=15_000)
-    _open_run_detail_and_wait_shards(req_page, run1_id)
-    expect(req_page.get_by_test_id("run-detail-status-badge")).to_have_text("SUCCEEDED", timeout=15_000)
-    expect(req_page.get_by_test_id("run-stop-receipt")).to_be_visible(timeout=15_000)
-    run1_stop_receipt_text = req_page.get_by_test_id("run-stop-receipt").inner_text()
-    run1_exit0_ok = ("종료 코드 0" in run1_stop_receipt_text and "프로세스 시작됨" in run1_stop_receipt_text)
-    req_page.get_by_test_id("tab-artifacts").click()
-    dl_btn = req_page.get_by_test_id("download-artifact-outputs/result.txt")
-    expect(dl_btn).to_be_visible(timeout=15_000)
-    with req_page.expect_response(lambda r: "/artifacts/content" in r.url) as art_resp:
-        with req_page.expect_download(timeout=20_000) as dl_rd:
-            dl_btn.click()
-    dl_fail = dl_rd.value.failure()
-    dl_bytes = Path(dl_rd.value.path()).read_bytes() if not dl_fail else b""
-    err_cnt = req_page.get_by_test_id("artifact-download-error").count()
-    shot_rd = take_shot(req_page, "05b_rundetail_succeeded_download.png")
-    bug1_ok = (
-        art_resp.value.status == 200
-        and dl_fail is None
-        and b"final-journey-run1-ok" in dl_bytes
-        and err_cnt == 0
-        and not stale_receipt_bug
-        and studio_exit0_ok
-        and run1_exit0_ok
-    )
-    if not bug1_ok:
-        add_finding("check1_bug1_rundetail_download", "UI_BUG",
-                    "RunDetail 산출물 다운로드·상태 배지·종료 코드 또는 Studio 영수증 문구 오류",
-                    f"http={art_resp.value.status}, dl_fail={dl_fail}, err_cnt={err_cnt}, stale_receipt_bug={stale_receipt_bug}, studio_exit0_ok={studio_exit0_ok}, run1_exit0_ok={run1_exit0_ok}, rd_receipt={run1_stop_receipt_text!r}")
-    record_check("check1_bug1_rundetail_download_and_status", "PASS" if bug1_ok else "FAIL", {
-        "runDetailBadge": "SUCCEEDED",
-        "runDetailStopReceipt": run1_stop_receipt_text,
-        "studioStopReceipt": studio_stop_receipt_text,
-        "studioExitCodeZero": studio_exit0_ok,
-        "artifactHttpStatus": art_resp.value.status,
-        "downloadFailure": dl_fail,
-        "artifactBytesMatched": b"final-journey-run1-ok" in dl_bytes,
-        "artifactErrorCount": err_cnt,
-        "studioStaleReceiptBug": stale_receipt_bug,
-        "studioShot": shot_studio_done,
-    }, shot_rd)
+    first_run_ends(j, run1_id)
 
     # Check 1 #5 (Dark mode contrast >= 4.5) + #6 (Succeeded Run Edit & 3-Person Git Publish)
     try:

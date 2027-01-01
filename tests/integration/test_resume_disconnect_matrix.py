@@ -245,7 +245,7 @@ def _sample_db_state(owner_dsn: str, node_id: str, run_id: str, elapsed_s: float
     os.environ.get("INV_RUN_RESUME_DISCONNECT_MATRIX") != "1",
     reason="Set INV_RUN_RESUME_DISCONNECT_MATRIX=1 to run 30s / 70s / 300s disconnect resume matrix",
 )
-def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record_testsuite_property):
     """Run real-node SIGKILL disconnect & resume checks for 30s, 70s, and/or 300s (5 minutes)."""
     from playwright.sync_api import expect, sync_playwright
 
@@ -268,6 +268,7 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
     scenario = os.environ.get("INV_CARD25_SCENARIO", "")
     assert scenario in {"", "locks", "leaver", "git"}, scenario
     assert not scenario or [d["disconnectSeconds"] for d in durations] == [70], "the 70s case always recovers"
+    record_testsuite_property("case", "+".join(d["label"] for d in durations) + (scenario and "-" + scenario))
 
     SHOT_DIR.mkdir(parents=True, exist_ok=True)
     report_lock = Lock()
