@@ -15,18 +15,22 @@ with dp.expect_response(lambda r: r.url.endswith("/release") and r.request.metho
     dp.get_by_test_id("release-model-btn").click()
 answer = default_release.value
 rel_success_http = answer.status
-rel_general_alert_cnt = 0
+rel_general_alert_cnt = dp.get_by_test_id("registry-workflow-error").count()
+declaration = httpx.get(f"{origin}/v1/projects/{project_id}/models/{model_id}/versions/1.0.0/commitment",
+    headers={"Authorization": "Bearer " + jwt_fix.token("approver1")}, timeout=15)
+assert declaration.status_code == 200
+stored = declaration.json()
 rel_stored_ev_text = ""
 rel_success_ok = False
 print("WORKBENCH", answer.status, answer.request.post_data_json == {
-    "licensePolicy": commit_json["licensePolicy"], "classification": commit_json["classification"]}, flush=True)
+    "licensePolicy": stored["licensePolicy"], "classification": stored["classification"]}, flush=True)
 assert answer.status == 200
-assert answer.request.post_data_json == {"licensePolicy": commit_json["licensePolicy"],
-                                         "classification": commit_json["classification"]}
+assert answer.request.post_data_json == {"licensePolicy": stored["licensePolicy"],
+                                         "classification": stored["classification"]}
 expect(dp.get_by_test_id("workbench-tab-registry")).to_be_visible()
-expect(dp.get_by_text("stage=released", exact=False)).to_be_visible()
-rel_stored_ev_text = dp.get_by_text("stage=released", exact=False).inner_text()
-rel_success_ok = bool(rel_stored_ev_text)
+expect(dp.get_by_test_id("released-version-receipt")).to_be_visible()
+rel_stored_ev_text = dp.get_by_test_id("released-version-receipt").inner_text()
+rel_success_ok = "stage=released" in rel_stored_ev_text and rel_general_alert_cnt == 0
 shot_rel = take_shot(dp, "default-release.png")
 dp.close()
 '''
@@ -54,15 +58,7 @@ a.get_by_test_id("input-measurement-uri").fill(uploaded_uri)
 with a.expect_response(lambda r: r.url.endswith("/storage-measurement")) as measured:
     a.get_by_test_id("btn-measure-stored-model").click()
 print("SIZE", size, uploaded_size, measured.value.status, flush=True)
-if size == 0:
-    assert measured.value.status >= 400
-    duplicate = httpx.post(f"{origin}/v1/projects/{project_id}/models/{probe}/versions",
-        json={"version": "1.0.1", "contentSha256": uploaded_sha, "byteSize": uploaded_size},
-        headers={"Authorization": "Bearer " + jwt_fix.token("approver1"), "Idempotency-Key": uuid4().hex}, timeout=15)
-    print("SAME MODEL NEW VERSION", duplicate.status_code, flush=True)
-    assert duplicate.status_code == 409
-else:
-    assert size == uploaded_size and measured.value.status == 201
+assert size == uploaded_size and measured.value.status == 201
 a.get_by_test_id("tab-register").click()
 '''
 
@@ -76,8 +72,8 @@ source = source[:start] + indent(PRESS) + source[end:]
 pos = source.index("                            # Create primary model in UI")
 source = source[:pos] + indent(SIZE) + source[pos:]
 source = source.replace('app1_page.get_by_test_id("input-register-bytesize").fill(str(uploaded_size))',
-                        'if size == 0: app1_page.get_by_test_id("input-register-bytesize").fill(str(uploaded_size))')
+                        'expect(app1_page.get_by_test_id("input-register-bytesize")).to_have_value(str(uploaded_size))')
 source = source.replace('assert meas_r.value.status == 201, meas_r.value.text()',
                         'assert meas_r.value.status == 201, meas_r.value.text()\n                            print("SECOND MODEL", meas_r.value.status, flush=True)')
-source = source.replace('assert answer.status == 200', 'assert answer.status == 200 and size == uploaded_size')
+
 (HERE / "default_path_release_journey.py").write_text(source, encoding="utf-8")

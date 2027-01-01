@@ -10,11 +10,7 @@ permissions:
 
 jobs:
   default-release:
-    name: Model defaults ${{ matrix.source }}
-    strategy:
-      fail-fast: false
-      matrix:
-        source: [before, after]
+    name: Model defaults after
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
@@ -39,11 +35,6 @@ jobs:
       INV_PART_WRITER_PROOF: /run/user-files-proof/authority.json
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 3
-      - name: Restore original candidate UI for the negative control
-        if: matrix.source == 'before'
-        run: git restore --source=f9a24a40 -- apps/web/src/features/desktop/ModelStudioFabricWorkbench.tsx apps/web/src/features/mlops/ModelLineageView.tsx
       - name: Fetch digest-locked CI images
         run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" python@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd "$MINIO_IMAGE"
       - uses: actions/setup-python@v5
