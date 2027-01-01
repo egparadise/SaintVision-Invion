@@ -24,11 +24,33 @@ def install():
         assert path.resolve(strict=True).is_relative_to(base) and not path.is_symlink()
         return path
 
-    paths.TRUST = base / "trust"
-    approval.secure = paths.secure = local
+    containers = os.environ.get("INV_FOUNDING_CONTAINERS") == "1"
+    if containers:
+        assert os.environ.get("GITHUB_ACTIONS") == "true" and os.geteuid() == 0
+        assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    else:
+        paths.TRUST = base / "trust"
+        approval.secure = paths.secure = local
     # No live writer hosts. The kill gate and all PostgreSQL checks still run.
-    window.load_window = lambda *args: {}
-    window.check_window = lambda *args: None
+    if containers:
+        pass
+    elif os.environ.get("INV_RESTRICTED_TEST"):
+        import json
+        import node_issuance_authority as issuer
+
+        issuer.public_key = issuer.linux_public_key
+        import node_fixed_backup, node_overlap_authorization, node_requester_identity
+
+        for module in (node_fixed_backup, node_overlap_authorization, node_requester_identity):
+            module.secure = local
+        window.inspect_stopped = lambda name: json.loads((base / "inspection.json").read_bytes())
+        if (Path(__file__).resolve().parents[1] / "tools/node_writer_evidence.py").exists():
+            import node_writer_evidence
+
+            node_writer_evidence.inventory = lambda epoch: {"fixture": window.inspect_stopped("fixture")}
+    else:
+        window.load_window = lambda *args: {}
+        window.check_window = lambda *args: None
     windows_lock_fixture(pytest.MonkeyPatch())
     if os.name == "nt":
         stat = Path.stat
@@ -44,14 +66,28 @@ def install():
 
     # Isolate the changing offline issuer receipt format. Keep the actual use ledger.
     def issued(doc, trust, at, people, conn):
-        raw = local(trust / "founding" / doc["operation"] / "plan.json").read_bytes()
+        path = trust / "founding" / doc["operation"] / "plan.json"
+        raw = (paths.secure(path) if containers else local(path)).read_bytes()
         plan = approval.parse(raw)
         assert doc["planDigest"] == approval.digest(raw)
         assert all(plan[k] == doc[k] for k in ("tenant", "epoch", "operation", "renewal"))
         if conn is not None:
             verify_document_use(conn, plan, raw, "leaf-issuance")
 
-    approval.check_material = issued
+    if containers and os.environ.get("INV_INITIAL_WINDOW") == "1":
+        pass
+    elif os.environ.get("INV_RESTRICTED_TEST"):
+        check = approval.check_material
+
+        def material(doc, trust, at, people, conn):
+            if doc["predecessor"]:
+                return check(doc, trust, at, people, conn)
+            if doc["approvalMode"] == "single-operator":
+                return issued(doc, trust, at, people, conn)
+
+        approval.check_material = material
+    else:
+        approval.check_material = issued
     if os.environ.get("INV_EXPIRED"):
 
         class Later(datetime):

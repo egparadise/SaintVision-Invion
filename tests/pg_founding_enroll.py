@@ -22,7 +22,7 @@ def database():
     role = "founding_" + uuid4().hex[:16]
     password = uuid4().hex
     with psycopg.connect(dsn, autocommit=True) as db:
-        name = "inv_test_" + uuid4().hex
+        name = "inv_test_" + uuid4().hex[:28]
         db.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
         owner = psycopg.conninfo.make_conninfo(dsn, dbname=name)
         try:
@@ -39,6 +39,8 @@ def database():
                     )
                 )
                 install(setup, role)
+                from node_first_record_install import sync_reader_access
+                sync_reader_access(setup, role)
                 for statement in operator_rights(role):
                     setup.execute(statement)
                 epoch = str(uuid4())
