@@ -8,6 +8,19 @@ import * as storageObsApi from '../src/shared/api/storageObservation';
 import { NodeItem } from '../src/contracts/types';
 import { discoveryCandidatesFixture } from './fixtures/discovery-candidates';
 
+async function enterStorageFolder(container: HTMLElement) {
+  const input = container.querySelector<HTMLInputElement>('[data-testid="storage-path-input"]')!;
+  const button = container.querySelector<HTMLButtonElement>('[data-testid="register-contribution-btn"]')!;
+  expect(input.value).toBe('');
+  expect(input.placeholder).toContain('C:\\');
+  expect(button.disabled).toBe(true);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'C:\\Shared');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(button.disabled).toBe(false);
+}
+
 const sampleNodes: NodeItem[] = [
   {
     id: 'nod_01JABCDEF01',
@@ -656,6 +669,25 @@ describe('VF-GM-02: My Computer / Resource Explorer Fabric & Topology Harness', 
     expect(poolSuccess?.textContent).toContain('노드 풀 멤버 추가 완료 (nod_01JABCDEF03)');
   });
 
+  it('clears the previous folder and shows only the selected OS example', async () => {
+    vi.spyOn(fabricApi, 'getStorageContributions').mockResolvedValue({ items: [] });
+    vi.spyOn(fabricApi, 'getStorageLocations').mockResolvedValue({ items: [] });
+    const nodes: NodeItem[] = [...cluster5Nodes, { ...cluster5Nodes[0], id: 'unknown-os', os: 'unknown' }];
+    await act(async () => { root.render(<ResourceExplorer nodes={nodes} initialTab="storage" />); });
+    await enterStorageFolder(container);
+    const select = container.querySelector<HTMLSelectElement>('[data-testid="storage-node-select"]')!;
+    const path = container.querySelector<HTMLInputElement>('[data-testid="storage-path-input"]')!;
+    for (const os of ['linux', 'unknown']) {
+      await act(async () => {
+        select.value = nodes.find(node => node.os === os)!.id;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      expect(path.value).toBe('');
+      expect(path.placeholder).not.toContain('C:');
+      expect(path.placeholder.includes('/srv/')).toBe(os === 'linux');
+    }
+  });
+
   it('proves Defect Pattern 1 & 3 guard: storage registration failure renders honest role="alert" error banner', async () => {
     vi.spyOn(fabricApi, 'registerStorageContribution').mockRejectedValue(new Error('403 Forbidden: Quota exceeded'));
     vi.spyOn(fabricApi, 'getStorageContributions').mockResolvedValue({ items: [] });
@@ -668,6 +700,7 @@ describe('VF-GM-02: My Computer / Resource Explorer Fabric & Topology Harness', 
     const registerBtn = container.querySelector<HTMLButtonElement>('[data-testid="register-contribution-btn"]');
     expect(registerBtn).not.toBeNull();
 
+    await enterStorageFolder(container);
     await act(async () => {
       registerBtn!.click();
       await Promise.resolve();
@@ -1092,6 +1125,7 @@ describe('VF-GM-02: My Computer / Resource Explorer Fabric & Topology Harness', 
         root.render(<ResourceExplorer nodes={sampleNodes} initialTab="storage" />);
       });
 
+      await enterStorageFolder(container);
       const registerBtn = container.querySelector<HTMLButtonElement>('[data-testid="register-contribution-btn"]');
       expect(registerBtn).not.toBeNull();
 
@@ -1157,6 +1191,7 @@ describe('VF-GM-02: My Computer / Resource Explorer Fabric & Topology Harness', 
         capacityInput!.dispatchEvent(new Event('change', { bubbles: true }));
       });
 
+      await enterStorageFolder(container);
       const registerBtn = container.querySelector<HTMLButtonElement>('[data-testid="register-contribution-btn"]');
       expect(registerBtn).not.toBeNull();
 
