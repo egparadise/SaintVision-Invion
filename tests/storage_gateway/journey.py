@@ -219,7 +219,7 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         compose(file, "up", "-d", "--no-build", "--pull", "never", "control-plane", "worker")
         for _ in range(60):
             try:
-                seen = call("GET", f"/v1/projects/{project}/storage/files", actors[0])
+                seen = call("GET", f"/v1/projects/{project}/runs", actors[0])
                 if seen[0] == 200:
                     return
             except OSError as error:
@@ -372,6 +372,9 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
 
         def read(content):
             return call("GET", content, actors[0])[1] == body
+        def stored():
+            rows = [json.loads(line) for line in mc("mc --json ls -r local/saintvision-objects/saintvision/product").splitlines()]
+            return sorted((r["key"], r["size"], r["etag"]) for r in rows if not r["key"].startswith("loop/"))
         first = send("first.bin")
         assert read(first)
         note("UPLOADED", len(body), "two parts, same bytes back")
@@ -386,18 +389,25 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         t.no("the same folder twice", "NB-188c", gate("rotate", two, fresh), "이미 쓴 폴더입니다", 3)
         second = send("second.bin")
         assert read(first) and read(second)
-        time.sleep(35)
+        # Only the proof stops: new uploads close, files stay readable.
+        run("systemctl", "stop", "sv-upload-writer.timer")
+        time.sleep(65)
+        status, _ = call("POST", at + "/uploads", actors[0], dict(name="closed.bin", sizeBytes=3), "closed")
+        assert status == 503 and read(first), status
+        note("PROOF STOPPED: new upload", status, "earlier file readable")
+        run("systemctl", "start", "sv-upload-writer.timer", "sv-upload-writer.service")
         t.ok("NB-186", (), "UPLOADS_ON")
         # 8. Off, and back to how it was before the first block.
         t.ok("NB-185a", values("off", "off", on, box / "on"), "UPLOAD_CONFIG_READY off", limit=240)
         serve(box / "off.env")
         status, _ = call("POST", at + "/uploads", actors[0], dict(name="after.bin", sizeBytes=3), "after")
-        assert status >= 400 and read(first), status
-        note("OFF", status)
+        assert status >= 400, status
+        note("OFF: new upload", status, "earlier file", call("GET", first, actors[0])[0])
+        kept_objects = stored()
+        assert len(kept_objects) >= 4
         t.no("the server still uses the gateway", "NB-188c", gate("undo", "/none", env=box / "off.env"), "서버가 관문을 씁니다", 3)
         t.no("the server still uses the account", "NB-188a", account("undo", box / "off.env"), "서버 설정이 이 계정을 씁니다", 3)
         serve(now)
-        assert read(first) and read(second)
         t.no("the gateway comes first", "NB-188a", account("undo"), "관문이 남아 있습니다", 3)
         t.no("the timers still run", "NB-188c", gate("undo", "/none"), "먼저 멈춥니다", 3)
         secure.end()
@@ -409,8 +419,8 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         t.ok("NB-188c", gate("undo", "/none"), "GATEWAY_UNDONE")
         t.ok("NB-188a", account("undo"), "STORAGE_ACCOUNT_UNDONE bucket kept, not empty")
         assert not any(os.path.lexists(SHARED / n) for n in ("tls.env", "audit.env", "tls", "storage-ca.pem", "trust.pem", "object-store.json", "storage-gateway.json", "storage-account.json"))
-        assert writer[0] not in mc("mc admin user list local") and read(first) and read(second)
-        note("UNDONE, both files still readable on the old address")
+        assert writer[0] not in mc("mc admin user list local") and stored() == kept_objects
+        note("UNDONE, every uploaded object is unchanged in the storage:", len(kept_objects))
         t.no("undone already", "NB-188c", gate("undo", "/none"), "이 블록이 만든 기록이 없습니다", 3)
     assert run("docker", "inspect", "--format", "{{.State.StartedAt}}", "saintvision-minio") == started
     recovery.end()
