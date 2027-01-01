@@ -7,10 +7,12 @@ no control may be covered, wherever the page is scrolled. The last one is the co
 only some of the windows of the expiry test meet.
 """
 
+import base64
 import json
 import re
 import shutil
 import time
+from urllib.parse import urlsplit
 
 from fresh_install import run_program
 from test_card25_records import installed, pytestmark  # noqa: F401
@@ -381,17 +383,37 @@ def test_save_conflict(a):
         # The other person: an ordinary window on the same checkout.
         other = a.login("requester")
 
+        def files(method):
+            return lambda r: r.request.method == method and urlsplit(r.url).path.endswith("/files") and "/checkouts/" in r.url
+
         def opened(page, checkout=None):
+            """Opens the checkout. Until the server answers, the screen keeps the text it had, and it never reads again
+            by itself; so this waits for the answer to this very press and for the screen to show that answer."""
             page.get_by_test_id("header-tab-editor").click()
             page.locator('label:has-text("실행 번호") input').fill(run)
             if checkout:
                 page.locator('label:has-text("체크아웃 번호") input').fill(checkout)
-            page.get_by_role("button", name="체크아웃 열기" if checkout else "현재 차수의 파일 열기").click()
+            with page.expect_response(files("GET")) as answer:
+                page.get_by_role("button", name="체크아웃 열기" if checkout else "현재 차수의 파일 열기").click()
+            assert answer.value.ok, answer.value.status
+            page.get_by_text(answer.value.json()["sha256"], exact=True).wait_for()
             page.locator(BUFFER).wait_for()
             page.locator(row).first.click()
-            return page.locator('label:has-text("체크아웃 번호") input').input_value()
+            return page.locator('label:has-text("체크아웃 번호") input').input_value(), urlsplit(answer.value.url).path
 
-        checkout = opened(other)
+        checkout, path = opened(other)
+
+        def agree(look, name, wanted, page):
+            """What was chosen is what the server has, asked without any screen, and what this screen shows."""
+            view = a.api("requester", "GET", path, status=200).json()
+            stored = [base64.b64decode(f["dataBase64"]).decode() for f in view["snapshot"]["files"] if f["path"].endswith("run_demo.py")]
+            shown = page.locator(BUFFER).input_value()
+            look.note(name + " in the end", {"revision": view["revision"], "server": stored, "screen": shown})
+            if stored != [wanted]:
+                trouble.append([look.name, name, "not what the server has", stored])
+            if shown != wanted:
+                trouble.append([look.name, name, "not what the screen shows", shown])
+
         for (prefix, mode), view in views.items():
             look = Look(a, view, prefix, mode, trouble)
             looks.append(look)
@@ -405,7 +427,7 @@ def test_save_conflict(a):
                 page.locator(BUFFER).fill(mine)
                 look.view.zoom()
                 other.locator(BUFFER).fill(theirs)
-                with other.expect_response(lambda r: r.request.method in ("PUT", "POST") and "/files" in r.url) as answer:
+                with other.expect_response(files("POST")) as answer:
                     other.locator(save).click()
                 assert answer.value.ok, answer.value.status
                 refused = '[data-testid="editor-save-error-banner"]'
@@ -426,16 +448,16 @@ def test_save_conflict(a):
                 hands.press("keep mine", '[data-testid="conflict-keep-mine"]', gone=conflict)
                 if page.locator(BUFFER).count():
                     look.note("kept", page.locator(BUFFER).input_value())
-                hands.press("save mine", save)
+                with page.expect_response(files("POST")) as answer:
+                    hands.press("save mine", save)
+                assert answer.value.ok, answer.value.status
                 page.get_by_text("커널 체크아웃 파일 저장 완료").wait_for()
                 opened(other, checkout)
-                if other.locator(BUFFER).input_value() != mine:
-                    trouble.append([look.name, "keep mine", "not what the server has", other.locator(BUFFER).input_value()])
+                agree(look, "keep mine", mine, other)
                 hands.press("back to the code", 'button:has-text("코드 편집")', BUFFER)
                 both("take theirs", theirs + "# again\n", mine + "# again\n")
                 hands.press("take theirs", '[data-testid="conflict-discard"]', gone=conflict)
-                if page.locator(BUFFER).input_value() != theirs + "# again\n":
-                    trouble.append([look.name, "take theirs", "not what the server has", page.locator(BUFFER).input_value()])
+                agree(look, "take theirs", theirs + "# again\n", page)
                 hands.picture("theirs-taken")
             look.part("conflicts", conflicts)
     finally:
