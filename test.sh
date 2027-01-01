@@ -149,7 +149,7 @@ lay(){ H=$(hash $1); sudo cp -r $FX/plans/$1/$H $P/; sudo chown -R root:root $P;
 wipe(){ sudo find $P -mindepth 1 -delete; sudo rm -f $W; }
 force(){ printf '%s %s %s\n' $H $SLOT 00000000-0000-4000-8000-000000000000 | sudo tee $W >/dev/null; sudo chmod 400 $W; }   # 창이 잘못 열려 있더라도 확인서가 막는지 본다
 lay good; has '열기 전에는 거절' "$(r relay sv-relay "$go")" 'refused: closed'
-for c in no-confirmation no-result other-signer other-confirmation other-result other-tenant other-epoch two-person other-bundle other-leaf other-address other-channel other-policy other-batch-id longer-overlap missing-node late-batch all-over; do
+for c in stranger no-confirmation no-result other-signer other-confirmation other-result other-tenant other-epoch two-person other-bundle other-leaf other-address other-channel other-policy other-batch-id longer-overlap missing-node late-batch all-over; do
   wipe; lay $c; has "열지 않음: $c" "$(acc open $H)" '열지 않았습니다'; sudo test ! -e $W && pass "창 없음: $c" || fail "창이 생김: $c"
   force; has "명령도 거절: $c" "$(r relay sv-relay "$go")" 'refused: approval'; has "마감도 거절: $c" "$(r relay sv-relay "$fin")" 'refused: approval'; done
 wipe; lay install-over; has '요청 기한이 지나면 열지 않음' "$(acc open $H)" '열지 않았습니다'; force
@@ -180,6 +180,37 @@ sudo test ! -e $P/$H && sudo test ! -e $W && sudo test -s $AR/$H/approval/confir
 sudo mv $AR/$H $P/; is '옮기다 끊겨도 이어서 치움' "$(r relay sv-relay "sv-finish $H")" archived
 has '치운 뒤 거절' "$(r relay sv-relay "$go")" 'refused: closed'; has '끝난 묶음은 다시 열지 않음' "$(acc open $H)" '이미 끝난 갱신'
 lay same-confirmation-again; has '끝난 확인서로 다른 묶음을 열지 않음' "$(acc open $H)" '이미 끝났습니다'; has '그 묶음도 거절' "$(r relay sv-relay "$go")" 'refused: closed'; wipe; [ ! -e /tmp/keep ] || sudo cp /tmp/keep /opt/saintvision/renewal-endpoint
+echo '== 네 대 갱신과 늦은 마감'
+sudo cp /opt/saintvision/renewal-endpoint /tmp/echo-endpoint
+printf '#!/bin/bash\nif [ "$1" = roster ]; then [ -e /tmp/ledger/$3 ] && exec cat /tmp/ledger/$3; exit 1; fi\nexec /tmp/echo-endpoint "$@"\n' | sudo tee /opt/saintvision/renewal-endpoint >/dev/null; sudo chmod 755 /opt/saintvision/renewal-endpoint /tmp/echo-endpoint
+led(){ sudo rm -rf /tmp/ledger; [ -z "$1" ] || { sudo cp -r $FX/roster/$1 /tmp/ledger; sudo chown -R root:root /tmp/ledger; }; }
+ro(){ r relay sv-relay "$E roster $H $1"; }
+lay four; led four
+if [ $SLOT = node3 ]; then
+  n4=nod_$(printf '4%.0s' {1..26}); n5=nod_$(printf '5%.0s' {1..26})
+  has '명단 조회도 열기 전에는 거절' "$(ro install)" 'refused: closed'
+  led four-open; has '다른 묶음의 명단이면 열지 않음' "$(acc open $H)" '열지 않았습니다'
+  led ''; has '원장이 답하지 않으면 열지 않음' "$(acc open $H)" '열지 않았습니다'
+  lay four-open; sudo rm -r $P/$(hash four); led four-open; has '이탈이 마감되지 않았으면 열지 않음' "$(acc open $H)" '열지 않았습니다'; wipe; lay four; led four
+fi
+has '네 대: 열기' "$(acc open $H)" "OPEN $SLOT"; has '네 대: 설치' "$(r relay sv-relay "$go")" 'renewal-endpoint uid=0'
+if [ $SLOT = node3 ]; then
+  is '명단 조회' "$(ro install)" "$(cat $FX/roster/four/install)"; for c in "$E roster $H" "$E roster $H remove" "$E roster $H install x" "$E roster ${H}a install" "$E roster $H install;id"; do is "명단 거절: ${c:40:12}${c: -10}" "$(r relay sv-relay "$c")" refused; done
+  has '네 대: begin' "$(r relay sv-relay "$E begin node4 $H install $n4")" 'args=[begin node4'; has '빠진 자리는 begin 거절' "$(r relay sv-relay "$E begin node5 $H install $n5")" 'refused: approval: node left'
+  led four-open; has '명단이 바뀌면 begin 거절' "$(r relay sv-relay "$E begin node4 $H install $n4")" 'refused: approval'; led four
+  sudo mv /tmp/ledger/install /tmp/ledger-install; has '설치 단계가 지난 뒤에도 다시 엶' "$(acc open $H)" "OPEN $SLOT"; sudo mv /tmp/ledger-install /tmp/ledger/install
+else is '명단 조회는 node3만' "$(ro install)" refused; fi
+for a in install finalize; do echo x | sudo tee $P/$H/$a/$SLOT/worker/completed >/dev/null; done
+if [ $SLOT = node3 ]; then sudo cp /opt/saintvision/renewal-endpoint /tmp/keep4; printf '#!/bin/bash\n[ "$2" != node5 ] || exit 1\necho verified\n' | sudo tee /opt/saintvision/renewal-endpoint >/dev/null; fi
+is '네 대: 빠진 노드를 기다리지 않고 치움' "$(r relay sv-relay "sv-finish $H")" archived; [ ! -e /tmp/keep4 ] || sudo cp /tmp/keep4 /opt/saintvision/renewal-endpoint
+wipe; lay without-me; led without-me
+if [ $SLOT = node3 ]; then has '제어 서버는 자기 노드가 빠져도 열림' "$(acc open $H)" "OPEN $SLOT"; has '그때도 다른 자리를 이끎' "$(r relay sv-relay "$E begin node4 $H install $n4")" 'args=[begin node4'; else has '이탈한 노드의 장비는 열지 않음' "$(acc open $H)" '열지 않았습니다'; force; fi
+hasnt '이탈한 노드에는 설치하지 않음' "$(r relay sv-relay "$go")" ENTRY
+wipe; lay resume; led resume; has '설치가 끝나지 않았으면 늦게 열지 않음' "$(acc open $H)" '열지 않았습니다'
+echo x | sudo tee $P/$H/install/$SLOT/worker/completed >/dev/null; has '요청 기한 뒤 마감만 열기' "$(acc open $H)" "OPEN $SLOT"
+has '그때 설치는 거절' "$(r relay sv-relay "$go")" 'approval expired'; has '그때 마감은 됨' "$(r relay sv-relay "$fin")" ENTRY
+has '중단' "$(acc pause $H)" paused; has '중단한 뒤 마감만 다시 열기' "$(acc open $H)" "OPEN $SLOT"; has '다시 마감됨' "$(r relay sv-relay "$fin")" ENTRY
+wipe; led ''; sudo cp /tmp/echo-endpoint /opt/saintvision/renewal-endpoint
 echo '== 첫 갱신'
 S14=/etc/saintvision/s14; WR=/srv/trial-worker; sudo install -d -m 700 $S14 $WR
 lay1(){ lay $1; sudo rm -rf $P/$H/install $P/$H/finalize $P/$H/public; sudo cp -r $FX/first/$1/$H $S14/; sudo chown -R root:root $S14; sudo chmod -R go-rwx $S14; gi="sudo -n /opt/saintvision/s14-install $SLOT $H $N"; gc="sudo -n /opt/saintvision/s14-check node5 $H nod_$(printf '5%.0s' {1..26})"; }

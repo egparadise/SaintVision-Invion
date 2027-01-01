@@ -26,6 +26,7 @@ elif [ "$slot" != node3 ]; then no
 elif [ "$c" = 'sudo -n /opt/saintvision/layout-gate' ]; then exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /opt/saintvision/layout-gate
 elif [ "$c" = 'sudo -n /opt/saintvision/s12-close' ]; then exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /opt/saintvision/s12-close
 elif [ "$c" = '/usr/bin/date +%s%N' ]; then exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C /usr/bin/date +%s%N
+elif [[ $c =~ ^"$E"\ roster\ [0-9a-f]{64}\ (install|finalize)$ ]]; then :
 elif [[ $c =~ ^"$E"\ (issue|begin|check)\ node[1-5]\ $tail$ ]]; then :
 else no; fi
 # 제품 명령 대신, 사용자가 열어 둔 묶음과 기한을 먼저 확인하는 명령을 부른다.

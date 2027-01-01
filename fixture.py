@@ -50,18 +50,18 @@ def old_leaf(b, slot, key, created):
     return r.pem(cert.sign(CA_KEY, None)).decode()
 
 
-def renewal(created=None, life=3600 * 2, owner=OWNER, tenant=TENANT, epoch=EPOCH, address="10.0.0.", assembled=None, mode=r.ONE):
+def renewal(created=None, life=3600 * 2, owner=OWNER, tenant=TENANT, epoch=EPOCH, address="10.0.0.", assembled=None, mode=r.ONE, slots=SLOTS, ids=ID):
     """request -> confirmation -> leaves, all by the product's own functions."""
     created = created or NOW - timedelta(minutes=3)
-    policy = {s: json.dumps({"version": 1, "node": ID[s]}).encode() for s in SLOTS}
+    policy = {s: json.dumps({"version": 1, "node": ids[s]}).encode() for s in slots}
     b = dict(tenant=tenant, epoch=epoch, operation=str(uuid4()), purpose=r.PURPOSE, approvalMode=mode,
              approvalModeVersion=1, requester=None if mode == r.ONE else str(uuid4()), caDigest=r.digest(CHAIN), created=r.stamp(created),
              expires=r.stamp(created + timedelta(seconds=life)), leafSeconds=172800, overlapSeconds=3600, safetyHours=48, nodes={})
     b["control"] = old_leaf(b, "CP", CP, created)
-    for i, s in enumerate(SLOTS, 1):
-        csr = x509.CertificateSigningRequestBuilder().subject_name(name(ID[s])).sign(KEYS[s], None).public_bytes(ser.Encoding.PEM)
-        row = b["nodes"][ID[s]] = dict(channel=1, address=address + str(i), policy=r.digest(policy[s]), policyVersion=1, csr=b64encode(csr).decode())
-        row["current"] = old_leaf(b, ID[s], KEYS[s], created)
+    for i, s in enumerate(slots, 1):
+        csr = x509.CertificateSigningRequestBuilder().subject_name(name(ids[s])).sign(KEYS[s], None).public_bytes(ser.Encoding.PEM)
+        row = b["nodes"][ids[s]] = dict(channel=1, address=address + str(i), policy=r.digest(policy[s]), policyVersion=1, csr=b64encode(csr).decode())
+        row["current"] = old_leaf(b, ids[s], KEYS[s], created)
     b["serials"] = r.serials(b)
     raw = r.canonical(dict(request=b, source=r.sign(r.SOURCE, b, CP)))
     confirmed = created + timedelta(seconds=70)
@@ -71,7 +71,7 @@ def renewal(created=None, life=3600 * 2, owner=OWNER, tenant=TENANT, epoch=EPOCH
     _, _, current = r.validate(raw, CHAIN, issued)
     leaves = {s: r.issue(b, s, c.public_key(), CA_CERT, CA_KEY, issued) for s, c in current.items()}
     response = r.canonical(dict(requestHash=r.digest(raw), leaves=leaves))
-    return dict(b=b, raw=raw, proof=proof, response=response, current=current, policy=policy, made=assembled or issued + timedelta(seconds=5))
+    return dict(b=b, raw=raw, proof=proof, response=response, current=current, policy=policy, slots=slots, ids=ids, made=assembled or issued + timedelta(seconds=5))
 
 
 def assemble(x, change=None):
@@ -84,8 +84,8 @@ def assemble(x, change=None):
                   overlapExpiresAt=r.stamp(end), certificateNotAfter=r.stamp(x["made"] + timedelta(seconds=b["leafSeconds"])))
     batch_id = r.digest(r.canonical([r.PURPOSE, r.digest(x["raw"]), r.digest(x["response"])]))[:32]
     nodes, rows = {}, []
-    for s in SLOTS:
-        n = ID[s]
+    for s in x["slots"]:
+        n = x["ids"][s]
         files = {"ca.pem": CHAIN, "node-cert.pem": leaves[n].encode(), "control-cert.pem": leaves["CP"].encode(),
                  "previous-node-cert.pem": b["nodes"][n]["current"].encode(), "previous-peer-policy.json": x["policy"][s]}
         p = dict(common, schemaVersion="trial", rotationId=batch_id, nodeId=n, nodeIP=b["nodes"][n]["address"], currentChannelVersion=1,
@@ -128,16 +128,17 @@ def place(out, case, slot, x, m, nodes, live="/etc/saintvision/renewal-relay", p
     for file, data in {"request.json": x["raw"], "response.json": x["response"], "confirmation.json": proof or x["proof"], "batch.json": raw}.items():
         if file != drop:
             put(home / "approval" / file, data)
-    for s in SLOTS:
+    for s in nodes:
         for file, data in {**nodes[s][2], "rotation.json": nodes[s][0]}.items():
             put(home / "public" / s / file, data)
     for action in ("install", "finalize"):
         source = {"node1": "node2", "node2": "node1", "node3": "node4", "node4": "node1"}[slot] if swap else slot
-        put(home / action / slot / "worker" / "plan.json", json.dumps({
-            "node": ID[slot], "bundle": f"{real}/public/{source}", "renewal-batch": f"{real}/approval/batch.json"}).encode())
-        for s in SLOTS if slot == "node3" else ():
+        if slot in nodes:
+            put(home / action / slot / "worker" / "plan.json", json.dumps({
+                "node": ID[slot], "bundle": f"{real}/public/{source}", "renewal-batch": f"{real}/approval/batch.json"}).encode())
+        for s in nodes if slot == "node3" else ():
             put(home / action / s / "issue" / "plan.json", json.dumps({
-                "node": ID[s], "tenant": x["b"]["tenant"], "epoch": x["b"]["epoch"], "proposal": f"{real}/public/{s}/rotation.json",
+                "node": x["ids"][s], "tenant": x["b"]["tenant"], "epoch": x["b"]["epoch"], "proposal": f"{real}/public/{s}/rotation.json",
                 "node-cert": f"{real}/public/{s}/" + ("previous-node-cert.pem" if action == "install" else "node-cert.pem")}).encode())
     with (out / "cases.txt").open("a") as f:
         f.write(f"{case} {batch}\n")
@@ -192,6 +193,22 @@ def main(out, slot, live="/etc/saintvision/renewal-relay"):
     first_plans(out, "first", slot, x, *assemble(x))
     x = renewal()
     first_plans(out, "first-bad", slot, x, *assemble(x, first("nodeIP", "10.0.0.99")))
+    # Approved renewals of a fleet that lost a member, and what the controller's ledger answers.
+    def ledger(case, x, closed):
+        m, nodes = assemble(x)
+        place(out, case, slot, x, m, nodes, live=live)
+        raw = (json.dumps(m, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        for action in ("install", "finalize"):
+            path = out / "roster" / case / action
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(r.canonical(dict(batch=r.digest(raw), action=action, active=sorted(x["b"]["nodes"]), closed=closed)))
+    ledger("four", renewal(slots=SLOTS[:4]), [ID["node5"]])
+    ledger("four-open", renewal(slots=SLOTS[:4]), [])
+    ledger("without-me", renewal(slots=[s for s in SLOTS if s != slot]), [ID[slot]])
+    stranger = dict(ID, node5="nod_" + "6" * 26)
+    put("stranger", renewal(ids=stranger))
+    x = renewal(created=NOW - timedelta(minutes=40), life=1800, slots=SLOTS[:4])
+    ledger("resume", x, [ID["node5"]])
     put("all-over", renewal(created=NOW - timedelta(hours=3)))
 
 

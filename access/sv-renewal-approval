@@ -1,6 +1,7 @@
 """Root only. Prove that the one owner confirmation covers this exact batch, node and time.
 
 usage: sv-renewal-approval open BATCH | (worker|issue|begin|check) SLOT BATCH ACTION NODE
+       sv-renewal-approval roster BATCH ACTION | slots BATCH
        sv-renewal-approval (s14-check|s14-install) SLOT BATCH NODE   first renewal, before any stop relay
 Everything is read from root-owned files. Nothing is written. Any doubt is a refusal.
 The product verifies the same mapping once, when the controller assembles the batch
@@ -10,6 +11,7 @@ from datetime import timedelta
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 from cryptography import x509
@@ -22,6 +24,7 @@ HOME = Path("/etc/saintvision/sv-approval")      # fixed once by the owner: boot
 PLANS = Path("/etc/saintvision/renewal-relay")
 FIRST = Path("/etc/saintvision/s14")
 SLOTS = ["node1", "node2", "node3", "node4", "node5"]
+PRODUCT = "/opt/saintvision/renewal-endpoint"
 
 
 def approved(batch):
@@ -46,7 +49,8 @@ def approved(batch):
             "issued before confirmation")
     _, leaves = check_result(raw, response, ca, issued)
     require(b["tenant"] == scope["tenant"] and b["epoch"] == scope["epoch"]
-            and set(b["nodes"]) == set(scope["nodes"].values()), "another organization, epoch or roster")
+            and len(set(scope["nodes"].values())) == 5 and 2 <= len(b["nodes"]) <= 5
+            and set(b["nodes"]) <= set(scope["nodes"].values()), "another organization, epoch or roster")
     m = json.loads(manifest_raw)
     created, end = utc(m["createdAt"]), utc(m["overlapExpiresAt"])
     require(m["batchId"] == digest(canonical([PURPOSE, digest(raw), digest(response)]))[:32]
@@ -64,12 +68,31 @@ def approved(batch):
     return scope, b, current, leaves, m, rows, created, end
 
 
+def active(proof):
+    """The slots in the request that the controller signed and the owner confirmed."""
+    return [slot for slot in SLOTS if proof[0]["nodes"][slot] in proof[1]["nodes"]]
+
+
+def departed(proof, batch, action):
+    """A slot may be missing only when the controller's own ledger shows a closed departure."""
+    ids = proof[0]["nodes"]
+    raw = subprocess.run([PRODUCT, "roster", batch, action], stdin=subprocess.DEVNULL, capture_output=True,
+                         timeout=60, check=True).stdout
+    answer = parse(raw)
+    require(set(answer) == {"batch", "action", "active", "closed"} and answer["batch"] == batch and answer["action"] == action
+            and answer["active"] == sorted(proof[1]["nodes"])
+            and {ids[slot] for slot in SLOTS if slot not in active(proof)} <= set(answer["closed"])
+            and not set(answer["active"]) & set(answer["closed"]), "departure not closed")
+
+
 def match(proof, batch, role, slot, action, node):
     """One placed plan against the approved request and the issued leaves."""
     scope, b, current, leaves, m, rows, _, _ = proof
     own = role in ("worker", "s14-install")
     require(scope["nodes"][slot] == node and (slot == scope["slot"] or not own), "wrong slot")
+    require(node in rows, "node left the fleet")
     first = role.startswith("s14-")
+    require(not first or len(rows) == 5, "first renewal needs five nodes")
     home = FIRST / batch / slot / role[4:] if first else PLANS / batch / action / slot / ("worker" if own else "issue")
     plan = json.loads(read(home / "plan.json"))
     require(plan["node"] == node, "plan node differs")
@@ -109,18 +132,44 @@ def main(role, *args):
         batch, = args
         require(re.fullmatch("[0-9a-f]{64}", batch), "wrong batch")
         proof = approved(batch)
-        in_time(proof, "install")
-        scope = proof[0]
-        first = (FIRST / batch).exists()
+        scope, slots = proof[0], active(proof)
+        first, member = (FIRST / batch).exists(), scope["slot"] in slots
+        require(member or scope["slot"] == "node3", "node left the fleet")
+        done = (FIRST / batch / scope["slot"] / "install/installed.json" if first
+                else PLANS / batch / "install" / scope["slot"] / "worker/completed")
+        try:
+            in_time(proof, "install")
+        except ValueError:
+            # Only a finalize may resume after the request lifetime. Installs stay refused for every command.
+            require(not member or done.stat().st_size > 0, "install not finished in time")
+            in_time(proof, "finalize")
         if first:
             match(proof, batch, "s14-install", scope["slot"], "install", scope["nodes"][scope["slot"]])
-            for slot in SLOTS if scope["slot"] == "node3" else ():
+            for slot in slots if scope["slot"] == "node3" else ():
                 match(proof, batch, "s14-check", slot, "install", scope["nodes"][slot])
         for action in () if first else ("install", "finalize"):
-            match(proof, batch, "worker", scope["slot"], action, scope["nodes"][scope["slot"]])
-            for slot in SLOTS if scope["slot"] == "node3" else ():
+            if member:
+                match(proof, batch, "worker", scope["slot"], action, scope["nodes"][scope["slot"]])
+            for slot in slots if scope["slot"] == "node3" else ():
                 match(proof, batch, "issue", slot, action, scope["nodes"][slot])
+        if scope["slot"] == "node3" and len(slots) < 5:
+            try:
+                departed(proof, batch, "install")
+            except subprocess.CalledProcessError:      # the ledger is already past the install stage
+                departed(proof, batch, "finalize")
         print(scope["slot"], proof[1]["operation"], int(proof[7].timestamp()))
+        return
+    if role == "slots":
+        batch, = args
+        require(re.fullmatch("[0-9a-f]{64}", batch), "wrong batch")
+        print(*active(approved(batch)))
+        return
+    if role == "roster":
+        batch, action = args
+        require(re.fullmatch("[0-9a-f]{64}", batch) and action in ("install", "finalize"), "unknown operation")
+        proof = approved(batch)
+        require(proof[0]["slot"] == "node3", "controller only")
+        in_time(proof, action)
         return
     slot, batch, action, node = (args[0], args[1], "install", args[2]) if role.startswith("s14-") else args
     require(role in ("worker", "issue", "begin", "check", "s14-check", "s14-install") and slot in SLOTS and re.fullmatch("[0-9a-f]{64}", batch)
@@ -129,6 +178,8 @@ def main(role, *args):
     require(role in ("worker", "s14-install") or proof[0]["slot"] == "node3", "controller only")
     in_time(proof, action)
     match(proof, batch, role, slot, action, node)
+    if role == "begin" and len(active(proof)) < 5:
+        departed(proof, batch, action)
 
 
 if __name__ == "__main__":
