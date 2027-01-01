@@ -6,7 +6,11 @@ blocks.update(json.loads((here/'return.json').read_text()))
 tmp=Path(tempfile.mkdtemp())
 tools=Path(os.environ['RUNNER_TEMP'])
 def check(*args):
-    return sp.check_output(args,text=True,stderr=sp.PIPE).strip()
+    try:return sp.check_output(args,text=True,stderr=sp.PIPE).strip()
+    except sp.CalledProcessError as e:
+        for tag in ['not found','permission denied','manifest unknown','failed to resolve','no such file','unable to get image','no matching manifest','unauthorized','not running','rate limit','toomanyrequests']:
+            if tag in e.stderr.lower(): print('fixture issue',tag)
+        raise
 def put(path,text):
     path.write_text(text)
     check('sudo','install','-Dm600','-o',str(os.getuid()),str(path),'/etc/saintvision/upload/previous.env')
@@ -63,7 +67,7 @@ def export(**kwargs):
 def restored(*,rc=0):
     return run(c,864,tools,tools,tools,rc=rc)
 def back(rc=0):
-    return run(c,988,tools,tools,tools,rc=rc)
+    return run(c,1007,tools,tools,tools,rc=rc)
 def stop():
     run(c,779,root)
     assert not any(map(running,jobs)) and all(map(running,('postgres','minio')))
@@ -101,6 +105,7 @@ print('verified failed stage preserved')
 record=tmp/'record.json'
 export(EXPECTED_RECOVERY_EPOCH=epoch)
 run(c,836,tmp,'record')
+run(c,872,rc=4,word='참고 조회만')
 def inspect_pair(file,swapped):
     data=json.loads(file.read_bytes())
     result=run(c,872)
@@ -132,15 +137,25 @@ assert preserve=='saintvision_preserved_proof' and limit=='47'
 assert snap(preserve)[0]==[(current[0][0][0],0)] and snap(preserve)[1:]==current[1:]
 sql("ALTER DATABASE saintvision CONNECTION LIMIT 47","postgres")
 assert snap()[1:]==before[1:]
-assert 'saintvision|1|0074_device_withdrawal|1|'+epoch in run(c,896)
+assert 'saintvision|1|0074_device_withdrawal|1|'+epoch in run(c,915)
 for k in ('postgres','minio'):
     assert running(k)
-out=run(c,911,receipt)
+out=run(c,930,receipt)
 assert json.loads(receipt.read_text())['backupCompletedAt'] in out
 for k in ('postgres','minio'):
     stamp=check('docker','inspect','-f','{{.State.StartedAt}}','saintvision-'+k)
     assert stamp in out and dt.datetime.fromisoformat(stamp)<dt.datetime.fromisoformat(json.loads(receipt.read_text())['backupCompletedAt'])
+export(EXPECTED_SWAP_RECORD_SHA256=re.search(r'ROLLBACK_RESTORE_OK .*swapRecordSha256=([0-9a-f]{64})',out_restore)[1])
 inspect_pair(record,True)
+with psycopg.connect(dsn,dbname='postgres') as locked:
+    locked.execute("LOCK TABLE pg_catalog.pg_database IN SHARE ROW EXCLUSIVE MODE NOWAIT")
+    run(c,872,rc=3,word="DB 이름 잠금 1")
+with psycopg.connect(dsn,dbname='postgres',application_name='pg_restore'):
+    run(c,872,rc=3,word="끝나지 않은 접속 1")
+export(PG_CONTAINER='missing-trial-db')
+run(c,872,rc=3,word='남은 접속을 확인하지 못했습니다')
+export(PG_CONTAINER='saintvision-postgres')
+print("verified active transaction, busy client and query failure deferred")
 run(c,836,tmp,'record',rc=2)
 returned=snap()
 record_bytes=record.read_bytes()
@@ -154,11 +169,12 @@ print('verified restore repeat refused')
 stop()
 export(PRESERVE_DB=preserve,ORIG_CONNLIMIT=limit,ABORT_SUFFIX='proof')
 def refused():
-    r=run(c,988,tools,tools,tools,rc=2)
+    r=run(c,1007,tools,tools,tools,rc=2)
     assert 'ROLLBACK_SWAPBACK_OK' not in r
     assert snap()==returned and snap(preserve)[1:]==current[1:] and snap('trial_other')==other
     assert record.read_bytes()==record_bytes
 export(EXPECTED_SWAP_RECORD_SHA256='0'*64)
+run(c,872,rc=4,word='참고 조회만')
 refused()
 export(EXPECTED_SWAP_RECORD_SHA256=record_sha,PRESERVE_DB='trial_other')
 refused()
@@ -168,8 +184,8 @@ export(TARGET_DB='saintvision',ORIG_CONNLIMIT='4')
 refused()
 export(ORIG_CONNLIMIT=limit)
 print('verified existing unrelated database and bad inputs refused')
-run(c,978,'saintvision-postgres','saintvision',record,preserve,limit,record_sha)
-altered(988,'restore')
+run(c,997,'saintvision-postgres','saintvision',record,preserve,limit,record_sha)
+altered(1007,'restore')
 assert snap()==returned and snap(preserve)[1:]==current[1:]
 print('verified single byte change refused before reverse')
 # Hold one fixture session long enough to disconnect our own psql during the transaction.
