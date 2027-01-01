@@ -88,11 +88,9 @@ def routes(cfg):
             and all(NODE.fullmatch(n) for n in cfg["nodes"].values())
             and set(cfg["hosts"]) == set(SLOTS[:-1]), "five distinct fixed slots required")
     cmds = {s: ssh(cfg["hosts"][s]) for s in SLOTS[:-1]}
-    if os.name == "nt":
-        distro = cfg["distro"]
-        require(re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.-]*", distro), "local Linux distribution required")
-        cmds["node5"] = [str(Path(os.environ["SystemRoot"]) / "System32/wsl.exe"),
-                         "-d", distro, "-u", "root", "--exec", ENTRY]
+    if os.name == "nt" or "managerImage" in cfg:
+        from pc5_manager import manager
+        cmds["node5"] = [*manager(cfg), ENTRY]
     else:
         cmds["node5"] = [ENTRY]
     return cmds
