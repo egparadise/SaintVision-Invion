@@ -570,3 +570,28 @@ def test_witness_timeout_before_signing(boot, monkeypatch):
     with pytest.raises(ValueError, match="expired"):
         start(f)
     assert not (f.trust / "0.used").exists()
+
+
+@pytest.mark.parametrize("name", ["0.request", "0.ack", "1.used", "1.result", "2.request", "2.ack"])
+@pytest.mark.parametrize("action", ["delete", "replace"])
+def test_issuance_rechecks_every_record_after_consent(boot, monkeypatch, name, action):
+    f = boot
+    start(f)
+    original = exchange.consent
+    calls = []
+
+    def after_consent(*args):
+        answer = original(*args)
+        path = f.trust / name
+        if action == "delete":
+            path.unlink()
+        else:
+            path.write_bytes(canonical({"result": "spent"}))
+        return answer
+
+    monkeypatch.setattr(exchange, "consent", after_consent)
+    monkeypatch.setattr(leaf, "issue", lambda *a, **kw: calls.append(True))
+    with pytest.raises((ValueError, FileNotFoundError)):
+        issue(f, initial(f), initial=True)
+    assert calls == []
+    assert not (f.trust / "2.used").exists()
