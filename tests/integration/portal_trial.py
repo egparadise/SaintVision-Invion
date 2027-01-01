@@ -6,7 +6,8 @@ from official_install import served_prod_app, free_port
 
 @contextmanager
 def via_gateway(app,port,idp):
-    tls = idp.tls["portal.test"]
+    host=idp.portal_host
+    tls = idp.tls[host]
     with ExitStack() as stack:
         setup=ExitStack()
         stack.enter_context(setup)
@@ -16,6 +17,23 @@ def via_gateway(app,port,idp):
             backend=free_port()
             stack.enter_context(served_prod_app(app,backend))
             work=Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            if host=="127.0.0.1":
+                # Forward exactly one local endpoint in the disposable runner.
+                target=backend
+                backend=free_port()
+                tunnel=subprocess.Popen(["ssh","-F","/dev/null","-NT","-i",os.environ["TRIAL_ID"],
+                  "-o","IdentitiesOnly=yes","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
+                  "-o","UserKnownHostsFile="+os.environ["TRIAL_HOSTS"],"-o","ExitOnForwardFailure=yes",
+                  "-L",f"127.0.0.1:{backend}:127.0.0.1:{target}","127.0.0.1"])
+                def close_tunnel():
+                    tunnel.terminate()
+                    tunnel.wait(timeout=10)
+                stack.callback(close_tunnel)
+                for _ in range(100):
+                    try:
+                        with socket.create_connection(("127.0.0.1",backend),timeout=1):break
+                    except OSError:time.sleep(.05)
+                assert tunnel.poll() is None
             root=work/"portal-assets"
             src=Path("apps/web/dist")
             files={p.relative_to(src).as_posix():sha(p.read_bytes()) for p in src.rglob("*") if p.is_file()}
@@ -34,12 +52,20 @@ def via_gateway(app,port,idp):
             s=render((source/"portal-gateway.conf.template").read_text(),"127.0.0.1",idp.issuer,port,backend,
                 tls/"server-chain.pem",tls/"server-key.pem",idp.ca)
             import re
-            s=re.sub(r"server_name [^;]+;","server_name portal.test;",s)
+            s=re.sub(r"server_name [^;]+;",f"server_name {host};",s)
+            if host=="127.0.0.1":
+                s=s.replace(f"listen {port} ssl;",f"listen 127.0.0.1:{port} ssl;")
+                assert f"listen 127.0.0.1:{port} ssl;" in s
             s=s.replace("/usr/share/nginx/portal-assets",str(root)).replace("/dev/stdout",str(work/"access.log"))
             base=(source/"nginx.conf").read_text().split("    include /etc/nginx/conf.d/")[0]
             base=base.replace("http {","http {\naccess_log off;\n"+"".join(f"{name}_temp_path {work}/{name};\n" for name in ("client_body","proxy","fastcgi","uwsgi","scgi")))
             (work/"nginx.conf").write_text("pid "+str(work/"nginx.pid")+";\nerror_log "+str(work/"error.log")+";\n"+base+s+"\n}\n")
             args=["nginx","-e","stderr","-p",str(work),"-c",str(work/"nginx.conf")]
+            old=work/"legacy.conf"
+            old.write_text((work/"nginx.conf").read_text().replace("access_log off;\nclient_body_temp_path","client_body_temp_path"))
+            legacy=subprocess.run(["nginx","-p",str(work),"-c",str(old),"-t"],capture_output=True)
+            if b"/var/log/nginx/access.log" in legacy.stderr and b"Permission denied" in legacy.stderr and legacy.returncode:
+                (Path(os.environ["RUNNER_TEMP"])/"legacy-access-denied").touch()
             dry=subprocess.run([*args,"-t"],capture_output=True)
             if dry.returncode:
                 errors=dry.stderr.decode(errors="ignore")
@@ -68,7 +94,7 @@ def via_gateway(app,port,idp):
             for ip,url,code in [("127.0.0.1","/",200),("127.0.0.1","/callback",200),
                 ("127.0.0.1","/approval-callback",200),("127.0.0.1","/auth-config.js",200),
                 ("127.0.0.2","/",403),("127.0.0.2","/v1/anything",403),("127.0.0.1",asset,200),("127.0.0.1",hidden,404)]:
-                c=http.client.HTTPSConnection("portal.test",port,context=ssl.create_default_context(cafile=idp.ca),
+                c=http.client.HTTPSConnection(host,port,context=ssl.create_default_context(cafile=idp.ca),
                                              source_address=(ip,0),timeout=5)
                 c.request("GET",url,headers={"X-Forwarded-For":"127.0.0.1"})
                 r=c.getresponse()
