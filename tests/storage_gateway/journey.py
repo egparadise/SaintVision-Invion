@@ -490,6 +490,7 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         t.no("the same folder twice", "NB-188c", gate("rotate", two, fresh), "이미 쓴 폴더입니다", 3)
         # A renewal that breaks half way. The result is told only from the disk, the key and what is really served.
         def parts(out):
+            assert out.count("GATEWAY_DISK ") == out.count("GATEWAY_SERVED ") == 1  # the operator reads one state, the last one
             return {k: re.search(k + r" ([0-9a-f]{64})", out)[1] for k in ("GATEWAY_DISK", "GATEWAY_SERVED", "GATEWAY_BEFORE", "GATEWAY_WANTED")}
         good = files()
         three = Path("/etc/saintvision/gateway-three")
