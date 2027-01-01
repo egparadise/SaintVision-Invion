@@ -3362,8 +3362,6 @@ def test_unlabeled_image_refuses_checkpoint_run_on_screen(monkeypatch, tmp_path)
                         contexts[actor], pages[actor] = ctx, page
 
                     def login_actor(actor: str, page):
-                        if not idp:
-                            page.add_init_script(f"window.__SAINTVISION_CONFIG__ = {json.dumps(idp_for(actor))};")
                         cfg = idp_for(actor)
                         page.add_init_script(f"window.__SAINTVISION_CONFIG__ = {json.dumps(cfg)};")
                         page.goto(origin + "/", wait_until="domcontentloaded")
