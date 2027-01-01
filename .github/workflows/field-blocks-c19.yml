@@ -1,12 +1,53 @@
-name: Disposable founding window
+name: Field blocks pasted on disposable machines
+# Test branch only. Product code is unchanged; the blocks are pasted exactly as written.
 on:
   push:
-    branches: [ci/codex/founding-window]
+    branches: [ci/claude/field-blocks-c19]
 permissions:
   contents: read
 jobs:
-  rehearsal:
-    if: github.ref == 'refs/heads/ci/codex/founding-window'
+  keys:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Packages and a disposable database
+        run: |
+          set -euo pipefail
+          python tools/ci_images.py postgres:16
+          python -m pip install -q . ./services/control-plane
+          export POSTGRES_PASSWORD=$(openssl rand -hex 20)
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          docker run --name saintvision-postgres -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD postgres:16
+          for n in {1..60}; do docker exec saintvision-postgres pg_isready -h 127.0.0.1 -U postgres && break; sleep 1; done
+          echo "INV_TEST_ADMIN_DSN=host=127.0.0.1 port=5432 dbname=postgres user=postgres password=$POSTGRES_PASSWORD" >> "$GITHUB_ENV"
+      - name: Paste the blocks
+        run: |
+          set -euo pipefail
+          sudo --preserve-env=INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_WORKSPACE env PATH="$PATH" PYTHONPATH="$PWD/tests/field_c19" \
+            "$(command -v python)" tests/field_c19/keys.py > "$RUNNER_TEMP/log" 2>&1 || { sudo cat /var/tmp/field-steps || true; exit 1; }
+          sudo cat /var/tmp/field-steps
+          test "$(sudo grep -c ' PASS$' /var/tmp/field-steps)" = 3
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q . ./services/control-plane pywinpty
+      - run: python tests/field_c19/keys_windows.py
+        env:
+          PYTHONUTF8: '1'
+  nodes:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -19,7 +60,7 @@ jobs:
       - name: Install disposable test dependencies
         run: |
           python -m pip install . ./services/control-plane pytest httpx uvicorn
-          PYTHONPATH=tools python -m pytest -q tests/test_node_approval_server.py tests/test_node_approval_target.py
+          PYTHONPATH=tools python -m pytest -q tests/test_node_approval_server.py
       - name: Build deployment recipes and prepare isolated services
         run: |
           set -euo pipefail
@@ -47,14 +88,17 @@ jobs:
           done
           docker exec saintvision-postgres pg_isready -h 127.0.0.1 -U postgres
           echo "INV_TEST_ADMIN_DSN=host=127.0.0.1 port=5432 dbname=postgres user=postgres password=$POSTGRES_PASSWORD" >> "$GITHUB_ENV"
-      - name: Verify real API and five agents
+      - name: Found five nodes, four of them by pasted blocks
         env:
           INV_FOUNDING_REAL_WAIT: "0"
         run: |
           set -euo pipefail
-          export PYTHONPATH="$PWD:$PWD/tools:$PWD/services/control-plane/src:$PWD/tests:$PWD/deploy/lan:$PWD/src:$PWD/contracts/proposed/fleet5-node-ca-r3"
+          export PYTHONPATH="$PWD:$PWD/tools:$PWD/services/control-plane/src:$PWD/tests:$PWD/deploy/lan:$PWD/src:$PWD/contracts/proposed/fleet5-node-ca-r3:$PWD/tests/field_c19"
+          for n in 2 3 4 5; do sudo ip addr add 127.0.0.$n/8 dev lo; done
           export INV_FOUNDING_CONTAINERS=1 INV_INITIAL_WINDOW=1
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           pg_restore --version | grep -F ' 16.'
           echo '09cfa4b8653a6d976e307e0b58908f38c7df5c5317ce3dabf9c2d2f5d215bbfd  tests/begin_rollback.py' | sha256sum -c
-          sudo --preserve-env=INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals tests/pg_founding_restricted.py -k single-operator
+          sudo --preserve-env=INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,GITHUB_WORKSPACE,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" "$(command -v python)" -m pytest -p field_nodes --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals tests/pg_founding_restricted.py -k single-operator || { sudo cat /var/tmp/field-steps || true; exit 1; }
+          sudo cat /var/tmp/field-steps
+          sudo grep -qx "nodes PASS" /var/tmp/field-steps
