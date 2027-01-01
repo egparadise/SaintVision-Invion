@@ -5,8 +5,9 @@ from unittest.mock import patch
 from datetime import datetime,timedelta,timezone
 from uuid import uuid4
 import paramiko
-sys.path[:0]=[str(Path("product")/p) for p in ("tools","deploy/lan")]
+sys.path.insert(0,str(Path("product/fieldtrial").resolve()))
 import renewal_step as app
+assert app.BASE==Path("product").resolve()
 from renewal_step import relay,canonical,digest
 
 class Server(paramiko.ServerInterface):

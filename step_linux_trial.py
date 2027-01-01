@@ -8,8 +8,9 @@ from types import SimpleNamespace
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding
-sys.path[:0]=["product/tools","product/deploy/lan"]
+sys.path.insert(0,str(Path("product/fieldtrial").resolve()))
 import renewal_step as app
+assert app.BASE==Path("product").resolve()
 import renewal_endpoint as ep
 from node_fleet_preflight import sign
 from renewal_step import canonical,digest,relay
