@@ -484,6 +484,9 @@ def run(linux, doc):
             )
         r.mark(label + " five finalized and retired")
         if os.getenv("INV_FOUR_RELAY") == "1":
+            if os.getenv("INV_PENDING")=="1":
+                from four_restart import restart
+                restart(linux,cycle,previous=True)
             from four_live import depart, REMOVED
             depart(linux, cycle)
             del csrs[linux.ids[REMOVED]]

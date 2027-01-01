@@ -9,12 +9,21 @@ def field(cycle, step, value):
     source=(BLOCKS/("NB-"+step+".bash")).read_text()
     name="RECEIPT" if step=="140" else "COMMITS"
     block,n=re.subn(name+"='<[^']+>'",name+"="+shlex.quote(str(value)),source)
-    assert n==1
+    if step=="144":
+        from four_live import REMOVED
+        items=iter(value)
+        block,n=re.subn(r"'<노드 ([1-5]) [^']+>'",lambda m: "-" if "node"+m[1]==REMOVED else shlex.quote(str(next(items))),source)
+        assert n==5 and next(items,None) is None
+    else:
+        assert n==1
     body=(BLOCKS/"NB-T0.bash").read_text()+block
     env=dict(clean(),PYTHON_BIN=sys.executable,NORMAL=str(cycle.pilot.parents[1]),
              BUNDLE=str(cycle.bundle),STATE=str(cycle.state))
     answer=sp.run(["bash","-c",body],env=env,capture_output=True,timeout=120)
     if answer.returncode:raise RuntimeError("NB-"+step+" failed",answer.returncode)
+    if step=="144":
+        assert b"RECOVERY ON HOLD" in answer.stderr and b"Traceback" not in answer.stderr
+        assert json.loads((cycle.state/"leaf-rotation-batch.json").read_bytes())["phase"]=="finalized"
     print("FIELD_BLOCK_OK",step,flush=True)
 
 def run_slot(linux,batch,action,slot,renewal,slots,env,plans):

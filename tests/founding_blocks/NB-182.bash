@@ -6,13 +6,24 @@ BUNDLE='<이번 묶음 폴더의 절대 경로>'
 PREVIOUS='<바로 앞에서 마감한 묶음 폴더의 절대 경로>'
 FOUNDING='<승인된 founding.json의 절대 경로>' FOUNDING_SHA='<따로 적어 둔 창설 원문의 SHA-256 64자>'
 STATE='<창설 상태 폴더의 절대 경로>'
+DRAIN='<install이면 sv-drain의 절대 경로, finalize면 none>'
+SLOTS='<install이면 비울 자리. 다섯 대면 all, 아니면 남은 자리를 한 칸씩 띄어서. finalize면 none>'
 DBA='<직접 접속할 DBA 계정 이름>'
 REASON='<기록에 남길 사유>'
-filled "$STAGE" "$DBA" "$REASON"; files "$BUNDLE/batch.json" "$PREVIOUS/batch.json" "$FOUNDING" "$STATE/private-state.json" /etc/saintvision/stop-permit/worker.dsn
+filled "$STAGE" "$DRAIN" "$SLOTS" "$DBA" "$REASON"; files "$BUNDLE/batch.json" "$PREVIOUS/batch.json" "$FOUNDING" "$STATE/private-state.json" /etc/saintvision/stop-permit/worker.dsn
 [[ $STAGE = install || $STAGE = finalize ]] && [[ $BATCH =~ ^[0-9a-f]{64}$ && $FOUNDING_SHA =~ ^[0-9a-f]{64}$ ]] && [ "$BUNDLE" != "$PREVIOUS" ] || { echo '중단: STAGE, 해시, 두 묶음 폴더를 확인하세요' >&2; exit 2; }
 cd "${REPO:?}"; [ "$(git rev-parse HEAD)" = "${APPROVED_SHA:?}" ] && git diff --quiet HEAD -- tools || { echo '중단: 후보 저장소의 커밋이나 tools가 다릅니다' >&2; exit 2; }
-askdsn; export INV_PROVISION_DSN; umask 077
-"$PYTHON_BIN" -B - "$REPO/tools" "$STAGE" "$BATCH" "$BUNDLE" "$PREVIOUS" "$FOUNDING" "$FOUNDING_SHA" "$STATE" "$DBA" "$REASON" <<'PY'
+[ "$(sha256sum <"$BUNDLE/batch.json")" = "$BATCH  -" ] || { echo '중단: 묶음의 해시가 적은 값과 다릅니다' >&2; exit 2; }
+if [ "$STAGE" = install ]; then
+  files "$DRAIN"; [[ $SLOTS =~ ^(all|node[1-5]( node[1-5])*)$ ]] || { echo '중단: SLOTS에는 all이나 node1~node5를 한 칸씩 띄어 적습니다' >&2; exit 2; }
+  [ "$(sha256sum <"$DRAIN")" = 'e1cf750b12b92b050f7c310fb3c0a5e4a0e309c595bf43a8aca3846f3ea18c3a  -' ] || { echo '중단: sv-drain이 승인된 판이 아닙니다' >&2; exit 2; }
+else [ "$DRAIN $SLOTS" = 'none none' ] || { echo '중단: finalize에서는 DRAIN과 SLOTS에 none을 적습니다' >&2; exit 2; }; fi
+set +x +a; unset INV_PROVISION_DSN; askdsn || exit 2; umask 077
+# The typed connection stays in this subshell. Only the two commands below receive it.
+if [ "$STAGE" = install ]; then read -r -a WHERE <<<"$SLOTS"
+  INV_PROVISION_DSN="$INV_PROVISION_DSN" "$PYTHON_BIN" -IB "$DRAIN" out "${WHERE[@]}" </dev/tty || { echo '중단: 자리를 비우지 못해 범위를 만들지 않았습니다. 같은 블록을 다시 붙이거나 sv-drain back으로 되돌립니다' >&2; exit 2; }
+fi
+INV_PROVISION_DSN="$INV_PROVISION_DSN" "$PYTHON_BIN" -B - "$REPO/tools" "$STAGE" "$BATCH" "$BUNDLE" "$PREVIOUS" "$FOUNDING" "$FOUNDING_SHA" "$STATE" "$DBA" "$REASON" <<'PY'
 import hashlib, json, os, subprocess, sys
 from pathlib import Path
 import psycopg
@@ -22,6 +33,7 @@ from node_transition_approval import secure, unique
 from renewal_endpoint import put
 tools, stage, batch, bundle, previous, founding, pin, state, dba, reason = sys.argv[1:]
 LOGIN, NORMAL, RELAY = "/etc/saintvision/stop-permit/worker.dsn", "/opt/saintvision/normal", Path("/etc/saintvision/renewal-relay")
+DSN = os.environ.pop("INV_PROVISION_DSN")
 def stop(why): raise SystemExit("중단: " + why)
 def digest(raw): return hashlib.sha256(raw).hexdigest()
 def read(path): return secure(Path(path)).read_bytes()
@@ -31,7 +43,7 @@ def folder(path):
     if (path.stat().st_uid, path.stat().st_mode & 0o777) != (0, 0o700): stop("root 소유 0700 폴더가 아닙니다: " + str(path))
     return secure(path)
 try:
-    with psycopg.connect(os.environ["INV_PROVISION_DSN"], connect_timeout=5) as c:
+    with psycopg.connect(DSN, connect_timeout=5) as c:
         now, login, db, top = c.execute("SELECT current_user::text, session_user::text, current_database()::text, rolsuper FROM pg_roles WHERE rolname=current_user").fetchone()
 except psycopg.Error as e: stop("접속하지 못했습니다 (" + type(e).__name__ + ")")
 if not now == login == dba or not top: stop("적은 DBA의 직접 접속이 아닙니다: " + login + " / " + now)
@@ -50,7 +62,7 @@ worker = conninfo_to_dict(read(LOGIN).decode().strip())
 if worker["dbname"] != db: stop("정지 허가 로그인의 DB가 다릅니다")
 def scope(node, *more, ok=(0,)):
     got = subprocess.run([sys.executable, "-B", tools + "/provision_renewal_scope.py", "--package", NORMAL, "--state", state, "--previous", previous, "--node", node, "--worker", worker["user"], *more],
-                         stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+                         env=dict(os.environ, INV_PROVISION_DSN=DSN), stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
     text = got.stdout.decode().strip()
     if got.returncode not in ok: stop("승인된 명령이 거절했습니다: " + node + " " + text[-300:])
     return json.loads(text)

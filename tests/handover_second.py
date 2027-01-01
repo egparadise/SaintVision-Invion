@@ -32,9 +32,12 @@ SLOTS = tuple("node"+str(i) for i in range(1,6))
 
 def field_scope(linux, cycle, batch, action):
     r = linux.r
+    from four_drain import call
+    if action=="install":call(linux,"out")
     founding = r.tmp/"final/founding.json"
     values = dict(REPO=Path.cwd(), APPROVED_SHA=sp.check_output(["git","rev-parse","HEAD"],text=True).strip(),
-                  PYTHON_BIN=sys.executable, PRIVATE=r.tmp, STAGE=action, BATCH=batch, BUNDLE=cycle.bundle,
+                  PYTHON_BIN=sys.executable, PRIVATE=r.tmp, STAGE=action, DRAIN="/usr/local/sbin/sv-drain" if action=="install" else "none",
+                  SLOTS=" ".join(ACTIVE) if action=="install" else "none", BATCH=batch, BUNDLE=cycle.bundle,
                   PREVIOUS=r.tmp/"five-renew", FOUNDING=founding, FOUNDING_SHA=sha(founding),
                   STATE=cycle.state, DBA=psycopg.conninfo.conninfo_to_dict(r.owner)["user"], REASON="renew")
     body = "".join((BLOCKS/f"NB-{n}.bash").read_text() for n in ("T0","T1","182"))
@@ -45,7 +48,15 @@ def field_scope(linux, cycle, batch, action):
     proc = pexpect.spawn("/bin/bash",[str(path)],env=clean(),encoding="utf-8",timeout=180,echo=False)
     try:
         proc.expect_exact("DSN(화면에 나오지 않음): ")
+        import time
+        if action=="install":linux.drain_start=time.monotonic()
         proc.sendline(r.owner)
+        if action=="install":
+            if hasattr(linux,"assignments"):
+                proc.expect(r"번호 (\d{4})를 적으세요: ")
+                proc.sendline(proc.match[1])
+            proc.expect_exact("DRAINED "+" ".join(ACTIVE))
+            print("RESTART_DRAIN out",len(ACTIVE),flush=True)
         proc.expect("확인 코드: ([0-9a-f]{8})")
         answer = proc.match[1]
         proc.expect_exact("확인 코드를 적으세요: ")
@@ -196,7 +207,9 @@ def journey(linux, cycle, doc):
                 field(cycle,"141",PLANS/batch/"commits")
                 from four_restart import restart, heartbeat_check
                 restart(linux,cycle)
-        cycle.cp("retire-leaf-rotation-batch","--bundle",cycle.bundle,*receipts)
+        field(cycle,"144",receipts[1::2])
+        from four_drain import call
+        call(linux,"back")
         with psycopg.connect(r.handover.live.read_text().strip()) as db:
             rows = db.execute("SELECT channel_version,node_id FROM sv_transition.closed_node_steps WHERE operation=%s",
                               (doc["operation"],)).fetchall()

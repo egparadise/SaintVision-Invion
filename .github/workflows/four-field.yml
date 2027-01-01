@@ -17,6 +17,7 @@ jobs:
       INV_PENDING: ${{ matrix.pending }}
       INV_FOUR_RELAY: "1"
       INV_REMOVED: node2
+      INV_FOUR_FIELD_NET: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,10 +36,18 @@ jobs:
           persist-credentials: false
           ref: ce1e360536cc91e8869fff3965a3a9cad93b007b
           path: access-trial
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 407b71f22507df8da5637df2356edcd8863da033
+          path: custody-trial
       - name: Prepare isolated relay
         run: |
           echo '098f804a0e4cd160fb4ab016b792eb84c91328346696094cdf60d42a03cc2512  tests/site_renewal_step.py' | sha256sum -c
           sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS env PATH="$PATH" bash tests/handover_relay_setup.sh init
+          (cd custody-trial && sha256sum --strict --check ../tests/founding_blocks/custody.sha256)
+          sudo install -m600 custody-trial/{owner_*.py,issuance_transfer.py} /opt/saintvision/
+          sudo install -m755 tests/site_sv_drain /usr/local/sbin/sv-drain
       - name: Build deployment recipes and prepare isolated services
         run: |
           set -euo pipefail
@@ -56,12 +65,14 @@ jobs:
           sudo docker cp "$cid:/inv-node" /root/founding-bin/inv-node
           docker rm "$cid"
           docker network create founding
-          for n in {1..5}; do sudo ip address add "192.0.2.$n/32" dev lo; done
+          sudo ip link add test-fleet type dummy
+          sudo ip link set test-fleet up
+          for n in {1..5}; do sudo ip address add "192.0.2.$n/32" dev test-fleet; done
           export POSTGRES_PASSWORD=$(openssl rand -hex 20)
           export MINIO_ROOT_USER=storage_test MINIO_ROOT_PASSWORD=$(openssl rand -hex 24)
           echo "::add-mask::$POSTGRES_PASSWORD"
           echo "::add-mask::$MINIO_ROOT_PASSWORD"
-          export INV_MINIO_IMAGE="$minio" INV_WEB_AUTH_CONFIG=/root/test.js INV_RUNTIME_DSN=unused INV_BUSINESS_DSN=unused INV_RECOVERY_EPOCH=unset
+          export SAINTVISION_DEV_CERT_DIR=/root INV_MINIO_IMAGE="$minio" INV_WEB_AUTH_CONFIG=/root/test.js INV_RUNTIME_DSN=unused INV_BUSINESS_DSN=unused INV_RECOVERY_EPOCH=unset
           export INV_POSTGRES_VOLUME=handover-db INV_MINIO_VOLUME=handover-store INV_CONFIG_VOLUME=four-api INV_WORKER_CONFIG_VOLUME=four-worker
           for v in handover-db handover-store; do docker volume create "$v"; done
           for s in worker control-plane observer; do docker tag founding-api:trial "sv-$s:latest"; done
@@ -97,9 +108,9 @@ jobs:
           mkdir "$RUNNER_TEMP/n"
           tar xf "$RUNNER_TEMP/n.tar" -C "$RUNNER_TEMP/n"
           docker buildx build --load --build-context renewal="$RUNNER_TEMP/n" -f deploy/Dockerfile.pc5-manager -t layout-manager:trial .
-          echo 'cae83bef76b4319fe8986144d957153d69f366b34e59055f6577ec6adfecae2e  tests/founding_blocks/NB-182.bash' | sha256sum -c
+          echo '195afc4b034d8b5b0cfc41eef246b8aafdff5ac05eee7ca0e0e27c7d4fb8ac48  tests/founding_blocks/NB-182.bash' | sha256sum -c
           echo '9f6d94a2fe8ca94947a39b74fcb20caa5cc6a4a39581d8ad9b0c97416e53c74d  access-trial/pc5/sv_round.py' | sha256sum -c
-          sudo --preserve-env=RUNNER_ENVIRONMENT,INV_PENDING,INV_FOUR_RELAY,INV_REMOVED,INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" unshare --mount --propagation private bash tests/handover_host.sh "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals --junitxml=/root/hosted.xml tests/pg_founding_handover.py > "$RUNNER_TEMP/founding.log" 2>&1 || {
+          sudo --preserve-env=RUNNER_ENVIRONMENT,INV_PENDING,INV_FOUR_RELAY,INV_FOUR_FIELD_NET,INV_REMOVED,INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" unshare --mount --propagation private bash tests/handover_host.sh "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals --junitxml=/root/hosted.xml tests/pg_founding_handover.py > "$RUNNER_TEMP/founding.log" 2>&1 || {
             grep -E '(^FOUNDING_TIME|^RESTART_|FOUR_APPROVAL_DELAY|FIELD_BLOCK_OK|^SECOND_RELAY_|^NB182_|^NEXT_SLOT_|^DEPARTED_WRITE_|^RESUMED_|^NO_FRESH_|^FINALIZE_|^tests/[a-zA-Z_]+[.]py:[0-9]+|^E +[[:alnum:]_.]+Error:|^FAILED |^STOP )' "$RUNNER_TEMP/founding.log" | sed -E 's/[0-9a-f]{8,}/HASH/g' | cut -c1-135 | tail -32
             exit 1
           }
