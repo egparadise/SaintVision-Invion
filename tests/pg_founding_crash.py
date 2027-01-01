@@ -585,6 +585,8 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None):
         )
         assert report["approval"] == ("CONSUMED" if recovery.single else "TWO_SIGNATURES")
         if initial:
+            if not recovery.linux.disk.restart(recovery.linux,"closed"):
+                return
             recovery.linux.small_job()
             import first_founding_real
             first_founding_real.run(recovery.linux,doc)

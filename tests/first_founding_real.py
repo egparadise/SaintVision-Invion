@@ -325,7 +325,7 @@ def run(linux, doc):
     for slot, node in linux.ids.items():
         csrs[node] = home / (slot + ".csr")
         r.put(csrs[node], linux.csrs[slot])
-    for number, label in enumerate(["five-renew"], 1):
+    for number, label in enumerate(["five-renew", "five-rerenew"], 1):
         cycle = RegularCycle(
             pilot=normal / "tools/lan_pilot.py",
             worker=normal / "deploy/lan/worker_leaf_rotation.py",
@@ -334,6 +334,7 @@ def run(linux, doc):
             output=home / ("output-" + label),
             bundle=home / label,
         )
+        assert linux.disk.restart(linux, label+"-before")
         req = dict(
             command=label, scenario="founding", tenant=r.tenant, epoch=r.epoch, database=dict(dsn=r.owner)
         )
@@ -343,6 +344,8 @@ def run(linux, doc):
         for node, root in cycle.workers.items():
             permit = cycle.install_check(node)
 
+            if root == linux.workers["node2"]:
+                assert linux.disk.restart(linux, label+"-during")
             def install(*extra):
                 return checked_json(
                     cycle.worker,
@@ -369,7 +372,7 @@ def run(linux, doc):
         r.mark(label + " switched")
         receipts = []
         for node, root in cycle.workers.items():
-            flags = authorize(linux, doc, cycle, node, commits)
+            flags = authorize(linux, doc, cycle, node, commits) if number==1 else []
             r.mark("first sealed release " + str(len(receipts) // 2 + 1))
             target = cycle.bundle / "nodes" / node
 

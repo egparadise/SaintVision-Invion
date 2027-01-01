@@ -54,7 +54,7 @@ def docker(*args, env=None):
 def reserve():
     if (
         os.environ.get("GITHUB_ACTIONS") != "true"
-        or os.environ.get("GITHUB_REF") != "refs/heads/ci/codex/founding-window"
+        or os.environ.get("GITHUB_REF") != "refs/heads/ci/codex/reboot-loop"
         or os.geteuid() != 0
         or TRUST.exists()
         or TRUST.is_symlink()
@@ -244,6 +244,9 @@ class Linux:
                 r.put(path.parent/"etc"/TRUST.name/name,(TRUST/name).read_bytes())
         worker.mkdir(mode=0o700,parents=True,exist_ok=True)
         path.mkdir(mode=0o755,exist_ok=True)
+        if slot=="node2":
+            import reboot_loop
+            self.disk=reboot_loop.Disk(path,worker,r.tmp)
         path.chmod(0o755)
         state = path / "state"
         state.mkdir(mode=0o755,exist_ok=True)
@@ -325,7 +328,10 @@ class Linux:
         original=fleet.call
         def route(cmd,frame):
             with patch.object(fleet,"ENTRY",cmd[-1]):
-                return original(cmd,frame)
+                result=original(cmd,frame)
+                if "signatures" in frame and frame["query"]["slot"]=="node2" and os.environ["EXPECT_MARKERS"]=="1":
+                    self.disk.swap("founding-before-start")
+                return result
         with patch.object(fleet,"call",route),patch.object(fleet,"TRUST",folder),patch.object(fleet,"secure",protected),patch.object(fleet,"password",lambda:secret.encode()),patch("builtins.input",return_value="START FIVE"),redirect_stdout(io.StringIO()):
             fleet.run(doc,self.ids,commands,self.node_image,expires,gate=gate,founding=digest(canonical(doc)))
         for slot,root in self.workers.items():
@@ -601,7 +607,7 @@ class Linux:
         from lan_execution import NodeTLSClient, NodeChannels, NodePrincipal, permit, seal_permit, verify_result
         from lan_pilot import tls
         r=self.r
-        assert os.environ["GITHUB_REF"]=="refs/heads/ci/codex/founding-window"
+        assert os.environ["GITHUB_REF"]=="refs/heads/ci/codex/reboot-loop"
         db=Database(r.runtime,recovery_epoch=r.epoch)
         client=NodeTLSClient(**{**tls(self.state),"timeout":35})
         def gate(enabled):

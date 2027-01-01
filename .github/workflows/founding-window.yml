@@ -1,12 +1,12 @@
-name: Disposable founding window
+name: Disposable reboot loop
 on:
   push:
-    branches: [ci/codex/founding-window]
+    branches: [ci/codex/reboot-loop]
 permissions:
   contents: read
 jobs:
   rehearsal:
-    if: github.ref == 'refs/heads/ci/codex/founding-window'
+    if: github.ref == 'refs/heads/ci/codex/reboot-loop'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -57,6 +57,7 @@ jobs:
       - name: Verify real API and five agents
         env:
           INV_FOUNDING_REAL_WAIT: "0"
+          EXPECT_MARKERS: "0"
         run: |
           set -euo pipefail
           export PYTHONPATH="$PWD:$PWD/tools:$PWD/services/control-plane/src:$PWD/tests:$PWD/deploy/lan:$PWD/src:$PWD/contracts/proposed/fleet5-node-ca-r3"
@@ -69,4 +70,4 @@ jobs:
           mkdir "$RUNNER_TEMP/n"
           tar xf "$RUNNER_TEMP/n.tar" -C "$RUNNER_TEMP/n"
           docker buildx build --load --build-context renewal="$RUNNER_TEMP/n" -f deploy/Dockerfile.pc5-manager -t layout-manager:trial .
-          sudo --preserve-env=INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals tests/pg_founding_restricted.py -k single-operator
+          sudo --preserve-env=INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,RUNNER_ENVIRONMENT,EXPECT_MARKERS,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals tests/pg_founding_restricted.py -k single-operator
