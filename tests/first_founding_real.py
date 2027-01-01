@@ -48,6 +48,7 @@ def archives(linux, doc):
     data = b.draft(path, identity, doc, records, expires)
     pin = (TRUST / "operator.spki-sha256").read_text().strip()
     signature = relay.sign(data, doc, r.operator, pin, expires)
+    (TRUST/"first-release-inventories").mkdir(mode=0o700,exist_ok=True)
     assert b.finish(path, identity, doc, signature) == digest(data)
     print("BACKUP_11_OK", flush=True)
 
@@ -262,13 +263,19 @@ def split(linux, cycle, csrs, number, secret):
 
     cycle.cp("request-leaf-renewal", *inputs())
     raw = request.read_bytes()
+    import io, contextlib
+    r.mark("renewal request and confirmation wait start")
     with (
+        contextlib.redirect_stdout(io.StringIO()),
         patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)),
         patch("getpass.getpass", return_value=secret.decode()),
         patch("builtins.input", return_value=digest(raw)),
     ):
         proof = renewal.confirm(TRUST, raw, key)
+    r.mark("renewal confirmed after real 60 seconds")
+    with contextlib.redirect_stdout(io.StringIO()),patch("getpass.getpass",return_value=secret.decode()),patch.object(sys,"stdin",SimpleNamespace(isatty=lambda:True)):
         answer = renewal.authorize(TRUST, raw, proof, r.tmp / "ca.key")
+    r.mark("renewal issued")
     response = cycle.output / "response.json"
     approval = cycle.output / "approval.json"
     r.put(response, answer)
