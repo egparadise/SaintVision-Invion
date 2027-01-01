@@ -82,7 +82,7 @@ export async function resumeEdits(owner: string | null, provisional?: string, ex
     } catch (error) {
       const status = (error as { problem?: { status?: number } })?.problem?.status;
       if (status === 403 || status === 404) allowed.set(project, false);
-      else throw new Error('프로젝트 권한을 확인하지 못했습니다. 편집은 잠겨 있습니다. 다시 로그인하거나 버리세요.');
+      else throw new Error('프로젝트 권한을 확인하지 못했습니다. 편집은 잠겨 있습니다. 다시 로그인하거나 버리세요.', { cause: error });
     }
     if (!active() || owner !== identity || pending !== frozen || !locked) return false;
     if (!allowed.get(project)) {
