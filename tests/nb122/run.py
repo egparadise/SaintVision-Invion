@@ -78,9 +78,12 @@ def main():
     subprocess.run(["sudo", "-u", USER, "tar", "-x", "-C", str(TOOLS)], stdin=archive.stdout, check=True)
     assert archive.wait() == 0
     user("sh", "-c", f"umask 022; /usr/bin/python3.12 -m venv {HOME}/venv")
+    print("venv mode after creation", user("stat", "-c", "%a", HOME / "venv", HOME / "venv/bin").stdout.split(), flush=True)
     wheels = subprocess.run(["sudo", "-u", USER, "-H", str(HOME / "venv/bin/pip"), "install", "-q", str(TOOLS), str(TOOLS / "services/control-plane")],
                             cwd="/", capture_output=True, text=True)
     assert not wheels.returncode, wheels.stderr[-800:]
+    print("venv mode after packages", user("stat", "-c", "%a", HOME / "venv", HOME / "venv/bin").stdout.split(), flush=True)
+    user("chmod", "-R", "go-w", HOME / "venv")
     # The package build leaves files behind; take the checkout again so that it is the clean one the guide asks for.
     user("rm", "-rf", TOOLS)
     user("mkdir", "-m", "0700", TOOLS)
@@ -123,6 +126,8 @@ def main():
         block("output folder in use", *unknown, keep="left")
         block("inherited PG variable", *unknown, export="export PGHOST=elsewhere")
         block("another program as Python", "GATE", 2, python="/usr/bin/env")
+        block("Python environment its group can write", "GATE", 2, before=f"chmod g+w {HOME}/venv/bin")
+        user("chmod", "g-w", HOME / "venv/bin")
         block("tool in a folder others can write", "GATE", 2, before=f"chmod 0777 {quote(str(CHECK.parent))}")
         user("chmod", "0700", CHECK.parent)
         block("changed tool", "GATE", 2, before=f"cp -p {quote(str(CHECK))} {quote(str(PRIVATE / 'kept'))}; echo >>{quote(str(CHECK))}")
@@ -148,7 +153,7 @@ def main():
         settings(admin, tenant, "independent-two", "2")
         block("0091 installed, back to two people", *match)
     print(f"NB122 {sum(done)}/{len(done)}")
-    return 0 if all(done) and len(done) == 22 else 1
+    return 0 if all(done) and len(done) == 23 else 1
 
 
 if __name__ == "__main__":
