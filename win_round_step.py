@@ -1,7 +1,7 @@
 # ---- the regular renewals once more, with the real one-slot program in place of the product's whole relay
 S5 = HOME + r"\SaintVisionIssuance"
-w.line(f"Copy-Item C:\\trial\\out\\relay.json {S5}; Copy-Item -Recurse '{COPY}' {S5}\\product")
-every("""printf '#!/bin/bash\\nexec /usr/bin/env -i PATH=/usr/bin:/bin /opt/saintvision/venv/bin/python -B /opt/saintvision/step/renewal_step.py "$@"\\n' > /opt/saintvision/renewal-step; chmod 755 /opt/saintvision/renewal-step; touch /etc/saintvision/trial-step""")
+w.line(f"Copy-Item C:\\trial\\out\\relay.json {S5}")
+every("""printf '#!/bin/bash\\nexec /usr/bin/env -i PATH=/usr/bin:/bin PYTHONPATH=/opt/saintvision/repo/tools:/opt/saintvision/repo/deploy/lan:/opt/saintvision/repo/services/control-plane/src:/opt/saintvision/repo /opt/saintvision/venv/bin/python -B /opt/saintvision/repo/fieldtrial/renewal_step.py "$@"\\n' > /opt/saintvision/renewal-step; chmod 755 /opt/saintvision/renewal-step; touch /etc/saintvision/trial-step""")
 out = w.line("Invoke-SvRound seal", [(BACKUP, "BACKUP DONE"), (PHRASE, "trial passphrase")])
 check("닫기", "RENEWAL ONLY node1 node2 node3 node4" in out, out)
 turn("first")
@@ -13,7 +13,7 @@ check("첫 회차 마감", all("archived" in x for x in every(f"/usr/local/sbin/
 
 
 def step(action, b, slot, window=None):
-    return (window or w).line(f"& '{PY}' -B '{S5}\\product\\fieldtrial\\renewal_step.py' {action} {b} {slot}", timeout=200)
+    return (window or w).line(f"& '{PY}' -B '{COPY}\\fieldtrial\\renewal_step.py' {action} {b} {slot}", timeout=200)
 
 
 def why(slots):
@@ -45,7 +45,7 @@ def regular(name, count):
         for s in slots:
             if count == 5 and s == "node2":      # the window is closed while it waits, then the same line again
                 v = Window()
-                v.at = len(v.text()); v.send(f"& '{PY}' -B '{S5}\\product\\fieldtrial\\renewal_step.py' {action} {b} {s}")
+                v.at = len(v.text()); v.send(f"& '{PY}' -B '{COPY}\\fieldtrial\\renewal_step.py' {action} {b} {s}")
                 seen = v.wait(r"node2 published", 120); shown = v.text()[v.at:]; v.close()
                 check(f"{action}: 기다리는 중에 창을 닫음", seen, shown)
             if count == 5 and s == "node4":      # the node stops answering on the way

@@ -22,12 +22,16 @@ def show(name):
 for _ in range(160):      # an idle computer, one waiter, whole ticks of the coarse clock
     one(0.625)
 show("idle 0.625 s")
-for turn in range(3):
-    waiting = []
-    for _ in range(1000):
-        waiting.append(threading.Thread(target=one, args=(60,)))
-        waiting[-1].start()
-        time.sleep(0.017)
-    for x in waiting:
-        x.join()
-    show("60 s")
+up = time.monotonic()
+mark = next(2 ** k for k in range(6, 30) if 2 ** k > up + 62)
+if mark - up < 1100:      # the difference rounds differently when the clock passes a power of two during the wait
+    time.sleep(mark - up - 62)
+    print("CLOCK passing", mark, "s since the start of this computer", flush=True)
+waiting = []
+for _ in range(2000):
+    waiting.append(threading.Thread(target=one, args=(60,)))
+    waiting[-1].start()
+    time.sleep(0.03)
+for x in waiting:
+    x.join()
+show("60 s")

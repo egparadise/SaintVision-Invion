@@ -60,6 +60,7 @@ def run(v, how, h, word, short=False):
             for key, pattern in (("waiting", WAITING), ("hash", HASH), ("stopped", r"Renewal stopped|Renewal confirm complete")):
                 if key not in seen and re.search(pattern, now):
                     seen[key] = round(time.monotonic() - began, 2)
+                    seen["up"] = round(time.monotonic())
             time.sleep(0.02)
     threading.Thread(target=watch, daemon=True).start()
     how(v, h)
