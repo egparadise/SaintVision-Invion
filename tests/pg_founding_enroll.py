@@ -124,8 +124,8 @@ def test_first_renewal_without_a_previous_batch(database, tmp_path):
         ).fetchall() == [(1, 5), (2, 5)]
 
 
-@pytest.mark.parametrize("succeed", [False, True])
-def test_enrollment_to_regular_close(database, tmp_path, monkeypatch, request, succeed):
+@pytest.mark.parametrize("succeed,single", [(False, False), (True, False), (False, True)])
+def test_enrollment_to_regular_close(database, tmp_path, monkeypatch, request, succeed, single):
     """Start at the authorized transaction boundary. Only the Linux owner check is simulated."""
     import ssl
     import time
@@ -292,8 +292,8 @@ def test_enrollment_to_regular_close(database, tmp_path, monkeypatch, request, s
             operation=op,
             tenant=tenant,
             epoch=epoch,
-            approvalMode="independent-two",
-            approvalModeVersion=0,
+            approvalMode="single-operator" if single else "independent-two",
+            approvalModeVersion=1 if single else 0,
             purpose="saintvision/node-fleet-founding/v1" + ("/succeed" if prior else ""),
             predecessor=prior,
             legacy=pins(rows),
@@ -326,8 +326,31 @@ def test_enrollment_to_regular_close(database, tmp_path, monkeypatch, request, s
     with tx() as conn:
         rows = snapshot(conn, tenant)
         doc, raw, leaves = material(1)
+        if single:
+            from single_operator_db import enable_single, pass_wait, approve_single, change_mode
+            from node_authority import verify_document_use
+
+            subject = "fixture-operator"
+            assert enable_single(db, tenant, subject, str(uuid4())) == 1
+            ticket, checksum = db.execute(
+                "SELECT request_id,sha256 FROM inv.register_single_document(%s,%s,%s,%s)",
+                (tenant, "founding-begin", doc["operation"], raw),
+            ).fetchone()
+            pass_wait(db, tenant, ticket)
+            approve_single(db, tenant, ticket)
+            assert checksum == e._sha(raw)
+            conn.execute(
+                "SELECT * FROM inv.consume_single_document(%s,%s,%s,%s,%s)",
+                (tenant, "founding-begin", doc["operation"], checksum, doc["operation"]),
+            )
+            verify_document_use(conn, doc, raw, "founding-begin", current=True)
         founding.begin(conn, doc, raw, b"{}", rows)
         assert verified_legacy_ids(conn, tenant, epoch) == {legacy}
+
+    if single:
+        assert change_mode(db, tenant, "independent-two", 1) == 2
+        with tx() as conn:
+            verify_document_use(conn, doc, raw, "founding-begin")
 
     def run(fn):
         with tx() as conn:
