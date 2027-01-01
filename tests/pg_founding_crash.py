@@ -539,7 +539,6 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None):
     if containers:
         for slot in doc["members"]:
             recovery.linux.node(slot,doc,None)
-        recovery.linux.sign_layouts(doc)
     cli("challenge")
     folder = state / "founding" / doc["operation"]
     nonce = json.loads((folder / "challenge.json").read_bytes())["nonce"]

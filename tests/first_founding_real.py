@@ -234,10 +234,14 @@ def split(linux, cycle, csrs, number, secret):
                 ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.BestAvailableEncryption(secret)
             ),
         )
+    cycle.output.mkdir(parents=True, mode=0o700, exist_ok=True)
     request = cycle.output / "request.json"
 
     def inputs():
-        folder, nonce = cycle.floors()
+        from copy import copy
+        sample = copy(cycle)
+        sample.output = cycle.output / secrets.token_hex(8)
+        folder, nonce = sample.floors()
         return [
             "--request",
             request,
