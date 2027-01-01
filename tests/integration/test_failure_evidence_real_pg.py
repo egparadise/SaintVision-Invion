@@ -396,13 +396,25 @@ def test_cancel_keeps_its_own_records_and_claims_no_result(gateway):  # noqa: F8
     assert rows(a, a.run["runId"]) == [] and slo_execution(a) == [("cancelled", None, False)]
 
 
-@pytest.mark.parametrize("postgres", ["0086_model_execution_lineage"], indirect=True, scope="session")
-def test_downgrade_keeps_every_envelope_and_reupgrade_adopts_the_links(gateway):  # noqa: F811
+@pytest.fixture
+def failed_at_0086(gateway):  # noqa: F811
+    # Create real two-voter evidence with the current approval schema, then
+    # establish the historical starting point in each test's own database.
     a = gateway
     command = started(a)
     NodeReceiptStore(a.e.db).record(a.node, failed_receipt(a))
     assert OutputIngestion(a.e.db, None).once(a.e.tenant) == "failed"
     envelope = one(a, "failed", command=command)
+    alembic(a.e, "downgrade", "0086_model_execution_lineage")
+    with psycopg.connect(a.e.owner) as conn:
+        assert conn.execute("SELECT version_num FROM public.alembic_version").fetchone() == ("0086_model_execution_lineage",)
+    assert one(a, "failed", command=command) == envelope
+    return a, command, envelope
+
+
+@pytest.mark.parametrize("postgres", ["0091_single_operator_approval"], indirect=True, scope="function")
+def test_downgrade_keeps_every_envelope_and_reupgrade_adopts_the_links(failed_at_0086):
+    a, command, envelope = failed_at_0086
     try:
         alembic(a.e, "downgrade", "0072_slo_reader")
         assert slo_execution(a) == [("failed", None, False)]               # the 0072 view, still readable
@@ -413,14 +425,11 @@ def test_downgrade_keeps_every_envelope_and_reupgrade_adopts_the_links(gateway):
     assert slo_execution(a) == [("failed", envelope["evidenceId"], True)]
 
 
-@pytest.mark.parametrize("postgres", ["0086_model_execution_lineage"], indirect=True, scope="session")
-def test_upgrade_stops_on_duplicate_links_and_keeps_every_row(gateway):  # noqa: F811
-    a = gateway
-    command = started(a)
-    NodeReceiptStore(a.e.db).record(a.node, failed_receipt(a))
-    assert OutputIngestion(a.e.db, None).once(a.e.tenant) == "failed"
+@pytest.mark.parametrize("postgres", ["0091_single_operator_approval"], indirect=True, scope="function")
+def test_upgrade_stops_on_duplicate_links_and_keeps_every_row(failed_at_0086):
+    a, command, envelope = failed_at_0086
     other = "evd_" + "0" * 26
-    duplicate = {**one(a, "failed", command=command), "evidenceId": other}
+    duplicate = {**envelope, "evidenceId": other}
     try:
         alembic(a.e, "downgrade", "0072_slo_reader")
         with psycopg.connect(a.e.owner) as conn:
@@ -435,4 +444,4 @@ def test_upgrade_stops_on_duplicate_links_and_keeps_every_row(gateway):  # noqa:
         with psycopg.connect(a.e.owner) as conn, suspended_triggers(conn, "inv.evidence", "evidence_immutable"):
             conn.execute("DELETE FROM inv.evidence WHERE tenant_id=%s AND evidence_id=%s", (a.e.tenant, other))
         alembic(a.e, "upgrade", "0086_model_execution_lineage")
-    one(a, "failed", command=command)
+    assert one(a, "failed", command=command) == envelope
