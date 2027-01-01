@@ -6,7 +6,7 @@ from hashlib import sha256
 from uuid import uuid4
 from types import SimpleNamespace
 
-sys.path[:0] = [str(Path(d).resolve()) for d in ("tools","tests","services/control-plane/src")]
+sys.path[:0] = [str(Path(d).resolve()) for d in ("deploy/lan","tools","tests","services/control-plane/src")]
 cmd = json.loads(Path(__file__).with_name("commands.json").read_bytes())
 password = {r:secrets.token_hex(24) for r in ("bootstrap","transfer","root","issuer")}
 def ok(label):
@@ -50,16 +50,18 @@ def windows():
         script=Path.home()/"fixture.ps1"
         script.write_text("$Py = '"+sys.executable+"'\n$Tenant = '"+tenant+"'\n"+cmd["ps"]+"\n"+cmd[name]+"\n'FINISHED'\n",encoding="utf-8-sig")
         proc=PtyProcess.spawn(subprocess.list2cmdline(["powershell.exe","-NoProfile","-ExecutionPolicy","Bypass","-File",str(script)]),dimensions=(50,200))
-        buf=""
+        buf=seen=""
         for prompt,value in [*answers,("FINISHED",None)]:
             while prompt not in buf:
                 buf+=proc.read()
+                seen+=buf
                 buf=re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]","",buf)
                 assert not any(x in buf for x in password.values())
             buf=buf.split(prompt,1)[1]
             if value is not None:
                 time.sleep(.35)
                 proc.write(value+"\r")
+        if name in ("installation","control","transfer"): assert "True" in seen
         assert proc.wait()==0
         ok(name)
     run("winFolders")
@@ -123,12 +125,18 @@ def linux():
         env[key]=v
     def run(name,role=None,exchange=False,**inputs):
         ok("start "+name)
+        values=dict(TOOLS=str(Path.cwd()),TENANT=tenant,INITIAL=inputs.get("InitialOp"),CONTROL_CSR=inputs.get("ControlCsr"),
+                    PLAN=inputs.get("FullPlan"),DSN_FILE=inputs.get("DsnFile"),PLAN_HASH=inputs.get("FullHash"),
+                    FULL=inputs.get("FullOp"),SLOT=inputs.get("Slot"),CSR=inputs.get("Csr"))
+        var={"temporary":"temporaryVars","register":"dbVars","export":"dbVars","leaf":"leafVars"}
+        setup=cmd["session"]+"\n"+(cmd[var[name]]+"\n" if name in var else "")
+        setup=re.sub("<([A-Z_]+)>",lambda m:values[m[1]],setup)
         text=cmd[name]
         if name.endswith("Key"):
             text=cmd["keytool"]+"\n"+text
         def start():
-            child=pexpect.spawn("/bin/bash",["--noprofile","--norc","-ec",text],
-                                env=dict(env,**inputs),encoding="utf8",echo=False,timeout=60)
+            child=pexpect.spawn("/bin/bash",["--noprofile","--norc","-ec",setup+text],
+                                env=dict(env,**{k:v for k,v in inputs.items() if k=="INV_PROVISION_DSN"}),encoding="utf8",echo=False,timeout=60)
             if role:
                 for prompt in (["New passphrase:","Confirm:"] if name.endswith("Key") else ["Key passphrase:"]):
                     child.expect_exact(prompt)
@@ -159,6 +167,7 @@ def linux():
         out=c.before.strip()
         c.close()
         assert c.exitstatus==0 and not any(p in out for p in password.values())
+        if name in ("root","issuer"): assert "CERT OK" in out
         ok(name)
         return out
     assert "FOLDERS OK" in run("folders")
@@ -309,4 +318,5 @@ if __name__=="__main__":
         for frame in traceback.extract_tb(exc.__traceback__):
             ok(re.sub("[^a-zA-Z0-9 ._-]","_",Path(frame.filename).name)+" "+str(frame.lineno))
         ok("error "+type(exc).__name__)
+        if isinstance(exc,ModuleNotFoundError): ok(exc.name)
         sys.exit(1)
