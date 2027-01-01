@@ -1,8 +1,11 @@
-"""The S4 server configuration: two existing volumes in, a new folder, three new volumes and a new environment file out."""
+"""The S4 server configuration: two volumes of the real 0074 release in, a new folder, three volumes and an environment file out."""
+import base64
 import datetime
 import hashlib
 import json
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import time
@@ -15,9 +18,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.x509.oid import NameOID
 import jwt
 
-from common import PRIVATE, PY, REPO, Site, note, run
+from common import BLOCKS, PRIVATE, PY, REPO, Site, note, run
 
 API, WORK, BASE, IMAGE = "/run/saintvision", "/run/saintvision-worker", "/var/lib/saintvision/", "founding-api:trial"
+# The release that served schema 0074, built from its own commit; its tool made the volumes it used.
+OLD, OLD_REPO = "old74:trial", Path("/opt/saintvision/old74")
 NOW = datetime.datetime.now(datetime.timezone.utc)
 ISSUER, PORTAL, TENANT = "https://login.invalid/realm", "https://portal.invalid", str(uuid4())
 
@@ -62,11 +67,32 @@ def volume(name):
     return json.loads(run("docker", "run", "--rm", "--network", "none", "--mount", f"type=volume,source={name},target=/v,readonly", IMAGE, "python", "-c", code))
 
 
+def started(image, api, worker):
+    """Does this image's own start code accept these volumes? No database is contacted."""
+    code = ("import json\n"
+            "from inv.app import create_configured_app\n"
+            "from inv.identity import trusted_file\n"
+            "from inv.worker import validated_worker_configuration\n"
+            "def tried(call):\n"
+            "    try: call(); return 'ok'\n"
+            "    except Exception as e: return 'refused %s / %s' % (type(e).__name__, type(e.__context__).__name__)\n"
+            "print('RESULT'+json.dumps([tried(create_configured_app), tried(lambda: validated_worker_configuration(trusted_file('/run/saintvision-worker/worker.json')))]))")
+    dsn = "postgresql+psycopg://{}:synthetic@127.0.0.1:5432/saintvision"
+    args = ["docker", "run", "--rm", "--network", "none", "--user", "65532:65532", "-e", "INV_API_CONFIG=" + API + "/api.json", "-e", "INV_RUNTIME_DSN=" + dsn.format("runtime"),
+            "-e", "INV_BUSINESS_DSN=" + dsn.format("business"), "-e", "INV_RECOVERY_EPOCH=" + str(uuid4())]
+    for name in ("working", "objects", "restore"):
+        args += ["--tmpfs", BASE + name + ":uid=65532,gid=65532,mode=0700"]
+    for name, root in ((api, API), (worker, WORK)):
+        args += ["--mount", f"type=volume,source={name},target={root},readonly"]
+    out = run(*args, image, "python", "-c", code)
+    return json.loads(out.rsplit("RESULT", 1)[1])
+
+
 def main():
     PRIVATE.mkdir(mode=0o700, exist_ok=True)
     box = PRIVATE / "s4"
     box.mkdir(mode=0o700)
-    image = run("docker", "image", "inspect", "--format", "{{.Id}}", IMAGE)
+    image, before74 = (run("docker", "image", "inspect", "--format", "{{.Id}}", name) for name in (IMAGE, OLD))
     old = box / "old"
     old.mkdir(mode=0o700)
     past = issue("old root")
@@ -74,40 +100,59 @@ def main():
 
     def tls(root, tag):
         return dict(ca_file=f"{root}/{tag}-ca.pem", certificate_file=f"{root}/{tag}-cert.pem", key_file=f"{root}/{tag}-key.pem")
-    target = dict(nodeId="nod_" + "0" * 26, resources=dict(cpu="c", memory="m"), profile=dict(version="training:renewable:2"), policyVersion="policy-v1",
+    target = dict(nodeId="nod_" + "0" * 26, resources=dict(cpu="res_" + "0" * 26, memory="res_" + "0" * 25 + "1"), policyVersion="policy-v1",
+                  profile=dict(version="training:1", images=["sha256:" + "a" * 64], executables=["/usr/local/bin/python3"], max_cpu_millis=500, max_memory_bytes=67108864),
                   signingKeyFile=API + "/signer.pem", workingRoot=BASE + "working")
-    api = dict(identity=dict(tenant_id=TENANT, issuer=ISSUER, audience="synthetic", client_ids=["synthetic-web"], jwks_file=API + "/jwks.json"),
-               allowedOrigins=["https://web.invalid"], business=True, workspace=dict(target, tls=tls(API, "api"), snapshotObjectRoot=BASE + "objects", restoreRoot=BASE + "restore"))
-    worker = dict(tenantId=TENANT, tls=tls(WORK, "worker"), outputRoot=BASE + "objects",
-                  renewal=dict(keyFiles=[WORK + "/renewal.pem"], policyVersions=["policy-v1"], profileVersions=["training:renewable:2"]))
+    bare = dict(identity=dict(tenant_id=TENANT, issuer=ISSUER, audience="synthetic", client_ids=["synthetic-web"], jwks_file=API + "/jwks.json"), allowedOrigins=["https://web.invalid"])
+    full = dict(bare, business=True, workspace=dict(target, tls=tls(API, "api"), snapshotObjectRoot=BASE + "objects", restoreRoot=BASE + "restore"))
+    worker = dict(tenantId=TENANT, tls=tls(WORK, "worker"), outputRoot=BASE + "objects")
     put(old / "jwks.json", jwks(2))
-    for name in ("signer.pem", "renewal.pem"):
+    for name in ("signer.pem", "odd-renewal.pem"):
         put(old / name, pem(Ed25519PrivateKey.generate()))
     for tag in ("api", "worker"):
         for kind, raw in (("ca", text(past[1])), ("cert", text(before[1])), ("key", pem(before[0]))):
             put(old / f"{tag}-{kind}.pem", raw)
     dsn = put(box / "runtime.dsn", b"host=saintvision-postgres port=5432 dbname=saintvision user=synthetic password=synthetic-secret-value")
 
-    def prepare(tag, api, worker):
+    def prepare(tag, api, worker, root=OLD_REPO, using=before74):
         put(old / "api.json", api)
         put(old / "worker.json", worker)
-        done = subprocess.run([PY, "-B", REPO / "tools/prepare_server_config.py", "--directory", old, "--volume", f"{tag}-api", "--worker-volume", f"{tag}-worker",
-                               "--image", image, "--observer-dsn-file", dsn], capture_output=True, timeout=240, stdin=subprocess.DEVNULL)
-        if done.returncode:
-            note("FAIL prepare", tag, done.stderr.decode()[-600:])
-            raise AssertionError(tag)
+        done = subprocess.run([PY, "-B", root / "tools/prepare_server_config.py", "--directory", old, "--volume", f"{tag}-api", "--worker-volume", f"{tag}-worker", "--image", using],
+                              capture_output=True, timeout=240, stdin=subprocess.DEVNULL)
+        return done.returncode == 0
 
-    def containers(tag):
-        for name, root, part in (("control-plane", API, "api"), ("worker", WORK, "worker")):
+    def containers(tag, api_image=OLD, worker_image=OLD):
+        for name, root, part, using in (("control-plane", API, "api", api_image), ("worker", WORK, "worker", worker_image)):
             subprocess.run(["docker", "rm", "-f", "saintvision-" + name], capture_output=True, timeout=60)
-            run("docker", "create", "--name", "saintvision-" + name, "--mount", f"type=volume,source={tag}-{part},target={root},readonly", IMAGE)
-    prepare("bare", {k: v for k, v in api.items() if k not in ("workspace", "business")}, worker)
-    prepare("poor", api, {k: v for k, v in worker.items() if k != "renewal"})
-    prepare("now", api, worker)
-    env = put(box / "now.env", b"INV_LOCAL_MODELS=0\nINV_CONFIG_VOLUME=now-api\nINV_WORKER_CONFIG_VOLUME='now-worker'\nPOSTGRES_PASSWORD=synthetic-other-secret\n")
-    poor = put(box / "poor.env", env.read_bytes().replace(b"now-", b"poor-"))
-    bare = put(box / "bare.env", env.read_bytes().replace(b"now-", b"bare-"))
+            run("docker", "create", "--name", "saintvision-" + name, "--mount", f"type=volume,source={tag}-{part},target={root},readonly", using)
+    renewal = dict(keyFiles=[WORK + "/odd-renewal.pem"], policyVersions=["policy-v1"], profileVersions=["training:1"])
+    assert prepare("bare", bare, worker) and prepare("now", full, worker)
+    assert not prepare("never", full, dict(worker, renewal=renewal)), "the 0074 tool must refuse a renewal"
+    assert prepare("odd", full, dict(worker, renewal=renewal), REPO, image) and prepare("early", dict(full, userUploads=False), worker, REPO, image)
+    assert prepare("moved", full, dict(worker, outputRoot=BASE + "elsewhere"))
+    # The data services only lend their volume names and the image that is running.
+    donor = json.loads(run("docker", "image", "inspect", "--format", "{{json .RepoDigests}}", "python:3.12-slim"))[0]
+    run("docker", "create", "--name", "saintvision-minio", "--mount", "type=volume,source=synthetic_minio_data,target=/data", "python:3.12-slim")
+    run("docker", "run", "-d", "--name", "saintvision-postgres", "--network", "none", "-e", "POSTGRES_DB=saintvision", "-e", "POSTGRES_PASSWORD=synthetic-other-secret",
+        "--mount", "type=volume,source=synthetic_postgres_data,target=/var/lib/postgresql/data", "postgres:16-alpine")
+    sql = lambda text: run("docker", "exec", "saintvision-postgres", "psql", "-h", "127.0.0.1", "-U", "postgres", "-d", "saintvision", "-X", "-v", "ON_ERROR_STOP=1", "-Atc", text)
+    for _ in range(60):
+        try:
+            sql("SELECT 1")
+            break
+        except subprocess.CalledProcessError:
+            time.sleep(1)
+    sql("CREATE SCHEMA inv; " + " ".join(f"CREATE TABLE inv.workspace_{name}(x int);" for name in ("checkouts", "edits", "restores", "starts", "resumptions")))
+    wanted = set(re.findall(r"\$\{([A-Z0-9_]+):\?", (OLD_REPO / "docker-compose.prod.yml").read_text("utf-8")))
+    later = set(re.findall(r"\$\{([A-Z0-9_]+):\?", (REPO / "docker-compose.prod.yml").read_text("utf-8"))) - wanted
+    assert later == {"INV_POSTGRES_VOLUME", "INV_MINIO_VOLUME", "INV_MINIO_IMAGE"}, later
+    plain = "".join(f"{name}=synthetic-other-secret\n" for name in sorted(wanted - {"INV_CONFIG_VOLUME", "INV_WORKER_CONFIG_VOLUME"}))
+    envs = {tag: put(box / (tag + "-old.env"), f"INV_LOCAL_MODELS=0\nINV_CONFIG_VOLUME={tag}-api\nINV_WORKER_CONFIG_VOLUME='{tag}-worker'\n{plain}".encode()) for tag in ("bare", "now", "odd", "early", "moved")}
+    env = envs["now"]
     twice = put(box / "twice.env", env.read_bytes() + b"INV_CONFIG_VOLUME=now-api\n")
+    short = put(box / "short.env", env.read_bytes().replace(b"POSTGRES_PASSWORD=synthetic-other-secret\n", b""))
+    wrong = put(box / "wrong.env", env.read_bytes() + b"INV_POSTGRES_VOLUME=another\n")
+    complete = put(box / "complete.env", env.read_bytes() + f"INV_POSTGRES_VOLUME=synthetic_postgres_data\nINV_MINIO_VOLUME=synthetic_minio_data\nINV_MINIO_IMAGE={donor}\n".encode())
     root = issue("new root")
     middle = issue("new issuing", root)
     leaf = issue("new server", middle, ca=False)
@@ -117,27 +162,55 @@ def main():
                  product=put(box / "product.pem", pem(product)), jwks=put(box / "jwks.json", jwks(6)))
 
     def values(step, tag="next", **change):
-        row = dict(env=env, **files)
+        row = dict(env=env, policy="policy-v1", profile="training:renewable:2", space="keep", business="keep", minio=donor, **files)
         row.update(change)
         return {"check 또는 make": step, "지금 서버를 켤 때 쓴 환경 파일의 절대 경로": row["env"], "승인된 backend 이미지의 sha256: ID": image,
-                "포털 주소. https:// 로 시작하고 끝에 /가 없음": PORTAL, "S3의 루트 공개 인증서 파일": row["ca"],
+                "포털 주소. https:// 로 시작하고 끝에 /가 없음": PORTAL, "허가를 갱신할 승인된 정책 이름": row["policy"], "허가를 갱신할 승인된 실행 프로필 이름": row["profile"],
+                "옛 설정에 작업 공간이 있으면 keep, 없으면 later": row["space"], "옛 설정에 업무 기능이 있으면 keep, 없으면 on": row["business"],
+                "옛 환경 파일에 INV_MINIO_IMAGE가 있으면 none, 없으면 승인된 저장소@sha256:64자": row["minio"], "S3의 루트 공개 인증서 파일": row["ca"],
                 "S3의 임시 서버 인증서 파일. 발급 CA 인증서가 이어져 있음": row["cert"], "S3에서 만든 서버 개인키 파일": row["key"],
                 "NB-145의 product.pem 절대 경로": row["product"], "새로 받아 대조한 로그인 공개키 묶음 jwks.json": row["jwks"],
                 "실행용 접속 문자열 파일의 절대 경로": dsn, "새로 만들 S4 설정 폴더의 절대 경로": box / tag, "새로 만들 환경 파일의 절대 경로": box / (tag + ".env"),
                 "새 API 설정 볼륨 이름": tag + "-api", "새 worker 설정 볼륨 이름": tag + "-worker"}
     with Site(pc3=True, hide=["synthetic-secret-value", "synthetic-other-secret"]) as t:
-        containers("poor")
-        out = t.no("no renewal list", "NB-184", values("check", env=poor), "GAP worker.json에 허가 갱신 키가 없음")
-        assert "GAP worker.json의 갱신 목록" in out
+        for tag, words in (("odd", "worker.json renewal"), ("early", "api.json userUploads")):
+            containers(tag)
+            t.no("a key 0074 never took", "NB-184", values("check", env=envs[tag]), "옛 설정에 있습니다: " + words)
+        containers("moved")
+        t.no("another output folder", "NB-184", values("check", env=envs["moved"]), "GAP 결과 저장 경로(outputRoot)")
         t.no("another volume in use", "NB-184", values("check"), "실제로 쓰는 볼륨과 다릅니다")
+        containers("now", worker_image=IMAGE)
+        t.no("a server that is not 0074", "NB-184", values("check"), "0074와 다릅니다: saintvision-worker")
         containers("bare")
-        out = t.no("no workspace and no business", "NB-184", values("check", env=bare), "(workspace) 설정이 없음")
-        assert "(business) 설정이 없음" in out
-        t.no("made without them", "NB-184", values("make", env=bare), "아무것도 바꾸지 않았습니다")
+        choice = dict(env=envs["bare"], space="later", business="on")
+        out = t.no("no workspace and no business, undecided", "NB-184", values("check", env=envs["bare"]), "GAP SPACE가 옛 설정과 다름")
+        assert "GAP BUSINESS가" in out and "S0_DECISION SPACE=later BUSINESS=on" in out
+        folder = Path(BASE + "restore/generation-synthetic")
+        folder.mkdir(parents=True)
+        t.no("restored files without a workspace", "NB-184", values("check", **choice), "작업 데이터가 남아 있음: restore")
+        folder.rmdir()
+        sql("INSERT INTO inv.workspace_edits VALUES (1)")
+        t.no("workspace rows without a workspace", "NB-184", values("make", **choice), "작업 데이터가 남아 있음: DB 기록 1개")
+        sql("DELETE FROM inv.workspace_edits")
+        t.no("made undecided", "NB-184", values("make", env=envs["bare"]), "아무것도 바꾸지 않았습니다")
         assert not (box / "next").exists()
+        t.ok("NB-184", values("check", **choice), "OLD_CONFIG_USABLE")
+        t.ok("NB-184", values("make", "plain", **choice), "S4_CONFIG_READY plain-api plain-worker", limit=240)
         containers("now")
-        t.no("a line twice", "NB-184", values("check", env=twice), "정확히 한 번")
-        t.ok("NB-184", values("check"), "OLD_CONFIG_USABLE")
+        for label, change, words, code in (
+                ("no policy name", dict(policy=""), "POLICY와 PROFILE", 2), ("no profile name", dict(profile=""), "POLICY와 PROFILE", 2), ("no choice", dict(space=""), "SPACE는", 2),
+                ("another policy", dict(policy="policy-v2"), "GAP POLICY가", None), ("another profile", dict(profile="training:1"), "GAP PROFILE이", None),
+                ("the workspace left out", dict(space="later"), "GAP SPACE가", None), ("no storage image", dict(minio="none"), "GAP MINIO가", None),
+                ("another storage image", dict(minio="docker.io/library/other@sha256:" + "b" * 64), "지금 켜진 저장소의 이미지가 아님", None),
+                ("a line twice", dict(env=twice), "정확히 한 번", None), ("a missing line", dict(env=short), "요구하는 줄이 없음: POSTGRES_PASSWORD", None),
+                ("another data volume", dict(env=wrong), "GAP INV_POSTGRES_VOLUME", None)):
+            t.no(label, "NB-184", values("check", **change), words, code)
+        out = t.ok("NB-184", values("check"), "S0_DECISION SPACE=keep BUSINESS=keep")
+        assert "OLD_CONFIG_USABLE" in out
+        for row in ("worker.json renewal 0074 no new yes now no", "worker.json lanes 0074 no new yes now no", "api.json approvalLogin 0074 no new yes now no",
+                    "api.json userUploads 0074 no new yes now no", "api.json workspace 0074 yes new yes now yes", "api.json business 0074 yes new yes now yes"):
+            assert "KEY " + row in out, row
+        t.ok("NB-184", values("check", env=complete, minio="none"), "OLD_CONFIG_USABLE")
         kept, held = tree(old), (volume("now-api"), volume("now-worker"), env.read_bytes())
         for label, change, words in (
                 ("another key", dict(key=put(box / "other.pem", pem(Ed25519PrivateKey.generate()))), "짝이 아닙니다"),
@@ -149,22 +222,58 @@ def main():
             assert not (box / "next").exists() and not (box / "next.env").exists() and not run("docker", "volume", "ls", "-q", "--filter", "name=next-")
         t.no("the signer as the product key", "NB-184", values("make", "same", product=old / "signer.pem"))
         assert not (box / "same.env").exists()
-        t.ok("NB-184", values("make"), "S4_CONFIG_READY next-api next-worker", limit=240)
+        out = t.ok("NB-184", values("make"), "S4_CONFIG_READY next-api next-worker", limit=240)
+        assert "ENV_ADDED INV_POSTGRES_VOLUME INV_MINIO_VOLUME INV_MINIO_IMAGE" in out
         t.no("the same names again", "NB-184", values("make"), "아직 없는 절대 경로", 2)
     assert (tree(old), (volume("now-api"), volume("now-worker"), env.read_bytes())) == (kept, held)
-    new = json.loads((box / "next/api.json").read_bytes())
+    new, job = (json.loads((box / "next" / name).read_bytes()) for name in ("api.json", "worker.json"))
     assert new["approvalLogin"] == dict(portalOrigin=PORTAL, receiptKeyFile=API + "/product-receipt.pem") and new["allowedOrigins"] == ["https://web.invalid", PORTAL]
-    assert {k: v for k, v in new.items() if k not in ("approvalLogin", "allowedOrigins")} == {k: v for k, v in api.items() if k != "allowedOrigins"}
+    assert {k: v for k, v in new.items() if k not in ("approvalLogin", "allowedOrigins")} == {k: v for k, v in full.items() if k != "allowedOrigins"}
+    assert job == dict(worker, renewal=dict(keyFiles=[WORK + "/renewal-key.pem"], policyVersions=["policy-v1"], profileVersions=["training:1", "training:renewable:2"]))
     made = tree(box / "next")
     for name, source in (("api-ca.pem", "ca"), ("worker-ca.pem", "ca"), ("api-cert.pem", "cert"), ("worker-cert.pem", "cert"), ("api-key.pem", "key"),
                          ("worker-key.pem", "key"), ("product-receipt.pem", "product"), ("jwks.json", "jwks")):
         assert made[name] == hashlib.sha256(files[source].read_bytes()).hexdigest(), name
-    assert {n: made[n] for n in ("signer.pem", "renewal.pem")} == {n: kept[n] for n in ("signer.pem", "renewal.pem")}
+    assert made["signer.pem"] == kept["signer.pem"]
+    shown = json.loads((box / "next/renewal-public.json").read_bytes())["renewalPublicKeys"]
+    secret = ser.load_pem_private_key((box / "next/renewal-key.pem").read_bytes(), None)
+    assert shown == [dict(state="active", publicKey=base64.b64encode(secret.public_key().public_bytes_raw()).decode())]
     first, second = volume("next-api"), volume("next-worker")
-    assert {**first, **second} == made and not set(first) & set(second)
-    assert (box / "next.env").read_bytes() == env.read_bytes().replace(b"'now-worker'", b"next-worker").replace(b"now-", b"next-")
+    assert {**first, **second} == {k: v for k, v in made.items() if k != "renewal-public.json"} and not set(first) & set(second)
+    added = f"INV_POSTGRES_VOLUME=synthetic_postgres_data\nINV_MINIO_VOLUME=synthetic_minio_data\nINV_MINIO_IMAGE={donor}\n".encode()
+    assert (box / "next.env").read_bytes() == env.read_bytes().replace(b"'now-worker'", b"next-worker").replace(b"now-", b"next-") + added
     assert (box / "next.env").stat().st_mode & 0o777 == 0o600
+    # The start code of each release decides, not this check: new takes new, 0074 still takes its own, and never the new one.
+    seen = {name: started(*row) for name, row in dict(new=(image, "next-api", "next-worker"), plain=(image, "plain-api", "plain-worker"), back=(before74, "now-api", "now-worker"),
+                                                      barely=(before74, "bare-api", "bare-worker"), crossed=(before74, "next-api", "next-worker")).items()}
+    note("STARTED", json.dumps(seen))
+    assert all(seen[name] == ["ok", "ok"] for name in ("new", "plain", "back", "barely")) and all(row.startswith("refused") for row in seen["crossed"])
+    five(box, image, dsn, pem(Ed25519PrivateKey.generate()), {k: v.read_bytes() for k, v in files.items()})
     note("config PASS")
+
+
+def five(box, image, dsn, signer, files):
+    """NB-154's own lines build the workspace a bare 0074 configuration never had; the official tool then judges it."""
+    home = box / "five"
+    shutil.copytree(box / "plain", home)
+    source = BLOCKS["NB-154"]["text"]
+    lines = source[source.index("space = api.get(\"workspace\")\n"):source.index("targets = [space, *space[\"destinations\"]]\n")]
+    api, worker = (json.loads((home / name).read_bytes()) for name in ("api.json", "worker.json"))
+    assert "workspace" not in api
+    profile = json.loads((REPO / "deploy/release/training-profile.example.json").read_bytes())
+    profile["images"] = ["sha256:" + "c" * 64]
+    bindings = {f"node{n}": dict(nodeId="nod_" + str(n) * 26, profile=profile, resources={k: "res_" + str(n) * 25 + d for k, d in (("cpu", "0"), ("memory", "1"))}) for n in range(1, 6)}
+
+    def require(ok, words):
+        assert ok, words
+    exec(lines, dict(api=api, worker=worker, home=home, bindings=bindings, require=require, renewal=worker["renewal"]))
+    for name, raw in (("signer", signer), ("ca", files["ca"]), ("cert", files["cert"]), ("key", files["key"])):
+        put(home / f"workspace-{name}.pem", raw)
+    put(home / "api.json", api)
+    done = subprocess.run([PY, "-B", REPO / "tools/prepare_server_config.py", "--directory", home, "--volume", "five-api", "--worker-volume", "five-worker", "--image", image, "--observer-dsn-file", dsn],
+                          capture_output=True, timeout=240, stdin=subprocess.DEVNULL)
+    assert not done.returncode, done.stderr.decode()[-400:]
+    assert len(api["workspace"]["destinations"]) == 4 and started(image, "five-api", "five-worker") == ["ok", "ok"]
 
 
 if __name__ == "__main__":

@@ -141,6 +141,10 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   const [startReadinessError, setStartReadinessError] = useState<string | null>(null);
   const [isCheckingStart, setIsCheckingStart] = useState(false);
   const [preparedStart, setPreparedStart] = useState<WorkspaceStartView | null>(null);
+  // Why the start of the shown Run is not known. Null while it is being read.
+  const [startUnread, setStartUnread] = useState<{ reason: string; retry: boolean } | null>(null);
+  const [startReads, setStartReads] = useState(0);
+  const startRead = useRef(0);
   const [isEnqueueingStart, setIsEnqueueingStart] = useState(false);
   const [withTerminal, setWithTerminal] = useState(false);
   const terminal = terminalSupport(startReadiness?.profile);
@@ -158,12 +162,15 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     setFiles([]); setActiveFilePath(null); setNewFilePath(''); setBaseContents({});
     setRunObjective(''); setRestored(false); setSubmitted(null);
   };
+  // Only a Workspace the person opened or picked; one taken over from the Run is not a choice.
+  const workspaceChosen = useRef(Boolean(initialWorkspaceId));
   const selectWorkspace = (id: string) => {
     if (id !== selectedWorkspaceId) {
       if ((files.length || newFilePath || runObjective) &&
           !window.confirm('다른 작업공간을 선택하면 이 편집 내용은 사라집니다. 버리고 전환할까요?')) return;
       discardStudio();
     }
+    workspaceChosen.current = true;
     setSelectedWorkspaceId(id);
   };
   const startReadinessRequest = useRef(0);
@@ -314,7 +321,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     const prjId = selectedProjectId;
     try {
       const data = await apiClient<ControlRunDetail>(`/v1/projects/${prjId}/runs/${activeRunId}`);
-      if (data && data.runId) {
+      if (data && data.runId && shownRunId.current === activeRunId) {
         setLiveRun(observedRun(data));
       }
     } catch (err) {
@@ -529,11 +536,19 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   };
 
   // Live run takes precedence over the asynchronously refreshed runs prop.
-  const currentRun = (liveRun && liveRun.id === activeRunId ? liveRun : runs.find((r) => r.id === activeRunId)) || runs[0];
+  const currentRun = (liveRun && liveRun.id === activeRunId ? liveRun : runs.find((r) => r.id === activeRunId)) || (activeRunId ? undefined : runs[0]);
   const canPrepareResume = !!activeRunId && currentRun?.id === activeRunId && currentRun.state === 'recovering';
   const boundNode = nodes.find((n) => n.id === (currentRun?.nodeId || selectedNodeId));
   const matchedApproval = approvals.find((a) => a.runId === (currentRun?.id || activeRunId));
-  const currentPreparedStart = preparedStart?.run?.runId === (currentRun?.id || activeRunId) ? preparedStart : null;
+  const currentPreparedStart = activeRunId && preparedStart?.run?.runId === activeRunId ? preparedStart : null;
+  // The server's answer, never the selection: what belongs to a Run must not be labelled with another Workspace.
+  const runWorkspaceId = currentPreparedStart?.workload?.workspaceId || null;
+  const unsentEdits = Boolean(files.length || newFilePath || runObjective);
+  // True in the one render between the server's answer and the selection: nothing is wrong then.
+  const takingWorkspace = Boolean(runWorkspaceId && runWorkspaceId !== selectedWorkspaceId && !workspaceChosen.current && !unsentEdits);
+  useEffect(() => {
+    if (takingWorkspace) setSelectedWorkspaceId(runWorkspaceId!);
+  }, [takingWorkspace, runWorkspaceId]);
 
   const loadStartReadiness = React.useCallback(async () => {
     const request = ++startReadinessRequest.current;
@@ -576,22 +591,39 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     return () => { startReadinessRequest.current += 1; };
   }, [loadStartReadiness]);
 
+  // Every read of the start goes through here. Only the last one, and only for the Run still shown, changes the screen.
+  const readStart = async (): Promise<{ value?: WorkspaceStartView; error?: unknown; latest: boolean }> => {
+    const runId = activeRunId!;
+    // A request about a Run that is no longer shown must not take the turn of the read for the Run that is.
+    const request = shownRunId.current === runId ? ++startRead.current : null;
+    const latest = () => request === startRead.current && shownRunId.current === runId;
+    try {
+      const value = await fetchWorkspaceStart(selectedProjectId, runId);
+      if (value?.run?.runId !== runId) throw new Error('run');
+      if (latest()) { setPreparedStart(value); setStartUnread(null); }
+      return { value, latest: latest() };
+    } catch (error: any) {
+      const status = error?.problem?.status;
+      if (latest()) {
+        setStartUnread(status === 404 ? { reason: '서버에 이 실행을 준비한 기록이 없어 터미널을 열 수 없습니다.', retry: false }
+          : status === 403 ? { reason: '이 실행의 준비 기록을 볼 권한이 없어 터미널을 열 수 없습니다.', retry: false }
+          : { reason: '이 실행의 작업공간과 터미널 정보를 읽지 못했습니다.', retry: true });
+      }
+      return { error, latest: latest() };
+    }
+  };
+
   useEffect(() => {
-    let mounted = true;
     setPreparedStart(null);
-    if (!activeRunId || currentStep !== 4) return () => { mounted = false; };
-    fetchWorkspaceStart(selectedProjectId, activeRunId)
-      .then((value) => { if (mounted) setPreparedStart(value); })
-      .catch(() => { if (mounted) setPreparedStart(null); });
-    return () => { mounted = false; };
-  }, [selectedProjectId, activeRunId, currentStep]);
+    setStartUnread(null);
+    if (activeRunId && currentStep === 4) void readStart();
+    return () => { startRead.current += 1; };
+  }, [selectedProjectId, activeRunId, currentStep, startReads]);
 
   const refreshPreparedStart = async () => {
-    if (!activeRunId) return null;
-    const value = await fetchWorkspaceStart(selectedProjectId, activeRunId);
-    setPreparedStart(value);
-    setLiveRun(observedRun(value.run));
-    return value;
+    const read = await readStart();
+    if (read.value && read.latest) setLiveRun(observedRun(read.value.run));
+    return read;
   };
 
   const longRunLimits: LongRunTimeoutLimits | undefined = startReadiness ? {
@@ -682,38 +714,45 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
 
   const handleEnqueueStart = async () => {
     if (!activeRunId) return;
+    // The request goes on when another Run is opened meanwhile, but its answer is not written beside that Run.
+    const shown = () => shownRunId.current === activeRunId;
+    const alreadyAccepted = () => {
+      if (shown()) setStudioActionNotice({ type: 'status', message: START_ALREADY_ACCEPTED });
+      onRefreshRuns?.();
+    };
     setIsEnqueueingStart(true);
     setStartError(null);
     try {
-      const current = await refreshPreparedStart();
+      const { value: current, error: unread } = await refreshPreparedStart();
+      if (unread) throw unread;
       if (!current) throw new Error('준비된 실행을 찾지 못했습니다.');
       // An earlier request whose answer was lost may have been accepted; it is not sent again.
       if (startAccepted(current.run.state)) {
-        setStudioActionNotice({ type: 'status', message: START_ALREADY_ACCEPTED });
-        onRefreshRuns?.();
+        alreadyAccepted();
         return;
       }
       const accepted = await enqueueWorkspaceStart(selectedProjectId, activeRunId, current);
       const run = await apiClient<ControlRunDetail>(
         `/v1/projects/${encodeURIComponent(selectedProjectId)}/runs/${encodeURIComponent(activeRunId)}`);
-      setLiveRun(observedRun(run));
-      setStudioActionNotice({
-        type: 'status',
-        message: `서버가 시작 요청을 접수했습니다 (commandId: ${accepted.commandId}). 장비 시작과 종료는 실행 결과로 확인합니다.`,
-      });
+      if (shown()) {
+        setLiveRun(observedRun(run));
+        setStudioActionNotice({
+          type: 'status',
+          message: `서버가 시작 요청을 접수했습니다 (commandId: ${accepted.commandId}). 장비 시작과 종료는 실행 결과로 확인합니다.`,
+        });
+      }
       onRefreshRuns?.();
     } catch (error: any) {
       const refusal = startRefusal(error);
       if (refusal.outcomeUnknown) {
         // Ask the server what became of the request before telling the user anything.
-        const current = await refreshPreparedStart().catch(() => null);
+        const { value: current } = await refreshPreparedStart();
         if (current && startAccepted(current.run.state)) {
-          setStudioActionNotice({ type: 'status', message: START_ALREADY_ACCEPTED });
-          onRefreshRuns?.();
+          alreadyAccepted();
           return;
         }
       }
-      setStartError(refusal);
+      if (shown()) setStartError(refusal);
     } finally {
       setIsEnqueueingStart(false);
     }
@@ -809,7 +848,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       const artifactMeta = {
         runId: activeRunId,
         projectId: selectedProjectId,
-        workspaceId: selectedWorkspaceId,
+        workspaceId: runWorkspaceId,
         exportedAt: effectivePayload.exportedAt || null,
         manifest: {
           entrypoint: effectivePayload.entrypoint || null,
@@ -2323,9 +2362,28 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       {/* STEP 4: 실행 상태, 실시간 로그 & 영수증/결과 확인 */}
       {currentStep === 4 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-          {currentPreparedStart?.workload?.terminal && activeRunId &&
-            currentPreparedStart.run.runId === activeRunId && currentPreparedStart.workload.workspaceId === selectedWorkspaceId &&
-            <RunTerminal key={activeRunId} projectId={selectedProjectId} workspaceId={selectedWorkspaceId} runId={activeRunId} />}
+          {activeRunId && (currentPreparedStart?.workload?.terminal && runWorkspaceId && runWorkspaceId === selectedWorkspaceId
+            ? <RunTerminal key={activeRunId} projectId={selectedProjectId} workspaceId={selectedWorkspaceId} runId={activeRunId} />
+            : (
+              <div role="status" data-testid="studio-terminal-unavailable" className="studio-terminal-unavailable">
+                {!currentPreparedStart || takingWorkspace ? <>
+                  <span>{startUnread?.reason ?? '이 실행의 작업공간과 터미널 정보를 읽는 중입니다.'}</span>
+                  {startUnread?.retry && (
+                    <Button variant="secondary" size="sm" onClick={() => setStartReads((count) => count + 1)}>다시 확인</Button>
+                  )}
+                </> : !currentPreparedStart.workload?.terminal
+                  ? <span>터미널 없이 준비한 실행이라 연결할 터미널이 없습니다.</span>
+                  : !runWorkspaceId ? <span>서버의 준비 기록에 작업공간이 없어 터미널을 열 수 없습니다.</span>
+                  : <>
+                    <span>
+                      이 실행의 작업공간은 <code>{runWorkspaceId}</code>입니다. {selectedWorkspaceId
+                        ? <>지금은 <code>{selectedWorkspaceId}</code> 작업공간을 골라 두어 터미널을 보여 주지 않습니다.</>
+                        : '보내지 않은 편집이 있어 작업공간을 자동으로 고르지 않았습니다.'}
+                    </span>
+                    <Button variant="secondary" size="sm" onClick={() => selectWorkspace(runWorkspaceId!)}>이 실행의 작업공간 고르기</Button>
+                  </>}
+              </div>
+            ))}
           {/* Active Run Status & Actions Bar */}
           <div
             style={{
@@ -2583,8 +2641,8 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                     data-testid="studio-start-approval-refresh"
                     onClick={async () => {
                       setStartError(null);
-                      try { await refreshPreparedStart(); }
-                      catch (error) { setStartError({ ...startRefusal(error), title: '승인 상태를 확인하지 못했습니다' }); }
+                      const { error, latest } = await refreshPreparedStart();
+                      if (error && latest) setStartError({ ...startRefusal(error), title: '승인 상태를 확인하지 못했습니다' });
                     }}
                   >
                     승인 상태 다시 확인
@@ -2901,7 +2959,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                     {
                       runId: activeRunId,
                       projectId: selectedProjectId,
-                      workspaceId: selectedWorkspaceId,
+                      workspaceId: runWorkspaceId,
                       stateUpdatedAt: currentRun?.stateUpdatedAt || artifactData?.stateUpdatedAt || null,
                       completedAt: artifactData?.completedAt || null,
                       exportedAt: artifactData?.exportedAt || null,

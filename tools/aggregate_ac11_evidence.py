@@ -44,12 +44,15 @@ TARGET_REGISTRY_BLOB = "517116d5829f399014ea4fa7e5a5d5376cd6e220"
 V1_ALLOWLIST_BLOB = "273a1a876880e928a5a9fd3761e1805378fe3ece"
 V2_0090_BLOB = "843535354af9571d0dd477dcdbb0681f5fc5d637"
 V2_0090_DIGEST = "222e709eb1d84ae85dd02826467960da9fd6240cb7223dacf35aa84e97dd428a"
-ALLOWLIST_BLOB = "ef90c8adb180ce6e2b21dc808e1e5bf127ae8b75"
-ALLOWLIST_CANONICAL_SHA256 = "9c0f59f0b4a6308a21023c2163ceb2bfe2479a073cb32e088f5139155fef9e97"
+V2_0091_43_BLOB = "fb7a8886f6eade9f0e7208ac50a93b9eddbbb5b7"
+V2_0091_43_DIGEST = "28cd96d592b3b85d6bc1092070b41e0e32a82697637fca76a47839b39f5ee5c8"
+ALLOWLIST_BLOB = "212ebadd88a9caf0ac273f455d8a17bd6b0e8763"
+ALLOWLIST_CANONICAL_SHA256 = "c33bfeb9e843f83fe56790e54b3e516baa821688446c9c0f6164b11fb0cb5fe7"
 # Each source policy pins exactly one Desktop Browser workflow. Keep historical
 # policies independently reproducible when a release includes older receipts.
 REVIEWED_POLICY_DIGESTS = {
     ALLOWLIST_BLOB: ALLOWLIST_CANONICAL_SHA256,
+    V2_0091_43_BLOB: V2_0091_43_DIGEST,
     V2_0090_BLOB: V2_0090_DIGEST,
     "5a2480e7a29eaa73c4376101b0a78d4fbf471f38": "77be5141d2dbd9d161e02541f873698d99eb4cb251b24d489e87a7deedd88ba5",
     "a0701ce8c8bea806bec310b2119f990b7faf2742": "8a86599441da17b9b2f5a47cdd91f47d515cd9684c96ace4d3fe4b34cb79b508",
@@ -64,6 +67,7 @@ REVIEWED_POLICY_DIGESTS = {
 # Each count belongs to one reviewed policy; every policy before 0077 lists exactly 15 functions.
 DEFINER_SIGNATURES = {
     ALLOWLIST_CANONICAL_SHA256: 44,
+    V2_0091_43_DIGEST: 43,
     V2_0090_DIGEST: 24,
     "77be5141d2dbd9d161e02541f873698d99eb4cb251b24d489e87a7deedd88ba5": 24,
     "d59ccd67d3650244497ad033107466b757e81930b6ce8e36d0e3f08b0aac2c03": 23,
@@ -122,6 +126,10 @@ PIN_RE = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?==([^\s;]+)$")
 V2_0090_DEFINER_FILES = [
     {"path": "tools/check_definer_functions.py", "blob": "512ccbc92182db888c8cad1f0b9ec55aa73840c1"},
     {"path": "tools/definer-policy.json", "blob": "5c2063dda55e4886df220510d27e360ff61ffdaa"},
+]
+V2_0091_43_DEFINER_FILES = [
+    {"path": "tools/check_definer_functions.py", "blob": "87dfb1d0452f004417c41d7be4b0ac4a34864cbd"},
+    {"path": "tools/definer-policy.json", "blob": "81860948d1fb07d5e3b89f8643cd339838972add"},
 ]
 DEFINER_FILES = [
     {"path": "tools/check_definer_functions.py", "blob": "87dfb1d0452f004417c41d7be4b0ac4a34864cbd"},
@@ -568,7 +576,10 @@ def _migration_reversible_tail(git: GitReader, source: str) -> tuple[str, int]:
 def evaluate_definer(report: dict[str, Any], allowlist: dict[str, Any], *, replay_0090: bool = False) -> Verdict:
     if replay_0090 != (_policy_digest(allowlist) == V2_0090_DIGEST):
         return Verdict.INVALID_RUN
-    if _files(report.get("toolFiles")) != _files(V2_0090_DEFINER_FILES if replay_0090 else DEFINER_FILES):
+    expected_files = V2_0090_DEFINER_FILES if replay_0090 else DEFINER_FILES
+    if _policy_digest(allowlist) == V2_0091_43_DIGEST:
+        expected_files = V2_0091_43_DEFINER_FILES
+    if _files(report.get("toolFiles")) != _files(expected_files):
         return Verdict.INVALID_RUN
     exit_code = report.get("exitCode")
     if exit_code == 2:
@@ -1938,8 +1949,8 @@ def _security_observations(
             census_0090 = (git.show(source, RLS_CENSUS_REPO_PATH).rstrip("\n") + "\n").encode()
             if _pinned_census(census_0090, V2_0090_CENSUS_BLOB) is None:
                 return Verdict.INVALID_RUN
-        elif policy_blob == ALLOWLIST_BLOB:
-            files = DEFINER_FILES
+        elif policy_blob in (ALLOWLIST_BLOB, V2_0091_43_BLOB):
+            files = DEFINER_FILES if policy_blob == ALLOWLIST_BLOB else V2_0091_43_DEFINER_FILES
             if git.blob(source, RLS_CENSUS_REPO_PATH) != RLS_CENSUS_BLOB:
                 return Verdict.INVALID_RUN
         else:

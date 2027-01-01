@@ -238,6 +238,10 @@ class Ended(SystemExit):
                 print(type(error).__name__, str(error)[:200], *(f.filename.rsplit("/", 1)[-1] + ":" + str(f.lineno) for f in traceback.extract_tb(error.__traceback__)), file=out)
                 if "floor observation failed" in str(error): again(error, out)
         super().__init__(*args)
+def json_expires(binding):
+    import json
+    try: return json.loads(open(binding["configSource"] + "/transition-layout/layout.json").read())["expires"]
+    except Exception as e: return type(e).__name__
 def again(error, out):
     """In the same process: look again, and name what the observer compares."""
     import os, secrets, subprocess, time
@@ -245,12 +249,27 @@ def again(error, out):
     tb = error.__traceback__
     while tb and not {"root", "binding"} <= set(tb.tb_frame.f_locals): tb = tb.tb_next
     root, binding = tb.tb_frame.f_locals["root"], tb.tb_frame.f_locals["binding"]
-    for turn in range(6):
-        start = time.monotonic()
+    import fcntl
+    def look(label, before=()):
+        args = [*before, "/usr/bin/docker", "--host", "unix:///var/run/docker.sock", "exec", binding["container"], "/inv-node", "--observe-peer-policy-floor",
+                "--fixed-layout-generation", str(binding["generation"]), "--tenant", binding["tenant"], "--node", binding["node"], "--epoch", binding["epoch"],
+                "--state", "/state/journal", "--peer-policy", "/state/peer-policy.json", "--tls-cert", "/config/node-cert.pem", "--tls-key", "/config/node-key.pem",
+                "--peer-floor-nonce", secrets.token_hex(32)]
+        got = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"})
+        print("again", label, got.returncode, (got.stderr or b"").decode(errors="replace").strip()[:200], file=out)
+        out.flush()
+    def once(label):
         try: host._observe_once(root, secrets.token_hex(32), host.TRUST); word = "read"
         except BaseException as e: word = str(e)[:120]
-        print("again", turn, word, round(time.monotonic() - start, 2), file=out)
-        time.sleep(0.5)
+        print("again", label, word, file=out)
+    print("host file", host.__file__, "layout", {k: binding[k] for k in ("generation", "container", "configSource")}, file=out)
+    once("in the same process"); look("the same command"); look("through systemd", ["systemd-run", "-q", "--wait", "--pipe"])
+    top = error.__traceback__
+    while top and "fd" not in top.tb_frame.f_locals: top = top.tb_next
+    if top:
+        fcntl.flock(top.tb_frame.f_locals["fd"], fcntl.LOCK_UN); once("after giving the lock back"); look("the same command without the lock")
+    time.sleep(8); once("eight seconds later"); look("eight seconds later")
+    print("now", time.time(), "layout expires", json_expires(binding), file=out)
     print("umask", oct(os.umask(0o22)), "groups", os.getgroups(), "env", sorted(os.environ), file=out)
     pid = subprocess.run(["/usr/bin/docker", "inspect", "-f", "{{.State.Pid}}", binding["container"]], capture_output=True, text=True).stdout.strip()
     for name in ("inv-node", "config", "config/transition-layout", "config/transition-layout/layout.json", "config/transition-approval", "config/transition-approval/operator.pub",

@@ -74,9 +74,10 @@ A PostgreSQL table owner can disable a trigger on that table. The installation c
 
 ### Application rights of the transition operator
 
-The installer gives the operator its rights on the ledgers, not on the application tables. A
-DBA adds these before the transition begins. Run them with `psql -v operator=APPROVED_ROLE` on the
-control database, after the migrations of this release:
+On revision 0091, run the guard installer first. It grants the operator access to the ledgers
+and reads needed to check channel history, retired registrations and renewal departures.
+The DBA then applies the following additional grants with `psql -v operator=APPROVED_ROLE` on the
+control database before starting the transition.
 
 ```sql
 -- transition operator rights
@@ -110,22 +111,25 @@ WHERE c.relnamespace='inv'::regnamespace AND c.relkind='r'
 GROUP BY 1 ORDER BY 1;
 ```
 
-It must print exactly these rows. A missing column stops the transition later. An additional table
+After both steps the query must print exactly these rows. A missing column stops the transition later. An additional table
 or column means the role has a right that this procedure did not give; find out why first.
 
 ```text
 execution_deliveries|node_id,phase,tenant_id
 execution_sessions|node_id,node_state,tenant_id
+node_channel_audit|action,certificate_sha256,node_id,recorded_at,tenant_id,version
 node_stop_receipts|claim_id,command_id,tenant_id
+project_nodes|enabled,node_id,tenant_id
+renewal_departure_closures|archive,archive_sha,authorization_id,closed_at,epoch,tenant
+renewal_departures|applied_at,approval,approval_sha,authorization_id,batch_sha,epoch,generation,original_commit,previous_sha,removed_node,revoked_version,signatures,tenant
 resource_leases|released_at,resource_id,tenant_id
-resources|node_id,resource_id,tenant_id
+resources|node_id,offered,resource_id,tenant_id
 runs|project_id,run_id,state,tenant_id
 tool_claims|claim_id,command_id,node_id,project_id,run_id,tenant_id
 ```
 
-Before every write the operator checks for unfinished work with these rights. A missing one stops
-the transition with a permission error and changes nothing. The serving test runs with exactly
-this list.
+The unfinished work check uses the seven column grants in the DBA block. The full result above
+also includes the reads installed for founding and renewal. Stop on any difference.
 
 1. Freeze operator writes to every device configuration. Expose the five actual
    configuration directories under the installed trust directory's

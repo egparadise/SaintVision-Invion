@@ -1,6 +1,6 @@
 {
   "schemaVersion": "1.0.0",
-  "verifiedAt": "2027-01-02T02:07:08+09:00",
+  "verifiedAt": "2027-01-02T05:47:29+09:00",
   "definerPolicySignatures": [
     "inv.consume_single(uuid, text, text, text)",
     "inv.consume_single_document(uuid, text, uuid, text, text)",

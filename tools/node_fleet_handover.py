@@ -36,7 +36,7 @@ def run(args, renewal):
     state_dir = secure(args.state)
     state = pilot.load(state_dir)
     normal = secure(Path(__file__).resolve().with_name("lan_pilot.py"))
-    require(digest(normal.read_bytes()) == "4194821ed687c21830fc2e3c49057f83a12c07fd43060e40e533d46afaec11bb",
+    require(digest(normal.read_bytes()) == "048bffbe09c9c3f9f86dae93f67aa0b77f3bb7c95fe28be14952fd38ca5c6ed7",
             "installed normal pilot differs")
     signature = secure(args.membership_signature).read_bytes()
     if getattr(args, "possession", None):

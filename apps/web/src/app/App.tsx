@@ -479,7 +479,8 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
     if (opts.step) setStudioStep(opts.step);
     // What an earlier visit opened must not decide the step or the Run of this one.
     setStudioNodeId(opts.nodeId ?? null);
-    if (opts.workspaceId) setStudioWorkspaceId(opts.workspaceId);
+    // A Run brings its own Workspace: Studio reads it from the server.
+    if (opts.workspaceId || opts.runId) setStudioWorkspaceId(opts.workspaceId ?? null);
     setStudioRunId(opts.runId ?? null);
     setActiveTab('studio');
   };
@@ -1189,6 +1190,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
             onRunPrepared={(runId) => {
               if (studioScopeRef.current !== studioScope) return;
               setStudioRunId(runId);
+              setStudioWorkspaceId(null);
               setStudioNodeId(null);
             }}
             onApprove={handleApprove}

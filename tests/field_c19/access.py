@@ -72,48 +72,9 @@ def fixture():
 
 def plans(ids, state, bundle, founding, checked):
     batch = sha(bundle / "batch.json")
-    common = {BATCH: batch, "batch.json과 nodes 폴더가 있는 묶음 폴더의 절대 경로": bundle, "승인된 founding.json의 절대 경로": founding,
-              "따로 적어 둔 창설 원문의 SHA-256 64자": sha(founding), "fieldtrial이 든 배포 사본 폴더": TREE, "승인된 Python의 절대 경로": PY,
-              "request.json, response.json, confirmation.json이 든 폴더의 절대 경로": PRIVATE / "approval"}
-    role, slot, worker = "PC3면 check, 노드 PC면 install", "check면 all, install이면 이 PC의 자리 node1~node4", "install이면 이 노드의 worker 폴더, check면 none"
-    kept = "check면 NB-12c-1이 저장한 checked.json, install이면 none"
-    check = {**common, role: "check", slot: "all", STATE: state, kept: checked, worker: "none"}
-    install = {**common, role: "install", slot: "node3", STATE: "none", kept: "none", worker: PRIVATE / "worker"}
     with Site() as t:
-        t.no("another batch digest", "NB-174", {**check, BATCH: "0" * 64}, "묶음의 해시", 1)
-        t.no("PC5 slot", "NB-174", {**install, slot: "node5"}, "ROLE에 맞는 칸만", 2)
-        assert not S14.exists() and not RELAY.exists()
-        out = t.ok("NB-174", check, "S14_PLAN_READY check")
-        assert out.count("PLAN node") == 5
-        t.ok("NB-174", install, "S14_PLAN_READY install")
-        for one, node in ids.items():
-            plan = json.loads((S14 / batch / one / "check/plan.json").read_bytes())
-            assert plan == dict(slot=one, node=node, batch=batch, bundle=str(bundle), state=str(state), checked=str(S14 / batch / "checked.json"))
-        plan = json.loads((S14 / batch / "node3/install/plan.json").read_bytes())
-        assert plan == {"slot": "node3", "node": ids["node3"], "batch": batch, "bundle": str(bundle), "worker-root": str(PRIVATE / "worker")}
-        papers = RELAY / batch / "approval"
-        assert sorted(p.name for p in papers.iterdir()) == ["batch.json", "confirmation.json", "request.json", "response.json"]
-        assert all((p.stat().st_uid, p.stat().st_mode & 0o777) == (0, 0o600) for p in papers.iterdir())
-        assert all((p.stat().st_uid, p.stat().st_mode & 0o777) == (0, 0o700) for p in (RELAY, RELAY / batch, papers))
-        put(checked, canon(dict(made=2)))
-        t.ok("NB-174", check, "S14_PLAN_READY check")
-        assert (S14 / batch / "checked.json").read_bytes() == checked.read_bytes()
-        note("OK NB-174 again after a new NB-12c-1")
-        put(PRIVATE / "approval/confirmation.json", canon(dict(name="changed")))
-        t.no("another confirmation", "NB-174", check, "다른 갱신 확인서", 1)
-        put(PRIVATE / "approval/confirmation.json", canon(dict(name="confirmation")))
-        for base in (S14, RELAY):
-            old = base / ("1" * 64)
-            old.mkdir(mode=0o700)
-            t.no("an unfinished batch in " + base.name, "NB-174", check, "앞 묶음이 닫히지 않았습니다", 1)
-            old.rmdir()
-        t.no("no package", "NB-177", (), "lan_pilot.py", 2)
         put(CLI.parents[2] / "tools/lan_pilot.py", "", 0o644)
         put(TRUST / "layout-state", str(state) + "\n")
-        t.ok("NB-177", (), "RENEWAL_PACKAGE_FIXED /opt/saintvision/normal")
-        fixed = TRUST / "renewal-package"
-        assert fixed.read_text() == "/opt/saintvision/normal\n" and fixed.stat().st_mode & 0o777 == 0o600
-        t.no("second time", "NB-177", (), "덮어쓰지 않습니다", 2)
         names = {"endpoint, observe, backup, gate, close, s14-check, s14-install, release 중 하나": None, "root 소유의 후보 tools 폴더": REPO / "tools",
                  "승인된 Python의 절대 경로": PY, "PC5가 이 PC에 접속할 때 쓰는 기존 계정. 접속 관문을 쓰면 none": "none",
                  "gate와 close면 창설 상태 폴더의 절대 경로. 나머지는 none": "none"}

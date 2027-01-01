@@ -149,7 +149,7 @@ if sys.argv[1] == "renew":
         (fake / "tools" / name).write_text(body, encoding="ascii")
     calls = lambda: [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
     at = {**at, "후보 저장소 폴더의 절대 경로": fake}
-    image, proof = "sha256:" + "1" * 64, "2" * 64 + "." + "3" * 64
+    image = "sha256:" + "1" * 64
 
     def good(name, values, mark, expected):
         before = len(calls())
@@ -162,10 +162,10 @@ if sys.argv[1] == "renew":
         code, out = paste(name, values)
         assert code and len(calls()) == before, out[-800:]
 
-    good("NB-170a", {**at, "승인된 PC5 관리 이미지의 sha256: ID": image}, "VOLUME_CHECK_STARTED", ["before", "--image", image])
-    again = {**at, "NB-170a와 같은 관리 이미지의 sha256: ID": image, "NB-170a가 낸 --proof 값": proof}
-    good("NB-170b", again, "VOLUME_CHECK_OK", ["after", "--image", image, "--proof", proof])
-    bad("NB-170b", {**again, "NB-170a가 낸 --proof 값": "2" * 64})
+    ready = {**at, "승인된 PC5 관리 이미지의 sha256: ID": image, "승인된 node5의 외부 포트": "18555"}
+    good("NB-170a", ready, "", ["ready", "--image", image, "--port", "18555"])
+    for port in ("0", "70000", "18555x"):
+        bad("NB-170a", {**ready, "승인된 node5의 외부 포트": port})
 
     public = TRUST / "approval-mode/writer-operator/operator.pub"
     operator = {**at, "정지 운영자 공개키 operator.pub의 절대 경로": public, "키를 만들 때 따로 적어 둔 공개키 지문 64자": "4" * 64}

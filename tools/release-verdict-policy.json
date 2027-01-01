@@ -1044,7 +1044,7 @@
    "jobs": [
     {
      "name": "frontend",
-     "minimumPassed": 2209
+     "minimumPassed": 2279
     },
     {
      "name": "Portal Container Build & Hardened Runtime Smoke"
@@ -1132,7 +1132,7 @@
    "junit": [
     {
      "file": "named-web-tests\\.xml",
-     "minimumPassed": 48,
+     "minimumPassed": 143,
      "artifact": "saintvision-named-web-tests",
      "job": "frontend",
      "tests": {
@@ -1185,6 +1185,107 @@
        "reading and saving a checkout never overlap > follows the rules in any order, part 3",
        "reading and saving a checkout never overlap > follows the rules in any order, part 4",
        "reading and saving a checkout never overlap > follows the rules in any order, part 5"
+      ],
+      "tests/studio-run-workspace.test.tsx": [
+       "App, portal > opens the Workspace of the Run after another one was opened from the list",
+       "App, portal > shows the terminal of a Run opened from Runs, and again after another login",
+       "App, portal > takes the Workspace of each Run in turn, never the one before",
+       "Studio > asks again after a failed read",
+       "Studio > does not attach edits without a Workspace to the Workspace of a Run",
+       "Studio > explains a 403 without offering to ask again",
+       "Studio > explains a 404 without offering to ask again",
+       "Studio > keeps a Workspace the person chose, says why there is no terminal and lets them change",
+       "Studio > never describes a Run that is not in the list with another one",
+       "Studio > never shows another reason on the way to the terminal",
+       "Studio > opens no terminal when the server names no Workspace",
+       "Studio > reads the preparation of the Workspace it took from the Run",
+       "Studio > says that a Run was prepared without a terminal",
+       "Web Desktop > opens the terminal of the running Run in the Workspace of that Run after every login",
+       "a late answer about the start > about a start request of the Run before, lost after the Run shown now was read, does not stop that read",
+       "a late answer about the start > about a start request of the Run before, lost before the Run shown now was read, does not stop that read",
+       "a late answer about the start > for the Run before (a refusal) leaves the Run shown now alone",
+       "a late answer about the start > for the Run before (an answer) leaves the Run shown now alone",
+       "a late answer about the start > still says when the last read failed, and keeps what was known",
+       "a late answer about the start > that was asked first (a refusal) does not replace the newer one",
+       "a late answer about the start > that was asked first (an answer) does not replace the newer one"
+      ],
+      "tests/server-write-routes.test.ts": [
+       "what the web writes, against the routes of the server > goes only to addresses the server has",
+       "what the web writes, against the routes of the server > reads both sides",
+       "what the web writes, against the routes of the server > sends a JSON object with every write but DELETE, and raw bytes only as a part of a file",
+       "what the web writes, against the routes of the server > sends an Idempotency-Key wherever the server refuses a request without one",
+       "what the web writes, against the routes of the server > sends the other headers a route asks for"
+      ],
+      "tests/single-operator-screens.test.tsx": [
+       "requests of one operator in the portal > asks for one confirmation value however often the button is pressed, and sends no approval from the portal",
+       "requests of one operator in the portal > closes the deployment record, which needs two people",
+       "requests of one operator in the portal > does not go to the login with a value of another request",
+       "requests of one operator in the portal > lets the requester go to the login after the wait, and not before",
+       "requests of one operator in the portal > offers the login and no votes for a Git proposal, and the apply only after the decision",
+       "requests of one operator in the portal > records it as one person, also in the list",
+       "requests of one operator in the portal > refuses at once without a confirmation value",
+       "requests of one operator in the portal > tells a model run that one operator approves it",
+       "stopping and starting again by one operator > does not call it stopped when the target says otherwise",
+       "stopping and starting again by one operator > keeps \"noted down\" apart from \"applied\" when the stop did not go through",
+       "stopping and starting again by one operator > makes starting again wait, and never applies it from the request",
+       "stopping and starting again by one operator > opens the approved request again after the next login and carries it out with a press",
+       "stopping and starting again by one operator > refuses a start that is called a stop, and one person on a request of two",
+       "stopping and starting again by one operator > stops with one press and says so only after reading the stop itself",
+       "stopping and starting again by one operator > when a stop does not go through > claims neither outcome while it waits for the server",
+       "stopping and starting again by one operator > when a stop does not go through > does not call the devices free when an earlier stop still holds",
+       "stopping and starting again by one operator > when a stop does not go through > goes on by itself when only the answer about the decision was lost",
+       "stopping and starting again by one operator > when a stop does not go through > keeps the outcome open while it cannot be read",
+       "stopping and starting again by one operator > when a stop does not go through > makes a new request when the one it had can no longer be used",
+       "stopping and starting again by one operator > when a stop does not go through > makes a new request with the next press once the lost one was seen as used",
+       "stopping and starting again by one operator > when a stop does not go through > says that nothing was stopped, and why, when the decision is refused",
+       "stopping and starting again by one operator > when a stop does not go through > says that nothing was stopped, and why, when the request is refused",
+       "stopping and starting again by one operator > when a stop does not go through > says that nothing was stopped, and why, when the use is refused",
+       "stopping and starting again by one operator > when a stop does not go through > sends a key when a request is turned down",
+       "stopping and starting again by one operator > when a stop does not go through > stops once when the decision is lost before the server acted and the button is pressed again",
+       "stopping and starting again by one operator > when a stop does not go through > stops once when the request is lost after the server acted and the button is pressed again",
+       "stopping and starting again by one operator > when a stop does not go through > stops once when the request is lost before the server acted and the button is pressed again",
+       "stopping and starting again by one operator > when a stop does not go through > stops once when the use is lost after the server acted and the button is pressed again",
+       "stopping and starting again by one operator > when a stop does not go through > stops once when the use is lost before the server acted and the button is pressed again",
+       "stopping and starting again by one operator > when a stop does not go through > uses a new key for a new press, and never shows the earlier stop as its result",
+       "the approval mode and the try-out > opens a document with its text and its wait",
+       "the approval mode and the try-out > saves the proof of a used issuance plan in the one form the signing tool reads, and only for that plan",
+       "the approval mode and the try-out > says that blocking is applied at once, and marks its button as dangerous only then",
+       "the approval mode and the try-out > shows the mode and starts the try-out in the mode of two without asking for an approval",
+       "the page after the approval login > after a lost answer reads the outcome before it lets anyone send again",
+       "the page after the approval login > approves a Git proposal with its files in view",
+       "the page after the approval login > approves nothing when the request came back with another digest",
+       "the page after the approval login > approves nothing when the request came back with another request",
+       "the page after the approval login > approves nothing when the request came back with two approvers",
+       "the page after the approval login > approves the start of everything again and leaves its number for the portal",
+       "the page after the approval login > can do nothing after a reload, and does not say that nothing was approved",
+       "the page after the approval login > does not call a Git proposal approved when the answer has a refusal",
+       "the page after the approval login > does not call a Git proposal approved when the answer has another digest",
+       "the page after the approval login > does not call a Git proposal approved when the answer has another operation",
+       "the page after the approval login > does not call a release approved when the answer has a pending state",
+       "the page after the approval login > does not call a release approved when the answer has another digest",
+       "the page after the approval login > does not call a release approved when the answer has another request",
+       "the page after the approval login > does not call it approved when the answer is about a state that is not approved",
+       "the page after the approval login > does not call it approved when the answer is about another approval",
+       "the page after the approval login > does not call it approved when the answer is about another digest",
+       "the page after the approval login > does not call it approved when the answer is about another run",
+       "the page after the approval login > does not send once the confirmation time is over",
+       "the page after the approval login > does not take a decision for an approval when the request is refused, after a lost answer",
+       "the page after the approval login > does not take a decision for an approval when the request is refused, before anything was sent",
+       "the page after the approval login > ends for good when the page is left during the exchange, whatever still arrives",
+       "the page after the approval login > ends for good when the page is left during the reading, whatever still arrives",
+       "the page after the approval login > ends for good when the page is left during the sending, whatever still arrives",
+       "the page after the approval login > finishes the try-out of the login once and approves nothing",
+       "the page after the approval login > forgets the token when the page is left, so the back button cannot approve",
+       "the page after the approval login > keeps the command out of the browser storage while the login is under way",
+       "the page after the approval login > lets the keyboard reach the long command, and says that approving runs nothing yet",
+       "the page after the approval login > once the server lets the login read no more, says that it may be approved and leads to the portal",
+       "the page after the approval login > reads the request again when the clock was in doubt",
+       "the page after the approval login > says what AUTH-0081 means",
+       "the page after the approval login > says what AUTH-0082 means",
+       "the page after the approval login > says what AUTH-0083 means",
+       "the page after the approval login > sends a second time with the same key, and a refusal then does not mean that nothing was approved",
+       "the page after the approval login > shows a document only when its text has the digest that is approved",
+       "the page after the approval login > shows the same request and digest, and approves only after the button"
       ]
      }
     }
@@ -2226,6 +2327,10 @@
     {
      "name": "start-button-browser",
      "minimumPassed": 12
+    },
+    {
+     "name": "studio-self-resume-browser",
+     "minimumPassed": 2
     }
    ],
    "junit": [
@@ -2345,6 +2450,16 @@
        "test_a_missing_setting_is_explained_and_records_nothing[server_not_set]",
        "test_only_the_person_who_registered_the_folder_can_ask",
        "test_the_button_shows_a_match_and_then_a_changed_file"
+      ]
+     }
+    },
+    {
+     "file": "studio-self-resume-browser\\.xml",
+     "minimumPassed": 2,
+     "tests": {
+      "tests.integration.test_studio_self_resume": [
+       "test_studio_self_resume[False]",
+       "test_studio_self_resume[True]"
       ]
      }
     }
@@ -2811,6 +2926,14 @@
      "minimumPassed": 1
     },
     {
+     "name": "Single operator emergency release",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Single operator stop after approval",
+     "minimumPassed": 1
+    },
+    {
      "name": "Real Login Journey",
      "minimumPassed": 1
     },
@@ -3209,6 +3332,28 @@
     {
      "file": "journey\\.xml",
      "minimumPassed": 1,
+     "artifact": "single-release",
+     "job": "Single operator emergency release",
+     "tests": {
+      "tests.integration.single_operator_journey": [
+       "test_emergency_release"
+      ]
+     }
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "single-recent",
+     "job": "Single operator stop after approval",
+     "tests": {
+      "tests.integration.single_operator_journey": [
+       "test_stop_after_approval"
+      ]
+     }
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
      "artifact": "real-login",
      "job": "Real Login Journey",
      "tests": {
@@ -3353,6 +3498,18 @@
     },
     {
      "name": "five-node-founding (expired-switched-succession)",
+     "minimumPassed": 1
+    },
+    {
+     "name": "five-node-founding (login-handover)",
+     "minimumPassed": 1
+    },
+    {
+     "name": "five-node-founding (four-relay)",
+     "minimumPassed": 1
+    },
+    {
+     "name": "five-node-founding (four-pending)",
      "minimumPassed": 1
     }
    ],
@@ -3559,6 +3716,39 @@
      "tests": {
       "tests.pg_founding_restricted": [
        "test_hosted_founding[expired-switched-succession]"
+      ]
+     }
+    },
+    {
+     "file": "five\\-node\\-founding\\-login\\-handover\\.xml",
+     "job": "five-node-founding (login-handover)",
+     "artifact": "lane-only-five-node-founding-login-handover",
+     "minimumPassed": 1,
+     "tests": {
+      "tests.pg_founding_handover": [
+       "test_read_only_to_founding_first_renewal"
+      ]
+     }
+    },
+    {
+     "file": "five\\-node\\-founding\\-four\\-relay\\.xml",
+     "job": "five-node-founding (four-relay)",
+     "artifact": "lane-only-five-node-founding-four-relay",
+     "minimumPassed": 1,
+     "tests": {
+      "tests.pg_founding_restricted": [
+       "test_hosted_founding[four-relay]"
+      ]
+     }
+    },
+    {
+     "file": "five\\-node\\-founding\\-four\\-pending\\.xml",
+     "job": "five-node-founding (four-pending)",
+     "artifact": "lane-only-five-node-founding-four-pending",
+     "minimumPassed": 1,
+     "tests": {
+      "tests.pg_founding_restricted": [
+       "test_hosted_founding[four-pending]"
       ]
      }
     }
@@ -4760,7 +4950,8 @@
       "tests/integration/test_zoom_reflow.py": "next-core-resume-journey.yml",
       "tests/integration/test_editor_file_keys.py": "next-core-resume-journey.yml",
       "tests/integration/test_expiry_warning.py": "next-core-resume-journey.yml",
-      "tests/integration/test_reopened_checkout.py": "next-core-resume-journey.yml"
+      "tests/integration/test_reopened_checkout.py": "next-core-resume-journey.yml",
+      "tests/integration/test_studio_self_resume.py": "product-browser.yml"
      }
     }
    ]
@@ -8855,6 +9046,38 @@
    "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
   },
   {
+   "test": "tests\\.integration\\.test_single_project_owner::test_creator_and_other_projects",
+   "reason": "한 사람 방식에서 지정한 운영자가 만든 프로젝트에만 승인 권한을 주고, 방식이 끝나면 거두고 기록해야 합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_single_project_owner::test_reconcile_restore_and_replace",
+   "reason": "한 사람 방식에서 지정한 운영자가 만든 프로젝트에만 승인 권한을 주고, 방식이 끝나면 거두고 기록해야 합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_single_project_owner::test_earlier_membership_loss_is_not_counted_again",
+   "reason": "한 사람 방식에서 지정한 운영자가 만든 프로젝트에만 승인 권한을 주고, 방식이 끝나면 거두고 기록해야 합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_single_project_owner::test_restore_keeps_manual_grant_but_refuses_self",
+   "reason": "한 사람 방식에서 지정한 운영자가 만든 프로젝트에만 승인 권한을 주고, 방식이 끝나면 거두고 기록해야 합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_single_project_owner::test_audit_failure_and_mode_serialization",
+   "reason": "한 사람 방식에서 지정한 운영자가 만든 프로젝트에만 승인 권한을 주고, 방식이 끝나면 거두고 기록해야 합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_transition_operator_rights_real_pg::test_the_listed_rights_are_enough",
+   "reason": "전환 담당 계정의 권한이 안내서의 표와 정확히 같아야 하며 빠지거나 더해지면 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_transition_operator_rights_real_pg::test_the_guide_shows_how_to_read_the_rights_back",
+   "reason": "전환 담당 계정의 권한이 안내서의 표와 정확히 같아야 하며 빠지거나 더해지면 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_transition_operator_rights_real_pg::test_each_listed_read_is_needed",
+   "reason": "전환 담당 계정의 권한이 안내서의 표와 정확히 같아야 하며 빠지거나 더해지면 거절해야 합니다."
+  },
+  {
    "test": "tests\\.integration\\.test_single_renewal_departure::test_single_departure_four_survivors_and_withdrawal\\[False\\-head\\]",
    "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
   },
@@ -10805,6 +11028,218 @@
   {
    "test": "tests\\.test_pc5_renewal::test_lost_first_result_checks_active_archive_and_consumption",
    "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_refuse_before_open\\[other\\-command\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_refuse_before_open\\[wrong\\-stage\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_refuse_before_open\\[wrong\\-origin\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_refuse_before_open\\[missing\\-stop\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_refuse_before_open\\[different\\-stop\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_refuse_before_open\\[ambiguous\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_refuse_before_open\\[abort\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_refuse_before_open\\[another\\-removed\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_no_secret_before_witness",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_withdrawal_refused_under_membership_lock\\[False\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_withdrawal_refused_under_membership_lock\\[True\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_any_stale_generation_row_blocks_closure\\[record0\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_any_stale_generation_row_blocks_closure\\[record1\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_settings\\[override0\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_settings\\[override1\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_settings\\[override2\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_settings\\[override3\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_settings\\[override4\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_settings\\[override5\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[busy\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[relaunch\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[cancel\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[version\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[api\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[ping\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[root\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[lost\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[hash\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[substituted\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[restarted\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[unchanged\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[updates\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[same\\-name\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[never\\-down\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[never\\-up\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[running\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[cleanup\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[stopped\\-always\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[node\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[volume\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[port\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[socket\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[different\\-id\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[different\\-config\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[different\\-volume\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[absent\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[stopped\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[changed\\-policy\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_configured_server_example::test_configured_server_example",
+   "reason": "서버 설정 예시는 실제 프로그램이 읽는 값과 같아야 합니다."
+  },
+  {
+   "test": "tests\\.integration\\.single_operator_journey::test_emergency_release",
+   "reason": "한 사람이 건 비상 정지는 실제 서버에서 기다린 뒤 다시 로그인하고 승인해야 풀려야 합니다."
+  },
+  {
+   "test": "tests\\.integration\\.single_operator_journey::test_stop_after_approval",
+   "reason": "한 사람이 작업을 승인한 직후에도 비상 정지가 실제 서버에 바로 적용되어야 합니다."
   }
  ],
  "exceptions": [

@@ -54,6 +54,12 @@ python tools/founding_prepare.py plan --temporary --public P --dsn-file D --evid
 
 PC5에서 기존 sign_issuance.py control로 서명하고 PC2에서 기존 prepare_leaf.py로 CP만 발급한다. 임시와 본 계획은 매번 새 작업 번호와 plan.json, legacy.json, use01b.json을 생성한다. 세 파일과 서명 plan-signatures.json은 해당 작업 번호의 T/founding 하위에 설치한다. 임시 발급 이력은 PC2가 다시 대조한다. 01b 뒤 PC2의 봉인 결과 closure.json을 PC3 설치 원장에 전달하고 기존 폐쇄 등록과 한 사람 방식 활성화를 완료한다.
 
+### 본 계획 전에 PC3의 접속 계정 바꾸기
+
+설치 계획과 임시 계획에는 이전 DB의 조회 계정을 쓴다. 서버를 멈춘 상태에서 별도 설치 관리자가 창설 표 설치를 마치고 [운영 계정 설정과 대조](../deploy/lan/transition/SUCCESSION.md)를 완료하면, 그 관리자가 PC3에서 D를 승인된 창설 원장 운영 계정의 접속 파일로 교체한다. 이미 같은 계정을 쓰고 있다면 실제 로그인과 대조 결과를 확인한다. 대상 DB·조직·복구 세대가 이전과 같아야 한다. 접속이 안 되거나 대조가 다르면 본 계획을 만들지 않는다.
+
+D는 같은 상태 폴더의 root 전용 일반 파일로 유지한다. 접속 문자열을 화면이나 명령 기록에 남기지 않는다. 봉인 등록과 승인 방식 설정, 백업에는 각 절차의 전용 접속을 쓰고 D에 저장하지 않는다. 설치 계획과 임시 계획은 D의 내용을 포함하지 않는다. 창설 때는 D에서 읽은 접속 정보가 비공개 상태에 기록되므로 본 계획부터 마감까지 D를 바꾸지 않는다.
+
 ~~~text
 python tools/founding_prepare.py plan --public P --dsn-file D --evidence E --requester <requester> --out <full>
 ~~~

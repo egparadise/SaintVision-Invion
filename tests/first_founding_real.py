@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives import serialization as ser
 from node_transition_approval import TRUST, digest
 from node_founding_approval import canonical
 from five_fleet_regular_cycle import RegularCycle, checked_json, publish_json, retain_control_certificate
-from five_fleet_stop import publication
+from five_fleet_stop import publication, stop_login
 from package_normal_renewal import package
 import node_fixed_backup as backup
 import node_first_release_cli as cli
@@ -235,7 +235,7 @@ def split(linux, cycle, csrs, number, secret):
         revocations=r.tmp / "revoked",
         safety_window_hours=48,
         leaf_valid_seconds=171000 if number == 1 else 258900,
-        overlap_seconds=14400,
+        overlap_seconds=14400 if number == 1 else 21600,
     )
     with psycopg.connect(state["adminDSN"]) as locked:
         ca, expected = exchange.capture(pilot, args, state, active, csrs, locked)
@@ -272,6 +272,8 @@ def split(linux, cycle, csrs, number, secret):
             nonce,
             "--safety-window-hours",
             args.safety_window_hours,
+            "--overlap-seconds",
+            args.overlap_seconds,
             "--leaf-valid-seconds",
             args.leaf_valid_seconds,
             *[v for file in csrs.values() for v in ("--csr", file)],
@@ -279,6 +281,18 @@ def split(linux, cycle, csrs, number, secret):
 
     cycle.cp("request-leaf-renewal", *inputs())
     raw = request.read_bytes()
+    if os.getenv("INV_FOUR_RELAY") == "1" and number == 2:
+        # Synthetic CP fixture only. Shorten before any confirmation or issuance;
+        # the normal validators, DB, stop TTL and clocks are unchanged.
+        from datetime import timedelta
+        body = renewal.parse(raw)["request"]
+        body["expires"] = renewal.stamp(renewal.utc(body["created"])+timedelta(minutes=5))
+        body["serials"] = renewal.serials(body)
+        key_cp = ser.load_pem_private_key((cycle.state/"control-key.pem").read_bytes(), None)
+        raw = renewal.canonical(dict(request=body, source=renewal.sign(renewal.SOURCE, body, key_cp)))
+        r.put(cycle.state/("renewal-"+body["operation"]+".request"), raw)
+        r.put(request, raw)
+        r.mark("FOUR_SYNTHETIC_FIVE_MINUTE_REQUEST")
     import io, contextlib
     r.mark("renewal request and confirmation wait start")
     with (
@@ -296,6 +310,23 @@ def split(linux, cycle, csrs, number, secret):
     approval = cycle.output / "approval.json"
     r.put(response, answer)
     r.put(approval, proof)
+    assert json.loads(raw)["request"]["overlapSeconds"] == args.overlap_seconds
+    if number == 2:
+        journal = cycle.state / "leaf-rotation-batch.json"
+        before = journal.read_bytes() if journal.exists() else None
+        assert not cycle.bundle.exists()
+        wrong = inputs()
+        wrong[wrong.index("--overlap-seconds") + 1] = 14400
+        attempt = subprocess.run(
+            [sys.executable, cycle.pilot, "--state", cycle.state, "import-leaf-renewal",
+             *map(str, wrong), "--approval", approval, "--response", response, "--output", cycle.bundle],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=180,
+        )
+        assert attempt.returncode == 1 and not attempt.stdout
+        assert b"LAN import-leaf-renewal failed (ValueError)" in attempt.stderr
+        assert (journal.read_bytes() if journal.exists() else None) == before
+        assert not cycle.bundle.exists()
+        print("OVERLAP_14400_REJECTED_NO_CHANGE", flush=True)
     for retry in range(2):
         cycle.cp(
             "import-leaf-renewal",
@@ -310,6 +341,10 @@ def split(linux, cycle, csrs, number, secret):
         if not retry:
             first = (cycle.bundle / "batch.json").read_bytes()
         assert first == (cycle.bundle / "batch.json").read_bytes()
+    from node_overlap_authorization import utc
+    manifest = json.loads(first)
+    assert (utc(manifest["overlapExpiresAt"]) - utc(manifest["createdAt"])).total_seconds() == args.overlap_seconds
+    print("OVERLAP_SECONDS_OK", number, args.overlap_seconds, flush=True)
     r.mark(cycle.bundle.name + " split import and retry")
 
 
@@ -320,12 +355,18 @@ def run(linux, doc):
     normal = home / "normal"
     with tarfile.open(home / "regular.tar") as tar:
         tar.extractall(normal, filter="data")
+    handover = getattr(r, "handover", None)
+    if handover:
+        stop_dsn = handover.stop_login("create")
+        handover.stop_login("check")
     old = os.umask(0o077)
     try:
         archives(linux, doc)
     finally:
         os.umask(old)
     r.mark("encrypted recovery set")
+    if handover:
+        handover.restart()
     secret = secrets.token_hex(32).encode()
     r.put(home / "ca.pw", secret)
     r.put(
@@ -339,20 +380,28 @@ def run(linux, doc):
     for slot, node in linux.ids.items():
         csrs[node] = home / (slot + ".csr")
         r.put(csrs[node], linux.csrs[slot])
-    for number, label in enumerate(["five-renew", "five-rerenew"], 1):
+    if not handover:
+        _, stop_dsn = stop_login(linux.state, r.owner)
+    labels = ["five-renew"] if handover else ["five-renew", "five-rerenew"]
+    for number, label in enumerate(labels, 1):
         cycle = RegularCycle(
             pilot=normal / "tools/lan_pilot.py",
             worker=normal / "deploy/lan/worker_leaf_rotation.py",
             state=linux.state,
-            worker_roots={n: linux.workers[s] for s, n in linux.ids.items()},
+            worker_roots={n: linux.workers[s] for s, n in linux.ids.items() if n in csrs},
             output=home / ("output-" + label),
             bundle=home / label,
         )
         req = dict(
-            command=label, scenario="founding", tenant=r.tenant, epoch=r.epoch, database=dict(dsn=r.owner)
+            command=label, scenario="founding", tenant=r.tenant, epoch=r.epoch, database=dict(dsn=linux.dsn.read_text().strip() if handover else r.owner)
         )
         split(linux, cycle, csrs, number, secret)
         r.mark(label + " prepared")
+        if os.getenv("INV_FOUR_RELAY") == "1" and number == 2:
+            from four_live import journey
+            linux.operation = doc["operation"]
+            journey(linux, cycle, req)
+            break
         cycle.preflight()
         for node, root in cycle.workers.items():
             print("INSTALL_SLOT", number, next(k for k,v in linux.ids.items() if v == node), flush=True)
@@ -424,7 +473,7 @@ def run(linux, doc):
             publish_json(receipt, proof)
             receipts.extend(["--finalized-receipt", receipt])
         cycle.cp("retire-leaf-rotation-batch", "--bundle", cycle.bundle, *receipts)
-        with psycopg.connect(r.owner) as db:
+        with psycopg.connect(linux.dsn.read_text().strip() if handover else r.owner) as db:
             assert (
                 db.execute(
                     """SELECT channel_version,count(DISTINCT node_id) FROM sv_transition.closed_node_steps
@@ -434,3 +483,20 @@ def run(linux, doc):
                 == [(i, 5) for i in range(1, number + 2)]
             )
         r.mark(label + " five finalized and retired")
+        if os.getenv("INV_FOUR_RELAY") == "1":
+            from four_live import depart
+            depart(linux, cycle)
+            del csrs[linux.ids["node5"]]
+
+    if handover:
+        handover.stop_login("revoke")
+    else:
+        stop_login(linux.state, r.owner, "revoke")
+        stop_login(linux.state, r.owner, "revoke")
+        stop_login(linux.state, r.owner, reject=True)
+    try:
+        with psycopg.connect(stop_dsn, connect_timeout=5):
+            raise AssertionError("retired connection accepted")
+    except psycopg.OperationalError:
+        pass
+    r.mark("RENEWAL_LOGIN_LIFECYCLE_OK")

@@ -10,7 +10,8 @@ from uuid import uuid4
 
 from . import single_approval as sa
 from .approvals import ApprovalStore, digest, view as approval_view
-from .business_auth import active_account, permission
+from .business_auth import active_account, kernel_grant, permission
+from .containment import operator, require_execution
 from .contracts import validate_contract
 from .control import Control
 from .db import BoundDatabase
@@ -71,6 +72,39 @@ def load(conn, database, principal, binding_id, required=None):
     return row, lock, run, actor, workspace
 
 
+def _self_resume(conn, database, principal, project, run_id, actor, workspace, approval_id=None):
+    """Recheck immutable origin and live authority in each admission transaction."""
+    if approval_id is None:
+        mode = sa.mode(conn, principal.tenant_id)
+    else:
+        approval = conn.execute(
+            """SELECT * FROM inv.approval_requests
+               WHERE tenant_id=%s AND project_id=%s AND run_id=%s AND approval_id=%s""",
+            (principal.tenant_id, project, run_id, approval_id),
+        ).fetchone()
+        if not approval:
+            raise DomainError("AUTH-0045", "Binding approval unavailable", 403)
+        mode = sa.check(conn, approval)
+    if mode["mode"] != sa.SINGLE:
+        return
+    require_execution(conn)
+    subject = principal.subject_id
+    grant = kernel_grant(conn, project, subject)
+    if (
+        mode["operator_subject"] != subject
+        or actor["roleCode"] != "owner"
+        or not grant
+        or not all(grant[k] for k in ("enabled", "can_request", "can_approve", "created_as_owner"))
+        or operator(conn, principal, "can_approve")["person_id"] != mode["operator_person_id"]
+        or not conn.execute(
+            """SELECT 1 FROM inv.workspace_starts WHERE tenant_id=%s AND project_id=%s
+               AND run_id=%s AND workspace_id=%s AND requester_id=%s AND recovery_epoch=%s""",
+            (principal.tenant_id, project, run_id, workspace["workspace_id"], subject, database.recovery_epoch),
+        ).fetchone()
+    ):
+        raise DomainError("AUTH-0045", "Only the project creator may resume their own Studio Run", 403)
+
+
 def check_admission(conn, database, principal, project, run_id, data, binding_id, *, replay=False):
     linked = conn.execute("SELECT 1 FROM inv.business_runs WHERE run_id=%s", (run_id,)).fetchone()
     if not linked:
@@ -79,7 +113,7 @@ def check_admission(conn, database, principal, project, run_id, data, binding_id
         return
     if binding_id is None:
         raise DomainError("AUTH-0045", "Business Run requires its binding", 403)
-    row, lock, run, _, workspace = load(conn, database, principal, binding_id, "can_request")
+    row, lock, run, actor, workspace = load(conn, database, principal, binding_id, "can_request")
     if (
         row["project_id"] != project
         or row["run_id"] != run_id
@@ -93,6 +127,7 @@ def check_admission(conn, database, principal, project, run_id, data, binding_id
         raise DomainError("AUTH-0045", "Binding identity differs", 403)
     if replay:
         return  # Previously accepted response cannot issue another command.
+    _self_resume(conn, database, principal, project, run_id, actor, workspace, row["approval_id"])
     if lock["released_at"] is not None or str(row["recovery_epoch"]) != database.recovery_epoch:
         raise DomainError("AUTH-0045", "Binding is no longer current", 403)
     if run["version"] != row["bound_run_version"] or workspace["status"] != "ready":
@@ -241,7 +276,8 @@ class BusinessHandoff:
                 key,
                 {"workspaceId": workspace_id, **data},
             )
-            run, _, current = scope(conn, self.db, principal, project, run_id)
+            run, actor, current = scope(conn, self.db, principal, project, run_id)
+            _self_resume(conn, self.db, principal, project, run_id, actor, current)
             if current["workspace_id"] != workspace_id:
                 raise DomainError("AUTH-0011", "Workspace differs from Run", 403)
             if prior is not None:
@@ -322,12 +358,11 @@ class BusinessHandoff:
             self.workspace.working.locked() as root_fd,
             self.db.transaction(principal.tenant_id) as conn,
         ):
-            if sa.mode(conn, principal.tenant_id)["mode"] == sa.SINGLE:
-                raise DomainError("AUTH-0045", "Business handoff requires independent approval", 403)
             prior = self.ledger._ledger(
                 conn, principal, project, "business.prepare", key, {"runId": run_id, **data}
             )
-            run, _, current = scope(conn, self.db, principal, project, run_id)
+            run, actor, current = scope(conn, self.db, principal, project, run_id)
+            _self_resume(conn, self.db, principal, project, run_id, actor, current)
             if prior is not None:
                 validate_contract("BusinessBindingView", prior)
                 return prior
@@ -407,9 +442,8 @@ class BusinessHandoff:
 
     def enqueue(self, principal, binding_id, key):
         with self.db.transaction(principal.tenant_id) as conn:
-            if sa.mode(conn, principal.tenant_id)["mode"] == sa.SINGLE:
-                raise DomainError("AUTH-0045", "Business handoff requires independent approval", 403)
-            row, lock, _, _, _ = load(conn, self.db, principal, binding_id, "can_request")
+            row, lock, _, actor, workspace = load(conn, self.db, principal, binding_id, "can_request")
+            _self_resume(conn, self.db, principal, row["project_id"], row["run_id"], actor, workspace, row["approval_id"])
             if lock["held_by_subject_id"] != principal.subject_id:
                 raise DomainError("AUTH-0045", "Binding requester required", 403)
             data = {

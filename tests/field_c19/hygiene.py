@@ -88,19 +88,14 @@ def quiet():
     assert os.environ["GITHUB_ACTIONS"] == "true"
     overlap()
     with Site() as t:
-        out = t.no("a normal server", "NB-167", (), "키를 쓰지 마세요", 3)
-        for _ in range(4):
-            units = sorted(set(re.findall(r": (\S+\.(?:service|timer))", out)))
-            note("FOUND", *units, *re.findall(r"(?:프로그램|포트|로그인): .*", out))
-            for unit in units:  # the operator does this by hand; here the runner is thrown away
-                subprocess.run(["systemctl", "stop", unit, unit.replace(".service", ".socket")], capture_output=True, stdin=subprocess.DEVNULL)
-            code, out, _ = t.paste(__import__("terminal").block("NB-167"))
-            if not code:
-                break
-        assert code == 0 and "KEY_USE_CLEAR" in out, out[-900:]
-        note("OK NB-167")
-        run("systemctl", "start", "cron.service")
-        t.no("cron started again", "NB-167", (), "cron", 3)
+        # The approved script stays outside this public branch; only the block's own refusals are proved.
+        folder = Path("/root/sv-access")
+        folder.mkdir(mode=0o700)
+        at = {key: value for key, value in zip(re.findall(r"^[A-Z]+='<([^>]*)>'", __import__("terminal").BLOCKS["NB-167"]["text"], re.M), ("check", folder))}
+        t.no("no script", "NB-167", at)
+        (folder / "sv-keytime.sh").write_text("touch /root/ran\n")
+        t.no("another script", "NB-167", at)
+        assert not Path("/root/ran").exists()
     note("quiet PASS")
 
 

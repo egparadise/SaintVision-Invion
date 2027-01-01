@@ -457,7 +457,14 @@ def commit_bytes(pilot, path, folder, members, journal, *, installing=False):
     return result
 
 
-def authorize(conn, pilot, path, state, journal, batch_material, folder, revocations, *, apply, abort=None, persisted=False, staging=None):
+def require_no_withdrawal(conn, state):
+    # history() has acquired the transaction's membership fence, including on replay.
+    require(conn.execute("""SELECT 1 FROM sv_transition.membership_withdrawals
+        WHERE tenant=%s AND epoch=%s LIMIT 1""", (state["tenantId"],state["epoch"])).fetchone() is None,
+        "permanent withdrawal history is not supported by the restricted renewal")
+
+
+def authorize(conn, pilot, path, state, journal, batch_material, folder, revocations, *, apply, abort=None, persisted=False, staging=None, exceptional=False):
     """Validate a proposed or applied decision in the caller's transaction."""
     import json
     from node_transition_approval import secure, unique
@@ -470,6 +477,8 @@ def authorize(conn, pilot, path, state, journal, batch_material, folder, revocat
         conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (state["tenantId"],))
         mode_fields = draft_mode(conn, state["tenantId"])
     records = history(conn, state)
+    if exceptional:
+        require_no_withdrawal(conn, state)
     root = secure(folder)
     approval = secure(root / "approval.json").read_bytes()
     single = single_document(approval)
@@ -486,8 +495,9 @@ def authorize(conn, pilot, path, state, journal, batch_material, folder, revocat
     if existing:
         node, = existing
         doc, _, closed = records[node]
-        stored = conn.execute("SELECT signatures FROM inv.renewal_departures WHERE approval_sha=%s",
-                              (sha,)).fetchone()
+        stored = conn.execute("SELECT signatures FROM inv.renewal_departures WHERE approval_sha=%s "
+                              "AND tenant=%s AND epoch=%s AND removed_node=%s",
+                              (sha,state["tenantId"],state["epoch"],node)).fetchone()
         require(stored == (signatures,), "departure signatures differ")
     else:
         when = conn.execute("SELECT clock_timestamp()").fetchone()[0]
@@ -700,7 +710,7 @@ def installation_clock(pilot, batch):
 
 def command(pilot, args):
     import json
-    import psycopg
+    from node_departure_session import departure_connection, admission
     from node_transition_approval import secure, unique
 
     path = secure(args.state)
@@ -715,7 +725,7 @@ def command(pilot, args):
         if args.previous_archive is None and journal["phase"] in ("prepared", "staging", "staged"):
             installation_clock(pilot, batch)
         if args.inspect:
-            with psycopg.connect(state["adminDSN"]) as conn:
+            with departure_connection(args, state, journal, members, pilot) as conn:
                 proposal = draft(conn, pilot, path, state, journal, material, args)
             from node_departure_receipt import canonical
             print(canonical(proposal).decode())
@@ -730,19 +740,25 @@ def command(pilot, args):
             require({p.name for p in source.iterdir()} == {n+".json" for n in floors}, "unexpected floor files")
             abort = dict(previous=previous, floors=floors, nonce=sha)
         require(not args.apply or args.confirm == sha, "confirm exact departure digest")
-        with psycopg.connect(state["adminDSN"]) as conn:
+        with departure_connection(args, state, journal, members, pilot) as conn:
             doc, actual, live, commits = authorize(conn,pilot,path,state,journal,material,args.departure,
-                                             args.revocations,apply=args.apply,abort=abort)
+                                             args.revocations,apply=args.apply,abort=abort,
+                                             exceptional=getattr(args, "installation_login", None) is not None)
             require(actual == sha, "approval changed")
+            if getattr(args, "installation_login", None) is not None:
+                require(doc["removedNodeId"] == args.stopped_node, "stop confirmation differs")
             if args.apply and (abort or journal["phase"] == "finalized"):
                 if not abort:
                     close_after_finalized(conn,pilot,path,state,journal,material,doc,sha,live,apply=False)
                 # Publish only after the ledger has assigned its durable approval time.
                 conn.commit()
+                if getattr(args, "installation_login", None) is not None:
+                    admission(conn, state, args.stopped_node)
                 require(pilot.load(path) == state and pilot._load_batch_journal(path) == journal,
                         "renewal changed during approval")
                 doc, actual, live, commits = authorize(conn,pilot,path,state,journal,material,args.departure,
-                    args.revocations,apply=False,abort=abort,persisted=True)
+                    args.revocations,apply=False,abort=abort,persisted=True,
+                    exceptional=getattr(args, "installation_login", None) is not None)
                 require(actual == sha, "approval changed during publication")
             if journal["phase"] == "finalized":
                 close_after_finalized(conn,pilot,path,state,journal,material,doc,sha,live,apply=args.apply)
@@ -800,6 +816,8 @@ def draft(conn, pilot, path, state, journal, material, args):
     conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (state["tenantId"],))
     mode_fields = draft_mode(conn, state["tenantId"])
     records = history(conn, state)
+    if getattr(args, "installation_login", None) is not None:
+        require_no_withdrawal(conn, state)
     live = {row["nodeId"] for row in pilot.active_configured_nodes(state)}
     excluded = set(records) | set(withdrawn_devices(conn, state))
     missing = set(members) - live - excluded
@@ -853,7 +871,7 @@ def draft(conn, pilot, path, state, journal, material, args):
 
 def removed_attempts(conn,tenant,epoch,removed,batch_sha,origin):
     attempts = conn.execute("""SELECT s.attempt_id::text,s.publication,f.phase FROM inv.node_renewal_scopes s
-        LEFT JOIN inv.node_renewal_fences f USING(attempt_id)
+        LEFT JOIN inv.node_renewal_fences f USING(attempt_id,tenant_id,node_id)
         WHERE s.tenant_id=%s AND s.epoch=%s AND s.node_id=%s AND s.batch_sha256=%s ORDER BY s.publication""",
         (tenant,epoch,removed,batch_sha)).fetchall()
     pending = conn.execute("""SELECT a.attempt_id::text,a.grant_sha

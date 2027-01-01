@@ -184,12 +184,16 @@ def test_the_workflow_publishes_the_login_only_after_the_search():
                                                         "Print reports", "Upload journey")]
     assert last == list(range(len(names) - 4, len(names)))
     search_step, show, upload = (steps()[at] for at in last[1:])
-    assert search_step["id"] == "searched" and search_step["if"] == "always() && matrix.artifact == 'real-login'"
-    only = "always() && (matrix.artifact != 'real-login' || steps.searched.outcome == 'success')"
-    folder = "${{ matrix.artifact == 'real-login' && format('{0}/searched', runner.temp) || '" + OUT + "' }}"
+    assert search_step["id"] == "searched" and search_step["if"] == "always() && (matrix.artifact == 'real-login' || matrix.single == true)"
+    only = "always() && ((matrix.artifact != 'real-login' && matrix.single != true) || steps.searched.outcome == 'success')"
+    folder = "${{ (matrix.artifact == 'real-login' || matrix.single == true) && format('{0}/searched', runner.temp) || '" + OUT + "' }}"
     assert show["if"] == upload["if"] == only
     assert show["env"] == {"FOLDER": folder} and upload["with"]["path"] == folder + "/"
     assert "continue-on-error" not in json.dumps(steps())
     run = one("Run the screen journey")
     assert run["env"]["INV_LOGIN_SECRET_VALUES"] == "${{ runner.temp }}/login-secret-values"
+    jobs = yaml.safe_load((ROOT / ".github/workflows/next-core-resume-journey.yml").read_text(encoding="utf-8"))["jobs"]
+    cases = jobs["screen-journeys"]["strategy"]["matrix"]["include"]
+    assert {case["artifact"] for case in cases if case.get("single") is True} == {"single-release", "single-recent"}
+    assert 'if [[ "$ARTIFACT" == real-login || "$ARTIFACT" == single-* ]]; then' in run["run"]
     assert run["run"].index("exec >") < run["run"].index("python -m pytest")

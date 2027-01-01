@@ -470,7 +470,7 @@ jobs:
   # fleet with node5 on the PC5 manager image and its volume, kills the first PC5 install, resumes it
   # and closes two renewals. It runs on Linux, so it is no proof of Windows or of the PC5 renewal
   # commands. The other case replaces a founding that really expired (11 minutes).
-  # The 10-minute approval wait is shortened and the test says so. The full wait is measured apart.
+  # In these two the 10-minute approval wait is shortened and the test says so. login-handover waits in full.
   five-node-founding:
     name: five-node-founding (${{ matrix.case }})
     runs-on: ubuntu-24.04
@@ -479,12 +479,35 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - case: four-relay
+            pending: '0'
+            window: '1'
+            real_wait: '0'
+            target: tests/pg_founding_restricted.py
+            done: FOUR_FOUNDED_RELAY_OK
+          - case: four-pending
+            pending: '1'
+            window: '1'
+            real_wait: '0'
+            target: tests/pg_founding_restricted.py
+            done: FOUR_FOUNDED_RELAY_OK
           - case: initial-two-renewals
             window: '1'
+            real_wait: '0'
+            target: tests/pg_founding_restricted.py
             done: FIVE_FOUNDING_TWO_RENEWALS_OK
           - case: expired-switched-succession
             window: '0'
+            real_wait: '0'
+            target: tests/pg_founding_restricted.py
             done: FIVE_RESTRICTED_SUCCESSION_OK
+          # From today's read-only login to the restricted founding login and the first renewal, with the
+          # guide's own command blocks. Both ten minute approval waits are real.
+          - case: login-handover
+            window: '1'
+            real_wait: '1'
+            target: tests/pg_founding_handover.py::test_read_only_to_founding_first_renewal
+            done: S3_READER_S4_INSTALLER_S9_FOUNDING_FIRST_RENEWAL_OK
     steps:
       - uses: actions/checkout@v4
         with:
@@ -496,7 +519,18 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age
-          python -m pip install . ./services/control-plane pytest httpx uvicorn
+          python -m pip install . ./services/control-plane pytest httpx uvicorn pexpect
+      - uses: actions/checkout@v4
+        if: startsWith(matrix.case, 'four-')
+        with:
+          persist-credentials: false
+          ref: 22139b46713d727ca45a62a147dad43ce9ce8168
+          path: access-trial
+      - name: Check isolated local SSH service
+        if: startsWith(matrix.case, 'four-')
+        run: |
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS env PATH="$PATH" bash tests/four_live_setup.sh init
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS env PATH="$PATH" bash tests/four_live_setup.sh smoke
       - name: Build deployment recipes and prepare isolated services
         run: |
           set -euo pipefail
@@ -534,8 +568,10 @@ jobs:
           path: baseline
       - name: Found five nodes and run the case
         env:
+          INV_PENDING: ${{ matrix.pending }}
+          INV_FOUR_RELAY: ${{ startsWith(matrix.case, 'four-') && '1' || '0' }}
           INV_FOUNDING_CONTAINERS: '1'
-          INV_FOUNDING_REAL_WAIT: '0'
+          INV_FOUNDING_REAL_WAIT: ${{ matrix.real_wait }}
           INV_INITIAL_WINDOW: ${{ matrix.window }}
         run: |
           set -euo pipefail
@@ -543,6 +579,7 @@ jobs:
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           pg_restore --version | grep -F ' 16.'
           sudo git config --global --add safe.directory "$PWD/baseline"
+          sudo git config --global --add safe.directory "$PWD"
           if test "$INV_INITIAL_WINDOW" = 1; then
             python tools/package_normal_renewal.py --repository "$PWD/baseline" --output "$RUNNER_TEMP/n.tar"
             mkdir "$RUNNER_TEMP/n"
@@ -551,14 +588,35 @@ jobs:
           fi
           mkdir -p dist
           trap 'sudo chown -R "$(id -u):$(id -g)" dist' EXIT
-          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS,INV_TEST_ADMIN_DSN,INV_INITIAL_WINDOW,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH \
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS,INV_TEST_ADMIN_DSN,INV_INITIAL_WINDOW,INV_FOUR_RELAY,INV_PENDING,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH \
             env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals \
-            --junitxml="$PWD/dist/five-node-founding-${{ matrix.case }}.xml" tests/pg_founding_restricted.py | tee "$RUNNER_TEMP/founding.log"
+            --junitxml="$PWD/dist/five-node-founding-${{ matrix.case }}.xml" '${{ matrix.target }}' | tee "$RUNNER_TEMP/founding.log"
           grep -F '${{ matrix.done }}' "$RUNNER_TEMP/founding.log"
-          test "$(grep -cF SHORTENED_10_MINUTE_APPROVAL_WAIT "$RUNNER_TEMP/founding.log")" = 2
-          if test "$INV_INITIAL_WINDOW" = 1; then
+          if test "$INV_FOUR_RELAY" = 1; then
+            for line in FOUR_WRONG_DATABASE_TENANT_EPOCH_REFUSED FOUR_DEPARTURE_CLOSED FOUR_ACCESS_OPEN FOUR_ARCHIVE_MISSING_REFUSED_THEN_RESTORED FOUR_REMOVED_WRITE_REFUSED FOUR_ACTIVE_UNREACHABLE_STOPPED FOUR_CLOCK FOUR_LATE_INSTALL_REFUSED FOUR_FINALIZE_DISCONNECTED FOUR_RELAY_RETIRED; do
+              grep -F "$line" "$RUNNER_TEMP/founding.log"
+            done
+            test "$(grep -cF FOUR_VERIFIED "$RUNNER_TEMP/founding.log")" = 8
+            test "$(grep -cF FOUR_FINISHED_REOPEN_AND_WRITE_REFUSED "$RUNNER_TEMP/founding.log")" = 4
+            if test "$INV_PENDING" = 1; then
+              grep -F FOUR_MIXED_GENERATION_REFUSED "$RUNNER_TEMP/founding.log"
+              grep -F FOUR_PENDING_CLOSED_OTHER_TENANT_INTACT_ROLLBACK_OK "$RUNNER_TEMP/founding.log"
+            fi
+          fi
+          if test '${{ matrix.case }}' = login-handover; then
+            if grep -F SHORTENED_10_MINUTE_APPROVAL_WAIT "$RUNNER_TEMP/founding.log"; then exit 1; fi
+            for line in NB180_UNSWAPPED_REJECTED S13_RUNTIME_OBSERVED_FIVE RENEWAL_LOGIN_LIFECYCLE_OK; do
+              grep -F "$line" "$RUNNER_TEMP/founding.log"
+            done
             test "$(grep -cF FIRST_RELAY_SEALED "$RUNNER_TEMP/founding.log")" = 5
-            for line in CONTAINER_JOB_OK 'BACKUP_11_OK MARKERS_15_OK' 'PC5 stopped SIGKILL rollback refused publication resumed'; do
+          else
+            test "$(grep -cF SHORTENED_10_MINUTE_APPROVAL_WAIT "$RUNNER_TEMP/founding.log")" = 2
+          fi
+          if test "$INV_INITIAL_WINDOW" = 1 && test '${{ matrix.case }}' != login-handover; then
+            test "$(grep -cF FIRST_RELAY_SEALED "$RUNNER_TEMP/founding.log")" = 5
+            test "$(grep -cF RENEWAL_LOGIN_LIFECYCLE_OK "$RUNNER_TEMP/founding.log")" = 1
+            for line in CONTAINER_JOB_OK 'BACKUP_11_OK MARKERS_15_OK' 'PC5 stopped SIGKILL rollback refused publication resumed' \
+              OVERLAP_14400_REJECTED_NO_CHANGE 'OVERLAP_SECONDS_OK 1 14400' 'OVERLAP_SECONDS_OK 2 21600'; do
               grep -F "$line" "$RUNNER_TEMP/founding.log"
             done
           fi
