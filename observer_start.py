@@ -146,9 +146,11 @@ def compare(pin, copy):
     shell = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
     out = call(shell + ["[Console]::OutputEncoding=[Text.Encoding]::UTF8; $a=@((Get-ScheduledTask "
                         f"-TaskPath '\\' -TaskName '{TASK}' -ErrorAction Stop).Actions); "
-                        "if ($a.Count -ne 1) { exit 3 }; $a[0].Execute"],
+                        "if ($a.Count -ne 1) { exit 3 }; ConvertTo-Json @($a[0].Execute, $a[0].Arguments)"],
                "관측 예약 작업을 찾지 못했습니다. 먼저 등록하세요", env=windows_shell())
-    exe = out.decode("utf-8-sig").strip().strip('"')
+    exe, given = json.loads(out.decode("utf-8-sig"))
+    need(given == f'-I -B "{root / "pc5_observer_task.py"}"', "예약 작업에 적힌 인자가 제품이 정한 것과 다릅니다")
+    exe = (exe or "").strip('"')
     need(Path(exe).is_absolute(), "관측 예약 작업의 Python 경로가 절대 경로가 아닙니다")
     version = python_of(exe)
     need(version == pin["python"], f"등록한 Python은 {pin['python']}인데 지금은 {version}입니다")

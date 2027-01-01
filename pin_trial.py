@@ -54,7 +54,7 @@ def block(copy, pin_sha, do, window=None, tool_sha=None):
     values = {"<check, start, after 중 하나>": do, "<예약 작업에 등록한 Python 3.14의 절대 경로>": NEW,
               "<fieldtrial이 든 배포 사본 폴더의 절대 경로>": str(copy),
               "<사전 등록에 적은 등록 값 파일의 SHA-256 64자>": pin_sha,
-              "{{C19_OBSERVER_START_SHA256}}": tool_sha or sha(TOOL)}
+              sha(TOOL): tool_sha or sha(TOOL)}
     if window:
         values["<after에서만. start가 알려 준 창 번호 32자>"] = window
     text = BLOCK
@@ -122,6 +122,24 @@ code, out = run("check", *base)
 ok("맞으면 SAME", code == 0 and f"SAME {commit} Python {version}" in out, out)
 
 
+def task_arguments(text):
+    """Change only what the registered task passes to Python, as another administrator could."""
+    say = lambda s: "'" + s.replace("'", "''") + "'"
+    subprocess.run(["powershell.exe", "-NoProfile", "-Command", "$ErrorActionPreference='Stop'; Set-ScheduledTask -TaskPath '\\' "
+                    f"-TaskName SaintVisionObserver -Action (New-ScheduledTaskAction -Execute {say(NEW)} -Argument {say(text)}) | Out-Null"],
+                   check=True, env=SHELL)
+
+
+GIVEN = f'-I -B "{ROOT}\\pc5_observer_task.py"'
+
+
+def other_arguments(label, *args):
+    for name, text in (("옵션 추가", GIVEN + " --check"), ("-I 빠짐", GIVEN[3:]), ("다른 스크립트", GIVEN.replace("pc5_", "x_"))):
+        task_arguments(text)
+        refused(f"{label}: 예약 작업의 인자만 다름, {name}", "예약 작업에 적힌 인자", *args)
+    task_arguments(GIVEN)
+
+
 def altered(name, change, text):
     data = json.loads(pin.read_text(encoding="utf-8"))
     change(data)
@@ -130,6 +148,9 @@ def altered(name, change, text):
     refused(name, text, "start", "--pin", other, "--pin-sha256", sha(other), "--copy", copy)
 
 
+other_arguments("check", "check", *base)
+other_arguments("start", "start", *base)
+ok("인자를 되돌리면 SAME", run("check", *base)[0] == 0)
 altered("다른 3.14 판", lambda d: d.update(python="3.14.99"), "3.14.99")
 altered("등록한 Python이 3.12", lambda d: d.update(python="3.12.10"), "빈칸")
 altered("제품 커밋 빈칸", lambda d: d.update(productCommit=""), "빈칸")
@@ -216,6 +237,7 @@ for _ in range(60):
     time.sleep(2)
 code, out = block(fixture, H2, "after", window)
 ok("끝난 뒤 같은 프로그램", code == 0 and f"SAME {window} Incomplete" in out, out)
+other_arguments("after", "after", *base2, "--window", window)
 where = ROOT / "external_monotonic_observer.py"
 keep = where.read_bytes()
 where.write_bytes(keep + b"#\n")
