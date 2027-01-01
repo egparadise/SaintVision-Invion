@@ -1044,7 +1044,7 @@
    "jobs": [
     {
      "name": "frontend",
-     "minimumPassed": 1974
+     "minimumPassed": 2113
     },
     {
      "name": "Portal Container Build & Hardened Runtime Smoke"
