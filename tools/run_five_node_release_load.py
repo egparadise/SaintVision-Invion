@@ -846,6 +846,26 @@ def _write_json(path: Path, value: dict[str, Any]) -> None:
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def screen_contracts():
+    """Resolve the checked-out package before importing any installed inv package."""
+    import importlib.util
+    import sys
+
+    source = Path(__file__).resolve().parents[1] / "services/control-plane/src"
+    package = source / "inv"
+    sys.path.insert(0, str(source))
+    for name, relative in (("inv", "__init__.py"), ("inv.contracts", "contracts.py"),
+                           ("inv.approvals", "approvals.py")):
+        file = package / relative
+        _require(file.is_file() and file.resolve() == file, "approved inv file missing")
+        spec = importlib.util.find_spec(name)
+        _require(spec and spec.origin and Path(spec.origin).resolve() == file, "wrong inv source")
+    from inv import contracts, approvals
+    _require(Path(contracts.__file__).resolve() == package / "contracts.py" and
+             Path(approvals.__file__).resolve() == package / "approvals.py", "wrong inv source")
+    contracts.catalog()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, required=True)
@@ -869,10 +889,13 @@ def main(argv: list[str] | None = None) -> int:
         manifest = _read_json(args.manifest)
         if args.execute and (args.screen_field or args.screen_drafts or "screen" in manifest):
             try:
-                if args.screen_drafts:
-                    import sys
-                    root = Path(__file__).resolve().parents[1]
-                    sys.path[:0] = [str(root), str(root / "services/control-plane/src")]
+                screen_contracts()
+            except Exception:
+                result = dict(status="UNMEASURED", reason="APPROVED_INV_CONTRACTS_UNAVAILABLE",
+                              formalAcceptance=False)
+                print(json.dumps(result, sort_keys=True))
+                return 3
+            try:
                 from tools.screen_load import run
                 _require(args.screen_field and "screen" in manifest, "screen mode required")
                 result = run(manifest, args)
