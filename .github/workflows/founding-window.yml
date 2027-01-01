@@ -29,7 +29,7 @@ jobs:
           sed "1s|^FROM golang@[^ ]* |FROM $go_image |" deploy/lan/Dockerfile.node.transition-remote > "$RUNNER_TEMP/Node"
           docker build --pull=false -f "$RUNNER_TEMP/Node" -t founding-node:trial .
           mkdir "$RUNNER_TEMP/probe"
-          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/probe:/out" -w /src/services/node-agent -e CGO_ENABLED=0 "$go_image" sh -ec 'go build -trimpath -o /out/probe ./tests/probe && go build -trimpath -o /out/inv-supervisor ./cmd/inv-supervisor'
+          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/probe:/out" -w /src/services/node-agent -e CGO_ENABLED=0 "$go_image" sh -ec 'go build -buildvcs=false -trimpath -o /out/probe ./tests/probe && go build -buildvcs=false -trimpath -o /out/inv-supervisor ./cmd/inv-supervisor'
           docker build --pull=false --network=none -f deploy/lan/Dockerfile.probe -t founding-probe:trial "$RUNNER_TEMP/probe"
           docker build --pull=false -f deploy/Dockerfile.backend -t founding-api:trial .
           cid=$(docker create founding-node:trial)
