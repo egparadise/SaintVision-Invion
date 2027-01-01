@@ -102,6 +102,14 @@ jobs:
           - name: Late Answer of a Reopened Checkout
             artifact: reopened-checkout
             tests: tests/integration/test_reopened_checkout.py::test_reopened_checkout
+          - name: Single operator emergency release
+            artifact: single-release
+            single: true
+            tests: tests/integration/single_operator_journey.py::test_emergency_release
+          - name: Single operator stop after approval
+            artifact: single-recent
+            single: true
+            tests: tests/integration/single_operator_journey.py::test_stop_after_approval
           - name: Real Login Journey
             artifact: real-login
             tests: tests/integration/test_card25_real_login.py::test_real_login_journey
@@ -242,7 +250,7 @@ jobs:
           for _ in $(seq 1 60); do test -s "$INV_PART_WRITER_PROOF" && exit 0; sleep 1; done
           cat "$RUNNER_TEMP/attest.log"; exit 1
       - name: Prepare the names and certificate tool of the real login server
-        if: matrix.artifact == 'real-login'
+        if: (matrix.artifact == 'real-login' || matrix.single == true)
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq libnss3-tools
@@ -254,7 +262,7 @@ jobs:
           INV_LOGIN_SECRET_VALUES: ${{ runner.temp }}/login-secret-values
         run: |
           set -euo pipefail
-          if [ "$ARTIFACT" = real-login ]; then
+          if [[ "$ARTIFACT" == real-login || "$ARTIFACT" == single-* ]]; then
             echo 'The output of this step is shown below, once it has been searched for login secrets.'
             install -m 600 /dev/null "$INV_LOGIN_SECRET_VALUES"
             exec > .work/next-core-resume-journey/journey-output.txt 2>&1
@@ -273,22 +281,22 @@ jobs:
           PY
       - name: Search everything of the real login for its secrets before any of it is published
         id: searched
-        if: always() && matrix.artifact == 'real-login'
+        if: always() && (matrix.artifact == 'real-login' || matrix.single == true)
         run: python tools/browser_checks/publish_searched.py .work/next-core-resume-journey "$RUNNER_TEMP/login-secret-values" "$RUNNER_TEMP/searched"
       - name: Print reports
-        if: always() && (matrix.artifact != 'real-login' || steps.searched.outcome == 'success')
+        if: always() && ((matrix.artifact != 'real-login' && matrix.single != true) || steps.searched.outcome == 'success')
         env:
-          FOLDER: ${{ matrix.artifact == 'real-login' && format('{0}/searched', runner.temp) || '.work/next-core-resume-journey' }}
+          FOLDER: ${{ (matrix.artifact == 'real-login' || matrix.single == true) && format('{0}/searched', runner.temp) || '.work/next-core-resume-journey' }}
         run: |
           for f in "$FOLDER/journey-output.txt" "$FOLDER/journey-report.json" "$FOLDER/nolabel-report.json"; do
             if [ -f "$f" ]; then echo "=== $f ==="; cat "$f"; fi
           done
       - name: Upload journey & nolabel artifacts
         uses: actions/upload-artifact@v4
-        if: always() && (matrix.artifact != 'real-login' || steps.searched.outcome == 'success')
+        if: always() && ((matrix.artifact != 'real-login' && matrix.single != true) || steps.searched.outcome == 'success')
         with:
           name: ${{ matrix.artifact }}
-          path: ${{ matrix.artifact == 'real-login' && format('{0}/searched', runner.temp) || '.work/next-core-resume-journey' }}/
+          path: ${{ (matrix.artifact == 'real-login' || matrix.single == true) && format('{0}/searched', runner.temp) || '.work/next-core-resume-journey' }}/
           include-hidden-files: true
           retention-days: 14
 
