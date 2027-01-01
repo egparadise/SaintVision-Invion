@@ -45,16 +45,12 @@ DIST_DIR = ROOT / "apps" / "web" / "dist"
 
 
 def lan_database(suffix: str) -> SimpleNamespace:
-    """A disposable database whose names lan_pilot.py accepts."""
+    """A disposable database whose names lan_pilot.py accepts, new each time.
+
+    Installations on one PostgreSQL never meet, so none has to be removed for the next one.
+    """
+    suffix += "_" + uuid4().hex[:16]
     return disposable_database("saintvision_lan_" + suffix, "inv_lan_runtime_" + suffix)
-
-
-def remove_database(database: SimpleNamespace):
-    """Remove what lan_install() made on the test PostgreSQL, so that the next test can install again."""
-    with psycopg.connect(database.admin_dsn, autocommit=True) as conn:
-        conn.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(database.name)))
-        for role in (database.runtime_role, database.biz_role):
-            conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role)))
 
 
 def disposable_database(name: str, runtime_role: str) -> SimpleNamespace:
@@ -97,6 +93,8 @@ def lan_install(tmp_path: Path, database: SimpleNamespace | None = None) -> Simp
             return str(path)
 
         with psycopg.connect(database.admin_dsn, autocommit=True) as conn:
+            # lan_pilot.py would take over a role of this name: new password, more rights.
+            assert not conn.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (database.runtime_role,)).fetchone()
             conn.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(database.name)))
         init += ["--node-port", str(free_port()), "--admin-dsn-file", dsn_file("postgres", database.admin["password"]),
                  "--runtime-dsn-file", dsn_file(database.runtime_role, database.runtime_pass)]
