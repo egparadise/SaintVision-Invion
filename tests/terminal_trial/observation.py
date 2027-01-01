@@ -15,6 +15,6 @@ s=s[:i]+'''        from termtest import shell,run
 s=s.replace('shown = database.communicate(timeout=120)[0]','shown = database.result(timeout=660)').replace('assert database.returncode == 0, shown','assert shown')
 i=s.index('    done = subprocess.run([sys.executable, "-I", tool.__file__, *compare_args(sites)]')
 j=s.index('    value = json.loads',i)
-s=s[:i]+'''    run(term,3043,Path(tool.__file__).parent,sys.executable,*compare_args(sites)[2::2])
+s=s[:i]+'''    comparison=run(term,3043,Path(tool.__file__).parent,sys.executable,*compare_args(sites)[2::2])
 '''+s[j:]
-p.write_text(s)
+p.write_text(s.replace('texts = [shown, api.stdout, done.stdout]', 'texts = [shown, api.stdout, comparison]'))
