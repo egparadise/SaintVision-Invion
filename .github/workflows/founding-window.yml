@@ -26,7 +26,7 @@ jobs:
           python tools/ci_images.py postgres:16 python:3.12-slim
           minio=$(python tools/ci_images.py --ref coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629)
           go_image=$(python tools/ci_images.py --ref golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0)
-          sed "1s|^FROM golang@[^ ]* |FROM $go_image |" deploy/lan/Dockerfile.node.remote > "$RUNNER_TEMP/Node"
+          sed "1s|^FROM golang@[^ ]* |FROM $go_image |" deploy/lan/Dockerfile.node.transition-remote > "$RUNNER_TEMP/Node"
           docker build --pull=false -f "$RUNNER_TEMP/Node" -t founding-node:trial .
           docker build --pull=false -f deploy/Dockerfile.backend -t founding-api:trial .
           cid=$(docker create founding-node:trial)

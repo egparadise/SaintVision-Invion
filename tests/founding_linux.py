@@ -170,7 +170,8 @@ class Linux:
         r.put(r.window / "stopped.json", raw)
         r.put(r.window / "stopped.sig", r.operator.sign(PURPOSE.encode() + b"\0" + raw))
         r.runs += 1
-        r.mark("fresh writer inventory and signature")
+        if self.count > 1:
+            r.mark("fresh writer inventory and signature")
 
     @contextmanager
     def api(self, options):
@@ -211,15 +212,27 @@ class Linux:
         server.server_close()
         source = TRUST / "founding" / doc["operation"] / "material"
         path = r.tmp / slot
-        path.mkdir(mode=0o700)
+        import node_signed_layout as layout
+        path.mkdir(mode=0o755)
+        path.chmod(0o755)
+        state = path / "state"
+        state.mkdir(mode=0o755)
+        (state / "journal").mkdir(mode=0o700)
+        for directory in (state, state / "journal"):
+            os.chown(directory,1000,1000)
         for name, data in (
             ("node-cert.pem", (source / slot / "node-cert.pem").read_bytes()),
             ("node-key.pem", private_pem(self.keys[slot])),
             ("client-ca.pem", (source / "ca.pem").read_bytes()),
             ("peer-policy.json", (source / slot / "peer-policy.json").read_bytes()),
-            ("signer.pub", (self.state / "signer.pub").read_bytes()),
+            ("launch-signer.pub", (self.state / "signer.pub").read_bytes()),
         ):
-            r.put(path / name, data)
+            target = (state if name=="peer-policy.json" else path) / name
+            r.put(target, data)
+            if name=="node-key.pem":
+                os.chown(target,1000,1000)
+            else:
+                target.chmod(0o644)
         common = [
             "--tenant",
             r.tenant,
@@ -237,15 +250,15 @@ class Linux:
             "/config/node-key.pem",
         ]
         cid = docker(
-            "run",
-            "-d",
+            "create", "--user","1000:1000", "--network","bridge",
+            "--cpus","0.5","--pids-limit","128","--memory","256m",
             "--read-only",
             "--cap-drop",
             "ALL",
             "--security-opt",
             "no-new-privileges",
             "--mount",
-            f"type=bind,source={path},target=/state",
+            f"type=bind,source={state},target=/state",
             "--mount", f"type=bind,source={path},target=/config,readonly",
             "--publish",
             f"{self.hosts[slot]}:{port}:18443",
@@ -255,7 +268,7 @@ class Linux:
             "--listen",
             "0.0.0.0:18443",
             "--public-key",
-            "/state/signer.pub",
+            "/config/launch-signer.pub",
             "--client-ca",
             "/config/client-ca.pem",
             "--profile",
@@ -265,6 +278,25 @@ class Linux:
             "--executable",
             "/inv-node",
         )
+        entry, _ = layout.inspect_projection(cid)
+        measured = dict(image=entry["Image"], config=entry["Config"], host=entry["HostConfig"], mounts=entry["Mounts"])
+        raw = canonical(dict(purpose=layout.PURPOSE, tenant=r.tenant, epoch=r.epoch, node=device,
+                             generation=1, expires=doc["expires"], image=self.node_image, configSource=str(path),
+                             stateSource=str(state), containerSpec=digest(canonical(measured)), socket=None,
+                             cpuArgs=dict(profile="lan-observe-v1",image=self.node_image,executable="/inv-node")))
+        for directory, content in (
+            ("transition-layout", {"layout.json": raw,"layout.sig":r.operator.sign(layout.DOMAIN+raw)}),
+            ("transition-approval", {name:(TRUST/name).read_bytes() for name in ("operator.pub","operator.spki-sha256")}),
+        ):
+            dest = path/directory
+            dest.mkdir()
+            os.chown(dest,0,1000)
+            dest.chmod(0o750)
+            for name,value in content.items():
+                r.put(dest/name,value)
+                os.chown(dest/name,0,1000)
+                (dest/name).chmod(0o440)
+        docker("start",cid)
         for _ in range(30):
             try:
                 raw = docker(
@@ -273,6 +305,7 @@ class Linux:
                     "/inv-node",
                     "--observe-peer-policy-floor",
                     *common,
+                    "--fixed-layout-generation","1",
                     "--peer-floor-nonce",
                     nonce,
                 )
@@ -280,6 +313,9 @@ class Linux:
                 return canonical(json.loads(raw))
             except RuntimeError:
                 time.sleep(0.25)
+        import re
+        result = subprocess.run(["docker","logs",cid],capture_output=True)
+        print("node diagnosis",docker("inspect","--format","{{.State.Status}}",cid),re.findall(rb"NODE-[0-9]{4}", result.stdout+result.stderr))
         raise RuntimeError("node floor unavailable " + slot)
 
     def seed(self, doc):
