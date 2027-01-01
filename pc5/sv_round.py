@@ -1,0 +1,236 @@
+"""서명 장비에서 사용자가 직접 시작한다. 공개 파일만, 이미 있는 중계 접속으로만 옮긴다.
+
+gather            S3: 다섯 노드의 공개 파일을 모아 제어 서버에 놓는다
+seal              S12의 백업 바로 다음: 대상과 CA를 보고 한 번 서명해 네 PC에 정기 갱신만 남긴다
+observe           S14: 다섯 노드를 새로 관측해 제어 서버에 놓는다. 요청 직전과 반입 직전에 한 번씩
+round <묶음 해시>  S14와 그 뒤의 갱신: 계획과 확인서를 놓고, 열고, 설치 전 검사까지 한다
+"""
+import argparse
+from base64 import b64decode, b64encode
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import time
+
+BASE = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(BASE / "tools"), str(BASE / "deploy/lan")]
+import node_offline_renewal as regular
+import renewal_relay as relay
+from node_bootstrap_issuance import read
+from node_issuance_authority import append, parse, sign, unlock, verify
+from node_offline_renewal import TRUST, canonical, digest, require
+from node_transition_approval import HEX, NODE
+
+SLOTS, LINUX, CONTROL = relay.SLOTS, relay.SLOTS[:-1], "node3"
+SEAL = b"saintvision/renewal-scope/v1\0"
+LIMIT = 1 << 20
+PAPERS = {"request.json": "request.json", "response.json": "response.json", "confirmation.json": "approval.json"}
+NODE5 = ["node5.csr", "node5.json", "node5.argv.json", "bootstrap.pub", "bootstrap.spki-sha256", "transfer.pub", "transfer.spki-sha256"]
+
+
+def public(raw):
+    require(0 < len(raw) <= 65536 and b"PRIVATE KEY" not in raw.upper() and b"AGE-SECRET-KEY" not in raw.upper(), "공개 파일이 아닙니다")
+    return raw
+
+
+def config(*, nodes=True):
+    path = TRUST / "relay.json"
+    if not nodes and not path.exists():
+        path = TRUST / "relay-hosts.json"      # 노드 번호가 생기기 전에는 주소만 있다
+    cfg = relay.decode(relay.protected(path).read_bytes())
+    require(set(cfg["hosts"]) == set(LINUX), "네 PC의 접속 설정이 필요합니다")
+    if nodes:
+        require(set(cfg["nodes"]) == set(SLOTS) and len(set(cfg["nodes"].values())) == 5
+                and all(NODE.fullmatch(n) for n in cfg["nodes"].values()), "다섯 자리의 노드 번호가 필요합니다")
+    return cfg
+
+
+def call(cfg, slot, *words, data=None, timeout=150):
+    command = relay.ssh(cfg["hosts"][slot])
+    require(command[-3:] == ["sudo", "-n", relay.ENTRY], "중계 접속이 다릅니다")
+    raw = b"" if data is None else canonical(data)
+    require(len(raw) <= LIMIT, "너무 큽니다")
+    done = subprocess.run([*command[:-3], "sv-round", *words], input=raw, capture_output=True, timeout=timeout)
+    if done.returncode:
+        why = [line for line in done.stderr.decode("utf-8", "replace").splitlines() if line.startswith("refused")]
+        raise ValueError(f"{slot} {words[0]}: " + (why[-1][:110] if why else "연결하지 못했거나 거절됐습니다"))
+    require(0 < len(done.stdout) <= LIMIT, "답이 이상합니다")
+    answer = parse(done.stdout.rstrip(b"\n"))
+    require(type(answer) is dict, "답이 이상합니다")
+    return answer
+
+
+def everyone(work, slots):
+    """All or nothing. Every refusal is shown before stopping."""
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        jobs = {slot: pool.submit(work, slot) for slot in slots}
+    failed = []
+    for slot, job in jobs.items():
+        error = job.exception()
+        if error is not None:
+            failed.append(str(error) if isinstance(error, ValueError) else f"{slot}: {type(error).__name__}")
+    for text in failed:
+        print("  멈춘 곳:", text, file=sys.stderr)
+    require(not failed, "모두 끝나지 않았습니다")
+    return {slot: job.result() for slot, job in jobs.items()}
+
+
+def typed(text, word):
+    require(input(f"{text} {word} 를 적으세요: ").strip() == word, "멈췄습니다")
+
+
+def gather():
+    cfg = config(nodes=False)
+    found = everyone(lambda slot: call(cfg, slot, "public-send"), LINUX)
+    files = {slot: answer["files"] for slot, answer in found.items()}
+    require(all(found[slot]["slot"] == slot for slot in LINUX), "자리가 다릅니다")
+    home = TRUST / "founding-node" / "public"
+    files["node5"] = {name: b64encode(public(read(home / name))).decode("ascii") for name in NODE5}
+    answer = call(cfg, CONTROL, "public-receive", data=files)
+    print("GATHERED", answer["files"], "파일, 제어 서버의", answer["folder"])
+    print("제어 서버에서 확인을 물을 때 적을 해시는 이 화면이 아니라 각 PC의 화면에서 읽으세요.")
+
+
+def seal():
+    cfg = config()
+    facts = everyone(lambda slot: call(cfg, slot, "facts"), LINUX)
+    first = facts["node1"]
+    require(all(f["slot"] == slot and f["node"] == cfg["nodes"][slot] and (f["tenant"], f["epoch"]) == (first["tenant"], first["epoch"])
+                for slot, f in facts.items()), "네 PC와 서명 장비의 기록이 다릅니다")
+    scope = dict(tenant=first["tenant"], epoch=first["epoch"], nodes=cfg["nodes"])
+    ca = public(read(TRUST / "issuance/regular" / first["tenant"] / "ca.pem"))
+    regular.chain(ca, regular.now())
+    body = dict(scope=scope, ca=digest(ca))
+    saved = TRUST / "issuance/regular" / first["tenant"] / ("scope-" + digest(canonical(body)) + ".sig")
+    print("네 PC에서 창설에만 쓰던 명령을 닫습니다. 되돌리는 명령은 없습니다.")
+    print("조직", scope["tenant"], "세대", scope["epoch"])
+    for slot in SLOTS:
+        print(" ", slot, scope["nodes"][slot])
+    print("CA 파일 SHA256", digest(ca), flush=True)
+    if not saved.exists():
+        typed("첫 갱신 전 백업까지 끝냈고 위 값이 창설 기록과 같으면", "BACKUP DONE")
+        append(saved, sign(SEAL, body, unlock(TRUST / "bootstrap" / "encrypted.key")).encode("ascii"))
+    signature = read(saved).decode("ascii")
+    verify(TRUST, "bootstrap", signature, SEAL + canonical(body))
+    done = everyone(lambda slot: call(cfg, slot, "seal", data=dict(scope=scope, ca=b64encode(ca).decode("ascii"), signature=signature)), LINUX)
+    require(all(done[slot] == dict(slot=slot, state="renewal-only") for slot in LINUX), "닫힌 것을 확인하지 못했습니다")
+    print("RENEWAL ONLY", " ".join(LINUX))
+
+
+def last_line(raw):
+    return relay.decode(public(raw.strip()))
+
+
+def node5(cfg, kind, nonce, batch):
+    if kind == "source":
+        from pc5_manager import BASE as volume, manager
+        done = subprocess.run([*manager(cfg), "/opt/saintvision/worker", "inspect-source", "--worker-root", volume + "/worker", "--nonce", nonce],
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+        require(done.returncode == 0, "node5: 관측을 거절했습니다")
+        return last_line(done.stdout)
+    done = subprocess.run([sys.executable, str(BASE / "tools/pc5_manager.py"), "renew", "inspect-install", batch, "--nonce", nonce],
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
+    require(done.returncode == 0, "node5: 설치 전 검사를 거절했습니다")
+    return last_line(read(TRUST / "renewal-node5" / batch / "results" / f"inspect-install-{nonce}.json"))
+
+
+def collect(cfg, kind, slots, batch=None):
+    nonce = secrets.token_hex(32)
+    words = [kind, nonce, *([batch] if batch else [])]
+    found = everyone(lambda slot: node5(cfg, kind, nonce, batch) if slot == "node5" else call(cfg, slot, "observe", *words), slots)
+    require(all(found[slot]["nodeId"] == cfg["nodes"][slot] for slot in slots), "다른 노드가 답했습니다")
+    return nonce, call(cfg, CONTROL, "proofs", *words, data={cfg["nodes"][slot]: found[slot] for slot in slots}, timeout=180)
+
+
+def observe(without):
+    cfg = config()
+    nonce, answer = collect(cfg, "source", [slot for slot in SLOTS if slot not in without])
+    print("OBSERVED", answer["nodes"], "대")
+    print("제어 서버의 명령에 넣을 값:")
+    print("  관측 폴더", answer["folder"])
+    print("  nonce   ", nonce)
+
+
+def prepare5(batch, papers, files):
+    """서명 장비의 노드의 검사 폴더. 새 파일만 만들고, 있으면 같아야 한다."""
+    top = TRUST / "renewal-node5"
+    for path in (top, top / batch, top / batch / "inspect-install"):
+        relay.protected(path.parent)
+        path.mkdir(exist_ok=True)
+        relay.protected(path)
+    wanted = {"batch.json": papers["batch.json"], **files}
+    require({p.name for p in path.iterdir()} <= set(wanted), "서명 장비의 노드의 폴더에 다른 파일이 있습니다")
+    for name, raw in wanted.items():
+        if not (path / name).exists():
+            append(path / name, raw)
+        require(read(path / name) == raw, "서명 장비의 노드의 폴더에 다른 내용이 있습니다")
+
+
+def renewal(batch):
+    require(HEX.fullmatch(batch), "묶음 해시는 소문자 64자입니다")
+    cfg = config()
+    packet = call(cfg, CONTROL, "export", batch)
+    require(set(packet) == {"first", "approval", "nodes"} and type(packet["first"]) is bool, "답이 이상합니다")
+    papers = {name: public(b64decode(text, validate=True)) for name, text in packet["approval"].items()}
+    require(set(papers) == {*PAPERS, "batch.json"} and digest(papers["batch.json"]) == batch, "묶음이 다릅니다")
+    # 내가 이 PC에서 확인하고 서명한 바로 그 파일이어야 한다.
+    operation = parse(papers["request.json"])["request"]["operation"]
+    mine = TRUST / "issuance/exchange" / operation
+    require(all(read(mine / local) == papers[name] for name, local in PAPERS.items()), "이 PC에서 확인한 갱신이 아닙니다")
+    manifest = parse(papers["batch.json"])
+    require(digest(canonical([regular.PURPOSE, digest(papers["request.json"]), digest(papers["response.json"])]))[:32] == manifest["batchId"],
+            "묶음이 이 확인서의 것이 아닙니다")
+    rows = {row["nodeId"]: row["proposalDigest"] for row in manifest["nodes"]}
+    slots = [slot for slot in SLOTS if cfg["nodes"][slot] in rows]
+    require(len(slots) == len(rows) == len(packet["nodes"]) and (not packet["first"] or len(rows) == 5), "대상 노드가 다릅니다")
+    files = {node: {name: public(b64decode(text, validate=True)) for name, text in parts.items()} for node, parts in packet["nodes"].items()}
+    require(all(digest(files[node]["rotation.json"]) == value for node, value in rows.items()), "노드 묶음이 다릅니다")
+    print("첫 갱신" if packet["first"] else "정기 갱신", operation)
+    print("대상", " ".join(slots), "/ 마감 기한", manifest["overlapExpiresAt"])
+    gone = [slot for slot in SLOTS if slot not in slots]
+    if gone:
+        print("빠진 자리", " ".join(gone))
+    print("묶음 SHA256", batch, flush=True)
+    typed("이 갱신의 계획과 확인서를 각 PC에 놓고 열려면", "PLACE")
+
+    def place(slot):
+        own = packet["nodes"].get(cfg["nodes"][slot]) if slot != CONTROL else None
+        answer = call(cfg, slot, "place", batch, data=dict(first=packet["first"], approval=packet["approval"], files=own))
+        require(answer["slot"] == slot and answer["state"] == "open", slot + ": 열린 것을 확인하지 못했습니다")
+        return answer["until"]
+    targets = [slot for slot in LINUX if slot in slots or slot == CONTROL]
+    until = everyone(place, targets)
+    print("OPEN", " ".join(targets), "마감 기한", time.strftime("%H:%M", time.localtime(min(until.values()))), flush=True)
+    if "node5" in slots:
+        prepare5(batch, papers, files[cfg["nodes"]["node5"]])
+    _, answer = collect(cfg, "install", slots, batch)
+    print("ROUND READY", answer["nodes"], "대. 설치 전 검사는 10분 동안만 씁니다. 지나면 같은 명령을 다시 하세요.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("gather")
+    commands.add_parser("seal")
+    commands.add_parser("observe").add_argument("--without", action="append", choices=SLOTS, default=[])
+    commands.add_parser("round").add_argument("batch")
+    args = parser.parse_args()
+    require(sys.stdin.isatty(), "사용자가 직접 연 창에서만 합니다")
+    if args.action == "round":
+        renewal(args.batch)
+    elif args.action == "observe":
+        observe(args.without)
+    else:
+        {"gather": gather, "seal": seal}[args.action]()
+
+
+if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")
+    try:
+        main()
+    except (Exception, KeyboardInterrupt) as error:
+        sys.exit("중단: " + (str(error) if type(error) is ValueError else type(error).__name__))

@@ -1,5 +1,8 @@
 #!/bin/bash
 # 사용자가 그 장비의 본체 창에서 직접 실행한다. 에이전트나 SSH 창에서 실행하지 않는다.
+#   setup <node1~node4> <접속할 PC의 주소> 처음 설정을 처음부터 끝까지 한다. 바꿀 것을 보여 주고 확인받은 뒤에만 바꾼다. 끊겼으면 같은 명령으로 잇는다
+#   undo                                  setup을 통째로 되돌린다. 이 장비에 키를 만들기 전까지만
+# 아래는 setup이 부르는 단계다. 문제가 생겼을 때만 따로 쓴다.
 #   check  <접속할 PC의 주소>             읽기만 한다
 #   create <node1~node4> <접속할 PC의 주소> 조회 계정과 중계 계정을 만든다
 #   cut                                   에이전트의 옛 열쇠를 빼고, 이 계정에 열린 SSH를 보여 준 뒤 닫는다
@@ -10,7 +13,7 @@
 #   remove                                create로 만든 것을 지운다
 #   quiet                                 키를 열기 전에 다른 접속이 없는지 본다. 읽기만 한다
 # 같은 폴더에 SHA256SUMS의 파일과 agent-old.pub, agent-read.pub, relay.pub이 있어야 한다. owner.pub과 issue.pub은 있을 때만 쓴다.
-# limit에는 bootstrap.pub, bootstrap.spki-sha256, ca.pem, scope.json이 더 있어야 한다. 모두 공개 자료다.
+# bootstrap.pub과 bootstrap.spki-sha256도 있어야 한다. limit을 여기서 할 때만 ca.pem, scope.json이 더 필요하다. 모두 공개 자료다.
 set -euo pipefail; umask 077
 PATH=/usr/sbin:/usr/bin:/sbin:/bin; LC_ALL=C; export PATH LC_ALL
 SRC="$(cd -P -- "$(dirname -- "$0")" && pwd)"; F="$HOME/.ssh/authorized_keys"; B=/root/sv-access-backup
@@ -37,6 +40,14 @@ address() { [[ $1 =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || die '주소는 숫자 �
 count() { sudo cat -- "$2" 2>/dev/null | grep -cF -- "$1" || true; }
 bundle() { (cd "$SRC" && sha256sum -c --quiet --strict SHA256SUMS) || die '받은 파일이 승인된 것과 다릅니다'; }
 keyfile() { [ -f "$F" ] && [ ! -L "$F" ] && [ -O "$F" ] || die "$F가 이 계정의 보통 파일이 아닙니다"; }
+trust() { # 서명 장비의 발급 허가 공개키. 해시를 화면에 낸다
+  local f pin
+  for f in bootstrap.pub bootstrap.spki-sha256; do [ -f "$SRC/$f" ] && [ ! -L "$SRC/$f" ] || die "$f가 없습니다"; done
+  ! grep -lq 'PRIVATE KEY' "$SRC/bootstrap.pub" "$SRC/bootstrap.spki-sha256" || die '개인키가 들어 있습니다. 공개 자료만 가져오세요'
+  pin="$(openssl pkey -pubin -in "$SRC/bootstrap.pub" -outform DER | sha256sum | cut -c1-64)"
+  [ "$pin" = "$(tr -d '[:space:]' < "$SRC/bootstrap.spki-sha256")" ] || die '발급 허가 공개키와 그 해시가 다릅니다'
+  printf '%s' "$pin"
+}
 fingerprint() { ssh-keygen -lf "$SRC/$1" | cut -d' ' -f2; }
 
 check() {
@@ -65,20 +76,25 @@ check() {
 
 create() {
   local slot="$1" addr="$2" r rules=sudoers-sv-relay u
-  console; [[ $slot =~ ^node[1-4]$ ]] || die '자리는 node1~node4입니다'; check "$addr" >/dev/null
+  console; [[ $slot =~ ^node[1-4]$ ]] || die '자리는 node1~node4입니다'; check "$addr" >/dev/null; trust >/dev/null
   [ "$slot" != node3 ] || rules=sudoers-sv-relay-control
   r="$(blob relay.pub)"; local a o='' i=''; a="$(blob agent-read.pub)"; [ ! -e "$SRC/owner.pub" ] || o="$(blob owner.pub)"
   case "$slot" in node2|node3) i="$(blob issue.pub)";; esac
   [ "$(printf '%s\n' "$r" "$a" "$(blob agent-old.pub)" ${o:+"$o"} ${i:+"$i"} | sort | uniq -d)" = '' ] || die '서로 다른 열쇠여야 합니다'
   for u in sv-read sv-relay sv-issue; do ! id "$u" >/dev/null 2>&1 || die "$u 계정이 이미 있습니다"; done
-  for u in /usr/local/bin/sv-read-gate /usr/local/bin/sv-relay-gate /usr/local/sbin/sv-read-docker /usr/local/sbin/sv-founding-backup /usr/local/sbin/sv-renewal-window /usr/local/sbin/sv-renewal-approval /etc/saintvision/sv-approval /etc/sudoers.d/sv-read /etc/sudoers.d/sv-relay /etc/sudoers.d/sv-issue /home/sv-read /home/sv-relay /home/sv-issue; do
+  for u in /usr/local/bin/sv-read-gate /usr/local/bin/sv-relay-gate /usr/local/sbin/sv-read-docker /usr/local/sbin/sv-founding-backup /usr/local/sbin/sv-renewal-window /usr/local/sbin/sv-renewal-approval /usr/local/sbin/sv-round /usr/local/share/sv-access /etc/saintvision/sv-approval /etc/sudoers.d/sv-read /etc/sudoers.d/sv-relay /etc/sudoers.d/sv-issue /home/sv-read /home/sv-relay /home/sv-issue; do
     sudo test ! -e "$u" || die "이미 있습니다: $u"; done
-  sudo visudo -cf "$SRC/sudoers-sv-read" >/dev/null; sudo visudo -cf "$SRC/$rules" >/dev/null
+  sudo visudo -cf "$SRC/sudoers-sv-read" >/dev/null; sudo visudo -cf "$SRC/$rules" >/dev/null; sudo visudo -cf "$SRC/sudoers-sv-relay-renewal" >/dev/null
   [ -z "$i" ] || sudo visudo -cf "$SRC/sudoers-sv-issue-$slot" >/dev/null
   trap 'echo "중단: 도중에 멈췄습니다. bash sv-access.sh remove 로 정리하세요" >&2' ERR
   sudo install -o root -g root -m 0755 "$SRC/sv-read-gate" "$SRC/sv-relay-gate" /usr/local/bin/
-  sudo install -o root -g root -m 0755 "$SRC/sv-read-docker" "$SRC/sv-founding-backup" "$SRC/sv-renewal-window" /usr/local/sbin/
+  sudo install -o root -g root -m 0755 "$SRC/sv-read-docker" "$SRC/sv-founding-backup" "$SRC/sv-renewal-window" "$SRC/sv-round" /usr/local/sbin/
   sudo install -o root -g root -m 0644 "$SRC/sv-renewal-approval" /usr/local/sbin/
+  # 창설 뒤의 닫기는 여기 고정한 공개키로 서명된 것만 받는다
+  sudo install -d -o root -g root -m 0755 /etc/saintvision /etc/saintvision/sv-approval /etc/saintvision/sv-approval/issuance /usr/local/share/sv-access
+  sudo install -o root -g root -m 0444 "$SRC/bootstrap.pub" "$SRC/bootstrap.spki-sha256" /etc/saintvision/sv-approval/issuance/
+  printf '%s' "$slot" | sudo tee /etc/saintvision/sv-approval/slot >/dev/null; sudo chmod 0444 /etc/saintvision/sv-approval/slot
+  sudo install -o root -g root -m 0440 "$SRC/sudoers-sv-relay-renewal" /usr/local/share/sv-access/
   account sv-read /usr/local/bin/sv-read-gate "$a" "$addr"
   account sv-relay "/usr/local/bin/sv-relay-gate $slot" "$r" "$addr"
   sudo install -o root -g root -m 0440 "$SRC/sudoers-sv-read" /etc/sudoers.d/sv-read
@@ -153,6 +169,7 @@ limit() {
   sudo visudo -cf "$SRC/sudoers-sv-relay-renewal" >/dev/null
   echo "첫 설치 공개키: $pin"; echo "CA 파일:        $(sha256sum < "$SRC/ca.pem" | cut -c1-64)"; echo "대상 파일:      $(sha256sum < "$SRC/scope.json" | cut -c1-64)"
   read -r -p '서명 장비 화면의 세 값과 같으면 SAME 을 적으세요: ' word; [ "$word" = SAME ] || die '바꾸지 않았습니다'
+  sudo test ! -e "$T/issuance/bootstrap.pub" || sudo cmp -s "$SRC/bootstrap.pub" "$T/issuance/bootstrap.pub" || die '처음 설정 때 고정한 공개키와 다릅니다. 바꾸지 않았습니다'
   sudo install -d -o root -g root -m 0755 "$T" "$T/issuance"
   sudo install -o root -g root -m 0444 "$SRC/bootstrap.pub" "$SRC/bootstrap.spki-sha256" "$T/issuance/"
   sudo install -o root -g root -m 0444 "$SRC/ca.pem" "$SRC/scope.json" "$T/"
@@ -186,7 +203,7 @@ open_window() { # 승인은 서명 장비의 갱신 확인서가 한다. 여기�
 restore() {
   local word
   console; keyfile; sudo -v; sudo test -f "$B/authorized_keys" || die '되살릴 백업이 없습니다'
-  for p in /var/lib/saintvision-issuance /srv/saintvision-node; do
+  for p in /var/lib/saintvision-issuance /srv/saintvision-node /etc/saintvision/founding-node /etc/saintvision/founding-server; do
     [ -z "$(sudo find "$p" \( -name '*.key' -o -name '*-key.pem' -o -name '*.pk8' \) -print -quit 2>/dev/null)" ] || die "이 장비에 이미 키가 있습니다: $p. 되살리지 않았습니다"; done
   read -r -p '이 장비에 서명 키, 서버 키, 노드 키를 아직 만들지 않았으면 NO KEYS YET 을 적으세요: ' word
   [ "$word" = 'NO KEYS YET' ] || die '되살리지 않았습니다'
@@ -202,29 +219,83 @@ remove() {
     # sudo로 도는 명령은 실제 사용자만 이 계정이므로 -u와 -U를 둘 다 본다
     for _ in 1 2 3 4 5 6 7 8 9 10; do t=0; sudo pkill -KILL -u "$u" 2>/dev/null || t=$((t+1)); sudo pkill -KILL -U "$u" 2>/dev/null || t=$((t+1)); [ "$t" -lt 2 ] || break; sleep 1; done
     if id "$u" >/dev/null 2>&1; then sudo deluser --quiet "$u"; sudo rm -rf -- "/home/$u"; fi; done
-  sudo rm -f -- /usr/local/bin/sv-read-gate /usr/local/bin/sv-relay-gate /usr/local/sbin/sv-read-docker /usr/local/sbin/sv-founding-backup /usr/local/sbin/sv-renewal-window /usr/local/sbin/sv-renewal-approval /etc/saintvision/sv-renewal-window
-  sudo rm -rf -- /etc/saintvision/sv-approval
+  sudo rm -f -- /usr/local/bin/sv-read-gate /usr/local/bin/sv-relay-gate /usr/local/sbin/sv-read-docker /usr/local/sbin/sv-founding-backup /usr/local/sbin/sv-renewal-window /usr/local/sbin/sv-renewal-approval /usr/local/sbin/sv-round /etc/saintvision/sv-renewal-window
+  sudo rm -rf -- /etc/saintvision/sv-approval /usr/local/share/sv-access
   echo 'REMOVED. 이 계정의 열쇠 목록은 바꾸지 않았습니다'
 }
 
-quiet() {
-  local bad=0 list relay u
-  sudo -v
-  list="$(pgrep -af "$SESSION" || true)"
-  relay="$(grep -cE 'sshd(-session)?: sv-(relay|issue)@' <<<"$list" || true)"
-  if grep -vE 'sshd(-session)?: sv-(relay|issue)@' <<<"$list" | grep .; then echo '멈추세요: 위의 SSH 접속이 있습니다'; bad=1; fi
-  [ "$relay" -le 1 ] || { echo "멈추세요: 중계 접속이 $relay개입니다"; bad=1; }
-  for u in xrdp gnome-remote-desktop x11vnc vncserver apt-daily apt-daily-upgrade fwupd-refresh; do
-    ! systemctl is-active --quiet "$u.service" || { echo "멈추세요: 켜져 있음 $u"; bad=1; }; done
-  for u in apt-daily apt-daily-upgrade fwupd-refresh; do
-    ! systemctl is-active --quiet "$u.timer" || { echo "멈추세요: 예약 켜짐 $u.timer"; bad=1; }; done
-  [ "$bad" = 0 ] || { echo 'NOT QUIET. 키를 열지 마세요'; exit 1; }
-  echo "QUIET OK. 중계 접속 $relay개"
+keys_here() { [ -n "$(sudo find /var/lib/saintvision-issuance /srv/saintvision-node /etc/saintvision/founding-node /etc/saintvision/founding-server \( -name '*.key' -o -name '*-key.pem' -o -name '*.pk8' \) -print -quit 2>/dev/null)" ]; }
+waitfor() { # 설명, 분, 명령. 기다리는 동안 sudo 확인이 끊기지 않게 한다
+  local what="$1" end=$(( SECONDS + $2 * 60 )); shift 2; echo "기다리는 중: $what"
+  until "$@"; do [ "$SECONDS" -lt "$end" ] || return 1; sudo -n -v 2>/dev/null || sudo -v; sleep 2; done
+}
+proved() { seen sv-read agent-read.pub && seen sv-relay relay.pub && { [ ! -e "$SRC/owner.pub" ] || seen "$ME" owner.pub; }; }
+came_in() { # 끊은 뒤에 이 계정으로 새로 들어온 기록. 본체 로그인이나 사용자 전용 열쇠만 센다
+  sudo journalctl -q --no-pager --since "@$SINCE" _UID=0 | grep -E "(login|gdm-password\]|sshd|sshd-session|lightdm|sddm)(\[[0-9]+\])?: pam_unix\((login|gdm-password|lightdm|sddm|sshd):session\): session opened for user $ME\(" >/dev/null
+}
+setup() {
+  local slot="$1" addr="$2" pin word old stage=new SINCE tries
+  console; [[ $slot =~ ^node[1-4]$ ]] || die '자리는 node1~node4입니다'; address "$addr"; bundle; keyfile; sudo -v
+  ! keys_here || die '이 장비에 이미 키가 있습니다. 처음 설정은 키를 만들기 전에만 합니다'
+  pin="$(trust)"; old="$(blob agent-old.pub)"
+  if id sv-relay >/dev/null 2>&1; then
+    [ "$(sudo cat /etc/saintvision/sv-approval/slot 2>/dev/null)" = "$slot" ] && sudo cmp -s "$SRC/bootstrap.pub" /etc/saintvision/sv-approval/issuance/bootstrap.pub &&
+      sudo test -f /etc/sudoers.d/sv-relay && sudo test -f /etc/sudoers.d/sv-read || die '만들다 만 설정이 있습니다. bash sv-access.sh undo 로 되돌린 뒤 다시 하세요'
+    stage=made; ! sudo test -e "$B" || stage=cut
+  fi
+  if [ "$stage" = new ]; then
+    check "$addr"
+    echo; echo "이 장비($(hostname), $slot)에서 바꿀 것:"
+    echo "  1. 계정을 만듭니다: sv-read(보기만), sv-relay(정해진 명령만)$(case "$slot" in node2|node3) echo ', sv-issue(발급 파일만)';; esac)"
+    echo "  2. $addr 에서 오는 접속만 받습니다"
+    [ ! -e "$SRC/owner.pub" ] || echo "  3. $ME 계정에 사용자 전용 열쇠를 더합니다: $(fingerprint owner.pub)"
+    echo "  4. 새 길이 열리는 것을 본 다음, 다시 확인받고 에이전트의 옛 열쇠를 뺍니다: $(fingerprint agent-old.pub)"
+    echo "되돌리기(키를 만들기 전까지): bash sv-access.sh undo"
+    echo "이 장비의 접속 지문: $(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | cut -d' ' -f2)"
+    echo "발급 허가 공개키:     $pin"
+    read -r -p '위 목록에 모르는 것이 없으면, 서명 장비에서 적어 둔 발급 허가 공개키 해시의 마지막 8글자를 적으세요: ' word
+    [ "$word" = "${pin: -8}" ] || die '바꾸지 않았습니다'
+    create "$slot" "$addr"; stage=made
+  fi
+  if [ "$stage" = made ]; then
+    echo; echo '이 창을 닫지 마세요. 서명 장비에서 접속 확인 명령을 하거나, 이미 떠 있는 그 창에서 Enter를 누르세요.'
+    waitfor '새 열쇠로 들어온 기록' "${SV_WAIT:-30}" proved || die '아직 새 열쇠로 들어온 기록이 없습니다. 옛 열쇠는 그대로입니다. 같은 명령으로 이어서 할 수 있습니다'
+    echo 'NEW LOGIN OK'
+    read -r -p '바로 이어서 이 장비에 첫 키를 만들 때만 CUT 을 적으세요. 나중이면 Enter: ' word
+    [ "$word" = CUT ] || { echo 'WAITING. 옛 열쇠는 그대로입니다. 키를 만들기 바로 전에 같은 명령을 다시 하세요'; return 0; }
+    SINCE="$(date +%s)"; echo "$SINCE" | sudo tee /etc/saintvision/sv-approval/cut-at >/dev/null
+    cut_old; stage=cut
+  fi
+  SINCE="$(sudo cat /etc/saintvision/sv-approval/cut-at)"; [[ $SINCE =~ ^[0-9]{10}$ ]] || die '끊은 시각을 읽지 못했습니다'
+  [ "$(count "$old" "$F")" = 0 ] || die '옛 열쇠가 다시 들어 있습니다. 키를 만들지 마세요'
+  close_sessions
+  if ! sudo test -e /etc/saintvision/sv-approval/password-changed; then
+    echo; echo '새 비밀번호를 정합니다. 관리자 암호도 함께 바뀝니다.'
+    for tries in 1 2 3; do ! passwd || break; [ "$tries" != 3 ] || die '비밀번호를 바꾸지 못했습니다. 이 창을 닫지 말고 같은 명령을 다시 하세요'; done
+    sudo touch /etc/saintvision/sv-approval/password-changed
+  fi
+  sudo -k; echo '방금 정한 비밀번호로 관리자 확인을 합니다.'; sudo -v || die '새 비밀번호로 관리자가 되지 않습니다. 이 창을 닫지 마세요. 되돌리기: bash sv-access.sh undo'
+  echo; echo '이 창을 닫지 마세요. 정말 새로 들어올 수 있는지 봅니다.'
+  if [ -e "$SRC/owner.pub" ]; then echo '서명 장비의 접속 확인 창에서 Enter를 누르세요. 사용자 열쇠로 새로 들어와 봅니다.'
+  else echo 'Ctrl+Alt+F3을 누르고 새 비밀번호로 로그인한 뒤 exit 하세요. 이 창으로는 Ctrl+Alt+F2(또는 F1)로 돌아옵니다.'; fi
+  waitfor '새로 로그인한 기록' "${SV_WAIT:-30}" came_in || die '새로 로그인한 기록이 없습니다. 이 창을 닫지 말고 같은 명령을 다시 하세요. 되돌리기: bash sv-access.sh undo'
+  echo "SETUP OK $slot. 이제 이 창을 닫아도 됩니다. 바로 키를 만드세요"
+}
+undo() {
+  local word
+  console; keyfile; sudo -v
+  ! keys_here || die '이 장비에 이미 키가 있습니다. 되돌리지 않았습니다'
+  echo '되돌릴 것: 새로 만든 계정과 명령을 지우고, 열쇠 목록을 처음 상태로 되살립니다. 비밀번호는 바꾼 그대로 둡니다.'
+  if sudo test -f "$B/authorized_keys"; then restore
+  else read -r -p '이 장비에 아직 키를 만들지 않았으면 NO KEYS YET 을 적으세요: ' word; [ "$word" = 'NO KEYS YET' ] || die '되돌리지 않았습니다'; fi
+  if [ -e "$SRC/owner.pub" ]; then word="$(mktemp "$HOME/.ssh/ak.XXXXXX")"; grep -vF -- "$(blob owner.pub)" "$F" > "$word" || true; chmod 600 "$word"; sync "$word"; mv -- "$word" "$F"; fi
+  remove; echo 'UNDO OK'
 }
 
 case "${1-}:$#" in
   check:2) check "$2" ;; create:3) create "$2" "$3" ;; cut:1) cut_old ;; limit:1) limit ;; open:2) open_window "$2" ;;
   pause:2) sudo /usr/local/sbin/sv-renewal-window pause "$2" ;;
-  restore:1) restore ;; remove:1) remove ;; quiet:1) quiet ;;
-  *) sed -n '2,14p' "$0" >&2; exit 64 ;;
+  setup:3) setup "$2" "$3" ;; undo:1) undo ;;
+  restore:1) restore ;; remove:1) remove ;; quiet:1) bundle; exec sudo bash "$SRC/sv-keytime.sh" check ;;
+  *) sed -n '2,17p' "$0" >&2; exit 64 ;;
 esac

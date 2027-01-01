@@ -22,6 +22,7 @@ for e in layout-endpoint layout-gate renewal-endpoint s12-observe s12-close firs
 sudo cp -r product /opt/saintvision/repo; sudo chown -R root:root /opt/saintvision/repo; sudo chmod -R go-w /opt/saintvision/repo
 sudo python3 -m venv /opt/saintvision/venv; sudo /opt/saintvision/venv/bin/pip -q install 'cryptography==46.0.3' 'psycopg[binary]' || echo 'FAIL pip'
 FX=/tmp/fx; PYTHONPATH=product/tools:product/deploy/lan:product/services/control-plane/src:product/services/control-plane /opt/saintvision/venv/bin/python -B fixture.py $FX $SLOT || { echo 'FAIL fixture'; exit 1; }
+sudo cp $FX/trust/bootstrap.* $D/; sudo chown owner: $D/*
 docker run -d --name saintvision-postgres -e POSTGRES_PASSWORD=TOPSECRET postgres:16 >/dev/null
 own(){ sudo -u owner -H env -u SSH_CONNECTION bash -c "cd; $1" 2>&1; }
 acc(){ own "bash $D/sv-access.sh $*"; }
@@ -231,14 +232,14 @@ if [ $SLOT = node4 ]; then for x in fetch return; do has "첫 마감 $x" "$(r re
 for x in "send $H $SLOT config" "receive $H node1 config" "draft $H node4 all" "finish $H node4 all"; do hasnt "limit 뒤 백업 닫힘: ${x%% *}" "$(r relay sv-relay "$BK $x")" ENTRY; done
 hasnt 's12-observe 닫힘' "$(r relay sv-relay "$S-observe")" ENTRY; hasnt 's12-close 닫힘' "$(r relay sv-relay "$S-close")" ENTRY
 hasnt '배치 명령은 닫힘' "$(r relay sv-relay "$L")" ENTRY; hasnt '기동 관문은 닫힘' "$(r relay sv-relay "$G")" ENTRY
-sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer fwupd-refresh.timer apt-daily.service apt-daily-upgrade.service fwupd-refresh.service 2>/dev/null
-has 'quiet' "$(acc quiet)" 'QUIET OK'
+has "키 전 멈춤" "$(own "sudo bash $D/sv-keytime.sh hold")" KEY_USE_CLEAR
+has 'quiet' "$(acc quiet)" 'KEY_USE_CLEAR'
 printf '#!/bin/bash\nsleep 30\n' | sudo tee /opt/saintvision/renewal-endpoint >/dev/null
 hold(){ ssh -F none -i $K/$1 -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null $2@$A "$3" >/dev/null 2>&1 & }
 hold relay sv-relay "$E worker $SLOT $H install $N"; p1=$!; sleep 2; has '중계 하나는 허용' "$(acc quiet)" '중계 접속 1개'
-hold relay sv-relay "$E worker $SLOT $H install $N"; p2=$!; sleep 2; has '중계 둘은 거절' "$(acc quiet)" 'NOT QUIET'; kill $p1 $p2; sudo pkill -u sv-relay; sleep 1
-hold other owner 'sleep 30'; p3=$!; sleep 2; has '다른 접속은 거절' "$(acc quiet)" 'NOT QUIET'; kill $p3
+hold relay sv-relay "$E worker $SLOT $H install $N"; p2=$!; sleep 2; has '중계 둘은 거절' "$(acc quiet)" 'NOT CLEAR'; kill $p1 $p2; sudo pkill -u sv-relay; sleep 1
+hold other owner 'sleep 30'; p3=$!; sleep 2; has '다른 접속은 거절' "$(acc quiet)" 'NOT CLEAR'; kill $p3
 has remove "$(acc remove)" REMOVED; for u in sv-read sv-relay sv-issue; do id $u >/dev/null 2>&1 && fail "$u 남음" || pass "$u 없음"; done
-is '설치한 파일 없음' "$(sudo sh -c 'ls /usr/local/bin/sv-* /usr/local/sbin/sv-* /etc/sudoers.d/sv-* 2>/dev/null' | wc -l)" 0
+is '설치한 파일 없음' "$(sudo sh -c 'ls /usr/local/bin/sv-* /usr/local/sbin/sv-* /usr/local/share/sv-* /etc/sudoers.d/sv-* 2>/dev/null' | wc -l)" 0
 is '지운 뒤 열쇠 목록 그대로' "$(AK)" "$now"
 echo "RESULT $SLOT $VERSION_ID ok=$ok bad=$bad"; [ $bad = 0 ]

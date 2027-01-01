@@ -1,0 +1,222 @@
+"""Root on a disposable host that plays 서명 장비. Four containers with real sshd, sudo, accounts and the gate."""
+from base64 import b64decode, b64encode
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from drive import Checks, drive
+
+check, FX = Checks(), Path(sys.argv[1])
+TRUST, LINUX, PY = Path("/etc/saintvision/node-transition-approval"), ["node1", "node2", "node3", "node4"], "/opt/saintvision/venv/bin/python"
+ids = json.loads((FX / "ids.json").read_text())
+case = {p.name: json.loads(p.read_text()) for p in (FX / "cases").iterdir()}
+os.umask(0o077)
+
+
+def run(*args, **k):
+    return subprocess.run(args, capture_output=True, text=True, **k)
+
+
+def at(slot, text, user="root"):
+    done = run("docker", "exec", "-u", user, slot, "bash", "-c", text)
+    return done.stdout + done.stderr
+
+
+def must(text, *args, **k):
+    done = run(*args, **k)
+    if done.returncode:
+        sys.exit(f"준비 실패 {text}: {done.stdout[-300:]} {done.stderr[-900:]}")
+    return done.stdout
+
+
+# 서명 장비 side
+shutil.copytree(FX / "pc5", TRUST)
+shutil.copytree(FX / "exchange", TRUST / "issuance/exchange")
+run("chmod", "-R", "go-rwx", "/etc/saintvision/node-transition-approval")
+public5 = TRUST / "founding-node/public"
+public5.mkdir(parents=True)
+for name in ("node5.csr", "node5.json", "node5.argv.json", "bootstrap.pub", "bootstrap.spki-sha256", "transfer.pub", "transfer.spki-sha256"):
+    (public5 / name).write_text("public " + name)
+keys = Path(tempfile.mkdtemp(dir="/root"))
+for name in ("agent-old", "agent-read", "relay", "issue"):
+    must("key", "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", str(keys / name))
+gateway = json.loads(must("net", "docker", "network", "inspect", "trial"))[0]["IPAM"]["Config"][0]["Gateway"]
+EX = {"node2": ["root.pub", "root.spki-sha256", "issuer.pub", "issuer.spki-sha256"], "node3": ["CP.json", "CP.csr", "signer.pub"]}
+hosts = {}
+for slot in LINUX:
+    stage = Path(tempfile.mkdtemp())
+    shutil.copytree("access", stage / "access")
+    for name in ("agent-old", "agent-read", "relay", "issue"):
+        shutil.copy(keys / (name + ".pub"), stage / "access")
+    for name in ("bootstrap.pub", "bootstrap.spki-sha256"):
+        shutil.copy(FX / "pc5/issuance" / name, stage / "access")
+    must("copy", "docker", "cp", str(stage / "access"), f"{slot}:/home/owner/access")
+    must("copy", "docker", "cp", str(FX / slot), f"{slot}:/tmp/binding")
+    at(slot, f"install -d -m 700 -o owner -g owner /home/owner/.ssh; install -m 600 -o owner -g owner /home/owner/access/agent-old.pub /home/owner/.ssh/authorized_keys; chown -R owner:owner /home/owner/access; "
+             f"install -d -m 755 /etc/saintvision; install -d -m 700 /etc/saintvision/founding-node /etc/saintvision/founding-node/public /etc/saintvision/node-transition-approval /etc/saintvision/node-transition-approval/issuance /srv/saintvision-node; "
+             f"install -d -m 700 /srv/saintvision-node/{slot} /srv/saintvision-node/{slot}/worker; install -m 600 -o root -g root /tmp/binding/fixed-host.json /srv/saintvision-node/{slot}/worker/; umask 077; "
+             + "".join(f"echo 'public {slot} {n}' > /etc/saintvision/founding-node/public/{n}; " for n in [slot + ".csr", slot + ".json", slot + ".argv.json", *EX.get(slot, [])]))
+    made = at(slot, f"cd; bash access/sv-access.sh create {slot} {gateway}", "owner")
+    check(f"{slot} 계정", "ACCOUNTS OK" in made, made)
+    ip = must("ip", "docker", "inspect", "-f", "{{.NetworkSettings.Networks.trial.IPAddress}}", slot).strip()
+    known = keys / (slot + ".known")
+    known.write_text(slot + " " + at(slot, "cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub"))
+    hosts[slot] = dict(host=ip, user="sv-relay", port=22, alias=slot, knownHosts=str(known), identity=str(keys / "relay"))
+must("state", "docker", "cp", str(FX / "state"), "node3:/etc/saintvision/trial-state")
+must("roster", "docker", "cp", str(FX / "roster"), "node3:/etc/saintvision/trial-rosters")
+must("exchange", "docker", "cp", str(FX / "exchange"), "node3:/etc/saintvision/node-transition-approval/issuance/exchange")
+at("node3", "chown -R root:root /etc/saintvision; chmod -R go-rwx /etc/saintvision/trial-state /etc/saintvision/trial-rosters /etc/saintvision/node-transition-approval")
+(TRUST / "relay-hosts.json").write_text(json.dumps(dict(hosts=hosts)))
+
+
+def turn(name):
+    """What the product's import does on the controller: this batch is now the prepared one."""
+    at("node3", f"umask 077; echo /etc/saintvision/trial-state/{name} > /etc/saintvision/node-transition-approval/layout-state; rm -rf /etc/saintvision/trial-roster; cp -r /etc/saintvision/trial-rosters/{name} /etc/saintvision/trial-roster")
+
+
+def pc5(*args, answers=(), timeout=150):
+    return drive([PY, "-B", "round_wrap.py", *args], answers, timeout, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+
+
+sys.path[:0] = ["/opt/pc5/fieldtrial", "/opt/pc5/tools", "/opt/pc5/deploy/lan"]
+import sv_round as client                                                  # noqa: E402
+from node_issuance_authority import sign                                    # noqa: E402
+from cryptography.hazmat.primitives.serialization import load_pem_private_key  # noqa: E402
+cfg = dict(hosts=hosts, nodes=ids["nodes"])
+
+
+def raw(slot, *words, data=None):
+    try:
+        return str(client.call(cfg, slot, *words, data=data))
+    except ValueError as error:
+        return str(error)
+
+
+ssh = lambda slot, text: run(*[w for w in client.relay.ssh(hosts[slot])[:-3]], text, stdin=subprocess.DEVNULL).stdout
+B = case["first"]["batch"]
+
+# S3
+code, out = pc5("gather")
+check("공개 파일을 모음", code == 0 and "GATHERED 26" in out, out)
+check("제어 서버에 그대로 놓임", at("node3", "cat /etc/saintvision/founding-public/{root.pub,node1.csr,transfer.pub}") == "public node2 root.pub\npublic node1 node1.csr\npublic transfer.pub")
+code, out = pc5("gather")
+check("되풀이해도 같음", code == 0 and "GATHERED 26" in out, out)
+at("node1", "echo changed > /etc/saintvision/founding-node/public/node1.json")
+code, out = pc5("gather")
+check("달라진 파일은 덮어쓰지 않음", code and "a different file" in out and "public node1 node1.json" in at("node3", "cat /etc/saintvision/founding-public/node1.json"), out)
+at("node1", "echo '-----BEGIN PRIVATE KEY-----' > /etc/saintvision/founding-node/public/node1.json")
+code, out = pc5("gather")
+check("개인키는 내보내지 않음", code and "node1 public-send: refused: round: public file required" in out, out)
+at("node1", "rm /etc/saintvision/founding-node/public/node1.json; ln -s /etc/shadow /etc/saintvision/founding-node/public/node1.json")
+check("링크는 따라가지 않음", "refused" in raw("node1", "public-send"))
+at("node1", "rm /etc/saintvision/founding-node/public/node1.json; umask 077; echo 'public node1 node1.json' > /etc/saintvision/founding-node/public/node1.json")
+check("받기는 node3만", "refused" in raw("node1", "public-receive", data={}))
+
+# before the seal
+(TRUST / "relay.json").write_text(json.dumps(cfg))
+check("닫기 전에는 갱신 명령이 안 됨", all("refused" in raw("node3", *w, data={}) or "거절" in raw("node3", *w, data={}) for w in (("observe", "source", "a" * 64), ("place", B), ("export", B))))
+key = lambda name="encrypted.key": load_pem_private_key((FX / "pc5/bootstrap" / name).read_bytes(), b"trial passphrase")
+ca = (FX / f"pc5/issuance/regular/{ids['tenant']}/ca.pem").read_bytes()
+scope = {k: ids[k] for k in ("tenant", "epoch", "nodes")}
+packet = lambda s, k: dict(scope=s, ca=b64encode(ca).decode(), signature=sign(client.SEAL, dict(scope=s, ca=client.digest(ca)), k))
+swapped = dict(scope, nodes={**ids["nodes"], "node1": ids["nodes"]["node2"], "node2": ids["nodes"]["node1"]})
+check("다른 사람이 서명하면 닫지 않음", "refused" in raw("node1", "seal", data=packet(scope, key("other.key"))))
+check("서명이 맞아도 이 PC의 노드와 다르면 닫지 않음", "signed scope differs" in raw("node1", "seal", data=packet(swapped, key())))
+check("그동안 창설 명령은 그대로", "ENTRY layout-endpoint" in ssh("node1", "sudo -n /opt/saintvision/layout-endpoint"))
+code, out = pc5("seal", answers=[(r"BACKUP DONE 를 적으세요: ", "no")])
+check("백업을 끝냈다고 적지 않으면 서명도 닫기도 없음", code and "멈췄습니다" in out and "passphrase" not in out and "ENTRY" in ssh("node1", "sudo -n /opt/saintvision/layout-endpoint"), out)
+at("node4", "mv /srv/saintvision-node/node4/worker/fixed-host.json /tmp/fh")
+code, out = pc5("seal")
+check("한 대라도 답하지 않으면 시작하지 않음", code and "node4 facts" in out and "BACKUP DONE" not in out, out)
+at("node4", "mv /tmp/fh /srv/saintvision-node/node4/worker/fixed-host.json")
+code, out = pc5("seal", answers=[(r"BACKUP DONE 를 적으세요: ", "BACKUP DONE"), (r"passphrase: ", "trial passphrase")])
+check("서명 한 번으로 네 대를 닫음", code == 0 and "RENEWAL ONLY node1 node2 node3 node4" in out, out)
+check("창설 명령이 닫힘", all("ENTRY" not in ssh(s, "sudo -n /opt/saintvision/layout-endpoint") for s in LINUX))
+check("백업 명령도 닫힘", "ENTRY" not in ssh("node1", f"sudo -n /opt/saintvision/founding-backup-endpoint send {B} node1 config"))
+code, out = pc5("seal")
+check("다시 해도 암호 없이 같은 결과", code == 0 and "passphrase" not in out and "RENEWAL ONLY" in out, out)
+check("닫은 뒤 다른 대상으로 바꾸지 못함", "different file" in raw("node1", "seal", data=packet(dict(scope, nodes={**ids["nodes"], "node5": "nod_" + "7" * 26}), key())))
+
+# S14, first renewal
+code, out = pc5("observe")
+nonce = re.search(r"nonce\s+([0-9a-f]{64})", out)
+check("다섯 대 관측을 제어 서버에 놓음", code == 0 and "OBSERVED 5" in out and nonce and len(at("node3", f"ls /etc/saintvision/renewal-proofs/{nonce[1]}").split()) == 5, out)
+turn("first")
+empty = lambda: all(not at(s, "ls -A /etc/saintvision/renewal-relay /etc/saintvision/s14 2>/dev/null | grep -v ':$'; ls /etc/saintvision/sv-renewal-window /etc/saintvision/.sv-round-* 2>/dev/null").strip() for s in LINUX)
+code, out = pc5("round", "f" * 64)
+check("준비된 묶음이 아니면 거절", code and "not the prepared batch" in out, out)
+mine = TRUST / "issuance/exchange" / case["first"]["operation"] / "approval.json"
+mine.rename("/root/keep")
+shutil.copy(TRUST / "issuance/exchange" / case["second"]["operation"] / "approval.json", mine)
+code, out = pc5("round", B)
+check("이 PC에서 확인한 갱신이 아니면 시작하지 않음", code and "이 PC에서 확인한 갱신이 아닙니다" in out and "PLACE" not in out, out)
+os.replace("/root/keep", mine)
+code, out = pc5("round", B, answers=[(r"PLACE 를 적으세요: ", "no")])
+check("PLACE를 적지 않으면 아무것도 놓지 않음", code and empty(), out)
+got = client.call(cfg, "node3", "export", B)
+own = lambda s: got["nodes"][ids["nodes"][s]]
+place = lambda s, **k: raw(s, "place", B, data={**dict(first=True, approval=got["approval"], files=own(s)), **k})
+other = client.canonical(json.loads((FX / "exchange" / case["second"]["operation"] / "approval.json").read_text()))
+check("다른 확인서와 섞으면 거절하고 남기지 않음", "refused" in place("node1", approval={**got["approval"], "confirmation.json": b64encode(other).decode()}) and empty())
+check("다른 노드의 묶음이면 거절하고 남기지 않음", "proposal differs" in place("node1", files=own("node2")) and empty())
+check("첫 갱신인지 다르게 말하면 거절", "first or regular" in place("node1", first=False) and empty())
+check("모르는 이름의 파일은 거절", "unexpected file names" in place("node1", files={**own("node1"), "../x": "eA=="}) and empty())
+bad = b64encode(b"-----BEGIN PRIVATE KEY-----\n").decode()
+check("개인키가 섞이면 거절", "public file required" in place("node1", files={**own("node1"), "ca.pem": bad}) and empty())
+at("node2", "rm -rf /etc/saintvision/renewal-bundle; install -d -m 700 /etc/saintvision/renewal-relay /etc/saintvision/renewal-relay/" + "c" * 64)
+code, out = pc5("round", B, answers=[(r"PLACE 를 적으세요: ", "PLACE")])
+check("앞선 갱신이 남은 PC가 있으면 이름을 보여 주고 멈춤", code and "node2 place" in out and "earlier renewal" in out and "ROUND READY" not in out, out)
+at("node2", "rmdir /etc/saintvision/renewal-relay/" + "c" * 64)
+code, out = pc5("round", B, answers=[(r"PLACE 를 적으세요: ", "PLACE")])
+check("같은 명령으로 이어서 모두 열고 검사까지 됨", code == 0 and "OPEN node1 node2 node3 node4" in out and "ROUND READY 5" in out, out)
+check("설치가 관문을 지남", all("ENTRY s14-install" in ssh(s, f"sudo -n /opt/saintvision/s14-install {s} {B} {ids['nodes'][s]}") for s in LINUX))
+check("제어 서버의 검사도 지남", "ENTRY s14-check" in ssh("node3", f"sudo -n /opt/saintvision/s14-check node5 {B} {ids['nodes']['node5']}"))
+plan = json.loads(at("node3", f"cat /etc/saintvision/s14/{B}/node5/check/plan.json"))
+check("계획이 승인된 도구의 모양", set(plan) == {"slot", "node", "batch", "bundle", "state", "checked"} and at("node3", f"test -s {plan['checked']} && echo yes").strip() == "yes", plan)
+check("서명 장비 노드의 파일도 놓임", {p.name for p in (TRUST / "renewal-node5" / B / "inspect-install").iterdir()} >= {"batch.json", "rotation.json", "node-cert.pem"})
+was = at("node3", f"sha256sum /etc/saintvision/s14/{B}/checked.json")
+code, out = pc5("round", B, answers=[(r"PLACE 를 적으세요: ", "PLACE")])
+check("10분이 지나면 같은 명령으로 검사만 새로 함", code == 0 and "ROUND READY" in out and at("node3", f"sha256sum /etc/saintvision/s14/{B}/checked.json") != was, out)
+S2 = case["second"]["batch"]
+turn("second")
+code, out = pc5("round", S2, answers=[(r"PLACE 를 적으세요: ", "PLACE")])
+check("앞 갱신이 열려 있으면 다음 갱신을 놓지 않음", code and "earlier renewal" in out and "ENTRY" in ssh("node1", f"sudo -n /opt/saintvision/s14-install node1 {B} {ids['nodes']['node1']}"), out)
+turn("first")
+check("중단", "paused" in at("node1", f"bash access/sv-access.sh pause {B}", "owner") or "paused" in at("node1", f"cd; bash access/sv-access.sh pause {B}", "owner"))
+code, out = pc5("round", B, answers=[(r"PLACE 를 적으세요: ", "PLACE")])
+check("사용자가 중단한 것은 서명 장비에서 다시 열지 못함", code and "node1 place" in out and "paused by the owner" in out, out)
+check("그 PC에서는 계속 거절", "ENTRY" not in ssh("node1", f"sudo -n /opt/saintvision/s14-install node1 {B} {ids['nodes']['node1']}"))
+check("그 PC의 본체에서는 다시 엶", "OPEN node1" in at("node1", f"cd; bash access/sv-access.sh open {B}", "owner"))
+for s in LINUX:
+    at(s, f"echo x > /etc/saintvision/s14/{B}/{s}/install/installed.json; echo x > /srv/saintvision-node/{s}/worker/first-fixed-finalized.json")
+    check(f"{s} 마감 뒤 치움", "archived" in ssh(s, "sv-finish " + B))
+check("묶음 파일은 마감 증명을 위해 남음", at("node1", f"test -s /etc/saintvision/renewal-bundle/{B}/batch.json && echo yes").strip() == "yes")
+check("끝난 갱신은 다시 놓지 못함", "already finished" in place("node1", first=False))
+
+# regular renewals, five and then four nodes
+for name, count in (("five", 5), ("four", 4)):
+    turn(name)
+    b = case[name]["batch"]
+    code, out = pc5("round", b, answers=[(r"PLACE 를 적으세요: ", "PLACE")])
+    check(f"정기 갱신 {count}대", code == 0 and "OPEN node1 node2 node3 node4" in out and f"ROUND READY {count}" in out and ("빠진 자리 node5" in out) == (count == 4), out)
+    check("제어 서버에 갱신 묶음의 위치가 놓임", at("node3", "cat /etc/saintvision/node-transition-approval/renewal-package") == "/opt/saintvision/normal\n")
+    w = json.loads(at("node1", f"cat /etc/saintvision/renewal-relay/{b}/finalize/node1/worker/plan.json"))
+    i = json.loads(at("node3", f"cat /etc/saintvision/renewal-relay/{b}/install/node1/issue/plan.json"))
+    check("제품이 읽는 항목이 모두 있음", {"node", "worker-root", "worker", "bundle", "renewal-batch", "commit-receipt"} == set(w) and
+          {"node", "tenant", "epoch", "dsn-file", "control-key", "control-cert", "node-cert", "proposal", "ca"} == set(i), (w, i))
+    attempts = [json.loads(at(s, f"cat /etc/saintvision/renewal-relay/{b}/install/node1/{r}/scope.json")) for s, r in (("node1", "worker"), ("node3", "issue"))]
+    check("노드와 서버의 시도 번호가 같음", attempts[0] == attempts[1] and attempts[0]["batch"] == b, attempts)
+    check("정기 갱신 명령이 관문을 지남", all("ENTRY renewal-endpoint" in ssh(s, f"sudo -n /opt/saintvision/renewal-endpoint worker {s} {b} install {ids['nodes'][s]}") for s in LINUX))
+    for s in LINUX:
+        at(s, f"for a in install finalize; do echo x > /etc/saintvision/renewal-relay/{b}/$a/{s}/worker/completed; done")
+        check(f"{s} 마감 뒤 치움", "archived" in ssh(s, "sv-finish " + b))
+for words in ("sv-round", "sv-round place", "sv-round place x", "sv-round facts x", f"sv-round place {B};id", "sv-round open " + B, "sudo -n /usr/local/sbin/sv-round facts", f"sv-round observe source {B} {B}", "sv-round bash"):
+    check("관문 거절: " + words[:40], run(*client.relay.ssh(hosts["node1"])[:-3], words, stdin=subprocess.DEVNULL).returncode == 64)
+check("node3 명령은 다른 PC에서 거절", run(*client.relay.ssh(hosts["node1"])[:-3], "sv-round export " + B, stdin=subprocess.DEVNULL).returncode == 64)
+check("조회 계정은 쓸 수 없음", "ENTRY" not in at("node1", "sudo -u sv-read sudo -n /usr/local/sbin/sv-round facts") and "node" not in at("node1", "sudo -u sv-read sudo -n /usr/local/sbin/sv-round facts 2>/dev/null"))
+check.done("round")

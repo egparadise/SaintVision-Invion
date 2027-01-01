@@ -26,3 +26,70 @@ jobs:
           path: product
           persist-credentials: false
       - run: bash test.sh ${{ matrix.slot }}
+  setup:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+        slot: [node1, node2, node3]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 setup_test.py ${{ matrix.slot }}
+  round:
+    strategy:
+      fail-fast: false
+      matrix:
+        base: ['ubuntu:24.04', 'ubuntu:26.04']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: a36a4b95e20368e4bfbb6698d0e36768acee0d0e
+          path: product
+          persist-credentials: false
+      - run: |
+          docker build -q -f Dockerfile.round --build-arg BASE=${{ matrix.base }} -t trial .
+          docker network create trial >/dev/null
+          for s in node1 node2 node3 node4; do docker run -d --name $s --network trial trial >/dev/null; done
+          sudo python3 -m venv /opt/saintvision/venv && sudo /opt/saintvision/venv/bin/pip -q install cryptography==46.0.3
+          sudo mkdir -p /opt/pc5/fieldtrial /etc/saintvision && sudo cp -r product/tools /opt/pc5/ && sudo mkdir -p /opt/pc5/deploy && sudo cp -r product/deploy/lan /opt/pc5/deploy/ && sudo cp pc5/sv_round.py /opt/pc5/fieldtrial/
+          sudo chmod -R go-w /opt/pc5
+          sudo env PYTHONPATH=product/tools:product/deploy/lan:product/services/control-plane/src:product/services/control-plane /opt/saintvision/venv/bin/python -B round_fixture.py /root/fx
+          sudo env PYTHONPATH=product/services/control-plane/src:product/services/control-plane /opt/saintvision/venv/bin/python -B round_test.py /root/fx
+  drain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: trial-only
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:trial-only@127.0.0.1:5432/postgres
+      PYTHONPATH: src:services/control-plane/src:tools:deploy/lan:tests:tests/integration
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: a36a4b95e20368e4bfbb6698d0e36768acee0d0e
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -r requirements-test.txt
+        working-directory: product
+      - run: cp ../test_drain.py tests/integration/ && python -m pytest -q -p no:cacheprovider tests/integration/test_drain.py
+        working-directory: product

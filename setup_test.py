@@ -1,0 +1,163 @@
+"""One-command setup, undo and key-time on a disposable Linux with real accounts, passwords, sudo and sshd."""
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+
+from drive import Checks, drive
+
+SLOT, WITH_OWNER = sys.argv[1], sys.argv[1] not in ("node2",)
+HERE, H = "127.0.0.1", Path("/home/owner")
+D, AK = H / "access", H / ".ssh/authorized_keys"
+check = Checks()
+word = {"now": secrets.token_hex(12)}
+K = Path(tempfile.mkdtemp())
+
+
+def sh(text, **k):
+    return subprocess.run(["bash", "-c", text], capture_output=True, text=True, **k)
+
+
+def root(text):
+    return sh("sudo bash -c " + "'" + text.replace("'", "'\\''") + "'")
+
+
+def ssh(key, user, command, back=False):
+    args = ["ssh", "-F", "none", "-i", str(K / key), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", f"{user}@{HERE}", command]
+    if back:
+        return subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    done = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    return done.stdout + done.stderr
+
+
+SUDO = (r"\[sudo[^\n]*assword[^\n]*: ?$", lambda: word["now"], True)
+
+
+def owner(command, answers=(), timeout=150, **env):
+    """As the owner at the console. sudo asks for the real password."""
+    return drive(["sudo", "-u", "owner", "-H", "env", "-u", "SSH_CONNECTION", *(f"{k}={v}" for k, v in env.items()),
+                  "bash", "-c", "cd; " + command], [*answers, SUDO], timeout)
+
+
+def setup(answers=(), **env):
+    return owner(f"bash {D}/sv-access.sh setup {SLOT} {HERE}", answers, **env)
+
+
+def digest():
+    return root(f"sha256sum {AK}").stdout[:64]
+
+
+sh("sudo systemctl enable --now ssh; sudo mkdir -p /run/sshd; sudo adduser --quiet --disabled-password --gecos '' owner; sudo usermod -aG sudo owner")
+subprocess.run(["sudo", "chpasswd"], input=f"owner:{word['now']}", text=True, check=True)
+names = ["agent-old", "agent-read", "relay", "other", *(["owner"] if WITH_OWNER else []), *(["issue"] if SLOT in ("node2", "node3") else [])]
+for name in names:
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", str(K / name)], check=True)
+sh(f"openssl genpkey -algorithm ed25519 -out {K}/bs.key; openssl pkey -in {K}/bs.key -pubout -out {K}/bootstrap.pub; "
+   f"openssl pkey -in {K}/bs.key -pubout -outform DER | sha256sum | cut -c1-64 > {K}/bootstrap.spki-sha256")
+pin = (K / "bootstrap.spki-sha256").read_text().strip()
+pubs = " ".join(f"{K}/{n}.pub" for n in names if n != "other")
+root(f"cp -r access {D}; cp {pubs} {K}/bootstrap.pub {K}/bootstrap.spki-sha256 {D}/; install -d -m 700 {H}/.ssh; cat {K}/other.pub {K}/agent-old.pub > {AK}; "
+     f"chmod 600 {AK}; chown -R owner:owner {H}")
+root("install -d /opt/saintvision; for e in layout-endpoint issuance-transfer-node2 issuance-transfer-node3; do printf '#!/bin/bash\\necho ENTRY\\n' > /opt/saintvision/$e; chmod 755 /opt/saintvision/$e; done")
+before = digest()
+
+code, out = setup([(r"마지막 8글자를 적으세요: ", "00000000")])
+check("바꿀 것과 되돌리기를 먼저 보여 줌", all(t in out for t in ("바꿀 것:", "sv-read", "undo", "접속 지문", pin)), out)
+check("해시가 다르면 바꾸지 않음", code and "바꾸지 않았습니다" in out and digest() == before and sh("id sv-relay").returncode, out)
+code, out = setup([(r"마지막 8글자를 적으세요: ", pin[-8:])], SV_WAIT="0")
+check("새 열쇠로 들어온 기록이 없으면 옛 열쇠를 빼지 않음", code and "옛 열쇠는 그대로입니다" in out and "기다리는 중" in out, out)
+check("그때 옛 열쇠가 됨", "IN" in ssh("agent-old", "owner", "echo IN"))
+
+
+def logins():
+    for key, user in (("agent-read", "sv-read"), ("relay", "sv-relay"), *((("owner", "owner"),) if WITH_OWNER else ())):
+        ssh(key, user, "host")
+
+
+code, out = setup([(r"기다리는 중: 새 열쇠", logins), (r"CUT 을 적으세요[^:]*: ", "")])
+check("같은 명령으로 잇고, 나중을 고르면 옛 열쇠를 둠", code == 0 and "NEW LOGIN OK" in out and "WAITING" in out and "마지막 8글자" not in out and "IN" in ssh("agent-old", "owner", "echo IN"), out)
+held = ssh("agent-old", "owner", "sleep 200", back=True)
+time.sleep(2)
+new = secrets.token_hex(12)
+passwords = [(r"(?i)current password: ?$", lambda: word["now"]), (r"(?i)new password: ?$", lambda: new), (r"(?i)retype new password: ?$", lambda: word.update(now=new) or new)]
+code, out = setup([(r"CUT 을 적으세요[^:]*: ", "CUT"), (r"CLOSE 를 적으세요: ", "CLOSE"), *passwords], SV_WAIT="0")
+check("끊고 비밀번호를 바꾼 뒤, 새 로그인을 보기 전에는 끝내지 않음", code and "OLD KEY REMOVED" in out and "새로 로그인한 기록이 없습니다. 이 창을 닫지 말고" in out and "SETUP OK" not in out, out)
+check("옛 열쇠 거절", "Permission denied" in ssh("agent-old", "owner", "echo IN"))
+check("열려 있던 옛 접속도 닫힘", held.poll() is not None)
+held.kill()
+
+
+def login():
+    if WITH_OWNER:
+        ssh("owner", "owner", "echo IN")
+    else:
+        drive(["sudo", "login", "owner"], [(r"Password: ?$", word["now"]), (r"\$ ", "exit")], 30)
+
+
+code, out = setup([(r"기다리는 중: 새로 로그인한", login)])
+check("새로 로그인한 것을 본 뒤에만 SETUP OK", code == 0 and f"SETUP OK {SLOT}" in out and "새 비밀번호를 정합니다" not in out, out)
+check("다른 열쇠는 그대로", "IN" in ssh("other", "owner", "echo IN"))
+check("조회와 중계가 됨", "NTPSynchronized" in ssh("agent-read", "sv-read", "host") and "ENTRY" in ssh("relay", "sv-relay", "sudo -n /opt/saintvision/layout-endpoint"))
+code, out = owner(f"bash {D}/sv-access.sh undo", [(r"NO KEYS YET 을 적으세요: ", "NO")])
+check("되돌리기도 확인받음", code and "되살리지 않았습니다" in out and "Permission denied" in ssh("agent-old", "owner", "echo IN"), out)
+code, out = owner(f"bash {D}/sv-access.sh undo", [(r"NO KEYS YET 을 적으세요: ", "NO KEYS YET")])
+check("한 명령으로 되돌림", code == 0 and "UNDO OK" in out, out)
+check("열쇠 목록이 처음과 같음", digest() == before)
+check("계정과 명령이 없음", all(sh(f"id {u}").returncode for u in ("sv-read", "sv-relay", "sv-issue")) and
+      not root("ls -d /usr/local/bin/sv-* /usr/local/sbin/sv-* /usr/local/share/sv-access /etc/sudoers.d/sv-* /etc/saintvision/sv-approval 2>/dev/null").stdout)
+check("옛 열쇠가 다시 됨", "IN" in ssh("agent-old", "owner", "echo IN"))
+code, out = setup([(r"마지막 8글자를 적으세요: ", pin[-8:]), (r"기다리는 중: 새 열쇠", logins), (r"CUT 을 적으세요[^:]*: ", "CUT"), (r"CLOSE 를 적으세요: ", "CLOSE"),
+                   *[(a, b) for a, b in ((r"(?i)current password: ?$", lambda: word["now"]), (r"(?i)new password: ?$", "Q7x" + new), (r"(?i)retype new password: ?$", lambda: word.update(now="Q7x" + new) or "Q7x" + new))],
+                   (r"기다리는 중: 새로 로그인한", login)])
+check("되돌린 뒤 한 번에 끝까지", code == 0 and "SETUP OK" in out, out)
+root(f"install -d -m 700 /etc/saintvision/founding-node; touch /etc/saintvision/founding-node/node-key.pem")
+now = digest()
+code, out = owner(f"bash {D}/sv-access.sh undo")
+check("키가 생기면 되돌리지 않음", code and "이미 키가 있습니다" in out and digest() == now, out)
+code, out = setup()
+check("키가 생기면 다시 설정하지 않음", code and "이미 키가 있습니다" in out, out)
+
+# key time
+root("systemctl start apt-daily.timer cron.service snapd.socket 2>/dev/null; printf '[Service]\\nExecStart=/bin/sleep 9999\\n' > /etc/systemd/system/xrdp-trial.service; systemctl daemon-reload; systemctl start xrdp-trial.service")
+active = lambda: set(root("systemctl list-units --type=timer,socket,service --state=active --no-legend --plain | awk '{print $1}'").stdout.split())
+KT = f"sudo bash {D}/sv-keytime.sh "
+code, out = owner(KT + "check")
+check("걸리는 것이 있으면 이름을 보여 줌", code == 3 and "NOT CLEAR" in out and "xrdp-trial.service" in out and "apt-daily.timer" in out and "KEY_USE_CLEAR" not in out, out)
+was = active()
+busy = root("cp /bin/sleep /tmp/dpkg; (/tmp/dpkg 20 >/dev/null 2>&1 &) ; sleep 1")
+code, out = owner(KT + "hold")
+check("업데이트가 도는 중이면 아무것도 멈추지 않음", code == 2 and "도는 중" in out and {"xrdp-trial.service", "apt-daily.timer"} <= active(), out)
+root("pkill -x dpkg")
+code, out = owner(KT + "hold")
+check("멈추고 확인까지 됨", code == 0 and "KEY_USE_CLEAR" in out, out)
+check("정말 멈춤", not {"xrdp-trial.service", "apt-daily.timer", "cron.service"} & active())
+p1 = subprocess.Popen(["true"])
+root("printf '#!/bin/bash\\nsleep 30\\n' > /opt/saintvision/layout-endpoint")
+p1 = ssh("relay", "sv-relay", "sudo -n /opt/saintvision/layout-endpoint", back=True)
+time.sleep(2)
+code, out = owner(KT + "check")
+check("중계 하나는 둠", code == 0 and "중계 접속 1개" in out, out)
+p2 = ssh("relay", "sv-relay", "sudo -n /opt/saintvision/layout-endpoint", back=True)
+time.sleep(2)
+code, out = owner(KT + "check")
+check("중계 둘은 거절", code == 3 and "중계 접속이 2개" in out, out)
+p1.kill(), p2.kill(), root("pkill -u sv-relay")
+p3 = ssh("other", "owner", "sleep 30", back=True)
+time.sleep(2)
+code, out = owner(KT + "check")
+check("다른 접속은 거절", code == 3 and "owner" in out, out)
+p3.kill()
+root("systemctl start cron.service")
+code, out = owner(KT + "hold")
+check("도중에 켜진 것도 다시 멈춤", code == 0 and "cron.service" in out, out)
+code, out = owner(KT + "release")
+missing = {u for u in was - active() if re.search(r"^(apt-daily.*timer|cron\.service|xrdp-trial\.service|snapd\.(socket|service)|.*\.timer)$", u)}
+check("멈춘 것만 다시 켬", code == 0 and "RELEASED" in out and not missing, f"{missing} {out}")
+code, out = owner(KT + "release")
+check("되풀이해도 괜찮음", code == 0 and "멈춘 기록이 없습니다" in out, out)
+check.done(f"setup {SLOT}")

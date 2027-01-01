@@ -1,0 +1,145 @@
+#!/opt/saintvision/venv/bin/python -IB
+"""제어 서버에서 사용자가 직접 실행한다. sudo ./sv-drain show|out|back <node1~node5>
+show   그 장비에 배정된 프로젝트와 남은 작업을 센다. 읽기만 한다
+out    배정을 적어 두고 모두 뺀다. 작업이 남아 있으면 끝날 때까지 기다린다. 작업을 멈추지는 않는다
+back   out이 뺀 것만 그대로 다시 넣는다
+배정은 제품의 provision_project_execution.py로만 바꾼다. DB를 직접 고치지 않는다.
+"""
+import json
+import os
+from pathlib import Path
+import secrets
+import sys
+import time
+
+REPO = Path("/opt/saintvision/repo")
+sys.path[:0] = [str(REPO / "tools"), str(REPO / "deploy/lan")]
+from node_bootstrap_issuance import read
+from node_issuance_authority import parse
+from node_transition_approval import TRUST, secure
+import provision_project_execution as product
+
+HOME, RECORD = Path("/etc/saintvision/sv-approval"), Path("/var/lib/sv-drain")
+WAIT = int(os.environ.get("SV_DRAIN_WAIT", "1800"))
+COUNTS = """SELECT
+ (SELECT count(*) FROM inv.project_nodes WHERE tenant_id=%(t)s AND node_id=%(n)s AND enabled),
+ (SELECT count(*) FROM inv.resource_leases l JOIN inv.resources r USING(tenant_id,resource_id)
+   WHERE l.released_at IS NULL AND l.tenant_id=%(t)s AND r.node_id=%(n)s),
+ (SELECT count(*) FROM inv.execution_deliveries WHERE phase IN ('queued','uncertain') AND tenant_id=%(t)s AND node_id=%(n)s),
+ (SELECT count(*) FROM inv.runs u WHERE u.tenant_id=%(t)s AND u.state NOT IN ('succeeded','failed','cancelled')
+   AND EXISTS(SELECT 1 FROM inv.tool_claims c WHERE (c.tenant_id,c.run_id)=(u.tenant_id,u.run_id) AND c.node_id=%(n)s)),
+ (SELECT count(*) FROM inv.execution_sessions WHERE node_state<>'stopped' AND tenant_id=%(t)s AND node_id=%(n)s)"""
+NAMES = ("배정된 프로젝트", "잡고 있는 자원", "보내는 중인 작업", "끝나지 않은 실행", "열린 작업 창")
+
+
+def stop(text):
+    raise SystemExit("중단: " + text)
+
+
+def counts(conn, t, n):
+    with conn.transaction():
+        conn.execute("SET TRANSACTION READ ONLY")
+        conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (t,))
+        tables = ("inv.project_nodes", "inv.resource_leases", "inv.resources", "inv.execution_deliveries", "inv.runs",
+                  "inv.tool_claims", "inv.execution_sessions")
+        if any(conn.execute("SELECT row_security_active(%s::regclass)", (name,)).fetchone()[0] for name in tables):
+            stop("이 DB 계정에는 가려진 행이 있어 0건을 믿을 수 없습니다")
+        return dict(zip(NAMES, conn.execute(COUNTS, {"t": t, "n": n}).fetchone()))
+
+
+def show(slot, now):
+    print(slot, ", ".join(f"{name} {value}" for name, value in now.items()), flush=True)
+
+
+def confirmed(text):
+    code = str(secrets.randbelow(9000) + 1000)
+    if input(f"{text} 번호 {code}를 적으세요: ").strip() != code:
+        stop("바꾸지 않았습니다")
+
+
+def change(conn, tenant, project, node, assign, reason):
+    """One project. The product refuses while work remains, so wait and ask it again."""
+    end = time.monotonic() + WAIT
+    t = product.target(tenant, project, **{"assign" if assign else "unassign": node})
+    while True:
+        plan = product.inspect(conn, t)
+        busy = [b for b in plan["blockers"] if b["code"] == "NODE_BUSY"]
+        if plan["blockers"] and not busy:
+            stop(f"{project}: " + "; ".join(b["message"] for b in plan["blockers"]))
+        if not plan["blockers"]:
+            try:
+                product.apply(conn, t, reason=reason, confirm=plan["confirm"])
+                print("  넣음" if assign else "  뺌", project, flush=True)
+                return
+            except product.Refused as error:
+                if not {b["code"] for b in error.blockers} <= {"NODE_BUSY", "CONFIRM"}:
+                    stop(f"{project}: {error}")
+        if time.monotonic() > end:
+            stop(f"{project}: 작업이 아직 끝나지 않았습니다. 뺀 것은 그대로이고 기록도 남아 있습니다. 같은 명령으로 잇거나 back으로 되돌리세요")
+        print("  작업이 끝나기를 기다리는 중:", project, flush=True)
+        time.sleep(5)
+
+
+def main(action, slot):
+    import psycopg
+    if os.geteuid() or action not in ("show", "out", "back"):
+        stop("sudo ./sv-drain show|out|back <node1~node5>")
+    os.umask(0o077)
+    scope = parse(read(HOME / "scope.json"))
+    if read(HOME / "slot") != b"node3" or slot not in scope["nodes"]:
+        stop("제어 서버에서만 하고, 자리는 node1~node5입니다")
+    tenant, node = scope["tenant"], scope["nodes"][slot]
+    state = secure(Path(read(TRUST / "layout-state").decode("utf-8").strip()))
+    RECORD.mkdir(mode=0o700, exist_ok=True)
+    record = secure(RECORD) / (slot + ".json")
+    with psycopg.connect(read(state / "admin.dsn").decode().strip(), autocommit=True) as conn:
+        now = counts(conn, tenant, node)
+        show(slot, now)
+        if action == "show":
+            return
+        if action == "out":
+            rows = [r[0] for r in conn.execute("SELECT project_id FROM inv.project_nodes WHERE tenant_id=%s AND node_id=%s AND enabled ORDER BY 1",
+                                              (tenant, node)).fetchall()]
+            if record.exists():
+                saved = parse(read(record))
+                if saved["node"] != node:
+                    stop("다른 노드의 기록이 남아 있습니다. 지우지 말고 알려 주세요")
+                rows = sorted(set(rows) | set(saved["projects"]))
+            if rows:
+                confirmed(f"{slot}을 프로젝트 {len(rows)}개의 배정에서 뺍니다. 도는 작업은 멈추지 않고 기다립니다.")
+                fresh = RECORD / ".new"
+                with fresh.open("w") as out:
+                    json.dump({"node": node, "projects": rows}, out)
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.replace(fresh, record)
+                for project in rows:
+                    change(conn, tenant, project, node, False, f"키 사용 전 {slot} 배정 빼기")
+            now = counts(conn, tenant, node)
+            show(slot, now)
+            if any(now.values()):
+                stop("0건이 아닙니다. 키를 쓰지 마세요")
+            print("DRAINED", slot, time.strftime("%FT%TZ", time.gmtime()))
+            return
+        if not record.exists():
+            stop("뺀 기록이 없습니다")
+        saved = parse(read(record))
+        if saved["node"] != node:
+            stop("다른 노드의 기록입니다")
+        confirmed(f"{slot}을 프로젝트 {len(saved['projects'])}개에 다시 넣습니다.")
+        for project in saved["projects"]:
+            change(conn, tenant, project, node, True, f"키 사용 뒤 {slot} 배정 되돌리기")
+        os.replace(record, RECORD / f"{slot}.done-{int(time.time())}")
+        show(slot, counts(conn, tenant, node))
+        print("RESTORED", slot)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        raise SystemExit(__doc__)
+    try:
+        main(*sys.argv[1:])
+    except SystemExit:
+        raise
+    except Exception as error:
+        raise SystemExit("중단: " + type(error).__name__) from None

@@ -1,0 +1,417 @@
+#!/opt/saintvision/venv/bin/python -IB
+"""Root only, started by the relay account through sv-relay-gate. Fixed operations, no paths from the caller.
+
+facts                       this host's own node, tenant and epoch
+seal                        fix the CA and the five nodes that the owner signed, then leave only renewals open
+public-send                 this node's public founding files        public-receive   node3 stores them
+observe source NONCE        fresh public floor of this node         observe install NONCE BATCH
+proofs source NONCE         node3 stores the floors                 proofs install NONCE BATCH   also runs the fleet check
+export BATCH                node3: the public files of the prepared batch
+place BATCH                 put the approved files and plans here, check them, open this renewal
+
+Only new files are made. A file that already exists must be identical. Private keys are refused.
+"""
+from base64 import b64decode, b64encode
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from uuid import UUID
+
+REPO = "/opt/saintvision/repo"
+sys.path[:0] = [REPO + "/tools", REPO + "/deploy/lan"]
+import node_offline_renewal as regular
+from node_bootstrap_issuance import read
+from node_issuance_authority import parse, verify
+from node_offline_renewal import canonical, digest, require
+from node_transition_approval import HEX, NODE, TRUST, secure
+
+ETC = Path("/etc/saintvision")
+HOME = ETC / "sv-approval"
+PLANS, FIRST, BUNDLES, PROOFS = ETC / "renewal-relay", ETC / "s14", ETC / "renewal-bundle", ETC / "renewal-proofs"
+WINDOW, ARCHIVE = ETC / "sv-renewal-window", Path("/var/lib/sv-renewal-archive")
+SEND, RECEIVE = ETC / "founding-node/public", ETC / "founding-public"
+NORMAL = Path("/opt/saintvision/normal")
+WORKERS = Path("/srv/saintvision-node")      # node_layout_endpoint.LINUX
+SUDOERS, RENEWAL = Path("/etc/sudoers.d/sv-relay"), Path("/usr/local/share/sv-access/sudoers-sv-relay-renewal")
+CHECK = "/usr/local/sbin/sv-renewal-approval"
+SLOTS = ["node1", "node2", "node3", "node4", "node5"]
+SEAL = b"saintvision/renewal-scope/v1\0"
+LIMIT = 1 << 20
+NEED = {"rotation.json", "ca.pem", "node-cert.pem", "control-cert.pem", "previous-node-cert.pem", "previous-peer-policy.json"}
+MAY = NEED | {"peer-policy-overlap.json", "peer-policy-final.json", "peer-floor-observation.json"}
+PAPERS = {"request.json", "response.json", "confirmation.json", "batch.json"}
+EXTRA = {"node2": ["root.pub", "root.spki-sha256", "issuer.pub", "issuer.spki-sha256"],
+         "node3": ["CP.json", "CP.csr", "signer.pub"],
+         "node5": ["bootstrap.pub", "bootstrap.spki-sha256", "transfer.pub", "transfer.spki-sha256"]}
+
+
+def public_names(slot):
+    return {slot + ".csr", slot + ".json", slot + ".argv.json", *EXTRA.get(slot, [])}
+
+
+def public(raw):
+    require(0 < len(raw) <= 65536 and b"PRIVATE KEY" not in raw.upper() and b"AGE-SECRET-KEY" not in raw.upper(),
+            "public file required")
+    return raw
+
+
+def pack(files):
+    return {name: b64encode(public(raw)).decode("ascii") for name, raw in files.items()}
+
+
+def unpack(doc, need, may=None):
+    require(type(doc) is dict and set(need) <= set(doc) <= set(may or need), "unexpected file names")
+    return {name: public(b64decode(text, validate=True)) for name, text in doc.items()}
+
+
+def take(*keys):
+    raw = sys.stdin.buffer.read(LIMIT + 1)
+    require(0 < len(raw) <= LIMIT, "input size")
+    doc = parse(raw)
+    require(type(doc) is dict and set(doc) == set(keys), "unexpected input")
+    return doc
+
+
+def give(doc):
+    sys.stdout.buffer.write(canonical(doc) + b"\n")
+
+
+def sync(folder):
+    fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def folder(path):
+    if not os.path.lexists(path):
+        secure(path.parent)
+        path.mkdir(mode=0o700)
+        sync(path.parent)
+    info = secure(path).lstat()
+    require(path.is_dir() and info.st_uid == 0 and info.st_mode & 0o777 == 0o700, "private root folder required")
+    return path
+
+
+def put(path, raw):
+    """New or identical. Never replaces."""
+    if os.path.lexists(path):
+        require(read(path) == raw, "a different file is already there")
+        return
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".new-")
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(raw)
+            out.flush()
+            os.fsync(out.fileno())
+        os.link(name, path)
+    finally:
+        os.unlink(name)
+    sync(path.parent)
+
+
+def here():
+    slot = read(HOME / "slot").decode("ascii")
+    require(slot in SLOTS[:-1], "this host has no slot")
+    return slot
+
+
+def sealed():
+    require((HOME / "scope.json").exists() and SUDOERS.read_bytes() == RENEWAL.read_bytes(), "renewals are not open here yet")
+    return parse(read(HOME / "scope.json"))
+
+
+def worker(slot):
+    return secure(WORKERS / slot / "worker")
+
+
+def facts():
+    slot = here()
+    doc = parse(read(worker(slot) / "fixed-host.json"))
+    require(NODE.fullmatch(doc["node"]) and all(str(UUID(doc[k])) == doc[k] for k in ("tenant", "epoch")), "host binding")
+    return dict(slot=slot, node=doc["node"], tenant=doc["tenant"], epoch=doc["epoch"])
+
+
+def seal():
+    doc = take("scope", "ca", "signature")
+    scope, ca, mine = doc["scope"], public(b64decode(doc["ca"], validate=True)), facts()
+    require(set(scope) == {"tenant", "epoch", "nodes"} and sorted(scope["nodes"]) == SLOTS
+            and all(NODE.fullmatch(n) for n in scope["nodes"].values()) and len(set(scope["nodes"].values())) == 5, "wrong scope")
+    verify(HOME, "bootstrap", doc["signature"], SEAL + canonical(dict(scope=scope, ca=digest(ca))))
+    require((scope["nodes"][mine["slot"]], scope["tenant"], scope["epoch"]) == (mine["node"], mine["tenant"], mine["epoch"]),
+            "signed scope differs from this host")
+    regular.chain(ca, regular.now())
+    put(HOME / "ca.pem", ca)
+    put(HOME / "scope.json", canonical(scope))
+    raw = secure(RENEWAL).read_bytes()
+    if SUDOERS.read_bytes() != raw:
+        fresh = SUDOERS.with_name(".sv-relay.new")      # sudo ignores names with a dot
+        fresh.unlink(missing_ok=True)
+        with os.fdopen(os.open(fresh, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o440), "wb") as out:
+            out.write(raw)
+            out.flush()
+            os.fsync(out.fileno())
+        subprocess.run(["/usr/sbin/visudo", "-cf", str(fresh)], capture_output=True, check=True)
+        os.replace(fresh, SUDOERS)
+        sync(SUDOERS.parent)
+    give(dict(slot=mine["slot"], state="renewal-only"))
+
+
+def public_send():
+    slot = here()
+    give(dict(slot=slot, files=pack({name: read(SEND / name) for name in sorted(public_names(slot))})))
+
+
+def public_receive():
+    require(here() == "node3", "controller only")
+    doc = take(*SLOTS)
+    files = {}
+    for slot in SLOTS:
+        files.update(unpack(doc[slot], public_names(slot)))
+    folder(RECEIVE)
+    for name, raw in files.items():
+        put(RECEIVE / name, raw)
+    give(dict(folder=str(RECEIVE), files=len(files)))
+
+
+def prepared(batch):
+    """node3 only. The batch that the product itself has prepared, and the issuance that belongs to it."""
+    require(here() == "node3", "controller only")
+    state = secure(Path(read(TRUST / "layout-state").decode("utf-8").strip()))
+    journal = parse(read(state / "leaf-rotation-batch.json"))
+    require(journal["batchDigest"] == batch and journal["phase"] in ("prepared", "staging", "staged", "switched"),
+            "not the prepared batch")
+    home = secure(Path(journal["bundlePath"]))
+    manifest = read(home / "batch.json")
+    require(digest(manifest) == batch, "batch differs")
+    found = []
+    for job in secure(TRUST / "issuance/exchange").iterdir():
+        if re.fullmatch("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", job.name) and (job / "response.json").exists():
+            papers = [read(job / name) for name in ("request.json", "response.json", "approval.json")]
+            if digest(canonical([regular.PURPOSE, digest(papers[0]), digest(papers[1])]))[:32] == parse(manifest)["batchId"]:
+                found.append(papers)
+    require(len(found) == 1, "one completed issuance required")
+    return state, home, dict(zip(("request.json", "response.json", "confirmation.json"), found[0]), **{"batch.json": manifest})
+
+
+def material(home, node):
+    return {path.name: read(path) for path in secure(home / "nodes" / node).iterdir()}
+
+
+def first_time(slot):
+    return not os.path.lexists(worker(slot) / "first-fixed-finalized.json")
+
+
+def export(batch):
+    sealed()
+    _, home, papers = prepared(batch)
+    rows = [row["nodeId"] for row in parse(papers["batch.json"])["nodes"]]
+    require(2 <= len(rows) <= 5 and all(NODE.fullmatch(node) for node in rows), "wrong roster")
+    give(dict(first=first_time("node3"), approval=pack(papers), nodes={node: pack(material(home, node)) for node in rows}))
+
+
+def attempt(batch, action, slot):
+    # The worker and the controller must name the same attempt without asking each other.
+    return str(UUID(bytes=bytes.fromhex(digest(f"sv-round/{batch}/{action}/{slot}".encode())[:32]), version=4))
+
+
+def plans(batch, slot, scope, home, state, first, member, rows):
+    """Relative path -> bytes. Every value is this host's own fixed path or the approved scope."""
+    node, files = scope["nodes"][slot], {}
+    if first:
+        common = dict(batch=batch, bundle=str(home))
+        files[f"{slot}/install/plan.json"] = dict(common, slot=slot, node=node, **{"worker-root": str(worker(slot))})
+        for one in SLOTS if slot == "node3" else ():
+            files[f"{one}/check/plan.json"] = dict(common, slot=one, node=scope["nodes"][one], state=str(state),
+                                                   checked=str(FIRST / batch / "checked.json"))
+        return {name: canonical(doc) for name, doc in files.items()}
+    for action, permit in (("install", "fleet-check"), ("finalize", "commit-receipt")):
+        if member:
+            base = PLANS / batch / action / slot / "worker"
+            files[f"{action}/{slot}/worker/plan.json"] = {
+                "node": node, "worker-root": str(worker(slot)), "worker": str(NORMAL / "deploy/lan/worker_leaf_rotation.py"),
+                "bundle": str(home / "nodes" / node), "renewal-batch": str(home / "batch.json"), permit: str(base / (permit + ".json"))}
+            files[f"{action}/{slot}/worker/scope.json"] = dict(batch=batch, publication=action, attempt=attempt(batch, action, slot))
+        for one in SLOTS if slot == "node3" else ():
+            name = scope["nodes"][one]
+            if name in rows:
+                part = home / "nodes" / name
+                files[f"{action}/{one}/issue/plan.json"] = {
+                    "node": name, "tenant": scope["tenant"], "epoch": scope["epoch"], "dsn-file": str(state / "admin.dsn"),
+                    "control-key": str(state / "control-key.pem"), "control-cert": str(state / "control-cert.pem"), "ca": str(state / "ca.pem"),
+                    "proposal": str(part / "rotation.json"),
+                    "node-cert": str(part / ("previous-node-cert.pem" if action == "install" else "node-cert.pem"))}
+                files[f"{action}/{one}/issue/scope.json"] = dict(batch=batch, publication=action, attempt=attempt(batch, action, one))
+    return {name: canonical(doc) for name, doc in files.items()}
+
+
+def package():
+    """The controller reads which reviewed renewal package is installed from one root-owned file."""
+    target = secure(NORMAL / "tools/lan_pilot.py")
+    for path in (target, *target.parents):
+        info = path.lstat()
+        require(info.st_uid == 0 and not info.st_mode & 0o022, "renewal package is not owned by root")
+    put(TRUST / "renewal-package", (str(NORMAL) + "\n").encode("ascii"))
+
+
+def install(top, files):
+    """Publish a whole folder at once, or prove that the same one is already there."""
+    if os.path.lexists(top):
+        for name, raw in files.items():
+            require(read(top / name) == raw, "a different plan is already there")
+        return False
+    folder(top.parent)
+    stage = Path(tempfile.mkdtemp(dir=ETC, prefix=".sv-round-"))
+    try:
+        for name, raw in files.items():
+            (stage / name).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            put(stage / name, raw)
+        os.rename(stage, top)
+        sync(top.parent)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    return True
+
+
+def others(top, batch):
+    return top.exists() and any(path.name != batch for path in secure(top).iterdir())
+
+
+def place(batch):
+    scope, slot = sealed(), here()
+    doc = take("first", "approval", "files")
+    papers = unpack(doc["approval"], PAPERS)
+    require(digest(papers["batch.json"]) == batch and type(doc["first"]) is bool, "batch differs")
+    rows = {row["nodeId"]: row["proposalDigest"] for row in parse(papers["batch.json"])["nodes"]}
+    node = scope["nodes"][slot]
+    member = node in rows
+    require(member or slot == "node3", "node left the fleet")
+    operation = str(UUID(parse(papers["request.json"])["request"]["operation"]))
+    require(not (ARCHIVE / batch).exists() and not (ARCHIVE / "finished" / operation).exists(), "already finished")
+    # A pause is the owner's stop. Only the owner, at this host, can take it back.
+    require(not (ARCHIVE / "paused" / batch).exists(), "paused by the owner")
+    require(not others(PLANS, batch) and not others(FIRST, batch), "an earlier renewal is not closed")
+    require(not WINDOW.exists() or WINDOW.read_text("ascii").split()[0] == batch, "another renewal is open")
+    require(not member or doc["first"] == first_time(slot), "first or regular renewal differs on this host")
+    state = None
+    if slot == "node3":
+        state, home, local = prepared(batch)
+        require(local == papers and doc["files"] is None, "controller files differ")
+    else:
+        home = BUNDLES / batch
+        files = unpack(doc["files"], NEED, MAY)
+        require(digest(files["rotation.json"]) == rows[node], "proposal differs")
+        install(home, {"batch.json": papers["batch.json"], **{f"nodes/{node}/{name}": raw for name, raw in files.items()}})
+    made = plans(batch, slot, scope, home, state, doc["first"], member, rows)
+    approval = {"approval/" + name: raw for name, raw in papers.items()}
+    fresh = []
+    try:
+        if install(PLANS / batch, approval if doc["first"] else {**approval, **made}):
+            fresh.append(PLANS / batch)
+        if doc["first"] and install(FIRST / batch, made):
+            fresh.append(FIRST / batch)
+        if slot == "node3" and not doc["first"]:
+            package()
+        # The same check that the owner's own open command uses. It prints slot, operation and deadline.
+        out = subprocess.run([sys.executable, "-B", CHECK, "open", batch], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                             timeout=90, env={"PATH": "/usr/bin:/bin", "PYTHONPATH": f"{REPO}/tools:{REPO}/deploy/lan"})
+        require(out.returncode == 0, out.stderr.strip()[-60:] or "approval refused")
+        got, number, until = out.stdout.split()
+        require(got == slot and number == operation and re.fullmatch("[0-9]{10}", until), "unexpected approval answer")
+    except Exception:
+        for path in fresh:      # only what this call itself has just made
+            shutil.rmtree(path)
+        raise
+    if not WINDOW.exists():
+        fd, name = tempfile.mkstemp(dir=ETC, prefix=".window.")
+        with os.fdopen(fd, "w") as out:
+            out.write(f"{batch} {slot} {operation}\n")
+            out.flush()
+            os.fchmod(out.fileno(), 0o400)
+            os.fsync(out.fileno())
+        os.rename(name, WINDOW)
+        sync(ETC)
+    give(dict(slot=slot, state="open", until=int(until)))
+
+
+def floor(raw, node, nonce=None):
+    doc = parse(public(raw.strip()))
+    require(type(doc) is dict and doc["nodeId"] == node and HEX.fullmatch(doc["nonce"])
+            and re.fullmatch("[0-9a-f]{128}", doc["nodeSignature"]), "unexpected observation")
+    return doc
+
+
+def observe(kind, nonce, batch=None):
+    scope, slot = sealed(), here()
+    args = ["inspect-source"]
+    if kind == "install":
+        home = prepared(batch)[1] if slot == "node3" else BUNDLES / batch
+        args = ["inspect-install", "--bundle", str(secure(home / "nodes" / scope["nodes"][slot]))]
+    script = secure(NORMAL / "deploy/lan/worker_leaf_rotation.py")
+    out = subprocess.run([sys.executable, str(script), *args, "--worker-root", str(worker(slot)), "--nonce", nonce],
+                         stdin=subprocess.DEVNULL, capture_output=True, timeout=90)
+    require(out.returncode == 0, "the node refused the observation")
+    give(floor(out.stdout, scope["nodes"][slot]))
+
+
+def proofs(kind, nonce, batch=None):
+    scope = sealed()
+    require(here() == "node3", "controller only")
+    raw = sys.stdin.buffer.read(LIMIT + 1)
+    require(0 < len(raw) <= LIMIT, "input size")
+    doc = parse(raw)
+    require(type(doc) is dict and 2 <= len(doc) <= 5 and set(doc) <= set(scope["nodes"].values()), "unexpected nodes")
+    top = folder(folder(PROOFS) / nonce)
+    require({path.name for path in top.iterdir()} <= {node + ".json" for node in doc}, "nonce already used for another set")
+    for node, proof in doc.items():
+        put(top / (node + ".json"), canonical(floor(canonical(proof), node)))
+    if kind == "source":
+        give(dict(folder=str(top), nodes=len(doc)))
+        return
+    state, home, _ = prepared(batch)
+    base = (FIRST if first_time("node3") else PLANS) / batch
+    out = subprocess.run([sys.executable, str(secure(NORMAL / "tools/node_fleet_preflight.py")), "--state", str(state), "--bundle", str(home),
+                          "--proofs", str(top), "--nonce", nonce], stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+    require(out.returncode == 0, "the fleet check refused")
+    checked = public(out.stdout.strip())
+    require(parse(checked)["body"]["batch"] == batch, "the fleet check is for another batch")
+    fresh = secure(base) / ".checked.new"
+    fresh.unlink(missing_ok=True)
+    put(fresh, checked)
+    os.replace(fresh, base / "checked.json")     # only this ten-minute proof is ever renewed
+    sync(base)
+    give(dict(checked=str(base / "checked.json"), nodes=len(doc)))
+
+
+def main(mode, *args):
+    require(os.geteuid() == 0, "root only")
+    os.umask(0o077)
+    plain = {"facts": lambda: give(facts()), "seal": seal, "public-send": public_send, "public-receive": public_receive}
+    with open("/run/sv-round.lock", "a") as lock:
+        # Observing several nodes may overlap on one host only when that host is asked twice.
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if mode in plain and not args:
+            plain[mode]()
+        elif mode in ("export", "place") and len(args) == 1 and HEX.fullmatch(args[0]):
+            {"export": export, "place": place}[mode](*args)
+        elif mode in ("observe", "proofs") and len(args) == {"source": 2, "install": 3}.get(args[0] if args else "") and all(
+                HEX.fullmatch(value) for value in args[1:]):
+            {"observe": observe, "proofs": proofs}[mode](*args)
+        else:
+            raise ValueError("unknown operation")
+
+
+if __name__ == "__main__":
+    try:
+        main(*sys.argv[1:])
+    except Exception as error:
+        # Only our own short reasons. Never file contents.
+        print("refused: round:", str(error)[:70] if type(error) is ValueError else type(error).__name__, file=sys.stderr)
+        sys.exit(64)

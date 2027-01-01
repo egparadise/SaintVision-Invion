@@ -1,2 +1,2 @@
-# /etc/sudoers.d/sv-relay root:root 0440. 창설을 마친 뒤 쓴다. 인자는 sv-relay-gate와 sv-renewal-window가 검사한다.
-sv-relay ALL=(root) NOPASSWD: /usr/local/sbin/sv-renewal-window
+# /etc/sudoers.d/sv-relay root:root 0440. 창설을 마친 뒤 쓴다. 인자는 sv-relay-gate와 두 명령이 스스로 검사한다.
+sv-relay ALL=(root) NOPASSWD: /usr/local/sbin/sv-renewal-window, /usr/local/sbin/sv-round

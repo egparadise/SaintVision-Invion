@@ -1,0 +1,12 @@
+ARG BASE
+FROM ${BASE}
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -yqq openssh-server sudo adduser openssl procps python3-venv cron >/dev/null
+RUN mkdir -p /run/sshd /opt/saintvision/normal/tools /opt/saintvision/normal/deploy/lan && python3 -m venv /opt/saintvision/venv && /opt/saintvision/venv/bin/pip -q install cryptography==46.0.3
+COPY product/tools /opt/saintvision/repo/tools
+COPY product/deploy/lan /opt/saintvision/repo/deploy/lan
+COPY stub/ /opt/saintvision/stub/
+RUN chmod -R go-w /opt/saintvision && cp /opt/saintvision/stub/worker_leaf_rotation.py /opt/saintvision/normal/deploy/lan/ && cp /opt/saintvision/stub/node_fleet_preflight.py /opt/saintvision/stub/lan_pilot.py /opt/saintvision/normal/tools/ \
+ && for e in layout-endpoint layout-gate s12-observe s12-close founding-backup-endpoint s14-check s14-install first-release-endpoint; do printf '#!/bin/bash\necho "ENTRY %s $*"\n' $e > /opt/saintvision/$e; done \
+ && printf '#!/bin/bash\n[ "$1" != roster ] || exec cat /etc/saintvision/trial-roster/$3\n[ "$1" != check ] || { echo verified; exit; }\necho "ENTRY renewal-endpoint $*"\n' > /opt/saintvision/renewal-endpoint && chmod 755 /opt/saintvision/*-* \
+ && adduser --quiet --disabled-password --gecos '' owner && echo 'owner ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/zz-trial && chmod 440 /etc/sudoers.d/zz-trial
+CMD ["/usr/sbin/sshd","-D","-e"]
