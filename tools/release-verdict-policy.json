@@ -131,7 +131,7 @@
    "junit": [
     {
      "file": "core-tests\\.xml",
-     "minimumPassed": 12398,
+     "minimumPassed": 12404,
      "artifact": "saintvision-core-evidence"
     },
     {
@@ -221,7 +221,7 @@
    "junit": [
     {
      "file": "backend-tests\\.xml",
-     "minimumPassed": 11909,
+     "minimumPassed": 11915,
      "count": 2
     },
     {
@@ -1917,7 +1917,7 @@
     },
     {
      "file": "pitr-loss\\.xml",
-     "minimumPassed": 1,
+     "minimumPassed": 6,
      "artifact": "pitr-loss"
     }
    ]
@@ -4528,6 +4528,26 @@
   {
    "test": "tests\\.pg_pitr_archive::test_the_loss_when_the_database_disk_is_gone",
    "reason": "Require archive retention, interruption and recovery checks on the candidate."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_a_connection_loss_between_two_files_writes_nothing_on_this_pc\\[stop-itself\\]",
+   "reason": "Require that a lost off-site connection never turns into a local copy or a false count."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_a_connection_loss_between_two_files_writes_nothing_on_this_pc\\[kill-itself\\]",
+   "reason": "Require that a lost off-site connection never turns into a local copy or a false count."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_a_connection_loss_between_two_files_writes_nothing_on_this_pc\\[stop-below\\]",
+   "reason": "Require that a lost off-site connection never turns into a local copy or a false count."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_a_connection_loss_between_two_files_writes_nothing_on_this_pc\\[kill-below\\]",
+   "reason": "Require that a lost off-site connection never turns into a local copy or a false count."
+  },
+  {
+   "test": "tests\\.pg_pitr_archive::test_prune_after_a_connection_loss_says_so_and_can_be_finished\\[stop-itself\\]",
+   "reason": "Require that a lost off-site connection never turns into a local copy or a false count."
   },
   {
    "test": "tests\\.test_renewal_reissue::test_reissue_binding\\[ok\\-install\\]",

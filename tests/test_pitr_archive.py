@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from uuid import uuid4
 
 import pytest
 
@@ -257,3 +258,117 @@ def test_an_unreadable_label_time_stops_prune(tmp_path, monkeypatch):
     text.write_text(text.read_text().replace("UTC", "KST"))
     with pytest.raises(tool.Refused, match="label"):
         tool.prune(site, apply=True)
+
+
+@pytest.fixture
+def away(tmp_path, monkeypatch):
+    """A site whose off-site folder is on another file system. ``age`` only passes its input on."""
+    if os.name == "nt" or not Path("/dev/shm").is_dir():
+        pytest.skip("folders are held open by handle; the Linux lanes run it")
+    programs, mount = tmp_path / "bin", Path("/dev/shm") / f"pitr-{uuid4().hex}"
+    programs.mkdir()
+    (programs / "age").write_text("#!/bin/sh\nexec cat\n")
+    (programs / "age").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{programs}{os.pathsep}{os.environ['PATH']}")
+    (mount / "wal").mkdir(parents=True)
+    site = tool.Site(config(tmp_path, offsite=str(mount / "wal"), recipient=KEY))
+    assert site.archive.stat().st_dev != mount.stat().st_dev
+    try:
+        assert tool.offsite_init(site) == {"marked": True}
+        for n in range(1, 7):
+            (site.archive / segment(n)).write_bytes(b"w%d" % n)
+        yield site
+    finally:
+        shutil.rmtree(mount)
+
+
+class BeforeTheThird:
+    """In the place of the name pattern: ``send`` asks it once per file, right before it opens that file."""
+    def __init__(self, happens):
+        self.real, self.happens, self.asked = tool.WANTED, happens, 0
+
+    def fullmatch(self, name):
+        self.asked += 1
+        if self.asked == 3:
+            self.happens()
+        return self.real.fullmatch(name)
+
+
+def replaced(site):
+    """The path names another folder from now on, as it does when a connection goes down. Returns the folder it named."""
+    real = site.offsite.rename(site.offsite.with_name("real"))
+    site.offsite.mkdir()
+    return real
+
+
+def test_send_stays_with_the_folder_it_opened_and_counts_what_arrived(away, monkeypatch):
+    found = []
+    monkeypatch.setattr(tool, "WANTED", BeforeTheThird(lambda: found.append(replaced(away))))
+    assert tool.send(away) == 6
+    assert {p.name for p in found[0].glob("*")} == {tool.OFFSITE_MARK} | {segment(n) + ".gz.age" for n in range(1, 7)}
+    assert list(away.offsite.iterdir()) == []
+
+
+def test_send_does_not_count_a_file_that_is_gone_again(away, monkeypatch):
+    monkeypatch.setattr(tool, "WANTED", BeforeTheThird((away.offsite / (segment(1) + ".gz.age")).unlink))
+    with pytest.raises(tool.Refused, match="not in the off-site folder"):
+        tool.send(away)
+
+
+def test_prune_removes_only_from_the_folder_it_listed(away, monkeypatch):
+    monkeypatch.setattr(tool.Site, "server", lambda site: {"segment": SIZE})
+    monkeypatch.setattr(tool, "keep_from", lambda *_: segment(4))
+    assert tool.send(away) == 6
+    found, names = [], {segment(n) + ".gz.age" for n in range(1, 7)}
+
+    def another_folder(*_):  # after the list was made, before anything is removed
+        found.append(replaced(away))
+        for name in names:
+            (away.offsite / name).write_bytes(b"someone else's")
+    monkeypatch.setattr(tool, "record_gaps", another_folder)
+    assert tool.prune(away, apply=True)["deleteOffSite"] == 3
+    assert {p.name for p in away.offsite.iterdir()} == names
+    assert {p.name for p in found[0].glob("0*")} == {segment(n) + ".gz.age" for n in range(4, 7)}
+
+
+@pytest.mark.parametrize("arrived", [True, False])
+def test_verify_asks_the_folder_that_was_written_to(away, monkeypatch, arrived):
+    """Right after ``send`` the path names another marked folder that says the opposite about the closed file."""
+    last, name = segment(6), segment(6) + ".gz.age"
+    monkeypatch.setattr(tool, "state", lambda server: "on")
+    monkeypatch.setattr(tool.Site, "server", lambda site: {"segment": SIZE, "archiver": {"last": last}, "settings": {
+        "archive_command": {"value": tool.archive_command(site.floor)}, "archive_timeout": {"value": str(tool.ARCHIVE_TIMEOUT)}}})
+    monkeypatch.setattr(tool.Site, "files", lambda site: {"spool": {}})
+    if not arrived:  # it was there when send listed the folder, so it is not sent again, and it is gone at the end
+        (away.offsite / name).write_bytes(b"earlier")
+        monkeypatch.setattr(tool, "WANTED", BeforeTheThird((away.offsite / name).unlink))
+    real = tool.send
+
+    def then_another_folder(*args):
+        try:
+            return real(*args)
+        finally:
+            replaced(away)
+            (away.offsite / tool.OFFSITE_MARK).touch()
+            if not arrived:
+                (away.offsite / name).write_bytes(b"someone else's")
+    monkeypatch.setattr(tool, "send", then_another_folder)
+    if arrived:
+        assert tool.verify(away, switch=False) == {"verified": True, "segment": last, "moved": 0, "sentOffSite": 6}
+    else:
+        with pytest.raises(tool.Refused, match="did not reach the off-site folder"):
+            tool.verify(away, switch=False)
+
+
+def test_the_mark_goes_only_below_a_connection_point(away, tmp_path):
+    with pytest.raises(tool.Refused, match="connection point itself"):
+        tool.offsite_init(tool.Site(config(tmp_path, offsite="/dev/shm", recipient=KEY)))
+    assert not (Path("/dev/shm") / tool.OFFSITE_MARK).exists()
+    # The connection is down: what the path names is a folder of the system disk, and the archive is on another one.
+    (tmp_path / "plain").mkdir()
+    assert (tmp_path / "plain").stat().st_dev == Path("/").stat().st_dev
+    other = away.offsite.parent / "archive"
+    other.mkdir(mode=0o700)
+    with pytest.raises(tool.Refused, match="system disk"):
+        tool.offsite_init(tool.Site(config(tmp_path, archive=str(other), offsite=str(tmp_path / "plain"), recipient=KEY)))
+    assert list((tmp_path / "plain").iterdir()) == []
