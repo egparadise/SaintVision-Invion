@@ -127,7 +127,8 @@ def linux():
     import pexpect, psycopg
     import single_operator_db as fixture
     from psycopg.rows import dict_row
-    from inv import single_receipt
+    from inv.single_approval import Operations
+    from contextlib import contextmanager
     from cryptography import x509
     from cryptography.hazmat.primitives import serialization as s
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -307,17 +308,29 @@ def linux():
     args=dict(FullPlan=str(gate/"plan"),DsnFile=str(gate/"dsn"),FullHash=sha(full.encode()))
     registered=json.loads(run("register",**args))
     assert registered["sha256"]==args["FullHash"]
+    @contextmanager
+    def transaction(scope):
+        assert scope==tenant
+        with psycopg.connect(dsn,row_factory=dict_row) as kernel:
+            kernel.execute("SET LOCAL ROLE inv_kernel")
+            fixture.tenant_scope(kernel,tenant)
+            yield kernel
+    service=Operations(SimpleNamespace(transaction=transaction,receipt_key=product,recovery_epoch=epoch))
+    reader=SimpleNamespace(principal=SimpleNamespace(tenant_id=tenant,subject_id=actor))
+    doc_id=registered["documentId"]
+    view=service.document(reader,doc_id,"read")
+    assert doc_id!=registered["requestId"]==view["requestId"]
+    assert view["documentId"]==doc_id and view["document"]==full and view["contentDigest"]==args["FullHash"]
+    ok("document and request matched")
     ok("waiting for database notBefore")
     wait=(datetime.fromisoformat(registered["notBefore"])-datetime.now(timezone.utc)).total_seconds()
     assert 590<wait<610
     time.sleep(wait+1)
     fixture.approve_single(db,tenant,registered["requestId"])
     assert json.loads(run("export",**args))==dict(operation=op,sha256=args["FullHash"])
-    with psycopg.connect(dsn,row_factory=dict_row) as kernel:
-        kernel.execute("SET LOCAL ROLE inv_kernel")
-        fixture.tenant_scope(kernel,tenant)
-        row=kernel.execute("SELECT * FROM inv.single_documents WHERE tenant_id=%s AND operation=%s",(tenant,op)).fetchone()
-        proof=single_receipt.sign(kernel,SimpleNamespace(receipt_key=product,recovery_epoch=epoch),row,"leaf-issuance/"+op,full.encode())
+    proof=service.document(reader,doc_id,"receipt")
+    assert proof["receipt"]["requestId"]==registered["requestId"]
+    ok("product receipt by document id")
     pins={"product.pub":product.public_key().public_bytes(s.Encoding.PEM,s.PublicFormat.SubjectPublicKeyInfo).decode(),
           "product.spki-sha256":pin(product.public_key())}
     for f,v in pins.items():
