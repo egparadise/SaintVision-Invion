@@ -10,6 +10,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
+      - name: Verify disposable loopback relay before building
+        run: |
+          export LAYOUT_USER=$(id -un)
+          sudo install -d -m 700 /root/layout-trial
+          sudo install -d -m 755 /opt/saintvision /run/sshd
+          sudo ssh-keygen -q -t ed25519 -N '' -f /root/layout-trial/id
+          sudo ssh-keygen -q -t ed25519 -N '' -f /root/layout-trial/host
+          sudo awk '{print "trial "$1" "$2}' /root/layout-trial/host.pub | sudo tee /root/layout-trial/known >/dev/null
+          sudo install -m 644 /root/layout-trial/id.pub /etc/ssh/layout-trial.pub
+          sudo /usr/sbin/sshd -E /root/layout-trial/server.log -f /dev/null -h /root/layout-trial/host -p 22391 -o ListenAddress=127.0.0.1 -o PidFile=/root/layout-trial/pid -o AllowUsers="$LAYOUT_USER" -o UsePAM=yes -o PasswordAuthentication=no -o AuthenticationMethods=publickey -o AuthorizedKeysFile=/etc/ssh/layout-trial.pub
+          sudo ssh -F none -o BatchMode=yes -o IdentitiesOnly=yes -o HostKeyAlias=trial -o UserKnownHostsFile=/root/layout-trial/known -o StrictHostKeyChecking=yes -i /root/layout-trial/id -p 22391 "$LAYOUT_USER@127.0.0.1" sudo -n true || { sudo grep -Ei "bad ownership|refused|not allowed|could not open|invalid user|locked" /root/layout-trial/server.log; exit 1; }
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -68,12 +79,6 @@ jobs:
           tar xf "$RUNNER_TEMP/n.tar" -C "$RUNNER_TEMP/n"
           docker buildx build --load --build-context renewal="$RUNNER_TEMP/n" -f deploy/Dockerfile.pc5-manager -t layout-manager:trial .
           export LAYOUT_USER=$(id -un)
-          sudo install -d -m 700 /root/layout-trial
-          sudo install -d -m 755 /opt/saintvision /run/sshd
-          sudo ssh-keygen -q -t ed25519 -N '' -f /root/layout-trial/id
-          sudo ssh-keygen -q -t ed25519 -N '' -f /root/layout-trial/host
-          sudo awk '{print "trial "$1" "$2}' /root/layout-trial/host.pub | sudo tee /root/layout-trial/known >/dev/null
-          sudo install -m 644 /root/layout-trial/id.pub /opt/saintvision/trial.pub
           for tool in endpoint gate; do
             printf '#!/bin/bash\ncd %q\nexport PYTHONPATH=%q\nexec %q -B fieldtrial/diagnose.py %s\n' "$PWD" "$PYTHONPATH" "$(command -v python)" "$tool" | sudo tee "/opt/saintvision/layout-$tool" >/dev/null
             sudo chmod 755 "/opt/saintvision/layout-$tool"
@@ -82,7 +87,5 @@ jobs:
             printf '#!/bin/bash\ncd %q\nexport PYTHONPATH=%q\nexec %q -B fieldtrial/diagnose.py %s\n' "$PWD" "$PYTHONPATH" "$(command -v python)" "$step" | sudo tee "/opt/saintvision/s12-$step" >/dev/null
             sudo chmod 755 "/opt/saintvision/s12-$step"
           done
-          sudo /usr/sbin/sshd -f /dev/null -h /root/layout-trial/host -p 22391 -o ListenAddress=127.0.0.1 -o PidFile=/root/layout-trial/pid -o AllowUsers="$LAYOUT_USER" -o UsePAM=yes -o PasswordAuthentication=no -o AuthenticationMethods=publickey -o AuthorizedKeysFile=/opt/saintvision/trial.pub
-          sudo ssh -F none -o BatchMode=yes -o IdentitiesOnly=yes -o HostKeyAlias=trial -o UserKnownHostsFile=/root/layout-trial/known -o StrictHostKeyChecking=yes -i /root/layout-trial/id -p 22391 "$LAYOUT_USER@127.0.0.1" sudo -n true
           trap "sudo cat /root/layout-trial/events || true" EXIT
           sudo --preserve-env=LAYOUT_USER,INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals tests/pg_founding_restricted.py -k single-operator
