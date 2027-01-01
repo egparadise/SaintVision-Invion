@@ -72,6 +72,10 @@ def handler(words,inp,ch):
         return b"verified\n" if key in verified else b"restarting\n"
     if mode=="receipt":return receipts.get(key,b"pending")
     if mode=="get":
+        if action=="install" and slot=="node1" and stale:
+            stale.clear()
+            return canonical(dict(body=dict(kind="install",issued=time.time()-61,count=len(slots),
+                     remaining=1,closure=False,proposal=prop[node]),signature="1"*128))
         seen.append(key)
         if action=="install":
             return canonical(dict(body=dict(kind="install",issued=time.time(),count=len(slots),
@@ -124,7 +128,8 @@ def refused(fn):
 
 
 def exercise(count):
-    global slots,batch,prop,interrupt
+    global slots,batch,prop,interrupt,stale
+    stale=[True]
     slots=relay.SLOTS[:count]
     interrupt=[True]
     for x in (seen,placed,receipts,staged,verified):x.clear()
@@ -146,7 +151,7 @@ def exercise(count):
         if count==4:refused(lambda:step("node5"))
         if action=="install":
             refused(lambda:step("node1"))
-            assert not interrupt and ("node1",action) in staged
+            assert not stale and not interrupt and ("node1",action) in staged
             refused(lambda:step("node2"))
             saved=begins[:],seen[:]
             with patch.object(app.time,"time",return_value=now.timestamp()+14401):
