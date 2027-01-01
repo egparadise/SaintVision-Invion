@@ -415,7 +415,9 @@ class WorkspaceGit:
             else:
                 sa.check(conn, row)
                 proof = sa.request(conn, row, "git", row["operation_id"])
-            if not proof or proof["decision"] != "approve" or proof["digest"] != row["content_digest"]:
+            if (not proof or proof["decision"] != "approve" or proof["digest"] != row["content_digest"]
+                    or proof["approval_mode_version"] != row["approval_mode_version"]
+                    or (row["phase"] == "completed" and proof["use_ref"] != str(row["operation_id"]))):
                 raise DomainError("AUTH-0071", "Operator Git approval required", 403)
             self._actor(conn, Principal(principal.tenant_id, proof["operator_subject"]), project, voting=True)
             return

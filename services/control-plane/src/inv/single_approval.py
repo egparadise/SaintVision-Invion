@@ -169,8 +169,12 @@ def run_actors(conn, approval, votes, *, used):
     if not single(approval):
         return {v["actor_id"] for v in votes}
     if used:
-        r = conn.execute("SELECT * FROM inv.single_use_proof(%s,'run',%s)",
-                         (approval["tenant_id"], approval["approval_id"])).fetchone()
+        r = conn.execute(
+            """SELECT p.* FROM inv.single_use_proof(%s,'run',%s) p
+               JOIN inv.approval_dispatches d ON d.tenant_id=%s AND d.approval_id=%s
+                 AND d.command_id::text=p.use_ref""",
+            (approval["tenant_id"], approval["approval_id"],
+             approval["tenant_id"], approval["approval_id"])).fetchone()
     else:
         check(conn, approval)
         r = request(conn, approval, "run", approval["approval_id"])

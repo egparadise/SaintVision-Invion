@@ -67,3 +67,84 @@ def test_login_measurement_isolated_in_default_mode(api):
     assert a.client.post(url+"/decision", headers=signed, json=dict(
         nonce=nonce, decision="approve", actionDigest=row["actionDigest"])).status_code == 403
     assert a.client.get(url, headers=regular).json()["status"] == "pending"
+
+
+@pytest.fixture
+def enabled(api):
+    from single_operator_db import enable_single
+    api.e.db.approval_origin = "https://web.invalid"
+    with psycopg.connect(api.e.owner) as conn:
+        enable_single(conn, api.e.tenant, api.jwt.subject("requester"), uuid4())
+    return api
+
+
+def test_operator_approval_is_bound_to_one_review_and_dispatch(enabled):
+    from datetime import datetime, timezone
+    from test_approvals import dispatch
+
+    a = enabled
+    row = request(a)
+    assert row["approvalMode"] == "single-operator" and row["requiredApprovals"] == 1
+    assert row["operatorDecision"] is None and row["risk"] == "normal"
+    url = a.url+"/approvals/"+row["approvalId"]
+    regular = a.headers()
+    def challenge():
+        return a.client.post(url+"/challenge", json={}, headers=regular)
+    early = challenge()
+    assert early.status_code == 409 and early.json()["code"] == "AUTH-0081"
+    wait = datetime.fromisoformat(row["notBefore"])-datetime.now(timezone.utc)
+    assert 0 < wait.total_seconds() <= 61
+    time.sleep(wait.total_seconds()+0.1)
+    first = challenge().json()
+    second = challenge().json()
+    assert first["nonce"] != second["nonce"] == second["login"]["nonce"]
+    time.sleep(1.1)
+    signed = approval_token(a, "requester", second["nonce"])
+    replaced = approval_token(a, "requester", first["nonce"])
+    assert a.client.get(url+"/review", headers=replaced).status_code == 403
+    review = a.client.get(url+"/review", headers=signed)
+    assert review.status_code == 200 and review.json()["approval"]["actionDigest"] == row["actionDigest"]
+    data = dict(actionDigest=row["actionDigest"], decision="approve", nonce=second["nonce"])
+    for wrong in (regular, replaced, approval_token(a, "requester", second["nonce"], ["pwd"])):
+        assert a.client.post(url+"/decision", headers=wrong, json=data).status_code == 403
+    response = a.client.post(url+"/decision", headers=signed, json=data)
+    assert response.status_code == 200
+    assert response.json()["operatorDecision"]["selfRequested"] is True
+    assert response.json()["status"] == "approved"
+    assert a.client.post(url+"/decision", headers=signed, json=data).json() == response.json()
+    assert a.client.get(url+"/review", headers=signed).status_code == 403
+    result = dispatch(a, row)
+    assert dispatch(a, row) == result
+    with a.e.db.transaction(a.e.tenant) as conn:
+        proof = conn.execute("SELECT * FROM inv.single_use_proof(%s,'run',%s)",
+                             (a.e.tenant, row["approvalId"])).fetchone()
+        assert proof["use_ref"] == result["commandId"] and proof["used_now"] is False
+        assert not conn.execute("SELECT 1 FROM inv.approval_votes WHERE approval_id=%s",
+                                (row["approvalId"],)).fetchone()
+
+
+def test_protective_decision_is_not_a_suggestion_or_a_resume(enabled):
+    a = enabled
+    base = "/v1/operations/"
+    h = a.headers()
+    suggestion = a.client.post(base+"containment-suggestions", headers=h,
+                               json=dict(operation="kill", reasonCode="maintenance"))
+    assert suggestion.status_code == 202
+    assert suggestion.json()["accepted"] is True and suggestion.json()["applied"] is False
+    assert a.client.get(base+"kill-switch", headers=h).json()["killSwitchActive"] is False
+    for op, version in (("kill", 0), ("clear", 1)):
+        url = base+"containment-approvals"
+        data = dict(expectedVersion=version, reasonCode="maintenance")
+        proposal = a.client.post(url, headers=a.headers(key=op), json=dict(data, operation=op, nodeId=None))
+        assert proposal.status_code == 201
+        row = proposal.json()
+        decision = a.client.post(url+"/"+row["approvalId"]+"/decision", headers=a.headers(key="vote-"+op),
+                                 json=dict(contentDigest=row["contentDigest"], decision="protective"))
+        if op == "clear":
+            assert decision.status_code == 403
+            assert a.client.post(url+"/"+row["approvalId"]+"/challenge", headers=h, json={}).status_code == 409
+        else:
+            assert decision.status_code == 200 and decision.json()["status"] == "approved"
+            applied = a.client.post(base+"kill-switch", headers=h, json=dict(data, approvalId=row["approvalId"]))
+            assert applied.status_code == 202 and applied.json()["applied"] is True
+    assert a.client.get(base+"kill-switch", headers=h).json()["killSwitchActive"] is True

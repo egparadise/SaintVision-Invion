@@ -174,3 +174,33 @@ def test_receipt_requires_consumed_committed_plan_and_pinned_key():
     locked["receipt_spki"] = "b"*64
     with pytest.raises(DomainError):
         sign()
+
+
+@pytest.mark.parametrize("state,status,code", [("SA084", 403, "AUTH-0033"), ("SA085", 503, "AUTH-0031")])
+def test_contribution_denial_only_maps_known_database_states(state, status, code):
+    from sqlalchemy.exc import DBAPIError
+    from saintvision.api.v1.storage import _contribution_refusal
+    from saintvision.errors import InvError
+
+    original = Exception("private database detail")
+    original.sqlstate = state
+    error = DBAPIError("statement", {}, original)
+    with pytest.raises(InvError) as outcome:
+        _contribution_refusal(error)
+    assert (outcome.value.status, outcome.value.code) == (status, code)
+    assert "private database detail" not in str(outcome.value)
+    original.sqlstate = "40001"
+    assert _contribution_refusal(error) is None
+
+
+@pytest.mark.parametrize("field,bad", [("use_ref", "other"), ("approval_mode_version", 2), ("digest", "other")])
+def test_completed_git_requires_same_operation_and_mode(field, bad):
+    from inv.workspace_git import WorkspaceGit
+    row = dict(phase="completed", approval_mode=sa.SINGLE, approval_mode_version=1,
+               operation_id=uuid4(), content_digest="a"*64)
+    proof = dict(decision="approve", digest=row["content_digest"], approval_mode_version=1,
+                 use_ref=str(row["operation_id"]), operator_subject="operator")
+    proof[field] = bad
+    conn = SimpleNamespace(execute=lambda *args: SimpleNamespace(fetchone=lambda: proof))
+    with pytest.raises(DomainError, match="AUTH-0071"):
+        WorkspaceGit._approved(None, conn, SimpleNamespace(tenant_id=str(uuid4())), "project", row)
