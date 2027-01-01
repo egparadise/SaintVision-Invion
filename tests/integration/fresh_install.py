@@ -37,7 +37,7 @@ from saintvision.ids import new_id as business_id
 from saintvision.server import create_app
 from official_install import (
     clear_initial_stop, extract_run_id, free_port, lan_database, lan_install, mount_prod_spa,
-    multi_actor_synthetic_idp, operations, run_cli, served_prod_app, start_inv_node,
+    multi_actor_synthetic_idp, operations, remove_database, run_cli, served_prod_app, start_inv_node,
 )
 
 ACTORS = ("requester", "approver1", "approver2")
@@ -54,6 +54,17 @@ def confirmed(base, step, env, reason):
 
 @contextmanager
 def fresh_install(monkeypatch, tmp_path, out):
+    """One installation for one test. Its database is removed even when the installation itself fails."""
+    database = lan_database("screen")
+    try:
+        with _installation(monkeypatch, tmp_path, out, database) as a:
+            yield a
+    finally:
+        remove_database(database)
+
+
+@contextmanager
+def _installation(monkeypatch, tmp_path, out, database):
     from playwright.sync_api import expect, sync_playwright
 
     shots = out / "screenshots"
@@ -67,7 +78,6 @@ def fresh_install(monkeypatch, tmp_path, out):
     a.report.update(faultInjections=a.faults, observations=a.seen)
     expect.set_options(timeout=15_000)
 
-    database = lan_database("screen")
     owner, runtime, alembic_env = database.owner_dsn, database.runtime_dsn, database.alembic_env
     a.owner = owner
 

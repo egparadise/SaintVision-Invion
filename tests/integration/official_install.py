@@ -49,6 +49,14 @@ def lan_database(suffix: str) -> SimpleNamespace:
     return disposable_database("saintvision_lan_" + suffix, "inv_lan_runtime_" + suffix)
 
 
+def remove_database(database: SimpleNamespace):
+    """Remove what lan_install() made on the test PostgreSQL, so that the next test can install again."""
+    with psycopg.connect(database.admin_dsn, autocommit=True) as conn:
+        conn.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(database.name)))
+        for role in (database.runtime_role, database.biz_role):
+            conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role)))
+
+
 def disposable_database(name: str, runtime_role: str) -> SimpleNamespace:
     """Names and connection strings on the PostgreSQL of INV_TEST_ADMIN_DSN. Nothing is created yet."""
     d = SimpleNamespace(admin_dsn=os.environ["INV_TEST_ADMIN_DSN"], name=name, runtime_role=runtime_role,
