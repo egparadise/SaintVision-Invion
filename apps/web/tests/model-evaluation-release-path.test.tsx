@@ -198,6 +198,26 @@ describe('evaluation to release on the screen', () => {
     expect(options('select-register-git-operation')).toEqual([]);
   });
 
+  it('requires both declarations and clears them on every change of target', async () => {
+    await show();
+    await tab('모델 릴리스');
+    const button = find<HTMLButtonElement>('btn-release-model')!;
+    for (const [id, value] of [['input-version', '1.0.2'], ['input-model-id', 'another'], ['input-project-id', 'elsewhere']]) {
+      expect(find<HTMLInputElement>('input-release-license')!.value).toBe('');
+      expect(find<HTMLSelectElement>('select-release-classification')!.value).toBe('');
+      expect(button.disabled).toBe(true);
+      await fill('input-release-license', 'Apache-2.0');
+      expect(button.disabled).toBe(true);
+      await act(async () => { button.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+      expect(writes).toHaveLength(0);
+      await fill('select-release-classification', 'internal');
+      await fill(id, value);
+      expect(find<HTMLInputElement>('input-release-license')!.value).toBe('');
+      expect(find<HTMLSelectElement>('select-release-classification')!.value).toBe('');
+      expect(button.disabled).toBe(true);
+    }
+  });
+
   it('lists every missing release condition and keeps the button closed until they are met', async () => {
     answers.lineage = trace({ missing: ['code_commit', 'eval_run'], retentionPinnedUntil: null });
     answers.commitment = null;
@@ -210,6 +230,8 @@ describe('evaluation to release on the screen', () => {
     answers.commitment = commitment;
     await tab('보존 고정');
     await tab('모델 릴리스');
+    await fill('input-release-license', 'Apache-2.0');
+    await fill('select-release-classification', 'internal');
     expect(find('release-missing-conditions')).toBeNull();
     expect(find<HTMLButtonElement>('btn-release-model')!.disabled).toBe(false);
     await fill('input-release-license', 'MIT');
@@ -219,6 +241,8 @@ describe('evaluation to release on the screen', () => {
   it('shows a release made from the stored file as released, without an error', async () => {
     await show();
     await tab('모델 릴리스');
+    await fill('input-release-license', 'Apache-2.0');
+    await fill('select-release-classification', 'internal');
     await click('btn-release-model');
     expect(writes).toHaveLength(1);
     expect(find('registry-general-alert')).toBeNull();
@@ -231,6 +255,8 @@ describe('evaluation to release on the screen', () => {
     answers.lineage = null;
     await show();
     await tab('모델 릴리스');
+    await fill('input-release-license', 'Apache-2.0');
+    await fill('select-release-classification', 'internal');
     expect(find('release-missing-conditions-unread')!.textContent).toContain('확인하지 못했습니다');
     expect(find<HTMLButtonElement>('btn-release-model')!.disabled).toBe(false);
   });
@@ -240,6 +266,8 @@ describe('evaluation to release on the screen', () => {
     answers.lineage = older;
     await show();
     await tab('모델 릴리스');
+    await fill('input-release-license', 'Apache-2.0');
+    await fill('select-release-classification', 'internal');
     expect(find('release-missing-conditions')).toBeNull();
     expect(find('release-missing-conditions-unknown')!.textContent).toContain('여기서 확인할 수 없습니다');
   });

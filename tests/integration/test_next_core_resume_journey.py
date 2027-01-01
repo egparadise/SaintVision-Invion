@@ -2141,6 +2141,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             app1_page.get_by_test_id("input-version").fill("1.0.0")
                             app1_page.get_by_test_id("tab-release").click()
                             app1_page.get_by_test_id("input-release-license").fill("Apache-2.0")
+                            app1_page.get_by_test_id("select-release-classification").select_option("internal")
                             expect(app1_page.get_by_test_id("release-missing-conditions")).to_be_visible(timeout=15_000)
                             expect(app1_page.get_by_test_id("btn-release-model")).to_be_disabled(timeout=10_000)
                             rel_pre_ui_reason = app1_page.get_by_test_id("release-missing-conditions").inner_text()
@@ -2177,6 +2178,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
 
                             app1_page.get_by_test_id("tab-release").click()
                             app1_page.get_by_test_id("input-release-license").fill("Apache-2.0")
+                            app1_page.get_by_test_id("select-release-classification").select_option("internal")
                             expect(app1_page.get_by_test_id("btn-release-model")).to_be_enabled(timeout=15_000)
                             with app1_page.expect_response(lambda r: r.url.endswith("/release") and r.request.method == "POST") as rel_ok_r:
                                 app1_page.get_by_test_id("btn-release-model").click()
