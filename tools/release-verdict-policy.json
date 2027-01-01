@@ -9555,6 +9555,14 @@
    "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
   },
   {
+   "test": "tests\\.test_offline_renewal::test_relay_approved_renewal_after_closed_departure\\[2\\]",
+   "reason": "한 대를 정식으로 이탈시킨 뒤에는 남은 네 대로 설치와 마감까지 중계해야 하고, 확인되지 않은 제외는 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_offline_renewal::test_relay_approved_renewal_after_closed_departure\\[5\\]",
+   "reason": "한 대를 정식으로 이탈시킨 뒤에는 남은 네 대로 설치와 마감까지 중계해야 하고, 확인되지 않은 제외는 거절해야 합니다."
+  },
+  {
    "test": "tests\\.test_pc4_restore::test_create_timeout_preserves_unknown_objects\\[False\\]",
    "reason": "PC4의 별도 복원 도구가 원본을 바꾸지 않고 복사본만 정리해야 합니다"
   },
