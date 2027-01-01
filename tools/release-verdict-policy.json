@@ -1044,7 +1044,7 @@
    "jobs": [
     {
      "name": "frontend",
-     "minimumPassed": 2209
+     "minimumPassed": 2279
     },
     {
      "name": "Portal Container Build & Hardened Runtime Smoke"
@@ -2926,6 +2926,14 @@
      "minimumPassed": 1
     },
     {
+     "name": "Single operator emergency release",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Single operator stop after approval",
+     "minimumPassed": 1
+    },
+    {
      "name": "Real Login Journey",
      "minimumPassed": 1
     },
@@ -3318,6 +3326,28 @@
      "tests": {
       "tests.integration.test_reopened_checkout": [
        "test_reopened_checkout"
+      ]
+     }
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "single-release",
+     "job": "Single operator emergency release",
+     "tests": {
+      "tests.integration.single_operator_journey": [
+       "test_emergency_release"
+      ]
+     }
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "single-recent",
+     "job": "Single operator stop after approval",
+     "tests": {
+      "tests.integration.single_operator_journey": [
+       "test_stop_after_approval"
       ]
      }
     },
@@ -11050,6 +11080,166 @@
   {
    "test": "tests\\.test_departure_session::test_any_stale_generation_row_blocks_closure\\[record1\\]",
    "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_settings\\[override0\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_settings\\[override1\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_settings\\[override2\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_settings\\[override3\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_settings\\[override4\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_settings\\[override5\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[busy\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[relaunch\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[cancel\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[version\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[api\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[ping\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[root\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[lost\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[hash\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[substituted\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[restarted\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[unchanged\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[updates\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[same\\-name\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[never\\-down\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[never\\-up\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[running\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_full_gate\\[cleanup\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[stopped\\-always\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[node\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[volume\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[port\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[socket\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[different\\-id\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[different\\-config\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[different\\-volume\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[absent\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[stopped\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_ready::test_existing_workload\\[changed\\-policy\\]",
+   "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
+  },
+  {
+   "test": "tests\\.core\\.test_configured_server_example::test_configured_server_example",
+   "reason": "서버 설정 예시는 실제 프로그램이 읽는 값과 같아야 합니다."
+  },
+  {
+   "test": "tests\\.integration\\.single_operator_journey::test_emergency_release",
+   "reason": "한 사람이 건 비상 정지는 실제 서버에서 기다린 뒤 다시 로그인하고 승인해야 풀려야 합니다."
+  },
+  {
+   "test": "tests\\.integration\\.single_operator_journey::test_stop_after_approval",
+   "reason": "한 사람이 작업을 승인한 직후에도 비상 정지가 실제 서버에 바로 적용되어야 합니다."
   }
  ],
  "exceptions": [

@@ -608,6 +608,7 @@ jobs:
             for line in NB180_UNSWAPPED_REJECTED S13_RUNTIME_OBSERVED_FIVE RENEWAL_LOGIN_LIFECYCLE_OK; do
               grep -F "$line" "$RUNNER_TEMP/founding.log"
             done
+            test "$(grep -cF FIRST_RELAY_SEALED "$RUNNER_TEMP/founding.log")" = 5
           else
             test "$(grep -cF SHORTENED_10_MINUTE_APPROVAL_WAIT "$RUNNER_TEMP/founding.log")" = 2
           fi
