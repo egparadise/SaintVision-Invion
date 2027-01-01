@@ -22,6 +22,40 @@ pytestmark = [*journey_marks]
 ACTOR = "requester"
 
 
+def record(label, value):
+    print("SECOND", label, str(bool(value)).lower(), flush=True)
+
+
+def observe(monkeypatch):
+    from inv import single_approval as sa
+    original = sa.bind_reader
+    def observed(conn, identity, kind, ref):
+        if not sa.dedicated(identity):
+            return original(conn, identity, kind, ref)
+        matched = conn.execute("""
+            SELECT date_trunc('second', c.issued_at)=to_timestamp(%s) AS simultaneous, c.issued_at<to_timestamp(%s) AS later,
+                   c.state='open' AND c.approval_mode_version=t.approval_mode_version AND c.digest=r.digest
+                   AND c.expires_at>clock_timestamp() AND r.expires_at>clock_timestamp()
+                   AND to_timestamp(%s) BETWEEN clock_timestamp()-interval '300 seconds' AND clock_timestamp() AS valid
+            FROM inv.single_challenges c JOIN inv.single_requests r USING(tenant_id,request_id)
+              JOIN inv.tenant_controls t USING(tenant_id)
+            WHERE r.tenant_id=%s AND r.kind=%s AND r.ref=%s AND c.operator_subject=%s
+              AND c.operator_client_id=%s AND c.nonce_hash=%s
+        """, (identity.auth_time, identity.auth_time, identity.auth_time,identity.principal.tenant_id, kind,
+              str(ref), identity.principal.subject_id,sa.CLIENT,sa.hash_nonce(identity.approval_nonce))).fetchone()
+        if matched:
+            same,later,current = list(matched.values()) if hasattr(matched,"values") else matched
+            record("same_second",same)
+            record("strictly_later",later)
+            record("other_checks",current and set(identity.amr)=={"pwd","otp"})
+        try:
+            return original(conn,identity,kind,ref)
+        except Exception as e:
+            record("refused_0082",getattr(e,"code",None)=="AUTH-0082")
+            raise
+    monkeypatch.setattr(sa,"bind_reader",observed)
+
+
 class OperatorLogin(RealLogin):
     def enroll(self, browser):
         super().enroll(browser)
@@ -38,15 +72,19 @@ class OperatorLogin(RealLogin):
             subprocess.run(["bash", "deploy/intranet/idp-approval-client.sh", step],
                            env=env, capture_output=True, timeout=240, check=True)
 
-    def approve(self, page, run=None):
+    def approve(self, page, run=None, *, j, aid, fast=True):
         button = page.get_by_test_id("single-approval-login")
         expect(button).to_be_enabled(timeout=80000)
+        if fast:
+            while int(time.time() // 30) == self.ticks[ACTOR] or time.time() % 30 > 22:
+                page.wait_for_timeout(200)
+            page.wait_for_timeout(int((1-time.time()%1)*1000)+5)
         button.click()
         # This flow can preselect the user from the existing portal session.
         try:
             page.locator("#password").wait_for()
             # Keycloak reports whole seconds. A new auth_time must be strictly after the challenge.
-            page.wait_for_timeout(1200)
+            if not fast:page.wait_for_timeout(1200)
             user = page.locator("#username")
             if user.is_visible() and user.is_editable():
                 user.fill("ci." + ACTOR)
@@ -63,7 +101,28 @@ class OperatorLogin(RealLogin):
             page.locator("#kc-login").click()
         except Exception:
             raise AssertionError("Approval login did not complete") from None
-        page.get_by_test_id("approval-confirm-approve").wait_for()
+        stopped = page.get_by_test_id("approval-confirm-stopped")
+        confirm = page.get_by_test_id("approval-confirm-approve")
+        confirm.or_(stopped).first.wait_for()
+        if stopped.is_visible():
+            record("reason", "이 요청에 맞지 않거나 확인 시간이 지났습니다" in stopped.inner_text())
+            record("next_step", "승인 로그인을 다시 하세요" in stopped.inner_text())
+            back = page.get_by_text("포털로 돌아가 로그인하기",exact=True)
+            record("return_link", back.is_visible())
+            record("no_confirm", not confirm.is_visible())
+            assert fast
+            back.click()
+            portal(j,page)
+            if run:
+                button_named(page,"승인 센터").click()
+                page.get_by_test_id("approval-item-"+aid).first.click()
+            else:
+                security(page)
+                page.get_by_test_id("containment-open-"+aid).click()
+            self.approve(page,run,j=j,aid=aid,fast=False)
+            record("retry_approved",True)
+            return
+        record("confirm_shown",True)
         if run is not None:
             expect(page.locator("body")).to_contain_text(run)
         button_named(page, "이 내용을 승인합니다").click()
@@ -94,11 +153,17 @@ def security(page):
 
 @contextmanager
 def site(monkeypatch, tmp_path):
+    observe(monkeypatch)
     try:
         with official_journey(monkeypatch, tmp_path, eval_stub=False, login=OperatorLogin,
                               single_operator=True) as j:
             page = j.browser.new_page(viewport={"width": 1520, "height": 980})
             page.set_default_timeout(15000)
+            def read_status(r):
+                if "/v1/" in r.url and r.request.method=="GET" and ("/containment-approvals/" in r.url or r.url.endswith("/review")) and r.status==403:
+                    record("http_403",True)
+                    record("http_0082",r.json().get("code")=="AUTH-0082")
+            page.on("response",read_status)
             page.add_init_script(j.idp.config)
             page.goto(j.origin + "/")
             portal(j, page)
@@ -167,7 +232,7 @@ def test_emergency_release(monkeypatch, tmp_path):
         security(page)
         page.get_by_test_id("containment-open-" + approval).click()
         expect(page.get_by_test_id("containment-approval-id")).to_have_text(approval)
-        j.idp.approve(page)
+        j.idp.approve(page,j=j,aid=approval)
         portal(j, page)
         security(page)
         expect(page.get_by_test_id("containment-approval-id")).to_have_text(approval)
@@ -197,7 +262,7 @@ def test_stop_after_approval(monkeypatch, tmp_path):
         run = extract_run_id(prepared.value, data)
         button_named(page, "작업 내용 확인 및 승인").click()
         expect(page.get_by_test_id("single-approval-login")).to_be_disabled()
-        j.idp.approve(page, run)
+        j.idp.approve(page,run,j=j,aid=data["approval"]["approvalId"])
         portal(j, page)
         with j._orig_psycopg_connect(j.owner_dsn) as conn:
             conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (str(j.tenant_id),))

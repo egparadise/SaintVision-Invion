@@ -15,7 +15,7 @@ name: Full UI Journey & 30s/70s/300s Disconnect Matrix
 on:
   push:
     branches:
-      - ci/codex/c19-owner-required
+      - ci/codex/c19-owner-second
   workflow_dispatch:
 
 concurrency:
