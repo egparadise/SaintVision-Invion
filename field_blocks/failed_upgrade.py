@@ -136,7 +136,10 @@ def models():
     root_file(off, text); root_file(on, swap(text)); root_file(other, swap(text) + "INV_EXTRA=1\n")
     v = lambda mode="on", now=off, to=on, act="check", tls="0", r=receipt: {"<on 또는 off>": mode, "<현재 환경 파일>": now, "<대상 환경 파일>": to, "<유효한 백업 영수증>": r, "<check 또는 apply>": act, "<승인된 업로드 TLS 0 또는 1>": tls}
     ready = operator() + [["switch-define", {}]]
-    where = lambda: subprocess.run(["docker", "inspect", "-f", "{{.Id}} {{range .Mounts}}{{.Name}} {{end}}", *("saintvision-" + s for s in ("control-plane", "worker", "observer"))], check=True, capture_output=True, text=True).stdout
+    def where():
+        names = ["saintvision-" + s for s in ("control-plane", "worker", "observer")]
+        seen = json.loads(subprocess.run(["docker", "inspect", *names], check=True, capture_output=True, text=True).stdout)
+        return str([(c["Id"], sorted(m.get("Name") or m["Source"] for m in c["Mounts"])) for c in seen])
     def refused(label, values, **more):
         before = where(); expect(label, "switch", values, before=ready, **more); assert where() == before, "a refused switch changed the services"
     refused("another setting differs", v(to=other), text="이외의 환경 차이")
