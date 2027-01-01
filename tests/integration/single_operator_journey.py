@@ -45,6 +45,8 @@ class OperatorLogin(RealLogin):
         # This flow can preselect the user from the existing portal session.
         try:
             page.locator("#password").wait_for()
+            # Keycloak reports whole seconds. A new auth_time must be strictly after the challenge.
+            page.wait_for_timeout(1200)
             user = page.locator("#username")
             if user.is_visible() and user.is_editable():
                 user.fill("ci." + ACTOR)
