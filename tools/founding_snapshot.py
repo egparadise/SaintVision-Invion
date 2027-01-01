@@ -50,25 +50,61 @@ def staging(backup):
     return backup.with_name(backup.name + PART)
 
 
+def ownership(partial):
+    info = private(partial, True)
+    return json.dumps(["founding-snapshot-v1", str(partial), info.st_dev, info.st_ino]).encode()
+
+
+def publish(partial, backup, archive, metadata, fd):
+    partial.mkdir(mode=0o700)
+    with (partial / "owner").open("xb") as marker:
+        marker.write(ownership(partial))
+        marker.flush()
+        os.fsync(marker.fileno())
+    payload = partial / "payload"
+    retain_snapshot(payload, archive, metadata)
+    pin = hashlib.sha256((payload / "manifest.json").read_bytes()).hexdigest()
+    require(not os.path.lexists(backup), "destination appeared")
+    payload.rename(backup)
+    os.fsync(fd)
+    (partial / "owner").unlink()
+    partial.rmdir()
+    os.fsync(fd)
+    return pin
+
+
 def leftovers(backup, partial, confirm=None):
     published = os.path.lexists(backup)
     result = dict(published=published, partial=False)
     if not os.path.lexists(partial):
         require(confirm is None, "nothing to clean")
         return result
-    info = private(partial, True)
-    files = sorted(partial.iterdir())
-    require({f.name for f in files} <= SNAPSHOT_LIMITS.keys(), "unknown partial contents")
-    identity = [str(partial), info.st_dev, info.st_ino, info.st_ctime_ns]
-    for f in files:
-        item = private(f)
-        identity.append([f.name, item.st_ino, item.st_size, item.st_ctime_ns])
+    expected = ownership(partial)
+    marker = partial / "owner"
+    require(private(marker).st_size == len(expected) and marker.read_bytes() == expected,
+            "unrecognized staging area")
+    payload = partial / "payload"
+    require(set(partial.iterdir()) <= {marker, payload}, "unknown staging contents")
+    files = []
+    identity = [expected.decode(), partial.stat().st_ctime_ns, marker.stat().st_ino]
+    if os.path.lexists(payload):
+        require(not published, "unexpected payload after publication")
+        info = private(payload, True)
+        identity.extend([info.st_ino, info.st_ctime_ns])
+        files = sorted(payload.iterdir())
+        require({f.name for f in files} <= SNAPSHOT_LIMITS.keys(), "unknown partial contents")
+        for f in files:
+            item = private(f)
+            identity.append([f.name, item.st_ino, item.st_size, item.st_ctime_ns])
     token = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
     if confirm is None:
         return dict(result, partial=True, path=str(partial), files=[f.name for f in files], confirm=token)
-    require(not published and confirm == token, "cleanup selection changed")
+    require(confirm == token, "cleanup selection changed")
     for f in files:
         f.unlink()
+    if payload.exists():
+        payload.rmdir()
+    marker.unlink()
     partial.rmdir()
     return dict(result, cleaned=True)
 
@@ -168,11 +204,7 @@ def work(args):
         require(space.f_bavail * space.f_frsize >= sum(SNAPSHOT_LIMITS.values()) + 512 * 1024**2,
                 "insufficient backup space")
         archive, metadata = extract(args)
-        retain_snapshot(partial, archive, metadata)
-        pin = hashlib.sha256((partial / "manifest.json").read_bytes()).hexdigest()
-        require(not os.path.lexists(backup), "destination appeared")
-        partial.rename(backup)
-        os.fsync(fd)
+        pin = publish(partial, backup, archive, metadata, fd)
         return dict(backup=str(backup), manifestSha256=pin, archiveSha256=hashlib.sha256(archive).hexdigest(),
                     archiveBytes=len(archive), restoreVerified=False)
     finally:

@@ -48,6 +48,27 @@ def trial(home, conn):
     debris = partial / "snapshot.dump"
     debris.write_bytes(b"partial")
     call("capture", *options, ok=False)
+    call("status", ok=False)
+    call("cleanup", "--confirm", "0" * 64, ok=False)
+    assert debris.read_bytes() == b"partial"
+    debris.unlink()
+    partial.rmdir()
+
+    # Kill the real CLI at publication after retain_snapshot has fsynced both files.
+    interrupt = """
+import os, runpy, signal, sys
+sys.path.insert(0, 'tools')
+def stop(event, args):
+    if event == 'os.rename' and args[0].endswith('.s3-partial/payload'):
+        os.kill(os.getpid(), signal.SIGKILL)
+sys.addaudithook(stop)
+runpy.run_path('tools/founding_snapshot.py', run_name='__main__')
+"""
+    stopped = subprocess.run([sys.executable, "-B", "-c", interrupt, "capture", "--backup", out,
+                              *options], timeout=45)
+    assert stopped.returncode == -9 and not out.exists()
+    debris = partial / "payload" / "snapshot.dump"
+    assert debris.stat().st_size > 0
     before = call("status")
     debris.write_bytes(b"changed")
     call("cleanup", "--confirm", before["confirm"], ok=False)
