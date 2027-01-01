@@ -162,7 +162,7 @@ def main():
     assert {n: made[n] for n in ("signer.pem", "renewal.pem")} == {n: kept[n] for n in ("signer.pem", "renewal.pem")}
     first, second = volume("next-api"), volume("next-worker")
     assert {**first, **second} == made and not set(first) & set(second)
-    assert (box / "next.env").read_bytes() == env.read_bytes().replace(b"now-", b"next-")
+    assert (box / "next.env").read_bytes() == env.read_bytes().replace(b"'now-worker'", b"next-worker").replace(b"now-", b"next-")
     assert (box / "next.env").stat().st_mode & 0o777 == 0o600
     note("config PASS")
 
@@ -171,6 +171,6 @@ if __name__ == "__main__":
     try:
         main()
     except BaseException as error:
-        note("FAIL", type(error).__name__, str(error)[:600])
+        note("FAIL", type(error).__name__, "line", error.__traceback__.tb_next.tb_lineno, str(error)[:600])
         raise
     sys.exit(0)

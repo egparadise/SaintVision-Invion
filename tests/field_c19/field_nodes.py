@@ -236,7 +236,27 @@ class Ended(SystemExit):
             import traceback
             with open("/root/endings", "a") as out:
                 print(type(error).__name__, str(error)[:200], *(f.filename.rsplit("/", 1)[-1] + ":" + str(f.lineno) for f in traceback.extract_tb(error.__traceback__)), file=out)
+                if "floor observation failed" in str(error): again(error, out)
         super().__init__(*args)
+def again(error, out):
+    """In the same process: look again, and name what the observer compares."""
+    import os, secrets, subprocess, time
+    import node_fixed_host as host
+    tb = error.__traceback__
+    while tb and not {"root", "binding"} <= set(tb.tb_frame.f_locals): tb = tb.tb_next
+    root, binding = tb.tb_frame.f_locals["root"], tb.tb_frame.f_locals["binding"]
+    for turn in range(6):
+        start = time.monotonic()
+        try: host._observe_once(root, secrets.token_hex(32), host.TRUST); word = "read"
+        except BaseException as e: word = str(e)[:120]
+        print("again", turn, word, round(time.monotonic() - start, 2), file=out)
+        time.sleep(0.5)
+    print("umask", oct(os.umask(0o22)), "groups", os.getgroups(), "env", sorted(os.environ), file=out)
+    pid = subprocess.run(["/usr/bin/docker", "inspect", "-f", "{{.State.Pid}}", binding["container"]], capture_output=True, text=True).stdout.strip()
+    for name in ("inv-node", "config", "config/transition-layout", "config/transition-layout/layout.json", "config/transition-approval", "config/transition-approval/operator.pub",
+                 "config/node-cert.pem", "config/node-key.pem", "config/limits.json", "state", "state/journal", "state/peer-policy.json", "state/journal/.peer-policy", "state/journal/identity.json"):
+        try: s = os.stat("/proc/" + pid + "/root/" + name); print("stat", name, s.st_uid, s.st_gid, oct(s.st_mode), s.st_nlink, s.st_size, s.st_mtime_ns, s.st_ctime_ns, file=out)
+        except OSError as e: print("stat", name, type(e).__name__, file=out)
 if sys.flags.isolated == 0 and __import__("os").geteuid() == 0:
     builtins.SystemExit = Ended
 ''')
@@ -269,11 +289,11 @@ print("files", sorted(x.name for x in root.iterdir()))
                 got = subprocess.run([PY, "-B", "-c", script, str(REPO / "tools"), str(REPO / "deploy/lan")], input=canonical(frame), capture_output=True,
                                      env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"})
                 endings = Path("/root/endings")
-                note("FACT ending", endings.read_text()[-1500:] if endings.exists() else "none")
+                note("FACT ending", endings.read_text()[-4500:] if endings.exists() else "none")
                 try:
                     note("FACT second attempt", first(command, gate, frame, key) or "running")
                 except Exception as again:
-                    note("FACT second attempt", type(again).__name__, str(again), endings.read_text()[-900:] if endings.exists() else "none")
+                    note("FACT second attempt", type(again).__name__, str(again), endings.read_text()[-3000:] if endings.exists() else "none")
                 note("FACT by hand", got.stdout.decode()[-1800:], got.stderr.decode()[-600:])
                 raise
     with patch.object(fleet, "launch", launch), patch.object(fleet, "call", call), patch.object(fleet, "unlock", return_value=self.r.operator), patch.object(builtins, "input", return_value="START FIVE"), redirect_stdout(shown):

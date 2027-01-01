@@ -15,7 +15,30 @@ else:
 ROLES = ("owner", "maintainer", "operator", "approver", "viewer")
 
 
-def plans(conn, tenant, project, user, role, apply):
+def single_owner(conn, tenant, project, user):
+    """Pin a live assignment and its version in both the preview and the apply transaction."""
+    mode, version, subject, person = conn.execute("""
+        SELECT mode,version,operator_subject,operator_person_id FROM inv.lock_approval_mode(%s)
+        """, (tenant,)).fetchone()
+    if mode != "single-operator":
+        raise Refused("SINGLE_OPERATOR_REQUIRED")
+    row = conn.execute("""
+        SELECT o.xmin::text,g.can_approve,g.single_approval_version FROM inv.operator_grants o
+        JOIN inv.business_subjects b USING(tenant_id,subject_id)
+        JOIN public.users u USING(tenant_id,user_id)
+        JOIN public.project_members m USING(tenant_id,user_id)
+        JOIN inv.project_grants g ON (g.tenant_id,g.project_id,g.subject_id)=(m.tenant_id,m.project_id,b.subject_id)
+        WHERE o.tenant_id=%s AND o.subject_id=%s AND o.person_id=%s AND o.enabled AND o.can_approve
+          AND b.enabled AND b.user_id=%s AND u.status='active' AND u.external_subject=b.subject_id
+          AND m.project_id=%s AND m.role_code='owner' AND g.enabled AND g.can_request
+        FOR SHARE OF o
+        """, (tenant, subject, person, user, project)).fetchone()
+    if not row or (row[2] is not None and row[2] != version):
+        raise Refused("ACTIVE_DESIGNATED_PROJECT_OWNER_REQUIRED")
+    return version, subject, person, row[0]
+
+
+def plans(conn, tenant, project, user, role, apply, *, single=False):
     lock = " FOR UPDATE OF g" if apply else ""
     # Read every grant of a linked project, including rows without a current member.
     if apply and role:
@@ -58,7 +81,7 @@ def plans(conn, tenant, project, user, role, apply):
         target = role or old
         request = bool(active and target in REQUEST_ROLES and (role or enabled and ask))
         approve = bool(active and target in APPROVE_ROLES and
-                       (role == "approver" or not role and enabled and vote))
+                       (single or role == "approver" or not role and enabled and vote))
         after = (request or approve, request, approve)
         if row[2:5] != after or target != old:
             changes.append((row, target, after))
@@ -66,8 +89,10 @@ def plans(conn, tenant, project, user, role, apply):
 
 
 def provision(conn, tenant, *, project=None, user=None, role=None, cleanup=False,
-              apply=False, confirm=None, reason=None):
+              apply=False, confirm=None, reason=None, single=False):
     tenant = str(UUID(str(tenant)))
+    if single and (cleanup or role != "owner"):
+        raise Refused("SINGLE_OWNER_ONLY")
     if cleanup:
         if user or role or project:
             raise Refused("TENANT_CLEANUP_ONLY")
@@ -78,7 +103,8 @@ def provision(conn, tenant, *, project=None, user=None, role=None, cleanup=False
         raise Refused("REASON_AND_CONFIRMATION_REQUIRED")
     with conn.transaction():
         if not apply:
-            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ" if single else
+                         "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         conn.execute("SET LOCAL lock_timeout='5s'")
         conn.execute("SET LOCAL search_path=pg_catalog,pg_temp")
         if not conn.execute("""SELECT (rolsuper OR rolbypassrls) AND current_user=session_user
@@ -88,10 +114,20 @@ def provision(conn, tenant, *, project=None, user=None, role=None, cleanup=False
         conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (tenant,))
         if apply:
             conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,88))", (tenant,))
-        changes = plans(conn, tenant, project, user, role, apply)
-        token = hashlib.sha256(json.dumps([tenant, project, user, role, changes], default=str).encode()).hexdigest()
+        assignment = single_owner(conn, tenant, project, user) if single else None
+        changes = plans(conn, tenant, project, user, role, apply, single=single)
+        proof = [tenant, project, user, role, changes]
+        if single:
+            # The first check preceded the locks taken by plans. Recheck the locked membership.
+            if apply and single_owner(conn, tenant, project, user) != assignment:
+                raise Refused("CHECK_AGAIN")
+            proof.append(assignment)
+        token = hashlib.sha256(json.dumps(proof, default=str).encode()).hexdigest()
         items = [dict(projectId=r[0], userId=r[6], before=r[7], after=target,
                       previousFlags=r[2:5], flags=flags) for r, target, flags in changes]
+        if single:
+            for item in items:
+                item["singleApprovalVersion"] = assignment[0]
         if not apply or not changes:
             return dict(applied=False, changes=items, confirm=token if changes else None)
         if token != confirm:
@@ -100,6 +136,16 @@ def provision(conn, tenant, *, project=None, user=None, role=None, cleanup=False
             if role and row[7] != target:
                 conn.execute("""UPDATE public.project_members SET role_code=%s
                     WHERE tenant_id=%s AND project_id=%s AND user_id=%s""", (target, tenant, project, user))
+            if single:
+                conn.execute("""UPDATE inv.project_grants SET can_approve=true,single_approval_version=%s
+                    WHERE tenant_id=%s AND project_id=%s AND subject_id=%s AND enabled AND can_request AND NOT can_approve""",
+                    (assignment[0], tenant, project, assignment[1]))
+                continue
+            if role and conn.execute("""SELECT FROM pg_attribute WHERE attrelid='inv.project_grants'::regclass
+                       AND attname='single_approval_version' AND NOT attisdropped""").fetchone() is not None:
+                conn.execute("""UPDATE inv.project_grants SET single_approval_version=NULL
+                    WHERE tenant_id=%s AND project_id=%s AND subject_id=%s AND single_approval_version IS NOT NULL""",
+                    (tenant, row[0], row[1]))
             conn.execute("""UPDATE inv.project_grants SET enabled=%s,can_request=%s,can_approve=%s
                 WHERE tenant_id=%s AND project_id=%s AND subject_id=%s""", (*flags, tenant, row[0], row[1]))
         conn.execute("SET LOCAL ROLE inv_app")
@@ -123,6 +169,8 @@ def main(argv=None):
     parser.add_argument("--user-id")
     parser.add_argument("--role", choices=ROLES)
     parser.add_argument("--cleanup", action="store_true")
+    parser.add_argument("--single-owner", action="store_true",
+                        help="Grant this existing owner's approval only until single-operator mode ends")
     parser.add_argument("--confirm")
     parser.add_argument("--reason")
     try:
@@ -130,7 +178,7 @@ def main(argv=None):
         if not os.environ.get("INV_PROVISION_DSN"):
             raise Refused("DSN_REQUIRED")
         with psycopg.connect(os.environ["INV_PROVISION_DSN"], autocommit=True) as c:
-            result = provision(c, a.tenant, project=a.project, user=a.user_id, role=a.role,
+            result = provision(c, a.tenant, project=a.project, user=a.user_id, role=a.role, single=a.single_owner,
                                cleanup=a.cleanup, apply=a.apply, confirm=a.confirm, reason=a.reason)
         print(json.dumps(result))
         return 0

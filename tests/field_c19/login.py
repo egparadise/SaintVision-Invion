@@ -145,6 +145,7 @@ def scopes(dsn, secret, epoch, tenant):
         t.ok("NB-182", values("install"), "RENEWAL_SCOPES_READY install 5", dsn=dsn, confirm=same)
         mode("finalize")
         t.ok("NB-182", values("finalize"), "RENEWAL_SCOPES_READY finalize 5", dsn=dsn, confirm=same)
+    remaining(dsn, secret, home, state, bundle, nodes, tenant, epoch, relay, mode, values)
     for stage, leaf in (("install", "previous-node-cert.pem"), ("finalize", "node-cert.pem")):
         for slot, node in nodes.items():
             place = relay / batch / stage / slot / "issue"
@@ -154,6 +155,46 @@ def scopes(dsn, secret, epoch, tenant):
     note("OK ten scopes and plans; the scope command here is a stand-in")
     common.SHA = real
     run("git", "-C", str(REPO), "reset", "-q", "--hard", real)
+
+
+def remaining(dsn, secret, home, state, bundle, nodes, tenant, epoch, relay, mode, values):
+    """A departed node leaves four, three or two. Only a closed departure lets the rest go on."""
+    endpoint, kept, same = Path("/opt/saintvision/renewal-endpoint"), (bundle / "batch.json").read_bytes(), str
+    assert not endpoint.exists()
+
+    def batch_of(ids):
+        put(bundle / "batch.json", json.dumps(dict(tenantId=tenant, recoveryEpoch=epoch, nodes=[dict(nodeId=n) for n in ids])))
+        put(state / "stand-in.json", json.dumps(dict(publication="install", batch=digest(bundle / "batch.json"))))
+        for old in state.glob("made.*"):
+            old.unlink()
+        return digest(bundle / "batch.json")
+
+    def answer(text, code=0):
+        endpoint.write_text("#!/bin/sh\n[ \"$1 $3\" = 'roster install' ] || exit 9\nprintf '%s' '" + text + "'\nexit " + str(code) + "\n")
+        endpoint.chmod(0o755)
+    with Site(pc3=True, hide=[secret]) as t:
+        for gone in (["node1"], ["node5"], ["node2", "node4"], ["node1", "node3", "node5"]):
+            left = {s: n for s, n in nodes.items() if s not in gone}
+            batch = batch_of(left.values())
+            here = values("install", **{"따로 적어 둔 batch.json의 SHA-256 64자": batch})
+            reply = dict(batch=batch, action="install", active=sorted(left.values()), closed=sorted(nodes[s] for s in gone))
+            wrong = [json.dumps(dict(reply, batch="0" * 64)), json.dumps(dict(reply, closed=[])), json.dumps(dict(reply, active=sorted(nodes.values()))), "", "{}"]
+            for text in wrong if gone == ["node1"] else wrong[1:2]:
+                answer(text)
+                t.no("departure not proved", "NB-182", here, "이탈이 마감된 것을", dsn=dsn)
+            answer(json.dumps(reply), code=1)
+            t.no("roster refused", "NB-182", here, "이탈이 마감된 것을", dsn=dsn)
+            assert not (relay / batch).exists() and not list(state.glob("made.*"))
+            answer(json.dumps(reply))
+            out = t.ok("NB-182", here, "RENEWAL_SCOPES_READY install " + str(len(left)), dsn=dsn, confirm=same)
+            assert "이탈이 마감된 자리 " + " ".join(gone) in out and out.count("SCOPE node") == len(left)
+            assert {p.name for p in (relay / batch / "install").iterdir()} == set(left)
+        for ids in ([nodes["node1"]], [*list(nodes.values())[:3], nodes["node1"]], [*list(nodes.values())[:3], "nod_" + "0" * 25 + "9"]):
+            batch = batch_of(ids)
+            t.no("not a part of the five", "NB-182", values("install", **{"따로 적어 둔 batch.json의 SHA-256 64자": batch}), "창설한 다섯 대의 일부", dsn=dsn)
+    endpoint.unlink()
+    (bundle / "batch.json").write_bytes(kept)
+    note("OK scopes for four, three and two nodes only after a closed departure; the roster answer here is a stand-in")
 
 
 def main():
@@ -244,8 +285,10 @@ def main():
             c.execute(f"REVOKE UPDATE ON sv_transition.fleet_foundings FROM {OWNER}")
             query, wanted = operator_check(OWNER)
             found = dict(c.execute(query).fetchall())
-            note("FACT rights after the installation", *(k + "|" + v for k, v in sorted(found.items())))
-            # The printed table lists the rights of the guide alone; the installation adds its own. None may be missing.
+            rows = [k + "|" + v for k, v in sorted(found.items())]
+            note("FACT rights after the installation", *rows)
+            # The guide prints its own seven rows; the installation adds four. Any other set fails.
+            assert (len(rows), hashlib.sha256(" ".join(rows).encode()).hexdigest()) == (11, "85fae9f7ef0bf294ed9249aa2af84fa533f21d38ed4228ed7ad3c257dbfdc282")
             assert all(set(v.split(",")) <= set(found[k].split(",")) for k, v in wanted)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("PG", "INV_"))}
         got = subprocess.run([PY, "-B", "tools/check_transition_definer_profile.py", "--expect", "transition", "--operator-role", OWNER], cwd=REPO, capture_output=True, text=True,

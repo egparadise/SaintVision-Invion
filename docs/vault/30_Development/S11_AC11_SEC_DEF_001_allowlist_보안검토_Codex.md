@@ -1,10 +1,10 @@
 ---
 doc_id: "S11-AC11-SEC-DEF-001-ALLOWLIST-REVIEW-CODEX"
 title: "AC-11 SEC-DEF-001 SECURITY DEFINER allowlist 보안 검토"
-version: "1.3.0"
+version: "1.4.0"
 status: "review"
 author: "Codex"
-updated: "2027-01-02T02:07:08+09:00"
+updated: "2027-01-02T06:12:00+09:00"
 source_of_truth: "Git"
 base_sha: "1d2d52890ca29f902f37fc8c403c34aea04cda5b"
 reviewer: "Claude"
@@ -169,6 +169,7 @@ superuser, BYPASSRLS, 상속이 꺼져 있고 소속 관계와 소유한 표가 
 | `inv.decide_single_request(uuid, uuid, text, text, text, text, text, timestamp with time zone, text[])` | inv_kernel | 확인값과 재로그인 증거, 대기 시간과 현재 권한을 대조한 뒤 결정을 기록한다. |
 | `inv.enforce_approval_mode()` | 별도 부여 없음 | 상태 변경 때 승인 방식과 그 방식의 결정·사용 조건을 적용한다. |
 | `inv.finish_login_measurement(uuid, uuid, text, text, text, timestamp with time zone, text[])` | inv_kernel | 발급한 측정과 새 로그인 시각·인증 수단을 대조해 측정을 끝낸다. |
+| `inv.grant_new_project_operator()` | 별도 부여 없음 | 프로젝트를 만드는 거래에서 단독 방식의 지정 운영자가 만든 사람일 때만 그 프로젝트의 승인 권한을 주고 방식 버전을 남긴다. |
 | `inv.issue_single_challenge(uuid, uuid, text, text, text)` | inv_kernel | 대기 시간이 지난 요청에 지정 운영자용 확인값을 연결한다. |
 | `inv.lock_approval_mode(uuid)` | inv_kernel | 해당 조직의 방식 행을 공유 잠금하고 이력과 버전을 대조한다. |
 | `inv.open_single_request(uuid, text, text)` | inv_kernel | 등록된 작업에 대해 지정 운영자의 승인 대기 요청을 만든다. |

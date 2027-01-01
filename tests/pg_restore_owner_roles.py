@@ -1,4 +1,5 @@
 """The owners of the narrow functions keep their rights through a restore and rebind."""
+import re
 from uuid import uuid4
 
 import psycopg
@@ -16,6 +17,11 @@ OWNERS = {
     "inv_business_fleet_owner": {"business_node_state(uuid,text,text,boolean)", "link_observed_node(uuid,text)"},
     "inv_project_authority_owner": {"reduce_project_authority()"},
 }
+# The definer policy pins what this owner's functions say. Here: its rights and triggers survive.
+SINGLE_APPROVAL = "inv_single_approval_owner"
+NEW_PROJECT_TRIGGER = (
+    "inv.project_grants", "O", "CREATE TRIGGER grant_new_project_operator BEFORE INSERT ON inv.project_grants FOR EACH ROW "
+    "WHEN ((CURRENT_USER = 'inv_project_link_owner'::name)) EXECUTE FUNCTION inv.grant_new_project_operator()")
 # This owner has no policy of its own: the tenant policies for PUBLIC limit what it sees.
 PUBLIC_POLICIES_ONLY = {"inv_project_authority_owner"}
 RIGHTS = {
@@ -39,7 +45,16 @@ RIGHTS = {
 
 
 def rights(dsn):
-    return {owner: {name: run(dsn, query.replace("{0}", owner)) for name, query in RIGHTS.items()} for owner in OWNERS}
+    return {owner: {name: run(dsn, query.replace("{0}", owner)) for name, query in RIGHTS.items()}
+            for owner in (*OWNERS, SINGLE_APPROVAL)}
+
+
+def rebound(held, old, new):
+    """The same rights after a rebind: only the access roles named after the database carry its new number."""
+    single = held[SINGLE_APPROVAL]
+    functions = [(*row[:-1], re.sub(rf"(sv_[a-z_]+_){old}(?=EXECUTE)", rf"\g<1>{new}", row[-1])) for row in single["functions"]]
+    assert functions != single["functions"]
+    return {**held, SINGLE_APPROVAL: {**single, "functions": functions}}
 
 
 def attempt(dsn, role):
@@ -64,12 +79,14 @@ def test_function_owners_are_unchanged_by_restore_and_rebind(source, archive, in
         assert bool(held["policies"]) is (owner not in PUBLIC_POLICIES_ONLY), owner
     assert {row[0] for row in expected["inv_project_authority_owner"]["triggers"]} == {
         "project_members", "users", "inv.business_subjects"}
+    assert NEW_PROJECT_TRIGGER in expected[SINGLE_APPROVAL]["triggers"]
+    assert expected[SINGLE_APPROVAL]["role"] == [(False,) * 7 + (0,)]
     target = fresh(A if cluster == "same" else independent)
     call(target, tool.prepare_archive_roles, oid(source))
     restore(target, archive)
     assert rights(target) == expected
     assert call(target, tool.rebind, OPERATOR) == oid(target)
-    assert rights(target) == expected
+    assert rights(target) == rebound(expected, oid(source), oid(target))
     assert finding(target)["problems"] == []
     # The kernel still reaches the function, which refuses this stranger itself.
     assert attempt(target, "inv_kernel") == attempt(source, "inv_kernel")
