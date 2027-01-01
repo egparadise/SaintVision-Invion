@@ -35,13 +35,20 @@ def test_owner(monkeypatch,tmp_path):
                 subject,person=c.execute("""SELECT o.subject_id,o.person_id FROM inv.operator_grants o
                     JOIN inv.business_subjects b USING(tenant_id,subject_id) WHERE b.user_id=%s AND b.tenant_id=%s""",
                     (j.user_ids[ACTOR],j.tenant_id)).fetchone()
-                scope=c.execute("SELECT can_request,can_approve FROM inv.project_grants WHERE tenant_id=%s AND project_id=%s AND subject_id=%s",(j.tenant_id,j.project_id,subject)).fetchone()
-                mark("creator_both",scope==(True,True))
+                scope=c.execute("SELECT can_request,can_approve,created_as_owner,single_approval_version IS NOT NULL FROM inv.project_grants WHERE tenant_id=%s AND project_id=%s AND subject_id=%s",(j.tenant_id,j.project_id,subject)).fetchone()
+                mark("creator_both",scope==(True,True,True,True))
                 assert d["creator_both"]
                 mark("audit",c.execute("""SELECT count(*) FROM public.audit_events WHERE tenant_id=%s AND action='project.created'
                     AND detail->>'projectId'=%s AND detail->>'singleOperatorApprovalGranted'='true'""",(j.tenant_id,j.project_id)).fetchone()[0]==1)
             mark("single")
             walk(j)
+        assert all(d.get(key) for key in """
+            creator_both audit mode no_sim topology badge_online beat_value cert_date classic
+            main_no_start main_waiting main_review main_approved main_accepted main_workspace_match
+            success verified artifact download evidence same terminal wait_no_start wait_waiting
+            wait_review wait_approved wait_accepted wait_workspace_match wait_terminal_requested
+            terminal_shown prompt echo cancel stop warning expired logout
+        """.split())
         mark("end")
     except Exception as exc:
         for f in traceback.extract_tb(exc.__traceback__):
@@ -67,6 +74,10 @@ def walk(j):
         if "/v1/" in r.url and r.status>=400:
             try:code=r.json()["code"]
             except Exception:code=""
+            for category in ("workspace","terminal","approvals","artifacts","session","nodes","runs","projects","operations"):
+                if "/"+category in r.url.split("?",1)[0]:
+                    mark(category+"_"+str(r.status))
+                    break
             mark("http_"+str(r.status)+("_"+code.lower().replace("-","_") if re.fullmatch("[A-Z]{2,8}-[A-Z0-9]{1,12}",str(code)) else ""))
     p.on("response",response)
     def portal(tag):
@@ -169,7 +180,12 @@ def walk(j):
         portal(k)
         runs(rid)
         b("Developer Studio에서 열기").click()
-        b("승인 상태 다시 확인").click()
+        with p.expect_response(lambda r:r.url.endswith("/runs/"+rid+"/start") and r.request.method=="GET") as refreshed:
+            b("승인 상태 다시 확인").click()
+        workload=refreshed.value.json()["workload"]
+        mark(k+"_workspace_match",workload.get("workspaceId")==j.workspace_id)
+        mark(k+"_terminal_requested",bool(workload.get("terminal")))
+        mark(k+"_chip",t("studio-workspace-chip").is_visible())
         with p.expect_response(lambda r:r.url.endswith("/start/enqueue")) as accepted:
             b("승인된 작업 시작 접수").click()
         mark(k+"_accepted",accepted.value.status==202)
@@ -191,11 +207,17 @@ def walk(j):
             t("approval-item-"+aid).first.click()
             mark("same",see("요청한 사람과 결정한 사람이 같습니다."))
         else:
-            if d["terminal"] and see("Type a name",45000):
+            box=t("web-terminal-container")
+            try:expect(box).to_contain_text("Type a name",timeout=45000)
+            except AssertionError:mark("prompt",False)
+            else:mark("prompt")
+            mark("terminal_shown",box.is_visible())
+            if d["terminal"] and d["prompt"]:
                 field=t("terminal-command-input")
                 field.fill("Sample")
                 field.press("Enter")
-                mark("echo",see("Received: Sample"))
+                expect(box).to_contain_text("Received: Sample",timeout=20000)
+                mark("echo")
             runs(rid)
             b("Run 취소 (S04)").click()
             b("즉시 취소 실행").click()
