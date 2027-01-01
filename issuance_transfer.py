@@ -24,8 +24,12 @@ from node_bootstrap_issuance import secure
 TRUST = regular.TRUST
 EX = TRUST/"issuance"/"exchange"
 LIMIT = 65536
-MODES = {"bootstrap":"node2", "request":"node3", "issue":"node2", "import":"node3"}
+MODES = {"bootstrap":"node2", "request":"node3", "issue":"node2", "import":"node3", "sealed":"node2"}
 NAMES = ("request.json", "approval.json", "response.json")
+
+
+import owner_recovery as recovery
+import owner_vault as vault
 
 
 def public(data):
@@ -100,12 +104,16 @@ def renewal(raw, approval=None, response=None, *, pc3=False):
         regular.verify_approval(TRUST, body, raw, approval, current, issuer)
     if response is not None:
         regular.check_result(raw, response, ca, regular.now())
+    return issuer
 
 
 def serve(role, source, sink):
     frame = parse(receive(source))
     mode, token = frame["mode"], frame["token"]
     require(set(frame) == {"mode","token"} and MODES[mode] == role, "not permitted on this host")
+    if mode=="sealed":
+        send(sink,vault.load_box(sys.modules[__name__],"pc2",token))
+        return
     p = paths(mode,token)
     if mode == "bootstrap":
         raw = read(p[0])
@@ -119,6 +127,7 @@ def serve(role, source, sink):
     elif mode == "request":
         raw = read(p[0])
         renewal(raw,pc3=True)
+        recovery.start(sys.modules[__name__],token,raw)
         send(sink,raw)
     elif mode == "issue":
         raw, approval = receive(source), receive(source)
@@ -129,11 +138,16 @@ def serve(role, source, sink):
         require(receive(source) == b"GET", "wrong response command")
         require(read(p[0]) == raw and read(p[1]) == approval, "changed source")
         result = read(p[2])
-        renewal(raw,approval,result)
+        issuer=renewal(raw,approval,result)
+        ledger=recovery.evidence(sys.modules[__name__],raw,approval,result,issuer,"node2")
         send(sink,result)
+        send(sink,ledger)
     else:
         raw, approval, result = read(p[0]), receive(source), receive(source)
-        renewal(raw,approval,result,pc3=True)
+        issuer=renewal(raw,approval,result,pc3=True)
+        ledger=receive(source)
+        require(ledger==recovery.evidence(sys.modules[__name__],raw,approval,result,issuer,None),"ledger mismatch")
+        recovery.stage(sys.modules[__name__],token,raw,approval,result,ledger)
         save(p[1],approval)
         save(p[2],result)
         send(sink,digest(approval+result).encode())
@@ -199,14 +213,20 @@ def client(mode, token):
                 require(input("After signing on PC2, type GET: ") == "GET", "stopped")
                 send(sink,b"GET")
                 result = receive(source)
-                renewal(raw,approval,result)
+                issuer=renewal(raw,approval,result)
+                ledger=receive(source)
+                require(ledger==recovery.evidence(sys.modules[__name__],raw,approval,result,issuer,"node5"),"ledger mismatch")
+                save(p[0].parent/"ledger.json",ledger)
                 confirmed(p[2],result)
                 save(p[2],result)
             else:
                 result = read(p[2])
-                renewal(raw,approval,result)
+                issuer=renewal(raw,approval,result)
+                ledger=read(p[0].parent/"ledger.json")
+                require(ledger==recovery.evidence(sys.modules[__name__],raw,approval,result,issuer,"node5"),"unverified ledger")
                 send(sink,approval)
                 send(sink,result)
+                send(sink,ledger)
                 require(receive(source) == digest(approval+result).encode(), "import files differ")
     print("Transfer complete",mode)
 
@@ -214,7 +234,7 @@ def client(mode, token):
 def main():
     if os.name == "nt":
         parser = argparse.ArgumentParser(allow_abbrev=False)
-        parser.add_argument("mode",choices=tuple(MODES))
+        parser.add_argument("mode",choices=("bootstrap","request","issue","import"))
         parser.add_argument("token")
         args = parser.parse_args()
         require(sys.stdin.isatty(), "interactive PC5 required")

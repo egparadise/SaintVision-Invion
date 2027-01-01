@@ -1,3 +1,4 @@
+import base64
 """Disposable localhost transport acceptance, never touch a deployed host."""
 import os, sys, json, secrets, time, uuid, subprocess
 from pathlib import Path
@@ -105,6 +106,9 @@ def regular_test(owner,tenant,count):
         (folder/"current.sha256").write_text(r.inventory(body))
         (trust/"issuance/exchange"/job).mkdir()
     (pc2/"issuance/renewal-ca.pem").write_bytes(chain)
+    folder=pc2/"issuance/recovery"/tenant
+    folder.mkdir(parents=True)
+    (folder/"origin.json").write_bytes(t.canonical(dict(tenant=tenant,epoch=epoch,pc2="1"*64,pc5="2"*64)))
     (box/job/"request.json").write_bytes(req)
     with patch("builtins.input",return_value=t.digest(req)):
         t.client("request",job)
@@ -122,10 +126,29 @@ def regular_test(owner,tenant,count):
             at=now().replace(microsecond=0)
             leaves={s:r.issue(body,s,k.public_key(),issuer,intermediate,at) for s,k in keys.items()}
             (box/job/"response.json").write_bytes(t.canonical(dict(requestHash=t.digest(req),leaves=leaves)))
+            result=(box/job/"response.json").read_bytes()
+            a,b=t.recovery.records(req,proof,result,issuer)
+            for trust,files in ((pc2,a),(pc5,b)):
+                for n,d in files.items():
+                    (trust/"issuance/regular"/tenant/n).write_bytes(d)
+            if count==4:
+                where=pc2/"issuance/regular"/tenant/("issue-"+body["operation"])
+                where.write_bytes(Path("/root/synthetic.pk8").read_bytes())
             return "GET"
         return t.digest((box/job/"response.json").read_bytes())
-    with patch("builtins.input",side_effect=issue):
-        t.client("issue",job)
+    if count==4:
+        with patch("builtins.input",side_effect=issue):
+            fail(lambda:t.client("issue",job))
+        assert not (t.EX/job/"ledger.json").exists() and not (t.EX/job/"response.json").exists()
+        print("key substituted for spent record refused before transfer",flush=True)
+        result=(box/job/"response.json").read_bytes()
+        a,b=t.recovery.records(req,proof,result,issuer)
+        name="issue-"+body["operation"]
+        (pc2/"issuance/regular"/tenant/name).write_bytes(a[name])
+        def resume(prompt): return "GET" if "GET" in prompt else t.digest(result)
+        with patch("builtins.input",side_effect=resume): t.client("issue",job)
+    else:
+        with patch("builtins.input",side_effect=issue): t.client("issue",job)
     (box/job).rename(box/("pc2-"+job))
     (box/("pc3-"+job)).rename(box/job)
     result=t.parse((t.EX/job/"response.json").read_bytes())
@@ -142,6 +165,25 @@ def regular_test(owner,tenant,count):
     fail(lambda:t.renewal(smaller,proof))
     with patch.object(t,"TRUST",pc2):fail(lambda:t.renewal(smaller,proof,pc3=True))
     t.client("import",job)
+    state=folder.parent/("state-"+tenant)
+    state.mkdir()
+    (state/("renewal-"+body["operation"]+".request")).write_bytes(req)
+    batch=t.digest(t.canonical([r.PURPOSE,t.digest(req),t.digest((box/job/"response.json").read_bytes())]))[:32]
+    journal=state/"leaf-rotation-batch.json"
+    with patch.object(t,"TRUST",pc2),patch.object(t,"EX",box):
+        fail(lambda:t.recovery.latest(t,req,0,"0"*64))
+        journal.write_bytes(t.canonical(dict(phase="switched",batchId=batch)))
+        fail(lambda:t.recovery.retired(t,job,state))
+        journal.write_bytes(t.canonical(dict(phase="finalized",batchId=batch)))
+        seq,sha=t.recovery.retired(t,job,state)
+        assert (seq,sha)==t.recovery.retired(t,job,state)
+        assert t.recovery.latest(t,req,seq,sha)==folder
+        fail(lambda:t.recovery.latest(t,req,seq-1,sha))
+        fail(lambda:t.recovery.start(t,job,req))
+        (folder/"1.approval").write_bytes(b"stale")
+        fail(lambda:t.recovery.latest(t,req,seq,sha))
+        print("pending, premature, old, replay and altered refused",flush=True)
+
     assert all((box/job/name).read_bytes()==(box/("pc2-"+job)/name).read_bytes() for name in t.NAMES)
     print(count,"members missing/extra/mismatched refused, all three public renewal files match",flush=True)
 
@@ -261,6 +303,23 @@ def main():
     assert child.exitstatus==0 and (journal/"0.used").exists() and (journal/"0.result").exists()
     assert len(list(journal.glob("*.used")))==1
     print("same unsealed issuer completed exactly once after reconnect",flush=True)
+    vault=t.vault
+    sealed=pc2/"issuance/sealed"
+    sealed.mkdir()
+    outer=secrets.token_bytes(32)
+    secret_key=key_pem(Key.generate(),secrets.token_hex(24))
+    blob=vault.pack("pc2",tenant,dict(root=secret,issuer=secret_key),outer)
+    assert vault.unpack(blob,"pc2",tenant,outer)==dict(root=secret,issuer=secret_key)
+    def get_box(raw):
+        label=t.digest(raw)
+        (sealed/(label+".box")).write_bytes(raw)
+        with t.connection("node2") as (src,dst):
+            t.send(dst,t.canonical(dict(mode="sealed",token=label)))
+            return t.receive(src)
+    assert get_box(blob)==blob
+    fail(lambda:get_box(secret))
+    fail(lambda:get_box(t.canonical(dict(vault.header("pc2",tenant),blob=base64.b64encode(secret).decode()))))
+    print("sealed copy through forced command only, renamed and encoded key rejected",flush=True)
     for count in (4,2,3,5):regular_test(owner,uid(),count)
 
 

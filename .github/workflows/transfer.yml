@@ -1,7 +1,7 @@
 name: Fixed transfer rehearsal
 on:
   push:
-    branches: [ci/codex/renewal-cohort-ssh]
+    branches: [ci/codex/owner-ledger-ssh]
 permissions:
   contents: read
 jobs:
@@ -14,7 +14,7 @@ jobs:
           persist-credentials: false
       - run: |
           sudo install -d -m755 /opt/saintvision /run/sshd
-          sudo cp -r tools deploy issuance_transfer.py ssh_trial.py /opt/saintvision/
+          sudo cp -r tools deploy owner_recovery.py owner_vault.py issuance_transfer.py ssh_trial.py /opt/saintvision/
           sudo chown -R root:root /opt/saintvision
           sudo chmod -R go-w /opt/saintvision
           sudo python3 -m venv /opt/saintvision/env
