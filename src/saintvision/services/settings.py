@@ -301,6 +301,14 @@ def remove_member(
     user_id: str,
     acting_user_id: str,
 ) -> None:
+    # Drain kernel_grant readers before the project lock. Otherwise a reader
+    # holding the grant can queue behind us on the project, forcing 0089's
+    # reverse-order NOWAIT to abort every removal. Keep that guard intact.
+    session.execute(
+        text("""SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(
+            'member-remove:' || current_setting('inv.tenant_id') || ':' || :project || ':' || :member, 0))"""),
+        {"project": project_id, "member": user_id},
+    )
     lock_project(session, tenant_id, project_id)
     require_administrator(
         session, tenant_id=tenant_id, project_id=project_id, user_id=acting_user_id

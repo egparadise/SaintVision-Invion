@@ -38,6 +38,16 @@ def kernel_grant(conn, project, subject):
     cache = conn.grants if isinstance(conn, LockedMembership) else {}
     key = project, subject
     if key not in cache:
+        # Pair with settings.remove_member before taking the grant row. Readers
+        # share the lock, but must never wait here with Run/Approval locks held.
+        # This unlocked lookup only selects a queue; permission rechecks the mapping.
+        admission = conn.execute(
+            """SELECT pg_catalog.pg_try_advisory_xact_lock_shared(pg_catalog.hashtextextended(
+                'member-remove:' || tenant_id::text || ':' || %s || ':' || user_id, 0)) AS admitted
+               FROM inv.business_subjects WHERE subject_id=%s""", key,
+        ).fetchone()
+        if admission and not admission["admitted"]:
+            raise DomainError("RES-0007", "Transaction contention; retry with the same key", 503, retryable=True)
         row = conn.execute(
             "SELECT * FROM inv.project_grants WHERE project_id=%s AND subject_id=%s FOR SHARE",
             key,
