@@ -73,7 +73,9 @@ class Flow:
 
     def steady(self, label, services=""):
         now = self.held()
-        assert now.replace(services, "", 1).strip() == self.first, (label, now)
+        if now.replace(services, "", 1).strip() != self.first:
+            note("FAIL terminal changed after", label, repr(self.first), repr(now))
+            raise AssertionError(label)
         note("ok   terminal unchanged after", label)
 
     # -- before the window ---------------------------------------------------------------------
@@ -315,7 +317,7 @@ class Flow:
         scan("on the review database", 0, "RESTART_FROM_BASELINE_ONLY")
         attempt.rename(state / "refused-1")
         # Restart as written: a new backup, a new restore, a new pin, a new login, the same preparation.
-        self.proof = self.independent("PGSERVICE\n")
+        self.proof = self.independent("PGSERVICE")
         use(self.proof)
         self.connect("GRANT", "TO")
         self.sql(sql.SQL("ALTER ROLE {} LOGIN PASSWORD {} VALID UNTIL {}").format(
@@ -334,7 +336,7 @@ class Flow:
         reconcile("with the review service left", 2, "INDETERMINATE")
         self.type("source service again", "export PGSERVICE=source", 0)
         reconcile("after the record", 0, "RECORDED_FULL_RESTORE_CLOSED")
-        self.steady("the first record", "PGSERVICE\n")
+        self.steady("the first record", "PGSERVICE")
         assert not self.term.closed
 
 
