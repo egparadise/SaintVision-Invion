@@ -558,7 +558,8 @@ jobs:
           test "$(grep -cF SHORTENED_10_MINUTE_APPROVAL_WAIT "$RUNNER_TEMP/founding.log")" = 2
           if test "$INV_INITIAL_WINDOW" = 1; then
             test "$(grep -cF FIRST_RELAY_SEALED "$RUNNER_TEMP/founding.log")" = 5
-            for line in CONTAINER_JOB_OK 'BACKUP_11_OK MARKERS_15_OK' 'PC5 stopped SIGKILL rollback refused publication resumed'; do
+            for line in CONTAINER_JOB_OK 'BACKUP_11_OK MARKERS_15_OK' 'PC5 stopped SIGKILL rollback refused publication resumed' \
+              OVERLAP_14400_REJECTED_NO_CHANGE 'OVERLAP_SECONDS_OK 1 14400' 'OVERLAP_SECONDS_OK 2 21600'; do
               grep -F "$line" "$RUNNER_TEMP/founding.log"
             done
           fi

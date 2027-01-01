@@ -2226,6 +2226,10 @@
     {
      "name": "start-button-browser",
      "minimumPassed": 12
+    },
+    {
+     "name": "studio-self-resume-browser",
+     "minimumPassed": 2
     }
    ],
    "junit": [
@@ -2345,6 +2349,16 @@
        "test_a_missing_setting_is_explained_and_records_nothing[server_not_set]",
        "test_only_the_person_who_registered_the_folder_can_ask",
        "test_the_button_shows_a_match_and_then_a_changed_file"
+      ]
+     }
+    },
+    {
+     "file": "studio-self-resume-browser\\.xml",
+     "minimumPassed": 2,
+     "tests": {
+      "tests.integration.test_studio_self_resume": [
+       "test_studio_self_resume[False]",
+       "test_studio_self_resume[True]"
       ]
      }
     }
@@ -4760,7 +4774,8 @@
       "tests/integration/test_zoom_reflow.py": "next-core-resume-journey.yml",
       "tests/integration/test_editor_file_keys.py": "next-core-resume-journey.yml",
       "tests/integration/test_expiry_warning.py": "next-core-resume-journey.yml",
-      "tests/integration/test_reopened_checkout.py": "next-core-resume-journey.yml"
+      "tests/integration/test_reopened_checkout.py": "next-core-resume-journey.yml",
+      "tests/integration/test_studio_self_resume.py": "product-browser.yml"
      }
     }
    ]
@@ -8853,6 +8868,26 @@
   {
    "test": "tests\\.integration\\.test_single_operator_db::test_votes_and_single_decisions_never_mix",
    "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_project_owner::test_creator_and_other_projects",
+   "reason": "한 사람 방식에서 지정한 운영자가 만든 프로젝트에만 승인 권한을 주고, 방식이 끝나면 거두고 기록해야 합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_single_project_owner::test_reconcile_restore_and_replace",
+   "reason": "한 사람 방식에서 지정한 운영자가 만든 프로젝트에만 승인 권한을 주고, 방식이 끝나면 거두고 기록해야 합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_single_project_owner::test_earlier_membership_loss_is_not_counted_again",
+   "reason": "한 사람 방식에서 지정한 운영자가 만든 프로젝트에만 승인 권한을 주고, 방식이 끝나면 거두고 기록해야 합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_single_project_owner::test_restore_keeps_manual_grant_but_refuses_self",
+   "reason": "한 사람 방식에서 지정한 운영자가 만든 프로젝트에만 승인 권한을 주고, 방식이 끝나면 거두고 기록해야 합니다."
+  },
+  {
+   "test": "tests\\.integration\\.test_single_project_owner::test_audit_failure_and_mode_serialization",
+   "reason": "한 사람 방식에서 지정한 운영자가 만든 프로젝트에만 승인 권한을 주고, 방식이 끝나면 거두고 기록해야 합니다."
   },
   {
    "test": "tests\\.integration\\.test_single_renewal_departure::test_single_departure_four_survivors_and_withdrawal\\[False\\-head\\]",
