@@ -21,6 +21,14 @@ def snapshot(directory, owner=1000, *, startup=False, publication=None, storage=
     """Hash the journal contents and measure the actual state mount without following links."""
     require(directory.is_absolute() and ".." not in directory.parts, "unsafe state source")
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    from node_fixed_files import MARKER
+    from node_fixed_host import check_objects, founding_objects
+    objects = None
+    if any(os.path.lexists(d/MARKER) for d in (directory.parent,directory,directory/"journal")):
+        require(owner==1000 and directory.name=="state","unexpected marked state")
+        objects = founding_objects(directory.parent)
+        check_objects(objects)
+
     def meta(item):
         return (item.st_dev, item.st_ino, item.st_mode, item.st_uid, item.st_gid,
                 item.st_nlink, item.st_size, item.st_mtime_ns, item.st_ctime_ns)
@@ -65,7 +73,11 @@ def snapshot(directory, owner=1000, *, startup=False, publication=None, storage=
                 continue
             item = os.stat(name, dir_fd=fd, follow_symlinks=False)
             mode = stat.S_IMODE(item.st_mode)
-            require(item.st_uid == owner and mode & 0o077 == 0, "unexpected journal owner or mode")
+            if root and name==MARKER and objects:
+                require(item.st_uid==item.st_gid==0 and stat.S_ISREG(item.st_mode)
+                        and item.st_ino==objects[2]["markerInode"] and mode==0o400, "changed journal marker")
+            else:
+                require(item.st_uid == owner and mode & 0o077 == 0, "unexpected journal owner or mode")
             if stat.S_ISDIR(item.st_mode):
                 child = os.open(name, flags, dir_fd=fd)
                 try:
@@ -84,6 +96,8 @@ def snapshot(directory, owner=1000, *, startup=False, publication=None, storage=
                 kind = "file"
             same(meta(os.stat(name, dir_fd=fd, follow_symlinks=False)) == meta(item),
                     "journal entry changed")
+            if root and name==MARKER and objects:
+                require(value==objects[2]["markerSha256"], "journal marker bytes differ")
             record = [name, kind, mode, item.st_uid, item.st_gid, value]
             if root and publication is not None:
                 all_records.append(record)
@@ -124,6 +138,9 @@ def snapshot(directory, owner=1000, *, startup=False, publication=None, storage=
             raise PolicyRenameDuringScan("journal directory changed")
         require(meta(os.stat("journal", dir_fd=fd, follow_symlinks=False)) == meta(journal)
                 and meta(os.stat(directory, follow_symlinks=False)) == meta(state), "state path changed")
+        if objects:
+            require(objects==founding_objects(directory.parent),"changed founding objects")
+            return {"source":str(directory),"objects":objects,"journal":content}
         return {"source": str(directory), "device": state.st_dev, "inode": state.st_ino, "journal": content}
 
 
@@ -175,6 +192,8 @@ def verify_relocation(*, raw, signature, node, tenant, epoch, previous, generati
             and type(approval["generation"]) is int and approval["generation"] == generation + 1,
             "relocation predecessor or generation differs")
     measured = snapshot(directory)
+    require("objects" not in checkpoint and "objects" not in measured,
+            "founding marker relocation is unsupported")
     require(approval["from"] == checkpoint and approval["to"] == measured
             and measured["journal"] == checkpoint["journal"], "restored journal or source differs")
     require((measured["device"], measured["inode"]) != (checkpoint["device"], checkpoint["inode"]),
