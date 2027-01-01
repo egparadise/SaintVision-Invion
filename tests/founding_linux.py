@@ -239,7 +239,11 @@ class Linux:
         old_call=fleet.call
         def trace(cmd,frame):
             print("layout step",frame["query"]["slot"],len(frame),file=sys.stderr,flush=True)
-            return old_call(cmd,frame)
+            try:
+                return old_call(cmd,frame)
+            except subprocess.CalledProcessError as exc:
+                print("transport exit",exc.returncode,file=sys.stderr)
+                raise RuntimeError("layout transport refused") from None
         with patch.object(fleet,"unlock",return_value=r.operator),patch.object(builtins,"input",return_value="START FIVE"),patch.object(fleet,"call",trace),redirect_stdout(io.StringIO()):
             fleet.run(doc,self.ids,cmds,self.node_image,expiry,gate=gate,founding=digest(canonical(doc)))
         print("FIVE: CREATED -> signed -> switched gate -> running -> floor verified",flush=True)

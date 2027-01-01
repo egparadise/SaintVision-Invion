@@ -63,7 +63,7 @@ jobs:
           echo '09cfa4b8653a6d976e307e0b58908f38c7df5c5317ce3dabf9c2d2f5d215bbfd  tests/begin_rollback.py' | sha256sum -c
           sudo git config --global --add safe.directory "$PWD/baseline"
           python -m pytest --noconftest -q tests/test_node_signed_layout.py tests/test_node_layout_fleet.py tests/test_node_fixed_host.py tests/test_node_host_boot.py
-          python tools/package_normal_renewal.py --repository "$PWD" --output "$RUNNER_TEMP/n.tar"
+          python tools/package_normal_renewal.py --repository "$PWD/baseline" --output "$RUNNER_TEMP/n.tar"
           mkdir "$RUNNER_TEMP/n"
           tar xf "$RUNNER_TEMP/n.tar" -C "$RUNNER_TEMP/n"
           docker buildx build --load --build-context renewal="$RUNNER_TEMP/n" -f deploy/Dockerfile.pc5-manager -t layout-manager:trial .
