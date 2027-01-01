@@ -40,7 +40,12 @@ class Disk:
         folders = [self.config, self.config/"state", self.config/"state/journal"]
         before = [p.stat() for p in folders]
         binding = [(self.worker/n).read_bytes() for n in ("fixed-host.json","fixed-host.sig")]
-        inspect_target(self.worker)
+        host,_ = inspect_target(self.worker)
+        if "journalObject" in host:
+            from node_fixed_relocation import snapshot
+            checkpoint = snapshot(folders[1])
+            assert checkpoint["objects"] == [host[k+"Object"] for k in ("config","state","journal")]
+            assert "device" not in checkpoint
         cmd("umount", self.config)
         cmd("losetup", "-d", self.dev)
         spare = self.attach(self.alt)
@@ -67,6 +72,8 @@ class Disk:
         assert all(p.stat().st_dev != st.st_dev and p.stat().st_ino == st.st_ino
                    for p,st in zip(folders,before))
         assert binding == [(self.worker/n).read_bytes() for n in ("fixed-host.json","fixed-host.sig")]
+        if "journalObject" in host:
+            assert snapshot(folders[1]) == checkpoint
         print("REBOOT",phase,before[0].st_dev,"->",self.config.stat().st_dev,"same inodes and binding",file=sys.stderr,flush=True)
         if negative:
             for p in folders:
