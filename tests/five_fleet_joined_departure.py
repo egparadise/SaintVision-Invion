@@ -32,10 +32,50 @@ EARLY = (b"Device withdrawal refused: DEPARTURE_NOT_CLOSED: record and close the
          b"departure of this device first.\n")
 
 
+def source_files(request, folder):
+    """The service and password files of the backup account, as the field keeps them."""
+    source = conninfo_to_dict(request["database"]["dsn"])
+    assert all("\n" not in value and "\r" not in value for value in source.values())
+    services, passwords = folder / ".pg_service.conf", folder / ".pgpass"
+    secret = source.pop("password").replace("\\", "\\\\").replace(":", "\\:")
+    for path, text in ((services, "[journey]\n" + "".join(f"{k}={v}\n" for k, v in source.items())),
+                       (passwords, "*:*:*:*:" + secret + "\n")):
+        path.touch(mode=0o600, exist_ok=False)
+        path.write_text(text)
+    return services, passwords
+
+
+def restore_precheck(request, cycle):
+    """NB-122, immediately before the planned revocation."""
+    home = Path(request["workspace"]) / "operator"
+    # The identity recorded with the first record, not one read from the database being checked.
+    approved = read(home / "independent/verified.json")
+    with psycopg.connect(request["database"]["dsn"]) as db:
+        db.execute("SET TRANSACTION READ ONLY")
+        (operator,) = db.execute("SELECT ledger_operator FROM sv_transition.installation_authority WHERE singleton").fetchone()
+    with tempfile.TemporaryDirectory(dir=home) as tmp:
+        folder, output = Path(tmp), Path(tmp) / "result"
+        output.mkdir(mode=0o700)
+        services, passwords = source_files(request, folder)
+        settings, source = folder / "settings.json", folder / "approved"
+        for path, text in ((source, f"{approved['systemIdentifier']}\n{approved['databaseOid']}\n"),
+                           (settings, json.dumps(dict(service="journey", expected="journey", operator=operator,
+                                                      services=str(services), passwords=str(passwords))))):
+            path.touch(mode=0o600)
+            path.write_text(text)
+        tool = folder / "precheck.py"
+        shutil.copyfile(ROOT / "tests/field_restore_precheck/precheck.py", tool)
+        shell.execute("precheck", PRECHECK=tool, FIELD_PY="/field-venv/bin/python",
+                      FIELD_PY_TARGET="/usr/bin/python3.12", CHECK_SETTINGS=settings,
+                      APPROVED_SOURCE=source, CHECK_OUTPUT=output)
+        assert not list(output.iterdir())
+
+
 def revoke_and_close(request, cycle, slot, people, registry, api, retirement, between):
     target = Scenario(request, slot, cycle.bundle, cycle.output)
     assert inspect(target.name)["State"]["Running"]
     shell.begin(cycle, target, registry, people[0])
+    restore_precheck(request, cycle)
     result = shell.execute("revoke")
     assert result["channel"] == "revoked"
     subprocess.run(["/usr/bin/docker","--host","unix:///var/run/docker.sock","stop",target.name],
@@ -321,13 +361,12 @@ def backup_restore(request, home, verify=None):
         (operator,) = db.execute("SELECT ledger_operator FROM sv_transition.installation_authority WHERE singleton").fetchone()
     with tempfile.TemporaryDirectory(dir=home) as tmp:
         root = Path(tmp)
-        service = root / "source.conf"
-        source = conninfo_to_dict(request["database"]["dsn"])
-        assert all("\n" not in value and "\r" not in value for value in source.values())
-        service.write_text("[journey]\n" + "".join(f"{key}={value}\n" for key, value in source.items()))
-        service.chmod(0o600)
+        account = root / "account"
+        account.mkdir(mode=0o700)
+        source_files(request, account)
+        # NB-51a reads the default files of its account and expects no other PG setting.
         env = {k:v for k,v in os.environ.items() if not k.startswith("PG")}
-        env.update(PGSERVICEFILE=str(service), PGSERVICE="journey")
+        env["HOME"] = str(account)
         shell.bind(RESULT=root / "result.json")
         snapshot = shell.execute("backup", environment=env, snapshot=root / "snapshot", operator=operator)
         assert snapshot["pinConfirmed"] is False

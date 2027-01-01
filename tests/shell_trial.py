@@ -15,7 +15,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 data = Path(__file__).with_name("shell_cases.json").read_bytes()
-assert hashlib.sha256(data).hexdigest() == "a73404bce749ec6b51f825c0971aa91fb2a0703591502f95adf126e9e78f82b0"
+assert hashlib.sha256(data).hexdigest() == "a20c954f01e431e10ca1b9ff8270ebc9505a9bbc968ca2fa7ce5827c1a19d355"
 rows = json.loads(data)
 bindings = {}
 seen = set()
@@ -108,11 +108,14 @@ def execute(key, *, environment=None, **values):
         vals["image"] = "sha256:" + values["image"]
         vals["TMP"] = Path(values["copy"]).parent
         env = {k:v for k,v in env.items() if not k.startswith(("PG","PYTHONPATH"))}
+    if key == "precheck":
+        # A new terminal with NB-T0 only.
+        env = {k:v for k,v in env.items() if not k.startswith(("PG","PYTHONPATH"))}
     event(key, "start")
     code = 125
     try:
         prefix = render("helpers", vals)
-        if key not in ("restore", "initial_restore"):
+        if key not in ("restore", "initial_restore", "precheck"):
             prefix += render("repo", vals)
             if key != "initial_backup":
                 prefix += render("normal", vals)
@@ -126,6 +129,9 @@ def execute(key, *, environment=None, **values):
                 if expected.encode() in diagnostic.splitlines():
                     event(key, "fixture-refused", code)
                     return None
+            match = re.search(rb"^(MISMATCH|UNKNOWN) ([a-z]{1,20}) ([0-9]{1,4})$", out, re.M)
+            if key == "precheck" and match:
+                event(key, (match[1] + b"-" + match[2]).decode().lower(), int(match[3]))
             import ast
             for item in ast.walk(ast.parse((ROOT / "tools/pc3_restore.py").read_bytes())):
                 if isinstance(item, ast.Constant) and isinstance(item.value, str) and len(item.value) > 4:
@@ -151,6 +157,8 @@ def execute(key, *, environment=None, **values):
                 event(k, "pass")
         elif key == "inputs":
             assert "REG=" in body and "DIR=" in body
+        elif key == "precheck":
+            assert body == "NB-122 extended\nMATCH checked 0\n"
         elif key == "inspect":
             result = json.loads((Path(vals["DIR"]) / "approval.json").read_bytes())
         elif key in ("restore", "fleet", "permit", "initial_restore"):
