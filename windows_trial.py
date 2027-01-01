@@ -11,6 +11,10 @@ from winpty import PtyProcess
 logging.disable(logging.CRITICAL)
 assert os.environ.get('GITHUB_ACTIONS')=='true' and os.name=='nt'
 root=Path.home()/'SaintVisionIssuance'
+import win32api, win32security, win32con
+access=win32security.OpenProcessToken(win32api.GetCurrentProcess(),win32con.TOKEN_QUERY|win32con.TOKEN_ADJUST_DEFAULT)
+sid=win32security.GetTokenInformation(access,win32security.TokenUser)[0]
+win32security.SetTokenInformation(access,win32security.TokenOwner,sid)
 root.mkdir()
 me=sp.check_output(['whoami','/user','/fo','csv','/nh']).decode('ascii').split('"')[-2]
 def acl(path,rule):
@@ -156,16 +160,16 @@ def slow():
     assert 'slow' in flags and 300<=time.monotonic()-start<337
     print('S12 300s deadline enforced',flush=True)
 def console(args,actions,success):
-    p=PtyProcess.spawn(args,dimensions=(60,220))
+    p=PtyProcess.spawn(sp.list2cmdline(args),dimensions=(60,220))
     result=''
     try:
         for prompt,key in actions:
             while prompt not in result:
-                result+=p.read(4096)
+                result+=p.read()
             if key:p.write(key)
             result=''
         while p.isalive():
-            try:result+=p.read(4096)
+            try:result+=p.read()
             except EOFError:break
         assert (p.exitstatus==0)==success,(p.exitstatus,success)
     except BaseException:
