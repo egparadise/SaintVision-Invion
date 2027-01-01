@@ -18,6 +18,11 @@ from test_node_delivery import policy, start
 from test_node_runtime import node_runtime
 from tools import prepare_server_config as config
 
+# An answer the observer received just before the Node stopped can still be stored after it.
+# The product refuses it 10 seconds after the probe was issued. Up to four statements follow
+# that check (probe, Node, snapshot, commit), each limited to 2 seconds.
+LATEST_STORE = 10 + 4 * 2
+
 
 def docker(*args, check=True, expected=None):
     result = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=80)
@@ -103,6 +108,19 @@ def test_release_observer(node_runtime, postgres, tmp_path, monkeypatch):
                 time.sleep(.15)
             pytest.fail("observer failed to reach " + target + " " + str(seen))
 
+        def settle(stopped):
+            """The last heartbeat of a stopped Node, once no earlier answer can still replace it."""
+            *_, stamp, _ = sample()
+            quiet, late = time.monotonic(), 0
+            while time.monotonic() - quiet <= LATEST_STORE:
+                time.sleep(.15)
+                current = sample()[2]
+                if current != stamp:
+                    late += 1
+                    assert late == 1 and time.monotonic() - stopped <= LATEST_STORE
+                    stamp, quiet = current, time.monotonic()
+            return stamp
+
         start(a, address=address)
         try:
             with db.transaction():
@@ -113,8 +131,11 @@ def test_release_observer(node_runtime, postgres, tmp_path, monkeypatch):
             wait_for("online", 12)
             docker(*run, *command, expected="observer-duplicate")
             a.daemon.send_signal(signal.SIGSTOP)
+            settled = settle(time.monotonic())
             began = time.monotonic()
             _, _, stamp, age = sample()
+            # Still before the 45-second line, so an early offline is seen and fails below.
+            assert stamp == settled and age < 45
             offline = wait_for("offline", 60, age + time.monotonic() - began, stamp)
             assert min(offline.values()) >= 45
             a.daemon.send_signal(signal.SIGCONT)
