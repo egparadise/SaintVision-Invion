@@ -70,7 +70,7 @@ def regular_departures(conn, state, references=()):
                                                   for node, (_, sha, archive) in records.items()),
                 "departure ledger changed")
         return {node: departure_facts(doc, *rows[node]) for node, (doc, _, _) in records.items()}
-    from node_renewal_survivors import verify_document
+    from node_renewal_survivors import recorded_departure
     found = {}
     for item in references:
         row = conn.execute("""SELECT approval,signatures,applied_at,archive_sha
@@ -78,7 +78,7 @@ def regular_departures(conn, state, references=()):
             (tenant, epoch, item["originalCommitSha256"])).fetchall()
         require(len(row) == 1, "referenced departure is missing or ambiguous")
         raw, signatures, applied, archive = row[0]
-        doc = verify_document(bytes(raw), signatures, applied)
+        doc = recorded_departure(conn, bytes(raw), signatures, applied)
         require((doc["tenant"], doc["epoch"], doc["originalCommitSHA256"])
                 == (tenant, epoch, item["originalCommitSha256"]), "departure belongs to another scope")
         found[doc["removedNodeId"]] = departure_facts(doc, digest(bytes(raw)), archive, item["originalCommitSha256"])

@@ -38,6 +38,8 @@ CREATE TABLE sv_transition.membership_withdrawals (
     FOREIGN KEY (tenant,removed_node) REFERENCES inv.nodes(tenant_id,node_id)
 );
 REVOKE ALL ON sv_transition.membership_withdrawals FROM PUBLIC;
+CREATE TRIGGER single_document_use AFTER INSERT ON sv_transition.membership_withdrawals
+FOR EACH ROW EXECUTE FUNCTION inv.require_single_document_use();
 CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON sv_transition.membership_withdrawals
 FOR EACH ROW EXECUTE FUNCTION inv.immutable_record();
 
@@ -144,9 +146,14 @@ BEGIN
  WHERE a.tenant_id=p_tenant AND a.recovery_epoch=w.epoch AND a.operation='clear' AND r.operation='clear'
  AND a.status='consumed' AND a.expected_version=p_previous AND a.gate_version=p_previous
  AND a.expires_at>clock_timestamp() AND a.xmin=pg_current_xact_id()::xid AND r.xmin=pg_current_xact_id()::xid
- AND (SELECT count(DISTINCT v.person_id) FROM inv.containment_votes v
-      WHERE v.tenant_id=p_tenant AND v.approval_id=a.approval_id AND v.decision='approve'
-      AND v.person_id<>a.requester_person_id)=2;
+ AND ((a.approval_mode='independent-two' AND
+       (SELECT count(DISTINCT v.person_id) FROM inv.containment_votes v
+        WHERE v.tenant_id=p_tenant AND v.approval_id=a.approval_id AND v.decision='approve'
+        AND v.person_id<>a.requester_person_id)=2)
+      OR (a.approval_mode='single-operator' AND EXISTS (
+          SELECT FROM inv.single_use_proof(p_tenant,'containment',a.approval_id::text) u
+          WHERE u.used_now AND u.decision='approve' AND u.digest=a.content_digest
+          AND u.approval_mode_version=a.approval_mode_version AND u.use_ref=a.consumed_request_id::text)));
  IF EXISTS(SELECT FROM inv.node_channels c WHERE c.tenant_id=p_tenant AND c.enabled AND NOT EXISTS(
      SELECT FROM jsonb_array_elements(proof.members) m WHERE c.node_id=m->>'nodeId'))
  THEN RAISE EXCEPTION 'unrecognized active channel'; END IF;

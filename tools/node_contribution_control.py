@@ -225,8 +225,8 @@ def execute_control(conn, args):
         if action == "authorize":
             with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
                 stage, _, _ = current(cur, site, material, str(uuid4()))
-            record(root/"retirement.json", raw)
-            record(root/"stage.json", canonical(stage))
+                record(root/"retirement.json", raw)
+                record(root/"stage.json", canonical(stage))
             return dict(stage="authorization-required", sha256=digest(canonical(stage)))
         stage_bundle = bundle(root, True)
         stage = wire.votes(stage_bundle)
@@ -252,8 +252,8 @@ def execute_control(conn, args):
                 # No DB locks during SSH setup or the initial device inspection.
                 with conn.transaction():
                     proof, status = check()
-                if verb == "prepare":
-                    claim_or_finish()
+                    if verb == "prepare":
+                        claim_or_finish()
                 from contextlib import ExitStack
                 with ExitStack() as custody:
                     def recheck():
@@ -297,6 +297,11 @@ def execute_control(conn, args):
                         "unexpected completion")
             return dict(stage=result["stage"]), proof, status
 
+        if action in ("prepare", "install", "resume", "activate"):
+            # Refuse before creating even a local pending-enrollment directory.
+            # registration() checks again in the transaction covering each write.
+            with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+                host.require_independent(cur, site["tenant"])
         with fleet(site, stage, action) as claim_or_finish:
             if action not in ("check","activate"):
                 result = transact(action)[0]
@@ -307,7 +312,7 @@ def execute_control(conn, args):
             host.sample(proof, plan, args)
             _, _, status = transact("check")
             if action == "activate" and status == "pending":
-                host.activate_owner(plan, args)
+                host.activate_pending(conn, plan, args)
                 _, _, status = transact("check")
                 require(status == "active", "activation unconfirmed")
             if status == "active":

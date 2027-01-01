@@ -117,14 +117,32 @@ def installation_progress(pilot, doc, journal, members, *, replay):
 
 
 def verify_document(raw, signatures, when, *, trust=None):
+    from node_departure_receipt import verify_custodians
+    from node_transition_approval import TRUST
+    d = _departure(raw, when, single=False)
+    verify_custodians(TRUST if trust is None else trust, d["purpose"], raw, d["requester"], signatures)
+    return d
+
+
+def recorded_departure(conn, raw, signatures, when, *, trust=None):
+    from node_departure_receipt import recorded_use, single_document
+    if not single_document(raw):
+        return verify_document(raw, signatures, when, trust=trust)
+    doc = _departure(raw, when, single=True)
+    recorded_use(conn, doc, raw, signatures, "node-departure")
+    return doc
+
+
+def _departure(raw, when, *, single):
     import json
     from uuid import UUID
-    from node_departure_receipt import canonical, stamp, verify_custodians
-    from node_transition_approval import TRUST, NODE, HEX, unique
+    from node_departure_receipt import MODE_FIELDS, canonical, single_document, stamp
+    from node_transition_approval import NODE, HEX, unique
 
     require(0 < len(raw) <= 32768, "invalid departure document size")
     d = json.loads(raw, object_pairs_hook=unique)
-    require(raw == canonical(d) and set(d) == {
+    require(single_document(raw) == single, "departure approval mode differs")
+    require(raw == canonical(d) and set(d) == (MODE_FIELDS if single else set()) | {
         "purpose", "authorization", "requester", "tenant", "epoch", "issuedAt", "expires",
         "batchId", "batchSHA256", "originalCommitSHA256", "journalSHA256", "removedNodeId",
         "revokedVersion", "revokedAt", "reason", "oldCertificate", "nextCertificate", "keySHA256",
@@ -149,7 +167,6 @@ def verify_document(raw, signatures, when, *, trust=None):
                     and type(row["channelVersion"]) is int and row["channelVersion"] > 0 for row in rows)
             and [r["nodeId"] for r in rows] == sorted({r["nodeId"] for r in rows} - {d["removedNodeId"]}),
             "invalid signed survivor cohort")
-    verify_custodians(TRUST if trust is None else trust, d["purpose"], raw, d["requester"], signatures)
     return d
 
 
@@ -181,7 +198,7 @@ def history(conn, state, *, trust=None):
     records = {}
     for number, row in enumerate(rows, 1):
         raw, sigs, applied = bytes(row[0]), row[1], row[2]
-        doc = verify_document(raw, sigs, applied, trust=trust)
+        doc = recorded_departure(conn, raw, sigs, applied, trust=trust)
         node = doc["removedNodeId"]
         require((doc["tenant"], doc["epoch"], doc["generation"], doc["previousApprovalSHA256"])
                 == (tenant, epoch, number, prior)
@@ -446,11 +463,22 @@ def authorize(conn, pilot, path, state, journal, batch_material, folder, revocat
     from node_transition_approval import secure, unique
     from psycopg.types.json import Jsonb
 
+    from node_departure_receipt import draft_mode, single_document
     raw, batch, members = batch_material
+    if not persisted:
+        conn.execute("SET LOCAL lock_timeout=250")
+        conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (state["tenantId"],))
+        mode_fields = draft_mode(conn, state["tenantId"])
     records = history(conn, state)
     root = secure(folder)
     approval = secure(root / "approval.json").read_bytes()
-    signatures = json.loads(secure(root / "signatures.json").read_bytes(), object_pairs_hook=unique)
+    single = single_document(approval)
+    detached = root / "signatures.json"
+    if single:
+        require(not detached.exists() and not detached.is_symlink(), "unexpected detached signatures")
+        signatures = {}
+    else:
+        signatures = json.loads(secure(detached).read_bytes(), object_pairs_hook=unique)
     pins = pilot._load_revocations(secure(revocations))
     sha = digest(approval)
     existing = [n for n, (_, saved, _) in records.items() if saved == sha]
@@ -463,7 +491,11 @@ def authorize(conn, pilot, path, state, journal, batch_material, folder, revocat
         require(stored == (signatures,), "departure signatures differ")
     else:
         when = conn.execute("SELECT clock_timestamp()").fetchone()[0]
-        doc = verify_document(approval, signatures, when)
+        require(single == bool(mode_fields), "departure approval mode changed")
+        if single:
+            doc = _departure(approval, when, single=True)
+        else:
+            doc = verify_document(approval, signatures, when)
         node = doc["removedNodeId"]
         previous = list(records.values())
         require(node not in records and doc["generation"] == len(records) + 1
@@ -483,15 +515,22 @@ def authorize(conn, pilot, path, state, journal, batch_material, folder, revocat
     else:
         require(work.snapshot(conn, state["tenantId"], node) == doc["workSHA256"],
                 "pending work differs from signed departure")
-    if apply and not existing:
-        work.close_work(conn, state["tenantId"], node, doc["workSHA256"])
-        conn.execute("""INSERT INTO inv.renewal_departures
-            (authorization_id,tenant,epoch,batch_sha,original_commit,removed_node,revoked_version,
-             generation,previous_sha,approval,signatures,approval_sha)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-            (doc["authorization"], doc["tenant"], doc["epoch"], digest(raw), doc["originalCommitSHA256"],
-             node, doc["revokedVersion"], doc["generation"], doc["previousApprovalSHA256"],
-             approval, Jsonb(signatures), sha))
+    if not existing:
+        # A dry run checks the real authorization but cannot retain its use.
+        with conn.transaction(force_rollback=not apply):
+            if single:
+                from node_authority import authorize_operation
+                from node_transition_approval import TRUST
+                authorize_operation(conn, doc, approval, None, TRUST, "node-departure", None)
+            if apply:
+                work.close_work(conn, state["tenantId"], node, doc["workSHA256"])
+                conn.execute("""INSERT INTO inv.renewal_departures
+                    (authorization_id,tenant,epoch,batch_sha,original_commit,removed_node,revoked_version,
+                     generation,previous_sha,approval,signatures,approval_sha)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (doc["authorization"], doc["tenant"], doc["epoch"], digest(raw), doc["originalCommitSHA256"],
+                     node, doc["revokedVersion"], doc["generation"], doc["previousApprovalSHA256"],
+                     approval, Jsonb(signatures), sha))
     return doc, sha, active, commits
 
 
@@ -530,7 +569,7 @@ def recovery_members(conn, pilot, state, origin, batch_raw, bundles, journal, ve
                        (tenant,epoch,origin)).fetchone()
     require(row and row[4] is None and row[5] is None, "open approved departure required")
     raw = bytes(row[0])
-    d = verify_document(raw, row[1], row[2])
+    d = recorded_departure(conn, raw, row[1], row[2])
     removed = d["removedNodeId"]
     if d["purpose"] == INSTALL:
         installation_progress(pilot, d, journal, bundles, replay=True)
@@ -755,7 +794,11 @@ def draft(conn, pilot, path, state, journal, material, args):
     from node_transition_approval import secure
     from node_overlap_recovery import committed_fleet
 
+    from node_departure_receipt import draft_mode
     raw, batch, members = material
+    conn.execute("SET LOCAL lock_timeout=250")
+    conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (state["tenantId"],))
+    mode_fields = draft_mode(conn, state["tenantId"])
     records = history(conn, state)
     live = {row["nodeId"] for row in pilot.active_configured_nodes(state)}
     excluded = set(records) | set(withdrawn_devices(conn, state))
@@ -800,6 +843,7 @@ def draft(conn, pilot, path, state, journal, material, args):
         doc.update(purpose=INSTALL, installation=journal,
                    remaining=[dict(nodeId=n,channelVersion=members[n][1]["targetChannelVersion"],
                                    certificate=members[n][1]["nextNodeCertificateSHA256"]) for n in sorted(live)])
+    doc.update(mode_fields)
     records[removed] = (doc,None,None)
     check_material(conn,pilot,path,state,raw,batch,members,journal,doc,records,
                    revoked_pins=pilot._load_revocations(secure(args.revocations)), commits=commits)
