@@ -28,7 +28,7 @@ PC5에 승인한 이미지를 적재하고 독립적으로 확인한 sha256: 이
 
 Docker Desktop 자동 업데이트를 끄고 창설부터 24시간 관측 완료까지 유지한다. [Docker Engine 26.0](https://docs.docker.com/engine/release-notes/26.0/) 이상과 CLI 26.0 이상, API 1.45 이상이 필요하다. 시험은 승인한 관리 이미지와 무작위 이름의 일회용 볼륨만 쓴다.
 
-1. 기존 작업을 중단하지 않도록 실행 중이거나 자동으로 다시 시작할 컨테이너가 없는 준비일에 한다. Desktop 설정에서 업데이트 확인과 자동 다운로드, 구성 요소 자동 업데이트를 모두 끈다. 도구는 Windows의 [설정 파일](https://docs.docker.com/desktop/settings-and-maintenance/settings/)을 재시작 전후에 읽는다. 값이 없거나 관리 정책 파일이 있으면 중단한다.
+1. 기존 작업을 중단하지 않도록 실행 중이거나 자동으로 다시 시작할 컨테이너가 없는 준비일에 한다. 정지된 컨테이너도 재시작 정책이 no 또는 미지정이어야 한다. always, unless-stopped, on-failure 등이 하나라도 있으면 시험 전에 중단한다. 기존 컨테이너를 삭제하거나 정책을 바꾸지 말고 소유자와 별도로 결정한다. Desktop 설정에서 업데이트 확인과 자동 다운로드, 구성 요소 자동 업데이트를 모두 끈다. 도구는 Windows의 [설정 파일](https://docs.docker.com/desktop/settings-and-maintenance/settings/)을 재시작 전후에 읽는다. 값이 없거나 관리 정책 파일이 있으면 중단한다.
 2. Orca 밖의 Windows PowerShell에서 승인된 저장소 폴더로 이동하고 아래 한 줄을 실행한다. 승인한 관리 이미지 ID를 넣는다.
 
 ```powershell
