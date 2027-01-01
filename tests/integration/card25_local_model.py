@@ -1529,7 +1529,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                         tid = req_page.get_by_test_id
                         tid("model-run-model-id").fill(model)
                         tid("model-run-model-version").fill("1.0.0")
-                        def approve_model(viewer, aid):
+                        def approve_model(viewer, aid, vote_index):
                             viewer.get_by_role("button",name="승인 센터",exact=True).click()
                             refresh = viewer.get_by_role("button",name="🔄 새로고침")
                             if refresh.count():
@@ -1540,8 +1540,9 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             seen = review.value.json()
                             assert seen["approval"]["approvalId"]==aid
                             assert seen["workload"]["modelInput"]["manifestHash"]==checked["manifestHash"]
+                            button = "2차 최종 승인 확정" if vote_index == 1 else "승인 확정"
                             with viewer.expect_response(lambda r:r.url.endswith("/"+aid+"/decision")) as decision:
-                                viewer.get_by_role("button",name="승인 확정",exact=True).click()
+                                viewer.get_by_role("button",name=button,exact=True).click()
                             assert decision.value.status==200
                             return seen["workload"]
 
@@ -1552,6 +1553,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 tid("model-run-prepare").click()
                             report["prepareStatus"]=prep.value.status
                             submitted=prep.value.request.post_data_json
+                            assert "nodeIds" not in submitted and "targetNodeId" not in submitted["workload"]
                             assert submitted.get("parentRunId")==parent
                             if not parent:
                                 assert submitted["modelId"]==model
@@ -1573,7 +1575,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 expect(tid("model-run-votes")).to_contain_text(f"두 사람 중 {i}명",timeout=15000)
                                 expect(tid("model-run-start")).to_be_disabled()
                                 assert request("GET",base+"runs/"+run+"/result")["commandId"] is None
-                                work=approve_model(viewer,aid)
+                                work=approve_model(viewer,aid,i)
                                 tid("model-run-refresh").click()
                             expect(tid("model-run-start")).to_be_enabled(timeout=15000)
                             auth=request("GET",base+"approvals/"+aid)
