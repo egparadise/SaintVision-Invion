@@ -18,32 +18,31 @@ print("COMMITMENT", observed.value.status, flush=True)
 license_input = dp.get_by_test_id("release-license-input")
 classification = dp.get_by_test_id("release-classification-select")
 release = dp.get_by_test_id("release-model-btn")
-if actor == "approver2":
-    assert observed.value.status == 200
-    expect(license_input).to_have_value("Apache-2.0")
-    expect(license_input).not_to_be_editable()
-    expect(classification).to_have_value("internal")
-    expect(classification).to_be_disabled()
-else:
-    assert observed.value.status == 403
-    expect(license_input).to_be_editable()
-    expect(license_input).to_have_value("")
-    expect(classification).to_be_enabled()
-    expect(classification).to_have_value("")
-    expect(release).to_be_disabled()
-    license_input.fill("Apache-2.0")
-    expect(release).to_be_disabled()
-    classification.select_option("internal")
+assert observed.value.status == (403 if actor == "approver1" else 409)
+expect(license_input).to_be_editable()
+expect(license_input).to_have_value("")
+expect(classification).to_be_enabled()
+expect(classification).to_have_value("")
+expect(release).to_be_disabled()
+assert comm_r.value.status == 201
+stored = comm_r.value.request.post_data_json
+license_input.fill(stored["licensePolicy"])
+expect(release).to_be_disabled()
+classification.select_option("restricted")
+with dp.expect_response(lambda r: r.url.endswith("/release") and r.request.method == "POST") as mismatch:
+    release.click()
+assert mismatch.value.status == 409
+expect(dp.get_by_test_id("registry-workflow-error")).to_contain_text("classification")
+expect(dp.get_by_test_id("released-version-receipt")).to_have_count(0)
+classification.select_option(stored["classification"])
 expect(release).to_be_enabled()
 with dp.expect_response(lambda r: r.url.endswith("/release") and r.request.method == "POST") as default_release:
     dp.get_by_test_id("release-model-btn").click()
 answer = default_release.value
 rel_success_http = answer.status
+print("RELEASE STATUS", answer.status, flush=True)
+expect(dp.get_by_test_id("registry-workflow-error")).to_have_count(0)
 rel_general_alert_cnt = dp.get_by_test_id("registry-workflow-error").count()
-declaration = httpx.get(f"{origin}/v1/projects/{project_id}/models/{model_id}/versions/1.0.0/commitment",
-    headers={"Authorization": "Bearer " + jwt_fix.token("requester")}, timeout=15)
-assert declaration.status_code == 200
-stored = declaration.json()
 rel_stored_ev_text = ""
 rel_success_ok = False
 print("WORKBENCH", answer.status, answer.request.post_data_json == {
