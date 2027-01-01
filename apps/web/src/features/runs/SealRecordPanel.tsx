@@ -14,6 +14,8 @@ import {
 export interface SealRecordPanelProps {
   projectId?: string;
   runId: string;
+  /** Told of every refused read, so that the page around this panel can hide what it read before too. */
+  onRefused?: (error: unknown) => void;
 }
 
 interface VerificationState {
@@ -39,7 +41,7 @@ function verifyErrorText(error: PanelError): string {
     : '서버가 지금 응답할 수 없어 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.';
 }
 
-export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, runId }) => {
+export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, runId, onRefused }) => {
   const [runRecord, setRunRecord] = useState<RunRecordResponse | null>(null);
   const [artifactsPage, setArtifactsPage] = useState<RunRecordArtifactPageResponse | null>(null);
   const [artifactsError, setArtifactsError] = useState<PanelError | null>(null);
@@ -55,6 +57,8 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const generationRef = useRef<number>(0);
+  const onRefusedRef = useRef(onRefused);
+  onRefusedRef.current = onRefused;
 
   const cleanErrorMessage = (err: any): PanelError => {
     const problem = typeof err?.problem === 'object' && err?.problem !== null ? err.problem : undefined;
@@ -108,6 +112,27 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
     };
   };
 
+  /** A refused read means this person may no longer see the record: nothing read before stays on screen. */
+  const hideIfDenied = (err: unknown): boolean => {
+    const refused = cleanErrorMessage(err);
+    if (refused.status !== 403) return false;
+    generationRef.current += 1;
+    setRunRecord(null);
+    setArtifactsPage(null);
+    setArtifactsError(null);
+    setVerifications({});
+    setContextBundle(null);
+    setBundleError(null);
+    setBundleSpecialStatus(null);
+    setIsUnsealed(false);
+    setIsLoading(false);
+    setIsLoadingMoreArtifacts(false);
+    setError({ code: refused.code, status: 403, message: `볼 권한이 없습니다. 이전에 읽은 내용은 표시하지 않습니다. (서버 답: ${refused.message})` });
+    setLiveAnnouncement('❌ 봉인 기록을 볼 권한이 없습니다.');
+    onRefusedRef.current?.(err);
+    return true;
+  };
+
   const loadData = useCallback(async () => {
     generationRef.current += 1;
     const currentGen = generationRef.current;
@@ -157,7 +182,7 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
         if (signal.aborted || generationRef.current !== currentGen) return;
         setRunRecord(record);
       } catch (err: any) {
-        if (signal.aborted || generationRef.current !== currentGen) return;
+        if (signal.aborted || generationRef.current !== currentGen || hideIfDenied(err)) return;
         const pErr = cleanErrorMessage(err);
         // Canonical unsealed state: 404 RES-0004 with exact detail 'No sealed record for this run.'
         // Any other 404 (e.g. 'No such run.') is an actual resource error
@@ -186,7 +211,7 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
             bundleStatusDesc = ', 최신 컨텍스트 번들 존재';
           }
         } catch (bErr: any) {
-          if (signal.aborted || generationRef.current !== currentGen) return;
+          if (signal.aborted || generationRef.current !== currentGen || hideIfDenied(bErr)) return;
           const bPErr = cleanErrorMessage(bErr);
           if (bPErr.status === 404 && (bPErr.detail?.includes('No context bundle') || bPErr.message?.includes('No context bundle'))) {
             setBundleSpecialStatus('not_found');
@@ -211,6 +236,7 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
       ]);
 
       if (signal.aborted || generationRef.current !== currentGen) return;
+      if ([artifactsResult, bundleResult].some((read) => read.status === 'rejected' && hideIfDenied(read.reason))) return;
 
       let artifactMsg = '없음';
       if (artifactsResult.status === 'fulfilled') {
@@ -272,7 +298,7 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
       setArtifactsPage(nextPage);
       setLiveAnnouncement(`아티팩트 다음 페이지 조회 완료: 이 페이지 ${nextPage.count}건${nextPage.nextCursor ? ' (추가 페이지 있음)' : ''}`);
     } catch (err: any) {
-      if (generationRef.current !== currentGen || runId !== reqRunId) return;
+      if (generationRef.current !== currentGen || runId !== reqRunId || hideIfDenied(err)) return;
       const pErr = cleanErrorMessage(err);
       setArtifactsError(pErr);
       setLiveAnnouncement(`❌ 아티팩트 다음 페이지 조회 실패: ${pErr.message}`);
@@ -310,7 +336,7 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
         `아티팩트 ${artifactId} 검증 완료: ${res.verified ? '일치' : '불일치'}`
       );
     } catch (err: any) {
-      if (generationRef.current !== currentGen || runId !== currentRunId) return;
+      if (generationRef.current !== currentGen || runId !== currentRunId || hideIfDenied(err)) return;
       const pErr = cleanErrorMessage(err);
       setVerifications((prev) => ({
         ...prev,
@@ -722,7 +748,7 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
                           {item.byteSize.toLocaleString()} B
                         </td>
                         <td style={{ padding: '8px' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', minWidth: 'min(200px, 50vw)', wordBreak: 'keep-all' }}>
                             {vState?.isVerifying && (
                               <span style={{ color: 'var(--color-brand-hover)', fontSize: '0.75rem' }}>⏳ 검증 중...</span>
                             )}
@@ -764,7 +790,7 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
                             )}
 
                             {vState?.error && (
-                              <span style={{ fontSize: '0.75rem', color: 'var(--color-status-offline)' }}>
+                              <span data-testid={`seal-artifact-verify-error-${item.artifactId}`} style={{ flexBasis: '100%', fontSize: '0.75rem', color: 'var(--color-status-offline)' }}>
                                 오류: {vState.error}
                               </span>
                             )}
