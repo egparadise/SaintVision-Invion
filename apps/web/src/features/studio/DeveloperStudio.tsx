@@ -1,4 +1,5 @@
 import { mayEdit, takeStudio, trackStudio, waitingFor } from '@/features/editor/expiryDrafts';
+import { useApprovalModeUnread, useSingleOperatorMode } from '@/shared/api/approvalMode';
 import { SINGLE_OPERATOR_LABEL, singleOperatorFacts } from '@/shared/api/singleOperator';
 import { ResumeProgress } from '@/features/runs/ResumeProgress';
 import { ResumeSource } from '@/features/runs/ResumeSource';
@@ -134,6 +135,9 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   const [longRunTimeout, setLongRunTimeout] = useState('');
   const [timeLimitRunId, setTimeLimitRunId] = useState<string | null>(null);
   const [startReadiness, setStartReadiness] = useState<WorkspaceStartReadiness | null>(null);
+  const singleMode = useSingleOperatorMode();
+  const modeUnread = useApprovalModeUnread();
+  const startsWithOne = startReadiness?.approvalMode ? startReadiness.approvalMode === 'single-operator' : singleMode;
   const [startReadinessError, setStartReadinessError] = useState<string | null>(null);
   const [isCheckingStart, setIsCheckingStart] = useState(false);
   const [preparedStart, setPreparedStart] = useState<WorkspaceStartView | null>(null);
@@ -2236,7 +2240,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                 </p>
               )}
               <p data-testid="studio-start-approval-notice" style={{ fontSize: '0.8125rem', color: 'var(--color-status-degraded)' }}>
-                이 값은 실행 승인이 아닙니다. 요청 뒤 {startReadiness?.approvalMode === 'single-operator' ? '운영자의 승인' : '두 사람의 승인'}과 서버의 최종 검사가 남아 있습니다.
+                이 값은 실행 승인이 아닙니다. 요청 뒤 {startsWithOne ? '운영자의 승인' : !startReadiness?.approvalMode && modeUnread ? '승인' : '두 사람의 승인'}과 서버의 최종 검사가 남아 있습니다.
               </p>
 
               <div style={{ display: 'flex', gap: '8px' }}>

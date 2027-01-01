@@ -236,11 +236,17 @@ class Linux:
             assert docker("volume","create","sv-pc5-fixed")=="sv-pc5-fixed"
         path,worker = paths(slot)
         self.configs[slot],self.workers[slot]=path,worker
-        worker.mkdir(mode=0o700,parents=True)
-        path.mkdir(mode=0o755)
+        if slot=="node5":
+            import pc5_manager
+            self.manager_cfg=dict(managerImage=docker("image","inspect","-f","{{.Id}}","layout-manager:trial"))
+            command(*pc5_manager.manager(self.manager_cfg,setup=True),"/opt/saintvision/prepare")
+            for name in ("operator.pub","operator.spki-sha256"):
+                r.put(path.parent/"etc"/TRUST.name/name,(TRUST/name).read_bytes())
+        worker.mkdir(mode=0o700,parents=True,exist_ok=True)
+        path.mkdir(mode=0o755,exist_ok=True)
         path.chmod(0o755)
         state = path / "state"
-        state.mkdir(mode=0o755)
+        state.mkdir(mode=0o755,exist_ok=True)
         (state / "journal").mkdir(mode=0o700)
         for directory in (state, state / "journal"):
             os.chown(directory,1000,1000)
@@ -280,19 +286,14 @@ class Linux:
             "--socket","/var/run/docker.sock","--listen","0.0.0.0:8443"]
         target = r.tmp / (slot+"-creation.json")
         r.put(target,canonical(dict(slot=slot,address=self.hosts[slot],port=port,image=self.node_image,command=cmd)))
-        cid=tool("node_host_container","--founding-first","--plan",target).decode()
+        if slot=="node5":
+            plan=json.loads(target.read_bytes())
+            del plan["slot"]
+            r.put(path.parent/"etc"/TRUST.name/"create-founding.json",canonical(plan))
+            cid=command(*pc5_manager.manager(self.manager_cfg),"/opt/saintvision/create-founding").decode()
+        else:
+            cid=tool("node_host_container","--founding-first","--plan",target).decode()
         assert len(cid)==64
-        for directory, content in (
-            ("transition-approval", {name:(TRUST/name).read_bytes() for name in ("operator.pub","operator.spki-sha256")}),
-        ):
-            dest = path/directory
-            dest.mkdir()
-            os.chown(dest,0,1000)
-            dest.chmod(0o750)
-            for name,value in content.items():
-                r.put(dest/name,value)
-                os.chown(dest/name,0,1000)
-                (dest/name).chmod(0o440)
         self.live[slot]=(cid,common)
         self.r.mark(slot+" created")
 
@@ -318,28 +319,15 @@ class Linux:
             assert path.is_relative_to(folder)
             return secure(path)
         expires=datetime.fromisoformat(doc["expires"]).strftime("%Y-%m-%dT%H:%M:%SZ")
-        trace=r.tmp/"stage.txt"
-        probe="""import sys,traceback,pathlib
-path=pathlib.Path(sys.argv.pop(1))
-sys.argv.pop(0)
-sys.path.insert(0,str(pathlib.Path(sys.argv[0]).parent))
-try:
-    __import__(pathlib.Path(sys.argv[0]).stem).main()
-except Exception as exc:
-    path.write_text(type(exc).__name__+str([(pathlib.Path(f.filename).name,f.lineno) for f in traceback.extract_tb(exc.__traceback__)]))
-    raise SystemExit(1)
-"""
-        gate[1:1]=["-c",probe,str(trace)]
-        import contextlib
-        @contextlib.contextmanager
-        def diagnostic():
-            try:
-                yield
-            finally:
-                if trace.exists():
-                    print("LAYOUT_STAGE",trace.read_text(),file=sys.stderr,flush=True)
-        with diagnostic(),patch.object(fleet,"ENTRY",endpoint),patch.object(fleet,"TRUST",folder),patch.object(fleet,"secure",protected),patch.object(fleet,"password",lambda:secret.encode()),patch("builtins.input",return_value="START FIVE"),redirect_stdout(io.StringIO()):
-            fleet.run(doc,self.ids,{slot:[sys.executable,"-c",probe,str(trace),endpoint] for slot in self.ids},self.node_image,expires,gate=gate,founding=digest(canonical(doc)))
+        import pc5_manager
+        commands={slot:[sys.executable,endpoint] for slot in self.ids}
+        commands["node5"]=[*pc5_manager.manager(self.manager_cfg),fleet.ENTRY]
+        original=fleet.call
+        def route(cmd,frame):
+            with patch.object(fleet,"ENTRY",cmd[-1]):
+                return original(cmd,frame)
+        with patch.object(fleet,"call",route),patch.object(fleet,"TRUST",folder),patch.object(fleet,"secure",protected),patch.object(fleet,"password",lambda:secret.encode()),patch("builtins.input",return_value="START FIVE"),redirect_stdout(io.StringIO()):
+            fleet.run(doc,self.ids,commands,self.node_image,expires,gate=gate,founding=digest(canonical(doc)))
         for slot,root in self.workers.items():
             assert (root/"founding-start.done").read_bytes()==(root/"founding-start.json").read_bytes()
             assert docker("inspect","--format","{{.State.Status}}",self.live[slot][0])=="running"

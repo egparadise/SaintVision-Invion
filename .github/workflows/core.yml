@@ -539,6 +539,10 @@ jobs:
               'dedicated production Chromium lane': 2,
               # Live renewal on a disposable host runs in long-run-node.yml.
               'disposable Linux runner only': 13,
+              # The two owner and permission cases need real NTFS and run in lane-only-tests.yml (windows-files).
+              # The closed founding backup needs root and its own PostgreSQL and runs there too (founding-backup).
+              'native NTFS owner and DACL test': 2,
+              'dedicated disposable postgres and root required': 1,
           })
           from tools.browser_checks.opt_in_skips import require_browser_skips
           require_browser_skips(root, "core")

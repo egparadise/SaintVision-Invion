@@ -33,7 +33,7 @@ BEGIN
        OR ($5='switched' AND NOT $7) THEN
         RETURN false;
     END IF;
-    IF NOT pg_try_advisory_xact_lock(hashtextextended(target_scope,0)) THEN
+    IF NOT pg_try_advisory_xact_lock_shared(hashtextextended(target_scope,0)) THEN
         RETURN false;
     END IF;
     RETURN (SELECT count(*)=1 AND coalesce(bool_and(

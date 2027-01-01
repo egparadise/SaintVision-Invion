@@ -12,7 +12,7 @@ from psycopg import sql
 WITHDRAWAL_OWNER = "sv_withdrawal_guard_owner"
 SQL_DIR = Path(__file__).resolve().parents[1] / "deploy/lan/transition"
 PINS = {
-    "approval_target.sql": "42342eb500e366b64cae54d0e92d1414a8f8937b2077eade1aeadc63ca79ad7c",
+    "approval_target.sql": "8c9df58026c2ae080830df225e17bd38c613d419e78a48d136aa69ac424c0b9b",
     "fleet_founding.sql": "c74b010c8e3ddf1854d75019c63a491ba525114872eb5d50c3826cd95ddb8c67",
     "withdrawal_clear_verified_survivors.sql": "3331f40175c7940c4b69de526051467c64631b5319003758c754232fd7000873",
     'approved_kill.sql': 'fbc61b5d39bbbd10e6f2bab115a5fa0da3506fd6dcad77445abd25972d4022bc',

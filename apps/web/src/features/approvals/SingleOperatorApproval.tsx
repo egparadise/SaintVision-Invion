@@ -1,11 +1,13 @@
 import { useEffect, useReducer, useRef, useState } from 'react';
 import { goToApprovalLogin, type ApprovalTarget } from '@/features/auth/approvalLogin';
 import { singleRefusal, startConfirmation } from '@/shared/api/approvalConfirmation';
+import { useApprovalModeUnread } from '@/shared/api/approvalMode';
 import { ApiError } from '@/shared/api/client';
 import { problemText } from '@/shared/api/problemText';
 import { requireServerTime, serverNow } from '@/shared/api/serverClock';
 import { SINGLE_OPERATOR_LABEL, type SingleOperatorFacts } from '@/shared/api/singleOperator';
 import { Button } from '@/shared/ui/Button';
+import { ApprovalModeHold } from './ApprovalModeNotice';
 import { useServerClock } from './useServerClock';
 
 /** The screen's clock can be a second ahead of the server's. */
@@ -56,6 +58,7 @@ interface Props {
 /** The wait of one pending request and the way to its separate login. Nothing is approved here. */
 export function SingleOperatorApproval({ target, facts, digest, expiresAt, reviewed, onLeave = goToApprovalLogin }: Props) {
   const { trusted, failed, retry } = useServerClock(undefined, true);
+  const modeUnread = useApprovalModeUnread();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const busyRef = useRef(false);
@@ -101,9 +104,10 @@ export function SingleOperatorApproval({ target, facts, digest, expiresAt, revie
       승인만으로는 바로 실행되지 않으며, 그 뒤 포털에 다시 로그인해 다음 단계를 진행합니다. 저장하지 않은 편집이 있으면 먼저 저장하세요.
     </p>
     {error && <p role="alert" data-testid="single-approval-error">{error}</p>}
+    <ApprovalModeHold />
     <div className="single-approval-actions">
       {failed && <Button size="sm" variant="secondary" onClick={retry}>시간 다시 확인</Button>}
-      <Button variant="primary" size="md" data-testid="single-approval-login" disabled={phase !== 'ready' || !reviewed || busy}
+      <Button variant="primary" size="md" data-testid="single-approval-login" disabled={modeUnread || phase !== 'ready' || !reviewed || busy}
         aria-describedby={`single-approval-note-${facts.requestId}`} onClick={() => void leave()}>
         {busy ? '승인 로그인으로 이동하는 중' : '승인 로그인으로 가기'}
       </Button>

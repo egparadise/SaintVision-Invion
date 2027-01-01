@@ -9,7 +9,7 @@ python tools/renewal_relay.py finalize BATCH
 
 ## 한 번 준비할 접속
 
-PC5 사용자 소유의 보호된 NTFS SaintVisionIssuance/relay.json(사용자 홈 기준)에 기존 접속값만 등록한다. Linux 시험 진행자는 /etc/saintvision/relay.json을 쓴다. nodes에는 node1부터 node5까지 실제 nod_ 식별자를, hosts에는 node1부터 node4까지 아래 형태의 객체를 각각 둔다. distro는 PC5의 실제 노드가 이미 설치된 로컬 WSL 배포판 이름이다. Linux 진행자는 로컬에서 직접 실행한다. SSH 접속, 비대화식 sudo 권한 또는 로컬 Linux 노드가 준비되지 않았으면 진행하지 않는다.
+PC5 사용자 소유의 보호된 NTFS SaintVisionIssuance/relay.json(사용자 홈 기준)에 기존 접속값만 등록한다. Linux 시험 진행자는 /etc/saintvision/relay.json을 쓴다. nodes에는 node1부터 node5까지 실제 nod_ 식별자를, hosts에는 node1부터 node4까지 아래 형태의 객체를 각각 둔다. PC5의 managerImage에는 [수동 기동 안내](pc5-manager.md)에 따라 관리 이미지 ID를 고정한다. PC5는 Ubuntu WSL을 사용하지 않는다. Linux 진행자는 관리 이미지가 지정되지 않은 경우 로컬에서 직접 실행한다. SSH 접속, 비대화식 sudo 권한 또는 고정 관리 이미지가 준비되지 않았으면 진행하지 않는다.
 
 ```json
 {"host":"example.invalid","user":"operator","port":22,"alias":"fixed-node1","knownHosts":"ABSOLUTE_PIN_FILE","identity":"ABSOLUTE_EXISTING_IDENTITY"}

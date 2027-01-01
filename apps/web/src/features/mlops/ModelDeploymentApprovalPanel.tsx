@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useSingleOperatorMode } from '@/shared/api/approvalMode';
+import { ApprovalModeHold } from '@/features/approvals/ApprovalModeNotice';
+import { approvalModeUnread, useApprovalModeUnread, useSingleOperatorMode } from '@/shared/api/approvalMode';
 import { Button } from '@/shared/ui/Button';
 import {
   formatDeploymentApprovalError,
@@ -66,6 +67,7 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
   onAnnounce,
 }) => {
   const singleMode = useSingleOperatorMode();
+  const modeUnread = useApprovalModeUnread();
   const [environment, setEnvironment] = useState<ModelDeploymentEnvironment>('lab');
   const [contentSha256, setContentSha256] = useState('');
   const [approvalIdInput, setApprovalIdInput] = useState('');
@@ -218,7 +220,7 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
       setApprovalIdInput(res.approvalId);
       setElapsedMs(0);
       setRequestKey(generateIdempotencyKey('dpa'));
-      const msg = `배포 승인 요청 생성 완료 (${res.approvalId}). 요청자는 직접 승인할 수 없으며 다른 승인자 2명에게 승인 번호를 전달하세요.`;
+      const msg = `배포 승인 요청 생성 완료 (${res.approvalId}). ${approvalModeUnread() ? '누가 승인하는지는 승인 방식을 확인한 뒤에 나옵니다.' : '요청자는 직접 승인할 수 없으며 다른 승인자 2명에게 승인 번호를 전달하세요.'}`;
       setStatusMessage(msg);
       onAnnounce?.(msg);
     } catch (err: unknown) {
@@ -270,7 +272,7 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
       setElapsedMs(0);
       setVoteKey(generateIdempotencyKey('dpv'));
       setRecordKey(generateIdempotencyKey('dpl'));
-      const msg = `승인 요청 [${res.approvalId}] 조회 완료 — 현재 모인 표 ${res.voteCount} / 2.`;
+      const msg = `승인 요청 [${res.approvalId}] 조회 완료 — 현재 모인 표 ${res.voteCount}${approvalModeUnread() ? '' : ' / 2'}.`;
       setStatusMessage(msg);
       onAnnounce?.(msg);
     } catch (err: unknown) {
@@ -341,11 +343,12 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
       return;
     }
     if (!activeApproval || !targetMatchesApproval) {
-      setErrorMessage('먼저 승인 번호로 요청을 열어 2인 승인 완료 상태를 확인하세요.');
+      setErrorMessage(`먼저 승인 번호로 요청을 열어 ${modeUnread ? '' : '2인 '}승인 완료 상태를 확인하세요.`);
       return;
     }
     if (activeApproval.voteCount < 2) {
-      setErrorMessage(`서로 다른 승인자 2명의 표가 필요합니다. (현재 모인 표: ${activeApproval.voteCount} / 2)`);
+      setErrorMessage(modeUnread ? `승인이 아직 끝나지 않았습니다. (현재 모인 표: ${activeApproval.voteCount})`
+        : `서로 다른 승인자 2명의 표가 필요합니다. (현재 모인 표: ${activeApproval.voteCount} / 2)`);
       return;
     }
 
@@ -393,7 +396,7 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
   return (
     <div data-testid="deployment-approval-workflow" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
       <div style={{ fontSize: '12px', color: 'var(--color-text-muted)', lineHeight: 1.5 }}>
-        ℹ️ 모델 배포 기록은 <strong>1) 배포 승인 요청 → 2) 번호로 요청 열기 → 3) 요청자와 다른 승인자 2명의 승인 → 4) 배포 기록</strong> 순서로 진행하며, 요청 시점부터 <strong>5분</strong> 안에 완료해야 합니다. 실행 승인 ID는 사용할 수 없습니다.
+        ℹ️ 모델 배포 기록은 <strong>1) 배포 승인 요청 → 2) 번호로 요청 열기 → 3) {modeUnread ? '승인' : '요청자와 다른 승인자 2명의 승인'} → 4) 배포 기록</strong> 순서로 진행하며, 요청 시점부터 <strong>5분</strong> 안에 완료해야 합니다. 실행 승인 ID는 사용할 수 없습니다.
       </div>
 
       <ConditionNotice id="deploy-conditions" testId="deploy-missing-conditions" action="배포를 기록"
@@ -592,7 +595,7 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
                   color: activeApproval.voteCount >= 2 ? 'var(--color-status-online)' : 'var(--color-status-degraded)',
                 }}
               >
-                모인 표: {activeApproval.voteCount} / 2
+                모인 표: {activeApproval.voteCount}{!modeUnread && ' / 2'}
               </span>
               {remaining && (
                 <span
@@ -631,7 +634,7 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
           {/* Step 3: Distinct Approver Vote */}
           <div style={{ paddingTop: '8px', borderTop: '1px solid var(--color-border-strong)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
             <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-text-primary)' }}>
-              3단계 · 다른 승인자의 승인 (POST /deployment-approvals/:approvalId/votes)
+              3단계 · {modeUnread ? '승인' : '다른 승인자의 승인'} (POST /deployment-approvals/:approvalId/votes)
             </div>
             {isCurrentUserRequester && (
               <div
@@ -639,7 +642,8 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
                 data-testid="deploy-approval-requester-self-notice"
                 style={{ fontSize: '12px', color: 'var(--color-status-degraded)' }}
               >
-                ℹ️ 본인이 요청한 배포 승인입니다. 요청자에게는 승인 버튼을 표시하지 않으며, 요청자와 다른 승인자 2명이 승인 번호(<code>{activeApproval.approvalId}</code>)를 열어 승인해야 합니다.
+                ℹ️ 본인이 요청한 배포 승인입니다. {modeUnread ? '누가 승인하는지는 승인 방식을 확인한 뒤에 나옵니다.'
+                  : <>요청자에게는 승인 버튼을 표시하지 않으며, 요청자와 다른 승인자 2명이 승인 번호(<code>{activeApproval.approvalId}</code>)를 열어 승인해야 합니다.</>}
               </div>
             )}
             {!isCurrentUserRequester && hasCurrentUserVoted && (
@@ -648,7 +652,7 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
                 data-testid="deploy-approval-voted-notice"
                 style={{ fontSize: '12px', color: 'var(--color-status-online)' }}
               >
-                ✔ 현재 계정의 승인 표가 서버에 기록되었습니다. ({activeApproval.voteCount} / 2)
+                ✔ 현재 계정의 승인 표가 서버에 기록되었습니다. ({activeApproval.voteCount}{modeUnread ? '표' : ' / 2'})
               </div>
             )}
             {showVoteButton && (
@@ -658,11 +662,12 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
                   size="sm"
                   variant="primary"
                   data-testid="btn-vote-deployment-approval"
-                  disabled={voteLoading}
+                  disabled={voteLoading || modeUnread}
                   onClick={handleVoteApproval}
                 >
                   {voteLoading ? '승인 기록 중...' : '이 배포 승인하기 (POST /votes)'}
                 </Button>
+                <ApprovalModeHold />
                 <span style={{ fontSize: '11px', color: 'var(--color-text-muted)' }}>
                   위 검토 내용의 <code>approvalDigest</code>에 대해 1표를 기록합니다.
                 </span>
@@ -716,12 +721,13 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
         )}
         {canApprove && (!activeApproval || !targetMatchesApproval) && (
           <span style={{ fontSize: '11px', color: 'var(--color-text-muted)' }}>
-            2단계에서 승인 번호를 열어 2인 승인 완료(2 / 2)를 확인하면 배포 기록 버튼이 활성화됩니다.
+            2단계에서 승인 번호를 열어 {modeUnread ? '승인 완료를' : '2인 승인 완료(2 / 2)를'} 확인하면 배포 기록 버튼이 활성화됩니다.
           </span>
         )}
         {canApprove && activeApproval && targetMatchesApproval && activeApproval.voteCount < 2 && (
           <span style={{ fontSize: '11px', color: 'var(--color-status-degraded)' }}>
-            현재 모인 표가 {activeApproval.voteCount} / 2입니다. 요청자와 다른 2명의 승인이 모두 모여야 기록할 수 있습니다.
+            {modeUnread ? `현재 모인 표는 ${activeApproval.voteCount}표입니다. 승인이 끝나야 기록할 수 있습니다.`
+              : `현재 모인 표가 ${activeApproval.voteCount} / 2입니다. 요청자와 다른 2명의 승인이 모두 모여야 기록할 수 있습니다.`}
           </span>
         )}
       </form>

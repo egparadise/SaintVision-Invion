@@ -15,7 +15,7 @@ from node_fixed_host import inspect_target
 from node_fixed_runtime import docker_action, exclusive
 from node_host_boot import blocked, pin
 from node_host_container import boot_lock, require_paused
-from node_transition_approval import HEX, NODE, require, secure, unique
+from node_transition_approval import HEX, NODE, TRUST, require, secure, unique
 from pc5_manager import BASE, MANUAL, PREFIX, SOCKET
 
 HOME = Path(BASE)
@@ -96,6 +96,12 @@ def main(entry, *args):
     if entry == PREFIX + "prepare" and not args:
         prepare()
         return
+    if entry == PREFIX + "import-node5":
+        from pc5_material import receive
+        require(not os.path.lexists(SOCKET), "offline import only")
+        prepare()
+        receive(HOME, *args)
+        return
     info = os.stat(SOCKET, follow_symlinks=False)
     require(stat.S_ISSOCK(info.st_mode) and 0 < info.st_gid < 2**32 - 1, "invalid Docker socket group")
     require(os.path.samefile(HOME / "etc", "/etc/saintvision"), "trust mount differs")
@@ -114,6 +120,11 @@ def main(entry, *args):
         require(args.count("--worker-root") == 1 and args[args.index("--worker-root")+1] == str(ROOT)
                 and not any(v.startswith("--worker-root=") for v in args), "fixed worker root required")
         os.execv(sys.executable, [sys.executable, "-B", PREFIX + "worker/worker_leaf_rotation.py", *args])
+    elif entry == PREFIX + "create-founding" and not args:
+        from node_host_container import create_founding
+        plan = json.loads(secure(TRUST / "create-founding.json").read_bytes(), object_pairs_hook=unique)
+        require(set(plan) == {"address", "port", "image", "command"}, "unexpected founding inputs")
+        print(create_founding(slot="node5", **plan))
     elif entry == PREFIX + "create" and not args:
         from node_host_container import create
         plan = json.loads(secure(ROOT / "create.json").read_bytes(), object_pairs_hook=unique)
@@ -122,7 +133,7 @@ def main(entry, *args):
     elif entry == PREFIX + "initial" and not args:
         from node_created_start import start
         print(json.dumps(start(ROOT, ROOT / "initial.json", ROOT / "initial.sig")))
-    elif entry == PREFIX + "renewal-endpoint" and args[:2] == ["worker", "node5"]:
+    elif entry == PREFIX + "renewal-endpoint" and args[:2] == ("worker", "node5"):
         from renewal_endpoint import main as renewal
         renewal(*args)
     else:

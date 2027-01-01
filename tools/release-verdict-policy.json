@@ -5287,7 +5287,7 @@
     },
     {
      "file": "start\\-isolation\\.xml",
-     "minimumPassed": 7,
+     "minimumPassed": 8,
      "job": "boot",
      "artifact": "node-boot-junit",
      "tests": {
@@ -5295,6 +5295,7 @@
        "test_busy_cannot_claim_stopped",
        "test_expired_while_waiting_never_starts[initial]",
        "test_expired_while_waiting_never_starts[renewal]",
+       "test_founding_and_replacement_projection",
        "test_serialized_start[contain-isolate]",
        "test_serialized_start[contain-retire]",
        "test_serialized_start[start-isolate]",
@@ -5835,6 +5836,10 @@
   {
    "test": "tests\\.node_start_isolation::test_expired_while_waiting_never_starts\\[renewal\\]",
    "reason": "격리·퇴역과 시작의 순서, 잠금 경합과 대기 중 승인 만료를 확인합니다."
+  },
+  {
+   "test": "tests\\.node_start_isolation::test_founding_and_replacement_projection",
+   "reason": "실제 Docker로 만든 창설과 교체 컨테이너의 폴더 연결이 서명 검사기가 요구하는 rprivate인지 확인합니다."
   },
   {
    "test": "tests\\.test_card150_current::test_remote_recipe_stays_pinned_without_claiming_a_remote_build",
@@ -10529,6 +10534,10 @@
    "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
   },
   {
+   "test": "tests\\.test_node_layout_fleet::test_refuse_before_signing\\[propagation\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
    "test": "tests\\.test_node_layout_fleet::test_five_recheck_before_sign\\[False\\]",
    "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
   },
@@ -10563,6 +10572,98 @@
   {
    "test": "tests\\.test_node_layout_fleet::test_no_mixed_or_missing_completion",
    "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[Name\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[Source\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[Driver\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[ReadOnly\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[NoCopy\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[Subpath\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[Options\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[linux\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[signature\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_founding_execution::test_release_image_missing_is_not_a_manual_override",
+   "reason": "새 노드의 실행 자원은 승인된 입력과 실제로 잰 값만 등록해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_execution::test_profile_from_evidence_matches_reviewed_bytes_only",
+   "reason": "새 노드의 실행 자원은 승인된 입력과 실제로 잰 값만 등록해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_execution::test_policy_conflict_shows_both_values_and_never_rewrites",
+   "reason": "새 노드의 실행 자원은 승인된 입력과 실제로 잰 값만 등록해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_execution::test_limits_are_required_and_never_created\\[None\\]",
+   "reason": "새 노드의 실행 자원은 승인된 입력과 실제로 잰 값만 등록해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_execution::test_limits_are_required_and_never_created\\[old1\\]",
+   "reason": "새 노드의 실행 자원은 승인된 입력과 실제로 잰 값만 등록해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_execution::test_limits_are_required_and_never_created\\[old2\\]",
+   "reason": "새 노드의 실행 자원은 승인된 입력과 실제로 잰 값만 등록해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_material::test_bytes_pinned\\[ca\\.pem\\]",
+   "reason": "PC5는 확인된 창설 자료만 들여오고 생성 계획을 마지막에 게시해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_material::test_bytes_pinned\\[founding\\.json\\]",
+   "reason": "PC5는 확인된 창설 자료만 들여오고 생성 계획을 마지막에 게시해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_material::test_bytes_pinned\\[node\\-cert\\.pem\\]",
+   "reason": "PC5는 확인된 창설 자료만 들여오고 생성 계획을 마지막에 게시해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_material::test_bytes_pinned\\[node\\-key\\.pem\\]",
+   "reason": "PC5는 확인된 창설 자료만 들여오고 생성 계획을 마지막에 게시해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_material::test_bytes_pinned\\[peer\\-policy\\.json\\]",
+   "reason": "PC5는 확인된 창설 자료만 들여오고 생성 계획을 마지막에 게시해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_material::test_bytes_pinned\\[signer\\.pub\\]",
+   "reason": "PC5는 확인된 창설 자료만 들여오고 생성 계획을 마지막에 게시해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_material::test_wrong_node_and_extra_files",
+   "reason": "PC5는 확인된 창설 자료만 들여오고 생성 계획을 마지막에 게시해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_material::test_offline_import_command",
+   "reason": "PC5는 확인된 창설 자료만 들여오고 생성 계획을 마지막에 게시해야 합니다"
   }
  ],
  "exceptions": [

@@ -1,4 +1,4 @@
-import { singleOperatorMode } from './approvalMode';
+import { approvalModeUnread, singleOperatorMode } from './approvalMode';
 import { apiClient, isRouteNotFoundError } from './client';
 import { calculateSha256 } from '../utils/crypto';
 import { canonicalWorkspaceJson } from './workspaceStart';
@@ -218,7 +218,7 @@ const SAME_REQUEST = '같은 요청으로 처리되므로 실행이 하나 더 �
  * repeat the way on is a new run. `retry` is undefined for a run opened by its ID, which may be either.
  */
 export function prepareAgainText(retry: boolean | undefined, single = singleOperatorMode()): string {
-  const two = single ? '운영자의 승인을' : '두 사람의 승인을';
+  const two = single ? '운영자의 승인을' : approvalModeUnread() ? '승인을' : '두 사람의 승인을';
   const fresh = `AI Model Studio의 '저장된 모델의 새 실행'으로 준비해 ${two} 새로 받으세요.`;
   if (retry === false) return `이 준비를 취소하고 새로 준비해 ${two} 다시 받으세요.`;
   if (retry) return `이 준비를 취소하세요. 취소해도 앞의 실패한 실행은 다시 재시도할 수 없습니다. 더 실행하려면 ${fresh}`;
@@ -248,7 +248,7 @@ export function modelRunRefusal(error: unknown, action: 'prepare' | 'enqueue', r
   if (code === 'MODEL-0008') return say('invalid', '등록된 모델 버전을 확인하지 못했습니다',
     "이 서버는 등록된 모델만 실행합니다. '등록 버전 ID'에 이 모델의 등록 버전을 적었는지 확인하세요.");
   if (status === 401 || status === 403) return say('forbidden', '이 요청을 할 권한이 없습니다', action === 'enqueue'
-    ? `시작은 준비한 사람만, ${singleOperatorMode() ? '운영자가' : '두 사람이'} 승인한 뒤에 할 수 있습니다. 프로젝트 관리자에게 권한을 확인하세요.`
+    ? `시작은 준비한 사람만, ${singleOperatorMode() ? '운영자가 ' : approvalModeUnread() ? '' : '두 사람이 '}승인한 뒤에 할 수 있습니다. 프로젝트 관리자에게 권한을 확인하세요.`
     : '이 계정의 실행 요청 권한과 고른 노드, 서버가 허용한 이미지와 자원 한도를 프로젝트 관리자에게 확인하세요.');
   if (BUSY.includes(code)) return say('busy', '서버가 잠시 처리하지 못했습니다',
     `동시에 들어온 요청이 많거나 노드의 응답이 늦을 때 나옵니다. 이 요청으로 예약되거나 실행된 것은 없습니다. 잠시 뒤 '${button}' 단추를 직접 다시 누르세요. ${SAME_REQUEST}`);
