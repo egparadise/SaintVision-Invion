@@ -56,6 +56,7 @@ INSTALLER_FUNCTIONS = (
     "inv.consume_single_document(uuid,text,uuid,text,text)",
 )
 INTERNAL_FUNCTIONS = (
+    "inv.grant_new_project_operator()",
     "inv.require_approval_tenant(uuid)",
     "inv.single_operator_permitted(uuid,text,text,text,text,uuid)",
     "inv.consume_single(uuid,text,text,text)",
@@ -234,6 +235,10 @@ def create_owner():
 
 def create_tables():
     op.execute(f"""
+    ALTER TABLE inv.project_grants
+      ADD COLUMN created_as_owner boolean NOT NULL DEFAULT false,
+      ADD COLUMN single_approval_version bigint CONSTRAINT positive_single_approval_version CHECK(single_approval_version>0);
+    CREATE INDEX single_project_grants ON inv.project_grants(tenant_id) WHERE single_approval_version IS NOT NULL;
     ALTER TABLE inv.tenant_controls
       ADD COLUMN approval_mode text NOT NULL DEFAULT 'independent-two'
         CONSTRAINT tenant_approval_mode CHECK(approval_mode IN ('independent-two','single-operator')),
@@ -257,6 +262,7 @@ def create_tables():
       tenant_id uuid NOT NULL REFERENCES inv.tenants, version bigint NOT NULL CHECK(version>0),
       mode text NOT NULL CHECK(mode IN ('independent-two','single-operator')),
       operator_person_id uuid, operator_subject text, operator_client_id text,
+      revoked_project_approvals jsonb NOT NULL DEFAULT '[]'::jsonb,
       measurement_id uuid, receipt_spki text CHECK(receipt_spki {HEX}),
       document bytea, document_sha256 text, signature text,
       reason text NOT NULL CHECK(length(btrim(reason)) BETWEEN 1 AND 300),
@@ -436,6 +442,40 @@ def create_functions():
       operator_client_id:=c.operator_client_id; receipt_spki:=c.receipt_spki; db_now:=clock_timestamp();
       RETURN NEXT;
     END $fn$;
+
+    -- Only 0082 creates the project and its initial owner together. Never infer creation on upgrade.
+    CREATE FUNCTION inv.grant_new_project_operator() RETURNS trigger {DEFINER} AS $fn$
+    DECLARE m record;
+    BEGIN
+      PERFORM set_config('inv.new_project_approval','',true);
+      NEW.created_as_owner:=true;
+      SELECT * INTO STRICT m FROM inv.lock_approval_mode(NEW.tenant_id);
+      IF m.mode='single-operator' AND NEW.subject_id=m.operator_subject
+         AND NEW.enabled AND NEW.can_request AND NOT NEW.can_approve THEN
+        -- Do not wait behind an installer that may itself be waiting for this actor.
+        IF NOT pg_try_advisory_xact_lock_shared(hashtextextended(NEW.tenant_id::text,88)) THEN
+          RAISE EXCEPTION 'operator grant changing' USING ERRCODE='55P03';
+        END IF;
+        IF EXISTS (
+          SELECT FROM inv.operator_grants g
+          JOIN inv.business_subjects b USING(tenant_id,subject_id)
+          JOIN public.users u USING(tenant_id,user_id)
+          JOIN public.project_members p USING(tenant_id,user_id)
+          WHERE g.tenant_id=NEW.tenant_id AND g.subject_id=NEW.subject_id
+            AND g.enabled AND g.can_approve AND g.person_id=m.operator_person_id
+            AND b.enabled AND b.user_id=current_setting('inv.user_id',true) AND u.status='active'
+            AND p.project_id=NEW.project_id AND p.role_code='owner'
+        ) THEN
+          NEW.can_approve:=true;
+          NEW.single_approval_version:=m.version;
+          PERFORM set_config('inv.new_project_approval',NEW.project_id,true);
+        END IF;
+      END IF;
+      RETURN NEW;
+    END $fn$;
+    CREATE TRIGGER grant_new_project_operator BEFORE INSERT ON inv.project_grants
+      FOR EACH ROW WHEN (current_user='inv_project_link_owner')
+      EXECUTE FUNCTION inv.grant_new_project_operator();
 
     -- The same permissions two-person approval reads, for the designated operator, right now.
     CREATE FUNCTION inv.single_operator_permitted(p_tenant uuid,p_kind text,p_action text,p_project text,
@@ -937,6 +977,7 @@ def create_installer_functions():
       p_client text,p_measurement uuid,p_result_sha256 text,p_receipt_spki text,p_document bytea,p_signature text,
       p_reason text,p_changed_by text) RETURNS bigint {INVOKER} AS $fn$
     DECLARE c record; n bigint; last inv.approval_mode_changes%ROWTYPE; t timestamptz;
+            revoked jsonb := '[]'::jsonb;
     BEGIN
       PERFORM inv.require_approval_tenant(p_tenant);
       SELECT g.approval_mode,g.approval_mode_version INTO c FROM inv.tenant_controls g WHERE g.tenant_id=p_tenant FOR UPDATE;
@@ -969,11 +1010,20 @@ def create_installer_functions():
              + (SELECT count(*) FROM inv.git_operations a WHERE a.tenant_id=p_tenant
                   AND a.phase='pending' AND a.expires_at>t) INTO n;
         IF n>0 THEN RAISE EXCEPTION 'unused approvals are still open' USING ERRCODE='SA084'; END IF;
+      ELSE
+        -- Only permissions issued for this mode. Preserve manually held rights and all request flags.
+        WITH removed AS (
+          UPDATE inv.project_grants SET can_approve=false,single_approval_version=NULL
+          WHERE tenant_id=p_tenant AND single_approval_version IS NOT NULL
+          RETURNING project_id,subject_id
+        )
+        SELECT coalesce(jsonb_agg(jsonb_build_object('projectId',project_id,'subject',subject_id)
+                        ORDER BY project_id,subject_id),'[]'::jsonb) INTO revoked FROM removed;
       END IF;
       INSERT INTO inv.approval_mode_changes(tenant_id,version,mode,operator_person_id,operator_subject,operator_client_id,
-          measurement_id,receipt_spki,document,document_sha256,signature,reason,changed_by,changed_at)
+          measurement_id,receipt_spki,document,document_sha256,signature,reason,changed_by,changed_at,revoked_project_approvals)
         VALUES(p_tenant,p_previous+1,p_mode,p_person,p_subject,p_client,p_measurement,p_receipt_spki,p_document,
-          encode(sha256(p_document),'hex'),p_signature,p_reason,p_changed_by,t);
+          encode(sha256(p_document),'hex'),p_signature,p_reason,p_changed_by,t,revoked);
       UPDATE inv.tenant_controls SET approval_mode=p_mode,approval_mode_version=p_previous+1 WHERE tenant_id=p_tenant;
       RETURN p_previous+1;
     END $fn$;
@@ -1087,6 +1137,8 @@ def downgrade():
       IF {filtered} THEN RAISE EXCEPTION 'cannot inspect a filtered approval ledger'; END IF;
       IF {kept} THEN RAISE EXCEPTION 'single approval evidence must be retained'; END IF;
     END $guard$;""")
+    op.execute("DROP TRIGGER grant_new_project_operator ON inv.project_grants")
+    op.execute("ALTER TABLE inv.project_grants DROP COLUMN single_approval_version, DROP COLUMN created_as_owner")
     replace_functions(back=True)
     # Also on the transition ledger tables that attached it; upgrade attaches it again.
     op.execute("""DO $detach$ DECLARE r record; BEGIN

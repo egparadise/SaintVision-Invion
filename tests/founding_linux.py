@@ -79,6 +79,8 @@ class Linux:
 
         self.node_image = docker("image", "inspect", "--format", "{{.Id}}", "founding-node:trial")
         self.executable = Path("/root/founding-bin/inv-node").read_bytes()
+        if os.environ["INV_INITIAL_WINDOW"] == "1":
+            self.job_image = docker("image", "inspect", "--format", "{{.Id}}", "founding-probe:trial")
         self.csrs = {}
         from cryptography import x509
 
@@ -94,6 +96,7 @@ class Linux:
         self.dsn = state / "admin.dsn"
         self.initial = os.environ.get("INV_INITIAL_WINDOW") == "1"
         self.count = 0
+        self.configs,self.workers,self.live={},{},{}
 
     def deploy(self):
         r = self.r
@@ -351,6 +354,138 @@ class Linux:
         print("node diagnosis",docker("inspect","--format","{{.State.Status}}",cid),re.findall(rb"NODE-[0-9]{4}", result.stdout+result.stderr))
         raise RuntimeError("node floor unavailable " + slot)
 
+    def create_fixed(self, slot, doc):
+        r = self.r
+        device = self.ids[slot]
+        server = self.servers[slot]
+        port = server.server_port
+        server.server_close()
+        source = TRUST / "founding" / doc["operation"] / "material"
+        from node_layout_endpoint import paths
+        if slot=="node5":
+            assert docker("volume","create","sv-pc5-fixed")=="sv-pc5-fixed"
+        path,worker = paths(slot)
+        self.configs[slot],self.workers[slot]=path,worker
+        if slot=="node5":
+            import pc5_manager
+            self.manager_cfg=dict(managerImage=docker("image","inspect","-f","{{.Id}}","layout-manager:trial"))
+            command(*pc5_manager.manager(self.manager_cfg,setup=True),"/opt/saintvision/prepare")
+            for name in ("operator.pub","operator.spki-sha256"):
+                r.put(path.parent/"etc"/TRUST.name/name,(TRUST/name).read_bytes())
+        worker.mkdir(mode=0o700,parents=True,exist_ok=True)
+        path.mkdir(mode=0o755,exist_ok=True)
+        path.chmod(0o755)
+        state = path / "state"
+        state.mkdir(mode=0o755,exist_ok=True)
+        (state / "journal").mkdir(mode=0o700)
+        for directory in (state, state / "journal"):
+            os.chown(directory,1000,1000)
+        for name, data in (
+            ("node-cert.pem", (source / slot / "node-cert.pem").read_bytes()),
+            ("node-key.pem", private_pem(self.keys[slot])),
+            ("client-ca.pem", (source / "ca.pem").read_bytes()),
+            ("peer-policy.json", (source / slot / "peer-policy.json").read_bytes()),
+            ("launch-signer.pub", (self.state / "signer.pub").read_bytes()),
+        ):
+            target = (state if name=="peer-policy.json" else path) / name
+            r.put(target, data)
+            if name=="node-key.pem":
+                os.chown(target,1000,1000)
+            else:
+                target.chmod(0o644)
+        common = [
+            "--tenant",
+            r.tenant,
+            "--node",
+            device,
+            "--epoch",
+            r.epoch,
+            "--state",
+            "/state/journal",
+            "--peer-policy",
+            "/state/peer-policy.json",
+            "--tls-cert",
+            "/config/node-cert.pem",
+            "--tls-key",
+            "/config/node-key.pem",
+        ]
+        cmd=["--serve",*common,
+            "--client-ca","/config/client-ca.pem",
+            "--public-key","/config/launch-signer.pub",
+            "--profile","lan-test-v1","--image",self.job_image,"--executable","/probe",
+            "--socket","/var/run/docker.sock","--listen","0.0.0.0:8443"]
+        target = r.tmp / (slot+"-creation.json")
+        r.put(target,canonical(dict(slot=slot,address=self.hosts[slot],port=port,image=self.node_image,command=cmd)))
+        if slot=="node5":
+            plan=json.loads(target.read_bytes())
+            del plan["slot"]
+            r.put(path.parent/"etc"/TRUST.name/"create-founding.json",canonical(plan))
+            cid=command(*pc5_manager.manager(self.manager_cfg),"/opt/saintvision/create-founding").decode()
+        else:
+            cid=tool("node_host_container","--founding-first","--plan",target).decode()
+        assert len(cid)==64
+        self.live[slot]=(cid,common)
+        self.r.mark(slot+" created")
+
+    def sign_layouts(self,doc):
+        import node_layout_fleet as fleet
+        from contextlib import redirect_stdout
+        import io
+        from unittest.mock import patch
+        from node_transition_approval import secure
+        r=self.r
+        folder=r.tmp/"pc5"
+        key=folder/"writer-operator"
+        secret=secrets.token_hex(32)
+        from cryptography.hazmat.primitives import serialization as ser
+        r.put(key/"operator.pk8",r.operator.private_bytes(ser.Encoding.PEM,ser.PrivateFormat.PKCS8,
+              ser.BestAvailableEncryption(secret.encode())))
+        for name in ("operator.pub","operator.spki-sha256"):
+            r.put(key/name,(TRUST/name).read_bytes())
+        endpoint=str(Path("tools/node_layout_endpoint.py").resolve())
+        gate=[sys.executable,str(Path("tools/node_layout_gate.py").resolve())]
+        r.put(TRUST/"layout-state",str(self.state).encode())
+        def protected(path,owner_only=False):
+            assert path.is_relative_to(folder)
+            return secure(path)
+        expires=datetime.fromisoformat(doc["expires"]).strftime("%Y-%m-%dT%H:%M:%SZ")
+        import pc5_manager
+        commands={slot:[sys.executable,endpoint] for slot in self.ids}
+        commands["node5"]=[*pc5_manager.manager(self.manager_cfg),fleet.ENTRY]
+        original=fleet.call
+        def route(cmd,frame):
+            with patch.object(fleet,"ENTRY",cmd[-1]):
+                return original(cmd,frame)
+        with patch.object(fleet,"call",route),patch.object(fleet,"TRUST",folder),patch.object(fleet,"secure",protected),patch.object(fleet,"password",lambda:secret.encode()),patch("builtins.input",return_value="START FIVE"),redirect_stdout(io.StringIO()):
+            fleet.run(doc,self.ids,commands,self.node_image,expires,gate=gate,founding=digest(canonical(doc)))
+        for slot,root in self.workers.items():
+            assert (root/"founding-start.done").read_bytes()==(root/"founding-start.json").read_bytes()
+            assert docker("inspect","--format","{{.State.Status}}",self.live[slot][0])=="running"
+        self.r.mark("five signed layouts and first starts under live gate")
+
+    def floor(self,slot,nonce):
+        cid,common=self.live[slot]
+        for _ in range(30):
+            try:
+                raw = docker(
+                    "exec",
+                    cid,
+                    "/inv-node",
+                    "--observe-peer-policy-floor",
+                    *common,
+                    "--fixed-layout-generation","1",
+                    "--peer-floor-nonce",
+                    nonce,
+                )
+                self.r.mark(slot + " observed")
+                return canonical(json.loads(raw))
+            except RuntimeError:
+                time.sleep(0.25)
+        import re
+        result = subprocess.run(["docker","logs",cid],capture_output=True)
+        print("node diagnosis",docker("inspect","--format","{{.State.Status}}",cid),re.findall(rb"NODE-[0-9]{4}", result.stdout+result.stderr))
+        raise RuntimeError("node floor unavailable " + slot)
+
     def seed(self, doc):
         """Pre-existing installation history for the isolated synthetic tenant."""
         import founding_prepare as prep
@@ -496,7 +631,7 @@ class Linux:
         plan = json.loads((out / "plan.json").read_bytes())
         if self.initial:
             self.deadline = datetime.fromisoformat(plan["expires"])
-            # Only unsigned test inputs change. Both rotations keep the 48h window.
+            # Only the unsigned fixture changes. All six signed leaves are checked by production.
             from datetime import timedelta
             short = (self.deadline + timedelta(hours=43)).isoformat()
             plan["renewal"].update(controlExpiry=short,nodeExpiries=dict.fromkeys(self.ids,short))
@@ -545,7 +680,6 @@ class Linux:
             assert r.review(cli,path,doc,"founding-begin") == b"{}"
             docker("stop","saintvision-control-plane")
             r.mark("S11 normal server stopped")
-            self.capture()
         else:
             assert r.review(cli, path, doc, "founding-succeed") == b"{}"
             assert cli("status")["predecessor"] == doc["predecessor"] and r.runs == 3
@@ -568,14 +702,15 @@ class Linux:
         r.mark("NB-51a backup complete")
         pin = summary["transferSha256"]
         assert pin == digest((directory/"manifest.json").read_bytes())
-        # The separate timed field rehearsal also restores this backup.
+        # Full restoration belongs to the separate field timing run.
         assert summary["archiveBytes"] > 0
-        old=(r.window/"stopped.json").read_bytes()
+        assert self.count==0
+        r.mark("single stop proof start")
         self.capture()
         fresh=(r.window/"stopped.json").read_bytes()
-        assert old!=fresh and self.count==2
+        assert self.count==1
         self.stop_end=datetime.fromisoformat(json.loads(fresh)["expires"])
-        r.mark("renewed stop proof installed")
+        r.mark("single stop proof installed")
 
     def budget(self,doc):
         assert self.deadline==datetime.fromisoformat(doc["expires"])
@@ -585,3 +720,34 @@ class Linux:
         print("CLOCK_BUDGET",json.dumps(dict(planElapsed=(now-self.deadline).total_seconds()+14400,
                                              planRemaining=(self.deadline-now).total_seconds(),
                                              stopRemaining=(self.stop_end-now).total_seconds())),flush=True)
+
+    def small_job(self):
+        from inv.db import Database
+        from inv.observer_worker import ObservationWorker
+        from lan_execution import NodeTLSClient, NodeChannels, NodePrincipal, permit, seal_permit, verify_result
+        from lan_pilot import tls
+        r=self.r
+        assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted" and self.initial
+        db=Database(r.runtime,recovery_epoch=r.epoch)
+        client=NodeTLSClient(**{**tls(self.state),"timeout":35})
+        def gate(enabled):
+            with psycopg.connect(r.owner) as c:
+                assert c.info.host=="127.0.0.1" and c.info.dbname.startswith("inv_test_")
+                assert c.execute("SELECT count(*) FROM inv.tool_claims").fetchone()==(0,)
+                assert c.execute("UPDATE inv.tenant_controls SET kill_switch=%s,version=version+1 WHERE tenant_id=%s AND kill_switch=%s",(enabled,r.tenant,not enabled)).rowcount==1
+        gate(False)
+        try:
+            assert ObservationWorker(db,client).once(r.tenant)["observed"]==5
+            node=self.ids["node2"]
+            ch=NodeChannels(db).snapshot(NodePrincipal(r.tenant,node))
+            state=dict(tenantId=r.tenant,nodeId=node,epoch=r.epoch)
+            claim,allocations=permit(state,self.job_image,"output")
+            envelope=seal_permit(claim,allocations,self.keys["signer"])
+            result=verify_result(state,envelope,client.exchange(ch,envelope))
+            assert result["receipt"]["exitCode"]==0
+            assert result["stdout"]=="actual-node-output\n" and result["stderr"]=="actual-node-stderr\n"
+            assert client.exchange(ch,envelope,observation_only=True)["receipt"]==result["receipt"]
+            print("CONTAINER_JOB_OK process-started stopped cleaned output-matched receipt-reread",flush=True)
+        finally:
+            gate(True)
+        r.mark("node2 output and gate restored")

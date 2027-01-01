@@ -266,6 +266,10 @@ def check_founding_boot(mp,worker,config,binding,entry):
         (journal/name).write_bytes(data)
         os.chown(journal/name,1000,1000)
         (journal/name).chmod(0o600)
+    from node_fixed_relocation import snapshot
+    measured=snapshot(config/"state")
+    assert measured["objects"]==[binding[k+"Object"] for k in ("config","state","journal")]
+    assert "device" not in measured
     assert boot.pin(worker,None)[0]["node"]==node
     (journal/"identity.json").write_bytes(b"{}")
     with pytest.raises(ValueError,match="identity"):
