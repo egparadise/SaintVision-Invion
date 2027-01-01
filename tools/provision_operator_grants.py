@@ -33,7 +33,7 @@ def designated_operator(conn, tenant):
     return row[0] if row else None
 
 
-def warnings_for(conn, tenant, subject, person, active, after):
+def warnings_for(conn, tenant, subject, person, active, after, operator=None):
     # Simulate the requested state. Count people, not login names, and do not count
     # an approver outside the requester's Git project.
     people = {}
@@ -59,7 +59,6 @@ def warnings_for(conn, tenant, subject, person, active, after):
         if "releases.accept" in after:
             releases.add(subject)
     voters = {p for p, _, vote, _ in people.values() if vote}
-    operator = designated_operator(conn, tenant)
     decider = people[operator][0] if operator in people and people[operator][2] else None
     warnings = []
     if operator:
@@ -161,9 +160,10 @@ def provision(conn, tenant, user, *, grant=None, revoke=None, person_id=None,
         if op:
             before.update(name for name, value in zip(KERNEL, op[2:6]) if value)
         after = before | {grant} if grant else before - {revoke}
+        operator = designated_operator(conn, tenant)
         warnings = warnings_for(conn, tenant, subject, person if grant in KERNEL or op and op[1] else None,
-                                active, after)
-        plan = dict(approvalMode="single-operator" if designated_operator(conn, tenant) else "independent-two",
+                                active, after, operator)
+        plan = dict(approvalMode="single-operator" if operator else "independent-two",
                     active=active, personBound=bool(op and op[0]), operatorEnabled=bool(op and op[1]),
                     before=sorted(before), after=sorted(after), warnings=warnings)
         if revoke in KERNEL:

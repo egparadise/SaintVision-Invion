@@ -45,7 +45,8 @@ def m(env, tmp_path, monkeypatch):
     monkeypatch.setenv("INV_PROVISION_DSN", env.owner)
     key, product = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
     install(tmp_path / "trust/approval-mode", "owner", key)
-    install(tmp_path / "trust/issuance", "product", product)
+    for duty, held in (("product", product), ("bootstrap", Ed25519PrivateKey.generate()), ("transfer", Ed25519PrivateKey.generate())):
+        install(tmp_path / "trust/issuance", duty, held)
     person, user = str(uuid4()), new_id("usr")
     with psycopg.connect(env.owner, autocommit=True) as owner:
         single.tenant_scope(owner, env.tenant)
@@ -135,10 +136,14 @@ def test_only_the_owners_exact_signed_document_is_accepted(m, capsys):
         path = m.path / (uuid4().hex + ".json")
         path.write_bytes(command.canonical({k: v for k, v in doc.items() if v is not None}))
         return path
+    null = m.path / "null.json"
+    null.write_bytes(command.canonical(dict(json.loads(document.read_bytes()), expires=None)))
+    assert refused(capsys, *enabling(m, null, signed(m, null))) == "INVALID_DOCUMENT"
     altered = change(reason="other")
     assert refused(capsys, *enabling(m, altered, good)) == "INVALID_SIGNATURE"
     for bad in (change(receiptSpki=None), change(extra=1), change(purpose="other"), change(previousVersion="0"),
-                change(previousVersion=True), change(reason=""), change(expires="2030-01-01T00:00:00")):
+                change(previousVersion=True), change(reason=""), change(expires="2030-01-01T00:00:00"), change(expires=1),
+                change(expires=[]), change(expires=False)):
         assert refused(capsys, *enabling(m, bad, signed(m, bad))) == "INVALID_DOCUMENT"
     spaced = m.path / "spaced.json"
     spaced.write_bytes(document.read_bytes() + b"\n")
@@ -164,6 +169,28 @@ def test_a_key_with_another_duty_cannot_switch_the_mode(m, capsys, duty):
     install(m.path / "trust/issuance", duty, m.key)
     assert refused(capsys, *enabling(m, document, signed(m, document))) == "KEY_HAS_ANOTHER_DUTY"
     assert mode(m) == ("independent-two", 0)
+
+
+@pytest.mark.parametrize("duty", ["bootstrap", "transfer", "product"])
+@pytest.mark.parametrize("part", ["pub", "spki-sha256"])
+def test_a_missing_or_wrong_pin_of_another_duty_refuses(m, capsys, duty, part):
+    document = prepare(m, capsys)
+    file = m.path / "trust/issuance" / (duty + "." + part)
+    kept = file.read_bytes()
+    file.unlink()
+    assert refused(capsys, *enabling(m, document, signed(m, document))) == "INVALID_SIGNATURE"
+    file.write_bytes(kept)
+    if part == "spki-sha256":
+        file.write_text("0" * 64, "ascii")
+        assert refused(capsys, *enabling(m, document, signed(m, document))) == "INVALID_SIGNATURE"
+    assert mode(m) == ("independent-two", 0)
+    assert m.owner.execute("SELECT count(*) FROM inv.approval_mode_changes WHERE tenant_id=%s", (m.t,)).fetchone()[0] == 0
+
+
+def test_two_other_duties_sharing_a_key_refuse_too(m, capsys):
+    document = prepare(m, capsys)
+    install(m.path / "trust/issuance", "transfer", m.product)
+    assert refused(capsys, *enabling(m, document, signed(m, document))) == "KEY_HAS_ANOTHER_DUTY"
 
 
 def test_only_the_installer_writes(m, capsys, monkeypatch):

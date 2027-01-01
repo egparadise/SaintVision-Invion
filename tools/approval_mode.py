@@ -81,6 +81,7 @@ def parse(raw):
             need(isinstance(doc[key], str) and doc[key] and doc[key].isprintable(), "INVALID_DOCUMENT")
         need(type(doc["previousVersion"]) is int and doc["previousVersion"] >= 0, "INVALID_DOCUMENT")
         need(doc["purpose"] == PURPOSE and sentence(doc["reason"]) == doc["reason"], "INVALID_DOCUMENT")
+        need(isinstance(doc["expires"], str), "INVALID_DOCUMENT")
         utc(doc["expires"])
     except (ValueError, TypeError, RecursionError) as exc:
         raise Refused("INVALID_DOCUMENT") from exc
@@ -96,11 +97,11 @@ def verify(raw, signature, trust):
         need(b64encode(signed).decode("ascii") == signature, "INVALID_SIGNATURE")
         key.verify(signed, DOMAIN + raw)
         pins = {role: public_key(trust / "issuance", role + ".pub", role + ".spki-sha256")[1]
-                for role in ("bootstrap", "product", "transfer") if (trust / "issuance" / (role + ".pub")).exists()}
+                for role in ("bootstrap", "product", "transfer")}  # a missing one cannot be told apart, so it refuses
     except (InvalidSignature, ValueError, OSError) as exc:
         raise Refused("INVALID_SIGNATURE") from exc
-    need(pin != doc["receiptSpki"] and pin not in pins.values(), "KEY_HAS_ANOTHER_DUTY")
-    need(pins.get("product", doc["receiptSpki"]) == doc["receiptSpki"], "RECEIPT_KEY_DIFFERS")
+    need(len({pin, *pins.values()}) == 4, "KEY_HAS_ANOTHER_DUTY")
+    need(pins["product"] == doc["receiptSpki"], "RECEIPT_KEY_DIFFERS")
     return doc
 
 
