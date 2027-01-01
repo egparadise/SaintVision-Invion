@@ -136,7 +136,7 @@ def ready(**k):
     return w
 
 
-PLACE, BACKUP, PHRASE, OWNER = r"PLACE 를 적으세요: ", r"BACKUP DONE 를 적으세요: ", r"Key passphrase: ", r"passphrase for key[^\n]*?: ?"
+PLACE, BACKUP, PHRASE, OWNER = r"PLACE 를 적으세요:", r"BACKUP DONE 를 적으세요:", r"Key passphrase:", r"passphrase for key[^\n]*?:"
 part = sys.argv[1]
 if part == "first":
     exec(Path("win_round_first.py").read_text("utf-8"))
