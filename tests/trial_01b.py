@@ -30,7 +30,7 @@ def run(*args, env=None, reject=False):
     return p.stdout
 
 def put(path,data):
-    with path.open('xb') as f: f.write(data)
+    with path.open('wb' if path.name.startswith('terminal-') else 'xb') as f: f.write(data)
 
 def main(root):
     assert os.environ['RUNNER_ENVIRONMENT']=='github-hosted' and os.getuid()==0
@@ -88,6 +88,17 @@ def main(root):
     run(*cmd,env=dict(opts,PC2_SEAL_STATUS='closed'),reject=True)
     check(old)
     log('pre-migration abort and closed gate')
+    from sqlalchemy.engine import URL
+    params=h.conninfo_to_dict(db)
+    murl=URL.create("postgresql+psycopg",username=params["user"],password=params["password"],host=params["host"],port=int(params["port"]),database=a.name)
+    audit=dict(os.environ,INV_MIGRATION_DSN=murl.render_as_string(hide_password=False))
+    run(sys.executable,'tools/check_migration_roles.py',env=audit)
+    with psycopg.connect(db) as block:
+        block.execute('LOCK TABLE public.alembic_version IN SHARE MODE')
+        run(sys.executable,'-m','alembic','upgrade',h.HEAD,env=dict(audit,PGOPTIONS='-c lock_timeout=400ms',INV_MIGRATION_CHECK_ROLES='1'),reject=True)
+    check(old)
+    log('blocked migration left original content intact')
+    os.environ['INV_MIGRATION_CHECK_ROLES']='1'
     if os.environ['CASE']=='base':
         upgrade(db,h.HEAD)
         check(h.HEAD)
@@ -98,15 +109,17 @@ def main(root):
         check(h.HEAD)
         log('installed and switched')
         backup('extended',h.HEAD,'--expect-renewal','extended','--ledger-owner',a.role)
-        a.block('restore')
-        assert h.sha(live)==a.before
-        a.block('read')
-        log('login restored')
+    with a.password.open("a") as stream:
+        stream.write(a.password.read_text().replace(":"+a.name+":",":"+a.name+"_restore_stage_trial:"))
     run(*cmd,env=dict(opts,EXPECTED_RECOVERY_EPOCH=str(uuid4())),reject=True)
     check(h.HEAD)
     log('wrong epoch rejected after staging')
     assert 'ROLLBACK_RESTORE_OK' in run(*cmd,env=opts)
     check(old)
+    if os.environ['CASE']=='extended':
+        a.block('restore')
+        assert h.sha(live)==a.before
+        log('login restored')
     a.block('read')
     log('rollback')
     assert 'ROLLBACK_SWAPBACK_OK' in run('bash','tests/01b-swapback.sh',env=dict(opts,PRESERVE_DB=a.name+'_preserved_trial',ORIG_CONNLIMIT='-1'))
@@ -115,9 +128,8 @@ def main(root):
     assert 'ROLLBACK_RESTORE_OK' in run(*cmd,env=opts)
     check(old)
     log('second rollback')
-    upgrade(db,h.HEAD)
-    check(h.HEAD)
-    log('re-upgrade')
+    run(sys.executable,'tools/check_migration_roles.py',env=audit,reject=True)
+    log('held for preserved database operator review')
 try:
     with tempfile.TemporaryDirectory(dir='/root') as root: main(Path(root))
 except BaseException as exc:

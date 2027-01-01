@@ -10,9 +10,9 @@ umask 077
 : "${EXPECTED_RECOVERY_EPOCH:?EXPECTED_RECOVERY_EPOCH 미설정}"
 PG_CONTAINER="${PG_CONTAINER:?}"
 TARGET_DB="${TARGET_DB:?}"
-PRESERVE_SUFFIX="${PRESERVE_SUFFIX:-$(date -u +%Y%m%d_%H%M%S)}"
+PRESERVE_SUFFIX="${PRESERVE_SUFFIX:?}"
 PRESERVE_DB="${TARGET_DB}_preserved_${PRESERVE_SUFFIX}"
-STAGE_DB="${TARGET_DB}_restore_stage_$$"
+STAGE_DB="${TARGET_DB}_restore_stage_${PRESERVE_SUFFIX}"
 SWAPPED=0
 STAGE_CREATED=0
 
@@ -161,7 +161,7 @@ import sys,json,psycopg
 sys.path.insert(0,sys.argv[1]+"/tools")
 from pc3_restore import inventory,content_digest,db_acl,operational_settings
 m=json.load(open(sys.argv[3]))
-with psycopg.connect(dbname=sys.argv[2]) as db:
+with psycopg.connect(dbname=sys.argv[2],connect_timeout=5) as db:
     db.read_only=True
     if db.info.dbname!=sys.argv[2] or operational_settings(db)!={**m["operational"],"connectionLimit":0} or db_acl(db)!=m["databaseACL"] or inventory(db)!=m["inventory"] or content_digest(db,m["inventory"])!=m["contentSha256"]:
         raise SystemExit("stage mismatch")
