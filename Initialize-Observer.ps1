@@ -84,8 +84,8 @@ if (-not (Test-Path -LiteralPath $Python)) {
         $lock = [IO.File]::Open($msi, 'Open', 'Read', 'Read')
         $sign = Get-AuthenticodeSignature -LiteralPath $msi
         if ($sign.Status -ne 'Valid' -or $sign.SignerCertificate.Subject -notmatch '(^|, )O=Python Software Foundation(,|$)') { Stop-Here "$($part[0])의 서명이 Python Software Foundation의 것이 아닙니다" }
-        $db = $read.OpenDatabase($msi, 0); $view = $db.OpenView("SELECT Value FROM Property WHERE Property='ProductName'"); $view.Execute()
-        $name = $view.Fetch().StringData(1); $view.Close()
+        $db = $read.OpenDatabase($msi, 0); $view = $db.OpenView("SELECT Value FROM Property WHERE Property='ProductName'"); $null = $view.Execute()
+        $name = $view.Fetch().StringData(1); $null = $view.Close()
         if ($name -cne "Python $version $($part[1]) (64-bit)") { Stop-Here "$($part[0])이 등록한 판 $version 의 것이 아닙니다: $name" }
         , @($msi, $lock)
     })
