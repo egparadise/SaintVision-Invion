@@ -84,7 +84,7 @@ def shown(locator, text=None, timeout=15_000) -> bool:
     return True
 
 
-def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
+def test_fabric_and_run_record_screen(monkeypatch, tmp_path, record_testsuite_property):
     """Isolated real browser, APIs, PG16 and Go worker. In-process PKCE issuer with signed test identities."""
     from playwright.sync_api import expect, sync_playwright
 
@@ -863,6 +863,7 @@ def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
                         # =====================================================================
                         scenario = os.getenv("FABRIC_SCENARIO", "success")
                         report["scenario"] = scenario
+                        record_testsuite_property("scenario", scenario)
                         run1_id, run1_approval_id, run1_approval_obj, run1_reqs = studio_prepare_run(
                             "scripts/run_demo.py",
                             {

@@ -222,8 +222,15 @@ jobs:
       - name: Run the screen journey
         env:
           TESTS: ${{ matrix.tests }}
+          ARTIFACT: ${{ matrix.artifact }}
+          INV_LOGIN_SECRET_VALUES: ${{ runner.temp }}/login-secret-values
         run: |
           set -euo pipefail
+          if [ "$ARTIFACT" = real-login ]; then
+            echo 'The output of this step is shown below, once it has been searched for login secrets.'
+            install -m 600 /dev/null "$INV_LOGIN_SECRET_VALUES"
+            exec > .work/next-core-resume-journey/journey-output.txt 2>&1
+          fi
           read -ra tests <<< "$TESTS"
           python -m pytest -q -ra -s --strict-markers -o faulthandler_timeout=900 "${tests[@]}" \
             --junitxml=.work/next-core-resume-journey/journey.xml
@@ -236,18 +243,24 @@ jobs:
           assert not bad, bad
           print('passed:', *names)
           PY
+      - name: Search everything of the real login for its secrets before any of it is published
+        id: searched
+        if: always() && matrix.artifact == 'real-login'
+        run: python tools/browser_checks/publish_searched.py .work/next-core-resume-journey "$RUNNER_TEMP/login-secret-values" "$RUNNER_TEMP/searched"
       - name: Print reports
-        if: always()
+        if: always() && (matrix.artifact != 'real-login' || steps.searched.outcome == 'success')
+        env:
+          FOLDER: ${{ matrix.artifact == 'real-login' && format('{0}/searched', runner.temp) || '.work/next-core-resume-journey' }}
         run: |
-          for f in .work/next-core-resume-journey/journey-report.json .work/next-core-resume-journey/nolabel-report.json; do
+          for f in "$FOLDER/journey-output.txt" "$FOLDER/journey-report.json" "$FOLDER/nolabel-report.json"; do
             if [ -f "$f" ]; then echo "=== $f ==="; cat "$f"; fi
           done
       - name: Upload journey & nolabel artifacts
         uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && (matrix.artifact != 'real-login' || steps.searched.outcome == 'success')
         with:
           name: ${{ matrix.artifact }}
-          path: .work/next-core-resume-journey/
+          path: ${{ matrix.artifact == 'real-login' && format('{0}/searched', runner.temp) || '.work/next-core-resume-journey' }}/
           include-hidden-files: true
           retention-days: 14
 

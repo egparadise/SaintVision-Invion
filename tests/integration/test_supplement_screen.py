@@ -167,7 +167,7 @@ def stop_after_first_part(page, path):
     page.get_by_test_id("user-upload-resume").wait_for()
 
 
-def test_supplement_screen(monkeypatch, tmp_path):
+def test_supplement_screen(monkeypatch, tmp_path, record_testsuite_property):
     """Isolated real browser, APIs, PG16 and Go worker. In-process PKCE issuer with signed test identities."""
     from playwright.sync_api import expect, sync_playwright
 
@@ -983,6 +983,7 @@ def test_supplement_screen(monkeypatch, tmp_path):
                         # =====================================================================
                         scenario = os.environ["SUPPLEMENT_SCENARIO"]
                         report["scenario"] = scenario
+                        record_testsuite_property("scenario", scenario)
                         page = req_page
                         tid = page.get_by_test_id
                         details = {}
