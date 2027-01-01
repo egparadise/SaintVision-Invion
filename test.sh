@@ -10,14 +10,14 @@ hasnt(){ if grep -qF -- "$3" <<<"$2"; then fail "$1" "$2"; else pass "$1"; fi; }
 sudo systemctl enable --now ssh >/dev/null 2>&1; sudo mkdir -p /run/sshd
 sudo adduser --quiet --disabled-password --gecos '' owner; echo "owner:$PW" | sudo chpasswd
 sudo usermod -aG docker owner   # 비밀번호가 필요한 sudo 그룹은 로그인 시험 때 넣는다
-echo 'owner ALL=(ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/zz-trial >/dev/null
+echo 'owner ALL=(ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/zz-trial >/dev/null; sudo chmod 440 /etc/sudoers.d/zz-trial
 K=$(mktemp -d); for k in agent-old agent-read relay issue owner other; do ssh-keygen -q -t ed25519 -N '' -C $k -f $K/$k; done
 sudo cp -r access $D; sudo cp $K/{agent-old,agent-read,relay,issue,owner}.pub $D/
 sudo install -d -m 700 $HOMEDIR/.ssh; { printf '# note\n'; cat $K/other.pub $K/agent-old.pub; } | sudo tee $HOMEDIR/.ssh/authorized_keys >/dev/null
 sudo chmod 600 $HOMEDIR/.ssh/authorized_keys; sudo chown -R owner:owner $HOMEDIR
 # 받는 쪽 대역: 받은 인자와 환경을 그대로 보여 준다
 sudo mkdir -p /opt/saintvision
-for e in layout-endpoint layout-gate renewal-endpoint s12-observe s12-close first-release-endpoint issuance-transfer-node2 issuance-transfer-node3; do
+for e in layout-endpoint layout-gate renewal-endpoint s12-observe s12-close first-release-endpoint s14-check s14-install issuance-transfer-node2 issuance-transfer-node3; do
   printf '#!/bin/bash\necho "ENTRY %s uid=$(id -u) args=[$*]"; env | sort\n' $e | sudo tee /opt/saintvision/$e >/dev/null; done; sudo chmod 755 /opt/saintvision/*
 sudo cp -r product /opt/saintvision/repo; sudo chown -R root:root /opt/saintvision/repo; sudo chmod -R go-w /opt/saintvision/repo
 sudo python3 -m venv /opt/saintvision/venv; sudo /opt/saintvision/venv/bin/pip -q install 'cryptography==46.0.3' 'psycopg[binary]' || echo 'FAIL pip'
@@ -31,7 +31,7 @@ AK(){ sudo sha256sum $HOMEDIR/.ssh/authorized_keys | cut -c1-64; }
 
 echo '== 준비와 순서'
 before=$(AK)
-sudo touch /etc/sudoers.d/zz-bad; sudo chmod 644 /etc/sudoers.d/zz-bad; has '기존 sudo 설정이 틀리면 시작 안 함' "$(acc create $SLOT $A)" '지금 있는 sudo 설정'; sudo rm /etc/sudoers.d/zz-bad; sudo find /etc/sudoers.d -type f -exec chmod 440 {} +
+echo 'owner ALL=(ALL' | sudo tee /etc/sudoers.d/zz-bad >/dev/null; sudo chmod 440 /etc/sudoers.d/zz-bad; has '기존 sudo 설정이 틀리면 시작 안 함' "$(acc create $SLOT $A)" '지금 있는 sudo 설정'; sudo rm /etc/sudoers.d/zz-bad; sudo find /etc/sudoers.d -type f -exec chmod 440 {} +
 has 'check' "$(acc check $A)" 'CHECK OK'
 is 'check는 아무것도 바꾸지 않음' "$(AK)" "$before"
 has '이른 cut 거절' "$(acc cut)" '들어와 본 기록이 없습니다'
@@ -117,7 +117,7 @@ has '옛 열쇠 거절' "$(r agent-old owner id)" 'Permission denied'; has '다�
 has '되풀이 cut 거절' "$(acc cut)" '바꾸지 않았습니다'
 sudo rm /etc/sudoers.d/zz-trial; sudo usermod -aG sudo owner
 is '비밀번호 로그인과 sudo가 그대로' "$(printf '%s\n' "$PW" | sudo -u nobody su owner -c 'id -un' 2>/dev/null | tail -1):$(sudo -u owner bash -c "sudo -k; printf '%s\n' '$PW' | sudo -S -p '' id -u" 2>/dev/null)" 'owner:0'
-sudo gpasswd -d owner sudo >/dev/null; echo 'owner ALL=(ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/zz-trial >/dev/null
+sudo gpasswd -d owner sudo >/dev/null; echo 'owner ALL=(ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/zz-trial >/dev/null; sudo chmod 440 /etc/sudoers.d/zz-trial
 
 echo '== 키가 생긴 뒤, 제한, 조용한지, 지우기'
 sudo mkdir -p /srv/saintvision-node/$SLOT/config; sudo touch /srv/saintvision-node/$SLOT/config/node-key.pem; now=$(AK)
@@ -165,6 +165,19 @@ sudo test ! -e $P/$H && sudo test ! -e $W && sudo test -s $AR/$H/approval/confir
 sudo mv $AR/$H $P/; is '옮기다 끊겨도 이어서 치움' "$(r relay sv-relay "sv-finish $H")" archived
 has '치운 뒤 거절' "$(r relay sv-relay "$go")" 'refused: closed'; has '끝난 묶음은 다시 열지 않음' "$(acc open $H)" '이미 끝난 갱신'
 lay same-confirmation-again; has '끝난 확인서로 다른 묶음을 열지 않음' "$(acc open $H)" '이미 끝났습니다'; has '그 묶음도 거절' "$(r relay sv-relay "$go")" 'refused: closed'; wipe; [ ! -e /tmp/keep ] || sudo cp /tmp/keep /opt/saintvision/renewal-endpoint
+echo '== 첫 갱신'
+S14=/etc/saintvision/s14; WR=/srv/trial-worker; sudo install -d -m 700 $S14 $WR
+lay1(){ lay $1; sudo rm -rf $P/$H/install $P/$H/finalize $P/$H/public; sudo cp -r $FX/first/$1/$H $S14/; sudo chown -R root:root $S14; sudo chmod -R go-rwx $S14; gi="sudo -n /opt/saintvision/s14-install $SLOT $H $N"; gc="sudo -n /opt/saintvision/s14-check node5 $H nod_$(printf '5%.0s' {1..26})"; }
+lay1 first-bad; has '첫 갱신: 다른 제안은 열지 않음' "$(acc open $H)" '열지 않았습니다'; force; has '첫 갱신: 설치도 거절' "$(r relay sv-relay "$gi")" 'refused: approval'; wipe; sudo find $S14 -mindepth 1 -delete
+lay1 first; has '첫 갱신: 열기 전에는 거절' "$(r relay sv-relay "$gi")" 'refused: closed'; has '첫 갱신: 열기' "$(acc open $H)" "OPEN $SLOT"
+has '첫 갱신: 설치됨' "$(r relay sv-relay "$gi")" "ENTRY s14-install uid=0 args=[$SLOT $H $N]"
+if [ $SLOT = node3 ]; then has '첫 갱신: 검사됨' "$(r relay sv-relay "$gc")" 'ENTRY s14-check uid=0 args=[node5'; else is '첫 갱신: 검사는 node3만' "$(r relay sv-relay "$gc")" refused; fi
+for c in "$gi x" "$gi;id" "sudo -n /opt/saintvision/s14-install node5 $H $N" "sudo -n /opt/saintvision/s14-install $SLOT $H"; do is "첫 갱신 거절: ${c:30:20}" "$(r relay sv-relay "$c")" refused; done
+has '첫 갱신: 정지 중계는 계획이 없어 거절' "$(r relay sv-relay "$go")" 'refused: approval'
+has '첫 갱신: 중단' "$(acc pause $H)" paused; sudo test ! -e $S14/$H && pass '첫 갱신 계획도 치움' || fail '첫 갱신 계획이 남음'; has '첫 갱신: 다시 엶' "$(acc open $H)" "OPEN $SLOT"
+has '첫 갱신: 마감 전에는 치우지 않음' "$(r relay sv-relay "sv-finish $H")" unconfirmed; echo x | sudo tee $S14/$H/$SLOT/install/installed.json $WR/first-fixed-finalized.json >/dev/null
+is '첫 갱신: 마감 뒤 치움' "$(r relay sv-relay "sv-finish $H")" archived; sudo test ! -e $S14/$H && sudo test -s $AR/$H/first/bundle/batch.json && pass '첫 갱신 보관됨' || fail '첫 갱신 보관'
+has '첫 갱신: 치운 뒤 거절' "$(r relay sv-relay "$gi")" 'refused: closed'
 lay next; has '다음 갱신은 열림' "$(acc open $H)" "OPEN $SLOT"; has '다음 갱신은 됨' "$(r relay sv-relay "$go")" ENTRY
 for a in "worker $SLOT $H install $N" "finish $H" "pause $H"; do sudo -u sv-read sudo -n /usr/local/sbin/sv-renewal-window $a >/dev/null 2>&1; [ $? != 0 ] && pass '조회 계정은 갱신 명령 불가' || fail '조회 계정이 갱신 명령 가능'; done
 sudo -u sv-relay sudo -n /opt/saintvision/renewal-endpoint x >/dev/null 2>&1; [ $? != 0 ] && pass '제품 명령을 바로 부를 수 없음' || fail '제품 명령을 바로 부름'

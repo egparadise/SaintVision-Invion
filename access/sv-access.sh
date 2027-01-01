@@ -145,6 +145,7 @@ slot_here() {
 limit() {
   local f slot pin word T=/etc/saintvision/sv-approval
   console; bundle; sudo -v; sudo test -f /etc/sudoers.d/sv-relay || die '중계 계정이 없습니다'; slot_here
+  sudo visudo -c >/dev/null || die '지금 있는 sudo 설정에 오류가 있습니다. 바꾸지 않았습니다. 알려 주세요'
   for f in bootstrap.pub bootstrap.spki-sha256 ca.pem scope.json; do [ -f "$SRC/$f" ] && [ ! -L "$SRC/$f" ] || die "$f가 없습니다"; done
   ! grep -lq 'PRIVATE KEY' "$SRC"/{bootstrap.pub,bootstrap.spki-sha256,ca.pem,scope.json} || die '개인키가 들어 있습니다. 공개 자료만 가져오세요'
   pin="$(openssl pkey -pubin -in "$SRC/bootstrap.pub" -outform DER | sha256sum | cut -c1-64)"
@@ -161,16 +162,19 @@ limit() {
 }
 
 open_window() { # 승인은 서명 장비의 갱신 확인서가 한다. 여기서는 놓아둔 것이 그 확인서와 맞는지만 본다
-  local batch="$1" R=/etc/saintvision/renewal-relay W=/etc/saintvision/sv-renewal-window AR=/var/lib/sv-renewal-archive slot other out operation got until moved=0
+  local batch="$1" R=/etc/saintvision/renewal-relay S=/etc/saintvision/s14 W=/etc/saintvision/sv-renewal-window AR=/var/lib/sv-renewal-archive slot other out operation got until moved=0
   [[ $batch =~ ^[0-9a-f]{64}$ ]] || die '묶음 해시는 소문자 64자리입니다'
   sudo -v; sudo cmp -s "$SRC/sudoers-sv-relay-renewal" /etc/sudoers.d/sv-relay || die '창설을 마친 뒤의 limit을 아직 하지 않았습니다'
   slot_here
   other="$(sudo find "$R" -mindepth 1 -maxdepth 1 ! -name "$batch" -print)" || die '계획 폴더를 읽지 못했습니다'
+  other="$other$(sudo sh -c '[ ! -d "$1" ] || find "$1" -mindepth 1 -maxdepth 1 ! -name "$2" -print' sh "$S" "$batch")"
   [ -z "$other" ] || die "지난 갱신의 계획이 남아 있습니다. 열지 않았습니다: $other"
   sudo test ! -e "$AR/$batch" || die '이미 끝난 갱신입니다'
   sudo test ! -e "$W" || [ "$(sudo cut -d' ' -f1 "$W")" = "$batch" ] || die '다른 묶음이 열려 있습니다'
-  if sudo test ! -e "$R/$batch" && sudo test -d "$AR/paused/$batch"; then sudo mv -- "$AR/paused/$batch" "$R/$batch"; moved=1; fi
+  if sudo test ! -e "$R/$batch" && sudo test -d "$AR/paused/$batch"; then sudo mv -- "$AR/paused/$batch" "$R/$batch"; moved=1
+    ! sudo test -d "$R/$batch/first" || sudo mv -- "$R/$batch/first" "$S/$batch"; fi
   if ! out="$(sudo /usr/bin/env -i PATH=/usr/bin:/bin PYTHONPATH=/opt/saintvision/repo/tools:/opt/saintvision/repo/deploy/lan /opt/saintvision/venv/bin/python -B /usr/local/sbin/sv-renewal-approval open "$batch")"; then
+    [ "$moved" = 0 ] || ! sudo test -d "$S/$batch" || sudo mv -- "$S/$batch" "$R/$batch/first"
     [ "$moved" = 0 ] || sudo mv -- "$R/$batch" "$AR/paused/$batch"; die '계획과 갱신 확인서가 맞지 않습니다. 열지 않았습니다'; fi
   read -r got operation until <<<"$out"
   [ "$got" = "$slot" ] && [[ $operation =~ ^[0-9a-f-]{36}$ && $until =~ ^[0-9]{10}$ ]] || die '확인 결과를 읽지 못했습니다'
@@ -195,7 +199,7 @@ remove() {
   console; sudo -v
   sudo rm -f -- /etc/sudoers.d/sv-read /etc/sudoers.d/sv-relay /etc/sudoers.d/sv-issue; sudo visudo -c >/dev/null
   for u in sv-read sv-relay sv-issue; do
-    sudo pkill -KILL -u "$u" 2>/dev/null || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do sudo pkill -KILL -u "$u" 2>/dev/null || break; sleep 1; done
     if id "$u" >/dev/null 2>&1; then sudo deluser --quiet "$u"; sudo rm -rf -- "/home/$u"; fi; done
   sudo rm -f -- /usr/local/bin/sv-read-gate /usr/local/bin/sv-relay-gate /usr/local/sbin/sv-read-docker /usr/local/sbin/sv-renewal-window /usr/local/sbin/sv-renewal-approval /etc/saintvision/sv-renewal-window
   sudo rm -rf -- /etc/saintvision/sv-approval

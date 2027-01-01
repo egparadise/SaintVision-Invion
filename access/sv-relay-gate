@@ -8,7 +8,7 @@ no() { echo 'refused' >&2; exit 64; }
 [[ "$#" = 1 && $slot =~ ^node[1-4]$ ]] || no
 [[ $c != *$'\n'* ]] || no
 W=/usr/local/sbin/sv-renewal-window
-tail='[0-9a-f]{64} (install|finalize) nod_[0-9A-HJKMNP-TV-Z]{26}'
+node='nod_[0-9A-HJKMNP-TV-Z]{26}'; tail="[0-9a-f]{64} (install|finalize) $node"
 E='sudo -n /opt/saintvision/renewal-endpoint'
 if [ "$c" = 'sudo -n /opt/saintvision/layout-endpoint' ]; then exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /opt/saintvision/layout-endpoint
 elif [ "$c" = 'sudo -n /opt/saintvision/s12-observe' ]; then exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /opt/saintvision/s12-observe
@@ -16,6 +16,8 @@ elif [[ $slot = node4 && $c =~ ^sudo\ -n\ /opt/saintvision/first-release-endpoin
   exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n "$W" first-release "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
 elif [[ $c =~ ^"$E"\ worker\ "$slot"\ $tail$ ]]; then :
 elif [[ $c =~ ^sv-finish\ ([0-9a-f]{64})$ ]]; then exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n "$W" finish "${BASH_REMATCH[1]}"
+elif [[ $c =~ ^sudo\ -n\ /opt/saintvision/(s14-install)\ ("$slot"\ [0-9a-f]{64}\ $node)$ || ( $slot = node3 && $c =~ ^sudo\ -n\ /opt/saintvision/(s14-check)\ (node[1-5]\ [0-9a-f]{64}\ $node)$ ) ]]; then
+  set -- "${BASH_REMATCH[1]}" ${BASH_REMATCH[2]}; exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n "$W" "$@"
 elif [ "$slot" != node3 ]; then no
 elif [ "$c" = 'sudo -n /opt/saintvision/layout-gate' ]; then exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /opt/saintvision/layout-gate
 elif [ "$c" = 'sudo -n /opt/saintvision/s12-close' ]; then exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /opt/saintvision/s12-close

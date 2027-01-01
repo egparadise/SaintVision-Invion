@@ -101,6 +101,23 @@ def assemble(x, change=None):
     return m, nodes
 
 
+def first_plans(out, case, slot, x, m, nodes, live_first="/etc/saintvision/s14"):
+    """The other layout: the first renewal has no stop relay plan."""
+    raw = (json.dumps(m, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    batch = r.digest(raw)
+    place(out, case, slot, x, m, nodes)
+    home = out / "first" / case / batch
+    files = {f"bundle/nodes/{ID[s]}/{f}": d for s in SLOTS for f, d in {**nodes[s][2], "rotation.json": nodes[s][0]}.items()}
+    files["bundle/batch.json"] = raw
+    for role, s in [("install", slot), *([("check", s) for s in SLOTS] if slot == "node3" else [])]:
+        files[f"{s}/{role}/plan.json"] = json.dumps({"node": ID[s], "slot": s, "batch": batch, "bundle": f"{live_first}/{batch}/bundle",
+                                                     "worker-root": "/srv/trial-worker"}).encode()
+    for name_, data in files.items():
+        path = home / name_
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+
 def place(out, case, slot, x, m, nodes, live="/etc/saintvision/renewal-relay", proof=None, drop=None, swap=False):
     raw = (json.dumps(m, sort_keys=True, separators=(",", ":")) + "\n").encode()
     batch = r.digest(raw)
@@ -171,6 +188,10 @@ def main(out, slot, live="/etc/saintvision/renewal-relay"):
     place(out, "missing-node", slot, x, dict(m, nodes=m["nodes"][:4]), nodes, live=live)
     put("late-batch", renewal(created=NOW - timedelta(minutes=40), life=1800, assembled=NOW - timedelta(minutes=5)))
     put("install-over", renewal(created=NOW - timedelta(minutes=40), life=1800))
+    x = renewal()
+    first_plans(out, "first", slot, x, *assemble(x))
+    x = renewal()
+    first_plans(out, "first-bad", slot, x, *assemble(x, first("nodeIP", "10.0.0.99")))
     put("all-over", renewal(created=NOW - timedelta(hours=3)))
 
 

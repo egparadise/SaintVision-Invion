@@ -1,6 +1,7 @@
 """Root only. Prove that the one owner confirmation covers this exact batch, node and time.
 
 usage: sv-renewal-approval open BATCH | (worker|issue|begin|check) SLOT BATCH ACTION NODE
+       sv-renewal-approval (s14-check|s14-install) SLOT BATCH NODE   first renewal, before any stop relay
 Everything is read from root-owned files. Nothing is written. Any doubt is a refusal.
 The product verifies the same mapping once, when the controller assembles the batch
 (node_renewal_exchange.match_batch). This repeats it on each receiving host.
@@ -19,6 +20,7 @@ from node_offline_renewal import (ONE, PURPOSE, canonical, check_result, digest,
 
 HOME = Path("/etc/saintvision/sv-approval")      # fixed once by the owner: bootstrap key, CA, scope.json, slot
 PLANS = Path("/etc/saintvision/renewal-relay")
+FIRST = Path("/etc/saintvision/s14")
 SLOTS = ["node1", "node2", "node3", "node4", "node5"]
 
 
@@ -65,12 +67,16 @@ def approved(batch):
 def match(proof, batch, role, slot, action, node):
     """One placed plan against the approved request and the issued leaves."""
     scope, b, current, leaves, m, rows, _, _ = proof
-    require(scope["nodes"][slot] == node and (role == "worker") <= (slot == scope["slot"]), "wrong slot")
-    plan = json.loads(read(PLANS / batch / action / slot / ("worker" if role == "worker" else "issue") / "plan.json"))
+    own = role in ("worker", "s14-install")
+    require(scope["nodes"][slot] == node and (slot == scope["slot"] or not own), "wrong slot")
+    first = role.startswith("s14-")
+    home = FIRST / batch / slot / role[4:] if first else PLANS / batch / action / slot / ("worker" if own else "issue")
+    plan = json.loads(read(home / "plan.json"))
     require(plan["node"] == node, "plan node differs")
-    if role == "worker":
-        require(digest(read(Path(plan["renewal-batch"]))) == batch, "plan batch differs")
-        folder = Path(plan["bundle"])
+    if own or first:
+        bundle = Path(plan["bundle"])
+        require(digest(read(bundle / "batch.json" if first else Path(plan["renewal-batch"]))) == batch, "plan batch differs")
+        folder = bundle / "nodes" / node if first else bundle
         raw = read(folder / "rotation.json")
         require(read(folder / "node-cert.pem") == pem(leaves[node]) and read(folder / "control-cert.pem") == pem(leaves["CP"]),
                 "bundle certificate differs")
@@ -105,17 +111,22 @@ def main(role, *args):
         proof = approved(batch)
         in_time(proof, "install")
         scope = proof[0]
-        for action in ("install", "finalize"):
+        first = (FIRST / batch).exists()
+        if first:
+            match(proof, batch, "s14-install", scope["slot"], "install", scope["nodes"][scope["slot"]])
+            for slot in SLOTS if scope["slot"] == "node3" else ():
+                match(proof, batch, "s14-check", slot, "install", scope["nodes"][slot])
+        for action in () if first else ("install", "finalize"):
             match(proof, batch, "worker", scope["slot"], action, scope["nodes"][scope["slot"]])
             for slot in SLOTS if scope["slot"] == "node3" else ():
                 match(proof, batch, "issue", slot, action, scope["nodes"][slot])
         print(scope["slot"], proof[1]["operation"], int(proof[7].timestamp()))
         return
-    slot, batch, action, node = args
-    require(role in ("worker", "issue", "begin", "check") and slot in SLOTS and re.fullmatch("[0-9a-f]{64}", batch)
+    slot, batch, action, node = (args[0], args[1], "install", args[2]) if role.startswith("s14-") else args
+    require(role in ("worker", "issue", "begin", "check", "s14-check", "s14-install") and slot in SLOTS and re.fullmatch("[0-9a-f]{64}", batch)
             and action in ("install", "finalize"), "unknown operation")
     proof = approved(batch)
-    require(role == "worker" or proof[0]["slot"] == "node3", "controller only")
+    require(role in ("worker", "s14-install") or proof[0]["slot"] == "node3", "controller only")
     in_time(proof, action)
     match(proof, batch, role, slot, action, node)
 
