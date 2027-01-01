@@ -46,6 +46,11 @@ def depart(linux, cycle):
     r.put(registry, canonical(rows))
     folder = cycle.output/"commits"
     args = ["authorize-renewal-departure", "--bundle", cycle.bundle, "--departure", folder, "--revocations", registry]
+    login = r.tmp/"one-off"
+    access = psycopg.conninfo.conninfo_to_dict(r.owner)
+    r.put(login, (access["user"]+"\n"+access["password"]+"\n").encode())
+    login.chmod(0o600)
+    args.extend(["--installation-login", login, "--stopped-node", removed])
     doc = cycle.cp(*args, "--inspect", "--requester", r.person, "--automatic-cause", "hosted-failure")
     raw = canonical(doc)
     assert doc["removedNodeId"] == removed and len(doc["remaining"]) == 4
@@ -62,6 +67,7 @@ def depart(linux, cycle):
     plan = cycle.cp(*args, "--check")
     assert plan["confirm"] == digest(raw)
     assert cycle.cp(*args, "--apply", "--confirm", plan["confirm"])["applied"]
+    login.unlink()
     with psycopg.connect(r.owner) as db:
         auth.tenant_scope(db, r.tenant)
         assert db.execute("""SELECT count(*) FROM inv.renewal_departures JOIN inv.renewal_departure_closures
