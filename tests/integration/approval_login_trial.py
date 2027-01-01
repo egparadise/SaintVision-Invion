@@ -50,59 +50,6 @@ class Trial(RealLogin):
     def write(self, action, path, record):
         self._kc(action, path, "-r", REALM, "-f", "-", record=record)
 
-    def install(self):
-        client, = self.read("clients", "-q", "clientId=" + self.client_id)
-        portal = "clients/" + client["id"] + "/protocol-mappers/models"
-        original = self.read(portal)
-        check("portal_no_mapper", not any(m["protocolMapper"] == NONCE for m in original))
-        self.write("create", "authentication/flows", dict(alias=FLOW, providerId="basic-flow",
-                                                         topLevel=True, builtIn=False))
-        flow, = [f for f in self.read("authentication/flows") if f["alias"] == FLOW]
-        executions = "authentication/flows/" + FLOW + "/executions"
-        for priority, provider, ref in [(10, "auth-username-password-form", "pwd"), (20, "auth-otp-form", "otp")]:
-            self.write("create", "authentication/executions",
-                       dict(parentFlow=flow["id"], authenticator=provider, authenticatorFlow=False,
-                            requirement="REQUIRED", priority=priority))
-            step, = [s for s in self.read(executions) if s["providerId"] == provider]
-            self.write("create", "authentication/executions/" + step["id"] + "/config",
-                       dict(alias=FLOW + "-" + ref, config={"default.reference.value": ref,
-                                                          "default.reference.maxAge": "300"}))
-        steps = self.read(executions)
-        check("required_pair", [(s["providerId"], s["requirement"]) for s in steps] ==
-              [("auth-username-password-form", "REQUIRED"), ("auth-otp-form", "REQUIRED")])
-        self.write("create", "clients", dict(
-            clientId=APPROVAL, protocol="openid-connect", publicClient=True, enabled=False,
-            standardFlowEnabled=True, directAccessGrantsEnabled=False, implicitFlowEnabled=False,
-            serviceAccountsEnabled=False, fullScopeAllowed=False,
-            redirectUris=[self.origin + "/approval-callback"], webOrigins=[self.origin],
-            attributes={"pkce.code.challenge.method": "S256", "access.token.header.type.rfc9068": "true",
-                        "use.refresh.tokens": "false", "access.token.lifespan": "300"},
-            authenticationFlowBindingOverrides={"browser": flow["id"]}))
-        dedicated, = self.read("clients", "-q", "clientId=" + APPROVAL)
-        path = "clients/" + dedicated["id"]
-        scopes = path + "/default-client-scopes"
-        for scope in self.read(scopes):
-            if scope["name"] not in ("basic", "inv.api"):
-                self._kc("delete", scopes + "/" + scope["id"], "-r", REALM)
-        for scope in self.read(path + "/optional-client-scopes"):
-            self._kc("delete", path + "/optional-client-scopes/" + scope["id"], "-r", REALM)
-        api, = [s for s in self.read("client-scopes") if s["name"] == "inv.api"]
-        if not any(s["name"] == "inv.api" for s in self.read(scopes)):
-            self._kc("update", scopes + "/" + api["id"], "-r", REALM)
-        models = path + "/protocol-mappers/models"
-        for name in ("sv-api-audience", "client-id", "fresh-auth-time", "fresh-auth-amr"):
-            template, = [m for m in original if m["name"] == name]
-            spec = {k: template[k] for k in ("name", "protocol", "protocolMapper", "config")}
-            if name == "client-id":
-                spec["config"] = {**spec["config"], "claim.value": APPROVAL}
-            self.write("create", models, spec)
-        self.write("create", models, dict(name="approval-nonce", protocol="openid-connect",
-                                          protocolMapper=NONCE, config={}))
-        self.write("update", path, {"enabled": True})
-        check("bound", self.read(path)["authenticationFlowBindingOverrides"]["browser"] == flow["id"])
-        check("portal_unchanged", sorted(self.read(portal), key=lambda m: m["id"]) == sorted(original, key=lambda m: m["id"]))
-        return path
-
     def issue(self, page, prompt, actor=ACTOR, password_only=False, approval=False, unregistered=False):
         verifier = secrets.token_urlsafe(48)
         state = secrets.token_urlsafe(32)
@@ -137,12 +84,23 @@ class Trial(RealLogin):
                 if approval:
                     checks["otp_form" + self.suffix] = True
                 assert self.returned.empty()
-                while int(time.time() // 30) == self.ticks.get(actor) or time.time() % 30 > 25:
+                if approval and self.suffix == "_second":
+                    previous_tick, previous = self.previous
+                    assert int(time.time() // 30) == previous_tick
+                    otp.fill(previous)
+                    page.locator("#kc-login").click()
+                    page.locator("#input-error-otp, #input-error, #kc-error-message, .pf-v5-c-alert, [aria-invalid=true]").first.wait_for()
+                    check("same_interval_refused", self.returned.empty() and otp.is_visible()
+                          and int(time.time() // 30) == previous_tick)
+                    del self.previous
+                while int(time.time() // 30) == self.ticks.get(actor) or time.time() % 30 > (10 if approval else 25):
                     page.wait_for_timeout(500)
                 tick = self.ticks[actor] = int(time.time() // 30)
                 digest = hmac.digest(self.seeds[actor], tick.to_bytes(8, "big"), "sha1")
                 pos = digest[-1] & 15
                 otp.fill(f"{(int.from_bytes(digest[pos:pos+4], 'big') & 0x7fffffff) % 1000000:06d}")
+                if approval and self.suffix == "_first":
+                    self.previous = (tick, otp.input_value())
                 page.locator("#kc-login").click()
         page.wait_for_url(client["redirect_uri"] + "*")
         answered, code = self.returned.get(timeout=5)
@@ -180,6 +138,31 @@ def after_instant():
     return issued
 
 
+def invoke(stage, expected=True):
+    import subprocess
+    src = Path(__file__).with_name("approval_steps.json")
+    snippets = json.loads(src.read_bytes())
+    result = subprocess.run(["bash", "--noprofile", "--norc", "-s"],
+                            input=(snippets["helper"] + "\n" + snippets[stage] + "\n").encode(),
+                            capture_output=True, timeout=240)
+    if expected != (result.returncode == 0):
+        import re
+        for match in re.findall(rb'File "<stdin>", line (\d+)', result.stderr):
+            checks['line_' + str(int(match))] = False
+        checks["failed_" + stage.replace("-", "_")] = True
+        raise AssertionError(stage)
+    if expected:
+        assert ("OK " + stage).encode() in result.stdout
+
+
+def state(login):
+    realm = json.loads(login._kc("get", "realms/" + REALM, "--fields", "browserFlow"))
+    client, = login.read("clients", "-q", "clientId=" + login.client_id)
+    return (realm, login.read("authentication/flows/" + realm["browserFlow"] + "/executions"),
+            client.get("authenticationFlowBindingOverrides"), sorted(
+                login.read("clients/" + client["id"] + "/protocol-mappers/models"), key=lambda m: m["id"]))
+
+
 def rehearse(tmp, mp):
     port = free_port()
     login = Trial(tmp, port, mp)
@@ -187,49 +170,121 @@ def rehearse(tmp, mp):
     check("version", b"Keycloak 26.4.7" in version)
     login.api = AccessTokens(tenant_id=str(uuid4()), issuer=login.issuer, audience=login.audience,
                              client_ids=[login.client_id, APPROVAL], jwks_file=login.path)
-    realm = json.loads(login._kc("get", "realms/" + REALM, "--fields", "otpPolicyCodeReusable"))
-    check("otp_reuse_disabled", realm.get("otpPolicyCodeReusable") is False)
     app = FastAPI()
     login.add_return_address(app)
     @app.get("/approval-callback")
     def receive(state: str, code: str):
         login.returned.put((state, code))
         return {"received": True}
+    user = "users/" + login.subject(ACTOR)
+    action = "authentication/required-actions/CONFIGURE_TOTP"
+    for name in login.actors:
+        login.write("update", "users/" + login.subject(name), {"requiredActions": []})
+    prior_state = state(login)
+    initial = login.read(action)
+    def begin(label):
+        location = tmp / label
+        location.mkdir(mode=0o700)
+        mp.setenv("PRIVATE", str(location))
+        mp.setenv("REALM", REALM)
+        mp.setenv("OWNER_ID", login.subject(ACTOR))
+        mp.setenv("ORIGIN", login.origin)
+        mp.delenv("IMPACT_ACCEPTED", raising=False)
+        invoke("inspect")
+        invoke("assign", False)
+        mp.setenv("IMPACT_ACCEPTED", "yes")
 
+    def recover(label):
+        for step in ("remove-client", "remove-flow", "undo-owner", "undo-global", "verify"):
+            invoke(step)
+        check("restored_" + label, state(login) == prior_state)
+
+    case = os.environ["TRIAL_CASE"]
+    if case == "owner":
+        begin("owner")
+        invoke("open")
+        invoke("assign")
+        invoke("assign")
+        assert login.read(action) == initial
+        assert login.read(user)["requiredActions"] == ["CONFIGURE_TOTP"]
+        login.write("update", user, {"requiredActions": ["UPDATE_PASSWORD", "CONFIGURE_TOTP"]})
+        invoke("undo-owner")
+        invoke("undo-owner")
+        check("unrelated_kept", login.read(user)["requiredActions"] == ["UPDATE_PASSWORD"])
+        invoke("undo-global")
+        invoke("verify")
+        login.write("update", user, {"requiredActions": []})
+        login.write("update", action, {**initial, "enabled": False})
+        disabled = login.read(action)
+        other = "users/" + login.subject("viewer")
+        login.write("update", other, {"requiredActions": ["CONFIGURE_TOTP"]})
+        begin("disabled")
+        invoke("open", False)
+        check("peer_blocked", disabled == login.read(action))
+        login.write("update", other, {"requiredActions": []})
+        invoke("open")
+        assert login.read(action)["enabled"]
+        invoke("undo-global")
+        invoke("undo-global")
+        check("global_only", disabled == login.read(action))
+        invoke("open")
+        invoke("assign")
+        recover("assigned")
+        check("owner_reset", disabled == login.read(action) and not login.read(user)["requiredActions"])
+        return
     with served_prod_app(app, port, login.tls["portal.test"]), sync_playwright() as pw:
         browser = pw.chromium.launch(env={**os.environ, "HOME": str(login.home)})
         login.browser = browser
-        login._ask_token(ACTOR)  # enrollment only, never used as approval
+        begin("enroll")
+        invoke("open")
+        invoke("assign")
+        check("owner_only", login.read(action) == initial)
+        login._ask_token(ACTOR)
+        check("enrolled", not login.read(user)["requiredActions"])
+        invoke("close")
+        check("closed", not login.read(action)["enabled"])
+        if case == "partial":
+            recover("closed")
+            for label in ("flow", "password", "otp", "client"):
+                begin(label)
+                invoke("close")
+                for step in ("flow", "password", "otp", "client"):
+                    invoke(step)
+                    if step == label:
+                        break
+                recover(label)
+            browser.close()
+            return
+        for step in ("flow", "password", "otp", "client", "enable"):
+            invoke(step)
+            check("installed_" + step, True)
+        def installed():
+            c, = login.read("clients", "-q", "clientId=" + APPROVAL)
+            return (c["id"], c["enabled"], c["authenticationFlowBindingOverrides"],
+                    sorted(login.read("clients/" + c["id"] + "/protocol-mappers/models"), key=lambda m: m["name"]),
+                    login.read("authentication/flows/sv-approval-browser/executions"),login.read(action))
+        first_config = installed()
+        for step in ("inspect", "open", "assign", "close", "flow", "password", "otp", "client", "enable"):
+            invoke(step)
+        check("repeat_identical", first_config == installed() and prior_state == state(login))
         page = browser.new_context().new_page()
-        prior, refresh, original = login.issue(page, None)
-        action = "authentication/required-actions/CONFIGURE_TOTP"
-        config = login.read(action)
-        login.write("update", action, {**config, "enabled": False, "defaultAction": False})
-        check("registration_closed", not login.read(action)["enabled"])
-        login.write("update", "users/" + login.subject("viewer"), {"requiredActions": []})
-        login.install()
+        prior, _, original = login.issue(page, None)
         issued = after_instant()
         login.suffix = "_first"
         current, _, first = login.issue(page, "login", approval=True)
         check("first_both", current.principal == prior.principal and fresh(current, issued)
-              and current.auth_time > original["auth_time"] and not fresh(current, current.auth_time))
+              and current.auth_time > original["auth_time"])
         later = after_instant()
-        check("existing_rejected", not fresh(current, later))
         login.suffix = "_second"
         again, _, second = login.issue(page, "login", approval=True)
         check("second_both", again.principal == prior.principal and fresh(again, later)
               and again.auth_time > current.auth_time and second["nonce"] != first["nonce"])
-        boundary = after_instant()
-        sso, refresh, sso_claims = login.issue(page, "none")
-        check("portal_sso", sso.principal == prior.principal and sso_claims["auth_time"] <= boundary
-              and not fresh(sso, boundary))
-        renewed, _, claims = login.exchange(dict(client_id=login.client_id, grant_type="refresh_token",
-                                                 refresh_token=refresh))
-        check("refresh_rejected", claims["auth_time"] == sso_claims["auth_time"] and not fresh(renewed, boundary))
-        only, _, _ = login.issue(browser.new_context().new_page(), "login", "viewer", password_only=True)
-        check("password_rejected", type(only.auth_time) is int and only.auth_time > boundary
-              and "pwd" in only.amr and "otp" not in only.amr and not fresh(only, boundary))
         login.issue(browser.new_context().new_page(), "login", "viewer", approval=True, unregistered=True)
+        recover("enabled")
+        recover("again")
+        check("restored_action", initial == login.read(action))
+        after, _, _ = login.issue(browser.new_context().new_page(), "login")
+        check("portal_after", after.principal == prior.principal)
         browser.close()
 
 

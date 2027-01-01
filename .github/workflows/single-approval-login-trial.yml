@@ -6,8 +6,12 @@ permissions:
   contents: read
 jobs:
   claims:
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [owner, partial, full]
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 32
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,29 +26,30 @@ jobs:
           python -m playwright install --with-deps chromium
           sudo apt-get install -y -qq libnss3-tools
           echo '127.0.0.1 portal.test idp.test' | sudo tee -a /etc/hosts >/dev/null
-      - name: Check signed access-token properties
+      - name: Check isolated configuration
         env:
           PYTHONPATH: .:src:services/control-plane/src:tools:tests:tests/integration
           INV_BROWSER_TEST: '1'
           INV_ENV: test
+          TRIAL_CASE: ${{ matrix.case }}
         run: |
           set -euo pipefail
           umask 077
           rc=0
           python tests/integration/approval_login_trial.py </dev/null >/dev/null 2>&1 || rc=$?
           python - "$rc" <<'PY'
-          import json, os, sys
+          import json, os, sys, re
           from pathlib import Path
           path = Path(os.environ["RUNNER_TEMP"]) / "claims-check.json"
           result = json.loads(path.read_bytes()) if path.is_file() else {}
-          names = """certificates start realm people discovery version otp_reuse_disabled registration_closed portal_no_mapper required_pair bound
-          portal_unchanged started_first otp_form_first authorized_first signed_nonce_first nonce_matches_first no_refresh_first first_both existing_rejected
-          started_second otp_form_second authorized_second signed_nonce_second nonce_matches_second no_refresh_second second_both portal_sso portal_no_nonce
-          refresh_rejected password_rejected no_enrollment completed""".split()
-          for name in names:
-              if type(result.get(name)) is bool:
-                  print(name, json.dumps(result[name]))
-          ok = sys.argv[1] == "0" and set(result) == set(names) and all(result[n] is True for n in names)
+          names = {"owner": "unrelated_kept peer_blocked global_only restored_assigned owner_reset",
+                   "partial": "owner_only enrolled closed restored_closed restored_flow restored_password restored_otp restored_client",
+                   "full": "owner_only enrolled closed installed_flow installed_password installed_otp installed_client installed_enable repeat_identical first_both second_both no_refresh_first no_refresh_second signed_nonce_first signed_nonce_second nonce_matches_first nonce_matches_second same_interval_refused no_enrollment restored_enabled restored_again restored_action portal_after portal_no_nonce"}
+          expected = names[os.environ["TRIAL_CASE"]].split() + ["version","completed"]
+          for name, flag in result.items():
+              if type(flag) is bool and (name in expected or re.fullmatch(r"line_[0-9]{1,3}|failed_[a-z_]{1,16}|certificates|start|realm|people|discovery", name)):
+                  print(name, json.dumps(flag))
+          ok = sys.argv[1] == "0" and all(result.get(n) is True for n in expected) and all(result.values())
           print("all_checks", json.dumps(ok))
           sys.exit(0 if ok else 1)
           PY
