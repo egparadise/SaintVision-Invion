@@ -1,4 +1,5 @@
 """Only a confirmed busy observation is repeatable during resource provisioning."""
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -72,3 +73,35 @@ def test_snapshot_other_errors_final(sample, error):
         sample.read()
     assert caught.value is error
     assert len(sample.calls) == 1 and not sample.waits
+
+
+def test_server_profile_uses_effective_limits_and_exact_destination(tmp_path, monkeypatch):
+    monkeypatch.delenv("INV_API_CONFIG", raising=False)
+    path = tmp_path / "profile.json"
+    default = dict(version="training", images=["sha256:" + "a" * 64],
+                   executables=["/python"], renewable=True)
+    path.write_text(json.dumps(default))
+    with pytest.raises(cli.Refused, match="SERVER_PROFILE_REQUIRED"):
+        cli.server_profile(None, "tenant", "other")
+    report = dict(profileVersion="training", limits=dict(
+        maxCpuMillisPerExecution=500, maxMemoryBytesPerExecution=2**26))
+    with pytest.raises(cli.Refused, match="1000mCPU/536870912B"):
+        cli.compare_size(cli.server_profile(path, "tenant", "other"), report)
+    config = tmp_path / "api.json"
+    target = dict(nodeId="other", profile=dict(default, max_cpu_millis=400, max_memory_bytes=2**26))
+    workspace = dict(nodeId="first", profile=default, destinations=[target])
+    data = dict(identity=dict(tenant_id="tenant"), workspace=workspace)
+    config.write_text(json.dumps(data))
+    monkeypatch.setenv("INV_API_CONFIG", str(config))
+    profile = cli.server_profile(None, "tenant", "other")
+    assert cli.compare_size(profile, report)["serverCpuMillis"] == 400
+    with pytest.raises(cli.Refused, match="SERVER_PROFILE_DIFFERS"):
+        cli.server_profile(path, "tenant", "other")
+    with pytest.raises(cli.Refused, match="PROFILE_TENANT_DIFFERS"):
+        cli.server_profile(None, "wrong", "other")
+    with pytest.raises(cli.Refused, match="UNIQUE_NODE_PROFILE_REQUIRED"):
+        cli.server_profile(None, "tenant", "missing")
+    workspace["destinations"].append(target)
+    config.write_text(json.dumps(data))
+    with pytest.raises(cli.Refused, match="UNIQUE_NODE_PROFILE_REQUIRED"):
+        cli.server_profile(None, "tenant", "other")
