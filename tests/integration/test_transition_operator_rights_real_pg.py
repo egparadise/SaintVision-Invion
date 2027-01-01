@@ -23,7 +23,19 @@ NODE = "nod_11111111111111111111111111"
 
 
 @pytest.fixture(scope="module")
-def database():
+def installed_operator():
+    role = "transition_" + uuid4().hex
+    with psycopg.connect(ADMIN, autocommit=True) as conn:
+        conn.execute(f"CREATE ROLE {role} LOGIN NOINHERIT")
+        try:
+            yield role
+        finally:
+            conn.execute(f"DROP ROLE {role}")
+
+
+@pytest.fixture(scope="module")
+def database(installed_operator):
+    # The database owns the grants, so its teardown precedes DROP ROLE.
     name = "operator_" + uuid4().hex
     with psycopg.connect(ADMIN, autocommit=True) as conn:
         conn.execute(f'CREATE DATABASE "{name}"')
@@ -62,11 +74,10 @@ def test_the_listed_rights_are_enough(database, operator):
     check_as(database, operator)
 
 
-def test_the_guide_shows_how_to_read_the_rights_back(database):
-    operator = "transition_" + uuid4().hex
+def test_the_guide_shows_how_to_read_the_rights_back(database, installed_operator):
+    operator = installed_operator
     query, expected = operator_check(operator)
     with psycopg.connect(database, autocommit=True) as conn:
-        conn.execute(f"CREATE ROLE {operator} LOGIN NOINHERIT")
         name = conn.info.dbname
         conn.execute(f'GRANT CREATE ON DATABASE "{name}" TO {operator}')
         install(conn, operator)
