@@ -135,7 +135,7 @@ def test_actual_browser_long_run_status_gate_timeout_and_reconnect(long, tmp_pat
 
         own(a, """UPDATE inv.project_grants SET enabled=false
             WHERE tenant_id=%s AND project_id=%s AND subject_id=%s""", (a.e.tenant, a.e.project, subject))
-        expect(page.get_by_test_id('run-result-error')).to_contain_text('이전 작업 내용은 표시하지 않습니다')
+        expect(page.get_by_test_id('run-result-error')).to_have_text('볼 권한이 없습니다. 이전에 읽은 내용은 표시하지 않습니다.')
         expect(page.get_by_test_id('long-run-status-panel')).to_have_count(0)
         expect(page.get_by_role('button', name='⛔ Run 취소 (S04)', exact=True)).to_have_count(0)
         assert not errors
