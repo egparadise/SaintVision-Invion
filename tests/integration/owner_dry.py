@@ -265,6 +265,23 @@ def walk(j):
         expect(t("containment-status")).to_contain_text("차단됨",timeout=15000)
         assert state("replayed")==initial+1 and d["replayed_blocked_db"]
         confirm_once("kill")
+        # An uncertain second stop resolved by the five-second poll must not swallow a later, new stop.
+        p.route(guard,lose)
+        with p.expect_response(lambda r:r.url.endswith("/containment-approvals") and r.request.method=="POST") as requested:
+            t("containment-propose").click()
+        old=requested.value.json()["approvalId"]
+        expect(t("containment-stop-failed")).to_have_attribute("data-uncertain","true")
+        p.unroute(guard,lose)
+        expect(t("containment-status")).to_contain_text("차단됨",timeout=17000)
+        expect(t("containment-stop-retry")).to_have_count(0)
+        mark("poll_confirmed",state("polled")==initial+2)
+        with p.expect_response(lambda r:r.url.endswith("/containment-approvals") and r.request.method=="POST") as fresh:
+            t("containment-propose").click()
+        new=fresh.value.json()["approvalId"]
+        expect(t("containment-approval-id")).to_have_text(new)
+        expect(t("containment-status")).to_contain_text("차단됨",timeout=15000)
+        mark("fresh_after_poll",new!=old and state("fresh")==initial+3)
+        assert d["poll_confirmed"] and d["fresh_after_poll"]
         t("containment-operation").select_option("clear")
         t("containment-propose").click()
         t("single-approval-login").wait_for()
