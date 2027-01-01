@@ -55,7 +55,8 @@ def login(a, k, person):
 def tab(k, page):
     k.press(page, "Web Desktop")
     if not k.sees(page, TAB, 2):
-        k.press(page, "Model Studio")  # the dock names it so; the window it opens is called AI Model Studio
+        # The icon on the desktop lies under the window that opens first, so the guide sends people to the dock.
+        page.get_by_label("앱 도크").get_by_role("button", name="Model Studio").click()
     k.press(page, TAB)
 
 
