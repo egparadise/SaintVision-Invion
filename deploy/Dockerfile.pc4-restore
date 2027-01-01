@@ -1,0 +1,15 @@
+# Built off site from the digest-checked PG16 image already loaded as postgres:16.
+FROM postgres:16
+RUN apt-get update && apt-get install -y --no-install-recommends python3-venv ca-certificates \
+    && python3 -m venv /opt/verify \
+    && /opt/verify/bin/pip install --no-cache-dir --only-binary=:all: 'psycopg[binary]==3.3.5' cryptography==50.0.1 \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY tools/ tools/
+COPY migrations/versions/ migrations/versions/
+COPY deploy/lan/transition/ deploy/lan/transition/
+COPY --chmod=0555 tools/pc4_target_client.py /opt/verify/bin/docker
+ENV PATH="/opt/verify/bin:/usr/lib/postgresql/16/bin:${PATH}" PYTHONDONTWRITEBYTECODE=1
+RUN pg_dump --version && pg_restore --version && python tools/pc3_restore.py restore --help >/dev/null
+USER 65532:65532
+ENTRYPOINT ["/opt/verify/bin/python", "/app/tools/pc3_restore.py", "restore"]
