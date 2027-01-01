@@ -237,7 +237,9 @@ def test_guide_05_13_refusals(screen):  # noqa: F811
             run = prepare(a, k, req)["run"]["runId"]
             vote(a, k, "alice", run, "승인 확정")
             vote(a, k, "bob", run, SECOND)
-            k.button(req, START, 20)
+            # Take the permission away only after the page has read both approvals; without it the page cannot read.
+            assert k.sees(req, "승인: 두 사람 중 2명", 20)
+            assert k.button(req, START)[1].is_enabled()
             own(a, "UPDATE inv.project_grants SET can_request=false WHERE project_id=%s AND subject_id=%s",
                 (a.project, a.jwt.subject("requester")))
             with req.expect_response(lambda r: r.url.endswith("/model-enqueue")) as got:

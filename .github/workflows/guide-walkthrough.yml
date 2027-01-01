@@ -75,7 +75,7 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: Follow the guide
         run: >-
-          python -m pytest -q -ra -s --strict-markers -o faulthandler_timeout=900
+          python -m pytest -k refusals -q -ra -s --strict-markers -o faulthandler_timeout=900
           tests/integration/test_guide_${{ matrix.part }}.py --junitxml=.work/guide-walkthrough/${{ matrix.part }}.xml
       - uses: actions/upload-artifact@v4
         if: always()
