@@ -1,0 +1,98 @@
+name: C12 focused contracts
+on:
+  push:
+    branches: [ci/codex/c12-contract-6ea253af]
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+
+    # Both sides of the 3.13 dataclass/slots change. The first CI run failed
+    # only on 3.12 while passing on the 3.14 development machine, so a single
+    # version is not enough to trust.
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.12', '3.14']
+
+    # A real PostgreSQL, because the properties under test — RLS under a
+    # non-owner role, NULLS NOT DISTINCT, partition routing — have no
+    # substitute. Without it the suite would skip and report a false green.
+    services:
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_USER: invowner
+          POSTGRES_PASSWORD: ci_local_only
+          POSTGRES_DB: invdev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U invowner -d invdev"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      INV_ENV: test
+      # INV_DATABASE_URL is deliberately NOT set job-wide. Test fixtures that
+      # provision their own database pass INV_MIGRATION_DSN, and an ambient
+      # default in scope for their subprocesses is how migrations end up
+      # applied to the wrong database. The migration steps below set it
+      # themselves.
+      INV_TEST_DATABASE_URL: postgresql+psycopg://invowner:ci_local_only@localhost:5432/invdev
+      # Codex's suites refuse to skip in CI and want an admin DSN of their own.
+      # Pointing it at this job's database is deliberate: running both halves
+      # against one PostgreSQL is the only way the integration is actually
+      # regression-tested rather than each side passing in its own container.
+      # invowner is this container's superuser, which is what their fixtures
+      # need to provision roles and schemas.
+      INV_TEST_ADMIN_DSN: postgresql://invowner:ci_local_only@localhost:5432/invdev
+      # Role-shape rejection tests mutate cluster-wide role flags. They own a
+      # separate disposable cluster instead of altering the shared service.
+      INV_TEST_ROLE_GUARD_IMAGE: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+      # G-02: the owned archiver for the live RPO cases runs the same image as
+      # this job's PostgreSQL service; the test refuses to guess one.
+      INV_TEST_ARCHIVER_IMAGE: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+
+    steps:
+      # Full history: tools/check_vf_cl_registry.py re-derives two rules from it -- whether
+      # verifiedAgainst.tree is an ancestor of HEAD, and which pull requests merged. With
+      # the default fetch-depth 1 neither is knowable, and the checker reports that rather
+      # than passing quietly, so this job would fail on a truncated checkout.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: 6ea253af96f7d56033c8a56171cbfae54048a040
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: |
+            requirements-backend.txt
+            requirements-test.txt
+            requirements-core.txt
+      - run: python -m pip install -r requirements-backend.txt -r requirements-docs.txt
+      # tests/integration/test_route_surface.py and the canonical-contract tests parse apps/web with its locked
+      # TypeScript compiler, so this job installs it as Core Build does.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install locked web parser for route coverage
+        run: npm ci --prefix apps/web --ignore-scripts --no-audit --no-fund
+
+
+      - run: python -m pip install playwright==1.62.0
+      - run: python -m playwright install --with-deps chromium
+      - run: python tools/check_contract_bindings.py
+      - run: python tools/check_frontend_integrity.py
+      - run: python tools/check_doc_path_citations.py --ratchet --base-ref ba5b798e
+      - run: python tools/check_doc_single_source.py --ratchet
+      - run: INV_CHECK_BROWSER_ROUTES=1 python -m pytest -q --strict-markers --tb=short --junitxml=focus.xml tests/core/test_build_adapter.py tests/core/test_check_vf_cl_registry.py tests/core/test_check_vf_gm_registry.py tests/core/test_ci_images.py tests/core/test_failure_evidence_static.py tests/core/test_launcher_failure_boundaries.py tests/core/test_model_commit_observation_contract.py tests/core/test_model_execution_manifest_contract.py tests/core/test_run_attempt_contract.py tests/core/test_run_log_contract.py tests/core/test_serving_anchors.py tests/integration/test_business_journeys.py::test_selected_operations tests/integration/test_route_surface.py tests/integration/test_vf_canonical.py tests/test_aggregate_ac11_evidence.py tests/test_check_doc_path_citations.py tests/test_cleanup_owned_docker_label_inventory.py tests/test_collect_release_verdict.py tests/test_deploy_intranet_preflight.py tests/test_doc_single_source.py tests/test_find_ac11_vf_evidence.py tests/test_hosted_gateway_port.py tests/test_import_ac11_security_scan.py tests/test_pc3_gateway_start.py tests/test_route_coverage.py tests/test_select_web_smoke_run.py tests/test_vf_gm_healthz_fixture_scope.py tests/test_write_ac11_security_allowlist.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: focus-${{ matrix.python-version }}
+          path: focus.xml
+          if-no-files-found: error
