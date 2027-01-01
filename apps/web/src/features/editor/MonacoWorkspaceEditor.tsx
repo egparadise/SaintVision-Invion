@@ -10,6 +10,7 @@ import { computeDiff } from './diffEngine';
 import { DiffViewer } from './DiffViewer';
 import { draftScope, dropDraft, keepDraft, readDraft, withDrafts, type OpenFile } from './editorDrafts';
 import { ApiError } from '@/shared/api/client';
+import { saveRefusal } from '@/shared/api/editRefusal';
 import { GitCommitModal } from './GitCommitModal';
 import { proposeWorkspaceGit } from '@/shared/api/workspaceGit';
 import type { RemoteGitView } from '../../../../../packages/contracts-ts/src';
@@ -194,9 +195,11 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       setSaveNotice(`✔ 커널 체크아웃 파일 저장 완료 (Revision: ${editResult.revision}, SHA: ${editResult.sha256.slice(0, 8)})`);
       onSaveSuccess?.(editResult);
     } catch (err: any) {
-      setSaveError(err instanceof ApiError && err.problem.status === 409
-        ? `서버의 체크아웃이 그사이 바뀌었습니다. 편집은 그대로 있습니다. 체크아웃을 다시 열어 바뀐 내용을 확인하세요. (${err.problem.code || 'HTTP 409'})`
-        : err?.message || '커널 체크아웃 저장에 실패했습니다.');
+      const shown = err instanceof ApiError && err.problem.status === 409
+        ? await saveRefusal(projectId, runId, err)
+        : err?.message || '커널 체크아웃 저장에 실패했습니다.';
+      // Another checkout may have been opened while the server was asked about the lock.
+      if (openScope.current === scope) setSaveError(shown);
     } finally {
       setIsSaving(false);
     }
