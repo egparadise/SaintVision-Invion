@@ -20,7 +20,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y age
-          python -m pip install . ./services/control-plane pytest httpx uvicorn
+          python -m pip install . ./services/control-plane pytest httpx uvicorn pexpect
           PYTHONPATH=tools python -m pytest -q tests/test_node_approval_server.py tests/test_node_approval_target.py
       - name: Build deployment recipes and prepare isolated services
         run: |
@@ -56,7 +56,7 @@ jobs:
           path: baseline
       - name: Verify real API and five agents
         env:
-          INV_FOUNDING_REAL_WAIT: "0"
+          INV_FOUNDING_REAL_WAIT: "1"
         run: |
           set -euo pipefail
           export PYTHONPATH="$PWD:$PWD/tools:$PWD/services/control-plane/src:$PWD/tests:$PWD/deploy/lan:$PWD/src:$PWD/contracts/proposed/fleet5-node-ca-r3"
@@ -65,13 +65,12 @@ jobs:
           pg_restore --version | grep -F ' 16.'
           echo '09cfa4b8653a6d976e307e0b58908f38c7df5c5317ce3dabf9c2d2f5d215bbfd  tests/begin_rollback.py' | sha256sum -c
           sudo git config --global --add safe.directory "$PWD/baseline"
+          sudo git config --global --add safe.directory "$PWD"
           python tools/package_normal_renewal.py --repository "$PWD/baseline" --output "$RUNNER_TEMP/n.tar"
           mkdir "$RUNNER_TEMP/n"
           tar xf "$RUNNER_TEMP/n.tar" -C "$RUNNER_TEMP/n"
           docker buildx build --load --build-context renewal="$RUNNER_TEMP/n" -f deploy/Dockerfile.pc5-manager -t layout-manager:trial .
-          sudo --preserve-env=RUNNER_ENVIRONMENT,INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals --junitxml=/root/hosted.xml tests/pg_founding_restricted.py | tee "$RUNNER_TEMP/founding.log"
-          grep -F FIVE_FOUNDING_TWO_RENEWALS_OK "$RUNNER_TEMP/founding.log"
-          test "$(grep -cF SHORTENED_10_MINUTE_APPROVAL_WAIT "$RUNNER_TEMP/founding.log")" = 2
+          sudo --preserve-env=RUNNER_ENVIRONMENT,INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals --junitxml=/root/hosted.xml tests/pg_founding_handover.py | tee "$RUNNER_TEMP/founding.log"
+          grep -F S3_READER_S4_INSTALLER_S9_FOUNDING_FIRST_RENEWAL_OK "$RUNNER_TEMP/founding.log"
+          grep -F NB180_UNSWAPPED_REJECTED "$RUNNER_TEMP/founding.log"
           test "$(grep -cF FIRST_RELAY_SEALED "$RUNNER_TEMP/founding.log")" = 5
-          grep -F "BACKUP_11_OK MARKERS_15_OK" "$RUNNER_TEMP/founding.log"
-          grep -F 'PC5 stopped SIGKILL rollback refused publication resumed' "$RUNNER_TEMP/founding.log"

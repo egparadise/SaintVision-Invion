@@ -349,6 +349,9 @@ def run(linux, doc):
     finally:
         os.umask(old)
     r.mark("encrypted recovery set")
+    handover = getattr(r, "handover", None)
+    if handover:
+        handover.restart()
     secret = secrets.token_hex(32).encode()
     r.put(home / "ca.pw", secret)
     r.put(
@@ -372,7 +375,7 @@ def run(linux, doc):
             bundle=home / label,
         )
         req = dict(
-            command=label, scenario="founding", tenant=r.tenant, epoch=r.epoch, database=dict(dsn=r.owner)
+            command=label, scenario="founding", tenant=r.tenant, epoch=r.epoch, database=dict(dsn=linux.dsn.read_text().strip() if handover else r.owner)
         )
         split(linux, cycle, csrs, number, secret)
         r.mark(label + " prepared")
@@ -447,7 +450,7 @@ def run(linux, doc):
             publish_json(receipt, proof)
             receipts.extend(["--finalized-receipt", receipt])
         cycle.cp("retire-leaf-rotation-batch", "--bundle", cycle.bundle, *receipts)
-        with psycopg.connect(r.owner) as db:
+        with psycopg.connect(linux.dsn.read_text().strip() if handover else r.owner) as db:
             assert (
                 db.execute(
                     """SELECT channel_version,count(DISTINCT node_id) FROM sv_transition.closed_node_steps
@@ -457,3 +460,6 @@ def run(linux, doc):
                 == [(i, 5) for i in range(1, number + 2)]
             )
         r.mark(label + " five finalized and retired")
+        if handover:
+            assert number == 1
+            return

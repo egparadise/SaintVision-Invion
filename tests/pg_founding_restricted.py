@@ -50,7 +50,7 @@ def test_hosted_founding(installed, tmp_path, monkeypatch, request, initial):
 
 
 class Recovery:
-    def __init__(self, db, tmp, tenant, epoch, trust, put, monkeypatch, kill):
+    def __init__(self, db, tmp, tenant, epoch, trust, put, monkeypatch, kill, *, legacy=False):
         self.monkeypatch = monkeypatch
         self.tmp, self.trust, self.put, self.tenant, self.epoch = tmp, trust, put, tenant, epoch
         self.kill = kill
@@ -84,7 +84,7 @@ class Recovery:
         )
         self.runtime = psycopg.conninfo.make_conninfo(self.owner, user=self.login, password=password)
         import node_writer_evidence
-        self.logins = node_writer_evidence.logins(db)
+        self.logins = None if legacy else node_writer_evidence.logins(db)
         self.container = uuid4().hex * 2
         self.window = trust / "writer-windows" / tenant / epoch
         self.single = False
