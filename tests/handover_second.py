@@ -88,8 +88,21 @@ def authority(h, batch, action, slot):
 def prepare(linux, cycle, batch, servers):
     r = linux.r
     assert os.geteuid()==0 and os.getenv("RUNNER_ENVIRONMENT")=="github-hosted" and os.getenv("GITHUB_ACTIONS")=="true"
-    shutil.copytree(cycle.pilot.parents[1], BASE/"normal")
+    from node_transition_approval import secure
+    installed = shutil.copytree(cycle.pilot.parents[1], BASE/"normal")
+    for path in [installed,*installed.rglob("*")]:
+        assert path.lstat().st_uid==0 and not path.is_symlink()
+        path.chmod(path.stat().st_mode & 0o755)
+    for path in (installed/"tools/lan_pilot.py",installed/"deploy/lan/worker_leaf_rotation.py",
+                 *[linux.workers[slot] for slot in SLOTS[:-1]],SITE,TRUST):
+        for level,item in enumerate((path,*path.parents)):
+            st = item.lstat()
+            if st.st_uid or st.st_mode & 0o022 or item.is_symlink():
+                raise RuntimeError("relay placement ownership",path.name,level,st.st_uid,oct(st.st_mode & 0o777))
+        secure(path)
+    print("RELAY_PACKAGE_ROOT_OK",flush=True)
     PLANS.mkdir(mode=0o700)
+    secure(PLANS)
     hosts = {}
     for i,slot in enumerate(SLOTS[:-1]):
         directory = LAB/slot
