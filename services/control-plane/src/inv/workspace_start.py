@@ -8,6 +8,7 @@ are checked before and after Node observation. Approval/leases/queue commit toge
 import base64
 from copy import deepcopy
 import hashlib
+from time import perf_counter_ns
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -75,6 +76,25 @@ def require_start_admission(conn, database, run_id):
         ).fetchone()
     ):
         raise DomainError("AUTH-0044", "First Workspace execution requires atomic admission", 403)
+
+
+def _policy_tick():
+    try:
+        value = perf_counter_ns()
+        return value if type(value) is int and value >= 0 else None
+    except Exception:
+        return None
+
+
+def _prepare_policy(runtime, principal, workload):
+    """Keep the timing outside the immutable decision and the authorization path."""
+    start = _policy_tick()
+    policy = runtime.policy(principal, workload, for_approval=True)
+    end = _policy_tick()
+    timing = {}
+    if start is not None and end is not None and 0 < end - start < 2**63:
+        timing["policyDurationNs"] = end - start
+    return policy, timing
 
 
 class WorkspaceStart:
@@ -233,7 +253,7 @@ class WorkspaceStart:
                 inputSizeBytes=len(raw),
                 **self._runtime_binding(),
             )
-            policy = self.runtime.policy(principal, workload, for_approval=True)
+            policy, timing = _prepare_policy(self.runtime, principal, workload)
             conn.execute(
                 """INSERT INTO inv.workspace_starts
                 (tenant_id,project_id,run_id,start_id,workspace_id,step_id,requester_id,recovery_epoch,workload,snapshot)
@@ -279,7 +299,7 @@ class WorkspaceStart:
                 principal.tenant_id,
                 run_id,
                 "inv.workspace.start_prepared",
-                workload["workspaceStart"],
+                {**workload["workspaceStart"], **timing},
             )
             return self.ledger._save(conn, project, "workspace.start.prepare", key, result)
 
