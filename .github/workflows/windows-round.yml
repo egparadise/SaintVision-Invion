@@ -1,0 +1,30 @@
+name: Windows round trial
+on:
+  push:
+    branches: [ci/claude/windows-round]
+permissions:
+  contents: read
+concurrency:
+  group: windows-round
+  cancel-in-progress: true
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - shell: powershell
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8; $env:WSL_UTF8 = '1'
+          wsl --version; wsl --list -v
+          $t = Get-Date
+          curl.exe -sSLo u.tar.gz https://cloud-images.ubuntu.com/wsl/releases/24.04/current/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz
+          (Get-Item u.tar.gz).Length; (Get-Date) - $t
+          wsl --import far C:\far u.tar.gz --version 2
+          "import $LASTEXITCODE"
+          wsl -d far -u root -- uname -a
+          wsl -d far -u root -- bash -c 'printf \"[boot]\nsystemd=true\n\" > /etc/wsl.conf'
+          wsl --terminate far
+          wsl -d far -u root -- bash -c 'apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -yqq docker.io >/dev/null 2>&1; sleep 3; docker version --format {{.Server.Version}}; docker run --rm hello-world | head -3; ip -4 addr show eth0; free -m | head -2'
+          Get-NetIPAddress -AddressFamily IPv4 | Format-Table IPAddress, InterfaceAlias
+          (Get-Date) - $t
+          [Console]::OutputEncoding.CodePage; chcp; $PSVersionTable.PSVersion; $env:USERPROFILE; whoami /groups | Select-String Admin
