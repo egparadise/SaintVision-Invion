@@ -200,7 +200,25 @@ def start(self, doc):
     routes = {slot: [*login, fleet.ENTRY] for slot in self.ids}
     expires = (datetime.now(timezone.utc) + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
     shown = io.StringIO()
-    with patch.object(fleet, "unlock", return_value=self.r.operator), patch.object(builtins, "input", return_value="START FIVE"), redirect_stdout(shown):
+    plain = fleet.call
+
+    def call(command, frame):
+        """The product hides the reason on purpose. Here, name only the place of a refusal."""
+        try:
+            return plain(command, frame)
+        except subprocess.CalledProcessError:
+            script = """import json, sys, traceback
+sys.path.insert(0, sys.argv[1])
+import node_layout_endpoint as e
+try: e.measure(json.load(sys.stdin)["query"])
+except BaseException as error:
+    print(type(error).__name__, str(error)[:200], *(f.filename.rsplit("/", 1)[-1] + ":" + str(f.lineno) for f in traceback.extract_tb(error.__traceback__)))
+else: print("measured by hand")
+"""
+            got = subprocess.run([PY, "-I", "-B", "-c", script, str(REPO / "tools")], input=canonical(frame), capture_output=True)
+            note("FACT refused", frame["query"]["slot"], sorted(frame), got.stdout.decode()[-700:], got.stderr.decode()[-300:])
+            raise
+    with patch.object(fleet, "call", call), patch.object(fleet, "unlock", return_value=self.r.operator), patch.object(builtins, "input", return_value="START FIVE"), redirect_stdout(shown):
         fleet.run(doc, self.ids, routes, self.node_image, expires, gate=[*login, "/opt/saintvision/layout-gate"], founding=digest(canonical(doc)))
     assert shown.getvalue().count(" running ") == 5 and shown.getvalue().count(" verified ") == 5
     for cid in self.field["cid"].values():
