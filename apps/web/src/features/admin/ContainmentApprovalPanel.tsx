@@ -4,30 +4,39 @@ import { ApiError, apiClient } from '@/shared/api/client';
 import { nodeReportText } from '@/shared/api/nodeObservation';
 import { Button } from '@/shared/ui/Button';
 import {
-  approvalStaleReason, challengeContainment, controlPath, decideContainment, executeContainment,
-  fetchContainmentApproval, fetchPendingApprovals, fetchQuarantineSource, isGlobalOperation, isSameApprovalContent, isUncertainFailure,
+  applyProtective, approvalStaleReason, challengeContainment, controlPath, decideContainment, executeContainment,
+  fetchContainmentApproval, fetchPendingApprovals, fetchQuarantineSource, isContainmentApproval, isGlobalOperation, isProtective, isSameApprovalContent, isUncertainFailure,
   isValidContainmentResult, isValidContainmentView, isValidUuid, newIdempotencyKey, proposeContainment, serverReason, STOPPED_INTERVALS,
   type ContainmentApproval, type ContainmentOperation, type ContainmentProposal, type ContainmentReason,
   type ControlResult, type ControlView, type PendingApprovals, type QuarantineSource, type StoppedInterval,
 } from '@/shared/api/containment';
-import { OPERATION_LABEL, STOP_LABEL } from './ContainmentProgress';
+import { rejectSingle } from '@/shared/api/approvalConfirmation';
+import { useSingleOperatorMode } from '@/shared/api/approvalMode';
+import { SINGLE_OPERATOR_LABEL, singleOperatorFacts } from '@/shared/api/singleOperator';
+import { SingleDecision, SingleOperatorApproval, singleFailure } from '@/features/approvals/SingleOperatorApproval';
+import { APPROVED_CONTAINMENT_KEY } from '@/features/auth/approvalLogin';
+import { OPERATION_LABEL, STOP_LABEL, stillApplies } from './ContainmentProgress';
 
 export const APPROVAL_POLL_MS = 5000;
 const CHALLENGE_MS = 60_000;
 
-const REASON_LABEL: Record<ContainmentReason, string> = {
+export const REASON_LABEL: Record<ContainmentReason, string> = {
   maintenance: '점검', incident: '장애·사고', operator_request: '운영자 요청',
 };
 const STATUS_LABEL: Record<ContainmentApproval['status'], string> = {
   pending: '승인 대기', approved: '승인 완료 (아직 실행 전)', rejected: '거절됨', consumed: '사용됨',
 };
-const IMPACT: Record<ContainmentOperation, string> = {
+export const IMPACT: Record<ContainmentOperation, string> = {
   kill: '모든 기기에서 새 작업 시작을 막고, 끝나지 않은 작업에 취소를 요청합니다. 해제하려면 승인을 새로 받아야 합니다.',
   clear: '새 작업 시작을 다시 허용합니다. 남은 작업이 모두 정리된 뒤에만 됩니다.',
   drain: '이 기기에 새 작업을 배정하지 않고, 아직 시작하지 않은 작업을 취소합니다. 다시 쓰려면 재개 승인이 필요합니다.',
   resume: '이 기기에 새 작업을 다시 배정합니다. 남은 작업이 없고, 기기가 방금 인증된 상태 보고를 보낸 경우에만 됩니다.',
   quarantine: '이 기기를 믿을 수 없는 상태로 표시하고 새 작업과 서버의 기기 사용을 막습니다. 실행 중인 작업을 강제로 멈추지는 않습니다.',
 };
+
+/** What a stop by the one operator is called once the target itself shows it. */
+const APPLIED_LABEL: Partial<Record<ContainmentOperation, string>> = { kill: '차단됨', drain: '비우기 적용됨', quarantine: '격리됨' };
+const NOT_APPLIED = '접수됨, 아직 적용되지 않음';
 
 export interface ContainmentPreset { operation: ContainmentOperation; nodeId: string | null; serial: number }
 
@@ -39,6 +48,8 @@ interface Props {
   onApproval: (approval: ContainmentApproval) => void;
   onResult: (result: ControlResult) => void;
 }
+
+const isSingle = (approval: ContainmentApproval) => singleOperatorFacts(approval) !== null;
 
 interface Loaded { approval: ContainmentApproval; control: ControlView | null; gateVersion: number | null }
 
@@ -69,6 +80,7 @@ const alertStyle: React.CSSProperties = { margin: 0, fontSize: '13px', color: 'v
 const row: React.CSSProperties = { display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'flex-end' };
 
 export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent, actor, preset, onApproval, onResult }) => {
+  const singleMode = useSingleOperatorMode();
   const [operation, setOperation] = useState<ContainmentOperation>('kill');
   const [nodeId, setNodeId] = useState('');
   const [reasonCode, setReasonCode] = useState<ContainmentReason>('maintenance');
@@ -91,6 +103,7 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
   const proposalKey = useRef<{ fingerprint: string; key: string } | null>(null);
   const pendingVote = useRef<{ approvalId: string; decision: 'approve' | 'reject'; nonce: string; key: string } | null>(null);
   const shown = useRef<ContainmentApproval | null>(null);
+  const shownControl = useRef<ControlView | null>(null);
   const busyRef = useRef(false);
   const mounted = useRef(true);
   const callbacks = useRef({ onApproval, onResult });
@@ -157,6 +170,7 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
   const show = useCallback((next: Loaded | null) => {
     if (!mounted.current) return;
     shown.current = next?.approval ?? null;
+    shownControl.current = next?.control ?? null;
     setLoaded(next);
     setNow(Date.now());
     if (next) callbacks.current.onApproval(next.approval);
@@ -185,7 +199,7 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
     try {
       await work();
     } catch (cause) {
-      if (mounted.current) setError(serverReason(cause));
+      if (mounted.current) setError(shown.current && isSingle(shown.current) ? singleFailure(cause, '요청을 처리하지 못했습니다.') : serverReason(cause));
     } finally {
       busyRef.current = false;
       if (mounted.current) setBusy(false);
@@ -259,12 +273,24 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
     setOwnRequests((current) => new Set(current).add(created.approvalId));
     show({ approval: { ...created, requestedBy: actor ?? undefined }, control: current, gateVersion: created.gateVersion });
     setWaitingRead((count) => count + 1);
+    if (singleMode && isSingle(created) && isProtective(created.operation)) await carryOut(created);
   });
 
   const open = (id: string) => run(async () => {
     show(null);
     await reload(id);
   });
+
+  // Back from the approval login: the request that was just approved still has to be carried out.
+  useEffect(() => {
+    if (!actor) return;
+    let approved: string | null = null;
+    try {
+      approved = sessionStorage.getItem(APPROVED_CONTAINMENT_KEY);
+      sessionStorage.removeItem(APPROVED_CONTAINMENT_KEY);
+    } catch { /* It can be opened by its number. */ }
+    if (isValidUuid(approved)) void open(approved);
+  }, [actor]);
 
   const challenge = () => run(async () => {
     if (!approval) return;
@@ -298,6 +324,50 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
     }
   });
 
+  const use = async (target: ContainmentApproval) => {
+    try {
+      const result = await executeContainment(target);
+      if (!isValidContainmentResult(result, target.operation, target.approvalId, target.nodeId)) {
+        throw new Error('실행 응답이 승인한 내용과 다르거나 계약 형식이 아닙니다.');
+      }
+      if (!mounted.current) return;
+      setUnconfirmedUse(null);
+      callbacks.current.onResult(result);
+      // The server consumed the approval in the same transaction that produced this result.
+      show({ approval: { ...target, status: 'consumed' }, control: isSingle(target) ? null : result.control, gateVersion: null });
+    } catch (cause) {
+      if (mounted.current) setUnconfirmedUse(isUncertainFailure(cause) ? target.approvalId : null);
+      throw cause;
+    }
+    // One operator has nobody to notice a mistake, so the target itself is read again before the screen says it is done.
+    if (isSingle(target)) await reload(target.approvalId);
+  };
+
+  /** The one operator's stop: noted down, decided and carried out in one press, going on from wherever it stands. */
+  const carryOut = async (from: ContainmentApproval) => {
+    let next = from;
+    if (next.status === 'pending') {
+      next = { ...await applyProtective(next), requestedBy: next.requestedBy };
+      show({ approval: next, control: shownControl.current, gateVersion: next.gateVersion });
+    }
+    if (next.status === 'approved') await use(next);
+  };
+  const applyNow = () => run(async () => {
+    if (!approval) return;
+    const { next, controlError } = await read(approval.approvalId);
+    show(next);
+    if (controlError) throw new Error(controlError);
+    await carryOut(next.approval);
+  });
+
+  const refuse = () => run(async () => {
+    if (!approval) return;
+    const answer = await rejectSingle({ kind: 'containment', approvalId: approval.approvalId }, approval.contentDigest);
+    if (!isContainmentApproval(answer) || !isSameApprovalContent(approval, answer)) throw new Error('결정 응답이 화면의 요청 내용과 다릅니다.');
+    show({ approval: { ...answer, requestedBy: approval.requestedBy }, control: loaded?.control ?? null, gateVersion: loaded?.gateVersion ?? null });
+    setWaitingRead((count) => count + 1);
+  });
+
   const execute = () => run(async () => {
     if (!approval) return;
     if (unconfirmedUse !== approval.approvalId) {
@@ -309,26 +379,22 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
         : approvalStaleReason(next.approval, { control: next.control!.version, gate: next.gateVersion! }, Date.now());
       if (reason) throw new Error(reason);
     }
-    try {
-      const result = await executeContainment(approval);
-      if (!isValidContainmentResult(result, approval.operation, approval.approvalId, approval.nodeId)) {
-        throw new Error('실행 응답이 승인한 내용과 다르거나 계약 형식이 아닙니다.');
-      }
-      if (!mounted.current) return;
-      setUnconfirmedUse(null);
-      callbacks.current.onResult(result);
-      // The server consumed the approval in the same transaction that produced this result.
-      show({ approval: { ...approval, status: 'consumed' }, control: result.control, gateVersion: null });
-    } catch (cause) {
-      if (mounted.current) setUnconfirmedUse(isUncertainFailure(cause) ? approval.approvalId : null);
-      throw cause;
-    }
+    await use(approval);
   });
 
   const versions = loaded?.control && loaded.gateVersion !== null
     ? { control: loaded.control.version, gate: loaded.gateVersion } : null;
-  const stale = approval ? approvalStaleReason(approval, versions, now) : null;
-  const mine = approvalId !== null && (ownRequests.has(approvalId) || approval?.requestedBy === actor);
+  const facts = approval ? singleOperatorFacts(approval) : null;
+  const protective = facts?.risk === 'protective';
+  // A used request of one operator says what it did in its status; being used is no fault of it.
+  const stale = approval && !(facts && approval.status === 'consumed') ? approvalStaleReason(approval, versions, now) : null;
+  const applied = approval?.status === 'consumed' && loaded?.control ? stillApplies(approval.operation, loaded.control) : null;
+  const singleStatus = approval && facts && (approval.status === 'consumed'
+    ? (applied === null ? '적용했다는 답을 받았습니다. 대상의 지금 상태는 아직 확인하지 못했습니다'
+      : applied ? APPLIED_LABEL[approval.operation] ?? '적용됨' : '적용됐지만 그 뒤에 상태가 다시 바뀌었습니다')
+    : approval.status === 'rejected' ? '거절됨'
+      : approval.status === 'approved' && !protective ? '승인됨, 아직 적용되지 않음' : NOT_APPLIED);
+  const mine = !facts && approvalId !== null && (ownRequests.has(approvalId) || approval?.requestedBy === actor);
   const myDecision = approvalId ? ownDecisions.get(approvalId) : undefined;
   const mustConfirmUse = approvalId !== null && unconfirmedUse === approvalId;
   const secondsLeft = approval ? Math.max(0, Math.floor((Date.parse(approval.expiresAt) - now) / 1000)) : 0;
@@ -337,7 +403,10 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
     <section aria-label="운영 조작 승인" data-testid="containment-approval-panel" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
       <div style={card} data-testid="containment-request-form">
         <h3 style={{ margin: 0, fontSize: '16px' }}>1. 승인 요청</h3>
-        <p style={note}>요청한 사람을 뺀 두 명이 승인해야 실행할 수 있습니다. 승인은 5분 동안 한 번만 쓸 수 있습니다.</p>
+        {singleMode ? <p data-testid="containment-single-mode" style={note}>
+          <strong>{SINGLE_OPERATOR_LABEL}</strong>. 비상 정지, 비우기, 격리는 운영자가 누르면 바로 적용합니다.
+          비상 정지 해제와 재개는 10분을 기다린 뒤 승인 로그인을 하고, 20분 안에 실행해야 합니다.
+        </p> : <p style={note}>요청한 사람을 뺀 두 명이 승인해야 실행할 수 있습니다. 승인은 5분 동안 한 번만 쓸 수 있습니다.</p>}
         <div style={row}>
           <label style={labelStyle}>조작
             <select data-testid="containment-operation" value={operation} style={field}
@@ -406,7 +475,7 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
         <div>
           <Button size="sm" data-testid="containment-propose" onClick={propose}
             disabled={!actor || busy || !targetReady || (operation === 'quarantine' && (!source || !stoppedInterval))}>
-            {OPERATION_LABEL[operation]} 승인 요청
+            {OPERATION_LABEL[operation]} {singleMode && isProtective(operation) ? '바로 적용' : '승인 요청'}
           </Button>
         </div>
       </div>
@@ -420,7 +489,7 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
             {waiting.items.map((item) => (
               <li key={item.approvalId} data-testid={`containment-waiting-${item.approvalId}`} style={{ ...row, alignItems: 'center' }}>
                 <span style={note}>
-                  {OPERATION_LABEL[item.operation]} · {nodeName(item.nodeId)} · 요청 {personName(item.requestedBy!, actor)} · 승인 {item.currentApprovals}/{item.requiredApprovals}명 · {new Date(item.expiresAt).toLocaleTimeString('ko-KR')} 만료
+                  {OPERATION_LABEL[item.operation]} · {nodeName(item.nodeId)} · 요청 {personName(item.requestedBy!, actor)} · {isSingle(item) ? `${NOT_APPLIED} · ${SINGLE_OPERATOR_LABEL}` : <>승인 {item.currentApprovals}/{item.requiredApprovals}명</>} · {new Date(item.expiresAt).toLocaleTimeString('ko-KR')} 만료
                 </span>
                 <Button size="sm" variant="secondary" data-testid={`containment-open-${item.approvalId}`} disabled={busy}
                   onClick={() => open(item.approvalId)}>내용 보기</Button>
@@ -464,7 +533,7 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
               <dt>만료</dt><dd data-testid="containment-expiry" style={{ margin: 0 }}>
                 {new Date(approval.expiresAt).toLocaleString('ko-KR')}{live && ` (${Math.floor(secondsLeft / 60)}분 ${secondsLeft % 60}초 남음)`}
               </dd>
-              <dt>상태</dt><dd data-testid="containment-status" style={{ margin: 0 }}>{STATUS_LABEL[approval.status]} · {approval.currentApprovals === undefined ? `필요한 승인 ${approval.requiredApprovals}명` : `승인 ${approval.currentApprovals}/${approval.requiredApprovals}명`}</dd>
+              <dt>상태</dt><dd data-testid="containment-status" style={{ margin: 0 }}>{facts ? <>{singleStatus} · {SINGLE_OPERATOR_LABEL}</> : <>{STATUS_LABEL[approval.status]} · {approval.currentApprovals === undefined ? `필요한 승인 ${approval.requiredApprovals}명` : `승인 ${approval.currentApprovals}/${approval.requiredApprovals}명`}</>}</dd>
             </dl>
 
             {stale && <p role="alert" data-testid="containment-unusable" style={alertStyle}>{stale}</p>}
@@ -477,7 +546,20 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
             {approval.status === 'pending' && !stale && myDecision && (
               <p data-testid="containment-decided" style={note}>내 승인을 보냈습니다. 다른 한 명의 승인이 더 필요합니다.</p>
             )}
-            {approval.status === 'pending' && !stale && !mine && !myDecision && (nonce ? (
+            {facts && <SingleDecision facts={facts} />}
+            {facts && !protective && approval.status === 'pending' && !stale && (
+              <SingleOperatorApproval key={facts.requestId} target={{ kind: 'containment', approvalId: approval.approvalId }} facts={facts}
+                digest={approval.contentDigest} expiresAt={approval.expiresAt} reviewed={loaded?.control != null} />
+            )}
+            {facts && !stale && !mustConfirmUse && (approval.status === 'pending' || (protective && approval.status === 'approved')) && (
+              <div style={row}>
+                {protective && <Button size="sm" variant="danger" data-testid="containment-apply-now" disabled={!actor || busy} onClick={applyNow}>
+                  {OPERATION_LABEL[approval.operation]} 지금 적용
+                </Button>}
+                {approval.status === 'pending' && <Button size="sm" variant="secondary" data-testid="containment-single-reject" disabled={!actor || busy} onClick={refuse}>요청 거절</Button>}
+              </div>
+            )}
+            {!facts && approval.status === 'pending' && !stale && !mine && !myDecision && (nonce ? (
               <div style={row}>
                 <p style={note}>위 내용이 맞는지 확인하고 60초 안에 결정하세요.</p>
                 <Button size="sm" data-testid="containment-approve" disabled={!actor || busy} onClick={() => decide('approve')}>승인</Button>
@@ -491,7 +573,7 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
               </div>
             ))}
 
-            {((approval.status === 'approved' && !stale) || mustConfirmUse) && (
+            {((approval.status === 'approved' && !stale && !protective) || mustConfirmUse) && (
               <div style={row}>
                 <Button size="sm" variant={isGlobalOperation(approval.operation) || approval.operation === 'quarantine' ? 'danger' : 'primary'}
                   data-testid="containment-execute" disabled={!actor || busy} onClick={execute}>

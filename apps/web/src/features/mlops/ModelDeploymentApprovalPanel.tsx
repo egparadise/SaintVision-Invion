@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useSingleOperatorMode } from '@/shared/api/approvalMode';
 import { Button } from '@/shared/ui/Button';
 import {
   formatDeploymentApprovalError,
@@ -64,6 +65,7 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
   onRecorded,
   onAnnounce,
 }) => {
+  const singleMode = useSingleOperatorMode();
   const [environment, setEnvironment] = useState<ModelDeploymentEnvironment>('lab');
   const [contentSha256, setContentSha256] = useState('');
   const [approvalIdInput, setApprovalIdInput] = useState('');
@@ -380,6 +382,13 @@ export const ModelDeploymentApprovalPanel: React.FC<ModelDeploymentApprovalPanel
       }
     }
   };
+
+  if (singleMode) return (
+    <p role="status" data-testid="deployment-single-mode">
+      지금은 한 사람 승인 방식이라 모델 배포 기록을 남길 수 없습니다. 배포 기록에는 요청한 사람이 아닌 두 사람의 확인이 필요하기 때문입니다.
+      모델 실행은 할 수 있습니다.
+    </p>
+  );
 
   return (
     <div data-testid="deployment-approval-workflow" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>

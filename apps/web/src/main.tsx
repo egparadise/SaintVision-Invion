@@ -3,6 +3,8 @@ import ReactDOM from 'react-dom/client';
 import { App } from '@/app/App';
 import './index.css';
 import { isDraftReturn } from '@/features/auth/session';
+import { isApprovalCallback } from '@/features/auth/approvalLogin';
+import { ApprovalCallback } from '@/features/auth/ApprovalCallback';
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {
@@ -11,7 +13,7 @@ if (!rootElement) {
 
 ReactDOM.createRoot(rootElement).render(
   <React.StrictMode>
-    {isDraftReturn() ? <p>원래 탭에서 로그인을 확인하고 있습니다.</p> : <App />}
+    {isApprovalCallback() ? <ApprovalCallback /> : isDraftReturn() ? <p>원래 탭에서 로그인을 확인하고 있습니다.</p> : <App />}
   </React.StrictMode>
 );
 

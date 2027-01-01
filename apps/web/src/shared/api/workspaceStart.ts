@@ -1,3 +1,4 @@
+import { singleOperatorFacts } from './singleOperator';
 import { apiClient } from './client';
 import { calculateSha256 } from '../utils/crypto';
 import type { StartRequestIds } from './startRequestIds';
@@ -269,7 +270,7 @@ export async function enqueueWorkspaceStart(
   runId: string,
   view: WorkspaceStartView,
 ): Promise<WorkspaceStartEnqueueResult> {
-  if (!view.approval || view.approval.status !== 'approved') throw new Error('두 사람의 승인이 아직 완료되지 않았습니다.');
+  if (!view.approval || view.approval.status !== 'approved') throw new Error(`${view.approval && singleOperatorFacts(view.approval) ? '운영자의' : '두 사람의'} 승인이 아직 완료되지 않았습니다.`);
   return apiClient<WorkspaceStartEnqueueResult>(
     `/v1/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/start/enqueue`, {
       method: 'POST', idempotencyKey: `workspace-start-enqueue:${runId}:${view.startId}`, expectedStatus: 202,

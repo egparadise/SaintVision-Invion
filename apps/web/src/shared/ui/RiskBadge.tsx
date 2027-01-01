@@ -4,6 +4,8 @@ import { RiskLevel } from '@/contracts/types';
 export interface RiskBadgeProps {
   level: RiskLevel;
   showDescription?: boolean;
+  /** The request is decided by one operator, so the badge must not ask for two people. */
+  singleOperator?: boolean;
 }
 
 export interface RiskConfigItem {
@@ -59,8 +61,9 @@ export function getRiskLevelConfig(level: unknown): RiskConfigItem {
   };
 }
 
-export const RiskBadge: React.FC<RiskBadgeProps> = ({ level, showDescription = true }) => {
-  const config = getRiskLevelConfig(level);
+export const RiskBadge: React.FC<RiskBadgeProps> = ({ level, showDescription = true, singleOperator = false }) => {
+  const known = getRiskLevelConfig(level);
+  const config = singleOperator && level === 'L2' ? { ...known, description: '한 사람 승인 필요 (주의)' } : known;
 
   return (
     <span

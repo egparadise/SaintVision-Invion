@@ -1,3 +1,4 @@
+import { singleOperatorFacts } from './singleOperator';
 import { ApiError, apiClient } from './client';
 import { requireOwner, sessionOwner } from './sessionOwner';
 import { BindingNotReleasableError } from './workspaceProblem';
@@ -62,7 +63,7 @@ export async function enqueueBinding(projectId: string, runId: string, bindingId
   const owner = sessionOwner();
   const current = await fetchBinding(projectId, runId, bindingId);
   requireOwner(owner);
-  if (current.approval.status !== 'approved') throw new Error('두 사람의 승인이 아직 끝나지 않았습니다.');
+  if (current.approval.status !== 'approved') throw new Error(`${singleOperatorFacts(current.approval) ? '운영자의' : '두 사람의'} 승인이 아직 끝나지 않았습니다.`);
   return apiClient(`${bindingUrl(bindingId)}/enqueue`, {
     method: 'POST', body: '{}', expectedStatus: 202, idempotencyKey: `business-enqueue:${bindingId}`,
   });

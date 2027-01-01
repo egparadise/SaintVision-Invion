@@ -7,6 +7,9 @@ import { useModalA11y } from '@/shared/ui/useModalA11y';
 import { checkServerClock, doubtServerClock, serverNow } from '@/shared/api/serverClock';
 import { useServerClock } from './useServerClock';
 import { getApprovalStatusConfig } from './ApprovalCenter';
+import { SINGLE_OPERATOR_LABEL, singleOperatorFacts } from '@/shared/api/singleOperator';
+import { runTarget } from '@/features/auth/approvalLogin';
+import { SingleDecision, SingleOperatorApproval } from './SingleOperatorApproval';
 
 /** A timer this late means that the page or the PC stood still. */
 const MAX_LATE_MS = 3000;
@@ -84,17 +87,21 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
   const diffRequired = approval.riskLevel === 'L3';
   const isDiffLoadFailed = diffRequired && !hasDiff;
 
+  const single = singleOperatorFacts(approval);
+
   // Two-Person Rule constraint
-  const isRequester = Boolean(approval.requestedBy && approval.requestedBy === currentUserId);
+  const isRequester = !single && Boolean(approval.requestedBy && approval.requestedBy === currentUserId);
   const isFirstApprover = Boolean(currentUserId) && approval.firstApprovedBy === currentUserId;
   const isWaitingSecondApproval = approval.requiredApprovals !== 1 &&
     approval.status === 'pending' && Boolean(approval.firstApprovedBy && !approval.secondApprovedBy);
   const isSelfApprovalBlocked = (isWaitingSecondApproval && isFirstApprover) || isRequester;
 
+  const reviewed = Boolean(currentUserId && reviewedAction && reviewedAction.actionDigest === approval.actionDigest && approval.riskLevel && approval.command);
   const canApprove =
+    !single &&
     trusted &&
     !isExpired &&
-    Boolean(currentUserId && reviewedAction && reviewedAction.actionDigest === approval.actionDigest && approval.riskLevel && approval.command) &&
+    reviewed &&
     !isSubmitting &&
     (!diffRequired || hasDiff) &&
     !isSelfApprovalBlocked &&
@@ -151,7 +158,7 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          {approval.riskLevel ? <RiskBadge level={approval.riskLevel} /> : <span>위험도 미관측</span>}
+          {approval.riskLevel ? <RiskBadge level={approval.riskLevel} singleOperator={single !== null} /> : <span>위험도 미관측</span>}
           <h2 style={{ fontSize: '1.125rem', fontWeight: 600 }}>
             승인 요청: <code>{approval.id}</code>
           </h2>
@@ -220,7 +227,7 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
 
       <div style={{ padding: '24px' }}>
         {approval.status === 'pending' && (!approval.riskLevel || !approval.command) && <p role="status">승인할 작업 내용과 위험도를 확인하지 못해 승인이 보류됩니다.</p>}
-        <p>작업 다이제스트: <code>{approval.actionDigest ?? '미관측'}</code> · 필요 승인 수: {approval.requiredApprovals ?? '미관측'}</p>
+        <p>작업 다이제스트: <code>{approval.actionDigest ?? '미관측'}</code> · {single ? SINGLE_OPERATOR_LABEL : <>필요 승인 수: {approval.requiredApprovals ?? '미관측'}</>}</p>
         {/* Key Execution Metadata Grid */}
         <div
           style={{
@@ -339,6 +346,10 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
               ? `현재 ${approval.secondApprovedBy ? 2 : approval.firstApprovedBy ? 1 : 0}/2 승인.`
               : '현재 투표 내역은 이 응답에 포함되지 않습니다.'}
           </p>}
+          {single && (approval.status === 'pending' && !isExpired
+            ? <SingleOperatorApproval key={single.requestId} target={runTarget(approval)} facts={single}
+                digest={approval.actionDigest ?? ''} expiresAt={approval.expiresAt} reviewed={reviewed && (!diffRequired || hasDiff)} />
+            : <SingleDecision facts={single} />)}
           {isRequester && approval.status === 'pending' && (
             <div style={{ marginTop: '8px', color: 'var(--color-status-offline)', fontWeight: 600 }}>
               요청자 승인 차단: 요청자 본인({currentUserId})은 2인 승인 원칙(Two-Person Rule)에 따라 자체 승인할 수 없습니다.
@@ -363,7 +374,7 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
             반려
           </Button>
 
-          <Button
+          {!single && <Button
             variant="primary"
             size="md"
             disabled={!canApprove}
@@ -371,7 +382,7 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
             onClick={handleConfirmApprove}
           >
             {isWaitingSecondApproval ? '2차 최종 승인 확정' : '승인 확정'}
-          </Button>
+          </Button>}
         </div>
       </div>
 

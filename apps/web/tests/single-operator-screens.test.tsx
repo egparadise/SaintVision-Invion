@@ -1,0 +1,457 @@
+// @vitest-environment happy-dom
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+import { webcrypto } from 'node:crypto';
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApprovalCallback } from '../src/features/auth/ApprovalCallback';
+import { APPROVAL_STORAGE_KEY, APPROVED_CONTAINMENT_KEY, approvalLoginUrl, runTarget, type ApprovalTarget } from '../src/features/auth/approvalLogin';
+import { ApprovalModePanel } from '../src/features/admin/ApprovalModePanel';
+import { ContainmentApprovalPanel } from '../src/features/admin/ContainmentApprovalPanel';
+import { ApprovalDetail } from '../src/features/approvals/ApprovalDetail';
+import { ApprovalCenter } from '../src/features/approvals/ApprovalCenter';
+import { GitReview } from '../src/features/editor/GitReview';
+import { ModelRunProgress } from '../src/features/modelRuns/ModelRunProgress';
+import { ModelDeploymentApprovalPanel } from '../src/features/mlops/ModelDeploymentApprovalPanel';
+import { noteApprovalMode } from '../src/shared/api/approvalMode';
+import { setAuthToken } from '../src/shared/api/client';
+import { decideApproval, _resetKernelMutationCache } from '../src/shared/api/kernelMutations';
+import { fetchObservedApprovals } from '../src/shared/api/runApprovalObservation';
+import { doubtServerClock } from '../src/shared/api/serverClock';
+import { isContainmentApproval } from '../src/shared/api/containment';
+
+const project = 'prj_' + 'A'.repeat(26);
+const run = 'run_' + 'B'.repeat(26);
+const approvalId = 'apr_' + 'C'.repeat(26);
+const uuid = '22222222-2222-4222-8222-222222222222';
+const requestId = '11111111-1111-4111-8111-111111111111';
+const digest = 'a'.repeat(64);
+const nonce = 'n'.repeat(43);
+const origin = window.location.origin;
+/** Nothing that looks like two people may stand on a screen of one. */
+const TWO = /두 사람|두 명|2인|\d\s*\/\s*2|1\/1|2차|필요 승인 수|명이 승인/;
+const MODE = '한 사람 승인 (다른 사람이 확인하지 않음)';
+
+let now = 0;
+const at = (ms: number) => new Date(now + ms).toISOString();
+const decision = (over: object = {}) => ({ decision: 'approve', operatorSubject: 'oidc:operator', selfRequested: true, decidedAt: at(0), ...over });
+const single = (over: object = {}) => ({
+  approvalMode: 'single-operator', approvalModeVersion: 1, requestId, risk: 'normal', notBefore: at(-60_000), operatorDecision: null, requiredApprovals: 1, ...over,
+});
+const login = { client_id: 'sv-approval', nonce, redirect_uri: `${origin}/approval-callback`, scope: 'openid inv.api', prompt: 'login',
+  max_age: 300, response_type: 'code', code_challenge_method: 'S256' };
+const runRow = (over: object = {}) => ({ approvalId, projectId: project, runId: run, requesterId: 'me', actionDigest: digest, policyVersion: 'v1',
+  status: 'pending', expiresAt: at(600_000), runVersion: 3, ...single(), ...over });
+const review = (over: object = {}) => ({ approval: runRow(over), riskLevel: 'L2', policyDigest: 'b'.repeat(64), workload: {
+  kind: 'Workload', projectId: project, workspaceId: 'wsp_1', command: ['python', 'train.py'], imageDigest: 'sha256:' + 'c'.repeat(64),
+  timeoutSeconds: 60, resources: { cpuMillis: 1, memoryBytes: 1, gpuCount: 0, minVramBytes: 0 } } });
+const containment = (over: object = {}) => ({ approvalId: uuid, operation: 'kill', nodeId: null, expectedVersion: 1, gateVersion: 1, reasonCode: 'maintenance',
+  contentDigest: digest, status: 'pending', expiresAt: at(300_000), requestedBy: 'me', currentApprovals: 0, ...single({ risk: 'protective' }), ...over });
+const control = (over: object = {}) => ({ nodeId: null, version: 1, killSwitchActive: false, nodeStatus: null, activeLeases: 0, pendingDeliveries: 0,
+  unsettledRuns: 0, settled: true, ...over });
+const git = (over: object = {}) => ({ operationId: uuid, projectId: project, runId: run, phase: 'pending', contentDigest: digest, expiresAt: at(600_000), votes: [], result: null,
+  proposal: { operationId: uuid, projectId: project, runId: run, requesterId: 'me', mode: 'push', repository: 'repo', branch: 'main', commit: 'd'.repeat(40),
+    checkoutId: 'chk', expectedRevision: 1, snapshotSha256: digest },
+  snapshot: { files: [{ path: 'a.py', sizeBytes: 1, sha256: digest, dataBase64: btoa('print(1)') }] }, ...single(), ...over });
+
+type Answer = { status?: number; body?: unknown; fail?: boolean };
+type Call = { method: string; path: string; auth: string | null; body: any; key: string | null };
+let calls: Call[] = [];
+let answers: Record<string, Answer | Answer[] | ((call: Call) => Answer)> = {};
+const sent = (method: string, path: string) => calls.filter((call) => call.method === method && call.path === path);
+const problem = (status: number, code: string) => ({ type: 'about:blank', title: '거절', status, code, category: code.split('-')[0], detail: '', retryable: false,
+  traceId: '0'.repeat(32), causeRef: null, evidenceId: null });
+
+let host: HTMLDivElement; let root: Root;
+const q = (id: string) => host.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
+const text = () => host.textContent ?? '';
+const settle = async () => { for (let i = 0; i < 12; i += 1) await act(async () => { await Promise.resolve(); await new Promise((done) => setTimeout(done, 0)); }); };
+const show = async (node: React.ReactNode) => { await act(async () => { root.render(node); }); await settle(); };
+const click = async (element: Element | null, times = 1) => {
+  expect(element).not.toBeNull();
+  await act(async () => { for (let i = 0; i < times; i += 1) (element as HTMLElement).click(); });
+  await settle();
+};
+
+beforeEach(() => {
+  now = Date.now();
+  calls = []; answers = {};
+  sessionStorage.clear();
+  window.history.replaceState({}, '', '/');
+  Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+  (window as any).__SAINTVISION_CONFIG__ = { clientId: 'portal', idpAuthorizeUrl: 'https://idp.test/auth', idpTokenUrl: 'https://idp.test/token' };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: any = {}) => {
+    const headers = new Headers(init.headers);
+    const body = init.body instanceof URLSearchParams ? Object.fromEntries(init.body) : init.body ? JSON.parse(init.body) : undefined;
+    const call = { method: init.method ?? 'GET', path: String(url), auth: headers.get('Authorization'), body, key: headers.get('Idempotency-Key') };
+    calls.push(call);
+    const known = answers[`${call.method} ${call.path}`];
+    const answer = typeof known === 'function' ? known(call) : Array.isArray(known) ? (known.length > 1 ? known.shift()! : known[0]) : known;
+    if (!answer) return new Response(JSON.stringify(problem(404, 'RES-0004')), { status: 404, headers: { 'content-type': 'application/json' } });
+    if (answer.fail) throw new TypeError('network');
+    return new Response(JSON.stringify(answer.body), { status: answer.status ?? 200, headers: { 'content-type': 'application/json', date: new Date().toUTCString() } });
+  }));
+  answers['POST https://idp.test/token'] = { body: { access_token: 'approval-token', token_type: 'Bearer' } };
+  answers['GET /v1/operations/approval-mode'] = { body: { approvalMode: 'single-operator', approvalModeVersion: 1, changedAt: at(-1000) } };
+  setAuthToken('portal-token');
+  _resetKernelMutationCache();
+  host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => root.unmount()); host.remove();
+  noteApprovalMode(null); setAuthToken(null); vi.unstubAllGlobals();
+});
+
+const reviewUrl = `/v1/projects/${project}/approvals/${approvalId}/review`;
+const decisionUrl = `/v1/projects/${project}/approvals/${approvalId}/decision`;
+const item = async (over: object = {}) => {
+  answers[`GET /v1/projects/${project}/approvals`] = { body: { items: [runRow(over)], nextCursor: null } };
+  return (await fetchObservedApprovals(project))[0];
+};
+/** Everything up to the moment the browser is back from the login server. */
+async function comeBack(target: ApprovalTarget, over: { digest?: string; confirmBy?: string } = {}) {
+  const url = new URL(await approvalLoginUrl({ target, requestId, digest: over.digest ?? digest }, { nonce, expiresAt: over.confirmBy ?? at(300_000), login } as never));
+  window.history.replaceState({}, '', `/approval-callback?code=one&state=${url.searchParams.get('state')}`);
+  setAuthToken(null);
+  calls = [];
+  await show(<React.StrictMode><ApprovalCallback /></React.StrictMode>);
+}
+
+describe('the page after the approval login', () => {
+  it('shows the same request and digest, and approves only after the button', async () => {
+    const target = runTarget({ ...await item(), command: 'secret command' });
+    answers[`GET ${reviewUrl}`] = { body: review() };
+    answers[`POST ${decisionUrl}`] = { body: runRow({ status: 'approved', operatorDecision: decision() }) };
+    await comeBack(target);
+    expect(sent('POST', 'https://idp.test/token')).toHaveLength(1);
+    expect(q('approval-confirm')?.dataset.phase).toBe('review');
+    expect(text()).toContain('train.py'); expect(q('approval-confirm-digest')?.textContent).toBe(digest);
+    expect(text()).toContain(MODE); expect(text()).not.toMatch(TWO);
+    expect(sent('POST', decisionUrl)).toHaveLength(0);
+    expect(document.activeElement).toBe(host.querySelector('h1'));
+    await click(q('approval-confirm-approve'), 2);
+    expect(sent('POST', decisionUrl)).toHaveLength(1);
+    expect(sent('POST', decisionUrl)[0]).toMatchObject({ auth: 'Bearer approval-token', body: { decision: 'approve', nonce, actionDigest: digest } });
+    expect(q('approval-confirm')?.dataset.phase).toBe('done');
+    expect(text()).toContain('아직 실행되지 않았습니다'); expect(text()).not.toMatch(TWO);
+    expect(calls.every((call) => call.path.startsWith('https://idp.test') || call.auth === 'Bearer approval-token')).toBe(true);
+    expect(JSON.stringify({ ...sessionStorage })).not.toContain('approval-token');
+  });
+
+  it('keeps the command out of the browser storage while the login is under way', async () => {
+    await approvalLoginUrl({ target: runTarget({ ...await item(), command: 'secret command' }), requestId, digest }, { nonce, expiresAt: at(1000), login } as never);
+    expect(sessionStorage.getItem(APPROVAL_STORAGE_KEY)).not.toContain('secret command');
+  });
+
+  it.each([
+    ['another digest', { digest: 'e'.repeat(64) }, {}], ['another request', {}, { requestId: uuid }], ['two approvers', {}, { approvalMode: 'independent-two', requiredApprovals: 1 }],
+  ])('approves nothing when the request came back with %s', async (_name, before, after) => {
+    const target = runTarget(await item());
+    answers[`GET ${reviewUrl}`] = { body: review(after) };
+    await comeBack(target, before);
+    expect(q('approval-confirm')?.dataset.phase).toBe('stopped');
+    expect(q('approval-confirm-approve')).toBeNull();
+    expect(sent('POST', decisionUrl)).toHaveLength(0);
+  });
+
+  it('can do nothing after a reload, and does not say that nothing was approved', async () => {
+    await comeBack(runTarget(await item()));
+    await act(async () => root.unmount()); root = createRoot(host); calls = [];
+    await show(<ApprovalCallback />);
+    expect(calls).toHaveLength(0);
+    expect(q('approval-confirm')?.dataset.phase).toBe('over');
+    expect(text()).not.toContain('승인하지 않았습니다');
+  });
+
+  it('forgets the token when the page is left, so the back button cannot approve', async () => {
+    const target = runTarget(await item());
+    answers[`GET ${reviewUrl}`] = { body: review() };
+    await comeBack(target);
+    await act(async () => { window.dispatchEvent(new Event('pagehide')); });
+    expect(q('approval-confirm')?.dataset.phase).toBe('over');
+    expect(q('approval-confirm-approve')).toBeNull();
+  });
+
+  it('after a lost answer reads the outcome before it lets anyone send again', async () => {
+    const target = runTarget(await item());
+    answers[`GET ${reviewUrl}`] = [{ body: review() }, { body: review({ status: 'approved', operatorDecision: decision() }) }];
+    answers[`POST ${decisionUrl}`] = { fail: true };
+    await comeBack(target);
+    await click(q('approval-confirm-approve'));
+    expect(q('approval-confirm')?.dataset.phase).toBe('unconfirmed');
+    expect(text()).toContain('이미 승인됐을 수 있습니다');
+    expect(q('approval-confirm-approve')).toBeNull();
+    await click(q('approval-confirm-reread'));
+    expect(q('approval-confirm')?.dataset.phase).toBe('done');
+    expect(sent('POST', decisionUrl)).toHaveLength(1);
+  });
+
+  it('sends a second time with the same key, and a refusal then does not mean that nothing was approved', async () => {
+    const target = runTarget(await item());
+    answers[`GET ${reviewUrl}`] = { body: review() };
+    answers[`POST ${decisionUrl}`] = [{ fail: true }, { status: 409, body: problem(409, 'AUTH-0031') }];
+    await comeBack(target);
+    await click(q('approval-confirm-approve')); await click(q('approval-confirm-reread')); await click(q('approval-confirm-approve'));
+    const [first, second] = sent('POST', decisionUrl);
+    expect(second.key).toBe(first.key); expect(second.body).toEqual(first.body);
+    expect(q('approval-confirm')?.dataset.phase).toBe('unconfirmed');
+  });
+
+  it.each([['AUTH-0082', 403, '승인 로그인을 다시'], ['AUTH-0083', 409, '승인 방식이 바뀌어'], ['AUTH-0081', 409, '기다리는 시간']])(
+    'says what %s means', async (code, status, words) => {
+      const target = runTarget(await item());
+      answers[`GET ${reviewUrl}`] = { body: review() };
+      answers[`POST ${decisionUrl}`] = { status, body: problem(status, code) };
+      await comeBack(target);
+      await click(q('approval-confirm-approve'));
+      expect(q('approval-confirm')?.dataset.phase).toBe('stopped'); expect(text()).toContain(words);
+    });
+
+  it('does not send once the confirmation time is over', async () => {
+    const target = runTarget(await item());
+    answers[`GET ${reviewUrl}`] = { body: review() };
+    await comeBack(target, { confirmBy: at(-1000) });
+    expect((q('approval-confirm-approve') as HTMLButtonElement).disabled).toBe(true);
+    expect(text()).toContain('확인 시간이 지나');
+  });
+
+  it('reads the request again when the clock was in doubt', async () => {
+    const target = runTarget(await item());
+    answers[`GET ${reviewUrl}`] = { body: review() };
+    await comeBack(target);
+    await act(async () => { doubtServerClock(); }); await settle();
+    expect(sent('GET', reviewUrl)).toHaveLength(2);
+    expect((q('approval-confirm-approve') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('approves the start of everything again and leaves its number for the portal', async () => {
+    const url = `/v1/operations/containment-approvals/${uuid}`;
+    const row = containment({ operation: 'clear', risk: 'high' });
+    answers[`GET ${url}`] = { body: row };
+    answers[`POST ${url}/decision`] = { body: { ...row, status: 'approved', operatorDecision: decision() } };
+    await comeBack({ kind: 'containment', approvalId: uuid });
+    expect(text()).toContain('비상 정지 해제'); expect(text()).not.toMatch(TWO);
+    await click(q('approval-confirm-approve'));
+    expect(sent('POST', `${url}/decision`)[0].body).toEqual({ decision: 'approve', nonce, contentDigest: digest });
+    expect(text()).toContain('아직 적용되지 않았습니다');
+    expect(sessionStorage.getItem(APPROVED_CONTAINMENT_KEY)).toBe(uuid);
+  });
+
+  it('approves a Git proposal with its files in view', async () => {
+    const url = `/v1/projects/${project}/git/${uuid}`;
+    answers[`GET ${url}`] = { body: git() };
+    answers[`POST ${url}/votes`] = { body: git({ operatorDecision: decision() }) };
+    await comeBack({ kind: 'git', projectId: project, operationId: uuid });
+    expect(text()).toContain('print(1)');
+    await click(q('approval-confirm-approve'));
+    expect(sent('POST', `${url}/votes`)[0].body).toEqual({ decision: 'approve', nonce, contentDigest: digest });
+    expect(q('approval-confirm')?.dataset.phase).toBe('done');
+  });
+
+  it('shows a document only when its text has the digest that is approved', async () => {
+    const document = '{"purpose":"창설"}';
+    const sha = Buffer.from(await webcrypto.subtle.digest('SHA-256', new TextEncoder().encode(document))).toString('hex');
+    const url = `/v1/operations/single-documents/${uuid}`;
+    const { requiredApprovals: _none, ...facts } = single({ risk: 'high' });
+    answers[`GET ${url}`] = { body: { documentId: uuid, document, contentDigest: sha, expiresAt: at(600_000), ...facts } };
+    await comeBack({ kind: 'document', documentId: uuid }, { digest: sha });
+    expect(text()).toContain(document); expect(q('approval-confirm')?.dataset.phase).toBe('review');
+    await act(async () => root.unmount()); root = createRoot(host);
+    answers[`GET ${url}`] = { body: { documentId: uuid, document: document + ' ', contentDigest: sha, expiresAt: at(600_000), ...facts } };
+    await comeBack({ kind: 'document', documentId: uuid }, { digest: sha });
+    expect(text()).not.toContain('창설'); expect(q('approval-confirm-approve')).toBeNull();
+  });
+
+  it('finishes the try-out of the login once and approves nothing', async () => {
+    const url = `/v1/operations/approval-login/${uuid}/finish`;
+    answers[`POST ${url}`] = { body: { measurementId: uuid, clientId: 'sv-approval', authTime: 1_800_000_000, amr: ['pwd', 'otp'], passed: true, resultSha256: digest } };
+    await comeBack({ kind: 'measurement', measurementId: uuid });
+    expect(sent('POST', url)).toHaveLength(1);
+    expect(sent('POST', url)[0]).toMatchObject({ auth: 'Bearer approval-token', body: {} });
+    for (const part of [uuid, digest, 'pwd, otp', '통과했습니다', '승인 방식은 바뀌지 않았고']) expect(text()).toContain(part);
+    expect(calls).toHaveLength(2);
+  });
+});
+
+describe('requests of one operator in the portal', () => {
+  const detail = async (over: object = {}, user = 'me') => {
+    const approval = { ...await item(over), command: '["python"]', riskLevel: 'L2' as const, target: 'wsp_1' };
+    await show(<ApprovalDetail approval={approval} currentUserId={user} onApprove={vi.fn()} onReject={vi.fn()}
+      reviewedAction={{ approvalId, projectId: project, actionDigest: digest, runVersion: 3 }} />);
+  };
+  it('lets the requester go to the login after the wait, and not before', async () => {
+    await detail({ notBefore: at(90_000) });
+    expect(q('single-approval')?.dataset.phase).toBe('waiting');
+    expect(q('single-approval-wait')?.textContent).toMatch(/^1분 (29|30|31|28)초$/);
+    expect((q('single-approval-login') as HTMLButtonElement).disabled).toBe(true);
+    expect(text()).toContain(MODE); expect(text()).not.toMatch(TWO);
+    await act(async () => root.unmount()); root = createRoot(host);
+    await detail();
+    expect(q('single-approval')?.dataset.phase).toBe('ready');
+    expect((q('single-approval-login') as HTMLButtonElement).disabled).toBe(false);
+  });
+  it('asks for one confirmation value however often the button is pressed, and sends no approval from the portal', async () => {
+    await detail();
+    const challenge = `/v1/projects/${project}/approvals/${approvalId}/challenge`;
+    answers[`POST ${challenge}`] = { body: { approvalId, requestId, nonce, expiresAt: at(300_000), login } };
+    const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => undefined);
+    await click(q('single-approval-login'), 3);
+    expect(sent('POST', challenge)).toHaveLength(1);
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(String(assign.mock.calls[0][0])).toContain('client_id=sv-approval');
+    expect(sent('POST', decisionUrl)).toHaveLength(0);
+    assign.mockRestore();
+  });
+  it('does not go to the login with a value of another request', async () => {
+    await detail();
+    answers[`POST /v1/projects/${project}/approvals/${approvalId}/challenge`] = { body: { approvalId, requestId: uuid, nonce, expiresAt: at(300_000), login } };
+    const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => undefined);
+    await click(q('single-approval-login'));
+    expect(assign).not.toHaveBeenCalled(); expect(q('single-approval-error')).not.toBeNull();
+    assign.mockRestore();
+  });
+  it('records it as one person, also in the list', async () => {
+    const approval = await item({ status: 'approved', operatorDecision: decision() });
+    await show(<ApprovalDetail approval={approval} currentUserId="me" onApprove={vi.fn()} onReject={vi.fn()} />);
+    expect(q('single-decision')?.textContent).toContain('요청한 사람과 결정한 사람이 같습니다');
+    expect(text()).not.toMatch(TWO);
+    answers[`GET ${reviewUrl}`] = { body: review({ status: 'approved', operatorDecision: decision() }) };
+    await show(<ApprovalCenter approvals={[approval]} currentUserId="me" onApprove={vi.fn()} onReject={vi.fn()} />);
+    expect(q(`approval-single-${approvalId}`)?.textContent).toBe(MODE); expect(text()).not.toMatch(TWO);
+  });
+  it('refuses at once without a confirmation value', async () => {
+    answers[`POST ${decisionUrl}`] = { body: runRow({ status: 'rejected' }) };
+    const approval = await item({ notBefore: at(60_000) }); calls = [];
+    await decideApproval(approval, 'reject');
+    expect(calls).toHaveLength(1); expect(calls[0].body).toEqual({ decision: 'reject', actionDigest: digest });
+    await expect(decideApproval(approval, 'approve')).rejects.toThrow('승인 로그인');
+  });
+  it('offers the login and no votes for a Git proposal, and the apply only after the decision', async () => {
+    const url = `/v1/projects/${project}/git/${uuid}`;
+    answers[`GET ${url}`] = { body: git() };
+    await show(<GitReview projectId={project} proposed={git() as never} />);
+    expect(text()).toContain(MODE); expect(text()).not.toMatch(TWO);
+    const button = (name: string) => [...host.querySelectorAll('button')].find((it) => it.textContent?.trim() === name);
+    expect(button('Git 제안 승인')).toBeUndefined(); expect(button('Git 제안 적용')!.disabled).toBe(true);
+    answers[`POST ${url}/votes`] = { body: git({ phase: 'rejected', operatorDecision: decision({ decision: 'reject' }) }) };
+    await click(button('Git 제안 거절')!);
+    expect(sent('POST', `${url}/votes`)[0].body).toEqual({ decision: 'reject', contentDigest: digest });
+    await act(async () => root.unmount()); root = createRoot(host);
+    answers[`GET ${url}`] = { body: git({ operatorDecision: decision() }) };
+    await show(<GitReview projectId={project} proposed={git() as never} />);
+    expect(button('Git 제안 적용')!.disabled).toBe(false); expect(q('single-approval')).toBeNull();
+  });
+  it('tells a model run that one operator approves it', async () => {
+    noteApprovalMode('single-operator');
+    answers[`GET /v1/projects/${project}/runs/${run}`] = { body: { runId: run, projectId: project, state: 'awaiting_approval', version: 3, attempt: 0 } };
+    answers[`GET /v1/projects/${project}/approvals?runId=${run}`] = { body: { items: [runRow()], nextCursor: null } };
+    await show(<ModelRunProgress projectId={project} runId={run} accountId="me" nodeName={(id) => id} />);
+    expect(text()).toContain(MODE); expect(text()).not.toMatch(TWO);
+  });
+  it('closes the deployment record, which needs two people', async () => {
+    noteApprovalMode('single-operator');
+    await show(<ModelDeploymentApprovalPanel {...{ projectId: project, modelId: 'm', version: '1', canRequest: true, canApprove: true, onRecorded: vi.fn(),
+      conditions: { state: 'ready', deployMissing: [], releaseMissing: [] } } as never} />);
+    expect(q('deployment-single-mode')).not.toBeNull(); expect(host.querySelector('button')).toBeNull();
+  });
+});
+
+describe('stopping and starting again by one operator', () => {
+  const base = '/v1/operations/containment-approvals';
+  const panel = async (onResult = vi.fn()) => {
+    noteApprovalMode('single-operator');
+    answers[`GET ${base}`] ??= { body: { items: [], truncated: false } };
+    await show(<ContainmentApprovalPanel nodes={[]} nodesCurrent actor="me" preset={null} onApproval={vi.fn()} onResult={onResult} />);
+    return onResult;
+  };
+  const result = (over: object = {}) => ({ requestId, operation: 'kill', approvalId: uuid, accepted: true, applied: true, control: control({ killSwitchActive: true, version: 2 }), ...over });
+  const stop = () => {
+    answers['GET /v1/operations/kill-switch'] = [{ body: control() }, { body: control({ killSwitchActive: true, version: 2 }) }];
+    answers[`POST ${base}`] = { status: 201, body: containment() };
+    answers[`POST ${base}/${uuid}/decision`] = { body: containment({ status: 'approved', operatorDecision: decision({ decision: 'protective' }) }) };
+    answers[`GET ${base}/${uuid}`] = { body: containment({ status: 'consumed', operatorDecision: decision({ decision: 'protective' }) }) };
+    answers['POST /v1/operations/kill-switch'] = { status: 202, body: result() };
+  };
+  it('stops with one press and says so only after reading the stop itself', async () => {
+    stop();
+    const onResult = await panel();
+    expect(q('containment-propose')?.textContent).toContain('바로 적용'); expect(text()).not.toMatch(TWO);
+    await click(q('containment-propose'), 2);
+    expect(calls.filter((call) => call.method === 'POST').map((call) => call.path)).toEqual([base, `${base}/${uuid}/decision`, '/v1/operations/kill-switch']);
+    expect(sent('POST', `${base}/${uuid}/decision`)[0].body).toEqual({ decision: 'protective', contentDigest: digest });
+    expect(calls.at(-1)).toMatchObject({ method: 'GET' });
+    expect(q('containment-status')?.textContent).toBe(`차단됨 · ${MODE}`);
+    expect(onResult).toHaveBeenCalledTimes(1); expect(text()).not.toMatch(TWO);
+  });
+  it('keeps "noted down" apart from "applied" when the stop did not go through', async () => {
+    stop();
+    answers['POST /v1/operations/kill-switch'] = { status: 409, body: problem(409, 'GRAPH-0003') };
+    answers[`GET ${base}/${uuid}`] = { body: containment({ status: 'approved', operatorDecision: decision({ decision: 'protective' }) }) };
+    await panel();
+    await click(q('containment-propose'));
+    expect(q('containment-status')?.textContent).toContain('접수됨, 아직 적용되지 않음'); expect(text()).not.toContain('차단됨');
+    expect(q('containment-apply-now')).not.toBeNull(); expect(q('single-approval')).toBeNull();
+  });
+  it('does not call it stopped when the target says otherwise', async () => {
+    stop();
+    answers['GET /v1/operations/kill-switch'] = { body: control() };
+    await panel(); await click(q('containment-propose'));
+    expect(q('containment-status')?.textContent).not.toContain('차단됨 ');
+    expect(q('containment-status')?.textContent).toContain('상태가 다시 바뀌었습니다');
+  });
+  it('makes starting again wait, and never applies it from the request', async () => {
+    answers['GET /v1/operations/kill-switch'] = { body: control({ killSwitchActive: true }) };
+    answers[`POST ${base}`] = { status: 201, body: containment({ operation: 'clear', risk: 'high', notBefore: at(600_000), expiresAt: at(1_200_000) }) };
+    await panel();
+    const select = q('containment-operation') as HTMLSelectElement;
+    await act(async () => { select.value = 'clear'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(q('containment-propose')?.textContent).toContain('승인 요청');
+    await click(q('containment-propose'));
+    expect(calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+    expect(q('single-approval')?.dataset.phase).toBe('waiting'); expect(q('containment-apply-now')).toBeNull();
+    expect(text()).not.toMatch(TWO);
+  });
+  it('opens the approved request again after the next login and carries it out with a press', async () => {
+    sessionStorage.setItem(APPROVED_CONTAINMENT_KEY, uuid);
+    answers['GET /v1/operations/kill-switch'] = { body: control({ killSwitchActive: true }) };
+    answers[`GET ${base}/${uuid}`] = { body: containment({ operation: 'clear', risk: 'high', status: 'approved', operatorDecision: decision() }) };
+    await panel();
+    expect(q('containment-status')?.textContent).toContain('승인됨, 아직 적용되지 않음');
+    expect(q('containment-execute')).not.toBeNull(); expect(calls.some((call) => call.method === 'POST')).toBe(false);
+    expect(sessionStorage.getItem(APPROVED_CONTAINMENT_KEY)).toBeNull();
+  });
+  it('refuses a start that is called a stop, and one person on a request of two', () => {
+    expect(isContainmentApproval(containment())).toBe(true);
+    expect(isContainmentApproval(containment({ operation: 'clear' }))).toBe(false);
+    expect(isContainmentApproval(containment({ risk: 'high' }))).toBe(false);
+    expect(isContainmentApproval(containment({ approvalMode: 'independent-two' }))).toBe(false);
+    expect(isContainmentApproval(containment({ approvalMode: undefined }))).toBe(false);
+  });
+});
+
+describe('the approval mode and the try-out', () => {
+  it('shows the mode and starts the try-out in the mode of two without asking for an approval', async () => {
+    answers['GET /v1/operations/approval-mode'] = { body: { approvalMode: 'independent-two', approvalModeVersion: 0, changedAt: null } };
+    answers['POST /v1/operations/approval-login'] = { body: { measurementId: uuid, expiresAt: at(300_000), login } };
+    const leave = vi.fn(async () => undefined);
+    await show(<ApprovalModePanel actor="me" onLeave={leave} />);
+    expect(calls).toHaveLength(0);
+    await click(q('approval-mode-read'));
+    expect(q('approval-mode-text')?.textContent).toContain('두 사람 승인'); expect(q('single-documents')).toBeNull();
+    await click(q('login-check-start'));
+    expect(leave).toHaveBeenCalledWith({ target: { kind: 'measurement', measurementId: uuid } }, expect.objectContaining({ nonce }));
+    expect(calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+  });
+  it('opens a document with its text and its wait', async () => {
+    noteApprovalMode('single-operator');
+    const document = '{"purpose":"창설"}';
+    const sha = Buffer.from(await webcrypto.subtle.digest('SHA-256', new TextEncoder().encode(document))).toString('hex');
+    const { requiredApprovals: _none, ...facts } = single({ risk: 'high', notBefore: at(600_000) });
+    answers[`GET /v1/operations/single-documents/${uuid}`] = { body: { documentId: uuid, document, contentDigest: sha, expiresAt: at(900_000), ...facts } };
+    await show(<ApprovalModePanel actor="me" />);
+    const input = q('single-document-id') as HTMLInputElement;
+    await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, uuid); input.dispatchEvent(new Event('input', { bubbles: true })); });
+    await click(q('single-document-open'));
+    expect(text()).toContain(document); expect(q('single-approval')?.dataset.phase).toBe('waiting'); expect(text()).not.toMatch(TWO);
+  });
+});

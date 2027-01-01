@@ -1,6 +1,7 @@
 import type { ApprovalItem, RunItem, RunState } from '@/contracts/types';
 import type { ApprovalPage as KernelApprovalPage, ControlRunPage } from '@/contracts/kernel-observation';
 import { apiClient } from './client';
+import { approvalModeFields } from './singleOperator';
 const states: RunState[] = ['draft', 'validated', 'planned', 'awaiting_approval', 'scheduled',
   'running', 'verifying', 'recovering', 'succeeded', 'failed', 'cancelled'];
 /** The server lists oldest first in pages, so the newest entries are on the last page. */
@@ -44,7 +45,7 @@ export async function fetchObservedApprovals(projectId: string, options?: { sign
     return { id: item.approvalId, projectId: item.projectId, runId: item.runId,
       requestedBy: item.requesterId, actionDigest: item.actionDigest, requiredApprovals: item.requiredApprovals,
       status: item.status, expiresAt: item.expiresAt, boundRunVersion: item.runVersion,
-      policyReason: item.policyVersion,
+      policyReason: item.policyVersion, ...approvalModeFields(item),
       ...(item.approvedBy && { votesObserved: true, firstApprovedBy: item.approvedBy[0], secondApprovedBy: item.approvedBy[1] }) };
   });
 }
