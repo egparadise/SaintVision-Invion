@@ -202,6 +202,17 @@ button {
   margin: auto;
 }
 
+/* The heading, buttons and tabs of a Run go on to the next line instead of past the edge of the page. */
+@media (max-width: 1023px) {
+  .run-detail-wrap {
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    word-break: keep-all;
+  }
+}
+
 a {
   color: var(--color-brand-primary);
   text-decoration: none;

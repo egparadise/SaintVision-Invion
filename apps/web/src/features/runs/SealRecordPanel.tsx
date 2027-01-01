@@ -571,7 +571,7 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', overflowWrap: 'anywhere',
               gap: '12px',
               fontSize: '0.8125rem',
             }}
@@ -1008,7 +1008,7 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', overflowWrap: 'anywhere',
                   gap: '12px',
                   fontSize: '0.8125rem',
                   marginBottom: '14px',
