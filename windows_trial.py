@@ -66,7 +66,7 @@ port=24681
 def site(n,case):
     return dict(host='127.0.0.'+n[-1],alias=n,user='sv-'+('issue' if case else 'relay'),port=port,
                 identity=str(keys/('issue' if case else 'route')),knownHosts=known(n,host))
-cfg=dict(hosts={n:site(n,False) for n in list(nodes)[:4]},nodes=nodes)
+cfg=dict(managerImage='sha256:'+'1'*64,hosts={n:site(n,False) for n in list(nodes)[:4]},nodes=nodes)
 (root/'relay.json').write_bytes(json.dumps(cfg,indent=2).replace('\n','\r\n').encode())
 (root/'issuance-transfer.json').write_bytes(canon({n:site(n,True) for n in ['node2','node3']}))
 for target in [root,keys,keys/'node3.pub']:
