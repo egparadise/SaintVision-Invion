@@ -38,6 +38,50 @@ def stable_read(sample, *, timeout=2):
         prior = key
 
 
+MARKER = ".sv-founding-id"
+
+
+def marker_object(fd, *, create=False):
+    from node_transition_approval import digest
+    root = os.fstat(fd)
+    if create:
+        try:
+            os.stat(MARKER, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            # Publish only a complete random marker. Losing the process leaks no staging link.
+            tmp = os.open(".", os.O_TMPFILE | os.O_RDWR, 0o400, dir_fd=fd)
+            try:
+                os.fchmod(tmp, 0o400)
+                os.fchown(tmp, 0, 0)
+                require(os.write(tmp, secrets.token_bytes(32)) == 32, "short marker")
+                os.fsync(tmp)
+                os.link("/proc/self/fd/"+str(tmp), MARKER, dst_dir_fd=fd, follow_symlinks=True)
+                os.fsync(fd)
+            finally:
+                os.close(tmp)
+    src = os.open(MARKER, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    try:
+        st = os.fstat(src)
+        require(stat.S_ISREG(st.st_mode) and st.st_uid == st.st_gid == 0 and st.st_nlink == 1
+                and st.st_dev == root.st_dev and stat.S_IMODE(st.st_mode) == 0o400
+                and st.st_size == 32, "invalid founding marker")
+        raw = os.read(src,33)
+        named = os.stat(MARKER, dir_fd=fd, follow_symlinks=False)
+        require(len(raw)==32 and os.path.samestat(named,st)
+                and named.st_ctime_ns == st.st_ctime_ns == os.fstat(src).st_ctime_ns, "changed marker")
+        return dict(inode=root.st_ino,markerInode=st.st_ino,markerSha256=digest(raw))
+    finally:
+        os.close(src)
+
+
+def verify_directory(fd, binding, role):
+    info = os.fstat(fd)
+    expected = binding[role+"Object"]
+    actual = marker_object(fd) if "journalObject" in binding else [info.st_dev,info.st_ino]
+    require(actual == expected and info.st_uid == (0 if role=="config" else 1000)
+            and not info.st_mode & 0o022, "signed directory identity or permissions changed")
+
+
 @contextmanager
 def directory(binding,role):
     path=Path(binding[role+"Source"])
@@ -48,11 +92,10 @@ def directory(binding,role):
             child=os.open(name,flags,dir_fd=fd)
             os.close(fd)
             fd=child
+        verify_directory(fd,binding,role)
         info=os.fstat(fd)
-        require([info.st_dev,info.st_ino]==binding[role+"Object"] and
-                info.st_uid==(1000 if role=="state" else 0) and not info.st_mode&0o022,
-                "signed directory identity or permissions changed")
         yield fd
+        require(os.path.samestat(info,path.lstat()),"directory changed during operation")
     finally:
         os.close(fd)
 

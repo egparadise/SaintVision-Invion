@@ -171,6 +171,8 @@ def test_founding_and_replacement_projection(monkeypatch):
     state = config / "state"
     state.mkdir()
     os.chown(state, 1000, 1000)
+    (state/"journal").mkdir(mode=0o700)
+    os.chown(state/"journal",1000,1000)
     image = host.docker("image", "inspect", "--format", "{{.Id}}", "sv-bind-check:trial")
     q = dict(slot="node1", node="nod_"+"A"*26, tenant=str(uuid4()), epoch=str(uuid4()),
              operation=str(uuid4()), founding="1"*64, policy="2"*64, executable="3"*64, leaf="4"*64,
@@ -191,7 +193,7 @@ def test_founding_and_replacement_projection(monkeypatch):
             entry, gid = ep.layout.inspect_projection(ids[-1])
             assert entry["status"] == "created"
             assert all(m["BindOptions"]["Propagation"] == "rprivate" for m in entry["HostConfig"]["Mounts"])
-            docs = ep.documents(q, entry, gid, [ep.host.object_id(config,0), ep.host.object_id(state,1000)])
+            docs = ep.documents(q, entry, gid, ep.host.founding_objects(config))
             assert docs["host"]["container"] == ids[-1]
     finally:
         for cid in reversed(ids):
