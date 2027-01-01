@@ -41,6 +41,12 @@ jobs:
           go_image=$(python tools/ci_images.py --ref golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0)
           sed "1s|^FROM golang@[^ ]* |FROM $go_image |" deploy/lan/Dockerfile.node.transition-remote > "$RUNNER_TEMP/Node"
           docker build --pull=false -f "$RUNNER_TEMP/Node" -t founding-node:trial .
+          docker tag founding-node:trial sv-bind-check:trial
+          parent="/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          sudo install -d -m 755 "$parent/product/tests"
+          sudo cp -R tools "$parent/product/"
+          sudo cp tests/node_start_isolation.py "$parent/product/tests/"
+          sudo --preserve-env=PATH env SV_ISOLATION_FIXTURE=github-hosted "$(command -v python)" -B -m pytest --noconftest -q --tb=short "$parent/product/tests/node_start_isolation.py" -k founding_and_replacement_projection
           docker build --pull=false -f deploy/Dockerfile.backend -t founding-api:trial .
           cid=$(docker create founding-node:trial)
           sudo install -d -m 700 /root/founding-bin
