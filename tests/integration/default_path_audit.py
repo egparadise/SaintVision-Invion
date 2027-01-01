@@ -992,6 +992,12 @@ def test_default_values_reach_the_server(monkeypatch, tmp_path):
                             def plan_switch_to_single():
                                 strategy = page.locator("select:has(option[value=single_node])")
                                 other = api("POST", f"projects/{project_id}/runs", {})
+                                from inv.ids import new_id
+                                prepared = dict(run1_reqs["start_prepare"], expectedVersion=other["version"],
+                                                startId=str(uuid4()), workload=dict(run1_reqs["start_prepare"]["workload"],
+                                                                                 workloadId=new_id("wld")))
+                                approval = api("POST", f"projects/{project_id}/runs/{other['runId']}/start/prepare", prepared)
+                                approve_two_people_strict(approval["approval"]["approvalId"], "second_plan")
                                 tid("plan-run-id-input").fill(other["runId"])
                                 strategy.select_option("sharded")
                                 shards = page.locator('input[type="number"]:visible').nth(3)
