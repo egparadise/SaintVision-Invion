@@ -1,0 +1,19 @@
+name: PC5 native Windows rehearsal
+on:
+  push:
+    branches: [ci/codex/pc5-native-ssh]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 11
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install cryptography paramiko pywinpty
+      - run: python -X utf8 -u windows_trial.py
