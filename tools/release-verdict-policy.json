@@ -2331,6 +2331,10 @@
      "minimumPassed": 1
     },
     {
+     "name": "Zoom and Narrow Windows",
+     "minimumPassed": 3
+    },
+    {
      "name": "Real Login Journey",
      "minimumPassed": 1
     },
@@ -2454,6 +2458,29 @@
        "git"
       ],
       "cases.70s.status": [
+       "PASS"
+      ]
+     }
+    },
+    {
+     "title": "실제 로그인과 만료 뒤 편집",
+     "file": "journey-report\\.json",
+     "artifact": "real-login",
+     "job": "Real Login Journey",
+     "pass": {
+      "status": [
+       "PASS"
+      ],
+      "checks.login.status": [
+       "PASS"
+      ],
+      "checks.editsRestored.status": [
+       "PASS"
+      ],
+      "checks.editsGoneForAnother.status": [
+       "PASS"
+      ],
+      "checks.editsGoneWithoutPermission.status": [
        "PASS"
       ]
      }
@@ -2601,6 +2628,19 @@
      "tests": {
       "tests.integration.test_card25_records": [
        "test_row52_folder_samples"
+      ]
+     }
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 3,
+     "artifact": "zoom-reflow",
+     "job": "Zoom and Narrow Windows",
+     "tests": {
+      "tests.integration.test_zoom_reflow": [
+       "test_every_portal_page",
+       "test_width_390",
+       "test_zoom_400"
       ]
      }
     },
@@ -4010,7 +4050,8 @@
       "tests/integration/test_resume_disconnect_matrix.py": "next-core-resume-journey.yml",
       "tests/integration/test_live_renewal.py": "long-run-node.yml",
       "tests/integration/test_live_renewal_load.py": "long-run-node.yml",
-      "tests/integration/test_model_run_browser.py": "product-browser.yml"
+      "tests/integration/test_model_run_browser.py": "product-browser.yml",
+      "tests/integration/test_zoom_reflow.py": "next-core-resume-journey.yml"
      }
     }
    ]
@@ -5515,6 +5556,18 @@
   {
    "test": "tests\\.integration\\.test_card25_real_login::test_real_login_journey",
    "reason": "로그인 대역이 없는 유일한 전체 여정이므로 실제 로그인 서버의 비밀번호와 일회용 번호, 세션 만료, 로그아웃까지 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_zoom_reflow::test_zoom_400",
+   "reason": "실제 400% 확대에서 머리말과 메뉴가 단추를 가리지 않고 마우스와 키보드로 모두 눌려야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_zoom_reflow::test_width_390",
+   "reason": "390px 화면에서 주요 단추가 모두 눌리고, 연결이 끊기면 파일 목록이 이전 값임을 알려야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_zoom_reflow::test_every_portal_page",
+   "reason": "모든 화면과 대화상자가 400%와 390px에서 가려지거나 화면 밖으로 나가지 않아야 합니다"
   },
   {
    "test": "tests\\.integration\\.test_screen_actions::test_cancel_overlap_and_capacity",

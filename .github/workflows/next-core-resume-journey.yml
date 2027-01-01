@@ -75,6 +75,12 @@ jobs:
           - name: Folder Samples
             artifact: folder-samples
             tests: tests/integration/test_card25_records.py::test_row52_folder_samples
+          - name: Zoom and Narrow Windows
+            artifact: zoom-reflow
+            tests: >-
+              tests/integration/test_zoom_reflow.py::test_zoom_400
+              tests/integration/test_zoom_reflow.py::test_width_390
+              tests/integration/test_zoom_reflow.py::test_every_portal_page
           - name: Real Login Journey
             artifact: real-login
             tests: tests/integration/test_card25_real_login.py::test_real_login_journey
