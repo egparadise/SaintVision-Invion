@@ -312,7 +312,7 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
                                      ("other", "DNS:other.sv.internal", "other.sv.internal", False), ("address", f"DNS:{NAME},IP:10.0.0.1", NAME, False)):
             accepted, why = go_client(*forced(tag, san), host, HOME_CA / "ca.pem")
             note("GO-CLIENT", tag, "accepted" if accepted else "refused", "" if accepted else why)
-            assert accepted == fine and (fine or why.startswith("x509")), (tag, why)
+            assert accepted == fine and (fine or "x509: " in why), (tag, why)
         # 4. The gateway.
         t.ok("NB-188c", gate("check", "/none"), "GATEWAY_USABLE")
         t.no("another hash", "NB-188c", gate("apply", one, got, certsum="0" * 64), "해시와 다릅니다")
