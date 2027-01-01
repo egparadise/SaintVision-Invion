@@ -61,6 +61,14 @@ export interface JwtClaims {
 export const STORAGE_KEY = 'saintvision.oauth.transaction';
 
 export type ExpirationCallback = (reason: string) => void;
+let expiresAt = 0;
+export function expireIfDue() {
+  if (!expiresAt || Date.now() / 1000 < expiresAt) return false;
+  clearSessionExpiration();
+  triggerTokenExpired('[AUTH-0050] 인증 세션이 만료되었습니다. 다시 로그인하세요.');
+  return true;
+}
+let warningTimer: ReturnType<typeof setTimeout> | null = null;
 let expirationTimer: ReturnType<typeof setTimeout> | null = null;
 const expirationListeners = new Set<ExpirationCallback>();
 
@@ -76,13 +84,18 @@ export function registerSessionExpiration(expiresAtUnixSeconds: number): void {
     clearTimeout(expirationTimer);
     expirationTimer = null;
   }
+  if (warningTimer) clearTimeout(warningTimer);
   const now = Math.floor(Date.now() / 1000);
+  expiresAt = expiresAtUnixSeconds;
   const remaining = expiresAtUnixSeconds - now;
   if (remaining <= 0) {
     triggerTokenExpired('[AUTH-0050] 인증 세션이 만료되었습니다. 다시 로그인하세요.');
     return;
   }
   const delayMs = remaining * 1000;
+  warningTimer = setTimeout(() => {
+    window.dispatchEvent?.(new Event('session-expiring'));
+  }, Math.max(0, delayMs - 60_000));
   expirationTimer = setTimeout(() => {
     expirationTimer = null;
     triggerTokenExpired('[AUTH-0050] 인증 세션이 만료되었습니다. 다시 로그인하세요.');
@@ -90,6 +103,9 @@ export function registerSessionExpiration(expiresAtUnixSeconds: number): void {
 }
 
 export function clearSessionExpiration(): void {
+  expiresAt = 0;
+  if (warningTimer) clearTimeout(warningTimer);
+  warningTimer = null;
   if (expirationTimer) {
     clearTimeout(expirationTimer);
     expirationTimer = null;
@@ -97,6 +113,7 @@ export function clearSessionExpiration(): void {
 }
 
 function triggerTokenExpired(reason: string): void {
+  expiresAt = 0;
   clearAuthToken();
   expirationListeners.forEach((cb) => {
     try {
@@ -488,7 +505,7 @@ export function performLogout(options?: { redirectIdp?: boolean; postLogoutRedir
   return null;
 }
 
-export async function beginLogin(): Promise<string> {
+export async function beginLogin(forDraft = false): Promise<string> {
   const config = authConfig();
   const verifier = generateCodeVerifier();
   const challenge = await generateCodeChallenge(verifier);
@@ -497,7 +514,7 @@ export async function beginLogin(): Promise<string> {
   const tx: Transaction = {
     config,
     verifier,
-    state: generateState(),
+    state: (forDraft ? 'draft.' : '') + generateState(),
     nonce,
     createdAt: Date.now(),
     redirectUri: config.redirectUri,
@@ -631,13 +648,13 @@ export function hasLoginCallback(): boolean {
   return window.location.pathname === '/callback';
 }
 
-export async function completeLogin(): Promise<{
+export async function completeLogin(search = window.location.search): Promise<{
   token: string;
   user: SessionUser;
   expiresAt: number;
   isStepUp?: boolean;
 }> {
-  const params = new URLSearchParams(window.location.search);
+  const params = new URLSearchParams(search);
   const saved = sessionStorage.getItem(STORAGE_KEY);
   sessionStorage.removeItem(STORAGE_KEY);
   let tx: Transaction | null = null;
@@ -648,7 +665,7 @@ export async function completeLogin(): Promise<{
       tx = null;
     }
   }
-  window.history.replaceState({}, '', tx?.returnUrl || '/studio');
+  if (hasLoginCallback()) window.history.replaceState({}, '', tx?.returnUrl || '/studio');
   if (!saved || !tx) {
     throw new Error('로그인 요청이 없거나 만료됐습니다. 다시 로그인하세요.');
   }
@@ -990,5 +1007,42 @@ export async function completeStepUp(): Promise<{
     clearAuthToken();
     clearSessionExpiration();
     throw err;
+  }
+}
+
+// The opener reads only its own WindowProxy after the exact registered return.
+// No messages, tokens, verifier or draft data are sent to the sign-in window.
+export function isDraftReturn() {
+  return hasLoginCallback() && new URLSearchParams(window.location.search).get('state')?.startsWith('draft.');
+}
+
+export async function signInForDraft() {
+  sessionStorage.removeItem(STORAGE_KEY);
+  const child = window.open('about:blank', '_blank', 'popup,width=600,height=760');
+  if (!child) throw new Error('로그인 창이 차단되었습니다. 팝업을 허용하고 다시 시도하세요.');
+  let state: string | null = null;
+  try {
+    child.opener = null;
+    const url = new URL(await beginLogin(true));
+    state = url.searchParams.get('state');
+    const callback = new URL(authConfig().redirectUri);
+    child.location.replace(url.href);
+    const deadline = Date.now() + 300_000;
+    while (!child.closed && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 200));
+      let returned: URL;
+      try { returned = new URL(child.location.href); } catch { continue; } // Cross-origin IdP.
+      if (returned.origin !== callback.origin || returned.pathname !== callback.pathname) continue;
+      if (!state || returned.searchParams.get('state') !== state) break;
+      child.close();
+      return await completeLogin(returned.search);
+    }
+    throw new Error('로그인 창이 닫혔거나 시간이 지났습니다. 다시 시도하세요.');
+  } finally {
+    if (!child.closed) child.close();
+    try {
+      const saved = sessionStorage.getItem(STORAGE_KEY);
+      if (state && saved && JSON.parse(saved)?.state === state) sessionStorage.removeItem(STORAGE_KEY);
+    } catch { /* Cleanup must not hide the sign-in failure. A retry starts clean. */ }
   }
 }

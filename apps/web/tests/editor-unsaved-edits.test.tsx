@@ -1,3 +1,4 @@
+import { suspendEdits, resumeEdits, forgetEdits } from '../src/features/editor/expiryDrafts';
 // @vitest-environment happy-dom
 import { createHash } from 'node:crypto';
 import { act } from 'react';
@@ -129,6 +130,27 @@ describe('unsaved edits in the workspace editor', () => {
     await mount();
     await open();
     expect(text()).toBe('a2');
+  });
+
+  it('requires fresh permission and preserves the pre-expiry conflict on a changed server file', async () => {
+    await mount();
+    await open();
+    await edit('mine');
+    suspendEdits('account');
+    await act(async () => root.render(<p>login</p>));
+    server['a.txt'] = 'theirs';
+    revision++;
+    respond = path => path.endsWith('/permission') ? { projectId: 'prj_1', canRequest: true } : undefined;
+    await resumeEdits('account');
+    await mount();
+    await open();
+    expect(text()).toBe('mine');
+    expect(find('editor-conflict')?.getAttribute('role')).toBe('alert');
+    expect(find<HTMLButtonElement>('editor-save-btn')!.disabled).toBe(true);
+    expect(saves).toHaveLength(0);
+    await click('conflict-discard');
+    expect(text()).toBe('theirs');
+    forgetEdits();
   });
 
   it('reports a file the server changed meanwhile and does not write over it', async () => {
