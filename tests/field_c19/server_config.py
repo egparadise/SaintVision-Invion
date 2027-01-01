@@ -147,12 +147,14 @@ def main():
     later = set(re.findall(r"\$\{([A-Z0-9_]+):\?", (REPO / "docker-compose.prod.yml").read_text("utf-8"))) - wanted
     assert later == {"INV_POSTGRES_VOLUME", "INV_MINIO_VOLUME", "INV_MINIO_IMAGE"}, later
     plain = "".join(f"{name}=synthetic-other-secret\n" for name in sorted(wanted - {"INV_CONFIG_VOLUME", "INV_WORKER_CONFIG_VOLUME"}))
+    plain += "INV_RELEASE_COMPOSE_PROJECT=synthetic\n"
     envs = {tag: put(box / (tag + "-old.env"), f"INV_LOCAL_MODELS=0\nINV_CONFIG_VOLUME={tag}-api\nINV_WORKER_CONFIG_VOLUME='{tag}-worker'\n{plain}".encode()) for tag in ("bare", "now", "odd", "early", "moved")}
     env = envs["now"]
     twice = put(box / "twice.env", env.read_bytes() + b"INV_CONFIG_VOLUME=now-api\n")
     short = put(box / "short.env", env.read_bytes().replace(b"POSTGRES_PASSWORD=synthetic-other-secret\n", b""))
     wrong = put(box / "wrong.env", env.read_bytes() + b"INV_POSTGRES_VOLUME=another\n")
-    complete = put(box / "complete.env", env.read_bytes() + f"INV_POSTGRES_VOLUME=synthetic_postgres_data\nINV_MINIO_VOLUME=synthetic_minio_data\nINV_MINIO_IMAGE={donor}\n".encode())
+    added = f"INV_POSTGRES_VOLUME=synthetic_postgres_data\nINV_MINIO_VOLUME=synthetic_minio_data\nINV_MINIO_IMAGE={donor}\n".encode()
+    complete = put(box / "complete.env", env.read_bytes() + added)
     root = issue("new root")
     middle = issue("new issuing", root)
     leaf = issue("new server", middle, ca=False)
@@ -164,7 +166,7 @@ def main():
     def values(step, tag="next", **change):
         row = dict(env=env, policy="policy-v1", profile="training:renewable:2", space="keep", business="keep", minio=donor, **files)
         row.update(change)
-        return {"check 또는 make": step, "지금 서버를 켤 때 쓴 환경 파일의 절대 경로": row["env"], "승인된 backend 이미지의 sha256: ID": image,
+        return {"check, env, make 가운데 하나": step, "지금 서버를 켤 때 쓴 환경 파일의 절대 경로": row["env"], "승인된 backend 이미지의 sha256: ID": image,
                 "포털 주소. https:// 로 시작하고 끝에 /가 없음": PORTAL, "허가를 갱신할 승인된 정책 이름": row["policy"], "허가를 갱신할 승인된 실행 프로필 이름": row["profile"],
                 "옛 설정에 작업 공간이 있으면 keep, 없으면 later": row["space"], "옛 설정에 업무 기능이 있으면 keep, 없으면 on": row["business"],
                 "옛 환경 파일에 INV_MINIO_IMAGE가 있으면 none, 없으면 승인된 저장소@sha256:64자": row["minio"], "S3의 루트 공개 인증서 파일": row["ca"],
@@ -210,7 +212,18 @@ def main():
         for row in ("worker.json renewal 0074 no new yes now no", "worker.json lanes 0074 no new yes now no", "api.json approvalLogin 0074 no new yes now no",
                     "api.json userUploads 0074 no new yes now no", "api.json workspace 0074 yes new yes now yes", "api.json business 0074 yes new yes now yes"):
             assert "KEY " + row in out, row
+        # The stop block and the way back call the new release's compose file with the old environment.
+        compose = lambda file: subprocess.run(["bash", "-c", "set -a; . \"$1\"; docker compose -f docker-compose.prod.yml config -q", "x", file], cwd=REPO, capture_output=True, stdin=subprocess.DEVNULL).returncode
         t.ok("NB-184", values("check", env=complete, minio="none"), "OLD_CONFIG_USABLE")
+        t.no("a supplement with a gap", "NB-184", values("env", "filled", minio="none"), "GAP MINIO가")
+        assert not (box / "filled.env").exists() and not (box / ".filled.env.draft").exists()
+        t.ok("NB-184", values("env", "filled"), "ENV_READY")
+        t.no("the same supplement again", "NB-184", values("env", "filled"), "아직 없는 절대 경로", 2)
+        filled = box / "filled.env"
+        assert filled.read_bytes() == env.read_bytes() + added and filled.stat().st_mode & 0o777 == 0o600 and not (box / "filled").exists()
+        assert compose(env) and not compose(filled)
+        t.ok("NB-184", values("env", "never", env=filled, minio="none"), "ENV_COMPLETE")
+        assert not (box / "never.env").exists()
         kept, held = tree(old), (volume("now-api"), volume("now-worker"), env.read_bytes())
         for label, change, words in (
                 ("another key", dict(key=put(box / "other.pem", pem(Ed25519PrivateKey.generate()))), "짝이 아닙니다"),
@@ -222,8 +235,8 @@ def main():
             assert not (box / "next").exists() and not (box / "next.env").exists() and not run("docker", "volume", "ls", "-q", "--filter", "name=next-")
         t.no("the signer as the product key", "NB-184", values("make", "same", product=old / "signer.pem"))
         assert not (box / "same.env").exists()
-        out = t.ok("NB-184", values("make"), "S4_CONFIG_READY next-api next-worker", limit=240)
-        assert "ENV_ADDED INV_POSTGRES_VOLUME INV_MINIO_VOLUME INV_MINIO_IMAGE" in out
+        out = t.ok("NB-184", values("make", env=filled, minio="none"), "S4_CONFIG_READY next-api next-worker", limit=240)
+        assert "ENV_ADDED none" in out
         t.no("the same names again", "NB-184", values("make"), "아직 없는 절대 경로", 2)
     assert (tree(old), (volume("now-api"), volume("now-worker"), env.read_bytes())) == (kept, held)
     new, job = (json.loads((box / "next" / name).read_bytes()) for name in ("api.json", "worker.json"))
@@ -240,7 +253,6 @@ def main():
     assert shown == [dict(state="active", publicKey=base64.b64encode(secret.public_key().public_bytes_raw()).decode())]
     first, second = volume("next-api"), volume("next-worker")
     assert {**first, **second} == {k: v for k, v in made.items() if k != "renewal-public.json"} and not set(first) & set(second)
-    added = f"INV_POSTGRES_VOLUME=synthetic_postgres_data\nINV_MINIO_VOLUME=synthetic_minio_data\nINV_MINIO_IMAGE={donor}\n".encode()
     assert (box / "next.env").read_bytes() == env.read_bytes().replace(b"'now-worker'", b"next-worker").replace(b"now-", b"next-") + added
     assert (box / "next.env").stat().st_mode & 0o777 == 0o600
     # The start code of each release decides, not this check: new takes new, 0074 still takes its own, and never the new one.

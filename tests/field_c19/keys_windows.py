@@ -215,6 +215,11 @@ def first(at, fake, batch):
         for name, values in (("NB-139", install), ("NB-142b", sign)):
             code, out = paste(name, values)
             assert code and said in out and "usage" not in out, out[-1500:]
+    (copy / "fieldtrial/renewal_step.py").write_bytes(b"import sys; open('ran','w')")
+    later = {**common, "install 또는 finalize": "install", "node1부터 node5 가운데 이번 갱신의 대상 한 자리": "node5"}
+    for change, said in (({}, "승인된 파일과 다릅니다"), ({"install 또는 finalize": "close"}, "빈칸을 확인"), ({"node1부터 node5 가운데 이번 갱신의 대상 한 자리": "node6"}, "빈칸을 확인")):
+        code, out = paste("NB-187", {**later, **change})
+        assert code and said in out and not (copy / "ran").exists(), out[-800:]
     code, out = paste("NB-139", {**install, slot5 + ". 설치": "node6"})
     assert code and "빈칸을 확인" in out, out[-800:]
 
