@@ -118,6 +118,15 @@ def filled(name, **more):
     return out
 
 
+def block(step, batch):
+    """NB-174 as it stands in the guide, its own pinned hash included. Only the blanks are filled."""
+    text = lines["nb174"][0]
+    for name, value in (("python", PY), ("copy", COPY), ("step", step), ("batch", batch), ("without", "-")):
+        text, n = re.subn(rf"(?m)^\${name} = '<[^']*>'$", lambda _: f"${name} = '{value}'", text)
+        assert n == 1, name
+    return text.replace("\n", "\r")
+
+
 def turn(name):
     at("node3", f"umask 077; echo /etc/saintvision/trial-state/{name} > /etc/saintvision/node-transition-approval/layout-state; rm -rf /etc/saintvision/trial-roster; cp -r /etc/saintvision/trial-rosters/{name} /etc/saintvision/trial-roster")
 
