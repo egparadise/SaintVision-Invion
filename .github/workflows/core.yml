@@ -530,9 +530,9 @@ jobs:
               'Explicit browser acceptance lane required': 11,  # admin containment 4, long runs 7
               # Screens over the real server 7, model evaluation 1, approval expiry 1, start button 7 and business
               # resume 4 run in product-browser.yml; screen actions 1 in screen-actions.yml, fabric screen 1 in
-              # fabric-screen-proof.yml, full journey 2 in next-core-resume-journey.yml,
+              # fabric-screen-proof.yml, full journey 3 and card 25 cases 11 in next-core-resume-journey.yml,
               # and supplement 1 in supplement-screen.yml.
-              'Explicit browser test opt-in required': 42,  # includes seven Run detail, six storage sample and four model run cases in product-browser
+              'Explicit browser test opt-in required': 58,  # includes seven Run detail, six storage sample and four model run cases in product-browser
               # The disconnect test runs once per duration in next-core-resume-journey.yml.
               'Set INV_RUN_RESUME_DISCONNECT_MATRIX=1 to run 30s / 70s / 300s disconnect resume matrix': 1,
               'Browser lane with a disposable object store required': 4,

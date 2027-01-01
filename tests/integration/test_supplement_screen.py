@@ -1,34 +1,23 @@
 from __future__ import annotations
 
 import base64
-from contextlib import contextmanager
 from dataclasses import asdict
-from datetime import datetime, timedelta, timezone
 import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import mimetypes
 import os
 from pathlib import Path
 import re
-import secrets
-import select
-import socket
 import subprocess
 import sys
 from threading import Event, Lock, Thread
 import time
 import traceback
-from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
-from fastapi import HTTPException
-from fastapi.responses import FileResponse
 import httpx
 import pytest
-import uvicorn
 
 from inv.db import Database
 from inv.dispatch import DeliveryWorker
@@ -58,21 +47,23 @@ pytestmark = [
     ),
 ]
 
-DIST_DIR = ROOT / "apps" / "web" / "dist"
 OUT_DIR = ROOT / ".work" / "supplement-screen"
 SHOT_DIR = OUT_DIR / "screenshots"
 
 
-from test_fabric_screen_proof import (
-    run_cli,
-    multi_actor_synthetic_idp,
-    mount_prod_spa,
-    served_prod_app,
-    free_port,
-    start_inv_node,
+from official_install import (
+    clear_initial_stop,
     extract_run_id,
-    DEMO_PROGRAM,
+    free_port,
+    lan_install,
+    mount_prod_spa,
+    multi_actor_synthetic_idp,
+    operations,
+    run_cli,
+    served_prod_app,
+    start_inv_node,
 )
+from test_fabric_screen_proof import DEMO_PROGRAM
 
 PART = 16 * 1024 * 1024
 # Keep the independent byte check below the native directory-picker threshold.
@@ -176,7 +167,7 @@ def stop_after_first_part(page, path):
     page.get_by_test_id("user-upload-resume").wait_for()
 
 
-def test_supplement_screen(monkeypatch, tmp_path):
+def test_supplement_screen(monkeypatch, tmp_path, record_testsuite_property):
     """Isolated real browser, APIs, PG16 and Go worker. In-process PKCE issuer with signed test identities."""
     from playwright.sync_api import expect, sync_playwright
 
@@ -215,48 +206,16 @@ def test_supplement_screen(monkeypatch, tmp_path):
     daemon_holder = {"proc": None}
     node_down = Event()
     try:
-        from cryptography import x509
-        from cryptography.x509.oid import NameOID
-
-        state = tmp_path / "pilot"
-        addr = subprocess.check_output(
-            ["docker", "network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"], text=True
-        ).strip()
-        pilot = ["tools/lan_pilot.py", "--state", str(state)]
-        run_cli(
-            [*pilot, "init", "--server-ip", addr, "--node-ip", addr, "--allow-server-node-colocation"],
-            env_extra={},
-            timeout=240,
-        )
-        data = json.loads((state / "private-state.json").read_text())
-        tenant_id, epoch_id, node_id = data["tenantId"], data["epoch"], data["nodeId"]
-        owner_dsn, runtime_dsn = data["adminDSN"], data["runtimeDSN"]
-        pwd = secrets.token_hex(20)
-        subprocess.run(
-            [
-                "docker",
-                "exec",
-                "-i",
-                data["container"],
-                "createuser",
-                "-U",
-                "postgres",
-                "-P",
-                "--role=postgres",
-                "-g",
-                "inv_app",
-                "screen_business",
-            ],
-            input=(pwd + "\n") * 2,
-            text=True,
-            check=True,
-        )
-        biz_dsn = "postgresql+psycopg://screen_business:" + pwd + "@127.0.0.1:55440/saintvision_lan"
-        record_cli("pilot", "lan_pilot init + createuser", {"head": True})
-        node_listen = f"{addr}:{data['nodePort']}"
-        cpu_res_id = new_id("res")
-        mem_res_id = new_id("res")
+        lan = lan_install(tmp_path)
+        pilot = ["tools/lan_pilot.py", "--state", str(lan.pilot)]
+        tenant_id, epoch_id, node_id = lan.tenant, lan.epoch, lan.node
+        node_principal = NodePrincipal(tenant_id, node_id)
+        server_files, client_files = lan.server_files, lan.client_files
+        peer_policy, node_listen = lan.peer_policy, lan.listen
+        cpu_res_id, mem_res_id = new_id("res"), new_id("res")
         issuer = f"https://synthetic-idp.invalid/{tenant_id}"
+        owner_dsn, runtime_dsn, biz_dsn = lan.owner_dsn, lan.runtime_dsn, lan.biz_dsn
+        record_cli("pilot", "lan_pilot init + enroll + createuser", {"head": True})
         node_dir = tmp_path / "node"
         node_dir.mkdir(mode=0o700)
         state_dir = node_dir / "state"
@@ -265,42 +224,6 @@ def test_supplement_screen(monkeypatch, tmp_path):
         renewal_key = Ed25519PrivateKey.generate()
         pub_key_file = node_dir / "public.key"
         pub_key_file.write_bytes(signing_key.public_key().public_bytes_raw())
-
-        node_principal = NodePrincipal(tenant_id, node_id)
-        key = Ed25519PrivateKey.generate()
-        csr = (
-            x509.CertificateSigningRequestBuilder()
-            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, node_id)]))
-            .sign(key, None)
-        )
-        (state / "csr.pem").write_bytes(csr.public_bytes(Encoding.PEM))
-        (state / "node.key").write_bytes(key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
-        (state / "node.key").chmod(0o600)
-        run_cli([*pilot, "enroll", "--csr", str(state / "csr.pem")], env_extra={})
-        server_files = dict(
-            ca_file=state / "ca.pem", certificate_file=state / "public/node-cert.pem", key_file=state / "node.key"
-        )
-        client_files = dict(
-            ca_file=state / "ca.pem", certificate_file=state / "control-cert.pem", key_file=state / "control-key.pem"
-        )
-        control_fp = hashlib.sha256(
-            x509.load_pem_x509_certificate(client_files["certificate_file"].read_bytes()).public_bytes(Encoding.DER)
-        ).hexdigest()
-        peer_policy = node_dir / "peer-policy.json"
-        peer_policy.write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "tenantId": tenant_id,
-                    "nodeId": node_id,
-                    "recoveryEpoch": epoch_id,
-                    "expiresAt": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
-                    "clientFingerprints": [control_fp],
-                }
-            ),
-            encoding="utf-8",
-        )
-        peer_policy.chmod(0o600)
 
         limits_doc = {
             "protocols": [1, 2],
@@ -627,9 +550,24 @@ def test_supplement_screen(monkeypatch, tmp_path):
         # refuse the one that began first and ended last, so the two callers here take turns.
         observing = Lock()
 
+        revoked = Event()
+
         def observe():
+            from inv.errors import DomainError
+
             with observing:
-                poll_resources(observer, node_principal, report)
+                if not revoked.is_set():
+                    return poll_resources(observer, node_principal, report)
+                try:
+                    poll_resources(observer, node_principal, report)
+                except DomainError as error:
+                    if (error.code, error.status, error.detail) != (
+                        "NODE-0033", 403, "Node channel authority changed or expired"
+                    ):
+                        raise
+                    report["revokedPollRefused"] = True
+                else:
+                    raise AssertionError("revoked channel still permitted observation")
 
         def run_workers():
             last_obs = 0.0
@@ -680,14 +618,7 @@ def test_supplement_screen(monkeypatch, tmp_path):
                     assert r.is_success, (path, r.status_code, r.text[:400])
                     return r.json()
 
-                gate = api("GET", "operations/kill-switch")
-                intent = dict(expectedVersion=gate["version"], reasonCode="maintenance")
-                root = "operations/containment-approvals"
-                aid = api("POST", root, dict(**intent, operation="clear", nodeId=None))["approvalId"]
-                for voter in ("approver1", "approver2"):
-                    challenge = api("POST", root + "/" + aid + "/challenge", {}, voter)
-                    api("POST", root + "/" + aid + "/decision", dict(**challenge, decision="approve"), voter)
-                api("POST", "operations/kill-switch/clear", dict(**intent, approvalId=aid))
+                clear_initial_stop(operations(origin, jwt_fix.token))
                 with sync_playwright() as p:
                     browser = p.chromium.launch(headless=True)
                     contexts = {}
@@ -1054,6 +985,7 @@ def test_supplement_screen(monkeypatch, tmp_path):
                         # =====================================================================
                         scenario = os.environ["SUPPLEMENT_SCENARIO"]
                         report["scenario"] = scenario
+                        record_testsuite_property("scenario", scenario)
                         page = req_page
                         tid = page.get_by_test_id
                         details = {}
@@ -1210,10 +1142,100 @@ def test_supplement_screen(monkeypatch, tmp_path):
                             details.update(
                                 ready=0, deficit=item["deficit"], summary=tid("repair-plan-summary").inner_text()
                             )
-                        elif scenario in ("control", "quarantine"):
-                            for viewer in (page, app1_page, app2_page):
-                                viewer.get_by_role("button", name="보안·감사 (S08)", exact=True).click()
-                                expect(viewer.get_by_test_id("containment-approval-panel")).to_be_visible()
+                        elif scenario in ("control", "quarantine", "revoked"):
+                            def check(actual, expected):
+                                assert actual == expected
+
+
+                            def compare(actual, expected, wrong):
+                                check(actual, expected)
+                                with pytest.raises(AssertionError):
+                                    check(actual, wrong)
+
+
+                            runs = f"projects/{project_id}/runs"
+                            control_path = f"nodes/{node_id}/control"
+
+
+                            def prepare_first(delay):
+                                report["phase"] = "studio"
+                                rid, aid, _, requests = studio_prepare_run(
+                                    "scripts/run_demo.py", f"import time\ntime.sleep({delay})\n" + DEMO_PROGRAM,
+                                    "배정 및 실행 확인",
+                                )
+                                assert requests["start_prepare"]["targetNodeId"] == node_id
+                                approve_two_people_strict(aid, "first")
+                                return rid, requests["start_prepare"]
+
+
+                            def enqueue(rid, *, blocked=False):
+                                path = f"{runs}/{rid}/start"
+                                view = api("GET", path)
+                                assert view["approval"]["status"] == "approved"
+                                body = dict(startId=view["startId"], approvalId=view["approval"]["approvalId"],
+                                            expectedVersion=view["run"]["version"])
+                                if not blocked:
+                                    return api("POST", path + "/enqueue", body)
+                                response = httpx.post(
+                                    origin + "/v1/" + path + "/enqueue", json=body,
+                                    headers={"Authorization": "Bearer " + jwt_fix.token(), "Idempotency-Key": uuid4().hex},
+                                )
+                                report["blockedStatus"] = response.status_code
+                                assert response.status_code == 409
+                                report["blockedCode"] = response.json()["code"]
+                                compare(report["blockedCode"], "RES-0006", "VAL-0003")
+                                unchanged = api("GET", path)
+                                assert unchanged["run"]["version"] == view["run"]["version"]
+                                assert unchanged["run"]["state"] == "awaiting_approval"
+                                assert unchanged["approval"]["status"] == "approved"
+
+
+                            def result(rid, state):
+                                end = time.monotonic() + 180
+                                while time.monotonic() < end:
+                                    value = api("GET", f"{runs}/{rid}/result")
+                                    report["lastState"] = value["state"]
+                                    if value["state"] == state:
+                                        if state == "running" and (value.get("longRun") or {}).get("connectionState") != "connected":
+                                            time.sleep(0.4)
+                                            continue
+                                        compare(value["nodeId"], node_id, "wrong-node")
+                                        compare(value["state"], state, "failed")
+                                        if state == "succeeded":
+                                            assert value["executionConfirmed"] and value["stopReceipt"]["exitCode"] == 0
+                                            assert value["longRun"]["connectionState"] == "ended"
+                                        return value["longRun"]["instanceId"]
+                                    assert value["state"] not in ("failed", "succeeded", "cancelled")
+                                    time.sleep(0.5)
+                                pytest.fail("execution did not reach the required state")
+
+
+                            def show_run(rid, badge):
+                                page.get_by_role("button", name="Runs 실행", exact=True).click()
+                                page.get_by_text(rid).first.click()
+                                expect(tid("run-detail-status-badge")).to_have_text(badge, timeout=15000)
+                                if badge == "RUNNING":
+                                    expect(tid("long-run-connection")).to_have_text("제어 서버와 장비 연결됨")
+                                    expect(tid("long-run-stop-notice")).to_have_count(0)
+                                take_shot(page, badge + ".png")
+
+
+                            def controls():
+                                for viewer in (page, app1_page, app2_page):
+                                    viewer.get_by_role("button", name="보안·감사 (S08)", exact=True).click()
+                                    viewer.get_by_role("button", name="승인 요청·결정", exact=True).click()
+                                    expect(viewer.get_by_test_id("containment-approval-panel")).to_be_visible()
+
+
+                            def resume():
+                                report["phase"] = "resume"
+                                observe()
+                                assert api("GET", control_path)["settled"]
+                                apply_action("resume", "/resume", 200, node_id)
+                                compare(details["resume"], "online", "quarantined")
+                                app2_page.get_by_role("button", name="노드 Drain 통제 (ADR-054)", exact=True).click()
+                                expect(app2_page.get_by_test_id(f"node-control-state-{node_id}")).to_contain_text("사용 가능", timeout=15000)
+                                take_shot(app2_page, "available.png")
 
                             def apply_action(op, suffix, status, node=None):
                                 report["operation"] = op
@@ -1221,17 +1243,55 @@ def test_supplement_screen(monkeypatch, tmp_path):
                                 vote(app1_page, aid)
                                 vote(app2_page, aid)
                                 execute(page, suffix, status)
-                                progress(page, "done")
+                                progress(page, "accepted" if op == "drain" else "done")
                                 state = api("GET", f"nodes/{node_id}/control" if node else "operations/kill-switch")
                                 details[op] = state["nodeStatus"] if node else state["killSwitchActive"]
                                 take_shot(page, op + ".png")
 
                             if scenario == "control":
+                                first, template = prepare_first(65)
+                                report["phase"] = "second preparation"
+                                draft = api("POST", runs, {})
+                                second = draft["runId"]
+                                assert second != first
+                                body = dict(template, startId=str(uuid4()), expectedVersion=draft["version"],
+                                            workload=dict(template["workload"], workloadId="wld_" + uuid4().hex[:26].upper()))
+                                prepared = api("POST", f"{runs}/{second}/start/prepare", body)
+                                approve_two_people_strict(prepared["approval"]["approvalId"], "second")
+                                report["phase"] = "first start"
+                                enqueue(first)
+                                instance = result(first, "running")
+                                controls()
+                                report["phase"] = "drain"
                                 apply_action("drain", "/drain", 202, node_id)
-                                assert details["drain"] == "draining"
-                                observe()
-                                apply_action("resume", "/resume", 200, node_id)
-                                assert details["resume"] == "online"
+                                compare(details["drain"], "draining", "online")
+                                assert not api("GET", control_path)["settled"]
+                                report["phase"] = "refusal"
+                                enqueue(second, blocked=True)
+                                report["phase"] = "gate"
+                                with page.expect_response(lambda r: r.url.endswith("/long-run-gate")) as gate:
+                                    page.get_by_role("button", name="재배포 전 긴 작업 상태 조회").click()
+                                assert gate.value.status == 200
+                                g = gate.value.json()
+                                compare(g["nodes"], [{"nodeId": node_id, "active": 1}], [])
+                                assert g["active"] == 1 and not g["closed"] and g["lostContact"] == 0
+                                expect(tid("long-run-gate-active")).to_contain_text("실행 중인 긴 작업: 1건")
+                                expect(tid("long-run-gate-closed")).to_contain_text("열려 있음")
+                                take_shot(page, "active.png")
+                                report["phase"] = "continuity"
+                                show_run(first, "RUNNING")
+                                assert result(first, "running") == instance
+                                assert result(first, "succeeded") == instance
+                                assert api("GET", control_path)["nodeStatus"] == "draining"
+                                assert api("GET", f"{runs}/{second}/start")["run"]["state"] == "awaiting_approval"
+                                controls()
+                                resume()
+                                report["phase"] = "after resume"
+                                enqueue(second)
+                                assert result(second, "succeeded") != instance
+                                show_run(second, "SUCCEEDED")
+                                details.update(sameExecution=True, secondRefusedThenCompleted=True, wrongValuesRejected=True)
+                                controls()
                                 apply_action("kill", "/kill-switch", 202)
                                 assert details["kill"] is True
                                 expect(tid("kill-switch-active-banner")).to_be_visible()
@@ -1239,10 +1299,33 @@ def test_supplement_screen(monkeypatch, tmp_path):
                                 assert details["clear"] is False
                                 expect(tid("kill-switch-active-banner")).to_have_count(0)
                             else:
+                                controls()
                                 page.get_by_role("button", name="노드 Drain 통제 (ADR-054)", exact=True).click()
-                                tid(f"request-quarantine-btn-{node_id}").click()
-                                expect(tid("quarantine-certificate")).to_have_text(re.compile(".+"))
-                                apply_action("quarantine", "/quarantine", 202, node_id)
+                                if scenario == "quarantine":
+                                    tid(f"request-quarantine-btn-{node_id}").click()
+                                    expect(tid("quarantine-certificate")).to_have_text(re.compile(".+"))
+                                    apply_action("quarantine", "/quarantine", 202, node_id)
+                                else:
+                                    from card25_pool_revoked import revoked_source, check_receipt, matches
+
+                                    report["card25"] = "source"
+                                    with observing:
+                                        facts = revoked_source(page, node_id, pilot, run_cli)
+                                        revoked.set()
+                                    observe()
+                                    assert report["revokedPollRefused"] is True
+                                    take_shot(page, "already-revoked.png")
+                                    report["card25"] = "approval"
+                                    with page.expect_response(
+                                        lambda r: matches(r, "POST", "operations/containment-approvals")
+                                    ) as proposed, page.expect_response(
+                                        lambda r: matches(r, "POST", f"nodes/{node_id}/quarantine"), timeout=90000
+                                    ) as executed:
+                                        apply_action("quarantine", "/quarantine", 202, node_id)
+                                    report["card25"] = "receipt"
+                                    control = api("GET", f"nodes/{node_id}/control")
+                                    check_receipt(page, node_id, facts, proposed, executed, control)
+                                    report["card25"] = "already revoked, two approvals and receipt matched; wrong mode and version rejected"
                                 assert details["quarantine"] == "quarantined"
                                 expect(tid("quarantine-receipt")).to_be_visible()
                                 app1_page.get_by_role("button", name="노드 Drain 통제 (ADR-054)", exact=True).click()
@@ -1250,6 +1333,19 @@ def test_supplement_screen(monkeypatch, tmp_path):
                                     "격리됨", timeout=15000
                                 )
                                 take_shot(app1_page, "quarantined.png")
+                                app1_page.get_by_role("button", name="승인 요청·결정", exact=True).click()
+                                expect(app1_page.get_by_test_id("containment-approval-panel")).to_be_visible()
+                                compare(details["quarantine"], "quarantined", "online")
+                                if scenario == "revoked":
+                                    details.update(alreadyRevoked=True, wrongValuesRejected=True)
+                                else:  # A revoked certificate cannot come back, so only this one goes on to new work.
+                                    resume()
+                                    fresh, _ = prepare_first(4)
+                                    report["phase"] = "new work"
+                                    enqueue(fresh)
+                                    assert result(fresh, "succeeded")
+                                    show_run(fresh, "SUCCEEDED")
+                                    details.update(completedAfterRelease=True, wrongValuesRejected=True)
                         elif scenario == "upload":
                             path = tmp_path / "resume.bin"
                             path.write_bytes(os.urandom(LIMIT - 100))

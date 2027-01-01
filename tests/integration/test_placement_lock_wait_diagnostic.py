@@ -281,9 +281,10 @@ def _server_segments(container: str, since_epoch: float, observer: DiagnosticObs
     }
 
 
-def test_approved_legacy_lock_wait_wave(placement_benchmark_env):
+def test_approved_legacy_lock_wait_wave(placement_benchmark_env, record_testsuite_property):
     phase = os.environ["INV_S05_LOCK_WAIT_PHASE"]
     assert phase in {"legacy", "fk-dropped"}
+    record_testsuite_property("phase", phase)
     assert placement_benchmark_env.request_count == 20
     a = placement_benchmark_env
     assert a.e.lock_wait_diagnostic
