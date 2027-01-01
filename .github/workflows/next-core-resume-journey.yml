@@ -15,6 +15,7 @@ name: Full UI Journey & 30s/70s/300s Disconnect Matrix
 on:
   push:
     branches:
+      - ci/claude/card25-formal-check
       - agent/claude/final-release
   workflow_dispatch:
 
