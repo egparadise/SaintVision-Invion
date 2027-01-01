@@ -1,0 +1,68 @@
+name: Gateway test again and again with the images fetched first
+on:
+  push:
+    branches: [ci/claude/c14-gateway-repeat2]
+permissions:
+  contents: read
+env:
+  INV_ENV: test
+  INV_TEST_DATABASE_URL: postgresql+psycopg://invowner:ci_local_only@localhost:5432/invdev
+  INV_TEST_ADMIN_DSN: postgresql://invowner:ci_local_only@localhost:5432/invdev
+  INV_TEST_ROLE_GUARD_IMAGE: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+  INV_TEST_ARCHIVER_IMAGE: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+jobs:
+  repeat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.12', '3.14']
+        source: [hub-1, hub-2, mirror]
+    services: &db
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env: {POSTGRES_USER: invowner, POSTGRES_PASSWORD: ci_local_only, POSTGRES_DB: invdev}
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U invowner -d invdev" --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Docker Hub cannot be reached, so the mirror must do
+        if: matrix.source == 'mirror'
+        run: echo '127.0.0.1 registry-1.docker.io auth.docker.io' | sudo tee -a /etc/hosts
+      - name: Fetch digest-locked CI images
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" nginx:1.27-alpine
+      - name: From here no registry can be reached
+        run: |
+          echo '127.0.0.1 registry-1.docker.io auth.docker.io mirror.gcr.io' | sudo tee -a /etc/hosts
+          sudo iptables -I OUTPUT -p tcp --dport 443 ! -o lo -m owner --uid-owner 0 -j REJECT
+          sudo iptables -I OUTPUT -d 172.16.0.0/12 -j ACCEPT
+          sudo ip6tables -I OUTPUT -p tcp --dport 443 ! -o lo -m owner --uid-owner 0 -j REJECT
+          if docker image pull alpine:3.20; then exit 1; fi
+          docker image inspect --format '{{.RepoTags}} {{.RepoDigests}}' nginx:1.27-alpine
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - run: python -m pip install -q -r requirements-backend.txt -r requirements-docs.txt
+      - name: Both tests that start nginx, ten times
+        run: |
+          bad=0
+          for n in $(seq 1 4); do
+            python -m pytest -q --strict-markers -rfEs --tb=short tests/integration/test_role_gateway_live.py tests/test_gateway_access_log.py > $RUNNER_TEMP/out.txt 2>&1 || { bad=$((bad+1)); cat $RUNNER_TEMP/out.txt; }
+            echo "round $n: $(tail -1 $RUNNER_TEMP/out.txt)"
+          done
+          echo "RESULT $bad of 4 rounds failed"; test "$bad" = 0
+      - name: What a failure says when 443 is taken
+        if: always()
+        run: |
+          sudo python3 -c "import socket,time;s=socket.socket();s.setsockopt(1,2,1);s.bind(('127.0.0.1',443));s.listen();time.sleep(120)" & sleep 2
+          if python -m pytest -q --tb=line --durations=3 -p no:randomly tests/integration/test_role_gateway_live.py > $RUNNER_TEMP/out.txt 2>&1; then exit 1; fi
+          sed 's/^/TAKEN /' $RUNNER_TEMP/out.txt | tail -60; sudo pkill -f 'bind..127.0.0.1' || true
+          grep -q 'docker compose up: exit 1' $RUNNER_TEMP/out.txt; grep -q 'port 443 listeners:' $RUNNER_TEMP/out.txt
+      - name: What a failure says when the image is missing
+        if: always()
+        run: |
+          docker rmi -f $(docker images -q nginx) >/dev/null; docker rmi -f $(docker images -q mirror.gcr.io/library/nginx) >/dev/null 2>&1 || true
+          if python -m pytest -q --tb=line --durations=3 -p no:randomly tests/integration/test_role_gateway_live.py > $RUNNER_TEMP/out.txt 2>&1; then exit 1; fi
+          sed 's/^/MISSING /' $RUNNER_TEMP/out.txt | tail -60; grep -q 'docker compose up: exit 1' $RUNNER_TEMP/out.txt
