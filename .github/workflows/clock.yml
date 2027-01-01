@@ -1,0 +1,28 @@
+name: Windows confirmation clock comparison
+on:
+  push:
+    branches: [ci/codex/owner-confirm-clock]
+permissions:
+  contents: read
+jobs:
+  clock:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - shell: python
+        run: |
+          import concurrent.futures, time, sys
+          print(sys.version, time.get_clock_info("monotonic"))
+          def observe(i):
+              time.sleep(i*.0317)
+              actual=time.perf_counter()
+              start=time.monotonic()
+              time.sleep(60)
+              measured=time.monotonic()-start
+              return (measured,time.perf_counter()-actual)
+          with concurrent.futures.ThreadPoolExecutor(max_workers=64) as p:
+              samples=list(p.map(observe,range(64)))
+          print("CLOCK",min(samples),max(samples),"short",sum(m<60 for m,a in samples),"actual min",min(a for m,a in samples))
