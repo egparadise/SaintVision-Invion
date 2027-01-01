@@ -2542,55 +2542,62 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 with psycopg.connect(owner_dsn) as conn:
                                     row = conn.execute(
                                         "SELECT r.state, COALESCE(s.acked_sequence, 0), "
-                                        "(SELECT count(*) FROM inv.checkpoints c WHERE c.run_id=r.run_id AND c.attempt=1) "
+                                        "(SELECT count(*) FROM inv.checkpoints c WHERE c.run_id=r.run_id AND c.attempt=1), "
+                                        "s.container_id "
                                         "FROM inv.runs r LEFT JOIN inv.execution_sessions s ON s.run_id=r.run_id "
                                         "WHERE r.run_id=%s",
                                         (disc_run_id,),
                                     ).fetchone()
-                                if row and row[0] == "running" and row[1] >= 1 and row[2] >= 2:
+                                if row and row[0] == "running" and row[1] >= 1 and row[2] >= 2 and row[3]:
                                     ckpt_count = row[2]
+                                    disc_container_id = row[3]
                                     break
                                 time.sleep(0.5)
                             assert ckpt_count >= 2, f"Expected >=2 live checkpoints before disconnect, got row={row}"
 
                             # SIGKILL the real Go inv-node!
                             node_down.set()
+                            killed_at = time.monotonic()
                             daemon_holder["proc"].kill()
                             daemon_holder["proc"].communicate(timeout=5)
                             daemon_holder["proc"] = None
 
-                            # Wait until observer.mark_offline() marks inv.nodes.status=='offline' (>45s stale heartbeat)
-                            # AND PID 1 supervisor stops container after maxLeaseWindowSeconds=50s (exitCode=123)!
-                            offline_deadline = time.monotonic() + 75.0
-                            node_status_down = "online"
-                            while time.monotonic() < offline_deadline:
+                            # A stale heartbeat can precede the supervisor's lease deadline.
+                            # Wait for this attempt's PID 1 and keep the entire check within 75s.
+                            offline_deadline = killed_at + 75.0
+                            exit_code = subprocess.check_output(
+                                ["docker", "wait", disc_container_id], text=True,
+                                timeout=offline_deadline - time.monotonic(),
+                            ).strip()
+                            assert exit_code == "123", f"Expected lease expiry, got exit {exit_code}"
+                            while True:
+                                remaining = offline_deadline - time.monotonic()
+                                assert remaining > 0, "Disconnect, offline and held leases not confirmed within 75s"
                                 with psycopg.connect(owner_dsn) as conn:
-                                    node_status_down = conn.execute(
-                                        "SELECT status FROM inv.nodes WHERE node_id=%s", (node_id,)
-                                    ).fetchone()[0]
-                                if node_status_down == "offline":
+                                    node_status_down, run_state_down, leases_held_down = conn.execute(
+                                        "SELECT n.status, r.state, (SELECT count(*) FROM inv.resource_leases l "
+                                        "WHERE l.run_id=r.run_id AND l.released_at IS NULL) "
+                                        "FROM inv.runs r JOIN inv.nodes n ON n.tenant_id=r.tenant_id "
+                                        "WHERE r.run_id=%s AND n.node_id=%s", (disc_run_id, node_id),
+                                    ).fetchone()
+                                disconnected_for = time.monotonic() - killed_at
+                                if 60 < disconnected_for <= 75 and node_status_down == "offline" and leases_held_down >= 1:
                                     break
-                                time.sleep(2.0)
-
-                            with psycopg.connect(owner_dsn) as conn:
-                                run_state_down = conn.execute(
-                                    "SELECT state FROM inv.runs WHERE run_id=%s", (disc_run_id,)
-                                ).fetchone()[0]
-                                leases_held_down = conn.execute(
-                                    "SELECT count(*) FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL",
-                                    (disc_run_id,),
-                                ).fetchone()[0]
+                                time.sleep(max(0.0, min(2.0, offline_deadline - time.monotonic())))
 
                             # Capture Chromium UI while node is disconnected: Nodes 인벤토리 OFFLINE badge
-                            req_page.get_by_role("button", name="Nodes 인벤토리", exact=True).click()
-                            try:
-                                with req_page.expect_response(lambda r: "/nodes" in r.url and r.request.method == "GET", timeout=8_000):
-                                    pass
-                            except Exception:
-                                time.sleep(5.5)
-                            time.sleep(0.5)
-                            header_text_down = req_page.locator("header").inner_text()
+                            with req_page.expect_response(
+                                lambda r: urlsplit(r.url).path == f"/v1/projects/{project_id}/nodes"
+                                and r.request.method == "GET", timeout=8_000,
+                            ) as inventory:
+                                req_page.get_by_role("button", name="Nodes 인벤토리", exact=True).click()
+                            assert inventory.value.status == 200
+                            assert any(item["nodeId"] == node_id and item["status"] == "offline"
+                                       for item in inventory.value.json()["items"])
                             node_badge_el = req_page.get_by_test_id(f"node-status-badge-{node_id}")
+                            expect(node_badge_el).to_be_visible(timeout=8_000)
+                            expect(node_badge_el).to_have_text("OFFLINE", timeout=8_000)
+                            header_text_down = req_page.locator("header").inner_text()
                             node_badge_down = node_badge_el.first.inner_text() if node_badge_el.count() > 0 else ""
                             node_badge_down_ok = bool(node_badge_down) and ("ONLINE" not in node_badge_down.upper())
                             shot_nodes_down = take_shot(
@@ -2833,6 +2840,8 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                     "resumeEnqueueButton": res_enq_btn_label,
                                 },
                                 "disconnected": {
+                                    "confirmedAfterSeconds": disconnected_for,
+                                    "containerExitCode": int(exit_code),
                                     "nodeStatus": node_status_down,
                                     "nodeInventoryBadge": node_badge_down,
                                     "nodeInventoryBadgeNotOnline": node_badge_down_ok,
