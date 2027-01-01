@@ -174,10 +174,11 @@ export async function fetchUseProof(view: SingleDocumentView): Promise<string> {
   return canonicalJson(proof);
 }
 
-/** Refusing needs neither the wait nor the separate login. */
+/** Refusing needs neither the wait nor the separate login. The server asks for a key where the request is a containment one. */
 export async function rejectSingle(target: Exclude<Decidable, { kind: 'run' }>, contentDigest: string): Promise<unknown> {
   return apiClient<unknown>(decisionPath(target), {
     method: 'POST', body: JSON.stringify({ decision: 'reject', contentDigest }),
+    idempotencyKey: `single_refuse_${target.kind === 'containment' ? target.approvalId : target.kind === 'git' ? target.operationId : target.documentId}`,
   });
 }
 
