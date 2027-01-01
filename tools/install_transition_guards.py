@@ -12,6 +12,7 @@ from psycopg import sql
 WITHDRAWAL_OWNER = "sv_withdrawal_guard_owner"
 SQL_DIR = Path(__file__).resolve().parents[1] / "deploy/lan/transition"
 PINS = {
+    "approval_target.sql": "42342eb500e366b64cae54d0e92d1414a8f8937b2077eade1aeadc63ca79ad7c",
     "fleet_founding.sql": "c74b010c8e3ddf1854d75019c63a491ba525114872eb5d50c3826cd95ddb8c67",
     "withdrawal_clear_verified_survivors.sql": "3331f40175c7940c4b69de526051467c64631b5319003758c754232fd7000873",
     'approved_kill.sql': 'fbc61b5d39bbbd10e6f2bab115a5fa0da3506fd6dcad77445abd25972d4022bc',
@@ -282,6 +283,17 @@ def install(conn, owner):
         # pinned bytes. No other session can see or alter them before commit.
         conn.execute(sql.SQL("ALTER SCHEMA sv_transition OWNER TO {}").format(sql.Identifier(dba)))
         conn.execute(source("fleet_founding.sql"))
+        conn.execute(source("approval_target.sql"))
+        require(conn.execute("""
+            SELECT p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+              AND p.proowner='sv_founding_target_reader'::regrole AND p.prorettype='boolean'::regtype
+              AND has_function_privilege('inv_kernel',p.oid,'EXECUTE')
+              AND NOT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+                              WHERE a.grantee NOT IN (p.proowner,'inv_kernel'::regrole)
+                                 OR (a.grantee<>p.proowner AND a.is_grantable))
+            FROM pg_proc p WHERE oid=
+             'sv_transition.approval_target_matches(uuid,uuid,uuid,text,text,text,boolean)'::regprocedure
+        """).fetchone() == (True,), "founding target reader differs")
         grant_rights(conn,owner,(
             "USAGE ON SCHEMA inv",
             "EXECUTE ON FUNCTION inv.lock_approval_mode(uuid),inv.single_use_proof(uuid,text,text),"

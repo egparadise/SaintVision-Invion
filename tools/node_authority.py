@@ -106,10 +106,11 @@ def register(conn,doc,raw,purpose):
     tenant,op,checksum,_ = identity(doc,raw,purpose)
     require(doc["approvalMode"] == SINGLE and lock_mode(conn,tenant) == (SINGLE,doc["approvalModeVersion"]),
             "single approval mode required")
-    result, = conn.execute("""SELECT request_id::text,sha256,approval_mode_version,not_before,expires_at
+    result, = conn.execute("""SELECT document_id::text,request_id::text,sha256,approval_mode_version,not_before,expires_at
         FROM inv.register_single_document(%s,%s,%s,%s)""",(tenant,purpose,op,raw)).fetchall()
-    require(result[1:3] == (checksum,doc["approvalModeVersion"]), "document registration differs")
-    return dict(requestId=result[0],sha256=checksum,notBefore=result[3].isoformat(),expires=result[4].isoformat())
+    require(result[2:4] == (checksum,doc["approvalModeVersion"]), "document registration differs")
+    return dict(documentId=result[0],requestId=result[1],sha256=checksum,
+                notBefore=result[4].isoformat(),expires=result[5].isoformat())
 
 
 def main():

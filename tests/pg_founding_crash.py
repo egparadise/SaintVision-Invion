@@ -1,0 +1,502 @@
+"""Real CLI subprocesses and disposable PG16 only. See founding_commit_probe for boundaries."""
+
+import os
+import json
+import sys
+import subprocess
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+import psycopg
+import single_operator_db as fixture
+from pg_founding_enroll import database, prepare_batch, retire_batch
+from pg_fleet_founding import h
+from node_work_preflight import before_regular_batch
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_crash(database, tmp_path, monkeypatch, request, expired):
+    import ssl
+    import time
+    import threading
+    from datetime import datetime, timedelta, timezone
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding
+    import node_founding_enroll as e
+    import node_fleet_founding as founding
+    import node_transition_approval as approval
+    from node_transition_material import spki
+    from node_founding_legacy import snapshot, pins
+    from rehearse import authority
+    from lan_pki import issue, private_pem, pem, fingerprint
+    import lan_pilot as pilot
+    import peer_policy_phase as peer
+    import inv.node_channels as channels
+
+    db, runtime, epoch = database
+    tenant = str(uuid4())
+    legacy = "nod_" + "9" * 26
+    db.execute("INSERT INTO inv.tenants VALUES(%s,'fixture')", (tenant,))
+    db.execute(
+        "INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch) VALUES(%s,%s,'offline',%s)",
+        (tenant, legacy, epoch),
+    )
+    state, trust = tmp_path / "state", tmp_path / "trust"
+
+    def fixture_path(path):
+        assert path.resolve().is_relative_to(tmp_path) and not path.is_symlink()
+        return path
+
+    monkeypatch.setattr(approval, "secure", fixture_path)
+    import node_founding_approval
+
+    monkeypatch.setattr(node_founding_approval, "secure", fixture_path)
+    if os.name == "nt":
+        # lstat on NTFS does not expose chmod(0600). Confine this substitute to the fixture.
+        real_lstat = Path.lstat
+
+        def synthetic_mode(path):
+            info = real_lstat(path)
+            if path.is_relative_to(tmp_path):
+                return os.stat_result((info.st_mode & ~0o077, *info[1:]))
+            return info
+
+        monkeypatch.setattr(Path, "lstat", synthetic_mode)
+
+    def put(path, data):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        path.chmod(0o600)
+        return e._sha(data)
+
+    root = authority("root", 320)
+    issuer = authority("issuer", 300, signer=root)
+    chain = pem(issuer[1]) + pem(root[1])
+    keys = {s: Ed25519PrivateKey.generate() for s in (*e.SLOTS, "control", "signer")}
+    for k in ("control", "signer"):
+        put(state / (k + "-key.pem"), private_pem(keys[k]))
+    put(state / "signer.pub", keys["signer"].public_key().public_bytes_raw())
+    put(state / "admin.dsn", runtime.encode())
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+
+    def cert(slot, days):
+        name = "control-plane" if slot == "control" else "node/" + ids[slot]
+        return issue(
+            *issuer,
+            keys[slot].public_key(),
+            f"spiffe://saintvision.ai/tenant/{tenant}/{name}/epoch/{epoch}",
+            address=None if slot == "control" else hosts[slot],
+            now=now,
+            valid_for=timedelta(hours=days),
+        )
+
+    ids = {s: "nod_" + s[-1] * 26 for s in e.SLOTS}
+    hosts = {s: "127.0.0." + s[-1] for s in e.SLOTS}
+    servers = {}
+
+    def listener(slot):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                assert self.path == "/v1/heartbeats"
+                assert e._sha(self.connection.getpeercert(binary_form=True)) == doc["controlCertificate"]
+                nonce = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["nonce"]
+                body = e._canon(
+                    dict(
+                        nonce=nonce,
+                        tenantId=tenant,
+                        nodeId=ids[slot],
+                        recoveryEpoch=epoch,
+                        profileVersion="fixture",
+                        observedAt=pilot._utc_z(datetime.now(timezone.utc)),
+                    )
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = HTTPServer((hosts[slot], 0), Handler, bind_and_activate=False)
+        server.server_bind()
+        request.addfinalizer(server.server_close)
+        return server
+
+    servers = {s: listener(s) for s in e.SLOTS}
+
+    def start(slot):
+        server = servers[slot]
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        cf = tmp_path / (slot + ".pem")
+        kf = tmp_path / (slot + ".key")
+        put(cf, pem(leaves[slot]) + pem(issuer[1]))
+        put(kf, private_pem(keys[slot]))
+        ctx.load_cert_chain(cf, kf)
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.load_verify_locations(cadata=chain.decode())
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        server.server_activate()
+        threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+        request.addfinalizer(server.shutdown)
+
+    def material(v, prior=None):
+        op = str(uuid4())
+        src = trust / "founding" / op / "material"
+        leaves = {k: cert(k, 39 + v) for k in (*e.SLOTS, "control")}
+        cp = leaves["control"]
+        put(src / "control-cert.pem", pem(cp) + pem(issuer[1]))
+        expiry = cp.not_valid_after_utc.isoformat().replace("+00:00", "Z")
+        members = {}
+        for s, n in ids.items():
+            put(src / s / "node-cert.pem", pem(leaves[s]) + pem(issuer[1]))
+            data = e._canon(
+                dict(
+                    version=v,
+                    tenantId=tenant,
+                    nodeId=n,
+                    recoveryEpoch=epoch,
+                    expiresAt=expiry,
+                    clientFingerprints=[fingerprint(cp)],
+                )
+            )
+            members[s] = dict(
+                id=n,
+                endpoint=f"https://{hosts[s]}:{servers[s].server_port}",
+                policy=put(src / s / "peer-policy.json", data),
+                leaf=fingerprint(leaves[s]),
+                csr=e._sha(s.encode()),
+                spki=spki(keys[s].public_key()),
+                executable=put(trust / "executables" / s, b"node"),
+                layout=dict(
+                    directory="/config",
+                    ca="client-ca.pem",
+                    leaf="node-cert.pem",
+                    policy="peer-policy.json",
+                    policyDirectory="/state",
+                ),
+            )
+        doc = dict(
+            operation=op,
+            tenant=tenant,
+            epoch=epoch,
+            approvalMode="single-operator",
+            approvalModeVersion=1,
+            purpose="saintvision/node-fleet-founding/v1" + ("/succeed" if prior else ""),
+            predecessor=prior,
+            legacy=pins(rows),
+            provenanceDigest="a" * 64,
+            searchDigest="b" * 64,
+            backupDigest="c" * 64,
+            restoreReceiptDigest="d" * 64,
+            planDigest=e._sha(op.encode()),
+            expires=(datetime.now(timezone.utc) + timedelta(minutes=120 if prior else 45)).isoformat(),
+            members=members,
+            serverIP="127.0.0.6",
+            caDigest=put(src / "ca.pem", chain),
+            controlCertificate=fingerprint(cp),
+            controlExecutable=put(trust / "executables" / "cp", b"cp"),
+            controlSpki=spki(keys["control"].public_key()),
+            signerSpki=spki(keys["signer"].public_key()),
+            renewal=dict(
+                controlExpiry=expiry, nodeExpiries=dict.fromkeys(ids, expiry), overlapSeconds=3600
+            ),
+        )
+        doc.update(requester=person, kill=[1, kill])
+        home = src.parent
+        report = put(home / "search.md", b"synthetic census")
+        for name in ("search", "provenance", "backup", "restore"):
+            data = (
+                dict(
+                    tenant=tenant,
+                    epoch=epoch,
+                    originalLedger="not-found",
+                    completed=True,
+                    reportDigest=report,
+                )
+                if name == "search"
+                else dict(kind=name)
+            )
+            doc[("restoreReceipt" if name == "restore" else name) + "Digest"] = put(
+                home / (name + ".json"), e._canon(data)
+            )
+        return doc, leaves
+
+    def tx():
+        conn = psycopg.connect(runtime)
+        conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (tenant,))
+        return conn
+
+    assert db.info.host == "127.0.0.1" and db.info.dbname.startswith("inv_test_")
+    actor, person, kill, req = (str(uuid4()) for _ in range(4))
+    assert fixture.enable_single(db, tenant, actor, person) == 1
+    db.execute(
+        """INSERT INTO inv.containment_approvals(tenant_id,approval_id,key,requester_id,requester_person_id,
+        operation,expected_version,gate_version,recovery_epoch,reason_code,content_digest,request_hash,expires_at)
+        VALUES(%s,%s,%s,%s,%s,'kill',0,0,%s,'incident',%s,%s,now()+interval '5 minutes')""",
+        (tenant, kill, kill, actor, person, epoch, h(1), h(2)),
+    )
+    ticket = db.execute(
+        "SELECT request_id FROM inv.open_single_request(%s,'containment',%s)", (tenant, kill)
+    ).fetchone()[0]
+    db.execute(
+        "SELECT * FROM inv.decide_single_request(%s,%s,'protective',%s,%s,NULL,NULL,NULL,NULL)",
+        (tenant, ticket, h(1), actor),
+    )
+    db.execute("UPDATE inv.containment_approvals SET status='approved' WHERE approval_id=%s", (kill,))
+    db.execute(
+        """INSERT INTO inv.containment_requests
+        (tenant_id,operation,key,request_id,subject_id,reason_code,request_hash,response)
+        VALUES(%s,'kill',%s,%s,%s,'incident',%s,jsonb_build_object('approvalId',%s::text))""",
+        (tenant, req, req, actor, h(2), kill),
+    )
+    db.execute(
+        "UPDATE inv.containment_approvals SET status='consumed',consumed_request_id=%s WHERE approval_id=%s",
+        (req, kill),
+    )
+    db.execute(
+        "UPDATE inv.tenant_controls SET kill_switch=true,version=version+1 WHERE tenant_id=%s", (tenant,)
+    )
+
+    with tx() as conn:
+        rows = snapshot(conn, tenant)
+    doc, leaves = material(1)
+
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    (hooks / "sitecustomize.py").write_text(
+        "import os\ntry:\n import founding_commit_probe as probe\n probe.install()\n"
+        "except BaseException:\n import traceback\n traceback.print_exc()\n os._exit(88)\n"
+    )
+    tools = Path(founding.__file__).parent
+    active = False
+
+    def cli(action, path=None, *, stop="", reject=False):
+        env = os.environ.copy()
+        for key in ("INV_TEST_ADMIN_DSN", "INV_EXPIRED", "INV_STOP"):
+            env.pop(key, None)
+        env.update(
+            INV_CRASH_FIXTURE=str(tmp_path),
+            INV_STOP=stop,
+            PYTHONPATH=os.pathsep.join(
+                [str(hooks), str(tools), str(Path(__file__).parent), env.get("PYTHONPATH", "")]
+            ),
+        )
+        if active:
+            env["INV_EXPIRED"] = "1"
+        if path is not None:
+            cmd = [
+                tools / "node_authority.py",
+                action,
+                "--document",
+                path,
+                "--confirm",
+                e._sha(path.read_bytes()),
+            ]
+        else:
+            cmd = [
+                tools / "node_fleet_founding.py",
+                action,
+                "--approval",
+                approval_path,
+                "--state",
+                state,
+            ]
+        marker = tmp_path / "boundary"
+        ready = tmp_path / "ready"
+        for f in (ready, marker):
+            f.unlink(missing_ok=True)
+        exe = sys.executable
+        if os.name == "nt":
+            # Target the interpreter itself, not a virtualenv forwarding launcher.
+            import site
+
+            exe = sys._base_executable
+            env["PYTHONPATH"] += os.pathsep + os.pathsep.join(site.getsitepackages())
+        with subprocess.Popen(
+            [exe, *cmd, "--dsn-file", state / "admin.dsn"],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        ) as proc:
+            try:
+                if stop:
+                    deadline = time.monotonic() + 30
+                    while proc.poll() is None and time.monotonic() < deadline:
+                        if marker.exists() and marker.read_text() == f"{stop}:{proc.pid}":
+                            proc.kill()
+                            proc.wait(timeout=10)
+                            assert proc.returncode != 0 and ready.exists()
+                            return
+                        time.sleep(0.02)
+                out, err = proc.communicate(timeout=20)
+                assert not stop and ready.exists() and proc.returncode == int(reject), (action, err)
+                if not reject and action != "release-lock":
+                    return json.loads(out)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+    def register(path):
+        receipt = cli("register", path)
+        assert receipt["documentId"] != receipt["requestId"]
+        assert receipt["sha256"] == e._sha(path.read_bytes())
+        fixture.pass_wait(db, tenant, receipt["requestId"])
+        fixture.approve_single(db, tenant, receipt["requestId"])
+
+    def snapshot_db():
+        with tx() as c:
+            uses = db.execute(
+                """SELECT ref,use_ref FROM inv.single_uses
+                WHERE tenant_id=%s AND kind='document' ORDER BY ref""",
+                (tenant,),
+            ).fetchall()
+            phase = founding.current(c, doc)
+            steps = c.execute(
+                "SELECT count(*) FROM sv_transition.closed_node_steps WHERE operation=%s",
+                (doc["operation"],),
+            ).fetchone()[0]
+            return uses, [(r[0], r[2]) for r in phase], len(snapshot(c, tenant)), steps
+
+    def boundary(action, expected, path=None):
+        before = snapshot_db()
+        cli(action, path, stop="before")
+        assert snapshot_db() == before
+        cli(action, path, stop="after")
+        committed = snapshot_db()
+        assert committed == expected
+        if action == "close":
+            assert (state / "leaf-rotation.lock").exists()
+        cli(action, path, reject=True)
+        assert snapshot_db() == committed
+        print(action, "rollback, commit, duplicate refused, ledger unchanged")
+
+    def prepare(doc, fresh):
+        home = trust / "founding" / doc["operation"]
+        plan = {
+            k: doc[k]
+            for k in (
+                "operation",
+                "tenant",
+                "epoch",
+                "requester",
+                "expires",
+                "approvalMode",
+                "approvalModeVersion",
+                "renewal",
+            )
+        }
+        plan["purpose"] = "saintvision/node-fleet-founding/issuance/v1"
+        path = home / "plan.json"
+        doc["planDigest"] = put(path, e._canon(plan))
+        register(path)
+        if fresh:
+            boundary(
+                "export-issuance",
+                ([("leaf-issuance/" + doc["operation"], doc["planDigest"])], [], 1, 0),
+                path,
+            )
+        else:
+            cli("export-issuance", path)
+        target = home / "approval.json"
+        put(target, e._canon(doc))
+        register(target)
+        return target
+
+    origin = approval_path = prepare(doc, not expired)
+    op = doc["operation"]
+    uses = [("founding-begin/" + op, op), ("leaf-issuance/" + op, doc["planDigest"])]
+    if not expired:
+        boundary("begin", (uses, [(op, "prepared")], 1, 0))
+        assert cli("status")["predecessor"]["phase"] == "prepared"
+        boundary("enroll", (uses, [(op, "switched")], 6, 0))
+        cli("resume")
+    else:
+        cli("begin")
+        cli("enroll", stop="after")
+        assert snapshot_db() == (uses, [(op, "switched")], 6, 0)
+        active = True
+        cli("resume", reject=True)
+        prior = cli("status")["predecessor"]
+        doc, leaves = material(2, prior)
+        approval_path = prepare(doc, False)
+        cli("succeed")
+        new = doc["operation"]
+        uses = sorted(
+            uses + [("founding-succeed/" + new, new), ("leaf-issuance/" + new, doc["planDigest"])]
+        )
+        assert snapshot_db() == (uses, [(new, "switched")], 6, 0)
+    version = 2 if expired else 1
+    cli("challenge")
+    folder = state / "founding" / doc["operation"]
+    nonce = json.loads((folder / "challenge.json").read_bytes())["nonce"]
+    for slot, entry in doc["members"].items():
+        start(slot)
+        data = dict(
+            schemaVersion="saintvision-node-peer-policy-floor:2",
+            tenantId=tenant,
+            nodeId=entry["id"],
+            recoveryEpoch=epoch,
+            nonce=nonce,
+            observedAt=int(time.time()),
+            certificateDER_SHA256=entry["leaf"],
+            peerPolicyVersion=version,
+            peerPolicySHA256=entry["policy"],
+            floorSHA256="1" * 64,
+            journalIdentitySHA256="2" * 64,
+            journalUID=0,
+            servingPID=1,
+            servingProcessSHA256="3" * 64,
+            servingExecutableSHA256=entry["executable"],
+            plainServingProcess=True,
+        )
+        data["nodeSignature"] = keys[slot].sign(peer.DOMAIN + peer.floor_canonical(data)).hex()
+        put(folder / "observations" / (entry["id"] + ".json"), e._canon(data))
+    if expired:
+        cli("close", stop="after")
+    else:
+        boundary("close", (uses, [(op, "complete")], 6, 5))
+    assert cli("status")["predecessor"]["phase"] == "complete"
+    if expired:
+        approval_path = origin
+        assert (state / "leaf-rotation.lock").exists()
+        cli("release-lock")
+    assert not (state / "leaf-rotation.lock").exists()
+    original = channels.provision_channel
+    saved = pilot.load(state)
+    assert pilot._load_batch_journal(state) is None and saved["operation"] == doc["operation"]
+    assert db.execute(
+        "SELECT count(*) FROM sv_transition.renewal_layouts WHERE scope=%s", (e._scope(doc),)
+    ).fetchone() == (5,)
+    before_regular_batch(saved, list(ids.values()), pilot=pilot, path=state, leaf_seconds=86400)
+    with pytest.raises(ValueError):
+        before_regular_batch(saved, [*ids.values(), legacy], pilot=pilot, path=state, leaf_seconds=86400)
+    from node_renewal_survivors import validate_inventory
+
+    with tx() as conn:
+        assert validate_inventory(conn, pilot, state, saved, {}) == set(ids.values())
+    bundles_for_next = prepare_batch(tmp_path, keys, ids, issuer, folder, e, put)
+    from inv.tooling import NodePrincipal
+
+    with tx() as conn:
+        for slot, n in ids.items():
+            from cryptography import x509
+
+            new = x509.load_pem_x509_certificate((bundles_for_next / n / "node-cert.pem").read_bytes())
+            original(
+                conn,
+                NodePrincipal(tenant, n),
+                epoch=epoch,
+                endpoint=doc["members"][slot]["endpoint"],
+                certificate_der=new.public_bytes(Encoding.DER),
+                expected_version=version,
+            )
+    retire_batch(tmp_path, keys, ids, folder, put)
+    with tx() as conn:
+        assert conn.execute(
+            "SELECT channel_version,count(*) FROM sv_transition.closed_node_steps "
+            "WHERE operation=%s GROUP BY 1 ORDER BY 1",
+            (doc["operation"],),
+        ).fetchall() == [(version, 5), (version + 1, 5)]

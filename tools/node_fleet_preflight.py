@@ -121,7 +121,10 @@ def before_install(args, worker):
 
 
 def probe(conn, client, scope, version, endpoint, pin, offsets):
+    from inv.contracts import catalog
     from inv.node_channels import ChannelProof
+    # Validate the full schema before timing per-message checks and transport.
+    catalog()
     channel = ChannelProof(scope["tenantId"], scope["nodeId"], scope["recoveryEpoch"], version, endpoint, pin)
     request = {"nonce": secrets.token_hex(32)}
     start = time.time()

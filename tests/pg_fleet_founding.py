@@ -228,6 +228,36 @@ def test_found_disposable(tmp_path, monkeypatch):
             with pytest.raises(ValueError,match="existing fleet history"):
                 fleet.begin(db,doc,*signed(doc,people),snapshot(db,tenant))
         run("begin",doc)
+        def target(operation, phase, plan, fresh, **changes):
+            args = dict(tenant=tenant, epoch=epoch, previous=operation["operation"],
+                        digest=digest(canonical(operation)), phase=phase, plan_digest=plan, new_leaf=fresh)
+            args.update(changes)
+            with db.transaction():
+                db.execute("SET LOCAL ROLE inv_kernel")
+                db.execute("SELECT set_config('inv.tenant_id',%s,true)",(tenant,))
+                return db.execute("SELECT sv_transition.approval_target_matches(%s,%s,%s,%s,%s,%s,%s)",
+                                  tuple(args.values())).fetchone()[0]
+        same = doc["planDigest"]
+        assert target(doc,"prepared",same,False)
+        assert target(doc,"prepared",h("next"),True)
+        assert not target(doc,"prepared",same,True)
+        assert not target(doc,"prepared",h("next"),False)
+        for key,value in (("tenant",uid()),("epoch",uid()),("previous",uid()),("digest",h("bad")),
+                          ("digest",""),("plan_digest",""),("new_leaf",None)):
+            assert target(doc,"prepared",same,False,**{key:value}) is False
+        for phase in ("",None,"unknown","complete","switched","superseded"):
+            assert target(doc,phase,same,False) is False
+        with psycopg.connect(dsn,user="founding_ops") as other:
+            fleet.lock_scope(other,doc)
+            assert target(doc,"prepared",same,False) is False
+        with db.transaction(force_rollback=True):
+            db.execute("""INSERT INTO sv_transition.operations(operation,scope,batch,plan_digest,digest,phase)
+                VALUES(%s,%s,%s,%s,%s,'complete')""",(uid(),fleet.scope(doc),h(31),h(32),h(33)))
+            assert target(doc,"prepared",same,False) is False
+        with db.transaction(force_rollback=True):
+            db.execute("UPDATE sv_transition.operations SET phase='switched' WHERE operation=%s",(op,))
+            assert target(doc,"switched",h("next"),True)
+            assert not target(doc,"switched",same,False)
         assert verified_legacy_ids(db,tenant,epoch) == {node(i) for i in range(6,9)}
         assert db.execute("SELECT count(*) FROM inv.node_channel_audit WHERE action='revoke'").fetchone() == (1,)
         assert db.execute("SELECT count(*) FROM sv_transition.founding_members").fetchone() == (5,)
@@ -275,6 +305,8 @@ def test_found_disposable(tmp_path, monkeypatch):
                 run(action,doc)
         cancel["expires"] = (expired+timedelta(minutes=5)).isoformat()
         run("cancel",cancel)
+        assert target(cancel,"superseded",same,False)
+        assert not target(doc,"superseded",same,False)
         with pytest.raises(ValueError):
             run("cancel",cancel)
         following = next_doc(cancel,"succeed")
@@ -308,7 +340,7 @@ def test_found_disposable(tmp_path, monkeypatch):
             assert marker.exists()
 
 
-def test_single_consumption_and_receipt(tmp_path, monkeypatch):
+def test_single_consumption_and_receipt(tmp_path, monkeypatch, capsys):
     """A real local 0091 transaction and product receipt, synthetic identities and elapsed wait."""
     from contextlib import ExitStack
     from types import SimpleNamespace
@@ -326,7 +358,15 @@ def test_single_consumption_and_receipt(tmp_path, monkeypatch):
     windows_lock_fixture(monkeypatch)
     for module in (approval,keys_module,issuer):
         monkeypatch.setattr(module,"secure",lambda p:p)
+    import node_bootstrap_windows as windows
     folder = tmp_path/"issuance"
+    def fixture_issuance_path(path):
+        if path.resolve() == folder.resolve()/"spent" and path.is_dir():
+            return path
+        assert path.resolve().parent == folder.resolve() and path.is_file()
+        assert path.suffix in {".pub",".spki-sha256"}
+        return path
+    monkeypatch.setattr(windows,"secure",fixture_issuance_path)
     folder.mkdir()
     for name,key in (("product",product),("transfer",transfer),("bootstrap",bootstrap)):
         (folder/(name+".pub")).write_bytes(key.public_key().public_bytes(
@@ -359,13 +399,44 @@ def test_single_consumption_and_receipt(tmp_path, monkeypatch):
         db.execute("UPDATE inv.tenant_controls SET kill_switch=true,version=version+1 WHERE tenant_id=%s",(tenant,))
         db.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch) VALUES(%s,%s,'offline',%s)",
                    (tenant,"nod_"+"8"*26,epoch))
+        import json
+        from contextlib import contextmanager
+        from unittest.mock import Mock
+        from inv.single_approval import Operations
+        import node_transition_approval
+
+        @contextmanager
+        def transaction(scope):
+            assert scope == tenant
+            with psycopg.connect(dsn,row_factory=dict_row) as kernel:
+                kernel.execute("SET LOCAL ROLE inv_kernel")
+                fixture.tenant_scope(kernel,tenant)
+                yield kernel
+
+        service = Operations(SimpleNamespace(transaction=transaction,receipt_key=product,recovery_epoch=epoch))
+        reader = SimpleNamespace(principal=SimpleNamespace(tenant_id=tenant,subject_id=actor))
         def approve(doc,purpose):
-            with psycopg.connect(dsn,user=role) as c:
-                fixture.tenant_scope(c,tenant)
-                result = authority.register(c,doc,canonical(doc),purpose)
+            source = tmp_path/"register.json"
+            source.write_bytes(canonical(doc))
+            # Supply the disposable operator connection in memory, without a credentials file.
+            private = Mock()
+            private.stat.return_value.st_mode = 0o600
+            private.read_text.return_value = psycopg.conninfo.make_conninfo(dsn,user=role)
+            with monkeypatch.context() as cli:
+                cli.setattr(node_transition_approval,"secure",lambda p: private if p == tmp_path/"dsn" else p)
+                cli.setattr(sys,"argv",["node_authority","register","--document",str(source),
+                    "--dsn-file",str(tmp_path/"dsn"),"--confirm",digest(canonical(doc))])
+                capsys.readouterr()
+                authority.main()
+                result = json.loads(capsys.readouterr().out)
             request_id = result["requestId"]
+            assert result["documentId"] != request_id and authority.PURPOSES[doc["purpose"]] == purpose
+            view = service.document(reader,result["documentId"],"read")
+            assert view["requestId"] == request_id and view["documentId"] == result["documentId"]
+            assert view["document"].encode() == canonical(doc) and view["contentDigest"] == result["sha256"]
             fixture.pass_wait(db,tenant,request_id)
             fixture.approve_single(db,tenant,request_id)
+            return result["documentId"]
 
         common = dict(approvalMode="single-operator",approvalModeVersion=1,tenant=tenant,epoch=epoch,
             requester=person,operation=uid(),expires=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat())
@@ -376,18 +447,12 @@ def test_single_consumption_and_receipt(tmp_path, monkeypatch):
         issued.plan.update(common)
         issued.history([])
         plan = issued.plan
-        approve(plan,"leaf-issuance")
+        plan_id = approve(plan,"leaf-issuance")
         raw = canonical(plan)
         with psycopg.connect(dsn,user=role) as c:
             fixture.tenant_scope(c,tenant)
             authority.authorize_operation(c,plan,raw,None,None,"leaf-issuance",None)
-        with psycopg.connect(dsn,row_factory=dict_row) as kernel:
-            kernel.execute("SET LOCAL ROLE inv_kernel")
-            fixture.tenant_scope(kernel,tenant)
-            row = kernel.execute("SELECT * FROM inv.single_documents WHERE tenant_id=%s AND operation=%s",
-                                 (tenant,plan["operation"])).fetchone()
-            proof = single_receipt.sign(kernel,SimpleNamespace(receipt_key=product,recovery_epoch=epoch),
-                                        row,"leaf-issuance/"+plan["operation"],raw)
+        proof = service.document(reader,plan_id,"receipt")
         signatures = issuer.transfer(plan,raw,proof,transfer,tmp_path)
         issued.files[issued.home/"plan.json"] = raw
         issued.files[issued.home/"plan-signatures.json"] = signatures
