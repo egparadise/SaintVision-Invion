@@ -1,5 +1,4 @@
-import { fetchUserFiles } from '@/shared/api/userFiles';
-import { fetchRunArtifacts } from '@/shared/api/runArtifactObservation';
+import { useModelFileSize } from './useModelFileSize';
 import React, { useState, useEffect, useRef } from 'react';
 import { ModelLineage, ModelCommitObservation, ProblemDetails, RunItem } from '@/contracts/types';
 import type { ModelVersionResponse } from '@/contracts/model-version-response';
@@ -407,40 +406,8 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   const evidenceProject = effectiveCanApprove ? projectId.trim() : '';
   const onEvalTab = activeTab === 'eval-run' ? evidenceProject : '';
   const onRegisterTab = activeTab === 'register' ? evidenceProject : '';
-  const digest = regSha256.trim().toLowerCase();
-  const sizeKey = onRegisterTab && /^[a-f0-9]{64}$/.test(digest)
-    ? JSON.stringify([onRegisterTab, digest, producedByRunId]) : '';
-  const [sizeRead, setSizeRead] = useState<{ key: string; size?: number } | null>(null);
-  useEffect(() => {
-    if (!sizeKey) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    async function lookup() {
-      if (producedByRunId) {
-        const run = await fetchRunArtifacts(onRegisterTab, producedByRunId).catch(() => null);
-        const file = run?.runId === producedByRunId && run.artifacts.find(
-          item => item.verified && item.checksumSha256 === digest);
-        if (file) return file.byteSize;
-      }
-      let cursor: string | null = null;
-      do {
-        if (signal.aborted) return;
-        const page = await fetchUserFiles(onRegisterTab, cursor, signal);
-        const match = page.items.find(item => item.sha256 === digest);
-        if (match) return match.sizeBytes;
-        cursor = page.nextCursor;
-      } while (cursor);
-    }
-    void lookup().catch(() => undefined).then(size => {
-      if (!signal.aborted) setSizeRead({ key: sizeKey, size });
-    });
-    return () => controller.abort();
-  }, [sizeKey, onRegisterTab, producedByRunId, digest]);
-  const checkingSize = !!sizeKey && sizeRead?.key !== sizeKey;
-  const knownSize = sizeRead?.key === sizeKey ? sizeRead.size : undefined;
-  const regByteSize = knownSize === undefined ? manualSize : String(knownSize);
-  const byteSizeNum = Number(regByteSize.trim());
-  const sizeValid = !checkingSize && /^\d+$/.test(regByteSize.trim()) && Number.isSafeInteger(byteSizeNum) && byteSizeNum > 0;
+  const { checkingSize, knownSize, regByteSize, byteSizeNum, sizeValid } =
+    useModelFileSize(onRegisterTab, regSha256, producedByRunId, manualSize);
   const evalRuns = useProjectList(onEvalTab || onRegisterTab, fetchEvalRuns, evalResult);
   const evalSuiteList = useProjectList(onEvalTab, fetchEvalSuites, createdSuite);
   const evalTools = useProjectList(onEvalTab, loadEvalTools);
