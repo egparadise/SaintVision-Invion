@@ -108,7 +108,62 @@ def regular_test(owner,tenant,count):
     (pc2/"issuance/renewal-ca.pem").write_bytes(chain)
     folder=pc2/"issuance/recovery"/tenant
     folder.mkdir(parents=True)
-    (folder/"origin.json").write_bytes(t.canonical(dict(tenant=tenant,epoch=epoch,pc2="1"*64,pc5="2"*64)))
+    if count==4:
+        import owner_restore as recovery, owner_catalog as catalog, owner_vault as vault
+        import io
+        from contextlib import redirect_stdout
+        sites={}
+        for n in ("node1","node4"):
+            p=pc5/(n+".known")
+            p.write_text(n+" "+" ".join(known(n+".pub"))+"\n")
+            sites[n]=dict(host="127.0.0."+n[-1],user="keeper",alias=n,port=22221,knownHosts=str(p),identity="/root/SvSsh/owner")
+        (pc5/"recovery-owners.json").write_bytes(t.canonical(sites))
+        pub=pc2/"issuance"
+        owner_plan=dict(purpose=init.DOMAIN[:-1].decode(),planId=uid(),tenant=tenant,epoch=epoch,database="fixture",
+                        systemIdentifier="99",inventorySha256="1"*64,backupSha256="2"*64,
+                        targets={s:dict(spki=init.pin(k.public_key()),count=1) for s,k in
+                                 (("root",ca),("issuer",intermediate),("CP",control))},
+                        expires=stamp(now()+timedelta(hours=3)))
+        d=pub/"bootstrap"/tenant
+        d.mkdir()
+        (d/"installation.json").write_bytes(t.canonical(owner_plan))
+        (d/"installation.sig").write_text(sign(init.DOMAIN,owner_plan,owner))
+        (d/"installation.sha256").write_text(t.digest(t.canonical(owner_plan)))
+        (d/"bootstrap.spki-sha256").write_text(init.pin(owner.public_key()))
+        hist=[]
+        rootcert=x509.load_pem_x509_certificates(chain)[1]
+        for part,certificate in (("root",rootcert),("issuer",issuer),("CP",x509.load_pem_x509_certificate(body["control"].encode())),("close",None)):
+            ask=t.boot.request(owner_plan,hist,part,uid() if part=="CP" else owner_plan["planId"],secrets.token_hex(32),owner_plan["expires"])
+            ack=sign(t.boot.ACK,ask,owner)
+            if certificate is None:break
+            hist.append(dict(request=ask,ack=ack,result=base64.b64encode(certificate.public_bytes(fmt.Encoding.DER)).decode()))
+        closure=dict(history=hist,request=ask,ack=ack)
+        (d/"closure.json").write_bytes(t.canonical(dict(body=closure,signature=sign(t.boot.SEAL,closure,intermediate))))
+        for role in ("transfer","product","operator","approval-mode/owner"):
+            folder2=pub if role in ("transfer","product") else pc2
+            k=Key.generate()
+            (folder2/role).parent.mkdir(exist_ok=True)
+            (folder2/(role+".pub")).write_bytes(k.public_key().public_bytes(fmt.Encoding.PEM,fmt.PublicFormat.SubjectPublicKeyInfo))
+            (folder2/(role+".spki-sha256")).write_text(init.pin(k.public_key()))
+        (pub/"founding-plan").mkdir()
+        (pub/"founding-plan"/tenant).write_text("9"*64)
+        (pub/"rescue").mkdir()
+        (pc5/"issuance/rescue").mkdir()
+        (pc5/"issuance/sealed").mkdir()
+        outer=secrets.token_bytes(32)
+        sealed_keys={s:key_pem(k,secrets.token_hex(24)) for s,k in (("root",ca),("issuer",intermediate))}
+        locked=vault.pack("pc2",tenant,sealed_keys,outer)
+        seal=t.digest(locked)
+        (pub/"sealed"/(seal+".box")).write_bytes(locked)
+        other=vault.pack("pc5",tenant,{s:key_pem(Key.generate(),secrets.token_hex(24)) for s in ("bootstrap","transfer","operator","enable")},outer)
+        (pc5/"issuance/sealed"/(t.digest(other)+".box")).write_bytes(other)
+        for role,blob in (("pc2",locked),("pc5",other)):
+            with patch("builtins.input",return_value="STORE"):
+                vault.store(t,role,t.digest(blob))
+                fail(lambda:vault.store(t,role,t.digest(blob)))
+            assert vault.retrieve(t,role,t.digest(blob))==blob
+        print("both owner stores matched and duplicate refused",flush=True)
+    (folder/"origin.json").write_bytes(t.canonical(dict(tenant=tenant,epoch=epoch,pc2=seal if count==4 else "1"*64,pc5=t.digest(other) if count==4 else "2"*64)))
     (box/job/"request.json").write_bytes(req)
     with patch("builtins.input",return_value=t.digest(req)):
         t.client("request",job)
@@ -178,6 +233,41 @@ def regular_test(owner,tenant,count):
         seq,sha=t.recovery.retired(t,job,state)
         assert (seq,sha)==t.recovery.retired(t,job,state)
         assert t.recovery.latest(t,req,seq,sha)==folder
+        if count==4:
+            import owner_custody
+            assert t.recovery.active(t,state)==job
+            (pc2/"layout-state").write_text(str(state))
+            with patch("sys.argv",["owner_custody.py","close"]):owner_custody.main()
+            with patch("sys.argv",["owner_custody.py","audit",str(seq),sha,"pc2","9"*64]),patch("builtins.input",return_value="EXPORT"),patch("sys.stdin.isatty",return_value=True):
+                owner_custody.main()
+            listed,=(pub/"rescue").glob("*.ledger")
+            address=listed.stem
+            with patch.object(t,"TRUST",pc5),patch.object(t,"EX",pc5/"issuance/exchange"):
+                recovery.fetch(t,address,"pc2")
+                fail(lambda:recovery.forward(t,address,"0"*64))
+            with redirect_stdout(io.StringIO()) as log:
+                recovery.allow(t,address,listed.stat().st_size,seal,len(locked))
+            code=log.getvalue().split()[-1]
+            with patch.object(t,"TRUST",pc5),patch.object(t,"EX",pc5/"issuance/exchange"):
+                recovery.forward(t,address,code)
+                fail(lambda:recovery.forward(t,address,code))
+            out=pc2/"clean"
+            targets={k:out/k/"encrypted.key" for k in sealed_keys}
+            for item in targets.values():item.parent.mkdir(parents=True)
+            _,public=catalog.decode(listed.read_bytes(),"pc2")
+            for n in public:(out/n).parent.mkdir(parents=True,exist_ok=True)
+            with patch.object(vault,"inputs",return_value=targets),patch.object(vault,"prompt",return_value=outer),patch.object(recovery,"directory",return_value=pub/"rescue"),patch.object(t,"TRUST",out):
+                fail(lambda:recovery.recover(t,"pc2",code,address,seq,"f"*64))
+                assert not any(v.exists() for v in targets.values())
+                recovery.recover(t,"pc2",code,address,seq,sha)
+                assert all(v.read_bytes()==sealed_keys[k] for k,v in targets.items())
+                assert t.boot.verify_closure(out,tenant)[0]==owner_plan
+                t.recovery.check(t,body,a)
+                fail(lambda:recovery.recover(t,"pc2",code,address,seq,sha))
+            for f in list(folder.glob("1.*")):f.rename(state/f.name)
+            fail(lambda:t.recovery.latest(t,req,seq,sha))
+            for f in list(state.glob("1.*")):f.rename(folder/f.name)
+            print("entire generation loss refused, local closure verified and approved recovery delivered once",flush=True)
         fail(lambda:t.recovery.latest(t,req,seq-1,sha))
         fail(lambda:t.recovery.start(t,job,req))
         (folder/"1.approval").write_bytes(b"stale")

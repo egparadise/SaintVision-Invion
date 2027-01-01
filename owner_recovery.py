@@ -138,3 +138,21 @@ def latest(t,raw,seq,expected):
     require(not names and n==seq+1 and previous==expected and seq>0,
             "pending, missing or stale recovery anchor")
     return folder
+
+def active(t,state):
+    """Only an independently identified current publication can close."""
+    import json, re
+    journal=json.loads(t.read(state/"leaf-rotation-batch.json"))
+    require(journal["phase"]=="finalized","retirement is incomplete")
+    found=[]
+    for folder in t.secure(t.EX).iterdir():
+        if not re.fullmatch("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",folder.name):
+            continue
+        request,proof,response=t.paths("import",folder.name)
+        if not response.exists():
+            continue
+        batch=digest(canonical([t.regular.PURPOSE,digest(t.read(request)),digest(t.read(response))]))[:32]
+        if batch==journal["batchId"]:
+            found.append(folder.name)
+    require(len(found)==1,"ambiguous or missing retired exchange")
+    return found[0]

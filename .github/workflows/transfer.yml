@@ -14,7 +14,7 @@ jobs:
           persist-credentials: false
       - run: |
           sudo install -d -m755 /opt/saintvision /run/sshd
-          sudo cp -r tools deploy owner_recovery.py owner_vault.py issuance_transfer.py ssh_trial.py /opt/saintvision/
+          sudo cp -r tools deploy owner_*.py issuance_transfer.py ssh_trial.py /opt/saintvision/
           sudo chown -R root:root /opt/saintvision
           sudo chmod -R go-w /opt/saintvision
           sudo python3 -m venv /opt/saintvision/env
@@ -36,6 +36,16 @@ jobs:
             printf 'restrict,from="127.0.0.1",command="/usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n %s" %s\n' "$ep" "$(cat /root/client.pub)" > "$auth"
             chmod 644 "$auth"
             printf '%s\n' 'Port 22222' "ListenAddress 127.0.0.${slot#node}" "HostKey /root/$slot" "PidFile /run/sshd-$slot.pid" 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'UsePAM yes' 'PermitRootLogin no' 'DisableForwarding yes' 'AllowUsers sv-issue' 'PermitTTY no' 'PermitUserRC no' "AuthorizedKeysFile $auth" >/root/"$slot".cfg
+            /usr/sbin/sshd -f /root/"$slot".cfg -E /root/log-"$slot"
+          done
+          useradd -m -U -s /bin/sh keeper
+          install -d -m700 -o keeper -g keeper /home/keeper/sv-recovery
+          install -d -m700 /root/SvSsh
+          ssh-keygen -q -t ed25519 -N '' -f /root/SvSsh/owner
+          install -m644 /root/SvSsh/owner.pub /etc/ssh/keepers
+          for slot in node1 node4; do
+            ssh-keygen -q -t ed25519 -N '' -f /root/"$slot"
+            printf '%s\n' 'Port 22221' "ListenAddress 127.0.0.${slot#node}" "HostKey /root/$slot" "PidFile /run/sshd-$slot.pid" 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'UsePAM yes' 'PermitRootLogin no' 'DisableForwarding yes' 'AllowUsers keeper' 'PermitTTY no' 'PermitUserRC no' 'AuthorizedKeysFile /etc/ssh/keepers' >/root/"$slot".cfg
             /usr/sbin/sshd -f /root/"$slot".cfg -E /root/log-"$slot"
           done
           visudo -cf /etc/sudoers

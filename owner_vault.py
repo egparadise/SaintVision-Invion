@@ -37,7 +37,7 @@ def inputs(t,role):
         return {s:base/s/"encrypted.key" for s in ("root","issuer")}
     require(role=="pc5","wrong owner")
     return dict(bootstrap=t.TRUST/"bootstrap/encrypted.key",transfer=t.TRUST/"transfer/encrypted.key",
-                operator=t.TRUST/"writer-operator/operator.pk8")
+                operator=t.TRUST/"writer-operator/operator.pk8",enable=t.TRUST/"approval-mode/writer-operator/operator.pk8")
 
 
 def locked(data):
@@ -86,7 +86,7 @@ def seal(t,role,tenant):
     for k,p in inputs(t,role).items():
         if os.name=="nt":
             from node_bootstrap_windows import secure
-            secure(p,owner_only=(k=="operator"))
+            secure(p,owner_only=(k in ("operator","enable")))
         else:
             require(t.secure(p).stat().st_mode & 0o077==0,"key permissions")
         require(p.stat().st_nlink==1 and p.stat().st_size<4096,"key shape")
@@ -108,7 +108,6 @@ def load_box(t,role,name):
 
 
 def store(t,role,name):
-    from renewal_relay import ssh
     require(HEX.fullmatch(name),"independently confirmed box digest required")
     if role=="pc2":
         with t.connection("node2") as (src,dst):
@@ -121,6 +120,16 @@ def store(t,role,name):
     require(digest(raw)==name,"wrong sealed copy")
     print(role,tenant,name,flush=True)
     require(input("Compare with the owner screen and enter STORE: ")=="STORE","cancelled")
+    cmd=owner_connection(t,role)
+    remote="umask 077 && cd -P \"$HOME/sv-recovery\" && test \"$(stat -c %a:%u .)\" = \"700:$(id -u)\" && set -C && cat > "+role+"-"+name+".box && sha256sum "+role+"-"+name+".box"
+    out=subprocess.run([*cmd,remote],input=raw,capture_output=True,timeout=180,check=True)
+    require(out.stdout==f"{name}  {role}-{name}.box\n".encode(),"remote hash mismatch")
+    print("Stored",role,name)
+
+
+
+def owner_connection(t,role):
+    from renewal_relay import ssh
     sites=parse(t.read(t.TRUST/"recovery-owners.json"))
     require(set(sites)=={"node1","node4"} and sites["node1"]["host"]!=sites["node4"]["host"]
             and sites["node1"]["alias"]!=sites["node4"]["alias"],"fixed storage hosts required")
@@ -130,7 +139,12 @@ def store(t,role,name):
     cmd=ssh(site)[:-3]
     cmd[cmd.index("-oBatchMode=yes")]="-oBatchMode=no"
     cmd[-1:-1]=["-oPasswordAuthentication=no","-oKbdInteractiveAuthentication=no","-oPreferredAuthentications=publickey"]
-    remote="umask 077 && cd -P \"$HOME/sv-recovery\" && test \"$(stat -c %a:%u .)\" = \"700:$(id -u)\" && set -C && cat > "+role+"-"+name+".box && sha256sum "+role+"-"+name+".box"
-    out=subprocess.run([*cmd,remote],input=raw,capture_output=True,timeout=180,check=True)
-    require(out.stdout==f"{name}  {role}-{name}.box\n".encode(),"remote hash mismatch")
-    print("Stored",role,name)
+    return cmd
+
+def retrieve(t,role,name):
+    require(HEX.fullmatch(name) and role in ("pc2","pc5"),"bad recovery selection")
+    cmd=owner_connection(t,role)
+    remote='cd -P "$HOME/sv-recovery" && test "$(stat -c %a:%u .)" = "700:$(id -u)" && f='+role+'-'+name+'.box && test -f "$f" && test ! -L "$f" && test "$(stat -c %h:%a:%u "$f")" = "1:600:$(id -u)" && head -c 65537 "$f"'
+    out=subprocess.run([*cmd,remote],stdin=subprocess.DEVNULL,capture_output=True,timeout=180,check=True)
+    require(digest(out.stdout)==name,"wrong stored envelope")
+    return out.stdout
