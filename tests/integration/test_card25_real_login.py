@@ -94,13 +94,25 @@ def _open_editor(j, page):
 
 
 def _viewer_may_edit(j):
-    """The role of a member and the operator's grant to request runs. Taking the role away ends the grant too."""
+    """The role of a member and the operator's first grant to request runs."""
     _member(j, "viewer", "operator")
     linked = json.loads(run_cli(
         ["tools/provision_account.py", "--tenant", j.tenant_id, "--project", j.project_id, "--user", j.user_ids["viewer"],
          "--issuer", j.jwt_fix.issuer, "--sub", j.subject("viewer"), "--grant", "request", "--apply", "--reason",
          "Official CLI project grant request"], env_extra=j.op_env).stdout)
     assert linked["linked"] is True
+
+
+def _viewer_may_edit_again(j):
+    """Taking the role away ended the grant too. The operator's role tool gives both back: a check, then its token."""
+    tool = ["tools/provision_project_role.py", "--tenant", j.tenant_id, "--project", j.project_id,
+            "--user-id", j.user_ids["viewer"], "--role", "operator"]
+    planned = json.loads(run_cli([*tool, "--check"], env_extra=j.op_env).stdout)
+    [change] = planned["changes"]
+    compare([change["before"], change["after"], change["flags"]], ["viewer", "operator", [True, True, False]], None)
+    done = json.loads(run_cli([*tool, "--apply", "--confirm", planned["confirm"], "--reason",
+                               "Official CLI project role returned"], env_extra=j.op_env).stdout)
+    assert done["applied"] is True
 
 
 def _edits_after_expiry(j, idp):
@@ -186,7 +198,7 @@ def _edits_after_expiry(j, idp):
     _member(j, "viewer", "viewer")
     lost = sign_in_again("lost")
     expect(lost.get_by_text("편집 권한이 없는 프로젝트의 저장 전 편집을 버렸습니다.")).to_be_visible()
-    _viewer_may_edit(j)
+    _viewer_may_edit_again(j)
     nothing_left("lost")
     j.record_check("editsGoneWithoutPermission", "PASS", {"saidSo": True, "goneAfterPermissionCameBack": True})
     return page
