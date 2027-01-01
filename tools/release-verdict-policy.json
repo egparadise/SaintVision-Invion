@@ -1128,6 +1128,26 @@
       ]
      }
     }
+   ],
+   "junit": [
+    {
+     "file": "named-web-tests\\.xml",
+     "minimumPassed": 8,
+     "artifact": "saintvision-named-web-tests",
+     "job": "frontend",
+     "tests": {
+      "tests/editor-late-answer.test.tsx": [
+       "what is done before the answer of a checkout opened again is on the screen > keeps what is typed while the answer is out, and asks before it replaces the other save",
+       "what is done before the answer of a checkout opened again is on the screen > is refused when it saves while the answer is out",
+       "what is done before the answer of a checkout opened again is on the screen > never puts the old text over the answer when a key falls right behind it",
+       "what is done before the answer of a checkout opened again is on the screen > asks when that key takes an unsaved edit back to the old text",
+       "what is done before the answer of a checkout opened again is on the screen > shows the newest save before conflict-keep-mine can be pressed for it",
+       "what is done before the answer of a checkout opened again is on the screen > shows the newest save before conflict-discard can be pressed for it",
+       "what is done before the answer of a checkout opened again is on the screen > keeps showing my save when an answer from before it comes later",
+       "what is done before the answer of a checkout opened again is on the screen > goes on without a question when nobody else has saved"
+      ]
+     }
+    }
    ]
   },
   {
@@ -2726,6 +2746,10 @@
      "minimumPassed": 1
     },
     {
+     "name": "Late Answer of a Reopened Checkout",
+     "minimumPassed": 1
+    },
+    {
      "name": "Real Login Journey",
      "minimumPassed": 1
     },
@@ -3107,6 +3131,17 @@
      "tests": {
       "tests.integration.test_expiry_warning": [
        "test_save_conflict"
+      ]
+     }
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "reopened-checkout",
+     "job": "Late Answer of a Reopened Checkout",
+     "tests": {
+      "tests.integration.test_reopened_checkout": [
+       "test_reopened_checkout"
       ]
      }
     },
@@ -4521,7 +4556,8 @@
       "tests/integration/test_model_run_browser.py": "product-browser.yml",
       "tests/integration/test_zoom_reflow.py": "next-core-resume-journey.yml",
       "tests/integration/test_editor_file_keys.py": "next-core-resume-journey.yml",
-      "tests/integration/test_expiry_warning.py": "next-core-resume-journey.yml"
+      "tests/integration/test_expiry_warning.py": "next-core-resume-journey.yml",
+      "tests/integration/test_reopened_checkout.py": "next-core-resume-journey.yml"
      }
     }
    ]
@@ -6065,6 +6101,10 @@
   {
    "test": "tests\\.integration\\.test_expiry_warning::test_save_conflict",
    "reason": "다른 사람이 먼저 저장하면 거절하고, 내 것 유지와 서버 것 받기가 모두 되어야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_reopened_checkout::test_reopened_checkout",
+   "reason": "다시 연 체크아웃의 답이 늦게 와도, 그사이 입력이 다른 사람의 저장을 묻지 않고 덮어쓰면 안 됩니다"
   },
   {
    "test": "tests\\.integration\\.test_screen_actions::test_cancel_overlap_and_capacity",
