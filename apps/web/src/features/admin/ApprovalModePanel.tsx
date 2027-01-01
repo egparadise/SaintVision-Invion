@@ -2,11 +2,13 @@ import { useRef, useState } from 'react';
 import type { ApprovalModeView, SingleDocumentView } from '../../../../../packages/contracts-ts/src';
 import { goToApprovalLogin } from '@/features/auth/approvalLogin';
 import { SingleDecision, SingleOperatorApproval, singleFailure } from '@/features/approvals/SingleOperatorApproval';
-import { fetchSingleDocument, isSingleDocument, rejectSingle, startLoginCheck } from '@/shared/api/approvalConfirmation';
+import { fetchSingleDocument, fetchUseProof, isSingleDocument, rejectSingle, startLoginCheck } from '@/shared/api/approvalConfirmation';
 import { fetchApprovalMode, useApprovalMode } from '@/shared/api/approvalMode';
+import { ApiError } from '@/shared/api/client';
 import { isValidUuid } from '@/shared/api/containment';
 import { SINGLE_OPERATOR_LABEL, singleOperatorFacts } from '@/shared/api/singleOperator';
 import { Button } from '@/shared/ui/Button';
+import { saveBlob } from '@/shared/utils/saveBlob';
 
 interface Props {
   actor: string | null;
@@ -36,18 +38,21 @@ function SingleDocuments({ actor }: { actor: string | null }) {
   const facts = view && singleOperatorFacts(view);
   return <section aria-label="운영 문서 승인" data-testid="single-documents">
     <h4>운영 문서 승인</h4>
-    <p>노드 창설이나 인증서 발급처럼 도구로 등록한 문서를 원문으로 확인하고 승인합니다. 여기서 문서를 등록하거나 고칠 수는 없습니다.</p>
+    <p>노드 창설이나 인증서 발급처럼 도구로 등록한 문서를 원문으로 확인하고 승인합니다. 여기서 문서를 등록하거나 고칠 수는 없습니다. 도구가 등록할 때 보여 준 documentId를 넣으세요. requestId가 아닙니다.</p>
     <form className="single-approval-actions" onSubmit={(event) => { event.preventDefault(); setView(null); void perform(() => fetchSingleDocument(id.trim())); }}>
-      <label>문서 번호 <input data-testid="single-document-id" value={id} disabled={busy} autoComplete="off" spellCheck={false}
+      <label>문서 번호 (documentId) <input data-testid="single-document-id" value={id} disabled={busy} autoComplete="off" spellCheck={false}
         onChange={(event) => setId(event.target.value)} /></label>
       <Button type="submit" size="sm" variant="secondary" data-testid="single-document-open" disabled={!actor || busy || !isValidUuid(id.trim())}>문서 열기</Button>
     </form>
     {error && <p role="alert">{error}</p>}
     {view && facts && <div data-testid="single-document">
       <p>문서 번호 <code>{view.documentId}</code></p>
-      <pre tabIndex={0} aria-label="문서 원문">{view.document}</pre>
+      <pre tabIndex={0} role="group" aria-label="문서 원문">{view.document}</pre>
       <p>내용 해시: <code>{view.contentDigest}</code></p>
-      {facts.operatorDecision ? <SingleDecision facts={facts} /> : <>
+      {facts.operatorDecision ? <>
+        <SingleDecision facts={facts} />
+        {facts.operatorDecision.decision === 'approve' && <UseProof key={view.documentId} view={view} />}
+      </> : <>
         <SingleOperatorApproval key={facts.requestId} target={{ kind: 'document', documentId: view.documentId }} facts={facts}
           digest={view.contentDigest} expiresAt={view.expiresAt} reviewed />
         <Button size="sm" variant="secondary" data-testid="single-document-reject" disabled={busy} onClick={() => void perform(async () => {
@@ -58,6 +63,29 @@ function SingleDocuments({ actor }: { actor: string | null }) {
       </>}
     </div>}
   </section>;
+}
+
+/** Only an issuance plan has a proof, and only after the tool has used its approval; until then the server refuses. */
+function UseProof({ view }: { view: SingleDocumentView }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ failed: boolean; text: string } | null>(null);
+  const save = async () => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      saveBlob(new Blob([await fetchUseProof(view)], { type: 'application/json' }), 'proof.json');
+      setMessage({ failed: false, text: 'proof.json 저장을 시작했습니다. 브라우저의 내려받기 폴더에서 확인하고, 내용을 고치지 말고 그대로 옮기세요.' });
+    } catch (cause) {
+      setMessage({ failed: true, text: cause instanceof ApiError && cause.problem.code === 'AUTH-0032'
+        ? '서버가 제품 증명을 주지 않았습니다. 인증서 발급 계획인지, 도구에서 export-issuance를 마쳤는지 확인한 뒤 다시 누르세요.'
+        : singleFailure(cause, '제품 증명을 받지 못했습니다.') });
+    } finally { setBusy(false); }
+  };
+  return <div data-testid="use-proof">
+    <p>인증서 발급 계획이면, 도구에서 export-issuance를 마친 뒤 제품 증명을 파일로 저장합니다. 다시 저장해도 승인을 다시 쓰지 않습니다.</p>
+    <Button size="sm" variant="secondary" data-testid="use-proof-save" disabled={busy} onClick={() => void save()}>제품 증명 저장 (proof.json)</Button>
+    {message && <p role={message.failed ? 'alert' : 'status'}>{message.text}</p>}
+  </div>;
 }
 
 /** How this organisation approves, and a try-out of the separate login that changes nothing. */

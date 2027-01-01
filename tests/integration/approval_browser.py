@@ -164,15 +164,32 @@ def journey(tmp,mp,a):
                 p.get_by_test_id("single-approval-login").click()
                 p.locator("#password").wait_for()
                 p.wait_for_timeout(1200)
-                login.sign_in(p,ACTOR)
+                user=p.locator("#username")
+                if user.is_visible() and user.is_editable():
+                    user.fill("ci."+ACTOR)
+                p.locator("#password").fill(login.passwords[ACTOR])
+                p.locator("#kc-login").click()
+                p.locator("#otp").wait_for()
+                import hmac
+                while int(time.time()//30)==login.ticks[ACTOR] or time.time()%30>25:
+                    p.wait_for_timeout(500)
+                tick=login.ticks[ACTOR]=int(time.time()//30)
+                mac=hmac.digest(login.seeds[ACTOR],tick.to_bytes(8,"big"),"sha1")
+                pos=mac[-1]&15
+                number=f"{(int.from_bytes(mac[pos:pos+4],'big')&0x7fffffff)%1000000:06d}"
+                p.locator("#otp").fill(number)
+                p.locator("#kc-login").click()
+                check("password_otp",True)
                 expect(p.get_by_test_id("approval-confirm-digest")).to_have_text(digest,timeout=15000)
                 assert raw.decode() in p.locator("body").inner_text()
+                check("otp_not_retained",number not in p.url+p.locator("body").inner_text()+p.evaluate("JSON.stringify([localStorage,sessionStorage])"))
                 assert p.url==login.origin+"/approval-callback"
                 assert not p.evaluate("!!sessionStorage.getItem('saintvision.approval.transaction')")
                 check("clean_callback",scan(p))
                 return p
             p=review()
-            check("review",p.get_by_test_id("approval-confirm-approve").is_enabled())
+            expect(p.get_by_test_id("approval-confirm-approve")).to_be_enabled()
+            check("review",True)
             p.wait_for_timeout(306000)
             checks["expired_hint"]="다시" in p.locator("body").inner_text() and not p.locator('[data-testid=approval-confirm-approve]:enabled').count()
             p.context.close()
@@ -181,11 +198,45 @@ def journey(tmp,mp,a):
             expect(p.get_by_test_id("approval-confirm")).to_have_attribute("data-phase","done",timeout=20000)
             check("approved",scan(p) and len(forbidden)>7)
             p.context.close()
+            p=enter()
+            downloads=[]
+            p.on("download",lambda file:downloads.append(file))
+            with p.expect_response(lambda r:r.url.endswith("/use-receipt")) as refused:
+                p.get_by_test_id("use-proof-save").click()
+            expect(p.get_by_test_id("use-proof").get_by_role("alert")).to_contain_text("export-issuance")
+            check("before_export",refused.value.status==403 and refused.value.json()["code"]=="AUTH-0032" and not downloads)
+            from node_authority import authorize_operation
             with psycopg.connect(a.e.owner) as conn:
                 conn.execute("SELECT set_config('inv.tenant_id',%s,false)",(a.e.tenant,))
-                conn.execute("SELECT * FROM inv.consume_single_document(%s,'leaf-issuance',%s,%s,%s)",(a.e.tenant,plan["operation"],digest,digest))
+                authorize_operation(conn,plan,raw,None,None,"leaf-issuance",None)
             check("consumed",True)
-            # DOWNLOAD
+            with p.expect_download() as received:
+                p.get_by_test_id("use-proof-save").click()
+            download=received.value
+            assert download.suggested_filename=="proof.json" and len(downloads)==1
+            target=tmp/"proof.json"
+            download.save_as(target)
+            from node_issuance_authority import parse,transfer,verify_issuance
+            from inv.single_receipt import fingerprint
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+            from cryptography.hazmat.primitives import serialization
+            proof=parse(target.read_bytes())
+            check("downloaded",set(proof)=={"receipt","productSignature"} and proof["receipt"]["planSha256"]==digest)
+            trust=Path("/run")/("synthetic-"+uuid4().hex)
+            subprocess.run(["sudo","install","-d","-m755",trust,trust/"issuance"],check=True)
+            signing=Ed25519PrivateKey.generate()
+            for role,key in (("product",a.e.db.receipt_key),("bootstrap",Ed25519PrivateKey.generate()),("transfer",signing)):
+                public=key.public_key().public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo)
+                for suffix,content in ((".pub",public),(".spki-sha256",fingerprint(key).encode())):
+                    src=tmp/(role+suffix)
+                    src.write_bytes(content)
+                    subprocess.run(["sudo","install","-m444",src,trust/"issuance"/(role+suffix)],check=True)
+            signed=transfer(plan,raw,proof,signing,trust)
+            check("verified",verify_issuance(plan,raw,signed,trust)=={fingerprint(signing),fingerprint(a.e.db.receipt_key)})
+            check("proof_private",scan(p) and not any(v in target.read_text() for v in forbidden))
+            download.delete()
+            target.unlink()
+            p.context.close()
         browser.close()
 
 @pytest.mark.postgres
