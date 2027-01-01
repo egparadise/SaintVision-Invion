@@ -5,42 +5,37 @@ on:
 permissions:
   contents: read
 jobs:
-  terminal:
+  trial:
     runs-on: ubuntu-24.04
-    timeout-minutes: 14
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [source]
-    env:
-      INV_ENV: test
-      PYTHONDONTWRITEBYTECODE: '1'
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 24
+          path: suite
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: c34b6577cce419c1d336641d18ff825305efff36
+          path: product
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: caaf7b692bd828b22bc2f09a146ae7d32dbb3616
+          path: reference
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Prepare isolated environment
+      - working-directory: product
         run: |
           set -euo pipefail
-          cp -r tests/terminal_trial "$RUNNER_TEMP/trial"
-          git checkout -q --detach c34b6577cce419c1d336641d18ff825305efff36
-          python -m pip install -q pexpect -r requirements-backend.txt -r requirements-docs.txt . ./services/control-plane
-          echo "PYTHONPATH=$RUNNER_TEMP/trial:$PWD/tests:$PWD:$PWD/src:$PWD/services/control-plane/src" >> "$GITHUB_ENV"
+          cp ../reference/tests/rollback-01b1-*.sh "$RUNNER_TEMP/"
+          python -m pip install -q pexpect -r requirements-test.txt
           python tools/ci_images.py postgres:16
-      - if: matrix.target == 'source'
-        run: |
-          set -euo pipefail
-          docker run --rm -d --name trial-db -p 127.0.0.1:54961:5432 --label com.docker.compose.project=terminaltrial --label com.docker.compose.service=postgres -v terminaldata:/var/lib/postgresql/data -e POSTGRES_DB=saintvision -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16 >/dev/null
-          trap 'docker stop trial-db >/dev/null' EXIT
-          for i in {1..50}; do docker exec trial-db pg_isready -h 127.0.0.1 -U postgres >/dev/null && break; sleep 1; done
-          export FIELD_VENV="$(sudo mktemp -d /field-venv.XXXXXXXX)"
-          sudo chown "$(id -u):$(id -g)" "$FIELD_VENV"
-          /usr/bin/python3.12 -m venv --without-pip --symlinks "$FIELD_VENV"
-          python -m pip --python "$FIELD_VENV/bin/python" install 'psycopg[binary]' cryptography >/dev/null
-          python -u "$RUNNER_TEMP/trial/termtest.py" 2>"$RUNNER_TEMP/error" || {
-            grep -E 'File .*termtest.py|^AssertionError: \([0-9]+,' "$RUNNER_TEMP/error" || true
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          export PYTHONDONTWRITEBYTECODE=1 INV_ENV=test
+          export PYTHONPATH="$PWD:$PWD/src:$PWD/tools:$PWD/services/control-plane/src:$PWD/tests"
+          python -u ../suite/tests/terminal_trial/return_trial.py 2>"$RUNNER_TEMP/error" || {
+            grep -E 'File .*\.py", line [0-9]+|^[A-Za-z.]+Error:' "$RUNNER_TEMP/error" | sed -E 's/.*\/([^/]+\.py)", line ([0-9]+).*/\1 \2/;s/Error:.*/Error/' | tail -12 || true
             exit 1
           }
