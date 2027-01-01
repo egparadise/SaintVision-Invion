@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { ApiError } from '@/shared/api/client';
+import { ApiError, isRouteNotFoundError } from '@/shared/api/client';
 
 /** The server will not show this Run to this person now: signed out, not permitted, or not found for them. */
 export interface AccessLoss {
@@ -15,7 +15,8 @@ const LOST: Record<AccessLoss['status'], string> = {
 
 /**
  * The server checks the Run first and answers these only to someone who may see it: one part of the Run is
- * not there. Every other 404 is taken as the Run itself being out of reach.
+ * not there. Every other 404 the server gives is taken as the Run itself being out of reach. A 404 without the
+ * server's own code comes from something in front of it, such as a proxy during an update: a failed read.
  */
 const PART_IS_ABSENT = [
   'No sealed record for this run.',
@@ -29,6 +30,7 @@ export function accessLoss(error: unknown): AccessLoss | null {
   const problem = error instanceof ApiError ? error.problem : given?.problem;
   const status = problem?.status ?? given?.status;
   if (status !== 401 && status !== 403 && status !== 404) return null;
+  if (status === 404 && isRouteNotFoundError(problem ? { problem } : given)) return null;
   if (status === 404 && problem?.code === 'RES-0004' && PART_IS_ABSENT.includes(problem.detail ?? '')) return null;
   return { status, text: LOST[status] };
 }
