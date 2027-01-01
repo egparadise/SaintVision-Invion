@@ -1,7 +1,7 @@
 name: Hosted four relay
 on:
   push:
-    branches: [ci/codex/pc5-four-relay]
+    branches: [ci/codex/four-slots]
 permissions:
   contents: read
 jobs:
@@ -13,12 +13,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - case: four-relay
+          - case: slot-1
+            removed: node1
             pending: '0'
             window: '1'
             done: FOUR_FOUNDED_RELAY_OK
-          - case: four-pending
-            pending: '1'
+          - case: slot-4
+            removed: node4
+            pending: '0'
+            window: '1'
+            done: FOUR_FOUNDED_RELAY_OK
+          - case: slot-2
+            removed: node2
+            pending: '0'
+            window: '1'
+            done: FOUR_FOUNDED_RELAY_OK
+          - case: slot-3
+            removed: node3
+            pending: '0'
             window: '1'
             done: FOUR_FOUNDED_RELAY_OK
     steps:
@@ -28,7 +40,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: 22139b46713d727ca45a62a147dad43ce9ce8168
+          ref: d55b41b814e5838f13bfb8ea1725f75313945091
           path: access-trial
       - uses: actions/setup-python@v5
         with:
@@ -79,6 +91,7 @@ jobs:
           path: baseline
       - name: Found five nodes and run the case
         env:
+          INV_REMOVED: ${{ matrix.removed }}
           INV_PENDING: ${{ matrix.pending }}
           INV_FOUR_RELAY: '1'
           INV_FOUNDING_CONTAINERS: '1'
@@ -98,7 +111,7 @@ jobs:
           fi
           mkdir -p dist
           trap 'sudo chown -R "$(id -u):$(id -g)" dist' EXIT
-          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS,INV_TEST_ADMIN_DSN,INV_INITIAL_WINDOW,INV_FOUR_RELAY,INV_PENDING,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH \
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS,INV_TEST_ADMIN_DSN,INV_INITIAL_WINDOW,INV_FOUR_RELAY,INV_REMOVED,INV_PENDING,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH \
             env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals \
             --junitxml="$PWD/dist/five-node-founding-${{ matrix.case }}.xml" tests/pg_founding_restricted.py > "$RUNNER_TEMP/founding.log" 2>&1 || {
               grep -E '(^FOUNDING_DRY FOUR_|^FOUR_|[.]py:[0-9]+:|^[a-zA-Z_/]+[.]py:[0-9]+: in |^E +[a-zA-Z_.]+Error:$|^worker-error|^worker-frame|^fleet-child|^FAILED |^STOP |^open refusal class)' "$RUNNER_TEMP/founding.log" | cut -c1-106 | tail -40

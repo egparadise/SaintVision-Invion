@@ -13,6 +13,7 @@ if [ "$1" = init ]; then
     chmod -R go-w "$D/repo"
     python -m venv --system-site-packages "$D/venv"
     cp -r access-trial/access "$D/access"
+    test "$(sha256sum "$D/access/SHA256SUMS" | cut -c1-64)" = 9a337dc6980858a0b704eaf706e322fdf3011b7c00b988c71e4bb20304405f98
     (cd "$D/access" && sha256sum -c --strict --quiet SHA256SUMS)
     install -m755 "$D/access/sv-relay-gate" /usr/local/bin/
     install -m755 "$D/access/sv-renewal-window" "$D/access/sv-renewal-approval" /usr/local/sbin/

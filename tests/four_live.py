@@ -22,7 +22,12 @@ import single_operator_db as auth
 
 LAB = Path("/root/four")
 ACCESS = Path("/opt/saintvision/access")
-SLOTS = relay.SLOTS[:4]
+REMOVED = os.environ.get("INV_REMOVED", "node5")
+assert REMOVED in relay.SLOTS
+SLOTS = tuple(s for s in relay.SLOTS if s != REMOVED)
+SITES = tuple(s for s in relay.SLOTS[:4] if s in SLOTS or s == "node3")
+FIRST = SLOTS[0]
+
 
 
 def pending_fixture(r, removed):
@@ -85,9 +90,9 @@ def check_wrong_targets(r,cycle,removed):
 
 def depart(linux, cycle):
     r = linux.r
-    removed = linux.ids["node5"]
+    removed = linux.ids[REMOVED]
     assert os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-    sp.run(["docker", "stop", linux.live["node5"][0]], check=True, capture_output=True)
+    sp.run(["docker", "stop", linux.live[REMOVED][0]], check=True, capture_output=True)
     assert cycle.cp("revoke-node-certificate", "--node-id", removed, "--reason", "cessation-of-operation")["channel"] == "revoked"
     # Model the automatic containment signal. All departure decisions and closure use the product.
     with psycopg.connect(r.owner) as db:
@@ -174,11 +179,12 @@ def plans(linux, cycle, batch):
     exchange = TRUST/"issuance/exchange"/str(uuid4())
     for name in ("request.json", "approval.json", "response.json"):
         write(exchange/name, (cycle.output/name).read_bytes())
-    for slot in SLOTS:
+    for slot in SITES:
         dest = home(slot, batch)/"approval"
         for name in ("request.json", "response.json", "approval.json"):
             write(dest/("confirmation.json" if name=="approval.json" else name), (exchange/name).read_bytes())
         write(dest/"batch.json", (cycle.bundle/"batch.json").read_bytes())
+    for slot in SLOTS:
         node = linux.ids[slot]
         bundle = cycle.bundle/"nodes"/node
         for action in ("install", "finalize"):
@@ -191,10 +197,15 @@ def plans(linux, cycle, batch):
                        "ca":str(cycle.state/"ca.pem"), "dsn-file":str(cycle.output/(node+"-"+action+".dsn")),
                        "node-cert":str(bundle/("previous-node-cert.pem" if action=="install" else "node-cert.pem"))})
             for machine, role, plan in [(slot, "worker", worker), ("node3","issue",cp)]:
+                if machine == "node5":
+                    continue
                 write(home(machine,batch)/action/slot/role/"plan.json", canonical(plan))
 
 
 def home(slot, batch):
+    if slot == "node5":
+        from pc5_manager import BASE
+        return Path(BASE)/"etc/renewal-relay"/batch
     return LAB/slot/"settings/renewal-relay"/batch
 
 
@@ -224,15 +235,18 @@ def journey(linux, cycle, request):
     batch = digest((cycle.bundle/"batch.json").read_bytes())
     plans(linux,cycle,batch)
     procs, hosts = {}, {}
-    for i, slot in enumerate(SLOTS):
+    for i, slot in enumerate(SITES):
         procs[slot], hosts[slot] = start(slot, 24201+i)
-    cfg = dict(nodes=linux.ids, hosts=hosts)
+    if REMOVED not in SITES:
+        hosts[REMOVED] = dict(hosts[FIRST],port=24999)
+    cfg = dict(nodes=linux.ids, hosts=hosts, generation=1, **linux.manager_cfg)
+    r.mark("FOUR_REMOVED_SLOT "+REMOVED)
     config = Path("/etc/saintvision/relay.json")
     write(config, canonical(cfg))
-    bad = home("node1", batch)/"approval/confirmation.json"
+    bad = home(FIRST, batch)/"approval/confirmation.json"
     original = bad.read_bytes()
     write(bad, (r.tmp/"output-five-renew/approval.json").read_bytes())
-    open_window(procs["node1"], batch, True)
+    open_window(procs[FIRST], batch, True)
     write(bad, original)
     for proc in procs.values():
         open_window(proc,batch)
@@ -248,9 +262,18 @@ def journey(linux, cycle, request):
     assert relay.approved_slots(cfg,batch,"install") == SLOTS
     r.mark("FOUR_ARCHIVE_MISSING_REFUSED_THEN_RESTORED")
     cp = relay.ssh(hosts["node3"])
-    denied = sp.run([*cp,"begin","node5",batch,"install",linux.ids["node5"]], capture_output=True)
-    assert denied.returncode == 64 and not (home("node3",batch)/"install/node5").exists()
+    denied = sp.run([*cp,"begin",REMOVED,batch,"install",linux.ids[REMOVED]], capture_output=True)
+    assert denied.returncode == 64 and not (home("node3",batch)/"install"/REMOVED).exists()
     r.mark("FOUR_REMOVED_WRITE_REFUSED")
+    inbox = config.parent/"renewal-node5"/batch
+    def pc5(step, *extra):
+        sp.run([sys.executable, "tools/pc5_manager.py", "renew", step, batch, *extra], check=True, timeout=60)
+    if "node5" in SLOTS:
+        source = inbox/"inspect-install"
+        write(source/"batch.json", (cycle.bundle/"batch.json").read_bytes())
+        for item in (cycle.bundle/"nodes"/linux.ids["node5"]).iterdir():
+            write(source/item.name,item.read_bytes())
+        pc5("inspect-install","--nonce",os.urandom(32).hex())
     cycle.preflight()
     for action in ("install","finalize"):
         client = NodeTLSClient(ca_file=cycle.state/"ca.pem",certificate_file=cycle.state/"control-cert.pem",
@@ -263,10 +286,24 @@ def journey(linux, cycle, request):
             scope = (cycle.output/(node+"-"+action+"-scope.json")).read_bytes()
             write(cycle.output/(node+"-"+action+".dsn"), authz.db._dsn.encode())
             work = home(slot,batch)/action/slot/"worker"
-            write(work/"scope.json", scope)
+            if slot != "node5":
+                write(work/"scope.json", scope)
             write(home("node3",batch)/action/slot/"issue/scope.json", scope)
             if action == "install":
                 cycle.install_check(node)
+            if slot == "node5":
+                write(inbox/action/"scope.json",scope)
+                name, folder = ("fleet-check","checks") if action=="install" else ("commit-receipt","commits")
+                write(inbox/action/(name+".json"),(cycle.output/folder/(node+".json")).read_bytes())
+                pc5(action)
+            issue = home("node3", batch)/action/slot/"issue/scope.json"
+            assert (work/"scope.json").read_bytes()==issue.read_bytes()==scope
+            if i == 1:
+                write(issue, (home("node3",batch)/action/FIRST/"issue/scope.json").read_bytes())
+                wrong = sp.run([*cp,"begin",slot,batch,action,node],capture_output=True)
+                assert wrong.returncode==1 and b"refused" in wrong.stderr and not (work/"completed").exists()
+                write(issue,scope)
+                r.mark("FOUR_WRONG_SCOPE_REFUSED "+action)
             if i == 0:
                 if action == "install":
                     # An active but unreachable SSH service must not be treated as departed.
@@ -275,7 +312,7 @@ def journey(linux, cycle, request):
                     assert launch().wait(timeout=140)==1
                     assert authz.status()["phase"]=="restarting"
                     assert not (work/"completed").exists()
-                    assert not (home("node3", batch)/action/"node2/issue/lock").exists()
+                    assert not (home("node3", batch)/action/SLOTS[1]/"issue/lock").exists()
                     r.mark("FOUR_ACTIVE_UNREACHABLE_STOPPED")
                     # Bring up the same slot with its original identity and mounts.
                     procs[slot], same = start(slot,hosts[slot]["port"])
@@ -291,6 +328,9 @@ def journey(linux, cycle, request):
                 proc = launch()
                 r.mark("FOUR_FINALIZE_DISCONNECTED")
             receipt = work/(work/"delivering").read_text()/"receipt"
+            if slot=="node5":
+                pc5("export-"+action)
+                receipt = inbox/"results"/(action+".json")
             bundle = cycle.bundle/"nodes"/node
             if action=="install":
                 installed=cycle.output/"installed"/(node+".json")
@@ -322,11 +362,11 @@ def journey(linux, cycle, request):
             reopened = time.time()
             assert expires < reopened < end
             print("FOUR_CLOCK",int(installed),int(expires),int(reopened),int(end),flush=True)
-            late = sp.run([*relay.ssh(hosts["node1"]),"worker","node1",batch,"install",linux.ids["node1"]],
+            late = sp.run([*relay.ssh(hosts[FIRST]),"worker",FIRST,batch,"install",linux.ids[FIRST]],
                           capture_output=True)
             assert late.returncode==64 and b"approval expired" in late.stderr
             r.mark("FOUR_LATE_INSTALL_REFUSED")
-    for slot in SLOTS:
+    for slot in SITES:
         res=sp.run([*relay.ssh(hosts[slot])[:-3], "sv-finish",batch], capture_output=True,check=True)
         assert res.stdout.strip()==b"archived"
         open_window(procs[slot], batch, True)

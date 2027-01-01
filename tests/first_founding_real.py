@@ -475,6 +475,6 @@ def run(linux, doc):
             )
         r.mark(label + " five finalized and retired")
         if os.getenv("INV_FOUR_RELAY") == "1":
-            from four_live import depart
+            from four_live import depart, REMOVED
             depart(linux, cycle)
-            del csrs[linux.ids["node5"]]
+            del csrs[linux.ids[REMOVED]]
