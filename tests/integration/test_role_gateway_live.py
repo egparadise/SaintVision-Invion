@@ -6,6 +6,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import ssl
@@ -154,6 +155,36 @@ def portal_candidate(destination: Path, live: Path) -> Path:
 CERTS = None
 
 
+def start_containers(compose, project):
+    """Start once. A failure names what Compose said, the containers and who listens on 443."""
+    def ask(*command):
+        try:
+            answer = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=10)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return type(error).__name__
+        return (answer.stdout + answer.stderr).strip() or "none"
+
+    try:
+        done = subprocess.run([*compose, "up", "-d"], capture_output=True, text=True, errors="replace", timeout=90)
+        if not done.returncode:
+            return
+        outcome, said = f"exit {done.returncode}", done.stdout + done.stderr
+    except subprocess.TimeoutExpired as error:
+        outcome = "no answer in 90 seconds"
+        said = "".join(part.decode(errors="replace") if isinstance(part, bytes) else part or ""
+                       for part in (error.stdout, error.stderr))
+    # Only names and states are read, never a container's environment. A download address can
+    # carry a signed query, so queries are left out.
+    said = re.sub(r"\?[^\s\"']+", "?...", said).strip()[-4000:]
+    raise RuntimeError("\n".join((
+        f"docker compose up: {outcome}", said,
+        "containers:", ask("docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project}",
+                           "--format", "{{.Names}} {{.State}} {{.Status}}"),
+        "port 443 listeners:", ask("ss", "-H", "-lnt", "sport = :443"),
+        "port 443 containers:", ask("docker", "ps", "--filter", "publish=443", "--format", "{{.Names}} {{.Ports}}"),
+    )))
+
+
 def test_role_gateway_real_uvicorn_nginx_signed_tokens_and_release_tools(api, tmp_path: Path, monkeypatch) -> None:
     global CERTS
     a = api
@@ -219,7 +250,7 @@ def test_role_gateway_real_uvicorn_nginx_signed_tokens_and_release_tools(api, tm
     compose = ["docker", "compose", "-p", "synthetic-role-release", "-f", str(manifest_path)]
     live.start()
     try:
-        subprocess.run([*compose, "up", "-d"], check=True, capture_output=True, timeout=90)
+        start_containers(compose, "synthetic-role-release")
         deadline = time.monotonic() + 20
         while True:
             try:

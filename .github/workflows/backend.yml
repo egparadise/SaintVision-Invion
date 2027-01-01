@@ -86,6 +86,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      # Two tests start nginx. Without this, the first of them downloads it while it is being timed.
+      - name: Fetch digest-locked CI images
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" nginx:1.27-alpine
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
@@ -345,9 +348,8 @@ jobs:
   # container, the real sink, the real conformance suite. Costs a runner and a
   # container pull, so it runs only with the ``run-mlflow`` label (or on
   # pushes to main/integration and manual dispatch), the ``run-core`` pattern.
-  # The image is pinned by tag here; pinning by digest is for the workflow
-  # owner to set once the tag has been verified (recorded as NOT_OBSERVED in
-  # the PR until then).
+  # The digest is what the tag v2.17.2 pointed to when this lane last passed.
+  # This registry has no approved mirror, so only the download is tried again.
   mlflow-live:
     if: >-
       github.event_name != 'pull_request' ||
@@ -355,7 +357,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      MLFLOW_IMAGE: ghcr.io/mlflow/mlflow:v2.17.2
+      MLFLOW_IMAGE: ghcr.io/mlflow/mlflow@sha256:30ae1090a3404f3914d7c21f63a949433b07b8b102f9dc9eb9bf59b8ce5c710b
       INV_MLFLOW_LIVE_URI: http://127.0.0.1:5000
     steps:
       - uses: actions/checkout@v4
@@ -369,7 +371,16 @@ jobs:
       - run: python -m pip install -r requirements-backend.txt
       - name: Start the MLflow tracking server
         run: |
-          docker pull --platform linux/amd64 "$MLFLOW_IMAGE"
+          for attempt in 1 2 3; do
+            if docker pull --platform linux/amd64 "$MLFLOW_IMAGE"; then
+              break
+            fi
+            if test "$attempt" = 3; then
+              echo "MLflow image download failed 3 times" >&2
+              exit 1
+            fi
+            sleep "$((attempt * 2))"
+          done
           docker run --detach --rm --platform linux/amd64             --name saintvision-mlflow-live             --publish 127.0.0.1:5000:5000             "$MLFLOW_IMAGE" mlflow server --host 0.0.0.0 --port 5000               --backend-store-uri sqlite:////tmp/mlflow.db --default-artifact-root /tmp/mlruns
           for attempt in $(seq 1 60); do
             if curl --fail --silent --show-error http://127.0.0.1:5000/health > /dev/null; then

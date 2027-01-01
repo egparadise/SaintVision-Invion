@@ -3,6 +3,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tools import ci_images as ci
 
@@ -145,3 +146,10 @@ def test_backend_helpers_use_the_same_image_as_the_service():
     lines = {line.strip() for line in workflow.read_text(encoding="utf-8").splitlines()}
     for key in ("image", "INV_TEST_ROLE_GUARD_IMAGE", "INV_TEST_ARCHIVER_IMAGE"):
         assert f"{key}: postgres:16@sha256:" + ci.PINS["postgres:16"] in lines
+    # Both whole-suite lanes start nginx inside tests, so it must be there before the first test.
+    for name, job, suite in (("backend", "backend", "--junitxml=backend-tests.xml"),
+                             ("core", "core-body", "--junitxml=dist/core-tests.xml")):
+        steps = yaml.safe_load(workflow.with_name(name + ".yml").read_text(encoding="utf-8"))["jobs"][job]["steps"]
+        commands = [step.get("run", "") for step in steps]
+        fetched = next(i for i, run in enumerate(commands) if "ci_images.py" in run and "nginx:1.27-alpine" in run)
+        assert fetched < next(i for i, run in enumerate(commands) if suite in run)
