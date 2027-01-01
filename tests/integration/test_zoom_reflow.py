@@ -84,6 +84,22 @@ SURVEY = "() => { const point = " + POINT + """;
   scrollTo(0, 0);
   return {controls: controls.length, unreachable, squeezed, wideTables}; }"""
 
+# Where the icons, windows and title bars of the Web Desktop are, now and without the portal's rules for a narrow
+# window. Those rules are for the portal only, so the two must be the same.
+DESKTOP = """() => {
+  const box = el => { const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(v => Math.round(v * 10) / 10); };
+  const measure = () => ({
+    icons: [...document.querySelectorAll('[data-testid=desktop-shortcuts-grid] > *')].map(el => [el.innerText.trim(), ...box(el)]),
+    windows: [...document.querySelectorAll('[role=dialog][aria-labelledby^=window-title-]')].map(el =>
+      [document.getElementById(el.getAttribute('aria-labelledby')).innerText.trim(), box(el), [...el.firstElementChild.querySelectorAll('*')].map(box),
+       box(el.firstElementChild)])});
+  const now = measure(), removed = [];
+  for (const sheet of document.styleSheets) for (const rule of sheet.cssRules)
+    if (rule instanceof CSSMediaRule && rule.conditionText.includes('640px'))
+      for (let i = rule.cssRules.length - 1; i >= 0; i--) if (/\\bmain\\b/.test(rule.cssRules[i].selectorText)) {
+        removed.push(rule.cssRules[i].selectorText); rule.deleteRule(i); }
+  return {now, without: measure(), removed, columns: new Set(now.icons.map(each => each[1])).size}; }"""
+
 
 def magnified(a, folder, zoom):
     """A real browser window of 1280 by 1024 whose page is magnified by the browser itself."""
@@ -305,12 +321,14 @@ def test_every_portal_page(a):
     """Every page of the portal at 400% and at 390: no control is covered, and no text or button lies past the edge.
 
     Tables may need both directions (WCAG 1.4.10). Text squeezed to a letter or two a line and the Web Desktop,
-    whose windows lie over its icons as on any desktop, are only recorded.
+    whose windows lie over its icons as on any desktop, are only recorded. The icons and title bars of the Web Desktop
+    have to be where they are without the portal's rules for a narrow window.
     """
     run = sealed_run(a)
     folder = a.out / "browser"
     folder.mkdir()
     views = {"400-percent": magnified(a, folder, 4), "390": narrow(a, 390, 844)}
+    desktops = {}
     try:
         for prefix, view in views.items():
             page = a.pages["requester"] = a.page = view.page
@@ -361,6 +379,9 @@ def test_every_portal_page(a):
                 look("web-desktop")
                 go("#desktop-start-menu-trigger")
                 look("web-desktop-start-menu")
+                page.keyboard.press("Escape")
+                # Last on this page, because it takes the portal's rules for a narrow window away.
+                desktops[prefix] = a.seen[f"{prefix} Web Desktop layout"] = page.evaluate(DESKTOP)
     finally:
         for view in views.values():
             view.context.close()
@@ -374,5 +395,11 @@ def test_every_portal_page(a):
                 trouble += [[prefix, name, "covered", *each] for each in page_seen["unreachable"]]
                 trouble += [[prefix, name, "past the edge", each["right"], each["text"], each["path"]]
                             for each in page_seen["past"] if not each["table"]]
+        desktop = desktops.get(prefix)
+        if not desktop or not desktop["removed"] or not desktop["now"]["icons"] or not desktop["now"]["windows"]:
+            trouble.append([prefix, "web-desktop", "its layout could not be compared", desktop])
+        elif desktop["now"] != desktop["without"]:
+            trouble.append([prefix, "web-desktop", "the portal's rules for a narrow window move it",
+                            {"with": desktop["now"], "without": desktop["without"]}])
     a.seen["trouble"] = trouble
     assert not trouble, json.dumps(trouble[:40], ensure_ascii=False)
