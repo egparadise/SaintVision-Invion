@@ -577,3 +577,122 @@ def test_another_tenant_sees_and_decides_nothing(s):
     refused("SA084", s.app, "SELECT * FROM inv.issue_single_challenge(%s,%s,%s,%s,%s)",
             (s.e.other, request, OPERATOR, CLIENT, single.nonce_hash()))
     assert s.app.execute("SELECT count(*) FROM inv.single_requests").fetchone()[0] == 0
+
+
+# --- folder offers ----------------------------------------------------------------------
+
+@pytest.fixture
+def folder(s):
+    """A catalogue node and its person, with one folder still waiting to be activated."""
+    user, node = new_id("usr"), s.e.node
+    s.owner.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,%s,'synthetic') ON CONFLICT DO NOTHING",
+                    (s.t, "t" + s.t[:8]))
+    s.owner.execute("""INSERT INTO public.users(user_id,tenant_id,external_subject,email,display_name,status)
+        VALUES(%s,%s,%s,%s,'synthetic','active')""", (user, s.t, user, user + "@example.invalid"))
+    s.owner.execute("""INSERT INTO public.nodes(node_id,tenant_id,hostname,os_type,os_version,agent_version,status,enrolled_at,
+        heartbeat_sequence,version) VALUES(%s,%s,%s,'linux','test','test','active',now(),0,1)""", (node, s.t, node))
+    def offer(conn, status="pending"):
+        key = new_id("stc")
+        conn.execute("""INSERT INTO public.storage_contributions(contribution_id,tenant_id,node_id,declared_path,normalized_path,
+            mode,status,registered_by_user_id) VALUES(%s,%s,%s,%s,%s,'read_only',%s,%s)""",
+            (key, s.t, node, "/" + key, "/" + key, status, user))
+        return key
+    with psycopg.connect(s.e.owner, autocommit=True) as web:
+        web.execute("SET ROLE inv_app")
+        single.tenant_scope(web, s.t)
+        web.execute("SELECT set_config('inv.user_id',%s,false)", (user,))
+        yield SimpleNamespace(web=web, offer=offer)
+
+
+ACTIVATE = "UPDATE public.storage_contributions SET status='active' WHERE contribution_id=%s"
+
+
+def test_offering_a_folder_needs_two_people_but_reading_and_withdrawing_do_not(s, folder):
+    active, waiting = folder.offer(folder.web), folder.offer(folder.web)
+    folder.web.execute(ACTIVATE, (active,))
+    enable(s)
+    with pytest.raises(psycopg.Error) as caught:
+        folder.offer(folder.web)
+    assert caught.value.sqlstate == "SA084"
+    refused("SA084", folder.web, ACTIVATE, (waiting,))
+    assert folder.web.execute("SELECT count(*) FROM public.storage_contributions").fetchone()[0] == 2
+    folder.web.execute("UPDATE public.storage_contributions SET available_bytes=1 WHERE contribution_id=%s", (active,))
+    for key in (active, waiting):
+        folder.web.execute("UPDATE public.storage_contributions SET status='revoked',revoked_at=now() WHERE contribution_id=%s", (key,))
+    restore(s)
+    folder.web.execute(ACTIVATE, (folder.offer(folder.web),))
+
+
+def test_a_tenant_without_an_execution_kernel_still_offers_and_activates(s):
+    """No mode row exists for such a tenant, so the guard must not read one."""
+    tenant, user, node, key = str(uuid4()), new_id("usr"), new_id("nod"), new_id("stc")
+    s.owner.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,%s,'synthetic')", (tenant, "t" + tenant[:8]))
+    s.owner.execute("""INSERT INTO public.users(user_id,tenant_id,external_subject,email,display_name,status)
+        VALUES(%s,%s,%s,%s,'synthetic','active')""", (user, tenant, user, user + "@example.invalid"))
+    s.owner.execute("""INSERT INTO public.nodes(node_id,tenant_id,hostname,os_type,os_version,agent_version,status,enrolled_at,
+        heartbeat_sequence,version) VALUES(%s,%s,%s,'linux','test','test','active',now(),0,1)""", (node, tenant, node))
+    assert s.owner.execute("SELECT count(*) FROM inv.tenants WHERE tenant_id=%s", (tenant,)).fetchone()[0] == 0
+    with psycopg.connect(s.e.owner, autocommit=True) as web:
+        web.execute("SET ROLE inv_app")
+        single.tenant_scope(web, tenant)
+        web.execute("SELECT set_config('inv.user_id',%s,false)", (user,))
+        web.execute("""INSERT INTO public.storage_contributions(contribution_id,tenant_id,node_id,declared_path,normalized_path,
+            mode,status,registered_by_user_id) VALUES(%s,%s,%s,'/a','/a','read_only','pending',%s)""", (key, tenant, node, user))
+        assert web.execute(ACTIVATE, (key,)).rowcount == 1
+
+
+def wait_for_a_lock(s):
+    for _ in range(100):
+        if s.owner.execute("""SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
+                AND wait_event_type='Lock'""").fetchone()[0]:
+            return
+        s.owner.execute("SELECT pg_sleep(0.05)")
+    pytest.fail("nothing ever waited")
+
+
+def test_a_late_activation_after_the_caller_gave_up_meets_the_new_mode(s, folder):
+    waiting = folder.offer(folder.web)
+    with psycopg.connect(s.e.owner) as caller:
+        single.tenant_scope(caller, s.t)
+        caller.execute("SELECT * FROM inv.lock_approval_mode(%s)", (s.t,))
+        with folder.web.transaction():  # the server's own transaction is already running
+            folder.web.execute("SELECT 1 FROM public.storage_contributions WHERE contribution_id=%s FOR UPDATE", (waiting,))
+            caller.rollback()  # the caller timed out and let go of the mode
+            enable(s)
+            with pytest.raises(psycopg.Error) as caught, folder.web.transaction():
+                folder.web.execute(ACTIVATE, (waiting,))
+            assert caught.value.sqlstate == "SA084"
+    assert folder.web.execute("SELECT status FROM public.storage_contributions WHERE contribution_id=%s", (waiting,)).fetchone()[0] == "pending"
+
+
+@pytest.mark.parametrize("first", ["change", "activate"])
+def test_a_mode_change_and_an_activation_take_turns(s, folder, first):
+    enable(s)
+    restore(s)
+    waiting = folder.offer(folder.web)
+    measurement, result = single.measure_login(s.owner, s.t, OPERATOR)
+    def change(conn):
+        single.change_mode(conn, s.t, "single-operator", 2, subject=OPERATOR, person=s.person, measurement=measurement, result=result)
+    with psycopg.connect(s.e.owner) as changer, ThreadPoolExecutor(1) as pool:
+        if first == "change":
+            change(changer)
+            late = pool.submit(folder.web.execute, ACTIVATE, (waiting,))
+            wait_for_a_lock(s)
+            changer.commit()
+            with pytest.raises(psycopg.Error) as caught:
+                late.result(timeout=20)
+            assert caught.value.sqlstate == "SA084"
+        else:
+            with psycopg.connect(s.e.owner) as caller:
+                single.tenant_scope(caller, s.t)
+                caller.execute("SELECT * FROM inv.lock_approval_mode(%s)", (s.t,))
+                late = pool.submit(change, changer)
+                wait_for_a_lock(s)
+                # The caller's request goes through while the change waits for the caller.
+                folder.web.execute("SET statement_timeout='5s'")
+                folder.web.execute(ACTIVATE, (waiting,))
+                caller.rollback()
+            late.result(timeout=20)
+            changer.commit()
+    status = folder.web.execute("SELECT status FROM public.storage_contributions WHERE contribution_id=%s", (waiting,)).fetchone()[0]
+    assert status == ("pending" if first == "change" else "active")

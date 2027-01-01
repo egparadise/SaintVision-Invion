@@ -31,6 +31,7 @@ READ = (
     "SELECT ON inv.operator_grants, inv.project_grants, inv.approval_requests, inv.approval_dispatches,"
     " inv.containment_approvals, inv.git_operations, inv.business_projects, inv.business_subjects, inv.nodes",
     "SELECT, UPDATE(updated_at) ON inv.tenant_controls",
+    "SELECT(tenant_id) ON inv.tenants",
     "SELECT(tenant_id,project_id,status) ON public.projects",
     "SELECT(tenant_id,user_id,status) ON public.users",
     "SELECT(tenant_id,project_id,user_id,role_code) ON public.project_members",
@@ -46,6 +47,8 @@ KERNEL_FUNCTIONS = (
     "inv.suggest_containment(uuid,uuid,text,text,text,text)",
     "inv.single_use_proof(uuid,text,text)",
 )
+# The migration's own administrator runs these; the transition installer grants them to its
+# ledger operator. No product role receives the two document functions.
 INSTALLER_FUNCTIONS = (
     "inv.lock_approval_mode(uuid)",
     "inv.single_use_proof(uuid,text,text)",
@@ -60,6 +63,7 @@ INTERNAL_FUNCTIONS = (
     "inv.enforce_approval_mode()",
     "inv.refuse_single_vote()",
     "inv.refuse_single_deployment()",
+    "inv.refuse_single_contribution()",
     "inv.require_single_document_use()",
     "inv.require_single_document_work()",
 )
@@ -713,6 +717,24 @@ def create_triggers():
       RETURN NEW;
     END $fn$;
 
+    -- Offering a folder needs two other people. Reading and withdrawing one stay as they are.
+    -- The row lock makes a mode change and this statement take turns, whatever was checked earlier.
+    CREATE FUNCTION inv.refuse_single_contribution() RETURNS trigger {DEFINER} AS $fn$
+    DECLARE m record; before text := coalesce(current_setting('inv.tenant_id',true),''); kernel boolean;
+    BEGIN
+      PERFORM set_config('inv.tenant_id',NEW.tenant_id::text,true);
+      SELECT EXISTS (SELECT FROM inv.tenants t WHERE t.tenant_id=NEW.tenant_id) INTO kernel;
+      -- A catalogue-only tenant has no execution kernel, so no mode was ever chosen for it.
+      IF kernel THEN
+        SELECT * INTO STRICT m FROM inv.lock_approval_mode(NEW.tenant_id);
+        IF m.mode<>'independent-two' THEN
+          RAISE EXCEPTION 'offering a folder needs two independent people' USING ERRCODE='SA084';
+        END IF;
+      END IF;
+      PERFORM set_config('inv.tenant_id',before,true);
+      RETURN NEW;
+    END $fn$;
+
     -- For inv.renewal_departures, and for the transition ledger tables that attach it themselves.
     CREATE FUNCTION inv.require_single_document_use() RETURNS trigger {DEFINER} AS $fn$
     DECLARE m record; d jsonb; u record; v jsonb := to_jsonb(NEW); before text := coalesce(current_setting('inv.tenant_id',true),'');
@@ -784,6 +806,11 @@ def create_triggers():
     op.execute("""
     CREATE TRIGGER two_people_only BEFORE INSERT ON public.deployment_approvals
       FOR EACH ROW EXECUTE FUNCTION inv.refuse_single_deployment();
+    CREATE TRIGGER two_people_only_insert BEFORE INSERT ON public.storage_contributions
+      FOR EACH ROW WHEN (NEW.status<>'revoked') EXECUTE FUNCTION inv.refuse_single_contribution();
+    CREATE TRIGGER two_people_only_activate BEFORE UPDATE OF status ON public.storage_contributions
+      FOR EACH ROW WHEN (NEW.status<>'revoked' AND NEW.status IS DISTINCT FROM OLD.status)
+      EXECUTE FUNCTION inv.refuse_single_contribution();
     CREATE TRIGGER single_document_use AFTER INSERT ON inv.renewal_departures
       FOR EACH ROW EXECUTE FUNCTION inv.require_single_document_use();
     CREATE CONSTRAINT TRIGGER single_document_work AFTER INSERT ON inv.single_uses
@@ -897,10 +924,6 @@ def upgrade():
         op.execute(f"REVOKE ALL ON FUNCTION {signature} FROM PUBLIC")
     for signature in KERNEL_FUNCTIONS:
         op.execute(f"GRANT EXECUTE ON FUNCTION {signature} TO inv_kernel")
-    for signature in INSTALLER_FUNCTIONS:
-        op.execute(f"GRANT EXECUTE ON FUNCTION {signature} TO CURRENT_USER WITH GRANT OPTION")
-    op.execute(f"GRANT EXECUTE ON FUNCTION inv.require_approval_tenant(uuid) TO {OWNER}, CURRENT_USER")
-    op.execute("GRANT EXECUTE ON FUNCTION inv.require_single_document_use() TO CURRENT_USER WITH GRANT OPTION")
     for signature in OWNER_FUNCTIONS:
         op.execute(f"ALTER FUNCTION {signature} OWNER TO {OWNER}")
     reconnect_transition()
@@ -983,6 +1006,8 @@ def downgrade():
       END LOOP;
     END $detach$;""")
     op.execute("DROP TRIGGER two_people_only ON public.deployment_approvals")
+    op.execute("DROP TRIGGER two_people_only_insert ON public.storage_contributions")
+    op.execute("DROP TRIGGER two_people_only_activate ON public.storage_contributions")
     for table in ("approval_votes", "containment_votes", "git_votes"):
         op.execute(f"DROP TRIGGER single_takes_no_votes ON inv.{table}")
     for table in PINNED:
