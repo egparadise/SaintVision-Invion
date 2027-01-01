@@ -499,6 +499,10 @@ class Linux:
             r.put(self.public / (plan["operation"] + "-" + role + ".pem"), cert)
             leaves[slot] = x509.load_pem_x509_certificate(cert)
             r.mark("issued " + slot)
+        if self.initial:
+            # Receipt uses subsecond precision; this version of assemble reads whole seconds.
+            time.sleep(1.05)
+            r.mark("same-second receipt guard")
         final = r.tmp / "final"
         tool("founding_prepare", "assemble", *common, "--out", final)
         path = final / "founding.json"
