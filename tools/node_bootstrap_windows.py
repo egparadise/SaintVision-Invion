@@ -28,6 +28,9 @@ while ($target) {
         if (([int]$rule.AceFlags) -band 8) { continue }
         if ($rule.AceType -eq 'AccessDenied') { continue }
         if ($rule.AceType -ne 'AccessAllowed') { throw 'unsupported ACL' }
+        if ($env:SV_OWNER_ONLY -eq '1' -and $target -eq $env:SV_CHECK_PATH -and $rule.SecurityIdentifier.Value -ne $me) {
+            throw 'owner only'
+        }
         if ($rule.SecurityIdentifier.Value -notin $allowed) {
             # Parent directories may allow creating siblings, never deleting or replacing this path.
             if ($private -or ($rule.AccessMask -band 0x500D0040)) { throw 'untrusted ACL' }
@@ -38,13 +41,13 @@ while ($target) {
 """
 
 
-def secure(path):
+def secure(path, *, owner_only=False):
     require(os.name == "nt" and path.is_absolute() and path.is_relative_to(TRUST)
             and ".." not in path.parts and ":" not in str(path)[2:]
             and all(not p.endswith((" ", ".")) for p in path.parts), "private PC5 path required")
     shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     result = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-Command", CHECK],
-                            env=dict(os.environ, SV_CHECK_PATH=str(path)), capture_output=True,
+                            env=dict(os.environ, SV_CHECK_PATH=str(path), SV_OWNER_ONLY=str(int(owner_only))), capture_output=True,
                             creationflags=subprocess.CREATE_NO_WINDOW, timeout=20)
     require(result.returncode == 0 and (path.is_dir() or path.stat().st_nlink == 1),
             "Windows owner, ACL, volume or link check failed")
