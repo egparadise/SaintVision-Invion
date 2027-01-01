@@ -112,6 +112,10 @@ jobs:
       - run: python tests/pg_independent_restore_roles.py ${{ matrix.revision }}
         env:
           PYTHONPATH: src:services/control-plane/src:tools
+      - if: matrix.revision == '0090_renewal_survivors'
+        run: python tests/pg_independent_restore_roles.py 0091_single_operator_approval
+        env:
+          PYTHONPATH: src:services/control-plane/src:tools
 
       - run: python -m pytest -q -rp tests/test_independent_restore.py
         env:

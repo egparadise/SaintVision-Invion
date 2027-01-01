@@ -253,3 +253,29 @@ def test_signing_shows_the_document_and_never_overwrites(m, capsys, monkeypatch)
     assert OPERATOR in capsys.readouterr().err
     assert refused(capsys, *args) == "CHECK_CONNECTION_AND_INPUT"  # the file exists
     assert call(capsys, *enabling(m, document, out))[0] == 0
+
+
+def test_the_real_closure_compares_this_database_before_it_writes(m, capsys, monkeypatch):
+    import node_bootstrap_exchange as exchange
+
+    tenant = m.e.other
+    plan = dict(m.owner.execute("""SELECT json_build_object('systemIdentifier',s.system_identifier::text,
+        'database',current_database(),'epoch',c.epoch::text) FROM pg_control_system() s, inv.control_epoch c
+        WHERE c.singleton""").fetchone()[0])
+    found = {"plan": plan}
+    # The two offline copies have tests of their own; everything after them is real here.
+    monkeypatch.setattr(exchange, "verify_closure", lambda trust, tenant: (found["plan"], "d" * 64))
+    close = ("close-bootstrap", "--tenant", tenant)
+    rows = "SELECT plan_sha256,ledger_sha256,closed_by FROM inv.bootstrap_closures WHERE tenant_id=%s"
+    for change in ({"systemIdentifier": "1"}, {"database": "other"}, {"epoch": str(uuid4())}):
+        found["plan"] = plan | change
+        assert refused(capsys, *close)
+        assert m.owner.execute(rows, (tenant,)).fetchall() == []
+    found["plan"] = plan
+    code, result = call(capsys, *close)
+    assert code == 0 and result["planSha256"] == command.digest(command.canonical(plan))
+    user = m.owner.execute("SELECT session_user").fetchone()[0]
+    assert m.owner.execute(rows, (tenant,)).fetchall() == [(result["planSha256"], "d" * 64, user)]
+    assert call(capsys, *close) == (0, result)  # after a lost answer the same evidence is confirmed
+    found["plan"] = plan | {"extra": "changed"}
+    assert "other evidence" in refused(capsys, *close)
