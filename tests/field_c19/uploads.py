@@ -151,6 +151,9 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
     now = put(box / "now.env", "".join(f"{k}={shlex.quote(v)}\n" for k, v in env.items()).encode())
     run("bash", REPO / "deploy/release/prepare-workspace-data.sh")
 
+    def check(word):
+        return {"keys, on, off 가운데 하나": word}
+
     def serve(file):
         compose(file, "up", "-d", "--no-build", "--pull", "never", "control-plane", "worker")
         for _ in range(60):
@@ -237,7 +240,10 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         note("GATE", tag, "passed" if good else "refused")
         return out
     with Site(pc3=True, login=True, hide=[root[1], writer[1], conninfo_to_dict(kernel_dsn)["password"]]) as t:
-        t.no("uploads still off", "NB-186", (), "UPLOADS_OFF", 3)
+        t.no("uploads still off", "NB-186", check("on"), "정기 작업이 켜져 있지 않습니다", 3)
+        t.no("another word", "NB-186", check("yes"), "가운데 하나입니다", 2)
+        t.ok("NB-186", check("keys"), "LOGIN_KEYS_OK")
+        t.ok("NB-186", check("off"), "UPLOADS_OFF_AS_DECIDED")
         out = t.no("no proxy and no prepared account", "NB-185a", values("check"), "GAP NB-188의 결과")
         assert "GAP 저장소 관문 storage.sv.internal:9444에" in out
         out = t.no("no trust file yet", "NB-185a", values("check", bundle=box / "not-yet.pem"), "GAP 신뢰 루트 파일이 아직 없음")
@@ -254,6 +260,11 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         t.no("an end in the past", "NB-185a", values("check", end=until(-1)), "이미 지난 시각")
         t.no("an end in another form", "NB-185a", values("check", end="tomorrow"), "형식으로", 2)
         assert not (box / "on").exists() and not run("docker", "volume", "ls", "-q", "--filter", "name=on-")
+        twice = Path(run("docker", "volume", "inspect", "--format", "{{.Mountpoint}}", "now-worker")) / "api.json"
+        twice.write_bytes(b"{}")
+        twice.chmod(0o644)
+        t.no("one file name in both volumes", "NB-185a", values("check"), "두 볼륨에 같은 이름의 파일이 있어")
+        twice.unlink()
         out = t.ok("NB-185a", values("check"), "UPLOAD_CONFIG_USABLE")
         assert "UPLOAD_NOW off nodes 5 credential NB-188" in out
         t.ok("NB-185a", values("on"), "UPLOAD_CONFIG_READY on on-api on-worker", limit=240)
@@ -284,7 +295,7 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         run("systemctl", "start", "sv-upload-writer.timer", "sv-upload-maintain.timer")
         start_gate(t, on, "on", True)
         serve(on)
-        t.ok("NB-186", (), "UPLOADS_ON")
+        t.ok("NB-186", check("on"), "UPLOADS_ON")
         # A real file, then the stored model of guide 05.
         at, body = f"/v1/projects/{project}/storage", os.urandom(4096)
         status, limit = call("GET", at + "/uploads/limits", actors[0])
@@ -319,18 +330,39 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         # The jobs stop: new uploads close, files stay readable, the check says so.
         run("systemctl", "stop", "sv-upload-writer.timer", "sv-upload-maintain.timer")
         time.sleep(65)
-        t.no("the regular jobs stopped", "NB-186", (), "UPLOADS_NOT_PROVED", 3)
+        t.no("the regular jobs stopped", "NB-186", check("on"), "정기 작업이 켜져 있지 않습니다", 3)
         status, closed = call("POST", at + "/uploads", actors[0], dict(name="later.bin", sizeBytes=3), "later")
         assert status == 503 and call("GET", content, actors[0])[1] == body, (status, closed)
         run("systemctl", "start", "sv-upload-writer.timer", "sv-upload-maintain.timer", "sv-upload-writer.service", "sv-upload-maintain.service")
-        t.ok("NB-186", (), "UPLOADS_ON")
+        t.ok("NB-186", check("on"), "UPLOADS_ON")
+        t.no("on without the decision", "NB-186", check("off"), "UPLOADS_ON_BUT_NOT_DECIDED", 3)
+        # Both timers run, but the writer's own job fails: the evidence grows old.
+        broken = Path("/etc/systemd/system/sv-upload-writer.service.d")
+        broken.mkdir()
+        (broken / "fail.conf").write_text("[Service]\nExecStart=\nExecStart=/bin/false\n")
+        run("systemctl", "daemon-reload")
+        time.sleep(70)
+        t.no("old evidence under running timers", "NB-186", check("on"), "UPLOADS_NOT_PROVED", 3)
+        (broken / "fail.conf").unlink()
+        broken.rmdir()
+        run("systemctl", "daemon-reload")
+        run("systemctl", "reset-failed", "sv-upload-writer.service")
+        run("systemctl", "start", "sv-upload-writer.service", "sv-upload-maintain.service")
+        t.ok("NB-186", check("on"), "UPLOADS_ON")
         # Back to the configuration without uploads: stored files are closed too, and open again when it is on again.
         t.no("on again", "NB-185a", values("on", "again", env=on, source=box / "on"), "이미 그 상태입니다")
         t.no("another source folder", "NB-185a", values("off", "off", env=on), "SOURCE가 지금 서버의 설정과 다릅니다")
         t.ok("NB-185a", values("off", "off", env=on, source=box / "on"), "UPLOAD_CONFIG_READY off off-api off-worker", limit=240)
         start_gate(t, box / "off.env", "off", True)
         serve(box / "off.env")
-        t.no("turned off", "NB-186", (), "UPLOADS_OFF", 3)
+        t.no("turned off", "NB-186", check("on"), "UPLOADS_OFF", 3)
+        # The file says on, the running server does not know it: valid evidence must not be enough.
+        held = Path(run("docker", "volume", "inspect", "--format", "{{.Mountpoint}}", "off-api")) / "api.json"
+        kept = held.read_bytes()
+        held.write_bytes((box / "on/api.json").read_bytes())
+        assert call("GET", at + "/uploads/limits", actors[0])[0] == 503
+        t.no("only the file says on", "NB-186", check("on"), "UPLOADS_CONFIG_CHANGED", 3)
+        held.write_bytes(kept)
         status, closed = call("POST", at + "/uploads", actors[0], dict(name="after.bin", sizeBytes=3), "after")
         read, listed = call("GET", content, actors[0]), call("GET", at + "/files", actors[0])
         assert (status, read[0], listed[0]) == (503, 503, 503), (status, closed, read[0], listed[0])

@@ -1,7 +1,9 @@
 """NB-198a, NB-198b and the line inside the other blocks: a login server with its own TLS, then a server that reads the bundle."""
 import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import importlib.util
 import json
+from pathlib import Path
 import re
 import ssl
 import subprocess
@@ -90,6 +92,33 @@ i = json.load(open("/run/saintvision/api.json"))["identity"]
 AccessTokens(**{k: i[k] for k in ("tenant_id", "issuer", "audience", "client_ids", "jwks_file")})"""
 
 
+def cut(holds, bundle, inside):
+    """The writer fails or runs out of time before, after and besides the rename; the file decides what is reported."""
+    spec = importlib.util.spec_from_file_location("login_tool", AT)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    new = (json.dumps(bundle(160), sort_keys=True) + "\n").encode()
+    late = subprocess.TimeoutExpired("docker", 60)
+    for when, wanted in (("before", "앞의 묶음은 그대로입니다"), ("after", None), ("other", "앞의 것도 새것도 아닙니다")):
+        holds(20)
+        server = tool.Server()
+        old, real = server.read(server.file), server.put
+
+        def put_and_fail(raw):
+            if when != "before":
+                real(raw if when == "after" else (json.dumps(bundle(30)) + "\n").encode())
+            raise late
+        server.put = put_and_fail
+        try:
+            server.publish(old, new)
+            said = None
+        except tool.Stop as error:
+            said = str(error)
+        assert (said is None) if wanted is None else wanted in said, (when, said)
+        assert server.read(server.file) == (new if when == "after" else old) or when == "other"
+    note("OK a cut before, after and besides the rename")
+
+
 def login_keys(image, issue, pem, text, _put, jwks):
     box = PRIVATE / "login-keys"
     login = LoginServer(box, jwks(6)["keys"])
@@ -161,6 +190,26 @@ def login_keys(image, issue, pem, text, _put, jwks):
         t.ok("NB-198b", step("need", 72), "서버는 꺼져 있습니다")
         run("docker", "start", NAME)
         assert accepted()
+        # Longer than seven days is never accepted, however much time it leaves.
+        old = holds(200)
+        t.no("longer than seven days", "NB-198b", step("check", 48), "7일을 넘습니다")
+        t.no("longer than seven days", "NB-198b", step("need", 72), "7일을 넘습니다")
+        assert inside() == old
+        # A bundle the server's verifier cannot use never takes the place of the old one.
+        held = api["identity"]["client_ids"]
+        api["identity"]["client_ids"] = []
+        old = holds(20)
+        t.no("refused by the verifier", "NB-198b", step("need", 72), "앞의 묶음은 그대로입니다")
+        assert inside() == old
+        api["identity"]["client_ids"] = held
+        cut(holds, bundle, inside)
+        # Cut between the two files of the pin: everything stops, the running bundle stays, the same block repairs it.
+        old = holds(100)
+        put(Path("/etc/saintvision/login-keys/ca.pem"), (box / "other.pem").read_bytes())
+        t.no("a pin cut in the middle", "NB-198b", step("need", 72), "NB-198a를 처음부터 다시")
+        assert inside() == old
+        login.pinned(t)
+        t.ok("NB-198b", step("need", 72), "LOGIN_KEYS_ENOUGH")
         old = holds(1, issuer="https://other.invalid/realms/field")
         t.no("a bundle of another login server", "NB-198b", step("need", 72), "발급자가 승인한 로그인 서버와 다릅니다")
         assert inside() == old
@@ -169,6 +218,9 @@ def login_keys(image, issue, pem, text, _put, jwks):
         ask = lambda: subprocess.run([PY, "-I", "-B", AT, str(REPO), "file", "72", str(folder)], capture_output=True, text=True, stdin=subprocess.DEVNULL)
         raw = folder.read_bytes()
         assert "ENOUGH" in ask().stdout and folder.read_bytes() == raw
+        put(folder, bundle(200))
+        raw, got = folder.read_bytes(), ask()
+        assert got.returncode and "7일을 넘습니다" in got.stderr and folder.read_bytes() == raw
         put(folder, bundle(-5))
         got = ask()
         assert "LOGIN_KEYS_READY" in got.stdout and json.loads(folder.read_bytes())["expiresAt"] > time.time() + 6.9 * 86400, got.stderr[-300:]

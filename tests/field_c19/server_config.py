@@ -286,10 +286,30 @@ def main():
     assert started_in_store
     five(box, image, dsn, pem(Ed25519PrivateKey.generate()), {k: v.read_bytes() for k, v in files.items()})
     limits(box, image)
+    unlogged(image)
     from login_keys import login_keys
     run("bash", "-c", "docker rm -f saintvision-control-plane || true")
     login_keys(image, issue, pem, text, put, jwks)
     note("config PASS")
+
+
+def unlogged(image):
+    """The helper that reads a whole configuration prints it to the caller only. The marker is synthetic."""
+    marker, held = "synthetic-" + "q" * 24, {}
+    for name, more in (("held", []), ("quiet", ["--log-driver=none"])):
+        out = run("docker", "run", *more, "--name", "log-" + name, "--network", "none", "--entrypoint", "python", image, "-c", f"print('{marker}')")
+        where = run("docker", "inspect", "--format", "{{.LogPath}}", "log-" + name)
+        again = subprocess.run(["docker", "logs", "log-" + name], capture_output=True, stdin=subprocess.DEVNULL)
+        held[name] = (out == marker, bool(where) and marker in Path(where).read_text(), marker.encode() in again.stdout)
+        run("docker", "rm", "log-" + name)
+    assert held == dict(held=(True, True, True), quiet=(True, False, False)), held
+    blocks = json.loads((Path(__file__).parent / "blocks.json").read_text("utf-8"))["blocks"]
+    for name in ("NB-184", "NB-185a", "NB-154"):
+        text = blocks[name]["text"]
+        reads = [text[m.start():m.start() + 420] for m in re.finditer(r'docker(?:\(| )"?run', text)]
+        reads = [r for r in reads if "readonly,volume-nocopy" in r and "/bin/grep" not in r]
+        assert reads and all("--log-driver=none" in r for r in reads), name
+    note("OK configuration readers leave nothing in the engine's logs")
 
 
 def stores(t, box, values, containers, sql, full, worker, old, prepare, envs):

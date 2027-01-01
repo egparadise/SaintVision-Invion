@@ -75,7 +75,9 @@ def stop_login(dsn, secret, epoch, tenant):
     assert common.SHA
 
 
+SLOTS = "install이면 비울 자리. 다섯 대면 all, 아니면 남은 자리를 한 칸씩 띄어서. finalize면 none"
 STANDIN = """import argparse, json, os, sys
+assert os.environ["INV_PROVISION_DSN"]
 p = argparse.ArgumentParser()
 for n in ("package", "state", "previous", "node", "worker", "receipt", "reason", "confirm"): p.add_argument("--" + n)
 p.add_argument("--check", action="store_true"); p.add_argument("--apply", action="store_true")
@@ -124,12 +126,26 @@ def scopes(dsn, secret, epoch, tenant):
     def values(stage, **change):
         return {"설치 전이면 install, 서버 인증서를 바꾼 뒤면 finalize": stage, "따로 적어 둔 batch.json의 SHA-256 64자": batch, "이번 묶음 폴더의 절대 경로": bundle,
                 "바로 앞에서 마감한 묶음 폴더의 절대 경로": previous, "승인된 founding.json의 절대 경로": home / "founding.json",
-                "따로 적어 둔 창설 원문의 SHA-256 64자": digest(home / "founding.json"), "창설 상태 폴더의 절대 경로": state, WHO: "postgres", "기록에 남길 사유": "field check", **change}
+                "따로 적어 둔 창설 원문의 SHA-256 64자": digest(home / "founding.json"), "창설 상태 폴더의 절대 경로": state, "install이면 sv-drain의 절대 경로, finalize면 none": drain if stage == "install" else "none",
+                SLOTS: "all" if stage == "install" else "none", WHO: "postgres", "기록에 남길 사유": "field check", **change}
     relay, same = Path("/etc/saintvision/renewal-relay"), str
+    drain, site = PRIVATE / "sv-drain", Path("/etc/saintvision/sv-approval")
+    drain.write_bytes((Path(__file__).parent / "sv-drain").read_bytes())
+    drain.chmod(0o700)
+    site.mkdir(mode=0o700)
+    put(site / "slot", "node3")
+    (site / "scope.json").write_bytes(json.dumps(dict(tenant=tenant, epoch=epoch, nodes=nodes), sort_keys=True, separators=(",", ":")).encode())
+    (site / "scope.json").chmod(0o600)
     with Site(pc3=True, hide=[secret]) as t:
         mode("install")
+        t.no("another drain tool", "NB-182", values("install", **{"install이면 sv-drain의 절대 경로, finalize면 none": home / "founding.json"}), "승인된 판이 아닙니다", 2)
+        t.no("a slot that is not there", "NB-182", values("install", **{SLOTS: "node1 node6"}), "한 칸씩 띄어", 2)
+        put(site / "slot", "node2")
+        t.no("slots not emptied", "NB-182", values("install"), "자리를 비우지 못해", 2, dsn=dsn)
+        put(site / "slot", "node3")
         t.no("another batch", "NB-182", values("install", **{"따로 적어 둔 batch.json의 SHA-256 64자": "0" * 64}), "묶음의 해시", dsn=dsn)
-        t.no("not a DBA", "NB-182", values("install", **{WHO: READER}), "DBA의 직접 접속이 아닙니다", dsn=make_conninfo(dsn, user=READER))
+        t.no("not a DBA", "NB-182", values("install", **{WHO: READER}), "DBA의 접속이어야 합니다", 2, dsn=make_conninfo(dsn, user=READER))
+        t.no("not a DBA", "NB-182", values("finalize", **{WHO: READER}), "DBA의 직접 접속이 아닙니다", dsn=make_conninfo(dsn, user=READER))
         t.no("the other stage", "NB-182", values("finalize"), "지금 단계는 install", dsn=dsn)
         mode("install", busy=nodes["node4"])
         t.no("a node at work", "NB-182", values("install"), "진행 중인 작업", dsn=dsn)
@@ -141,7 +157,7 @@ def scopes(dsn, secret, epoch, tenant):
         mode("install", lost=nodes["node3"])
         t.no("an answer was lost", "NB-182", values("install"), "승인된 명령이 거절했습니다", dsn=dsn, confirm=same)
         mode("install")
-        t.ok("NB-182", values("install"), "RENEWAL_SCOPES_READY install 5", dsn=dsn, confirm=same)
+        assert "DRAINED node1 node2 node3 node4 node5" in t.ok("NB-182", values("install"), "RENEWAL_SCOPES_READY install 5", dsn=dsn, confirm=same)
         t.ok("NB-182", values("install"), "RENEWAL_SCOPES_READY install 5", dsn=dsn, confirm=same)
         mode("finalize")
         t.ok("NB-182", values("finalize"), "RENEWAL_SCOPES_READY finalize 5", dsn=dsn, confirm=same)
@@ -170,13 +186,13 @@ def remaining(dsn, secret, home, state, bundle, nodes, tenant, epoch, relay, mod
         return digest(bundle / "batch.json")
 
     def answer(text, code=0):
-        endpoint.write_text("#!/bin/sh\n[ \"$1 $3\" = 'roster install' ] || exit 9\nprintf '%s' '" + text + "'\nexit " + str(code) + "\n")
+        endpoint.write_text("#!/bin/sh\n[ -z \"${INV_PROVISION_DSN+x}\" ] || exit 8\n[ \"$1 $3\" = 'roster install' ] || exit 9\nprintf '%s' '" + text + "'\nexit " + str(code) + "\n")
         endpoint.chmod(0o755)
     with Site(pc3=True, hide=[secret]) as t:
         for gone in (["node1"], ["node5"], ["node2", "node4"], ["node1", "node3", "node5"]):
             left = {s: n for s, n in nodes.items() if s not in gone}
             batch = batch_of(left.values())
-            here = values("install", **{"따로 적어 둔 batch.json의 SHA-256 64자": batch})
+            here = values("install", **{SLOTS: " ".join(left), "따로 적어 둔 batch.json의 SHA-256 64자": batch})
             reply = dict(batch=batch, action="install", active=sorted(left.values()), closed=sorted(nodes[s] for s in gone))
             wrong = [json.dumps(dict(reply, batch="0" * 64)), json.dumps(dict(reply, closed=[])), json.dumps(dict(reply, active=sorted(nodes.values()))), "", "{}"]
             for text in wrong if gone == ["node1"] else wrong[1:2]:

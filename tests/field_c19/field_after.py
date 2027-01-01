@@ -29,6 +29,7 @@ def after(self):
     r, work = self.r, self.field["work"]
     with psycopg.connect(r.owner) as c:
         c.execute("INSERT INTO inv.projects(tenant_id,project_id) VALUES(%s,%s)", (r.tenant, PROJECT))
+        c.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,'synthetic','synthetic')", (r.tenant,))  # an organisation that already has accounts
     docker("exec", "saintvision-postgres", "createdb", "-U", "postgres", "saintvision")
     name = conninfo_to_dict(r.owner)["dbname"]
     docker("exec", "saintvision-postgres", "bash", "-c", f"set -o pipefail; pg_dump -U postgres {name} | psql -q -U postgres -d saintvision -v ON_ERROR_STOP=1 >/dev/null")
@@ -153,10 +154,17 @@ def serve(self):
     from inv.node_transport import NodeTLSClient
     from inv.observer_worker import ObservationWorker
     from lan_pilot import tls
-    ObservationWorker(Database(self.runtime, recovery_epoch=self.r.epoch), NodeTLSClient(**tls(self.state))).once(self.r.tenant)
-    with psycopg.connect(self.site) as c:
-        linked, = c.execute("SELECT count(*) FROM inv.business_node_links WHERE tenant_id=%s", (self.r.tenant,)).fetchone()
-    note("FACT nodes linked by one observer pass", linked)
+    watcher = ObservationWorker(Database(self.runtime, recovery_epoch=self.r.epoch), NodeTLSClient(**tls(self.state)))
+    for turn in range(1, 5):  # the observer service does the same every few seconds
+        seen = watcher.once(self.r.tenant)
+        with psycopg.connect(self.site) as c:
+            c.execute("SELECT set_config('inv.tenant_id',%s,false)", (self.r.tenant,))
+            linked, = c.execute("SELECT count(*) FROM inv.business_node_links WHERE tenant_id=%s", (self.r.tenant,)).fetchone()
+            why = sorted({r for r, in c.execute("SELECT public.business_node_state(tenant_id,node_id,NULL,false)->>'reason' FROM inv.nodes WHERE tenant_id=%s", (self.r.tenant,))})
+        note("FACT observer pass", turn, json.dumps(seen), "linked", linked, "reasons", *why)
+        if linked == 5:
+            break
+        time.sleep(3)
 
 
 def assign(self, home):

@@ -102,6 +102,9 @@ def record(revision):
         c.execute("INSERT INTO inv.approval_nonces(tenant_id,approval_id,actor_id,nonce_hash,expires_at) VALUES(%s,%s,'hidden-actor',%s,now())",
                   (tenant, "apr_" + "0" * 26, "2" * 64))
     with Site(pc3=True, hide=["hidden-requester", "hidden-actor"]) as t:
+        t.no("an organisation the screens do not know", "NB-157", {"조직 UUID": tenant}, "화면 목록의 조직이 없습니다", 2)
+        with psycopg.connect(dsn) as c:
+            c.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,'synthetic','synthetic')", (tenant,))
         out = t.ok("NB-157", {"조직 UUID": tenant}, "APPROVALS_OPEN 0")
         assert "실행 승인 | pending" in out and "지남" in out
         t.no("unknown tenant", "NB-157", {"조직 UUID": str(uuid4())}, "그 조직이 없습니다", 2)
