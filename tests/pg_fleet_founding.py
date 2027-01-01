@@ -308,7 +308,7 @@ def test_found_disposable(tmp_path, monkeypatch):
             assert marker.exists()
 
 
-def test_single_consumption_and_receipt(tmp_path, monkeypatch):
+def test_single_consumption_and_receipt(tmp_path, monkeypatch, capsys):
     """A real local 0091 transaction and product receipt, synthetic identities and elapsed wait."""
     from contextlib import ExitStack
     from types import SimpleNamespace
@@ -359,13 +359,44 @@ def test_single_consumption_and_receipt(tmp_path, monkeypatch):
         db.execute("UPDATE inv.tenant_controls SET kill_switch=true,version=version+1 WHERE tenant_id=%s",(tenant,))
         db.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch) VALUES(%s,%s,'offline',%s)",
                    (tenant,"nod_"+"8"*26,epoch))
+        import json
+        from contextlib import contextmanager
+        from unittest.mock import Mock
+        from inv.single_approval import Operations
+        import node_transition_approval
+
+        @contextmanager
+        def transaction(scope):
+            assert scope == tenant
+            with psycopg.connect(dsn,row_factory=dict_row) as kernel:
+                kernel.execute("SET LOCAL ROLE inv_kernel")
+                fixture.tenant_scope(kernel,tenant)
+                yield kernel
+
+        service = Operations(SimpleNamespace(transaction=transaction,receipt_key=product,recovery_epoch=epoch))
+        reader = SimpleNamespace(principal=SimpleNamespace(tenant_id=tenant,subject_id=actor))
         def approve(doc,purpose):
-            with psycopg.connect(dsn,user=role) as c:
-                fixture.tenant_scope(c,tenant)
-                result = authority.register(c,doc,canonical(doc),purpose)
+            source = tmp_path/"register.json"
+            source.write_bytes(canonical(doc))
+            # Supply the disposable operator connection in memory, without a credentials file.
+            private = Mock()
+            private.stat.return_value.st_mode = 0o600
+            private.read_text.return_value = psycopg.conninfo.make_conninfo(dsn,user=role)
+            with monkeypatch.context() as cli:
+                cli.setattr(node_transition_approval,"secure",lambda p: private if p == tmp_path/"dsn" else p)
+                cli.setattr(sys,"argv",["node_authority","register","--document",str(source),
+                    "--dsn-file",str(tmp_path/"dsn"),"--confirm",digest(canonical(doc))])
+                capsys.readouterr()
+                authority.main()
+                result = json.loads(capsys.readouterr().out)
             request_id = result["requestId"]
+            assert result["documentId"] != request_id and authority.PURPOSES[doc["purpose"]] == purpose
+            view = service.document(reader,result["documentId"],"read")
+            assert view["requestId"] == request_id and view["documentId"] == result["documentId"]
+            assert view["document"].encode() == canonical(doc) and view["contentDigest"] == result["sha256"]
             fixture.pass_wait(db,tenant,request_id)
             fixture.approve_single(db,tenant,request_id)
+            return result["documentId"]
 
         common = dict(approvalMode="single-operator",approvalModeVersion=1,tenant=tenant,epoch=epoch,
             requester=person,operation=uid(),expires=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat())
@@ -376,18 +407,12 @@ def test_single_consumption_and_receipt(tmp_path, monkeypatch):
         issued.plan.update(common)
         issued.history([])
         plan = issued.plan
-        approve(plan,"leaf-issuance")
+        plan_id = approve(plan,"leaf-issuance")
         raw = canonical(plan)
         with psycopg.connect(dsn,user=role) as c:
             fixture.tenant_scope(c,tenant)
             authority.authorize_operation(c,plan,raw,None,None,"leaf-issuance",None)
-        with psycopg.connect(dsn,row_factory=dict_row) as kernel:
-            kernel.execute("SET LOCAL ROLE inv_kernel")
-            fixture.tenant_scope(kernel,tenant)
-            row = kernel.execute("SELECT * FROM inv.single_documents WHERE tenant_id=%s AND operation=%s",
-                                 (tenant,plan["operation"])).fetchone()
-            proof = single_receipt.sign(kernel,SimpleNamespace(receipt_key=product,recovery_epoch=epoch),
-                                        row,"leaf-issuance/"+plan["operation"],raw)
+        proof = service.document(reader,plan_id,"receipt")
         signatures = issuer.transfer(plan,raw,proof,transfer,tmp_path)
         issued.files[issued.home/"plan.json"] = raw
         issued.files[issued.home/"plan-signatures.json"] = signatures
