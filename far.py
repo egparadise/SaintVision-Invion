@@ -37,7 +37,8 @@ for slot in LINUX:
     must("docker", "cp", str(FX / slot), f"{slot}:/tmp/binding")
     at(slot, "install -d -m 700 -o owner -g owner /home/owner/.ssh; install -m 600 -o owner -g owner /home/owner/access/agent-old.pub /home/owner/.ssh/authorized_keys; chown -R owner:owner /home/owner/access; "
              "install -d -m 755 /etc/saintvision; install -d -m 700 /etc/saintvision/founding-node /etc/saintvision/founding-node/public /etc/saintvision/node-transition-approval /etc/saintvision/node-transition-approval/issuance /srv/saintvision-node; "
-             f"install -d -m 700 /srv/saintvision-node/{slot} /srv/saintvision-node/{slot}/worker; install -m 600 -o root -g root /tmp/binding/fixed-host.json /srv/saintvision-node/{slot}/worker/; umask 077; "
+             f"install -d -m 700 /srv/saintvision-node/{slot} /srv/saintvision-node/{slot}/worker; install -m 600 -o root -g root /tmp/binding/fixed-host.json /srv/saintvision-node/{slot}/worker/; install -m 600 -o root -g root /tmp/binding/trial-node.key /srv/saintvision-node/{slot}/worker/; "
+             "printf '#!/bin/sh\\necho NTPSynchronized=yes\\n' > /usr/bin/timedatectl; chmod 755 /usr/bin/timedatectl; umask 077; "
              + "".join(f"echo 'public {slot} {n}' > /etc/saintvision/founding-node/public/{n}; " for n in [slot + ".csr", slot + ".json", slot + ".argv.json", *EX.get(slot, [])]))
     made = at(slot, f"cd; bash access/sv-access.sh create {slot} {ADDRESS}", "owner")
     if "ACCOUNTS OK" not in made:

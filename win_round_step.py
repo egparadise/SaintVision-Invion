@@ -1,0 +1,69 @@
+# ---- the regular renewals once more, with the real one-slot program in place of the product's whole relay
+S5 = HOME + r"\SaintVisionIssuance"
+w.line(f"Copy-Item C:\\trial\\out\\relay.json {S5}; Copy-Item -Recurse '{COPY}' {S5}\\product")
+every("""printf '#!/bin/bash\\nexec /usr/bin/env -i PATH=/usr/bin:/bin /opt/saintvision/venv/bin/python -B /opt/saintvision/step/renewal_step.py "$@"\\n' > /opt/saintvision/renewal-step; chmod 755 /opt/saintvision/renewal-step; touch /etc/saintvision/trial-step""")
+out = w.line("Invoke-SvRound seal", [(BACKUP, "BACKUP DONE"), (PHRASE, "trial passphrase")])
+check("닫기", "RENEWAL ONLY node1 node2 node3 node4" in out, out)
+turn("first")
+B = case["first"]["batch"]
+out = w.line("Invoke-SvRound round " + B, [(PLACE, "PLACE")])
+check("첫 회차", "ROUND READY 5" in out, out)
+every(f"echo x > /etc/saintvision/s14/{B}/SLOT/install/installed.json; echo x > /srv/saintvision-node/SLOT/worker/first-fixed-finalized.json")
+check("첫 회차 마감", all("archived" in x for x in every(f"/usr/local/sbin/sv-renewal-window finish {B}")))
+
+
+def step(action, b, slot, window=None):
+    return (window or w).line(f"& '{PY}' -B '{S5}\\product\\fieldtrial\\renewal_step.py' {action} {b} {slot}", timeout=200)
+
+
+def why(slots):
+    """Only names of errors. Helps to see where a refusal came from."""
+    return " ".join(at(s, "tail -n 3 /var/log/auth.log 2>/dev/null")[-200:] for s in slots)
+
+
+def regular(name, count):
+    b = case[name]["batch"]
+    turn(name)
+    slots = [f"node{i}" for i in range(1, count + 1)]
+    out = w.line("Invoke-SvRound round " + b, [(PLACE, "PLACE")])
+    check(f"{count}대: round", f"ROUND READY {count}" in out, out)
+    kept = w.line(f"(Get-FileHash '{S5}\\issuance\\exchange\\{case[name]['operation']}\\batch.json').Hash.ToLower()")
+    check(f"{count}대: 묶음이 이 PC에 보존됨", b in kept, kept)
+    for action in ("install", "finalize"):
+        out = step(action, b, "node1")
+        check(f"{count}대 {action}: 범위를 놓기 전에는 멈춤", "STOP" in out and " verified" not in out, out)
+        for s in slots:
+            text = json.dumps(dict(attempt=str(uuid4()), batch=b, publication=action), sort_keys=True, separators=(",", ":"))
+            at("node3", f"umask 077; printf '%s' '{text}' > /etc/saintvision/renewal-relay/{b}/{action}/{s}/issue/scope.json")
+        if action == "finalize":
+            out = at("node3", f"umask 077; /opt/saintvision/venv/bin/python -B /opt/saintvision/stub/trial_switch.py {b}")
+            check(f"{count}대: 모두 설치된 것으로 서버에 적힘", f"SWITCHED {count}" in out, out)
+        out = w.line(f"Invoke-SvRound scope {action} {b}")
+        check(f"{count}대 {action}: scope", f"SCOPES PLACED {action} {count}" in out, out)
+        out = step(action, b, "node2")
+        check(f"{count}대 {action}: 앞 자리보다 먼저는 못 함", "STOP" in out and "node2 verified" not in out, out)
+        for s in slots:
+            if count == 5 and s == "node2":      # the window is closed while it waits, then the same line again
+                v = Window()
+                v.at = len(v.text()); v.send(f"& '{PY}' -B '{S5}\\product\\fieldtrial\\renewal_step.py' {action} {b} {s}")
+                seen = v.wait(r"node2 published", 120); shown = v.text()[v.at:]; v.close()
+                check(f"{action}: 기다리는 중에 창을 닫음", seen, shown)
+            if count == 5 and s == "node4":      # the node stops answering on the way
+                cutter = threading.Thread(target=at, args=("node4", "for i in $(seq 120); do pkill -KILL -u sv-relay; sleep 0.05; done"))
+                cutter.start(); out = step(action, b, s); cutter.join()
+                check(f"{action}: 도중에 끊기면 멈춤", "STOP" in out and "node4 verified" not in out, out)
+            began = time.monotonic()
+            out = step(action, b, s)
+            check(f"{count}대 {action}: {s}", f"{s} verified" in out and "seconds left" in out and w.code() == 0, out + why(["node3"]))
+            print("     ", s, round(time.monotonic() - began), "s", flush=True)
+        out = step(action, b, slots[-1])
+        check(f"{count}대 {action}: 다시 하면 확인만 함", f"{slots[-1]} already verified" in out, out)
+    if count == 4:
+        out = step("install", b, "node5")
+        check("빠진 자리는 못 함", "STOP" in out and "node5 verified" not in out, out)
+    check(f"{count}대 마감", all("archived" in x for x in every(f"/usr/local/sbin/sv-renewal-window finish {b}")))
+
+
+regular("five", 5)
+regular("four", 4)
+w.close()

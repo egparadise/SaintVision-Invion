@@ -118,6 +118,17 @@ def filled(name, **more):
     return out
 
 
+def turn(name):
+    at("node3", f"umask 077; echo /etc/saintvision/trial-state/{name} > /etc/saintvision/node-transition-approval/layout-state; rm -rf /etc/saintvision/trial-roster; cp -r /etc/saintvision/trial-rosters/{name} /etc/saintvision/trial-roster")
+
+
+def every(action, slots=("node1", "node2", "node3", "node4")):
+    return [at(s, action.replace("SLOT", s)) for s in slots]
+
+
+opened = lambda: [s for s in LINUX if at(s, "test -e /etc/saintvision/sv-renewal-window && echo yes").strip() == "yes"]
+
+
 def ready(**k):
     w = Window(**k)
     for text in filled("round"):
@@ -130,6 +141,9 @@ part = sys.argv[1]
 if part == "first":
     exec(Path("win_round_first.py").read_text("utf-8"))
     exec(Path("win_round_rest.py").read_text("utf-8"))
+if part == "step":
+    exec(Path("win_round_first.py").read_text("utf-8"))
+    exec(Path("win_round_step.py").read_text("utf-8"))
 if part == "confirm":
     exec(Path("win_confirm.py").read_text("utf-8"))
 print("RESULT winround", f"ok={good} bad={bad}")

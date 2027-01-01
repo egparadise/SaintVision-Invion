@@ -4,6 +4,10 @@ from pathlib import Path
 a = sys.argv[1:]
 root = Path(a[a.index("--worker-root") + 1])
 at = lambda k: a[a.index(k) + 1]
+SIGNER = root / "trial-node.key"
+if SIGNER.exists():
+    sys.path[:0] = ["/opt/saintvision/stub", "/opt/saintvision/repo/deploy/lan", "/opt/saintvision/repo/tools"]
+    import trial_sign as t
 
 
 def request(node, tenant, epoch, attempt, batch, action):
@@ -28,10 +32,13 @@ if a[0] in ("install", "finalize"):
     while not (box / (q["nonce"] + ".reply.json")).exists():
         assert time.time() < end
         time.sleep(0.05)
-    print(json.dumps({"receipt": a[0]}))
+    print(json.dumps({"receipt": a[0]}) if not SIGNER.exists() or a[0] == "finalize" else t.receipt(Path(at("--bundle")), t.key(SIGNER)).decode())
+    sys.exit()
+if a[0] == "attest-finalized":
+    print(t.attest(Path(at("--bundle")), t.key(SIGNER)).decode())
     sys.exit()
 if a[0] == "inspect-install":
     assert (Path(a[a.index("--bundle") + 1]) / "rotation.json").is_file()
 else:
-    assert a[0] == "inspect-source"
+    assert a[0] in ("inspect-source", "observe-floor")
 print(json.dumps({"nodeId": json.loads((root / "fixed-host.json").read_text())["node"], "nonce": a[a.index("--nonce") + 1], "nodeSignature": "1" * 128}))

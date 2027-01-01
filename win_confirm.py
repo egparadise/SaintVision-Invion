@@ -5,7 +5,7 @@ pieces = lambda w, text, n: [(w.send(text[i:i + n], enter=False), time.sleep(0.0
 
 
 def after(w, act):
-    w.wait(HASH, 100) and (time.sleep(0.35), act())
+    w.wait(HASH + "|Renewal stopped", 100) and re.search(HASH, w.text()[w.at:]) and (time.sleep(0.35), act())
 
 
 def early(w, act):
@@ -53,6 +53,15 @@ def run(v, how, h, word, short=False):
     v.at = len(v.text()); start = v.at
     v.send(f"& $Py -B {tool} confirm --request \"$Work\\request.json\" --owner-key \"$env:USERPROFILE\\SaintVisionIssuance\\bootstrap\\encrypted.key\" --output \"$Work\\approval.json\"; \"CODE=$LASTEXITCODE\"")
     began = time.monotonic()
+    seen = {}
+    def watch():
+        while time.monotonic() - began < 110 and "stopped" not in seen and v.p.isalive():
+            now = v.text()[start:]
+            for key, pattern in (("waiting", WAITING), ("hash", HASH), ("stopped", r"Renewal stopped|Renewal confirm complete")):
+                if key not in seen and re.search(pattern, now):
+                    seen[key] = round(time.monotonic() - began, 2)
+            time.sleep(0.02)
+    threading.Thread(target=watch, daemon=True).start()
     how(v, h)
     asked = False
     while time.monotonic() - began < 110:
@@ -63,7 +72,7 @@ def run(v, how, h, word, short=False):
             break
         time.sleep(0.1)
     now = v.text()[start:]
-    return dict(text=now, prompt=bool(re.search(HASH, now)), asked=asked, done="Renewal confirm complete" in now, seconds=round(time.monotonic() - began, 1))
+    return dict(text=now, prompt=bool(re.search(HASH, now)), asked=asked, done="Renewal confirm complete" in now, seconds=seen)
 
 
 def left(i):
@@ -85,7 +94,7 @@ def trial(i):
     with lock:
         print("TRY", name, {k: a[k] for k in ("prompt", "asked", "done", "seconds")}, state, flush=True)
         if "시계" not in name and not a["prompt"] and "ValueError" in a["text"]:
-            missed.append(name); print("REPRODUCED before the prompt", name, flush=True)
+            missed.append(name); print("REPRODUCED before the prompt", name, a["seconds"], flush=True)
         elif good:
             check("확인됨: " + name, a["done"] or name.endswith("CRLF"), a["text"])
         else:
@@ -101,7 +110,7 @@ def trial(i):
         if b["done"] or b["prompt"]:
             break
         with lock:
-            missed.append("다시: " + name); print("REPRODUCED before the prompt, again:", name, flush=True)
+            missed.append("다시: " + name); print("REPRODUCED before the prompt, again:", name, b["seconds"], flush=True)
     with lock:
         check("같은 요청으로 다시 하면 확인됨: " + name, b["done"] and left(i) == DONE_LEFT, (b["text"], left(i)))
     v.close()

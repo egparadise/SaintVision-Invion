@@ -16,17 +16,6 @@ check("공개 파일 자리에 키 파일이 있으면 거절", "공개 파일�
 w.line(f"Remove-Item {S5}\\founding-node\\public\\node5.csr; Move-Item keep.csr {S5}\\founding-node\\public\\node5.csr")
 out = w.line("Invoke-SvRound gather")
 check("되돌리면 그대로 됨", "GATHERED 26" in out, out)
-
-
-def turn(name):
-    at("node3", f"umask 077; echo /etc/saintvision/trial-state/{name} > /etc/saintvision/node-transition-approval/layout-state; rm -rf /etc/saintvision/trial-roster; cp -r /etc/saintvision/trial-rosters/{name} /etc/saintvision/trial-roster")
-
-
-def every(action, slots=("node1", "node2", "node3", "node4")):
-    return [at(s, action.replace("SLOT", s)) for s in slots]
-
-
-opened = lambda: [s for s in LINUX if at(s, "test -e /etc/saintvision/sv-renewal-window && echo yes").strip() == "yes"]
 w.line(f"Copy-Item C:\\trial\\out\\relay.json {S5}")
 
 # ---- S12: seal

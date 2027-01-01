@@ -22,16 +22,28 @@ def main(a):
     if a[0] == "renew":
         step, batch = a[1:3]
         folder = HOME / "renewal-node5" / batch / step
-        names = {p.name for p in folder.iterdir()}
+        names = {p.name for p in folder.iterdir()} if folder.is_dir() else set()
         if step == "inspect-install":
             assert {"batch.json", "rotation.json", "node-cert.pem"} <= names and a[3] == "--nonce"
             (folder.parent / "results").mkdir(exist_ok=True)
             (folder.parent / "results" / f"inspect-install-{a[4]}.json").write_text(json.dumps(dict(nodeId=ids(), nonce=a[4], nodeSignature="3" * 128)))
             return
+        done = folder.parent / "results" / (step.removeprefix("export-").replace("attest-finalized", "finalize") + ".completed") if step.startswith(("export-", "attest-")) else None
+        if done:
+            if not done.exists():
+                sys.exit("not completed")
+            import trial_sign as t
+            bundle, signer = folder.parent / "inspect-install", t.key(HOME / "trial-node.key")
+            (done.parent / (step.removeprefix("export-") + ".json")).write_bytes(t.attest(bundle, signer) if step == "attest-finalized" else t.receipt(bundle, signer))
+            return
         assert names == {"scope.json", "fleet-check.json" if step == "install" else "commit-receipt.json"}, "wrong inbox"
         (folder.parent / "results").mkdir(exist_ok=True)
         (folder.parent / "results" / (step + ".ready")).write_text(hashlib.sha256((folder / "scope.json").read_bytes()).hexdigest())
         print("PC5 ready for renewal relay")
+        return
+    if a[:2] == ["worker", "observe-floor"]:
+        assert a[2:5] == ["--worker-root", BASE + "/worker", "--nonce"]
+        print(json.dumps(dict(nodeId=ids(), nonce=a[5], nodeSignature="3" * 128)))
         return
     assert a[0] == "--manager"
     if a[1] == "/opt/saintvision/worker":
@@ -52,6 +64,7 @@ def main(a):
     sys.stdout.buffer.write(json.dumps(q, sort_keys=True, separators=(",", ":")).encode() + b"\n")
     sys.stdout.buffer.flush()
     assert json.loads(sys.stdin.buffer.read())["body"]["attempt"] == attempt
+    (top / "results" / (action + ".completed")).write_text(attempt)
     sys.stdout.buffer.write(b"completed\n")
     sys.stdout.buffer.flush()
 

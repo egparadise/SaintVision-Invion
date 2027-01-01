@@ -50,13 +50,13 @@ def old_leaf(b, slot, key, created):
     return r.pem(cert.sign(CA_KEY, None)).decode()
 
 
-def renewal(created=None, life=3600 * 2, owner=OWNER, tenant=TENANT, epoch=EPOCH, address="10.0.0.", assembled=None, mode=r.ONE, slots=SLOTS, ids=ID):
+def renewal(created=None, life=3600 * 2, owner=OWNER, tenant=TENANT, epoch=EPOCH, address="10.0.0.", assembled=None, mode=r.ONE, slots=SLOTS, ids=ID, overlap=3600):
     """request -> confirmation -> leaves, all by the product's own functions."""
     created = created or NOW - timedelta(minutes=3)
     policy = {s: json.dumps({"version": 1, "node": ids[s]}).encode() for s in slots}
     b = dict(tenant=tenant, epoch=epoch, operation=str(uuid4()), purpose=r.PURPOSE, approvalMode=mode,
              approvalModeVersion=1, requester=None if mode == r.ONE else str(uuid4()), caDigest=r.digest(CHAIN), created=r.stamp(created),
-             expires=r.stamp(created + timedelta(seconds=life)), leafSeconds=172800, overlapSeconds=3600, safetyHours=48, nodes={})
+             expires=r.stamp(created + timedelta(seconds=life)), leafSeconds=172800, overlapSeconds=overlap, safetyHours=48, nodes={})
     b["control"] = old_leaf(b, "CP", CP, created)
     for i, s in enumerate(slots, 1):
         csr = x509.CertificateSigningRequestBuilder().subject_name(name(ids[s])).sign(KEYS[s], None).public_bytes(ser.Encoding.PEM)
@@ -87,7 +87,8 @@ def assemble(x, change=None):
     for s in x["slots"]:
         n = x["ids"][s]
         files = {"ca.pem": CHAIN, "node-cert.pem": leaves[n].encode(), "control-cert.pem": leaves["CP"].encode(),
-                 "previous-node-cert.pem": b["nodes"][n]["current"].encode(), "previous-peer-policy.json": x["policy"][s]}
+                 "previous-node-cert.pem": b["nodes"][n]["current"].encode(), "previous-peer-policy.json": x["policy"][s],
+                 **{k + ".json": r.canonical({"trial": k}) for k in ("peer-policy-overlap", "peer-policy-final", "peer-floor-observation")}}
         p = dict(common, schemaVersion="trial", rotationId=batch_id, nodeId=n, nodeIP=b["nodes"][n]["address"], currentChannelVersion=1,
                  targetChannelVersion=2, currentNodeCertificateSHA256=r.fingerprint(x["current"][n]), nextNodeCertificateSHA256=fp[n],
                  currentPeerPolicyVersion=1, currentPeerPolicySHA256=r.digest(x["policy"][s]), files={k: r.digest(v) for k, v in files.items()})
