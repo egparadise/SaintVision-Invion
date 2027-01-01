@@ -1,6 +1,7 @@
 #!/bin/bash
 # The block that places the fixed commands of the regular renewals, run as it is on a disposable Linux. Only the blanks are filled.
 bad=0; ok(){ echo "ok   $1"; }; no(){ bad=$((bad+1)); echo "FAIL $1 | ${2:0:600}"; }
+chmod 755 /opt # as on an ordinary Linux; the hosted image leaves it open to everyone
 H=/opt/saintvision; PY=$H/venv/bin/python; umask 022
 mkdir -p $H/normal/deploy/lan /etc/saintvision/node-transition-approval; chmod 700 /etc/saintvision/node-transition-approval
 cp -r product $H/repo; rm -rf $H/repo/.git; mkdir -p $H/repo/fieldtrial; cp step/renewal_step.py $H/repo/fieldtrial/; echo 'print("trial")' > $H/repo/fieldtrial/s14.py
