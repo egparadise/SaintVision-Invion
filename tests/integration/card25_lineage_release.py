@@ -208,4 +208,4 @@ def deployed(page, data, version, request):
     expect(panel).to_contain_text(f"(Status: {data['status']})")
     expect(panel).to_contain_text(data["deployedAt"])
     return dict(deployment=data["deploymentId"], approval=data["approvalId"], environment=data["environment"],
-                status=data["status"], votes=[0, 1, 2], wrongCellsRejected=True)
+                deploymentStatus=data["status"], votes=[0, 1, 2], wrongCellsRejected=True)
