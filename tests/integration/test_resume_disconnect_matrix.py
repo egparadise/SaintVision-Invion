@@ -698,7 +698,7 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                         provision("requester", "request")
                         for actor in ("approver1", "approver2"):
                             join(actor, "approver", "approve")
-                        if scenario in {"locks", "leaver"}:
+                        if scenario in {"locks", "leaver", "git"}:
                             join("member")
                         pe_base = [
                             "tools/provision_project_execution.py", "--tenant", tenant_id, "--project", project_id,

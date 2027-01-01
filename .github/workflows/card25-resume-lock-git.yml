@@ -1,7 +1,7 @@
 name: Card 25 resume, edit lock and Git publication
 on:
   push:
-    branches: [ci/claude/card25-resume-lock-git]
+    branches: [ci/claude/card25-messages]
 permissions:
   contents: read
 jobs:
