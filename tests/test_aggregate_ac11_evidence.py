@@ -50,6 +50,7 @@ TOOL_BLOBS = {
     ]
 }
 TOOL_BLOBS[tool.ALLOWLIST_REPO_PATH] = tool.ALLOWLIST_BLOB
+TOOL_BLOBS[tool.RLS_CENSUS_REPO_PATH] = tool.RLS_CENSUS_BLOB
 TOOL_BLOBS[tool.SCAN_ALLOWLIST_REPO_PATH] = tool.SCAN_ALLOWLIST_BLOB
 for row in (
     SCAN_ALLOWLIST["producer"],
@@ -2102,10 +2103,72 @@ def test_historical_vf_receipt_uses_only_its_source_policy(allowlist, monkeypatc
     monkeypatch.setitem(TOOL_BLOBS, workflow["path"], "0" * 40)
     assert axis_result(current, allowlist, reader).verdict is tool.Verdict.INVALID_RUN
 
-def test_the_policy_before_the_passed_names_still_judges_with_its_own_runner(allowlist):
-    """The policy of 18e293d0 differs from this one only in the runner and the review time."""
+def policy_0090(allowlist):
+    """Rebuild the exact earlier file even on a shallow checkout."""
     from write_ac11_security_allowlist import git_blob, render
     previous = copy.deepcopy(allowlist)
+    functions = json.loads((ROOT / "tools/definer-policy.json").read_bytes())["functions"]
+    previous["definerPolicySignatures"] = [
+        name for name in previous["definerPolicySignatures"]
+        if functions[name]["kind"] != "single-operator-approval"
+    ]
+    previous["verifiedAt"] = "2026-12-31T09:21:40+09:00"
+    assert git_blob(render(previous).encode()) == tool.V2_0090_BLOB
+    assert tool._policy_digest(previous) == tool.V2_0090_DIGEST
+    assert tool._signature_count(previous) == len(previous["definerPolicySignatures"]) == 24
+    return previous
+
+
+def test_v2_replay_requires_the_entire_source_tuple(allowlist, monkeypatch):
+    from write_ac11_security_allowlist import git_blob, render
+    previous = policy_0090(allowlist)
+    census = json.loads((ROOT / tool.RLS_CENSUS_REPO_PATH).read_bytes())
+    census["measuredFrom"].update(sourceHeadSha="6d8db85a223340ad0aba4c0be003f0ef62580ef6",
+                                  migrationHead="0090_renewal_survivors")
+    added = {"inv." + name for name in (
+        "admission_closures", "approval_mode_changes", "bootstrap_closures",
+        "containment_suggestions", "login_measurements", "single_challenges",
+        "single_decisions", "single_document_works", "single_documents",
+        "single_requests", "single_uses",
+    )}
+    tables = sorted(set(census["tables"]) - added)
+    census.update(tables=tables, count=len(tables), sha256=tool._rls_census_digest(tables))
+    assert git_blob(render(census).encode()) == tool.V2_0090_CENSUS_BLOB
+
+    class Replay(FakeGit):
+        def show(self, commit, path):
+            if path == tool.RLS_CENSUS_REPO_PATH:
+                return render(census)
+            if path == tool.ALLOWLIST_REPO_PATH:
+                return render(previous)
+            return super().show(commit, path)
+
+    old = security_envelope(previous)
+    old["observations"][0]["toolFiles"] = copy.deepcopy(tool.V2_0090_DEFINER_FILES)
+    old["observations"][1] = rls_report(previous, roles=rls_roles({t: rls_table() for t in tables}))
+    current = security_envelope(allowlist)
+    assert axis_result(old, allowlist, Replay()).verdict is tool.Verdict.INVALID_RUN
+    old_files = {row["path"]: row["blob"] for row in tool.V2_0090_DEFINER_FILES}
+    old_files[tool.ALLOWLIST_REPO_PATH] = tool.V2_0090_BLOB
+    old_files[tool.RLS_CENSUS_REPO_PATH] = tool.V2_0090_CENSUS_BLOB
+    current_files = {path: TOOL_BLOBS[path] for path in old_files}
+    for path, blob in old_files.items():
+        monkeypatch.setitem(TOOL_BLOBS, path, blob)
+    assert axis_result(old, allowlist, Replay()).verdict is tool.Verdict.MEASURED_PASS
+    assert axis_result(current, allowlist, Replay()).verdict is tool.Verdict.INVALID_RUN
+    for path, blob in current_files.items():
+        if old_files[path] != blob:
+            with monkeypatch.context() as patch:
+                patch.setitem(TOOL_BLOBS, path, blob)
+                assert axis_result(old, allowlist, Replay()).verdict is tool.Verdict.INVALID_RUN
+    previous["definerPolicySignatures"] = allowlist["definerPolicySignatures"]
+    assert axis_result(old, allowlist, Replay()).verdict is tool.Verdict.INVALID_RUN
+
+
+def test_the_policy_before_the_passed_names_still_judges_with_its_own_runner(allowlist):
+    """Recover the previous browser runner and review time from the 0090 policy."""
+    from write_ac11_security_allowlist import git_blob, render
+    previous = policy_0090(allowlist)
     previous["verifiedAt"] = "2026-12-31T06:13:19+09:00"
     previous["secVf001"]["runner"]["blob"] = "df9a3f964f07b8f966d2df2afef72b655a94391f"
     blob = git_blob(render(previous).encode("utf-8"))
