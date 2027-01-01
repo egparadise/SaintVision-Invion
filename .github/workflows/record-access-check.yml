@@ -20,6 +20,8 @@ jobs:
         working-directory: apps/web
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # one test looks up an older commit
       - uses: actions/setup-node@v4
         with:
           node-version: 22

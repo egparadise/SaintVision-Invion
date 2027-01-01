@@ -102,8 +102,10 @@ def test_sealed_file_error_layout(a):
             file.chmod(0o400)
 
     browser, bad = a.page.context.browser, {}
-    # 320 by 256 with four device pixels each is a 1280 by 1024 window at 400%.
-    for name, size, scale in (("1520", (1520, 980), 1), ("390", (390, 844), 1), ("400-percent", (320, 256), 4)):
+    # 320 wide with four device pixels each is a 1280 window at 400%. Its real height would be about 256, where
+    # the fixed header covers the whole screen and nothing can be pressed, so a taller window is used to press
+    # and the height of the header in the real one is only recorded.
+    for name, size, scale in (("1520", (1520, 980), 1), ("390", (390, 844), 1), ("400-percent", (320, 900), 4)):
         context = browser.new_context(viewport={"width": 1280, "height": 980}, device_scale_factor=scale)
         a.pages["requester"] = a.page = context.new_page()
         a.page.set_default_timeout(25_000)
@@ -123,4 +125,8 @@ def test_sealed_file_error_layout(a):
             page.screenshot(path=str(a.out / "screenshots" / f"{name}-{state}.png"))
             if measured["letters"] / measured["lines"] < 6 or measured["cutOff"]:
                 bad[f"{name} {state}"] = measured
+    page.set_viewport_size({"width": 320, "height": 256})
+    a.seen["1280x1024 at 400%"] = page.locator("header").first.evaluate(
+        "el => ({headerHeight: Math.round(el.getBoundingClientRect().height), screenHeight: innerHeight})")
+    page.screenshot(path=str(a.out / "screenshots" / "400-percent-real-height.png"))
     assert not bad, bad
