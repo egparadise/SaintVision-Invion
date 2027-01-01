@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import signal
 import time
 
@@ -152,9 +153,11 @@ def observe_event(page, probe, http, base, rid, guard, ready, index):
     page.evaluate(STREAM, dict(url=base+"runs/"+rid+"/events", token=http.tokens.current(),
                                rid=rid, seq=initial["sequence"]))
     guard()
+    require(probe.event(rid)["sequence"] == initial["sequence"], "premature event")
     ready(index)
     while True:
         guard()
+        probe.running()
         item = page.evaluate("window.ev")
         if item is not None:
             break
@@ -174,6 +177,7 @@ def observe_event(page, probe, http, base, rid, guard, ready, index):
                 outboxMs=created, referenceMs=received-created, clock=pair, endClock=after,
                 uncertaintyMs=error, occurredAt=item["occurredAt"],
                 eventHash=hashlib.sha256(item["id"].encode()).hexdigest())
+
 
 def summarize(rows, expected, complete):
     metrics = {}
@@ -213,6 +217,7 @@ def collect(probe, http, journal, guard, ready):
             os.fsync(stream.fileno())
 
     stage = "preflight"
+    started = time.monotonic()
     try:
         guard()
         probe.preflight()
@@ -232,6 +237,7 @@ def collect(probe, http, journal, guard, ready):
                 guard()
                 probe.running()
                 stage = "policy"
+                guard()
                 runtime, actor, workload = decisions[i % 10]
                 start = time.perf_counter_ns()
                 result_policy = runtime.policy(actor, workload, for_approval=True)
@@ -272,6 +278,7 @@ def collect(probe, http, journal, guard, ready):
         result["interruptedAt"] = stage
         result["reasons"].append("INCOMPLETE")
     finally:
+        result["durationMs"] = (time.monotonic()-started)*1000
         result["finishedAt"] = now().isoformat()
         result["metrics"] = summarize(rows, expected, result["complete"])
         save(journal / "screen.json", result)
