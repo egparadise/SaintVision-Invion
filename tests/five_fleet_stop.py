@@ -5,15 +5,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import secrets
 import sys
 import subprocess
 import time
-from uuid import UUID, uuid4
+from uuid import UUID
 
-import psycopg
-from psycopg import sql
-from psycopg.conninfo import make_conninfo
+from psycopg.conninfo import conninfo_to_dict
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +21,41 @@ from inv.node_transport import NodeTLSClient
 from inv.tooling import NodePrincipal
 from tools.node_renewal_stop import issue, publish
 from tools.node_renewal_control import read_message
+
+
+def stop_login(state, admin, action="create", *, reject=False):
+    folder = state.parent / "stop-login"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    path = folder / "worker.dsn"
+    program = ROOT / "tools/provision_renewal_login.py"
+
+    def call(*args, fail=False):
+        proc = subprocess.run([sys.executable, program, action, "--dsn-file", path, *args],
+                              env=dict(os.environ, INV_PROVISION_DSN=admin),
+                              capture_output=True, timeout=20)
+        if fail:
+            assert proc.returncode and not proc.stdout
+            return
+        if proc.returncode:
+            raise ValueError("stop setup failed " + action + " " + args[0])
+        assert b"password" not in proc.stdout and not proc.stderr
+        return json.loads(proc.stdout)
+
+    if reject:
+        return call("--check", fail=True)
+    before = path.read_bytes() if path.exists() else None
+    plan = call("--check")
+    reason = "renew" if action == "create" else "retire"
+    if not before:
+        call("--apply", "--reason", reason, "--confirm", "0"*24, fail=True)
+        assert not path.exists()
+    result = call("--apply", "--reason", reason, "--confirm", plan["confirm"])
+    assert result["state"] == ("active" if action == "create" else "retired")
+    assert path.stat().st_mode & 0o777 == 0o600 and path.stat().st_nlink == 1
+    assert not before or before == path.read_bytes()
+    dsn = path.read_text().strip()
+    assert conninfo_to_dict(dsn)["user"] == result["worker"]
+    return result["worker"], dsn
 
 
 def provision_scope(cycle, request, node, action):
@@ -38,17 +70,8 @@ def provision_scope(cycle, request, node, action):
         request["epoch"],
     ):
         raise ValueError("wrong fixture scope")
-    login = "fixture_renew_" + uuid4().hex
-    password = secrets.token_urlsafe(32)
     dsn = request["database"]["dsn"]
-    with psycopg.connect(dsn) as conn:
-        role = sql.Identifier(login)
-        conn.execute(
-            sql.SQL("CREATE ROLE {} LOGIN IN ROLE inv_kernel PASSWORD {}").format(
-                role, sql.Literal(password)
-            )
-        )
-        conn.execute(sql.SQL("GRANT inv_renewal_worker TO {} WITH INHERIT FALSE").format(role))
+    login, worker_dsn = stop_login(cycle.state, dsn)
 
     previous = {"four-renew": "three-renew", "five-renew": "four-renew",
                 "five-rerenew": "five-renew"}[request["command"]]
@@ -77,8 +100,9 @@ def provision_scope(cycle, request, node, action):
     if not result["applied"] or value["batch"] != batch or value["publication"] != action:
         raise ValueError("scope differs from publication")
     attempt = UUID(value["attempt"])
+    stop_login(cycle.state, dsn, "revoke", reject=True)
     db = Database(
-        make_conninfo(dsn, user=login, password=password), recovery_epoch=request["epoch"]
+        worker_dsn, recovery_epoch=request["epoch"]
     )
     return Renewal(db, NodePrincipal(request["tenant"], node), attempt, batch, action)
 
