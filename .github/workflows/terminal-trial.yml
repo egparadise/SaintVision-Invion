@@ -20,7 +20,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: caaf7b692bd828b22bc2f09a146ae7d32dbb3616
+          ref: 2b65ec462edd6e873c2f11258b97f03a0f97dbc9
           path: reference
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -29,7 +29,7 @@ jobs:
       - working-directory: product
         run: |
           set -euo pipefail
-          cp ../reference/tests/rollback-01b1-*.sh "$RUNNER_TEMP/"
+          python ../suite/tests/terminal_trial/assemble.py
           python -m pip install -q pexpect -r requirements-test.txt
           python tools/ci_images.py postgres:16
           export PATH="/usr/lib/postgresql/16/bin:$PATH"

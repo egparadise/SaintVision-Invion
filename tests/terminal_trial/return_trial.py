@@ -72,19 +72,36 @@ def intact():
     assert not sql("select oid from pg_database where datname like '%restore_stage_%'","postgres")
     assert hashlib.sha256((source/'manifest.json').read_bytes()).hexdigest()==pin
     assert hashlib.sha256((source/'snapshot.dump').read_bytes()).hexdigest()==json.loads((source/'manifest.json').read_bytes())['archiveSha256']
+units=('sv-alarm-check','sv-upload-maintain','sv-upload-writer')
+for key in units:
+    for ext,content in [('service','[Service]\nExecStart=/usr/bin/sleep infinity\n'),('timer','[Timer]\nOnActiveSec=1h\n[Install]\nWantedBy=timers.target\n')]:
+        file=tmp/(key+'.'+ext)
+        file.write_text(content)
+        check('sudo','install','-m644',file,'/etc/systemd/system/'+file.name)
+check('sudo','systemctl','daemon-reload')
+for key in units:
+    check('sudo','systemctl','enable','--now',key+'.timer')
+    check('sudo','systemctl','start',key+'.service')
+    for ext in ('.timer','.service'):check('systemctl','is-active',key+ext)
 stop()
-export(BACKUP_DIR=source,EXPECTED_MANIFEST_SHA256=pin,EXPECTED_RECOVERY_EPOCH=epoch,PRESERVE_SUFFIX='proof',TARGET_DB='trial_other')
+for key in units:
+    for ext in ('.timer','.service'):
+        assert sp.run(['systemctl','is-active',key+ext],capture_output=True,text=True).stdout.strip()=='inactive'
+    assert sp.run(['systemctl','is-enabled',key+'.timer'],capture_output=True,text=True).stdout.strip()=='disabled'
+print('verified stopped timers and services')
+export(SWAP_RECORD=tmp/'wrong.json',BACKUP_DIR=source,EXPECTED_MANIFEST_SHA256=pin,EXPECTED_RECOVERY_EPOCH=epoch,PRESERVE_SUFFIX='proof',TARGET_DB='trial_other')
 run(c,829)
 restored(rc=1)
 intact()
 print('verified wrong target refused')
-export(TARGET_DB='saintvision',EXPECTED_RECOVERY_EPOCH=str(uuid.uuid4()))
+export(SWAP_RECORD=tmp/'failed.json',TARGET_DB='saintvision',EXPECTED_RECOVERY_EPOCH=str(uuid.uuid4()))
 assert 'CREATE DATABASE' in restored(rc=1)
 intact()
 print('verified failed stage preserved')
-export(EXPECTED_RECOVERY_EPOCH=epoch)
+record=tmp/'record.json'
+export(SWAP_RECORD=record,EXPECTED_RECOVERY_EPOCH=epoch)
 run(c,829)
-out=restored()
+out_restore=out=restored()
 preserve,limit=re.search(r'ROLLBACK_RESTORE_OK target=saintvision preserved=(\w+) preservedOriginalConnectionLimit=(-?\d+)',out).groups()
 assert preserve=='saintvision_preserved_proof' and limit=='47'
 assert snap(preserve)[0]==[(current[0][0][0],0)] and snap(preserve)[1:]==current[1:]
@@ -99,21 +116,37 @@ for k in ('postgres','minio'):
     stamp=check('docker','inspect','-f','{{.State.StartedAt}}','saintvision-'+k)
     assert stamp in out and dt.datetime.fromisoformat(stamp)<dt.datetime.fromisoformat(json.loads(receipt.read_text())['backupCompletedAt'])
 returned=snap()
-restored(rc=1)
+record_bytes=record.read_bytes()
+record_sha=hashlib.sha256(record_bytes).hexdigest()
+assert 'swapRecordSha256='+record_sha in out_restore
+assert record.stat().st_mode&0o777==0o600
+restored(rc=2)
+assert record.read_bytes()==record_bytes
 assert snap()==returned and snap(preserve)[1:]==current[1:]
 print('verified restore repeat refused')
 stop()
 export(PRESERVE_DB=preserve,ORIG_CONNLIMIT=limit,ABORT_SUFFIX='proof')
+def refused():
+    r=run(c,933,tools,tools,rc=2)
+    assert 'ROLLBACK_SWAPBACK_OK' not in r
+    assert snap()==returned and snap(preserve)[1:]==current[1:] and snap('trial_other')==other
+    assert record.read_bytes()==record_bytes
+export(EXPECTED_SWAP_RECORD_SHA256='0'*64)
+refused()
+export(EXPECTED_SWAP_RECORD_SHA256=record_sha,PRESERVE_DB='trial_other')
+refused()
+export(PRESERVE_DB=preserve,TARGET_DB='trial_other')
+refused()
+export(TARGET_DB='saintvision',ORIG_CONNLIMIT='4')
+refused()
+export(ORIG_CONNLIMIT=limit)
+print('verified existing unrelated database and bad inputs refused')
 assert 'ROLLBACK_SWAPBACK_OK' in back()
 intact()
 aborted='saintvision_aborted_restore_proof'
 assert snap(aborted)[1:]==returned[1:] and snap(aborted)[0]==[(returned[0][0][0],0)]
 export(ABORT_SUFFIX='repeat')
-back(rc=1)
+back(rc=3)
 intact()
 assert snap(aborted)[1:]==returned[1:]
 print('verified swap repeat refused and all copies retained')
-export(PRESERVE_DB='trial_other',ABORT_SUFFIX='wrong')
-assert 'ROLLBACK_SWAPBACK_OK' in back()
-assert snap()[1:]==other[1:] and snap('saintvision_aborted_restore_wrong')[1:]==current[1:]
-print('verified wrong existing preserve accepted')
