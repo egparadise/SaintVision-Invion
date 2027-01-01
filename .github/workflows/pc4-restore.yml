@@ -1,0 +1,43 @@
+name: PC4 isolated restore rehearsal
+on:
+  push:
+    branches: [ci/codex/pc4-restore]
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python tools/ci_images.py postgres:16
+      - name: Build the offline tool from the checked PG16 image
+        run: |
+          docker build --pull=false -f deploy/Dockerfile.pc4-restore -t pc4-check .
+          docker run --rm --network=none --entrypoint /bin/sh pc4-check -ec 'pg_dump --version; pg_restore --version; python -c "import psycopg; print(psycopg.__version__)"'
+      - run: python -m pip install -q -r requirements-test.txt
+      - name: Synthetic source, real guards, copy, isolated restore and cleanup
+        env:
+          PYTHONPATH: src:services/control-plane/src:tools
+          PGPASSWORD: fixture
+          INV_MIGRATION_DSN: postgresql+psycopg://postgres:fixture@127.0.0.1:5432/postgres
+        run: |
+          set -euo pipefail
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          export RESTORE_IMAGE="$(docker image inspect --format '{{.Id}}' postgres:16)"
+          export PC4_TOOLS="$(docker image inspect --format '{{.Id}}' pc4-check)"
+          python -m pytest -s -q --tb=short --assert=plain 'tests/pg_pc3_restore.py::test_case[extended]' 'tests/pg_pc3_restore.py::test_case[no-ledger]'
+      - name: Verify no disposable resources remain
+        if: always()
+        run: |
+          set -eu
+          all="$(docker ps -a --format '{{.Names}}')"
+          volumes="$(docker volume ls -q)"
+          ! echo "$all" | grep -E '^(pc4-verify-|pc3-restore-)' || exit 1
+          ! echo "$volumes" | grep -E '^pc3-restore-' || exit 1
+          test -z "$(find /tmp -maxdepth 1 -name 'pc4-verify-*' -print)"
