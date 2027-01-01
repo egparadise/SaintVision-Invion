@@ -21,6 +21,8 @@ PATHS = ("runs", "runs/{id}", "runs/{id}/logs", "approvals")
 class Observation(FieldProbe):
     """Attach only to the ten already authorized runs and named event probes."""
 
+    reference_only = False
+
     def idle(self):
         self.running()
 
@@ -42,49 +44,60 @@ class Observation(FieldProbe):
             cohort = {r["run_id"]: (r["command_id"], r["container_id"]) for r in rows}
             require(cohort == getattr(self, "cohort", cohort), "execution changed")
             self.cohort = cohort
-            self.node_for = {r["run_id"]: r["node_id"] for r in rows}
             other = conn.execute("""
                 SELECT run_id,project_id,state FROM inv.runs WHERE tenant_id=%s
                 AND state NOT IN ('succeeded','failed','cancelled') AND NOT(run_id=ANY(%s))
                 """, (self.tenant, ids)).fetchall()
-            require(all(r["project_id"] == self.project and r["run_id"] in events
-                        and r["state"] == "draft" for r in other), "unrelated work")
+            require(all(r["project_id"] == self.project and (
+                (r["run_id"] in events and r["state"] == "draft") or
+                (r["run_id"] in screen["policyRuns"] and r["state"] in ("draft", "awaiting_approval"))
+            ) for r in other), "unrelated work")
+            self.check_commands(conn, rows)
+
+    def check_commands(self, conn, rows):
+        nodes = [*self.workers, self.colocated]
+        args = (self.tenant, nodes)
+        registered = conn.execute(
+            "SELECT node_id FROM inv.nodes WHERE tenant_id=%s AND node_id=ANY(%s)", args).fetchall()
+        require(len(set(nodes)) == 5 and {r["node_id"] for r in registered} == set(nodes),
+                "node cohort differs")
+        current = {(r["run_id"], r["node_id"], r["command_id"]) for r in rows}
+        for source in (
+            "inv.execution_sessions c WHERE c.node_state<>'stopped'",
+            "inv.execution_deliveries c WHERE c.phase<>'stopped'",
+            """inv.tool_claims c WHERE NOT EXISTS (SELECT FROM inv.node_stop_receipts r
+               WHERE r.tenant_id=c.tenant_id AND r.command_id=c.command_id AND r.claim_id=c.claim_id)""",
+        ):
+            active = conn.execute("SELECT c.run_id,c.node_id,c.command_id FROM " + source +
+                                  " AND c.tenant_id=%s AND c.node_id=ANY(%s)", args).fetchall()
+            require({(r["run_id"], r["node_id"], r["command_id"]) for r in active} == current,
+                    "unsettled command")
+        allowed = conn.execute("""
+            SELECT d.run_id,d.node_id,a->'lease'->>'leaseId' AS lease_id
+            FROM inv.execution_deliveries d CROSS JOIN LATERAL jsonb_array_elements(
+                convert_from(decode(d.envelope->>'payload','base64'),'UTF8')::jsonb->'allocations') a
+            WHERE d.tenant_id=%s AND d.command_id=ANY(%s)""",
+            (self.tenant, [r["command_id"] for r in rows])).fetchall()
+        leases = conn.execute("""
+            SELECT l.run_id,r.node_id,l.lease_id FROM inv.resource_leases l
+            JOIN inv.resources r USING(tenant_id,resource_id)
+            WHERE r.tenant_id=%s AND r.node_id=ANY(%s) AND l.released_at IS NULL""", args).fetchall()
+        require({r["run_id"] for r in allowed} == {r["run_id"] for r in rows} and
+                {(r["run_id"], r["node_id"], r["lease_id"]) for r in allowed} ==
+                {(r["run_id"], r["node_id"], r["lease_id"]) for r in leases}, "lease cohort differs")
 
     def decisions(self):
-        from inv.approvals import Principal
-        from inv.policy import action_digest
-        from inv.sandbox import SandboxProfile
-        from inv.tooling import NodePrincipal
-        from inv.workspace_api import RestrictedWorkspaceRuntime
-
-        screen = self.manifest["screen"]
+        ids = self.manifest["screen"]["policyRuns"]
         with self.reader() as conn:
             rows = conn.execute("""
-                SELECT run_id, requester_id, action_digest, policy_version
-                FROM inv.approval_requests
-                WHERE tenant_id=%s AND project_id=%s AND run_id=ANY(%s) AND status='dispatched'
-                """, (self.tenant, self.project, screen["runs"])).fetchall()
-        require(len(rows) == 10 and {r["run_id"] for r in rows} == set(screen["runs"]),
-                "missing policy inputs")
-        replay = []
-        for row in rows:
-            rid = row["run_id"]
-            node = self.node_for[rid]
-            config = screen["profiles"][node]
-            workload = screen["workloads"][rid]
-            require(workload["projectId"] == self.project and workload["tenantId"] == self.tenant
-                    and workload.get("targetNodeId", node) == node
-                    and action_digest(workload) == row["action_digest"]
-                    and config["policyVersion"] == row["policy_version"], "policy scope")
-            profile = dict(config["profile"])
-            for key in ("images", "executables"):
-                profile[key] = frozenset(profile[key])
-            runtime = RestrictedWorkspaceRuntime(
-                None, profile=SandboxProfile(**profile), node=NodePrincipal(self.tenant, node),
-                resources=config["resources"], signing_key=None, policy_version=row["policy_version"],
-                client=None)
-            replay.append((runtime, Principal(self.tenant, row["requester_id"]), workload))
-        return replay
+                SELECT r.run_id,r.state,o.event_id,o.payload->'policyDurationNs' AS duration
+                FROM inv.runs r LEFT JOIN inv.outbox o ON o.tenant_id=r.tenant_id
+                  AND o.run_id=r.run_id AND o.event_type='inv.workspace.start_prepared'
+                WHERE r.tenant_id=%s AND r.project_id=%s AND r.run_id=ANY(%s)
+                """, (self.tenant, self.project, ids)).fetchall()
+        require(len(rows) == len(ids) and {r["run_id"] for r in rows} == set(ids),
+                "policy probes differ")
+        return {r["run_id"]: r for r in rows}
 
     def server_ms(self):
         with self.reader() as conn:
@@ -93,7 +106,7 @@ class Observation(FieldProbe):
     def event(self, rid, item=None):
         with self.reader() as conn:
             row = conn.execute("""
-                SELECT r.state, o.sequence, o.event_id, o.event_type, o.created_at
+                SELECT r.state, o.sequence, o.event_id, o.event_type, o.created_at, o.payload->>'state' AS event_state
                 FROM inv.runs r JOIN inv.outbox o USING(tenant_id,run_id)
                 WHERE r.tenant_id=%s AND r.project_id=%s AND r.run_id=%s
                   AND (%s::uuid IS NULL OR o.event_id=%s::uuid)
@@ -107,10 +120,12 @@ class Observation(FieldProbe):
 # Parse complete SSE frames in Chromium, recording the arrival before Python polling.
 STREAM = r"""async ({url, token, rid, seq}) => {
   window.ev = null;
+  const opening = performance.now();
   const stream = await fetch(url, {redirect:'error', cache:'no-store',
     headers:{Authorization:'Bearer '+token,Accept:'text/event-stream'}});
   if (!stream.ok || !stream.headers.get('content-type')?.startsWith('text/event-stream'))
     throw Error('SSE unavailable');
+  const opened = performance.now(), connectedAt = stream.headers.get("serverTime");
   const reader = stream.body.pipeThrough(new TextDecoderStream()).getReader();
   (async () => {
     let buf = '';
@@ -127,7 +142,7 @@ STREAM = r"""async ({url, token, rid, seq}) => {
         if (item.runId !== rid) throw Error('scope');
         if (item.sequence <= seq) continue;
         if (item.eventType !== 'inv.run.state_changed') continue;
-        window.ev = {received:Date.now(), id:item.eventId, sequence:item.sequence,
+        window.ev = {opening, opened, connectedAt, received:performance.now(), serverTime:item.serverTime ?? null, id:item.eventId, sequence:item.sequence,
                      occurredAt:item.occurredAt ?? null};
         await reader.cancel();
         return;
@@ -138,11 +153,11 @@ STREAM = r"""async ({url, token, rid, seq}) => {
 
 
 def clock_pair(page, probe):
-    left = page.evaluate("Date.now()")
+    left = page.evaluate("performance.now()")
     server = probe.server_ms()
-    right = page.evaluate("Date.now()")
+    right = page.evaluate("performance.now()")
     require(right >= left, "browser clock reversed")
-    return dict(offsetMs=server-(left+right)/2, uncertaintyMs=(right-left)/2+1)
+    return dict(dbMs=server, browserMs=(left+right)/2, uncertaintyMs=(right-left)/2+1)
 
 
 def observe_event(page, probe, http, base, rid, guard, ready, index):
@@ -165,18 +180,62 @@ def observe_event(page, probe, http, base, rid, guard, ready, index):
     require(not item.get("error"), "stream closed")
     row = probe.event(rid, item["id"])
     require(row["event_type"] == "inv.run.state_changed"
-            and row["sequence"] == item["sequence"] > initial["sequence"]
-            and row["state"] == "cancelled", "wrong event")
+            and row["sequence"] == item["sequence"] == initial["sequence"] + 1
+            and row["state"] == row["event_state"] == "cancelled", "wrong event")
     after = clock_pair(page, probe)
-    error = max(pair["uncertaintyMs"], after["uncertaintyMs"]) + abs(
-        pair["offsetMs"]-after["offsetMs"])
-    received = item["received"]+pair["offsetMs"]
+    db_delta = after["dbMs"] - pair["dbMs"]
+    browser_delta = after["browserMs"] - pair["browserMs"]
+    error = max(pair["uncertaintyMs"], after["uncertaintyMs"]) + abs(db_delta-browser_delta)
     created = row["created_at"].timestamp()*1000
-    require(received >= created, "invalid event order")
-    return dict(kind="event", index=index, receivedBrowserMs=item["received"],
-                outboxMs=created, referenceMs=received-created, clock=pair, endClock=after,
-                uncertaintyMs=error, occurredAt=item["occurredAt"],
-                eventHash=hashlib.sha256(item["id"].encode()).hexdigest())
+    sample = dict(kind="event", index=index, receivedBrowserMs=item["received"],
+                  outboxMs=created, clock=pair, endClock=after, uncertaintyMs=error,
+                  occurredAt=item["occurredAt"], serverTime=item["serverTime"],
+                  connectedAt=item["connectedAt"], opening=item["opening"], opened=item["opened"],
+                  eventHash=hashlib.sha256(item["id"].encode()).hexdigest())
+    if item["occurredAt"] and item["serverTime"] and item["connectedAt"]:
+        # Compare elapsed times within each clock. Include the opening handshake
+        # uncertainty when checking whether delivery preceded the server send.
+        sent = (plan._time(item["serverTime"]) - plan._time(item["connectedAt"])).total_seconds()*1000
+        require(0 <= sent <= item["received"] - item["opening"] + error, "invalid server clock")
+        sample["serverElapsedMs"] = sent
+        require(plan._time(item["occurredAt"]) == row["created_at"], "event timestamp differs")
+        lag = (item["received"] - pair["browserMs"]) - (created - pair["dbMs"])
+        require(db_delta >= 0 and after["browserMs"] >= item["received"] >= pair["browserMs"]
+                and lag >= 0, "invalid event order")
+        sample["referenceMs"] = lag
+    return sample
+
+
+def policy_ready():
+    print("POLICY_READY", flush=True)
+
+
+def observe_policy(probe, guard, record):
+    guard()
+    probe.running()
+    require(all(r["state"] == "draft" and not r["event_id"] for r in probe.decisions().values()),
+            "expected unused policy drafts")
+    guard()
+    policy_ready()
+    observed = set()
+    while True:
+        guard()
+        probe.running()
+        rows = probe.decisions()
+        for index, rid in enumerate(probe.manifest["screen"]["policyRuns"]):
+            row = rows[rid]
+            if rid in observed or not row["event_id"]:
+                continue
+            observed.add(rid)
+            ns = row["duration"]
+            sample = dict(kind="policy", index=index,
+                          eventHash=hashlib.sha256(str(row["event_id"]).encode()).hexdigest())
+            if type(ns) is int and 0 < ns < 2**63:
+                sample.update(durationNs=ns, referenceMs=ns/1e6)
+            record(sample)
+        if all(r["state"] == "cancelled" for r in rows.values()):
+            return
+        time.sleep(.1)
 
 
 def summarize(rows, expected, complete):
@@ -187,12 +246,15 @@ def summarize(rows, expected, complete):
         require(all(math.isfinite(v) and v >= 0 for v in values), "bad time")
         full = complete and len(values) == len(group) == expected[key] > 0
         p95 = values[math.ceil(.95*len(values))-1] if values else None
-        # Local policy evaluation and the DB clock bridge cannot attest production
-        # PDP latency or a browser's occurredAt/serverTime contract.
+        uncertain = key == "event" and any(
+            abs(r["referenceMs"] - target) <= r["uncertaintyMs"] for r in group
+            if "referenceMs" in r and "uncertaintyMs" in r)
+        measured = full and not uncertain
         metrics[key] = dict(targetMs=target, expected=expected[key], observed=len(values),
-                            referenceP95Ms=p95, referenceAboveTarget=p95 > target if full else None,
-                            status="COLLECTED" if full and key == "read" else "UNMEASURED",
-                            source={"read": "browser-http", "policy": "workspace-policy-replay",
+                            referenceP95Ms=p95, p95Ms=p95 if measured else None,
+                            status=("UNMEASURED" if not measured else
+                                    "MEETS_TARGET" if p95 <= target else "TARGET_EXCEEDED"),
+                            source={"read": "browser-http", "policy": "workspace-start-prepare",
                                     "event": "outbox-to-browser"}[key])
     return metrics
 
@@ -203,11 +265,11 @@ def collect(probe, http, journal, guard, ready):
     spec = probe.manifest["screen"]
     base = http.base_url + "/v1/projects/" + probe.project + "/"
     rows = []
-    expected = dict(read=120, policy=30, event=len(spec["eventRuns"]))
-    result = dict(schemaVersion="screen-observation:1", status="UNMEASURED",
+    expected = dict(read=120, policy=len(spec["policyRuns"]), event=len(spec["eventRuns"]))
+    result = dict(schemaVersion="screen-observation:2", status="UNMEASURED",
                   manifestSha256=plan._digest(probe.manifest), startedAt=now().isoformat(),
                   sourceSha=probe.manifest["sourceSha"], formalAcceptance=False, complete=False,
-                  reasons=["NO_LIVE_PDP_TIMING", "NO_SSE_SERVER_TIME"], samples=rows)
+                  reasons=[], samples=rows)
 
     def record(row):
         rows.append(row)
@@ -222,8 +284,6 @@ def collect(probe, http, journal, guard, ready):
         guard()
         probe.preflight()
         guard()
-        stage = "policy-input"
-        decisions = probe.decisions()
         stage = "browser"
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
@@ -236,14 +296,6 @@ def collect(probe, http, journal, guard, ready):
                 stage = "cohort"
                 guard()
                 probe.running()
-                stage = "policy"
-                guard()
-                runtime, actor, workload = decisions[i % 10]
-                start = time.perf_counter_ns()
-                result_policy = runtime.policy(actor, workload, for_approval=True)
-                elapsed = (time.perf_counter_ns()-start)/1e6
-                require(result_policy.decision["effect"] == "require_approval", "unexpected policy")
-                record(dict(kind="policy", index=i, referenceMs=elapsed))
                 for route in PATHS:
                     stage = "read"
                     guard()
@@ -262,6 +314,8 @@ def collect(probe, http, journal, guard, ready):
                         row["referenceMs"] = sample["ms"]
                     record(row)
                     require("referenceMs" in row, "read failed")
+            stage = "policy"
+            observe_policy(probe, guard, record)
             for index, rid in enumerate(spec["eventRuns"]):
                 stage = "event"
                 probe.running()
@@ -281,6 +335,20 @@ def collect(probe, http, journal, guard, ready):
         result["durationMs"] = (time.monotonic()-started)*1000
         result["finishedAt"] = now().isoformat()
         result["metrics"] = summarize(rows, expected, result["complete"])
+        statuses = {m["status"] for m in result["metrics"].values()}
+        if "UNMEASURED" in statuses:
+            result["reasons"].append("MISSING_OR_UNCERTAIN")
+        elif "TARGET_EXCEEDED" in statuses:
+            result["status"] = "TARGET_EXCEEDED"
+        else:
+            result["status"] = "MEETS_TARGET"
+        if probe.reference_only:
+            result["referenceOnly"] = True
+            for metric in result["metrics"].values():
+                if metric["status"] != "UNMEASURED":
+                    metric.update(status="REFERENCE_ONLY", p95Ms=None)
+            if result["status"] != "UNMEASURED":
+                result["status"] = "REFERENCE_ONLY"
         save(journal / "screen.json", result)
     return {k: v for k, v in result.items() if k != "samples"}
 
@@ -298,11 +366,11 @@ def run(manifest, args):
             and args.confirm_run == manifest["runId"], "screen confirmation required")
     approval = plan.load_approval(manifest, args.approval_file, args.approval_public_key)
     spec, scope, folder = manifest["screen"], manifest["placement"], args.screen_field
-    ids, events = spec["runs"], spec["eventRuns"]
+    ids, events, policies = spec["runs"], spec["eventRuns"], spec["policyRuns"]
     require(type(ids) is list and type(events) is list and len(ids) == 10
-            and 1 <= len(events) <= 30 and len(set(ids + events)) == 10+len(events)
-            and set(spec["workloads"]) == set(ids), "screen inputs differ")
-    for rid in ids + events:
+            and 1 <= len(events) <= 30 and type(policies) is list and len(policies) == 30
+            and len(set(ids + events + policies)) == 40+len(events), "screen inputs differ")
+    for rid in ids + events + policies:
         validate_contract("RunId", rid)
     validate_contract("ProjectId", scope["projectId"])
     window = plan._window(spec["window"], "screen window")

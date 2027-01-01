@@ -6,6 +6,7 @@ import os
 import re
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from decimal import Decimal
 from threading import BoundedSemaphore
 from fastapi import FastAPI, Request, Depends, WebSocket, WebSocketDisconnect
@@ -1483,6 +1484,7 @@ def create_app(
                     return
                 for item in pending:
                     current = item["id"]
+                    item["serverTime"] = datetime.now(timezone.utc).isoformat()
                     yield "id: " + current + "\nevent: inv.event\ndata: " + json.dumps(
                         item, separators=(",", ":")
                     ) + "\n\n"
@@ -1494,7 +1496,8 @@ def create_app(
         return StreamingResponse(
             stream(),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no",
+                     "serverTime": datetime.now(timezone.utc).isoformat()},
         )
 
     return api

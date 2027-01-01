@@ -255,6 +255,15 @@ def test_event_stream_closes_on_token_expiry_and_can_reconnect(api):
     assert r.headers["cache-control"] == "no-store" and r.headers["x-accel-buffering"] == "no"
     ids = [line[4:] for line in r.text.splitlines() if line.startswith("id: ")]
     assert len(ids) == 3
+    from datetime import datetime
+    assert datetime.fromisoformat(r.headers["serverTime"]).tzinfo
+    frames = [json.loads(line[6:]) for line in r.text.splitlines() if line.startswith("data: ")]
+    events = [frame for frame in frames if "eventId" in frame]
+    assert len(events) == len(ids)
+    for frame in events:
+        assert datetime.fromisoformat(frame["occurredAt"]).tzinfo
+        assert datetime.fromisoformat(frame["serverTime"]).tzinfo
+        assert "payload" not in frame
     # Reconnect with same exact cursor emits no duplicate; short token closes stream.
     r = a.client.get(
         url,

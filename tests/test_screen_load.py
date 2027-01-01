@@ -17,8 +17,8 @@ def test_reference_nearest_rank_is_not_acceptance(delta):
     assert [r["targetMs"] for r in result.values()] == [300, 200, 5000]
     for kind, metric in result.items():
         assert metric["referenceP95Ms"] == metric["targetMs"] + delta
-        assert metric["referenceAboveTarget"] is bool(delta)
-        assert metric["status"] == ("COLLECTED" if kind == "read" else "UNMEASURED")
+        assert metric["p95Ms"] == metric["referenceP95Ms"]
+        assert metric["status"] == ("TARGET_EXCEEDED" if delta else "MEETS_TARGET")
     assert all(r["status"] == "UNMEASURED" for r in screen.summarize(rows, expected, False).values())
     del rows[0]["referenceMs"]
     assert screen.summarize(rows, expected, True)["read"]["status"] == "UNMEASURED"
@@ -59,3 +59,83 @@ def test_no_screen_approval_never_enters_general_load(tmp_path, monkeypatch):
         assert screen.plan.main(args + mode) == 3
         assert json.loads(output.read_text())["status"] == "UNMEASURED"
         assert not journal.exists()
+
+
+@pytest.mark.parametrize("ticks,expected", [([10, 32], {"policyDurationNs":22}),
+                                            ([32, 10], {}), ([None, 2], {}), ([1, None], {})])
+def test_timing_does_not_change_policy(monkeypatch, ticks, expected):
+    from inv import workspace_start as start
+    def tick():
+        value = ticks.pop(0)
+        if value is None:
+            raise RuntimeError()
+        return value
+    monkeypatch.setattr(start, "perf_counter_ns", tick)
+    decision = object()
+    def decide(actor, workload, *, for_approval):
+        assert for_approval
+        return decision
+    assert start._prepare_policy(SimpleNamespace(policy=decide), None, {}) == (decision, expected)
+    def deny(*a, **kw):
+        raise PermissionError("denied")
+    with pytest.raises(PermissionError, match="denied"):
+        start._prepare_policy(SimpleNamespace(policy=deny), None, {})
+
+
+@pytest.mark.parametrize("bad", [None, "execution_sessions", "execution_deliveries", "tool_claims", "resource_leases"])
+def test_unrelated_even_terminal_work_blocks(bad):
+    probe = object.__new__(screen.Observation)
+    probe.workers, probe.colocated, probe.tenant = list("abcd"), "e", "tenant"
+    rows = [dict(run_id=i, node_id="abcd"[i%4], command_id=i, lease_id=i) for i in range(10)]
+    def execute(sql, args):
+        result = rows.copy()
+        if "inv.nodes" in sql:
+            result = [dict(node_id=n) for n in "abcde"]
+        elif bad and "inv."+bad in sql and "allocations" not in sql:
+            result.append(dict(rows[0], command_id=99, lease_id=99))
+        return SimpleNamespace(fetchall=lambda: result)
+    conn = SimpleNamespace(execute=execute)
+    if not bad:
+        probe.check_commands(conn, rows)
+    else:
+        with pytest.raises(screen.plan.ManifestError):
+            probe.check_commands(conn, rows)
+
+
+@pytest.mark.parametrize("value", [None, True, -1, 0, "55", 200000000])
+def test_live_policy_only(monkeypatch, value):
+    rows = {"p": dict(state="draft", event_id=None)}
+    probe = SimpleNamespace(manifest={"screen":{"policyRuns":["p"]}}, running=lambda:None,
+                            decisions=lambda:rows)
+    monkeypatch.setattr(screen, "policy_ready", lambda: rows["p"].update(
+        state="cancelled",event_id="event",duration=value))
+    samples = []
+    screen.observe_policy(probe, lambda:None, samples.append)
+    assert samples[0].get("referenceMs") == (200 if value == 200000000 else None)
+
+
+@pytest.mark.parametrize("change", ["valid", "validated", "skip", "serverTime", "occurredAt", "connectedAt"])
+def test_matching_cancel_and_calibrated_elapsed(change):
+    from datetime import datetime, timezone
+    created = datetime.fromtimestamp(12, timezone.utc)
+    item = dict(id="e", received=4500, opening=1010, opened=1020, sequence=2,
+                occurredAt=created.isoformat(), connectedAt="2020-01-01T00:00:00Z",
+                serverTime="2020-01-01T00:00:03Z")
+    if change in item:
+        item[change] = None
+    if change == "skip":
+        item["sequence"] = 3
+    events = dict(state="cancelled", event_type="inv.run.state_changed", sequence=item["sequence"],
+                  event_state="validated" if change == "validated" else "cancelled", created_at=created)
+    ticks = iter([1000, 1000, None, item, 5000, 5000])
+    db = iter([10000, 14000])
+    probe = SimpleNamespace(server_ms=lambda:next(db), running=lambda:None,
+        event=lambda rid,*args: events if args else dict(state="draft", sequence=1))
+    args = (SimpleNamespace(evaluate=lambda *_:next(ticks)), probe,
+            SimpleNamespace(tokens=SimpleNamespace(current=lambda:"test")), "/", "d",
+            lambda:None, lambda i:None, 0)
+    if change in ("validated","skip"):
+        with pytest.raises(screen.plan.ManifestError, match="wrong event"):
+            screen.observe_event(*args)
+    else:
+        assert screen.observe_event(*args).get("referenceMs") == (1500 if change=="valid" else None)

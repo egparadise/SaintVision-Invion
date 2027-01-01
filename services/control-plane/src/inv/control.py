@@ -369,7 +369,7 @@ class Control:
             if sequence > row["event_sequence"]:
                 raise DomainError("STREAM-0001", "Event cursor is ahead of this Run", 409)
             rows = conn.execute(
-                "SELECT event_id,event_type,sequence FROM inv.outbox WHERE run_id=%s AND sequence>%s ORDER BY sequence LIMIT 200",
+                "SELECT event_id,event_type,sequence,created_at FROM inv.outbox WHERE run_id=%s AND sequence>%s ORDER BY sequence LIMIT 200",
                 (run_id, sequence),
             ).fetchall()
             # No raw outbox payload: it can contain permits, private argv, or data.
@@ -377,6 +377,7 @@ class Control:
                 {
                     "id": prefix + str(r["sequence"]),
                     "eventId": str(r["event_id"]),
+                    "occurredAt": r["created_at"].isoformat(),
                     "eventType": r["event_type"],
                     "runId": run_id,
                     "sequence": r["sequence"],
