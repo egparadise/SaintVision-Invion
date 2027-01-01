@@ -97,9 +97,13 @@ def login():
     if WITH_OWNER:
         ssh("owner", "owner", "echo IN")
     else:
-        code, seen = drive(["sudo", "login", "owner"], [(r"(?i)password[^\n]*: ?$", word["now"]), (r"\$ ", "exit")], 30)
-        print("console login", code, repr(seen[-500:]), flush=True)
-        print(root("journalctl -q --no-pager --since -40s _UID=0 | grep -i session | tail -8").stdout, flush=True)
+        # As on a real console: login itself leads the session, with no sudo between it and the terminal.
+        text = r"""import sys; from drive import drive
+code, seen = drive(["login", "owner"], [(r"(?i)password[^\n]*: ?$", sys.stdin.readline().strip()), (r"\$ ", "exit")], 30)
+print("console login", code, repr(seen[-300:]))"""
+        done = subprocess.run(["sudo", "python3", "-c", text], input=word["now"] + "\n", capture_output=True, text=True)
+        if "console login 0" not in done.stdout:
+            print(done.stdout, done.stderr, root("journalctl -q --no-pager --since -40s _UID=0 | grep -i 'login\\[' | tail -8").stdout, flush=True)
 
 
 code, out = setup([(r"기다리는 중: 새로 로그인한", login)])

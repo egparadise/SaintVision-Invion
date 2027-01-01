@@ -21,7 +21,11 @@ def drive(argv, answers, timeout=120, env=None):
             try:
                 data = os.read(main, 65536)
             except OSError:
-                break
+                # login(1) hangs its own terminal up once and opens it again
+                if child.poll() is not None:
+                    break
+                time.sleep(0.1)
+                continue
             if not data:
                 break
             text = data.decode("utf-8", "replace")

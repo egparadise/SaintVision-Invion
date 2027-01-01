@@ -110,12 +110,11 @@ jobs:
           New-Item -ItemType Directory C:\keys | Out-Null
           $p = ConvertTo-SecureString ('Aa1!' + [guid]::NewGuid()) -AsPlainText -Force
           foreach ($u in 'trial','sv-read','sv-relay') { New-LocalUser $u -Password $p | Out-Null }
-          Copy-Item (Get-Command python).Source C:\keys\where.txt -ErrorAction SilentlyContinue
           New-Item -ItemType Directory "$env:ProgramData\ssh" -Force | Out-Null
           [IO.File]::WriteAllText("$env:ProgramData\ssh\sshd_config", "AuthorizedKeysFile C:/keys/%u`nStrictModes no`nPasswordAuthentication no`nMatch User sv-read`n  ForceCommand echo NTPSynchronized=yes`nMatch User sv-relay`n  ForceCommand echo refused`n")
           Start-Service sshd
           Get-Service sshd | Format-Table Name, Status
-          $d = Split-Path (Get-Command python).Source; Copy-Item "$d\python.exe" "$d\python3.exe" -ErrorAction SilentlyContinue
+          $d = Split-Path (Get-Command python).Source
           icacls $d /grant '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
           Restart-Service sshd
       - run: python win_test.py
