@@ -1,0 +1,442 @@
+"""Disposable GitHub Linux only, never accepts operator endpoints or persistent keys."""
+
+from base64 import b64encode
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import time
+from uuid import uuid4
+
+import httpx
+import psycopg
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from node_transition_approval import TRUST, digest
+from node_founding_approval import canonical
+from lan_pki import pem, private_pem
+from node_writer_window import PURPOSE
+
+
+def command(*args, env=None):
+    proc = subprocess.run(args, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=100)
+    if proc.returncode:
+        raise RuntimeError(
+            (
+                str(args[0]),
+                str(args[1]),
+                str(args[2]) if len(args) > 2 and str(args[1]).startswith("tools/") else "container",
+                proc.returncode,
+            )
+        )
+    return proc.stdout.strip()
+
+
+def tool(name, *args):
+    env = os.environ.copy()
+    env.pop("INV_TEST_ADMIN_DSN", None)
+    return command(sys.executable, "tools/" + name + ".py", *args, env=env)
+
+
+def docker(*args, env=None):
+    return command("/usr/bin/docker", *args, env=env).decode()
+
+
+def reserve():
+    if (
+        os.environ.get("GITHUB_ACTIONS") != "true"
+        or os.environ.get("GITHUB_REF") != "refs/heads/ci/codex/founding-window"
+        or os.geteuid() != 0
+        or TRUST.exists()
+        or TRUST.is_symlink()
+    ):
+        raise RuntimeError("requires a new disposable GitHub runner")
+    TRUST.mkdir(mode=0o700, parents=True)
+    return TRUST
+
+
+class Linux:
+    def __init__(self, r, state, keys, root, issuer, ids, hosts, servers):
+        self.r, self.state, self.keys, self.root, self.issuer = r, state, keys, root, issuer
+        self.ids, self.hosts, self.servers = ids, hosts, servers
+        self.public = r.tmp / "public"
+        self.public.mkdir()
+        self.evidence = r.tmp / "evidence"
+        self.evidence.mkdir()
+        self.node_image = docker("image", "inspect", "--format", "{{.Id}}", "founding-node:trial")
+        self.executable = Path("/root/founding-bin/inv-node").read_bytes()
+        self.csrs = {}
+        from cryptography import x509
+
+        for slot in ["control", *ids]:
+            cn = "control-plane" if slot == "control" else ids[slot]
+            name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, cn)])
+            self.csrs[slot] = (
+                x509.CertificateSigningRequestBuilder()
+                .subject_name(name)
+                .sign(keys[slot], None)
+                .public_bytes(Encoding.PEM)
+            )
+        self.dsn = state / "admin.dsn"
+        self.count = 0
+
+    def deploy(self):
+        r = self.r
+        volume = docker("volume", "create")
+        folder = Path(docker("volume", "inspect", "--format", "{{.Mountpoint}}", volume))
+        config = dict(
+            identity=dict(
+                tenant_id=r.tenant,
+                issuer=r.jwt.issuer,
+                audience=r.jwt.audience,
+                client_ids=["synthetic-web"],
+                jwks_file="/run/saintvision/jwks.json",
+            ),
+            allowedOrigins=["https://web.invalid"],
+            approvalLogin=dict(
+                portalOrigin="https://web.invalid", receiptKeyFile="/run/saintvision/product.pem"
+            ),
+        )
+        for name, data in (
+            ("api.json", canonical(config)),
+            ("jwks.json", r.jwt.path.read_bytes()),
+            ("product.pem", private_pem(r.product)),
+        ):
+            r.put(folder / name, data)
+            if name == "api.json":
+                (folder / name).chmod(0o444)
+            else:
+                os.chown(folder / name, 65532, 65532)
+        env = dict(
+            os.environ,
+            INV_RUNTIME_DSN=psycopg.conninfo.make_conninfo(
+                r.runtime, host="saintvision-postgres", port=5432
+            ),
+            INV_RECOVERY_EPOCH=r.epoch,
+        )
+        docker(
+            "run",
+            "-d",
+            "--name",
+            "saintvision-control-plane",
+            "--network",
+            "founding",
+            "--publish",
+            "127.0.0.1:8080:8080",
+            "--mount",
+            f"type=volume,source={volume},target=/run/saintvision,readonly",
+            "-e",
+            "INV_API_CONFIG=/run/saintvision/api.json",
+            "-e",
+            "INV_RUNTIME_DSN",
+            "-e",
+            "INV_RECOVERY_EPOCH",
+            "founding-api:trial",
+            env=env,
+        )
+        docker("stop", "saintvision-control-plane")
+        for name in ("saintvision-worker", "saintvision-observer"):
+            docker(
+                "run", "--name", name, "--network", "none", "founding-api:trial", "python", "-c", "pass"
+            )
+
+    def capture(self):
+        r = self.r
+        out = r.tmp / ("stop-" + str(self.count))
+        self.count += 1
+        out.mkdir(mode=0o700)
+        tool(
+            "node_writer_evidence", "capture", "--state", self.state, "--tenant", r.tenant, "--out", out
+        )
+        raw = (out / "stopped.json").read_bytes()
+        r.put(r.window / "stopped.json", raw)
+        r.put(r.window / "stopped.sig", r.operator.sign(PURPOSE.encode() + b"\0" + raw))
+        r.runs += 1
+        r.mark("fresh writer inventory and signature")
+
+    @contextmanager
+    def api(self, options):
+        path = self.r.tmp / (options["purpose"] + ".json")
+        self.r.put(path, canonical(options))
+        assert tool("node_approval_server", "start", "--target", path) == b"APPROVAL_ONLY_READY"
+        self.r.mark("restricted startup")
+        try:
+            overlap = subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "--rm",
+                    "-p",
+                    "127.0.0.1:8080:8080",
+                    "founding-api:trial",
+                    "python",
+                    "-c",
+                    "pass",
+                ],
+                capture_output=True,
+            )
+            assert overlap.returncode != 0
+            with httpx.Client(base_url="http://127.0.0.1:8080", trust_env=False, timeout=15) as client:
+                assert client.get("/healthz").json() == {"status": "ok", "approvalOnly": True}
+                assert client.post("/v1/projects/p/runs", json={}).status_code == 404
+                yield client
+        finally:
+            assert tool("node_approval_server", "stop") == b"APPROVAL_ONLY_STOPPED"
+        self.r.mark("restricted shutdown")
+        self.capture()
+
+    def node(self, slot, doc, nonce):
+        r = self.r
+        device = self.ids[slot]
+        server = self.servers[slot]
+        port = server.server_port
+        server.server_close()
+        source = TRUST / "founding" / doc["operation"] / "material"
+        path = r.tmp / slot
+        path.mkdir(mode=0o700)
+        for name, data in (
+            ("node-cert.pem", (source / slot / "node-cert.pem").read_bytes()),
+            ("node-key.pem", private_pem(self.keys[slot])),
+            ("ca.pem", (source / "ca.pem").read_bytes()),
+            ("peer-policy.json", (source / slot / "peer-policy.json").read_bytes()),
+            ("signer.pub", (self.state / "signer.pub").read_bytes()),
+        ):
+            r.put(path / name, data)
+        common = [
+            "--tenant",
+            r.tenant,
+            "--node",
+            device,
+            "--epoch",
+            r.epoch,
+            "--state",
+            "/state/journal",
+            "--peer-policy",
+            "/state/peer-policy.json",
+            "--tls-cert",
+            "/state/node-cert.pem",
+            "--tls-key",
+            "/state/node-key.pem",
+        ]
+        cid = docker(
+            "run",
+            "-d",
+            "--read-only",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--mount",
+            f"type=bind,source={path},target=/state",
+            "--publish",
+            f"{self.hosts[slot]}:{port}:18443",
+            self.node_image,
+            "--serve",
+            *common,
+            "--listen",
+            "0.0.0.0:18443",
+            "--public-key",
+            "/state/signer.pub",
+            "--client-ca",
+            "/state/ca.pem",
+            "--profile",
+            "lan-observe-v1",
+            "--image",
+            self.node_image,
+            "--executable",
+            "/inv-node",
+        )
+        for _ in range(30):
+            try:
+                raw = docker(
+                    "exec",
+                    cid,
+                    "/inv-node",
+                    "--observe-peer-policy-floor",
+                    *common,
+                    "--peer-floor-nonce",
+                    nonce,
+                )
+                self.r.mark(slot + " started and observed")
+                return canonical(json.loads(raw))
+            except RuntimeError:
+                time.sleep(0.25)
+        raise RuntimeError("node floor unavailable " + slot)
+
+    def seed(self, doc):
+        """Pre-existing installation history for the isolated synthetic tenant."""
+        import founding_prepare as prep
+        import node_bootstrap_exchange as ex
+        import node_bootstrap_issuance as boot
+        from lan_pki import issue
+        from rehearse import authority
+
+        r = self.r
+        scope = dict(tenant=r.tenant, epoch=r.epoch)
+        now = datetime.now(timezone.utc)
+        with psycopg.connect(r.owner) as c:
+            system, db = c.execute(
+                "SELECT system_identifier::text,current_database() FROM pg_control_system()"
+            ).fetchone()
+        before = TRUST / "founding" / doc["operation"]
+        for name in ("provenance", "backup", "restore"):
+            data = canonical(
+                dict(
+                    scope,
+                    archiveSha256=digest(b"synthetic"),
+                    archiveBytes=9,
+                    status="passed",
+                    disposableClusterRemoved=True,
+                )
+            )
+            doc[("restoreReceipt" if name == "restore" else name) + "Digest"] = r.put(
+                before / (name + ".json"), data
+            )
+        for name in ("search.md", "search.json", "provenance.json", "backup.json", "restore.json"):
+            r.put(self.evidence / name, (before / name).read_bytes())
+        scope.update(systemIdentifier=system, database=db)
+        for name, key in (
+            ("root", self.root[0]),
+            ("issuer", self.issuer[0]),
+            ("bootstrap", r.bootstrap),
+        ):
+            r.put(
+                self.public / (name + ".pub"),
+                key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo),
+            )
+            r.put(self.public / (name + ".spki-sha256"), boot.pin(key.public_key()).encode())
+        r.put(self.public / "signer.pub", (self.state / "signer.pub").read_bytes())
+        for slot, csr in self.csrs.items():
+            if slot == "control":
+                role = "CP"
+                observation = dict(
+                    id="control-plane", ip=doc["serverIP"], executable=doc["controlExecutable"]
+                )
+            else:
+                role = slot
+                entry = doc["members"][slot]
+                entry["csr"] = digest(csr)
+                entry["executable"] = r.put(TRUST / "executables" / slot, self.executable)
+                entry["layout"] = dict(
+                    directory="/state", ca="ca.pem", leaf="node-cert.pem", policy="peer-policy.json"
+                )
+                observation = dict(
+                    id=self.ids[slot],
+                    ip=self.hosts[slot],
+                    port=self.servers[slot].server_port,
+                    executable=entry["executable"],
+                )
+            r.put(self.public / (role + ".csr"), csr)
+            r.put(self.public / (role + ".json"), canonical(observation))
+        old = authority("old", 200)
+        r.put(self.public / "old-chain.pem", pem(old[1]))
+        r.put(self.public / "old-devices.pem", pem(old[1]))
+        r.put(
+            self.public / "old-signer.pub", Ed25519PrivateKey.generate().public_key().public_bytes_raw()
+        )
+        r.put(self.public / "chain.pem", pem(self.issuer[1]) + pem(self.root[1]))
+        grant, _ = prep.installation(self.public, scope, self.evidence, now)
+        home = TRUST / "issuance/bootstrap" / r.tenant
+        raw = canonical(grant)
+        r.put(home / "installation.json", raw)
+        r.put(home / "installation.sig", b64encode(r.bootstrap.sign(boot.DOMAIN + raw)))
+        r.put(home / "installation.sha256", digest(raw).encode())
+        r.put(home / "bootstrap.spki-sha256", boot.pin(r.bootstrap.public_key()).encode())
+        bootstrap_leaf = issue(
+            *self.issuer,
+            self.keys["control"].public_key(),
+            f"spiffe://saintvision.ai/tenant/{r.tenant}/control-plane/epoch/{r.epoch}",
+            address=None,
+            now=now,
+            valid_for=timedelta(hours=40),
+        )
+        history = []
+        for slot, cert in (
+            ("root", self.root[1]),
+            ("issuer", self.issuer[1]),
+            ("CP", bootstrap_leaf),
+            (ex.CLOSE, None),
+        ):
+            req = ex.request(
+                grant,
+                history,
+                slot,
+                str(uuid4()) if slot == "CP" else grant["planId"],
+                secrets.token_hex(32),
+                grant["expires"],
+            )
+            ack = b64encode(r.bootstrap.sign(ex.ACK + canonical(req))).decode()
+            if cert:
+                history.append(
+                    dict(
+                        request=req, ack=ack, result=b64encode(cert.public_bytes(Encoding.DER)).decode()
+                    )
+                )
+            else:
+                body = dict(history=history, request=req, ack=ack)
+                sig = b64encode(self.issuer[0].sign(ex.SEAL + canonical(body))).decode()
+                r.put(home / "closure.json", canonical(dict(body=body, signature=sig)))
+        ex.verify_closure(TRUST, r.tenant)
+        self.previous = before / "approval.json"
+
+    def documents(self, doc, cli, leaves):
+        from cryptography import x509
+        from importlib import import_module
+
+        issue = import_module("contracts.proposed.fleet5-node-ca-founding.prepare_leaf")
+        r = self.r
+        common = [
+            "--public",
+            self.public,
+            "--dsn-file",
+            self.dsn,
+            "--evidence",
+            self.evidence,
+            "--previous",
+            self.previous,
+        ]
+        out = r.tmp / "plan"
+        tool("founding_prepare", "plan", *common, "--requester", r.person, "--out", out)
+        plan = json.loads((out / "plan.json").read_bytes())
+        home = TRUST / "founding" / plan["operation"]
+        for name in ("plan.json", "legacy.json", "use01b.json"):
+            data = (out / name).read_bytes()
+            r.put(self.public / name, data)
+            r.put(home / name, data)
+        doc.update(operation=plan["operation"], planDigest=digest(canonical(plan)))
+        proof = r.review(cli, self.public / "plan.json", doc, "leaf-issuance")
+        r.put(home / "plan-signatures.json", proof)
+        r.put(self.public / "plan-signatures.json", proof)
+        assert cli("status")["predecessor"] == doc["predecessor"]
+        (TRUST / "issuance/spent").mkdir(exist_ok=True)
+        for slot, csr in self.csrs.items():
+            role = "CP" if slot == "control" else slot
+            cert = issue.issue_checked(
+                self.issuer[0],
+                role,
+                csr,
+                (self.public / "chain.pem").read_bytes(),
+                canonical(plan),
+                proof,
+                TRUST,
+                datetime.now(timezone.utc),
+            )
+            r.put(self.public / (plan["operation"] + "-" + role + ".pem"), cert)
+            leaves[slot] = x509.load_pem_x509_certificate(cert)
+            r.mark("issued " + slot)
+        final = r.tmp / "final"
+        tool("founding_prepare", "assemble", *common, "--out", final)
+        path = final / "founding.json"
+        value = json.loads(path.read_bytes())
+        assert value["predecessor"] == doc["predecessor"] and value["kill"] == doc["kill"]
+        doc.clear()
+        doc.update(value)
+        r.mark("assembled")
+        assert r.review(cli, path, doc, "founding-succeed") == b"{}"
+        assert cli("status")["predecessor"] == doc["predecessor"] and r.runs == 3
+        return path

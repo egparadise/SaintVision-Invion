@@ -17,10 +17,10 @@ from node_work_preflight import before_regular_batch
 
 @pytest.mark.parametrize("expired", [False, True])
 def test_crash(database, tmp_path, monkeypatch, request, expired):
-    exercise(database,tmp_path,monkeypatch,request,expired)
+    exercise(database, tmp_path, monkeypatch, request, expired)
 
 
-def exercise(database,tmp_path,monkeypatch,request,expired,mode=None):
+def exercise(database, tmp_path, monkeypatch, request, expired, mode=None):
     import ssl
     import time
     import threading
@@ -49,8 +49,18 @@ def exercise(database,tmp_path,monkeypatch,request,expired,mode=None):
     )
     state, trust = tmp_path / "state", tmp_path / "trust"
 
+    containers = bool(mode and os.environ.get("INV_FOUNDING_CONTAINERS") == "1")
+    if containers:
+        from founding_linux import reserve, Linux
+
+        trust = reserve()
+
     def fixture_path(path):
-        assert path.resolve().is_relative_to(tmp_path) and not path.is_symlink()
+        assert (
+            path.resolve().is_relative_to(tmp_path)
+            or containers
+            and path.resolve().is_relative_to(trust)
+        ) and not path.is_symlink()
         return path
 
     monkeypatch.setattr(approval, "secure", fixture_path)
@@ -187,7 +197,7 @@ def exercise(database,tmp_path,monkeypatch,request,expired,mode=None):
             tenant=tenant,
             epoch=epoch,
             approvalMode=mode or "single-operator",
-            approvalModeVersion=int(mode!="independent-two"),
+            approvalModeVersion=int(mode != "independent-two"),
             purpose="saintvision/node-fleet-founding/v1" + ("/succeed" if prior else ""),
             predecessor=prior,
             legacy=pins(rows),
@@ -237,12 +247,13 @@ def exercise(database,tmp_path,monkeypatch,request,expired,mode=None):
     actor, person, kill, req = (str(uuid4()) for _ in range(4))
     if mode:
         from pg_founding_restricted import Recovery
-        recovery=Recovery(db,tmp_path,tenant,epoch,trust,put,monkeypatch,kill)
-        actor,person=recovery.setup(db,mode)
-        put(trust/"login-ca.pem",pem(authority("login",320)[1]))
+
+        recovery = Recovery(db, tmp_path, tenant, epoch, trust, put, monkeypatch, kill)
+        actor, person = recovery.setup(db, mode)
+        put(trust / "login-ca.pem", pem(authority("login", 320)[1]))
     else:
         assert fixture.enable_single(db, tenant, actor, person) == 1
-    if mode!="independent-two":
+    if mode != "independent-two":
         db.execute(
             """INSERT INTO inv.containment_approvals(tenant_id,approval_id,key,requester_id,requester_person_id,
             operation,expected_version,gate_version,recovery_epoch,reason_code,content_digest,request_hash,expires_at)
@@ -256,7 +267,9 @@ def exercise(database,tmp_path,monkeypatch,request,expired,mode=None):
             "SELECT * FROM inv.decide_single_request(%s,%s,'protective',%s,%s,NULL,NULL,NULL,NULL)",
             (tenant, ticket, h(1), actor),
         )
-        db.execute("UPDATE inv.containment_approvals SET status='approved' WHERE approval_id=%s", (kill,))
+        db.execute(
+            "UPDATE inv.containment_approvals SET status='approved' WHERE approval_id=%s", (kill,)
+        )
         db.execute(
             """INSERT INTO inv.containment_requests
             (tenant_id,operation,key,request_id,subject_id,reason_code,request_hash,response)
@@ -275,6 +288,10 @@ def exercise(database,tmp_path,monkeypatch,request,expired,mode=None):
         rows = snapshot(conn, tenant)
     doc, leaves = material(1)
 
+    if containers:
+        recovery.linux = Linux(recovery, state, keys, root, issuer, ids, hosts, servers)
+        recovery.linux.seed(doc)
+        recovery.linux.deploy()
     hooks = tmp_path / "hooks"
     hooks.mkdir()
     (hooks / "sitecustomize.py").write_text(
@@ -295,7 +312,8 @@ def exercise(database,tmp_path,monkeypatch,request,expired,mode=None):
                 [str(hooks), str(tools), str(Path(__file__).parent), env.get("PYTHONPATH", "")]
             ),
         )
-        if mode: env["INV_RESTRICTED_TEST"]="1"
+        if mode:
+            env["INV_RESTRICTED_TEST"] = "1"
         if active:
             env["INV_EXPIRED"] = "1"
         if action in ("prepared", "switched", "complete", "table"):
@@ -322,8 +340,8 @@ def exercise(database,tmp_path,monkeypatch,request,expired,mode=None):
                 "--state",
                 state,
             ]
-            if mode=="independent-two":
-                cmd.extend(["--signatures",approval_path.with_name("proof.json")])
+            if mode == "independent-two":
+                cmd.extend(["--signatures", approval_path.with_name("proof.json")])
         marker = tmp_path / "boundary"
         ready = tmp_path / "ready"
         for f in (ready, marker):
@@ -418,11 +436,12 @@ def exercise(database,tmp_path,monkeypatch,request,expired,mode=None):
         plan["purpose"] = "saintvision/node-fleet-founding/issuance/v1"
         path = home / "plan.json"
         doc["planDigest"] = put(path, e._canon(plan))
-        if mode=="independent-two":
+        if mode == "independent-two":
             from pg_fleet_founding import signed
-            put(home/"proof.json",signed(doc,recovery.people)[1])
-            put(home/"approval.json",e._canon(doc))
-            return home/"approval.json"
+
+            put(home / "proof.json", signed(doc, recovery.people)[1])
+            put(home / "approval.json", e._canon(doc))
+            return home / "approval.json"
         register(path)
         if fresh:
             boundary(
@@ -442,23 +461,37 @@ def exercise(database,tmp_path,monkeypatch,request,expired,mode=None):
     uses = [("founding-begin/" + op, op), ("leaf-issuance/" + op, doc["planDigest"])]
     if mode:
         db.close()
-        recovery.stopped(now)
+        if containers:
+            recovery.linux.capture()
+        else:
+            recovery.stopped(now)
         cli("begin")
-        cli("enroll",stop="after")
-        active=True
-        cli("resume",reject=True)
-        prior=cli("status")["predecessor"]
-        assert prior["phase"]=="switched"
-        doc,leaves=material(2,prior)
-        approval_path=recovery.documents(doc,cli,legacy,keys,issuer,chain,leaves)
-        stopped=recovery.window/"stopped.json"
-        current=stopped.read_bytes()
-        put(stopped,current+b" ")
-        cli("succeed",reject=True)
-        put(stopped,current)
-        assert cli("status")["predecessor"]==prior
+        cli("enroll", stop="after")
+        active = True
+        cli("resume", reject=True)
+        active = False
+        prior = cli("status")["predecessor"]
+        assert prior["phase"] == "switched"
+        prior_stop = [(recovery.window / name).read_bytes() for name in ("stopped.json", "stopped.sig")]
+        if containers:
+            doc["predecessor"] = prior
+            approval_path = recovery.linux.documents(doc, cli, leaves)
+        else:
+            doc, leaves = material(2, prior)
+            approval_path = recovery.documents(doc, cli, legacy, keys, issuer, chain, leaves)
+        stopped = recovery.window / "stopped.json"
+        current = stopped.read_bytes()
+        sig = recovery.window / "stopped.sig"
+        fresh = sig.read_bytes()
+        put(stopped, prior_stop[0])
+        put(sig, prior_stop[1])
+        cli("succeed", reject=True)
+        put(stopped, current)
+        put(sig, fresh)
+        assert cli("status")["predecessor"] == prior
         cli("succeed")
         assert cli("switched")["ok"]
+        recovery.mark("successor committed")
     elif not expired:
         boundary("begin", (uses, [(op, "prepared")], 1, 0))
         assert cli("status")["predecessor"]["phase"] == "prepared"
@@ -487,6 +520,10 @@ def exercise(database,tmp_path,monkeypatch,request,expired,mode=None):
     folder = state / "founding" / doc["operation"]
     nonce = json.loads((folder / "challenge.json").read_bytes())["nonce"]
     for slot, entry in doc["members"].items():
+        if containers:
+            observed = recovery.linux.node(slot, doc, nonce)
+            put(folder / "observations" / (entry["id"] + ".json"), observed)
+            continue
         start(slot)
         data = dict(
             schemaVersion="saintvision-node-peer-policy-floor:2",
@@ -509,11 +546,22 @@ def exercise(database,tmp_path,monkeypatch,request,expired,mode=None):
         data["nodeSignature"] = keys[slot].sign(peer.DOMAIN + peer.floor_canonical(data)).hex()
         put(folder / "observations" / (entry["id"] + ".json"), e._canon(data))
     if mode:
+        recovery.mark("five observations")
         cli("close")
-        report=cli("complete")
-        assert report["ok"] and report["archiveOK"] and all(r["channelVersion"]==2 and r["hashOK"] for r in report["nodes"])
-        assert report["approval"]==("CONSUMED" if recovery.single else "TWO_SIGNATURES")
-        print(mode,"restricted stops, unchanged checkpoint, switched successor and five closures verified")
+        recovery.mark("closed")
+        report = cli("complete")
+        assert (
+            report["ok"]
+            and report["archiveOK"]
+            and all(r["channelVersion"] == 2 and r["hashOK"] for r in report["nodes"])
+        )
+        assert report["approval"] == ("CONSUMED" if recovery.single else "TWO_SIGNATURES")
+        if recovery.timed:
+            assert recovery.events[-1]["elapsedSeconds"] >= 1200
+            assert len([e for e in recovery.events if e["stage"].startswith("issued ")]) == 6
+        print(
+            mode, "restricted stops, unchanged checkpoint, switched successor and five closures verified"
+        )
         return
     if expired:
         cli("close", stop="after")
