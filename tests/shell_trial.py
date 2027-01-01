@@ -15,10 +15,11 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 data = Path(__file__).with_name("shell_cases.json").read_bytes()
-assert hashlib.sha256(data).hexdigest() == "a20c954f01e431e10ca1b9ff8270ebc9505a9bbc968ca2fa7ce5827c1a19d355"
+assert hashlib.sha256(data).hexdigest() == "039084612a00caa8e05d7947ff8a1f978211b89f067790b35cf5602cdeb618ea"
 rows = json.loads(data)
 bindings = {}
 seen = set()
+PRECHECKS = {"precheck_first": "NB-121", "precheck": "NB-122"}
 
 
 def event(key, status, code=0):
@@ -108,14 +109,14 @@ def execute(key, *, environment=None, **values):
         vals["image"] = "sha256:" + values["image"]
         vals["TMP"] = Path(values["copy"]).parent
         env = {k:v for k,v in env.items() if not k.startswith(("PG","PYTHONPATH"))}
-    if key == "precheck":
+    if key in PRECHECKS:
         # A new terminal with NB-T0 only.
         env = {k:v for k,v in env.items() if not k.startswith(("PG","PYTHONPATH"))}
     event(key, "start")
     code = 125
     try:
         prefix = render("helpers", vals)
-        if key not in ("restore", "initial_restore", "precheck"):
+        if key not in ("restore", "initial_restore", *PRECHECKS):
             prefix += render("repo", vals)
             if key != "initial_backup":
                 prefix += render("normal", vals)
@@ -130,7 +131,7 @@ def execute(key, *, environment=None, **values):
                     event(key, "fixture-refused", code)
                     return None
             match = re.search(rb"^(MISMATCH|UNKNOWN) ([a-z]{1,20}) ([0-9]{1,4})$", out, re.M)
-            if key == "precheck" and match:
+            if key in PRECHECKS and match:
                 event(key, (match[1] + b"-" + match[2]).decode().lower(), int(match[3]))
             import ast
             for item in ast.walk(ast.parse((ROOT / "tools/pc3_restore.py").read_bytes())):
@@ -157,8 +158,8 @@ def execute(key, *, environment=None, **values):
                 event(k, "pass")
         elif key == "inputs":
             assert "REG=" in body and "DIR=" in body
-        elif key == "precheck":
-            assert body == "NB-122 extended\nMATCH checked 0\n"
+        elif key in PRECHECKS:
+            assert body == PRECHECKS[key] + " extended\nMATCH checked 0\n"
         elif key == "inspect":
             result = json.loads((Path(vals["DIR"]) / "approval.json").read_bytes())
         elif key in ("restore", "fleet", "permit", "initial_restore"):
@@ -182,6 +183,43 @@ def execute(key, *, environment=None, **values):
         raise RuntimeError("shell trial stopped") from None
 
 
+def source_files(dsn, folder):
+    """The service and password files of the backup account, as the field keeps them."""
+    from psycopg.conninfo import conninfo_to_dict
+    source = conninfo_to_dict(dsn)
+    assert all("\n" not in value and "\r" not in value for value in source.values())
+    services, passwords = folder / ".pg_service.conf", folder / ".pgpass"
+    secret = source.pop("password").replace("\\", "\\\\").replace(":", "\\:")
+    for path, text in ((services, "[journey]\n" + "".join(f"{k}={v}\n" for k, v in source.items())),
+                       (passwords, "*:*:*:*:" + secret + "\n")):
+        path.touch(mode=0o600, exist_ok=False)
+        path.write_text(text)
+    return services, passwords
+
+
+def restore_precheck(key, dsn, home, system, oid):
+    """NB-121 immediately before the first backup, NB-122 immediately before the planned revocation."""
+    import psycopg
+    with psycopg.connect(dsn) as db:
+        db.execute("SET TRANSACTION READ ONLY")
+        (operator,) = db.execute("SELECT ledger_operator FROM sv_transition.installation_authority WHERE singleton").fetchone()
+    with tempfile.TemporaryDirectory(dir=home) as tmp:
+        folder, output = Path(tmp), Path(tmp) / "result"
+        output.mkdir(mode=0o700)
+        services, passwords = source_files(dsn, folder)
+        settings, source = folder / "settings.json", folder / "approved"
+        for path, text in ((source, f"{system}\n{oid}\n"),
+                           (settings, json.dumps(dict(service="journey", expected="journey", operator=operator,
+                                                      services=str(services), passwords=str(passwords))))):
+            path.touch(mode=0o600)
+            path.write_text(text)
+        tool = folder / "precheck.py"
+        shutil.copyfile(ROOT / "tests/field_restore_precheck/precheck.py", tool)
+        execute(key, PRECHECK=tool, FIELD_PY="/field-venv/bin/python", FIELD_PY_TARGET="/usr/bin/python3.12",
+                CHECK_SETTINGS=settings, APPROVED_SOURCE=source, CHECK_OUTPUT=output)
+        assert not list(output.iterdir())
+
+
 def setup(cycle):
     private = cycle.output / "private-inputs"
     private.mkdir(mode=0o700, exist_ok=True)
@@ -201,7 +239,7 @@ def complete():
     skipped = {"settle", "retry"}
     if "handoff" not in seen:
         skipped.update(("handoff", "fleet", "permit", "stage", "commit"))
-    if set(rows) - seen - {"initial_backup", "initial_restore"} != skipped:
+    if set(rows) - seen - {"initial_backup", "initial_restore", "precheck_first"} != skipped:
         raise RuntimeError("unexpected coverage")
     for key in sorted(skipped):
         event(key, "not-applicable")

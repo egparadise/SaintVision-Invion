@@ -319,5 +319,20 @@
       "APPROVED_SOURCE",
       "CHECK_OUTPUT"
     ]
+  },
+  "precheck_first": {
+    "step": 0,
+    "block": 1446,
+    "line": 1447,
+    "text": "( start || exit\nset +x\numask 077\nMODE='extended'\nCHECK='<PRECHECK>'\nRESTORE_PYTHON='<FIELD_PY>'\nPYTHON_TARGET='<FIELD_PY_TARGET>'\nRESTORE_TOOLS_DIR='<CHECKOUT>'\nCHECK_SETTINGS='<CHECK_SETTINGS>'\nAPPROVED_SOURCE_FILE='<APPROVED_SOURCE>'\nCHECK_OUTPUT='<CHECK_OUTPUT>'\ncase \"$MODE\" in extended) ;; *) echo 'UNKNOWN unconfirmed 0'; exit 2;; esac\ntrusted_path() {\n  local p=\"$1\" owner bits\n  while :; do\n    [[ ! -L $p ]] || return 1\n    owner=\"$(stat -c %u -- \"$p\")\" || return 1\n    bits=\"$(stat -c %a -- \"$p\")\" || return 1\n    [[ $owner = 0 || $owner = \"$EUID\" ]] && (( (8#$bits & 0022) == 0 )) || return 1\n    [[ $p != / ]] || break\n    p=\"${p%/*}\"; p=\"${p:-/}\"\n  done\n}\npython_ok() {\n  local p=\"$RESTORE_PYTHON\" parent link uid hops=0\n  [[ $p = /* && -x $p && -f $p && $PYTHON_TARGET = /* ]] || return 1\n  [[ $(readlink -e -- \"$p\") = \"$PYTHON_TARGET\" ]] || return 1\n  while [[ -L $p ]]; do\n    (( ++hops <= 40 )) || return 1\n    parent=\"${p%/*}\"; parent=\"${parent:-/}\"\n    [[ $(readlink -e -- \"$parent\") = \"$parent\" ]] && trusted_path \"$parent\" || return 1\n    uid=\"$(stat -c %u -- \"$p\")\" || return 1\n    [[ $uid = 0 || $uid = \"$EUID\" ]] || return 1\n    link=\"$(readlink -- \"$p\")\" || return 1\n    if [[ $link = /* ]]; then p=\"$link\"; else p=\"$parent/$link\"; fi\n  done\n  [[ $p = \"$PYTHON_TARGET\" && -f $p && -x $p ]] && trusted_path \"$p\"\n}\nif ! (\n  files \"$CHECK\" \"$CHECK_SETTINGS\" \"$APPROVED_SOURCE_FILE\" &&\n  filled \"$RESTORE_PYTHON\" \"$PYTHON_TARGET\" && python_ok &&\n  [[ -O $CHECK && $CHECK_OUTPUT != \"$RESTORE_TOOLS_DIR\" ]] &&\n  filled \"$RESTORE_TOOLS_DIR\" \"$CHECK_OUTPUT\" &&\n  [[ $RESTORE_TOOLS_DIR = /* && $CHECK_OUTPUT = /* && -d $CHECK_OUTPUT && ! -L $CHECK_OUTPUT ]] &&\n  [[ $(sha256sum <\"$CHECK\") = '3642ae5d13452f44b843fbc6783aca55d383e9ca63cd6619437dd6c7e57e3c8c  -' ]]\n) >/dev/null 2>&1; then echo 'UNKNOWN unconfirmed 0'; exit 2; fi\nexport RESTORE_TOOLS_DIR CHECK_SETTINGS APPROVED_SOURCE_FILE CHECK_OUTPUT\nprintf 'NB-121 %s\\n' \"$MODE\"\ntimeout -k 5s 45s \"$RESTORE_PYTHON\" -I -B \"$CHECK\" \"$MODE\" 2>/dev/null\n)\n",
+    "fields": [
+      "PRECHECK",
+      "FIELD_PY",
+      "FIELD_PY_TARGET",
+      "CHECKOUT",
+      "CHECK_SETTINGS",
+      "APPROVED_SOURCE",
+      "CHECK_OUTPUT"
+    ]
   }
 }

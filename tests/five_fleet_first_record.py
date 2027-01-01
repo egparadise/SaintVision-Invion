@@ -213,6 +213,7 @@ def independent_restore(request, initial):
     with psycopg.connect(request["database"]["dsn"]) as conn:
         assert conn.execute("SELECT login FROM public.fixture_writer_sample").fetchall() == [(writer,)]
         conn.execute(sql.SQL("REVOKE INSERT ON public.fixture_writer_sample FROM {}").format(sql.Identifier(writer)))
+    shell.restore_precheck("precheck_first", request["database"]["dsn"], home, system, oid)
     saved = shell.execute("initial_backup", snapshot=home / "snapshot", operator=operator)
     assert saved["pinConfirmed"] is False
     shutil.copytree(home / "snapshot", home / "copy")
