@@ -306,6 +306,13 @@ class Linux:
             import pc5_manager
             r.put(path.parent/"etc"/TRUST.name/"create-founding.json",canonical(plan))
             command(*pc5_manager.manager(self.manager_cfg),"/opt/saintvision/create-founding")
+            meta=json.loads(docker("container","inspect","saintvision-"+device.lower()))[0]
+            for m in meta["Mounts"]:
+                if m["Type"]=="volume":
+                    print("VOLUME",sorted(m),m.get("Propagation"),m["Source"]==str(path.parent),m["Destination"],m["RW"],flush=True)
+            for m in meta["HostConfig"]["Mounts"]:
+                if m["Type"]=="volume":
+                    print("SPEC",sorted(m),sorted(m["VolumeOptions"]),m["Target"],flush=True)
         else:
             create_founding(slot=slot,**plan)
 
