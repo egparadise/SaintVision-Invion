@@ -14,8 +14,18 @@ def via_gateway(app,port,idp):
         setup.enter_context(served_prod_app(app,port,tls))
         def activate():
             setup.close()
-            backend=free_port()
+            backend=8080 if host=="portal.test" else free_port()
             stack.enter_context(served_prod_app(app,backend))
+            if host=="portal.test":
+                life=subprocess.run(["sudo","env","TRIAL=yes","REV="+os.environ["GITHUB_SHA"],
+                    "PYTHONPATH="+str(Path("tools").resolve()),"python3","tests/portal_swap/rehearse.py",str(idp.ca)],
+                    capture_output=True,timeout=150)
+                if life.returncode:
+                    import re
+                    positions=re.findall(r"\('([a-z_]+)\.py', (\d+)\)",life.stdout.decode(errors="ignore"))
+                    where="".join(name[:10]+line for name,line in positions if name in ("rehearse","portal_stage","portal_pc5","portal_bundle","role_gateway_apply"))
+                    raise type("GatewayLife"+where[:55],(Exception,),{})()
+                (Path(os.environ["RUNNER_TEMP"])/"lifecycle-ok").touch()
             work=Path(stack.enter_context(tempfile.TemporaryDirectory()))
             if host=="127.0.0.1":
                 # Forward exactly one local endpoint in the disposable runner.
