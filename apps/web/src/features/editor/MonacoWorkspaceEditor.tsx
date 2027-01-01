@@ -378,6 +378,8 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
         <div
           style={{
             width: '240px',
+            maxWidth: '40%',
+            overflowWrap: 'anywhere',
             backgroundColor: 'var(--color-bg-canvas)',
             borderRight: '1px solid var(--color-border-subtle)',
             display: 'flex',
