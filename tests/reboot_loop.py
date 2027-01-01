@@ -57,6 +57,11 @@ class Disk:
             self.reject("other-volume")
             cmd("umount", self.config)
         self.dev = self.attach(self.image)
+        if os.stat(self.dev).st_rdev == before[0].st_dev:
+            cmd("losetup", "-d", self.dev)
+            guard = self.attach(self.alt)
+            self.dev = self.attach(self.image)
+            cmd("losetup", "-d", guard)
         cmd("losetup", "-d", spare)
         self.mount(self.dev)
         assert all(p.stat().st_dev != st.st_dev and p.stat().st_ino == st.st_ino

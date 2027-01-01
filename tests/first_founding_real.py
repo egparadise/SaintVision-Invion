@@ -219,8 +219,8 @@ def split(linux, cycle, csrs, number, secret):
         state=cycle.state,
         ca_chain=cycle.state / "ca.pem",
         revocations=r.tmp / "revoked",
-        safety_window_hours=48,
-        leaf_valid_seconds=258900,
+        safety_window_hours=168,
+        leaf_valid_seconds=(258900,345600)[number-1],
         overlap_seconds=14400,
     )
     with psycopg.connect(state["adminDSN"]) as locked:
@@ -409,3 +409,5 @@ def run(linux, doc):
                 == [(i, 5) for i in range(1, number + 2)]
             )
         r.mark(label + " five finalized and retired")
+        assert linux.disk.restart(linux,label+"-retired")
+        linux.small_job()
