@@ -11,7 +11,7 @@ active_card_status: "Train79 pre/post exact lanes passed; independent PG16 tool 
 active_card_next: "Validate candidate migration and Docs at exact head, land with a normal fast-forward and verify all lanes; finish reviewed attended renewal context while preserving OS/physical blockers"
 ---
 
-2027-01-02 05:01 KST · [[2027-01-02-pc5-manager]] · task_92fc56cd6e80 · a8cd7dd6 및 ecb2a7fd · GitHub 첫 갱신과 관리 볼륨 수동 복귀 통과, 이탈 후 명단 검토 승인. 실제 Desktop 보존 시험과 관문·DB 결합은 현장 담당이 확인한다.
+2027-01-02 06:22 KST · [[2027-01-02-pc5-manager]] · task_92fc56cd6e80 · e8509a15 · GitHub 53199374296에서 다섯째 정식 이탈 후 네 대 갱신 두 건 통과. 통합 담당은 정식 합본을, 현장 담당은 Desktop 보존을 확인한다.
 
 2027-01-02 02:30 KST · [[2027-01-02-founding-prepare]] · task_6c5665e88f99 · 4f9bde33 · 창설 준비와 조립, 합성 7건·기존 발급 121건 통과. 총괄이 Linux 실시간 시험과 독립 검토를 연결한다.
 
