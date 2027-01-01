@@ -128,7 +128,7 @@ def main(action, slot):
             stop("다른 노드의 기록입니다")
         confirmed(f"{slot}을 프로젝트 {len(saved['projects'])}개에 다시 넣습니다.")
         for project in saved["projects"]:
-            change(conn, tenant, project, node, True, f"키 사용 뒤 {slot} 배정 되돌리기")
+            change(conn, tenant, project, node, True, f"갱신 뒤 {slot} 배정 되돌리기")
         os.replace(record, RECORD / f"{slot}.done-{int(time.time())}")
         show(slot, counts(conn, tenant, node))
         print("RESTORED", slot)

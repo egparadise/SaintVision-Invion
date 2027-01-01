@@ -41,9 +41,13 @@ def drive(argv, answers, timeout=120, env=None):
                 break
     else:
         seen += "\nTIMEOUT"
-        child.kill()
-    code = child.wait()
+        # The child may belong to root. Closing the terminal alone is not always enough.
+        subprocess.run(["sudo", "-n", "pkill", "-KILL", "-s", str(child.pid)], stdin=subprocess.DEVNULL, capture_output=True)
     os.close(main)
+    try:
+        code = child.wait(20)
+    except subprocess.TimeoutExpired:
+        code, seen = 124, seen + "\nSTILL RUNNING"
     return code, seen
 
 

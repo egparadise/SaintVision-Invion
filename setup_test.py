@@ -97,7 +97,9 @@ def login():
     if WITH_OWNER:
         ssh("owner", "owner", "echo IN")
     else:
-        drive(["sudo", "login", "owner"], [(r"Password: ?$", word["now"]), (r"\$ ", "exit")], 30)
+        code, seen = drive(["sudo", "login", "owner"], [(r"(?i)password[^\n]*: ?$", word["now"]), (r"\$ ", "exit")], 30)
+        print("console login", code, repr(seen[-500:]), flush=True)
+        print(root("journalctl -q --no-pager --since -40s _UID=0 | grep -i session | tail -8").stdout, flush=True)
 
 
 code, out = setup([(r"기다리는 중: 새로 로그인한", login)])
