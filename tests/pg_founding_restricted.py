@@ -42,8 +42,9 @@ def installed():
 
 
 @pytest.mark.parametrize("initial", [os.environ.get("INV_INITIAL_WINDOW")],
-                         ids=["initial-two-renewals" if os.environ.get("INV_INITIAL_WINDOW")=="1"
-                              else "expired-switched-succession"])
+                         ids=[("four-pending" if os.environ.get("INV_PENDING")=="1" else "four-relay")
+                              if os.environ.get("INV_FOUR_RELAY")=="1" else "initial-two-renewals"
+                              if os.environ.get("INV_INITIAL_WINDOW")=="1" else "expired-switched-succession"])
 def test_hosted_founding(installed, tmp_path, monkeypatch, request, initial):
     assert initial in ("0","1")
     exercise(installed, tmp_path, monkeypatch, request, True, "single-operator")

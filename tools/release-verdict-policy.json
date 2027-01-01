@@ -3473,6 +3473,14 @@
     {
      "name": "five-node-founding (login-handover)",
      "minimumPassed": 1
+    },
+    {
+     "name": "five-node-founding (four-relay)",
+     "minimumPassed": 1
+    },
+    {
+     "name": "five-node-founding (four-pending)",
+     "minimumPassed": 1
     }
    ],
    "reports": [
@@ -3689,6 +3697,28 @@
      "tests": {
       "tests.pg_founding_handover": [
        "test_read_only_to_founding_first_renewal"
+      ]
+     }
+    },
+    {
+     "file": "five\\-node\\-founding\\-four\\-relay\\.xml",
+     "job": "five-node-founding (four-relay)",
+     "artifact": "lane-only-five-node-founding-four-relay",
+     "minimumPassed": 1,
+     "tests": {
+      "tests.pg_founding_restricted": [
+       "test_hosted_founding[four-relay]"
+      ]
+     }
+    },
+    {
+     "file": "five\\-node\\-founding\\-four\\-pending\\.xml",
+     "job": "five-node-founding (four-pending)",
+     "artifact": "lane-only-five-node-founding-four-pending",
+     "minimumPassed": 1,
+     "tests": {
+      "tests.pg_founding_restricted": [
+       "test_hosted_founding[four-pending]"
       ]
      }
     }
@@ -10968,6 +10998,58 @@
   {
    "test": "tests\\.test_pc5_renewal::test_lost_first_result_checks_active_archive_and_consumption",
    "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_refuse_before_open\\[other\\-command\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_refuse_before_open\\[wrong\\-stage\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_refuse_before_open\\[wrong\\-origin\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_refuse_before_open\\[missing\\-stop\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_refuse_before_open\\[different\\-stop\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_refuse_before_open\\[ambiguous\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_refuse_before_open\\[abort\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_refuse_before_open\\[another\\-removed\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_no_secret_before_witness",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_withdrawal_refused_under_membership_lock\\[False\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_withdrawal_refused_under_membership_lock\\[True\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_any_stale_generation_row_blocks_closure\\[record0\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_any_stale_generation_row_blocks_closure\\[record1\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
   }
  ],
  "exceptions": [
