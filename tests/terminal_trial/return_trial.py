@@ -61,9 +61,9 @@ def export(**kwargs):
     c.sendline("export "+' '.join(k+'='+shlex.quote(str(v)) for k,v in kwargs.items()))
     c.expect_exact(prompt)
 def restored(*,rc=0):
-    return run(c,845,tools,tools,rc=rc)
+    return run(c,864,tools,tools,tools,rc=rc)
 def back(rc=0):
-    return run(c,933,tools,tools,rc=rc)
+    return run(c,988,tools,tools,tools,rc=rc)
 def stop():
     run(c,779,root)
     assert not any(map(running,jobs)) and all(map(running,('postgres','minio')))
@@ -90,7 +90,7 @@ for key in units:
     assert sp.run(['systemctl','is-enabled',key+'.timer'],capture_output=True,text=True).stdout.strip()=='disabled'
 print('verified stopped timers and services')
 export(SWAP_RECORD=tmp/'wrong.json',BACKUP_DIR=source,EXPECTED_MANIFEST_SHA256=pin,EXPECTED_RECOVERY_EPOCH=epoch,PRESERVE_SUFFIX='proof',TARGET_DB='trial_other')
-run(c,829)
+run(c,848)
 restored(rc=1)
 intact()
 print('verified wrong target refused')
@@ -99,22 +99,49 @@ assert 'CREATE DATABASE' in restored(rc=1)
 intact()
 print('verified failed stage preserved')
 record=tmp/'record.json'
-export(SWAP_RECORD=record,EXPECTED_RECOVERY_EPOCH=epoch)
-run(c,829)
+export(EXPECTED_RECOVERY_EPOCH=epoch)
+run(c,836,tmp,'record')
+def inspect_pair(file,swapped):
+    data=json.loads(file.read_bytes())
+    result=run(c,872)
+    assert 'systemIdentifier='+data['systemIdentifier'] in result and data['manifestSha256'] in result
+    assert data['sourceOid']==str(current[0][0][0])
+    left,right=data['sourceOid'],data['restoredOid']
+    if swapped:
+        assert 'oid='+left+' name='+data['preserved']+' limit=0' in result
+        assert 'oid='+right+' name=saintvision limit=' in result
+    else:
+        assert 'oid='+left+' name=saintvision limit=47' in result
+        assert ' name='+data['preserved']+' limit=' not in result
+def altered(n,script):
+    path=tools/('rollback-01b1-'+script+'.sh')
+    raw=path.read_bytes()
+    try:
+        path.write_bytes(raw+b'\n')
+        assert 'FAILED' in run(c,n,tools,tools,tools,rc=1)
+    finally:path.write_bytes(raw)
+altered(864,'swapback')
+intact()
+assert not record.exists()
+print('verified single byte change refused before restore')
+
+run(c,848)
 out_restore=out=restored()
 preserve,limit=re.search(r'ROLLBACK_RESTORE_OK target=saintvision preserved=(\w+) preservedOriginalConnectionLimit=(-?\d+)',out).groups()
 assert preserve=='saintvision_preserved_proof' and limit=='47'
 assert snap(preserve)[0]==[(current[0][0][0],0)] and snap(preserve)[1:]==current[1:]
 sql("ALTER DATABASE saintvision CONNECTION LIMIT 47","postgres")
 assert snap()[1:]==before[1:]
-assert 'saintvision|1|0074_device_withdrawal|1|'+epoch in run(c,853)
+assert 'saintvision|1|0074_device_withdrawal|1|'+epoch in run(c,896)
 for k in ('postgres','minio'):
     assert running(k)
-out=run(c,868,receipt)
+out=run(c,911,receipt)
 assert json.loads(receipt.read_text())['backupCompletedAt'] in out
 for k in ('postgres','minio'):
     stamp=check('docker','inspect','-f','{{.State.StartedAt}}','saintvision-'+k)
     assert stamp in out and dt.datetime.fromisoformat(stamp)<dt.datetime.fromisoformat(json.loads(receipt.read_text())['backupCompletedAt'])
+inspect_pair(record,True)
+run(c,836,tmp,'record',rc=2)
 returned=snap()
 record_bytes=record.read_bytes()
 record_sha=hashlib.sha256(record_bytes).hexdigest()
@@ -127,7 +154,7 @@ print('verified restore repeat refused')
 stop()
 export(PRESERVE_DB=preserve,ORIG_CONNLIMIT=limit,ABORT_SUFFIX='proof')
 def refused():
-    r=run(c,933,tools,tools,rc=2)
+    r=run(c,988,tools,tools,tools,rc=2)
     assert 'ROLLBACK_SWAPBACK_OK' not in r
     assert snap()==returned and snap(preserve)[1:]==current[1:] and snap('trial_other')==other
     assert record.read_bytes()==record_bytes
@@ -141,12 +168,44 @@ export(TARGET_DB='saintvision',ORIG_CONNLIMIT='4')
 refused()
 export(ORIG_CONNLIMIT=limit)
 print('verified existing unrelated database and bad inputs refused')
+run(c,978,'saintvision-postgres','saintvision',record,preserve,limit,record_sha)
+altered(988,'restore')
+assert snap()==returned and snap(preserve)[1:]==current[1:]
+print('verified single byte change refused before reverse')
+# Hold one fixture session long enough to disconnect our own psql during the transaction.
+import threading
+with psycopg.connect(dsn,autocommit=True) as sleeper:
+    pid=sleeper.info.backend_pid
+    def interrupt():
+        with psycopg.connect(dsn,dbname='postgres',autocommit=True) as watcher:
+            for i in range(350):
+                found=watcher.execute("select pid from pg_stat_activity where application_name='psql' and state='active' and query like 'SELECT coalesce(bool_and(pg_terminate_backend%' and datname='postgres'").fetchone()
+                if found:
+                    assert watcher.execute('select pg_terminate_backend(%s)',found).fetchone()[0]
+                    interrupted.append(True)
+                    return
+                time.sleep(.01)
+    interrupted=[]
+    check('docker','exec','saintvision-postgres','sh','-c','kill -STOP "$1"','_',str(pid))
+    thread=threading.Thread(target=interrupt,daemon=True)
+    try:
+        thread.start()
+        back(rc=2)
+    finally:
+        check('docker','exec','saintvision-postgres','sh','-c','kill -CONT "$1"','_',str(pid))
+        thread.join()
+    assert interrupted
+inspect_pair(record,True)
+assert snap()==returned and snap(preserve)[1:]==current[1:]
+print('verified disconnected transaction no rename')
 assert 'ROLLBACK_SWAPBACK_OK' in back()
+inspect_pair(record,False)
 intact()
 aborted='saintvision_aborted_restore_proof'
 assert snap(aborted)[1:]==returned[1:] and snap(aborted)[0]==[(returned[0][0][0],0)]
 export(ABORT_SUFFIX='repeat')
 back(rc=3)
+inspect_pair(record,False)
 intact()
 assert snap(aborted)[1:]==returned[1:]
 print('verified swap repeat refused and all copies retained')
