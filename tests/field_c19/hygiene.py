@@ -51,42 +51,8 @@ def session():
     note("session PASS")
 
 
-def overlap():
-    """NB-179 on requests and batches in the product's format."""
-    import json
-    from datetime import datetime, timedelta, timezone
-    from common import PRIVATE
-    now = datetime.now(timezone.utc).replace(microsecond=0)
-    stamp = lambda at: at.strftime("%Y-%m-%dT%H:%M:%SZ")
-    with Site(pc3=True) as t:
-        request, bundle = PRIVATE / "request.json", PRIVATE / "bundle"
-        bundle.mkdir(exist_ok=True)
-
-        def give(channels, seconds, *, made=None, batch=None, nodes=None):
-            made = made or now - timedelta(minutes=30)
-            body = dict(overlapSeconds=seconds, created=stamp(made), expires=stamp(made + timedelta(hours=4)),
-                        nodes={f"n{i}": dict(channel=c) for i, c in enumerate(channels)})
-            request.write_text(json.dumps(dict(request=body, source="x")))
-            if batch:
-                (bundle / "batch.json").write_text(json.dumps(dict(createdAt=stamp(now), overlapExpiresAt=stamp(now + timedelta(seconds=batch)),
-                                                                   nodes=[dict(nodeId=n) for n in (nodes or body["nodes"])])))
-            return {"이번 갱신의 request.json 절대 경로": request, "none 또는 묶음 폴더의 절대 경로": bundle if batch else "none"}
-        out = t.ok("NB-179", give([1] * 5, 14400), "OVERLAP_OK 첫 갱신 14400초")
-        assert "자리를 비우지 않습니다" in out and "설치의 마지막 시각" in out
-        t.ok("NB-179", give([2] * 5, 21600), "OVERLAP_OK 둘째 이후 갱신 21600초")
-        out = t.ok("NB-179", give([2, 2, 2, 3], 21600, batch=21600), "마감의 마지막 시각")
-        end = (now + timedelta(hours=6)).strftime("%m-%d %H:%M:%S UTC")
-        assert end in out and (now + timedelta(hours=3, minutes=30)).strftime("%m-%d %H:%M:%S UTC") in out
-        t.no("six hours for the first", "NB-179", give([1] * 5, 21600), "새 요청을 만듭니다")
-        t.no("four hours for the second", "NB-179", give([2] * 5, 14400), "새 요청을 만듭니다")
-        t.no("a batch with another overlap", "NB-179", give([2] * 5, 21600, batch=14400), "설치를 시작하지 않습니다")
-        t.no("a batch of other nodes", "NB-179", give([2] * 5, 21600, batch=21600, nodes=["n0"]), "노드가 요청과 다릅니다")
-        t.no("an old request", "NB-179", give([2] * 5, 21600, made=now - timedelta(hours=5)), "요청이 끝났습니다")
-
-
 def quiet():
     assert os.environ["GITHUB_ACTIONS"] == "true"
-    overlap()
     with Site() as t:
         # The approved script stays outside this public branch; only the block's own refusals are proved.
         folder = Path("/root/sv-access")

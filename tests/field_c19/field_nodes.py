@@ -82,11 +82,13 @@ def prepare(self, doc):
                   "이 PC의 public 폴더에 있는 자리.argv.json의 절대 경로": self.public / (slot + ".argv.json"),
                   "승인된 노드 이미지의 sha256: ID": self.node_image, "서버 설정과 같은 실행 프로필 이름": PROFILE,
                   "승인된 작업 이미지의 sha256: ID": self.job_image, "작업 이미지 안의 실행 파일 절대 경로": "/probe",
-                  "이 노드용으로 승인된 limits.json의 절대 경로": self.limits / (slot + ".json"), TOOLS: REPO / "tools", PYTHON: PY}
+                  "이 노드용으로 승인된 limits.json의 절대 경로": self.limits / (slot + ".json"),
+                  "따로 적어 둔 limits.json의 SHA-256 64자": digest((self.limits / (slot + ".json")).read_bytes()), TOOLS: REPO / "tools", PYTHON: PY}
         with Site() as t:
             if slot == "node1":
                 home = Path("/srv/saintvision-node/node1")
                 t.no("bundle hash", "NB-150", {**values, "PC3 화면에서 적은 이 묶음의 해시": "0" * 64}, "묶음의 해시", 2)
+                t.no("limits hash", "NB-150", {**values, "따로 적어 둔 limits.json의 SHA-256 64자": "0" * 64}, "한도 파일의 해시", 2)
                 t.no("another slot", "NB-150", {**values, SLOTS: "node2"}, "파일 목록", 2)
                 other = work / "other-key.pem"
                 self.r.put(other, private_pem(self.keys["node2"]))

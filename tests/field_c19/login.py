@@ -314,6 +314,8 @@ def main():
     text = (logs.stdout + logs.stderr).decode()
     assert "CREATE ROLE" in text and made["password"] not in text and "SCRAM-SHA-256$" not in text
     note("OK the password is on neither the screen nor the database log")
+    from overlap import overlap
+    overlap(dsn, tenant, epoch, service, passwords, [secret])
     stop_login(dsn, secret, epoch, tenant)
     note("login PASS")
 

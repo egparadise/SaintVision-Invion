@@ -268,6 +268,7 @@ def main():
     assert all(seen[name] == ["ok", "ok"] for name in ("new", "plain", "store", "back", "barely")) and all(row.startswith("refused") for row in seen["crossed"])
     assert started_in_store
     five(box, image, dsn, pem(Ed25519PrivateKey.generate()), {k: v.read_bytes() for k, v in files.items()})
+    limits(box, image)
     note("config PASS")
 
 
@@ -336,6 +337,49 @@ def stores(t, box, values, containers, sql, full, worker, old, prepare, envs):
     put(old / "worker.json", worker)
     containers("now")
     return True
+
+
+def limits(box, image):
+    """NB-190a on this runner, NB-190c against a worker that holds the new configuration's renewal key."""
+    from common import PRIVATE
+    run("docker", "rm", "-f", "saintvision-worker")
+    run("docker", "run", "-d", "--name", "saintvision-worker", "--user", "65532:65532", "--mount", f"type=volume,source=next-worker,target={WORK},readonly", image, "python", "-c", "import time; time.sleep(3600)")
+    out = PRIVATE / "limits"
+    wide, desk = "8:34359738368", "8:17179869184:34359738368"
+
+    def values(step, sha="none", folder="none", **change):
+        row = {**{f"node{n}": wide for n in range(1, 5)}, "node5": desk, "public": box / "next/renewal-public.json", **change}
+        return {"table 또는 make": step, "NB-190a가 낸 node1의 값. 프로세서 수:메모리 바이트": row["node1"],
+                **{f"NB-190a가 낸 node{n}의 값": row[f"node{n}"] for n in (2, 3, 4)},
+                "NB-190b가 낸 node5의 값. 프로세서 수:Docker 메모리:Windows 메모리": row["node5"],
+                "NB-184가 만든 설정 폴더의 renewal-public.json 절대 경로": row["public"],
+                "승인된 표의 TABLE_SHA256 64자. table이면 none": sha, "파일 다섯 개를 둘 새 보호 폴더의 절대 경로. table이면 none": folder}
+    with Site(pc3=True) as t:
+        slot = "node1, node2, node3, node4 중 이 PC의 자리"
+        said = t.ok("NB-190a", {slot: "node2"}, "RESOURCE node2 ")
+        assert re.search(r"RESOURCE node2 [1-9]\d*:[1-9]\d{8,}\b", said)
+        t.no("PC5 in the Linux block", "NB-190a", {slot: "node5"}, "자리를 고쳐", 2)
+        said = t.ok("NB-190c", values("table"), "NODE_LIMITS_OK table")
+        sha = re.search(r"TABLE_SHA256 ([0-9a-f]{64})", said)[1]
+        assert "node1 | " + wide + " | 4000 | 전체의 절반 | 17179869184 | 절반 | 1 |" in said and "node5 | " + desk + " | 4000 | 전체의 절반 | 8589934592 | 절반 | 1 |" in said and not out.exists()
+        t.no("another renewal key", "NB-190c", values("table", public=put(box / "other-public.json", dict(renewalPublicKeys=[dict(state="active", publicKey=base64.b64encode(b"k" * 32).decode())]))), "갱신 키와 다릅니다")
+        t.no("a small PC", "NB-190c", values("table", node3="2:34359738368"), "node3의 한도가 승인된 실행 프로필보다 작습니다")
+        t.no("little memory", "NB-190c", values("table", node5="8:2147483648:34359738368"), "node5의 한도가 승인된 실행 프로필보다 작습니다")
+        t.no("no Windows memory", "NB-190c", values("table", node5=wide), "NODE5는", 2)
+        t.no("made without an approval", "NB-190c", values("make", folder=out), "승인된 표의 해시", 2)
+        t.no("a PC changed after the approval", "NB-190c", values("make", sha, out, node4="16:34359738368"), "승인된 표와 다릅니다")
+        assert not out.exists()
+        said = t.ok("NB-190c", values("make", sha, out), "NODE_LIMITS_OK make")
+        t.no("the same folder again", "NB-190c", values("make", sha, out), "아직 없는 OUT", 2)
+    shown = dict(re.findall(r"LIMITS (node\d) ([0-9a-f]{64})", said))
+    assert sorted(shown) == [f"node{n}" for n in range(1, 6)] and out.stat().st_mode & 0o777 == 0o700
+    for name, want in shown.items():
+        file = out / (name + ".json")
+        assert hashlib.sha256(file.read_bytes()).hexdigest() == want and file.stat().st_mode & 0o777 == 0o600
+    one = json.loads((out / "node5.json").read_bytes())
+    assert one["maxConcurrent"] == 1 and one["totalMemoryBytes"] == 1 << 33 and one["renewalPublicKeys"] == json.loads((box / "next/renewal-public.json").read_bytes())["renewalPublicKeys"]
+    run("docker", "rm", "-f", "saintvision-worker")
+    note("OK limits for five nodes from synthetic sizes")
 
 
 def five(box, image, dsn, signer, files):

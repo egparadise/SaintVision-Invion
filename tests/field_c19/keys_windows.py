@@ -104,6 +104,7 @@ def main():
     assert code, out[-800:]
     assert (TRUST / "issuance/product.spki-sha256").read_text().strip() == fingerprint(product)
     relay(at)
+    resources()
     handoff(at)
     print("windows keys PASS")
 
@@ -128,6 +129,22 @@ def relay(at):
     assert code, out[-800:]
     assert json.loads((TRUST / "relay.json").read_bytes())["nodes"] == ids
 
+
+
+def resources():
+    """NB-190b with a stand-in docker command: Docker Desktop is absent here."""
+    fake = Path(os.environ["RUNNER_TEMP"]) / "docker-stand-in"
+    fake.mkdir()
+    before = os.environ["PATH"]
+    os.environ["PATH"] = str(fake) + os.pathsep + before
+    try:
+        for said, fine in (("8:17179869184:linux", True), ("8:17179869184:windows", False), ("", False)):
+            (fake / "docker.cmd").write_text("@echo off\r\n" + ("echo " + said if said else "exit /b 1") + "\r\n", encoding="ascii")
+            code, out = paste("NB-190b", {})
+            found = __import__("re").search(r"RESOURCE node5 8:17179869184:[1-9]\d{8,}", out)
+            assert bool(found) is fine and (code == 0) is fine, out[-800:]
+    finally:
+        os.environ["PATH"] = before
 
 
 def handoff(at):
