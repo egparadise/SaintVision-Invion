@@ -132,6 +132,28 @@ def test_interrupted_spent(sample, monkeypatch):
         r.authorize(trust, raw, proof, None)
 
 
+def test_publication_requires_unexpired_request_and_both_generations(sample, monkeypatch):
+    import node_renewal_exchange as host
+    trust, b, raw, proof, ca, cp, home = sample
+    response = r.authorize(trust, raw, proof, "issuer")
+    at = r.now()
+    _, _, previous = r.validate(raw, ca, at)
+    _, leaves = r.check_result(raw, response, ca, at)
+    ctx = dict(request=b, previous=previous, leaves=leaves)
+    manifest = dict(overlapExpiresAt=r.stamp(at+timedelta(hours=1)))
+    host.publication_window(ctx, manifest)
+    with monkeypatch.context() as patch:
+        patch.setattr(host, "now", lambda: r.utc(b["expires"]))
+        with pytest.raises(ValueError, match="expired before publication"):
+            host.publication_window(ctx, manifest)
+    for group in (previous, leaves):
+        with monkeypatch.context() as patch:
+            from types import SimpleNamespace
+            patch.setitem(group, "CP", SimpleNamespace(not_valid_before_utc=at, not_valid_after_utc=at+timedelta(minutes=30)))
+            with pytest.raises(ValueError, match="no longer covered"):
+                host.publication_window(ctx, manifest)
+
+
 def test_reserved_serial_blocks_whole_request(sample):
     trust, b, raw, proof, ca, cp, home = sample
     issuer = r.chain(ca, r.now())

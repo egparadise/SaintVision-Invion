@@ -105,3 +105,16 @@ def match_batch(offline, manifest, bundles):
                 and proposal["currentChannelVersion"] == expected["channel"],
                 "batch certificate or channel differs")
     check_time(manifest["overlapExpiresAt"], len(bundles), len(bundles), initial=True)
+
+
+def publication_window(offline, manifest):
+    """Do not spend a stale approval after assembling or recovering a batch."""
+    body = offline["request"]
+    count = len(body["nodes"])
+    end = utc(manifest["overlapExpiresAt"])
+    check_time(manifest["overlapExpiresAt"], count, count, initial=True)
+    at = now()
+    require(utc(body["created"]) <= at < utc(body["expires"]), "renewal request expired before publication")
+    require(at < end and all(c.not_valid_before_utc <= at and end <= c.not_valid_after_utc
+                            for group in ("previous", "leaves") for c in offline[group].values()),
+            "renewal overlap no longer covered")

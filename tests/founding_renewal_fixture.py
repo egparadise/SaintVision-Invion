@@ -242,6 +242,39 @@ def split(pilot, p, args):
         observation["nodeSignature"] = key.sign(pilot.peer_phase.DOMAIN +
                                                 pilot.peer_phase.floor_canonical(observation)).hex()
         path.write_bytes(renewal.canonical(observation))
+    # Advance only the publication clock after a successful initial verification.
+    original_match, original_now = exchange.match_batch, exchange.now
+
+    def expire_after_match(*values):
+        original_match(*values)
+        exchange.now = lambda: renewal.utc(body["expires"])
+
+    def expired(existing):
+        exchange.match_batch = expire_after_match
+        try:
+            pilot.import_leaf_renewal(SimpleNamespace(**vars(args)))
+        except ValueError as exc:
+            assert str(exc) == "renewal request expired before publication"
+        else:
+            raise AssertionError("stale approval accepted")
+        finally:
+            exchange.match_batch, exchange.now = original_match, original_now
+        assert args.output.exists() == existing
+        assert pilot._load_batch_journal(args.state) is None
+
+    expired(False)
+
+    def stop(point):
+        assert point == "after-batch-publication"
+        raise InterruptedError(point)
+
+    try:
+        pilot.import_leaf_renewal(SimpleNamespace(**vars(args), _kill=stop))
+    except InterruptedError as exc:
+        assert str(exc) == "after-batch-publication"
+    else:
+        raise AssertionError("expected interruption before recording the batch")
+    expired(True)
     pilot.import_leaf_renewal(SimpleNamespace(**vars(args)))
     pilot.import_leaf_renewal(SimpleNamespace(**vars(args)))
 
