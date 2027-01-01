@@ -65,7 +65,7 @@ def test_full_gate(monkeypatch, capsys, fault):
         def out(value):
             return SimpleNamespace(stdout=str(value).encode())
         if a[0]=="ps":
-            return out(CID if fault=="busy" or (fault=="relaunch" and "--no-trunc" in a) else "")
+            return out("invalid" if fault in ("busy","relaunch") else "")
         if a[0]=="version":
             if fault=="api":
                 return out("28 28 1.44")
@@ -115,7 +115,7 @@ def test_full_gate(monkeypatch, capsys, fault):
     monkeypatch.setattr(probe, "engine", lambda: ["fake"])
     monkeypatch.setattr(probe.secrets, "token_hex", lambda _:TOKEN)
     monkeypatch.setattr(probe.subprocess,"run",fake)
-    monkeypatch.setattr(sys,"argv",["test","ready","--image",IMAGE])
+    monkeypatch.setattr(sys,"argv",["test","ready","--image",IMAGE,"--port","18443"])
     monkeypatch.setattr("builtins.input",lambda _: "NO" if fault=="cancel" else "RESTART")
     times=iter(range(0,10000,50))
     monkeypatch.setattr(gate,"time",SimpleNamespace(monotonic=lambda:next(times),sleep=lambda _:None))
@@ -130,3 +130,57 @@ def test_full_gate(monkeypatch, capsys, fault):
         assert capsys.readouterr().out.count("PC5_READY_OK")==1
         assert calls[-1]==["volume","rm",NAME] and len(settings)==2
     assert not any(a[0] in ("start","restart","stop","kill","prune") for a in calls)
+
+@pytest.mark.parametrize("fault", ["", "stopped-always", "node", "volume", "port", "socket", "different-id",
+                                   "different-config", "different-volume", "absent", "stopped", "changed-policy"])
+def test_existing_workload(monkeypatch, capsys, fault):
+    old = "f"*64
+    item = dict(Id=old, Name="/existing", Image=IMAGE, Config={"Env":["hidden-variable"]},
+                HostConfig=dict(RestartPolicy=dict(Name="always"), NetworkMode="bridge", Privileged=False,
+                                PortBindings={"80/tcp":[dict(HostPort="43001")]}),
+                State=dict(Status="running",Running=True,Paused=False,Restarting=False,Dead=False),
+                NetworkSettings=dict(Ports={}), Mounts=[dict(Type="volume", Name="data", Source="/data")])
+    def existing(*a):
+        if a[0]=="ps":
+            return old
+        if a[0]=="volume":
+            return ""
+        assert a==("inspect","--type=container",old)
+        return json.dumps([item])
+    if fault=="stopped-always":
+        item["State"].update(Status="exited",Running=False)
+    if fault=="node":
+        item["Name"]="/saintvision-nod_abc"
+    if fault=="volume":
+        item["Mounts"][0]["Name"]=gate.VOLUME
+    if fault=="port":
+        item["HostConfig"]["PortBindings"]["80/tcp"][0]["HostPort"]="18443"
+    if fault=="socket":
+        item["Mounts"][0].update(Type="bind",Source="/var/run/docker.sock")
+    if fault in ("stopped-always","node","volume","port","socket"):
+        with pytest.raises(ValueError):
+            gate.inventory(existing,18443)
+        return
+    monkeypatch.setattr(gate, "desktop",lambda:{1})
+    monkeypatch.setattr(gate,"settings",lambda:None)
+    monkeypatch.setattr("builtins.input",lambda _: "RESTART")
+    _, before, port = gate.prepare(existing,18443)
+    printed = capsys.readouterr().out
+    assert "/existing running always" in printed and "hidden-variable" not in printed
+    if fault=="different-id":
+        item["Id"]=CID
+    if fault=="different-config":
+        item["Config"]["Env"]=[]
+    if fault=="different-volume":
+        item["Mounts"][0]["Name"]="other"
+    if fault=="stopped":
+        item["State"].update(Status="exited",Running=False)
+    if fault=="changed-policy":
+        item["HostConfig"]["RestartPolicy"]["Name"]="no"
+    if fault=="absent":
+        existing=lambda *args:""
+    if fault:
+        with pytest.raises(ValueError):
+            gate.require(gate.inventory(existing,port)==before, "not restored")
+    else:
+        assert gate.inventory(existing,port)==before
