@@ -5,7 +5,9 @@ import { GIT_UNCONFIRMED, gitProblem } from '@/shared/api/gitProblem';
 import { sessionOwner } from '@/shared/api/sessionOwner';
 import { Button } from '@/shared/ui/Button';
 import { rejectSingle } from '@/shared/api/approvalConfirmation';
+import { useApprovalModeUnread } from '@/shared/api/approvalMode';
 import { SINGLE_OPERATOR_LABEL, singleOperatorFacts } from '@/shared/api/singleOperator';
+import { ApprovalModeHold } from '@/features/approvals/ApprovalModeNotice';
 import { SingleDecision, SingleOperatorApproval } from '@/features/approvals/SingleOperatorApproval';
 
 /** What a Git proposal would write: the same words before and after the approval login. */
@@ -66,6 +68,7 @@ export function GitReview({ projectId, proposed }: {projectId: string; proposed?
     if (restored) void perform(restored);
     return () => { sequence.current++; };
   }, [projectId, storageKey, proposed?.operationId]);
+  const modeUnread = useApprovalModeUnread();
   const approvals = new Set(view?.votes.filter(v => v.decision === 'approve').map(v => v.actorId)).size;
   const single = view ? singleOperatorFacts(view) : null;
   const mayApply = single ? single.operatorDecision?.decision === 'approve' : approvals >= 2;
@@ -88,8 +91,9 @@ export function GitReview({ projectId, proposed }: {projectId: string; proposed?
             Git 제안 거절
           </Button>
         </>}
+        {!single && <ApprovalModeHold />}
         {!single && (['approve','reject'] as const).map(decision =>
-          <Button size="sm" variant="secondary" key={decision} disabled={busy} onClick={() => perform(view.operationId, () =>
+          <Button size="sm" variant="secondary" key={decision} disabled={busy || decision === 'approve' && modeUnread} onClick={() => perform(view.operationId, () =>
             voteWorkspaceGit(projectId,view.operationId,view.contentDigest,decision))}>
             {decision === 'approve' ? 'Git 제안 승인' : 'Git 제안 거절'}
           </Button>)}

@@ -1,9 +1,10 @@
 import { useRef, useState } from 'react';
 import type { ApprovalModeView, SingleDocumentView } from '../../../../../packages/contracts-ts/src';
 import { goToApprovalLogin } from '@/features/auth/approvalLogin';
+import { ApprovalModeHold } from '@/features/approvals/ApprovalModeNotice';
 import { SingleDecision, SingleOperatorApproval, singleFailure } from '@/features/approvals/SingleOperatorApproval';
 import { fetchSingleDocument, fetchUseProof, isSingleDocument, rejectSingle, startLoginCheck } from '@/shared/api/approvalConfirmation';
-import { fetchApprovalMode, useApprovalMode } from '@/shared/api/approvalMode';
+import { approvalModeFailure, approvalModeUnread, readApprovalMode, useApprovalMode } from '@/shared/api/approvalMode';
 import { ApiError } from '@/shared/api/client';
 import { isValidUuid } from '@/shared/api/containment';
 import { SINGLE_OPERATOR_LABEL, singleOperatorFacts } from '@/shared/api/singleOperator';
@@ -99,6 +100,13 @@ export function ApprovalModePanel({ actor, onLeave = goToApprovalLogin }: Props)
     setError('');
     try { await work(); } catch (cause) { setError(singleFailure(cause, otherwise)); } finally { setBusy(false); }
   };
+  const read = async () => {
+    setBusy(true);
+    setError('');
+    try { setView(await readApprovalMode()); } catch (cause) {
+      if (!approvalModeUnread()) setError(`승인 방식을 읽지 못했습니다. ${approvalModeFailure(cause)}`); // Otherwise it is said above.
+    } finally { setBusy(false); }
+  };
   const single = mode === 'single-operator';
   return <div className="approval-mode" data-testid="approval-mode-panel" data-mode={mode ?? 'unknown'}>
     <h3>승인 방식</h3>
@@ -106,9 +114,10 @@ export function ApprovalModePanel({ actor, onLeave = goToApprovalLogin }: Props)
       <strong>{mode === null ? '아직 확인하지 못했습니다' : single ? SINGLE_OPERATOR_LABEL : '두 사람 승인 (요청한 사람은 승인할 수 없음)'}</strong>
       {view && view.approvalMode === mode && ` · 변경 번호 ${view.approvalModeVersion} · ${view.changedAt ? `${new Date(view.changedAt).toLocaleString('ko-KR')}에 바뀜` : '바뀐 적 없음'}`}
     </p>
+    <ApprovalModeHold />
     <p>승인 방식은 이 화면에서 바꿀 수 없습니다. 설치 담당이 도구로 바꿉니다.</p>
     <Button size="sm" variant="secondary" data-testid="approval-mode-read" disabled={!actor || busy}
-      onClick={() => void act(async () => setView(await fetchApprovalMode()), '승인 방식을 읽지 못했습니다.')}>승인 방식 다시 읽기</Button>
+      onClick={() => void read()}>승인 방식 다시 읽기</Button>
     <h4>승인 로그인 확인</h4>
     <p id="login-check-note">
       한 사람 승인에 쓸 로그인이 제대로 되는지 미리 해 봅니다. 비밀번호와 휴대전화의 일회용 번호로 로그인하면 서버가 결과를 보여 줍니다.

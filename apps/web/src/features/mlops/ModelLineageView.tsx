@@ -1,5 +1,5 @@
 import { useModelFileSize } from './useModelFileSize';
-import { useSingleOperatorMode } from '@/shared/api/approvalMode';
+import { useApprovalModeUnread, useSingleOperatorMode } from '@/shared/api/approvalMode';
 import React, { useState, useEffect, useRef } from 'react';
 import { ModelLineage, ModelCommitObservation, ProblemDetails, RunItem } from '@/contracts/types';
 import type { ModelVersionResponse } from '@/contracts/model-version-response';
@@ -470,12 +470,13 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     modelRegistryObservation.generateIdempotencyKey('rel')
   );
   const singleMode = useSingleOperatorMode();
+  const modeUnread = useApprovalModeUnread();
   const conditions = useVersionConditions(
     projectId.trim(), modelId.trim(), version.trim(),
     activeTab === 'deploy' || (activeTab === 'release' && effectiveCanApprove) ? activeTab : '', relResult,
   );
   const releaseMissing = [...conditions.releaseMissing, ...declarationMismatch(conditions, relLicensePolicy, relClassification)];
-  const releaseDone = conditions.stage === 'released' ? singleMode ? '이미 릴리스된 버전입니다. 한 사람 승인 방식에서는 배포 기록을 남길 수 없습니다.' : '이미 릴리스된 버전입니다. 이어서 배포 기록 탭에서 두 사람의 승인을 받으세요.' : '';
+  const releaseDone = conditions.stage === 'released' ? singleMode ? '이미 릴리스된 버전입니다. 한 사람 승인 방식에서는 배포 기록을 남길 수 없습니다.' : modeUnread ? '이미 릴리스된 버전입니다.' : '이미 릴리스된 버전입니다. 이어서 배포 기록 탭에서 두 사람의 승인을 받으세요.' : '';
   const releaseWaits = conditions.state === 'checking' || !!releaseDone || releaseMissing.length > 0;
   const submittedRelKeysRef = useRef<Set<string>>(new Set());
 
@@ -1654,7 +1655,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
                 {gitPublishes.error
                   ? `Git 게시 목록을 불러오지 못했습니다. ${gitPublishes.error}`
                   : gitPublishes.items?.length === 0
-                    ? `이 프로젝트에는 끝난 Git 게시가 없습니다. 개발 에디터에서 Git 제안을 만들고 ${singleMode ? '운영자의' : '두 사람의'} 승인을 받아 게시하세요.`
+                    ? `이 프로젝트에는 끝난 Git 게시가 없습니다. 개발 에디터에서 Git 제안을 만들고 ${singleMode ? '운영자의 ' : modeUnread ? '' : '두 사람의 '}승인을 받아 게시하세요.`
                     : '저장소와 커밋은 서버가 게시 기록에서 확인합니다.'}
               </p>
               <label htmlFor="select-register-eval-run">

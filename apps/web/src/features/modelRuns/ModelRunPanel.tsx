@@ -13,7 +13,7 @@ import {
 } from '@/shared/api/modelRuns';
 import { StartBlockReasons } from '@/features/studio/StartBlockReasons';
 import type { WorkspaceStartReadiness } from '../../../../../packages/contracts-ts/src';
-import { useSingleOperatorMode } from '@/shared/api/approvalMode';
+import { useApprovalModeUnread, useSingleOperatorMode } from '@/shared/api/approvalMode';
 import { SINGLE_OPERATOR_LABEL } from '@/shared/api/singleOperator';
 import { ModelRunProgress } from './ModelRunProgress';
 import { ModelRunRefusalNotice } from './ModelRunRefusalNotice';
@@ -57,6 +57,7 @@ export const ModelRunPanel: React.FC<ModelRunPanelProps> = ({
   projectId, nodes = [], parentRunId, modelId = '', modelVersion = '', onNavigateApproval, onNavigateRun, onChanged,
 }) => {
   const singleMode = useSingleOperatorMode();
+  const modeUnread = useApprovalModeUnread();
   const account = currentAccount();
   const scope = account && { ...account, projectId };
   const name = useId();
@@ -223,8 +224,8 @@ export const ModelRunPanel: React.FC<ModelRunPanelProps> = ({
     <section className="model-run" aria-label={parentRunId ? '모델 실행 재시도' : '모델 실행'} data-testid="model-run-panel">
       <h4>{parentRunId ? '모델 실행 재시도' : '모델 실행과 재시도'}</h4>
       <p>
-        준비를 누르면 자리를 5분 동안 잡아 두기만 합니다. {singleMode ? '운영자 한 사람이 승인하고' : '요청한 사람이 아닌 두 사람이 승인하고'}, 요청한 사람이 시작을 눌러야 실행됩니다.
-        실패해도 저절로 다시 실행되지 않습니다. 재시도할 때마다 다시 준비하고 {singleMode ? '운영자의 승인을' : '두 사람의 승인을'} 새로 받습니다.{singleMode && ` ${SINGLE_OPERATOR_LABEL}`}
+        준비를 누르면 자리를 5분 동안 잡아 두기만 합니다. {singleMode ? '운영자 한 사람이 승인하고' : modeUnread ? '승인을 받고' : '요청한 사람이 아닌 두 사람이 승인하고'}, 요청한 사람이 시작을 눌러야 실행됩니다.
+        실패해도 저절로 다시 실행되지 않습니다. 재시도할 때마다 다시 준비하고 {singleMode ? '운영자의 승인을' : modeUnread ? '승인을' : '두 사람의 승인을'} 새로 받습니다.{singleMode && ` ${SINGLE_OPERATOR_LABEL}`}
       </p>
 
       {visibleRun && (
