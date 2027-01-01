@@ -5,6 +5,7 @@ name: Product browser journeys
 on:
   push:
     branches:
+      - ci/claude/c15-all
       - agent/claude/final-release
       - trial/next-final-*
   pull_request:
