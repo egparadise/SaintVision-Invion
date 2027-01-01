@@ -371,7 +371,7 @@ def test_warning_covers_nothing(a):
 
 @installed
 def test_save_conflict(a):
-    """Someone else saves the same file first. Keep mine, and the next time take theirs."""
+    """Someone else saves the same file first: the save is refused. Keep mine, and the next time take theirs."""
     run = run_program(a, "printed", PRINTS.decode(), "succeeded")
     folder, trouble, looks = a.out / "browser", [], []
     views = sizes(a, folder)
@@ -408,7 +408,11 @@ def test_save_conflict(a):
                 with other.expect_response(lambda r: r.request.method in ("PUT", "POST") and "/files" in r.url) as answer:
                     other.locator(save).click()
                 assert answer.value.ok, answer.value.status
-                hands.press(name + ": save", save, conflict)
+                refused = '[data-testid="editor-save-error-banner"]'
+                hands.press(name + ": save", save, refused)
+                look.note(name + " refusal says", page.locator(refused).inner_text())
+                # The refusal asks the person to open the checkout again, and there the conflict is shown.
+                hands.press(name + ": open again", 'button:has-text("체크아웃 열기")', conflict)
                 look.note(name + " conflict says", page.locator(conflict).inner_text())
                 hands.picture(name.replace(" ", "-") + "-conflict")
 
