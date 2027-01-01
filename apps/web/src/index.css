@@ -177,6 +177,19 @@ button {
   }
 }
 
+.portal-header {
+  position: sticky;
+  top: 0;
+}
+
+/* In a small window, or a large one magnified (1280 by 1024 at 400% is about 320 by 256), the wrapped
+   header would cover all of the page. There it scrolls away with the page (WCAG 1.4.10, 2.4.11). */
+@media (max-width: 1023px), (max-height: 600px) {
+  .portal-header {
+    position: static;
+  }
+}
+
 a {
   color: var(--color-brand-primary);
   text-decoration: none;
