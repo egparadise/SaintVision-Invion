@@ -231,11 +231,12 @@ class Linux:
         port = server.server_port
         server.server_close()
         source = TRUST / "founding" / doc["operation"] / "material"
-        import node_signed_layout as layout
-        path = r.tmp / slot
-        worker=r.tmp/"workers"/slot
-        worker.mkdir(mode=0o700,parents=True)
+        from node_layout_endpoint import paths
+        if slot=="node5":
+            assert docker("volume","create","sv-pc5-fixed")=="sv-pc5-fixed"
+        path,worker = paths(slot)
         self.configs[slot],self.workers[slot]=path,worker
+        worker.mkdir(mode=0o700,parents=True)
         path.mkdir(mode=0o755)
         path.chmod(0o755)
         state = path / "state"
@@ -272,38 +273,16 @@ class Linux:
             "--tls-key",
             "/config/node-key.pem",
         ]
-        sock="/var/run/docker.sock"
-        gid=os.stat(sock).st_gid
-        assert gid>0
-        cid = docker(
-            "create", "--user","1000:1000", "--network","bridge",
-            "--name","saintvision-"+device.lower(),"--group-add",str(gid),
-            "--mount",f"type=bind,src={sock},dst={sock}",
-            "--cpus","0.5","--pids-limit","128","--memory","256m",
-            "--read-only",
-            "--cap-drop",
-            "ALL",
-            "--security-opt",
-            "no-new-privileges",
-            "--mount",
-            f"type=bind,source={state},target=/state",
-            "--mount", f"type=bind,source={path},target=/config,readonly",
-            "--publish",
-            f"{self.hosts[slot]}:{port}:8443",
-            self.node_image,"--serve",*common,
+        cmd=["--serve",*common,
             "--client-ca","/config/client-ca.pem",
             "--public-key","/config/launch-signer.pub",
             "--profile","lan-test-v1","--image",self.job_image,"--executable","/probe",
-            "--socket",sock,"--listen","0.0.0.0:8443",
-        )
-        entry, _ = layout.inspect_projection(cid)
-        measured = dict(image=entry["Image"], config=entry["Config"], host=entry["HostConfig"], mounts=entry["Mounts"])
-        raw = canonical(dict(purpose=layout.PURPOSE, tenant=r.tenant, epoch=r.epoch, node=device,
-                             generation=1, expires=doc["expires"], image=self.node_image, configSource=str(path),
-                             stateSource=str(state), containerSpec=digest(canonical(measured)), socket=dict(group=gid,source=sock,target=sock,writable=True),
-                             cpuArgs=dict(profile="lan-test-v1",image=self.job_image,executable="/probe")))
+            "--socket","/var/run/docker.sock","--listen","0.0.0.0:8443"]
+        target = r.tmp / (slot+"-creation.json")
+        r.put(target,canonical(dict(slot=slot,address=self.hosts[slot],port=port,image=self.node_image,command=cmd)))
+        cid=tool("node_host_container","--founding-first","--plan",target).decode()
+        assert len(cid)==64
         for directory, content in (
-            ("transition-layout", {"layout.json": raw,"layout.sig":r.operator.sign(layout.DOMAIN+raw)}),
             ("transition-approval", {name:(TRUST/name).read_bytes() for name in ("operator.pub","operator.spki-sha256")}),
         ):
             dest = path/directory
@@ -314,17 +293,37 @@ class Linux:
                 r.put(dest/name,value)
                 os.chown(dest/name,0,1000)
                 (dest/name).chmod(0o440)
-        import node_fixed_host as host
-        binding = canonical(dict(purpose=host.PURPOSE,workerRoot=str(worker),node=device,
-            tenant=r.tenant,epoch=r.epoch,generation=1,expires=doc["expires"],container=cid,
-            configSource=str(path),stateSource=str(state),configObject=host.object_id(path,0),
-            stateObject=host.object_id(state,1000),layout=digest(raw),executable=digest(self.executable)))
-        r.put(worker/"fixed-host.json",binding)
-        r.put(worker/"fixed-host.sig",r.operator.sign(host.PURPOSE.encode()+bytes(1)+binding))
-        host.inspect_target(worker)
-        docker("start",cid)
         self.live[slot]=(cid,common)
-        self.r.mark(slot+" started")
+        self.r.mark(slot+" created")
+
+    def sign_layouts(self,doc):
+        import node_layout_fleet as fleet
+        from contextlib import redirect_stdout
+        import io
+        from unittest.mock import patch
+        from node_transition_approval import secure
+        r=self.r
+        folder=r.tmp/"pc5"
+        key=folder/"writer-operator"
+        secret=secrets.token_hex(32)
+        from cryptography.hazmat.primitives import serialization as ser
+        r.put(key/"operator.pk8",r.operator.private_bytes(ser.Encoding.PEM,ser.PrivateFormat.PKCS8,
+              ser.BestAvailableEncryption(secret.encode())))
+        for name in ("operator.pub","operator.spki-sha256"):
+            r.put(key/name,(TRUST/name).read_bytes())
+        endpoint=str(Path("tools/node_layout_endpoint.py").resolve())
+        gate=[sys.executable,str(Path("tools/node_layout_gate.py").resolve())]
+        r.put(TRUST/"layout-state",str(self.state).encode())
+        def protected(path,owner_only=False):
+            assert path.is_relative_to(folder)
+            return secure(path)
+        expires=datetime.fromisoformat(doc["expires"]).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with patch.object(fleet,"ENTRY",endpoint),patch.object(fleet,"TRUST",folder),patch.object(fleet,"secure",protected),patch.object(fleet,"password",lambda:secret.encode()),patch("builtins.input",return_value="START FIVE"),redirect_stdout(io.StringIO()):
+            fleet.run(doc,self.ids,{slot:[sys.executable,endpoint] for slot in self.ids},self.node_image,expires,gate=gate,founding=digest(canonical(doc)))
+        for slot,root in self.workers.items():
+            assert (root/"founding-start.done").read_bytes()==(root/"founding-start.json").read_bytes()
+            assert docker("inspect","--format","{{.State.Status}}",self.live[slot][0])=="running"
+        self.r.mark("five signed layouts and first starts under live gate")
 
     def floor(self,slot,nonce):
         cid,common=self.live[slot]
@@ -604,7 +603,7 @@ class Linux:
                 assert c.execute("UPDATE inv.tenant_controls SET kill_switch=%s,version=version+1 WHERE tenant_id=%s AND kill_switch=%s",(enabled,r.tenant,not enabled)).rowcount==1
         gate(False)
         try:
-            ObservationWorker(db,client).once(r.tenant)
+            assert ObservationWorker(db,client).once(r.tenant)["observed"]==5
             node=self.ids["node2"]
             ch=NodeChannels(db).snapshot(NodePrincipal(r.tenant,node))
             state=dict(tenantId=r.tenant,nodeId=node,epoch=r.epoch)
