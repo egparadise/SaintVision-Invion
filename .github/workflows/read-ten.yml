@@ -1,0 +1,59 @@
+name: Five daemons ten running jobs - browser reads, policy and events
+on:
+  push:
+    branches: [ci/codex/screen-ten-15]
+permissions:
+  contents: read
+jobs:
+  docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      INV_RUN_NODE_TESTS: '1'
+      PYTHONPATH: .:src:services/control-plane/src:tools:tests:tests/integration
+      INV_LIVE_RENEWAL: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+          cache-dependency-path: services/node-agent/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - run: python -m pip install -q -r requirements-test.txt playwright==1.62.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Build the actual Node, PID 1 and synthetic workload
+        working-directory: services/node-agent
+        run: |
+          mkdir -p "$RUNNER_TEMP/image/git-root"
+          export CGO_ENABLED=0
+          go build -o "$RUNNER_TEMP/inv-node" ./cmd/inv-node
+          go build -o "$RUNNER_TEMP/image/inv-supervisor" ./cmd/inv-supervisor
+          go build -o "$RUNNER_TEMP/image/probe" ./tests/probe
+          cp tests/probe/Dockerfile "$RUNNER_TEMP/image/"
+          docker build --network=none -q -t inv-live:ci "$RUNNER_TEMP/image"
+          echo "INV_NODE_BINARY=$RUNNER_TEMP/inv-node" >> "$GITHUB_ENV"
+          echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' inv-live:ci)" >> "$GITHUB_ENV"
+      - name: Measure browser API calls (hosted diagnostic only)
+        run: |
+          mkdir -p dist
+          lscpu | grep -E '^(CPU\(s\)|Model name):'
+          python -m pytest -q -s --tb=short tests/integration/read_ten_trial.py tests/integration/test_control_api.py::test_event_stream_closes_on_token_expiry_and_can_reconnect tests/integration/test_control_api.py::test_per_run_event_order_blocks_late_commit_and_never_exposes_payload
+          test -s dist/read-ten.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: read-ten
+          path: dist/read-ten.json
+          retention-days: 30
