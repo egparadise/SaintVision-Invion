@@ -40,6 +40,15 @@ def wire(label,**data):
 def windows():
     import subprocess
     from winpty import PtyProcess
+    import win32api, win32security, win32con
+    from node_bootstrap_windows import CHECK
+    # Hosted CI uses an elevated Administrators default owner. Create as the
+    # actual operator SID, as on a normal desktop, for this process tree only.
+    token=win32security.OpenProcessToken(win32api.GetCurrentProcess(),win32con.TOKEN_QUERY|win32con.TOKEN_ADJUST_DEFAULT)
+    me=win32security.GetTokenInformation(token,win32security.TokenUser)[0]
+    if win32security.GetTokenInformation(token,win32security.TokenOwner)!=me:
+        ok("select operator as process default owner")
+        win32security.SetTokenInformation(token,win32security.TokenOwner,me)
     setup=wire("setup")
     tenant=json.loads(setup["grant"])["tenant"]
     pub=Path.home()/"SaintVisionIssuance"/"issuance"
@@ -53,7 +62,20 @@ def windows():
         buf=seen=""
         for prompt,value in [*answers,("FINISHED",None)]:
             while prompt not in buf:
-                buf+=proc.read()
+                try:
+                    buf+=proc.read()
+                except EOFError:
+                    for tag in ("READY","STOP","TypeError","ValueError","FileNotFoundError","ModuleNotFoundError","RuntimeError","ParserError","Owner","ACL","UnauthorizedAccess","Exception","Traceback","ImportError","KEY OK"):
+                        if tag in buf: ok(tag)
+                    for path in (pub.parent,pub,book,ex):
+                        if path.exists():
+                            r=subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",CHECK],
+                                env=dict(os.environ,SV_CHECK_PATH=str(path)),capture_output=True)
+                            if r.returncode:
+                                for tag in ("untrusted ACL","owner","unsupported ACL","reparse point","null ACL","local NTFS required"):
+                                    if tag.encode() in r.stderr: ok(tag)
+                                break
+                    raise
                 seen+=buf
                 buf=re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]","",buf)
                 assert not any(x in buf for x in password.values())

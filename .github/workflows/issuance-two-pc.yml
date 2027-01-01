@@ -22,7 +22,7 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install cryptography
       - if: runner.os == 'Windows'
-        run: python -m pip install pywinpty
+        run: python -m pip install pywinpty pywin32
       - if: runner.os == 'Linux'
         run: |
           python -m pip install pexpect -r requirements-backend.txt
