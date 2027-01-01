@@ -107,8 +107,8 @@ def exercise(db,runtime,keys,plan,kill,k,trust,cmd,wire,password,ok):
     def start(slot):
         server = servers[slot]
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        cf = tmp_path / (slot + ".pem")
-        kf = tmp_path / (slot + ".key")
+        cf = tmp / (slot + ".pem")
+        kf = tmp / (slot + ".key")
         put(cf, pem(leaves[slot]) + pem(issuer[1]))
         put(kf, private_pem(keys[slot]))
         ctx.load_cert_chain(cf, kf)
@@ -264,7 +264,15 @@ def exercise(db,runtime,keys,plan,kill,k,trust,cmd,wire,password,ok):
         put(tmp/"workers"/(n+".pem"),private_pem(keys[slot]))
     regular=trust/"issuance/regular"/tenant
     put(regular/"ca.pem",chain)
-    pilot_env=dict(os.environ,PYTHONPATH=str(src))
+    diagnostic=tmp/"diagnostic"
+    put(diagnostic/"sitecustomize.py",b"""import sys,os
+def trace(frame,event,arg):
+    if event=='exception' and frame.f_code.co_filename.startswith('/root/rehearsal/normal/tools/'):
+        print('LOC',os.path.basename(frame.f_code.co_filename),frame.f_lineno,file=sys.stderr)
+    return trace
+sys.settrace(trace)
+""")
+    pilot_env=dict(os.environ,PYTHONPATH=str(src)+":"+str(diagnostic))
     old_request=None
     for turn,version in (("one",1),("two",2)):
         work=tmp/turn
@@ -284,6 +292,8 @@ def exercise(db,runtime,keys,plan,kill,k,trust,cmd,wire,password,ok):
                 ok("stale import refused")
                 return
             if r.returncode:
+                for f,n in re.findall(rb"LOC ([a-zA-Z0-9_]+.py) ([0-9]+)",r.stderr)[-8:]:
+                    ok(f.decode()+" "+n.decode())
                 for tag in ("ImportError","ModuleNotFoundError","ValueError","PermissionError","OperationalError","TypeError","AttributeError","KeyError","NameError","FileNotFoundError","AssertionError","usage:"):
                     if tag.encode() in r.stderr:ok(tag.rstrip(":"))
                 raise ValueError()
@@ -302,7 +312,12 @@ def exercise(db,runtime,keys,plan,kill,k,trust,cmd,wire,password,ok):
         approval=wire("proof-"+turn)["proof"].encode()
         put(work/"approval.json",approval)
         ok(turn+" signed approval")
+        def hashes(name,expected):
+            out=subprocess.check_output(["bash","-ec",cmd[name]],env=dict(os.environ,Work=str(work)))
+            assert [line.split()[0].decode() for line in out.splitlines()]==list(map(e._sha,expected))
+            ok(turn+" "+name+" matched")
         def sign(stop=False):
+            hashes("beforeSign",[raw,approval])
             child=pexpect.spawn("bash",["-ec",cmd["sign"]],env=dict(os.environ,Work=str(work)),encoding="utf8",echo=False,timeout=40)
             if stop or turn in ("fresh","two"):
                 child.expect_exact("Key passphrase:")
@@ -320,8 +335,10 @@ def exercise(db,runtime,keys,plan,kill,k,trust,cmd,wire,password,ok):
             sign(True)
             assert not (work/"response.json").exists()
             assert (regular/("issue-"+info["operation"])).exists()
-            r=subprocess.run(["bash","-ec",cmd["sign"]],env=dict(os.environ,Work=str(work)),capture_output=True,input=b"")
-            assert r.returncode!=0 and b"Renewal stopped" in r.stderr
+            probe=pexpect.spawn("bash",["-ec",cmd["sign"]],env=dict(os.environ,Work=str(work)),encoding="utf8",echo=False,timeout=12)
+            probe.expect(pexpect.EOF)
+            probe.close()
+            assert probe.exitstatus==1 and "Renewal stopped" in probe.before and "Key passphrase:" not in probe.before
             ok("spent request after kill refused")
             turn="fresh"
             work=tmp/turn
@@ -343,6 +360,7 @@ def exercise(db,runtime,keys,plan,kill,k,trust,cmd,wire,password,ok):
         sign()
         response=(work/"response.json").read_bytes()
         assert json.loads(response)["requestHash"]==info["requestHash"]
+        hashes("beforeImport",[approval,response])
         batch=command("import",args)
         assert batch["prepared"] and batch["nodeCount"]==5 and not batch["privateKeyTransferred"]
         assert command("import",args)["idempotentReplay"]
