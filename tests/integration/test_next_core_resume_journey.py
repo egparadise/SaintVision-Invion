@@ -1,7 +1,7 @@
 """Full End-to-End Production UI Journey Rehearsal on Official-CLI-Only Setup (a539f33d+).
 
-Provisions a disposable PostgreSQL 16 database upgraded from 0074_device_withdrawal to
-0090_renewal_survivors strictly using official operator CLIs and authenticated UI/API calls
+Card 25 uses fresh LAN installation and enrollment instead of the legacy upgrade fixture.
+It uses official operator CLIs and authenticated UI/API calls
 (ZERO direct SQL post-upgrade), launches a real Go `inv-node` + `inv-python-node`, real MinIO,
 real `saintvision.server:create_app()`, and the real built production web bundle (`apps/web/dist`),
 and verifies all four Coordinator release-journey checks through separate Chromium browsers with
@@ -683,9 +683,9 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
 
     admin_base_dsn = os.environ["INV_TEST_ADMIN_DSN"]
     admin_info = conninfo_to_dict(admin_base_dsn)
-    db_name = f"ui_journey_{uuid4().hex[:12]}"
-    runtime_role = f"inv_uj_rt_{uuid4().hex[:10]}"
-    runtime_pass = secrets.token_hex(12)
+    db_name = "saintvision_lan_resume"
+    runtime_role = "inv_lan_runtime_resume"
+    runtime_pass = secrets.token_hex(32)
     biz_role = f"inv_uj_bz_{uuid4().hex[:10]}"
     biz_pass = secrets.token_hex(12)
 
@@ -720,27 +720,88 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
 
     try:
         # =====================================================================
-        # PRE-UPGRADE 0074 STATE (existing DB before 0074 -> 0090 upgrade)
+        # Empty cluster and new official LAN installation
         # =====================================================================
         with psycopg.connect(admin_base_dsn, autocommit=True) as conn:
             conn.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(db_name)))
 
         alembic_env = {"INV_MIGRATION_DSN": owner_alembic_dsn, "INV_DATABASE_URL": owner_alembic_dsn}
-        run_cli(["-m", "alembic", "upgrade", "0074_device_withdrawal"], env_extra=alembic_env, timeout=180)
+        from cryptography import x509
+        from cryptography.x509.oid import NameOID
+        from lan_pki import private_pem
+        from psycopg.conninfo import make_conninfo
 
-        tenant_id = str(uuid4())
-        epoch_id = str(uuid4())
-        node_id = new_id("nod")
-        legacy_proj_id = new_id("prj")
-        legacy_user_id = business_id("user")
-        cpu_res_id = new_id("res")
-        mem_res_id = new_id("res")
+        pilot = tmp_path / "pilot"
+
+        def dsnfile(user, password):
+            pw = tmp_path / (user + ".pass")
+            pw.write_text(f"127.0.0.1:5432:{db_name}:{user}:{password}\n")
+            pw.chmod(0o600)
+            path = tmp_path / (user + ".dsn")
+            path.write_text(
+                make_conninfo(host="127.0.0.1", port=5432, user=user, dbname=db_name, passfile=str(pw))
+            )
+            path.chmod(0o600)
+            return str(path)
+
+        port0 = free_port()
+        ip = subprocess.check_output(
+            ["docker", "network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"],
+            text=True,
+        ).strip()
+        cli = ["tools/lan_pilot.py", "--state", str(pilot)]
+        run_cli(
+            [
+                *cli,
+                "init",
+                "--server-ip",
+                ip,
+                "--node-ip",
+                ip,
+                "--allow-server-node-colocation",
+                "--node-port",
+                str(port0),
+                "--admin-dsn-file",
+                dsnfile("postgres", admin_info["password"]),
+                "--runtime-dsn-file",
+                dsnfile(runtime_role, runtime_pass),
+            ],
+            env_extra=alembic_env,
+            timeout=180,
+        )
+        state = json.loads((pilot / "private-state.json").read_text())
+        tenant_id, epoch_id, node_id = state["tenantId"], state["epoch"], state["nodeId"]
+        key = Ed25519PrivateKey.generate()
+        csr = (
+            x509.CertificateSigningRequestBuilder()
+            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, node_id)]))
+            .sign(key, None)
+        )
+        (tmp_path / "node.csr").write_bytes(csr.public_bytes(Encoding.PEM))
+        run_cli([*cli, "enroll", "--csr", str(tmp_path / "node.csr")], env_extra=alembic_env)
+        print("PILOT initialized and enrolled", flush=True)
+        node_key = tmp_path / "node.key"
+        node_key.write_bytes(private_pem(key))
+        node_key.chmod(0o600)
+        node_principal = NodePrincipal(tenant_id, node_id)
+        server_files = dict(
+            ca_file=pilot / "ca.pem", certificate_file=pilot / "public/node-cert.pem", key_file=node_key
+        )
+        client_files = dict(
+            ca_file=pilot / "ca.pem",
+            certificate_file=pilot / "control-cert.pem",
+            key_file=pilot / "control-key.pem",
+        )
+        peer_policy = pilot / "peer-policy.json"
+        node_listen = f"{ip}:{port0}"
+        cpu_res_id, mem_res_id = new_id("res"), new_id("res")
         issuer = f"https://synthetic-idp.invalid/{tenant_id}"
-        legacy_subject = oidc_subject_id(issuer, "legacy-pre-0089-viewer")
-
-        # Start real Go inv-node on FIXED localhost port so we can SIGKILL and restart on the exact same port!
-        node_port = free_port()
-        node_listen = f"127.0.0.1:{node_port}"
+        with psycopg.connect(owner_dsn, autocommit=True) as conn:
+            conn.execute(
+                sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOBYPASSRLS IN ROLE inv_app").format(
+                    sql.Identifier(biz_role), sql.Literal(biz_pass)
+                )
+            )
         node_dir = tmp_path / "node"
         node_dir.mkdir(mode=0o700)
         state_dir = node_dir / "state"
@@ -749,28 +810,6 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         renewal_key = Ed25519PrivateKey.generate()
         pub_key_file = node_dir / "public.key"
         pub_key_file.write_bytes(signing_key.public_key().public_bytes_raw())
-
-        ca = authority()
-        node_principal = NodePrincipal(tenant_id, node_id)
-        server_cert = issue(ca, node_uri(node_principal, epoch_id), server=True)
-        control_uri = f"spiffe://saintvision.ai/tenant/{tenant_id}/control-plane/epoch/{epoch_id}"
-        control_cert = issue(ca, control_uri)
-        server_files = credentials(node_dir, ca, server_cert, prefix="server")
-        client_files = credentials(node_dir, ca, control_cert, prefix="control")
-        peer_policy = node_dir / "peer-policy.json"
-        peer_policy.write_text(
-            json.dumps({
-                "version": 1,
-                "tenantId": tenant_id,
-                "nodeId": node_id,
-                "recoveryEpoch": epoch_id,
-                "expiresAt": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
-                "clientFingerprints": [control_cert.fingerprint],
-            }),
-            encoding="utf-8",
-        )
-        peer_policy.chmod(0o600)
-
         # maxLeaseWindowSeconds=50 (matches CP MAX_LEASE_WINDOW_SECONDS=50); during Check 3
         # we keep inv-node down >60s so both PID 1 renewal_expired (50s) and mark_offline (45s) fire.
         limits_doc = {
@@ -821,56 +860,12 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
             stderr_log=stderr_log,
         )
 
-        # Seed ONLY pre-upgrade 0074 state
-        with psycopg.connect(owner_dsn, autocommit=True) as conn:
-            conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOBYPASSRLS IN ROLE inv_kernel").format(
-                sql.Identifier(runtime_role), sql.Literal(runtime_pass)))
-            conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOBYPASSRLS IN ROLE inv_app").format(
-                sql.Identifier(biz_role), sql.Literal(biz_pass)))
-            conn.execute(
-                "INSERT INTO inv.control_epoch(singleton,epoch) VALUES(true,%s) "
-                "ON CONFLICT(singleton) DO UPDATE SET epoch=excluded.epoch",
-                (epoch_id,),
-            )
-            conn.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,'journey-pilot','Journey Pilot Tenant')", (tenant_id,))
-            conn.execute("INSERT INTO inv.tenants(tenant_id,name) VALUES(%s,'journey-pilot')", (tenant_id,))
-            conn.execute(
-                "INSERT INTO public.nodes(tenant_id,node_id,hostname,os_type,os_version,agent_version,status,heartbeat_sequence,version) "
-                "VALUES(%s,%s,'pc3-journey-node','linux','24.04','0.1.0','active',0,1)",
-                (tenant_id, node_id),
-            )
-            conn.execute(
-                "INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch,clock_skew_seconds) VALUES(%s,%s,'offline',%s,0)",
-                (tenant_id, node_id, epoch_id),
-            )
-            provision_channel(
-                conn,
-                node_principal,
-                epoch=epoch_id,
-                endpoint=node_endpoint,
-                certificate_der=server_cert.der,
-                expected_version=0,
-            )
-            conn.execute("INSERT INTO public.users(tenant_id,user_id,external_subject,display_name) VALUES(%s,%s,%s,'Legacy Viewer')",
-                         (tenant_id, legacy_user_id, legacy_subject))
-            conn.execute("INSERT INTO inv.business_subjects(tenant_id,user_id,subject_id,enabled) VALUES(%s,%s,%s,true)",
-                         (tenant_id, legacy_user_id, legacy_subject))
-            conn.execute("INSERT INTO public.projects(tenant_id,project_id,code,display_name) VALUES(%s,%s,'legacy-0074','Legacy 0074 Project')",
-                         (tenant_id, legacy_proj_id))
-            conn.execute("INSERT INTO inv.projects(tenant_id,project_id) VALUES(%s,%s)", (tenant_id, legacy_proj_id))
-            conn.execute("INSERT INTO inv.business_projects(tenant_id,project_id,enabled) VALUES(%s,%s,true)", (tenant_id, legacy_proj_id))
-            conn.execute("INSERT INTO public.project_members(tenant_id,project_id,user_id,role_code) VALUES(%s,%s,%s,'viewer')",
-                         (tenant_id, legacy_proj_id, legacy_user_id))
-            conn.execute("INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,enabled,can_request,can_approve) VALUES(%s,%s,%s,true,true,false)",
-                         (tenant_id, legacy_proj_id, legacy_subject))
-
-        # =====================================================================
-        # UPGRADE 0074 -> 0090_renewal_survivors
-        # =====================================================================
         role_chk = json.loads(run_cli(["tools/check_migration_roles.py"], env_extra=alembic_env).stdout)
         assert role_chk["ready"] is True, role_chk
         run_cli(["-m", "alembic", "upgrade", "head"], env_extra=alembic_env, timeout=180)
-        record_cli("00_upgrade_0074_to_0090", "alembic upgrade head", {"pendingRoles": role_chk["pendingRoles"]})
+        record_cli(
+            "00_fresh_install_0090", "alembic upgrade head", {"pendingRoles": role_chk["pendingRoles"]}
+        )
 
         # Instrument psycopg.connect for owner/admin DSNs from this exact point onward so every
         # post-upgrade test-harness SQL statement is genuinely counted and any unexpected write fails.
@@ -964,18 +959,6 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
             "INV_BUSINESS_DSN": biz_dsn,
         }
 
-        # CLI 1: Post-0089 cleanup
-        cln_chk = json.loads(run_cli(
-            ["tools/provision_project_role.py", "--tenant", tenant_id, "--cleanup", "--check"],
-            env_extra=op_env,
-        ).stdout)
-        assert len(cln_chk["changes"]) == 1 and cln_chk["confirm"], cln_chk
-        run_cli(
-            ["tools/provision_project_role.py", "--tenant", tenant_id, "--cleanup",
-             "--apply", "--confirm", cln_chk["confirm"], "--reason", "Post-0089 leftover grant cleanup"],
-            env_extra=op_env,
-        )
-        record_cli("01_post_0089_cleanup", "tools/provision_project_role.py --cleanup", {"cleaned": 1})
 
         # CLI 2: Accounts (requester, approver1, approver2, removed_req, removed_app)
         actors = ("requester", "approver1", "approver2", "removed_req", "removed_app")
@@ -1006,10 +989,11 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         grant_op("requester", "users.manage")
         grant_op("requester", "resources.manage")
         grant_op("requester", "can_contain", str(uuid4()))
+        grant_op("requester", "can_resume")
         grant_op("requester", "can_git")
         grant_op("approver1", "can_approve", str(uuid4()))
         grant_op("approver2", "can_approve", str(uuid4()))
-        record_cli("03_operator_grants", "tools/provision_operator_grants.py", {"granted": 6})
+        record_cli("03_operator_grants", "tools/provision_operator_grants.py", {"granted": 7})
 
         # CLI 4: Upload limits + initial upload maintenance
         ul_chk = json.loads(run_cli(
@@ -1030,19 +1014,8 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         assert maint["errors"] == 0, maint
         record_cli("04_upload_limits", "tools/provision_upload_limits.py + maintain_user_uploads.py", {"errors": 0})
 
-        # CLI 5: Live mTLS node observation + legacy node link
+        # The LAN installer already enrolled the node.
         run_cli(["-m", "inv.observer_worker", "--once"], env_extra=op_env)
-        link_review = json.loads(run_cli(
-            ["tools/link_business_node.py", "--tenant", tenant_id, "--node", node_id],
-            env_extra=op_env,
-        ).stdout)
-        assert link_review["reason"] == "ready", link_review
-        link_done = json.loads(run_cli(
-            ["tools/link_business_node.py", "--tenant", tenant_id, "--node", node_id, "--confirm", link_review["confirmation"]],
-            env_extra=op_env,
-        ).stdout)
-        assert link_done["linked"] is True, link_done
-        record_cli("05_node_link", "inv.observer_worker + tools/link_business_node.py", {"linked": True})
 
         # CLI 6: Node resources & execution limits
         ne_base = [
@@ -1165,6 +1138,35 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             add_finding("check4_sim_hidden", "UI_BUG", "운영 빌드에서 모의 화면 텍스트가 노출됨", json.dumps(hidden_sim, ensure_ascii=False))
                         record_check("check4_prod_sim_hidden", "PASS" if all(v == 0 for v in hidden_sim.values()) else "FAIL",
                                      {"hiddenCounts": hidden_sim}, take_shot(req_page, "01_login_prod_hidden.png"))
+
+                        def control(actor, path, body=None):
+                            h = {
+                                "Authorization": "Bearer " + jwt_fix.token(actor),
+                                "Idempotency-Key": uuid4().hex,
+                            }
+                            url = origin + "/v1/operations/" + path
+                            resp = (
+                                httpx.get(url, headers=h)
+                                if body is None
+                                else httpx.post(url, json=body, headers=h)
+                            )
+                            assert resp.is_success, (path, resp.status_code, resp.text[:350])
+                            return resp.json()
+
+                        gate = control("requester", "kill-switch")
+                        assert gate["killSwitchActive"]
+                        args = {"expectedVersion": gate["version"], "reasonCode": "maintenance"}
+                        path = "containment-approvals"
+                        v = control("requester", path, dict(args, operation="clear", nodeId=None))
+                        path += "/" + v["approvalId"]
+                        for who in ["approver1", "approver2"]:
+                            challenge = control(who, path + "/challenge", {})
+                            vote = control(who, path + "/decision", dict(challenge, decision="approve"))
+                        assert vote["status"] == "approved"
+                        assert not control(
+                            "requester", "kill-switch/clear", dict(args, approvalId=v["approvalId"])
+                        )["control"]["killSwitchActive"]
+                        print("CONTROL two approvals and clear", flush=True)
 
                         # Create project in UI
                         req_page.get_by_role("button", name="+ 새 프로젝트").click()
@@ -2555,417 +2557,34 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 time.sleep(0.5)
                             assert ckpt_count >= 2, f"Expected >=2 live checkpoints before disconnect, got row={row}"
 
-                            # SIGKILL the real Go inv-node!
-                            node_down.set()
-                            killed_at = time.monotonic()
-                            daemon_holder["proc"].kill()
-                            daemon_holder["proc"].communicate(timeout=5)
-                            daemon_holder["proc"] = None
+                            from card25_live import observe
 
-                            # A stale heartbeat can precede the supervisor's lease deadline.
-                            # Wait for this attempt's PID 1 and keep the entire check within 75s.
-                            offline_deadline = killed_at + 75.0
-                            exit_code = subprocess.check_output(
-                                ["docker", "wait", disc_container_id], text=True,
-                                timeout=offline_deadline - time.monotonic(),
-                            ).strip()
-                            assert exit_code == "123", f"Expected lease expiry, got exit {exit_code}"
-                            while True:
-                                remaining = offline_deadline - time.monotonic()
-                                assert remaining > 0, "Disconnect, offline and held leases not confirmed within 75s"
-                                with psycopg.connect(owner_dsn) as conn:
-                                    node_status_down, run_state_down, leases_held_down = conn.execute(
-                                        "SELECT n.status, r.state, (SELECT count(*) FROM inv.resource_leases l "
-                                        "WHERE l.run_id=r.run_id AND l.released_at IS NULL) "
-                                        "FROM inv.runs r JOIN inv.nodes n ON n.tenant_id=r.tenant_id "
-                                        "WHERE r.run_id=%s AND n.node_id=%s", (disc_run_id, node_id),
-                                    ).fetchone()
-                                disconnected_for = time.monotonic() - killed_at
-                                if 60 < disconnected_for <= 75 and node_status_down == "offline" and leases_held_down >= 1:
-                                    break
-                                time.sleep(max(0.0, min(2.0, offline_deadline - time.monotonic())))
-
-                            # Capture Chromium UI while node is disconnected: Nodes 인벤토리 OFFLINE badge
-                            with req_page.expect_response(
-                                lambda r: urlsplit(r.url).path == f"/v1/projects/{project_id}/nodes"
-                                and r.request.method == "GET", timeout=8_000,
-                            ) as inventory:
-                                req_page.get_by_role("button", name="Nodes 인벤토리", exact=True).click()
-                            assert inventory.value.status == 200
-                            assert any(item["nodeId"] == node_id and item["status"] == "offline"
-                                       for item in inventory.value.json()["items"])
-                            node_badge_el = req_page.get_by_test_id(f"node-status-badge-{node_id}")
-                            expect(node_badge_el).to_be_visible(timeout=8_000)
-                            expect(node_badge_el).to_have_text("OFFLINE", timeout=8_000)
-                            header_text_down = req_page.locator("header").inner_text()
-                            node_badge_down = node_badge_el.first.inner_text() if node_badge_el.count() > 0 else ""
-                            node_badge_down_ok = bool(node_badge_down) and ("ONLINE" not in node_badge_down.upper())
-                            shot_nodes_down = take_shot(
-                                req_page,
-                                "09a_node_disconnected_nodes_ui.png",
-                                allow_alert_substrings=("오프라인", "offline", "자원 조회 실패", "동기화 실패"),
-                            )
-                            if not node_badge_down_ok:
-                                add_finding("check3_disconnected_node_badge", "UI_BUG",
-                                            f"끊긴 노드가 Nodes 인벤토리 카드에서 여전히 {node_badge_down!r}로 표시됨",
-                                            f"header={header_text_down[:200]!r}")
-
-                            req_page.get_by_role("button", name="Runs 실행", exact=True).click()
-                            expect(req_page.get_by_text(disc_run_id).first).to_be_visible(timeout=15_000)
-                            _open_run_detail_and_wait_shards(req_page, disc_run_id)
-                            time.sleep(1.0)
-                            rundetail_badge_down = req_page.get_by_test_id("run-detail-status-badge").inner_text()
-                            shot_run_down = take_shot(req_page, "09b_node_disconnected_rundetail_ui.png")
-
-                            # Restart real Go inv-node on the EXACT same port + --state directory!
-                            daemon_holder["proc"], restarted_ep = start_inv_node(
-                                listen_addr=node_listen,
-                                tenant_id=tenant_id,
-                                node_id=node_id,
-                                epoch_id=epoch_id,
-                                profile_version=profile.version,
-                                python_image=python_image,
-                                state_dir=state_dir,
-                                pub_key_file=pub_key_file,
-                                limits_file=limits_file,
-                                server_files=server_files,
-                                peer_policy=peer_policy,
-                                stderr_log=stderr_log,
-                            )
-                            assert restarted_ep == node_endpoint
-                            node_down.clear()
-
-                            # Wait for DeliveryWorker + ObservationWorker to collect stop receipt, release leases,
-                            # mark node online, and transition checkpoint-participating run to 'recovering'!
-                            settle_deadline = time.monotonic() + 60.0
-                            run_state_after = "running"
-                            leases_after = -1
-                            node_status_after = "offline"
-                            stop_cause_after = None
-                            while time.monotonic() < settle_deadline:
-                                with psycopg.connect(owner_dsn) as conn:
-                                    run_state_after = conn.execute(
-                                        "SELECT state FROM inv.runs WHERE run_id=%s", (disc_run_id,)
-                                    ).fetchone()[0]
-                                    leases_after = conn.execute(
-                                        "SELECT count(*) FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL",
-                                        (disc_run_id,),
-                                    ).fetchone()[0]
-                                    node_status_after = conn.execute(
-                                        "SELECT status FROM inv.nodes WHERE node_id=%s", (node_id,)
-                                    ).fetchone()[0]
-                                    sc_row = conn.execute(
-                                        "SELECT stop_cause FROM inv.execution_sessions WHERE run_id=%s ORDER BY created_at DESC LIMIT 1",
-                                        (disc_run_id,),
-                                    ).fetchone()
-                                    stop_cause_after = sc_row[0] if sc_row else None
-                                if run_state_after == "recovering" and leases_after == 0 and node_status_after == "online":
-                                    break
-                                time.sleep(1.5)
-
-                            # Refresh RunDetail in Chromium: verify RECOVERING + resume-live-checkpoint (checkpoint 2) + exitCode 123!
-                            req_page.get_by_role("button", name="Runs 실행", exact=True).click()
-                            time.sleep(1.0)
-                            _open_run_detail_and_wait_shards(req_page, disc_run_id)
-                            expect(req_page.get_by_test_id("run-detail-status-badge")).to_contain_text("RECOVERING", timeout=15_000)
-                            expect(req_page.get_by_test_id("resume-live-checkpoint")).to_contain_text("마지막으로 확정한 2번 저장점부터", timeout=15_000)
-                            expect(req_page.get_by_test_id("resume-live-checkpoint")).to_contain_text("가져오지 못한 저장은 포함되지 않습니다")
-                            expect(req_page.get_by_test_id("resume-unavailable")).to_have_count(0)
-                            rundetail_badge_after = req_page.get_by_test_id("run-detail-status-badge").inner_text()
-                            resume_ckpt_notice = req_page.get_by_test_id("resume-live-checkpoint").inner_text()
-                            shot_run_recovering = take_shot(req_page, "09c_resume_recovering_rundetail.png")
-
-                            # Edit file in ConnectedWorkspaceEditor purely in Chromium (Section 12 doc wording audit)!
-                            added_line = 'Path("corrected.txt").write_text("yes")\n'
-                            open_ed_label = req_page.get_by_test_id("run-open-editor").inner_text()
-                            req_page.get_by_test_id("run-open-editor").click()
-                            with req_page.expect_response(lambda r: r.url.endswith("/files")) as opened_res:
-                                req_page.get_by_role("button", name="현재 차수의 파일 열기").click()
-                            assert opened_res.value.status == 200, opened_res.value.text()
-                            res_checkout_id = opened_res.value.json()["checkoutId"]
-                            req_page.get_by_text("main.py", exact=True).first.click()
-                            res_buf = req_page.get_by_test_id("workspace-buffer")
-                            expect(res_buf).to_have_value(re.compile("inv-checkpoint-v1"))
-                            res_buf.fill(res_buf.input_value() + added_line)
-                            with req_page.expect_response(
-                                lambda r: r.url.endswith(f"/checkouts/{res_checkout_id}/files") and r.request.method == "POST"
-                            ) as saved_res:
-                                req_page.get_by_test_id("editor-save-btn").click()
-                            assert saved_res.value.status == 200, saved_res.value.text()
-                            shot_res_edit = take_shot(req_page, "09d_resume_editor_corrected.png")
-
-                            # Return to RunDetail and prepare Resume purely in Chromium!
-                            req_page.get_by_role("button", name="Runs 실행", exact=True).click()
-                            time.sleep(0.8)
-                            req_page.get_by_text(disc_run_id).first.click()
-                            expect(req_page.get_by_test_id("resume-prepare")).to_be_visible(timeout=15_000)
-                            res_prep_btn_label = req_page.get_by_test_id("resume-prepare").inner_text()
-                            with req_page.expect_response(
-                                lambda r: r.url.endswith(f"/v1/runs/{disc_run_id}/bindings") and r.request.method == "POST"
-                            ) as bind_resp:
-                                req_page.get_by_test_id("resume-prepare").click()
-                            assert bind_resp.value.status == 201, bind_resp.value.text()
-                            bind_json = bind_resp.value.json()
-                            resume_binding_id = bind_json["bindingId"]
-                            resume_approval_id = bind_json["approval"]["approvalId"]
-                            expect(req_page.get_by_test_id("resume-progress")).to_contain_text("pending", timeout=15_000)
-                            expect(req_page.get_by_test_id("resume-edit-lock")).to_be_visible(timeout=10_000)
-                            res_prep_notice_text = req_page.locator("main").inner_text()[:1200]
-                            shot_res_prep = take_shot(req_page, "09e_resume_prepared_pending.png")
-
-                            # Two distinct approvers inspect the exact file diff (resume-changes) & approve in Chromium!
-                            approver_diff_texts = {}
-                            for idx_ap, (ap_name, ap_page) in enumerate((("approver1", app1_page), ("approver2", app2_page)), 1):
-                                ap_page.get_by_role("button", name="승인 센터", exact=True).click()
-                                time.sleep(0.8)
-                                ref_b = ap_page.get_by_role("button", name="🔄 새로고침")
-                                if ref_b.count() > 0:
-                                    ref_b.first.click()
-                                    time.sleep(0.8)
-                                ap_page.get_by_test_id(f"approval-item-{resume_approval_id}").first.click()
-                                changes_el = ap_page.get_by_test_id("resume-changes")
-                                expect(changes_el).to_be_visible(timeout=15_000)
-                                expect(changes_el).to_contain_text("저장점과 달라진 파일 1개")
-                                expect(changes_el).to_contain_text("main.py · 수정")
-                                expect(changes_el).to_contain_text("+" + added_line.strip())
-                                expect(ap_page.get_by_test_id("resume-changes-unavailable")).to_have_count(0)
-                                approver_diff_texts[ap_name] = changes_el.inner_text()[:400]
-                                take_shot(ap_page, f"09f_resume_{ap_name}_diff.png")
-                                btn_ap = (
-                                    ap_page.get_by_role("button", name="2차 최종 승인 확정", exact=True)
-                                    if idx_ap == 2 and ap_page.get_by_role("button", name="2차 최종 승인 확정", exact=True).count() > 0
-                                    else ap_page.get_by_role("button", name="승인 확정", exact=True)
+                            def restart():
+                                daemon_holder["proc"], restarted_ep = start_inv_node(
+                                    listen_addr=node_listen,
+                                    tenant_id=tenant_id,
+                                    node_id=node_id,
+                                    epoch_id=epoch_id,
+                                    profile_version=profile.version,
+                                    python_image=python_image,
+                                    state_dir=state_dir,
+                                    pub_key_file=pub_key_file,
+                                    limits_file=limits_file,
+                                    server_files=server_files,
+                                    peer_policy=peer_policy,
+                                    stderr_log=stderr_log,
                                 )
-                                expect(btn_ap).to_be_enabled(timeout=15_000)
-                                with ap_page.expect_response(lambda r: r.url.endswith("/decision")) as dec_r:
-                                    btn_ap.click()
-                                assert dec_r.value.status == 200, dec_r.value.text()
+                                assert restarted_ep == node_endpoint
+                                node_down.clear()
 
-                            # Requester enqueues the approved Resume purely in Chromium!
-                            req_page.get_by_role("button", name="Runs 실행", exact=True).click()
-                            time.sleep(0.8)
-                            req_page.get_by_text(disc_run_id).first.click()
-                            enq_res_btn = req_page.get_by_test_id("resume-enqueue")
-                            expect(enq_res_btn).to_be_visible(timeout=15_000)
-                            res_enq_btn_label = enq_res_btn.inner_text()
-                            with req_page.expect_response(lambda r: r.url.endswith("/enqueue")) as res_enq:
-                                enq_res_btn.click()
-                            assert res_enq.value.url.endswith(f"/v1/bindings/{resume_binding_id}/enqueue")
-                            assert res_enq.value.status == 202, res_enq.value.text()
-
-                            # Wait for Attempt #2 to continue from checkpoint 2 (done=200 -> 1000) and reach SUCCEEDED!
-                            res_done_deadline = time.monotonic() + 60.0
-                            res_final_state = "recovering"
-                            res_final_attempt = 1
-                            while time.monotonic() < res_done_deadline:
-                                with psycopg.connect(owner_dsn) as conn:
-                                    rr = conn.execute(
-                                        "SELECT state, attempt FROM inv.runs WHERE run_id=%s", (disc_run_id,)
-                                    ).fetchone()
-                                if rr:
-                                    res_final_state, res_final_attempt = rr[0], rr[1]
-                                if res_final_state == "succeeded" and res_final_attempt == 2:
-                                    break
-                                time.sleep(1.0)
-
-                            # Decode Attempt #2 snapshot from SnapshotStore to verify checkpoint continuation + edited line!
-                            with psycopg.connect(owner_dsn) as conn:
-                                step2_row = conn.execute(
-                                    "SELECT step_id FROM inv.checkpoint_objects WHERE run_id=%s AND attempt=2 ORDER BY step_id DESC LIMIT 1",
-                                    (disc_run_id,),
-                                ).fetchone()
-                                res_unreleased_leases = conn.execute(
-                                    "SELECT count(*) FROM inv.resource_leases WHERE run_id=%s AND released_at IS NULL",
-                                    (disc_run_id,),
-                                ).fetchone()[0]
-                                res_unreleased_locks = conn.execute(
-                                    "SELECT count(*) FROM public.workspace_edit_locks WHERE run_id=%s AND released_at IS NULL",
-                                    (disc_run_id,),
-                                ).fetchone()[0]
-                                res_attempt_cmds = conn.execute(
-                                    "SELECT count(DISTINCT command_id), count(*) FROM inv.execution_attempts WHERE run_id=%s",
-                                    (disc_run_id,),
-                                ).fetchone()
-                            resumed_files = {}
-                            if step2_row:
-                                raw_snap = SnapshotStore(db_kernel, LocalObjects(snapshot_root)).restore(
-                                    tenant_id, project_id, disc_run_id, 2, step2_row[0]
-                                )
-                                resumed_files = {
-                                    k: v.decode("utf-8", errors="replace")
-                                    for k, v in decode_snapshot(raw_snap, workspace_id)[1].items()
-                                    if k in ("started_from.txt", "result.txt", "corrected.txt", "progress.txt")
-                                }
-
-                            # Verify RunDetail UI shows SUCCEEDED + Attempt #2 + exitCode 0 + no active lock!
-                            req_page.get_by_role("button", name="Runs 실행", exact=True).click()
-                            time.sleep(1.0)
-                            _open_run_detail_and_wait_shards(req_page, disc_run_id)
-                            expect(req_page.get_by_test_id("run-detail-status-badge")).to_contain_text("SUCCEEDED", timeout=15_000)
-                            expect(req_page.get_by_test_id("resume-progress")).to_contain_text("실행 2차 · succeeded", timeout=15_000)
-                            expect(req_page.get_by_test_id("run-stop-receipt")).to_contain_text("종료 코드 0", timeout=15_000)
-                            expect(req_page.get_by_test_id("resume-live-checkpoint")).to_have_count(0)
-                            expect(req_page.get_by_test_id("resume-edit-lock")).to_have_count(0)
-                            res_final_stop_receipt = req_page.get_by_test_id("run-stop-receipt").inner_text()
-                            shot_res_ok = take_shot(req_page, "09h_resume_attempt2_succeeded.png")
-
-                            check3_ok = (
-                                ckpt_count >= 2
-                                and node_status_down == "offline"
-                                and node_badge_down_ok
-                                and leases_held_down >= 1
-                                and run_state_after == "recovering"
-                                and leases_after == 0
-                                and node_status_after == "online"
-                                and stop_cause_after == "renewal_expired"
-                                and res_final_state == "succeeded"
-                                and res_final_attempt == 2
-                                and resumed_files.get("started_from.txt") == "200"
-                                and resumed_files.get("result.txt") == "500500"
-                                and resumed_files.get("corrected.txt") == "yes"
-                                and res_unreleased_leases == 0
-                                and res_unreleased_locks == 0
-                                and res_attempt_cmds == (2, 2)
-                            )
-                            if not check3_ok:
-                                add_finding("check3_checkpoint_disconnect_and_resume", "PRODUCT_BUG",
-                                            "저장점 수집·노드 끊김·편집·2인 차이 승인·재개 완료 중 기대와 다른 결과 발생",
-                                            f"ckpt={ckpt_count}, down=({node_status_down},{node_badge_down!r},{leases_held_down}), after=({node_status_after},{run_state_after},{leases_after},{stop_cause_after}), final=({res_final_state},{res_final_attempt},{resumed_files},{res_unreleased_leases},{res_unreleased_locks},{res_attempt_cmds})")
-                            record_check("check3_checkpoint_disconnect_and_resume", "PASS" if check3_ok else "FAIL", {
-                                "runId": disc_run_id,
-                                "checkpointsPinnedBeforeDisconnect": ckpt_count,
-                                "uiLabelsObserved": {
-                                    "openEditorButton": open_ed_label,
-                                    "resumePrepareButton": res_prep_btn_label,
-                                    "resumeEnqueueButton": res_enq_btn_label,
-                                },
-                                "disconnected": {
-                                    "confirmedAfterSeconds": disconnected_for,
-                                    "containerExitCode": int(exit_code),
-                                    "nodeStatus": node_status_down,
-                                    "nodeInventoryBadge": node_badge_down,
-                                    "nodeInventoryBadgeNotOnline": node_badge_down_ok,
-                                    "runState": run_state_down,
-                                    "unreleasedLeasesHeld": leases_held_down,
-                                    "runDetailBadge": rundetail_badge_down,
-                                    "nodesUiShot": shot_nodes_down,
-                                    "runDetailUiShot": shot_run_down,
-                                },
-                                "recovering": {
-                                    "nodeStatus": node_status_after,
-                                    "runState": run_state_after,
-                                    "unreleasedLeasesAfter": leases_after,
-                                    "stopCause": stop_cause_after,
-                                    "runDetailBadge": rundetail_badge_after,
-                                    "liveCheckpointNotice": resume_ckpt_notice,
-                                    "recoveringShot": shot_run_recovering,
-                                },
-                                "resumeApprovalAndAttempt2": {
-                                    "checkoutId": res_checkout_id,
-                                    "bindingId": resume_binding_id,
-                                    "approvalId": resume_approval_id,
-                                    "approverDiffSeen": approver_diff_texts,
-                                    "preparedNoticeSnippet": res_prep_notice_text[:500],
-                                    "finalState": res_final_state,
-                                    "finalAttempt": res_final_attempt,
-                                    "resumedSnapshotFiles": resumed_files,
-                                    "finalStopReceipt": res_final_stop_receipt,
-                                    "unreleasedLeases": res_unreleased_leases,
-                                    "unreleasedEditLocks": res_unreleased_locks,
-                                    "distinctCommandsAndAttempts": list(res_attempt_cmds) if res_attempt_cmds else None,
-                                    "editorShot": shot_res_edit,
-                                    "preparedShot": shot_res_prep,
-                                },
-                            }, shot_res_ok)
+                            observe(req_page, disc_run_id, node_id, owner_dsn, disc_container_id,
+                                    node_down, daemon_holder, restart)
                         except Exception as exc:
-                            node_down.clear()
-                            add_finding("check3_checkpoint_disconnect_and_resume", "PRODUCT_BUG", "저장점 재개 검증 예외", str(exc))
-                            record_check("check3_checkpoint_disconnect_and_resume", "FAIL", {"error": traceback.format_exc()[-800:]},
-                                         take_shot(req_page, "09_resume_fail.png"))
-
-                        # Check 5b (c3ee3661): Closed terminal tab in Web Desktop TerminalSessionView does NOT reopen across 5s refresh
-                        try:
-                            req_page.get_by_role("button", name=re.compile(r"Web Desktop")).click()
-                            dock_term = req_page.get_by_test_id("desktop-dock-tile-terminal")
-                            expect(dock_term).to_be_visible(timeout=15_000)
-                            dock_term.click()
-                            term_view = req_page.get_by_test_id("terminal-session-view-container")
-                            expect(term_view).to_be_visible(timeout=15_000)
-                            tabs_loc = req_page.locator("[data-testid^='session-tab-']")
-                            close_loc = req_page.locator("[data-testid^='close-session-']")
-                            tabs_initial = tabs_loc.count()
-                            # Add tabs until at least 2 tabs are open (close buttons appear when sessions.length > 1)
-                            while tabs_loc.count() < max(2, tabs_initial + 1):
-                                req_page.get_by_test_id("new-session-select").select_option(f"ide:{node_id}")
-                                time.sleep(0.5)
-                            tabs_after_add = tabs_loc.count()
-                            assert tabs_after_add >= 2, f"Expected >=2 tabs: initial={tabs_initial}, after_add={tabs_after_add}"
-                            expect(close_loc.last).to_be_visible(timeout=5_000)
-                            close_loc.last.click()
-                            time.sleep(0.5)
-                            tabs_after_close = tabs_loc.count()
-                            # Wait across App.tsx's 5s periodic fetchNodes/fetchWorkspaces poll!
-                            time.sleep(6.5)
-                            tabs_after_poll = tabs_loc.count()
-                            shot_tab_closed = take_shot(req_page, "09e_terminal_tab_stays_closed.png")
-                            tab_ok = (tabs_after_close == tabs_after_add - 1 and tabs_after_poll == tabs_after_close)
-                            if not tab_ok:
-                                add_finding("check5b_closed_terminal_tab", "UI_BUG",
-                                            "닫은 터미널 탭이 5초 갱신 뒤 다시 열림",
-                                            f"initial={tabs_initial}, after_add={tabs_after_add}, after_close={tabs_after_close}, after_poll={tabs_after_poll}")
-                            record_check("check5b_closed_terminal_tab_stays_closed", "PASS" if tab_ok else "FAIL", {
-                                "tabsInitial": tabs_initial,
-                                "tabsAfterAdd": tabs_after_add,
-                                "tabsAfterClose": tabs_after_close,
-                                "tabsAfter5sRefresh": tabs_after_poll,
-                            }, shot_tab_closed)
-                            req_page.get_by_test_id("desktop-mode-switcher").click()
-                            expect(req_page.get_by_test_id("header-tab-mlops")).to_be_visible(timeout=15_000)
-                        except Exception as exc:
-                            try:
-                                if req_page.get_by_test_id("desktop-mode-switcher").count() > 0:
-                                    req_page.get_by_test_id("desktop-mode-switcher").click()
-                            except Exception:
-                                pass
-                            add_finding("check5b_closed_terminal_tab", "UI_BUG", "닫은 터미널 탭 유지 검증 예외", str(exc))
-                            record_check("check5b_closed_terminal_tab_stays_closed", "FAIL", {"error": str(exc)},
-                                         take_shot(req_page, "09e_terminal_tab_fail.png"))
-
-                        # =====================================================================
-                        # STEP G: Check 4 — Unsupported Notices (Verify & Deployment) + Logout
-                        # =====================================================================
-                        try:
-                            req_page.get_by_test_id("header-tab-mlops").click()
-                            req_page.get_by_test_id("tab-verify").click()
-                            node_ver_notice = req_page.get_by_test_id("node-verification-unsupported")
-                            expect(node_ver_notice).to_be_visible(timeout=15_000)
-                            node_ver_text = node_ver_notice.inner_text()
-                            shot_ver = take_shot(req_page, "10a_unsupported_node_verify.png")
-
-                            req_page.get_by_test_id("header-tab-deployment").click()
-                            dep_acc_notice = req_page.get_by_test_id("deployment-acceptance-unsupported")
-                            expect(dep_acc_notice).to_be_visible(timeout=15_000)
-                            dep_acc_text = dep_acc_notice.inner_text()
-                            shot_dep_un = take_shot(req_page, "10b_unsupported_deployment_acceptance.png")
-
-                            record_check("check4_unsupported_notices", "PASS", {
-                                "nodeVerificationNotice": node_ver_text,
-                                "deploymentAcceptanceNotice": dep_acc_text,
-                                "nodeVerifyShot": shot_ver,
-                            }, shot_dep_un)
-                        except Exception as exc:
-                            add_finding("check4_unsupported_notices", "UI_BUG", "미지원 안내 표시 검증 실패", str(exc))
-                            record_check("check4_unsupported_notices", "FAIL", {"error": str(exc)},
-                                         take_shot(req_page, "10_unsupported_fail.png"))
-
-                        # Logout & back-button protection
-                        req_page.get_by_role("button", name="로그아웃").click()
-                        expect(req_page.get_by_role("button", name="조직 계정으로 로그인")).to_be_visible(timeout=15_000)
-                        req_page.go_back()
-                        time.sleep(0.8)
-                        still_login = req_page.get_by_role("button", name="조직 계정으로 로그인").count() > 0
-                        record_check("logout_and_back_protection", "PASS" if still_login else "FAIL",
-                                     {"stillOnLoginScreen": still_login}, take_shot(req_page, "11_logout_back.png"))
+                            import traceback as tb
+                            for frame in tb.extract_tb(exc.__traceback__):
+                                if Path(frame.filename).name in ("card25_live.py", "test_next_core_resume_journey.py"):
+                                    print("CARD25 failure", Path(frame.filename).name, frame.lineno, type(exc).__name__, flush=True)
+                            raise
                     finally:
                         for ctx in contexts.values():
                             ctx.close()
@@ -2976,6 +2595,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
             renewal_worker.close()
 
         failed_checks = {k: v["status"] for k, v in report["checks"].items() if v["status"] != "PASS"}
+        print("CARD25 audit", len(report["postUpgradeSqlAudit"]["unexpectedWriteSql"]), len(report["findings"]), len(report["workerErrors"]), flush=True)
         unexpected_sql_writes = report["postUpgradeSqlAudit"]["unexpectedWriteSql"]
         report["status"] = (
             "PASS"

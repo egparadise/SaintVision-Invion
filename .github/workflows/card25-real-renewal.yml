@@ -1,0 +1,170 @@
+name: Card 25 real renewal screens
+on:
+  push:
+    branches: [ci/codex/long-run-browser-*]
+permissions:
+  contents: read
+jobs:
+  journey-and-nolabel:
+    name: Real renewal ${{ matrix.mode }}
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [short, expired]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_PASSWORD: "fafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafa"
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      CARD25_MODE: ${{ matrix.mode }}
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafa@127.0.0.1:5432/postgres
+      INV_BROWSER_TEST: '1'
+      INV_JOURNEY_REQUIRE_NO_SKIPS: '1'
+      BASE_FINAL_RELEASE_SHA: ${{ github.sha }}
+      PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration
+      MINIO_IMAGE: docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
+      MINIO_ROOT_USER: journey-ci
+      MINIO_ROOT_PASSWORD: journey-ci-only
+      INV_OBJECT_STORE_ENDPOINT: http://127.0.0.1:9000
+      INV_OBJECT_STORE_BUCKET: saintvision-objects
+      INV_OBJECT_STORE_PREFIX: saintvision/product
+      INV_PART_WRITER_PROOF: /run/user-files-proof/authority.json
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch digest-locked CI images
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" python@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd "$MINIO_IMAGE"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.6'
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Install Python test dependencies and Chromium
+        run: |
+          python -m pip install -q -r requirements-test.txt playwright==1.62.0
+          python -m playwright install --with-deps chromium
+      - name: Build real production web bundle (apps/web/dist) and run frontend unit tests
+        working-directory: apps/web
+        run: |
+          npm ci --ignore-scripts
+          npx vitest run --reporter=verbose tests/list-refresh-keeps-selection.test.tsx tests/business-resume.test.tsx tests/resume-changes.test.tsx tests/next-screen-fixes.test.tsx tests/final-screen-fixes.test.tsx tests/terminal-session-dom.test.tsx tests/long-run-observation.test.ts
+          npm run build
+          test -f dist/index.html
+      - name: Build inv-node, packaged product workload image (docs/workload-image.md), and unlabeled counterpart
+        run: |
+          set -euo pipefail
+          export CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local
+          image="$GITHUB_WORKSPACE/.work/node-image"
+          mkdir -p "$image" "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/.work/next-core-resume-journey"
+
+          (cd services/node-agent && go build -mod=readonly -trimpath -o "$GITHUB_WORKSPACE/dist/inv-node" ./cmd/inv-node)
+          (cd services/node-agent && go build -mod=readonly -trimpath -o "$GITHUB_WORKSPACE/dist/inv-discover" ./cmd/inv-discover)
+          (cd services/node-agent && go build -mod=readonly -trimpath -o "$image/probe" ./tests/probe)
+          (cd services/node-agent && go build -mod=readonly -trimpath -o "$image/inv-supervisor" ./cmd/inv-supervisor)
+          cp services/node-agent/tests/probe/Dockerfile "$image/Dockerfile"
+          python3 tools/prepare_git_probe.py "$image"
+          docker build --network=none --pull=false -t "inv-node-test:$GITHUB_SHA" "$image"
+
+          wctx="$RUNNER_TEMP/workload-ctx"
+          rm -rf "$wctx" "$RUNNER_TEMP/workload-pkg"
+          cp -r deploy/workload "$wctx"
+          (cd services/node-agent && GOCACHE="$RUNNER_TEMP/gocache-wl" go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$wctx/inv-supervisor" ./cmd/inv-supervisor)
+          docker build --no-cache --network=none -t "workload-build:1" "$wctx"
+          python3 tools/package_workload_candidate.py "workload-build:1" "$wctx/inv-supervisor" "$GITHUB_SHA" "$RUNNER_TEMP/workload-pkg"
+          docker load -i "$RUNNER_TEMP/workload-pkg/workload-image.tar"
+          wtag="$(jq -r .tag "$RUNNER_TEMP/workload-pkg/evidence.json")"
+          wobs="$(docker image inspect --format '{{.Id}}' "$wtag")"
+          test "$wobs" = "$(jq -r .imageId "$RUNNER_TEMP/workload-pkg/evidence.json")" || test "$wobs" = "$(jq -r .manifest "$RUNNER_TEMP/workload-pkg/evidence.json")"
+          cp "$RUNNER_TEMP/workload-pkg/evidence.json" "$GITHUB_WORKSPACE/.work/next-core-resume-journey/workload-image-evidence.json"
+          docker run --rm --network none --read-only --tmpfs /tmp --tmpfs /workspace --workdir /workspace \
+            --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges \
+            --entrypoint /usr/local/bin/python3 "$wtag" -I -c \
+            "import shutil; assert all(shutil.which(x, path='/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/') is None for x in ('sh','bash','git','pip')); print('product-workload-shell-free-ok')"
+
+          grep -v 'ai\.saintvision\.checkpoint' "$wctx/Dockerfile" > "$wctx/Dockerfile.nolabel"
+          docker build --no-cache --network=none -f "$wctx/Dockerfile.nolabel" -t "workload-nolabel:$GITHUB_SHA" "$wctx"
+
+          {
+            echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-node-test:$GITHUB_SHA")"
+            echo "INV_PYTHON_NODE_IMAGE=$wobs"
+            echo "INV_PYTHON_NODE_NOLABEL_IMAGE=$(docker image inspect --format '{{.Id}}' "workload-nolabel:$GITHUB_SHA")"
+            echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node"
+            echo "INV_RUN_NODE_TESTS=1"
+          } >> "$GITHUB_ENV"
+      - name: Start disposable MinIO and product writer account
+        run: |
+          docker run --detach --rm --name user-files-minio --publish 127.0.0.1:9000:9000 \
+            --env MINIO_ROOT_USER --env MINIO_ROOT_PASSWORD "$MINIO_IMAGE" server /data --address ':9000'
+          curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:9000/minio/health/live
+          writer=$(openssl rand -hex 10); password=$(openssl rand -hex 24)
+          echo "::add-mask::$writer"; echo "::add-mask::$password"
+          docker cp deploy/intranet/storage/product-policy.json user-files-minio:/tmp/product.json
+          printf '%s\n%s\n' "$writer" "$password" | docker exec -i user-files-minio sh -ec '
+            export MC_HOST_local="http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@127.0.0.1:9000"
+            read -r user; read -r pass
+            mc mb "local/$1" >/dev/null
+            mc admin policy create local saintvision-product /tmp/product.json >/dev/null
+            printf "%s\n%s\n" "$user" "$pass" | mc admin user add local >/dev/null
+            mc admin policy attach local saintvision-product --user "$user" >/dev/null
+          ' sh "$INV_OBJECT_STORE_BUCKET"
+          sudo install -d -m 700 -o "$(id -un)" /run/saintvision
+          sudo install -d -m 755 /run/user-files-proof
+          echo "INV_OBJECT_STORE_ACCESS_KEY_ID=$writer" >> "$GITHUB_ENV"
+          WRITER="$writer" PASSWORD="$password" python - <<'PY'
+          import json, os
+          from pathlib import Path
+          path = Path('/run/saintvision/object-store.json')
+          path.touch(mode=0o600)
+          path.write_text(json.dumps({'accessKeyId': os.environ['WRITER'], 'secretAccessKey': os.environ['PASSWORD']}))
+          value = {'providerId': 'browser-ci', 'endpoint': os.environ['INV_OBJECT_STORE_ENDPOINT'],
+                   'bucket': os.environ['INV_OBJECT_STORE_BUCKET'], 'region': 'us-east-1',
+                   'credentialFile': str(path), 'prefix': os.environ['INV_OBJECT_STORE_PREFIX']}
+          with open(os.environ['GITHUB_ENV'], 'a') as env:
+              env.write('INV_TEST_OBJECT_STORE=' + json.dumps(value) + '\n')
+          PY
+      - name: Keep real storage-writer proof fresh (attest_part_writer.py)
+        run: |
+          cat > "$RUNNER_TEMP/attest.sh" <<'SH'
+          while :; do
+            INV_PART_WRITER_PROOF="$LIVE.next" python3 tools/attest_part_writer.py && mv "$LIVE.next" "$LIVE"
+            sleep 10
+          done
+          SH
+          sudo --preserve-env=MINIO_ROOT_USER,MINIO_ROOT_PASSWORD,INV_OBJECT_STORE_ENDPOINT,INV_OBJECT_STORE_BUCKET,INV_OBJECT_STORE_PREFIX,INV_OBJECT_STORE_ACCESS_KEY_ID \
+            LIVE="$INV_PART_WRITER_PROOF" nohup sh "$RUNNER_TEMP/attest.sh" > "$RUNNER_TEMP/attest.log" 2>&1 &
+          for _ in $(seq 1 60); do test -s "$INV_PART_WRITER_PROOF" && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/attest.log"; exit 1
+      - name: Check real renewal in Chromium
+        run: |
+          set -euo pipefail
+          python -m pytest -q --tb=short -s --strict-markers -o faulthandler_timeout=500 \
+            tests/integration/test_next_core_resume_journey.py::test_final_ui_full_journey_official_cli \
+            --junitxml=.work/next-core-resume-journey/journey.xml > "$RUNNER_TEMP/browser.log" 2>&1 || {
+              grep '^CARD25 ' "$RUNNER_TEMP/browser.log" || true
+              grep -oE 'tests/integration/[A-Za-z0-9_]+.py:[0-9]+:|[A-Za-z]+Error:' "$RUNNER_TEMP/browser.log" | tail -10 || true
+              grep -E 'File ".*/(test_next_core_resume_journey|card25_live)\.py", line [0-9]+' "$RUNNER_TEMP/browser.log" | sed 's/^.*\///' | tail -10 || true
+              exit 1
+            }
+          grep '^CARD25 ' "$RUNNER_TEMP/browser.log"
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse('.work/next-core-resume-journey/journey.xml').getroot()
+          suites = [root] if root.tag == 'testsuite' else list(root.findall('testsuite'))
+          tests = sum(int(s.attrib.get('tests', 0)) for s in suites)
+          skipped = sum(int(s.attrib.get('skipped', 0)) for s in suites)
+          failures = sum(int(s.attrib.get('failures', 0)) for s in suites)
+          errors = sum(int(s.attrib.get('errors', 0)) for s in suites)
+          print(f'JUnit journey.xml: tests={tests} skipped={skipped} failures={failures} errors={errors}')
+          assert tests == 1 and skipped == 0 and failures == 0 and errors == 0, (tests, skipped, failures, errors)
+          PY
