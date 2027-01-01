@@ -7,6 +7,7 @@ from psycopg import sql
 import pytest
 
 from db_integrity import suspended_triggers
+import released_0090
 from test_migration_role_guard import isolated_cluster  # noqa: F401
 
 pytestmark = pytest.mark.postgres
@@ -94,7 +95,6 @@ def test_renewal_extension_install_and_empty_rollback(postgres, monkeypatch, tmp
         ext.install(c, remove=True)
         migrate(postgres.owner, "downgrade", "0089_project_authority")
         assert c.execute("SELECT to_regclass('inv.renewal_departures')").fetchone() == (None,)
-        verify_restore(c, postgres.owner, operator, tmp_path, legacy=True)
         migrate(postgres.owner, "upgrade", "head")
         verify_restore(c, postgres.owner, operator, tmp_path, migration_only=True)
         with pytest.raises(ValueError, match="missing or mismatched"):
@@ -124,6 +124,42 @@ def test_renewal_extension_install_and_empty_rollback(postgres, monkeypatch, tmp
         verify_restore(c, postgres.owner, operator, tmp_path)
         migrate(postgres.owner, "downgrade", "0089_project_authority", refuse=True)
         assert c.execute("SELECT count(*) FROM inv.renewal_departures").fetchone() == (2,)
+
+
+@pytest.mark.parametrize("postgres", ["0090_renewal_survivors"], indirect=True, scope="function")
+def test_archives_of_the_0090_release_stay_restorable(postgres, monkeypatch, tmp_path):
+    """Every archive a 0090 or 0089 installation left is judged by the policies of that release."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "tools"))
+    operator = "renewal_" + uuid4().hex
+    with psycopg.connect(postgres.owner, autocommit=True) as c:
+        c.execute(sql.SQL("CREATE ROLE {} LOGIN NOINHERIT").format(sql.Identifier(operator)))
+        c.execute(sql.SQL("GRANT CREATE ON DATABASE {} TO {}").format(
+            sql.Identifier(c.info.dbname), sql.Identifier(operator)))
+        c.execute(sql.SQL("GRANT USAGE ON SCHEMA inv TO {}").format(sql.Identifier(operator)))
+        released_0090.install(postgres.owner, operator)
+        import pc3_restore as pc3
+        login = "sv_overlap_operator_" + str(c.execute(
+            "SELECT oid FROM pg_database WHERE datname=current_database()").fetchone()[0])
+        pc3.check_renewal(c, operator, "extended", "0090_renewal_survivors")
+        for change in ("ALTER TABLE inv.renewal_departures DISABLE TRIGGER renewal_admit",
+                       "DROP TRIGGER renewal_exclusion ON sv_transition.membership_withdrawals",
+                       "ALTER FUNCTION sv_transition.renewal_departure_guard() OWNER TO CURRENT_USER",
+                       f"REVOKE EXECUTE ON FUNCTION sv_transition.renewal_departure_read(uuid,uuid,text) FROM {login}",
+                       "ALTER FUNCTION sv_transition.check_withdrawal_clear(uuid,bigint) RESET search_path",
+                       "ALTER TABLE inv.renewal_departure_closures NO FORCE ROW LEVEL SECURITY"):
+            with pytest.raises(ValueError), c.transaction(force_rollback=True):
+                c.execute(change)
+                pc3.check_renewal(c, operator, "extended", "0090_renewal_survivors")
+        # The two releases never pass for each other.
+        with pytest.raises(ValueError, match="missing or mismatched"):
+            pc3.check_renewal(c, operator, "extended", "0091_single_operator_approval")
+        verify_restore(c, postgres.owner, operator, tmp_path)
+        released_0090.extension(postgres.owner, remove=True)
+        migrate(postgres.owner, "downgrade", "0089_project_authority")
+        assert c.execute("SELECT to_regclass('inv.renewal_departures')").fetchone() == (None,)
+        verify_restore(c, postgres.owner, operator, tmp_path, legacy=True)
+        migrate(postgres.owner, "upgrade", "0090_renewal_survivors")
+        verify_restore(c, postgres.owner, operator, tmp_path, migration_only=True)
 
 
 def migrate(owner, direction, revision, *, refuse=False):
@@ -191,7 +227,7 @@ def verify_restore(c, owner, operator, root, *, migration_only=False, legacy=Fal
         expected = None if legacy else ("migration-only" if migration_only else "extended")
         if expected:
             manifest["renewalProfile"] = expected
-            pc3.check_renewal(c, operator, expected)
+            pc3.check_renewal(c, operator, expected, manifest["revision"])
         assert operator in pc3.role_plan(manifest["revision"],oid,operator,names,expected=expected)
         for wrong in {None,"no-ledger","migration-only","extended"} - {expected}:
             with pytest.raises(pc3.Refused):
@@ -213,6 +249,14 @@ def verify_restore(c, owner, operator, root, *, migration_only=False, legacy=Fal
         with psycopg.connect(make_conninfo(owner, dbname=target), autocommit=True) as restored:
             pc3.verify_transition(restored, operator, manifest)
             if legacy:
+                return
+            if manifest["revision"] == rebind.REV90:
+                # Its own release installs the optional extension; the archived profile judges the result.
+                if migration_only:
+                    released_0090.extension(make_conninfo(owner, dbname=target))
+                findings, found = rebind.audit_rebound(restored, operator)
+                assert found == {"restoreRevision": rebind.REV90, "renewalProfile": "extended"}
+                assert not [item for item in findings if item["problems"]]
                 return
             from install_renewal_departures import ready
             if migration_only:
@@ -330,6 +374,21 @@ def exercise_ledger(c, env, operator, login, ext):
     with pytest.raises(ValueError, match="cannot remove"):
         ext.install(c, remove=True)
 
+
+def single_guard_changes(revision):
+    """Each keeps the number of triggers on the table."""
+    if not revision.startswith("0091"):
+        return ()
+    table, name = "inv.renewal_departures", "single_document_use"
+    guard = "FOR EACH ROW {} EXECUTE FUNCTION inv.require_single_document_use()"
+    return (f"ALTER TABLE {table} DISABLE TRIGGER {name}", f"ALTER TABLE {table} ENABLE REPLICA TRIGGER {name}",
+            f"DROP TRIGGER {name} ON {table}; CREATE TRIGGER {name} AFTER UPDATE ON {table} " + guard.format(""),
+            f"DROP TRIGGER {name} ON {table}; CREATE TRIGGER {name} AFTER INSERT ON {table} "
+            + guard.format("WHEN (NEW.generation>1)"),
+            f"DROP TRIGGER {name} ON {table}; CREATE TRIGGER {name} AFTER INSERT ON {table} "
+            "FOR EACH ROW EXECUTE FUNCTION inv.renewal_departure_immutable()")
+
+
 @pytest.mark.parametrize("postgres", ["0074_device_withdrawal"], indirect=True, scope="function")
 def test_pc3_preledger_upgrade(postgres, monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "tools"))
@@ -342,14 +401,14 @@ def test_pc3_preledger_upgrade(postgres, monkeypatch, tmp_path):
         if key in ("host","port","user","password"):
             env["PG"+key.upper()] = value
     with psycopg.connect(postgres.owner, autocommit=True) as c:
-        for revision in ("0074_device_withdrawal","0090_renewal_survivors"):
+        for revision in ("0074_device_withdrawal","0090_renewal_survivors","0091_single_operator_approval"):
             target = "pc3_verify"
             dump = tmp_path / (revision+".dump")
-            if revision.startswith("0090"):
+            if revision[:4] in ("0090","0091"):
                 migrate(postgres.owner,"upgrade",revision)
             with c.transaction():
-                if revision.startswith("0090"):
-                    pc3.check_base_renewal(c)
+                if revision[:4] in ("0090","0091"):
+                    pc3.check_base_renewal(c, revision)
                     from restore_roles import policy
                     names = set(policy([revision],set()))
                     assert set(pc3.role_plan(revision,1,None,names,expected="no-ledger")) == names
@@ -359,14 +418,15 @@ def test_pc3_preledger_upgrade(postgres, monkeypatch, tmp_path):
                     with c.transaction(force_rollback=True):
                         with suspended_triggers(c, "inv.renewal_departures", "immutable"):
                             with pytest.raises(pc3.Refused):
-                                pc3.check_base_renewal(c)
+                                pc3.check_base_renewal(c, revision)
                     for stmt in ("ALTER TABLE inv.renewal_departure_closures NO FORCE ROW LEVEL SECURITY",
                                  "GRANT SELECT ON inv.renewal_departures TO inv_kernel",
                                  "DROP POLICY tenant_isolation ON inv.renewal_departures",
-                                 "DROP FUNCTION inv.renewal_departure_immutable() CASCADE"):
+                                 "DROP FUNCTION inv.renewal_departure_immutable() CASCADE",
+                                 *single_guard_changes(revision)):
                         with pytest.raises(pc3.Refused), c.transaction(force_rollback=True):
                             c.execute(stmt)
-                            pc3.check_base_renewal(c)
+                            pc3.check_base_renewal(c, revision)
                 inventory = pc3.inventory(c)
                 content = pc3.content_digest(c,inventory)
             with dump.open("wb") as stream:
@@ -378,15 +438,16 @@ def test_pc3_preledger_upgrade(postgres, monkeypatch, tmp_path):
                 with psycopg.connect(make_conninfo(postgres.owner,dbname=target)) as restored:
                     pc3.restore_acl(restored,pc3.db_acl(c))
                     assert restored.execute("SELECT version_num FROM public.alembic_version").fetchall()==[(revision,)]
-                    if revision.startswith("0090"):
-                        pc3.check_base_renewal(restored)
+                    if revision[:4] in ("0090","0091"):
+                        pc3.check_base_renewal(restored, revision)
                     assert inventory == pc3.inventory(restored)
                     assert content == pc3.content_digest(restored,inventory)
                 if revision.startswith("0074"):
                     copy = make_conninfo(postgres.owner,dbname=target)
-                    migrate(copy,"upgrade","0090_renewal_survivors")
-                    with psycopg.connect(copy) as upgraded:
-                        assert upgraded.execute("SELECT to_regnamespace('sv_transition')").fetchone() == (None,)
-                        pc3.check_base_renewal(upgraded)
+                    for later in ("0090_renewal_survivors","0091_single_operator_approval"):
+                        migrate(copy,"upgrade",later)
+                        with psycopg.connect(copy) as upgraded:
+                            assert upgraded.execute("SELECT to_regnamespace('sv_transition')").fetchone() == (None,)
+                            pc3.check_base_renewal(upgraded, later)
             finally:
                 c.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(target)))

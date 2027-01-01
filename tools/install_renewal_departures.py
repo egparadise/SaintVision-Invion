@@ -100,7 +100,11 @@ def check_attempt_access(cur, role):
         (role,role)).fetchone()[0], "attempt reader privileges differ")
 
 
-def ready(conn):
+CLEAR = "93382135b42ce2672ccf70beec923c1ee79bccfe7ec478ef81342f351e351452"
+
+
+def ready(conn, *, clear=CLEAR):
+    # clear: the withdrawal guard of the release that installed it. Only the archive check names another.
     require(conn.execute("SELECT to_regclass('inv.renewal_departures') IS NOT NULL AND "
                          "to_regclass('inv.renewal_departure_closures') IS NOT NULL").fetchone()[0],
             "renewal continuation requires migration 0090")
@@ -130,7 +134,7 @@ def ready(conn):
             == (3,), "incomplete departure guards")
     require(conn.execute("""SELECT encode(sha256(convert_to(pg_get_functiondef(
         'sv_transition.check_withdrawal_clear(uuid,bigint)'::regprocedure),'UTF8')),'hex')""").fetchone()
-        == ("93382135b42ce2672ccf70beec923c1ee79bccfe7ec478ef81342f351e351452",),
+        == (clear,),
         "missing or mismatched renewal transition extension 0090")
     require(conn.execute("""SELECT encode(sha256(convert_to(pg_get_functiondef(
         'sv_transition.overlap_attempt_fence()'::regprocedure),'UTF8')),'hex')""").fetchone()

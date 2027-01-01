@@ -27,7 +27,7 @@ import psycopg
 from psycopg import sql
 
 import node_restore_rebind as rebind
-from install_transition_guards import READER, WITHDRAWAL_OWNER
+from install_transition_guards import READER, TARGET_READER, WITHDRAWAL_OWNER
 from restore_roles import UnknownRoles, inspect_schema, policy, prepare
 
 
@@ -115,14 +115,15 @@ def role_plan(revision, oid, operator, names, *, expected=None):
         if names & owners:
             require(revision in REVISIONS[2:] and owners <= names, "incomplete renewal owners")
             prefixes += rebind.EXTRA_PREFIXES
-        extra = {READER, WITHDRAWAL_OWNER, *rebind.role_names(oid, prefixes)}
+        shared = {READER, WITHDRAWAL_OWNER, *([TARGET_READER] if revision == rebind.REV91 else [])}
+        extra = {*shared, *rebind.role_names(oid, prefixes)}
         require(operator not in extra, "operator")
         extra.add(operator)
     roles = policy([revision], names - extra)
     require(set(roles) <= names, "missing roles")
     if operator:
         require(extra - {f"sv_cutover_login_{oid}"} <= names, "transition roles")
-        roles.update({operator: False, READER: False, WITHDRAWAL_OWNER: False})
+        roles.update(dict.fromkeys({operator, *shared}, False))
     return roles
 
 
@@ -421,6 +422,12 @@ def check_base_renewal(conn, revision=REVISIONS[-1]):
             ("(tenant = (NULLIF(current_setting('inv.tenant_id'::text, true), ''::text))::uuid)",
              2 if revision == rebind.REV91 and table == "inv.renewal_departures" else 1, table)
             ).fetchone() == (True,), "pre-ledger protections differ")
+        if revision == rebind.REV91 and table == "inv.renewal_departures":
+            # AFTER INSERT FOR EACH ROW, without a condition or a column list.
+            require(conn.execute("""SELECT tgtype=5 AND tgenabled='O' AND tgqual IS NULL AND tgattr=''::int2vector
+                AND tgfoid='inv.require_single_document_use()'::regprocedure AND NOT tgdeferrable
+                FROM pg_trigger WHERE tgrelid=%s::regclass AND tgname='single_document_use'""", (table,)).fetchone()
+                == (True,), "pre-ledger document guard differs")
         require(conn.execute("SELECT 1 FROM " + table + " LIMIT 1").fetchone() is None, "unexpected renewal evidence")
 
 

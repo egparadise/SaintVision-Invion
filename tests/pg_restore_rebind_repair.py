@@ -25,6 +25,7 @@ import recovery_drill as drill
 from install_transition_guards import install
 from node_first_record_install import sync_reader_access
 from pg_full_schema import upgrade
+import released_0090
 
 A, B = os.environ["REBIND_FIXTURE_PRIMARY"], os.environ["REBIND_FIXTURE_SECONDARY"]
 OPERATOR = "repair_op_" + uuid4().hex[:8]
@@ -75,7 +76,10 @@ def installed(revision="head"):
     dsn = fresh(A, closed=False)
     upgrade(dsn, revision)
     run(dsn, f"DO $$BEGIN EXECUTE format('GRANT CREATE ON DATABASE %I TO {OPERATOR}',current_database()); END$$")
-    call(dsn, install, OPERATOR)
+    if revision == "head":
+        call(dsn, install, OPERATOR)
+    else:
+        released_0090.install(dsn, OPERATOR)  # the installer that served these revisions
     return dsn
 
 
@@ -130,7 +134,7 @@ def archive(source):
 @pytest.fixture(scope="module")
 def independent(operator_role):
     upgrade(fresh(B, closed=False))
-    for name in ("sv_transition_registration_reader", "sv_withdrawal_guard_owner"):
+    for name in ("sv_transition_registration_reader", "sv_withdrawal_guard_owner", "sv_founding_target_reader"):
         if not run(B, "SELECT 1 FROM pg_roles WHERE rolname=%s", (name,)):
             run(B, f"CREATE ROLE {name} NOLOGIN NOINHERIT")
     return B
@@ -190,8 +194,9 @@ def test_later_migrations_keep_the_installation_restorable(operator_role, instal
     if legacy:
         forget_later_objects(dsn)
     known = set(run(dsn, RELATIONS))
-    upgrade(dsn)
-    assert run(dsn, "SELECT version_num FROM alembic_version") == [(base_audit._policy()["revision"],)]
+    # The ledger of these releases belongs to revisions up to 0090; 0091 needs its own installer.
+    upgrade(dsn, tool.REV90)
+    assert run(dsn, "SELECT version_num FROM alembic_version") == [(tool.REV90,)]
 
     created = {name for (name,) in set(run(dsn, RELATIONS)) - known}
     print(run(dsn, "SELECT version_num FROM alembic_version"), sorted(created))
@@ -278,8 +283,10 @@ def test_a_0074_database_is_migrated_before_the_installation(operator_role, monk
                 and f["problems"] != ["temporary_right_granted_to_public"]] == []
     run(dsn, f"GRANT CREATE ON DATABASE {name_of(dsn)} TO {OPERATOR}")
     before = catalog(dsn)
-    with pytest.raises(ValueError, match="older than 0075"):
+    with pytest.raises(ValueError, match="install migration 0091 first"):
         call(dsn, install, OPERATOR)
+    with pytest.raises(AssertionError, match="older than 0075"):
+        released_0090.install(dsn, OPERATOR)
     assert catalog(dsn) == before
     upgrade(dsn)
     call(dsn, install, OPERATOR)

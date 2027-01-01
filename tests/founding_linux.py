@@ -26,6 +26,9 @@ from node_writer_window import PURPOSE
 def command(*args, env=None):
     proc = subprocess.run(args, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=100)
     if proc.returncode:
+        import re
+        if str(args[1]) in ("tests/begin_rollback.py","tools/pc3_restore.py"):
+            print("Check stage",re.findall(rb"[A-Za-z]+(?:Error|Refused)|role plan|data mismatch|role mismatch|security inventory|profile mismatch|operator|archive pin|epoch mismatch|restore failed|PG16 tools",proc.stderr))
         raise RuntimeError(
             (
                 str(args[0]),
@@ -83,6 +86,7 @@ class Linux:
                 .public_bytes(Encoding.PEM)
             )
         self.dsn = state / "admin.dsn"
+        self.initial = os.environ.get("INV_INITIAL_WINDOW") == "1"
         self.count = 0
 
     def deploy(self):
@@ -138,7 +142,8 @@ class Linux:
             "founding-api:trial",
             env=env,
         )
-        docker("stop", "saintvision-control-plane")
+        if not self.initial:
+            docker("stop", "saintvision-control-plane")
         for name in ("saintvision-worker", "saintvision-observer"):
             docker(
                 "run", "--name", name, "--network", "none", "founding-api:trial", "python", "-c", "pass"
@@ -156,11 +161,16 @@ class Linux:
         r.put(r.window / "stopped.json", raw)
         r.put(r.window / "stopped.sig", r.operator.sign(PURPOSE.encode() + b"\0" + raw))
         r.runs += 1
-        if self.count > 1:
+        if self.initial or self.count > 1:
             r.mark("fresh writer inventory and signature")
 
     @contextmanager
     def api(self, options):
+        if self.initial:
+            with httpx.Client(base_url="http://127.0.0.1:8080", trust_env=False, timeout=15) as client:
+                assert client.get("/healthz").json().get("version")
+                yield client
+            return
         path = self.r.tmp / (options["purpose"] + ".json")
         self.r.put(path, canonical(options))
         assert tool("node_approval_server", "start", "--target", path) == b"APPROVAL_ONLY_READY"
@@ -439,12 +449,17 @@ class Linux:
             self.dsn,
             "--evidence",
             self.evidence,
-            "--previous",
-            self.previous,
         ]
+        if self.initial:
+            r.mark("S9 plan generation start")
+        else:
+            common.extend(["--previous",self.previous])
         out = r.tmp / "plan"
         tool("founding_prepare", "plan", *common, "--requester", r.person, "--out", out)
         plan = json.loads((out / "plan.json").read_bytes())
+        if self.initial:
+            self.deadline = datetime.fromisoformat(plan["expires"])
+            r.mark("S9 plan generated")
         home = TRUST / "founding" / plan["operation"]
         for name in ("plan.json", "legacy.json", "use01b.json"):
             data = (out / name).read_bytes()
@@ -454,7 +469,8 @@ class Linux:
         proof = r.review(cli, self.public / "plan.json", doc, "leaf-issuance")
         r.put(home / "plan-signatures.json", proof)
         r.put(self.public / "plan-signatures.json", proof)
-        assert cli("status")["predecessor"] == doc["predecessor"]
+        if not self.initial:
+            assert cli("status")["predecessor"] == doc["predecessor"]
         (TRUST / "issuance/spent").mkdir(exist_ok=True)
         for slot, csr in self.csrs.items():
             role = "CP" if slot == "control" else slot
@@ -479,6 +495,51 @@ class Linux:
         doc.clear()
         doc.update(value)
         r.mark("assembled")
-        assert r.review(cli, path, doc, "founding-succeed") == b"{}"
-        assert cli("status")["predecessor"] == doc["predecessor"] and r.runs == 3
+        if self.initial:
+            assert r.review(cli,path,doc,"founding-begin") == b"{}"
+            docker("stop","saintvision-control-plane")
+            r.mark("S11 normal server stopped")
+            self.capture()
+        else:
+            assert r.review(cli, path, doc, "founding-succeed") == b"{}"
+            assert cli("status")["predecessor"] == doc["predecessor"] and r.runs == 3
         return path
+
+    def backup(self):
+        r = self.r
+        params = psycopg.conninfo.conninfo_to_dict(r.owner)
+        assert params["host"] == "127.0.0.1" and params["dbname"].startswith("inv_test_")
+        operator = psycopg.conninfo.conninfo_to_dict(self.dsn.read_text())["user"]
+        service = r.tmp / "service.conf"
+        r.put(service, ("[trial]\n" + "".join(k+"="+params[k]+"\n" for k in ("dbname","host","port","user","password"))).encode())
+        env = {k:v for k,v in os.environ.items() if not k.startswith(("PG","INV_"))}
+        env.update(PGSERVICEFILE=str(service),PGSERVICE="trial")
+        directory = r.tmp/"before-begin"
+        args = ["--directory",directory,"--ledger-owner",operator]
+        r.mark("NB-51a backup start")
+        summary = json.loads(command(sys.executable,"tools/pc3_restore.py","backup", *args,
+                         "--revision","0091_single_operator_approval","--expect-renewal","extended",env=env))
+        r.mark("NB-51a backup complete")
+        pin = summary["transferSha256"]
+        assert pin == digest((directory/"manifest.json").read_bytes())
+        result = json.loads(command(sys.executable,"tests/begin_rollback.py","check",*args,
+                         "--database",params["dbname"],"--epoch",r.epoch,"--manifest-sha256",pin,env=env))
+        assert result["action"]=="check" and result["foundingBefore"]==["none"]
+        assert result["contentMatched"] and result["rebound"] and result["manifestSha256"]==pin
+        print("RESTORE_CHECK_OK",summary["archiveBytes"],result["tables"],flush=True)
+        r.mark("NB-137a restore check complete")
+        old=(r.window/"stopped.json").read_bytes()
+        self.capture()
+        fresh=(r.window/"stopped.json").read_bytes()
+        assert old!=fresh and self.count==2
+        self.stop_end=datetime.fromisoformat(json.loads(fresh)["expires"])
+        r.mark("renewed stop proof installed")
+
+    def budget(self,doc):
+        assert self.deadline==datetime.fromisoformat(doc["expires"])
+        with psycopg.connect(self.r.owner) as c:
+            now,=c.execute("SELECT clock_timestamp()").fetchone()
+        assert now<min(self.deadline,self.stop_end)
+        print("CLOCK_BUDGET",json.dumps(dict(planElapsed=(now-self.deadline).total_seconds()+14400,
+                                             planRemaining=(self.deadline-now).total_seconds(),
+                                             stopRemaining=(self.stop_end-now).total_seconds())),flush=True)

@@ -75,7 +75,7 @@ def test_restored_owners_and_atomic_refusal():
     upgrade(database(secondary, "_roles"))
     with psycopg.connect(secondary, autocommit=True) as c:
         c.execute(sql.SQL("CREATE ROLE {} LOGIN NOINHERIT").format(sql.Identifier(operator)))
-        for name in ("sv_transition_registration_reader", "sv_withdrawal_guard_owner"):
+        for name in ("sv_transition_registration_reader", "sv_withdrawal_guard_owner", "sv_founding_target_reader"):
             if not c.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (name,)).fetchone():
                 c.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT").format(sql.Identifier(name)))
         assert not c.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (source_owner,)).fetchone()

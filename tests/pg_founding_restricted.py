@@ -346,7 +346,8 @@ class Recovery:
                         json.loads(raw), raw, result.json(), self.transfer, self.trust
                     )
                     self.mark("receipt verified and countersigned")
-        self.mark(purpose + " stopped and signed")
+        if not getattr(getattr(self, "linux", None), "initial", False):
+            self.mark(purpose + " stopped and signed")
         return return_signature
 
     def documents(self, doc, cli, legacy, keys, issuer, chain, leaves):

@@ -470,6 +470,10 @@ def deployable(owner_engine, two_tenants, app_engine, kernel_dsn, request):
                 "m0083", MIGRATION.with_name("0083_model_deployment_approval.py"))
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
+            # 0083 makes its table again, without what later revisions attached to it.
+            triggers = text("SELECT tgname::text,pg_get_triggerdef(oid) FROM pg_trigger "
+                            "WHERE tgrelid='public.deployment_approvals'::regclass AND NOT tgisinternal")
+            attached = dict(connection.execute(triggers).all())
             with Operations.context(MigrationContext.configure(connection)):
                 module.downgrade()
                 previous = new_id("deployment")
@@ -482,6 +486,9 @@ def deployable(owner_engine, two_tenants, app_engine, kernel_dsn, request):
                 snapshot = text("SELECT to_jsonb(d) FROM public.deployments d WHERE deployment_id=:id")
                 before = connection.scalar(snapshot, {"id": previous})
                 module.upgrade()
+                for name in attached.keys() - dict(connection.execute(triggers).all()).keys():
+                    connection.exec_driver_sql(attached[name])
+                assert dict(connection.execute(triggers).all()) == attached
                 assert before == connection.scalar(snapshot, {"id": previous})
                 assert connection.scalar(text("SELECT count(*) FROM inv.deployment_uses")) == 0
                 seeded["previous"] = before

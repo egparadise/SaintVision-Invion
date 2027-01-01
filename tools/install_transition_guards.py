@@ -25,6 +25,7 @@ PINS = {
     "resume_guard_privileges.sql": "b8683eb46200050f631d575ed5bd44dd3eca7f52f3a1a01eebcea304594071cc",
 }
 READER = "sv_transition_registration_reader"
+TARGET_READER = "sv_founding_target_reader"
 FOUNDING = ("legacy_registrations", "fleet_foundings", "founding_members")
 TABLES = (*FOUNDING,
     "installation_authority", "operations", "renewal_layouts", "reservations", "preimages",
@@ -139,12 +140,15 @@ def install_kill_reader(conn, operator):
         sql.Identifier(operator)))
 
 
-def grant_kill_reader(conn, reader):
+def grant_kill_reader(conn, reader, *, single=True):
+    # single: whether migration 0091 is present. Only the restore of an earlier archive passes False.
     conn.execute(sql.SQL("GRANT USAGE ON SCHEMA inv,sv_transition TO {}").format(reader))
-    conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION inv.single_use_proof(uuid,text,text) TO {}").format(reader))
+    mode = ",approval_mode,approval_mode_version,content_digest" if single else ""
+    if single:
+        conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION inv.single_use_proof(uuid,text,text) TO {}").format(reader))
     for table, columns in {
         "tenant_controls": "tenant_id,version,kill_switch",
-        "containment_approvals": "tenant_id,approval_id,consumed_request_id,operation,recovery_epoch,status,gate_version,expected_version,requester_person_id,approval_mode,approval_mode_version,content_digest",
+        "containment_approvals": "tenant_id,approval_id,consumed_request_id,operation,recovery_epoch,status,gate_version,expected_version,requester_person_id" + mode,
         "containment_requests": "tenant_id,request_id,operation,response",
         "containment_votes": "tenant_id,approval_id,person_id,decision",
     }.items():

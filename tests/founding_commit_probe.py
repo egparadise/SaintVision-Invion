@@ -73,7 +73,9 @@ def install():
         if conn is not None:
             verify_document_use(conn, plan, raw, "leaf-issuance")
 
-    if os.environ.get("INV_RESTRICTED_TEST"):
+    if containers and os.environ.get("INV_INITIAL_WINDOW") == "1":
+        pass
+    elif os.environ.get("INV_RESTRICTED_TEST"):
         check = approval.check_material
 
         def material(doc, trust, at, people, conn):

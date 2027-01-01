@@ -456,10 +456,24 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None):
         register(target)
         return target
 
-    origin = approval_path = prepare(doc, not expired)
+    initial = containers and recovery.linux.initial
+    if initial:
+        db.close()
+        approval_path = recovery.linux.documents(doc, cli, leaves)
+        recovery.linux.backup()
+        cli("begin")
+        recovery.mark("begin committed")
+        assert cli("prepared")["ok"]
+        cli("enroll")
+        recovery.mark("enroll committed")
+        assert cli("switched")["ok"]
+    else:
+        origin = approval_path = prepare(doc, not expired)
     op = doc["operation"]
     uses = [("founding-begin/" + op, op), ("leaf-issuance/" + op, doc["planDigest"])]
-    if mode:
+    if initial:
+        pass
+    elif mode:
         db.close()
         if containers:
             recovery.linux.capture()
@@ -515,7 +529,7 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None):
             uses + [("founding-succeed/" + new, new), ("leaf-issuance/" + new, doc["planDigest"])]
         )
         assert snapshot_db() == (uses, [(new, "switched")], 6, 0)
-    version = 2 if expired else 1
+    version = 2 if expired and not initial else 1
     cli("challenge")
     folder = state / "founding" / doc["operation"]
     nonce = json.loads((folder / "challenge.json").read_bytes())["nonce"]
@@ -549,11 +563,13 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None):
         recovery.mark("five observations")
         cli("close")
         recovery.mark("closed")
+        if initial:
+            recovery.linux.budget(doc)
         report = cli("complete")
         assert (
             report["ok"]
             and report["archiveOK"]
-            and all(r["channelVersion"] == 2 and r["hashOK"] for r in report["nodes"])
+            and all(r["channelVersion"] == version and r["hashOK"] for r in report["nodes"])
         )
         assert report["approval"] == ("CONSUMED" if recovery.single else "TWO_SIGNATURES")
         if recovery.timed:
