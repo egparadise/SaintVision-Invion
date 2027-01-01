@@ -34,6 +34,9 @@ BAD = {
     "시계가 60초에 못 미침": lambda w, h: None,
 }
 plan = [(name, GOOD[name], True) for name in GOOD for _ in range(6 if name == "한 번에" else 2)] + [(name, BAD[name], False) for name in BAD]
+CROSS = part == "cross"      # the approved tool and the fixed one, side by side, past the same clock mark
+if CROSS:
+    plan = [("고친 도구" if i % 2 else "지금 도구", GOOD["한 번에"], True) for i in range(24)]
 env = dict(os.environ, PYTHONPATH=r"product\tools;product\deploy\lan;product\services\control-plane\src;product\services\control-plane")
 subprocess.run([sys.executable, "-B", "win_confirm_fixture.py", str(T / "out/c"), *[f"w{i}" for i in range(len(plan))]], env=env, check=True)
 w = Window()
@@ -48,8 +51,8 @@ def window(i):
     return v
 
 
-def run(v, how, h, word, short=False):
-    tool = f"{HOME}\\short.py" if short else "tools/node_offline_renewal.py"
+def run(v, how, h, word, short=False, fixed=False):
+    tool = f"{HOME}\\short.py" if short else "tools/node_offline_renewal_fixed.py" if fixed else "tools/node_offline_renewal.py"
     v.at = len(v.text()); start = v.at
     v.send(f"& $Py -B {tool} confirm --request \"$Work\\request.json\" --owner-key \"$env:USERPROFILE\\SaintVisionIssuance\\bootstrap\\encrypted.key\" --output \"$Work\\approval.json\"; \"CODE=$LASTEXITCODE\"")
     began = time.monotonic()
@@ -90,7 +93,10 @@ def trial(i):
     name, how, good = plan[i]
     h = sha(T / f"out/c/w{i}/SaintVisionIssuance/issuance/exchange/work/request.json")
     v = window(i)
-    a = run(v, how, h, "wrong phrase" if name == "암호가 틀림" else WORD, short="시계" in name)
+    if CROSS:
+        ready.wait()
+        time.sleep(i * 0.37)
+    a = run(v, how, h, "wrong phrase" if name == "암호가 틀림" else WORD, short="시계" in name, fixed=name == "고친 도구")
     state = left(i)
     with lock:
         print("TRY", name, {k: a[k] for k in ("prompt", "asked", "done", "seconds")}, state, flush=True)
@@ -115,6 +121,17 @@ def trial(i):
     with lock:
         check("같은 요청으로 다시 하면 확인됨: " + name, b["done"] and left(i) == DONE_LEFT, (b["text"], left(i)))
     v.close()
+
+
+ready = threading.Barrier(len(plan), action=lambda: passing()) if CROSS else None
+
+
+def passing():
+    """Start about 35 s before the computer has been on for a power of two of seconds."""
+    now = time.monotonic()
+    mark = next(2 ** n for n in range(9, 20) if 2 ** n - 35 > now)
+    print("CROSS mark", mark, "now", round(now), flush=True)
+    time.sleep(mark - 35 - now)
 
 
 jobs = [threading.Thread(target=trial, args=(i,)) for i in range(len(plan))]
