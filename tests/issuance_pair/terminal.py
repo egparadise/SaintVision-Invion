@@ -1,0 +1,312 @@
+"""Synthetic ceremony. Terminal buffers and private material never enter the bridge."""
+import os, sys, json, re, secrets, signal, time, traceback
+from pathlib import Path
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from uuid import uuid4
+from types import SimpleNamespace
+
+sys.path[:0] = [str(Path(d).resolve()) for d in ("tools","tests","services/control-plane/src")]
+cmd = json.loads(Path(__file__).with_name("commands.json").read_bytes())
+password = {r:secrets.token_hex(24) for r in ("bootstrap","transfer","root","issuer")}
+def ok(label):
+    print("OK",label,flush=True)
+
+def dump(obj):
+    return json.dumps(obj,sort_keys=True,separators=(",",":"))
+
+def sha(raw):
+    return sha256(raw).hexdigest()
+
+def put(p,raw):
+    p.parent.mkdir(parents=True,exist_ok=True)
+    with p.open("xb") as f:
+        f.write(raw if isinstance(raw,bytes) else raw.encode())
+
+def wire(label,**data):
+    p=Path("bus")/label/"public.json"
+    if data:
+        raw=dump(data)
+        assert not any(x in raw for x in password.values())
+        assert not re.search("PRIVATE KEY|passphrase|password|encrypted.key",raw,re.I)
+        put(p,raw)
+        if os.name=="posix":
+            p.parent.chmod(0o755)
+            p.chmod(0o644)
+    print("SEND" if data else "RECV",label,flush=True)
+    assert input()=="OK"
+    return json.loads(p.read_bytes())
+
+def windows():
+    import subprocess
+    from winpty import PtyProcess
+    setup=wire("setup")
+    tenant=json.loads(setup["grant"])["tenant"]
+    pub=Path.home()/"SaintVisionIssuance"/"issuance"
+    book=pub/"bootstrap"/tenant
+    ex=pub/"exchange"
+    def run(name,*answers):
+        ok("start "+name)
+        script=Path.home()/"fixture.ps1"
+        script.write_text("$Py = '"+sys.executable+"'\n$Tenant = '"+tenant+"'\n"+cmd["ps"]+"\n"+cmd[name]+"\n'FINISHED'\n",encoding="utf-8-sig")
+        proc=PtyProcess.spawn(subprocess.list2cmdline(["powershell.exe","-NoProfile","-ExecutionPolicy","Bypass","-File",str(script)]),dimensions=(50,200))
+        buf=""
+        for prompt,value in [*answers,("FINISHED",None)]:
+            while prompt not in buf:
+                buf+=proc.read()
+                buf=re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]","",buf)
+                assert not any(x in buf for x in password.values())
+            buf=buf.split(prompt,1)[1]
+            if value is not None:
+                time.sleep(.35)
+                proc.write(value+"\r")
+        assert proc.wait()==0
+        ok(name)
+    run("winFolders")
+    for name,role in [("bootstrap","bootstrap"),("transferKey","transfer")]:
+        run(name,("New passphrase:",password[role]),("Confirm:",password[role]))
+    put(book/"installation.json",setup["grant"])
+    planhash=sha(setup["grant"].encode())
+    run("pins",("SHA256:",planhash),("SHA256:",(pub/"bootstrap.spki-sha256").read_text()))
+    unlock=("Key passphrase:",password["bootstrap"])
+    run("installation",("SHA256:",planhash),unlock)
+    wire("pins",book={k:(book/k).read_text() for k in ("installation.sig","installation.sha256","bootstrap.spki-sha256")},
+         pins={k:(pub/k).read_bytes().decode() for k in ("bootstrap.pub","bootstrap.spki-sha256","transfer.pub","transfer.spki-sha256")})
+    for step in ("root","issuer","temporary","seal","resume"):
+        if step=="temporary":
+            initial=wire("initial")["plan"]
+            put(ex/"initial.json",initial)
+            run("control",("SHA256:",sha(initial.encode())),unlock)
+            wire("initial-signed",signatures=(ex/"initial-signatures.json").read_text())
+        request=wire(step)
+        nonce=json.loads(request["packet"])["request"]["nonce"]
+        assert re.fullmatch("[0-9a-f]{64}",nonce)
+        path=ex/(nonce+".json")
+        if step=="resume":
+            assert path.read_bytes()==request["packet"].encode()
+        else:
+            put(path,request["packet"])
+        run("ack",("Request name without .json:",nonce),("SHA256:",request["digest"]),unlock)
+        wire(step+"-reply",ack=(ex/(nonce+".ack")).read_text())
+    closure=wire("closure")
+    wire("db",closure=closure["closure"])
+    result=wire("full")
+    for k in ("product.pub","product.spki-sha256"):
+        put(pub/k,result[k])
+    put(ex/"full.json",result["plan"])
+    put(ex/"proof.json",result["proof"])
+    run("transfer",("SHA256:",sha(result["plan"].encode())),("Key passphrase:",password["transfer"]))
+    wire("transfer",signatures=(ex/"plan-signatures.json").read_text())
+    ok("windows complete")
+
+def linux():
+    import pexpect, psycopg
+    import single_operator_db as fixture
+    from psycopg.rows import dict_row
+    from inv import single_receipt
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization as s
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from node_bootstrap_issuance import pin
+    from node_transition_approval import TRUST as t
+    os.umask(0o077)
+    uid=lambda: str(uuid4())
+    tenant,actor,person,epoch=uid(),uid(),uid(),uid()
+    dsn="dbname=rehearsal"
+    k=Path("/var/lib/saintvision-issuance")
+    pub=t/"issuance"
+    book=pub/"bootstrap"/tenant
+    ex=pub/"exchange"
+    env=dict(os.environ,Tenant=tenant)
+    for row in cmd["folders"].splitlines()[:4]:
+        key,v=row.split("=",1)
+        env[key]=v
+    def run(name,role=None,exchange=False,**inputs):
+        ok("start "+name)
+        text=cmd[name]
+        if name.endswith("Key"):
+            text=cmd["keytool"]+"\n"+text
+        def start():
+            child=pexpect.spawn("/bin/bash",["--noprofile","--norc","-ec",text],
+                                env=dict(env,**inputs),encoding="utf8",echo=False,timeout=60)
+            if role:
+                for prompt in (["New passphrase:","Confirm:"] if name.endswith("Key") else ["Key passphrase:"]):
+                    child.expect_exact(prompt)
+                    child.sendline(password[role])
+            return child
+        c=start()
+        if exchange:
+            def packet(child,stage):
+                child.expect(r"Public request: ([0-9a-f]{64})\.json SHA256 ([0-9a-f]{64})")
+                nonce,digest=child.match.groups()
+                child.expect_exact("then press Enter:")
+                data=(ex/(nonce+".json")).read_bytes()
+                assert sha(data)==digest
+                wire(stage,packet=data.decode(),digest=digest)
+                return nonce, digest, wire(stage+"-reply")["ack"]
+            result=packet(c,name)
+            if name=="seal":
+                os.killpg(os.getpgid(c.pid),signal.SIGKILL)
+                c.close()
+                assert c.signalstatus==signal.SIGKILL and not (book/"closure.json").exists()
+                ok("seal killed before acknowledgement import")
+                c=start()
+                assert packet(c,"resume")==result
+                ok("identical seal packet and reply")
+            put(ex/(result[0]+".ack"),result[2])
+            c.sendline("")
+        c.expect(pexpect.EOF)
+        out=c.before.strip()
+        c.close()
+        assert c.exitstatus==0 and not any(p in out for p in password.values())
+        ok(name)
+        return out
+    assert "FOLDERS OK" in run("folders")
+    for role in ("root","issuer"):
+        assert role+" KEY OK" in run(role+"Key",role)
+    db=psycopg.connect(dsn,autocommit=True)
+    db.execute("INSERT INTO inv.control_epoch(epoch) VALUES(%s) ON CONFLICT(singleton) DO UPDATE SET epoch=excluded.epoch",(epoch,))
+    db.execute("INSERT INTO inv.tenants VALUES(%s,'fixture')",(tenant,))
+    fixture.tenant_scope(db,tenant)
+    system,database=db.execute("SELECT system_identifier::text,current_database() FROM pg_control_system()").fetchone()
+    new=Ed25519PrivateKey.generate
+    expiry=lambda h: (datetime.now(timezone.utc)+timedelta(hours=h)).replace(microsecond=0).isoformat()
+    def csr(slot,cn):
+        key=new()
+        name=x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME,cn)])
+        raw=x509.CertificateSigningRequestBuilder().subject_name(name).sign(key,None).public_bytes(s.Encoding.PEM)
+        put(k/(slot+".csr"),raw)
+        return dict(csr=sha(raw),spki=pin(key.public_key()))
+    control=csr("CP","control-plane")
+    members={}
+    for i in range(1,6):
+        ident="nod_"+str(i)*26
+        slot="node"+str(i)
+        members[slot]=dict(id=ident,endpoint=f"https://192.0.2.{i}:8443",**csr(slot,ident))
+    targets={r:dict(spki=(k/r/(r+".spki-sha256")).read_text(),count=1) for r in ("root","issuer")}
+    targets["CP"]=dict(spki=control["spki"],count=3)
+    grant=dump(dict(purpose="saintvision/first-installation/v1",planId=uid(),tenant=tenant,epoch=epoch,
+                    systemIdentifier=system,database=database,inventorySha256=sha(b"inventory"),
+                    backupSha256=sha(b"backup"),targets=targets,expires=expiry(6)))
+    wire("setup",grant=grant)
+    signed=wire("pins")
+    def install():
+        put(book/"installation.json",grant)
+        for f in ("installation.sig","installation.sha256","bootstrap.spki-sha256"):
+            put(book/f,signed["book"][f])
+        for r in ("bootstrap","transfer"):
+            for suffix in (".pub",".spki-sha256"):
+                put(pub/(r+suffix),signed["pins"][r+suffix])
+    install()
+    ex.mkdir()
+    (pub/"spent").mkdir()
+    run("root","root",True)
+    run("issuer","root",True)
+    chain=(k/"public/chain.pem").read_bytes()
+    issuer,root=x509.load_pem_x509_certificates(chain)
+    issuer.verify_directly_issued_by(root)
+    assert root==x509.load_pem_x509_certificate((k/"public/root.pem").read_bytes())
+    common=dict(purpose="saintvision/node-fleet-founding/issuance/v1",approvalMode="single-operator",
+                tenant=tenant,epoch=epoch,requester=person,oldChain=sha(b"legacy"),
+                forbiddenSpki=sorted(pin(new().public_key()) for i in range(6)),
+                caDigest=sha(chain),signerSpki=pin(new().public_key()),control=control,members=members)
+    def plan(leaves):
+        op=uid()
+        home=t/"founding"/op
+        scope=dict(operation=op,epoch=epoch,tenant=tenant)
+        put(home/"legacy.json",dump(dict(scope,oldChain=common["oldChain"],forbiddenSpki=common["forbiddenSpki"],
+                                         oldNodeIds=["nod_"+"8"*26])))
+        status="used" if leaves else "unused"
+        ledger=dump(dict(scope,caDigest=sha(chain),controlSpki=control["spki"],status=status,leaves=leaves))
+        put(home/"use01b.json",ledger)
+        end=expiry(60)
+        schedule=dict(controlExpiry=end,nodeExpiries=dict.fromkeys(members,end),overlapSeconds=14400)
+        raw=dump(dict(common,operation=op,approvalModeVersion=int(bool(leaves)),expires=expiry(2),
+                      renewal=schedule if leaves else None,use01b=dict(status=status,leaves=leaves,recordDigest=sha(ledger.encode()))))
+        put(home/"plan.json",raw)
+        return op,home,raw
+    initial,home,raw=plan([])
+    wire("initial",plan=raw)
+    put(home/"plan-signatures.json",wire("initial-signed")["signatures"])
+    run("temporary","issuer",True,InitialOp=initial,ControlCsr=str(k/"CP.csr"))
+    temp=x509.load_pem_x509_certificate((k/"public"/(initial+".pem")).read_bytes())
+    temp.verify_directly_issued_by(issuer)
+    run("seal","issuer",True)
+    sealed=(book/"closure.json").read_bytes()
+    wire("closure",closure=sealed.decode())
+    saved=t.parent/"issuer-only"
+    t.rename(saved)
+    install()
+    put(book/"closure.json",wire("db")["closure"])
+    closed=json.loads(run("close",INV_PROVISION_DSN=dsn))
+    assert closed["planSha256"]==sha(grant.encode()) and closed["ledgerSha256"]==sha(sealed) and closed["closedAt"]
+    ok("closure matched both hashes")
+    product=new()
+    db.execute("""INSERT INTO inv.operator_grants(tenant_id,subject_id,person_id,can_contain,can_resume,can_approve,can_git)
+                  VALUES(%s,%s,%s,true,true,true,true)""",(tenant,actor,person))
+    measurement,result=fixture.measure_login(db,tenant,actor)
+    db.execute("""SELECT inv.change_approval_mode(%s,'single-operator',0,%s,%s,%s,%s,%s,%s,%s,'synthetic','fixture','test')""",
+            (tenant,person,actor,fixture.CLIENT,measurement,result,pin(product.public_key()),b"{}"))
+    kill,req=uid(),uid()
+    h=lambda n:sha(str(n).encode())
+    db.execute("""INSERT INTO inv.containment_approvals(tenant_id,approval_id,key,requester_id,requester_person_id,
+        operation,expected_version,gate_version,recovery_epoch,reason_code,content_digest,request_hash,expires_at)
+        VALUES(%s,%s,%s,%s,%s,'kill',0,0,%s,'incident',%s,%s,now()+interval '5 minutes')""",
+        (tenant,kill,kill,actor,person,epoch,h(1),h(2)))
+    request = db.execute("SELECT request_id FROM inv.open_single_request(%s,'containment',%s)",(tenant,kill)).fetchone()[0]
+    db.execute("SELECT * FROM inv.decide_single_request(%s,%s,'protective',%s,%s,NULL,NULL,NULL,NULL)",
+               (tenant,request,h(1),actor))
+    db.execute("UPDATE inv.containment_approvals SET status='approved' WHERE approval_id=%s",(kill,))
+    db.execute("""INSERT INTO inv.containment_requests
+        (tenant_id,operation,key,request_id,subject_id,reason_code,request_hash,response)
+        VALUES(%s,'kill',%s,%s,%s,'incident',%s,jsonb_build_object('approvalId',%s::text))""",
+        (tenant,req,req,actor,h(2),kill))
+    db.execute("UPDATE inv.containment_approvals SET status='consumed',consumed_request_id=%s WHERE approval_id=%s",(req,kill))
+    db.execute("UPDATE inv.tenant_controls SET kill_switch=true,version=version+1 WHERE tenant_id=%s",(tenant,))
+    db.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch) VALUES(%s,%s,'offline',%s)",
+               (tenant,"nod_"+"8"*26,epoch))
+    t.rename(t.parent/"db-only")
+    saved.rename(t)
+    old=sha(temp.public_bytes(s.Encoding.DER))
+    op,home,full=plan([old])
+    assert initial!=op
+    gate=Path("/root/db")
+    put(gate/"dsn",dsn)
+    put(gate/"plan",full)
+    args=dict(FullPlan=str(gate/"plan"),DsnFile=str(gate/"dsn"),FullHash=sha(full.encode()))
+    registered=json.loads(run("register",**args))
+    assert registered["sha256"]==args["FullHash"]
+    ok("waiting for database notBefore")
+    wait=(datetime.fromisoformat(registered["notBefore"])-datetime.now(timezone.utc)).total_seconds()
+    assert 590<wait<610
+    time.sleep(wait+1)
+    fixture.approve_single(db,tenant,registered["requestId"])
+    assert json.loads(run("export",**args))==dict(operation=op,sha256=args["FullHash"])
+    with psycopg.connect(dsn,row_factory=dict_row) as kernel:
+        kernel.execute("SET LOCAL ROLE inv_kernel")
+        fixture.tenant_scope(kernel,tenant)
+        row=kernel.execute("SELECT * FROM inv.single_documents WHERE tenant_id=%s AND operation=%s",(tenant,op)).fetchone()
+        proof=single_receipt.sign(kernel,SimpleNamespace(receipt_key=product,recovery_epoch=epoch),row,"leaf-issuance/"+op,full.encode())
+    pins={"product.pub":product.public_key().public_bytes(s.Encoding.PEM,s.PublicFormat.SubjectPublicKeyInfo).decode(),
+          "product.spki-sha256":pin(product.public_key())}
+    for f,v in pins.items():
+        put(pub/f,v)
+    wire("full",plan=full,proof=dump(proof),**pins)
+    put(home/"plan-signatures.json",wire("transfer")["signatures"])
+    for slot,record in {"CP":control,**members}.items():
+        run("leaf","issuer",FullOp=op,Slot=slot,Csr=str(k/(slot+".csr")))
+        leaf=x509.load_pem_x509_certificate((k/"public"/(op+"-"+slot+".pem")).read_bytes())
+        leaf.verify_directly_issued_by(issuer)
+        assert pin(leaf.public_key())==record["spki"] and sha(leaf.public_bytes(s.Encoding.DER))!=old
+        assert (pub/"spent"/(args["FullHash"]+"-"+slot)).is_file()
+        ok("verified "+slot)
+    ok("linux complete")
+
+if __name__=="__main__":
+    try:
+        windows() if os.name=="nt" else linux()
+    except BaseException as exc:
+        for frame in traceback.extract_tb(exc.__traceback__):
+            ok(re.sub("[^a-zA-Z0-9 ._-]","_",Path(frame.filename).name)+" "+str(frame.lineno))
+        ok("error "+type(exc).__name__)
+        sys.exit(1)
