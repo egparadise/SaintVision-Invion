@@ -13,6 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests")]
 from node_work_preflight import check_pending_work  # noqa: E402
+from install_transition_guards import install  # noqa: E402
 from transition_operator_rights import operator_check, operator_rights  # noqa: E402
 
 ADMIN = os.environ.get("INV_TEST_ADMIN_DSN")
@@ -61,16 +62,33 @@ def test_the_listed_rights_are_enough(database, operator):
     check_as(database, operator)
 
 
-def test_the_guide_shows_how_to_read_the_rights_back(database, operator):
+def test_the_guide_shows_how_to_read_the_rights_back(database):
+    operator = "transition_" + uuid4().hex
     query, expected = operator_check(operator)
-    with psycopg.connect(database) as conn:
-        assert conn.execute(query).fetchall() == expected
-        conn.execute(f"REVOKE SELECT (node_state) ON inv.execution_sessions FROM {operator}")
-        assert conn.execute(query).fetchall() != expected
-        conn.rollback()
-        conn.execute(f"GRANT SELECT ON inv.approval_requests TO {operator}")
-        assert conn.execute(query).fetchall() != expected
-        conn.rollback()
+    with psycopg.connect(database, autocommit=True) as conn:
+        conn.execute(f"CREATE ROLE {operator} LOGIN NOINHERIT")
+        name = conn.info.dbname
+        conn.execute(f'GRANT CREATE ON DATABASE "{name}" TO {operator}')
+        install(conn, operator)
+        with conn.transaction():
+            for statement in operator_rights(operator):
+                conn.execute(statement)
+
+        def matches():
+            return conn.execute(query).fetchall() == expected
+
+        assert matches()
+        for command in (
+            "REVOKE SELECT (node_state) ON inv.execution_sessions FROM",
+            "REVOKE SELECT (offered) ON inv.resources FROM",
+            "REVOKE SELECT ON inv.renewal_departures FROM",
+            "GRANT SELECT ON inv.approval_requests TO",
+            "GRANT SELECT ON inv.resources TO",
+        ):
+            with conn.transaction(force_rollback=True):
+                conn.execute(f"{command} {operator}")
+                assert not matches()
+        assert matches()
 
 
 def test_each_listed_read_is_needed(database, operator):
