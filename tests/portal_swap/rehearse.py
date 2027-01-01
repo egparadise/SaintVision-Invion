@@ -105,6 +105,11 @@ def trial():
             unchanged()
         def verify():
             doc=folder/'stage/pc5.json'
+            for idx,(name,digest) in enumerate(json.loads(doc.read_bytes())["files"].items()):
+                status,data=fetch("field","/"+name)
+                print("probe",idx,status,sha(data)==digest,flush=True)
+                if name!="readyz" and not name.endswith(".map") and (status!=200 or sha(data)!=digest):
+                    raise type("Probe"+str(idx)+"Status"+str(status),(Exception,),{})()
             portal_pc5.verify(doc,sha(doc.read_bytes()),str(ca))
             assert fetch("field","/",("127.0.0.1",0))[0]==403
         return act,verify

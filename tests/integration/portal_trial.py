@@ -24,7 +24,8 @@ def via_gateway(app,port,idp):
                     import re
                     positions=re.findall(r"\('([a-z_]+)\.py', (\d+)\)",life.stdout.decode(errors="ignore"))
                     where="".join(name[:10]+line for name,line in positions if name in ("rehearse","portal_stage","portal_pc5","portal_bundle","role_gateway_apply"))
-                    raise type("GatewayLife"+where[:55],(Exception,),{})()
+                    extra=re.search(rb"Probe[0-9]+Status[0-9]+",life.stdout)
+                    raise type("GatewayLife"+(extra.group().decode() if extra else where[:55]),(Exception,),{})()
                 (Path(os.environ["RUNNER_TEMP"])/"lifecycle-ok").touch()
             work=Path(stack.enter_context(tempfile.TemporaryDirectory()))
             if host=="127.0.0.1":
