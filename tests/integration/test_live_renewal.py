@@ -45,7 +45,8 @@ def wait_until(check, seconds=8):
 
 
 def launch_service(a, ca, client_cert, renewal_key, concurrent=1):
-    server = issue(ca, node_uri(a.node, a.e.epoch), server=True)
+    trial_ip = getattr(a, "trial_ip", "127.0.0.1")
+    server = issue(ca, node_uri(a.node, a.e.epoch), server=True, address=trial_ip)
     files = credentials(a.path, ca, server, prefix="server")
     a.peer_policy = a.path / "peer-policy.json"
     policy(a, 1, [client_cert.fingerprint])
@@ -58,9 +59,9 @@ def launch_service(a, ca, client_cert, renewal_key, concurrent=1):
             state="active", publicKey=base64.b64encode(renewal_key.public_bytes_raw()).decode())])))
     command("sudo", "chown", "root:root", str(limits))
     with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
+        sock.bind((trial_ip, 0))
         address = sock.getsockname()
-    listen = f"127.0.0.1:{address[1]}"
+    listen = f"{trial_ip}:{address[1]}"
     a.ca, a.endpoint = ca, "https://" + listen
     a.service_args = [*a.args, "--serve", "--listen", listen,
                       "--tls-cert", files["certificate_file"], "--tls-key", files["key_file"],
