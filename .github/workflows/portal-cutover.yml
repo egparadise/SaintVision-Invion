@@ -1,0 +1,20 @@
+name: Portal cutover rehearsal
+on:
+  push:
+    branches: [ci/codex/c19-portal-swap]
+permissions:
+  contents: read
+jobs:
+  disposable:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise the gateway lifecycle
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nginx
+          docker pull python:3.12-slim >/dev/null
+          sudo env TRIAL=yes REV="$GITHUB_SHA" PYTHONPATH="$PWD/tools" python3 tests/portal_swap/rehearse.py
