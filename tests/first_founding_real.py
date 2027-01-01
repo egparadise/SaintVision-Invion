@@ -142,7 +142,10 @@ def split(linux,cycle,csrs,number,secret):
         r.put(key,r.bootstrap.private_bytes(ser.Encoding.PEM,ser.PrivateFormat.PKCS8,ser.BestAvailableEncryption(secret)))
     request=cycle.output/"request.json"
     def inputs():
-        folder,nonce=cycle.floors()
+        from copy import copy
+        sample=copy(cycle)
+        sample.output=cycle.output/secrets.token_hex(8)
+        folder,nonce=sample.floors()
         return ["--request",request,"--ca-chain",args.ca_chain,"--revocations",args.revocations,
                 "--peer-floor-observations",folder,"--peer-floor-nonce",nonce,
                 "--safety-window-hours",args.safety_window_hours,"--leaf-valid-seconds",args.leaf_valid_seconds,
