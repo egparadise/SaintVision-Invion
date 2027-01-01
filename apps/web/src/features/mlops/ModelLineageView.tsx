@@ -448,8 +448,12 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   const [pinResult, setPinResult] = useState<RetentionPinResponse | null>(null);
 
   // Release form state (Card 118: server idempotency contract active)
-  const [relLicensePolicy, setRelLicensePolicy] = useState('Apache-2.0');
-  const [relClassification, setRelClassification] = useState<'public' | 'internal' | 'restricted'>('internal');
+  const [relLicensePolicy, setRelLicensePolicy] = useState('');
+  const [relClassification, setRelClassification] = useState<'' | 'public' | 'internal' | 'restricted'>('');
+  useEffect(() => {
+    setRelLicensePolicy('');
+    setRelClassification('');
+  }, [projectId, modelId, version]);
   const [relLoading, setRelLoading] = useState(false);
   const [relResult, setRelResult] = useState<ModelReleaseResponse | StoredReleaseResponse | null>(null);
   const [relIsReplay, setRelIsReplay] = useState(false);
@@ -711,7 +715,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
     setRelIdempotencyKey(modelRegistryObservation.generateIdempotencyKey('rel'));
   };
 
-  const handleRelClassificationChange = (val: 'public' | 'internal' | 'restricted') => {
+  const handleRelClassificationChange = (val: '' | 'public' | 'internal' | 'restricted') => {
     setRelClassification(val);
     relAbortControllerRef.current?.abort();
     relAbortControllerRef.current = null;
@@ -953,8 +957,8 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
       setGeneralError('프로젝트 ID, 모델 ID, 버전을 확인하세요.');
       return;
     }
-    if (!relLicensePolicy.trim()) {
-      setGeneralError('라이선스 정책(licensePolicy)을 입력해야 합니다.');
+    if (!relLicensePolicy.trim() || !relClassification) {
+      setGeneralError('저장 확정 때와 같은 라이선스 정책과 분류를 입력하세요.');
       return;
     }
 
@@ -1771,7 +1775,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
                   id="input-release-license"
                   data-testid="input-release-license"
                   type="text"
-                  placeholder="Apache-2.0"
+                  placeholder="저장 확정 때의 라이선스 정책"
                   value={relLicensePolicy}
                   onChange={(e) => handleRelLicensePolicyChange(e.target.value)}
                   style={{
@@ -1794,7 +1798,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
                   id="select-release-classification"
                   data-testid="select-release-classification"
                   value={relClassification}
-                  onChange={(e) => handleRelClassificationChange(e.target.value as any)}
+                  onChange={(e) => handleRelClassificationChange(e.target.value as typeof relClassification)}
                   style={{
                     width: '100%',
                     padding: '6px 10px',
@@ -1806,12 +1810,14 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
                     boxSizing: 'border-box',
                   }}
                 >
+                  <option value="">분류 선택</option>
                   <option value="internal">internal (내부 한정)</option>
                   <option value="public">public (공개)</option>
                   <option value="restricted">restricted (제한됨)</option>
                 </select>
               </div>
             </div>
+            <p>저장 확정 때와 같은 라이선스 정책과 분류를 입력하세요.</p>
             <ConditionNotice id="release-conditions" testId="release-missing-conditions" action="릴리스"
               conditions={conditions} missing={releaseMissing} done={releaseDone} />
             <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
@@ -1820,8 +1826,8 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
                 variant="primary"
                 type="submit"
                 data-testid="btn-release-model"
-                disabled={relLoading || !canApprove || !projectId.trim() || !modelId.trim() || !version.trim() || !relLicensePolicy.trim() || releaseWaits}
-                aria-disabled={relLoading || !canApprove || !projectId.trim() || !modelId.trim() || !version.trim() || !relLicensePolicy.trim() || releaseWaits}
+                disabled={relLoading || !canApprove || !projectId.trim() || !modelId.trim() || !version.trim() || !relLicensePolicy.trim() || !relClassification || releaseWaits}
+                aria-disabled={relLoading || !canApprove || !projectId.trim() || !modelId.trim() || !version.trim() || !relLicensePolicy.trim() || !relClassification || releaseWaits}
                 aria-describedby="release-conditions"
               >
                 {relLoading ? '릴리스 중...' : '모델 릴리스 (POST /release)'}
