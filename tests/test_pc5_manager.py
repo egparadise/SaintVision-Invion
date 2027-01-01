@@ -68,3 +68,43 @@ def test_manual_distinguishes_founder(previous, monkeypatch):
     monkeypatch.setattr(pc5.subprocess, "Popen", inspect)
     with pytest.raises(InterruptedError):
         pc5.manual(cfg, "start")
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux endpoint")
+@pytest.mark.parametrize("state", ["running", "exited", "changed"])
+def test_capture_uses_paused_target_without_starting(state, monkeypatch, capsys):
+    import io
+    import json
+    import time
+    from contextlib import nullcontext
+    from uuid import uuid4
+    from types import SimpleNamespace
+    import pc5_linux as linux
+    import founding_observation_report as diag
+
+    node = "nod_" + "0"*26
+    facts = dict(node=node, tenant=str(uuid4()), epoch=str(uuid4()), certificate="a"*64,
+                 policy="b"*64, container="c"*64)
+    calls = []
+    def checked(*args):
+        calls.append(args)
+        return facts, "exited" if state == "exited" else "running"
+    monkeypatch.setattr(linux, "target", checked)
+    monkeypatch.setattr(linux, "blocked", lambda root: False)
+    monkeypatch.setattr(linux, "secure", lambda path: path)
+    monkeypatch.setattr(linux, "exclusive", lambda path: nullcontext())
+    monkeypatch.setattr(linux, "boot_lock", lambda path: nullcontext())
+    monkeypatch.setattr(linux, "docker_action", lambda *a: pytest.fail("capture must not start"))
+    monkeypatch.setattr(linux, "pin", lambda *a: (
+        {} if state == "changed" else facts, dict(running=True, restarting=False, started="2026-01-01T00:00:00Z")))
+    monkeypatch.setattr(linux.select, "select", lambda *a: ([1], [], []))
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(f"{time.time_ns()}\n".encode())))
+    args = ("capture", node, "1", "--founding-without-predecessor")
+    if state == "running":
+        linux.manual(*args)
+        prompt, data = capsys.readouterr().out.splitlines()
+        assert prompt == "clock"
+        diag.validate_boundary(json.loads(data))
+    else:
+        with pytest.raises(ValueError):
+            linux.manual(*args)
+    assert calls == [(node, 1, None)]*2

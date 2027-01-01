@@ -27,8 +27,30 @@ def checked_json(program, *args):
         stage = "cpu"
     if Path(program).name == "worker_leaf_rotation.py" and args and args[0] in ("inspect-source", "inspect-install", "install", "finalize", "observe-floor", "attest-finalized"):
         argv.insert(1, str(Path(__file__).with_name("renewal_worker_diagnostics.py")))
+    if Path(program).name == "worker_leaf_rotation.py" and "--worker-root" in args:
+        root = Path(args[args.index("--worker-root")+1])
+        if root.name == "node5":
+            image = Path("/var/lib/transition-interruption/manager-id").read_text().strip()
+            assert re.fullmatch("sha256:[a-f0-9]{64}", image)
+            mounts = {root, root.parents[2] / "nodes/node5/config", Path("/etc/saintvision/node-transition-approval")}
+            for i, item in enumerate(args):
+                if item in ("--bundle", "--fleet-check", "--commit-receipt", "--first-release",
+                            "--first-release-signature", "--renewal-batch", "--stop-exchange"):
+                    mounts.add(Path(args[i+1]))
+            docker = ["/usr/bin/docker", "run", "--rm", "--pull=never", "--network=none", "--read-only",
+                      "--cap-drop=ALL", "--cap-add=CHOWN", "--cap-add=FOWNER", "--cap-add=DAC_OVERRIDE",
+                      "--security-opt=no-new-privileges", "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m",
+                      "--mount", "type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock"]
+            for path in sorted(mounts):
+                assert path.exists() and path.is_absolute()
+                docker.extend(["--mount", f"type=bind,src={path},dst={path}"])
+            argv = [*docker, "--entrypoint", "/usr/local/bin/python", image,
+                    "/opt/saintvision/worker/worker_leaf_rotation.py", *map(str, args)]
     result = fleet_child.run(stage, argv, check=False,
                             capture_output=True, stdin=subprocess.DEVNULL, timeout=180)
+    if not result.returncode and argv[0] == "/usr/bin/docker":
+        with Path("/var/tmp/pc5-steps").open("a") as trace:
+            print(args[0], file=trace)
     if result.returncode:
         from transition_failure_location import public_refusal
         for line in result.stderr.decode("ascii", errors="replace").splitlines():

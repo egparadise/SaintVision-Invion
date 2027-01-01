@@ -13,7 +13,10 @@ import renewal_relay as relay
 from node_renewal_stop import Challenge, binding, canonical
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from cryptography import x509
-from deploy.lan.peer_policy_phase import INSTANCE_DOMAIN, floor_canonical
+if Path("/opt/saintvision/worker").is_dir():
+    from peer_policy_phase import INSTANCE_DOMAIN, floor_canonical
+else:
+    from deploy.lan.peer_policy_phase import INSTANCE_DOMAIN, floor_canonical
 
 BASE = Path("/etc/saintvision")
 ROOT = BASE / "renewal-relay"
