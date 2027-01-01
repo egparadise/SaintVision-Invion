@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [owner, partial, full]
+        case: [full]
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     steps:

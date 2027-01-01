@@ -63,7 +63,7 @@ class Trial(RealLogin):
         if prompt:
             params["prompt"] = prompt
         if prompt == "login":
-            params["max_age"] = "300"
+            params["max_age"] = 300
         if provided:
             assert all(params[k]==v for k,v in provided.items())
         assert self.returned.empty()
