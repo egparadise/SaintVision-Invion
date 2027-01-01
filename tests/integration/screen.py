@@ -28,7 +28,8 @@ def job():
     from ctypes import wintypes as w
     k = ctypes.WinDLL("kernel32", use_last_error=True)
     k.CreateJobObjectW.restype = w.HANDLE
-    handle = k.CreateJobObjectW(None, None)
+    global JOB
+    JOB = handle = k.CreateJobObjectW(None, None)
     check(handle and ctypes.sizeof(ctypes.c_void_p) == 8, "x64 job")
     limits = ctypes.create_string_buffer(144)
     ctypes.c_uint.from_buffer(limits, 16).value = 0x2000
@@ -65,14 +66,38 @@ def wait_port(port, child):
     raise TimeoutError()
 
 
+def member(pid):
+    from ctypes import wintypes as w
+    k=ctypes.WinDLL("kernel32",use_last_error=True)
+    k.OpenProcess.restype=w.HANDLE
+    proc=k.OpenProcess(0x1000,False,int(pid))
+    check(proc,"listener process")
+    try:
+        inside=w.BOOL()
+        check(k.IsProcessInJob(w.HANDLE(proc),w.HANDLE(JOB),ctypes.byref(inside)) and inside.value,
+              "outside screen job")
+    finally:
+        k.CloseHandle(w.HANDLE(proc))
+
+
+def owners(rows, ssh, nginx):
+    check(len(rows)==2 and sorted((a,b) for a,b,_,_ in rows)==[("127.0.0.1","18081"),("127.0.0.1","18443")]
+          and ssh.poll() is None and nginx.poll() is None,"listeners")
+    for _,port,pid,parent in rows:
+        member(pid)
+        if port=="18081":
+            check(int(pid)==ssh.pid,"forward owner")
+        else:
+            check(int(pid)==nginx.pid or int(parent)==nginx.pid,"web owner")
+
+
 def listen_check(ssh, nginx):
     ps = Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/powershell.exe"
     raw = subprocess.check_output([str(ps),"-NoProfile","-NonInteractive","-Command",
-        "Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -in 18443,18081 } | "
-        "ForEach-Object { Write-Output ($_.LocalAddress+' '+$_.LocalPort+' '+$_.OwningProcess) }"],timeout=15)
-    rows=[x.split() for x in raw.decode("ascii").splitlines()]
-    check(len(rows)==2 and sorted((a,b) for a,b,_ in rows)==[("127.0.0.1","18081"),("127.0.0.1","18443")]
-          and ["127.0.0.1","18081",str(ssh.pid)] in rows and nginx.poll() is None,"listeners")
+        "$ErrorActionPreference='Stop'; Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort -in 18443,18081 } | "
+        "ForEach-Object { $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$_.OwningProcess); "
+        "Write-Output ($_.LocalAddress+' '+$_.LocalPort+' '+$_.OwningProcess+' '+$p.ParentProcessId) }"],timeout=15)
+    owners([x.split() for x in raw.decode("ascii").splitlines()],ssh,nginx)
 
 
 def stop(p):
@@ -148,4 +173,4 @@ if __name__=="__main__":
     except KeyboardInterrupt:
         print("SCREEN STOPPED")
     except Exception as exc:
-        sys.exit("SCREEN STOP "+type(exc).__name__)
+        sys.exit("SCREEN STOP "+type(exc).__name__+"; check PC3 sv-screen on before retry")
