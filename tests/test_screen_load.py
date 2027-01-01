@@ -253,3 +253,42 @@ def test_expired_http_approval_is_only_for_reconciliation(tmp_path):
             adapter._approval_for_operation(op)
     for op in ("session","run","cancel"):
         adapter._approval_for_operation(op)
+
+
+
+@pytest.mark.parametrize("isolated", [True, False])
+def test_approved_checkout_without_pythonpath(tmp_path, isolated):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    root = Path(screen.plan.__file__).resolve().parents[1]
+    fake = tmp_path/"inv"
+    fake.mkdir()
+    (fake/"__init__.py").write_text("raise RuntimeError('unapproved import')")
+    script = """
+import runpy,sys
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+sys.path.insert(0,sys.argv[2])
+import tools.run_five_node_release_load as plan
+plan.screen_contracts()
+from inv import contracts
+assert Path(contracts.__file__).resolve()==Path(sys.argv[1])/'services/control-plane/src/inv/contracts.py'
+"""
+    cmd = [sys.executable, *(["-I"] if isolated else []), "-B", "-c", script, str(root), str(tmp_path)]
+    subprocess.run(cmd, cwd=tmp_path, env=dict(os.environ,PYTHONPATH=""), check=True)
+
+
+def test_contract_lookup_failure_is_fixed_before_any_write(tmp_path, monkeypatch, capsys):
+    m = tmp_path/"m.json"
+    m.write_text('{"screen":{}}')
+    def unavailable():
+        raise ImportError("do-not-print-raw-error")
+    monkeypatch.setattr(screen.plan, "screen_contracts", unavailable)
+    monkeypatch.setattr(screen, "run", lambda *_:pytest.fail("unexpected operation"))
+    assert screen.plan.main(["--manifest",str(m),"--output",str(tmp_path/"summary.json"),
+        "--execute","--approval-file","x","--approval-public-key","p","--journal","j",
+        "--screen-field",str(tmp_path),"--screen-drafts","prepare"]) == 3
+    text=capsys.readouterr().out
+    assert "APPROVED_INV_CONTRACTS_UNAVAILABLE" in text and "do-not-print" not in text
