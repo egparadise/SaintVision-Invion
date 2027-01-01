@@ -26,7 +26,7 @@ def test_progress(linked, load):
                     with a.e.db.transaction(a.e.tenant) as conn:
                         kernel_grant(conn, a.project, a.jwt.subject("alice"))
                         ready.set()
-                        stop.wait(.08)
+                        stop.wait(.25)
                 except DomainError as exc:
                     assert exc.status == 503
                     stop.wait(.005)
@@ -40,14 +40,14 @@ def test_progress(linked, load):
         return n
 
     with ThreadPoolExecutor(6) as pool:
-        signals = [Event() for _ in range({"screen": 1, "stream": 6, "overlap": 4}[load])]
+        signals = [Event() for _ in range({"screen": 1, "stream": 6, "overlap": 6}[load])]
         tasks = []
         try:
             for ready in signals:
                 tasks.append(pool.submit(reader, ready))
                 assert ready.wait(5)
                 if load == "overlap":
-                    time.sleep(.02)
+                    time.sleep(.04)
             start = time.monotonic()
             response = call(a, "DELETE", target, key=key)
             elapsed = time.monotonic() - start
