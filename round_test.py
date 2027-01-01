@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from uuid import uuid4
 
 from drive import Checks, drive
 
@@ -88,6 +89,10 @@ import sv_round as client                                                  # noq
 from node_issuance_authority import sign                                    # noqa: E402
 from cryptography.hazmat.primitives.serialization import load_pem_private_key  # noqa: E402
 cfg = dict(hosts=hosts, nodes=ids["nodes"])
+Path("/etc/saintvision/relay.json").write_text(json.dumps(cfg))
+entry = Path("/opt/saintvision/renewal-endpoint")      # only the fifth node runs on this host
+entry.write_text(f"#!/bin/bash\nexec {PY} -B {Path.cwd()}/node5_endpoint.py \"$@\"\n")
+entry.chmod(0o755)
 
 
 def raw(slot, *words, data=None):
@@ -209,13 +214,38 @@ for name, count in (("five", 5), ("four", 4)):
     i = json.loads(at("node3", f"cat /etc/saintvision/renewal-relay/{b}/install/node1/issue/plan.json"))
     check("제품이 읽는 항목이 모두 있음", {"node", "worker-root", "worker", "bundle", "renewal-batch", "commit-receipt"} == set(w) and
           {"node", "tenant", "epoch", "dsn-file", "control-key", "control-cert", "node-cert", "proposal", "ca"} == set(i), (w, i))
-    attempts = [json.loads(at(s, f"cat /etc/saintvision/renewal-relay/{b}/install/node1/{r}/scope.json")) for s, r in (("node1", "worker"), ("node3", "issue"))]
-    check("노드와 서버의 시도 번호가 같음", attempts[0] == attempts[1] and attempts[0]["batch"] == b, attempts)
-    check("정기 갱신 명령이 관문을 지남", all("ENTRY renewal-endpoint" in ssh(s, f"sudo -n /opt/saintvision/renewal-endpoint worker {s} {b} install {ids['nodes'][s]}") for s in LINUX))
+    LOGIN, state = "/etc/saintvision/stop-permit/worker.dsn", f"/etc/saintvision/trial-state/{name}"
+    want = {"node": ids["nodes"]["node1"], "tenant": ids["tenant"], "epoch": ids["epoch"], "dsn-file": LOGIN, "control-key": state + "/control-key.pem",
+            "control-cert": state + "/control-cert.pem", "ca": state + "/ca.pem", "node-cert": f"{state}/bundle/nodes/{ids['nodes']['node1']}/previous-node-cert.pem",
+            "proposal": f"{state}/bundle/nodes/{ids['nodes']['node1']}/rotation.json"}
+    check("범위를 등록하는 블록이 만드는 계획과 글자까지 같음", at("node3", f"cat /etc/saintvision/renewal-relay/{b}/install/node1/issue/plan.json") ==
+          json.dumps(want, sort_keys=True, separators=(",", ":")), i)
+    who = [s for s in client.SLOTS if count == 5 or s != "node5"]
+    for action in ("install", "finalize"):
+        code, out = pc5("scope", action, b)
+        check(f"{action}: 등록 전에는 놓지 않음", code and "not registered yet" in out, out)
+        for s in who:       # what the registering block leaves on the controller
+            text = json.dumps(dict(attempt=str(uuid4()), batch=b, publication=action), sort_keys=True)
+            at("node3", f"umask 077; printf '%s' '{text}' > /etc/saintvision/renewal-relay/{b}/{action}/{s}/issue/scope.json")
+        code, out = pc5("scope", action, b)
+        sums = {s: at("node3", f"sha256sum /etc/saintvision/renewal-relay/{b}/{action}/{s}/issue/scope.json")[:64] for s in who}
+        check(f"{action}: 허가 범위를 모두 놓음", code == 0 and f"SCOPES PLACED {action} {count}" in out and all(f"SCOPE {s} {v}" in out for s, v in sums.items())
+              and all(at(s, f"sha256sum /etc/saintvision/renewal-relay/{b}/{action}/{s}/worker/scope.json")[:64] == sums[s] for s in LINUX)
+              and (count == 4 or client.digest((TRUST / "renewal-node5" / b / action / "scope.json").read_bytes()) == sums["node5"]), out)
+        check(f"{action}: 되풀이해도 같음", pc5("scope", action, b)[0] == 0)
+        other = b64encode(json.dumps(dict(attempt=str(uuid4()), batch=b, publication=action), sort_keys=True).encode()).decode()
+        check(f"{action}: 다른 범위로 덮어쓰지 않음", "different file" in raw("node1", "scope", action, b, data=dict(scope=other)))
+        check(f"{action}: 다른 단계의 범위는 거절", "wrong renewal scope" in raw("node2", "scope", "install" if action == "finalize" else "finalize", b, data=dict(scope=other)))
+        permit = "fleet-check" if action == "install" else "commit-receipt"
+        for s in LINUX:
+            at(s, f"umask 077; echo {{}} > /etc/saintvision/renewal-relay/{b}/{action}/{s}/worker/{permit}.json")
+        done = run(PY, "-B", "/opt/pc5/tools/renewal_relay.py", action, b)
+        check(f"{action}: 제품의 중계가 관문을 지나 모두 verified", done.returncode == 0 and done.stdout.count(" verified\n") == count, done.stdout + done.stderr)
+        done = run(PY, "-B", "/opt/pc5/tools/renewal_relay.py", action, b)
+        check(f"{action}: 다시 하면 이미 끝난 것을 확인만 함", done.returncode == 0 and done.stdout.count("already verified") == count, done.stdout + done.stderr)
     for s in LINUX:
-        at(s, f"for a in install finalize; do echo x > /etc/saintvision/renewal-relay/{b}/$a/{s}/worker/completed; done")
         check(f"{s} 마감 뒤 치움", "archived" in ssh(s, "sv-finish " + b))
-for words in ("sv-round", "sv-round place", "sv-round place x", "sv-round facts x", f"sv-round place {B};id", "sv-round open " + B, "sudo -n /usr/local/sbin/sv-round facts", f"sv-round observe source {B} {B}", "sv-round bash"):
+for words in ("sv-round", "sv-round place", "sv-round place x", "sv-round facts x", f"sv-round place {B};id", "sv-round scope install", f"sv-round scope other {B}", f"sv-round scopes install {B}", "sv-round open " + B, "sudo -n /usr/local/sbin/sv-round facts", f"sv-round observe source {B} {B}", "sv-round bash"):
     check("관문 거절: " + words[:40], run(*client.relay.ssh(hosts["node1"])[:-3], words, stdin=subprocess.DEVNULL).returncode == 64)
 check("node3 명령은 다른 PC에서 거절", run(*client.relay.ssh(hosts["node1"])[:-3], "sv-round export " + B, stdin=subprocess.DEVNULL).returncode == 64)
 check("조회 계정은 쓸 수 없음", "ENTRY" not in at("node1", "sudo -u sv-read sudo -n /usr/local/sbin/sv-round facts") and "node" not in at("node1", "sudo -u sv-read sudo -n /usr/local/sbin/sv-round facts 2>/dev/null"))

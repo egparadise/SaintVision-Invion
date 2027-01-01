@@ -4,6 +4,7 @@ gather            S3: 다섯 노드의 공개 파일을 모아 제어 서버에 
 seal              S12의 백업 바로 다음: 대상과 CA를 보고 한 번 서명해 네 PC에 정기 갱신만 남긴다
 observe           S14: 다섯 노드를 새로 관측해 제어 서버에 놓는다. 요청 직전과 반입 직전에 한 번씩
 round <묶음 해시>  S14와 그 뒤의 갱신: 계획과 확인서를 놓고, 열고, 설치 전 검사까지 한다
+scope <install|finalize> <묶음 해시>  둘째 갱신부터: 제어 서버에 등록된 허가 범위를 각 노드에 놓는다
 """
 import argparse
 from base64 import b64decode, b64encode
@@ -217,6 +218,32 @@ def renewal(batch):
     print("ROUND READY", answer["nodes"], "대. 설치 전 검사는 10분 동안만 씁니다. 지나면 같은 명령을 다시 하세요.")
 
 
+def scope(action, batch):
+    require(HEX.fullmatch(batch), "묶음 해시는 소문자 64자입니다")
+    cfg = config()
+    found = {slot: public(b64decode(text, validate=True)) for slot, text in call(cfg, CONTROL, "scopes", action, batch).items()}
+    require(2 <= len(found) <= 5 and set(found) <= set(SLOTS), "답이 이상합니다")
+
+    def place(slot):
+        if slot != "node5":
+            answer = call(cfg, slot, "scope", action, batch, data=dict(scope=b64encode(found[slot]).decode("ascii")))
+            require(answer == dict(slot=slot, scope=digest(found[slot])), slot + ": 놓인 것을 확인하지 못했습니다")
+            return
+        path = TRUST / "renewal-node5" / batch / action
+        relay.protected(path.parent)
+        path.mkdir(exist_ok=True)
+        relay.protected(path)
+        if not (path / "scope.json").exists():
+            append(path / "scope.json", found[slot])
+        require(read(path / "scope.json") == found[slot], "node5: 다른 허가 범위가 있습니다")
+    everyone(place, list(found))
+    for slot, raw in found.items():
+        print("SCOPE", slot, digest(raw))
+    print("SCOPES PLACED", action, len(found), "대. 제어 서버의 SCOPE 줄과 같아야 합니다")
+    if "node5" in found:
+        print("서명 장비의 노드는 허가 파일을 같은 폴더에 놓은 뒤 pc5_manager.py renew", action, "로 들입니다")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -224,10 +251,15 @@ def main():
     commands.add_parser("seal")
     commands.add_parser("observe").add_argument("--without", action="append", choices=SLOTS, default=[])
     commands.add_parser("round").add_argument("batch")
+    part = commands.add_parser("scope")
+    part.add_argument("step", choices=("install", "finalize"))
+    part.add_argument("batch")
     args = parser.parse_args()
     require(sys.stdin.isatty(), "사용자가 직접 연 창에서만 합니다")
     if args.action == "round":
         renewal(args.batch)
+    elif args.action == "scope":
+        scope(args.step, args.batch)
     elif args.action == "observe":
         observe(args.without)
     else:

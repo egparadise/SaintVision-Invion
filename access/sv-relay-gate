@@ -22,8 +22,8 @@ elif [[ $c =~ ^"$E"\ worker\ "$slot"\ $tail$ ]]; then :
 elif [[ $c =~ ^sv-finish\ ([0-9a-f]{64})$ ]]; then exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n "$W" finish "${BASH_REMATCH[1]}"
 elif [[ $c =~ ^sudo\ -n\ /opt/saintvision/(s14-install)\ ("$slot"\ [0-9a-f]{64}\ $node)$ || ( $slot = node3 && $c =~ ^sudo\ -n\ /opt/saintvision/(s14-check)\ (node[1-5]\ [0-9a-f]{64}\ $node)$ ) ]]; then
   set -- "${BASH_REMATCH[1]}" ${BASH_REMATCH[2]}; exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n "$W" "$@"
-elif [[ $c =~ ^sv-round\ (facts|seal|public-send|(place|observe\ source)\ [0-9a-f]{64}|observe\ install\ [0-9a-f]{64}\ [0-9a-f]{64})$ ||
-  ( $slot = node3 && $c =~ ^sv-round\ (public-receive|export\ [0-9a-f]{64}|proofs\ source\ [0-9a-f]{64}|proofs\ install\ [0-9a-f]{64}\ [0-9a-f]{64})$ ) ]]; then
+elif [[ $c =~ ^sv-round\ (facts|seal|public-send|scope\ (install|finalize)\ [0-9a-f]{64}|(place|observe\ source)\ [0-9a-f]{64}|observe\ install\ [0-9a-f]{64}\ [0-9a-f]{64})$ ||
+  ( $slot = node3 && $c =~ ^sv-round\ (public-receive|scopes\ (install|finalize)\ [0-9a-f]{64}|export\ [0-9a-f]{64}|proofs\ source\ [0-9a-f]{64}|proofs\ install\ [0-9a-f]{64}\ [0-9a-f]{64})$ ) ]]; then
   set -- ${BASH_REMATCH[1]}; exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /usr/local/sbin/sv-round "$@"
 elif [ "$slot" != node3 ]; then no
 elif [ "$c" = 'sudo -n /opt/saintvision/layout-gate' ]; then exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /opt/saintvision/layout-gate

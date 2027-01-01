@@ -7,6 +7,8 @@ public-send                 this node's public founding files        public-rece
 observe source NONCE        fresh public floor of this node         observe install NONCE BATCH
 proofs source NONCE         node3 stores the floors                 proofs install NONCE BATCH   also runs the fleet check
 export BATCH                node3: the public files of the prepared batch
+scopes STEP BATCH           node3: the renewal scopes that the product has just registered
+scope STEP BATCH            store this node's own scope next to its plan, only while this renewal is open
 place BATCH                 put the approved files and plans here, check them, open this renewal
 
 Only new files are made. A file that already exists must be identical. Private keys are refused.
@@ -41,6 +43,7 @@ WORKERS = Path("/srv/saintvision-node")      # node_layout_endpoint.LINUX
 SUDOERS, RENEWAL = Path("/etc/sudoers.d/sv-relay"), Path("/usr/local/share/sv-access/sudoers-sv-relay-renewal")
 CHECK = "/usr/local/sbin/sv-renewal-approval"
 SLOTS = ["node1", "node2", "node3", "node4", "node5"]
+STOP_LOGIN = "/etc/saintvision/stop-permit/worker.dsn"      # the limited login, never the administrator's
 SEAL = b"saintvision/renewal-scope/v1\0"
 LIMIT = 1 << 20
 NEED = {"rotation.json", "ca.pem", "node-cert.pem", "control-cert.pem", "previous-node-cert.pem", "previous-peer-policy.json"}
@@ -225,11 +228,6 @@ def export(batch):
     give(dict(first=first_time("node3"), approval=pack(papers), nodes={node: pack(material(home, node)) for node in rows}))
 
 
-def attempt(batch, action, slot):
-    # The worker and the controller must name the same attempt without asking each other.
-    return str(UUID(bytes=bytes.fromhex(digest(f"sv-round/{batch}/{action}/{slot}".encode())[:32]), version=4))
-
-
 def plans(batch, slot, scope, home, state, first, member, rows):
     """Relative path -> bytes. Every value is this host's own fixed path or the approved scope."""
     node, files = scope["nodes"][slot], {}
@@ -246,17 +244,15 @@ def plans(batch, slot, scope, home, state, first, member, rows):
             files[f"{action}/{slot}/worker/plan.json"] = {
                 "node": node, "worker-root": str(worker(slot)), "worker": str(NORMAL / "deploy/lan/worker_leaf_rotation.py"),
                 "bundle": str(home / "nodes" / node), "renewal-batch": str(home / "batch.json"), permit: str(base / (permit + ".json"))}
-            files[f"{action}/{slot}/worker/scope.json"] = dict(batch=batch, publication=action, attempt=attempt(batch, action, slot))
         for one in SLOTS if slot == "node3" else ():
             name = scope["nodes"][one]
             if name in rows:
                 part = home / "nodes" / name
                 files[f"{action}/{one}/issue/plan.json"] = {
-                    "node": name, "tenant": scope["tenant"], "epoch": scope["epoch"], "dsn-file": str(state / "admin.dsn"),
+                    "node": name, "tenant": scope["tenant"], "epoch": scope["epoch"], "dsn-file": STOP_LOGIN,
                     "control-key": str(state / "control-key.pem"), "control-cert": str(state / "control-cert.pem"), "ca": str(state / "ca.pem"),
                     "proposal": str(part / "rotation.json"),
                     "node-cert": str(part / ("previous-node-cert.pem" if action == "install" else "node-cert.pem"))}
-                files[f"{action}/{one}/issue/scope.json"] = dict(batch=batch, publication=action, attempt=attempt(batch, action, one))
     return {name: canonical(doc) for name, doc in files.items()}
 
 
@@ -272,6 +268,7 @@ def package():
 def install(top, files):
     """Publish a whole folder at once, or prove that the same one is already there."""
     if os.path.lexists(top):
+        require(top.parent != PLANS or (top / "approval").exists(), "place the approval before the renewal scopes")
         for name, raw in files.items():
             require(read(top / name) == raw, "a different plan is already there")
         return False
@@ -349,6 +346,41 @@ def place(batch):
     give(dict(slot=slot, state="open", until=int(until)))
 
 
+def opened(batch):
+    sealed()
+    require(WINDOW.exists() and WINDOW.read_text("ascii").split()[0] == batch, "this renewal is not open here")
+
+
+def checked_scope(raw, action, batch):
+    doc = loads(public(raw))
+    require(doc == dict(attempt=str(UUID(doc["attempt"])), batch=batch, publication=action), "wrong renewal scope")
+    return raw
+
+
+def scopes(action, batch):
+    """The product's own receipts. The controller and the node must hold the same bytes."""
+    opened(batch)
+    require(here() == "node3", "controller only")
+    ids, found = sealed()["nodes"], {}
+    rows = {row["nodeId"] for row in loads(read(PLANS / batch / "approval/batch.json"))["nodes"]}
+    for slot in SLOTS:
+        if ids[slot] in rows:
+            path = PLANS / batch / action / slot / "issue/scope.json"
+            require(path.exists(), "the renewal scopes are not registered yet")
+            found[slot] = checked_scope(read(path), action, batch)
+    require(len({loads(raw)["attempt"] for raw in found.values()}) == len(found), "one scope per node required")
+    give(pack(found))
+
+
+def scope(action, batch):
+    opened(batch)
+    raw = checked_scope(b64decode(take("scope")["scope"], validate=True), action, batch)
+    base = PLANS / batch / action / here() / "worker"
+    require((base / "plan.json").exists(), "no plan here")
+    put(secure(base) / "scope.json", raw)
+    give(dict(slot=here(), scope=digest(raw)))
+
+
 def floor(raw, node, nonce=None):
     doc = loads(public(raw.strip()))
     require(doc["nodeId"] == node and HEX.fullmatch(doc["nonce"])
@@ -409,6 +441,8 @@ def main(mode, *args):
             plain[mode]()
         elif mode in ("export", "place") and len(args) == 1 and HEX.fullmatch(args[0]):
             {"export": export, "place": place}[mode](*args)
+        elif mode in ("scope", "scopes") and len(args) == 2 and args[0] in ("install", "finalize") and HEX.fullmatch(args[1]):
+            {"scope": scope, "scopes": scopes}[mode](*args)
         elif mode in ("observe", "proofs") and len(args) == {"source": 2, "install": 3}.get(args[0] if args else "") and all(
                 HEX.fullmatch(value) for value in args[1:]):
             {"observe": observe, "proofs": proofs}[mode](*args)
