@@ -265,6 +265,21 @@ def again(error, out):
         except BaseException as e: word = str(e)[:120]
         print("again", label, word, file=out)
     print("host file", host.__file__, "layout", {k: binding[k] for k in ("generation", "container", "configSource")}, file=out)
+    def traced():
+        """The system calls of the observer inside the container, up to its refusal. Only synthetic material is here."""
+        pid = subprocess.run(["/usr/bin/docker", "inspect", "-f", "{{.State.Pid}}", binding["container"]], capture_output=True, text=True).stdout.strip()
+        shim = [x.split()[1] for x in open("/proc/" + pid + "/status") if x.startswith("PPid:")][0]
+        path = "/root/observer.trace"
+        watch = subprocess.Popen(["strace", "-f", "-qq", "-s", "40", "-v", "-o", path, "-e", "trace=execve,openat,readlinkat,newfstatat,fstat,fstatfs,read,write,exit_group", "-p", shim], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1.5)
+        look("under the trace")
+        watch.terminate(); watch.wait(timeout=10)
+        rows = open(path, errors="replace").read().splitlines()
+        first = max((i for i, x in enumerate(rows) if 'execve("/inv-node"' in x), default=0)
+        last = min((i for i, x in enumerate(rows) if i > first and "NODE-00" in x), default=len(rows))
+        print("trace", *(x[:230] for x in rows[max(first, last - 45):last + 1]), sep="\n", file=out)
+    try: traced()
+    except Exception as e: print("trace", type(e).__name__, str(e)[:200], file=out)
     once("in the same process"); look("the same command"); look("through systemd", ["systemd-run", "-q", "--wait", "--pipe"])
     top = error.__traceback__
     while top and "fd" not in top.tb_frame.f_locals: top = top.tb_next
@@ -310,7 +325,7 @@ print("files", sorted(x.name for x in root.iterdir()))
                 got = subprocess.run([PY, "-B", "-c", script, str(REPO / "tools"), str(REPO / "deploy/lan")], input=canonical(frame), capture_output=True,
                                      env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"})
                 endings = Path("/root/endings")
-                note("FACT ending", endings.read_text()[-4500:] if endings.exists() else "none")
+                note("FACT ending", endings.read_text()[:14000] if endings.exists() else "none")
                 try:
                     note("FACT second attempt", first(command, gate, frame, key) or "running")
                 except Exception as again:

@@ -57,7 +57,7 @@ def quiet():
         # The approved script stays outside this public branch; only the block's own refusals are proved.
         folder = Path("/root/sv-access")
         folder.mkdir(mode=0o700)
-        at = {key: value for key, value in zip(re.findall(r"^[A-Z]+='<([^>]*)>'", __import__("terminal").BLOCKS["NB-167"]["text"], re.M), ("check", folder))}
+        at = {"hold, check, release 가운데 하나": "check", "이 PC의 sv-access 폴더의 절대 경로": folder}
         t.no("no script", "NB-167", at)
         (folder / "sv-keytime.sh").write_text("touch /root/ran\n")
         t.no("another script", "NB-167", at)

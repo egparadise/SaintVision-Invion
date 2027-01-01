@@ -245,3 +245,18 @@ def renewed(self, home, path):
         t.no("another server certificate", "NB-154", values, "USE를 확인하세요")
         record(batch)
         t.ok("NB-154", values, "SERVER_CONFIG_READY", limit=240)
+        # A missing device without a signed, closed departure: a smaller count alone is never accepted.
+        text = __import__("terminal").BLOCKS["NB-155"]["text"]
+        part = text[text.index("q() { docker"):text.index("for c in control-plane worker observer")]
+        fleet = f"( start || exit\ncd \"${{REPO:?}}\"; TENANT={r.tenant}\n{part}echo FLEET $EXPECT\n)"
+        code, out, _ = t.paste(fleet)
+        assert code == 0 and "FLEET 5" in out, out[-500:]
+        with psycopg.connect(self.site) as c:
+            c.execute("SET session_replication_role=replica")
+            c.execute("UPDATE inv.node_channels SET enabled=false WHERE tenant_id=%s AND node_id=%s", (r.tenant, self.ids["node5"]))
+        for tries in ("no renewal package", "no departure on record"):
+            code, out, _ = t.paste(fleet)
+            assert code == 3 and "DEPARTURE_NOT_PROVED" in out and "FLEET" not in out, out[-500:]
+            note("REFUSED", "NB-155", "four nodes,", tries, re.search(r"DEPARTURE_NOT_PROVED .*", out)[0][:160])
+            t.no("four nodes, " + tries, "NB-154", {**values, "새 API 설정 볼륨 이름": "field-api-3", "새 worker 설정 볼륨 이름": "field-worker-3"}, "적은 대수로는 넘어가지 않습니다")
+            r.put(TRUST / "renewal-package", b"/opt/saintvision/normal-trial")

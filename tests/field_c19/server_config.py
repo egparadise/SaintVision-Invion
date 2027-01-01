@@ -208,6 +208,7 @@ def main():
                 ("no policy name", dict(policy=""), "POLICY와 PROFILE", 2), ("no profile name", dict(profile=""), "POLICY와 PROFILE", 2), ("no choice", dict(space=""), "SPACE는", 2),
                 ("another policy", dict(policy="policy-v2"), "GAP POLICY가", None), ("another profile", dict(profile="training:1"), "GAP PROFILE이", None),
                 ("the workspace left out", dict(space="later"), "GAP SPACE가", None), ("no storage image", dict(minio="none"), "GAP MINIO가", None),
+                ("the storage image with another digest", dict(minio=donor.split("@")[0] + "@sha256:" + "b" * 64), "지금 켜진 저장소의 이미지가 아님", None),
                 ("another storage image", dict(minio="docker.io/library/other@sha256:" + "b" * 64), "지금 켜진 저장소의 이미지가 아님", None),
                 ("a line twice", dict(env=twice), "정확히 한 번", None), ("a missing line", dict(env=short), "요구하는 줄이 없음: POSTGRES_PASSWORD", None),
                 ("another data volume", dict(env=wrong), "GAP INV_POSTGRES_VOLUME", None)):
@@ -221,6 +222,10 @@ def main():
         # The stop block and the way back call the new release's compose file with the old environment.
         compose = lambda file: subprocess.run(["bash", "-c", "set -a; . \"$1\"; docker compose -f docker-compose.prod.yml config -q", "x", file], cwd=REPO, capture_output=True, stdin=subprocess.DEVNULL).returncode
         t.ok("NB-184", values("check", env=complete, minio="none"), "OLD_CONFIG_USABLE")
+        # The same image under both ways Docker writes its own registry.
+        bare = donor.removeprefix("docker.io/")
+        for written in (bare, "docker.io/" + bare):
+            t.ok("NB-184", values("check", minio=written), "OLD_CONFIG_USABLE")
         t.no("a supplement with a gap", "NB-184", values("env", "filled", minio="none"), "GAP MINIO가")
         assert not (box / "filled.env").exists() and not (box / ".filled.env.draft").exists()
         t.ok("NB-184", values("env", "filled"), "ENV_READY")

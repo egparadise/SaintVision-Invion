@@ -1,111 +1,177 @@
-"""NB-198a and NB-198b: a login server with its own TLS, then a running server that gets a fresh key bundle."""
+"""NB-198a, NB-198b and the line inside the other blocks: a login server with its own TLS, then a server that reads the bundle."""
 import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import re
 import ssl
+import subprocess
 import threading
 import time
 
 from cryptography import x509
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hashes, serialization as ser
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from common import PRIVATE, Site, note, run
+from common import PRIVATE, PY, REPO, Site, note, run
 
 NAME, API = "saintvision-control-plane", "/run/saintvision"
+TOOL = REPO / "tests/field_c19/tool_login_keys.py"
+AT = "/etc/saintvision/login-keys/login_keys.py"
 
 
-def login_keys(image, issue, pem, text, put, jwks):
+def put(path, raw):
+    path.touch(0o600)
+    path.write_bytes(raw if isinstance(raw, bytes) else json.dumps(raw).encode())
+    return path
+
+
+class LoginServer:
+    """Discovery document and public keys over TLS, with a synthetic root. Every answer can be changed."""
+    def __init__(self, box, keys):
+        box.mkdir(mode=0o700, parents=True, exist_ok=True)
+        day, moment = datetime.timedelta(days=1), datetime.datetime.now(datetime.timezone.utc)
+        top, key = (ec.generate_private_key(ec.SECP256R1()) for _ in range(2))
+        names = [x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, n)]) for n in ("login root", "localhost")]
+        made = []
+        for subject, own, ca in ((names[0], top, True), (names[1], key, False)):
+            made.append(x509.CertificateBuilder().subject_name(subject).issuer_name(names[0]).public_key(own.public_key()).serial_number(x509.random_serial_number())
+                        .not_valid_before(moment - day).not_valid_after(moment + day).add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
+                        .add_extension(x509.KeyUsage(True, False, False, False, False, ca, ca, False, False), critical=True)
+                        .add_extension(x509.SubjectKeyIdentifier.from_public_key(own.public_key()), critical=False)
+                        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(top.public_key()), critical=False)
+                        .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False).sign(top, hashes.SHA256()))
+        text = lambda *c: b"".join(x.public_bytes(ser.Encoding.PEM) for x in c)
+        here = self
+        here.keys, here.says, here.away = keys, {}, None
+
+        class Answer(BaseHTTPRequestHandler):
+            def do_GET(self):
+                base = "/realms/field"
+                body = {base + "/protocol/openid-connect/certs": dict(keys=here.keys),
+                        base + "/.well-known/openid-configuration": dict(dict(issuer=here.issuer, jwks_uri=here.issuer + "/protocol/openid-connect/certs"), **here.says)}.get(self.path)
+                self.send_response(302 if here.away else 200 if body else 404)
+                if here.away:
+                    self.send_header("Location", here.away)
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode() if body else b"")
+
+            def log_message(self, *a):
+                pass
+        self.server = HTTPServer(("127.0.0.1", 0), Answer)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        raw = key.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption())
+        context.load_cert_chain(put(box / "tls.pem", text(made[1], made[0])), put(box / "tls-key.pem", raw))
+        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.issuer, self.ca = f"https://localhost:{self.server.server_port}/realms/field", put(box / "root.pem", text(made[0]))
+
+    def pin(self, sha="none", **change):
+        return {"승인된 login_keys.py를 옮긴 파일의 절대 경로": change.get("tool", TOOL), "서버 설정의 identity.issuer와 글자까지 같은 주소": change.get("issuer", self.issuer),
+                "로그인 서버의 TLS를 확인할 루트 공개 인증서 파일의 절대 경로": change.get("ca", self.ca), "처음에는 none. 대조한 뒤에는 KEYS_SHA256 64자": sha}
+
+    def pinned(self, t):
+        out = t.ok("NB-198a", self.pin(), "아직 고정하지 않았습니다")
+        t.ok("NB-198a", self.pin(re.search(r"KEYS_SHA256 ([0-9a-f]{64})", out)[1]), "LOGIN_KEYS_PINNED")
+
+
+def step(name, hours, out="none"):
+    return {"fetch, need, check 가운데 하나": name, "필요한 시간. fetch면 166, 되살릴 때는 72, S16 전이면 48": hours, "fetch면 새로 만들 jwks.json의 절대 경로. 나머지는 none": out}
+
+
+def into(volume, image, folder):
+    run("docker", "run", "--rm", "--network", "none", "--user", "0", "--mount", f"type=bind,source={folder},target=/from,readonly", "--mount", f"type=volume,source={volume},target=/v", "--entrypoint", "sh", image,
+        "-c", "cp /from/* /v/ && chown -R 65532:65532 /v && chmod 700 /v && chmod 600 /v/*")
+
+
+SEE = """import json
+from inv.identity import AccessTokens
+i = json.load(open("/run/saintvision/api.json"))["identity"]
+AccessTokens(**{k: i[k] for k in ("tenant_id", "issuer", "audience", "client_ids", "jwks_file")})"""
+
+
+def login_keys(image, issue, pem, text, _put, jwks):
     box = PRIVATE / "login-keys"
-    box.mkdir(mode=0o700)
-    key = ec.generate_private_key(ec.SECP256R1())
-    day = datetime.timedelta(days=1)
-    top, moment = ec.generate_private_key(ec.SECP256R1()), datetime.datetime.now(datetime.timezone.utc)
-    names = [x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, n)]) for n in ("login root", "localhost")]
-    made = []
-    for n, (subject, own, ca) in enumerate(((names[0], top, True), (names[1], key, False))):
-        made.append(x509.CertificateBuilder().subject_name(subject).issuer_name(names[0]).public_key(own.public_key()).serial_number(x509.random_serial_number())
-                    .not_valid_before(moment - day).not_valid_after(moment + day).add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
-                    .add_extension(x509.KeyUsage(True, False, False, False, False, ca, ca, False, False), critical=True)
-                    .add_extension(x509.SubjectKeyIdentifier.from_public_key(own.public_key()), critical=False)
-                    .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(top.public_key()), critical=False)
-                    .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False).sign(top, hashes.SHA256()))
-    root, leaf = (top, made[0]), (key, made[1])
-    now = {"body": jwks(6)["keys"]}
-
-    class Answer(BaseHTTPRequestHandler):
-        def do_GET(self):
-            good = self.path == "/realms/field/protocol/openid-connect/certs"
-            self.send_response(200 if good else 404)
-            self.end_headers()
-            self.wfile.write(json.dumps(dict(keys=now["body"])).encode() if good else b"")
-
-        def log_message(self, *a):
-            pass
-    server = HTTPServer(("127.0.0.1", 0), Answer)
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(put(box / "tls.pem", text(leaf[1], root[1])), put(box / "tls-key.pem", pem(leaf[0])))
-    server.socket = context.wrap_socket(server.socket, server_side=True)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    issuer, ca = f"https://localhost:{server.server_port}/realms/field", put(box / "root.pem", text(root[1]))
+    login = LoginServer(box, jwks(6)["keys"])
+    first = login.keys
     home = box / "config"
     home.mkdir(mode=0o700)
-    short = dict(issuer=issuer, expiresAt=int(time.time()) + 3600, keys=now["body"])
-    api = dict(identity=dict(tenant_id="11111111-1111-4111-8111-111111111111", issuer=issuer, audience="synthetic", client_ids=["synthetic-web"], jwks_file=API + "/jwks.json"))
-    put(home / "api.json", api)
-    put(home / "jwks.json", short)
+    bundle = lambda hours, **change: dict(dict(issuer=login.issuer, expiresAt=int(time.time() + hours * 3600), keys=first), **change)
+    api = dict(identity=dict(tenant_id="11111111-1111-4111-8111-111111111111", issuer=login.issuer, audience="synthetic", client_ids=["synthetic-web"], jwks_file=API + "/jwks.json"))
+
+    def holds(hours, **change):
+        put(home / "api.json", api)
+        put(home / "jwks.json", bundle(hours, **change))
+        into("login-keys-api", image, home)
+        return inside()
+    inside = lambda: run("docker", "run", "--rm", "--network", "none", "--mount", "type=volume,source=login-keys-api,target=/v,readonly", "--user", "65532", "--entrypoint", "cat", image, "/v/jwks.json")
+    accepted = lambda: not subprocess.run(["docker", "exec", NAME, "python", "-c", SEE], capture_output=True, stdin=subprocess.DEVNULL, timeout=60).returncode
     run("docker", "volume", "create", "login-keys-api")
-    run("docker", "run", "--rm", "--network", "none", "--user", "0", "--mount", f"type=bind,source={home},target=/from,readonly", "--mount", "type=volume,source=login-keys-api,target=/v", image,
-        "sh", "-c", "cp /from/* /v/ && chown -R 65532:65532 /v && chmod 700 /v && chmod 600 /v/*")
-    run("docker", "run", "-d", "--name", NAME, "--network", "none", "--user", "65532:65532", "--mount", f"type=volume,source=login-keys-api,target={API},readonly", image, "python", "-c", "import time; time.sleep(3600)")
-    inside = lambda: run("docker", "exec", NAME, "cat", API + "/jwks.json")
-    at = lambda seconds: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + seconds))
-
-    def get(name, sha="none", **change):
-        row = {**dict(issuer=issuer, ca=ca), **change}
-        return {"지금 서버 설정의 identity.issuer와 글자까지 같은 주소": row["issuer"], "로그인 서버의 TLS를 확인할 루트 공개 인증서 파일의 절대 경로": row["ca"],
-                "S0에서 적은 KEYS_SHA256 64자. S0의 첫 실행이면 none": sha, "새로 만들 jwks.json의 절대 경로. root 소유 0700 폴더 안": box / name}
-
-    def give(name, seconds=6 * 86400, folder=home):
-        return {"NB-198a가 방금 만든 jwks.json의 절대 경로": box / name, "지금 서버의 설정 폴더. NB-184, NB-154, NB-185a 가운데 마지막 DIR": folder,
-                "이 묶음으로 버틸 마지막 시각. 예: 2027-01-31T09:00:00Z": at(seconds)}
     with Site(pc3=True) as t:
-        out = t.ok("NB-198a", get("first.json"), "LOGIN_KEYS_READY")
-        sha = re.search(r"KEYS_SHA256 ([0-9a-f]{64})", out)[1]
-        t.ok("NB-198a", get("second.json", sha), "LOGIN_KEYS_READY")
-        t.no("another root for the login server", "NB-198a", get("x.json", ca=put(box / "other.pem", text(issue("other root")[1]))), "refused: ")
-        t.no("a plain address", "NB-198a", get("x.json", issuer="http://localhost/realms/field"), "https 주소", 2)
-        t.no("the same file again", "NB-198a", get("first.json"), "아직 없는 절대 경로", 2)
-        assert not (box / "x.json").exists()
-        before = inside()
-        t.no("not long enough", "NB-198b", give("second.json", 8 * 86400), "END까지 남지 않거나")
-        odd = box / "odd"
-        odd.mkdir(mode=0o700)
-        put(odd / "api.json", dict(api, another=1))
-        put(odd / "jwks.json", short)
-        t.no("another configuration folder", "NB-198b", give("second.json", folder=odd), "지금 서버의 설정과 다릅니다")
-        foreign = put(box / "foreign.json", dict(short, issuer="https://other.invalid", expiresAt=int(time.time()) + 6 * 86400))
-        t.no("another login server", "NB-198b", give(foreign.name, 86400), "다른 로그인 서버")
-        assert inside() == before
+        t.no("nothing pinned yet", "NB-198b", step("need", 72), "NB-198a부터 봅니다", 2)
+        other = put(box / "other.py", b"print('x')\n")
+        t.no("another tool", "NB-198a", login.pin(tool=other), "승인된 파일이 아닙니다", 2)
+        t.no("another root for the login server", "NB-198a", login.pin(ca=put(box / "other.pem", text(issue("other root")[1]))), "고정한 인증서로 확인하지 못했습니다")
+        t.no("a plain address", "NB-198a", login.pin(issuer=login.issuer.replace("https", "http")), "https 주소")
+        t.no("a key set nobody compared", "NB-198a", login.pin("0" * 64), "고정하지 않았습니다")
+        login.pinned(t)
+        # S4: a new bundle in a new file.
+        t.ok("NB-198b", step("fetch", 166, box / "jwks.json"), "LOGIN_KEYS_READY")
+        t.no("the same file again", "NB-198b", step("fetch", 166, box / "jwks.json"), "이미 있습니다")
+        # A server that reads the volume.
+        holds(1)
+        run("docker", "run", "-d", "--name", NAME, "--network", "none", "--user", "65532:65532", "--mount", f"type=volume,source=login-keys-api,target={API},readonly", "--entrypoint", "python", image, "-c", "import time; time.sleep(3600)")
         started = run("docker", "inspect", "--format", "{{.State.StartedAt}}", NAME)
-        t.ok("NB-198b", give("second.json"), "LOGIN_KEYS_RENEWED")
-        want = (box / "second.json").read_text()
-        assert inside() == want.strip() and (home / "jwks.json").read_text() == want and run("docker", "inspect", "--format", "{{.State.StartedAt}}", NAME) == started
-        t.ok("NB-198b", give("second.json"), "LOGIN_KEYS_RENEWED")
-        # Stopped between the volume and the folder: the same values finish it.
-        put(home / "jwks.json", short)
-        t.ok("NB-198b", give("second.json"), "LOGIN_KEYS_RENEWED")
-        assert (home / "jwks.json").read_text() == want
-        now["body"] = jwks(6)["keys"]
-        t.no("changed login keys", "NB-198a", get("changed.json", sha), "적어 둔 값과 다릅니다")
-        assert not (box / "changed.json").exists() and (box / "changed.json.refused").exists()
-        t.ok("NB-198a", get("unasked.json"), "LOGIN_KEYS_READY")
-        t.no("changed keys for the running server", "NB-198b", give("unasked.json"), "지금 서버의 것과 다릅니다")
-        assert inside() == want.strip()
+        before = inside()
+        t.no("too short for the long observation", "NB-198b", step("check", 48), "시작하지 않습니다")
+        login.says = dict(issuer="https://other.invalid/realms/field")
+        t.no("the server names another issuer", "NB-198b", step("need", 72), "주소나 발급자가 승인한 것과 다릅니다")
+        login.says = dict(jwks_uri="https://other.invalid/certs")
+        t.no("the server names another key address", "NB-198b", step("need", 72), "주소나 발급자가 승인한 것과 다릅니다")
+        login.says, login.away = {}, "https://other.invalid/"
+        t.no("the server sends elsewhere", "NB-198b", step("need", 72), "다른 주소로 보냈습니다")
+        login.away, login.keys = None, jwks(6)["keys"]
+        t.no("changed login keys", "NB-198b", step("need", 72), "승인한 것과 다릅니다")
+        login.keys = first
+        assert inside() == before
+        # Enough: nothing changes. Too short: replaced without a restart.
+        kept = holds(100)
+        out = t.ok("NB-198b", step("need", 72), "LOGIN_KEYS_ENOUGH")
+        assert inside() == kept and "RENEWED" not in out
+        t.ok("NB-198b", step("check", 48), "LOGIN_KEYS_ENOUGH")
+        t.ok("NB-198b", step("need", 144), "LOGIN_KEYS_RENEWED")
+        full = inside()
+        assert full != kept and accepted() and run("docker", "inspect", "--format", "{{.State.StartedAt}}", NAME) == started
+        t.ok("NB-198b", step("need", 144), "LOGIN_KEYS_ENOUGH")
+        assert inside() == full
+        # Cut while writing: the half-written draft lies beside the old file, which still works; the next use finishes.
+        holds(20)
+        run("docker", "run", "--rm", "--network", "none", "--user", "65532", "--mount", "type=volume,source=login-keys-api,target=/v", "--entrypoint", "sh", image, "-c", "printf '{' > /v/jwks.json.new")
+        assert accepted()
+        t.ok("NB-198b", step("need", 72), "LOGIN_KEYS_RENEWED")
+        assert accepted()
+        # Expired: the server's verifier refuses it, and one block brings it back.
+        holds(-1)
+        assert not accepted()
+        t.no("expired before the observation", "NB-198b", step("check", 48), "시작하지 않습니다")
+        t.ok("NB-198b", step("need", 72), "서버는 다시 켜지 않았습니다")
+        assert accepted()
+        holds(-1)
         run("docker", "stop", "-t", "1", NAME)
-        t.no("a stopped server", "NB-198b", give("second.json"), "서버가 켜져 있지 않거나")
+        t.ok("NB-198b", step("need", 72), "서버는 꺼져 있습니다")
+        run("docker", "start", NAME)
+        assert accepted()
+        old = holds(1, issuer="https://other.invalid/realms/field")
+        t.no("a bundle of another login server", "NB-198b", step("need", 72), "발급자가 승인한 로그인 서버와 다릅니다")
+        assert inside() == old
+        # The rule for a configuration folder, as NB-154 and NB-185a use it.
+        folder = put(box / "config/jwks.json", bundle(100))
+        ask = lambda: subprocess.run([PY, "-I", "-B", AT, str(REPO), "file", "72", str(folder)], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        raw = folder.read_bytes()
+        assert "ENOUGH" in ask().stdout and folder.read_bytes() == raw
+        put(folder, bundle(-5))
+        got = ask()
+        assert "LOGIN_KEYS_READY" in got.stdout and json.loads(folder.read_bytes())["expiresAt"] > time.time() + 6.9 * 86400, got.stderr[-300:]
     run("docker", "rm", "-f", NAME)
-    server.shutdown()
-    note("OK login keys renewed in a running server without a restart")
+    login.server.shutdown()
+    note("OK login keys replaced only when too short, without a restart, and brought back after the end")

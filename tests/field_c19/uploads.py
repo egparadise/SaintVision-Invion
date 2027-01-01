@@ -99,7 +99,9 @@ def test_uploads(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, 
 
 def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_path, database_url, monkeypatch):  # noqa: F811
     tenant, epoch = str(two_tenants[0]), str(__import__("uuid").uuid4())
-    jwt = jwt_fixture(tmp_path, tenant)
+    from login_keys import LoginServer, into, step
+    login = LoginServer(PRIVATE / "login-server", [])
+    jwt = jwt_fixture(tmp_path, tenant, issuer=login.issuer)
     monkeypatch.setattr(deployment, "_subject", jwt.subject)
     with owner_engine.begin() as c:
         seed = _seed(c, tenant_id=two_tenants[0], now=frozen_now, project_code="uploads")
@@ -170,6 +172,29 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         except urllib.error.HTTPError as error:
             return error.code, error.read()[:300].decode("utf-8", "replace")
     serve(now)
+    login.keys = json.loads(Path(jwt.path).read_bytes())["keys"]
+    with Site(pc3=True, login=True) as t:
+        login.pinned(t)
+        # The end of the bundle in the real server: people are refused, the processes stay, a restart does not come back.
+        ended = box / "ended"
+        ended.mkdir(mode=0o700)
+        put(ended / "jwks.json", dict(json.loads(Path(jwt.path).read_bytes()), expiresAt=int(time.time()) - 60))
+        into("now-api", image, ended)
+        state = lambda name: run("docker", "inspect", "--format", "{{.State.Running}} {{.State.StartedAt}}", name)
+        was = state("saintvision-worker")
+        refused = call("GET", f"/v1/projects/{project}/runs", actors[0])[0]
+        assert refused in (401, 403, 503) and state("saintvision-control-plane").startswith("true") and state("saintvision-worker") == was
+        run("docker", "restart", "-t", "5", "saintvision-control-plane")
+        time.sleep(12)
+        try:
+            urllib.request.urlopen("http://127.0.0.1:8080/readyz", timeout=5)
+            raise AssertionError("an ended bundle started the server")
+        except OSError:
+            note("FACT after the end of the login keys: people get", refused, "- the worker stays - the server does not start again")
+        t.ok("NB-198b", step("need", 72), "LOGIN_KEYS_RENEWED")
+        serve(now)
+        assert state("saintvision-worker") == was
+        note("OK one block brought the login back")
     # What the storage preparation leaves behind: the proxy with its certificate, tls.env, audit.env and the writer's own file.
     SHARED.mkdir(parents=True, mode=0o755)
     keys = PRIVATE / "gateway"
@@ -211,7 +236,7 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         assert (got == 0 and "GATE_PASSED" in out) if good else (got == 3 and "GATE_PASSED" not in out), (tag, got, out[-500:])
         note("GATE", tag, "passed" if good else "refused")
         return out
-    with Site(pc3=True, hide=[root[1], writer[1], conninfo_to_dict(kernel_dsn)["password"]]) as t:
+    with Site(pc3=True, login=True, hide=[root[1], writer[1], conninfo_to_dict(kernel_dsn)["password"]]) as t:
         t.no("uploads still off", "NB-186", (), "UPLOADS_OFF", 3)
         out = t.no("no proxy and no prepared account", "NB-185a", values("check"), "GAP NB-188의 결과")
         assert "GAP 저장소 관문 storage.sv.internal:9444에" in out
