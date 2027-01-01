@@ -113,8 +113,30 @@ def local_image(image):
 
 
 def create(*, name, hostname, config, address, port, reference, image, command, previous, storage=None):
+    require(previous is not None, "previous required for replacement")
+    return _create(name=name, hostname=hostname, config=config, address=address, port=port,
+                   reference=reference, image=image, command=command, previous=previous, storage=storage)
+
+
+def create_founding(*, slot, address, port, image, command):
+    from node_layout_endpoint import paths, cpu
+    from node_transition_approval import NODE
+    from uuid import UUID
+    config, root = paths(slot)
+    require(secure(root).is_dir() and not any(root.iterdir()), "previous worker state")
+    identity = {key: command[command.index("--"+key)+1] for key in ("node","tenant","epoch")}
+    require(NODE.fullmatch(identity["node"]) and all(str(UUID(identity[k])) == identity[k]
+            for k in ("tenant","epoch")), "invalid initial identity")
+    cpu(command, identity)
+    name = "saintvision-" + identity["node"].lower()
+    return _create(name=name, hostname=name, config=config, address=address, port=port,
+                   reference=image, image=image, command=command, previous=None, storage=None)
+
+
+def _create(*, name, hostname, config, address, port, reference, image, command, previous, storage):
     require_paused()
-    stopped(previous)
+    if previous is not None:
+        stopped(previous)
     config = secure(Path(config))
     state = config / "state"
     require(config.is_dir() and not state.is_symlink() and state.is_dir() and state.stat().st_uid == 1000
@@ -148,11 +170,15 @@ def create(*, name, hostname, config, address, port, reference, image, command, 
     check_policy(cid)
     require(docker("inspect", "--format", "{{.Image}} {{.State.Status}} {{json .Config.Entrypoint}}", cid)
             == image + ' created ["/inv-node"]', "created image, state or entrypoint differs")
-    stopped(previous)
+    if previous is not None:
+        stopped(previous)
     return cid
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", type=Path, required=True)
-    print(create(**json.loads(secure(parser.parse_args().plan).read_bytes(), object_pairs_hook=unique)))
+    parser.add_argument("--founding-first", action="store_true")
+    args = parser.parse_args()
+    fn = create_founding if args.founding_first else create
+    print(fn(**json.loads(secure(args.plan).read_bytes(), object_pairs_hook=unique)))

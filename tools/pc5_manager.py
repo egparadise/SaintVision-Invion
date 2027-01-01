@@ -19,7 +19,7 @@ NOTICE = "PC5 automatic return disabled (restart=no). After restart: python tool
 def engine():
     if os.name == "nt":
         exe = Path(os.environ["ProgramFiles"]) / "Docker/Docker/resources/bin/docker.exe"
-        return [str(exe), "--context", "desktop-linux"]
+        return [str(exe), "--host=npipe:////./pipe/dockerDesktopLinuxEngine"]
     return ["/usr/bin/docker", "--host=unix://" + SOCKET]
 
 
@@ -31,7 +31,7 @@ def inspect_volume(cmd):
             and volume["Mountpoint"] == BASE and volume["Options"] in (None, {}), "unexpected Docker volume")
 
 
-def manager(cfg, *, setup=False):
+def manager(cfg, *, setup=False, source=None):
     image = cfg["managerImage"]
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", image), "pinned manager image ID required")
     cmd = engine()
@@ -41,6 +41,13 @@ def manager(cfg, *, setup=False):
             "--cap-add=DAC_OVERRIDE", "--cap-add=FOWNER", "--pids-limit=96", "--memory=384m",
             "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m",
             "--mount", f"type=volume,source={VOLUME},target={BASE},volume-nocopy"]
+    if source is not None:
+        require(setup and source.name == "node5" and not any(c in str(source) for c in ',\r\n"'),
+                "fixed offline input only")
+        cmd = [v for v in cmd if not v.startswith(("--cap-add=", "--cap-drop="))]
+        cmd.extend("--cap-drop=" + cap for cap in ("AUDIT_WRITE", "FSETID", "KILL", "MKNOD",
+                   "NET_BIND_SERVICE", "NET_RAW", "SETFCAP", "SETGID", "SETPCAP", "SETUID", "SYS_CHROOT"))
+        cmd += ["--mount", f"type=bind,source={source},target=/input-node5,readonly"]
     if not setup:
         cmd += ["--mount", f"type=volume,source={VOLUME},target=/etc/saintvision,volume-subpath=etc,volume-nocopy",
                 "--mount", f"type=bind,src={SOCKET},dst={SOCKET}"]
@@ -86,14 +93,35 @@ def manual(cfg, action):
         child.stdout.close()
 
 
+def import_node(cfg, home, args):
+    import argparse
+    from renewal_relay import protected
+    from pc5_material import inputs, check
+    parser = argparse.ArgumentParser()
+    for key in ("sha256", "image", "cpu-image", "profile", "executable"):
+        parser.add_argument("--" + key, required=True)
+    parser.add_argument("--limits-sha256", default="-")
+    opts = parser.parse_args(args)
+    source = home / "node5"
+    values = [cfg["nodes"]["node5"], opts.sha256, opts.image, opts.cpu_image,
+              opts.profile, opts.executable, opts.limits_sha256]
+    require(cfg["previous"] is None, "founding only")
+    check(inputs(source, opts.limits_sha256, protected), *values)
+    subprocess.run([*manager(cfg, setup=True, source=source), PREFIX + "import-node5", *values],
+                   stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=True)
+    print("PC5 material verified. Original key retained in protected node5 folder.")
+
+
 def main():
     from renewal_relay import protected, decode
     print(NOTICE, file=sys.stderr, flush=True)
     action, *args = sys.argv[1:]
     home = Path.home() / "SaintVisionIssuance" if os.name == "nt" else Path("/etc/saintvision")
     cfg = decode(protected(home / "relay.json").read_bytes())
+    if action == "import-node5":
+        return import_node(cfg, home, args)
     require(not args or action == "worker", "unexpected arguments")
-    if action in ("worker", "create", "initial"):
+    if action in ("worker", "create", "create-founding", "initial"):
         subprocess.run([*manager(cfg), PREFIX + action, *args], stdin=subprocess.DEVNULL, check=True)
     elif action == "prepare":
         subprocess.run([*manager(cfg, setup=True), PREFIX + "prepare"], stdin=subprocess.DEVNULL,

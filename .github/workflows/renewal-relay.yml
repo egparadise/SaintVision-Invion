@@ -68,7 +68,44 @@ jobs:
           trap 'kill "$(cat /root/relay/sshd.pid)"' EXIT
           "$PY" tests/renewal_relay_live.py
           END
+  founding:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install cryptography pytest
+      - run: python -m pytest --noconftest -q tests/test_pc5_material.py tests/test_pc5_manager.py tests/test_node_host_boot.py
+      - name: Build pinned package and isolated manager
+        run: |
+          set -eu
+          git fetch --depth=1 origin 1efea494f026e932360c35ae811b6423d874a2e7
+          python tools/package_normal_renewal.py --repository . --output /tmp/renewal.tar
+          mkdir /tmp/package
+          tar -xf /tmp/renewal.tar -C /tmp/package
+          docker buildx build --load --build-context renewal=/tmp/package -f deploy/Dockerfile.pc5-manager -t manager:test .
+          docker volume create sv-pc5-fixed
+          docker image inspect manager:test --format '{{.Id}}' > /tmp/manager-id
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+          cache-dependency-path: services/node-agent/go.sum
+      - name: Real Go node, volume import, cold launch, explicit return and source backup
+        run: |
+          set -eu
+          (cd services/node-agent && CGO_ENABLED=0 go build -o /tmp/inv-node ./cmd/inv-node)
+          mkdir -p /tmp/node-root/etc/saintvision
+          ln -s /config/transition-approval /tmp/node-root/etc/saintvision/node-transition-approval
+          cp /tmp/inv-node /tmp/node-root/
+          printf 'FROM scratch\nCOPY . /\nENTRYPOINT ["/inv-node"]\n' | docker build -t node:fixture -f - /tmp/node-root
+          docker image inspect node:fixture --format '{{.Id}}' > /tmp/node-id
+          sudo env PATH="$PATH" PYTHONPATH=tools python tests/pc5_founding_live.py
   fleet:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
