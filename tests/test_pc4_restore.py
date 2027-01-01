@@ -101,3 +101,35 @@ def test_names_reused_after_cleanup(engine):
     with pytest.raises(ValueError):
         obj.clean()
     assert changes == ["container", "volume"]
+
+
+@pytest.mark.parametrize("first", [b"starting", b"0.0.0.0|5432", b"127.0.0.1|5433", b"docker-error"])
+def test_founding_readiness(monkeypatch, first):
+    import pc4_founding_restore as module
+    from types import SimpleNamespace
+
+    target = module.Founding(SimpleNamespace(cid="peer"), "image")
+    target.alias, target.cid = "alias", "db"
+    monkeypatch.setattr(target, "inspect", lambda: {
+        "HostConfig": {"PortBindings": {}, "NetworkMode": "container:peer"},
+        "NetworkSettings": {"Ports": {}}})
+    calls = []
+
+    def output(cmd, **kw):
+        assert 0 < kw["timeout"] <= 20
+        if cmd[3] == "cat":
+            return b"postgres"
+        calls.append(cmd)
+        if first == b"docker-error":
+            raise module.subprocess.CalledProcessError(2, cmd)
+        return first if len(calls) == 1 else b"127.0.0.1|5432"
+
+    monkeypatch.setattr(module.subprocess, "check_output", output)
+    req = (["inspect", "--format", "{{json .NetworkSettings.Ports}}", "alias"], None)
+    if first == b"starting":
+        assert target.request(req) == b"127.0.0.1|5432"
+        assert len(calls) == 2
+    else:
+        with pytest.raises(module.subprocess.CalledProcessError if first == b"docker-error" else ValueError):
+            target.request(req)
+        assert len(calls) == 1

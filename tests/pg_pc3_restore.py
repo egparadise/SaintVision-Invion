@@ -158,7 +158,7 @@ def test_case(root, phase):
                  "--directory",root/"mismatch",expected=2)
             assert not (root/"mismatch").exists()
     run = call(*backup, "--directory", dest)
-    if os.environ.get("PC4_TOOLS") and phase in ("extended", "no-ledger"):
+    if os.environ.get("PC4_TOOLS") and phase in ("0074", "extended", "no-ledger"):
         import shutil
         copy = root / "pc4-copy"
         shutil.copytree(dest, copy)

@@ -48,19 +48,29 @@ class Owned:
         meta = json.loads(docker("volume", "inspect", self.name))[0]
         require(meta["Name"] == self.name and meta["Labels"].get(LABEL) == self.token, "volume identity")
 
-    def create(self, args, *, volume=False):
+    def create(self, args, *, volume=False, peer=None, password=None):
         require(not containers(self.name) and not volumes(self.name), "object collision")
         label = LABEL + "=" + self.token
         if volume:
             require(docker("volume", "create", "--label", label, self.name).strip() == self.name.encode(),
                     "volume creation")
             self.volume_owned()
-        cid = docker("create", "--pull=never", "--network=none", "--label", label,
-                     "--name", self.name, *args).decode().strip()
+        network = "none"
+        if peer:
+            require(re.fullmatch("[a-f0-9]{64}", peer) and password and not volume, "private peer")
+            network = "container:" + peer
+        command = ["create", "--pull=never", "--network=" + network, "--label", label,
+                   "--name", self.name, *args]
+        if peer:
+            raw = subprocess.check_output(["docker", *command], stdin=subprocess.DEVNULL, timeout=90,
+                                          env=dict(os.environ, POSTGRES_PASSWORD=password))
+        else:
+            raw = docker(*command)
+        cid = raw.decode().strip()
         require(re.fullmatch("[0-9a-f]{64}", cid), "container ID")
         self.cid = cid
         info = self.inspect()
-        require(info["HostConfig"]["NetworkMode"] == "none", "network")
+        require(info["HostConfig"]["NetworkMode"] == network, "network")
         if volume:
             self.volume_owned()
             require(any(m["Type"] == "volume" and m["Name"] == self.name
@@ -197,7 +207,12 @@ def verify(args, home):
            "--mount", f"type=bind,src={data},dst=/data",
            "--mount", f"type=bind,src={args.copy},dst=/data/snapshot,readonly",
            args.tools, "--directory", "/data/snapshot", "--manifest-sha256", args.pin,
-           "--image", args.postgres, "--expect-renewal", args.profile]
+           "--image", args.postgres]
+    if args.profile == "0074":
+        require(json.loads((args.copy / "manifest.json").read_bytes())["revision"] == "0074_device_withdrawal",
+                "S1 revision required")
+    else:
+        cmd.extend(["--expect-renewal", args.profile])
     if args.ledger_owner:
         cmd.extend(["--ledger-owner", args.ledger_owner])
     with socket.socket(socket.AF_UNIX) as listener, tempfile.TemporaryFile() as out:
@@ -217,6 +232,8 @@ def verify(args, home):
             require(state["Status"] == "exited" and state["ExitCode"] == 0, "tool failed")
             out.seek(0)
             report = json.load(out)
+            if args.profile == "0074":
+                require(report["revision"] == "0074_device_withdrawal", "S1 restored revision differs")
             require(report["manifestSha256"] == args.pin and report["network"] == "none"
                     and report["removed"] is True and report["pinConfirmed"] is True, "restore result")
         finally:
@@ -234,7 +251,7 @@ def main():
     parser.add_argument("--copy", type=Path, required=True)
     parser.add_argument("--pin", required=True)
     parser.add_argument("--ledger-owner")
-    parser.add_argument("--profile", choices=["extended", "migration-only", "no-ledger"], required=True)
+    parser.add_argument("--profile", choices=["0074", "extended", "migration-only", "no-ledger"], required=True)
     args = parser.parse_args()
     require(os.getuid() != 0 and not os.environ.get("DOCKER_HOST") and not os.environ.get("DOCKER_CONTEXT")
             and docker("context", "show").strip() == b"default", "local non-root Docker required")
