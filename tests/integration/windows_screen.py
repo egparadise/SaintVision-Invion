@@ -68,7 +68,9 @@ systemd-run --unit=probe /usr/bin/python3 -m http.server 8080 -b 127.0.0.1 -d /r
     auth=dict(issuer=issuer,clientId="sv-portal",scope="openid inv.api",redirectUri="https://127.0.0.1:18443/callback")
     (home/"auth-config.js").write_bytes(("window.__SAINTVISION_CONFIG__ = "+json.dumps(auth)+";").encode())
     run(*py,home/"screen_setup.py","seal",addr,issuer,rev,*(sha((home/n).read_bytes()) for n in ("web.json","auth-config.js","localhost.cer")))
-    run("certutil","-user","-addstore","Root",home/"localhost.cer")
+    # Hosted runner has no interactive desktop for CurrentUser Root consent.
+    # Install only this disposable leaf in the disposable machine store, remove in finally.
+    run("certutil","-addstore","-f","Root",home/"localhost.cer")
     ok("sealed")
 
 def launch():
@@ -132,6 +134,9 @@ if __name__=="__main__":
                 exercise()
             finally:
                 hold.kill()
+                if (home/"localhost.cer").exists():
+                    import hashlib
+                    run("certutil","-delstore","Root",hashlib.sha1((home/"localhost.cer").read_bytes()).hexdigest())
     except Exception as e:
         for f in traceback.extract_tb(e.__traceback__):
             if f.filename==__file__:print("win_"+str(f.lineno),"false")

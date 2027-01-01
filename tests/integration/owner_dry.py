@@ -14,6 +14,7 @@ def mark(key,value=True):
     (Path(os.environ["RUNNER_TEMP"])/"guide.json").write_text(json.dumps(d))
 
 class Login(RealLogin):
+    local_single_screen=True
     def enroll(self,browser):
         super().enroll(browser)
         mark("enrolled")
