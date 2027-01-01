@@ -27,8 +27,17 @@ def install():
     paths.TRUST = base / "trust"
     approval.secure = paths.secure = local
     # No live writer hosts. The kill gate and all PostgreSQL checks still run.
-    window.load_window = lambda *args: {}
-    window.check_window = lambda *args: None
+    if os.environ.get("INV_RESTRICTED_TEST"):
+        import json
+        import node_issuance_authority as issuer
+        issuer.public_key=issuer.linux_public_key
+        import node_fixed_backup, node_overlap_authorization, node_requester_identity
+        for module in (node_fixed_backup, node_overlap_authorization, node_requester_identity):
+            module.secure=local
+        window.inspect_stopped=lambda name: json.loads((base/"inspection.json").read_bytes())
+    else:
+        window.load_window = lambda *args: {}
+        window.check_window = lambda *args: None
     windows_lock_fixture(pytest.MonkeyPatch())
     if os.name == "nt":
         stat = Path.stat
@@ -51,7 +60,16 @@ def install():
         if conn is not None:
             verify_document_use(conn, plan, raw, "leaf-issuance")
 
-    approval.check_material = issued
+    if os.environ.get("INV_RESTRICTED_TEST"):
+        check=approval.check_material
+        def material(doc,trust,at,people,conn):
+            if doc["predecessor"]:
+                return check(doc,trust,at,people,conn)
+            if doc["approvalMode"]=="single-operator":
+                return issued(doc,trust,at,people,conn)
+        approval.check_material=material
+    else:
+        approval.check_material = issued
     if os.environ.get("INV_EXPIRED"):
 
         class Later(datetime):

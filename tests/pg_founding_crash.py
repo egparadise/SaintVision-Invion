@@ -17,6 +17,10 @@ from node_work_preflight import before_regular_batch
 
 @pytest.mark.parametrize("expired", [False, True])
 def test_crash(database, tmp_path, monkeypatch, request, expired):
+    exercise(database,tmp_path,monkeypatch,request,expired)
+
+
+def exercise(database,tmp_path,monkeypatch,request,expired,mode=None):
     import ssl
     import time
     import threading
@@ -182,8 +186,8 @@ def test_crash(database, tmp_path, monkeypatch, request, expired):
             operation=op,
             tenant=tenant,
             epoch=epoch,
-            approvalMode="single-operator",
-            approvalModeVersion=1,
+            approvalMode=mode or "single-operator",
+            approvalModeVersion=int(mode!="independent-two"),
             purpose="saintvision/node-fleet-founding/v1" + ("/succeed" if prior else ""),
             predecessor=prior,
             legacy=pins(rows),
@@ -231,31 +235,38 @@ def test_crash(database, tmp_path, monkeypatch, request, expired):
 
     assert db.info.host == "127.0.0.1" and db.info.dbname.startswith("inv_test_")
     actor, person, kill, req = (str(uuid4()) for _ in range(4))
-    assert fixture.enable_single(db, tenant, actor, person) == 1
-    db.execute(
-        """INSERT INTO inv.containment_approvals(tenant_id,approval_id,key,requester_id,requester_person_id,
-        operation,expected_version,gate_version,recovery_epoch,reason_code,content_digest,request_hash,expires_at)
-        VALUES(%s,%s,%s,%s,%s,'kill',0,0,%s,'incident',%s,%s,now()+interval '5 minutes')""",
-        (tenant, kill, kill, actor, person, epoch, h(1), h(2)),
-    )
-    ticket = db.execute(
-        "SELECT request_id FROM inv.open_single_request(%s,'containment',%s)", (tenant, kill)
-    ).fetchone()[0]
-    db.execute(
-        "SELECT * FROM inv.decide_single_request(%s,%s,'protective',%s,%s,NULL,NULL,NULL,NULL)",
-        (tenant, ticket, h(1), actor),
-    )
-    db.execute("UPDATE inv.containment_approvals SET status='approved' WHERE approval_id=%s", (kill,))
-    db.execute(
-        """INSERT INTO inv.containment_requests
-        (tenant_id,operation,key,request_id,subject_id,reason_code,request_hash,response)
-        VALUES(%s,'kill',%s,%s,%s,'incident',%s,jsonb_build_object('approvalId',%s::text))""",
-        (tenant, req, req, actor, h(2), kill),
-    )
-    db.execute(
-        "UPDATE inv.containment_approvals SET status='consumed',consumed_request_id=%s WHERE approval_id=%s",
-        (req, kill),
-    )
+    if mode:
+        from pg_founding_restricted import Recovery
+        recovery=Recovery(db,tmp_path,tenant,epoch,trust,put,monkeypatch,kill)
+        actor,person=recovery.setup(db,mode)
+        put(trust/"login-ca.pem",pem(authority("login",320)[1]))
+    else:
+        assert fixture.enable_single(db, tenant, actor, person) == 1
+    if mode!="independent-two":
+        db.execute(
+            """INSERT INTO inv.containment_approvals(tenant_id,approval_id,key,requester_id,requester_person_id,
+            operation,expected_version,gate_version,recovery_epoch,reason_code,content_digest,request_hash,expires_at)
+            VALUES(%s,%s,%s,%s,%s,'kill',0,0,%s,'incident',%s,%s,now()+interval '5 minutes')""",
+            (tenant, kill, kill, actor, person, epoch, h(1), h(2)),
+        )
+        ticket = db.execute(
+            "SELECT request_id FROM inv.open_single_request(%s,'containment',%s)", (tenant, kill)
+        ).fetchone()[0]
+        db.execute(
+            "SELECT * FROM inv.decide_single_request(%s,%s,'protective',%s,%s,NULL,NULL,NULL,NULL)",
+            (tenant, ticket, h(1), actor),
+        )
+        db.execute("UPDATE inv.containment_approvals SET status='approved' WHERE approval_id=%s", (kill,))
+        db.execute(
+            """INSERT INTO inv.containment_requests
+            (tenant_id,operation,key,request_id,subject_id,reason_code,request_hash,response)
+            VALUES(%s,'kill',%s,%s,%s,'incident',%s,jsonb_build_object('approvalId',%s::text))""",
+            (tenant, req, req, actor, h(2), kill),
+        )
+        db.execute(
+            "UPDATE inv.containment_approvals SET status='consumed',consumed_request_id=%s WHERE approval_id=%s",
+            (req, kill),
+        )
     db.execute(
         "UPDATE inv.tenant_controls SET kill_switch=true,version=version+1 WHERE tenant_id=%s", (tenant,)
     )
@@ -284,6 +295,7 @@ def test_crash(database, tmp_path, monkeypatch, request, expired):
                 [str(hooks), str(tools), str(Path(__file__).parent), env.get("PYTHONPATH", "")]
             ),
         )
+        if mode: env["INV_RESTRICTED_TEST"]="1"
         if active:
             env["INV_EXPIRED"] = "1"
         if action in ("prepared", "switched", "complete", "table"):
@@ -310,6 +322,8 @@ def test_crash(database, tmp_path, monkeypatch, request, expired):
                 "--state",
                 state,
             ]
+            if mode=="independent-two":
+                cmd.extend(["--signatures",approval_path.with_name("proof.json")])
         marker = tmp_path / "boundary"
         ready = tmp_path / "ready"
         for f in (ready, marker):
@@ -329,7 +343,7 @@ def test_crash(database, tmp_path, monkeypatch, request, expired):
         ) as proc:
             try:
                 if stop:
-                    deadline = time.monotonic() + 30
+                    deadline = time.monotonic() + (90 if mode else 30)
                     while proc.poll() is None and time.monotonic() < deadline:
                         if marker.exists() and marker.read_text() == f"{stop}:{proc.pid}":
                             proc.kill()
@@ -337,7 +351,7 @@ def test_crash(database, tmp_path, monkeypatch, request, expired):
                             assert proc.returncode != 0 and ready.exists()
                             return
                         time.sleep(0.02)
-                out, err = proc.communicate(timeout=20)
+                out, err = proc.communicate(timeout=90 if mode else 20)
                 assert not stop and ready.exists() and proc.returncode == int(reject), (action, err)
                 if action in ("prepared", "switched", "complete", "table"):
                     assert not err and runtime.encode() not in out
@@ -404,6 +418,11 @@ def test_crash(database, tmp_path, monkeypatch, request, expired):
         plan["purpose"] = "saintvision/node-fleet-founding/issuance/v1"
         path = home / "plan.json"
         doc["planDigest"] = put(path, e._canon(plan))
+        if mode=="independent-two":
+            from pg_fleet_founding import signed
+            put(home/"proof.json",signed(doc,recovery.people)[1])
+            put(home/"approval.json",e._canon(doc))
+            return home/"approval.json"
         register(path)
         if fresh:
             boundary(
@@ -421,7 +440,26 @@ def test_crash(database, tmp_path, monkeypatch, request, expired):
     origin = approval_path = prepare(doc, not expired)
     op = doc["operation"]
     uses = [("founding-begin/" + op, op), ("leaf-issuance/" + op, doc["planDigest"])]
-    if not expired:
+    if mode:
+        db.close()
+        recovery.stopped(now)
+        cli("begin")
+        cli("enroll",stop="after")
+        active=True
+        cli("resume",reject=True)
+        prior=cli("status")["predecessor"]
+        assert prior["phase"]=="switched"
+        doc,leaves=material(2,prior)
+        approval_path=recovery.documents(doc,cli,legacy,keys,issuer,chain,leaves)
+        stopped=recovery.window/"stopped.json"
+        current=stopped.read_bytes()
+        put(stopped,current+b" ")
+        cli("succeed",reject=True)
+        put(stopped,current)
+        assert cli("status")["predecessor"]==prior
+        cli("succeed")
+        assert cli("switched")["ok"]
+    elif not expired:
         boundary("begin", (uses, [(op, "prepared")], 1, 0))
         assert cli("status")["predecessor"]["phase"] == "prepared"
         assert cli("prepared")["ok"]
@@ -470,6 +508,13 @@ def test_crash(database, tmp_path, monkeypatch, request, expired):
         )
         data["nodeSignature"] = keys[slot].sign(peer.DOMAIN + peer.floor_canonical(data)).hex()
         put(folder / "observations" / (entry["id"] + ".json"), e._canon(data))
+    if mode:
+        cli("close")
+        report=cli("complete")
+        assert report["ok"] and report["archiveOK"] and all(r["channelVersion"]==2 and r["hashOK"] for r in report["nodes"])
+        assert report["approval"]==("CONSUMED" if recovery.single else "TWO_SIGNATURES")
+        print(mode,"restricted stops, unchanged checkpoint, switched successor and five closures verified")
+        return
     if expired:
         cli("close", stop="after")
     else:
