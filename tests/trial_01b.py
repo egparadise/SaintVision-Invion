@@ -35,6 +35,11 @@ def put(path,data):
 def main(root):
     assert os.environ['RUNNER_ENVIRONMENT']=='github-hosted' and os.getuid()==0
     os.umask(0o077)
+    blank=root/'card'
+    put(blank,b"APPROVED_SHA=''\n")
+    for phase in ('pins','ready','upgrade','start','verify'):
+        run('bash','tests/01b-step.sh',phase,blank,reject=True)
+    log('empty card refused')
     # Reuse the existing disposable fixture setup and interactive terminal driver.
     src=inspect.getsource(h.test_read_only_to_founding_first_renewal)
     setup=src[src.index('    dsn ='):src.index('        exercise(')]
@@ -108,6 +113,23 @@ def main(root):
         a.install()
         check(h.HEAD)
         log('installed and switched')
+        from saintvision.ids import new_id
+        account=new_id("user")
+        principal=str(uuid4())
+        issuer="https://issuer.invalid/trial"
+        conf=root/"api.json"
+        put(conf,json.dumps(dict(business=True,identity=dict(tenant_id=tenant,issuer=issuer))).encode())
+        provision=dict(os.environ,INV_PROVISION_DSN=db,INV_API_CONFIG=str(conf))
+        command=[sys.executable,"tools/provision_account.py","--account-only","--tenant",tenant,"--user",account,"--issuer",issuer,"--sub","fixture"]
+        run(*command,"--check",env=provision)
+        assert json.loads(run(*command,"--apply","--reason","fixture",env=provision))["linked"]
+        for item in ('can_approve','can_contain','can_resume'):
+            command=[sys.executable,"tools/provision_operator_grants.py","--tenant",tenant,"--user-id",account,"--person-id",principal,"--grant",item]
+            plan=json.loads(run(*command,"--check",env=provision))
+            assert plan['confirm'] and set(plan['after'])-set(plan['before'])=={item}
+            assert json.loads(run(*command,"--apply","--reason","fixture","--confirm",plan['confirm'],env=provision))['applied']
+            assert json.loads(run(*command,"--check",env=provision))['confirm'] is None
+        log('provision verified')
         backup('extended',h.HEAD,'--expect-renewal','extended','--ledger-owner',a.role)
     with a.password.open("a") as stream:
         stream.write(a.password.read_text().replace(":"+a.name+":",":"+a.name+"_restore_stage_trial:"))
@@ -122,7 +144,10 @@ def main(root):
         log('login restored')
     a.block('read')
     log('rollback')
-    assert 'ROLLBACK_SWAPBACK_OK' in run('bash','tests/01b-swapback.sh',env=dict(opts,PRESERVE_DB=a.name+'_preserved_trial',ORIG_CONNLIMIT='-1'))
+    reverse=dict(opts,PRESERVE_DB=a.name+'_preserved_trial',ORIG_CONNLIMIT='-1',ABORT_SUFFIX='trial')
+    run('bash','tests/01b-swapback.sh',env=dict(reverse,ABORT_SUFFIX='x'*64),reject=True)
+    check(old)
+    assert 'ROLLBACK_SWAPBACK_OK' in run('bash','tests/01b-swapback.sh',env=reverse)
     check(h.HEAD)
     log('swapback')
     assert 'ROLLBACK_RESTORE_OK' in run(*cmd,env=opts)

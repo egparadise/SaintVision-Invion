@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+set -euo pipefail
+set +x
+umask 077
+# Start in an empty environment. The approved file is held outside the checkout.
+here="$(cd -P -- "$(dirname -- "$0")" && pwd)"
+readonly here
+step="${1:?phase}"; readonly step
+case "$step" in pins|ready|upgrade|start|verify) ;; *) exit 2;; esac
+card="${2:?private card file}"
+readonly card
+[[ "$card" = /* && -f "$card" && ! -L "$card" && -O "$card" && $(stat -c %a "$card") = 600 ]]
+source "$card" >/dev/null 2>&1
+: "${APPROVED_SHA:?}" "${CONTROL_PLANE_ID:?}" "${WORKER_ID:?}" "${OBSERVER_ID:?}" "${MANIFEST_SHA256:?}"
+: "${REPO:?}" "${PYTHON_BIN:?}" "${CANDIDATE:?}" "${OLD_ENV:?}" "${LEGACY:?}"
+readonly APPROVED_SHA CONTROL_PLANE_ID WORKER_ID OBSERVER_ID MANIFEST_SHA256 REPO PYTHON_BIN CANDIDATE OLD_ENV LEGACY NEW_ENV DIR ORIGIN ISSUER RECEIPT
+export APPROVED_SHA CONTROL_PLANE_ID WORKER_ID OBSERVER_ID MANIFEST_SHA256 CANDIDATE DIR ORIGIN ISSUER
+cd -P -- "$REPO"
+if [[ $step = pins ]]; then envfile=$OLD_ENV; else envfile=${NEW_ENV:?}; fi
+readonly envfile MIGRATION_FILE AUDIT_FILE
+[[ $envfile = /* && -f $envfile && ! -L $envfile && -O $envfile && $(stat -c %a "$envfile") = 600 ]]
+set -a
+. "$envfile" >/dev/null 2>&1
+set +a
+set -euo pipefail
+set +x
+if [[ $step != start ]]; then
+  for f in "${MIGRATION_FILE:?}" "${AUDIT_FILE:?}"; do
+    [[ $f = /* && -f $f && -O $f && ! -L $f && $(stat -c %a "$f") = 600 ]]
+  done
+  INV_MIGRATION_DSN="$(<"$MIGRATION_FILE")"
+  INV_AUDIT_DSN="$(<"$AUDIT_FILE")"
+  export INV_MIGRATION_DSN INV_AUDIT_DSN
+fi
+export PATH="${PYTHON_BIN%/*}:$PATH"
+test "$(command -v python)" = "$PYTHON_BIN"
+export INV_UPLOAD_TLS=0 INV_RELEASE_EXECUTE=1 INV_RELEASE_SOURCE_SHA="$APPROVED_SHA" INV_RELEASE_APPROVED_SHA="$APPROVED_SHA"
+unset INV_RELEASE_ROLLBACK_MANIFEST INV_RELEASE_LEGACY_FOUR INV_RECREATE_DATA INV_WORKSPACE_BACKUP_DIR PYTHONPATH
+export PYTHONDONTWRITEBYTECODE=1
+test "${INV_BUILDKIT_PRODUCT_ENABLED:-0}" = 0
+test "${INV_BUILDKIT_REFERENCE_ENABLED:-0}" = 0
+inspect() (
+  export INV_RELEASE_INSPECTION_DSN="${INV_MIGRATION_DSN/#postgresql+psycopg:/postgresql:}"
+  test -n "$INV_RELEASE_INSPECTION_DSN"
+  python tools/role_release_manifest.py inspect --expect "$1" --manifest "$2"
+)
+if [[ $step = pins ]]; then
+  "$PYTHON_BIN" -IB "$here/01b-check.py" pins
+  inspect legacy-four "$LEGACY"
+  exit 0
+fi
+"$PYTHON_BIN" -IB "$here/01b-check.py" ready
+if [[ $step = verify ]]; then
+  inspect candidate-five "$CANDIDATE"
+  test "$(docker inspect --format '{{.State.Health.Status}}' saintvision-observer)" = healthy
+  echo CANDIDATE_VERIFIED
+  exit 0
+fi
+export INV_RELEASE_BACKUP_RECEIPT="${RECEIPT:?}"
+python tools/recover_pc3_data.py --approve up
+bash deploy/release/pc3-services.sh config
+preview="$(bash deploy/release/pc3-services.sh preflight 2>&1)"
+test "$(grep '^Data recreation ' <<<"$preview")" = "Data recreation required. Review backup and outage before INV_RECREATE_DATA='postgres'."
+if [[ $step = start ]]; then
+  test "${3-}" = WRITERS_STOPPED_OK
+  bash deploy/release/pc3-services.sh ps
+  INV_RECREATE_DATA=postgres bash deploy/release/pc3-services.sh up
+  for name in postgres minio control-plane worker observer; do
+    test "$(docker inspect --format '{{.State.Running}}' "saintvision-$name")" = true
+  done
+  echo CANDIDATE_UP_CONFIRMED
+  exit 0
+fi
+python tools/check_migration_roles.py
+python -I -B - <<'PY'
+import os,psycopg
+from sqlalchemy.engine import make_url
+def target(name):
+    u=make_url(os.environ[name])
+    return u.host,u.port,u.database
+if len({target("INV_"+n+"_DSN") for n in ("RUNTIME","BUSINESS","MIGRATION","AUDIT")})!=1: raise SystemExit("STOP target")
+with psycopg.connect(os.environ["INV_MIGRATION_DSN"].replace("postgresql+psycopg:","postgresql:",1)) as c:
+    c.read_only=True
+    if c.execute("select version_num from public.alembic_version").fetchall()!=[("0074_device_withdrawal",)] or c.execute("select epoch::text from inv.control_epoch where singleton").fetchall()!=[(os.environ["INV_RECOVERY_EPOCH"],)] or c.execute("select to_regnamespace('sv_transition') is null").fetchone()!=(True,): raise SystemExit("STOP source")
+PY
+echo PRE_MIGRATION_LIST_CONFIRMED
+if [[ $step = upgrade ]]; then
+  test "${3-}" = APPROVE_0074_TO_0091
+  INV_MIGRATION_CHECK_ROLES=1 python -m alembic upgrade 0091_single_operator_approval
+  python tools/check_transition_definer_profile.py --expect base --json
+  echo BASE_PROFILE_OK
+fi
