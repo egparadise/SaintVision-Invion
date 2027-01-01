@@ -67,7 +67,50 @@ def call(command, frame):
     return decode(result.stdout)
 
 
-def run(doc, nodes, commands, image, expires):
+def launch(command, gate, frame, key):
+    from contextlib import contextmanager
+    from datetime import timedelta
+    from renewal_relay import line
+    from node_first_launch import LIVE, first_grant
+
+    @contextmanager
+    def child(cmd, msg):
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            p.stdin.write(canonical(msg)+b"\n")
+            p.stdin.flush()
+            yield p
+        finally:
+            if p.poll() is None:
+                p.kill()
+            p.wait()
+            p.stdin.close()
+            p.stdout.close()
+
+    q = frame["query"]
+    grant = first_grant(q, frame["documents"]["host"])
+    raw = canonical(grant)
+    sig = key.sign(grant["purpose"].encode()+b"\0"+raw).hex()
+    with child(command, dict(frame, grant=grant, sig=sig)) as node:
+        nonce = line(node.stdout, 60).decode("ascii")
+        require(HEX.fullmatch(nonce), "challenge")
+        query = {k:q[k] for k in ("operation","tenant","epoch","founding","slot")}
+        with child(gate, dict(query,nonce=nonce)) as db:
+            require(line(db.stdout, 45) == nonce.encode(), "gate refused")
+            live = dict(purpose=LIVE, nonce=nonce, intent=digest(raw),
+                        expires=(datetime.now(timezone.utc)+timedelta(seconds=30)).isoformat())
+            sig = key.sign(LIVE.encode()+b"\0"+canonical(live)).hex()
+            node.stdin.write(canonical(dict(live=live,sig=sig))+b"\n")
+            node.stdin.flush()
+            require(node.wait(timeout=90) == 0 and decode(node.stdout.read(LIMIT+1)) == {"running": digest(raw)},
+                    "launch unconfirmed")
+            db.stdin.write(b"done\n")
+            db.stdin.flush()
+            require(line(db.stdout,15) == b"closed" and db.wait(timeout=10) == 0, "gate closure")
+    print(q["slot"], "running", digest(raw), flush=True)
+
+
+def run(doc, nodes, commands, image, expires, *, gate=None, founding=None):
     purpose = "saintvision/node-fleet-founding/v1"
     require(doc["purpose"] in (purpose, purpose+"/succeed")
             and set(doc["members"]) == set(nodes) == set(commands) == set(SLOTS)
@@ -79,6 +122,8 @@ def run(doc, nodes, commands, image, expires):
                 leaf="node-cert.pem", policyDirectory="/state", policy="peer-policy.json"), "wrong assignment")
         q = dict(slot=slot, node=row["id"], tenant=doc["tenant"], epoch=doc["epoch"], expires=expires,
                  executable=row["executable"], image=image, endpoint=row["endpoint"], leaf=row["leaf"])
+        if gate:
+            q.update(operation=doc["operation"], founding=founding, policy=row["policy"])
         scope(q)
         docs = call(commands[slot], {"query": q})
         check(q, docs)
@@ -86,7 +131,8 @@ def run(doc, nodes, commands, image, expires):
     require(len({f["documents"]["host"]["container"] for f in frames.values()}) == 5, "repeated ID")
     print(json.dumps(frames, sort_keys=True, ensure_ascii=True, indent=2))
     print("Writable Docker sockets grant daemon control on all five hosts.")
-    require(input("Confirm all five with SIGN FIVE: ") == "SIGN FIVE", "not confirmed")
+    word = "START FIVE" if gate else "SIGN FIVE"
+    require(input("Confirm all five with "+word+": ") == word, "not confirmed")
     key = unlock()
     for slot, frame in frames.items():
         check(frame["query"], frame["documents"])
@@ -102,12 +148,18 @@ def run(doc, nodes, commands, image, expires):
         print(slot, "verified", digest(canonical(docs)), flush=True)
 
 
+    if gate:
+        for slot, frame in frames.items():
+            launch(commands[slot], gate, frame, key)
+
+
 def main():
     import renewal_relay as relay
     parser = argparse.ArgumentParser()
     parser.add_argument("--founding", type=Path, required=True)
     for name in ("sha256", "image", "expires"):
         parser.add_argument("--"+name, required=True)
+    parser.add_argument("--first", action="store_true")
     args = parser.parse_args()
     require(os.name == "nt" and sys.stdin.isatty() and sys.stdout.isatty(), "PC5 console required")
     path = secure(args.founding)
@@ -120,7 +172,9 @@ def main():
     cfg = relay.decode(relay.protected(TRUST / "relay.json").read_bytes())
     routes = relay.routes(cfg)
     require(Path(routes["node5"][0]).name.lower() == "docker.exe", "pinned Desktop route required")
-    run(doc, cfg["nodes"], {s: [*c[:-1], ENTRY] for s,c in routes.items()}, args.image, args.expires)
+    run(doc, cfg["nodes"], {s: [*c[:-1], ENTRY] for s,c in routes.items()}, args.image, args.expires,
+        gate=[*routes["node3"][:-1], "/opt/saintvision/layout-gate"] if args.first else None,
+        founding=args.sha256)
 
 
 if __name__ == "__main__":

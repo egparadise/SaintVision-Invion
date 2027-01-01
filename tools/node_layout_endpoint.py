@@ -37,7 +37,12 @@ def decode(raw):
 
 
 def scope(q):
-    require(set(q) == FIELDS and all(type(v) is str for v in q.values())
+    extra = {"operation", "founding", "policy"} if "operation" in q else set()
+    if extra:
+        from uuid import UUID
+        require(str(UUID(q["operation"])) == q["operation"] and HEX.fullmatch(q["founding"])
+                and HEX.fullmatch(q["policy"]), "invalid founding identity")
+    require(set(q) == FIELDS | extra and all(type(v) is str for v in q.values())
             and NODE.fullmatch(q["node"]) and HEX.fullmatch(q["executable"])
             and HEX.fullmatch(q["leaf"]) and re.fullmatch("sha256:[a-f0-9]{64}", q["image"])
             and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", q["expires"]), "request")
@@ -66,7 +71,12 @@ def cpu(args, identity):
 def documents(q, entry, gid, objects):
     identity = scope(q)
     config, root = paths(q["slot"])
-    require(entry["status"] == "running" and entry["running"] is True and entry["restarting"] is False
+    if "operation" in q and entry["status"] == "created":
+        require(entry["running"] is False and entry["started"].startswith("0001-")
+                and entry["restartCount"] == 0, "previously started")
+    else:
+        require(entry["status"] == "running" and entry["running"] is True, "not running")
+    require(entry["restarting"] is False
             and HEX.fullmatch(entry["Id"]) and entry["Config"]["Entrypoint"] == ["/inv-node"],
             "not serving")
     binding, = entry["HostConfig"]["PortBindings"].values()
@@ -118,6 +128,9 @@ def measure(q):
     cid = docker("container", "inspect", "--format", "{{.Id}}", name).decode("ascii").strip()
     entry, gid = layout.inspect_projection(cid)
     result = documents(q, entry, gid, objects)
+    if "operation" in q:
+        from node_first_launch import preflight
+        preflight(q, root, entry)
     layout.verify_credential_directory(result["layout"], entry["Config"]["Cmd"])
     cert = secure(config / "node-cert.pem")
     require(cert.is_file() and cert.stat().st_size <= 65536 and
@@ -144,14 +157,29 @@ def publish(directory, name, data, group, mode):
             os.fchown(fd, 0, group)
             os.fchmod(fd, mode)
             os.fsync(fd)
-        os.link(tmp, path)
+        import ctypes
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+        require(rename(-100, os.fsencode(tmp), -100, os.fsencode(path), 1) == 0, "publication failed")
     finally:
-        os.unlink(tmp)
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def layout_directory(dest):
+    if not os.path.lexists(dest):
+        dest.mkdir(mode=0o700)
+    if secure(dest).is_dir() and stat.S_IMODE(dest.stat().st_mode) == 0o700 and not any(dest.iterdir()):
+        os.chown(dest, 0, 1000)
+        dest.chmod(0o750)
+    info = secure(dest).lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_gid == 1000 and stat.S_IMODE(info.st_mode) == 0o750,
+            "layout directory")
+    return dest
 
 
 def install(q, docs, signatures):
@@ -162,14 +190,10 @@ def install(q, docs, signatures):
     layout.inspect_installed(a, ls, TRUST, **scope(q), generation=1, container_id=docs["host"]["container"])
     require(measure(q) == docs, "stale approval")
     config, root = paths(q["slot"])
-    dest = config / "transition-layout"
-    if not os.path.lexists(dest):
-        dest.mkdir(mode=0o700)
-        os.chown(dest, 0, 1000)
-        dest.chmod(0o750)
-    info = secure(dest).lstat()
-    require(stat.S_ISDIR(info.st_mode) and info.st_gid == 1000 and stat.S_IMODE(info.st_mode) == 0o750,
-            "layout directory")
+    trust_dir = layout_directory(config / "transition-approval")
+    for name in ("operator.pub", "operator.spki-sha256"):
+        publish(trust_dir, name, secure(TRUST/name).read_bytes(), 1000, 0o440)
+    dest = layout_directory(config / "transition-layout")
     for directory, stem, raw, sig, group, mode in (
         (dest, "layout", a, ls, 1000, 0o440), (root, "fixed-host", b, hs, 0, 0o400)
     ):
@@ -182,13 +206,16 @@ def install(q, docs, signatures):
 def main():
     import fcntl
     require(os.geteuid() == 0 and len(sys.argv) == 1, "fixed endpoint")
-    request = decode(sys.stdin.buffer.read(LIMIT + 1))
+    request = decode(sys.stdin.buffer.readline(LIMIT + 1).removesuffix(b"\n"))
     q = request["query"]
     scope(q)
     fd = os.open(secure(paths(q["slot"])[1]), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if set(request) == {"query"}:
+        if set(request) == {"query","documents","grant","sig"}:
+            from node_first_launch import launch
+            result = launch(q, request["documents"], request["grant"], bytes.fromhex(request["sig"]))
+        elif set(request) == {"query"}:
             result = measure(q)
         else:
             require(set(request) == {"query", "documents", "signatures"}, "invalid frame")
