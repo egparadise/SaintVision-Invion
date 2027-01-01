@@ -53,9 +53,9 @@ jobs:
           from pathlib import Path
           path = Path(os.environ["RUNNER_TEMP"]) / "claims-check.json"
           result = json.loads(path.read_bytes()) if path.is_file() else {}
-          expected = "version installed registered nginx portal reopened ten_minutes cancel_private clean_callback review approved consumed password_otp otp_not_retained before_export downloaded verified proof_private completed".split()
+          expected = "version installed registered nginx portal reopened ten_minutes cancel_private clean_callback review approved consumed password_otp otp_not_retained before_export downloaded verified proof_private timeout_private expired_private expired_hint cancel_origin cancel_cleared completed".split()
           for name, flag in result.items():
-              if type(flag) is bool and (name in expected or name in ("portal_timeout_guidance","cancel_hint","cancel_cleared","expired_hint") or re.fullmatch(r"line_[0-9]{1,3}|failed_[a-z_]{1,16}|certificates|start|realm|people|discovery", name)):
+              if type(flag) is bool and (name in expected or name in ("database_present","portal_timeout_guidance","cancel_specific","cancel_hint","cancel_cleared","expired_hint") or re.fullmatch(r"line_[0-9]{1,3}|failed_[a-z_]{1,16}|certificates|start|realm|people|discovery", name)):
                   print(name, json.dumps(flag))
           ok = sys.argv[1] == "0" and all(result.get(n) is True for n in expected)
           print("all_checks", json.dumps(ok))

@@ -115,6 +115,12 @@ def journey(tmp,mp,a):
         def scan(p):
             storage=p.evaluate("JSON.stringify([localStorage, sessionStorage])")
             visible=[p.url,p.locator("body").inner_text(),storage,*logs]
+            if re.search(r'"(?:verifier|code_verifier|access_token|refresh_token|id_token)"',storage.replace(chr(92),"")):
+                return False
+            if re.search(r"[?&#](?:code|access_token|refresh_token|id_token|state)=",p.url):
+                return False
+            if p.evaluate("async () => (await indexedDB.databases()).length > 0"):
+                checks["database_present"]=True
             for file in (tmp/"access",tmp/"errors"):
                 if file.exists():visible.append(file.read_text())
             return not any(value in s for s in visible for value in forbidden) and not re.search(r'eyJ[\w-]+\.eyJ[\w-]+\.'," ".join(visible))
@@ -145,7 +151,8 @@ def journey(tmp,mp,a):
             check("reopened",p.get_by_test_id("single-approval-wait").is_visible())
             p.wait_for_timeout(315000)
             expired_text=p.locator("body").inner_text()
-            checks["portal_timeout_guidance"]=("로그인" in expired_text)
+            checks["portal_timeout_guidance"]="다시 로그인" in expired_text and p.get_by_role("button",name="조직 계정으로 로그인").is_visible()
+            check("timeout_private",scan(p))
             p.context.close()
             time.sleep(max(0,before+602-time.monotonic()))
             p=enter()
@@ -155,7 +162,9 @@ def journey(tmp,mp,a):
             p.locator("#password").wait_for()
             p.go_back()
             p.wait_for_timeout(2200)
-            checks["cancel_hint"]="로그인" in p.locator("body").inner_text()
+            check("cancel_origin",p.evaluate("location.origin")==login.origin)
+            checks["cancel_hint"]="다시 로그인" in p.locator("body").inner_text() and p.get_by_role("button",name="조직 계정으로 로그인").is_visible()
+            checks["cancel_specific"]="승인 로그인" in p.locator("body").inner_text()
             checks["cancel_cleared"]=not p.evaluate("!!sessionStorage.getItem('saintvision.approval.transaction')")
             check("cancel_private",scan(p))
             p.context.close()
@@ -191,7 +200,8 @@ def journey(tmp,mp,a):
             expect(p.get_by_test_id("approval-confirm-approve")).to_be_enabled()
             check("review",True)
             p.wait_for_timeout(306000)
-            checks["expired_hint"]="다시" in p.locator("body").inner_text() and not p.locator('[data-testid=approval-confirm-approve]:enabled').count()
+            check("expired_private",scan(p))
+            checks["expired_hint"]="포털로 돌아가 승인 로그인을 다시 하세요" in p.locator("body").inner_text() and not p.locator('[data-testid=approval-confirm-approve]:enabled').count()
             p.context.close()
             p=review()
             p.get_by_test_id("approval-confirm-approve").click()
