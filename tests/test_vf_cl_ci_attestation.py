@@ -402,7 +402,7 @@ def test_workflow_grants_signing_permissions_only_to_manual_attestation_job():
         step for step in attestation["steps"]
         if step.get("uses") == "actions/upload-artifact@v4"
     )
-    assert producer_upload["with"]["retention-days"] == 30
+    assert producer_upload["with"]["retention-days"] == 90  # the repository maximum, for the VF-CL-04 receipt
     assert attestation_upload["with"]["retention-days"] == 30
     create_step = next(
         step for step in attestation["steps"]
