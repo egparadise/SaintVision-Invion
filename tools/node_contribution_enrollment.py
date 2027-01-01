@@ -13,7 +13,8 @@ from uuid import uuid4
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
-from node_contribution_approval import PURPOSE, canonical, load, proposal, verify
+from node_contribution_approval import (ContributionModeRefused, PURPOSE, canonical, load, proposal,
+                                        require_independent, verify)
 import node_contribution_history as lineage
 from node_fixed_backup import signed_document
 from node_fixed_files import read
@@ -44,6 +45,8 @@ def registration(cur, host, contribution, *, checking=False, restoring=False):
     from provision_node_execution import installer, channel, busy
     identity = host["tenant"], host["node"]
     installer(cur, identity[0], True)
+    if not checking and not restoring:
+        require_independent(cur, identity[0])
     if not checking:
         from node_work_preflight import check_pending_work
         for key in (host["tenant"] + "/" + host["epoch"], "inv.node-renewal:" + ":".join(identity)):
@@ -406,6 +409,14 @@ def activate_owner(plan, args):
         client.close()
 
 
+def activate_pending(conn, plan, args):
+    from psycopg.rows import dict_row
+    # Hold only the mode lock across the owner API call, never the contribution row.
+    with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+        require_independent(cur, plan["host"]["tenant"])
+        activate_owner(plan, args)
+
+
 def confirm(conn, root, plan, args):
     from node_contribution_approval import verify_installed
     from psycopg.rows import dict_row
@@ -424,7 +435,7 @@ def confirm(conn, root, plan, args):
     sample(proof, plan, args)
     _, status = current()
     if args.action == "activate" and status == "pending":
-        activate_owner(plan, args)
+        activate_pending(conn, plan, args)
         _, status = current()
         require(status == "active", "activation unconfirmed")
     return "active" if status == "active" else "sample-confirmed-pending"
@@ -550,6 +561,9 @@ def main():
             result = execute(conn, args)
         print(json.dumps(result))
         return 0
+    except ContributionModeRefused as exc:
+        print(json.dumps({"stage": "refused", "reason": str(exc)}), file=sys.stderr)
+        return 2
     except Exception as exc:
         print(json.dumps({"stage": "unconfirmed", "kind": type(exc).__name__}), file=sys.stderr)
         return 2
