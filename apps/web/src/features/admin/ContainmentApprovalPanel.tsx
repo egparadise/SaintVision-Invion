@@ -11,8 +11,9 @@ import {
   type ControlResult, type ControlView, type PendingApprovals, type QuarantineSource, type StoppedInterval,
 } from '@/shared/api/containment';
 import { rejectSingle } from '@/shared/api/approvalConfirmation';
-import { useSingleOperatorMode } from '@/shared/api/approvalMode';
+import { useApprovalModeUnread, useSingleOperatorMode } from '@/shared/api/approvalMode';
 import { SINGLE_OPERATOR_LABEL, singleOperatorFacts } from '@/shared/api/singleOperator';
+import { ApprovalModeHold } from '@/features/approvals/ApprovalModeNotice';
 import { SingleDecision, SingleOperatorApproval, singleFailure } from '@/features/approvals/SingleOperatorApproval';
 import { APPROVED_CONTAINMENT_KEY } from '@/features/auth/approvalLogin';
 import { OPERATION_LABEL, STOP_LABEL, stillApplies } from './ContainmentProgress';
@@ -81,6 +82,7 @@ const row: React.CSSProperties = { display: 'flex', gap: '12px', flexWrap: 'wrap
 
 export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent, actor, preset, onApproval, onResult }) => {
   const singleMode = useSingleOperatorMode();
+  const modeUnread = useApprovalModeUnread();
   const [operation, setOperation] = useState<ContainmentOperation>('kill');
   const [nodeId, setNodeId] = useState('');
   const [reasonCode, setReasonCode] = useState<ContainmentReason>('maintenance');
@@ -406,7 +408,8 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
         {singleMode ? <p data-testid="containment-single-mode" style={note}>
           <strong>{SINGLE_OPERATOR_LABEL}</strong>. 비상 정지, 비우기, 격리는 운영자가 누르면 바로 적용합니다.
           비상 정지 해제와 재개는 10분을 기다린 뒤 승인 로그인을 하고, 20분 안에 실행해야 합니다.
-        </p> : <p style={note}>요청한 사람을 뺀 두 명이 승인해야 실행할 수 있습니다. 승인은 5분 동안 한 번만 쓸 수 있습니다.</p>}
+        </p> : modeUnread ? <p data-testid="containment-mode-unread" style={note}>승인 방식을 아직 확인하지 못했습니다. 요청은 할 수 있으며, 누가 승인하는지는 요청한 뒤에 나옵니다.</p>
+          : <p style={note}>요청한 사람을 뺀 두 명이 승인해야 실행할 수 있습니다. 승인은 5분 동안 한 번만 쓸 수 있습니다.</p>}
         <div style={row}>
           <label style={labelStyle}>조작
             <select data-testid="containment-operation" value={operation} style={field}
@@ -562,7 +565,8 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
             {!facts && approval.status === 'pending' && !stale && !mine && !myDecision && (nonce ? (
               <div style={row}>
                 <p style={note}>위 내용이 맞는지 확인하고 60초 안에 결정하세요.</p>
-                <Button size="sm" data-testid="containment-approve" disabled={!actor || busy} onClick={() => decide('approve')}>승인</Button>
+                <ApprovalModeHold />
+                <Button size="sm" data-testid="containment-approve" disabled={!actor || busy || modeUnread} onClick={() => decide('approve')}>승인</Button>
                 <Button size="sm" variant="danger" data-testid="containment-reject" disabled={!actor || busy} onClick={() => decide('reject')}>거절</Button>
               </div>
             ) : (

@@ -1,3 +1,4 @@
+import { approvalModeUnread } from './approvalMode';
 import { ApiError, apiClient } from './client';
 import type {
   ModelVersionRegisterRequest,
@@ -958,9 +959,9 @@ export function formatDeploymentApprovalError(
         return `[${code}] 승인 요청을 열 수 없습니다. 유효 시간(5분)이 만료되었거나, 승인 번호·모델·버전·세대가 일치하지 않습니다. 만료된 경우 새 승인을 요청하세요.`;
       }
       if (phase === 'vote') {
-        return `[${code}] 승인 투표가 거절되었습니다. 유효 시간(5분)이 만료되었거나, 이미 투표했거나(중복 투표 불가), 2표가 이미 모였거나, 승인 다이제스트가 일치하지 않습니다.`;
+        return `[${code}] 승인 투표가 거절되었습니다. 유효 시간(5분)이 만료되었거나, 이미 투표했거나(중복 투표 불가), ${approvalModeUnread() ? '필요한 표가' : '2표가'} 이미 모였거나, 승인 다이제스트가 일치하지 않습니다.`;
       }
-      return `[${code}] 배포 기록이 거절되었습니다. 서로 다른 2인의 승인이 모이지 않았거나, 유효 시간(5분)이 만료되었거나, 이미 사용된 승인 번호이거나, 환경·버전(released)·권한이 일치하지 않습니다.`;
+      return `[${code}] 배포 기록이 거절되었습니다. ${approvalModeUnread() ? '승인이 끝나지' : '서로 다른 2인의 승인이 모이지'} 않았거나, 유효 시간(5분)이 만료되었거나, 이미 사용된 승인 번호이거나, 환경·버전(released)·권한이 일치하지 않습니다.`;
     }
     if (status === 422 || code === 'VAL-0003' || code === 'VAL-SCHEMA') {
       return `[${code}] 입력 형식이 올바르지 않습니다. (${detail})`;

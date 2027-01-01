@@ -19,7 +19,7 @@ import { PlacementSimulator } from '@/features/placement/PlacementSimulator';
 import { ConnectedWorkspaceEditor } from '@/features/editor/ConnectedWorkspaceEditor';
 import { DistributedRecoveryView } from '@/features/recovery/DistributedRecoveryView';
 import { AdminSecurityConsole } from '@/features/admin/AdminSecurityConsole';
-import { fetchApprovalMode } from '@/shared/api/approvalMode';
+import { watchApprovalMode } from '@/shared/api/approvalMode';
 import { NaturalLanguageRunView } from '@/features/agent/NaturalLanguageRunView';
 import { ModelLineageView } from '@/features/mlops/ModelLineageView';
 import { ReleaseCandidateView } from '@/features/release/ReleaseCandidateView';
@@ -28,6 +28,7 @@ import { RunList } from '@/features/runs/RunList';
 import { RunDetail } from '@/features/runs/RunDetail';
 import { EvidenceViewer } from '@/features/evidence/EvidenceViewer';
 import { ApprovalCenter } from '@/features/approvals/ApprovalCenter';
+import { ApprovalModeNotice } from '@/features/approvals/ApprovalModeNotice';
 import { RunTerminal } from '@/features/terminal/RunTerminal';
 import { loginIdentity } from '@/features/auth/Login';
 import { ExpiryWarning } from '@/app/ExpiryWarning';
@@ -326,15 +327,8 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
     return () => unsubscribe();
   }, [resetAuthenticatedState]);
 
-  // Only for sentences shown before a request exists; every request says itself how it is approved.
-  useEffect(() => {
-    if (!currentUser) return;
-    const controller = new AbortController();
-    const read = () => void fetchApprovalMode({ signal: controller.signal }).catch(() => { /* The words for two people stay. */ });
-    read();
-    const timer = setInterval(read, 60_000);
-    return () => { clearInterval(timer); controller.abort(); };
-  }, [currentUser]);
+  // Every request says itself how it is approved; until this is read, nothing is approved and no sentence guesses it.
+  useEffect(() => currentUser ? watchApprovalMode() : undefined, [currentUser]);
 
   const selectedProject = projects.find(p => p.id === projectId);
   const chooseProject = (id: string) => {
@@ -1147,6 +1141,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
             await reloadProjects(created.projectId);
           }}
         />
+        <ApprovalModeNotice />
         {nodeError && <p role="alert" data-testid="app-node-error">{nodeError}</p>}
         {workspaceError && <p role="alert" data-testid="app-workspace-error">{workspaceError}</p>}
         {runError && <p role="alert" data-testid="app-run-error">{runError}</p>}
