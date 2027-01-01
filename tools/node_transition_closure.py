@@ -112,7 +112,9 @@ def verify_device_finalization(conn,state,value,manifest,files):
     node = proposal["nodeId"]
     require((proposal["tenantId"], proposal["recoveryEpoch"], value.get("nodeId")) ==
             (state["tenantId"], state["epoch"], node), "retirement evidence scope differs")
-    row = conn.execute("SELECT fixed FROM sv_transition.renewal_layouts WHERE scope=%s AND node_id=%s FOR SHARE",
+    # Unique per scope and node, immutable_renewal_layouts prevents any later
+    # edit or removal. FOR SHARE would require UPDATE on this insert-only ledger.
+    row = conn.execute("SELECT fixed FROM sv_transition.renewal_layouts WHERE scope=%s AND node_id=%s",
                        (scope,node)).fetchone()
     require(row is not None and type(row[0]) is bool, "signed layout selection missing for managed device")
     version = "4" if row[0] else "3"
