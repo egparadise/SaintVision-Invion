@@ -118,21 +118,31 @@ def split(linux,cycle,csrs,number,secret):
     with psycopg.connect(state["adminDSN"]) as locked:
         ca,expected=exchange.capture(pilot,args,state,active,csrs,locked)
         if number==2:
-            journal=pilot._load_batch_journal(cycle.state)
+            def contender():
+                return subprocess.run([sys.executable,"-c",
+                    "import sys;from pathlib import Path;import psycopg;import lan_pilot as p\n"
+                    "s=Path(sys.argv[1])\n"
+                    "try: p._finalized_predecessor(s,p.load(s),p._load_batch_journal(s))\n"
+                    "except psycopg.errors.LockNotAvailable: sys.exit(42)\n",
+                    cycle.state],cwd=cycle.pilot.parent,capture_output=True,timeout=12)
             with ThreadPoolExecutor(max_workers=1) as pool, psycopg.connect(r.owner,autocommit=True) as monitor:
                 start=time.monotonic()
-                waiting=pool.submit(pilot._finalized_predecessor,cycle.state,state,journal)
-                while time.monotonic()-start < 7:
+                waiting=pool.submit(contender)
+                observed=False
+                while not waiting.done() and time.monotonic()-start < 10:
                     if monitor.execute("""SELECT EXISTS(SELECT FROM pg_stat_activity
-                        WHERE datname=current_database() AND %s=ANY(pg_blocking_pids(pid)))""",
+                        WHERE datname=current_database() AND %s=ANY(pg_blocking_pids(pid))
+                        AND query LIKE '%%node_channels%%FOR UPDATE%%')""",
                         (locked.info.backend_pid,)).fetchone()[0]:
+                        observed=True
                         break
                     time.sleep(.05)
-                else:
-                    raise AssertionError("channel blocking PID not observed")
-                assert isinstance(waiting.exception(timeout=8),psycopg.errors.LockNotAvailable)
+                result=waiting.result(timeout=13)
+                if result.returncode!=42:
+                    import re
+                    print("probe frames",re.findall(rb'File ".*?/([a-z_]+.py)", line ([0-9]+)',result.stderr))
+                assert result.returncode==42 and observed
                 r.mark("pg_blocking_pids confirmed separate predecessor timed out %.2fs"%(time.monotonic()-start))
-            pilot._finalized_predecessor(cycle.state,state,journal,offline={"connection":locked})
     loc=TRUST/"issuance"/"regular"/r.tenant
     loc.mkdir(mode=0o700,parents=True,exist_ok=True)
     r.put(loc/"ca.pem",ca)
