@@ -3339,6 +3339,10 @@
     {
      "name": "windows-files",
      "minimumPassed": 2
+    },
+    {
+     "name": "founding-backup",
+     "minimumPassed": 2
     }
    ],
    "reports": [
@@ -3489,6 +3493,18 @@
       ],
       "tests.test_single_founding_issuance": [
        "test_pc5_real_acl_rejects_another_reader"
+      ]
+     }
+    },
+    {
+     "file": "founding\\-backup\\.xml",
+     "job": "founding-backup",
+     "artifact": "lane-only-founding-backup",
+     "minimumPassed": 2,
+     "tests": {
+      "tests.test_node_founding_backup": [
+       "test_bad_transfer",
+       "test_closed_founding"
       ]
      }
     }

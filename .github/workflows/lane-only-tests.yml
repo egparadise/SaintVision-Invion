@@ -328,7 +328,30 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -q -r requirements-test.txt
       - name: Refuse a file that another account can read
-        run: python -m pytest -q --noconftest --strict-markers --tb=short -k "test_pc5_operator_rejects_additional_system_read or test_pc5_real_acl_rejects_another_reader" --junitxml=dist/windows-files.xml tests/test_node_writer_evidence.py tests/test_single_founding_issuance.py
+        # The hosted account is an elevated administrator, so Windows makes the Administrators group
+        # the owner of its new files. The check refuses that owner, as it must. On PC5 the user owns
+        # them, so this process and its children first make the user the default owner.
+        shell: python
+        run: |
+          import ctypes
+          from ctypes import wintypes
+          import sys
+          import pytest
+          api = ctypes.WinDLL("advapi32", use_last_error=True)
+          kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+          kernel.GetCurrentProcess.restype = wintypes.HANDLE
+          api.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+          api.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                              ctypes.POINTER(wintypes.DWORD)]
+          api.SetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+          token, size, user = wintypes.HANDLE(), wintypes.DWORD(), ctypes.create_string_buffer(256)
+          assert api.OpenProcessToken(kernel.GetCurrentProcess(), 0x0088, ctypes.byref(token)), ctypes.get_last_error()
+          assert api.GetTokenInformation(token, 1, user, len(user), ctypes.byref(size)), ctypes.get_last_error()
+          owner = ctypes.c_void_p.from_buffer(user)  # the user's SID is the first field
+          assert api.SetTokenInformation(token, 4, ctypes.byref(owner), ctypes.sizeof(owner)), ctypes.get_last_error()
+          sys.exit(pytest.main(["-q", "--noconftest", "--strict-markers", "--tb=short", "--junitxml=dist/windows-files.xml",
+                                "-k", "test_pc5_operator_rejects_additional_system_read or test_pc5_real_acl_rejects_another_reader",
+                                "tests/test_node_writer_evidence.py", "tests/test_single_founding_issuance.py"]))
       - name: Require both cases, none skipped
         if: '!cancelled()'
         shell: python
@@ -341,5 +364,44 @@ jobs:
         if: always()
         with:
           name: lane-only-windows-files
+          path: dist
+          if-no-files-found: error
+  # Linux, root, age and an empty database of its own. Core declares the long case skipped.
+  founding-backup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -r requirements-test.txt
+      - name: Encrypt, relay, verify and sign the backup of a closed founding
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age
+          sudo systemctl start postgresql
+          sudo -u postgres createuser --superuser root
+          sudo -u postgres createdb -O root backup_fixture
+          mkdir -p dist
+          trap 'sudo chown -R "$(id -u):$(id -g)" dist' EXIT
+          sudo env DISPOSABLE_FOUNDING=1 GITHUB_ACTIONS=true "$(which python)" -m pytest -q -s --noconftest --strict-markers \
+            --tb=short --junitxml=dist/founding-backup.xml tests/test_node_founding_backup.py
+      - name: Require both cases, none skipped
+        if: '!cancelled()'
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          cases = ET.parse("dist/founding-backup.xml").findall(".//testcase")
+          assert len(cases) == 2, len(cases)
+          assert all(case.find(tag) is None for case in cases for tag in ("skipped", "error", "failure"))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lane-only-founding-backup
           path: dist
           if-no-files-found: error
