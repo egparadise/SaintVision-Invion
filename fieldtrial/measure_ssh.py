@@ -28,6 +28,9 @@ def probe(name, expected, *, command="measure-first-release", addr="127.0.0.1", 
         "-oGlobalKnownHostsFile=/dev/null","-oUserKnownHostsFile="+str(known),"-oStrictHostKeyChecking=yes",
         "-oIdentitiesOnly=yes","-oIdentityAgent=none","-i",IDENT,"-p",str(PORT),"-b",addr,
         "sv-relay@127.0.0.1",command],capture_output=True,timeout=15)
+    if p.returncode != expected:
+        log=(BASE/"cp.log").read_text()
+        print("sshd diagnostics", [t for t in ("Permission denied","bad ownership","expired","Accepted publickey","account is locked","bad key options","not allowed","Authentication refused","Could not open","invalid user") if t in log],AUTH.stat().st_mode,flush=True)
     assert p.returncode==expected and not p.stdout,(name,p.returncode)
     if expected==255:
         assert (b"Host key verification failed" if name=="wrong-host" else b"Permission denied") in p.stderr
@@ -39,6 +42,8 @@ def start(cycle,commits):
     assert not HOME.exists() and not PROGRAM.exists() and not RULE.exists() and not IDENT.exists()
     run("useradd","-M","-s","/bin/sh","sv-relay")
     AUTH.parent.mkdir(mode=0o755,parents=True)
+    HOME.chmod(0o755)
+    AUTH.parent.chmod(0o755)
     original='restrict,command="/bin/false" '+(BASE/"client.pub").read_text()
     AUTH.write_text(original)
     AUTH.chmod(0o644)
