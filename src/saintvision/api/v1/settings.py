@@ -159,6 +159,16 @@ def set_member_role(
         return result
 
 
+from contextlib import ExitStack, contextmanager
+from time import monotonic, sleep
+from ..problem import CanonicalProblem
+
+
+def removal_stack():
+    with ExitStack() as stack:
+        yield stack
+
+
 @router.delete(
     "/projects/{project_id}/members/{user_id}",
     status_code=200,
@@ -169,11 +179,35 @@ def remove_member(
     user_id: str,
     request: Request,
     principal: Principal = Depends(get_principal),
-    session: Session = Depends(get_session, scope="function"),
+    stack: ExitStack = Depends(removal_stack, scope="function"),
     settings: Settings = Depends(get_settings),
     now: dt.datetime = Depends(get_now),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> dict:
+    end = monotonic() + settings.business_lock_timeout_ms / 1000
+    attempts = 0
+    while True:
+        budget = int((end - monotonic()) * 1000)
+        if budget < 1:
+            raise CanonicalProblem("SYS-0001", 503, "Retry.", retryable=True)
+        attempts += 1
+        try:
+            with ExitStack() as current:
+                session = current.enter_context(contextmanager(get_session)(request, principal))
+                from ..lock_wait import bound_lock_wait
+                bound_lock_wait(session, timeout_ms=budget)
+                result = _remove(session, request, principal, settings, now, idempotency_key, project_id, user_id, budget)
+                stack.enter_context(current.pop_all())
+                print("REMOVAL attempts", attempts, flush=True)
+                return result
+        except CanonicalProblem as problem:
+            if problem.code != "SYS-0001" or not problem.retryable or end - monotonic() < .02:
+                print("REMOVAL refused", attempts, flush=True)
+                raise
+            sleep(.01)
+
+
+def _remove(session, request, principal, settings, now, idempotency_key, project_id, user_id, budget):
     request_body = {"projectId": project_id, "userId": user_id}
     settings_service.require_administrator(
         session,
@@ -189,7 +223,7 @@ def remove_member(
         payload=request_body,
         now=now,
         ttl_seconds=settings.idempotency_ttl_seconds,
-        lock_timeout_ms=settings.business_lock_timeout_ms,
+        lock_timeout_ms=budget,
         project_id=project_id,
     ) as (replay, finish):
         if replay is not None:
