@@ -71,6 +71,7 @@ cfg=dict(hosts={n:site(n,False) for n in list(nodes)[:4]},nodes=nodes)
 (root/'issuance-transfer.json').write_bytes(canon({n:site(n,True) for n in ['node2','node3']}))
 for target in [root,keys,keys/'node3.pub']:
     a=sp.run(['powershell.exe','-NoProfile','-NonInteractive','-Command',win.CHECK],env=dict(os.environ,SV_CHECK_PATH=str(target),SV_OWNER_ONLY='0'),capture_output=True)
+    if a.returncode:print(a.stderr[:410].decode(errors='replace'))
     print('ACL',target.name.encode().hex(),a.returncode,[err for err in ('owner','untrusted ACL','null ACL','reparse point','unsupported ACL','local NTFS','Exception','Get-Acl','Get-Item') if err.encode() in a.stderr],flush=True)
 assert Path(relay.ssh(cfg['hosts']['node3'])[0]).samefile(Path(os.environ['SystemRoot'])/'System32/OpenSSH/ssh.exe')
 batch='1'*64
