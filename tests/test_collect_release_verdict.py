@@ -397,6 +397,41 @@ def test_other_objects_in_a_report_are_not_mistaken_for_its_commit(saved):
     assert saved.problems() == []
 
 
+def git_case(**changes):
+    """The commits of the disconnect report: this candidate's, and two that the test made in its own repository."""
+    made = ["c" * 40, "d" * 40]
+    git = {"published": [{"commit": one, "parent": "e" * 40} for one in made],
+           "history": {"server": [{"commit": one} for one in made]}, "remoteLog": made}
+    return {"verdict": "PASS", "unmeasured": [], "sourceSha": SHA, "baseFinalReleaseSha": SHA,
+            "cases": {"70s": {"status": "PASS", "git": git}}, **changes}
+
+
+def test_commits_that_the_git_case_made_itself_are_not_the_release(saved):
+    saved.put(1, "report.json", git_case())
+    assert saved.problems() == []
+
+
+@pytest.mark.parametrize("field", ["sourceSha", "baseFinalReleaseSha"])
+def test_the_git_case_of_another_release_is_refused(saved, field):
+    saved.put(1, "report.json", git_case(**{field: "b" * 40}))
+    assert [(p["kind"], p["detail"]) for p in saved.judge()["problems"]] == [
+        ("report", f"the report belongs to another SHA: {field}")]
+
+
+@pytest.mark.parametrize("path", [
+    "published.commit", "git.published.commit", "history.server.commit", "cases.300s.git.published.commit",
+    "cases.70s.git.commit", "cases.70s.git.published.sourceCommit", "cases.70s.git.published.commit.sha",
+    "cases.70s.git.history.commit", "cases.70s.git.history.client.commit", "cases.70s.git.history.server.headSha",
+    "other.cases.70s.git.published.commit", "cases.70sXgit.published.commit", "cases.70s.git.Published.commit"])
+def test_a_place_like_those_of_the_git_case_is_still_read_as_the_release(saved, path):
+    value = "b" * 40
+    for part in reversed(path.split(".")):
+        value = {part: value}
+    saved.put(1, "report.json", {"verdict": "PASS", "unmeasured": [], "sourceSha": SHA, **value})
+    assert [(p["kind"], p["detail"]) for p in saved.judge()["problems"]] == [
+        ("report", f"the report belongs to another SHA: {path}")]
+
+
 def test_files_of_an_earlier_attempt_or_outside_the_record_are_not_read(saved):
     saved.runs[0].update(attempt=2, artifacts=[])
     assert ("report", "suite.yml / report") in saved.problems()
