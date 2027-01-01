@@ -79,6 +79,8 @@ def take(t,nonce,source,sink):
     home=t.secure(folder/nonce)
     require(req["nonce"]==nonce and 0<req["expires"]-time.time()<=300 and not any(home.iterdir())
             and permit.stat().st_mode & 0o077==0 and home.stat().st_mode & 0o777==0o700,"not approved")
+    import signal
+    signal.alarm(max(1,req["expires"]-int(time.time())))
     append(folder/(nonce+".used"),digest(raw).encode())
     left=incoming(t,source,req["ledger"],req["size"])
     right=incoming(t,source,req["box"],req["boxSize"])
@@ -90,6 +92,7 @@ def take(t,nonce,source,sink):
     append(home/"public.ledger",left)
     require(time.time()<req["expires"],"receive timeout")
     append(home/"complete",digest(left+right).encode())
+    signal.alarm(0)
     t.send(sink,digest(left+right).encode())
 
 

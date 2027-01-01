@@ -12,7 +12,7 @@ from uuid import UUID
 
 PRODUCT = (Path.home()/"SaintVisionIssuance"/"product" if os.name == "nt"
            else Path("/opt/saintvision"))
-sys.path[:0] = [str(PRODUCT/"tools"), str(PRODUCT/"deploy/lan")]
+sys.path[:0] = [str(PRODUCT/"tools"), str(PRODUCT/"deploy/lan"),str(Path(__file__).resolve().parent)]
 
 import node_bootstrap_exchange as boot
 import node_offline_renewal as regular

@@ -121,7 +121,7 @@ def store(t,role,name):
     print(role,tenant,name,flush=True)
     require(input("Compare with the owner screen and enter STORE: ")=="STORE","cancelled")
     cmd=owner_connection(t,role)
-    remote="umask 077 && cd -P \"$HOME/sv-recovery\" && test \"$(stat -c %a:%u .)\" = \"700:$(id -u)\" && set -C && cat > "+role+"-"+name+".box && sha256sum "+role+"-"+name+".box"
+    remote="umask 077 && test ! -L \"$HOME/sv-recovery\" && cd -P \"$HOME/sv-recovery\" && test \"$(stat -c %a:%u .)\" = \"700:$(id -u)\" && test ! -e "+role+"-"+name+".box && test ! -L "+role+"-"+name+".box && set -C && cat > "+role+"-"+name+".box && sha256sum "+role+"-"+name+".box"
     out=subprocess.run([*cmd,remote],input=raw,capture_output=True,timeout=180,check=True)
     require(out.stdout==f"{name}  {role}-{name}.box\n".encode(),"remote hash mismatch")
     print("Stored",role,name)
@@ -144,7 +144,7 @@ def owner_connection(t,role):
 def retrieve(t,role,name):
     require(HEX.fullmatch(name) and role in ("pc2","pc5"),"bad recovery selection")
     cmd=owner_connection(t,role)
-    remote='cd -P "$HOME/sv-recovery" && test "$(stat -c %a:%u .)" = "700:$(id -u)" && f='+role+'-'+name+'.box && test -f "$f" && test ! -L "$f" && test "$(stat -c %h:%a:%u "$f")" = "1:600:$(id -u)" && head -c 65537 "$f"'
+    remote='test ! -L "$HOME/sv-recovery" && cd -P "$HOME/sv-recovery" && test "$(stat -c %a:%u .)" = "700:$(id -u)" && f='+role+'-'+name+'.box && test -f "$f" && test ! -L "$f" && test "$(stat -c %h:%a:%u "$f")" = "1:600:$(id -u)" && head -c 65537 "$f"'
     out=subprocess.run([*cmd,remote],stdin=subprocess.DEVNULL,capture_output=True,timeout=180,check=True)
     require(digest(out.stdout)==name,"wrong stored envelope")
     return out.stdout

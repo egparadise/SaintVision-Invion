@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 import sys
 
+sys.path.insert(0,str(Path(__file__).resolve().parent))
 import issuance_transfer as t
 from node_overlap_authorization import uuid_text
 from node_transition_approval import HEX, require, digest
@@ -32,10 +33,21 @@ def pc3(command,args):
             append(folder/"origin.json",raw)
             print("New origin",digest(raw))
             return
+        if command=="freeze-before-key-change":
+            tenant,origin=args
+            uuid_text(tenant)
+            folder=t.secure(t.TRUST/"issuance/recovery"/tenant)
+            require(sys.stdin.isatty() and digest(t.read(folder/"origin.json"))==origin and
+                    input("Key change disables recovery. Enter FREEZE: ")=="FREEZE","cancelled")
+            append(folder/"key-change.stop",origin.encode())
+            print("Recovery disabled; keep the old chain")
+            return
         state=t.secure(Path(t.read(t.TRUST/"layout-state").decode("utf8").strip()))
         if command=="close":
             require(not args,"no job argument")
             token=r.active(t,state)
+            scope,_,_=r.scope(t,t.read(t.paths("import",token)[0]))
+            r.compare_local(t,scope,state)
             number,pin=r.retired(t,token,state)
             print("Recovery ledger closed",number,pin,"exchange",token)
         else:
@@ -44,11 +56,14 @@ def pc3(command,args):
             token=r.active(t,state)
             raw=t.read(t.paths("import",token)[0])
             folder=r.latest(t,raw,int(seq),expected)
+            r.compare_local(t,folder,state)
             require(raw==t.read(folder/(seq+".request")),"wrong last request")
             require(r.retired(t,token,state)==(int(seq),expected),"active journal differs")
             print("Matched local PC3 head",seq,expected)
             if len(args)>2:
-                role,plan_sha=args[2:]
+                role,plan_sha,current2,current5=args[2:]
+                origin=parse(t.read(folder/"origin.json"))
+                require((current2,current5)==(origin["pc2"],origin["pc5"]),"key replacement not supported")
                 require(sys.stdin.isatty() and input("Compare with independent head and enter EXPORT: ")=="EXPORT","cancelled")
                 out=catalog.collect(t,raw,int(seq),expected,role,plan_sha)
                 doc,_=catalog.decode(out,role)
@@ -86,7 +101,7 @@ def main():
         require(win and role in ("pc2","pc5") and sys.stdin.isatty(),"PC5 owner only")
         vault.store(t,role,name)
     else:
-        require(not win and command in ("close","audit","origin"),"unknown command")
+        require(not win and command in ("close","audit","origin","freeze-before-key-change"),"unknown command")
         pc3(command,args)
 
 

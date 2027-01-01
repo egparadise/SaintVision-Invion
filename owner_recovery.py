@@ -156,3 +156,15 @@ def active(t,state):
             found.append(folder.name)
     require(len(found)==1,"ambiguous or missing retired exchange")
     return found[0]
+
+def compare_local(t,folder,state):
+    """The product writes a second copy before publication, independent of the transfer account."""
+    records={}
+    for item in folder.glob("*.pending"):
+        row=parse(t.read(item))
+        uuid_text(row["operation"])
+        require(row["operation"] not in records,"duplicate operation")
+        records[row["operation"]]=row["request"]
+    actual={p.name:digest(t.read(p)) for p in state.glob("renewal-*.request")}
+    require(actual=={"renewal-"+op+".request":sha for op,sha in records.items()},
+            "local CP request missing or additional pending operation")

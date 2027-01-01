@@ -238,7 +238,16 @@ def regular_test(owner,tenant,count):
             assert t.recovery.active(t,state)==job
             (pc2/"layout-state").write_text(str(state))
             with patch("sys.argv",["owner_custody.py","close"]):owner_custody.main()
-            with patch("sys.argv",["owner_custody.py","audit",str(seq),sha,"pc2","9"*64]),patch("builtins.input",return_value="EXPORT"),patch("sys.stdin.isatty",return_value=True):
+            lost=state/("renewal-"+uid()+".request")
+            lost.write_bytes(req)
+            fail(lambda:t.recovery.compare_local(t,folder,state))
+            lost.rename(state/"isolated")
+            print("lost pending detected against CP",flush=True)
+            with patch("sys.argv",["owner_custody.py","audit",str(seq),sha,"pc2","9"*64,"8"*64,t.digest(other)]):
+                fail(owner_custody.main)
+            assert not list((pub/"rescue").glob("*.release"))
+            print("new key box refused before publication",flush=True)
+            with patch("sys.argv",["owner_custody.py","audit",str(seq),sha,"pc2","9"*64,seal,t.digest(other)]),patch("builtins.input",return_value="EXPORT"),patch("sys.stdin.isatty",return_value=True):
                 owner_custody.main()
             listed,=(pub/"rescue").glob("*.ledger")
             address=listed.stem
@@ -264,6 +273,15 @@ def regular_test(owner,tenant,count):
                 assert t.boot.verify_closure(out,tenant)[0]==owner_plan
                 t.recovery.check(t,body,a)
                 fail(lambda:recovery.recover(t,"pc2",code,address,seq,sha))
+            with patch("sys.argv",["owner_custody.py","audit",str(seq),sha,"pc5","9"*64,seal,t.digest(other)]),patch("builtins.input",return_value="EXPORT"),patch("sys.stdin.isatty",return_value=True):
+                owner_custody.main()
+            second,=[v for v in (pub/"rescue").glob("*.ledger") if v!=listed]
+            with patch.object(t,"TRUST",pc5),patch.object(t,"EX",pc5/"issuance/exchange"):
+                recovery.fetch(t,second.stem,"pc5")
+            _,docs=catalog.decode(second.read_bytes(),"pc5")
+            assert "writer-operator/operator.pub" in docs and "approval-mode/writer-operator/operator.pub" in docs
+            assert "issuance/regular/"+tenant+"/confirm-"+body["operation"]+".ack" in docs
+            print("PC5 witness and two writer roles fetched",flush=True)
             for f in list(folder.glob("1.*")):f.rename(state/f.name)
             fail(lambda:t.recovery.latest(t,req,seq,sha))
             for f in list(state.glob("1.*")):f.rename(folder/f.name)
