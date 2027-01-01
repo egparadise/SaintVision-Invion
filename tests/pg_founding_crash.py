@@ -63,10 +63,12 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
         ) and not path.is_symlink()
         return path
 
-    monkeypatch.setattr(approval, "secure", fixture_path)
+    if not containers or os.environ["INV_INITIAL_WINDOW"] != "1":
+        monkeypatch.setattr(approval, "secure", fixture_path)
     import node_founding_approval
 
-    monkeypatch.setattr(node_founding_approval, "secure", fixture_path)
+    if not containers or os.environ["INV_INITIAL_WINDOW"] != "1":
+        monkeypatch.setattr(node_founding_approval, "secure", fixture_path)
     if os.name == "nt":
         # lstat on NTFS does not expose chmod(0600). Confine this substitute to the fixture.
         real_lstat = Path.lstat
@@ -536,12 +538,16 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
         )
         assert snapshot_db() == (uses, [(new, "switched")], 6, 0)
     version = 2 if expired and not initial else 1
+    if initial:
+        for slot in doc["members"]:
+            recovery.linux.create_fixed(slot, doc)
+        recovery.linux.sign_layouts(doc)
     cli("challenge")
     folder = state / "founding" / doc["operation"]
     nonce = json.loads((folder / "challenge.json").read_bytes())["nonce"]
     for slot, entry in doc["members"].items():
         if containers:
-            observed = recovery.linux.node(slot, doc, nonce)
+            observed = recovery.linux.floor(slot, nonce) if initial else recovery.linux.node(slot, doc, nonce)
             put(folder / "observations" / (entry["id"] + ".json"), observed)
             continue
         start(slot)
@@ -579,8 +585,10 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
         )
         assert report["approval"] == ("CONSUMED" if recovery.single else "TWO_SIGNATURES")
         if initial:
+            recovery.linux.small_job()
             import first_founding_real
             first_founding_real.run(recovery.linux,doc)
+            assert recovery.linux.count == 1
             print("FIVE_FOUNDING_TWO_RENEWALS_OK", flush=True)
         elif containers:
             assert recovery.runs == 3
