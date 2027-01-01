@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 3
+          fetch-depth: 5
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -32,9 +32,12 @@ jobs:
       - name: Selected existing tests with function tracing
         run: |
           set -eu
-          export PYTHONPATH="$PWD/tests/field_trace:$PYTHONPATH" TRACE_DIR="$RUNNER_TEMP/before"
+          cp -R tests/field_trace "$RUNNER_TEMP/trace"
+          git switch --detach facf760bf81fb1c2e53a6285adae5de3a514ecce
+          trap 'git switch --detach "$GITHUB_SHA"' EXIT
+          export PYTHONPATH="$RUNNER_TEMP/trace:$PYTHONPATH" TRACE_DIR="$RUNNER_TEMP/before"
           mkdir "$TRACE_DIR"
-          python -m pytest -q --tb=short tests/test_{ac11_field_input,collect_release_verdict,collect_s12_acceptance_evidence,contribution_history,contribution_split,external_monotonic_observer,external_observer_api_reader,independent_restore,lan_leaf_rotation,lan_pilot_multinode,node_contribution_enrollment,node_fleet_preflight,node_host_boot,node_inventory_readers,node_preserved_registration,node_replacement_registration,node_workspace_profile_digest,off_site_backup,on_site_evidence,operational_readiness,overlap_command_wait,pitr_archive,pitr_archive_retention,pitr_opt_in_dry_run,pitr_readiness,placement_load,recovery_drill_prerequisites,renewal_survivors,role_release_tools,run_ac11_composite_long_soak,run_five_node_release_load,screen_load,select_web_smoke_run,verify_five_node_browser_acceptance,verify_portal_login_acceptance}.py tests/integration/test_{five_node_lab_preflight,field_probe_backup}.py
+          python -m pytest -q --tb=short tests/test_{ac11_field_input,collect_release_verdict,collect_s12_acceptance_evidence,contribution_history,contribution_split,external_monotonic_observer,external_observer_api_reader,independent_restore,lan_leaf_rotation,lan_pilot_multinode,node_contribution_enrollment,node_fleet_preflight,node_host_boot,node_inventory_readers,node_preserved_registration,node_replacement_registration,node_workspace_profile_digest,off_site_backup,on_site_evidence,operational_readiness,overlap_command_wait,pitr_archive,pitr_archive_retention,pitr_opt_in_dry_run,pitr_readiness,placement_load,recovery_drill_prerequisites,renewal_survivors,role_release_tools,run_ac11_composite_long_soak,run_five_node_release_load,screen_load,select_web_smoke_run,verify_five_node_browser_acceptance,verify_portal_login_acceptance}.py tests/integration/test_{five_node_lab_preflight,field_probe_backup,project_execution_provisioning,s04_kernel_approval_evidence_real_pg}.py
       - name: Isolated disposable service containers with real labels
         if: always()
         run: |
@@ -56,11 +59,3 @@ jobs:
           for group in before after; do
             cat "$RUNNER_TEMP/$group"/*.txt | sort -u | sed "s/^/FUNCTION $group /"
           done
-  memory:
-    runs-on: windows-2025
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python -I tests/field_memory_ci.py

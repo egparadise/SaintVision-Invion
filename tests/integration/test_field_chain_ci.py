@@ -135,3 +135,45 @@ def test_storage_inventory(request, tmp_path):
             assert json.loads(value) == dict(remaining=0,byState={})
     finally:
         secret.unlink()
+
+
+def test_release_approval_docker_timestamps(tmp_path):
+    from tools import recover_pc3_data as recovery
+    from hashlib import sha256
+    head, _ = field.checkout()
+    receipt = dict(schemaVersion="role-release-backup:1", status="completed", sourceSha=head,
+                   database="saintvision", postgresVolume="pg", minioVolume="storage",
+                   backupCompletedAt=datetime.now(timezone.utc).isoformat(), workspaceData={})
+    for name in ("objects","working","restore"):
+        (tmp_path/(name+".tar")).write_bytes(name.encode())
+        receipt["workspaceData"][name] = dict(state="backed-up", archiveSha256=sha256(name.encode()).hexdigest())
+    path = tmp_path/"receipt.json"
+    env = dict(INV_RELEASE_EXECUTE="1", INV_RELEASE_SOURCE_SHA=head, INV_RELEASE_APPROVED_SHA=head,
+               INV_RELEASE_BACKUP_RECEIPT=str(path), INV_POSTGRES_VOLUME="pg", INV_MINIO_VOLUME="storage")
+    path.write_text(json.dumps(receipt))
+    recovery.approval(env, "up")
+    recovery.approval(env, "rollback")
+    receipt["backupCompletedAt"] = (datetime.now(timezone.utc)-timedelta(days=1)).isoformat()
+    path.write_text(json.dumps(receipt))
+    with pytest.raises(ValueError, match="new backup"):
+        recovery.approval(env, "up")
+
+
+def test_operator_reads_and_collector_children(request, monkeypatch, tmp_path):
+    from tools import node_first_record as first
+    from tools import collect_s12_acceptance_evidence as collector
+    env = request.getfixturevalue("env")
+    with psycopg.connect(env.owner) as db:
+        names = first.roles(db)
+        assert len(set(names)) == 3 and names[0].startswith("sv_cutover_login_")
+    monkeypatch.setenv("TEST_READ_DSN", env.owner)
+    ready = collector.run_operational_readiness("TEST_READ_DSN", env.tenant, None)
+    assert ready["status"] == "complete"
+    assert ready["payload"]["acceptanceEvidence"]["evidenceComplete"] is False
+    pitr = collector.run_pitr_readiness("TEST_READ_DSN")
+    assert pitr["status"] == "complete"
+    archive, backups = tmp_path/"archive", tmp_path/"backups"
+    archive.mkdir()
+    backups.mkdir()
+    dry = collector.run_pitr_dry_run("TEST_READ_DSN", archive, backups, datetime.now(timezone.utc))
+    assert dry["status"] == "complete"
