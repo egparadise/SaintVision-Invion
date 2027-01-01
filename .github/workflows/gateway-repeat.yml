@@ -36,6 +36,7 @@ jobs:
         run: |
           echo '127.0.0.1 registry-1.docker.io auth.docker.io mirror.gcr.io' | sudo tee -a /etc/hosts
           sudo iptables -I OUTPUT -p tcp --dport 443 ! -o lo -m owner --uid-owner 0 -j REJECT
+          sudo iptables -I OUTPUT -d 172.16.0.0/12 -j ACCEPT
           sudo ip6tables -I OUTPUT -p tcp --dport 443 ! -o lo -m owner --uid-owner 0 -j REJECT
           if docker image pull alpine:3.20; then exit 1; fi
           docker image inspect --format '{{.RepoTags}} {{.RepoDigests}}' nginx:1.27-alpine
@@ -81,6 +82,7 @@ jobs:
         run: |
           echo '127.0.0.1 registry-1.docker.io auth.docker.io mirror.gcr.io ghcr.io' | sudo tee -a /etc/hosts
           sudo iptables -I OUTPUT -p tcp --dport 443 ! -o lo -m owner --uid-owner 0 -j REJECT
+          sudo iptables -I OUTPUT -d 172.16.0.0/12 -j ACCEPT
           sudo ip6tables -I OUTPUT -p tcp --dport 443 ! -o lo -m owner --uid-owner 0 -j REJECT
           if docker image pull alpine:3.20; then exit 1; fi
       - uses: actions/setup-python@v5
