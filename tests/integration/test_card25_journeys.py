@@ -14,6 +14,7 @@ import httpx
 import psycopg
 import pytest
 
+from card25_approval_clock import WARNING, WATCH, problems, seconds
 from test_next_core_resume_journey import (
     CHECKPOINT_PROGRAM,
     DEMO_PROGRAM,
@@ -318,6 +319,7 @@ def test_approvals_are_rejected_outdated_and_expire(monkeypatch, tmp_path):
         ctx = contexts["fresh"] = browser.new_context(viewport={"width":1520,"height":980})
         fresh = ctx.new_page()
         fresh.on("pageerror", lambda err: report["pageErrors"].append(type(err).__name__))
+        fresh.add_init_script(WATCH)
         login_actor("approver1", fresh)
         # The screen opens the first request by itself, so its answer can come before the click on the request.
         with fresh.expect_response(lambda r: r.url.endswith("/"+aid+"/review")) as review:
@@ -330,16 +332,18 @@ def test_approvals_are_rejected_outdated_and_expire(monkeypatch, tmp_path):
         warning = fresh.get_by_test_id("approval-expiry-warning")
         yes = fresh.get_by_role("button",name="승인 확정",exact=True)
         expect(yes).to_be_enabled(timeout=15000)
-        assert left()>60
-        expect(warning).to_have_text("")
-        expect(warning).to_have_text("곧 만료됩니다",timeout=72000)
-        report["warningSeconds"] = left()
-        assert 55 <= left() <= 61
+        expect(warning).to_have_text(WARNING,timeout=72000)
+        report["warningSecondsByTheRunner"] = left()  # for reference; the page's own records are judged below
         take_shot(fresh,"warning.png")
         expect(fresh.locator(".approval-time-left")).to_contain_text("만료됨 (00:00)",timeout=75000)
         expect(yes).to_be_disabled()
         expect(fresh.get_by_role("button",name="반려",exact=True)).to_be_disabled()
         take_shot(fresh,"expired.png")
+        clock = fresh.evaluate("window.approvalClock")
+        wrong = problems(clock["seen"], clock["answers"], ends)
+        report["lastMinute"] = dict(seen=[row for row in clock["seen"] if 57 <= (seconds(row["text"]) or 0) <= 63],
+                                    answers=clock["answers"], problems=wrong)
+        assert not wrong, wrong
         time.sleep(max(0, left()+0.2))
         late = httpx.post(f"{origin}/v1/projects/{project_id}/approvals/{aid}/challenge",
                           headers={"Authorization":"Bearer "+jwt_fix.token("approver1"),"Idempotency-Key":uuid4().hex},json={})
