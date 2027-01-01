@@ -52,6 +52,33 @@ jobs:
             /opt/saintvision/venv/bin/python -B "tests/field_c19/$file" "$PART" > "$RUNNER_TEMP/log" 2>&1 || { sudo cat /var/tmp/field-steps || true; exit 1; }
           sudo cat /var/tmp/field-steps
           test "$(sudo grep -c ' PASS$' /var/tmp/field-steps)" = "$want"
+  restore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - *install
+      - name: Back up on one account, restore and clean up on another
+        run: |
+          set -euo pipefail
+          python3 tools/ci_images.py postgres:16
+          export POSTGRES_PASSWORD=$(openssl rand -hex 20)
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          docker run --name pc3-source -d -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD postgres:16
+          for n in {1..60}; do docker exec pc3-source pg_isready -h 127.0.0.1 -U postgres && break; sleep 1; done
+          export PATH="/usr/lib/postgresql/16/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/saintvision/repo/tests/field_c19
+          git config --global --add safe.directory /opt/saintvision/repo
+          cd /opt/saintvision/repo
+          step() { "$@" > "$RUNNER_TEMP/log" 2>&1 || { sudo cat /var/tmp/field-steps || true; exit 1; }; }
+          touch /var/tmp/field-steps && chmod 666 /var/tmp/field-steps
+          root() { sudo --preserve-env=POSTGRES_PASSWORD,GITHUB_ACTIONS,PYTHONPATH,PYTHONDONTWRITEBYTECODE env PATH="$PATH" HOME=/root /opt/saintvision/venv/bin/python tests/field_c19/restore.py "$1"; }
+          step root source
+          step /opt/saintvision/venv/bin/python tests/field_c19/restore.py pc4
+          step root back
+          cat /var/tmp/field-steps
+          test "$(grep -c ' PASS$' /var/tmp/field-steps)" = 3
   windows:
     runs-on: windows-2022
     timeout-minutes: 20

@@ -216,7 +216,29 @@ else: print("measured by hand")
             got = subprocess.run([PY, "-I", "-B", "-c", script, str(REPO / "tools")], input=canonical(frame), capture_output=True)
             note("FACT refused", frame["query"]["slot"], sorted(frame), got.stdout.decode()[-700:], got.stderr.decode()[-300:])
             raise
-    with patch.object(fleet, "call", call), patch.object(fleet, "unlock", return_value=self.r.operator), patch.object(builtins, "input", return_value="START FIVE"), redirect_stdout(shown):
+    first = fleet.launch
+    told = Path("/root/launch-stderr")
+
+    class Shown:
+        """The same subprocess module, with the children's errors kept for this test."""
+        def __getattr__(self, name):
+            return getattr(subprocess, name)
+
+    def launch(command, gate, frame, key):
+        slot = frame["query"]["slot"]
+        with told.open("wb") as errors:
+            shim = Shown()
+            shim.DEVNULL = errors
+            try:
+                with patch.object(fleet, "subprocess", shim):
+                    return first(command, gate, frame, key)
+            except Exception as error:
+                cid = self.field["cid"][slot]
+                logs = subprocess.run(["docker", "logs", "--tail", "15", cid], capture_output=True, stdin=subprocess.DEVNULL)
+                note("FACT launch", slot, type(error).__name__, str(error), docker("inspect", "--format", "{{json .State}}", cid),
+                     "\nerrors", told.read_bytes().decode()[-2500:], "\nnode", (logs.stdout + logs.stderr).decode()[-1200:])
+                raise
+    with patch.object(fleet, "launch", launch), patch.object(fleet, "call", call), patch.object(fleet, "unlock", return_value=self.r.operator), patch.object(builtins, "input", return_value="START FIVE"), redirect_stdout(shown):
         fleet.run(doc, self.ids, routes, self.node_image, expires, gate=[*login, "/opt/saintvision/layout-gate"], founding=digest(canonical(doc)))
     assert shown.getvalue().count(" running ") == 5 and shown.getvalue().count(" verified ") == 5
     for cid in self.field["cid"].values():
