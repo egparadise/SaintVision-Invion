@@ -432,13 +432,20 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
               </p>
             )}
             {files.map((file) => (
-              <div
+              <button
+                type="button"
                 key={file.path}
+                aria-current={file.path === activeFilePath ? 'true' : undefined}
                 onClick={() => setActiveFilePath(file.path)}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
+                  width: '100%',
+                  border: 'none',
+                  textAlign: 'left',
+                  fontFamily: 'inherit',
+                  lineHeight: 'inherit',
                   padding: '6px 10px',
                   borderRadius: '4px',
                   fontSize: '13px',
@@ -451,7 +458,7 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
                 {file.isDirty && (
                   <span style={{ color: 'var(--color-brand-warning)', fontSize: '16px', lineHeight: 0 }}>●</span>
                 )}
-              </div>
+              </button>
             ))}
           </div>
 
