@@ -215,10 +215,7 @@ def exercise(db,runtime,keys,plan,kill,k,trust,cmd,wire,password,ok):
         read_approval(raw,b"{}",trust,conn=c)
         receipt=register(c,doc,raw,"founding-begin")
     ok("founding registered")
-    wait=(datetime.fromisoformat(receipt["notBefore"])-datetime.now(timezone.utc)).total_seconds()
-    assert 590<wait<610
-    time.sleep(wait+1)
-    ok("founding notBefore reached")
+    fixture.pass_wait(db,tenant,receipt["requestId"])
     fixture.approve_single(db,tenant,receipt["requestId"])
     def cli(action):
         ok(action)
@@ -285,8 +282,31 @@ def exercise(db,runtime,keys,plan,kill,k,trust,cmd,wire,password,ok):
             nonce=secrets.token_hex(32)
             obs=work/nonce
             observe(obs,source_nonce(nonce),version)
-            r=subprocess.run(["bash","-ec",cmd[name]],env=dict(pilot_env,Obs=str(obs),Nonce=nonce,**inputs),
-                             cwd=normal,capture_output=True)
+            label="two-pc-"+turn+"-"+nonce[:8]
+            with subprocess.Popen(["bash","-ec",cmd[name]],env=dict(pilot_env,PGAPPNAME=label,Obs=str(obs),Nonce=nonce,**inputs),
+                                  cwd=normal,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as child:
+                try:
+                    out,err=child.communicate(timeout=20)
+                except subprocess.TimeoutExpired:
+                    try:
+                        rows=db.execute("""
+                            SELECT waiter.pid,holder.pid,waiter.wait_event_type,holder.state,
+                              position('inv.node_channels' in waiter.query)>0,
+                              position('FOR UPDATE' in waiter.query)>0,
+                              position('inv.node_channels' in holder.query)>0,
+                              position('FOR UPDATE' in holder.query)>0
+                            FROM pg_stat_activity waiter JOIN pg_stat_activity holder
+                            ON holder.pid=ANY(pg_blocking_pids(waiter.pid))
+                            WHERE waiter.application_name=%s AND holder.application_name=%s
+                        """,(label,label)).fetchall()
+                        ok("same command blocking pairs "+str(len(rows)))
+                        for pair in rows:
+                            ok("waiter holder event state channel update channel update "+" ".join(map(str,pair)))
+                    finally:
+                        child.kill()
+                        child.communicate()
+                    raise
+                r=subprocess.CompletedProcess(child.args,child.returncode,out,err)
             if fail:
                 assert r.returncode!=0 and b"failed" in r.stderr
                 ok("stale import refused")

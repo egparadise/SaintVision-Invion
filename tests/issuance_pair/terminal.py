@@ -357,7 +357,7 @@ def linux():
     ok("waiting for database notBefore")
     wait=(datetime.fromisoformat(registered["notBefore"])-datetime.now(timezone.utc)).total_seconds()
     assert 590<wait<610
-    time.sleep(wait+1)
+    fixture.pass_wait(db,tenant,registered["requestId"]) # fixture preview
     fixture.approve_single(db,tenant,registered["requestId"])
     assert json.loads(run("export",**args))==dict(operation=op,sha256=args["FullHash"])
     proof=service.document(reader,doc_id,"receipt")
