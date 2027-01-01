@@ -126,8 +126,10 @@ def retire():
                 layout=peer.digest(layout),
                 workerRoot="/fixture",
                 container="fixture",
-                configObject={},
-                stateObject={},
+                **{
+                    name + "Object": dict(inode=i, markerInode=i + 10, markerSha256=f"{i:064x}")
+                    for i, name in enumerate(("config", "state", "journal"), 1)
+                },
                 executable="1" * 64,
             )
         )

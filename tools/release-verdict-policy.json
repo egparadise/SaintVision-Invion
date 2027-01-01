@@ -9555,6 +9555,14 @@
    "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
   },
   {
+   "test": "tests\\.test_offline_renewal::test_relay_approved_renewal_after_closed_departure\\[2\\]",
+   "reason": "한 대를 정식으로 이탈시킨 뒤에는 남은 네 대로 설치와 마감까지 중계해야 하고, 확인되지 않은 제외는 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_offline_renewal::test_relay_approved_renewal_after_closed_departure\\[5\\]",
+   "reason": "한 대를 정식으로 이탈시킨 뒤에는 남은 네 대로 설치와 마감까지 중계해야 하고, 확인되지 않은 제외는 거절해야 합니다."
+  },
+  {
    "test": "tests\\.test_pc4_restore::test_create_timeout_preserves_unknown_objects\\[False\\]",
    "reason": "PC4의 별도 복원 도구가 원본을 바꾸지 않고 복사본만 정리해야 합니다"
   },
@@ -10677,6 +10685,18 @@
   {
    "test": "tests\\.test_node_layout_fleet::test_durable_source_set\\[node5\\]",
    "reason": "새 창설은 바뀔 수 있는 디스크 장치 번호 대신 세 폴더의 표식을 모두 서명하고 대조해야 재부팅 뒤에도 같은 노드로 기동합니다."
+  },
+  {
+   "test": "tests\\.test_node_fixed_relocation::test_marker_relocation_is_explicitly_unsupported\\[marked0\\]",
+   "reason": "세 표식을 쓰는 새 창설은 옛 디스크 이전 절차로 옮길 수 없고, 한쪽이라도 새 형식이면 분명하게 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_fixed_relocation::test_marker_relocation_is_explicitly_unsupported\\[marked1\\]",
+   "reason": "세 표식을 쓰는 새 창설은 옛 디스크 이전 절차로 옮길 수 없고, 한쪽이라도 새 형식이면 분명하게 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_fixed_relocation::test_marker_relocation_is_explicitly_unsupported\\[marked2\\]",
+   "reason": "세 표식을 쓰는 새 창설은 옛 디스크 이전 절차로 옮길 수 없고, 한쪽이라도 새 형식이면 분명하게 거절해야 합니다."
   },
   {
    "test": "tests\\.test_founding_execution::test_release_image_missing_is_not_a_manual_override",

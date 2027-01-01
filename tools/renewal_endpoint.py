@@ -148,7 +148,12 @@ def main(role, slot, batch, action, node):
 
 if __name__ == "__main__":
     try:
-        main(*sys.argv[1:])
+        if len(sys.argv) == 4 and sys.argv[1] == "roster":
+            from renewal_roster import roster
+            from node_renewal_stop import canonical
+            sys.stdout.buffer.write(canonical(roster(*sys.argv[2:])))
+        else:
+            main(*sys.argv[1:])
     except Exception as error:
         print("refused", type(error).__name__, file=sys.stderr)
         sys.exit(1)
