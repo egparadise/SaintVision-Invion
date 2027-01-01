@@ -1,4 +1,5 @@
 """The owners of the narrow functions keep their rights through a restore and rebind."""
+import re
 from uuid import uuid4
 
 import psycopg
@@ -43,8 +44,19 @@ RIGHTS = {
 }
 
 
+# These roles carry the number of the database they serve at the end of their name.
+NUMBERED = r"\b(sv_overlap_fleet|sv_overlap_operator|sv_kill_proof|sv_overlap_departure)_%d(?!\d)"
+
+
+def own_roles(value, number):
+    """Only this database's own number becomes the same mark. Another database's number stays and differs."""
+    return re.sub(NUMBERED % number, r"\1_{databaseOid}", value) if isinstance(value, str) else value
+
+
 def rights(dsn):
-    return {owner: {name: run(dsn, query.replace("{0}", owner)) for name, query in RIGHTS.items()}
+    number = oid(dsn)
+    return {owner: {name: [tuple(own_roles(value, number) for value in row) for row in run(dsn, query.replace("{0}", owner))]
+                    for name, query in RIGHTS.items()}
             for owner in (*OWNERS, SINGLE_APPROVAL)}
 
 
@@ -62,7 +74,11 @@ def attempt(dsn, role):
 
 @pytest.mark.parametrize("cluster", ["same", "independent"])
 def test_function_owners_are_unchanged_by_restore_and_rebind(source, archive, independent, cluster):  # noqa: F811
+    for other in ("sv_kill_proof_163850EXECUTE", "sv_kill_proof_16386EXECUTE", "sv_overlap_clock_16385EXECUTE"):
+        assert own_roles(other, 16385) == other
     expected = rights(source)
+    held = str(expected[SINGLE_APPROVAL]["functions"])
+    assert "_{databaseOid}EXECUTE" in held and not re.search(r"sv_\w*_\d+", held)
     for owner, functions in OWNERS.items():
         held = expected[owner]
         assert {row[0] for row in held["functions"]} == functions and all(row[1] is True for row in held["functions"])
