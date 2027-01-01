@@ -1,0 +1,21 @@
+name: Ubuntu source transcript
+on:
+  push:
+    branches: [ci/codex/c14-fetch-source]
+permissions:
+  contents: read
+jobs:
+  transcript:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: ci-only/source
+      - name: Prepare interpreter path for terminal checks
+        run: |
+          sudo install -d /opt/saintvision/venv/bin
+          sudo ln -s "$(command -v python3)" /opt/saintvision/venv/bin/python
+      - name: Paste approved source instructions
+        run: python3 -B ci-only/source/transcript.py
