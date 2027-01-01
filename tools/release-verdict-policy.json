@@ -1044,7 +1044,7 @@
    "jobs": [
     {
      "name": "frontend",
-     "minimumPassed": 2113
+     "minimumPassed": 2209
     },
     {
      "name": "Portal Container Build & Hardened Runtime Smoke"
@@ -1125,6 +1125,66 @@
      "pass": {
       "status": [
        "AUTHENTICATION_REQUIRED"
+      ]
+     }
+    }
+   ],
+   "junit": [
+    {
+     "file": "named-web-tests\\.xml",
+     "minimumPassed": 48,
+     "artifact": "saintvision-named-web-tests",
+     "job": "frontend",
+     "tests": {
+      "tests/editor-late-answer.test.tsx": [
+       "reading and saving a checkout never overlap > changes, saves and chooses nothing while the files are read",
+       "reading and saving a checkout never overlap > is still locked right behind the answer, before it is drawn: a key",
+       "reading and saving a checkout never overlap > is still locked right behind the answer, before it is drawn: keep mine",
+       "reading and saving a checkout never overlap > is still locked right behind the answer, before it is drawn: take theirs",
+       "reading and saving a checkout never overlap > reads nothing while a save is under way, and lets the person type on",
+       "reading and saving a checkout never overlap > starts no read during the save: someone saves \"theirs3\", \"\" is typed",
+       "reading and saving a checkout never overlap > starts no read during the save: someone saves \"theirs3\", \"mine\" is typed",
+       "reading and saving a checkout never overlap > starts no read during the save: someone saves \"theirs3\", \"mine newer\" is typed",
+       "reading and saving a checkout never overlap > starts no read during the save: someone saves \"\", \"mine newer\" is typed",
+       "reading and saving a checkout never overlap > starts no read during the save: someone saves \"theirs3\", \"theirs3\" is typed",
+       "reading and saving a checkout never overlap > starts no read during the save: someone saves \"theirs3\", \"theirs3 plus\" is typed",
+       "reading and saving a checkout never overlap > starts no read during the save: someone saves \"a1\", \"theirs3\" is typed",
+       "reading and saving a checkout never overlap > starts no read during the save: someone saves \"\", \"a1\" is typed",
+       "reading and saving a checkout never overlap > ends the lock and keeps the text when the save is answered",
+       "reading and saving a checkout never overlap > ends the lock and keeps the text when the save meets a newer version",
+       "reading and saving a checkout never overlap > ends the lock and keeps the text when the save is not found",
+       "reading and saving a checkout never overlap > ends the lock and keeps the text when the save meets a server error",
+       "reading and saving a checkout never overlap > ends the lock and keeps the text when the save loses the network",
+       "reading and saving a checkout never overlap > ends the lock and keeps the text when the save gets another answer than it sent",
+       "reading and saving a checkout never overlap > ends the lock and keeps the text when the save gets no answer in time",
+       "reading and saving a checkout never overlap > ends the lock when the permission is lost during the save",
+       "reading and saving a checkout never overlap > offers no second save in the comparison while a read is under way",
+       "reading and saving a checkout never overlap > offers no second save in the comparison while a save is under way",
+       "reading and saving a checkout never overlap > ends the lock when the reason of a refusal cannot be learned either",
+       "reading and saving a checkout never overlap > keeps only an edit when \"a1\" is typed while the reason of a refusal is asked",
+       "reading and saving a checkout never overlap > keeps only an edit when \"mine newer\" is typed while the reason of a refusal is asked",
+       "reading and saving a checkout never overlap > takes only the first of: save, open",
+       "reading and saving a checkout never overlap > takes only the first of: open, save",
+       "reading and saving a checkout never overlap > takes only the first of: save, save",
+       "reading and saving a checkout never overlap > takes only the first of: open, open",
+       "reading and saving a checkout never overlap > ends the lock and keeps the text when the read is answered",
+       "reading and saving a checkout never overlap > ends the lock and keeps the text when the read is not found",
+       "reading and saving a checkout never overlap > ends the lock and keeps the text when the read is not allowed",
+       "reading and saving a checkout never overlap > ends the lock and keeps the text when the read meets a server error",
+       "reading and saving a checkout never overlap > ends the lock and keeps the text when the read loses the network",
+       "reading and saving a checkout never overlap > ends the lock and keeps the text when the read gets no answer in time",
+       "reading and saving a checkout never overlap > ends the lock and keeps the text when the read brings an older version",
+       "reading and saving a checkout never overlap > ends the lock and keeps the text when the read brings a file that is no text",
+       "reading and saving a checkout never overlap > keeps the text when another checkout cannot be opened",
+       "reading and saving a checkout never overlap > is not locked, and has \"mine\", when the editor is left during a save and opened again",
+       "reading and saving a checkout never overlap > is not locked, and has \"mine newer\", when the editor is left during a save and opened again",
+       "reading and saving a checkout never overlap > is not locked, and has \"a1\", when the editor is left during a save and opened again",
+       "reading and saving a checkout never overlap > follows the rules in any order, part 0",
+       "reading and saving a checkout never overlap > follows the rules in any order, part 1",
+       "reading and saving a checkout never overlap > follows the rules in any order, part 2",
+       "reading and saving a checkout never overlap > follows the rules in any order, part 3",
+       "reading and saving a checkout never overlap > follows the rules in any order, part 4",
+       "reading and saving a checkout never overlap > follows the rules in any order, part 5"
       ]
      }
     }
@@ -2726,6 +2786,10 @@
      "minimumPassed": 1
     },
     {
+     "name": "Late Answer of a Reopened Checkout",
+     "minimumPassed": 1
+    },
+    {
      "name": "Real Login Journey",
      "minimumPassed": 1
     },
@@ -3107,6 +3171,17 @@
      "tests": {
       "tests.integration.test_expiry_warning": [
        "test_save_conflict"
+      ]
+     }
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "reopened-checkout",
+     "job": "Late Answer of a Reopened Checkout",
+     "tests": {
+      "tests.integration.test_reopened_checkout": [
+       "test_reopened_checkout"
       ]
      }
     },
@@ -4521,7 +4596,8 @@
       "tests/integration/test_model_run_browser.py": "product-browser.yml",
       "tests/integration/test_zoom_reflow.py": "next-core-resume-journey.yml",
       "tests/integration/test_editor_file_keys.py": "next-core-resume-journey.yml",
-      "tests/integration/test_expiry_warning.py": "next-core-resume-journey.yml"
+      "tests/integration/test_expiry_warning.py": "next-core-resume-journey.yml",
+      "tests/integration/test_reopened_checkout.py": "next-core-resume-journey.yml"
      }
     }
    ]
@@ -6065,6 +6141,10 @@
   {
    "test": "tests\\.integration\\.test_expiry_warning::test_save_conflict",
    "reason": "다른 사람이 먼저 저장하면 거절하고, 내 것 유지와 서버 것 받기가 모두 되어야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_reopened_checkout::test_reopened_checkout",
+   "reason": "다시 연 체크아웃의 답이 늦게 와도, 그사이 입력이 다른 사람의 저장을 묻지 않고 덮어쓰면 안 됩니다"
   },
   {
    "test": "tests\\.integration\\.test_screen_actions::test_cancel_overlap_and_capacity",

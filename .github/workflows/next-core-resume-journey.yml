@@ -99,6 +99,9 @@ jobs:
           - name: Save Conflict of Two People
             artifact: save-conflict
             tests: tests/integration/test_expiry_warning.py::test_save_conflict
+          - name: Late Answer of a Reopened Checkout
+            artifact: reopened-checkout
+            tests: tests/integration/test_reopened_checkout.py::test_reopened_checkout
           - name: Real Login Journey
             artifact: real-login
             tests: tests/integration/test_card25_real_login.py::test_real_login_journey
