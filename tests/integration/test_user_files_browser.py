@@ -365,6 +365,22 @@ def test_dataset_and_stored_commitment_in_browser(studio_business, tmp_path):  #
         submit(page, "btn-register-dataset-version", "/versions", 409)
         expect(field("dataset-version-error")).to_be_visible()
         expect(field("dataset-version-result")).to_have_count(0)
+        # The uploader can read the project file. No approval is requested or granted here.
+        page.get_by_role("button", name="Web Desktop").click()
+        page.get_by_test_id("desktop-dock-tile-model-studio").click()
+        page.get_by_test_id("workbench-tab-registry").click()
+        with page.expect_response(lambda r: r.url.endswith("/storage/files")) as readable:
+            page.get_by_test_id("register-sha256-input").fill(digest)
+        assert readable.value.status == 200
+        size_input = page.get_by_test_id("register-bytesize-input")
+        expect(size_input).to_have_value(str(size))
+        expect(size_input).not_to_be_editable()
+        page.get_by_test_id("register-sha256-input").fill("0" * 64)
+        expect(size_input).to_be_editable()
+        expect(size_input).to_have_value("")
+        expect(page.get_by_test_id("register-model-version-btn")).to_be_disabled()
+        size_input.fill("0")
+        expect(page.get_by_test_id("register-model-version-btn")).to_be_disabled()
         page.close()
 
         # 0086 requires a completed source run. Only the lineage is fixture data.
@@ -380,8 +396,12 @@ def test_dataset_and_stored_commitment_in_browser(studio_business, tmp_path):  #
         field = page.get_by_test_id
         # Without a Run the person must accept what this version can never do, before anything is sent.
         field("input-model-id").fill(unproduced)
-        field("input-register-sha256").fill(digest)
-        expect(field("input-register-bytesize")).to_have_value(str(size))
+        with page.expect_response(lambda r: r.url.endswith("/storage/files")) as denied:
+            field("input-register-sha256").fill(digest)
+        assert denied.value.status == 403
+        expect(field("input-register-bytesize")).to_be_editable()
+        expect(field("input-register-bytesize")).to_have_value("")
+        field("input-register-bytesize").fill(str(size))
         field("input-register-version").fill("0.9.0")
         expect(field("register-run-note")).to_contain_text("저장 모델 확정과 배포를 할 수 없습니다")
         expect(field("register-run-note")).to_contain_text("나중에 실행을 연결할 수도 없습니다")
