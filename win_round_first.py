@@ -24,12 +24,11 @@ where = re.search(r"([^;\s]+)\\node1\.known", known)
 check("자리마다 한 줄 지문 파일이 생김", where, known)
 settings = dict(hosts={s: dict(host=hosts[s]["host"], user="sv-relay", port=22, alias=s, knownHosts=rf"{where[1]}\{s}.known", identity=HOME + r"\SvSsh\relay") for s in LINUX})
 def table(name):
-    shown = w.line(f"[Convert]::ToBase64String([IO.File]::ReadAllBytes(\"$HOME\\SaintVisionIssuance\\{name}\"))")
-    found = re.search(r"([A-Za-z0-9+/\r\n]{80,}={0,2})", shown.split("))", 1)[-1])
-    return json.loads(base64.b64decode(re.sub(r"\s", "", found[1]))) if found else shown
+    shown = w.line(f"Copy-Item SaintVisionIssuance\\{name} C:\\trial\\out\\made-{name}")
+    made = T / "out" / ("made-" + name)
+    return json.loads(made.read_bytes()) if made.exists() else shown
 
 
-import base64
 issue = {s: dict(settings["hosts"][s], user="sv-issue", identity=HOME + r"\SvSsh\issue") for s in ("node2", "node3")}
 for name, want in (("relay-hosts.json", settings), ("hosts.json", settings["hosts"]), ("issuance-transfer.json", issue)):
     got = table(name)
