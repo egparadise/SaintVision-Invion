@@ -1,6 +1,7 @@
 """Observe ten runs. Optional signed synthetic drafts never vote or enqueue."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import json
 import math
@@ -426,7 +427,27 @@ class DraftBatch:
         require(len({r["runId"] for r in found.values()}) == len(rows), "duplicate draft")
         return found
 
+    @contextmanager
+    def exclusive(self):
+        # Same signed operation, even from another folder or another PC.
+        key = hashlib.sha256(("screen-drafts:" + self.digest).encode()).digest()[:8]
+        with self.probe.reader() as conn:
+            row = conn.execute("SELECT pg_try_advisory_xact_lock(%s::bigint) AS acquired",
+                               (int.from_bytes(key, "big", signed=True),)).fetchone()
+            require(row["acquired"] is True, "observation already active")
+            self.lock_connection = conn
+            try:
+                yield
+            finally:
+                self.lock_connection = None
+
+    def assert_locked(self):
+        # Loss of the transaction must stop further writes, including cleanup.
+        require(getattr(self, "lock_connection", None) is not None, "missing signature lock")
+        self.lock_connection.execute("SELECT 1")
+
     def begin(self):
+        self.assert_locked()
         require(not self.ledger(self.keys), "keys already used")
         persist(self.journal/"intent.json", self.intent)
         self.checkpoint("creating", 0)
@@ -440,11 +461,35 @@ class DraftBatch:
             guard()
             self.probe.running()
             self.checkpoint("creating", i+1)
+            self.assert_locked()
             guard()
             result = self.http.screen_create(key)
             require(self.ledger([key])[key] == result, "unconfirmed creation")
             spec["policyRuns" if i < 30 else "eventRuns"].append(result["runId"])
         self.checkpoint("observing", len(self.keys))
+
+    def preparation(self, key, created):
+        require(key in self.keys[:30], "event draft must not be prepared")
+        body = getattr(self, "body", None)
+        if body is None:
+            body = plan._read_json(private(self.journal.parent/"policy-body.json"))
+        require(plan._digest(body) == self.spec["bodySha256"], "policy body differs")
+        return dict(body, expectedVersion=created["version"], startId=str(uuid5(NAMESPACE_URL, key)))
+
+    def check_prepared(self, key, created, current):
+        from inv.approvals import digest
+        data = self.preparation(key, created)
+        expected = digest(dict(subject=self.actor, epoch=self.epoch, payload=dict(runId=created["runId"], **data)))
+        with self.probe.reader() as conn:
+            row = conn.execute("""
+                SELECT request_hash,response FROM inv.idempotency
+                WHERE tenant_id=%s AND project_id=%s AND operation='workspace.start.prepare' AND key=%s
+                """, (self.probe.tenant, self.probe.project, "prepare-"+key)).fetchone()
+        require(row and row["request_hash"] == expected
+                and row["response"]["startId"] == data["startId"]
+                and all(row["response"]["run"][k] == current[k] for k in
+                        ("tenantId","projectId","runId","state","version","attempt")),
+                "unconfirmed policy preparation")
 
     def cancel(self, key, created):
         rid = created["runId"]
@@ -452,7 +497,12 @@ class DraftBatch:
         require(current["runId"] == rid and current["tenantId"] == self.probe.tenant and current["projectId"] == self.probe.project
                 and current["attempt"] == 0 and current["state"] in ("draft", "awaiting_approval", "cancelled"),
                 "unexpected work")
+        if current["state"] == "draft":
+            require(current["version"] == created["version"], "changed draft")
+        if current["state"] == "awaiting_approval":
+            self.check_prepared(key, created, current)
         if current["state"] != "cancelled":
+            self.assert_locked()
             self.http.cancel(rid, current["version"], idempotency_key="cancel-"+key)
         final = self.http.run(rid)
         require(final["runId"] == rid and final["tenantId"] == self.probe.tenant
@@ -466,8 +516,9 @@ class DraftBatch:
             key = self.keys[i]
             created = self.ledger([key])[key]
             require(created["runId"] == rid, "policy draft differs")
-            data = dict(self.body, expectedVersion=created["version"], startId=str(uuid5(NAMESPACE_URL, key)))
+            data = self.preparation(key, created)
             self.probe.running()
+            self.assert_locked()
             guard()
             response = self.http.screen_prepare(rid, data, "prepare-"+key)
             require(response["run"]["runId"] == rid and response["run"]["state"] == "awaiting_approval",
@@ -571,27 +622,28 @@ def managed(manifest, args, topology, approval, window):
     previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if clean:
-            return batch.clean()
-        batch.begin()
-        try:
-            batch.create(guard)
-            result = collect(probe, http, journal, guard, batch.trigger, batch=batch)
-        except (Exception, KeyboardInterrupt) as exc:
-            result = dict(status="UNMEASURED", failureClass=type(exc).__name__, formalAcceptance=False)
-        finally:
-            for sig in previous:
-                signal.signal(sig, signal.SIG_IGN)
-            cleanup = batch.clean()
-        result["cleanup"] = cleanup
-        if cleanup["unconfirmed"]:
-            result["status"] = "UNMEASURED"
-        raw = journal/"observation.json"
-        if raw.exists():
-            result["samples"] = plan._read_json(private(raw))["samples"]
-        persist(journal/"screen.json", result)
-        result.pop("samples", None)
-        return result
+        with batch.exclusive():
+            if clean:
+                return batch.clean()
+            batch.begin()
+            try:
+                batch.create(guard)
+                result = collect(probe, http, journal, guard, batch.trigger, batch=batch)
+            except (Exception, KeyboardInterrupt) as exc:
+                result = dict(status="UNMEASURED", failureClass=type(exc).__name__, formalAcceptance=False)
+            finally:
+                for sig in previous:
+                    signal.signal(sig, signal.SIG_IGN)
+                cleanup = batch.clean()
+            result["cleanup"] = cleanup
+            if cleanup["unconfirmed"]:
+                result["status"] = "UNMEASURED"
+            raw = journal/"observation.json"
+            if raw.exists():
+                result["samples"] = plan._read_json(private(raw))["samples"]
+            persist(journal/"screen.json", result)
+            result.pop("samples", None)
+            return result
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
