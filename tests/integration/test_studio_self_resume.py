@@ -101,9 +101,20 @@ def test_studio_self_resume(portal, tmp_path, switch):
         if switch:
             with psycopg.connect(a.e.owner) as conn:
                 change_mode(conn, a.e.tenant, "independent-two", version)
-                measurement, digest = measure_login(conn, a.e.tenant, subject)
-                change_mode(conn, a.e.tenant, "single-operator", version+1, subject=subject,
-                            person=operator, measurement=measurement, result=digest)
+            def reenable():
+                with psycopg.connect(a.e.owner) as conn:
+                    measurement, digest = measure_login(conn, a.e.tenant, subject)
+                    return change_mode(conn, a.e.tenant, "single-operator", version+1, subject=subject,
+                                       person=operator, measurement=measurement, result=digest)
+
+            # A live, unused approval blocks switching back. Simulate expiry only after
+            # verifying the real installer refusal, then test the new mode generation.
+            with pytest.raises(psycopg.Error, match="unused approvals are still open") as error:
+                reenable()
+            assert error.value.sqlstate == "SA084"
+            set_fixture("UPDATE inv.approval_requests SET expires_at=%s"+expire,
+                        (datetime.now(timezone.utc), row["approvalId"]))
+            assert reenable() == version+2
         else:
             own(a, "UPDATE inv.project_grants SET can_approve=false"+grant, params)
         return observation
