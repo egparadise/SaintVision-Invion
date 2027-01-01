@@ -54,6 +54,7 @@ for _ in range(2):
 assert key.read_bytes() == files[key.name]
 assert (home / "config/node-key.pem").stat().st_uid == 1000
 assert (home / "config/node-key.pem").stat().st_mode & 0o777 == 0o400
+assert (home / "config/state/peer-policy.json").stat().st_uid == 0
 assert not any((home / "worker").iterdir())
 print("verified import, denied extra keys, mismatch and conflict, resumed prefix, identical retry", flush=True)
 

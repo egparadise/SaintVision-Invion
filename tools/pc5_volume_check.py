@@ -1,0 +1,86 @@
+"""Field gate. Never opens the real node volume or mounts the Docker socket."""
+import argparse
+import json
+import re
+import secrets
+import subprocess
+import sys
+
+from pc5_manager import engine
+from node_transition_approval import HEX, require
+
+LABEL = "ai.saintvision.pc5.probe"
+WRITE = """import os
+os.mkdir('/v/state',0o755)
+os.chmod('/v/state',0o755)
+with open('/v/state/probe','xb') as out:
+    out.write(os.urandom(64))
+    os.fchmod(out.fileno(),0o400)
+    os.fchown(out.fileno(),1000,1000)
+    out.flush()
+    os.fsync(out.fileno())
+"""
+READ = """import os,hashlib,stat
+p='/v/probe'
+s=os.lstat(p)
+if not (s.st_uid==s.st_gid==1000 and s.st_mode==stat.S_IFREG|0o400 and s.st_size==64
+        and os.statvfs('/v').f_flag & os.ST_RDONLY): raise ValueError()
+print(hashlib.sha256(open(p,'rb').read()).hexdigest())
+"""
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=("before","after"))
+    parser.add_argument("--image", required=True)
+    parser.add_argument("--proof")
+    args = parser.parse_args()
+    require(re.fullmatch("sha256:[a-f0-9]{64}", args.image), "approved manager image ID required")
+    def docker(*args):
+        return subprocess.run([*engine(), *args], capture_output=True, check=True, timeout=45,
+                              stdin=subprocess.DEVNULL).stdout.decode("ascii").strip()
+    versions = docker("version","--format","{{.Client.Version}} {{.Server.Version}} {{.Server.APIVersion}}").split()
+    require(len(versions)==3 and min(int(v.split(".")[0]) for v in versions[:2]) >= 26
+            and tuple(map(int,versions[2].split("."))) >= (1,45), "Docker 26+ and API 1.45 required")
+    print("Docker client, server, API", *versions)
+    before = args.action == "before"
+    if before:
+        require(not args.proof, "unexpected proof")
+        token = secrets.token_hex(32)
+    else:
+        token, expected = args.proof.split(".")
+        require(HEX.fullmatch(token) and HEX.fullmatch(expected), "invalid proof")
+    name = "sv-pc5-probe-"+token
+    if before:
+        require(docker("volume","create","--driver","local","--label",LABEL+"="+token,name)==name,
+                "probe creation failed")
+    def inspect():
+        v, = json.loads(docker("volume","inspect",name))
+        require(v["Name"]==name and v["Driver"]=="local" and v["Scope"]=="local"
+                and v["Options"] in (None,{}) and v["Labels"]=={LABEL:token}
+                and v["Mountpoint"]=="/var/lib/docker/volumes/"+name+"/_data", "unexpected probe volume")
+    def run(options, script):
+        inspect()
+        return docker("run","--rm","--network=none","--pull=never","--read-only","--security-opt=no-new-privileges",
+                      "--cap-drop=ALL",*options,"--entrypoint","/usr/local/bin/python",args.image,"-I","-B","-c",script)
+    mount = "type=volume,source="+name+",target=/v,volume-nocopy"
+    if before:
+        run(["--cap-add=CHOWN","--mount",mount],WRITE)
+    actual = run(["--user=1000:1000","--mount",mount+",volume-subpath=state,readonly"], READ)
+    require(HEX.fullmatch(actual), "probe read failed")
+    if before:
+        print("Restart Desktop. Then run on PC5:")
+        print("python tools/pc5_volume_check.py after --image",args.image,"--proof",token+"."+actual)
+    else:
+        require(actual == expected, "volume data changed")
+        inspect()
+        require(docker("volume","rm",name)==name, "probe cleanup failed")
+        print("PC5 disposable volume persistence verified and probe removed.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print("PC5 volume unconfirmed. Do not found.",type(exc).__name__,file=sys.stderr)
+        sys.exit(1)

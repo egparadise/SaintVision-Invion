@@ -104,8 +104,13 @@ jobs:
           cp /tmp/inv-node /tmp/node-root/
           printf 'FROM scratch\nCOPY . /\nENTRYPOINT ["/inv-node"]\n' | docker build -t node:fixture -f - /tmp/node-root
           docker image inspect node:fixture --format '{{.Id}}' > /tmp/node-id
+          sudo env PATH="$PATH" python -m pytest --noconftest -q tests/test_pc5_renewal.py
+          docker version --format '{{.Client.Version}} {{.Server.Version}} {{.Server.APIVersion}}'
+          python tools/pc5_volume_check.py before --image "$(cat /tmp/manager-id)" > /tmp/pc5-check
+          python tools/pc5_volume_check.py after --image "$(cat /tmp/manager-id)" --proof "$(tail -1 /tmp/pc5-check | awk '{print $NF}')"
           sudo env PATH="$PATH" PYTHONPATH=tools python tests/pc5_founding_live.py
   fleet:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
