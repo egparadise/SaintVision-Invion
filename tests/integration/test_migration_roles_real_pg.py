@@ -227,6 +227,36 @@ def test_alembic_repeats_the_check_in_the_migrating_transaction(database):
 
 @pytest.mark.postgres
 @pytest.mark.skipif(not ADMIN, reason="requires disposable INV_TEST_ADMIN_DSN")
+def test_the_single_operator_revision_upgrades_with_the_check_on(database):
+    """The path the upgrade tools take: 0090 is running and only 0091 is pending."""
+    role, aside = "inv_single_approval_owner", "roles_aside_" + uuid4().hex[:12]
+    def alembic(*step, **extra):
+        done = subprocess.run([sys.executable, "-m", "alembic", *step], cwd=ROOT, capture_output=True, text=True,
+                              timeout=180, env={**os.environ, "INV_MIGRATION_DSN": sqlalchemy_url(database), **extra})
+        assert done.returncode == 0, done.stderr[-2000:]
+    with psycopg.connect(ADMIN, autocommit=True) as conn:
+        kept = conn.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (role,)).fetchone()
+        if kept:
+            conn.execute(f"ALTER ROLE {role} RENAME TO {aside}")
+        try:
+            alembic("upgrade", "0090_renewal_survivors")
+            report = subject.check(database)
+            assert report["pendingRoles"] == report["absent"] == [role]
+            alembic("upgrade", "0091_single_operator_approval", INV_MIGRATION_CHECK_ROLES="1")
+            # A downgrade keeps the role without any right, so the same check lets the revision return.
+            alembic("downgrade", "0090_renewal_survivors")
+            assert [found["problems"] for found in subject.check(database)["existing"]] == [[]]
+            alembic("upgrade", "0091_single_operator_approval", INV_MIGRATION_CHECK_ROLES="1")
+        finally:
+            with psycopg.connect(database, autocommit=True) as there:
+                if there.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (role,)).fetchone():
+                    there.execute(f"REASSIGN OWNED BY {role} TO CURRENT_USER; DROP OWNED BY {role}; DROP ROLE {role}")
+            if kept:
+                conn.execute(f"ALTER ROLE {aside} RENAME TO {role}")
+
+
+@pytest.mark.postgres
+@pytest.mark.skipif(not ADMIN, reason="requires disposable INV_TEST_ADMIN_DSN")
 @pytest.mark.parametrize(("use", "problem"), [("ALTER TABLE held OWNER TO {role}", "owns_objects"),
                                               ("GRANT SELECT ON held TO {role}", "has_rights")])
 def test_use_in_another_database_is_found(database, named, use, problem):
