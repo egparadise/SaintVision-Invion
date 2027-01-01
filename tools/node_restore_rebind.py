@@ -51,6 +51,7 @@ WITH objects(kind, schema, object, field, grants, routine_owner) AS (
    n.nspname,c.relname,NULL,c.relacl,0 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
  UNION ALL SELECT 'COLUMN',n.nspname,c.relname,a.attname,a.attacl,0 FROM pg_attribute a
    JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+   WHERE NOT a.attisdropped  -- a dropped column keeps its old entry
  UNION ALL SELECT 'FUNCTION',n.nspname,p.proname,oidvectortypes(p.proargtypes),p.proacl,p.proowner
    FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
  UNION ALL SELECT 'DEFAULT',n.nspname,d.defaclobjtype::text,pg_get_userbyid(d.defaclrole),d.defaclacl,0
@@ -111,6 +112,8 @@ def revoke(conn, role, row):
                 ("sv_transition", "overlap_lock_fleet", "uuid, uuid"),
                 ("sv_transition", "overlap_require_idle", "uuid, uuid, text"),
                 ("sv_transition", "approved_kill", "uuid, uuid"),
+                ("inv", "lock_approval_mode", "uuid"),
+                ("inv", "single_use_proof", "uuid, text, text"),
             },
             "unrecognized restore routine",
         )
@@ -122,18 +125,27 @@ def revoke(conn, role, row):
     )
 
 
+# What the installer grants on the functions of migration 0091; an earlier archive has neither.
+SINGLE = ("EXECUTE ON FUNCTION inv.lock_approval_mode(uuid)", "EXECUTE ON FUNCTION inv.single_use_proof(uuid,text,text)")
+
+
 def access(conn, names):
+    single = conn.execute("SELECT to_regprocedure('inv.single_use_proof(uuid,text,text)') IS NOT NULL").fetchone()[0]
+
+    def released(rights):
+        return [right for right in rights if single or right not in SINGLE]
+
     grant_cutover_access(conn, names[:3])
-    grant_kill_reader(conn, sql.Identifier(names[3]))
+    grant_kill_reader(conn, sql.Identifier(names[3]), single=single)
     if len(names) > 4:
-        grant_rights(conn, names[4], OVERLAP_OPERATOR)
+        grant_rights(conn, names[4], (*OVERLAP_OPERATOR, *released(SINGLE)))
         if len(names) == len(ALL_PREFIXES):
             grant_rights(conn, names[4], ("EXECUTE ON FUNCTION " + READ,))
-            grant_rights(conn, names[-2], READ_RIGHTS)
+            grant_rights(conn, names[-2], released(READ_RIGHTS))
             grant_rights(conn, names[-1], GUARD_RIGHTS)
             grant_rights(conn, names[ALL_PREFIXES.index("sv_overlap_fence_")], FENCE_READ)
         for role, (_, _, rights) in zip(names[5:], OVERLAP_OWNERS):
-            grant_rights(conn, role, ("USAGE ON SCHEMA sv_transition", *rights))
+            grant_rights(conn, role, ("USAGE ON SCHEMA sv_transition", *released(rights)))
 
 
 def create_roles(conn, names):
@@ -445,7 +457,7 @@ WITHOUT_RENEWAL = {
     "0090": ("ebe3da49cb2c3aa7abf3d74d48ae2f8dc6220855014a3239ac36cc0e2e16a73f",
              "7b17f2f5d63df8710d1625b1855d61c3862f2ccda4992478a44410fabd89efa0"),
     "0091": ("d5b24a172a69ab1433395d6feb36d2ca0be3e5ae89004d176d3b8699cdf5b46b",
-             "73a1e8eea98fb06b18ed77ec84d43efd51ebb63dcfec650798bd812b5f1f473a"),
+             "09f4b333e9ec498315251593163afe8a257791e636831f73920ba70b6842a0b7"),
 }
 
 

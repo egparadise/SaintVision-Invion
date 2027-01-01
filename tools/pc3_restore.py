@@ -27,7 +27,7 @@ import psycopg
 from psycopg import sql
 
 import node_restore_rebind as rebind
-from install_transition_guards import READER, WITHDRAWAL_OWNER
+from install_transition_guards import READER, TARGET_READER, WITHDRAWAL_OWNER
 from restore_roles import UnknownRoles, inspect_schema, policy, prepare
 
 
@@ -115,14 +115,15 @@ def role_plan(revision, oid, operator, names, *, expected=None):
         if names & owners:
             require(revision in REVISIONS[2:] and owners <= names, "incomplete renewal owners")
             prefixes += rebind.EXTRA_PREFIXES
-        extra = {READER, WITHDRAWAL_OWNER, *rebind.role_names(oid, prefixes)}
+        shared = {READER, WITHDRAWAL_OWNER, *([TARGET_READER] if revision == rebind.REV91 else [])}
+        extra = {*shared, *rebind.role_names(oid, prefixes)}
         require(operator not in extra, "operator")
         extra.add(operator)
     roles = policy([revision], names - extra)
     require(set(roles) <= names, "missing roles")
     if operator:
         require(extra - {f"sv_cutover_login_{oid}"} <= names, "transition roles")
-        roles.update({operator: False, READER: False, WITHDRAWAL_OWNER: False})
+        roles.update(dict.fromkeys({operator, *shared}, False))
     return roles
 
 

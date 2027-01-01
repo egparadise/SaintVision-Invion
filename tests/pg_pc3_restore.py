@@ -110,7 +110,7 @@ def test_case(root, phase):
     if phase == "no-ledger":
         revision = "0074_device_withdrawal"
     if phase == "extended":
-        revision = "0090_renewal_survivors"
+        revision = "0091_single_operator_approval"
     operator = "sv_transition_op"
     subprocess.run([sys.executable, "-m", "alembic", "upgrade", revision], check=True)
     with psycopg.connect("", autocommit=True) as c:
@@ -135,11 +135,13 @@ def test_case(root, phase):
         c.execute("CREATE ROLE sv_transition_op LOGIN NOINHERIT")
         c.execute("GRANT CREATE ON DATABASE postgres TO sv_transition_op")
     if transition:
+        # An installation at 0089 was made by the 0090 release; only "extended" has the current one.
+        tools = "tools" if phase == "extended" else "tests/transition_0090/tools"
         for action in ("install", "sync-reader"):
-            subprocess.run([sys.executable, "tools/install_transition_guards.py", action,
+            subprocess.run([sys.executable, tools + "/install_transition_guards.py", action,
                             "--ledger-owner", operator], check=True)
     if phase in ("migration-only","no-ledger"):
-        revision = "0090_renewal_survivors"
+        revision = "0090_renewal_survivors" if transition else "0091_single_operator_approval"
         subprocess.run([sys.executable, "-m", "alembic", "upgrade", revision], check=True)
     dest = root / "snapshot"
     options = ["--ledger-owner", operator]
@@ -159,7 +161,7 @@ def test_case(root, phase):
     assert not run["pinConfirmed"] and "manifestSha256" not in run and "archiveSha256" not in run
     if phase == "0089":
         assert run["archiveBytes"] > 256 * 1024**2
-    assert run["roles"] == {"0074":7,"0089":15,"transition":25,"migration-only":25,"extended":27,"no-ledger":15}[phase]
+    assert run["roles"] == {"0074":7,"0089":15,"transition":25,"migration-only":25,"extended":29,"no-ledger":16}[phase]
     call(*backup, "--directory", dest, expected=2)
     restore = ["restore", "--directory", dest, *options, "--image", os.environ["RESTORE_IMAGE"]]
     call(*restore, "--manifest-sha256", "0"*64, expected=2)

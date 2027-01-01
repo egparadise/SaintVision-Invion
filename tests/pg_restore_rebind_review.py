@@ -104,7 +104,7 @@ def restored(archive):
 def independent():
     upgrade(fresh(B, closed=False))
     run(B, f"CREATE ROLE {OPERATOR} LOGIN NOINHERIT")
-    for name in ("sv_transition_registration_reader", "sv_withdrawal_guard_owner"):
+    for name in ("sv_transition_registration_reader", "sv_withdrawal_guard_owner", "sv_founding_target_reader"):
         run(B, f"CREATE ROLE {name} NOLOGIN NOINHERIT")
     return B
 
