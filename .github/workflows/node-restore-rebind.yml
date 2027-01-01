@@ -185,9 +185,13 @@ jobs:
         if: always()
         run: |
           set -eu
-          ! docker ps -a --format '{{.Names}}' | grep -E '^(pc4-verify-|pc3-restore-|sv-independent-restore-)' || exit 1
-          ! docker volume ls -q | grep -E '^pc3-restore-' || exit 1
-          test -z "$(find /tmp -maxdepth 1 -name 'pc4-verify-*' -print)"
+          # Each list is taken first, so a command that fails is not read as an empty list.
+          names=$(docker ps -a --format '{{.Names}}')
+          volumes=$(docker volume ls -q)
+          folders=$(find /tmp -maxdepth 1 -name 'pc4-verify-*' -print)
+          if grep -E '^(pc4-verify-|pc3-restore-|sv-independent-restore-)' <<< "$names"; then exit 1; fi
+          if grep -E '^pc3-restore-' <<< "$volumes"; then exit 1; fi
+          test -z "$folders"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

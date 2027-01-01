@@ -3343,6 +3343,9 @@
     {
      "name": "founding-backup",
      "minimumPassed": 2
+    },
+    {
+     "name": "relay-ssh"
     }
    ],
    "reports": [
