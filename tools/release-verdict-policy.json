@@ -10574,6 +10574,42 @@
    "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
   },
   {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[Name\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[Source\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[Driver\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[ReadOnly\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[NoCopy\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[Subpath\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[Options\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[linux\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[signature\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
    "test": "tests\\.test_founding_execution::test_release_image_missing_is_not_a_manual_override",
    "reason": "새 노드의 실행 자원은 승인된 입력과 실제로 잰 값만 등록해야 합니다"
   },
