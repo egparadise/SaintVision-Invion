@@ -19,12 +19,16 @@ const answers = {
     redacted: false, truncated: false, absentReason: null },
   attempts: { source: 'execution-kernel', runId: 'run', count: 1, nextCursor: null, attempts: [{ attemptNumber: 1,
     startedAt: '2026-12-31T00:00:00Z', nodeId: 'nod_1', commandId: null, stopReceiptId: null, exitCode: 0, reason: 'exited', evidenceId: null }] },
+  artifacts: { source: 'execution-kernel', runId: 'run', projectId: 'project', count: 1, verifiedCount: 1,
+    completedAt: null, absentReason: null, nextCursor: null, artifacts: [{ path: 'before.txt', byteSize: 1,
+      checksumSha256: 'a'.repeat(64), evidenceId: null }] },
 };
 
 describe.each([
-  ['logs', 'attempts', 'run-log-stdout'],
-  ['attempts', 'logs', 'run-attempt-row-1'],
-] as const)('the %s tab after a failed read', (tab, other, kept) => {
+  ['logs', 'attempts', 'run-log-stdout', 'run-logs-error'],
+  ['attempts', 'logs', 'run-attempt-row-1', 'run-attempts-error'],
+  ['artifacts', 'logs', 'artifact-row-before.txt', 'artifacts-error'],
+] as const)('the %s tab after a failed read', (tab, other, kept, error) => {
   let container: HTMLDivElement;
   let root: Root;
   let failing: boolean;
@@ -39,6 +43,7 @@ describe.each([
       if (url.endsWith(`/${tab}`) && failing) throw new Error('Failed to fetch');
       if (url.endsWith('/logs')) return answers.logs as any;
       if (url.endsWith('/attempts')) return answers.attempts as any;
+      if (url.endsWith('/artifacts')) return answers.artifacts as any;
       return { shards: [] } as any;
     });
     await act(async () => { root.render(<RunDetail run={run()} onBack={() => undefined} />); });
@@ -59,7 +64,7 @@ describe.each([
     await open(other);
     failing = true;
     await open(tab);
-    expect(byId(`run-${tab}-error`)!.textContent).toContain('조회 실패');
+    expect(byId(error)!.textContent).toContain('조회 실패');
     expect(byId(kept)).not.toBeNull();
     expect(byId(`run-${tab}-earlier`)?.textContent).toMatch(/이전에 읽은 값이며 지금 값과 다를 수 있습니다\. 읽은 시각: \d{4}\./);
     expect(byId(`run-${tab}-earlier`)!.getAttribute('role')).toBe('status');
@@ -68,20 +73,20 @@ describe.each([
     await open(other);
     await open(tab);
     expect(byId(`run-${tab}-earlier`)).toBeNull();
-    expect(byId(`run-${tab}-error`)).toBeNull();
+    expect(byId(error)).toBeNull();
   });
 
   it('shows no earlier answer when nothing was read before, or only for another Run', async () => {
     failing = true;
     await open(tab);
-    expect(byId(`run-${tab}-error`)).not.toBeNull();
+    expect(byId(error)).not.toBeNull();
     expect(byId(`run-${tab}-earlier`)).toBeNull();
     failing = false;
     await open(other);
     await open(tab);
     failing = true;
     await act(async () => { root.render(<RunDetail run={run('other')} onBack={() => undefined} />); });
-    expect(byId(`run-${tab}-error`)).not.toBeNull();
+    expect(byId(error)).not.toBeNull();
     expect(byId(kept)).toBeNull();
     expect(byId(`run-${tab}-earlier`)).toBeNull();
   });

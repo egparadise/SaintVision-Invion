@@ -115,6 +115,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [artifactList, setArtifactList] = useState<RunArtifactList | null>(null);
   const [isLoadingArtifacts, setIsLoadingArtifacts] = useState(false);
   const [artifactError, setArtifactError] = useState<string | null>(null);
+  const [artifactsReadAt, setArtifactsReadAt] = useState<Date | null>(null);
   const downloadingPath = busy[`download:${identity}`] ?? null;
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [runResult, setRunResult] = useState<RunResultView | null>(null);
@@ -406,7 +407,9 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       setArtifactError(null);
       fetchRunArtifacts(run.projectId, run.id)
         .then((res) => {
-          if (mounted) setArtifactList(res);
+          if (!mounted) return;
+          setArtifactList(res);
+          setArtifactsReadAt(new Date());
         })
         .catch((err) => {
           if (mounted && !hideIfDenied(err)) setArtifactError(err?.message || '산출물 조회 실패');
@@ -1416,6 +1419,8 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               ⚠️ 산출물 목록 조회 실패: {artifactError}
             </div>
           )}
+
+          {artifactError && artifactList && <EarlierAnswer testId="run-artifacts-earlier" what="산출물 목록" readAt={artifactsReadAt} />}
 
           {downloadError && <p role="alert" data-testid="artifact-download-error">⚠️ 내려받기 실패 · {downloadError}</p>}
 
