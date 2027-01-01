@@ -48,12 +48,17 @@ SEEN = """el => {
 SIZE = """() => ({window: [outerWidth, outerHeight], screen: [document.documentElement.clientWidth, innerHeight],
   pixelRatio: devicePixelRatio, wider: document.documentElement.scrollWidth - document.documentElement.clientWidth,
   header: Math.round(document.querySelector('header')?.getBoundingClientRect().height ?? 0)})"""
+FURTHEST = """() => [...document.querySelectorAll('body *')].map(el => [el.getBoundingClientRect().right + scrollX, el])
+  .sort((a, b) => b[0] - a[0]).slice(0, 4).map(([right, el]) => [right, el.tagName, el.dataset.testid || el.innerText?.slice(0, 40)])"""
 # Every control on the screen that cannot be reached with the pointer, and text squeezed to a letter a line.
 SURVEY = "() => { const point = " + POINT + """;
   const shown = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el);
     return r.width > 1 && r.height > 1 && s.visibility !== 'hidden' && !el.closest('[aria-hidden=true], [inert]'); };
   const name = el => (el.dataset.testid || el.getAttribute('aria-label') || el.innerText || el.placeholder || el.tagName).trim().slice(0, 60);
-  const controls = [...document.querySelectorAll('button, a[href], input, select, textarea, [role=button], [role=tab]')]
+  // While a dialog or menu is open, only what is in it is meant to be reached.
+  const layer = [...document.querySelectorAll('[role=dialog]')].filter(shown).at(-1);
+  const within = layer?.matches('[aria-modal=true]') || layer?.id === 'desktop-start-menu-dropdown' ? layer : document;
+  const controls = [...within.querySelectorAll('button, a[href], input, select, textarea, [role=button], [role=tab]')]
     .filter(el => shown(el) && !el.disabled).slice(0, 250);
   const unreachable = controls.map(el => [name(el), point(el).covered]).filter(([, covered]) => covered);
   const squeezed = [...document.querySelectorAll('main *, [role=dialog] *')].filter(el => shown(el) && !el.children.length &&
@@ -107,12 +112,20 @@ class Hands:
         session.detach()
         (self.a.out / "screenshots" / f"{self.prefix}-{self.mode}-{name}.png").write_bytes(base64.b64decode(raw))
 
-    def press(self, name, selector, then=None, gone=None, typed=None):
+    def press(self, name, selector, then=None, gone=None, typed=None, leaves=False):
         page = self.page
         target = page.locator(selector).first
         target.wait_for(state="attached")
         page.wait_for_function("el => !el.disabled", arg=target.element_handle(), timeout=20_000)
         target.evaluate("el => { window.__pressed = false; el.addEventListener('click', () => { window.__pressed = true; }, {once: true, capture: true}); }")
+        # Answers that are still arriving move the page; a person presses what has come to rest.
+        rest = None
+        for _ in range(20):
+            now = target.evaluate("el => { const r = el.getBoundingClientRect(); return [r.x + scrollX, r.y + scrollY, document.body.scrollHeight]; }")
+            if now == rest:
+                break
+            rest = now
+            page.wait_for_timeout(250)
         step = self.steps[name] = {}
         if self.mode == "mouse":
             at = target.evaluate(POINT)
@@ -120,7 +133,7 @@ class Hands:
             if at["covered"] is None:
                 page.mouse.move(at["x"], at["y"])
                 page.mouse.click(at["x"], at["y"])
-            done = at["covered"] is None and page.evaluate("window.__pressed")
+            done = at["covered"] is None and (leaves or page.evaluate("window.__pressed"))
         else:
             handle = target.element_handle()
             for count in range(400):
@@ -133,12 +146,17 @@ class Hands:
             done = step["focused"] and step["focusSeen"]
             if step["focused"] and typed is None:
                 page.keyboard.press("Enter")
-                done = done and page.evaluate("window.__pressed")
+                done = done and (leaves or page.evaluate("window.__pressed"))
+        if done and leaves:  # the page itself is replaced, so what follows is the only sign of the press
+            try:
+                page.locator(then).first.wait_for(state="attached", timeout=10_000)
+            except Exception:
+                done = False
         step["done"] = bool(done)
         if not done:
             self.failed.append([self.prefix, self.mode, name, step.copy()])
             self.picture("blocked-" + name.replace(" ", "-"))
-            if not page.evaluate("window.__pressed"):
+            if leaves or not page.evaluate("window.__pressed"):
                 target.evaluate("el => { el.focus(); el.click(); }")
         if typed is not None:
             page.keyboard.press("Control+A")
@@ -180,7 +198,10 @@ def walk(a, view, mode, prefix, run):
     for tab in TABS:
         hands.press("tab " + tab, f'[data-testid="tab-{tab}"]')
         page.wait_for_timeout(600)
+        # One pixel is left for rounding: widths are fractions of a pixel when the browser magnifies.
         wide[tab] = page.evaluate(SIZE)["wider"]
+        if wide[tab] > 0:
+            a.seen[f"{prefix} {mode} furthest right on {tab}"] = page.evaluate(FURTHEST)
         hands.picture("tab-" + tab)
         if tab == "artifacts":
             hands.press("download", '[data-testid^="download-artifact-"]')
@@ -207,8 +228,8 @@ def walk(a, view, mode, prefix, run):
     hands.press("confirm the stop", '[data-testid="kill-switch-confirm-btn"]', gone=dialog)
     a.until(lambda: stopped(a) is (operation == "kill"), 20)
     a.seen[f"{prefix} {mode} emergency stop"] = {"operation": operation, "serverSaysActive": stopped(a)}
-    hands.press("sign out", 'button:has-text("로그아웃")', 'button:has-text("조직 계정으로 로그인")')
-    return hands.failed + [[prefix, mode, "wider than the screen", tab, by] for tab, by in wide.items() if by > 0]
+    hands.press("sign out", 'button:has-text("로그아웃")', 'button:has-text("조직 계정으로 로그인")', leaves=True)
+    return hands.failed + [[prefix, mode, "wider than the screen", tab, by] for tab, by in wide.items() if by > 1]
 
 
 def sealed_run(a):
