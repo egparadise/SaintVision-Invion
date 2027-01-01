@@ -93,9 +93,43 @@ def walk(j):
     security()
     t("containment-operation").select_option(label="비상 정지")
     t("containment-reason").select_option(label="점검")
-    b("비상 정지 바로 적용").click()
+    def state(label):
+        with j._orig_psycopg_connect(j.owner_dsn) as c:
+            c.execute("SELECT set_config('inv.tenant_id',%s,true)",(str(j.tenant_id),))
+            gate=c.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s",(j.tenant_id,)).fetchone()[0]
+            mark(label+"_blocked_db",gate)
+            mark(label+"_no_work",not c.execute("SELECT 1 FROM inv.runs WHERE tenant_id=%s AND state NOT IN ('succeeded','failed','cancelled')",(j.tenant_id,)).fetchone())
+            mark(label+"_no_pending",not c.execute("SELECT 1 FROM inv.approval_requests WHERE tenant_id=%s AND status='pending' UNION ALL SELECT 1 FROM inv.containment_approvals WHERE tenant_id=%s AND status='pending'",(j.tenant_id,j.tenant_id)).fetchone())
+            return c.execute("SELECT count(*) FROM inv.containment_requests WHERE tenant_id=%s AND operation='kill'",(j.tenant_id,)).fetchone()[0]
+    initial=state("before")
+    def press(label,btn):
+        with p.expect_response(lambda r:r.url.endswith("/decision") and r.request.method=="POST") as captured:
+            btn.click()
+        res=captured.value
+        body=res.request.post_data_json
+        mark(label+"_route",bool(re.search(r"/v1/operations/containment-approvals/[0-9a-f-]+/decision$",res.url)))
+        mark(label+"_fields",set(body)=={"decision","contentDigest"} and body["decision"]=="protective" and bool(body["contentDigest"]))
+        mark(label+"_key",bool(res.request.header_value("idempotency-key")))
+        mark(label+"_refused",res.status==422 and res.json().get("code")=="VAL-0003" and res.json().get("detail")=="Idempotency-Key required")
+        mark(label+"_ok",res.status==200)
+        return res
+    res=press("first",b("비상 정지 바로 적용"))
+    if res.status==422:
+        err=t("containment-error")
+        err.wait_for()
+        mark("error_text",bool(err.inner_text()))
+        mark("reason_shown","Idempotency-Key" in err.inner_text())
+        mark("code_shown","VAL-0003" in err.inner_text())
+        retry=t("containment-apply-now")
+        mark("retry_offered",retry.is_visible() and retry.is_enabled())
+        mark("no_kill",initial==state("after"))
+        press("retry",retry)
+        mark("still_no_kill",initial==state("retried"))
+        assert d["first_refused"] and d["retry_refused"] and not d["retried_blocked_db"] and d["still_no_kill"]
+        p.close()
+        return
     mark("blocked",see("차단됨",20000))
-    assert d["blocked"]
+    assert d["blocked"] and state("applied")==initial+1 and d["applied_blocked_db"]
     t("containment-operation").select_option(label="비상 정지 해제")
     b("비상 정지 해제 승인 요청").click()
     t("single-approval-login").wait_for()
