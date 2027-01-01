@@ -2,6 +2,7 @@
 # 설치: /usr/local/sbin/sv-renewal-window root:root 0755. 중계 계정은 이 명령을 거쳐야만 갱신 중계를 부른다.
 # 사용자가 서명 장비에서 서명한 갱신 확인서가 이 묶음, 노드, 기한과 맞을 때만 제품 명령으로 넘긴다.
 #   worker|issue|begin|check <자리> <묶음> <install|finalize> <노드>
+#   first-release <fetch|return> <요청 해시>   node4의 첫 마감 허가를 나른다. 받는 쪽 제품이 운영자 서명을 확인하므로 확인서는 보지 않는다
 #   finish <묶음>   마감이 확인된 계획과 확인서를 보관 폴더로 옮기고 닫는다. 확인되지 않으면 아무것도 옮기지 않는다
 #   pause <묶음>    중단할 때 창을 닫고 계획과 확인서를 함께 치운다. 기한 안에는 sv-access.sh open으로 다시 놓을 수 있다
 set -euf; umask 077
@@ -9,6 +10,10 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin; LC_ALL=C; export PATH LC_ALL
 R=/etc/saintvision/renewal-relay; W=/etc/saintvision/sv-renewal-window; AR=/var/lib/sv-renewal-archive; E=/opt/saintvision/renewal-endpoint
 no() { echo "refused${1:+: $1}" >&2; exit 64; }
 [ "$(id -u)" = 0 ] || no
+if [ "${1-}" = first-release ]; then
+  [ "$#" = 3 ] && [[ $2 =~ ^(fetch|return)$ && $3 =~ ^[0-9a-f]{64}$ ]] && [ "$(cat /etc/saintvision/sv-approval/slot)" = node4 ] || no
+  exec /opt/saintvision/first-release-endpoint "$2" "$3"
+fi
 if [[ ${1-} =~ ^(finish|pause)$ ]] && [ "$#" = 2 ]; then batch="$2"; elif [ "$#" = 5 ] && [[ $1 =~ ^(worker|issue|begin|check)$ ]]; then batch="$3"; else no; fi
 [[ $batch =~ ^[0-9a-f]{64}$ ]] || no
 D="$R/$batch"
@@ -19,7 +24,7 @@ if [ "$1" = finish ] && [ ! -e "$W" ] && [ -d "$D" ] && [ ! -L "$D" ] && [ ! -e 
 read -r open slot operation rest < "$W" || true
 [ "$open" = "$batch" ] && [[ $slot =~ ^node[1-4]$ && $operation =~ ^[0-9a-f-]{36}$ && -z ${rest-} ]] || no 'closed'
 if [ "$#" = 5 ]; then
-  /usr/bin/env -i PATH=/usr/bin:/bin PYTHONPATH=/opt/saintvision/repo/tools:/opt/saintvision/repo \
+  /usr/bin/env -i PATH=/usr/bin:/bin PYTHONPATH=/opt/saintvision/repo/tools:/opt/saintvision/repo/deploy/lan \
     /opt/saintvision/venv/bin/python -B /usr/local/sbin/sv-renewal-approval "$@" </dev/null || exit 64
   exec "$E" "$@"
 fi

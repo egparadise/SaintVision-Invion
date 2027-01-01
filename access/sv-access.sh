@@ -104,7 +104,9 @@ account() { # 이름, 강제 명령, 열쇠, 주소. 홈과 열쇠 목록은 roo
 }
 
 seen() { # 새 열쇠로 실제로 들어와 본 기록이 있어야 옛 열쇠를 뺀다
-  sudo journalctl -q --no-pager --since '-12 hours' -t sshd -t sshd-session | grep -F "Accepted publickey for $1 " | grep -qF "$(fingerprint "$2")"
+  # root가 남긴 기록만 본다(_UID=0). 일반 계정이 같은 글을 흉내 내 남길 수 없다
+  local log; log="$(sudo journalctl -q --no-pager --since '-12 hours' _UID=0 | grep -E '(sshd|sshd-session|sshd-auth)\[[0-9]+\]: Accepted publickey for ' || true)"
+  grep -F "Accepted publickey for $1 " <<<"$log" | grep -cF "$(fingerprint "$2")" >/dev/null
 }
 cut_old() {
   local old t
@@ -167,7 +169,7 @@ open_window() { # 승인은 서명 장비의 갱신 확인서가 한다. 여기�
   sudo test ! -e "$AR/$batch" || die '이미 끝난 갱신입니다'
   sudo test ! -e "$W" || [ "$(sudo cut -d' ' -f1 "$W")" = "$batch" ] || die '다른 묶음이 열려 있습니다'
   if sudo test ! -e "$R/$batch" && sudo test -d "$AR/paused/$batch"; then sudo mv -- "$AR/paused/$batch" "$R/$batch"; moved=1; fi
-  if ! out="$(sudo /usr/bin/env -i PATH=/usr/bin:/bin PYTHONPATH=/opt/saintvision/repo/tools:/opt/saintvision/repo /opt/saintvision/venv/bin/python -B /usr/local/sbin/sv-renewal-approval open "$batch")"; then
+  if ! out="$(sudo /usr/bin/env -i PATH=/usr/bin:/bin PYTHONPATH=/opt/saintvision/repo/tools:/opt/saintvision/repo/deploy/lan /opt/saintvision/venv/bin/python -B /usr/local/sbin/sv-renewal-approval open "$batch")"; then
     [ "$moved" = 0 ] || sudo mv -- "$R/$batch" "$AR/paused/$batch"; die '계획과 갱신 확인서가 맞지 않습니다. 열지 않았습니다'; fi
   read -r got operation until <<<"$out"
   [ "$got" = "$slot" ] && [[ $operation =~ ^[0-9a-f-]{36}$ && $until =~ ^[0-9]{10}$ ]] || die '확인 결과를 읽지 못했습니다'

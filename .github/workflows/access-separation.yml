@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-26.04]
-        slot: [node1, node2, node3]
+        slot: [node1, node2, node3, node4]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:

@@ -115,7 +115,7 @@ def place(out, case, slot, x, m, nodes, live="/etc/saintvision/renewal-relay", p
         for file, data in {**nodes[s][2], "rotation.json": nodes[s][0]}.items():
             put(home / "public" / s / file, data)
     for action in ("install", "finalize"):
-        source = {"node1": "node2", "node2": "node1", "node3": "node4"}[slot] if swap else slot
+        source = {"node1": "node2", "node2": "node1", "node3": "node4", "node4": "node1"}[slot] if swap else slot
         put(home / action / slot / "worker" / "plan.json", json.dumps({
             "node": ID[slot], "bundle": f"{real}/public/{source}", "renewal-batch": f"{real}/approval/batch.json"}).encode())
         for s in SLOTS if slot == "node3" else ():

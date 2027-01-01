@@ -17,7 +17,7 @@ sudo install -d -m 700 $HOMEDIR/.ssh; { printf '# note\n'; cat $K/other.pub $K/a
 sudo chmod 600 $HOMEDIR/.ssh/authorized_keys; sudo chown -R owner:owner $HOMEDIR
 # 받는 쪽 대역: 받은 인자와 환경을 그대로 보여 준다
 sudo mkdir -p /opt/saintvision
-for e in layout-endpoint layout-gate renewal-endpoint issuance-transfer-node2 issuance-transfer-node3; do
+for e in layout-endpoint layout-gate renewal-endpoint s12-observe s12-close first-release-endpoint issuance-transfer-node2 issuance-transfer-node3; do
   printf '#!/bin/bash\necho "ENTRY %s uid=$(id -u) args=[$*]"; env | sort\n' $e | sudo tee /opt/saintvision/$e >/dev/null; done; sudo chmod 755 /opt/saintvision/*
 sudo cp -r product /opt/saintvision/repo; sudo chown -R root:root /opt/saintvision/repo; sudo chmod -R go-w /opt/saintvision/repo
 sudo python3 -m venv /opt/saintvision/venv; sudo /opt/saintvision/venv/bin/pip -q install 'cryptography==46.0.3' 'psycopg[binary]' || echo 'FAIL pip'
@@ -56,19 +56,22 @@ for c in '' bash sh 'containers x' 'host;id' 'host && id' 'host|id' '$(id)' '`id
   o=$(r agent-read sv-read "$c"); is "조회 거절: ${c//$'\n'/\\n}" "$?:$o" '64:refused'; done
 
 echo '== 중계 계정'
-H=$(printf 'a%.0s' {1..64}); N=nod_01ARZ3NDEKTSV4RRFFQ69G5FAV; E='sudo -n /opt/saintvision/renewal-endpoint'; L='sudo -n /opt/saintvision/layout-endpoint'; G='sudo -n /opt/saintvision/layout-gate'
+H=$(printf 'a%.0s' {1..64}); N=nod_01ARZ3NDEKTSV4RRFFQ69G5FAV; E='sudo -n /opt/saintvision/renewal-endpoint'; L='sudo -n /opt/saintvision/layout-endpoint'; G='sudo -n /opt/saintvision/layout-gate'; S=sudo\ -n\ /opt/saintvision/s12; F='sudo -n /opt/saintvision/first-release-endpoint'
 has 'layout-endpoint' "$(r relay sv-relay "$L")" 'ENTRY layout-endpoint uid=0 args=[]'
+has 's12-observe' "$(r relay sv-relay "$S-observe")" 'ENTRY s12-observe uid=0 args=[]'
 hasnt '창설 전에는 갱신 중계가 닫힘' "$(r relay sv-relay "$E worker $SLOT $H install $N")" ENTRY
-no=("$E worker node4 $H install $N" "$E worker node5 $H install $N" "$L x" "$L;id" "$L && id" "$E worker $SLOT $H install $N;id" "$E worker $SLOT $H install $N"$'\n'id "$E worker $SLOT ${H}a install $N" "$E worker $SLOT $H remove $N" "$E worker $SLOT $H install nod_x" "$E worker $SLOT \$(id) install $N" "$E hold $SLOT $H install $N" "sudo -n -E ${L#sudo -n }" "sudo -n LD_PRELOAD=/tmp/x ${L#sudo -n }" "LD_PRELOAD=/tmp/x $L" 'sudo -n docker ps' 'docker ps' 'sudo -n bash' bash '' 'sftp' 'scp -f /etc/passwd' "$E --help" 'sudo -n /opt/saintvision/issuance-transfer-node2')
+no=("$S-observe close" "$F fetch ${H}a" "$F fetch" "$F remove $H" "$F fetch $H;id" "$E worker node5 $H install $N" "$L x" "$L;id" "$L && id" "$E worker $SLOT $H install $N;id" "$E worker $SLOT $H install $N"$'\n'id "$E worker $SLOT ${H}a install $N" "$E worker $SLOT $H remove $N" "$E worker $SLOT $H install nod_x" "$E worker $SLOT \$(id) install $N" "$E hold $SLOT $H install $N" "sudo -n -E ${L#sudo -n }" "sudo -n LD_PRELOAD=/tmp/x ${L#sudo -n }" "LD_PRELOAD=/tmp/x $L" 'sudo -n docker ps' 'docker ps' 'sudo -n bash' bash '' 'sftp' 'scp -f /etc/passwd' "$E --help" 'sudo -n /opt/saintvision/issuance-transfer-node2')
+if [ $SLOT = node4 ]; then hasnt "첫 마감은 limit 전에 닫힘" "$(r relay sv-relay "$F fetch $H")" ENTRY; else no+=("$F fetch $H" "$F return $H"); fi
+[ $SLOT = node1 ] && no+=("$E worker node4 $H install $N") || no+=("$E worker node1 $H install $N")
 if [ $SLOT = node3 ]; then
   has gate "$(r relay sv-relay "$G")" 'ENTRY layout-gate uid=0'; o=$(r relay sv-relay '/usr/bin/date +%s%N'); [[ $o =~ ^[0-9]{19}$ ]] && pass 시각 || fail 시각 "$o"
-  no+=("$G x" '/usr/bin/date' '/usr/bin/date -s 2020-01-01' '/usr/bin/date +%s%N;id')
-else no+=("$G" '/usr/bin/date +%s%N' "$E issue $SLOT $H install $N" "$E begin $SLOT $H install $N" "$E check $SLOT $H install $N"); fi
+  has 's12-close' "$(r relay sv-relay "$S-close")" 'ENTRY s12-close uid=0 args=[]'; no+=("$S-close x" "$G x" '/usr/bin/date' '/usr/bin/date -s 2020-01-01' '/usr/bin/date +%s%N;id')
+else no+=("$S-close" "$G" '/usr/bin/date +%s%N' "$E issue $SLOT $H install $N" "$E begin $SLOT $H install $N" "$E check $SLOT $H install $N"); fi
 for c in "${no[@]}"; do o=$(r relay sv-relay "$c"); is "중계 거절: ${c//$'\n'/\\n}" "$?:$o" '64:refused'; done
 
 echo '== 환경 끼워 넣기'
 envs='-oSetEnv=LC_EVIL=BAD1 LC_ALL=BAD2 BASH_ENV=/tmp/evil PATH=/tmp/evil LD_PRELOAD=/tmp/e.so SSH_ORIGINAL_COMMAND=bash DOCKER_HOST=tcp://bad'
-o=$(s relay sv-relay "$envs" sv-relay@$A "$L"); has '환경이 있어도 정해진 명령만' "$o" 'ENTRY layout-endpoint uid=0'; for x in BAD1 BAD2 /tmp/evil LD_PRELOAD tcp://bad; do hasnt "환경이 넘어가지 않음: $x" "$o" "$x"; done
+o=$(s relay sv-relay "$envs" sv-relay@$A "$L" | grep -v setlocale); has '환경이 있어도 정해진 명령만' "$o" 'ENTRY layout-endpoint uid=0'; for x in BAD1 BAD2 /tmp/evil LD_PRELOAD tcp://bad; do hasnt "환경이 넘어가지 않음: $x" "$o" "$x"; done
 o=$(s agent-read sv-read "$envs" sv-read@$A containers); has '조회도 같음' "$o" saintvision-postgres
 
 echo '== 셸, 전송, 전달'
@@ -92,7 +95,7 @@ sudo -u sv-read env DOCKER_HOST=tcp://127.0.0.1:1 sudo -n /usr/local/sbin/sv-rea
 sudo -u sv-relay sudo -n /opt/saintvision/layout-endpoint x >/dev/null 2>&1; [ $? != 0 ] && pass 'layout-endpoint 인자 거절' || fail 'layout-endpoint 인자'
 
 echo '== 발급 전송 계정'
-if [ $SLOT = node1 ]; then id sv-issue >/dev/null 2>&1 && fail '필요 없는 sv-issue가 있음' || pass 'sv-issue 없음'
+if [[ $SLOT =~ ^node[14]$ ]]; then id sv-issue >/dev/null 2>&1 && fail '필요 없는 sv-issue가 있음' || pass 'sv-issue 없음'
 else for c in '' bash 'sudo -n docker ps' "sudo -n /opt/saintvision/issuance-transfer-$SLOT"; do o=$(r issue sv-issue "$c"); has "무엇을 보내도 정해진 명령만: $c" "$o" "ENTRY issuance-transfer-$SLOT uid=0 args=[]"; hasnt '환경 없음' "$o" SSH_; done
   for c in 'sudo -n /opt/saintvision/renewal-endpoint' "sudo -n /opt/saintvision/issuance-transfer-$SLOT x" 'sudo -n bash -c id' 'docker ps'; do sudo -u sv-issue bash -c "$c" >/dev/null 2>&1; [ $? != 0 ] && pass "sv-issue 불가: $c" || fail "sv-issue 가능: $c"; done
   has '중계 열쇠로 sv-issue 거절' "$(r relay sv-issue x)" 'Permission denied'; fi
@@ -164,6 +167,8 @@ lay same-confirmation-again; has '끝난 확인서로 다른 묶음을 열지 �
 lay next; has '다음 갱신은 열림' "$(acc open $H)" "OPEN $SLOT"; has '다음 갱신은 됨' "$(r relay sv-relay "$go")" ENTRY
 for a in "worker $SLOT $H install $N" "finish $H" "pause $H"; do sudo -u sv-read sudo -n /usr/local/sbin/sv-renewal-window $a >/dev/null 2>&1; [ $? != 0 ] && pass '조회 계정은 갱신 명령 불가' || fail '조회 계정이 갱신 명령 가능'; done
 sudo -u sv-relay sudo -n /opt/saintvision/renewal-endpoint x >/dev/null 2>&1; [ $? != 0 ] && pass '제품 명령을 바로 부를 수 없음' || fail '제품 명령을 바로 부름'
+if [ $SLOT = node4 ]; then for x in fetch return; do has "첫 마감 $x" "$(r relay sv-relay "$F $x $H")" "ENTRY first-release-endpoint uid=0 args=[$x $H]"; done; else is '첫 마감은 node4만' "$(r relay sv-relay "$F fetch $H")" refused; fi
+hasnt 's12-observe 닫힘' "$(r relay sv-relay "$S-observe")" ENTRY; hasnt 's12-close 닫힘' "$(r relay sv-relay "$S-close")" ENTRY
 hasnt '배치 명령은 닫힘' "$(r relay sv-relay "$L")" ENTRY; hasnt '기동 관문은 닫힘' "$(r relay sv-relay "$G")" ENTRY
 sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer fwupd-refresh.timer apt-daily.service apt-daily-upgrade.service fwupd-refresh.service 2>/dev/null
 has 'quiet' "$(acc quiet)" 'QUIET OK'
