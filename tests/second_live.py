@@ -96,15 +96,12 @@ class Servers:
     def mark(self,label):
         print("RESTART_TIME",label,round(time.monotonic()-self.t,3),flush=True)
 
-    def block(self,number,*,bad=None,confirm=False,receipts=None,**kw):
+    def block(self,number,*,bad=None,confirm=False,**kw):
         data={**self.args,**kw}
         raw="".join((BLOCKS/f"NB-{n}.bash").read_text() for n in ("T0","T1",number))
         raw=raw.replace("-d S4DB ","-d "+conninfo_to_dict(self.r.owner)["dbname"]+" ")
         raw=re.sub(r"([A-Z0-9_]+)='(?:<[^'>]+>|/opt/saintvision/venv/bin/python|)'",
                    lambda m:m[1]+"="+shlex.quote(str(data[m[1]])) if m[1] in data else m[0],raw)
-        if receipts:
-            assert len(receipts)==5
-            raw=re.sub(r"RECEIPTS=\(.*?\n\)","RECEIPTS=("+shlex.join(list(map(str,receipts)))+")",raw,flags=re.S)
         path=self.base/f"step-{number}"
         self.r.put(path,raw.encode())
         env=dict(clean(),**{k:str(data[k]) for k in ("NORMAL","STATE","BUNDLE") if k in data})
@@ -329,7 +326,10 @@ class Servers:
         self.mark(action)
 
     def finish(self,cycle,receipts):
-        out=self.block(144,receipts=receipts[1::2],NORMAL=cycle.pilot.parents[1],BUNDLE=cycle.bundle)
+        proofs=Path("/etc/saintvision/renewal-relay")/sha(cycle.bundle/"batch.json")/"finalize"
+        assert receipts[1::2]==[proofs/f"node{n}"/"issue/accepted.json" for n in range(1,6)]
+        out=self.block(144,PROOFS=proofs,NORMAL=cycle.pilot.parents[1],BUNDLE=cycle.bundle)
+        assert all(sha(record) in out for record in receipts[1::2])
         assert "RECOVERY ON HOLD" in out and "Recovery ledger closed" not in out
         assert json.loads((self.l.state/"leaf-rotation-batch.json").read_bytes())["phase"]=="finalized"
         self.online(3)
