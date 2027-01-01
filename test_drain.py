@@ -181,7 +181,7 @@ def test_cut_off_at_any_change(d, monkeypatch, action, after):
     with pytest.raises(KeyboardInterrupt):
         d.main(action, "all")
     monkeypatch.setattr(product, "apply", real)
-    assert every(d) not in (set(), before)
+    assert every(d) == set() if action == "back" else every(d) not in (set(), before)      # all of it or nothing goes back
     d.main(action, "all")
     assert every(d) == (set() if action == "out" else before)
     if action == "out":
@@ -197,6 +197,68 @@ def test_cut_off_out_can_go_straight_back(d, monkeypatch):
     monkeypatch.setattr(product, "apply", real)
     d.main("back", "all")
     assert every(d) == before
+
+
+def test_cut_off_after_all_went_back(d, monkeypatch):
+    before = every(d)
+    d.main("out", "all")
+    real = d.os.replace
+    monkeypatch.setattr(d.os, "replace", lambda *a: (_ for _ in ()).throw(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        d.main("back", "all")
+    monkeypatch.setattr(d.os, "replace", real)
+    assert every(d) == before and d.record.exists()
+    d.main("back", "all")
+    assert every(d) == before and not d.record.exists()
+
+
+@pytest.mark.parametrize("keep", [(), ("keep",)])
+def test_a_choice_made_while_the_number_is_typed(d, keep):
+    """Assigned and taken away again by somebody else: the state looks the same, the last record does not."""
+    before = every(d)
+    d.main("out", "all")
+    good = d.answer
+    d.answer = lambda text: (by_user(d, d.other, "node2", True), by_user(d, d.other, "node2", False), good(text))[2]
+    if keep:
+        d.main("back", "all", *keep)
+        assert every(d) == before - {(d.nodes["node2"], d.other)} and not d.record.exists()
+    else:
+        with pytest.raises(SystemExit, match="아무것도 바꾸지 않았습니다"):
+            d.main("back", "all")
+        assert every(d) == set() and d.record.exists()
+
+
+def test_the_official_command_running_elsewhere(d):
+    """Somebody else's change is under way: nothing is given back around it."""
+    d.main("out", "all")
+    with psycopg.connect(d.api.e.owner) as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"project-execution:{d.api.e.tenant}:{d.other}",))
+        with pytest.raises(SystemExit, match="아무것도 바꾸지 않았습니다"):
+            d.main("back", "all")
+    assert every(d) == set() and d.record.exists()
+    d.main("back", "all")
+    assert len(every(d)) == 5
+
+
+def test_a_record_of_another_epoch_or_tenant_is_not_merged(d):
+    d.main("out", "node2")
+    saved = json.loads(d.record.read_text())
+    for name in ("epoch", "tenant", "node"):
+        d.record.write_bytes(canonical({**saved, name: str(uuid4())}))
+        for action in ("out", "back"):
+            with pytest.raises(SystemExit, match="기록이 남아 있습니다"):
+                d.main(action, "node2")
+    d.record.write_bytes(canonical({k: v for k, v in saved.items() if k != "epoch"}))
+    with pytest.raises(SystemExit, match="기록이 남아 있습니다"):
+        d.main("back", "node2")
+    assert assigned(d) == set()
+
+
+def test_nothing_is_typed_where_it_would_show(d, monkeypatch):
+    import getpass
+    monkeypatch.setattr(d, "getpass", getpass.fallback_getpass)
+    with pytest.raises(SystemExit, match="숨길 수 없는"):
+        d.main("show", "node2")
 
 
 def test_a_choice_made_meanwhile_is_not_overwritten(d):
@@ -228,6 +290,11 @@ def test_a_project_closed_meanwhile_stops_before_any_change(d, monkeypatch):
 
 
 def test_another_database_is_refused(d):
+    good = (d.HOME / "scope.json").read_bytes()
+    for other in (dict(tenant=str(uuid4())), dict(nodes={**d.nodes, "node5": new_id("nod")})):
+        (d.HOME / "scope.json").write_bytes(canonical({**json.loads(good), **other}))
+        with pytest.raises(SystemExit, match="조직과 노드가 없습니다"):
+            d.main("out", "all")
     (d.HOME / "scope.json").write_bytes(canonical({"tenant": d.api.e.tenant, "epoch": str(uuid4()), "nodes": d.nodes}))
     with pytest.raises(SystemExit, match="운영 DB가 아닙니다"):
         d.main("out", "all")

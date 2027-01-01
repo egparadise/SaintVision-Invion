@@ -218,7 +218,7 @@ def public_receive():
 def handed(name, file):
     """The path of one file here, or None. The seal keeps its own fixed place; it is read there."""
     if name == "closure" and here() == "node2":
-        top = HOME / "issuance/bootstrap"
+        top = TRUST / "issuance/bootstrap"
         found = [p / file for p in top.iterdir() if os.path.lexists(p / file)] if top.exists() else []
         require(len(found) < 2, "more than one seal")
         return found[0] if found else None
