@@ -42,6 +42,28 @@ def status(copy):
     return json.loads(task(copy, "Status")[1])
 
 
+BLOCK = Path("block.ps1.txt").read_text(encoding="utf-8")
+
+
+def block(copy, pin_sha, do, window=None, tool_sha=None):
+    """The owner's pasted block, in Windows PowerShell 5.1, with only the blanks filled in."""
+    values = {"<check, start, after 중 하나>": do, "<예약 작업에 등록한 Python 3.14의 절대 경로>": NEW,
+              "<fieldtrial이 든 배포 사본 폴더의 절대 경로>": str(copy),
+              "<사전 등록에 적은 등록 값 파일의 SHA-256 64자>": pin_sha,
+              "{{C19_OBSERVER_START_SHA256}}": tool_sha or sha(TOOL)}
+    if window:
+        values["<after에서만. start가 알려 준 창 번호 32자>"] = window
+    text = BLOCK
+    for blank, value in values.items():
+        assert text.count(blank) == 1, blank
+        text = text.replace(blank, value)
+    file = TEMP / "pasted.ps1"
+    file.write_text(text, encoding="utf-8-sig")
+    p = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(file)],
+                       capture_output=True)
+    return p.returncode, p.stdout.decode("utf-8", "replace") + p.stderr.decode("utf-8", "replace")
+
+
 def refused(name, text, *args):
     code, out = run(*args)
     ok(name, code == 2 and text in out and "Traceback" not in out, f"{code} {out!r}")
@@ -161,7 +183,21 @@ refused("다른 커밋의 등록 값으로 시작", "다릅니다", "start", "--
 refused("관측 설정 파일이 없음", "Status를 먼저", "start", *base2)
 (ROOT / "targets.json").write_bytes((PRODUCT / "tools/external_monotonic_observer.targets.example.json").read_bytes())
 (ROOT / "reader.json").write_text("{}")
-code, out = run("start", *base2)
+field = fixture / "fieldtrial"
+field.mkdir()
+shutil.copy(TOOL, field / "observer_start.py")
+shutil.copy(pin2, field / "observer-pin.json")
+code, out = block(fixture, H2, "check")
+ok("블록 check", code == 0 and f"SAME {second}" in out, out)
+before = (ROOT / "request.json").read_bytes()
+for name, args in (("블록 도구 해시 다름", ("start", None, "0" * 64)), ("블록 after에 창 번호 없음", ("after",)),
+                   ("블록 명령 빈칸", ("<빈칸>",))):
+    code, out = block(fixture, H2, *args)
+    ok(name, code != 0 and "STARTED" not in out, out)
+code, out = block(fixture, "0" * 64, "start")
+ok("블록 등록 값 해시 다름", code != 0 and "STARTED" not in out, out)
+ok("블록 거절 뒤 새 요청 없음", (ROOT / "request.json").read_bytes() == before)
+code, out = block(fixture, H2, "start")
 ok("맞으면 시작", code == 0 and "STARTED " in out, out)
 window = out.split("STARTED ")[-1].split()[0] if "STARTED " in out else "0" * 32
 now = status(fixture)
@@ -174,7 +210,7 @@ for _ in range(60):
     if status(fixture)["task"] == "Ready":
         break
     time.sleep(2)
-code, out = run("after", *base2, "--window", window)
+code, out = block(fixture, H2, "after", window)
 ok("끝난 뒤 같은 프로그램", code == 0 and f"SAME {window} Incomplete" in out, out)
 where = ROOT / "external_monotonic_observer.py"
 keep = where.read_bytes()

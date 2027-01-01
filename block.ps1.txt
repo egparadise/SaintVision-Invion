@@ -1,0 +1,16 @@
+& {
+$ErrorActionPreference = 'Stop'
+$do = '<check, start, after 중 하나>'
+$python = '<예약 작업에 등록한 Python 3.14의 절대 경로>'
+$copy = '<fieldtrial이 든 배포 사본 폴더의 절대 경로>'
+$pinSha = '<사전 등록에 적은 등록 값 파일의 SHA-256 64자>'
+$window = '<after에서만. start가 알려 준 창 번호 32자>'
+if ($do -cnotin 'check','start','after' -or ($python + $copy) -match '[<>]' -or $pinSha -cnotmatch '^[0-9a-f]{64}$') { throw '중단: 빈칸을 확인하세요' }
+if ($do -ceq 'after' -and $window -cnotmatch '^[0-9a-f]{32}$') { throw '중단: 창 번호를 확인하세요' }
+$tool = Join-Path $copy 'fieldtrial\observer_start.py'
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $tool).Hash -ne '{{C19_OBSERVER_START_SHA256}}') { throw '중단: observer_start.py가 검토된 파일과 다릅니다' }
+$more = @('--pin', (Join-Path $copy 'fieldtrial\observer-pin.json'), '--pin-sha256', $pinSha, '--copy', $copy)
+if ($do -ceq 'after') { $more += @('--window', $window) }
+& $python -I -B $tool $do @more
+if ($LASTEXITCODE) { throw '중단: 위의 까닭을 보세요. 관측 기준이나 파일을 고쳐서 넘기지 마세요' }
+}
