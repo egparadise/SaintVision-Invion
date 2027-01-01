@@ -34,20 +34,7 @@ class Observation(FieldProbe):
         screen = self.manifest["screen"]
         ids, events = screen["runs"], screen["eventRuns"]
         with self.reader() as conn:
-            rows = conn.execute("""
-                SELECT r.run_id, s.node_id, s.command_id, s.container_id
-                FROM inv.runs r JOIN inv.execution_sessions s USING(tenant_id,project_id,run_id)
-                WHERE r.tenant_id=%s AND r.project_id=%s AND r.run_id=ANY(%s)
-                  AND r.state='running' AND s.node_state='running' AND s.ended_reason IS NULL
-                  AND s.container_id IS NOT NULL AND s.acked_sequence=s.last_sequence
-                  AND s.acked_sequence>0 AND s.last_not_after>clock_timestamp()
-                """, (self.tenant, self.project, ids)).fetchall()
-            require(len(rows) == 10 and {r["run_id"] for r in rows} == set(ids)
-                    and {r["node_id"] for r in rows} == set(self.workers)
-                    and len({r["container_id"] for r in rows}) == 10, "running cohort differs")
-            cohort = {r["run_id"]: (r["command_id"], r["container_id"]) for r in rows}
-            require(cohort == getattr(self, "cohort", cohort), "execution changed")
-            self.cohort = cohort
+            rows = self.confirm_running(conn, ids)
             other = conn.execute("""
                 SELECT run_id,project_id,state FROM inv.runs WHERE tenant_id=%s
                 AND state NOT IN ('succeeded','failed','cancelled') AND NOT(run_id=ANY(%s))
@@ -57,6 +44,65 @@ class Observation(FieldProbe):
                 (r["run_id"] in screen["policyRuns"] and r["state"] in ("draft", "awaiting_approval"))
             ) for r in other), "unrelated work")
             self.check_commands(conn, rows)
+
+    def confirm_running(self, conn, ids):
+        # SessionStore.issue commits before the Node acknowledges. It issues only
+        # while the previous deadline is >5s away (renewals.SKEW_SECONDS).
+        # Never admit a sample or write on the strength of an unacknowledged issue.
+        epoch = self.manifest["screen"].get("drafts", {}).get("epoch")
+        waiting = {}
+        deadline = None
+        for attempt in range(21):
+            if attempt:
+                time.sleep(.05)
+                left = deadline - time.monotonic()
+                require(left > 0, "renewal timeout")
+                conn.execute("SELECT set_config('statement_timeout', %s, true)",
+                             (str(max(1, int(left*1000))),))
+            rows = conn.execute("""
+                SELECT r.run_id,s.node_id,s.command_id,s.container_id,s.instance_id,c.recovery_epoch,
+                       s.acked_sequence,s.last_sequence,s.last_not_after,
+                       clock_timestamp() AS observed,
+                       CASE WHEN s.acked_sequence=1 THEN s.first_not_after
+                            ELSE s.last_issued_at + interval '5 seconds' END AS prior_bound
+                FROM inv.runs r JOIN inv.execution_sessions s USING(tenant_id,project_id,run_id)
+                JOIN inv.tool_claims c ON c.tenant_id=s.tenant_id AND c.command_id=s.command_id
+                JOIN inv.nodes n ON n.tenant_id=s.tenant_id AND n.node_id=s.node_id
+                JOIN inv.control_epoch e ON e.singleton AND e.epoch=n.recovery_epoch AND e.epoch=c.recovery_epoch
+                WHERE r.tenant_id=%s AND r.project_id=%s AND r.run_id=ANY(%s)
+                  AND r.state='running' AND s.node_state='running' AND s.ended_reason IS NULL
+                  AND s.container_id IS NOT NULL AND s.acked_sequence>0 AND s.last_not_after>clock_timestamp()
+                """, (self.tenant, self.project, ids)).fetchall()
+            require(len(rows) == 10 and {r["run_id"] for r in rows} == set(ids)
+                    and {r["node_id"] for r in rows} == set(self.workers)
+                    and len({r["container_id"] for r in rows}) == 10, "running cohort differs")
+            require(epoch is None or all(str(r["recovery_epoch"]) == epoch for r in rows), "epoch differs")
+            cohort = {r["run_id"]: (r["node_id"], r["command_id"], r["container_id"],
+                                     r["instance_id"], r["recovery_epoch"]) for r in rows}
+            require(cohort == getattr(self, "cohort", cohort), "execution changed")
+            self.cohort = cohort
+            pending = False
+            for row in rows:
+                key = row["run_id"]
+                ack, issued = row["acked_sequence"], row["last_sequence"]
+                if ack != issued:
+                    require(issued == ack + 1, "renewal sequence gap")
+                    prior = getattr(self, "confirmed", {}).get(key)
+                    bound = prior[1] if prior and prior[0] == ack else row["prior_bound"]
+                    waiting.setdefault(key, (issued, bound))
+                    pending = True
+                if key in waiting:
+                    seq, bound = waiting[key]
+                    require(seq == issued and row["observed"] < bound, "renewal expired or changed")
+            require(deadline is None or time.monotonic() < deadline, "renewal timeout")
+            if not pending:
+                if attempt:
+                    conn.execute("SET LOCAL statement_timeout TO DEFAULT")
+                self.confirmed = {r["run_id"]: (r["acked_sequence"], r["last_not_after"]) for r in rows}
+                return rows
+            if deadline is None:
+                deadline = time.monotonic() + 1
+        raise plan.ManifestError("renewal timeout")
 
     def check_commands(self, conn, rows):
         nodes = [*self.workers, self.colocated]
@@ -83,10 +129,12 @@ class Observation(FieldProbe):
             WHERE d.tenant_id=%s AND d.command_id=ANY(%s)""",
             (self.tenant, [r["command_id"] for r in rows])).fetchall()
         leases = conn.execute("""
-            SELECT l.run_id,r.node_id,l.lease_id FROM inv.resource_leases l
-            JOIN inv.resources r USING(tenant_id,resource_id)
+            SELECT l.run_id,r.node_id,l.lease_id,
+                   l.expires_at>clock_timestamp() AND l.recovery_epoch=e.epoch AS valid
+            FROM inv.resource_leases l JOIN inv.resources r USING(tenant_id,resource_id)
+            JOIN inv.control_epoch e ON e.singleton
             WHERE r.tenant_id=%s AND r.node_id=ANY(%s) AND l.released_at IS NULL""", args).fetchall()
-        require({r["run_id"] for r in allowed} == {r["run_id"] for r in rows} and
+        require(all(r["valid"] for r in leases) and {r["run_id"] for r in allowed} == {r["run_id"] for r in rows} and
                 {(r["run_id"], r["node_id"], r["lease_id"]) for r in allowed} ==
                 {(r["run_id"], r["node_id"], r["lease_id"]) for r in leases}, "lease cohort differs")
 
