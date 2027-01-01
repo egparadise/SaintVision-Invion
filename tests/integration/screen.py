@@ -49,10 +49,12 @@ def config(home, issuer):
     conf = re.sub(r"access_log /dev/stdout .*?;", "access_log off;", conf)
     base = (home/"nginx.conf").read_text(encoding="utf8").split("    include /etc/nginx/conf.d/")[0]
     base = base.replace("/etc/nginx/mime.types", "../mime.types").replace("http {","http {\n    access_log off;")
+    paths="".join(f"    {name}_temp_path temp_{name};\n" for name in ("client_body","proxy","fastcgi","scgi","uwsgi"))
+    base=base.replace("http {","http {\n"+paths)
     check(re.findall(r"\blisten\s+([^;]+);",base+conf)==["127.0.0.1:18443 ssl"] and
           conf.count("proxy_pass http://127.0.0.1:18081")==conf.count("proxy_pass ")==5 and
           conf.count("if ($http_host") == 1 and "/dev/" not in conf, "gateway")
-    return "worker_processes 1;\nerror_log logs/error.log emerg;\n"+base+conf+"\n}\n"
+    return "pid logs/nginx.pid;\nworker_processes 1;\nerror_log logs/error.log emerg;\n"+base+conf+"\n}\n"
 
 
 def wait_port(port, child):
@@ -112,6 +114,11 @@ def stop(p):
 
 @contextmanager
 def active(home, site, client, nginx):
+    if os.name=="nt":
+        for port in (18081,18443):
+            with socket.socket() as probe:
+                probe.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
+                probe.bind(("127.0.0.1",port))
     host = str(ipaddress.IPv4Address(site["pc3"]))
     with ExitStack() as stack:
         work=Path(stack.enter_context(tempfile.TemporaryDirectory(dir=home)))
@@ -128,7 +135,12 @@ def active(home, site, client, nginx):
         (work/"nginx.conf").write_text(config(home,site["issuer"]),encoding="utf8")
         args=[str(nginx),"-p","./","-c","nginx.conf"]
         quiet=dict(stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        subprocess.run([*args,"-t"],cwd=work,timeout=10,check=True,**quiet)
+        test=subprocess.run([*args,"-t"],cwd=work,timeout=10,**{**quiet,"stderr":subprocess.PIPE})
+        if test.returncode:
+            for word in ("permission denied","no such file","unknown directive","invalid","cannot load","bind","mkdir","duplicate"):
+                if word.encode() in test.stderr.lower():
+                    raise type("Config"+word.replace(" ",""),(Exception,),{})()
+            raise ValueError("nginx config")
         ssh=subprocess.Popen([str(client),"-F", "NUL" if os.name=="nt" else "/dev/null",
             "-4","-NT","-i","screen.identity","-o","HostKeyAlias=sv-screen-pc3","-o","IdentitiesOnly=yes",
             "-o","IdentityAgent=none","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
@@ -140,6 +152,11 @@ def active(home, site, client, nginx):
         wait_port(18081,ssh)
         server=subprocess.Popen([*args,"-g","daemon off;"],cwd=work,**quiet)
         stack.callback(stop,server)
+        def shutdown():
+            if os.name=="nt" and server.poll() is None:
+                subprocess.run([*args,"-s","stop"],cwd=work,timeout=8,**quiet)
+                server.wait(8)
+        stack.callback(shutdown)
         wait_port(18443,server)
         if os.name=="nt":
             listen_check(ssh,server)

@@ -50,6 +50,11 @@ class Login(RealLogin):
             assert r.status_code==400 and "redirect_uri" in r.text
         mark("wrong_return_rejected")
 
+    def restore(self):
+        if d.get("registered"):
+            self.s2("rollback")
+            mark("restored")
+
     def restarted(self):
         mark("restarted")
 
@@ -117,8 +122,6 @@ def test_owner(monkeypatch,tmp_path):
                     AND detail->>'projectId'=%s AND detail->>'singleOperatorApprovalGranted'='true'""",(j.tenant_id,j.project_id)).fetchone()[0]==1)
             mark("single")
             walk(j)
-            j.idp.s2('rollback')
-            mark('restored')
         assert all(d.get(key) for key in """
             creator_both audit mode no_sim topology badge_online beat_value cert_date classic
             main_no_start main_waiting main_review main_approved main_accepted main_workspace_match

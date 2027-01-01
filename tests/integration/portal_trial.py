@@ -41,7 +41,7 @@ def via_gateway(app,port,idp):
             with served_prod_app(idp.before_workspace,8080):
                 with open_screen() as (ssh,ng):
                     for p in (18081,18443):
-                        x=subprocess.check_output(["ss","-Hln","sport","=",str(p)]).decode().splitlines()
+                        x=subprocess.check_output(["ss","-Hlnt","sport","=",str(p)]).decode().splitlines()
                         assert len(x)==1 and "127.0.0.1:"+str(p) in x[0]
                         with socket.socket() as probe:
                             assert probe.connect_ex(("127.0.0.2",p))!=0
@@ -57,4 +57,7 @@ def via_gateway(app,port,idp):
             stack.enter_context(served_prod_app(app,8080))
             stack.enter_context(open_screen())
             idp.restarted()
-        yield activate
+        try:
+            yield activate
+        finally:
+            idp.restore()
