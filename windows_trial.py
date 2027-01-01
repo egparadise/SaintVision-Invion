@@ -283,29 +283,29 @@ def test():
     assert 'signed' not in flags
     args=make(300)
     sg.review(request,digest(request))
-    import s14
-    try:
-        with __import__('unittest.mock').mock.patch("builtins.input",return_value="NO"):
-            s14.client(root,'sign','node1',batch,digest(request))
-    except ValueError as e:
-        print("sign preflight",str(e)[:85],flush=True)
-        if str(e)!="not confirmed":
-            path=root/("first-"+digest(request))
-            a=sp.run(['powershell.exe','-NoProfile','-NonInteractive','-Command',win.CHECK],env=dict(os.environ,SV_CHECK_PATH=str(path),SV_OWNER_ONLY='0'),capture_output=True)
-            print(a.stderr[:450].decode(errors="replace"),flush=True)
-            sp.run(['powershell.exe','-NoProfile','-Command',r"""$acl=Get-Acl -LiteralPath $env:SV_CHECK_PATH
-$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -eq [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$acl.Access | ForEach-Object { $_.FileSystemRights; $_.IsInherited }"""],env=dict(os.environ,SV_CHECK_PATH=str(path)))
-            raise
     console(cmd('s14',*args),[('with SIGN','SIGN\r'),('key password',password+'\r'),('Sealed response delivered',None)],True)
     assert flags['signed']==digest((root/('first-'+digest(request))/'response.json').read_bytes())
+    import s14
+    from unittest.mock import patch
+    rotation=b"node5-test"
+    proposal=digest(rotation)
+    manifest=canon(dict(nodes=[dict(nodeId=nodes['node5'],proposalDigest=proposal)]))
+    place=root/'renewal-node5'/digest(manifest)
+    src=place/'inspect-install'
+    src.mkdir(parents=True)
+    (src/'batch.json').write_bytes(manifest)
+    (src/'rotation.json').write_bytes(rotation)
+    ticket=canon(dict(body=dict(kind='install',issued=int(time.time()),count=5,remaining=5,closure=False,proposal=proposal),signature='2'*128))
+    s14.install5(root,digest(manifest),nodes['node5'],ticket)
+    assert (place/'install/fleet-check.json').read_bytes()==ticket
+    print("S14 node5 owner inherited",flush=True)
     print('S14 301s and expired refused, 300s valid encrypted response verified',flush=True)
     print('\ud55c\uae00 \uacbd\ub85c \ubc0f \uc804\uc1a1 \ud655\uc778',flush=True)
 pool=ThreadPoolExecutor(1)
 future=pool.submit(slow)
 try:
-    try:test()
-    finally:future.result()
+    test()
+    future.result()
 except BaseException as exc:
     for f in traceback.extract_tb(exc.__traceback__):print(Path(f.filename).name,f.lineno)
     print(type(exc).__name__,flush=True)

@@ -87,7 +87,11 @@ def sign(home, cmd, node, batch, expected):
     grant = release.checked(raw, expected)
     require((grant["node"], grant["batch"]) == (node, batch), "wrong node or batch")
     directory = home / ("first-" + expected)
-    directory.mkdir(mode=0o700, exist_ok=True)
+    if os.name == "nt":
+        relay.protected(home)
+        directory.mkdir(exist_ok=True)
+    else:
+        directory.mkdir(mode=0o700, exist_ok=True)
     folder = relay.protected(directory)
     require({p.name for p in folder.iterdir()} <= {"request.json", "response.json"}, "unexpected file")
     request, response = folder / "request.json", folder / "response.json"
@@ -163,7 +167,11 @@ def install5(home, batch, node, raw):
     proposal = digest(read(source / "rotation.json"))
     require(row["proposalDigest"] == proposal and permit(raw, proposal) == raw, "wrong node5 grant")
     target = root / "install"
-    target.mkdir(mode=0o700, exist_ok=True)
+    if os.name == "nt":
+        relay.protected(root)
+        target.mkdir(exist_ok=True)
+    else:
+        target.mkdir(mode=0o700, exist_ok=True)
     path = relay.protected(target) / "fleet-check.json"
     require({p.name for p in target.iterdir()} <= {path.name}, "unexpected PC5 input")
     if path.exists():
