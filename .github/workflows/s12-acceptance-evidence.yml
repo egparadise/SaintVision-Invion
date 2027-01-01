@@ -259,7 +259,8 @@ jobs:
           name: s12-acceptance-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ env.OUT_DIR }}
           if-no-files-found: error
-          retention-days: 30
+          # The repository maximum: VF-CL-04 stays re-checkable only as long as this artifact.
+          retention-days: 90
 
   attest-vf-cl-ci-receipt:
     # PR code never receives an OIDC signing token.  Only an explicit workflow_dispatch
