@@ -1,3 +1,4 @@
+import { useModelFileSize } from '@/features/mlops/useModelFileSize';
 import { fetchModelCommitment } from '@/shared/api/modelCommitmentObservation';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { NodeItem } from '@/contracts/types';
@@ -104,10 +105,14 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
   const [regModelId, setRegModelId] = useState(activeModelId);
   const [regVersion, setRegVersion] = useState(activeVersion);
   const [regSha256, setRegSha256] = useState('');
-  const [regByteSize, setRegByteSize] = useState('');
+  const [manualSize, setRegByteSize] = useState('');
   const [regProducedByRunId, setRegProducedByRunId] = useState('');
   const [regHashing, setRegHashing] = useState(false);
   const [regFileName, setRegFileName] = useState<string | null>(null);
+
+  const { checkingSize, knownSize, regByteSize, byteSizeNum: bytes, sizeValid } = useModelFileSize(
+    activeTab === 'registry' && !regFileName ? projectId.trim() : '', regSha256, regProducedByRunId.trim(), manualSize,
+  );
 
   const [verifyMeasurementId, setVerifyMeasurementId] = useState('');
   const [pinUntil, setPinUntil] = useState('');
@@ -363,7 +368,6 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
     const mId = regModelId.trim();
     const ver = regVersion.trim();
     const sha = regSha256.trim().toLowerCase();
-    const bytes = regByteSize.trim() ? Number.parseInt(regByteSize.trim(), 10) : 0;
     const runId = regProducedByRunId.trim() || null;
 
     if (!mId || !ver) {
@@ -374,8 +378,8 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
       setRegistryError('contentSha256은 64자 소문자 16진수 SHA-256 다이제스트여야 합니다.');
       return;
     }
-    if (!Number.isInteger(bytes) || bytes < 0) {
-      setRegistryError('바이트 크기(byteSize)는 0 이상의 정수여야 합니다.');
+    if (regHashing || !sizeValid) {
+      setRegistryError('모델 파일의 실제 바이트 크기를 양의 정수로 입력하세요.');
       return;
     }
 
@@ -1341,6 +1345,8 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
                   placeholder="64자 소문자 16진수"
                   onChange={(e) => {
                     setRegSha256(e.target.value);
+                    setRegByteSize('');
+                    setRegFileName(null);
                     pendingRegKeyRef.current = null;
                     committedRegFingerprintRef.current = null;
                   }}
@@ -1352,9 +1358,11 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
                 <input
                   data-testid="register-bytesize-input"
                   type="number"
-                  min={0}
+                  min={1}
+                  required
+                  readOnly={checkingSize || knownSize !== undefined || !!regFileName}
                   value={regByteSize}
-                  placeholder="0"
+                  placeholder={checkingSize ? '크기 확인 중' : '실제 파일 크기(바이트)'}
                   onChange={(e) => {
                     setRegByteSize(e.target.value);
                     pendingRegKeyRef.current = null;
@@ -1383,7 +1391,7 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
               <button
                 type="submit"
                 data-testid="register-model-version-btn"
-                disabled={registryBusy !== null || regHashing}
+                disabled={registryBusy !== null || regHashing || !sizeValid}
                 style={primaryBtnStyle}
               >
                 {registryBusy === 'register' ? '초안 등록 중…' : '초안 버전 등록'}
