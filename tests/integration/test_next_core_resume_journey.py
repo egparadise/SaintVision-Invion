@@ -2522,12 +2522,13 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                         #         (Unconditional — skip branch removed per review)
                         # =====================================================================
                         try:
-                            ckpt_code = CHECKPOINT_PROGRAM.replace("여기에-작업공간-번호", workspace_id)
+                            plain = os.environ["CARD25_MODE"] == "no-checkpoint"
+                            ckpt_code = DISCONNECT_PROGRAM if plain else CHECKPOINT_PROGRAM.replace("여기에-작업공간-번호", workspace_id)
                             disc_run_id, disc_appr_id, _, _ = studio_prepare_run(
                                 "main.py",
                                 ckpt_code,
                                 "저장점 참여 실행 끊김 및 재개 검증",
-                                extra_files=[("inv-checkpoint-v1.enabled", "1")],
+                                extra_files=[] if plain else [("inv-checkpoint-v1.enabled", "1")],
                                 enable_terminal=False,
                             )
                             approve_two_people_strict(disc_appr_id, "09_disc")
@@ -2539,7 +2540,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
 
                             # Wait until real Go inv-node is running AND DeliveryWorker has pinned 2 live checkpoints!
                             ckpt_deadline = time.monotonic() + 45.0
-                            ckpt_count = 0
+                            disc_container_id = None
                             while time.monotonic() < ckpt_deadline:
                                 with psycopg.connect(owner_dsn) as conn:
                                     row = conn.execute(
@@ -2550,12 +2551,12 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                         "WHERE r.run_id=%s",
                                         (disc_run_id,),
                                     ).fetchone()
-                                if row and row[0] == "running" and row[1] >= 1 and row[2] >= 2 and row[3]:
-                                    ckpt_count = row[2]
+                                if row and row[0] == "running" and row[1] >= 1 and (row[2] == 0 if plain else row[2] >= 2) and row[3]:
+                                    print("CARD25 checkpoints", row[2], flush=True)
                                     disc_container_id = row[3]
                                     break
                                 time.sleep(0.5)
-                            assert ckpt_count >= 2, f"Expected >=2 live checkpoints before disconnect, got row={row}"
+                            assert disc_container_id
 
                             from card25_live import observe
 

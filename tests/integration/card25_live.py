@@ -10,6 +10,8 @@ from playwright.sync_api import expect
 
 def observe(page, run, node, dsn, container, down, holder, restart):
     short = os.environ["CARD25_MODE"] == "short"
+    plain = os.environ["CARD25_MODE"] == "no-checkpoint"
+    final = "succeeded" if short else "failed" if plain else "recovering"
     field = page.get_by_test_id
     identity = []
 
@@ -59,8 +61,11 @@ def observe(page, run, node, dsn, container, down, holder, restart):
             if short:
                 assert result["state"] == "succeeded" and result["sealed"]
             else:
-                assert result["state"] == "recovering" and value["stopCause"] == "renewal_expired"
-                expect(field("long-run-stop-notice")).to_contain_text("실행 갱신 기한이 지났습니다")
+                assert result["state"] == final and value["stopCause"] == "renewal_expired"
+                notice = ("실행 갱신 기한이 지났습니다. 갱신되지 않은 원인은 확인되지 않았습니다."
+                          if plain else "장비는 멈췄고 저장점부터 이어서 실행하기를 기다립니다.")
+                expect(field("long-run-stop-notice")).to_have_text(notice)
+                print("CARD25 exit 123 renewal_expired notice", notice, flush=True)
         field("header-tab-admin").click()
         gate = fetch("/v1/operations/long-run-gate", page.get_by_role("button", name="재배포 전 긴 작업 상태 조회"))
         assert (gate["active"], gate["lostContact"], gate["closed"]) == (active, lost, False)
@@ -113,7 +118,7 @@ def observe(page, run, node, dsn, container, down, holder, restart):
         assert view("renewed", "connected", 1, 0) != confirmed
     while True:
         row = read()
-        if row[0] == ("succeeded" if short else "recovering") and row[5] == 0:
+        if row[0] == final and row[5] == 0:
             break
         assert time.monotonic() < deadline
         time.sleep(.5)

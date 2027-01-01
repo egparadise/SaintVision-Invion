@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [short, expired]
+        mode: [short, expired, no-checkpoint]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
@@ -156,7 +156,7 @@ jobs:
               grep -E 'File ".*/(test_next_core_resume_journey|card25_live)\.py", line [0-9]+' "$RUNNER_TEMP/browser.log" | sed 's/^.*\///' | tail -10 || true
               exit 1
             }
-          grep '^CARD25 ' "$RUNNER_TEMP/browser.log"
+          grep '^CARD25 ' "$RUNNER_TEMP/browser.log" | tee "$RUNNER_TEMP/observations.txt"
           python - <<'PY'
           import xml.etree.ElementTree as ET
           root = ET.parse('.work/next-core-resume-journey/journey.xml').getroot()
@@ -168,3 +168,8 @@ jobs:
           print(f'JUnit journey.xml: tests={tests} skipped={skipped} failures={failures} errors={errors}')
           assert tests == 1 and skipped == 0 and failures == 0 and errors == 0, (tests, skipped, failures, errors)
           PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: renewal-${{ matrix.mode }}
+          path: ${{ runner.temp }}/observations.txt
+          if-no-files-found: error
