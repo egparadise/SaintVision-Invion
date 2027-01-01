@@ -26,14 +26,10 @@ jobs:
           python -m pip install pywinpty pywin32
           if ($LASTEXITCODE) { throw 'pip' }
           # A dedicated loopback adapter keeps the real hosted NIC out of public artifacts.
-          $dev = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Tools' -Recurse -Filter devcon.exe -ErrorAction SilentlyContinue | Where-Object FullName -Match 'x64' | Select-Object -First 1
-          if ($dev) {
-            & $dev.FullName install "$env:windir\inf\netloop.inf" '*MSLOOP' | Out-Null
-            if ($LASTEXITCODE) { throw 'loopback creation failed' }
-          }
-          $adapter = Get-NetAdapter -IncludeHidden | Where-Object InterfaceDescription -Like '*KM-TEST*' | Select-Object -First 1
-          $index = if ($adapter) { $adapter.ifIndex } else { (Get-NetIPInterface -AddressFamily IPv4 | Where-Object InterfaceAlias -Like 'Loopback*' | Select-Object -First 1).ifIndex }
-          New-NetIPAddress -InterfaceIndex $index -IPAddress '192.0.2.5' -PrefixLength 32 -SkipAsSource $true -ErrorAction Stop | Out-Null
+          $nic = Get-NetIPInterface -AddressFamily IPv4 | Where-Object InterfaceAlias -Like 'Loopback*' | Select-Object -First 1
+          if (!$nic -or $nic.ifIndex -ne 1) { throw 'No dedicated loopback' }
+          Set-NetIPInterface -InterfaceIndex 1 -AddressFamily IPv4 -Dhcp Disabled -PolicyStore ActiveStore -ErrorAction Stop
+          New-NetIPAddress -InterfaceIndex 1 -IPAddress '192.0.2.5' -PrefixLength 32 -SkipAsSource $true -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
       - if: runner.os == 'Linux'
         run: |
           python -m pip install pexpect -r requirements-backend.txt

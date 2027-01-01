@@ -143,6 +143,7 @@ def linux():
     tenant,actor,person,epoch=uid(),uid(),uid(),uid()
     import database as pg
     import lan_pki
+    os.environ.update(GIT_CONFIG_COUNT="1",GIT_CONFIG_KEY_0="safe.directory",GIT_CONFIG_VALUE_0=str(Path.cwd()))
     dsn=pg.primary()
     k=Path("/var/lib/saintvision-issuance")
     pub=t/"issuance"
