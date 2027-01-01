@@ -7,7 +7,7 @@ from pathlib import Path
 
 def main():
     target = Path(sys.argv[1]).resolve(strict=True)
-    if target.name not in {"worker_leaf_rotation.py", "node_contribution_enrollment.py"}:
+    if target.name not in {"worker_leaf_rotation.py", "node_contribution_enrollment.py", "lan_pilot.py"}:
         raise ValueError("unexpected diagnostic target")
     sys.argv = [str(target), *sys.argv[2:]]
     from transition_failure_location import CHILD_ERRORS
@@ -46,7 +46,7 @@ def main():
             tb = arg[2]
             while tb:
                 path = Path(tb.tb_frame.f_code.co_filename)
-                if path.parent == target.parent and re.fullmatch(r"[a-z_][a-z_0-9]*\.py", path.name):
+                if path.parent in (target.parent, target.parent.parent/"deploy/lan") and re.fullmatch(r"[a-z_][a-z_0-9]*\.py", path.name):
                     print(f"worker-frame {path.name}:{tb.tb_lineno}", file=sys.stderr)
                 tb = tb.tb_next
         return trace

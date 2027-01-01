@@ -27,6 +27,8 @@ def checked_json(program, *args):
         stage = "cpu"
     if Path(program).name == "worker_leaf_rotation.py" and args and args[0] in ("inspect-source", "inspect-install", "install", "finalize", "observe-floor", "attest-finalized"):
         argv.insert(1, str(Path(__file__).with_name("renewal_worker_diagnostics.py")))
+    if os.getenv("INV_FOUR_RELAY") == "1" and Path(program).name == "lan_pilot.py" and args[2]=="authorize-renewal-departure":
+        argv.insert(1, str(Path(__file__).with_name("renewal_worker_diagnostics.py")))
     result = fleet_child.run(stage, argv, check=False,
                             capture_output=True, stdin=subprocess.DEVNULL, timeout=180)
     if result.returncode:

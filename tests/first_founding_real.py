@@ -235,7 +235,7 @@ def split(linux, cycle, csrs, number, secret):
         revocations=r.tmp / "revoked",
         safety_window_hours=48,
         leaf_valid_seconds=171000 if number == 1 else 258900,
-        overlap_seconds=14400,
+        overlap_seconds=14400 if number == 1 else 21600,
     )
     with psycopg.connect(state["adminDSN"]) as locked:
         ca, expected = exchange.capture(pilot, args, state, active, csrs, locked)
@@ -272,6 +272,8 @@ def split(linux, cycle, csrs, number, secret):
             nonce,
             "--safety-window-hours",
             args.safety_window_hours,
+            "--overlap-seconds",
+            args.overlap_seconds,
             "--leaf-valid-seconds",
             args.leaf_valid_seconds,
             *[v for file in csrs.values() for v in ("--csr", file)],
@@ -308,6 +310,23 @@ def split(linux, cycle, csrs, number, secret):
     approval = cycle.output / "approval.json"
     r.put(response, answer)
     r.put(approval, proof)
+    assert json.loads(raw)["request"]["overlapSeconds"] == args.overlap_seconds
+    if number == 2:
+        journal = cycle.state / "leaf-rotation-batch.json"
+        before = journal.read_bytes() if journal.exists() else None
+        assert not cycle.bundle.exists()
+        wrong = inputs()
+        wrong[wrong.index("--overlap-seconds") + 1] = 14400
+        attempt = subprocess.run(
+            [sys.executable, cycle.pilot, "--state", cycle.state, "import-leaf-renewal",
+             *map(str, wrong), "--approval", approval, "--response", response, "--output", cycle.bundle],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=180,
+        )
+        assert attempt.returncode == 1 and not attempt.stdout
+        assert b"LAN import-leaf-renewal failed (ValueError)" in attempt.stderr
+        assert (journal.read_bytes() if journal.exists() else None) == before
+        assert not cycle.bundle.exists()
+        print("OVERLAP_14400_REJECTED_NO_CHANGE", flush=True)
     for retry in range(2):
         cycle.cp(
             "import-leaf-renewal",
@@ -322,6 +341,10 @@ def split(linux, cycle, csrs, number, secret):
         if not retry:
             first = (cycle.bundle / "batch.json").read_bytes()
         assert first == (cycle.bundle / "batch.json").read_bytes()
+    from node_overlap_authorization import utc
+    manifest = json.loads(first)
+    assert (utc(manifest["overlapExpiresAt"]) - utc(manifest["createdAt"])).total_seconds() == args.overlap_seconds
+    print("OVERLAP_SECONDS_OK", number, args.overlap_seconds, flush=True)
     r.mark(cycle.bundle.name + " split import and retry")
 
 
