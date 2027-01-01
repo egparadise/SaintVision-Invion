@@ -94,6 +94,7 @@ def fresh_install(monkeypatch, tmp_path, out):
     subprocess.run(["sudo", "chown", "root:root", str(limits_file)], check=True)
     image = os.environ["INV_PYTHON_NODE_IMAGE"]
     profile = SandboxProfile("training:renewable:2", frozenset({image}), frozenset({"/usr/local/bin/python3"}),
+                             max_cpu_millis=500, max_memory_bytes=128 * MIB,
                              max_timeout_seconds=120, allow_terminal=True, renewable=True)
     a.daemon, _ = start_inv_node(
         listen_addr=lan.listen, tenant_id=a.tenant, node_id=a.node, epoch_id=a.epoch,
