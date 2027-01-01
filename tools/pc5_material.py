@@ -192,7 +192,8 @@ def public_files(source, protect, action, pin, node, recipient):
     require(action == "backup-setup" and re.fullmatch("age1[a-z0-9]{58}", recipient), "backup recipient")
     raw = collect(source, {"founding.json"}, protect)["founding.json"]
     doc = json.loads(raw, object_pairs_hook=unique)
-    require(digest(raw) == pin and doc["purpose"] == "saintvision/node-fleet-founding/v1"
+    require(digest(raw) == pin and doc["purpose"] in (
+            "saintvision/node-fleet-founding/v1", "saintvision/node-fleet-founding/v1/succeed")
             and doc["members"]["node5"]["id"] == node and b"PRIVATE KEY" not in raw, "founding differs")
     from pc5_manager import BASE
     return {"founding.json": raw, "founding-backup.json": canonical(dict(
