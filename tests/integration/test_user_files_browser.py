@@ -381,7 +381,7 @@ def test_dataset_and_stored_commitment_in_browser(studio_business, tmp_path):  #
         # Without a Run the person must accept what this version can never do, before anything is sent.
         field("input-model-id").fill(unproduced)
         field("input-register-sha256").fill(digest)
-        field("input-register-bytesize").fill(str(size))
+        expect(field("input-register-bytesize")).to_have_value(str(size))
         field("input-register-version").fill("0.9.0")
         expect(field("register-run-note")).to_contain_text("저장 모델 확정과 배포를 할 수 없습니다")
         expect(field("register-run-note")).to_contain_text("나중에 실행을 연결할 수도 없습니다")
