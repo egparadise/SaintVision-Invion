@@ -30,7 +30,7 @@ from node_withdrawal_membership import members, survivors
 
 # Modules which import the control service load after lan_pilot has added its paths.
 
-PILOT = "4194821ed687c21830fc2e3c49057f83a12c07fd43060e40e533d46afaec11bb"
+PILOT = "048bffbe09c9c3f9f86dae93f67aa0b77f3bb7c95fe28be14952fd38ca5c6ed7"
 RECORDS = {"firstProbe": "first_probe", "secondProbe": "second_probe", "onsiteEvidence": "onsite_evidence"}
 VALID_FOR = timedelta(minutes=15)
 # What the onsite person confirmed. The interval in a quarantine receipt never counts as a stop.
@@ -434,6 +434,10 @@ def reason(error):
 
 def main():
     args = parser().parse_args()
+    if args.action in ("prepare", "record"):
+        import sys
+        print("WARNING: permanent withdrawal blocks the restricted founding renewal path. "
+              "For an approved regular departure use authorize-renewal-departure only.", file=sys.stderr)
     program = secure(Path(__file__).resolve().with_name("lan_pilot.py"))
     require(digest(program.read_bytes()) == PILOT, "installed normal renewal pilot revision differs")
     import lan_pilot as pilot

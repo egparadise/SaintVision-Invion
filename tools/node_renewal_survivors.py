@@ -735,14 +735,14 @@ def command(pilot, args):
             doc, actual, live, commits = authorize(conn,pilot,path,state,journal,material,args.departure,
                                              args.revocations,apply=args.apply,abort=abort)
             require(actual == sha, "approval changed")
-            if args.installation_login is not None:
+            if getattr(args, "installation_login", None) is not None:
                 require(doc["removedNodeId"] == args.stopped_node, "stop confirmation differs")
             if args.apply and (abort or journal["phase"] == "finalized"):
                 if not abort:
                     close_after_finalized(conn,pilot,path,state,journal,material,doc,sha,live,apply=False)
                 # Publish only after the ledger has assigned its durable approval time.
                 conn.commit()
-                if args.installation_login is not None:
+                if getattr(args, "installation_login", None) is not None:
                     admission(conn, state, args.stopped_node)
                 require(pilot.load(path) == state and pilot._load_batch_journal(path) == journal,
                         "renewal changed during approval")

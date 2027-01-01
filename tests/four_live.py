@@ -25,6 +25,54 @@ ACCESS = Path("/opt/saintvision/access")
 SLOTS = relay.SLOTS[:4]
 
 
+def pending_fixture(r, removed):
+    from inv.ids import new_id
+    import node_renewal_unknown as work
+    other = str(uuid4())
+    run, resource, project = new_id("run"), new_id("res"), new_id("prj")
+    with psycopg.connect(r.owner) as db:
+        auth.tenant_scope(db, r.tenant)
+        empty = work.snapshot(db, r.tenant, removed)
+        db.execute("INSERT INTO inv.tenants VALUES (%s,'fixture')", (other,))
+        for tenant in (other,r.tenant):
+            auth.tenant_scope(db,tenant)
+            db.execute("INSERT INTO inv.projects(tenant_id,project_id) VALUES(%s,%s)",(tenant,project))
+            db.execute("INSERT INTO inv.runs(tenant_id,project_id,run_id) VALUES(%s,%s,%s)",(tenant,project,run))
+            for step in ("validated","planned"):
+                db.execute("UPDATE inv.runs SET state=%s,version=version+1 WHERE tenant_id=%s AND run_id=%s",
+                           (step,tenant,run))
+        db.execute("INSERT INTO inv.resources VALUES(%s,%s,%s,'cpu',2,2)",(r.tenant,resource,removed))
+        db.execute("""INSERT INTO inv.resource_leases(tenant_id,project_id,run_id,resource_id,lease_id,amount,expires_at,recovery_epoch)
+            VALUES(%s,%s,%s,%s,%s,1,now()+interval '1 hour',%s)""",(r.tenant,project,run,resource,new_id("lse"),r.epoch))
+        full = work.snapshot(db,r.tenant,removed)
+        assert full != empty
+        with db.transaction(force_rollback=True):
+            work.close_work(db,r.tenant,removed,full)
+            assert db.execute("SELECT state FROM inv.runs WHERE tenant_id=%s AND run_id=%s",(r.tenant,run)).fetchone()==("failed",)
+        assert work.snapshot(db,r.tenant,removed)==full
+    return other,run
+
+
+def check_wrong_targets(r,cycle,removed):
+    import node_departure_session as gate
+    state = json.loads((cycle.state/"private-state.json").read_bytes())
+    for key in ("tenantId","epoch","operation"):
+        with psycopg.connect(state["adminDSN"]) as conn:
+            try:
+                gate.source(conn,dict(state,**{key:str(uuid4())}))
+            except ValueError:
+                continue
+            raise AssertionError("incorrect namespace accepted")
+    with psycopg.connect(os.environ["INV_TEST_ADMIN_DSN"]) as conn:
+        try:
+            gate.source(conn,state)
+        except (ValueError,psycopg.errors.UndefinedTable):
+            pass
+        else:
+            raise AssertionError("incorrect DB accepted")
+    r.mark("FOUR_WRONG_DATABASE_TENANT_EPOCH_REFUSED")
+
+
 def depart(linux, cycle):
     r = linux.r
     removed = linux.ids["node5"]
@@ -51,6 +99,8 @@ def depart(linux, cycle):
     r.put(login, (access["user"]+"\n"+access["password"]+"\n").encode())
     login.chmod(0o600)
     args.extend(["--installation-login", login, "--stopped-node", removed])
+    check_wrong_targets(r,cycle,removed)
+    pending = pending_fixture(r,removed) if os.getenv("INV_PENDING")=="1" else None
     doc = cycle.cp(*args, "--inspect", "--requester", r.person, "--automatic-cause", "hosted-failure")
     raw = canonical(doc)
     assert doc["removedNodeId"] == removed and len(doc["remaining"]) == 4
@@ -66,6 +116,13 @@ def depart(linux, cycle):
         auth.approve_single(db, r.tenant, req)
     plan = cycle.cp(*args, "--check")
     assert plan["confirm"] == digest(raw)
+    with psycopg.connect(r.owner) as db:
+        auth.tenant_scope(db,r.tenant)
+        assert db.execute("SELECT count(*) FROM inv.renewal_departures WHERE tenant=%s",(r.tenant,)).fetchone()==(0,)
+        assert db.execute("SELECT count(*) FROM inv.single_use_proof(%s,'document',%s)",
+                          (r.tenant,"node-departure/"+doc["authorization"])).fetchone()==(0,)
+    assert cycle.cp(*args, "--apply", "--confirm", plan["confirm"])["applied"]
+    # Re-open both transactions with the same signed document. Nothing may be consumed twice.
     assert cycle.cp(*args, "--apply", "--confirm", plan["confirm"])["applied"]
     login.unlink()
     with psycopg.connect(r.owner) as db:
@@ -73,6 +130,12 @@ def depart(linux, cycle):
         assert db.execute("""SELECT count(*) FROM inv.renewal_departures JOIN inv.renewal_departure_closures
           USING(tenant,epoch,authorization_id) WHERE tenant=%s AND epoch=%s AND removed_node=%s""",
                           (r.tenant, r.epoch, removed)).fetchone() == (1,)
+        if pending:
+            other,run = pending
+            assert db.execute("SELECT state FROM inv.runs WHERE tenant_id=%s AND run_id=%s",(other,run)).fetchone()==("planned",)
+            assert db.execute("SELECT state FROM inv.runs WHERE tenant_id=%s AND run_id=%s",(r.tenant,run)).fetchone()==("failed",)
+            assert db.execute("SELECT count(*) FROM inv.evidence WHERE tenant_id=%s AND run_id=%s",(other,run)).fetchone()==(0,)
+            r.mark("FOUR_PENDING_CLOSED_OTHER_TENANT_INTACT_ROLLBACK_OK")
     r.mark("FOUR_DEPARTURE_CLOSED synthetic quarantine and shortened departure wait")
 
 
