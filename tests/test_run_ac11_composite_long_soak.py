@@ -323,6 +323,8 @@ def test_cli_dry_run_writes_reference_report_evidence_and_junit(
     )
     inventory = _inventory()
     storage, hosted = _references(inventory, source=source)
+    # The command line stamps the report with the current time, so the artifact must outlive this run.
+    hosted["artifactExpiresAt"] = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
     inventory_path = tmp_path / "inventory.json"
     storage_path = tmp_path / "storage.json"
     hosted_path = tmp_path / "hosted.json"
