@@ -384,3 +384,13 @@ def test_folder_inherits_only_on_windows_and_rechecks_before_use(monkeypatch, pl
     with pytest.raises(ValueError, match="unexpected ACL"):
         prep.folder(child)
     assert events == ["parent", ("mkdir", options), "child"]
+
+
+def test_founding_gate_does_not_shadow_r3():
+    import sys
+    from pathlib import Path
+
+    assert prep.gate is not sys.modules.get("issuance_gate")
+    directory = Path(prep.gate.__file__).resolve().parent
+    assert str(directory) not in sys.path
+    assert directory.name == "fleet5-node-ca-founding"
