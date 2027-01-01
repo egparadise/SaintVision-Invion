@@ -15,11 +15,19 @@ import win32api, win32security, win32con
 access=win32security.OpenProcessToken(win32api.GetCurrentProcess(),win32con.TOKEN_QUERY|win32con.TOKEN_ADJUST_DEFAULT)
 sid=win32security.GetTokenInformation(access,win32security.TokenUser)[0]
 win32security.SetTokenInformation(access,win32security.TokenOwner,sid)
-root.mkdir()
+sp.run(['powershell.exe','-NoProfile','-Command',r"""
+$ErrorActionPreference='Stop'
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl = [Security.AccessControl.DirectorySecurity]::new()
+$acl.SetOwner($me)
+$acl.SetAccessRuleProtection($true,$false)
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($me,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
+[IO.Directory]::CreateDirectory((Join-Path $env:USERPROFILE 'SaintVisionIssuance'),$acl) | Out-Null
+"""],check=True)
 me=sp.check_output(['whoami','/user','/fo','csv','/nh']).decode('ascii').split('"')[-2]
 def acl(path,rule):
     sp.run(['icacls',path,*rule],check=True,stdout=sp.DEVNULL)
-acl(root,['/inheritance:r','/grant:r','*'+me+':(OI)(CI)F'])
+
 D=root/'product'
 shutil.copytree('tools',D/'tools')
 shutil.copytree('deploy',D/'deploy')
@@ -61,6 +69,9 @@ def site(n,case):
 cfg=dict(hosts={n:site(n,False) for n in list(nodes)[:4]},nodes=nodes)
 (root/'relay.json').write_bytes(json.dumps(cfg,indent=2).replace('\n','\r\n').encode())
 (root/'issuance-transfer.json').write_bytes(canon({n:site(n,True) for n in ['node2','node3']}))
+for target in [root,keys,keys/'node3.pub']:
+    a=sp.run(['powershell.exe','-NoProfile','-NonInteractive','-Command',win.CHECK],env=dict(os.environ,SV_CHECK_PATH=str(target),SV_OWNER_ONLY='0'),capture_output=True)
+    print('ACL',target.name.encode().hex(),a.returncode,[err for err in ('owner','untrusted ACL','null ACL','reparse point','unsupported ACL','local NTFS','Exception','Get-Acl','Get-Item') if err.encode() in a.stderr],flush=True)
 assert Path(relay.ssh(cfg['hosts']['node3'])[0]).samefile(Path(os.environ['SystemRoot'])/'System32/OpenSSH/ssh.exe')
 batch='1'*64
 flags={}
@@ -186,6 +197,8 @@ def test():
             dst.write(binary)
             dst.close()
             assert src.read()==binary
+    p=sp.run(relay.ssh(site('node2',True))[:-1]+['/opt/saintvision/issuance-transfer-node2'],input=binary,capture_output=True)
+    print('direct echo',p.returncode,len(p.stdout),[m for m in ('bad permissions','Permission denied','host key','Host key','not accessible','No such file','invalid format','Connection refused','Could not','Bad owner') if m.encode() in p.stderr])
     echo()
     print('native OpenSSH binary SHA256',digest(binary),keys.name.encode().hex(),flush=True)
     known('node2',route)
