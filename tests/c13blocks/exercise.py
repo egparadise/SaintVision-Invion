@@ -156,27 +156,33 @@ def files():
 def windows():
     tool=S/"observe_five_nodes.py"
     assert digest(tool.read_bytes())=="1ee07a02c77791cb5320de902ea1d66a56b274229ac4ea268f518f0f5d8c72ae"
-    for name,expected in [("!",2),("<empty>",None)]:
-        args=iter([tool,sys.executable,name,A,P/"absent",P/"result"])
+    for idx,(name,root,sha,expected,marker) in enumerate([
+        ("sample",R,A,2,"종료 코드 2"),
+        ("!",str(R)+"\\",A,2,"종료 코드 2"),
+        ("<empty>",R,A,77,"값을 채우세요"),
+        ("sample",A,A,77,"후보 저장소 폴더가 아닙니다"),
+        ("sample",R,"0"*40,0,"커밋이 승인 SHA와 다릅니다"),
+        ("sample",R,"0"*8,77,"소문자 16진수"),
+        ("sample",R/"tools",A,77,"후보 저장소 폴더가 아닙니다"),
+        ("sample",R,A,0,"바뀐 파일이 있습니다"),
+    ]):
+        if idx==7:put(R/"untracked-probe",b"x")
+        args=iter([tool,sys.executable,name,root,sha,P/"absent",P/"result"])
         script=re.sub(r"<[^<>\n]+>",lambda _:str(next(args)),B["44"])
         script="if ($PSVersionTable.PSVersion.Major -ne 5) {exit 91}\ntrap { Write-Host ('position=' + $_.InvocationInfo.ScriptLineNumber); exit 90 }\n"+script
-        script+="\nif ($null -eq $LASTEXITCODE) {exit 77}\nexit $LASTEXITCODE\n"
+        transcript=P/("record"+str(idx))
+        script=f"Start-Transcript -Path '{transcript}' | Out-Null\n"+script+"\n$code=$LASTEXITCODE\nStop-Transcript | Out-Null\nif ($null -eq $code) {exit 77}\nexit $code\n"
         ps=put(P/"block.ps1",script.encode("utf-8-sig"))
         os.environ.pop("PSModulePath",None)
         args=["powershell.exe","-NoProfile","-File",ps]
-        piped=sp.run(args,capture_output=True)
-        print("diagnostic",re.findall(rb"position=[0-9]+",piped.stdout),piped.returncode,[k for k in ["UnicodeEncodeError","RuntimeException","CommandNotFoundException","NativeCommandError","ParserError","FileNotFoundError","SyntaxError","ErrorRecord","UnauthorizedAccess","Exception","Error","Traceback"] if k.encode() in piped.stderr])
-        print("diagnostic",re.findall(rb"[A-Za-z]+(?:Error|Exception|Failed|NotFound)\\b",piped.stderr)[:5])
-        print("diagnostic",re.findall(rb"line [0-9]+",piped.stderr)[:6])
         startup=sp.STARTUPINFO()
         startup.dwFlags |= sp.STARTF_USESHOWWINDOW
         startup.wShowWindow=sp.SW_HIDE
         r=sp.run(args,creationflags=sp.CREATE_NEW_CONSOLE,startupinfo=startup)
         print("block 44",r.returncode)
-        if r.returncode!=(expected or 77):
-            probe=sp.run([sys.executable,"-I",tool,"api","--run",name,"--candidate",A,"--site",P/"absent","--out",P/"result"],capture_output=True)
-            print("diagnostic direct",probe.returncode,"encoding",b"UnicodeEncodeError" in probe.stderr,re.findall(rb"line [0-9]+",probe.stderr)[:6])
-        assert r.returncode==(expected or 77) and not (P/"result").exists()
+        assert r.returncode==expected and not (P/"result").exists()
+        assert marker in transcript.read_text(encoding="utf-8-sig",errors="replace")
+        if idx==7:(R/"untracked-probe").unlink()
 def docker(*args):return cmd("docker",*args)
 def start(name,*args):
     docker("run","-d","--name","saintvision-"+name,"--label","com.docker.compose.project=exercise",*args)
@@ -259,6 +265,9 @@ def inspect(tenant,epoch,version,dsn):
 if __name__=="__main__":
     try:
         assert cmd("git","rev-parse","HEAD")==A
+        if sys.argv[1] in ("inspect","files","db"):
+            cmd("sudo","install","-d","-o",str(os.getuid()),"/opt/saintvision")
+            cmd(sys.executable,"-m","venv","--system-site-packages","--without-pip","/opt/saintvision/venv")
         with tempfile.TemporaryDirectory() as folder:
             P=Path(folder).resolve()
             if os.name=="posix":P.chmod(0o700)
