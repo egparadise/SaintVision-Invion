@@ -601,6 +601,36 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None):
         assert report["approval"] == ("CONSUMED" if recovery.single else "TWO_SIGNATURES")
         if initial:
             print("Five nodes closed after layout verification",flush=True)
+            import pc5_manager as manager
+            from founding_linux import docker
+            import node_layout_endpoint as ep
+            config,worker = ep.paths("node5")
+            cid = json.loads((worker/"fixed-host.json").read_bytes())["container"]
+            assert s12.HEX.fullmatch(cid)
+            docker("stop",cid)
+            settings = dict(cfg,previous=None,generation=1)
+            for path in (worker,config/"state",config):
+                held = ep.PC5/"held-disabled"
+                assert not held.exists()
+                path.rename(held)
+                try:
+                    path.mkdir(mode=0o700)
+                    with pytest.raises(ValueError):
+                        manager.manual(settings,"start")
+                    assert docker("inspect","-f","{{.State.Status}}",cid)=="exited"
+                    print("PC5 refused empty",path.name,flush=True)
+                finally:
+                    if path.exists():
+                        # Manager may take only its two serialization locks in the empty fixture.
+                        for marker in ("boot.lock","leaf-rotation.lock.v4"):
+                            (path/marker).unlink(missing_ok=True)
+                        path.rmdir()
+                    held.rename(path)
+            manager.manual(settings,"start")
+            assert docker("inspect","-f","{{.State.Status}}",cid)=="running"
+            assert s12.collect(s12.relay.routes(cfg),cfg["nodes"],"node5",os.urandom(32).hex(),
+                               time.monotonic()+90)["nodeId"]==cfg["nodes"]["node5"]
+            print("PC5 manual return and fresh floor verified",flush=True)
         if recovery.timed:
             assert recovery.events[-1]["elapsedSeconds"] >= 1200
             assert len([e for e in recovery.events if e["stage"].startswith("issued ")]) == 6
