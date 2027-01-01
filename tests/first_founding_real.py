@@ -357,6 +357,8 @@ def run(linux, doc):
         os.umask(old)
     r.mark("encrypted recovery set")
     if handover:
+        from receipt_trial import receipt
+        receipt(handover,"S12")
         handover.restart()
     secret = secrets.token_hex(32).encode()
     r.put(home / "ca.pw", secret)

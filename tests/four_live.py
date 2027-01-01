@@ -126,8 +126,9 @@ def depart(linux, cycle):
                           (r.tenant, "node-departure", doc["authorization"], raw)).fetchone()
         db.commit()
         auth.tenant_scope(db, r.tenant)
-        remaining, = db.execute("SELECT extract(epoch FROM not_before-clock_timestamp()) FROM inv.single_requests WHERE tenant_id=%s AND request_id=%s",(r.tenant,req)).fetchone()
-        assert 0 < remaining <= 601
+        delay, remaining = db.execute("SELECT extract(epoch FROM not_before-created_at),extract(epoch FROM not_before-clock_timestamp()) FROM inv.single_requests WHERE tenant_id=%s AND request_id=%s",(r.tenant,req)).fetchone()
+        assert delay == 600 and 0 < remaining <= 600
+        print("FOUR_APPROVAL_DELAY",int(delay),float(remaining),flush=True)
         db.commit()
         r.mark("FOUR_DEPARTURE_WAIT_START")
         time.sleep(float(remaining)+0.3)

@@ -450,8 +450,9 @@ def test_read_only_to_founding_first_renewal(tmp_path, monkeypatch, request):
     password = uuid4().hex
     with psycopg.connect(dsn, autocommit=True) as admin:
         assert admin.info.server_version // 10000 == 16
-        assert admin.execute("SELECT datname FROM pg_database WHERE NOT datistemplate").fetchall() == [("postgres",)]
-        admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+        assert sorted(admin.execute("SELECT datname FROM pg_database WHERE NOT datistemplate").fetchall()) == [("postgres",),("saintvision",)]
+        with psycopg.connect(make_conninfo(dsn,dbname=name)) as empty:
+            assert not empty.execute("SELECT 1 FROM pg_namespace WHERE nspname='inv'").fetchall()
     installer = make_conninfo(dsn, dbname=name)
     upgrade(installer, "0074_device_withdrawal")
     with psycopg.connect(installer, autocommit=True) as db:

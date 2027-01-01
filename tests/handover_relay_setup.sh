@@ -5,6 +5,8 @@ test "$GITHUB_ACTIONS" = true && test "$RUNNER_ENVIRONMENT" = github-hosted && t
 umask 077
 base=/opt/saintvision
 if [ "$1" = init ]; then
+    # The hosted image may give the tool cache group write on /opt.
+    stat -c 'PACKAGE_PARENT_BEFORE %u %a' /opt
     bash tests/four_live_setup.sh init
     install -Dm440 "$base/access/sudoers-sv-relay-renewal" /usr/local/share/sv-access/sudoers-sv-relay-renewal
     install -m755 "$base/access/sv-round" /usr/local/sbin/
