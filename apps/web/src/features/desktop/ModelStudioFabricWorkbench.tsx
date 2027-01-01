@@ -1,3 +1,4 @@
+import { fetchModelCommitment } from '@/shared/api/modelCommitmentObservation';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { NodeItem } from '@/contracts/types';
 import type { ModelReleaseResponse } from '@/contracts/model-release-response';
@@ -110,8 +111,34 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
 
   const [verifyMeasurementId, setVerifyMeasurementId] = useState('');
   const [pinUntil, setPinUntil] = useState('');
-  const [releaseLicensePolicy, setReleaseLicensePolicy] = useState('internal-medical-v1');
-  const [releaseClassification, setReleaseClassification] = useState<'public' | 'internal' | 'restricted'>('restricted');
+  const releaseProject = projectId.trim();
+  const releaseModel = regModelId.trim();
+  const releaseVersion = regVersion.trim();
+  const releaseTarget = activeTab === 'registry' && releaseProject && releaseModel && releaseVersion
+    ? JSON.stringify([releaseProject, releaseModel, releaseVersion]) : '';
+  type Classification = 'public' | 'internal' | 'restricted';
+  const [declaration, setDeclaration] = useState<{
+    target: string; license: string; classification: Classification | ''; confirmed: boolean;
+  } | null>(null);
+  useEffect(() => {
+    setDeclaration(null);
+    if (!releaseTarget) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(async () => {
+      try {
+        const stored = await fetchModelCommitment(releaseProject, releaseModel, releaseVersion, signal);
+        if (!signal.aborted) setDeclaration({ target: releaseTarget, license: stored.licensePolicy,
+          classification: stored.classification, confirmed: true });
+      } catch {
+        if (!signal.aborted) setDeclaration({ target: releaseTarget, license: '', classification: '', confirmed: false });
+      }
+    }, 300);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [releaseTarget, releaseProject, releaseModel, releaseVersion]);
+  const current = declaration?.target === releaseTarget ? declaration : null;
+  const releaseLicensePolicy = current?.license ?? '';
+  const releaseClassification = current?.classification ?? '';
 
   const [registryBusy, setRegistryBusy] = useState<null | 'register' | 'verify' | 'pin' | 'release'>(null);
   const [registryError, setRegistryError] = useState<string | null>(null);
@@ -529,7 +556,7 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
     const mId = regModelId.trim();
     const ver = regVersion.trim();
     const licensePolicy = releaseLicensePolicy.trim();
-    if (!mId || !ver || !licensePolicy) {
+    if (!mId || !ver || !licensePolicy || !releaseClassification) {
       setRegistryError('릴리스 대상 모델 ID, 버전, 라이선스 정책을 입력하십시오.');
       return;
     }
@@ -1497,15 +1524,19 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
             <strong style={{ fontSize: '0.8125rem', color: 'var(--color-text-primary)' }}>
               4단계 · 모델 릴리스 승격 (POST /release)
             </strong>
+            <p>{!releaseTarget ? '모델 ID와 버전을 입력하세요.' : !current ? '저장 확정 기록을 확인하고 있습니다.'
+              : current.confirmed ? '저장 확정 기록의 라이선스 정책과 분류를 사용합니다.'
+              : '저장 확정 기록을 읽지 못했습니다. 저장 확정 때 사용한 라이선스 정책과 분류를 입력하세요.'}</p>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'flex-end' }}>
               <label style={fieldLabelStyle}>
                 라이선스 정책 (licensePolicy)
                 <input
                   data-testid="release-license-input"
                   value={releaseLicensePolicy}
+                  readOnly={!current || current.confirmed}
                   maxLength={200}
                   onChange={(e) => {
-                    setReleaseLicensePolicy(e.target.value);
+                    if (current && !current.confirmed) setDeclaration({ ...current, license: e.target.value });
                     pendingReleaseKeyRef.current = null;
                     committedReleaseFingerprintRef.current = null;
                   }}
@@ -1517,13 +1548,15 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
                 <select
                   data-testid="release-classification-select"
                   value={releaseClassification}
+                  disabled={!current || current.confirmed}
                   onChange={(e) => {
-                    setReleaseClassification(e.target.value as 'public' | 'internal' | 'restricted');
+                    if (current && !current.confirmed) setDeclaration({ ...current, classification: e.target.value as Classification });
                     pendingReleaseKeyRef.current = null;
                     committedReleaseFingerprintRef.current = null;
                   }}
                   style={inputStyle}
                 >
+                  <option value="">분류 선택</option>
                   <option value="public">public</option>
                   <option value="internal">internal</option>
                   <option value="restricted">restricted</option>
@@ -1532,7 +1565,7 @@ export const ModelStudioFabricWorkbench: React.FC<ModelStudioFabricWorkbenchProp
               <button
                 type="button"
                 data-testid="release-model-btn"
-                disabled={registryBusy !== null}
+                disabled={registryBusy !== null || !releaseLicensePolicy.trim() || !releaseClassification}
                 onClick={() => void handleReleaseModelVersion()}
                 style={primaryBtnStyle}
               >
