@@ -54,7 +54,8 @@ reader["projectId"] = next(x for x in ("prj_" + "A" * 26, "11111111-1111-4111-81
 relay = Path.home() / "SaintVisionIssuance/relay.json"
 relay.parent.mkdir(exist_ok=True)
 relay.write_text(json.dumps(dict(nodes={f"node{i + 1}": n for i, n in enumerate(ids)})))
-subprocess.run(["openssl", "req", "-x509", "-newkey", "ed25519", "-nodes", "-keyout", str(TEMP / "x.key"), "-out", str(FIELD / "observer-ca.pem"), "-subj", "/CN=trial", "-days", "2"], check=True, capture_output=True)
+subprocess.run(["openssl", "req", "-x509", "-newkey", "ed25519", "-nodes", "-keyout", str(TEMP / "x.key"), "-out", str(TEMP / "x.pem"), "-subj", "/CN=trial", "-days", "2"], check=True)      # the bundled openssl does not take a Korean path
+(FIELD / "observer-ca.pem").write_bytes((TEMP / "x.pem").read_bytes())
 
 
 def place(version=VERSION, alias="없음", more=(), t=None, r=None, bom=False):
