@@ -596,9 +596,9 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
             "protocols": [1, 2],
             "maxConcurrent": 1,
             "totalCpuMillis": 1000,
-            "maxCpuMillisPerExecution": 500,
+            "maxCpuMillisPerExecution": 1000,
             "totalMemoryBytes": 1024 ** 3,
-            "maxMemoryBytesPerExecution": 128 * 1024 ** 2,
+            "maxMemoryBytesPerExecution": 512 * 1024 ** 2,
             "maxWallSeconds": 600,
             "maxLeaseWindowSeconds": 50,
             "renewalPublicKeys": [
@@ -622,8 +622,8 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
             frozenset({"/usr/local/bin/python3"}),
             max_timeout_seconds=120,
             allow_terminal=True,
-            max_cpu_millis=500,
-            max_memory_bytes=128 * 1024**2,
+            max_cpu_millis=1000,
+            max_memory_bytes=512 * 1024**2,
             renewable=True,
         )
         stderr_log = node_dir / "inv-node-stderr.log"
@@ -754,6 +754,7 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
                     "jwks_file": str(jwt_fix.path),
                 },
                 "allowedOrigins": [origin],
+                "approvalLogin": {"portalOrigin": origin},
                 "business": True,
                 "userUploads": True,
                 "configurationReadiness": {"objectStore": obj_store_cfg},
@@ -839,6 +840,7 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
         if fresh:
             grant_op("requester", "can_resume")
         grant_op("requester", "can_git")
+        grant_op("requester", "can_approve")
         grant_op("approver1", "can_approve", str(uuid4()))
         grant_op("approver2", "can_approve", str(uuid4()))
         record_cli("03_operator_grants", "tools/provision_operator_grants.py", {"granted": 7 if fresh else 6})

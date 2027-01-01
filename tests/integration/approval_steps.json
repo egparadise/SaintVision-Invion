@@ -1,0 +1,16 @@
+{
+  "inspect": "bash deploy/intranet/idp-approval-client.sh inspect\n",
+  "open": "bash deploy/intranet/idp-approval-client.sh open\n",
+  "assign": "bash deploy/intranet/idp-approval-client.sh assign\n",
+  "close": "bash deploy/intranet/idp-approval-client.sh close\n",
+  "flow": "bash deploy/intranet/idp-approval-client.sh flow\n",
+  "password": "bash deploy/intranet/idp-approval-client.sh password\n",
+  "otp": "bash deploy/intranet/idp-approval-client.sh otp\n",
+  "client": "bash deploy/intranet/idp-approval-client.sh client\n",
+  "enable": "bash deploy/intranet/idp-approval-client.sh enable\n",
+  "remove-client": "bash deploy/intranet/idp-approval-client.sh remove-client\n",
+  "remove-flow": "bash deploy/intranet/idp-approval-client.sh remove-flow\n",
+  "undo-owner": "bash deploy/intranet/idp-approval-client.sh undo-owner\n",
+  "undo-global": "bash deploy/intranet/idp-approval-client.sh undo-global\n",
+  "verify": "bash deploy/intranet/idp-approval-client.sh verify\n"
+}
