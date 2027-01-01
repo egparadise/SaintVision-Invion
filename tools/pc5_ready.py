@@ -113,7 +113,7 @@ def prepare(docker, port):
     before = desktop()
     require(before, "Desktop backend required")
     existing = inventory(docker,port,show=True)
-    require(input("Updates OFF and temporary interruption of listed running containers accepted? Type RESTART: ") == "RESTART",
+    require(input("Updates OFF, work saved, temporary interruption and isolated node trial accepted? Type RESTART: ") == "RESTART",
             "restart not confirmed")
     return before, existing, port
 

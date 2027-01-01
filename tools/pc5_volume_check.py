@@ -33,6 +33,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("before","after","ready"))
     parser.add_argument("--image", required=True)
+    parser.add_argument("--node-image")
     parser.add_argument("--proof")
     parser.add_argument("--port",type=int)
     args = parser.parse_args()
@@ -48,6 +49,8 @@ def main():
     ready = args.action == "ready"
     if ready:
         import pc5_ready as gate
+        require(args.node_image and re.fullmatch("sha256:[0-9a-f]{64}",args.node_image)
+                and args.node_image!=args.image,"approved node image required")
         backend = gate.prepare(docker,args.port)
     versions = version()
     if not ready:
@@ -92,6 +95,9 @@ def main():
         inspect()
         require(docker("volume","rm",name)==name, "probe cleanup failed")
         if ready:
+            from pc5_probe import prove
+            seconds = prove(docker,args.image,args.node_image,args.port,backend[1])
+            print("PC5_NODE_PROBE_OK", seconds, "seconds synthetic-mTLS")
             print("PC5_READY_OK", down, up, *versions, "updates=off socket=ok restart=no volume=ok")
         else:
             print("PC5 disposable volume persistence verified and probe removed.")

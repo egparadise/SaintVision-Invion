@@ -9,6 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
 import pc5_ready as gate
+import pc5_probe
 import pc5_volume_check as probe
 
 IMAGE = "sha256:"+"a"*64
@@ -110,12 +111,13 @@ def test_full_gate(monkeypatch, capsys, fault):
         assert a==["rm",CID]
         return out(CID)
 
+    monkeypatch.setattr(pc5_probe, "prove", lambda *args: 4.1)
     monkeypatch.setattr(gate, "settings", prefs)
     monkeypatch.setattr(gate, "desktop", backend)
     monkeypatch.setattr(probe, "engine", lambda: ["fake"])
     monkeypatch.setattr(probe.secrets, "token_hex", lambda _:TOKEN)
     monkeypatch.setattr(probe.subprocess,"run",fake)
-    monkeypatch.setattr(sys,"argv",["test","ready","--image",IMAGE,"--port","18443"])
+    monkeypatch.setattr(sys,"argv",["test","ready","--image",IMAGE,"--port","18443","--node-image","sha256:"+"e"*64])
     monkeypatch.setattr("builtins.input",lambda _: "NO" if fault=="cancel" else "RESTART")
     times=iter(range(0,10000,50))
     monkeypatch.setattr(gate,"time",SimpleNamespace(monotonic=lambda:next(times),sleep=lambda _:None))
