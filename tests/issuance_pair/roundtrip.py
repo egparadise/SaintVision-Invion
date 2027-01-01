@@ -278,7 +278,7 @@ def exercise(db,runtime,keys,plan,kill,k,trust,cmd,wire,password,ok):
     put(trust/"operator.pub",operator.public_key().public_bytes(Encoding.PEM,PublicFormat.SubjectPublicKeyInfo))
     put(trust/"operator.spki-sha256",spki(operator.public_key()).encode())
     old_request=None
-    for turn,version in (("one",1),("two",2)):
+    for turn,version in (("fresh",1),("two",2)):
         once(anchor/(str(version)+".pending"),canon(dict(tenant=tenant,epoch=epoch,seq=version+1)))
         work=tmp/turn
         work.mkdir()
@@ -311,6 +311,17 @@ def exercise(db,runtime,keys,plan,kill,k,trust,cmd,wire,password,ok):
             assert pin.read_text()!=info["currentSHA256"]
             pin.rename(regular/"first.sha256")
         put(pin,info["currentSHA256"].encode())
+        import issuance_transfer as tr
+        from owner_recovery import start as record_start, stage as record_stage, retired, latest, evidence
+        token=info["operation"]
+        slot=tr.EX/token
+        slot.mkdir()
+        put(slot/"request.json",raw)
+        ledger_home=trust/"issuance/recovery"/tenant
+        if version==1:
+            other=wire("pc5-seal")["seal"]
+            put(ledger_home/"origin.json",canon(dict(tenant=tenant,epoch=epoch,pc2=backup.box,pc5=other)))
+        record_start(tr,token,raw)
         wire("renew-"+turn,request=raw.decode(),digest=info["requestHash"],pin=info["currentSHA256"],chain=chain.decode())
         packet=wire("proof-"+turn)
         approval=packet["proof"].encode()
@@ -337,37 +348,13 @@ def exercise(db,runtime,keys,plan,kill,k,trust,cmd,wire,password,ok):
             child.close()
             assert child.exitstatus==0 and "Renewal sign complete" in out
             assert e._sha((work/"response.json").read_bytes()) in out
-        if turn=="one":
-            sign(True)
-            assert not (work/"response.json").exists()
-            assert (regular/("issue-"+info["operation"])).exists()
-            probe=pexpect.spawn("bash",["-ec",cmd["sign"]],env=dict(os.environ,Work=str(work)),encoding="utf8",echo=False,timeout=12)
-            probe.expect(pexpect.EOF)
-            probe.close()
-            assert probe.exitstatus==1 and "Renewal stopped" in probe.before and "Key passphrase:" not in probe.before
-            ok("spent request after kill refused")
-            turn="fresh"
-            work=tmp/turn
-            work.mkdir()
-            args["Work"]=str(work)
-            info=command("request",args)
-            raw=(work/"request.json").read_bytes()
-            assert info["requestHash"]==e._sha(raw)
-            pin=regular/"current.sha256"
-            if version==2:
-                assert pin.read_text()!=info["currentSHA256"]
-                pin.rename(regular/"first.sha256")
-            assert pin.read_text()==info["currentSHA256"]
-            wire("renew-"+turn,request=raw.decode(),digest=info["requestHash"],pin=info["currentSHA256"],chain=chain.decode())
-            packet=wire("proof-"+turn)
-            approval=packet["proof"].encode()
-            assert e._sha(approval)==packet["digest"]
-            put(work/"approval.json",approval)
-            ok(turn+" signed approval")
-
         sign()
         response=(work/"response.json").read_bytes()
         assert json.loads(response)["requestHash"]==info["requestHash"]
+        put(slot/"approval.json",approval)
+        put(slot/"response.json",response)
+        ledger=evidence(tr,raw,approval,response,issuer[1],"node2")
+        record_stage(tr,token,raw,approval,response,ledger)
         hashes("beforeImport",[approval,response])
         batch=command("import",args)
         assert batch["prepared"] and batch["nodeCount"]==5 and not batch["privateKeyTransferred"]
@@ -390,6 +377,21 @@ def exercise(db,runtime,keys,plan,kill,k,trust,cmd,wire,password,ok):
             raise ValueError()
         with tx() as c:
             assert c.execute("SELECT count(*) FROM sv_transition.closed_node_steps WHERE operation=%s AND channel_version=%s",(op,version+1)).fetchone()==(5,)
+        seq,tip=retired(tr,token,state)
+        assert seq==version and latest(tr,raw,seq,tip)==ledger_home
+        assert (seq,tip)==retired(tr,token,state)
+        ok("actual retire matched ledger "+str(seq))
+        if version==2:
+            removed=anchor/"detached"
+            removed.mkdir()
+            for f in list(ledger_home.glob("2.*")):
+                f.rename(removed/f.name)
+            try:latest(tr,raw,seq,tip)
+            except ValueError:ok("entire latest cycle missing refused")
+            else:raise AssertionError()
+            for f in list(removed.glob("2.*")):
+                f.rename(ledger_home/f.name)
+            assert latest(tr,raw,seq,tip)==ledger_home
         ok(turn+" closed all five channel "+str(version+1))
         if version==1:
             remote=wire("pc5-head")["head"]

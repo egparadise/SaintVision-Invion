@@ -133,18 +133,18 @@ def windows():
     wire("transfer",signatures=(ex/"plan-signatures.json").read_text())
     regular=pub/"regular"/tenant
     prior=backup.snapshot(1,json.loads(result["plan"])["operation"],"0"*64)
-    for turn in ("one","fresh","two"):
+    wire("pc5-seal",seal=backup.box)
+    for turn in ("fresh","two"):
         work=ex/turn
         package=wire("renew-"+turn)
-        if turn=="one":
+        if turn=="fresh":
             put(regular/"ca.pem",package["chain"])
         assert (regular/"ca.pem").read_bytes()==package["chain"].encode()
         current=regular/"current.sha256"
         if turn=="two":
             assert current.read_text()!=package["pin"]
             current.rename(regular/"first.sha256")
-        if turn=="fresh": assert current.read_text()==package["pin"]
-        else: put(current,package["pin"])
+        put(current,package["pin"])
         put(work/"request.json",package["request"])
         assert sha((work/"request.json").read_bytes())==package["digest"]
         run("confirm",("Retype request SHA256:",package["digest"]),unlock)

@@ -22,6 +22,16 @@ class Trial:
         self.scope=dict(role=role,tenant=tenant,epoch=epoch)
         self.pub=pub
         self.keys={s:base/s/"encrypted.key" for s in (("root","issuer") if role=="pc2" else ("bootstrap","transfer"))}
+        import owner_vault as vault
+        if role=="pc5":
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+            from cryptography.hazmat.primitives import serialization as s
+            for part,folder in (("enable","approval-mode/writer-operator"),("operator","writer-operator")):
+                target=base/folder/"operator.pk8"
+                target.parent.mkdir(parents=True)
+                password[part]=secrets.token_hex(24)
+                once(target,Ed25519PrivateKey.generate().private_bytes(s.Encoding.PEM,s.PrivateFormat.PKCS8,s.BestAvailableEncryption(password[part].encode())))
+                self.keys[part]=target
         self.storage=Path(tempfile.mkdtemp())
         self.secret=secrets.token_bytes(32)
         self.inner=password
@@ -31,18 +41,16 @@ class Trial:
             data=p.read_bytes()
             load_pem_private_key(data,password[s].encode())
             material[s]=enc(data)
-        salt,nonce=os.urandom(16),os.urandom(12)
-        box=salt+nonce+self.aead(salt).encrypt(nonce,canon(material),canon(self.scope))
+        box=vault.pack(role,tenant,{k:p.read_bytes() for k,p in self.keys.items()},self.secret)
         self.box=digest(box)
         once(self.storage/"locked",box)
         assert self.open()==material
         ok(role+" sealed once")
-    def aead(self,salt):
-        return AESGCM(Scrypt(salt=salt,length=32,n=2**17,r=8,p=1).derive(self.secret))
     def open(self):
+        import owner_vault as vault
         b=(self.storage/"locked").read_bytes()
         assert digest(b)==self.box
-        return json.loads(self.aead(b[:16]).decrypt(b[16:28],b[28:],canon(self.scope)))
+        return {k:enc(v) for k,v in vault.unpack(b,self.scope["role"],self.scope["tenant"],self.secret).items()}
     def paths(self):
         out={}
         for name in ("bootstrap","spent","regular"):
