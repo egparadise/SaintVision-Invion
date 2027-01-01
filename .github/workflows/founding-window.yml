@@ -8,7 +8,7 @@ jobs:
   rehearsal:
     if: github.ref == 'refs/heads/ci/codex/founding-window'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,6 +22,15 @@ jobs:
           sudo apt-get install -y age
           python -m pip install . ./services/control-plane pytest httpx uvicorn pexpect
           PYTHONPATH=tools python -m pytest -q tests/test_node_approval_server.py tests/test_node_approval_target.py
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ce1e360536cc91e8869fff3965a3a9cad93b007b
+          path: access-trial
+      - name: Prepare isolated relay
+        run: |
+          echo '2787d9d101a86a42c78a4e0bd2e24adf0febf879d36c6542265a61a65b7fba4b  tests/site_renewal_step.py' | sha256sum -c
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS env PATH="$PATH" bash tests/handover_relay_setup.sh init
       - name: Build deployment recipes and prepare isolated services
         run: |
           set -euo pipefail
@@ -76,3 +85,17 @@ jobs:
           grep -F S3_READER_S4_INSTALLER_S9_FOUNDING_FIRST_RENEWAL_OK "$RUNNER_TEMP/founding.log"
           grep -F NB180_UNSWAPPED_REJECTED "$RUNNER_TEMP/founding.log"
           test "$(grep -cF FIRST_RELAY_SEALED "$RUNNER_TEMP/founding.log")" = 5
+          for label in "incomplete rejected" "other-epoch rejected" "prior-S8 rejected" "S11 restored, compared, removed"; do
+            test "$(grep -Fc "NB137A $label" "$RUNNER_TEMP/founding.log")" = 1
+          done
+          test "$(grep -Fc COLD_RESTORE_OK "$RUNNER_TEMP/founding.log")" = 1
+          for mark in "OVERLAP_SECONDS_OK 1 14400" "OVERLAP_SECONDS_OK 2 21600" OVERLAP_14400_REJECTED_NO_CHANGE S3_SECOND_RENEWAL_RETIRED_OK RENEWAL_LOGIN_LIFECYCLE_OK; do
+            test "$(grep -Fc "$mark" "$RUNNER_TEMP/founding.log")" = 1
+          done
+          for stage in install finalize; do
+            test "$(grep -Fc "NB182_SCOPES_OK $stage 5" "$RUNNER_TEMP/founding.log")" = 1
+            for slot in node{1..5}; do
+              test "$(grep -Fc "SECOND_RELAY_VERIFIED $stage $slot" "$RUNNER_TEMP/founding.log")" = 1
+              test "$(grep -Fc "ONLY_STOP_LOGIN_ACCEPTED $stage $slot" "$RUNNER_TEMP/founding.log")" = 1
+            done
+          done

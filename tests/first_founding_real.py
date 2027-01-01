@@ -385,7 +385,7 @@ def run(linux, doc):
         r.put(csrs[node], linux.csrs[slot])
     if not handover:
         _, stop_dsn = stop_login(linux.state, r.owner)
-    labels = ["five-renew"] if handover else ["five-renew", "five-rerenew"]
+    labels = ["five-renew", "five-rerenew"]
     for number, label in enumerate(labels, 1):
         cycle = RegularCycle(
             pilot=normal / "tools/lan_pilot.py",
@@ -400,6 +400,11 @@ def run(linux, doc):
         )
         split(linux, cycle, csrs, number, secret)
         r.mark(label + " prepared")
+        if handover and number == 2:
+            from handover_second import journey
+            handover.stop_login("check")
+            journey(linux, cycle, doc)
+            break
         if os.getenv("INV_FOUR_RELAY") == "1" and number == 2:
             from four_live import journey
             linux.operation = doc["operation"]
@@ -502,4 +507,6 @@ def run(linux, doc):
             raise AssertionError("retired connection accepted")
     except psycopg.OperationalError:
         pass
+    if handover:
+        handover.check()
     r.mark("RENEWAL_LOGIN_LIFECYCLE_OK")
