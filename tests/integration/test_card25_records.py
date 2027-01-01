@@ -293,6 +293,11 @@ def test_row52_folder_samples(a):
         page = a.login(actor)
         page.get_by_test_id("header-tab-fabric").click()
         page.get_by_role("tab", name="스토리지 기여 원장").click()
+        if actor == "requester":
+            # The lists above the button move it while they load, and a click during that move hits nothing.
+            expect(page.get_by_text("inv://datasets/data.bin@1/data.bin").first).to_be_visible()
+            expect(page.get_by_test_id("storage-sample-folder")).to_have_value(contribution)
+            expect(page.get_by_test_id("storage-sample-run")).to_have_value(run)
         return page.get_by_test_id("storage-sample-request-btn"), page.get_by_test_id("storage-sample-state")
 
     def press(button, name):
@@ -308,8 +313,6 @@ def test_row52_folder_samples(a):
 
     # Neither end is set up for samples yet, as right after the installation. Each refusal records nothing.
     button, state = open_storage()
-    expect(a.page.get_by_test_id("storage-sample-folder")).to_have_value(contribution)
-    expect(a.page.get_by_test_id("storage-sample-run")).to_have_value(run)
     is_state(state, "none", "아직 요청하지 않았습니다")
     assert press(button, "server-not-set") == (503, "SYS-0001")
     is_state(state, "refused", "이 서버에 표본 점검이 설정되지 않았습니다")
