@@ -159,7 +159,6 @@ jobs:
           for _ in $(seq 1 60); do test -s "$INV_PART_WRITER_PROOF" && exit 0; sleep 1; done
           cat "$RUNNER_TEMP/attest.log"; exit 1
       - name: Prepare the names and certificate tool of the real login server
-        if: matrix.artifact == 'real-login'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq libnss3-tools nginx
