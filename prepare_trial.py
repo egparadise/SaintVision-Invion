@@ -121,7 +121,7 @@ ok("3.14가 아닌 등록 거절", code and "3.14가 아닙니다" in out and un
 code, out = block(place())
 ok("Python이 없으면 설치 파일을 달라고 함", code and "관측용 Python이 없습니다" in out and untouched(), out)
 show = """$k='HKLM:/SOFTWARE/Microsoft/Windows/CurrentVersion/Uninstall','HKLM:/SOFTWARE/WOW6432Node/Microsoft/Windows/CurrentVersion/Uninstall'
-Get-ChildItem $k | Get-ItemProperty | Where-Object DisplayName -like 'Python 3.14*' | ForEach-Object { $_.DisplayName + ' | ' + $_.DisplayVersion + ' | ' + $_.QuietUninstallString }"""
+Get-ChildItem $k | Get-ItemProperty | Where-Object DisplayName -like 'Python 3.14*' | ForEach-Object { $_.DisplayName + ' | ' + $_.DisplayVersion + ' | ' + $_.PSChildName }"""
 ps = lambda text: subprocess.run(["powershell.exe", "-NoProfile", "-Command", text], capture_output=True, text=True, env={k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}).stdout
 there = ps(show)
 print("the image's own Python 3.14:", there or "none", ps("(Get-Item HKLM:/SOFTWARE/Python/PythonCore/3.14/InstallPath -EA 0).GetValue('')"))
@@ -129,8 +129,8 @@ if ps("Test-Path HKLM:/SOFTWARE/Python/PythonCore/3.14/InstallPath").strip() == 
     code, out = block(place(), setup=installer)
     ok("다른 곳의 모든 사용자용 3.14를 건드리지 않음", code and "이미 다른 곳에" in out and untouched() and ps(show) == there, out)
 for line in there.splitlines():        # the PC this is for has none; take the image's away
-    if line.split(" | ")[2].strip():
-        print("removed", line.split(" | ")[0], subprocess.run(line.split(" | ")[2]).returncode)
+    if re.fullmatch(r"\{[0-9A-Fa-f-]{36}\}", line.split(" | ")[2].strip()):
+        print("removed", line.split(" | ")[0], subprocess.run(["msiexec.exe", "/x", line.split(" | ")[2].strip(), "/qn", "/norestart"]).returncode)
 if subprocess.run(["reg", "query", r"HKLM\SOFTWARE\Python\PythonCore\3.14"], capture_output=True).returncode == 0:
     subprocess.run(["reg", "delete", r"HKLM\SOFTWARE\Python\PythonCore\3.14", "/f"], check=True)
 print("left:", ps(show) or "none")
