@@ -1,0 +1,240 @@
+name: Collector cut between files
+'on':
+  push:
+    branches:
+    - ci/claude/reconnect-exact
+permissions:
+  contents: read
+jobs:
+  root-kill:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PITR_DATA: /mnt/pitr-data
+      PITR_OFFSITE: /mnt/pitr-offsite
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y -qq age
+    - name: Two separate file systems
+      run: "for row in \"$PITR_DATA:6G\" \"$PITR_OFFSITE:3G\"; do\n  image=\"$RUNNER_TEMP/$(basename \"${row%%:*}\").img\"\n  truncate -s \"${row##*:}\" \"$image\"\n  mkfs.ext4 -q \"$image\"\n  loop=$(sudo losetup -f --show \"$image\")\n  sudo mkdir -p \"${row%%:*}\"\n  sudo mount \"$loop\" \"${row%%:*}\"\n  sudo rmdir \"${row%%:*}/lost+found\"\n  sudo chown \"$(id -u):$(id -g)\" \"${row%%:*}\"\ndone\n"
+    - name: SSH to this machine
+      run: 'sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends sshfs openssh-server
+
+        sudo systemctl start ssh
+
+        mkdir -p ~/.ssh && chmod 700 ~/.ssh
+
+        ssh-keygen -q -t ed25519 -N '''' -f ~/.ssh/id_ed25519
+
+        cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys
+
+        chmod 600 ~/.ssh/authorized_keys
+
+        ssh-keyscan 127.0.0.1 >> ~/.ssh/known_hosts
+
+        '
+    - name: Connect as the product does
+      run: 'sudo mkdir -p /mnt/pitr-sshfs && sudo chown "$(id -u):$(id -g)" /mnt/pitr-sshfs
+
+        sudo install -d /etc/saintvision /etc/systemd/system/sv-pitr-offsite.service.d
+
+        printf ''FAR=%s@127.0.0.1:%s\nSEEN=/mnt/pitr-sshfs\n'' "$USER" "$PITR_OFFSITE" | sudo tee /etc/saintvision/pitr-offsite.env >/dev/null
+
+        printf ''[Service]\nUser=%s\n'' "$USER" | sudo tee /etc/systemd/system/sv-pitr-offsite.service.d/account.conf >/dev/null
+
+        sudo install -m 0644 deploy/release/sv-pitr-offsite.service /etc/systemd/system/
+
+        sudo systemd-analyze verify /etc/systemd/system/sv-pitr-offsite.service
+
+        sudo systemctl daemon-reload
+
+        sudo systemctl enable --now sv-pitr-offsite.service
+
+        connected() { for _ in $(seq 40); do findmnt -no FSTYPE /mnt/pitr-sshfs && return; sleep 1; done; journalctl -u sv-pitr-offsite.service --no-pager | tail -20; return 1; }
+
+        connected
+
+        '
+    - name: Send while the connection changes
+      run: 'touch /dev/null
+
+        timeout 600 python reconnect_exact.py root kill'
+  root-stop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PITR_DATA: /mnt/pitr-data
+      PITR_OFFSITE: /mnt/pitr-offsite
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y -qq age
+    - name: Two separate file systems
+      run: "for row in \"$PITR_DATA:6G\" \"$PITR_OFFSITE:3G\"; do\n  image=\"$RUNNER_TEMP/$(basename \"${row%%:*}\").img\"\n  truncate -s \"${row##*:}\" \"$image\"\n  mkfs.ext4 -q \"$image\"\n  loop=$(sudo losetup -f --show \"$image\")\n  sudo mkdir -p \"${row%%:*}\"\n  sudo mount \"$loop\" \"${row%%:*}\"\n  sudo rmdir \"${row%%:*}/lost+found\"\n  sudo chown \"$(id -u):$(id -g)\" \"${row%%:*}\"\ndone\n"
+    - name: SSH to this machine
+      run: 'sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends sshfs openssh-server
+
+        sudo systemctl start ssh
+
+        mkdir -p ~/.ssh && chmod 700 ~/.ssh
+
+        ssh-keygen -q -t ed25519 -N '''' -f ~/.ssh/id_ed25519
+
+        cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys
+
+        chmod 600 ~/.ssh/authorized_keys
+
+        ssh-keyscan 127.0.0.1 >> ~/.ssh/known_hosts
+
+        '
+    - name: Connect as the product does
+      run: 'sudo mkdir -p /mnt/pitr-sshfs && sudo chown "$(id -u):$(id -g)" /mnt/pitr-sshfs
+
+        sudo install -d /etc/saintvision /etc/systemd/system/sv-pitr-offsite.service.d
+
+        printf ''FAR=%s@127.0.0.1:%s\nSEEN=/mnt/pitr-sshfs\n'' "$USER" "$PITR_OFFSITE" | sudo tee /etc/saintvision/pitr-offsite.env >/dev/null
+
+        printf ''[Service]\nUser=%s\n'' "$USER" | sudo tee /etc/systemd/system/sv-pitr-offsite.service.d/account.conf >/dev/null
+
+        sudo install -m 0644 deploy/release/sv-pitr-offsite.service /etc/systemd/system/
+
+        sudo systemd-analyze verify /etc/systemd/system/sv-pitr-offsite.service
+
+        sudo systemctl daemon-reload
+
+        sudo systemctl enable --now sv-pitr-offsite.service
+
+        connected() { for _ in $(seq 40); do findmnt -no FSTYPE /mnt/pitr-sshfs && return; sleep 1; done; journalctl -u sv-pitr-offsite.service --no-pager | tail -20; return 1; }
+
+        connected
+
+        '
+    - name: Send while the connection changes
+      run: 'touch /dev/null
+
+        timeout 600 python reconnect_exact.py root stop'
+  sub-kill:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PITR_DATA: /mnt/pitr-data
+      PITR_OFFSITE: /mnt/pitr-offsite
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y -qq age
+    - name: Two separate file systems
+      run: "for row in \"$PITR_DATA:6G\" \"$PITR_OFFSITE:3G\"; do\n  image=\"$RUNNER_TEMP/$(basename \"${row%%:*}\").img\"\n  truncate -s \"${row##*:}\" \"$image\"\n  mkfs.ext4 -q \"$image\"\n  loop=$(sudo losetup -f --show \"$image\")\n  sudo mkdir -p \"${row%%:*}\"\n  sudo mount \"$loop\" \"${row%%:*}\"\n  sudo rmdir \"${row%%:*}/lost+found\"\n  sudo chown \"$(id -u):$(id -g)\" \"${row%%:*}\"\ndone\n"
+    - name: SSH to this machine
+      run: 'sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends sshfs openssh-server
+
+        sudo systemctl start ssh
+
+        mkdir -p ~/.ssh && chmod 700 ~/.ssh
+
+        ssh-keygen -q -t ed25519 -N '''' -f ~/.ssh/id_ed25519
+
+        cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys
+
+        chmod 600 ~/.ssh/authorized_keys
+
+        ssh-keyscan 127.0.0.1 >> ~/.ssh/known_hosts
+
+        '
+    - name: Connect as the product does
+      run: 'sudo mkdir -p /mnt/pitr-sshfs && sudo chown "$(id -u):$(id -g)" /mnt/pitr-sshfs
+
+        sudo install -d /etc/saintvision /etc/systemd/system/sv-pitr-offsite.service.d
+
+        printf ''FAR=%s@127.0.0.1:%s\nSEEN=/mnt/pitr-sshfs\n'' "$USER" "$PITR_OFFSITE" | sudo tee /etc/saintvision/pitr-offsite.env >/dev/null
+
+        printf ''[Service]\nUser=%s\n'' "$USER" | sudo tee /etc/systemd/system/sv-pitr-offsite.service.d/account.conf >/dev/null
+
+        sudo install -m 0644 deploy/release/sv-pitr-offsite.service /etc/systemd/system/
+
+        sudo systemd-analyze verify /etc/systemd/system/sv-pitr-offsite.service
+
+        sudo systemctl daemon-reload
+
+        sudo systemctl enable --now sv-pitr-offsite.service
+
+        connected() { for _ in $(seq 40); do findmnt -no FSTYPE /mnt/pitr-sshfs && return; sleep 1; done; journalctl -u sv-pitr-offsite.service --no-pager | tail -20; return 1; }
+
+        connected
+
+        '
+    - name: Send while the connection changes
+      run: 'touch /dev/null
+
+        timeout 600 python reconnect_exact.py sub kill'
+  sub-stop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PITR_DATA: /mnt/pitr-data
+      PITR_OFFSITE: /mnt/pitr-offsite
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y -qq age
+    - name: Two separate file systems
+      run: "for row in \"$PITR_DATA:6G\" \"$PITR_OFFSITE:3G\"; do\n  image=\"$RUNNER_TEMP/$(basename \"${row%%:*}\").img\"\n  truncate -s \"${row##*:}\" \"$image\"\n  mkfs.ext4 -q \"$image\"\n  loop=$(sudo losetup -f --show \"$image\")\n  sudo mkdir -p \"${row%%:*}\"\n  sudo mount \"$loop\" \"${row%%:*}\"\n  sudo rmdir \"${row%%:*}/lost+found\"\n  sudo chown \"$(id -u):$(id -g)\" \"${row%%:*}\"\ndone\n"
+    - name: SSH to this machine
+      run: 'sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends sshfs openssh-server
+
+        sudo systemctl start ssh
+
+        mkdir -p ~/.ssh && chmod 700 ~/.ssh
+
+        ssh-keygen -q -t ed25519 -N '''' -f ~/.ssh/id_ed25519
+
+        cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys
+
+        chmod 600 ~/.ssh/authorized_keys
+
+        ssh-keyscan 127.0.0.1 >> ~/.ssh/known_hosts
+
+        '
+    - name: Connect as the product does
+      run: 'sudo mkdir -p /mnt/pitr-sshfs && sudo chown "$(id -u):$(id -g)" /mnt/pitr-sshfs
+
+        sudo install -d /etc/saintvision /etc/systemd/system/sv-pitr-offsite.service.d
+
+        printf ''FAR=%s@127.0.0.1:%s\nSEEN=/mnt/pitr-sshfs\n'' "$USER" "$PITR_OFFSITE" | sudo tee /etc/saintvision/pitr-offsite.env >/dev/null
+
+        printf ''[Service]\nUser=%s\n'' "$USER" | sudo tee /etc/systemd/system/sv-pitr-offsite.service.d/account.conf >/dev/null
+
+        sudo install -m 0644 deploy/release/sv-pitr-offsite.service /etc/systemd/system/
+
+        sudo systemd-analyze verify /etc/systemd/system/sv-pitr-offsite.service
+
+        sudo systemctl daemon-reload
+
+        sudo systemctl enable --now sv-pitr-offsite.service
+
+        connected() { for _ in $(seq 40); do findmnt -no FSTYPE /mnt/pitr-sshfs && return; sleep 1; done; journalctl -u sv-pitr-offsite.service --no-pager | tail -20; return 1; }
+
+        connected
+
+        '
+    - name: Send while the connection changes
+      run: 'touch /dev/null
+
+        timeout 600 python reconnect_exact.py sub stop'
