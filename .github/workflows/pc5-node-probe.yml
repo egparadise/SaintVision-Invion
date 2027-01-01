@@ -34,7 +34,7 @@ jobs:
       - name: Run isolated management and heartbeat
         run: |
           PYTHONPATH=tools python - <<'PY'
-          import subprocess as sp, traceback, sys, re, os
+          import subprocess as sp, traceback, sys, re, os, json
           from pc5_probe import prove
           from pc5_ready import inventory
           def call(*args):
@@ -44,6 +44,10 @@ jobs:
                   for file, n in re.findall(r'File "[^"]*/([a-z_]+.py)", line (\d+)', p.stderr.decode(errors="ignore")):
                       print("PROBE_FRAME",file,n)
                   raise ValueError("docker")
+              if args[0]=="inspect":
+                  item=json.loads(p.stdout)[0]
+                  print("PROBE_STATE",item["State"]["Status"],item["State"]["ExitCode"],
+                        sorted(item["NetworkSettings"]["Ports"] or {}),len(item["NetworkSettings"]["Networks"]))
               return p.stdout.decode().strip()
           try:
               ids = [call("image","inspect","-f","{{.Id}}",name+":trial") for name in ("probe-manager","probe-node")]

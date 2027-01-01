@@ -61,12 +61,13 @@ class Fixture:
         if cmd[:2]==("network","ls"):
             return NAME if self.network else ""
         if cmd[:2]==("network","create"):
-            assert "--internal" in cmd
+            assert all(k+"=false" in cmd for k in probe.BRIDGE)
             self.network=True
             return NET
         if cmd[:2]==("network","inspect"):
             assert self.network and cmd[-1]==NET
-            return json.dumps([dict(Id=NET,Name=NAME,Labels=self.labels,Internal=True,Driver="bridge")])
+            return json.dumps([dict(Id=NET,Name=NAME,Labels=self.labels,Internal=False,Driver="bridge",Containers={},
+                                   Options={k:"false" for k in probe.BRIDGE})])
         if cmd[0]=="run":
             assert "--rm" in cmd and MANAGER in cmd and not any("docker.sock" in v for v in cmd)
             if "peer" in cmd:

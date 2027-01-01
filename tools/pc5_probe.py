@@ -13,6 +13,7 @@ from pc5_manager import BASE, PREFIX, VOLUME
 from pc5_ready import inventory
 
 LABEL = "ai.saintvision.pc5.disposable"
+BRIDGE = ["com.docker.network.bridge.enable_ip_masquerade","com.docker.network.bridge.enable_icc"]
 SCRIPT = PREFIX+"tools/pc5_probe_linux.py"
 
 
@@ -43,7 +44,9 @@ def prove(docker, manager, image, port, existing):
     def check_network():
         net, = json.loads(docker("network","inspect",network))
         require(net["Id"]==network and net["Name"]==name and net["Labels"]=={LABEL:token}
-                and net["Internal"] is True and net["Driver"]=="bridge", "trial network changed")
+                and net["Internal"] is False and net["Driver"]=="bridge"
+                and all(net["Options"].get(k)=="false" for k in BRIDGE)
+                and set(net["Containers"] or {}) <= ({cid} if cid else set()), "trial network changed")
 
     def container():
         doc, = json.loads(docker("inspect","--type=container",cid))
@@ -101,6 +104,7 @@ def prove(docker, manager, image, port, existing):
         require(actual=={(name,"/config","config",True),(name,"/state","config/state",False)},"mounts differ")
         require(docker("start",cid)==cid,"trial start failed")
         doc = container()
+        check_network()
         require(doc["NetworkSettings"]["Ports"]=={"8443/tcp":[{"HostIp":"127.0.0.1","HostPort":str(local)}]}
                 and set(doc["NetworkSettings"]["Networks"])=={name}, "loopback only")
         pin = record["pins"][index]
@@ -125,7 +129,8 @@ def prove(docker, manager, image, port, existing):
     try:
         require(docker("volume","create","--driver","local","--label",label,name)==name,"trial volume")
         volume = True
-        network = docker("network","create","--internal","--driver=bridge","--label",label,name)
+        network = docker("network","create","--driver=bridge","--opt",BRIDGE[0]+"=false",
+                         "--opt",BRIDGE[1]+"=false","--label",label,name)
         require(HEX.fullmatch(network),"trial network")
         check_network()
         record = json.loads(helper("generate",token,image,manager,str(local)))
