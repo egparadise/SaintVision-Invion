@@ -2049,8 +2049,13 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             # Register version 1.0.0 of primary model in UI WITH run1_id + dataset + Git + passing stub eval!
                             app1_page.get_by_test_id("input-model-id").fill(model_id)
                             app1_page.get_by_test_id("input-register-version").fill("1.0.0")
-                            app1_page.get_by_test_id("input-register-sha256").fill(uploaded_sha)
-                            expect(app1_page.get_by_test_id("input-register-bytesize")).to_have_value(str(uploaded_size))
+                            # This account can approve but cannot list the requester's files.
+                            with app1_page.expect_response(lambda r: r.url.endswith("/storage/files")) as listing:
+                                app1_page.get_by_test_id("input-register-sha256").fill(uploaded_sha)
+                            assert listing.value.status == 403
+                            size_field = app1_page.get_by_test_id("input-register-bytesize")
+                            expect(size_field).to_be_editable()
+                            expect(size_field).to_have_value("")
                             without_run_cb_visible = app1_page.get_by_test_id("register-without-run").is_visible()
                             without_run_btn_disabled = app1_page.get_by_test_id("btn-register-version").is_disabled()
                             assert without_run_cb_visible and without_run_btn_disabled, (
@@ -2076,6 +2081,12 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             ).to_have_count(1, timeout=15_000)
                             app1_page.get_by_test_id("select-register-eval-run").select_option(pass_eval_run_id)
                             expect(app1_page.get_by_test_id("register-evidence-missing")).to_have_count(0, timeout=5_000)
+                            expect(size_field).to_be_editable()
+                            expect(size_field).to_have_value("")
+                            expect(app1_page.get_by_test_id("btn-register-version")).to_be_disabled()
+                            size_field.fill("0")
+                            expect(app1_page.get_by_test_id("btn-register-version")).to_be_disabled()
+                            size_field.fill(str(uploaded_size))
                             expect(app1_page.get_by_test_id("btn-register-version")).to_be_enabled(timeout=5_000)
                             register_run_note_text = app1_page.get_by_test_id("register-run-note").inner_text()
                             shot_mod_create = take_shot(app1_page, "08b_model_created_panel.png")
