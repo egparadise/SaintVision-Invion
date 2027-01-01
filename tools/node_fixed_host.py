@@ -26,14 +26,62 @@ def object_id(directory, uid):
     return [info.st_dev, info.st_ino]
 
 
+def founding_objects(config, *, create=False):
+    from contextlib import ExitStack
+    from node_fixed_files import marker_object
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+    with ExitStack() as stack:
+        secure(config)
+        result = []
+        fd = None
+        held = []
+        for name,uid in ((config,0),("state",1000),("journal",1000)):
+            child = os.open(name,flags,dir_fd=fd)
+            stack.callback(os.close,child)
+            info = os.fstat(child)
+            require(info.st_uid == uid and not info.st_mode & 0o022 and
+                    (name!="journal" or stat.S_IMODE(info.st_mode)==0o700), "unsafe source")
+            held.append((fd,name,info))
+            result.append(marker_object(child,create=create))
+            fd=child
+        for parent,name,info in held:
+            require(os.path.samestat(info,os.stat(name,dir_fd=parent,follow_symlinks=False)), "source replaced")
+        return result
+
+
+def check_objects(objects):
+    require(len(objects)==3 and all(type(o) is dict and set(o)=={"inode","markerInode","markerSha256"}
+            and all(type(o[k]) is int and o[k]>0 for k in ("inode","markerInode"))
+            and HEX.fullmatch(o["markerSha256"]) for o in objects)
+            and len({o["markerSha256"] for o in objects})==3, "invalid founding objects")
+
+
+def check_sources(binding):
+    config,state = Path(binding["configSource"]),Path(binding["stateSource"])
+    if "journalObject" in binding:
+        expected = [binding[k+"Object"] for k in ("config","state","journal")]
+        check_objects(expected)
+        require(state == config/"state" and founding_objects(config)==expected, "changed founding storage")
+    else:
+        require(object_id(config,0)==binding["configObject"] and object_id(state,1000)==binding["stateObject"],
+                "configured source identity changed; signed relocation required")
+
+
 def check_binding(binding):
     """Same closed shape for live hosts, offline signatures and renewal archives."""
     from node_signed_layout import volume_binding, canonical, PC5_ROOT
     require(type(binding) is dict and FIELDS <= set(binding), "incomplete host")
     extra = volume_binding(binding["configSource"])
+    objects = [binding["configObject"],binding["stateObject"]]
+    if "journalObject" in binding:
+        check_objects([*objects,binding["journalObject"]])
+        extra["journalObject"]=binding["journalObject"]
+    else:
+        require(all(type(o) is list and len(o)==2 and all(type(i) is int and i>0 for i in o)
+                    for o in objects), "invalid legacy binding")
     require(set(binding) == FIELDS | set(extra)
-            and bool(extra) == (binding["workerRoot"] == PC5_ROOT + "/worker")
-            and bool(extra) == (binding["stateSource"] == PC5_ROOT + "/config/state")
+            and ("volume" in extra) == (binding["workerRoot"] == PC5_ROOT + "/worker")
+            and ("volume" in extra) == (binding["stateSource"] == PC5_ROOT + "/config/state")
             and canonical({k:binding[k] for k in extra}) == canonical(extra)
             and HEX.fullmatch(binding["executable"]), "signed host binding differs")
 
@@ -46,8 +94,7 @@ def inspect_target(root, trust=TRUST, *, admitted_at=None):
     require(binding["workerRoot"] == str(root), "wrong worker root")
     config = Path(binding["configSource"])
     state = Path(binding["stateSource"])
-    require(object_id(config,0) == binding["configObject"] and object_id(state,1000) == binding["stateObject"],
-            "configured source identity changed; signed relocation required")
+    check_sources(binding)
     approval = secure(config/"transition-layout"/"layout.json").read_bytes()
     require(digest(approval) == binding["layout"], "installed layout digest differs")
     signature = secure(config/"transition-layout"/"layout.sig").read_bytes()

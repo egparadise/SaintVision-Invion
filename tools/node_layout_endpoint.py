@@ -93,6 +93,9 @@ def documents(q, entry, gid, objects):
     fixed = dict(common, purpose=host.PURPOSE, workerRoot=root.as_posix(), container=entry["Id"],
                  layout=digest(canonical(doc)), configObject=objects[0], stateObject=objects[1],
                  executable=q["executable"], **layout.volume_binding(config.as_posix()))
+    if "operation" in q:
+        host.check_objects(objects)
+        fixed["journalObject"] = objects[2]
     return dict(layout=doc, host=fixed)
 
 
@@ -120,7 +123,8 @@ def measure(q):
     config, root = paths(q["slot"])
     secure(root)
     require(root.is_dir() and stat.S_IMODE(root.stat().st_mode) == 0o700, "worker root")
-    objects = [host.object_id(config, 0), host.object_id(config / "state", 1000)]
+    objects = (host.founding_objects(config) if "operation" in q else
+               [host.object_id(config, 0), host.object_id(config / "state", 1000)])
     others = [secure(TRUST), config, config / "state"]
     require(all(not root.is_relative_to(p) and not p.is_relative_to(root)
                 and not os.path.samefile(root, p) for p in others), "overlapping worker root")
@@ -229,7 +233,4 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
-        import traceback
-        for frame in traceback.extract_tb(exc.__traceback__):
-            print(Path(frame.filename).name, frame.lineno, file=sys.stderr)
         raise SystemExit("Layout endpoint refused (" + type(exc).__name__ + ")") from None

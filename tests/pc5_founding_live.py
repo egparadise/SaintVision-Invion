@@ -118,6 +118,16 @@ assert {x.name for x in (home/"worker").iterdir()} <= {"boot.lock","leaf-rotatio
 (home/"worker").rename(home/"empty-with-locks")
 lost.rename(home/"worker")
 print("refused return with empty worker state",flush=True)
+for sub in ("config","config/state","config/state/journal"):
+    marker = home/sub/".sv-founding-id"
+    saved=marker.with_suffix(".saved")
+    marker.rename(saved)
+    marker.write_bytes(os.urandom(saved.stat().st_size))
+    marker.chmod(0o400)
+    assert sp.run(start,capture_output=True).returncode
+    marker.unlink()
+    saved.rename(marker)
+print("three substituted persistent markers refused",flush=True)
 block = home/"worker/boot-isolated"
 block.touch()
 assert sp.run(start, capture_output=True).returncode

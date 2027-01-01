@@ -41,6 +41,9 @@ def check(q, docs):
                   stateSource=(config / "state").as_posix())
     extra = layout.volume_binding(config.as_posix())
     host.check_binding(b)
+    require(("operation" in q)==("journalObject" in b),"wrong host format")
+    if "operation" in q:
+        extra["journalObject"]=b["journalObject"]
     require(set(docs) == {"layout", "host"}
             and all(str(UUID(q[k])) == q[k] for k in ("tenant", "epoch"))
             and datetime.strptime(q["expires"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
@@ -54,8 +57,7 @@ def check(q, docs):
                 containerSpec=a["containerSpec"], image=q["image"],
                 socket=dict(group=gid, source=SOCK, target=SOCK, writable=True))), "layout differs")
     objects = [b["configObject"], b["stateObject"]]
-    require(all(type(o) is list and len(o) == 2 and all(type(i) is int and i > 0 for i in o)
-                for o in objects) and objects[0] != objects[1] and HEX.fullmatch(b["container"])
+    require(objects[0] != objects[1] and HEX.fullmatch(b["container"])
             and canonical(b) == canonical(dict(common, purpose=host.PURPOSE, workerRoot=root.as_posix(),
                 executable=q["executable"], layout=digest(canonical(a)), container=b["container"],
                 configObject=objects[0], stateObject=objects[1], **extra)), "binding differs")

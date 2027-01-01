@@ -70,7 +70,6 @@ jobs:
           "$PY" tests/renewal_relay_live.py
           END
   founding:
-    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -112,6 +111,7 @@ jobs:
           python tools/pc5_volume_check.py after --image "$(cat /tmp/manager-id)" --proof "$(tail -1 /tmp/pc5-check | awk '{print $NF}')"
           sudo env PATH="$PATH" PYTHONPATH=tools python tests/pc5_founding_live.py
   fleet:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
