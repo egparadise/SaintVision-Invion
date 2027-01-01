@@ -124,7 +124,7 @@ if ($LASTEXITCODE) { Stop-Here '비밀값 폴더의 권한을 정하지 못했�
 if (-not (Test-Path -LiteralPath $secret)) {
     $typed = Read-Host '노드 조회 계정의 비밀값을 붙여 넣으세요(화면에 나오지 않습니다)' -AsSecureString
     $text = (New-Object Net.NetworkCredential '', $typed).Password.Trim()
-    if ($text -cnotmatch '^[\x21-\x7E]{16,1024}$') { Stop-Here '비밀값의 모양이 이상합니다. 아무것도 적지 않았습니다' }
+    if ($text -cnotmatch '^[\x21-\x7E]{16,512}$') { Stop-Here '비밀값의 모양이 이상합니다. 아무것도 적지 않았습니다' }
     Write-New $secret ([Text.Encoding]::ASCII.GetBytes($text)); $text = $null
 }
 foreach ($rule in (Get-Acl -LiteralPath $secret).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
