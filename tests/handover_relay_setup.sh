@@ -17,6 +17,18 @@ if [ "$1" = init ]; then
 exec /usr/bin/env -i PATH=/usr/bin:/bin PYTHONPATH=/opt/saintvision/repo/tools:/opt/saintvision/repo/deploy/lan:/opt/saintvision/repo/services/control-plane/src:/opt/saintvision/repo /opt/saintvision/venv/bin/python -B /opt/saintvision/repo/fieldtrial/renewal_step.py "$@"
 END
     chmod 755 "$base/renewal-step"
+    install -m600 tests/founding_blocks/s14.py "$base/repo/fieldtrial/s14.py"
+    for role in install check; do
+        dest="$base/s14-$role"
+        cat > "$dest" <<'END'
+#!/bin/sh
+set -eu
+[ "$#" -eq 3 ] || exit 1
+cd /opt/saintvision/repo
+exec /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin PYTHONPATH="$PWD/tools:$PWD/deploy/lan:$PWD/services/control-plane/src:$PWD/src" /opt/saintvision/venv/bin/python -B "$PWD/fieldtrial/s14.py" "${0##*-}" "$@"
+END
+        chmod 755 "$dest"
+    done
     touch /run/sv-round.lock
     exit 0
 fi

@@ -184,7 +184,7 @@ def authorize(linux, doc, cycle, node, commits):
 
     original = cli.observer
     cli.observer = pipes
-    output = r.tmp / ("permit-" + node)
+    output = linux.permits
     try:
         with relay_signing(r) as exchange:
             cli.issue(
@@ -206,7 +206,7 @@ def authorize(linux, doc, cycle, node, commits):
             )
     finally:
         cli.observer = original
-    (permit,) = output.glob("*/permit.json")
+    (permit,) = [p for p in output.glob("*/permit.json") if json.loads(p.read_bytes())["node"]==node]
     return [
         "--first-operation",
         doc["operation"],
@@ -415,70 +415,9 @@ def run(linux, doc):
         )
         split(linux, cycle, csrs, number, secret)
         r.mark(label + " prepared")
-        from field_round import distribute
-        checked=distribute(linux,cycle)
-        for node, root in cycle.workers.items():
-            check=checked_json(cycle.pilot.with_name("node_fleet_preflight.py"),"--state",cycle.state,
-                               "--bundle",cycle.bundle,"--checked",checked,"--node",node)
-            permit=cycle.output/"checks"/(node+".json")
-            publish_json(permit,check)
-            def install(*extra):
-                return checked_json(
-                    cycle.worker,
-                    "install",
-                    "--worker-root",
-                    root,
-                    "--bundle",
-                    cycle.bundle / "nodes" / node,
-                    "--fleet-check",
-                    permit,
-                    *extra,
-                )
-
-            def stage(value):
-                receipt = cycle.output / "installed" / (node + ".json")
-                publish_json(receipt, value)
-                cycle.cp("stage-leaf-rotation-batch", "--bundle", cycle.bundle, "--node-receipt", receipt)
-
-            publication(cycle, req, node, "install", install, stage)
-        r.mark(label + " five installed")
-        commits = cycle.output / "commits"
-        retain_control_certificate(linux.state, home / "retired-control")
-        linux.svc.block(141,NORMAL=normal,STATE=linux.state,BUNDLE=cycle.bundle,COMMITS=commits)
-        r.mark(label + " switched")
-        if handover:
-            linux.svc.boot(1)
-        receipts = []
-        for node, root in cycle.workers.items():
-            flags = []
-            if number == 1:
-                flags = authorize(linux, doc, cycle, node, commits)
-                r.mark("first sealed release " + str(len(receipts) // 2 + 1))
-            target = cycle.bundle / "nodes" / node
-
-            def finalize(*extra):
-                return checked_json(
-                    cycle.worker,
-                    "finalize",
-                    "--worker-root",
-                    root,
-                    "--bundle",
-                    target,
-                    "--commit-receipt",
-                    commits / (node + ".json"),
-                    *flags,
-                    *extra,
-                )
-
-            publication(cycle, req, node, "finalize", finalize, lambda result: result)
-            assert (root / "first-fixed-finalized.json").is_file()
-            proof = checked_json(
-                cycle.worker, "attest-finalized", "--worker-root", root, "--bundle", target
-            )
-            receipt = cycle.output / "settled" / (node + ".json")
-            publish_json(receipt, proof)
-            receipts.extend(["--finalized-receipt", receipt])
-        linux.svc.block(144,NORMAL=normal,STATE=linux.state,BUNDLE=cycle.bundle,receipts=receipts[1::2])
+        from field_first import complete
+        complete(linux,cycle,doc,authorize)
+        linux.svc.boot(1)
         with psycopg.connect(linux.dsn.read_text().strip() if handover else r.owner) as db:
             assert (
                 db.execute(

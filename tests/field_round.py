@@ -8,9 +8,13 @@ from pg_founding_handover import BLOCKS, clean, sha
 def step(linux,action,batch="-",secret=None):
     data=dict(python=sys.executable,copy="/root/pc5copy",step=action,batch=batch,without="-")
     shell=(BLOCKS/"NB-174.ps1").read_text()
-    raw=re.sub(r"(?m)^\$(\w+) = '<.*>'$",lambda m:f"$"+m[1]+" = '"+data[m[1]]+"'",shell)
+    raw=re.sub(r"(?m)^\$(\w+) = '<.*>'$",lambda m:"$"+m[1]+" = '"+data[m[1]]+"'",shell)
     path=linux.r.tmp/("round-"+action+".ps1")
     linux.r.put(path,raw.encode())
+    if action=="first":
+        import subprocess
+        return subprocess.Popen(["pwsh","-NoLogo","-NoProfile","-File",str(path)],stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,stderr=subprocess.STDOUT,env=clean(),start_new_session=True)
     child=pexpect.spawn("pwsh",["-NoLogo","-NoProfile","-File",str(path)],timeout=240,encoding="utf8",env=clean(),echo=False)
     try:
         if action in ("seal","round"):

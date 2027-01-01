@@ -109,6 +109,6 @@ jobs:
           docker buildx build --load --build-context renewal="$RUNNER_TEMP/n" -f deploy/Dockerfile.pc5-manager -t layout-manager:trial .
           sudo --preserve-env=RUNNER_ENVIRONMENT,INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" unshare --mount --propagation private bash tests/handover_host.sh "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals --junitxml=/root/hosted.xml tests/pg_founding_handover.py | tee "$RUNNER_TEMP/founding.log"
           grep -F S3_READER_S4_INSTALLER_S9_FOUNDING_FIRST_RENEWAL_OK "$RUNNER_TEMP/founding.log"
-          for mark in "THREE_REAL_SERVERS_OK 1" "THREE_REAL_SERVERS_OK 2" "OVERLAP_SECONDS_OK 1 14400" "COLD_RESTORE_OK" "SIGNED_PROBE_OK" "FIRST_FIELD_ROUND_OK" "RENEWAL_LOGIN_LIFECYCLE_OK"; do
+          for mark in "THREE_REAL_SERVERS_OK 1" "THREE_REAL_SERVERS_OK 2" "OVERLAP_SECONDS_OK 1 14400" "COLD_RESTORE_OK" "FIVE_LIVE_LIMITS_MATCH" "OVER_LIMIT_REFUSED" "AT_LIMIT_V2_OK" "SIGNED_PROBE_OK" "FIELD_174 first" "FIRST_FIELD_ROUND_OK" "RENEWAL_LOGIN_LIFECYCLE_OK"; do
             test "$(grep -Fc "$mark" "$RUNNER_TEMP/founding.log")" = 1
           done

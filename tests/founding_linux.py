@@ -713,29 +713,19 @@ class Linux:
         from lan_execution import digest as plan_digest
         def closed():
             with psycopg.connect(r.runtime) as c:
+                c.execute("SELECT set_config('inv.tenant_id',%s,true)",(r.tenant,))
                 assert c.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s",(r.tenant,)).fetchone()==(True,)
         closed()
         node=self.ids["node2"]
         ch=NodeChannels(db).snapshot(NodePrincipal(r.tenant,node),observation_only=True)
         state=dict(tenantId=r.tenant,nodeId=node,epoch=r.epoch)
-        limit=json.loads((self.configs["node2"]/"limits.json").read_bytes())["maxCpuMillisPerExecution"]
-        for cpu in (limit+1,500):
-            claim,allocations=permit(state,self.job_image,"output")
-            claim.launch["cpuMillis"]=allocations[0]["lease"]["amount"]=cpu
-            claim.claim["planDigest"]=plan_digest(claim.launch)
-            envelope=seal_permit(claim,allocations,self.keys["signer"])
-            if cpu>limit:
-                try:
-                    client.exchange(ch,envelope)
-                except DomainError as e:
-                    assert e.code=="NODE-0030"
-                else:
-                    raise AssertionError("over-budget permit accepted")
-                print("OVER_LIMIT_REFUSED",flush=True)
-                continue
-            result=verify_result(state,envelope,client.exchange(ch,envelope))
-            assert result["receipt"]["exitCode"]==0
-            assert result["stdout"]=="actual-node-output\n" and result["stderr"]=="actual-node-stderr\n"
-            assert client.exchange(ch,envelope,observation_only=True)["receipt"]==result["receipt"]
+        from field_probe import probe
+        probe(self,db,client,state,ch)
+        claim,allocations=permit(state,self.job_image,"output")
+        envelope=seal_permit(claim,allocations,self.keys["signer"])
+        result=verify_result(state,envelope,client.exchange(ch,envelope))
+        assert result["receipt"]["exitCode"]==0
+        assert result["stdout"]=="actual-node-output\n" and result["stderr"]=="actual-node-stderr\n"
+        assert client.exchange(ch,envelope,observation_only=True)["receipt"]==result["receipt"]
         closed()
         print("SIGNED_PROBE_OK",flush=True)

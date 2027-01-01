@@ -87,14 +87,11 @@ class Servers:
     def mark(self,label):
         print("RESTART_TIME",label,round(time.monotonic()-self.t,3),flush=True)
 
-    def block(self,number,*,bad=None,confirm=False,receipts=None,**kw):
+    def block(self,number,*,bad=None,confirm=False,**kw):
         data={**self.args,**kw}
         raw="".join((BLOCKS/f"NB-{n}.bash").read_text() for n in ("T0","T1",number))
         raw=re.sub(r"([A-Z0-9_]+)='(?:<[^'>]+>|/opt/saintvision/venv/bin/python|)'",
                    lambda m:m[1]+"="+shlex.quote(str(data[m[1]])) if m[1] in data else m[0],raw)
-        if receipts:
-            assert len(receipts)==5
-            raw=re.sub(r"RECEIPTS=\(.*?\n\)","RECEIPTS=("+shlex.join(list(map(str,receipts)))+")",raw,flags=re.S)
         path=self.base/f"step-{number}"
         self.r.put(path,raw.encode())
         env=dict(clean(),**{k:str(data[k]) for k in ("NORMAL","STATE","BUNDLE") if k in data})
