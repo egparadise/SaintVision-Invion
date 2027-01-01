@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
-import hashlib,json,os,psycopg,pytest,re,subprocess,time,traceback,httpx
+import hashlib,json,os,psycopg,pytest,re,subprocess,tempfile,time,traceback,httpx
 
 def setup(login, tmp, a, token):
     e=a.e
@@ -202,7 +202,7 @@ def test_product_login(approval, transition):
     except Exception as error:
         import traceback
         for frame in traceback.extract_tb(error.__traceback__):
-            if frame.filename.endswith("approval_browser.py"):
+            if frame.filename.endswith(("approval_browser.py","test_approval_only_postgres.py","card25_real_login.py","approval_login_trial.py")):
                 checks["line_" + str(frame.lineno)] = False
         raise
     finally:
