@@ -17,11 +17,11 @@
 python tools/founding_prepare.py server --ip <ip> --executable <binary> --out <state>
 ~~~
 
-2. 각 노드에서 해당 한 자리만 실행한다. 주소는 로컬 바인딩으로 확인한다. 기본 포트 18443과 다르면 --port로 지정한다. node1~5를 각각 PC1~5에 대응시킨다. PC2와 PC5는 기존 안내서로 로컬 키를 먼저 만든다. PC1과 PC4는 첫째 줄, PC2·3·5는 둘째 줄만 실행한다. --local은 각각 PC2 발급 키 상위 폴더, PC3 서버의 public, PC5 보호 영역의 issuance 폴더다. --layout에는 배포 대상의 실제 컨테이너 명령을 docker inspect --format '{{json .Config.Cmd}}'로 추출한 UTF-8 파일을 쓴다. 기록이 없거나 경로가 맞지 않으면 중단한다.
+2. 각 노드에서 해당 한 자리만 실행한다. 주소는 로컬 바인딩으로 확인한다. 승인된 외부 포트를 확인해 --port로 지정한다. node1~5를 각각 PC1~5에 대응시킨다. PC2와 PC5는 기존 안내서로 로컬 키를 먼저 만든다. PC1과 PC4는 첫째 줄, PC2·3·5는 둘째 줄만 실행한다. --local은 각각 PC2 발급 키 상위 폴더, PC3 서버의 public, PC5 보호 영역의 issuance 폴더다. --layout에는 배포 대상의 실제 컨테이너 명령을 docker inspect --format '{{json .Config.Cmd}}'로 추출한 UTF-8 파일을 쓴다. 기록이 없거나 경로가 맞지 않으면 중단한다.
 
 ~~~text
-python tools/founding_prepare.py node --slot <slot> --ip <ip> --layout <argv> --executable <binary> --out <node>
-python tools/founding_prepare.py node --slot <slot> --ip <ip> --layout <argv> --executable <binary> --local <local> --out <node>
+python tools/founding_prepare.py node --slot <slot> --ip <ip> --port <port> --layout <argv> --executable <binary> --out <node>
+python tools/founding_prepare.py node --slot <slot> --ip <ip> --port <port> --layout <argv> --executable <binary> --local <local> --out <node>
 ~~~
 
 PC3의 control-key.pem, signer-key.pem 및 노드별 node-key.pem은 계속 제자리에 둔다. P에는 각 노드의 public 하위 파일만 모은다. PC3 노드 묶음은 서버 공개 자료도 포함한다. 각 화면에 표시된 Review nodeN의 SHA-256 한 개씩을 공개 파일과 다른 경로로 전달한다. PC3에서 installation이 요구할 때 다섯 값을 순서대로 직접 입력한다. 첫 수집 때 틀린 값이 있으면 계획을 내지 않는다. 설치 담당은 승인된 실행 파일을 PC3의 T/executables/cp와 T/executables/node1부터 node5까지에 놓고 로그인 CA 공개 묶음을 T/login-ca.pem에 둔다. 실행 파일 해시는 조립 때 다시 대조한다.

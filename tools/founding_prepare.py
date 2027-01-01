@@ -205,8 +205,10 @@ def restore(args):
     archive_hash = digest(read(args.backup / "snapshot.dump", 256 << 20))
     report = rehearse(args.backup, archive_hash, args.image)
     require(
-        read(args.backup / "manifest.json", 8 << 20) == manifest and report["status"] == "passed",
-        "snapshot changed during restore",
+        read(args.backup / "manifest.json", 8 << 20) == manifest and report["status"] == "passed"
+        and report["cleanup"]["status"] == "confirmed-removed"
+        and report["disposableClusterRemoved"] is True,
+        "restore incomplete or snapshot changed",
     )
     raw = canonical(report)
     append(out / "result.json", raw)
@@ -824,7 +826,7 @@ def main():
             sub.add_argument("--executable", type=Path, required=True)
             if name == "node":
                 sub.add_argument("--slot", choices=sorted(SLOTS), required=True)
-                sub.add_argument("--port", type=int, default=18443)
+                sub.add_argument("--port", type=int, required=True)
                 sub.add_argument("--local", type=Path)
                 sub.add_argument("--layout", type=Path, required=True)
         elif name == "restore":
@@ -879,7 +881,7 @@ def main():
         {
             "server": "PC1-PC5: "
             + tool
-            + "node --slot <nodeN> --ip <local-ip> --layout <argv> [--local <role-dir>] --executable <binary> --out <new>",
+            + "node --slot <nodeN> --ip <local-ip> --port <approved-port> --layout <argv> [--local <role-dir>] --executable <binary> --out <new>",
             "node": "After five nodes, PC3: " + tool + "restore --backup <directory> --out <new>",
             "restore": "PC3: "
             + tool

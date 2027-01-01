@@ -352,3 +352,17 @@ def full(f):
         expires=f.now + timedelta(hours=1),
     )
     return auth.transfer(f.plan, raw, auth.sign_receipt(receipt, f.product), f.transfer, f.trust)
+
+
+@pytest.mark.parametrize("status,removed", [("remove-error", True), ("confirmed-removed", False)])
+def test_restore_cleanup_must_finish_before_publishing(local, tmp_path, monkeypatch, status, removed):
+    import sys
+
+    report = dict(status="passed", cleanup={"status": status}, disposableClusterRemoved=removed)
+    monkeypatch.setitem(sys.modules, "rehearse_independent_restore", SimpleNamespace(rehearse=lambda *a: report))
+    (tmp_path / "manifest.json").write_bytes(b"{}")
+    (tmp_path / "snapshot.dump").write_bytes(b"PGDMP")
+    args = SimpleNamespace(out=tmp_path / "result", backup=tmp_path, image="unused")
+    with pytest.raises(ValueError, match="restore incomplete"):
+        prep.restore(args)
+    assert not list(args.out.iterdir())
