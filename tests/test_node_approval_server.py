@@ -76,6 +76,11 @@ def rig(tmp_path, monkeypatch):
         if cmd == "create":
             assert args[-1] == main["Image"] and "127.0.0.1:8080:8080" in args
             assert kw["env"]["INV_RUNTIME_DSN"] == "fixture-only"
+            child["Config"]["Labels"] = {
+                "sv.approval.intent": args[args.index("--label") + 1].split("=")[1]
+            }
+            return child["Id"]
+        if cmd == "container":
             return child["Id"]
         if cmd == "start":
             assert m.read(m.LATEST)["stopped"] is None
@@ -104,7 +109,7 @@ def test_reuse(rig):
         assert m.read(m.LATEST)["stopped"] == rows[m.NAME]
         assert "fixture-only" not in m.LATEST.read_text()
     assert calls.count("create") == 1 and calls.count("start") == 2
-    assert len(list(m.ROOT.glob("*.json"))) == 3
+    assert len(list(m.ROOT.glob("*.json"))) == 4
 
 
 def test_no_overlap(rig):
@@ -130,3 +135,51 @@ def test_restarted(rig):
     with pytest.raises(ValueError):
         m.stop()
     assert m.read(m.LATEST)["stopped"] is None
+
+
+def test_lost_start_publication(rig, monkeypatch):
+    target, rows, calls, child = rig
+    write = m.write
+
+    def fail(path, record, *args):
+        if path == m.LATEST and record["started"] and not record["stopped"]:
+            raise OSError("write interrupted")
+        return write(path, record, *args)
+
+    monkeypatch.setattr(m, "write", fail)
+    with pytest.raises(OSError):
+        m.start(target)
+    m.stop()
+    assert m.read(m.LATEST)["stopped"] == rows[m.NAME] and not rows[m.NAME][3]
+
+
+@pytest.mark.parametrize("cut", ["created", "running", "before-start"])
+def test_force_exit(rig, monkeypatch, cut):
+    target, rows, calls, child = rig
+    original = m.docker
+
+    def interrupt(cmd, *args, **kw):
+        if cmd == "start" and cut == "before-start":
+            raise SystemExit()
+        result = original(cmd, *args, **kw)
+        if (cmd == "create" and cut == "created") or (cmd == "start" and cut == "running"):
+            raise SystemExit()
+        return result
+
+    original_stop = m.stop
+    with monkeypatch.context() as patch:
+        patch.setattr(m, "docker", interrupt)
+        patch.setattr(m, "stop", lambda: None)
+        with pytest.raises(SystemExit):
+            m.start(target)
+    if cut == "running":
+        # Simulate an immediate process exit that also skips the finally block.
+        rows[m.NAME][1:7] = ["running", 4, True, False, "new", ""]
+        original_stop()
+    else:
+        with pytest.raises(ValueError):
+            original_stop()
+        assert m.read(m.LATEST)["stopped"] is None
+        m.start(target)
+        original_stop()
+    assert calls.count("create") == 1 and m.read(m.LATEST)["stopped"] == rows[m.NAME]

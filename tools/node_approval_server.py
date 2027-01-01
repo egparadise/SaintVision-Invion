@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import secrets
 import os
 from pathlib import Path
 import subprocess
@@ -160,15 +161,53 @@ def start(target):
     root.mkdir(exist_ok=True, mode=0o755)
     secure(root)
     root.chmod(0o755)
-    if os.path.lexists(LATEST):
-        last = read(LATEST)
-        require(last["stopped"] == stopped(NAME), "previous approval server unresolved")
-        cid = last["stopped"][0]
+    target_id = dict(operation=target["operation"], purpose=target["purpose"])
+    previous = read(LATEST) if os.path.lexists(LATEST) else None
+    cid = None
+    if previous and previous["stopped"] is not None:
+        require(previous["stopped"] == stopped(NAME), "previous approval server unresolved")
+        cid = previous["stopped"][0]
+        intent = secrets.token_hex(16)
+    elif previous:
+        require(
+            previous["started"] is None and previous["target"] == target and previous["main"] == before,
+            "unresolved operation or target changed",
+        )
+        intent = previous["intent"]
+        if previous["prior"] is not None:
+            require(
+                previous["prior"] == inspect_stopped(NAME), "recover the interrupted start with stop"
+            )
+            cid = previous["prior"][0]
+        elif docker("container", "ls", "-aq", "--no-trunc", "--filter", "name=^/" + NAME + "$"):
+            existing = inspect(NAME)
+            require(
+                existing["Config"]["Labels"]["sv.approval.intent"] == intent
+                and inspect_stopped(NAME)[1] == "created",
+                "unrecognized existing companion",
+            )
+            cid = existing["Id"]
     else:
+        intent = secrets.token_hex(16)
+        write(
+            LATEST,
+            dict(
+                **target_id,
+                target=target,
+                intent=intent,
+                main=before,
+                prior=None,
+                started=None,
+                stopped=None,
+            ),
+        )
+    if cid is None:
         cid = docker(
             "create",
             "--name",
             NAME,
+            "--label",
+            "sv.approval.intent=" + intent,
             "--restart=no",
             "--network",
             network,
@@ -205,13 +244,20 @@ def start(target):
         "companion differs",
     )
     write(root / "api.json", config, 0o444)
-    record = dict(operation=target["operation"], purpose=target["purpose"], started=None, stopped=None)
+    prior = inspect_stopped(NAME)
+    require(
+        prior[0] == cid and prior[1] in ("created", "exited") and not any(prior[2:5]), "already started"
+    )
+    record = dict(
+        **target_id, target=target, intent=intent, prior=prior, main=before, started=None, stopped=None
+    )
     write(LATEST, record)
     require(stopped(MAIN) == before, "API changed")
     try:
         docker("start", cid)
         record["started"] = inspect_stopped(NAME)
         require(record["started"][0] == cid and record["started"][1] == "running", "start failed")
+        write(ROOT / "observed.json", record)
         write(LATEST, record)
         for _ in range(30):
             try:
@@ -237,20 +283,46 @@ def start(target):
             return
         raise ValueError("health timeout")
     except BaseException:
-        docker("stop", cid, timeout=40)
+        # A failed journal write must not leave a live service behind.
+        try:
+            stop()
+        finally:
+            if inspect_stopped(NAME)[0] == cid and inspect_stopped(NAME)[3]:
+                docker("stop", cid, timeout=40)
         raise
 
 
 def stop():
     record = read(LATEST)
-    started = record["started"]
     current = inspect_stopped(NAME)
+    started = record["started"]
+    if started is None:
+        prior = record["prior"]
+        require(
+            prior
+            and current[0] == prior[0]
+            and current[5] != prior[5]
+            and current[8] == "no"
+            and stopped(MAIN) == record["main"],
+            "no matching new start",
+        )
+        if current[1] == "running" and current[3] and not current[4] and current[2] > 0:
+            started = current
+            record["started"] = started
+            write(ROOT / "observed.json", record)
+        else:
+            seen = read(ROOT / "observed.json")
+            require(seen["intent"] == record["intent"] and seen["prior"] == prior, "unobserved startup")
+            started = seen["started"]
+        require(started[1] == "running" and started[3] is True, "no live observation")
+        record["started"] = started
     require(current[0] == started[0] and current[5] == started[5], "server changed")
     if current[3]:
         docker("stop", current[0], timeout=40)
     end = stopped(NAME)
     require(end[0] == started[0] and end[5] == started[5], "stop mismatch")
     stopped(MAIN)
+    record = {k: record[k] for k in ("operation", "purpose", "started")}
     record["stopped"] = end
     write(ROOT / (str(end[0]) + "-" + str(end[5]).replace(":", "-") + ".json"), record)
     write(LATEST, record)
