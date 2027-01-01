@@ -13,13 +13,12 @@ env:
 jobs:
   fleet:
     name: fleet (${{ matrix.case }})
-    if: github.ref_name == 'ci/claude/field-blocks-first-record'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        case: [first-record, activate, undo, settle]
+        case: ${{ fromJSON(github.ref_name == 'ci/claude/field-blocks-db' && '["activate"]' || '["first-record","activate","undo","settle"]') }}
     steps:
       - uses: actions/checkout@v4
         with:

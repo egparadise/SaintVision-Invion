@@ -16,7 +16,7 @@ from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 sys.path[:0] = [os.environ["FIELD_PRODUCT"] + "/tests", os.environ["FIELD_PRODUCT"] + "/tools"]
-from terminal import Terminal, block, expect, last_json, note  # noqa: E402
+from terminal import Terminal, block, expect, last_json, note, where  # noqa: E402
 
 
 def overlap_account(*args):
@@ -168,4 +168,5 @@ def main():
 
 
 if __name__ == "__main__":
-    stage() if sys.argv[1:2] == ["_stage"] else main()
+    with where():
+        stage() if sys.argv[1:2] == ["_stage"] else main()

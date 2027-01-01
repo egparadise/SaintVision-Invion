@@ -23,7 +23,7 @@ from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 sys.path[:0] = [os.environ["FIELD_PRODUCT"] + "/tests", os.environ["FIELD_PRODUCT"] + "/tools"]
-from terminal import Terminal, block, expect, last_json, note  # noqa: E402
+from terminal import Terminal, block, expect, last_json, note, where  # noqa: E402
 
 UNIT = "saintvision-node.service"
 REASON = "synthetic field block check"
@@ -170,6 +170,7 @@ class Node:
         from sqlalchemy import create_engine
         from sqlalchemy.orm import Session
         from saintvision.services.storage import activate_contribution
+        self.observer.poll_resources(self.node)  # the site's worker keeps this fresh
         engine = create_engine("postgresql+psycopg://", creator=lambda: psycopg.connect(self.s.dsn))
         with Session(engine, info={"integrated": True}) as session, session.begin():
             session.connection().exec_driver_sql("SELECT set_config('inv.tenant_id',%s,true)", (self.s.tenant,))
@@ -555,4 +556,5 @@ def main():
 
 
 if __name__ == "__main__":
-    stage(sys.argv[2]) if sys.argv[1:2] == ["_stage"] else main()
+    with where():
+        stage(sys.argv[2]) if sys.argv[1:2] == ["_stage"] else main()

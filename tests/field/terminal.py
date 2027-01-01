@@ -1,4 +1,5 @@
 """Paste the site blocks, unchanged, into a real interactive bash and answer its questions."""
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
@@ -11,6 +12,7 @@ import signal
 import struct
 import termios
 import time
+import traceback
 
 BLOCKS = json.loads(Path(__file__).with_name("blocks.json").read_text(encoding="utf-8"))["blocks"]
 for _name, _b in BLOCKS.items():
@@ -44,6 +46,17 @@ def block(name, values=(), *, bare=()):
 def note(*words):
     with STEPS.open("a", encoding="utf-8") as log:
         print(*words, file=log)
+
+
+@contextmanager
+def where():
+    """Leave the place and the kind of an unexpected stop; never its message."""
+    try:
+        yield
+    except Exception as error:
+        note("STOP", type(error).__name__, getattr(error, "code", ""),
+             *(f"{Path(f.filename).name}:{f.lineno}" for f in traceback.extract_tb(error.__traceback__)))
+        raise
 
 
 class Terminal:

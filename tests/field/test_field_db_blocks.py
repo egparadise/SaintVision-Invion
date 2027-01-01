@@ -27,7 +27,9 @@ IMAGE = "postgres:16"
 
 
 def terminal(hide, **env):
-    return Terminal(ROOT, {k: str(v) for k, v in env.items()}, (conninfo_to_dict(hide)["password"],))
+    # The operator's own PATH has no permanent Python; the blocks must name it themselves.
+    path = ":".join(p for p in os.environ["PATH"].split(":") if not p.startswith("/opt/saintvision"))
+    return Terminal(ROOT, {k: str(v) for k, v in dict(env, PATH=path).items()}, (conninfo_to_dict(hide)["password"],))
 
 
 def site_terminal(dsn, private):
@@ -263,6 +265,8 @@ def test_wal_position_and_archive(servers):
             raise AssertionError(label)
         t._run("psql -X -At service=source", 20)
         c.execute("CREATE TABLE field_wal AS SELECT generate_series(1,1000) AS n")
+        # The written order: a CHECKPOINT first, then these two queries until the natural switch.
+        c.execute("CHECKPOINT")
         first = paste("first")
         assert len(first[0]) == 24
         row = until(lambda r: r[0] > first[0] and r[3] >= first[0], "after the natural switch")

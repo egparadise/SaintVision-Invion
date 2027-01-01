@@ -1,5 +1,5 @@
 {
- "document": "3d6f7cc2",
+ "document": "d6e9c091",
  "blocks": {
   "T0": {
    "line": 175,
@@ -8,163 +8,163 @@
    "text": "filled() { local a; for a; do case \"$a\" in \"\") echo \"중단: 빈 값이 있습니다\" >&2; return 2;; *\"<\"*\">\"*) echo \"중단: 채우지 않은 값: $a\" >&2; return 2;; esac; done; }\nfiles() { local f; filled \"$@\" || return; for f; do [[ $f = /* && -f $f && ! -L $f ]] || { echo \"중단: 절대 경로의 파일이 아닙니다: $f\" >&2; return 2; }; done; }\nready() { local n v ok; for n; do v=\"${!n-}\"; ok=0; case \"$n\" in\n    *SHA) [[ $v =~ ^[0-9a-f]{40}$ ]] && ok=1;; PY|*PYTHON*) [[ $v = /* && -x $v ]] && ok=1;; *NODE) filled \"$v\" && ok=1;;\n    *) [[ $v = /* && $v != /tmp && $v != /tmp/* && -d $v && ! -L $v ]] && ok=1;; esac\n  if [ $ok = 1 ]; then echo \"$n=$v\"; else echo \"중단: $n 값을 고쳐 다시 붙이세요: $v\" >&2; unset \"$n\"; fi; done; }\nstart() { set -euo pipefail; exec </dev/null; trap 'echo \"종료 코드 $?\"' EXIT; }\nreadenv() { local f=\"$1\"; shift; files \"$f\"; readonly REPO APPROVED_SHA \"$@\"; exec 3>&2; trap 'echo \"중단: 환경 파일을 읽지 못했습니다. 종료 코드 $?\" >&3' EXIT; set -a; . \"$f\" >/dev/null 2>&1; set +a; exec 3>&-; trap 'echo \"종료 코드 $?\"' EXIT; }\ntooldir() { filled \"$@\" \"${APPROVED_SHA-}\" || return; unset PYTHONPATH; export PYTHONDONTWRITEBYTECODE=1\n  cd -P -- \"$1\" && [ -O . ] && [ -O tools/pc3_restore.py ] && [ \"$(git rev-parse HEAD)\" = \"$APPROVED_SHA\" ] && [ -z \"$(git status --porcelain --untracked-files=all --ignored -- tools || echo x)\" ] && [ -z \"$(git ls-files -v -- tools | grep -v '^H ')\" ] || { echo '중단: 복원 도구 폴더가 이 계정이 소유한 승인 커밋의 깨끗한 체크아웃이 아닙니다' >&2; return 2; }\n  [ -z \"${2-}\" ] || [[ $PWD/ != \"$(cd -P -- \"$2\" && pwd)\"/* ]] || { echo '중단: 복원 도구 폴더가 운영 폴더와 분리되지 않았습니다' >&2; return 2; }; }\nrestored() { \"$1\" -I -c 'import json, sys\nr = json.load(open(sys.argv[1]))\nif r.get(\"pinConfirmed\") is not True or r.get(\"contentMatched\") is not True: raise SystemExit(\"중단: 복원 확인 값이 true가 아닙니다\")\nprint(\"RESTORE_OK\", r[\"revision\"], \"manifestSha256=\" + r[\"manifestSha256\"], \"archiveSha256=\" + r[\"archiveSha256\"])' \"$2\"; }\nrun() { filled \"$@\" || return; \"$@\"; }\nsave() { local name=\"$1\" dir rc=0; filled \"$@\" || return; shift\n  case \"$name\" in */*|.*|-*) echo \"중단: 파일 이름이 잘못됨: $name\" >&2; return 2;; esac\n  dir=\"$(mktemp -d \"${PRIVATE:?}/out.XXXXXX\")\" || return; (umask 077; \"$@\" >\"$dir/$name\") || rc=$?\n  [ $rc != 0 ] || [ -s \"$dir/$name\" ] || rc=1\n  if [ $rc = 0 ]; then echo \"저장: $dir/$name\"; else mv \"$dir/$name\" \"$dir/$name.failed\"; echo \"실패: 저장하지 않았습니다\" >&2; fi; return $rc; }\nsure() { local what=\"$1\" target=\"$2\" why=\"$3\" again code; filled \"$@\" || return; shift 3\n  printf '%s\\n  대상: %s\\n  사유: %s\\n' \"$what\" \"$target\" \"$why\"\n  while read -r -s -t 0.2 -N 4096 again </dev/tty; do :; done\n  code=\"$(od -An -N4 -tu4 /dev/urandom)\"; code=$(( code % 9000 + 1000 ))\n  read -r -p \"대상 이름과 번호를 한 칸 띄어 적으세요. 번호 $code: \" again </dev/tty\n  [ \"$again\" = \"$target $code\" ] || { echo \"중단: 대상이나 번호가 다릅니다. 실행하지 않았습니다\" >&2; return 2; }; \"$@\"; }\naskdsn() { read -r -s -p 'DSN(화면에 나오지 않음): ' INV_PROVISION_DSN </dev/tty; echo\n  [ -n \"$INV_PROVISION_DSN\" ] || { echo '중단: DSN이 비었습니다' >&2; return 2; }; }\n"
   },
   "T1": {
-   "line": 209,
+   "line": 211,
    "lang": "bash",
    "sha256": "bce0256cc2d57dd9cd1f3949324979bb613657ff594a06ab7edc266541296b10",
    "text": "export REPO='<후보 저장소 폴더>'\nexport PYTHON_BIN='/opt/saintvision/venv/bin/python'\nexport APPROVED_SHA='<최종 승인 SHA 40자>'\nexport PRIVATE='<비공개 작업 폴더>'\nready REPO PYTHON_BIN APPROVED_SHA PRIVATE\n"
   },
   "T2": {
-   "line": 219,
+   "line": 221,
    "lang": "bash",
    "sha256": "e6a97d3ad7fd2546b44bbca6ad1b2e4a83b66f56c2a2396550b43ac313876bee",
    "text": "export NORMAL='<대조한 정기갱신 패키지 폴더>'\nexport STATE='<state 폴더>'\nexport BUNDLE='<이번 묶음 폴더>'\nready NORMAL STATE BUNDLE\nexport PYTHONPATH=\"$NORMAL/deploy/lan:$NORMAL/tools:$REPO:$REPO/src:$REPO/services/control-plane/src\"\n"
   },
   "P": {
-   "line": 231,
+   "line": 233,
    "lang": "bash",
    "sha256": "d83064ff46750dfaa99644584543713dc9f034c55c3bbe7ce25e26496dbbecb0",
    "text": "( start || exit\nrun \"$PYTHON_BIN\" - \"${REPO:?}/services/control-plane/src/inv\" <<'PY'\nimport hashlib, pathlib, sys\nimport cryptography, psycopg, inv\ndef tree(root):\n    return {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()\n            for p in root.rglob(\"*.py\") if \"__pycache__\" not in p.parts}\nwant, got = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(inv.__file__).resolve().parent\nif not tree(want) or tree(want) != tree(got):\n    raise SystemExit(f\"inv 패키지가 후보와 다름: {got}\")\nprint(\"GUARD_P_OK\", sys.executable, got, len(tree(got)))\nPY\n)\n"
   },
   "inspection-dsn": {
-   "line": 414,
+   "line": 416,
    "lang": "bash",
    "sha256": "ed5ba80f63515207041032b92a5e4311881e9607142e6cefa1b2ebea9b35395b",
    "text": "bash -euo pipefail -c '\n  set +x\n  umask 077\n  f=/etc/saintvision/upload/inspection.dsn\n  case \"${INV_MIGRATION_DSN:?DB 이전용 접속 미설정}\" in postgresql+psycopg://*|postgresql://*) ;; *) echo \"접속 형식 불일치\" >&2; exit 2 ;; esac\n  test ! -e \"$f\"\n  test ! -L \"$f\"\n  printf \"%s\\n\" \"${INV_MIGRATION_DSN/#postgresql+psycopg:/postgresql:}\" > \"$f\"\n  test \"$(stat -c %a \"$f\")\" = 600\n  echo \"검사 접속 파일 준비 완료\"\n' </dev/null\n"
   },
   "NB-07": {
-   "line": 697,
+   "line": 701,
    "lang": "bash",
    "sha256": "f7b763b7122e16627663135826f248fb1fd6d1ae3550d614a15bc1a31eb5e456",
    "text": "( start || exit\naskdsn\nINV_PROVISION_DSN=\"$INV_PROVISION_DSN\" run \"$PYTHON_BIN\" \"${REPO:?}/tools/install_renewal_departures.py\"\n)\n"
   },
   "link-node": {
-   "line": 952,
+   "line": 957,
    "lang": "bash",
-   "sha256": "5a94147bf2c511afcc61cc469e1db0eac4581d448a687ce4d34db2845c577c77",
-   "text": "bash -euo pipefail -c '\n  tenant=\"${1:?조직UUID 미지정}\" node=\"${2:?노드ID 미지정}\" confirm=\"${3:?confirmation 해시 미지정}\"\n  python tools/link_business_node.py --tenant \"$tenant\" --node \"$node\" --confirm \"$confirm\"\n  python tools/link_business_node.py --tenant \"$tenant\"\n' _ '<조직UUID>' '<노드ID>' '<confirmation해시>'\n"
+   "sha256": "8815768b637a7a17f1bc1a8658ab36424ac449bad1e85804a42301d1304a4825",
+   "text": "bash -euo pipefail -c '\n  tenant=\"${1:?조직UUID 미지정}\" node=\"${2:?노드ID 미지정}\" confirm=\"${3:?confirmation 해시 미지정}\"\n  /opt/saintvision/venv/bin/python tools/link_business_node.py --tenant \"$tenant\" --node \"$node\" --confirm \"$confirm\"\n  /opt/saintvision/venv/bin/python tools/link_business_node.py --tenant \"$tenant\"\n' _ '<조직UUID>' '<노드ID>' '<confirmation해시>'\n"
   },
   "role-cleanup": {
-   "line": 971,
+   "line": 976,
    "lang": "bash",
-   "sha256": "238a32d6db1289d788f81aac6e13374ee30da56bc8f65910a4459095a7b8ca57",
-   "text": "bash -euo pipefail -c '\n  tenant=\"${1:?조직UUID 미지정}\" confirm=\"${2:?확인값 미지정}\" reason=\"${3:?사유 미지정}\"\n  python tools/provision_project_role.py --tenant \"$tenant\" --cleanup --apply --confirm \"$confirm\" --reason \"$reason\"\n  python tools/provision_project_role.py --tenant \"$tenant\" --cleanup --check\n' _ '<조직UUID>' '<확인값>' '<사유>'\n"
+   "sha256": "9e8d7f002175cddd2f928e47f52c8fa663b960e8638ca81cde6c8037efc27d2c",
+   "text": "bash -euo pipefail -c '\n  tenant=\"${1:?조직UUID 미지정}\" confirm=\"${2:?확인값 미지정}\" reason=\"${3:?사유 미지정}\"\n  /opt/saintvision/venv/bin/python tools/provision_project_role.py --tenant \"$tenant\" --cleanup --apply --confirm \"$confirm\" --reason \"$reason\"\n  /opt/saintvision/venv/bin/python tools/provision_project_role.py --tenant \"$tenant\" --cleanup --check\n' _ '<조직UUID>' '<확인값>' '<사유>'\n"
   },
   "upload-limits": {
-   "line": 1003,
+   "line": 1008,
    "lang": "bash",
-   "sha256": "e3258f8ca58a36627e14c3f0d46e99d557e4b5ea56f52322790dc2817f26a6f8",
-   "text": "python tools/provision_upload_limits.py --tenant '<조직UUID>' --max-bytes 1073741824 --max-active 2 --apply --confirm '<확인값>' --reason '<사유>'\n"
+   "sha256": "0c4027b8816ef17343bb3b5b08780a22e4cc9ebd48fb25b6dea142b2349b0cb9",
+   "text": "/opt/saintvision/venv/bin/python tools/provision_upload_limits.py --tenant '<조직UUID>' --max-bytes 1073741824 --max-active 2 --apply --confirm '<확인값>' --reason '<사유>'\n"
   },
   "image-load": {
-   "line": 1186,
+   "line": 1191,
    "lang": "bash",
    "sha256": "57d0c9c9edad784883b5f6960fb2a321de4f95bf013e6807060b5525a5bba83d",
    "text": "bash -euo pipefail -c '\n  expected_sha=\"${1:?최종 SHA 미지정}\"\n  test -f evidence.json\n  test ! -L evidence.json\n  test -f workload-image.tar\n  test ! -L workload-image.tar\n  test \"$(jq -er .revision evidence.json)\" = \"$expected_sha\"\n  printf \"%s  %s\\n\" \"$(jq -er .archive evidence.json)\" \"workload-image.tar\" | sha256sum -c -\n  tag=\"$(jq -er .tag evidence.json)\"\n  image_id=\"$(jq -er .imageId evidence.json)\"\n  manifest=\"$(jq -er .manifest evidence.json)\"\n  docker load -i workload-image.tar\n  loaded=\"$(docker image inspect \"$tag\" --format \"{{.Id}}\")\"\n  if test \"$loaded\" != \"$image_id\" && test \"$loaded\" != \"$manifest\"; then\n    echo \"적재한 이미지 ID가 evidence.json의 imageId·manifest와 다릅니다. 진행하지 않습니다.\" >&2\n    exit 1\n  fi\n  docker image inspect \"$tag\" --format \"{{.Id}} {{json .Config.Labels}} {{json .Config.Entrypoint}} {{json .Config.User}} {{json .Config.Volumes}}\"\n' _ '<최종 SHA>'\n"
   },
   "window-check": {
-   "line": 1231,
+   "line": 1236,
    "lang": "bash",
    "sha256": "a575ea22caab4d5882f8fbda84025d49589280c1044269adedee424902c7e6ce",
    "text": "set -eu\nset +x\n: \"${SOURCE_SERVICE:?}\" \"${REVIEW_SERVICE:?}\"\nro() {\n  PGSERVICE=\"$1\" PGOPTIONS='-c default_transaction_read_only=on -c search_path=pg_catalog -c statement_timeout=4000' psql -X -qAt -v ON_ERROR_STOP=1 -c \"$2\"\n}\nidentity=\"SELECT (pg_control_system()).system_identifier::text || '/' || (pg_control_checkpoint()).timeline_id || '/' || extract(epoch FROM pg_postmaster_start_time()) FROM pg_database WHERE datname=current_database() AND NOT pg_is_in_recovery() AND current_setting('server_version_num')::int BETWEEN 160000 AND 169999\"\nsource_id=$(ro \"$SOURCE_SERVICE\" \"$identity\")\nreview_id=$(ro \"$REVIEW_SERVICE\" \"$identity\")\ntest -n \"$source_id\" && test \"$source_id\" = \"$review_id\" || exit 1\nsource_oid=$(ro \"$SOURCE_SERVICE\" \"SELECT oid FROM pg_database WHERE datname=current_database()\")\nreview_oid=$(ro \"$REVIEW_SERVICE\" \"SELECT oid FROM pg_database WHERE datname=current_database()\")\ntest \"$source_oid\" != \"$review_oid\" || exit 1\nro \"$REVIEW_SERVICE\" \"SELECT coalesce(installed_version,'ABSENT') FROM pg_available_extensions WHERE name='pg_walinspect'\"\n"
   },
   "wal-position": {
-   "line": 1298,
+   "line": 1303,
    "lang": "sql",
    "sha256": "0582ba5c933678958c4532d4baf4910e4f9759d8f124eab42b81e785d251874b",
    "text": "SELECT pg_walfile_name(pg_current_wal_insert_lsn());\nSELECT archived_count, failed_count, last_archived_wal FROM pg_stat_archiver;\n"
   },
   "review-scan": {
-   "line": 1314,
+   "line": 1319,
    "lang": "sh",
    "sha256": "537b3c2458e74f1062557b6c8172b9efbdd9eef1c4a8cf343af2375d273f7a21",
    "text": "python tools/node_first_record_command.py review-scan --capture-dir STATE/capture-N --approval APPROVAL --guard-key KEY\n"
   },
   "reconcile": {
-   "line": 1323,
+   "line": 1328,
    "lang": "sh",
    "sha256": "beb3fdbb73efb956e6098cf38f8b9862021017ceb17b39b7568b4c69cc7ef8f1",
    "text": "python tools/node_first_record_command.py reconcile --approval <승인파일> --restore-report <복원보고서>\n"
   },
   "authorized-key": {
-   "line": 1685,
+   "line": 1690,
    "lang": "text",
    "sha256": "7e7a52e07777c58dd04b973d5e78a959d8f576cee800831a9bb486c1e9df69e8",
    "text": "restrict,command=\"<영구Python> -E -s -B <패키지>/deploy/lan/node_contribution_receiver.py\" ssh-ed25519 <전용공개키>\n"
   },
   "NB-60": {
-   "line": 1694,
+   "line": 1699,
    "lang": "bash",
    "sha256": "74cee4d9f5d05ef175a8e5b40b1a33acefd47e100802032c7cac732f68094ed7",
    "text": "enroll_guard() {\n  ROLE=\"$1\"\n  PC='<현재 역할 PC의 hostname 출력>' NODE='<대상 노드 번호>' TOOLS='<독립 도구 체크아웃>' NORMAL='<승인 패키지 폴더>' PIN='<승인 패키지 목록 SHA256>'\n  OLD='<기존 작업 폴더>' NEW='<새 작업 폴더>' WHY='<비밀이 없는 작업 사유>'\n  filled \"$PC\" \"$NODE\" \"$TOOLS\" \"$NORMAL\" \"$PIN\" \"$OLD\" \"$NEW\" \"$WHY\" \"${PYTHON_BIN-}\" \"${REPO-}\"\n  [[ $EUID = 0 && $(hostname) = \"$PC\" && $NODE =~ ^nod_[0-9A-HJKMNP-TV-Z]{26}$ && $PIN =~ ^[0-9a-f]{64}$ && $OLD != \"$NEW\" ]]\n  tooldir \"$TOOLS\" \"$REPO\"\n  LAN=\"$NORMAL/deploy/lan\"\n  files \"$NORMAL/manifest.json\" \"$LAN/node_contribution_enrollment.py\" \"$LAN/node_host_boot.py\" \"$LAN/node_contribution_receiver.py\"\n  \"$PYTHON_BIN\" -I - \"$NORMAL\" \"$PIN\" \"$OLD\" \"$NEW\" \"$NODE\" \"$ROLE\" <<'PY'\nimport hashlib, json, pathlib, sys\nbase, pin, old, new, node, role = sys.argv[1:]\nbase, old, new = map(pathlib.Path, (base, old, new))\ndef protected(p):\n    if not p.is_absolute() or p.resolve(strict=True) != p or any(q.stat().st_uid or q.stat().st_mode & 0o022 for q in (p, *p.parents)): raise SystemExit(2)\nfor p in (base, base/'manifest.json'): protected(p)\nif role == 'node':\n    for p in (old,new,old/'fixed-host.json'): protected(p)\nif (role == 'node' and not new.is_dir()) or old in new.parents or new in old.parents: raise SystemExit(2)\ndata = (base/'manifest.json').read_bytes()\nif hashlib.sha256(data).hexdigest() != pin: raise SystemExit(2)\nitems = json.loads(data)['files']\nif not {'deploy/lan/node_contribution_enrollment.py','deploy/lan/node_contribution_history.py','deploy/lan/node_contribution_receiver.py','deploy/lan/node_contribution_control.py','deploy/lan/node_contribution_wire.py','deploy/lan/node_host_boot.py'} <= items.keys(): raise SystemExit(2)\nfor name, sha in items.items():\n    p = base/name\n    protected(p)\n    if base not in p.parents or hashlib.sha256(p.read_bytes()).hexdigest() != sha: raise SystemExit(2)\nif any(p.relative_to(base).as_posix() not in items for p in base.rglob('*.py')): raise SystemExit(2)\nif role == 'pc3': raise SystemExit(0)\nif role != 'node': raise SystemExit(2)\nhost = json.loads((old/'fixed-host.json').read_bytes())\nif host['node'] != node or host['workerRoot'] != str(old): raise SystemExit(2)\nPY\n}\nenroll_pc3() {\n  enroll_guard pc3\n  SITE='<PC3 전용 설정 파일>' CASE='<PC3의 이번 노드 전용 증거 폴더>'\n  files \"$SITE\"\n  filled \"$CASE\"\n  [[ $CASE = /* && -d $CASE && ! -L $CASE && $(stat -c '%u:%a' \"$CASE\") = 0:700 ]]\n  \"$PYTHON_BIN\" -I - \"$SITE\" \"$NODE\" \"$OLD\" \"$NEW\" <<'PY'\nimport json,sys\ns=json.load(open(sys.argv[1]))\nif [s[k] for k in ('node','previousRoot','workerRoot')] != sys.argv[2:]: raise SystemExit(2)\nPY\n}\nenroll_disk() {\n  DB='<DB 자료 폴더>' WAL='<WAL 실제 폴더>' BACKUP='<백업 폴더>' EVIDENCE='<증거 폴더>' KEYS='<키 폴더>' CONF='<설정 폴더>'\n  BASE=/srv/saintvision-contributions\n  filled \"$DB\" \"$WAL\" \"$BACKUP\" \"$EVIDENCE\" \"$KEYS\" \"$CONF\"\n  \"$PYTHON_BIN\" -I - \"$BASE\" \"$DB\" \"$WAL\" \"$BACKUP\" \"$EVIDENCE\" \"$KEYS\" \"$CONF\" \"$OLD\" \"$NEW\" \"$NORMAL\" \"$TOOLS\" \"$REPO\" <<'PY'\nimport pathlib, sys\nbase, *dirs = map(pathlib.Path, sys.argv[1:])\nfor p in (base, *dirs):\n    if not p.is_absolute() or not p.is_dir() or p.resolve(strict=True) != p: raise SystemExit(2)\nfor p in dirs:\n    if p == base or base in p.parents or p in base.parents: raise SystemExit(2)\nfor p in (base,*base.parents):\n    if p.stat().st_uid or p.stat().st_mode & 0o022: raise SystemExit(2)\nfor line in pathlib.Path('/proc/self/mountinfo').read_text().splitlines():\n    p = pathlib.Path(line.split()[4])\n    if p in (base,base.parent) or base in p.parents: raise SystemExit(2)\nPY\n  df -hP -- \"$BASE\"\n}\nenroll_run() {\n  filled \"$@\"\n  set +x\n  askdsn\n  filled \"$INV_PROVISION_DSN\"\n  INV_PROVISION_DSN=\"$INV_PROVISION_DSN\" \"$PYTHON_BIN\" -E -s \"$LAN/node_contribution_enrollment.py\" \"$@\" --site \"$SITE\"\n}\necho ENROLL_HELPERS_DEFINED\n"
   },
   "NB-61": {
-   "line": 1774,
+   "line": 1779,
    "lang": "bash",
    "sha256": "9100536338dc5229e990f1b52f43f0a38692935076537423451a8063f665e00d",
    "text": "( start || exit\nenroll_guard node\nenroll_disk\nsystemctl is-enabled saintvision-node.service\nsystemctl is-active saintvision-node.service\nsure '등록 전 여유 공간과 노드 확인' \"$NODE\" \"$WHY\" true\necho DISK_REVIEWED\n)\n"
   },
   "NB-62": {
-   "line": 1791,
+   "line": 1796,
    "lang": "bash",
    "sha256": "2b9da41944e8a171f3361718252b1852f1e567e5659b369704b0243128517c5e",
    "text": "( start || exit\nenroll_guard node\nenroll_disk\nsure '기존 감독만 정지' \"$NODE\" \"$WHY\" \"$PYTHON_BIN\" -E -s \"$LAN/node_host_boot.py\" pause --worker-root \"$OLD\" --supervision-only\n)\n"
   },
   "NB-63": {
-   "line": 1805,
+   "line": 1810,
    "lang": "bash",
    "sha256": "213602d9768424c3b40cf9c3189ffe02a5b3697bc5ed97dbb12153e94c268563",
    "text": "( start || exit\nACTION='<authorize 또는 prepare 또는 status 또는 resume>'\nCID='<대기 중인 제공 폴더 번호>' RETIRE='<다섯 대 초기 전환 최종 마감 파일>'\nfilled \"$ACTION\" \"$CID\"; files \"$RETIRE\"\n[[ $CID =~ ^stc_[0-9A-HJKMNP-TV-Z]{26}$ ]]\nenroll_pc3\n\"$PYTHON_BIN\" -I -c 'import json,sys\nif json.load(open(sys.argv[1]))[\"contribution\"] != sys.argv[2]: raise SystemExit(2)' \"$SITE\" \"$CID\"\ncase \"$ACTION\" in\n  authorize|prepare) opts=(--previous-root \"$OLD\" --contribution \"$CID\" --retirement \"$RETIRE\");;\n  status) opts=();;\n  resume) SHA='<실측 제안서 SHA256>'; [[ $SHA =~ ^[0-9a-f]{64}$ ]]; opts=(--confirm \"$SHA\");;\n  *) exit 2;;\nesac\nsure \"제공 노드 $ACTION\" \"$NODE\" \"$WHY\" enroll_run \"$ACTION\" --root \"$CASE\" \"${opts[@]}\"\n)\n"
   },
   "NB-64": {
-   "line": 1830,
+   "line": 1835,
    "lang": "bash",
    "sha256": "01ce9cba51e94474daad0ed4c69edc2ad882fe325ff5bd7a7196fe64a7526d10",
    "text": "( start || exit\nTOOLS='<독립 도구 체크아웃>' PLAN='<받은 제안서 원문 파일>' SHA='<독립 대조한 제안서 SHA256>' PERSON='<본인 UUID>' ACTION='<issue 또는 approve>'\nKEY='<본인 서명 키 파일>' PASS='<본인 키 암호 파일>' OUT='<새 서명 결과 절대 경로>' WHY='<비밀이 없는 승인 사유>'\nfilled \"$TOOLS\" \"$PERSON\" \"$SHA\" \"$ACTION\" \"$OUT\" \"$WHY\" \"${PYTHON_BIN-}\"\nfiles \"$PLAN\" \"$KEY\" \"$PASS\"\ntooldir \"$TOOLS\" \"${REPO:?}\"\n[[ $SHA =~ ^[0-9a-f]{64}$ && $(sha256sum <\"$PLAN\") = \"$SHA  -\" && $OUT = /* && $PERSON =~ ^[0-9a-f-]{36}$ ]]\ncase \"${PLAN##*/}\" in stage.json) prefix=stage-;; proposal.json) prefix=\"\";; *) exit 2;; esac\nextra=()\ncase \"$ACTION\" in issue) [[ ${OUT##*/} = \"${prefix}\"issuer.json ]];; approve) [[ ${OUT##*/} = \"${prefix}\"vote[12].json ]]; extra=(--person \"$PERSON\");; *) exit 2;; esac\nsure '같은 제안서에 서명' \"$SHA\" \"$WHY\" \"$PYTHON_BIN\" -E -s -B \"$TOOLS/tools/node_contribution_approval.py\" \"$ACTION\" --proposal \"$PLAN\" --confirm \"$SHA\" --key \"$KEY\" --password \"$PASS\" --output \"$OUT\" \"${extra[@]}\"\nfiles \"$OUT\"\necho SIGNATURE_SAVED\n)\n"
   },
   "NB-65": {
-   "line": 1851,
+   "line": 1856,
    "lang": "bash",
    "sha256": "b0efaddeed3ac508c04f352e7e4e9ac9ed86525c8b998151641215c0461557b3",
    "text": "( start || exit\nSHA='<준비 때 대조한 제안서 SHA256>'\n[[ $SHA =~ ^[0-9a-f]{64}$ ]]\nenroll_pc3\nfiles \"$CASE/proposal.json\" \"$CASE/issuer.json\" \"$CASE/vote1.json\" \"$CASE/vote2.json\"\nsure '기동 뒤 철회하면 이 버전에서 이 노드는 업무에 다시 쓸 수 없습니다. 두 승인과 마감 기록 재대조 후 교체' \"$NODE\" \"$WHY\" enroll_run install --root \"$CASE\" --confirm \"$SHA\"\n)\n"
   },
   "NB-66": {
-   "line": 1865,
+   "line": 1870,
    "lang": "bash",
    "sha256": "c9e060d5f949877801f12df2dc991ef7baa1d1a36e91be5962388992ba1325bd",
    "text": "( start || exit\nSHA='<제안서 SHA256>' PROJECT='<프로젝트 번호>' RUN='<진행 중인 실행 번호>' FILE='<제공 파일 상대 경로>' SIZE='<파일 바이트 수>' HASH='<원본 SHA256>'\nCA='<제어 서버 CA 파일>' CERT='<제어 서버 인증서 파일>' KEY='<제어 서버 통신 키 파일>'\nfilled \"$SHA\" \"$PROJECT\" \"$RUN\" \"$FILE\" \"$SIZE\" \"$HASH\"; files \"$CA\" \"$CERT\" \"$KEY\"\n[[ $SHA =~ ^[0-9a-f]{64}$ && $HASH =~ ^[0-9a-f]{64}$ && $SIZE =~ ^(0|[1-9][0-9]{0,6})$ && $SIZE -le 1048576 && $FILE != /* ]]\n[[ $FILE = data.bin && $SIZE = 5 ]]\nenroll_pc3\nsure '실제 노드의 서명 표본 확인' \"$NODE\" \"$WHY\" enroll_run check --root \"$CASE\" --confirm \"$SHA\" --project \"$PROJECT\" --run \"$RUN\" --path \"$FILE\" --size \"$SIZE\" --sha256 \"$HASH\" --ca \"$CA\" --cert \"$CERT\" --key \"$KEY\"\n)\n"
   },
   "NB-68": {
-   "line": 1889,
+   "line": 1894,
    "lang": "bash",
    "sha256": "55e6ab8e32fe62e59725112dbb073fe25243632caaa4a6bc097fd10b9ad77d74",
    "text": "( start || exit\nCID='<제공 폴더 번호>' SHA='<제안서 SHA256 또는 no-proposal>'\nfilled \"$CID\" \"$SHA\"\nenroll_pc3\n[[ $CID =~ ^stc_[0-9A-HJKMNP-TV-Z]{26}$ ]]\nfiles \"$CASE/stage.json\"\nif [[ $SHA = no-proposal ]]; then\n  [[ ! -e $CASE/proposal.json && ! -L $CASE/proposal.json ]]\n  opts=(--previous-root \"$OLD\" --contribution \"$CID\")\nelse\n  [[ $SHA =~ ^[0-9a-f]{64}$ ]]\n  files \"$CASE/proposal.json\"\n  \"$PYTHON_BIN\" -I -c 'import json,sys\nif json.load(open(sys.argv[1]))[\"registration\"][\"contribution_id\"] != sys.argv[2]: raise SystemExit(2)' \"$CASE/proposal.json\" \"$CID\"\n  opts=(--confirm \"$SHA\")\nfi\nsure '준비 취소와 이전 노드 복귀' \"$NODE\" \"$WHY\" enroll_run cancel --root \"$CASE\" \"${opts[@]}\"\n)\n"
   },
   "NB-69a": {
-   "line": 1914,
+   "line": 1919,
    "lang": "bash",
    "sha256": "bca9f0b7ff6694c5648097eea84fa0e874e7f9c411f6a5091cdbb03b3ca92102",
    "text": "( start || exit\nSHA='<설치에 사용한 제안서 SHA256>'\n[[ $SHA =~ ^[0-9a-f]{64}$ ]]\nenroll_pc3\nfiles \"$CASE/proposal.json\"\nsure '기동 실패 후 이전 배치로 복귀' \"$NODE\" \"$WHY\" enroll_run rollback --root \"$CASE\" --confirm \"$SHA\"\n)\n"
   },
   "NB-69b": {
-   "line": 1928,
+   "line": 1933,
    "lang": "bash",
    "sha256": "3b971e4c16c209778d7f3d9d2700d9c0328c39aa07dc8ef5eddf9be2ba8cd039",
    "text": "( start || exit\nSIDE='<기존이면 old 교체 뒤면 new>'\nenroll_guard node\ncase \"$SIDE\" in old) TARGET=\"$OLD\";; new) TARGET=\"$NEW\";; *) exit 2;; esac\nfiles \"$TARGET/boot-paused\"\nsure '감독 재승인 준비' \"$NODE\" \"$WHY\" \"$PYTHON_BIN\" -E -s \"$LAN/node_host_boot.py\" unpause --worker-root \"$TARGET\"\necho REAPPROVAL_REQUIRED\n)\n"
   },
   "NB-57b": {
-   "line": 2017,
+   "line": 2022,
    "lang": "bash",
    "sha256": "6957bb293f9ad0afe3e85fc82db17c089d487d67771261021e226a9d8358e346",
    "text": "( start || exit\nTENANT='<조직 UUID>' PROJECT='<프로젝트 번호 prj_>' RUN='<진행 중인 실행 번호 run_>' NODE='<제공 노드 번호 nod_>'\nCONTRIBUTION='<제공 폴더 번호 stc_>' FOLDER='<제품에 등록된 제공 폴더의 절대 경로>' ROOT_VERSION='<표본 정책의 폴더 판본>'\nLOCATION='<파일 위치 번호 dtl_>' LOCATION_VERSION='<위치 판본. 새 위치는 1>' FILE='<폴더 안의 상대 경로>'\nBYTES='<NB-57a의 BYTES>' SHA256='<NB-57a의 SHA256>' REASON='<사유. 개인 정보와 비밀 값은 적지 않음>'\nCA='<제어 서버 CA 파일>' CERT='<제어 서버 인증서 파일>' KEY='<제어 서버 비공개키 파일>'\nfilled \"$TENANT\" \"$PROJECT\" \"$RUN\" \"$NODE\" \"$CONTRIBUTION\" \"$FOLDER\" \"$LOCATION\" \"$FILE\" \"$REASON\"; files \"$CA\" \"$CERT\" \"$KEY\" \"${REPO:?}/tools/provision_storage_baseline.py\"\n[[ $BYTES =~ ^(0|[1-9][0-9]{0,6})$ && $BYTES -le 1048576 ]] || { echo \"중단: BYTES가 숫자가 아니거나 1 MiB를 넘습니다: $BYTES\" >&2; exit 2; }\n[[ $SHA256 =~ ^[0-9a-f]{64}$ && $ROOT_VERSION =~ ^[1-9][0-9]*$ && $LOCATION_VERSION =~ ^[1-9][0-9]*$ ]] || { echo '중단: SHA256이나 판본의 형식이 다릅니다' >&2; exit 2; }\nbaseline() { INV_PROVISION_DSN=\"$INV_PROVISION_DSN\" PYTHONDONTWRITEBYTECODE=1 \"${PYTHON_BIN:?}\" \"$REPO/tools/provision_storage_baseline.py\" --tenant \"$TENANT\" --project \"$PROJECT\" --run \"$RUN\" --node \"$NODE\" --contribution \"$CONTRIBUTION\" --root \"$FOLDER\" --root-version \"$ROOT_VERSION\" --location \"$LOCATION\" --version \"$LOCATION_VERSION\" --path \"$FILE\" --size \"$BYTES\" --sha256 \"$SHA256\" --reason \"$REASON\" \"$@\"; }\nprintf '%s\\n' \"폴더: $FOLDER\" \"파일: $FILE\" \"크기: $BYTES\" \"SHA256: $SHA256\"; askdsn\nsure '이 값을 파일의 첫 기준으로 등록하고 노드에서 확인합니다. 확인된 기준은 바꿀 수 없습니다.' \"$NODE\" \"$REASON\" true\nout=\"$(baseline --register)\" || { echo \"$out\"; [[ $out != *BASELINE_ALREADY_SET* ]] || echo '이미 확인된 위치입니다. 다시 쓰지 않았습니다. 위치 목록의 크기, SHA-256, 확인 시각을 대조하세요.'; exit 2; }\necho \"$out\"; [[ $out =~ ^\\{\\\"registration\\\":\\ \\\"([0-9a-f]{64})\\\",\\ \\\"ready\\\":\\ false\\}$ ]] || { echo '중단: 등록 결과의 형식이 다릅니다' >&2; exit 2; }\nout=\"$(baseline --verify \"${BASH_REMATCH[1]}\" --ca \"$CA\" --cert \"$CERT\" --key \"$KEY\")\" || { echo \"$out\"; echo '중단: 아직 확인되지 않았습니다. 아래 표를 보세요.' >&2; exit 2; }\necho \"$out\"; [[ $out = *'\"ready\": true}' ]] || { echo '중단: 확인 결과의 형식이 다릅니다' >&2; exit 2; }\necho \"BASELINE_OK $LOCATION $BYTES $SHA256\"\n)\n"
   },
   "NB-44r": {
-   "line": 2274,
+   "line": 2279,
    "lang": "bash",
    "sha256": "e7c2ab43eafd32e445b952f4ac8571dd3aeb2828473a3eee250a786855c3ef58",
    "text": "( start || exit\nold=\"$(mktemp -d \"${PRIVATE:?}/old-approval.XXXXXX\")\"\nfor f in approval.json signatures.json; do [ ! -e \"${DIR:?}/$f\" ] || mv \"$DIR/$f\" \"$old/\"; done\necho \"옮긴 곳: $old\"\n)\n"
   },
   "NB-47": {
-   "line": 2383,
+   "line": 2388,
    "lang": "bash",
    "sha256": "12f4fc3a6043ac5709a7f5970add7c7d0f91d0837b3263b7db80ab8dcba1724c",
    "text": "( start || exit\nrun \"$PYTHON_BIN\" \"${NORMAL:?}/deploy/lan/node_overlap_command.py\" settle --node '<남은 노드 ID>' --grant '<복구 승인서>' --signature '<승인 서명>'\n)\n"
