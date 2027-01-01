@@ -22,7 +22,7 @@ def _history(conn, key, operation, trust):
                    f.kind,f.origin_operation::text,f.approval_mode,f.approval_mode_version,
                    f.approval,f.signatures,f.control_certificate,f.control_spki
             FROM sv_transition.operations o JOIN sv_transition.fleet_foundings f USING(operation,scope)
-            WHERE o.scope=%s AND o.operation=%s FOR SHARE OF o,f
+            WHERE o.scope=%s AND o.operation=%s FOR SHARE OF o
         """, (key, current)).fetchall()
         phase, batch, plan, parent, checksum, kind, origin, mode, number, raw, signatures, cert, spki = row
         doc = parse(bytes(raw))
@@ -39,6 +39,11 @@ def _history(conn, key, operation, trust):
             tip, root = doc, origin
         else:
             prior = child["predecessor"]
+            require(all(doc[k] == child[k] for k in ("tenant", "epoch", "legacy", "caDigest",
+                    "controlSpki", "signerSpki", "serverIP", "searchDigest", "provenanceDigest"))
+                    and set(doc["members"]) == SLOTS and all(
+                        m[k] == child["members"][slot][k] for slot, m in doc["members"].items()
+                        for k in ("id", "spki", "endpoint", "layout")), "founding identity changed")
             require(phase == "superseded" and origin == root and children == [(child["operation"],)]
                     and prior["digest"] == checksum and prior["phase"] in ("prepared", "switched", "superseded")
                     and (prior["phase"] == "superseded") == (kind == "cancel"), "founding ancestry differs")
@@ -79,17 +84,19 @@ def founding(conn, scope, members, bundles, trust):
     require(set(fleet) == SLOTS and len(set(members)) == 5 and scope["node"] in members
             and sorted(m["id"] for m in fleet.values()) == members == sorted(bundles),
             "founding roster differs")
+    # The operator has SELECT/INSERT only on immutable records. The scope
+    # lock spans all reads and mutable operation/channel rows are locked.
     rows = conn.execute("""SELECT slot,node_id,endpoint,csr_digest,spki_digest,leaf_digest,
         executable_digest,fixed_layout FROM sv_transition.founding_members
-        WHERE operation=%s AND scope=%s ORDER BY slot FOR SHARE""", (op, key)).fetchall()
+        WHERE operation=%s AND scope=%s ORDER BY slot""", (op, key)).fetchall()
     require(rows == [(s,m["id"],m["endpoint"],m["csr"],m["spki"],m["leaf"],m["executable"],m["layout"])
                      for s,m in sorted(fleet.items())], "founding identities differ")
     layouts = conn.execute("""SELECT node_id,fixed,authority_digest FROM sv_transition.renewal_layouts
-        WHERE scope=%s ORDER BY node_id COLLATE "C" FOR SHARE""", (key,)).fetchall()
+        WHERE scope=%s ORDER BY node_id COLLATE "C" """, (key,)).fetchall()
     require(layouts == sorted((m["id"], "policyDirectory" in m["layout"], enrollment)
                               for m in fleet.values()), "founding layout differs")
-    nonce, raw, pin = conn.execute("""SELECT nonce,archive,digest FROM sv_transition.transition_closures
-        WHERE operation=%s FOR SHARE""", (op,)).fetchall()[0]
+    (nonce, raw, pin), = conn.execute("""SELECT nonce,archive,digest FROM sv_transition.transition_closures
+        WHERE operation=%s FOR SHARE""", (op,)).fetchall()
     require(raw and digest(bytes(raw)) == pin, "founding archive digest differs")
     archive = parse(bytes(raw))
     signature = bytes.fromhex(archive.pop("controlSignature"))
@@ -103,7 +110,7 @@ def founding(conn, scope, members, bundles, trust):
                            doc["controlCertificate"], doc["controlSpki"])
     control.verify(signature, kind.encode() + b"\0" + canonical(archive))
     steps = conn.execute("""SELECT node_id,certificate_sha256,channel_version,evidence_digest
-        FROM sv_transition.closed_node_steps WHERE operation=%s ORDER BY node_id COLLATE "C" FOR SHARE""",
+        FROM sv_transition.closed_node_steps WHERE operation=%s ORDER BY node_id COLLATE "C" """,
         (op,)).fetchall()
     require(steps == sorted((m["id"],m["leaf"],version,pin) for m in fleet.values()),
             "not the first founding renewal")
