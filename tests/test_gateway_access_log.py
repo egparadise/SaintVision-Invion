@@ -355,6 +355,33 @@ def test_real_log_has_precise_time_and_ids_and_no_secret(gateway_log):
 
 
 @hosted
+def test_real_approval_callback_keeps_its_code_out_of_both_logs_and_the_next_referer(tmp_path, upstream):
+    _state, done = prepare(tmp_path)
+    page = tmp_path / "index.html"
+    page.write_text("synthetic page", "utf-8")
+    gateway = Gateway(tmp_path, upstream.server_address[1], [
+        *done.stdout.split(), "--mount", f"type=bind,source={page},target=/usr/share/nginx/html/index.html,readonly"])
+    try:
+        answers = [gateway.get("/approval-callback?code=approval-secret")]
+        page.chmod(0)
+        answers.append(gateway.get("/approval-callback?code=approval-secret"))
+        assert gateway.get("/index.html")[0] == 403
+        assert [status for status, _ in answers] == [200, 403]
+        for _, answer in answers:
+            headers = [line.split(":", 1) for line in answer.split("\n\n")[0].replace("\r", "").splitlines() if ":" in line]
+            values = {name.lower(): value.strip() for name, value in headers}           # a browser also takes the last one
+            assert values["referrer-policy"] == "no-referrer" and values["cache-control"] == "no-store"
+            assert {"content-security-policy", "strict-transport-security", "x-frame-options",
+                    "x-content-type-options", "permissions-policy"} <= set(values)
+        logged = docker("logs", gateway.name)
+        assert "Permission denied" in logged.stderr             # the same fault elsewhere is written down
+        assert "approval-secret" not in logged.stdout + logged.stderr
+    finally:
+        page.chmod(0o600)
+        gateway.close()
+
+
+@hosted
 def test_real_rotation_under_load_loses_nothing(gateway_log):
     total, sent = 240, []
 

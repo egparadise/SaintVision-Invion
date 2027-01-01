@@ -402,7 +402,7 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
   return (
     <section aria-label="운영 조작 승인" data-testid="containment-approval-panel" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
       <div style={card} data-testid="containment-request-form">
-        <h3 style={{ margin: 0, fontSize: '16px' }}>1. 승인 요청</h3>
+        <h3 style={{ margin: 0, fontSize: '16px' }}>{singleMode ? '1. 바로 적용 또는 승인 요청' : '1. 승인 요청'}</h3>
         {singleMode ? <p data-testid="containment-single-mode" style={note}>
           <strong>{SINGLE_OPERATOR_LABEL}</strong>. 비상 정지, 비우기, 격리는 운영자가 누르면 바로 적용합니다.
           비상 정지 해제와 재개는 10분을 기다린 뒤 승인 로그인을 하고, 20분 안에 실행해야 합니다.
@@ -473,7 +473,7 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
           </div>
         )}
         <div>
-          <Button size="sm" data-testid="containment-propose" onClick={propose}
+          <Button size="sm" variant={singleMode && isProtective(operation) ? 'danger' : 'primary'} data-testid="containment-propose" onClick={propose}
             disabled={!actor || busy || !targetReady || (operation === 'quarantine' && (!source || !stoppedInterval))}>
             {OPERATION_LABEL[operation]} {singleMode && isProtective(operation) ? '바로 적용' : '승인 요청'}
           </Button>

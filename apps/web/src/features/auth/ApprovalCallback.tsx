@@ -7,7 +7,7 @@ import { ResumeChanges } from '@/features/approvals/ResumeChanges';
 import { clockText, minutesText, singleFailure, useSecondTick } from '@/features/approvals/SingleOperatorApproval';
 import { GitProposal } from '@/features/editor/GitReview';
 import {
-  approveConfirmed, ChangedRequestError, finishLoginCheck, readConfirmation, type Confirmation, type ConfirmationContent,
+  approveConfirmed, ChangedRequestError, finishLoginCheck, readAsApproved, readConfirmation, type Confirmation, type ConfirmationContent,
 } from '@/shared/api/approvalConfirmation';
 import { ApiError, generateTraceId } from '@/shared/api/client';
 import { onServerClockChange, requireServerTime, serverClockDoubt, serverNow } from '@/shared/api/serverClock';
@@ -20,7 +20,7 @@ type Phase =
   | { name: 'reading' }
   | { name: 'review' | 'sending'; shown: Confirmation }
   /** The decision was sent and no usable answer came. */
-  | { name: 'unconfirmed'; shown: Confirmation }
+  | { name: 'unconfirmed'; shown: Confirmation; /** The login cannot read the request any more. */ ended?: boolean }
   | { name: 'done'; shown: Confirmation }
   | { name: 'measured'; result: ApprovalLoginResult }
   /** Nothing was approved. */
@@ -59,7 +59,7 @@ function Content({ content }: { content: ConfirmationContent }) {
         ...('workspaceId' in review.workload ? [['작업공간', <code>{review.workload.workspaceId}</code>] as [string, ReactNode]] : []),
       ]} />
       <p>실행할 명령과 입력:</p>
-      <ReviewedWorkload review={review} />
+      <ReviewedWorkload review={review} scrolls />
       {changes && <ResumeChanges changes={changes} />}
     </>;
   }
@@ -72,12 +72,12 @@ function Content({ content }: { content: ConfirmationContent }) {
     ]} />;
   }
   if (content.kind === 'git') {
-    return <><Rows items={[['종류', '원격 Git 작업']]} /><GitProposal view={content.view} /></>;
+    return <><Rows items={[['종류', '원격 Git 작업']]} /><GitProposal view={content.view} scrolls /></>;
   }
   return <>
     <Rows items={[['종류', '운영 문서'], ['문서 번호', <code>{content.view.documentId}</code>]]} />
     <p>문서 원문:</p>
-    <pre tabIndex={0} aria-label="문서 원문">{content.view.document}</pre>
+    <pre tabIndex={0} role="group" aria-label="문서 원문">{content.view.document}</pre>
   </>;
 }
 
@@ -109,6 +109,9 @@ export function ApprovalCallback() {
   const token = useRef<string | null>(null);
   const key = useRef('');
   const sends = useRef(0);
+  const seen = useRef<Confirmation | null>(null);
+  /** The page was left: whatever still arrives changes nothing. */
+  const gone = useRef(false);
   const started = useRef(false);
   const working = useRef(false);
   const name = useRef<Phase['name']>('signing-in');
@@ -121,27 +124,46 @@ export function ApprovalCallback() {
     setPhase({ name: ending, reason } as Phase);
   }, []);
 
+  /**
+   * The approval was sent and its outcome is not known. The server lets a login read its request only until it has
+   * approved it, so a refusal now may well mean that it was approved: only the portal can tell.
+   */
+  const unconfirmed = useCallback((error: unknown) => {
+    const ended = isRefusal(error);
+    if (ended) token.current = null;
+    setPhase({ name: 'unconfirmed', shown: seen.current!, ended });
+  }, []);
+
   /** Shows the request as it is now. After a lost answer this is also how the outcome is learned. */
   const read = useCallback(async () => {
     if (working.current || !tx.current || !token.current) return;
     working.current = true;
-    const sent = name.current === 'unconfirmed';
+    const sent = sends.current > 0;
     setProblem('');
     try {
       const shown = await readConfirmation(tx.current, token.current);
+      if (gone.current) return;
+      seen.current = shown;
       const decision = shown.facts.operatorDecision?.decision;
-      if (decision === 'approve') {
+      if (decision === 'approve' && !readAsApproved(tx.current, shown)) {
+        const reason = '서버가 준 결정과 요청의 상태가 서로 맞지 않습니다. 포털에서 요청의 상태를 확인하세요.';
+        if (!sent) { stop(reason, 'over'); return; }
+        unconfirmed(null);
+        setProblem(reason);
+      } else if (decision === 'approve') {
         token.current = null;
         setPhase({ name: 'done', shown });
       } else if (decision) stop('이 요청은 이미 거절됐습니다.');
       else setPhase({ name: 'review', shown });
     } catch (error) {
-      if (!sent && (error instanceof ChangedRequestError || isRefusal(error))) stop(singleFailure(error, '승인할 내용을 볼 수 없습니다.'));
+      if (gone.current) return;
+      if (sent && isRefusal(error)) unconfirmed(error);
+      else if (!sent && (error instanceof ChangedRequestError || isRefusal(error))) stop(singleFailure(error, '승인할 내용을 볼 수 없습니다.'));
       else setProblem(singleFailure(error, '승인할 내용을 불러오지 못했습니다.'));
     } finally {
       working.current = false;
     }
-  }, [stop]);
+  }, [stop, unconfirmed]);
 
   useEffect(() => {
     if (started.current) return; // The login comes back with a code that works once.
@@ -152,8 +174,10 @@ export function ApprovalCallback() {
         tx.current = taken;
         key.current = generateTraceId();
         const received = await exchangeApprovalCode(taken);
+        if (gone.current) return;
         if (taken.target.kind === 'measurement') {
-          setPhase({ name: 'measured', result: await finishLoginCheck(taken.target.measurementId, received) });
+          const result = await finishLoginCheck(taken.target.measurementId, received);
+          if (!gone.current) setPhase({ name: 'measured', result });
           return;
         }
         token.current = received;
@@ -161,6 +185,7 @@ export function ApprovalCallback() {
         setPhase({ name: 'reading' });
         await read();
       } catch (error) {
+        if (gone.current) return;
         stop(singleFailure(error, '승인 로그인을 확인하지 못했습니다.'), error instanceof UsedApprovalLoginError ? 'over' : 'stopped');
       }
     })();
@@ -168,7 +193,8 @@ export function ApprovalCallback() {
 
   useEffect(() => {
     const leave = () => {
-      if (!token.current) return;
+      if (gone.current || ['done', 'measured', 'stopped', 'over'].includes(name.current)) return;
+      gone.current = true;
       stop('이 화면을 떠나 승인 로그인이 끝났습니다. 포털에서 요청의 상태를 확인하세요.', 'over');
     };
     window.addEventListener('pagehide', leave); // The back button may bring this very page back, token and all.
@@ -204,15 +230,17 @@ export function ApprovalCallback() {
     sends.current += 1;
     try {
       await approveConfirmed(tx.current, phase.shown, token.current, key.current);
+      if (gone.current) return;
       token.current = null;
       if (phase.shown.content.kind === 'containment') {
         try { sessionStorage.setItem(APPROVED_CONTAINMENT_KEY, phase.shown.content.approval.approvalId); } catch { /* It can be opened by its number. */ }
       }
       setPhase({ name: 'done', shown: phase.shown });
     } catch (error) {
+      if (gone.current) return;
       // A second sending can be refused because the first one, whose answer was lost, was carried out.
       if (isRefusal(error) && sends.current === 1) stop(singleFailure(error, '서버가 승인을 거절했습니다.'));
-      else setPhase({ name: 'unconfirmed', shown: phase.shown });
+      else unconfirmed(error);
     } finally {
       working.current = false;
     }
@@ -227,8 +255,9 @@ export function ApprovalCallback() {
       <p data-testid="approval-confirm-mode"><strong>{SINGLE_OPERATOR_LABEL}</strong></p>
       {phase.name === 'done' && <p role="status" data-testid="approval-confirm-next">{NEXT[shown.content.kind]}</p>}
       {phase.name === 'unconfirmed' && <p role="alert">
-        승인을 보냈지만 결과를 확인하지 못했습니다. 이미 승인됐을 수 있습니다. 아래에서 상태를 다시 확인하세요. 다시 확인해도 두 번 승인되지 않습니다.
-        확인되지 않으면 포털에 다시 로그인해 요청의 상태를 보세요.
+        승인을 보냈지만 결과를 확인하지 못했습니다. 이미 승인됐을 수 있습니다.{' '}
+        {phase.ended ? '이 승인 로그인으로는 더 확인할 수 없습니다. 포털에 다시 로그인해 요청의 상태를 보세요.'
+          : '아래에서 상태를 다시 확인하세요. 다시 확인해도 두 번 승인되지 않습니다. 확인되지 않으면 포털에 다시 로그인해 요청의 상태를 보세요.'}
       </p>}
       <section aria-label="승인할 내용">
         <Content content={shown.content} />
@@ -238,6 +267,7 @@ export function ApprovalCallback() {
         ? <p role="alert">확인 시간이 지나 승인할 수 없습니다. 포털로 돌아가 승인 로그인을 다시 하세요.</p>
         : <p>남은 확인 시간: <strong>{trusted ? minutesText(left) : '다시 확인하는 중'}</strong> ({clockText(endsAt)}까지)</p>)}
     </>}
+    {phase.name === 'review' && <p>이 단추를 눌러도 바로 실행되지는 않습니다. 승인 뒤 포털이나 등록 도구에서 실행을 따로 진행해야 합니다.</p>}
     {problem && <p role="alert" data-testid="approval-confirm-problem">{problem}</p>}
     <div className="approval-confirm-actions">
       {(phase.name === 'review' || phase.name === 'sending') && (
@@ -245,7 +275,7 @@ export function ApprovalCallback() {
           {phase.name === 'sending' ? '보내는 중' : '이 내용을 승인합니다'}
         </Button>
       )}
-      {(phase.name === 'unconfirmed' || (problem && ['reading', 'review'].includes(phase.name))) && (
+      {((phase.name === 'unconfirmed' && !phase.ended) || (problem && ['reading', 'review'].includes(phase.name))) && (
         <Button variant="primary" size="md" data-testid="approval-confirm-reread" onClick={() => void read()}>
           {phase.name === 'unconfirmed' ? '승인 상태 다시 확인' : '내용 다시 불러오기'}
         </Button>

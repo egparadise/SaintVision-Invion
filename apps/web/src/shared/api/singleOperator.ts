@@ -44,7 +44,7 @@ export function singleOperatorFacts(row: object): SingleOperatorFacts | null {
   const it = row as ApprovalModeFields & { requiredApprovals?: unknown };
   if (it.approvalMode === undefined || it.approvalMode === 'independent-two') {
     if (!it.operatorDecision) return null;
-  } else if (it.approvalMode === 'single-operator' && it.approvalModeVersion! >= 1 &&
+  } else if (it.approvalMode === 'single-operator' && Number.isSafeInteger(it.approvalModeVersion) && it.approvalModeVersion! >= 1 &&
       (!('requiredApprovals' in it) || it.requiredApprovals === 1) &&
       typeof it.requestId === 'string' && UUID.test(it.requestId) &&
       ['normal', 'high', 'protective'].includes(it.risk as string) && instant(it.notBefore) &&
