@@ -14,6 +14,7 @@ import hmac
 import json
 import secrets
 from psycopg.types.json import Jsonb
+from . import single_approval as sa
 from .contracts import validate_contract
 from .db import Database
 from .errors import DomainError
@@ -61,8 +62,9 @@ def _approval_action(document):
     return document
 
 
-def view(row):
+def view(row, conn=None):
     return {
+        **sa.fields(conn, row, "run", row["approval_id"]),
         "approvalId": row["approval_id"],
         "runId": row["run_id"],
         "projectId": row["project_id"],
@@ -226,6 +228,11 @@ class ApprovalStore:
             if prior is not None:
                 self._grant(conn, project_id, principal.subject_id, "can_request")
                 return prior
+            locked = sa.mode(conn, principal.tenant_id)
+            if "approvalMode" in policy or "approvalModeVersion" in policy:
+                raise DomainError("VAL-0003", "Approval mode is server controlled", 422)
+            if locked["mode"] == sa.SINGLE:
+                policy = dict(policy, approvalMode=sa.SINGLE, approvalModeVersion=locked["version"], requiredApprovals=1)
             run = lock_run(conn, run_id, project_id)
             self._grant(conn, project_id, principal.subject_id, "can_request")
             now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
@@ -283,8 +290,9 @@ class ApprovalStore:
                 "INSERT INTO inv.approval_review_snapshots(tenant_id,approval_id,workload,policy,policy_sha256) VALUES(%s,%s,%s,%s,%s)",
                 (principal.tenant_id, row["approval_id"], Jsonb(workload), Jsonb(policy), digest(policy)),
             )
+            sa.open_request(conn, row, "run", row["approval_id"])
             self._audit(conn, principal, row, "requested")
-            return self._save(conn, project_id, "approval.request", key, view(row))
+            return self._save(conn, project_id, "approval.request", key, view(row, conn))
 
     def _review_documents(self, conn, row):
         snapshot = conn.execute(
@@ -299,6 +307,8 @@ class ApprovalStore:
         expected = {"tenantId": str(row["tenant_id"]), "projectId": row["project_id"],
                     "subjectId": row["requester_id"], "actionDigest": row["action_digest"],
                     "decisionId": row["policy_decision_id"], "requiredApprovals": row["required_approvals"]}
+        if sa.single(row):
+            expected.update(approvalMode=sa.SINGLE, approvalModeVersion=row["approval_mode_version"])
         if (action_digest(approval_action) != row["action_digest"] or digest(policy) != snapshot["policy_sha256"]
             or workload["tenantId"] != str(row["tenant_id"]) or workload["projectId"] != row["project_id"]
             or any(policy.get(k) != v for k, v in expected.items())
@@ -340,7 +350,7 @@ class ApprovalStore:
                 "usesSecrets": bool(preparation["secret_aliases"]),
                 "secretCount": len(preparation["secret_aliases"]),
             }
-        return {"approval": view(row), "workload": workload, "riskLevel": policy["riskLevel"],
+        return {"approval": view(row, conn), "workload": workload, "riskLevel": policy["riskLevel"],
                 "policyDigest": policy_sha256}
 
     def review(self, principal, project_id, approval_id):
@@ -358,6 +368,8 @@ class ApprovalStore:
             run, row = self._locked(conn, approval_id, project_id)
             self._grant(conn, project_id, principal.subject_id, "can_approve")
             self._current(conn, run, row, {"pending"})
+            if sa.single(row):
+                return dict(sa.issue(conn, self.db, principal, row, "run", approval_id), approvalId=approval_id)
             if (
                 row["requester_id"] == principal.subject_id
                 or conn.execute(
@@ -387,14 +399,15 @@ class ApprovalStore:
                 "expiresAt": result["expires_at"].isoformat(),
             }
             validate_contract("ApprovalChallenge", response)
+            sa.check(conn, row)
             return response
 
-    def decide(self, principal, project_id, approval_id, decision, nonce, *, action_digest, key):
-        validate_contract(
-            "ApprovalDecisionInput",
-            {"decision": decision, "nonce": nonce, "actionDigest": action_digest},
-        )
-        nonce_hash = hashlib.sha256(nonce.encode()).hexdigest()
+    def decide(self, principal, project_id, approval_id, decision, nonce, *, action_digest, key, identity=None):
+        if decision == "reject" and nonce is None:
+            validate_contract("ActionDigest", action_digest)
+        else:
+            validate_contract("ApprovalDecisionInput", dict(decision=decision, nonce=nonce, actionDigest=action_digest))
+        nonce_hash = sa.hash_nonce(nonce) if nonce is not None else None
         payload = {
             "approval": approval_id,
             "decision": decision,
@@ -405,54 +418,66 @@ class ApprovalStore:
             prior = self._ledger(conn, principal, project_id, "approval.decide", key, payload)
             run, row = self._locked(conn, approval_id, project_id)
             self._grant(conn, project_id, principal.subject_id, "can_approve")
+            if not sa.single(row) and (nonce is None or sa.dedicated(identity)):
+                raise DomainError("AUTH-0034", "Ordinary approval challenge required", 403)
+            if sa.single(row) and decision == "approve" and (not sa.dedicated(identity) or identity.approval_nonce != nonce):
+                raise DomainError("AUTH-0082", "Approval login required", 403)
             if prior is not None:
                 validate_contract("ApprovalView", prior)
                 return prior
             self._current(conn, run, row, {"pending"})
             if decision == "approve":
                 self._review_snapshot(conn, row)
-            if principal.subject_id == row["requester_id"] or action_digest != row["action_digest"]:
-                raise DomainError("AUTH-0033", "Approval actor or action digest is invalid", 403)
-            if conn.execute(
-                "SELECT 1 FROM inv.approval_votes WHERE approval_id=%s AND actor_id=%s",
-                (approval_id, principal.subject_id),
-            ).fetchone():
-                raise DomainError("AUTH-0033", "Actor has already decided", 403)
-            challenge = conn.execute(
-                """SELECT *,expires_at>clock_timestamp() AS fresh FROM inv.approval_nonces
-                WHERE approval_id=%s AND actor_id=%s FOR UPDATE""",
-                (approval_id, principal.subject_id),
-            ).fetchone()
-            if (
-                not challenge
-                or not challenge["fresh"]
-                or challenge["consumed_at"] is not None
-                or not hmac.compare_digest(challenge["nonce_hash"], nonce_hash)
-            ):
-                raise DomainError("AUTH-0034", "Approval challenge is invalid or expired", 403)
-            conn.execute(
-                "UPDATE inv.approval_nonces SET consumed_at=clock_timestamp() WHERE approval_id=%s AND actor_id=%s",
-                (approval_id, principal.subject_id),
-            )
-            conn.execute(
-                "INSERT INTO inv.approval_votes(tenant_id,approval_id,actor_id,decision,nonce_hash) VALUES(%s,%s,%s,%s,%s)",
-                (
-                    principal.tenant_id,
-                    approval_id,
-                    principal.subject_id,
-                    decision,
-                    nonce_hash,
-                ),
-            )
-            votes = conn.execute(
-                "SELECT count(*) AS count FROM inv.approval_votes WHERE approval_id=%s AND decision='approve'",
-                (approval_id,),
-            ).fetchone()["count"]
-            status = (
-                "rejected"
-                if decision == "reject"
-                else ("approved" if votes >= row["required_approvals"] else "pending")
-            )
+            if sa.single(row):
+                data = dict(decision=decision, contentDigest=action_digest)
+                if nonce is not None:
+                    data["nonce"] = nonce
+                sa.decide(conn, principal, row, "run", approval_id, data, identity)
+                status = "approved" if decision == "approve" else "rejected"
+            else:
+                sa.check(conn, row)
+                if principal.subject_id == row["requester_id"] or action_digest != row["action_digest"]:
+                    raise DomainError("AUTH-0033", "Approval actor or action digest is invalid", 403)
+                if conn.execute(
+                    "SELECT 1 FROM inv.approval_votes WHERE approval_id=%s AND actor_id=%s",
+                    (approval_id, principal.subject_id),
+                ).fetchone():
+                    raise DomainError("AUTH-0033", "Actor has already decided", 403)
+                challenge = conn.execute(
+                    """SELECT *,expires_at>clock_timestamp() AS fresh FROM inv.approval_nonces
+                    WHERE approval_id=%s AND actor_id=%s FOR UPDATE""",
+                    (approval_id, principal.subject_id),
+                ).fetchone()
+                if (
+                    not challenge
+                    or not challenge["fresh"]
+                    or challenge["consumed_at"] is not None
+                    or not hmac.compare_digest(challenge["nonce_hash"], nonce_hash)
+                ):
+                    raise DomainError("AUTH-0034", "Approval challenge is invalid or expired", 403)
+                conn.execute(
+                    "UPDATE inv.approval_nonces SET consumed_at=clock_timestamp() WHERE approval_id=%s AND actor_id=%s",
+                    (approval_id, principal.subject_id),
+                )
+                conn.execute(
+                    "INSERT INTO inv.approval_votes(tenant_id,approval_id,actor_id,decision,nonce_hash) VALUES(%s,%s,%s,%s,%s)",
+                    (
+                        principal.tenant_id,
+                        approval_id,
+                        principal.subject_id,
+                        decision,
+                        nonce_hash,
+                    ),
+                )
+                votes = conn.execute(
+                    "SELECT count(*) AS count FROM inv.approval_votes WHERE approval_id=%s AND decision='approve'",
+                    (approval_id,),
+                ).fetchone()["count"]
+                status = (
+                    "rejected"
+                    if decision == "reject"
+                    else ("approved" if votes >= row["required_approvals"] else "pending")
+                )
             row = conn.execute(
                 "UPDATE inv.approval_requests SET status=%s WHERE approval_id=%s RETURNING *",
                 (status, approval_id),
@@ -467,7 +492,7 @@ class ApprovalStore:
                     run["version"],
                     failure=approval_refusal(row, principal.subject_id),
                 )
-            response = self._save(conn, project_id, "approval.decide", key, view(row))
+            response = self._save(conn, project_id, "approval.decide", key, view(row, conn))
             validate_contract("ApprovalView", response)
             return response
 
@@ -544,7 +569,11 @@ class ApprovalStore:
             reviewed_workload, reviewed_policy, _ = self._review_documents(conn, row)
             if reviewed_workload != workload:
                 raise DomainError("AUTH-0032", "Approval review snapshot binding differs")
-            if len(voters) < row["required_approvals"] or any(
+            actors = sa.run_actors(conn, row, voters, used=False)
+            if sa.single(row):
+                for actor in actors:
+                    self._grant(conn, project_id, actor, "can_approve")
+            elif len(voters) < row["required_approvals"] or any(
                 v["actor_id"] == principal.subject_id for v in voters
             ):
                 raise DomainError("AUTH-0033", "Distinct approval quorum is missing", 403)
@@ -581,7 +610,7 @@ class ApprovalStore:
                 # The human approval and immutable build admission commit together.
                 # No HTTP route accepts BuildRequest/BuildPlan documents.
                 approved_decision = deepcopy(reviewed_policy)
-                approved_decision["approvedBy"] = sorted(v["actor_id"] for v in voters)
+                approved_decision["approvedBy"] = sorted(actors)
                 if factory_authority:
                     build_plan, build_evidence_id = build_authority_factory(
                         conn, run, approved_decision, reviewed_workload

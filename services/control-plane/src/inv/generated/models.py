@@ -599,22 +599,6 @@ class ApprovedByItem(RootModel[constr(min_length=1)]):
     root: constr(min_length=1)
 
 
-class PolicyDecision(BaseModel):
-    model_config = ConfigDict(
-        extra='forbid',
-    )
-    decisionId: constr(min_length=1)
-    tenantId: TenantId
-    projectId: ProjectId
-    subjectId: constr(min_length=1)
-    effect: Effect
-    riskLevel: RiskLevel
-    actionDigest: constr(pattern=r'^[0-9a-f]{64}$')
-    expiresAt: Timestamp
-    requiredApprovals: RequiredApprovals
-    approvedBy: list[ApprovedByItem]
-
-
 class Result(StrEnum):
     succeeded = 'succeeded'
     failed = 'failed'
@@ -757,6 +741,72 @@ class CommandId(RootModel[UUID]):
     root: UUID
 
 
+class ApprovalMode(StrEnum):
+    independent_two = 'independent-two'
+    single_operator = 'single-operator'
+
+
+class ApprovalModeView(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    approvalMode: ApprovalMode
+    approvalModeVersion: conint(ge=0)
+    changedAt: Timestamp | None
+
+
+class Decision(StrEnum):
+    approve = 'approve'
+    reject = 'reject'
+    protective = 'protective'
+
+
+class OperatorDecision(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    decision: Decision
+    operatorSubject: constr(min_length=1)
+    selfRequested: bool
+    decidedAt: Timestamp
+
+
+class Risk(StrEnum):
+    normal = 'normal'
+    high = 'high'
+    protective = 'protective'
+
+
+class Operation(StrEnum):
+    kill = 'kill'
+    drain = 'drain'
+    quarantine = 'quarantine'
+
+
+class ReasonCode(StrEnum):
+    maintenance = 'maintenance'
+    incident = 'incident'
+    operator_request = 'operator_request'
+
+
+class ContainmentSuggestionInput(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    operation: Operation
+    nodeId: NodeId | None = None
+    reasonCode: ReasonCode
+
+
+class ContainmentSuggestionView(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    suggestionId: UUID
+    accepted: Literal[True]
+    applied: Literal[False]
+
+
 class ApprovalNonce(RootModel[constr(pattern=r'^[A-Za-z0-9_-]{43}$')]):
     root: constr(pattern=r'^[A-Za-z0-9_-]{43}$')
 
@@ -765,16 +815,7 @@ class ActionDigest(RootModel[constr(pattern=r'^[0-9a-f]{64}$')]):
     root: constr(pattern=r'^[0-9a-f]{64}$')
 
 
-class ApprovalChallenge(BaseModel):
-    model_config = ConfigDict(
-        extra='forbid',
-    )
-    approvalId: ApprovalId
-    nonce: ApprovalNonce
-    expiresAt: Timestamp
-
-
-class Decision(StrEnum):
+class Decision2(StrEnum):
     approve = 'approve'
     reject = 'reject'
 
@@ -783,7 +824,7 @@ class ApprovalDecisionInput(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
-    decision: Decision
+    decision: Decision2
     nonce: ApprovalNonce
     actionDigest: ActionDigest
 
@@ -804,6 +845,12 @@ class ApprovalView(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
+    approvalMode: ApprovalMode | None = None
+    approvalModeVersion: conint(ge=0) | None = None
+    requestId: UUID | None = None
+    risk: Risk | None = None
+    notBefore: Timestamp | None = None
+    operatorDecision: OperatorDecision | None = None
     approvalId: ApprovalId
     runId: RunId
     projectId: ProjectId
@@ -1393,12 +1440,6 @@ class DeliveryPhase(StrEnum):
     stopped = 'stopped'
 
 
-class ReasonCode(StrEnum):
-    maintenance = 'maintenance'
-    incident = 'incident'
-    operator_request = 'operator_request'
-
-
 class Mode(StrEnum):
     quarantine_before_revoke = 'quarantine-before-revoke'
     already_revoked = 'already-revoked'
@@ -1439,7 +1480,7 @@ class NodeStatus(StrEnum):
     quarantined = 'quarantined'
 
 
-class Operation(StrEnum):
+class Operation1(StrEnum):
     kill = 'kill'
     clear = 'clear'
     drain = 'drain'
@@ -1451,7 +1492,7 @@ class ContainmentProposalInput(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
-    operation: Operation
+    operation: Operation1
     nodeId: NodeId | None
     expectedVersion: conint(ge=0, le=9007199254740991)
     reasonCode: ReasonCode
@@ -1462,7 +1503,7 @@ class ContainmentDecisionInput(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
-    decision: Decision
+    decision: Decision2
     contentDigest: constr(pattern=r'^[0-9a-f]{64}$')
     nonce: constr(pattern=r'^[0-9a-f]{64}$')
 
@@ -1489,8 +1530,14 @@ class ContainmentApprovalView(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
+    approvalMode: ApprovalMode | None = None
+    approvalModeVersion: conint(ge=0) | None = None
+    requestId: UUID | None = None
+    risk: Risk | None = None
+    notBefore: Timestamp | None = None
+    operatorDecision: OperatorDecision | None = None
     approvalId: UUID
-    operation: Operation
+    operation: Operation1
     nodeId: NodeId | None
     expectedVersion: conint(ge=0, le=9007199254740991)
     gateVersion: conint(ge=0, le=9007199254740991)
@@ -1498,7 +1545,7 @@ class ContainmentApprovalView(BaseModel):
     contentDigest: constr(pattern=r'^[0-9a-f]{64}$')
     status: Status4
     expiresAt: AwareDatetime
-    requiredApprovals: Literal[2]
+    requiredApprovals: RequiredApprovals
     quarantine: OperatorQuarantineEvidence | None = None
     requestedBy: constr(min_length=1, max_length=200) | None = None
     currentApprovals: conint(ge=0, le=2) | None = None
@@ -1669,6 +1716,8 @@ class WorkspaceStartReadiness(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
+    approvalMode: ApprovalMode | None = None
+    approvalModeVersion: conint(ge=0) | None = None
     projectId: ProjectId
     workspaceId: WorkspaceId
     canPrepare: bool = Field(
@@ -1681,7 +1730,7 @@ class WorkspaceStartReadiness(BaseModel):
         None,
         description='Present when an operator can clear the reason with this command: assign the Node, set the result storage or raise the resource ceiling.',
     )
-    requiredApprovals: Literal[2]
+    requiredApprovals: RequiredApprovals
     objectiveRequired: bool = Field(
         ..., description='start/prepare needs an objective, which the business Workload stores.'
     )
@@ -1938,7 +1987,7 @@ class TerminalSpec(BaseModel):
     maxOutputBytes: conint(ge=1, le=65536)
 
 
-class Operation3(StrEnum):
+class Operation4(StrEnum):
     poll = 'poll'
     input = 'input'
     resize = 'resize'
@@ -1950,7 +1999,7 @@ class TerminalFrameInput(BaseModel):
     )
     sequence: conint(ge=0, le=4096)
     cursor: conint(ge=0, le=65536)
-    operation: Operation3
+    operation: Operation4
     dataBase64: constr(max_length=1368)
     rows: conint(ge=1, le=200)
     columns: conint(ge=1, le=400)
@@ -2025,7 +2074,7 @@ class RemoteGitVoteInput(BaseModel):
         extra='forbid',
     )
     contentDigest: constr(pattern=r'^[0-9a-f]{64}$')
-    decision: Decision
+    decision: Decision2
 
 
 class RemoteGitFileAddition(BaseModel):
@@ -2082,7 +2131,7 @@ class RemoteGitVoteView(BaseModel):
         extra='forbid',
     )
     actorId: constr(max_length=200)
-    decision: Decision
+    decision: Decision2
 
 
 class RemoteGitObservation(BaseModel):
@@ -2105,13 +2154,19 @@ class RemoteGitView(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
+    approvalMode: ApprovalMode | None = None
+    approvalModeVersion: conint(ge=0) | None = None
+    requestId: UUID | None = None
+    risk: Risk | None = None
+    notBefore: Timestamp | None = None
+    operatorDecision: OperatorDecision | None = None
     operationId: UUID
     projectId: ProjectId
     runId: RunId
     phase: Phase
     contentDigest: constr(pattern=r'^[0-9a-f]{64}$')
     expiresAt: AwareDatetime
-    requiredApprovals: Literal[2]
+    requiredApprovals: RequiredApprovals
     votes: list[RemoteGitVoteView] = Field(..., max_length=32)
     proposal: RemoteGitProposal
     snapshot: WorkspaceSnapshot
@@ -2755,7 +2810,7 @@ class NodeTerminalInputV2(BaseModel):
     frame: TerminalFrameInput
 
 
-class Operation4(StrEnum):
+class Operation5(StrEnum):
     renew = 'renew'
     status = 'status'
 
@@ -2765,7 +2820,7 @@ class SupervisorControlRequestV2(BaseModel):
         extra='forbid',
     )
     nonce: constr(pattern=r'^[0-9a-f]{64}$')
-    operation: Operation4
+    operation: Operation5
     renewal: SignedExecutionRenewal | None
 
 
@@ -2948,6 +3003,105 @@ class BuildApprovalReviewSummary(BaseModel):
     cacheMode: CacheMode
     usesSecrets: bool
     secretCount: conint(ge=0, le=32)
+
+
+class PolicyDecision(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    approvalMode: ApprovalMode | None = None
+    approvalModeVersion: conint(ge=0) | None = None
+    decisionId: constr(min_length=1)
+    tenantId: TenantId
+    projectId: ProjectId
+    subjectId: constr(min_length=1)
+    effect: Effect
+    riskLevel: RiskLevel
+    actionDigest: constr(pattern=r'^[0-9a-f]{64}$')
+    expiresAt: Timestamp
+    requiredApprovals: RequiredApprovals
+    approvedBy: list[ApprovedByItem]
+
+
+class ApprovalLogin(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    client_id: Literal['sv-approval']
+    nonce: ApprovalNonce
+    redirect_uri: constr(min_length=1)
+    scope: Literal['openid inv.api']
+    prompt: Literal['login']
+    max_age: Literal[300]
+    response_type: Literal['code']
+    code_challenge_method: Literal['S256']
+
+
+class ApprovalLoginStart(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    measurementId: UUID
+    expiresAt: Timestamp
+    login: ApprovalLogin
+
+
+class ApprovalLoginResult(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    measurementId: UUID
+    clientId: Literal['sv-approval']
+    authTime: conint(ge=0) | None
+    amr: list[constr(min_length=1)]
+    passed: bool
+    resultSha256: ActionDigest
+
+
+class SingleChallenge(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    requestId: UUID
+    nonce: ApprovalNonce
+    expiresAt: Timestamp
+    login: ApprovalLogin
+
+
+class SingleDecisionInput(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    decision: Decision
+    contentDigest: ActionDigest
+    nonce: ApprovalNonce | None = None
+
+
+class SingleDocumentView(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    documentId: UUID
+    document: constr(min_length=1)
+    contentDigest: ActionDigest
+    expiresAt: Timestamp
+    approvalMode: ApprovalMode
+    approvalModeVersion: conint(ge=0)
+    requestId: UUID
+    risk: Risk
+    notBefore: Timestamp
+    operatorDecision: OperatorDecision | None
+
+
+class ApprovalChallenge(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    login: ApprovalLogin | None = None
+    requestId: UUID | None = None
+    approvalId: ApprovalId
+    nonce: ApprovalNonce
+    expiresAt: Timestamp
 
 
 class SandboxLaunchSpec(BaseModel):
@@ -3155,8 +3309,10 @@ class ContainmentResult(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
+    accepted: bool | None = None
+    applied: bool | None = None
     requestId: UUID
-    operation: Operation
+    operation: Operation1
     control: ContainmentView
     approvalId: UUID
     quarantineReceipt: OperatorQuarantineReceipt | None = None

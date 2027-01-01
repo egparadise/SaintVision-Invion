@@ -333,7 +333,7 @@ class WorkspaceAPI:
                 "resumeId": resume_id,
                 "workload": row["workload"],
                 "run": public(run),
-                "approval": view(approval) if approval else None,
+                "approval": view(approval, conn) if approval else None,
                 "frozenFiles": [
                     {k: f[k] for k in ("path", "sizeBytes", "sha256")} for f in manifest["files"]
                 ],

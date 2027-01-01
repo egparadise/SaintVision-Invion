@@ -563,8 +563,6 @@ class BuildPreparationService:
         }
         validate_contract("PolicyDecision", policy)
         request_sha = digest(request)
-        decision_sha = digest(policy)
-        identity_sha = digest(_identity_decision(policy))
         build_id = new_id("bld")
 
         with self.db.transaction(principal.tenant_id) as conn:
@@ -573,6 +571,10 @@ class BuildPreparationService:
                 principal, run_id, request, policy, policy_version="s08-build-pdp-v1",
                 expected_version=data["expectedRunVersion"], key=f"build:{key}",
             )
+            if approval.get("approvalMode") == "single-operator":
+                policy.update(approvalMode="single-operator", approvalModeVersion=approval["approvalModeVersion"], requiredApprovals=1)
+            decision_sha = digest(policy)
+            identity_sha = digest(_identity_decision(policy))
             current = conn.execute(
                 """SELECT revision,content_hash FROM inv.workspace_edits
                 WHERE checkout_id=%s ORDER BY revision DESC LIMIT 1""",

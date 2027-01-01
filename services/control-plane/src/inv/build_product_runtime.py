@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from psycopg.types.json import Jsonb
 
+from . import single_approval as sa
 from .approvals import Principal, digest
 from .build_adapter import BuildExecutionAdapter, _database_now, _lock_live_build_authority
 from .build_execution import (
@@ -142,6 +143,7 @@ class BuildExecutionAdmissionStore:
         now = _database_now(conn)
         enforce_decision(
             decision_doc,
+            single_authorized=decision_doc.get("approvalMode") == sa.SINGLE,
             action=canonical_build_action(request_doc),
             tenant_id=principal.tenant_id,
             project_id=project_id,
@@ -253,7 +255,7 @@ class BuildExecutionAdmissionStore:
             "SELECT 1 FROM inv.approval_dispatches WHERE approval_id=%s",
             (approval["approval_id"],),
         ).fetchone()
-        actors = sorted({row["actor_id"] for row in votes})
+        actors = sorted(sa.run_actors(conn, approval, votes, used=True))
         if not snapshot:
             raise DomainError("AUTH-0031", "Committed build approval is unavailable", 403)
         expected_decision = deepcopy(snapshot["policy"])
@@ -272,7 +274,7 @@ class BuildExecutionAdmissionStore:
                 snapshot["workload"] != request,
                 digest(snapshot["policy"]) != snapshot["policy_sha256"],
                 expected_decision != decision,
-                principal.subject_id in actors,
+                principal.subject_id in actors and not sa.single(approval),
                 len(actors) < approval["required_approvals"],
                 not dispatched,
             )
@@ -334,6 +336,7 @@ class BuildExecutionAdmissionStore:
                     now = _database_now(conn)
                     enforce_decision(
                         admission.decision,
+                        single_authorized=sa.build_proof(conn, admission.decision),
                         action=canonical_build_action(admission.request),
                         tenant_id=admission.tenant_id,
                         project_id=admission.project_id,

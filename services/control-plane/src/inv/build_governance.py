@@ -156,8 +156,10 @@ def authorize_build(
     _project_authority(conn, principal, request["projectId"])
     require_execution(conn)
     action = canonical_build_action(request)
+    from .single_approval import build_proof
     enforce_decision(
         decision,
+        single_authorized=build_proof(conn, decision),
         action=action,
         tenant_id=principal.tenant_id,
         project_id=request["projectId"],

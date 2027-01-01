@@ -14,6 +14,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi import FastAPI
+from test_approvals import approval
 from playwright.sync_api import sync_playwright
 
 from card25_real_login import RealLogin, OIDC
@@ -50,19 +51,21 @@ class Trial(RealLogin):
     def write(self, action, path, record):
         self._kc(action, path, "-r", REALM, "-f", "-", record=record)
 
-    def issue(self, page, prompt, actor=ACTOR, password_only=False, approval=False, unregistered=False):
+    def issue(self, page, prompt, actor=ACTOR, password_only=False, approval=False, unregistered=False, provided=None):
         verifier = secrets.token_urlsafe(48)
         state = secrets.token_urlsafe(32)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
         client = dict(client_id=APPROVAL if approval else self.client_id,
                       redirect_uri=self.origin + ("/approval-callback" if approval else "/setup-return"))
-        nonce = secrets.token_urlsafe(32)
+        nonce = provided["nonce"] if provided else secrets.token_urlsafe(32)
         params = dict(client, response_type="code", scope="openid inv.api", state=state,
                       code_challenge=challenge, code_challenge_method="S256", nonce=nonce)
         if prompt:
             params["prompt"] = prompt
         if prompt == "login":
             params["max_age"] = "300"
+        if provided:
+            assert all(params[k]==v for k,v in provided.items())
         assert self.returned.empty()
         if approval and not unregistered:
             checks["started" + self.suffix] = True
@@ -121,11 +124,13 @@ class Trial(RealLogin):
         claims = self.api._verified_claims(token)
         if claims["client_id"] == APPROVAL:
             check("signed_nonce" + self.suffix, type(claims.get("nonce")) is str)
+            self.latest, self.latest_exp = token, claims["exp"]
+            return self.api.verify_approval(token), answer.get("refresh_token"), claims
+        self.portal=token
         return self.api.verify(token), answer.get("refresh_token"), claims
 
 
 def fresh(identity, issued):
-    # Contract v0.3 predicate only. a971df89 has no single-approval decision endpoint.
     now = int(time.time())
     return (identity.client_id == APPROVAL and type(identity.auth_time) is int and issued < identity.auth_time <= now
             and now - identity.auth_time <= 300 and {"pwd", "otp"} <= set(identity.amr))
@@ -143,7 +148,7 @@ def invoke(stage, expected=True):
     src = Path(__file__).with_name("approval_steps.json")
     snippets = json.loads(src.read_bytes())
     result = subprocess.run(["bash", "--noprofile", "--norc", "-s"],
-                            input=(snippets["helper"] + "\n" + snippets[stage] + "\n").encode(),
+                            input=snippets[stage].encode(),
                             capture_output=True, timeout=240)
     if expected != (result.returncode == 0):
         import re
@@ -155,7 +160,7 @@ def invoke(stage, expected=True):
         reason = {"undo-global": "require(cur==history()[1])",
                   "assign": "require(os.environ.get('IMPACT_ACCEPTED')=='yes')",
                   "open": "require(not pending())"}[stage]
-        code = snippets["helper"].split("<<'PY'\n",1)[1].splitlines()
+        code = Path("deploy/intranet/idp-approval-client.sh").read_text().split("<<'PY'\n",1)[1].splitlines()
         line, = [i for i,x in enumerate(code,1) if x.strip()==reason]
         assert result.stderr.strip() == ("STOP " + str(line)).encode()
     if expected:
@@ -170,13 +175,99 @@ def state(login):
                 login.read("clients/" + client["id"] + "/protocol-mappers/models"), key=lambda m: m["id"]))
 
 
-def rehearse(tmp, mp):
+def exercise(login, page, a, principal, old):
+    import psycopg
+    from inv.app import create_app
+    from inv.single_approval import configure
+    from inv.errors import DomainError
+    from test_approvals import request, dispatch
+    from inv.policy import action_digest
+    from datetime import datetime, timedelta, timezone
+    e = a.e
+    subject = principal.subject_id
+    person = uuid4()
+    with psycopg.connect(e.owner) as conn:
+        conn.execute("SELECT set_config('inv.tenant_id',%s,false)", (e.tenant,))
+        conn.execute("INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request,can_approve) VALUES(%s,%s,%s,true,true)", (e.tenant,e.project,subject))
+        conn.execute("INSERT INTO inv.operator_grants(tenant_id,subject_id,person_id,can_contain,can_resume,can_approve,can_git) VALUES(%s,%s,%s,true,true,true,true)", (e.tenant,subject,person))
+        conn.execute("SELECT inv.record_bootstrap_closure(%s,%s,%s,'test installer')", (e.tenant,"b"*64,"c"*64))
+    configure(e.db, {"portalOrigin": login.origin}, [login.origin])
+    app = create_app(e.db, login.api, allowed_origins=[login.origin])
+    port=free_port()
+    def headers(token,key="trial"):
+        return {"Authorization":"Bearer "+token,"Idempotency-Key":key}
+    regular=headers(login.portal)
+    with served_prod_app(app, port, login.tls["portal.test"]), httpx.Client(base_url=f"https://portal.test:{port}",timeout=15) as client:
+        def signin(params, suffix):
+            after_instant()
+            login.suffix = suffix
+            login.issue(page, "login", approval=True, provided=params)
+            return login.latest
+        path="/v1/operations/approval-login"
+        start=client.post(path,json={},headers=regular).raise_for_status().json()
+        finish=path+"/"+start["measurementId"]+"/finish"
+        measured=signin(start["login"], "_measurement")
+        result=client.post(finish,json={},headers=headers(measured)).raise_for_status().json()
+        check("measured", result["passed"] is True)
+        check("measurement_once", client.post(finish,json={},headers=headers(measured)).status_code==403)
+        with psycopg.connect(e.owner) as conn:
+            conn.execute("SELECT set_config('inv.tenant_id',%s,false)",(e.tenant,))
+            version=conn.execute("SELECT approval_mode_version FROM inv.tenant_controls WHERE tenant_id=%s",(e.tenant,)).fetchone()[0]
+            conn.execute("SELECT inv.change_approval_mode(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'synthetic','test installer')",
+                         (e.tenant,"single-operator",version,person,subject,APPROVAL,start["measurementId"],result["resultSha256"],"a"*64,b"{}","synthetic"))
+        a.people["requester"]=principal
+        a.workload["command"]=["/usr/bin/printf","operator-test"]
+        a.policy.update(subjectId=subject,actionDigest=action_digest(a.workload),
+                        expiresAt=(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat())
+        row=request(a)
+        path="/v1/projects/"+e.project+"/approvals/"+row["approvalId"]
+        check("requested",row["risk"]=="normal" and row["requiredApprovals"]==1 and
+              client.get(path,headers=regular).raise_for_status().json()["status"]=="pending")
+        def challenge():
+            return client.post(path+"/challenge",headers=regular,json={})
+        early=challenge()
+        check("too_early",early.status_code==409 and early.json()["code"]=="AUTH-0081")
+        before=time.monotonic()
+        time.sleep(60)
+        issued=challenge().raise_for_status().json()
+        check("real_minute",time.monotonic()-before>=60)
+        valid=signin(issued["login"], "_decision")
+        data=dict(nonce=issued["nonce"],actionDigest=row["actionDigest"],decision="approve")
+        def decide(token,key,body=data):
+            return client.post(path+"/decision",headers=headers(token,key),json=body)
+        check("portal_refused",decide(login.portal,"regular").status_code==403)
+        check("earlier_login_refused",client.get(path+"/review",headers=headers(old)).status_code==403 and
+              decide(old,"prior").status_code==403)
+        check("nonce_refused",decide(valid,"other",dict(data,nonce=secrets.token_urlsafe(32))).status_code==403)
+        check("reviewed",client.get(path+"/review",headers=headers(valid)).raise_for_status().json()["approval"]["actionDigest"]==row["actionDigest"])
+        decision=decide(valid,"vote").raise_for_status().json()
+        check("approved",decision["status"]=="approved" and decision["operatorDecision"]["selfRequested"])
+        check("same_response",decide(valid,"vote").raise_for_status().json()==decision)
+        check("confirmation_spent",decide(valid,"repeat").status_code==403 and
+              client.get(path+"/review",headers=headers(valid)).status_code==403)
+        sent=dispatch(a,row)
+        assert dispatch(a,row)==sent
+        try:
+            dispatch(a,row,key="new-use")
+        except DomainError as err:
+            check("use_refused",err.code=="AUTH-0031")
+        else:
+            check("use_refused",False)
+        with e.db.transaction(e.tenant) as conn:
+            proof=conn.execute("SELECT * FROM inv.single_use_proof(%s,'run',%s)",(e.tenant,row["approvalId"])).fetchone()
+            check("used_once",proof["used_now"] is False and proof["use_ref"]==sent["commandId"] and
+                  conn.execute("SELECT count(*) AS n FROM inv.approval_dispatches WHERE approval_id=%s",(row["approvalId"],)).fetchone()["n"]==1)
+        time.sleep(max(0,login.latest_exp-time.time()+2))
+        check("expired_refused",client.get(path+"/review",headers=headers(valid)).status_code==401)
+
+
+def rehearse(tmp, mp, a):
     port = free_port()
     login = Trial(tmp, port, mp)
     version = login._command("docker", "exec", "sv-idp", "/opt/keycloak/bin/kc.sh", "--version")
     check("version", b"Keycloak 26.4.7" in version)
-    login.api = AccessTokens(tenant_id=str(uuid4()), issuer=login.issuer, audience=login.audience,
-                             client_ids=[login.client_id, APPROVAL], jwks_file=login.path)
+    login.api = AccessTokens(tenant_id=a.e.tenant, issuer=login.issuer, audience=login.audience,
+                             client_ids=[login.client_id], jwks_file=login.path)
     app = FastAPI()
     login.add_return_address(app)
     @app.get("/approval-callback")
@@ -293,6 +384,7 @@ def rehearse(tmp, mp):
         check("second_both", again.principal == prior.principal and fresh(again, later)
               and again.auth_time > current.auth_time and second["nonce"] != first["nonce"])
         login.issue(browser.new_context().new_page(), "login", "viewer", approval=True, unregistered=True)
+        exercise(login, page, a, prior.principal, login.latest)
         recover("enabled")
         recover("again")
         check("restored_action", initial == login.read(action))
@@ -301,7 +393,8 @@ def rehearse(tmp, mp):
         browser.close()
 
 
-if __name__ == "__main__":
+@pytest.mark.postgres
+def test_product_login(approval):
     assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
     assert os.environ["GITHUB_REF"] == "refs/heads/ci/codex/single-approval-oidc"
     assert not any(k.startswith("SV_IDP_") for k in os.environ)
@@ -309,7 +402,7 @@ if __name__ == "__main__":
     output = Path(os.environ["RUNNER_TEMP"]) / "claims-check.json"
     try:
         with tempfile.TemporaryDirectory() as folder, pytest.MonkeyPatch.context() as mp:
-            rehearse(Path(folder), mp)
+            rehearse(Path(folder), mp, approval)
         checks["completed"] = True
     except Exception as error:
         import traceback

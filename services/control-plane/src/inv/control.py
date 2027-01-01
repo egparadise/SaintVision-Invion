@@ -136,7 +136,7 @@ class Control:
                 (project, after, after, run_id, run_id, limit + 1),
             ).fetchall()
             result = {
-                "items": [view(row) for row in rows[:limit]],
+                "items": [view(row, conn) for row in rows[:limit]],
                 "nextCursor": rows[limit - 1]["approval_id"] if len(rows) > limit else None,
             }
             validate_contract("ApprovalPage", result)
@@ -154,7 +154,7 @@ class Control:
             ).fetchone()
             if not row:
                 raise DomainError("RES-0004", "Approval not found", 404)
-            return view(row)
+            return view(row, conn)
 
     def shards(self, principal, project, run_id):
         from .shards import ShardRuntime

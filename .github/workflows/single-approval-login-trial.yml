@@ -24,7 +24,7 @@ jobs:
           set -euo pipefail
           python -m pip install -q -r requirements-test.txt playwright==1.62.0
           python -m playwright install --with-deps chromium
-          sudo apt-get install -y -qq libnss3-tools
+          sudo apt-get install -y -qq libnss3-tools postgresql postgresql-common
           echo '127.0.0.1 portal.test idp.test' | sudo tee -a /etc/hosts >/dev/null
       - name: Check isolated configuration
         env:
@@ -36,7 +36,10 @@ jobs:
           set -euo pipefail
           umask 077
           rc=0
-          python tests/integration/approval_login_trial.py </dev/null >/dev/null 2>&1 || rc=$?
+          pg_virtualenv bash -ec '
+            export INV_TEST_ADMIN_DSN="host=$PGHOST port=$PGPORT user=$PGUSER password=$PGPASSWORD dbname=postgres"
+            python -m pytest -q --tb=no tests/integration/approval_login_trial.py
+          ' </dev/null >/dev/null 2>&1 || rc=$?
           python - "$rc" <<'PY'
           import json, os, sys, re
           from pathlib import Path
@@ -44,7 +47,7 @@ jobs:
           result = json.loads(path.read_bytes()) if path.is_file() else {}
           names = {"owner": "unrelated_kept peer_blocked drift_stopped global_only restored_assigned owner_reset",
                    "partial": "owner_only enrolled closed restored_closed restored_flow restored_password restored_otp restored_client",
-                   "full": "owner_only enrolled closed installed_flow installed_password installed_otp installed_client installed_enable repeat_identical first_both second_both no_refresh_first no_refresh_second signed_nonce_first signed_nonce_second nonce_matches_first nonce_matches_second same_interval_refused no_enrollment restored_enabled restored_again restored_action portal_after portal_no_nonce"}
+                   "full": "owner_only enrolled closed installed_flow installed_password installed_otp installed_client installed_enable repeat_identical first_both second_both no_refresh_first no_refresh_second signed_nonce_first signed_nonce_second nonce_matches_first nonce_matches_second same_interval_refused no_enrollment restored_enabled restored_again restored_action portal_after portal_no_nonce measured measurement_once requested too_early real_minute portal_refused earlier_login_refused nonce_refused reviewed approved same_response confirmation_spent use_refused used_once expired_refused"}
           expected = names[os.environ["TRIAL_CASE"]].split() + ["version","completed"]
           for name, flag in result.items():
               if type(flag) is bool and (name in expected or re.fullmatch(r"line_[0-9]{1,3}|failed_[a-z_]{1,16}|certificates|start|realm|people|discovery", name)):

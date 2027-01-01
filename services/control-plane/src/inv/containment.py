@@ -257,6 +257,7 @@ class Containment:
                     (node_id,),
                 )
             result = {
+                **({"accepted": True, "applied": True} if approval.get("approval_mode") == "single-operator" else {}),
                 "requestId": str(prior["request_id"]),
                 "approvalId": data["approvalId"],
                 "operation": operation,
