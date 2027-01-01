@@ -25,6 +25,14 @@ class Refused(ValueError):
     pass
 
 
+def designated_operator(conn, tenant):
+    """The one account that decides while a single operator is enabled, otherwise nothing."""
+    row = conn.execute("""SELECT h.operator_subject FROM inv.tenant_controls c
+        JOIN inv.approval_mode_changes h ON h.tenant_id=c.tenant_id AND h.version=c.approval_mode_version
+        WHERE c.tenant_id=%s AND c.approval_mode='single-operator' AND h.mode=c.approval_mode""", (tenant,)).fetchone()
+    return row[0] if row else None
+
+
 def warnings_for(conn, tenant, subject, person, active, after):
     # Simulate the requested state. Count people, not login names, and do not count
     # an approver outside the requester's Git project.
@@ -51,8 +59,14 @@ def warnings_for(conn, tenant, subject, person, active, after):
         if "releases.accept" in after:
             releases.add(subject)
     voters = {p for p, _, vote, _ in people.values() if vote}
+    operator = designated_operator(conn, tenant)
+    decider = people[operator][0] if operator in people and people[operator][2] else None
     warnings = []
-    if any(request and len(voters - {p}) < 2 for p, request, _, _ in people.values()):
+    if operator:
+        # One designated person decides here. Counting others would describe a rule that is off.
+        if not decider:
+            warnings.append("SINGLE_OPERATOR_CANNOT_APPROVE")
+    elif any(request and len(voters - {p}) < 2 for p, request, _, _ in people.values()):
         warnings.append("CONTAINMENT_NEEDS_TWO_OTHER_APPROVERS")
     if len(releases) == 1:
         warnings.append("RELEASE_NEEDS_ANOTHER_ACCEPTOR")
@@ -81,7 +95,10 @@ def warnings_for(conn, tenant, subject, person, active, after):
                     approvals.add(people[sid][0])
         if git_users - set().union(*(r for r, _ in projects.values())):
             warnings.append("GIT_NEEDS_PROJECT_REQUEST_GRANT")
-        if any(len(votes - {people[sid][0]}) < 2 for requests, votes in projects.values() for sid in requests):
+        if operator:
+            if any(requests and decider not in votes for requests, votes in projects.values()):
+                warnings.append("GIT_NEEDS_SINGLE_OPERATOR_PROJECT_APPROVAL")
+        elif any(len(votes - {people[sid][0]}) < 2 for requests, votes in projects.values() for sid in requests):
             warnings.append("GIT_NEEDS_TWO_OTHER_PROJECT_APPROVERS")
     return warnings
 
@@ -146,7 +163,8 @@ def provision(conn, tenant, user, *, grant=None, revoke=None, person_id=None,
         after = before | {grant} if grant else before - {revoke}
         warnings = warnings_for(conn, tenant, subject, person if grant in KERNEL or op and op[1] else None,
                                 active, after)
-        plan = dict(active=active, personBound=bool(op and op[0]), operatorEnabled=bool(op and op[1]),
+        plan = dict(approvalMode="single-operator" if designated_operator(conn, tenant) else "independent-two",
+                    active=active, personBound=bool(op and op[0]), operatorEnabled=bool(op and op[1]),
                     before=sorted(before), after=sorted(after), warnings=warnings)
         if revoke in KERNEL:
             plan["revocation"] = "HISTORY_RETAINED_CURRENT_AUTHORITY_RECHECKED_AT_USE"

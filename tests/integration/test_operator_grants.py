@@ -166,3 +166,30 @@ def test_invalid_change_and_failed_audit_leave_no_grant(studio_business, capsys)
                                      (a.e.tenant, user)).fetchone()
             finally:
                 c.execute("ALTER TABLE public.audit_events DROP CONSTRAINT test_grant_audit")
+
+
+def test_warnings_follow_the_single_operator_rule_while_it_is_on(studio_business):
+    """The two-person warnings would describe a rule that is off, and never count a second person."""
+    sys.path.insert(0, str(ROOT / "tests"))
+    import single_operator_db as single
+    a = studio_business
+    person = uuid4()
+    for permission in ("can_contain", "can_approve", "can_git"):
+        cli(a, "requester", permission, person=person)
+    with psycopg.connect(a.e.owner, autocommit=True) as c:
+        before = grants.provision(c, a.e.tenant, uid(a, "requester"))
+        assert before["approvalMode"] == "independent-two"
+        assert {"CONTAINMENT_NEEDS_TWO_OTHER_APPROVERS", "GIT_NEEDS_TWO_OTHER_PROJECT_APPROVERS"} <= set(before["warnings"])
+        c.execute("UPDATE inv.project_grants SET can_approve=true WHERE tenant_id=%s AND subject_id=%s",
+                  (a.e.tenant, a.jwt.subject("requester")))
+        c.execute("UPDATE public.project_members SET role_code='owner' WHERE user_id=%s", (uid(a, "requester"),))
+        single.enable_single(c, a.e.tenant, a.jwt.subject("requester"), person)
+        now = grants.provision(c, a.e.tenant, uid(a, "requester"))
+        assert now["approvalMode"] == "single-operator" and not [w for w in now["warnings"] if "TWO_OTHER" in w]
+        assert "SINGLE_OPERATOR_CANNOT_APPROVE" not in now["warnings"]
+        assert "GIT_NEEDS_SINGLE_OPERATOR_PROJECT_APPROVAL" not in now["warnings"]
+        c.execute("UPDATE inv.project_grants SET can_approve=false WHERE tenant_id=%s AND subject_id=%s",
+                  (a.e.tenant, a.jwt.subject("requester")))
+        assert "GIT_NEEDS_SINGLE_OPERATOR_PROJECT_APPROVAL" in grants.provision(c, a.e.tenant, uid(a, "requester"))["warnings"]
+        assert "SINGLE_OPERATOR_CANNOT_APPROVE" in grants.provision(
+            c, a.e.tenant, uid(a, "requester"), revoke="can_approve")["warnings"]
