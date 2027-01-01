@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -28,6 +29,9 @@ FIRST = "saintvision/founding-first-start/v1"
 
 
 def confirm_first(root, binding, admitted_at=None):
+    from node_fixed_host import check_binding
+    require("journalObject" in binding, "durable founding markers required")
+    check_binding(binding)
     require(not any(os.path.lexists(root/n) for n in (
         "initial-created-start.json", "initial-created-start.done", "initial.json", "initial.sig",
         "created-start.json", "created-start.sig")), "mixed initial history")

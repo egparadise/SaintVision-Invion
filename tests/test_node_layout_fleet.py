@@ -199,6 +199,10 @@ def test_no_mixed_or_missing_completion(sample,tmp_path,monkeypatch):
         boot.confirm_first(tmp_path,binding)
     (tmp_path/"founding-start.done").write_bytes(raw)
     boot.confirm_first(tmp_path,binding)
+    legacy=dict(binding,configObject=[1,2],stateObject=[1,3])
+    del legacy["journalObject"]
+    with pytest.raises(ValueError,match="durable"):
+        boot.confirm_first(tmp_path,legacy)
     (tmp_path/"initial-created-start.done").write_bytes(raw)
     with pytest.raises(ValueError):
         boot.confirm_first(tmp_path,binding)
