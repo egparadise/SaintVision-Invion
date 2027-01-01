@@ -1,3 +1,5 @@
+import { fetchUserFiles } from '@/shared/api/userFiles';
+import { fetchRunArtifacts } from '@/shared/api/runArtifactObservation';
 import React, { useState, useEffect, useRef } from 'react';
 import { ModelLineage, ModelCommitObservation, ProblemDetails, RunItem } from '@/contracts/types';
 import type { ModelVersionResponse } from '@/contracts/model-version-response';
@@ -390,7 +392,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   // W2 Register form state
   const [regVersion, setRegVersion] = useState('');
   const [regSha256, setRegSha256] = useState('');
-  const [regByteSize, setRegByteSize] = useState('0');
+  const [manualSize, setRegByteSize] = useState('');
   const [regRunId, setRegRunId] = useState('');
   const [regDatasetVersionId, setRegDatasetVersionId] = useState('');
   // The file and model for which the user accepted a version without a Run. Another file or model asks again.
@@ -405,6 +407,40 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   const evidenceProject = effectiveCanApprove ? projectId.trim() : '';
   const onEvalTab = activeTab === 'eval-run' ? evidenceProject : '';
   const onRegisterTab = activeTab === 'register' ? evidenceProject : '';
+  const digest = regSha256.trim().toLowerCase();
+  const sizeKey = onRegisterTab && /^[a-f0-9]{64}$/.test(digest)
+    ? JSON.stringify([onRegisterTab, digest, producedByRunId]) : '';
+  const [sizeRead, setSizeRead] = useState<{ key: string; size?: number } | null>(null);
+  useEffect(() => {
+    if (!sizeKey) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function lookup() {
+      if (producedByRunId) {
+        const run = await fetchRunArtifacts(onRegisterTab, producedByRunId).catch(() => null);
+        const file = run?.runId === producedByRunId && run.artifacts.find(
+          item => item.verified && item.checksumSha256 === digest);
+        if (file) return file.byteSize;
+      }
+      let cursor: string | null = null;
+      do {
+        if (signal.aborted) return;
+        const page = await fetchUserFiles(onRegisterTab, cursor, signal);
+        const match = page.items.find(item => item.sha256 === digest);
+        if (match) return match.sizeBytes;
+        cursor = page.nextCursor;
+      } while (cursor);
+    }
+    void lookup().catch(() => undefined).then(size => {
+      if (!signal.aborted) setSizeRead({ key: sizeKey, size });
+    });
+    return () => controller.abort();
+  }, [sizeKey, onRegisterTab, producedByRunId, digest]);
+  const checkingSize = !!sizeKey && sizeRead?.key !== sizeKey;
+  const knownSize = sizeRead?.key === sizeKey ? sizeRead.size : undefined;
+  const regByteSize = knownSize === undefined ? manualSize : String(knownSize);
+  const byteSizeNum = Number(regByteSize.trim());
+  const sizeValid = !checkingSize && /^\d+$/.test(regByteSize.trim()) && Number.isSafeInteger(byteSizeNum) && byteSizeNum > 0;
   const evalRuns = useProjectList(onEvalTab || onRegisterTab, fetchEvalRuns, evalResult);
   const evalSuiteList = useProjectList(onEvalTab, fetchEvalSuites, createdSuite);
   const evalTools = useProjectList(onEvalTab, loadEvalTools);
@@ -485,6 +521,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
 
   useEffect(() => {
     setProjectId(effectiveProjectId);
+    setRegByteSize('');
     if (effectiveProjectId) {
       setCommitmentProject(effectiveProjectId);
       setConformanceProjectId(effectiveProjectId);
@@ -557,6 +594,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
   // G2 & G3 & Card 138 & H2: Invalidate in-flight responses, reset results, and rotate idempotency keys when form inputs change
   const handleProjectIdChange = (val: string) => {
     setProjectId(val);
+    setRegByteSize('');
     setRegRunId('');
     setRegDatasetVersionId('');
     setRegGitOperationId('');
@@ -662,6 +700,7 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
 
   const handleRegSha256Change = (val: string) => {
     setRegSha256(val);
+    setRegByteSize('');
     regAbortControllerRef.current?.abort();
     regAbortControllerRef.current = null;
     regGenerationRef.current++;
@@ -841,17 +880,9 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
       return;
     }
 
-    let byteSizeNum = 0;
-    if (regByteSize.trim() !== '') {
-      if (!/^\d+$/.test(regByteSize.trim())) {
-        setGeneralError('byteSize는 0 이상의 정수여야 합니다.');
-        return;
-      }
-      byteSizeNum = Number(regByteSize.trim());
-      if (!Number.isSafeInteger(byteSizeNum) || byteSizeNum < 0) {
-        setGeneralError('byteSize는 안전한 양의 정수 범위 내여야 합니다.');
-        return;
-      }
+    if (!sizeValid) {
+      setGeneralError('모델 파일의 실제 바이트 크기를 양의 정수로 입력하세요.');
+      return;
     }
 
     const lineage = [
@@ -1530,13 +1561,16 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
               </div>
               <div>
                 <label htmlFor="input-register-bytesize" style={{ display: 'block', fontSize: '11px', color: 'var(--color-text-muted)', marginBottom: '4px' }}>
-                  Byte Size
+                  Byte Size *
                 </label>
                 <input
                   id="input-register-bytesize"
                   data-testid="input-register-bytesize"
                   type="text"
                   inputMode="numeric"
+                  required
+                  readOnly={knownSize !== undefined || checkingSize}
+                  aria-describedby="model-size-help"
                   value={regByteSize}
                   onChange={(e) => handleRegByteSizeChange(e.target.value)}
                   style={{
@@ -1551,6 +1585,11 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
                     boxSizing: 'border-box',
                   }}
                 />
+                <p id="model-size-help">
+                  {checkingSize ? '파일 크기를 확인하고 있습니다.' : knownSize !== undefined
+                    ? 'SHA-256이 일치하는 서버 파일의 바이트 크기입니다.'
+                    : '모델 파일 속성에서 실제 크기(바이트)를 확인해 양의 정수로 입력하세요.'}
+                </p>
               </div>
             </div>
             <div>
@@ -1694,8 +1733,8 @@ export const ModelLineageView: React.FC<ModelLineageViewProps> = ({
                 variant="primary"
                 type="submit"
                 data-testid="btn-register-version"
-                disabled={regLoading || !canApprove || !projectId || !modelId || !regVersion || !regSha256 || !regSourceDecided}
-                aria-disabled={regLoading || !canApprove || !projectId || !modelId || !regVersion || !regSha256 || !regSourceDecided}
+                disabled={regLoading || !canApprove || !projectId || !modelId || !regVersion || !regSha256 || !regSourceDecided || !sizeValid}
+                aria-disabled={regLoading || !canApprove || !projectId || !modelId || !regVersion || !regSha256 || !regSourceDecided || !sizeValid}
               >
                 {regLoading ? '등록 중...' : '모델 버전 등록 (POST /versions)'}
               </Button>
