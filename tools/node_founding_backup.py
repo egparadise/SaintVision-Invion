@@ -1,5 +1,6 @@
 """Fixed founding backup endpoint. Only age ciphertext crosses the source boundary."""
 import hashlib
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -70,13 +71,20 @@ def recipient(identity, create=False):
     return value
 
 
-def archive(source, role, output):
+EVIDENCE = ".sv-host-evidence"
+MARKER = ".sv-founding-id"
+BINDING = (EVIDENCE+"/fixed-host.json", EVIDENCE+"/fixed-host.sig")
+LAYOUT = ("transition-layout/layout.json", "transition-layout/layout.sig")
+
+
+def archive(source, role, output, root, host):
     # Descriptor-relative traversal: never follow a link added by a live worker.
     def walk(fd, prefix):
         before = os.fstat(fd)
         for name in sorted(os.listdir(fd)):
             if not prefix and role == "config" and name == "state":
                 continue
+            require(prefix or name != EVIDENCE, "reserved backup name")
             st = os.stat(name, dir_fd=fd, follow_symlinks=False)
             directory = stat.S_ISDIR(st.st_mode)
             require(directory or (stat.S_ISREG(st.st_mode) and st.st_nlink == 1),
@@ -103,6 +111,15 @@ def archive(source, role, output):
     fd = os.open(source, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
     try:
         with tarfile.open(fileobj=output, mode="w|") as tar:
+            if role == "config":
+                for path in BINDING:
+                    data = secure(root/Path(path).name).read_bytes()
+                    require(0 < len(data) <= 32768, "invalid host evidence")
+                    if path == BINDING[0]:
+                        require(canonical(parse(data)) == canonical(host), "host changed before backup")
+                    item = tarfile.TarInfo(path)
+                    item.mode, item.size = 0o400, len(data)
+                    tar.addfile(item, io.BytesIO(data))
             walk(fd, "")
     finally:
         os.close(fd)
@@ -149,12 +166,14 @@ def produce(cfg, doc, raw, slot, role, out):
                 host, _ = inspect_target(root)
                 require(host["node"] == doc["members"][slot]["id"]
                         and all(host[k] == doc[k] for k in ("tenant", "epoch")), "wrong fixed host")
-                archive(Path(host[role+"Source"]), role, age.stdin)
+                require("journalObject" in host, "founding markers required")
+                archive(Path(host[role+"Source"]), role, age.stdin, root, host)
                 require(inspect_target(root)[0] == host, "host changed")
         require(age.wait(timeout=1800) == 0, "encryption failed")
 
 
 def inspect_tar(stream, member, role):
+    evidence = {}
     seen = set()
     cert_key = node_key = None
     with tarfile.open(fileobj=stream, mode="r|") as tar:
@@ -164,6 +183,17 @@ def inspect_tar(stream, member, role):
                     and str(path) == item.name and item.name not in seen and (item.isfile() or item.isdir())
                     and not (role == "config" and path.parts[0] == "state"), "unsafe tar member")
             seen.add(item.name)
+            if path.name == MARKER:
+                require(item.name in ({MARKER} if role == "config" else {MARKER, "journal/"+MARKER})
+                        and item.isfile() and item.uid == item.gid == 0 and item.mode == 0o400
+                        and item.size == 32, "invalid founding marker")
+                evidence[item.name] = digest(tar.extractfile(item).read())
+                continue
+            if path.parts[0] == EVIDENCE or item.name in LAYOUT:
+                require(role == "config" and item.name in BINDING + LAYOUT and item.isfile()
+                        and 0 < item.size <= 32768, "unexpected layout evidence")
+                evidence[item.name] = tar.extractfile(item).read()
+                continue
             if item.isdir():
                 require(item.name not in ("node-cert.pem","node-key.pem","peer-policy.json"), "file required")
                 continue
@@ -187,7 +217,31 @@ def inspect_tar(stream, member, role):
         needed.add("peer-policy.json")
     if role == "config":
         require(cert_key and cert_key == node_key, "wrong node key")
+    needed.update((*BINDING, *LAYOUT, MARKER) if role == "config" else (MARKER, "journal/"+MARKER))
     require(needed <= seen, "missing backup member")
+    return evidence
+
+
+def verify_objects(doc, evidence, trust):
+    """Compare archival bytes only. Never admit a restored filesystem as a live host."""
+    import node_fixed_host as host
+    import node_signed_layout as layout
+    from node_fixed_backup import signed_document
+    for member in doc["members"].values():
+        node = member["id"]
+        cfg, state = (evidence[node+"-"+role+".tar"] for role in ROLES)
+        bound = signed_document(*(cfg[k] for k in BINDING), host.PURPOSE, trust)
+        host.check_binding(bound)
+        mounted = signed_document(*(cfg[k] for k in LAYOUT), layout.PURPOSE, trust)
+        require(bound["node"] == node and bound["executable"] == member["executable"]
+                and all(bound[k] == doc[k] for k in ("tenant","epoch"))
+                and digest(cfg[LAYOUT[0]]) == bound["layout"]
+                and all(bound[k] == mounted[k] for k in
+                        ("node","tenant","epoch","generation","configSource","stateSource")),
+                "wrong signed founding layout")
+        require("journalObject" in bound and
+                [bound[k+"Object"]["markerSha256"] for k in ("config","state","journal")] ==
+                [cfg[MARKER],state[MARKER],state["journal/"+MARKER]], "founding marker differs")
 
 
 def check_stream(identity, doc, name, stream):
@@ -201,10 +255,13 @@ def check_stream(identity, doc, name, stream):
             else:
                 node, role = name[:-4].split("-")
                 member, = [m for m in doc["members"].values() if m["id"] == node]
-                inspect_tar(age.stdout, member, role)
+                return_value = inspect_tar(age.stdout, member, role)
             while age.stdout.read(65536):
                 pass
         require(age.wait(timeout=1800) == 0, "incomplete decryption")
+        if name != DB:
+            return return_value
+
 
 def store(path, data):
     from node_issuance_authority import append
@@ -214,16 +271,18 @@ def store(path, data):
         append(path, data)
 
 
-def draft(folder, identity, doc, hashes_by_name, expires):
+def draft(folder, identity, doc, hashes_by_name, expires, trust=TRUST):
     require(names(doc) == set(hashes_by_name), "missing ciphertext")
+    evidence = {}
     auth = age_authenticator(identity)
     def inspect(name, stream):
         auth(name, stream)
         stream.seek(0)
-        check_stream(identity, doc, name, stream)
+        evidence[name] = check_stream(identity, doc, name, stream)
     with retained_backups(folder, hashes_by_name) as check:
         for name, expected in hashes_by_name.items():
             verify_private_backup(folder, name, expected, authenticate=inspect)
+        verify_objects(doc, evidence, trust)
         check(contents=True)
         raw = canonical(dict(purpose=PURPOSE, operation=doc["operation"], tenant=doc["tenant"],
                              epoch=doc["epoch"], nodes=scope(doc)["nodes"], previousBatch=doc["planDigest"],
@@ -299,7 +358,7 @@ def endpoint(args):
         print(receive(folder, name, sys.stdin.buffer))
     elif action == "draft":
         data = parse(sys.stdin.buffer.read(8193))
-        sys.stdout.buffer.write(draft(folder, identity, doc, data, cfg["expires"]))
+        sys.stdout.buffer.write(draft(folder, identity, doc, data, cfg["expires"], TRUST))
     elif action == "finish":
         print(finish(folder, identity, doc, sys.stdin.buffer.read(65), TRUST))
     else:

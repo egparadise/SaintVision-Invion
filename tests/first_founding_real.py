@@ -121,7 +121,6 @@ def relay_signing(r):
     # Exercise both endpoint subprocesses. Only cross-host SSH, NTFS ACLs and human prompts are substituted.
     with (
         patch.object(cli, "publish", publish),
-        patch.object(cli, "secure", __import__("founding_linux").installed_secure),
         patch.object(relay, "protected", local),
         patch.object(pc5, "TRUST", home),
         patch.object(pc5, "secure", local),

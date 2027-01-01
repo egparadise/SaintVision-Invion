@@ -17,7 +17,7 @@ import psycopg
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from node_transition_approval import TRUST, digest, secure as installed_secure
+from node_transition_approval import TRUST, digest
 from node_founding_approval import canonical
 from lan_pki import pem, private_pem
 from node_writer_window import PURPOSE
@@ -593,7 +593,6 @@ class Linux:
         assert now<min(self.deadline,self.stop_end)
         print("CLOCK_BUDGET",json.dumps(dict(planElapsed=(now-self.deadline).total_seconds()+14400,
                                              planRemaining=(self.deadline-now).total_seconds(),
-                                             stopElapsed=(now-self.stop_end).total_seconds()+3600,
                                              stopRemaining=(self.stop_end-now).total_seconds())),flush=True)
 
     def small_job(self):
