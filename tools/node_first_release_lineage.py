@@ -75,7 +75,12 @@ def membership_chain(conn, evidence, final_digest, candidate):
     return approved
 
 
-def lineage(conn, scope, members, verify_closure):
+def lineage(conn, scope, members, verify_closure, bundles=None):
+    if bundles is not None and conn.execute(
+            "SELECT 1 FROM sv_transition.fleet_foundings WHERE operation=%s OR scope=%s FOR SHARE",
+            (scope["operation"], scope["tenant"] + "/" + scope["epoch"])).fetchone():
+        from node_first_release_founding import founding
+        return founding(conn, scope, members, bundles, TRUST)
     key = scope["tenant"] + "/" + scope["epoch"]
     operation = scope["operation"]
     seen = set()
