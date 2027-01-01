@@ -263,7 +263,7 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         assert json.loads((box / "on/object-store.json").read_bytes())["accessKeyId"] == writer[0] and (SHARED / "current.env").read_bytes() == on.read_bytes()
         assert {k: v for k, v in made.items() if k not in ("userUploads", "configurationReadiness")} == {k: v for k, v in api.items() if k != "configurationReadiness"}
         start_gate(t, now, "now", True)  # a server without uploads is never held back by this
-        assert "UPLOADS_NOT_PROVED" in start_gate(t, on, "on", False)
+        assert "쓰기 증거가 없습니다" in start_gate(t, on, "on", False)
         # The two regular jobs, from the product's own unit files.
         current = Path("/opt/saintvision/current")
         current.exists() or current.symlink_to(REPO)

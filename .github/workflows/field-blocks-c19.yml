@@ -165,7 +165,8 @@ jobs:
       - name: Three jobs run and the node refuses a fourth
         run: |
           set -o pipefail
-          PYTHONPATH=tests/integration python -m pytest -q -s tests/field_c19/test_limits.py | tee "$RUNNER_TEMP/log"
+          cp tests/field_c19/test_limits.py tests/integration/test_field_limits.py
+          PYTHONPATH=tests/integration python -m pytest -q -s tests/integration/test_field_limits.py | tee "$RUNNER_TEMP/log"
           test "$(grep -c '^\.*LIMIT ' "$RUNNER_TEMP/log")" = 3
   windows:
     runs-on: windows-2022

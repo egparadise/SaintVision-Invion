@@ -65,6 +65,7 @@ def fixture():
     put(CLI.with_name("worker_leaf_rotation.py"), "", 0o644)
     (CLI.parents[2] / "tools").mkdir(mode=0o755)
     put(REPO / "fieldtrial/s14.py", (REPO / "tests/field_c19/s14.py").read_bytes(), 0o644)
+    put(REPO / "fieldtrial/renewal_step.py", (REPO / "tests/field_c19/renewal_step.py").read_bytes(), 0o644)
     for p in (REPO / "fieldtrial", *list(CLI.parents)[:3]):
         p.chmod(0o755)
     return ids, state, bundle, commits, founding, checked

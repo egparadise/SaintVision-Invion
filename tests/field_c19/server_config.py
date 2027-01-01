@@ -417,7 +417,7 @@ def five(box, image, dsn, signer, files):
 
     def require(ok, words):
         assert ok, words
-    exec(lines, dict(api=api, worker=worker, home=home, bindings=bindings, require=require, renewal=worker["renewal"]))
+    exec(lines, dict(api=api, worker=worker, home=home, bindings=bindings, active={row["nodeId"] for row in bindings.values()}, require=require, renewal=worker["renewal"]))
     for name, raw in (("signer", signer), ("ca", files["ca"]), ("cert", files["cert"]), ("key", files["key"])):
         put(home / f"workspace-{name}.pem", raw)
     put(home / "api.json", api)
