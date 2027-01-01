@@ -125,6 +125,22 @@ def test_row29_logs(fresh):
                                "screen": other.page.get_by_test_id("run-logs-error").inner_text()}
     a.shot("removed-member", other.page)
 
+    # The same, but this person had read the log before. What stays on screen is recorded, not judged here.
+    reader = SimpleNamespace(page=a.login("approver1"))
+    open_run(reader.page, printed)
+    assert open_tab(reader, printed, "logs", "logs").status == 200
+    expect(reader.page.get_by_test_id("run-log-stdout")).to_have_count(1)
+    a.api("requester", "DELETE", f"{a.base}/members/{a.users['approver1']}", status=200)
+    refused = open_tab(reader, printed, "logs", "logs")
+    assert refused.status == 403, refused.text()
+    expect(reader.page.get_by_test_id("run-logs-error")).to_contain_text("로그 조회 실패")
+    a.seen["removedAfterReading"] = {
+        "status": 403, "code": refused.json().get("code"),
+        "screen": reader.page.get_by_test_id("run-logs-error").inner_text(),
+        "earlierOutputStillShown": reader.page.get_by_test_id("run-log-stdout").count() == 1,
+        "calledEarlier": reader.page.get_by_test_id("run-logs-earlier").count() == 1}
+    a.shot("removed-after-reading", reader.page)
+
 
 def sealed_page(a, page, run):
     """Read the seal tab again and return what the server listed for this run."""
@@ -244,6 +260,11 @@ def test_row52_folder_samples(fresh):
     sent = []
     a.page.on("request", lambda r: sent.append(r.headers.get("idempotency-key"))
               if r.method == "POST" and r.url.endswith("/storage-samples") else None)
+
+    # The result on screen comes from this second read, so what the server answered to it is kept too.
+    reads = a.seen["resultReads"] = []
+    a.page.on("response", lambda r: reads.append(r.status)
+              if r.request.method == "GET" and "/storage-samples/" in r.url else None)
 
     def open_storage(actor="requester"):
         page = a.login(actor)
@@ -365,3 +386,4 @@ def test_row52_folder_samples(fresh):
     a.seen["no-open-run"] = {"screen": blocked.inner_text()}
     a.shot("no-open-run")
     assert sent == [] and checks() == recorded
+    assert reads == [200, 200, 200], reads  # match, mismatch, and the lost answer asked again
