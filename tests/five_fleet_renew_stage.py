@@ -70,7 +70,7 @@ def run(request):
         worker=installed / "deploy" / "lan" / "worker_leaf_rotation.py",
         state=home / "state", output=home / "rounds" / round_name,
         bundle=home / "batches" / stage,
-        worker_roots={channel.node_id: home / "workers" / slot for slot, channel in channels.items()})
+        worker_roots={channel.node_id: (home / "workers" / slot if slot!="node5" else Path("/var/lib/docker/volumes/sv-pc5-fixed/_data/worker")) for slot, channel in channels.items()})
     # Addition handover has already prepared the first exact enlarged batch.
     if stage == "three-renew":
         from five_fleet_commands import FleetCommands

@@ -483,6 +483,14 @@ class Harness:
         for slot in SLOTS:
             config = self.work / "nodes" / slot / "config"
             state = config / "state"
+            if slot == "node5":
+                # The harness retains its original public path for continuity checks.
+                # Both paths refer to the same installed directory from before key generation.
+                actual = Path("/var/lib/docker/volumes/sv-pc5-fixed/_data/config")
+                actual.mkdir(mode=0o755)
+                config.mkdir(parents=True)
+                subprocess.run(["mount","--bind",str(actual),str(config)],check=True)
+                assert os.path.samefile(actual,config)
             (state / "journal").mkdir(parents=True)
             trust = config / "transition-approval"
             trust.mkdir(mode=0o755)
@@ -685,6 +693,8 @@ class Harness:
         self.expired_logs = {}
         for slot in SLOTS:
             config = self.work / "nodes" / slot / "config"
+            if slot == "node5":
+                config = Path("/var/lib/docker/volumes/sv-pc5-fixed/_data/config")
             state = config / "state"
             address = self.node_addresses[slot]
             with socket.socket() as reservation:

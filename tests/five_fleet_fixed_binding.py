@@ -15,6 +15,10 @@ def install(request, slot, cid):
     home = work/"operator"
     root = home/"workers"/slot
     config, state = Path(node["config"]), Path(node["state"])
+    if slot == "node5":
+        root = Path("/var/lib/docker/volumes/sv-pc5-fixed/_data/worker")
+        config = root.parent/"config"
+        state = config/"state"
     root.mkdir(mode=0o700,parents=True,exist_ok=False)
     layout_dir = config/"transition-layout"
     layout_dir.mkdir(mode=0o750)
@@ -50,6 +54,8 @@ def install(request, slot, cid):
     binding = dict(common,purpose=HOST_PURPOSE,workerRoot=str(root),container=cid,layout=layout_hash,
                    configObject=object_id(config,0),stateObject=object_id(state,1000),
                    executable=digest((work/"bin/current/inv-node").read_bytes()))
+    from node_signed_layout import volume_binding
+    binding.update(volume_binding(str(config)))
     emit(root/"fixed-host",binding,0,0o400)
     inspect_target(root)
 
@@ -60,7 +66,7 @@ def authorize_start(request,slot,previous,approval):
     from node_fixed_files import read
     from five_fleet_bootstrap import private_write
     home=Path(request["workspace"])/"operator"
-    root=home/"workers"/slot
+    root=home/"workers"/slot if slot!="node5" else Path("/var/lib/docker/volumes/sv-pc5-fixed/_data/worker")
     binding,_=inspect_target(root)
     from node_fixed_relocation import snapshot
     old,_ = inspect_projection(previous)

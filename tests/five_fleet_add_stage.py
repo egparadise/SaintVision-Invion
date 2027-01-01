@@ -44,7 +44,7 @@ def run(request):
     cycle = RegularCycle(pilot=home/"normal/tools/lan_pilot.py",
                          worker=home/"normal/deploy/lan/worker_leaf_rotation.py",
                          state=commands.state,output=home/"rounds"/stage,
-                         bundle=home/"batches"/next_stage,worker_roots={ids[s]:home/"workers"/s for s in cohort})
+                         bundle=home/"batches"/next_stage,worker_roots={ids[s]:(home/"workers"/s if s!="node5" else Path("/var/lib/docker/volumes/sv-pc5-fixed/_data/worker")) for s in cohort})
     authority = {name:home/"authority"/file for name,file in (("ca-key","issuer.key"),
                  ("ca-key-password-file","issuer.password"),("ca-chain","ca.pem"),("revocations","revocations.json"))}
     csrs = {ids[s]:home/"initial-delivery"/s/"request.pem" for s in cohort}

@@ -29,7 +29,7 @@ def checked_json(program, *args):
         argv.insert(1, str(Path(__file__).with_name("renewal_worker_diagnostics.py")))
     if Path(program).name == "worker_leaf_rotation.py" and "--worker-root" in args:
         root = Path(args[args.index("--worker-root")+1])
-        if root.name == "node5":
+        if root == Path("/var/lib/docker/volumes/sv-pc5-fixed/_data/worker"):
             image = Path("/var/lib/transition-interruption/manager-id").read_text().strip()
             assert re.fullmatch("sha256:[a-f0-9]{64}", image)
             if args[0] in ("inspect-install", "install", "finalize", "attest-finalized"):

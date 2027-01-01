@@ -34,7 +34,7 @@ def handoff(root, image, args):
     extra = []
     if step=="inspect-install":
         (station/"relay.json").write_text(json.dumps(dict(managerImage=image,generation=1,nodes=dict(node5=bundle.name))))
-        command("prepare")
+        (root.parent/"etc").mkdir(mode=0o700,exist_ok=True)
         # Existing fleet is past founding. Mirror only the empty directory created by import-node5.
         Path("/var/lib/docker/volumes/sv-pc5-fixed/_data/etc/node-transition-approval").mkdir(mode=0o700,exist_ok=True)
         trust=station/"node-transition-approval"
@@ -66,15 +66,3 @@ def handoff(root, image, args):
     with trace.open("a") as log:
         print(step,file=log)
     return value
-
-if __name__=="__main__":
-    # The existing five-host fixture signed these two installed paths before the first renewal.
-    # Retain that binding, including inode checks. All inboxes and outputs use the product CLI.
-    p=Path("tools/pc5_renewal.py")
-    p.write_text(p.read_text().replace('ROOT = HOME / "worker"','ROOT = Path("/var/lib/transition-interruption/work/operator/workers/node5")'))
-    p=Path("tools/pc5_manager.py")
-    p.write_text(p.read_text().replace('    return [*cmd, image]', '''    if not setup or source is None and Path("/var/lib/transition-interruption/work/operator/workers/node5").exists():
-        for name in ("operator/workers/node5","nodes/node5/config"):
-            path="/var/lib/transition-interruption/work/"+name
-            cmd.extend(["--mount",f"type=bind,src={path},dst={path}"])
-    return [*cmd, image]'''))

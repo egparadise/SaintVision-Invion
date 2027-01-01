@@ -118,6 +118,10 @@ def install(request, slot, approval, *, enrollment=False):
             json.dump(limits, out)
             os.fchmod(out.fileno(), 0o444)
         cmd.extend(["--limits", "/config/limits.json"])
+    if slot == "node5":
+        actual = Path("/var/lib/docker/volumes/sv-pc5-fixed/_data/config")
+        assert os.path.samefile(actual,config)
+        config=actual
     docker("rename",name,name+"-previous")
     cid = create_final(home,slot,name=name, hostname=current["Config"]["Hostname"], config=str(config), address=node["address"],
            port=node["hostPort"], reference=request["images"]["current"], image=image,
