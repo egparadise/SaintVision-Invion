@@ -117,6 +117,7 @@ jobs:
           $d = Split-Path (Get-Command python).Source
           icacls $d /grant '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
           Restart-Service sshd
-      - run: python win_test.py
+      - shell: powershell
+        run: python win_test.py
         env:
           PYTHONUTF8: '1'

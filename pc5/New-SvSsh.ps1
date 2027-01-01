@@ -13,8 +13,8 @@ if ($Owner) {
   Write-Host '사용자 전용 열쇠의 새 암호를 두 번 적습니다. 빈칸으로 넘기지 마세요.'
   & $K -q -t ed25519 -C sv-owner -f "$S\owner"; if ($LASTEXITCODE) { throw '중단: owner' }
   # 빈 암호로 열리면 잠기지 않은 것이다
-  & $K -y -P '""' -f "$S\owner" 2>$null | Out-Null
-  if (-not $LASTEXITCODE) { Remove-Item -LiteralPath "$S\owner", "$S\owner.pub"; throw '중단: 암호가 비어 있어 owner를 지웠습니다. SvSsh 폴더를 지우고 다시 하세요' }
+  $ErrorActionPreference = 'Continue'; & $K -y -P '""' -f "$S\owner" 2>$null | Out-Null; $opened = -not $LASTEXITCODE; $ErrorActionPreference = 'Stop'
+  if ($opened) { Remove-Item -LiteralPath "$S\owner", "$S\owner.pub"; throw '중단: 암호가 비어 있어 owner를 지웠습니다. SvSsh 폴더를 지우고 다시 하세요' }
 }
 Get-ChildItem -LiteralPath $S | Select-Object -ExpandProperty Name
 'SSH KEYS OK'

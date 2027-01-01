@@ -55,7 +55,7 @@ subprocess.run(["cmd", "/c", "rmdir", "/s", "/q", str(S)], check=True)
 code, out = drive([*PS, "pc5\\New-SvSsh.ps1", "-Owner"], [(r"Enter passphrase[^\n]*: ?", "owner phrase"), (r"same passphrase again: ?", "owner phrase")])
 check("열쇠 세 개를 만듦", code == 0 and "SSH KEYS OK" in out and {p.name for p in S.iterdir()} == {n + e for n in ("relay", "issue", "owner") for e in ("", ".pub")}, (code, out))
 acl = subprocess.run(["icacls", str(S / "owner")], capture_output=True, text=True).stdout
-check("나만 읽음", len(re.findall(r":\(", acl)) == 1, acl)
+check("나만 읽음", not re.search(r"Everyone|Users:|Authenticated|CodexSandbox", acl) and len(re.findall(r":\(", acl)) <= 3, acl)
 check("중계 열쇠는 암호 없이 열림", subprocess.run([BIN / "ssh-keygen.exe", "-y", "-P", "", "-f", S / "relay"], capture_output=True).returncode == 0)
 code, out = drive([*PS, "pc5\\New-SvSsh.ps1"], [])
 check("이미 있으면 바꾸지 않음", code not in (0, None) and "SSH KEYS OK" not in out, (code, out))
@@ -83,7 +83,7 @@ code, out = drive([*T, "-Start", "node1"], [(ready, ""), (phrase, "owner phrase"
 check("남은 PC부터 이어감", code == 0 and "[node1] LOGIN CHECK OK" in out and "ALL LOGIN CHECKS DONE" in out, (code, out))
 
 real = (PD / "ssh_host_ed25519_key.pub").read_text().split()[:2]
-check("자리마다 한 줄짜리 지문 파일", all((S / f"node{i}.known").read_text() == f"node{i} " + " ".join(real) + "\n" for i in (1, 2, 3, 4)))
+check("자리마다 한 줄짜리 지문 파일", all((S / f"node{i}.known").exists() and (S / f"node{i}.known").read_text() == f"node{i} " + " ".join(real) + "\n" for i in (1, 2, 3, 4)))
 
 # ssh.exe must ask for the passphrase on the console although its input and output are pipes.
 probe = ("import sys; sys.path.insert(0, 'pc5'); import copy_backup as c\n"

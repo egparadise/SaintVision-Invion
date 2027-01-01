@@ -28,7 +28,7 @@ foreach ($s in $order[$order.IndexOf($Start)..3]) {
     $line = @(& "$env:SystemRoot\System32\OpenSSH\ssh-keyscan.exe" -t ed25519 $a 2>$null | Where-Object { $_ -match '^\S+ ssh-ed25519 \S+$' })
     $ErrorActionPreference = 'Stop'
     if ($line.Count -ne 1) { throw "중단: $s 의 접속 지문을 읽지 못했습니다" }
-    $tmp = New-TemporaryFile; [IO.File]::WriteAllText($tmp, $line[0] + "`n")
+    $tmp = [IO.Path]::GetTempFileName(); [IO.File]::WriteAllText($tmp, $line[0] + "`n")
     $print = ((& "$env:SystemRoot\System32\OpenSSH\ssh-keygen.exe" -lf $tmp) -split ' ')[1]; Remove-Item -LiteralPath $tmp
     # 화면에 답을 보여 주지 않고, 그 PC의 화면에서 읽은 값을 적게 한다
     $typed = (Read-Host "[$s] 그 PC의 창에 나온 '접속 지문'의 마지막 8글자").Trim()
