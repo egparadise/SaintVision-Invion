@@ -1,0 +1,46 @@
+name: Editor scroll proof
+on:
+  push:
+    branches: [ci/codex/c14-editor-gutter]
+permissions:
+  contents: read
+jobs:
+  chromium:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install browser and editor dependencies
+        run: |
+          python -m pip install -q playwright==1.62.0 'pillow>=12.1'
+          python -m playwright install --with-deps chromium
+          cd apps/web
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run validators:generate
+      - name: Confirm the previous editor drifts on scroll
+        run: |
+          editor=apps/web/src/features/editor/MonacoWorkspaceEditor.tsx
+          git show 23b9864c:"$editor" > "$editor"
+          if python -u tests/integration/editor_scroll_browser.py > "$RUNNER_TEMP/before.log" 2>&1; then
+            echo "Expected a mismatched line before the fix"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/before.log"
+          grep -F 'AssertionError: (122,' "$RUNNER_TEMP/before.log"
+          git restore --source=HEAD -- "$editor"
+      - name: Verify fixed buffer, comparison view, narrow viewport and browser zoom
+        run: python -u tests/integration/editor_scroll_browser.py
+      - name: Editor regressions
+        working-directory: apps/web
+        run: npm test -- tests/monaco-workspace-editor-wiring.test.tsx tests/editor-unsaved-edits.test.tsx tests/edit-lock-and-git-messages.test.tsx
