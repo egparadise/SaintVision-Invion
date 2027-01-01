@@ -52,6 +52,8 @@ def cancel(conn, raw, votes, csr, trust):
     require(conn.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0))",(scope,)).fetchone()[0],
             "another membership writer is active")
     conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(doc["tenant"],))
+    from node_authority import require_two
+    require_two(conn, doc["tenant"])
     tables=("nodes","node_channels","node_channel_audit","resources","tool_claims","execution_deliveries",
             "project_nodes","node_resource_snapshots")
     conn.execute("LOCK TABLE "+", ".join("inv."+name for name in tables)+

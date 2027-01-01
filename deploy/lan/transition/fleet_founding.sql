@@ -4,7 +4,11 @@ CREATE TABLE sv_transition.fleet_foundings (
     scope text NOT NULL,
     kind text NOT NULL CHECK (kind IN ('begin','cancel','succeed')),
     origin_operation uuid NOT NULL REFERENCES sv_transition.fleet_foundings,
-    approval_mode text NOT NULL CHECK(approval_mode='independent-two'),
+    approval_mode text NOT NULL CHECK(approval_mode IN ('independent-two','single-operator')),
+    approval_mode_version bigint NOT NULL CHECK(approval_mode_version >=
+        CASE WHEN approval_mode='single-operator' THEN 1 ELSE 0 END),
+    CHECK ((convert_from(approval,'UTF8')::jsonb->'approvalMode') IS NOT DISTINCT FROM to_jsonb(approval_mode)
+       AND (convert_from(approval,'UTF8')::jsonb->'approvalModeVersion') IS NOT DISTINCT FROM to_jsonb(approval_mode_version)),
     approval bytea NOT NULL, signatures jsonb NOT NULL,
     ca_digest text NOT NULL, control_certificate text NOT NULL,
     control_spki text NOT NULL, signer_spki text NOT NULL,
@@ -142,3 +146,6 @@ END $$;
 REVOKE ALL ON FUNCTION sv_transition.detach_legacy() FROM PUBLIC;
 CREATE TRIGGER founding_detach BEFORE INSERT ON sv_transition.legacy_registrations
 FOR EACH ROW EXECUTE FUNCTION sv_transition.detach_legacy();
+
+CREATE TRIGGER single_document_use AFTER INSERT ON sv_transition.fleet_foundings
+    FOR EACH ROW EXECUTE FUNCTION inv.require_single_document_use();

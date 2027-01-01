@@ -83,3 +83,66 @@ def authorize_operation(conn, doc, raw, signatures, trust, purpose, current_kill
     require(result == (doc["approvalModeVersion"],), "consumed mode differs")
     verify_document_use(conn,doc,raw,purpose,current=True)
     return set()
+
+
+def verify_recorded_operation(conn, row, predecessor_kill):
+    """Read one stored grant without consuming it or applying today's mode."""
+    raw, signatures, trust = row["approval"], row["signatures"], row["trust"]
+    doc = json.loads(raw)
+    purpose = "founding-"+row["kind"]
+    _,op,checksum,_ = identity(doc,raw,purpose)
+    require((op,checksum,doc["tenant"]+"/"+doc["epoch"],doc["kill"],
+             doc["approvalMode"],doc["approvalModeVersion"]) ==
+            (row["operation"],row["digest"],row["scope"],predecessor_kill,
+             row["approval_mode"],row["approval_mode_version"]), "stored operation differs")
+    if doc["approvalMode"] == TWO:
+        verify_authority(doc,raw,canonical(signatures),trust)
+    else:
+        require(signatures == {}, "unexpected single signature")
+        verify_document_use(conn,doc,raw,purpose)
+
+
+def register(conn,doc,raw,purpose):
+    tenant,op,checksum,_ = identity(doc,raw,purpose)
+    require(doc["approvalMode"] == SINGLE and lock_mode(conn,tenant) == (SINGLE,doc["approvalModeVersion"]),
+            "single approval mode required")
+    result, = conn.execute("""SELECT request_id::text,sha256,approval_mode_version,not_before,expires_at
+        FROM inv.register_single_document(%s,%s,%s,%s)""",(tenant,purpose,op,raw)).fetchall()
+    require(result[1:3] == (checksum,doc["approvalModeVersion"]), "document registration differs")
+    return dict(requestId=result[0],sha256=checksum,notBefore=result[3].isoformat(),expires=result[4].isoformat())
+
+
+def main():
+    import argparse
+    from pathlib import Path
+    import psycopg
+    from node_transition_approval import secure
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action",choices=("register","export-issuance"))
+    parser.add_argument("--document",type=Path,required=True)
+    parser.add_argument("--dsn-file",type=Path,required=True)
+    parser.add_argument("--confirm",required=True)
+    args = parser.parse_args()
+    raw = secure(args.document).read_bytes()
+    doc = json.loads(raw)
+    purpose = PURPOSES[doc["purpose"]]
+    tenant,op,checksum,_ = identity(doc,raw,purpose)
+    require(checksum == args.confirm and doc["approvalMode"] == SINGLE, "confirm single document digest")
+    dsn = secure(args.dsn_file)
+    require(dsn.stat().st_mode & 0o077 == 0, "private connection file required")
+    with psycopg.connect(dsn.read_text("utf-8").strip()) as conn:
+        conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(tenant,))
+        if args.action == "register":
+            result = register(conn,doc,raw,purpose)
+        else:
+            require(purpose == "leaf-issuance" and doc["renewal"] is not None, "full issuance only")
+            authorize_operation(conn,doc,raw,None,None,purpose,None)
+            result = dict(operation=op,sha256=checksum)
+    print(json.dumps(result,sort_keys=True))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        raise SystemExit("Document processing stopped. Check the recorded request and use.") from None

@@ -209,7 +209,9 @@ BEGIN
     PERFORM 1 FROM inv.control_epoch AS e WHERE e.singleton AND e.epoch=p_epoch FOR SHARE NOWAIT;
     IF NOT FOUND THEN RAISE EXCEPTION 'missing current recovery epoch'; END IF;
     SELECT k.gate_version,k.approval_id INTO STRICT gate_version,approval_id
-        FROM sv_transition.approved_kill(p_tenant,p_epoch) AS k;
+        FROM sv_transition.approved_kill(p_tenant,p_epoch) AS k
+        JOIN inv.lock_approval_mode(p_tenant) AS mode ON mode.mode='independent-two'
+            AND k.gate_mode=mode.mode AND k.gate_mode_version=mode.version;
     PERFORM 1 FROM inv.nodes AS n WHERE n.tenant_id=p_tenant AND n.node_id=p_node
         AND n.recovery_epoch=p_epoch AND n.status<>'quarantined' FOR UPDATE NOWAIT;
     IF NOT FOUND THEN RAISE EXCEPTION 'unavailable overlap device'; END IF;

@@ -75,9 +75,13 @@ BEGIN
                   AND a.reason_code=r.reason_code AND a.expected_version=c.version
                   AND a.recovery_epoch=OLD.recovery_epoch AND a.status='consumed' AND r.response IS NULL
                   AND a.xmin=pg_current_xact_id()::xid AND r.xmin=pg_current_xact_id()::xid
-                  AND (SELECT count(DISTINCT v.person_id) FROM inv.containment_votes v
+                  AND ((a.approval_mode='single-operator' AND EXISTS (
+                       SELECT FROM inv.single_use_proof(a.tenant_id,'containment',a.approval_id::text) p
+                       WHERE p.decision='approve' AND p.used_now AND p.use_ref=r.request_id::text
+                         AND p.digest=a.content_digest AND p.approval_mode_version=a.approval_mode_version
+                  )) OR (a.approval_mode='independent-two' AND (SELECT count(DISTINCT v.person_id) FROM inv.containment_votes v
                        WHERE v.tenant_id=a.tenant_id AND v.approval_id=a.approval_id
-                         AND v.decision='approve' AND v.person_id <> a.requester_person_id)=2
+                         AND v.decision='approve' AND v.person_id <> a.requester_person_id)=2))
             ) THEN CONTINUE; END IF;
         END IF;
         SELECT role.oid INTO STRICT owner_id FROM sv_transition.installation_authority i

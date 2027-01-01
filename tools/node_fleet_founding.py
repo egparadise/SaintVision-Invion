@@ -12,6 +12,7 @@ from psycopg.types.json import Jsonb
 from node_founding_approval import ACTIONS, canonical, parse, read_approval, check_policies, check_evidence
 from node_founding_legacy import snapshot, pins, verified_legacy_ids
 from node_transition_approval import TRUST, require, digest, secure
+from node_authority import authorize_operation, lock_mode, verify_recorded_operation
 from node_work_preflight import check_pending_work
 from node_writer_window import approved_kill, check_window, load_window
 
@@ -47,8 +48,11 @@ def lock_scope(conn, doc):
                              (name,)).fetchone() == (1,), "registration guards unavailable")
 
 
-def check_environment(conn, doc, trust):
-    require(approved_kill(conn, doc["tenant"], doc["epoch"]) == doc["kill"], "approved kill differs")
+def check_environment(conn, doc, trust, *, fresh):
+    row, = conn.execute("""SELECT gate_version,approval_id::text,gate_mode,gate_mode_version
+        FROM sv_transition.approved_kill(%s,%s)""",(doc["tenant"],doc["epoch"])).fetchall()
+    require(list(row[:2]) == doc["kill"] and (not fresh or row[2:] == lock_mode(conn,doc["tenant"])),
+            "approved kill differs")
     check_window(conn, load_window(trust, doc["tenant"], doc["epoch"]))
 
 
@@ -61,10 +65,10 @@ def append_operation(conn, doc, raw, signatures, phase, origin):
         (op,scope(doc),doc["planDigest"],digest(canonical(doc["members"])),
          prior and prior["operation"],digest(raw),phase))
     conn.execute("""INSERT INTO sv_transition.fleet_foundings
-        (operation,scope,kind,origin_operation,approval_mode,approval,signatures,ca_digest,control_certificate,
+        (operation,scope,kind,origin_operation,approval_mode,approval_mode_version,approval,signatures,ca_digest,control_certificate,
          control_spki,signer_spki,backup_digest,restore_receipt_digest)
-        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-        (op,scope(doc),kind,origin,doc["approvalMode"],raw,Jsonb(parse(signatures)),doc["caDigest"],
+        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (op,scope(doc),kind,origin,doc["approvalMode"],doc["approvalModeVersion"],raw,Jsonb(parse(signatures)),doc["caDigest"],
          doc["controlCertificate"],doc["controlSpki"],doc["signerSpki"],doc["backupDigest"],doc["restoreReceiptDigest"]))
     if kind != "cancel":
         for slot, row in sorted(doc["members"].items()):
@@ -128,7 +132,7 @@ def successor(conn, doc, raw, signatures, rows, state_dir, trust):
     require({r[0] for r in rows} == (retired | new_ids if phase == "switched" else retired),
             "unexpected registered population")
     if kind == "cancel":
-        changes = {"purpose","operation","expires","predecessor","requester","kill"}
+        changes = {"purpose","operation","expires","predecessor","requester","kill","approvalMode","approvalModeVersion"}
         require(phase == "prepared" and all(doc[k] == old[k] for k in old.keys()-changes),
                 "cannot cancel enrolled or changed founding")
     elif phase == "switched":
@@ -148,6 +152,16 @@ def successor(conn, doc, raw, signatures, rows, state_dir, trust):
     if target == "switched":
         from node_founding_enroll import renew_enrolled
         return renew_enrolled(conn,state_dir,doc,raw,trust)
+
+
+def verify_history(conn, prior, trust):
+    op, checksum, _, _, kind, previous = prior
+    raw = bytes(previous)
+    doc = parse(raw)
+    row, = conn.execute("""SELECT scope,signatures,approval_mode,approval_mode_version
+        FROM sv_transition.fleet_foundings WHERE operation=%s""",(op,)).fetchall()
+    verify_recorded_operation(conn,dict(scope=row[0],signatures=row[1],approval_mode=row[2],
+        approval_mode_version=row[3],kind=kind,operation=op,digest=checksum,approval=raw,trust=trust),doc["kill"])
 
 
 def lock_identity(conn, doc, raw, action, rows):
@@ -175,17 +189,25 @@ def lock_identity(conn, doc, raw, action, rows):
 
 def execute_locked(conn, action, state_dir, raw, signatures, trust, *, locks):
     doc = read_approval(raw, signatures, trust)
+    fresh = action in ACTIONS.values()
+    conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(doc["tenant"],))
+    if fresh:
+        lock_mode(conn, doc["tenant"])
     lock_scope(conn, doc)
-    check_environment(conn, doc, trust)
+    check_environment(conn, doc, trust, fresh=fresh)
     rows = snapshot(conn, doc["tenant"])
     check_pending_work(conn, doc["tenant"], [r[0] for r in rows])
-    require(read_approval(raw,signatures,trust) == doc, "approval changed")
+    require(read_approval(raw,signatures,trust,conn=conn) == doc, "approval changed")
     from node_transition import transition_lock
     identity = lock_identity(conn,doc,raw,action,rows)
     locks.enter_context(transition_lock(state_dir/"leaf-rotation.lock",operation_id=identity))
+    if action != "begin":
+        prior, = current(conn,doc)
+        verify_history(conn,prior,trust)
     finish = None
-    if action in ACTIONS.values():
+    if fresh:
         require(ACTIONS[doc["purpose"]] == action, "wrong operation purpose")
+        authorize_operation(conn,doc,raw,signatures,trust,"founding-"+action,doc["kill"])
         if action == "begin":
             begin(conn, doc, raw, signatures, rows)
         else:
@@ -202,8 +224,8 @@ def execute_locked(conn, action, state_dir, raw, signatures, trust, *, locks):
         expected = set() if tip[2] == "prepared" else {row["id"] for row in doc["members"].values()}
         require({r[0] for r in rows} == old | expected, "unexpected registered population")
         finish = getattr(enrollment,action)(conn,state_dir,doc,raw,trust)
-    check_environment(conn, doc, trust)
-    require(read_approval(raw,signatures,trust) == doc, "expired or changed approval")
+    check_environment(conn, doc, trust, fresh=fresh)
+    require(read_approval(raw,signatures,trust,conn=conn) == doc, "expired or changed approval")
     return finish
 
 
@@ -244,6 +266,7 @@ def reclaim_lock(conn, state_dir, raw, proof, trust):
         check_evidence(doc,trust)
     else:
         tip, = tips
+        verify_history(conn,tip,trust)
         require(tip[2] == "complete" and tip[3] == doc["operation"] and digest(bytes(tip[5])) == tip[1],
                 "unfinished or different founding")
         origin, = conn.execute("""SELECT approval,signatures FROM sv_transition.fleet_foundings
@@ -283,7 +306,7 @@ def main():
             result.pop("legacy")
         print(json.dumps(result,sort_keys=True))
         return
-    proof = secure(args.signatures).read_bytes()
+    proof = secure(args.signatures).read_bytes() if args.signatures else b"{}"
     if args.action == "release-lock":
         with psycopg.connect(dsn) as conn:
             reclaim_lock(conn,directory,raw,proof,TRUST)

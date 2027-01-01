@@ -66,3 +66,4 @@ BEGIN
     ALTER FUNCTION sv_transition.guard_legacy() OWNER TO sv_transition_registration_reader;
  END IF;
 END $founding$;
+GRANT EXECUTE ON FUNCTION inv.single_use_proof(uuid,text,text) TO sv_transition_registration_reader;

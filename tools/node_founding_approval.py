@@ -115,20 +115,27 @@ def validate(doc, now):
     return keys
 
 
-def read_approval(raw, signatures, trust, now=None):
+def read_approval(raw, signatures, trust, now=None, *, conn=None):
     doc = parse(raw)
     at = now or datetime.now(timezone.utc)
     keys = validate(doc, at)
-    people = verify_authority(doc, raw, signatures, trust)
+    if doc["approvalMode"] == "single-operator":
+        # Only validates the package. DB authority is mandatory in execute_locked.
+        from node_authority import identity
+        identity(doc,raw,"founding-"+ACTIONS[doc["purpose"]])
+        require(doc["approvalModeVersion"] > 0 and signatures == b"{}", "invalid single evidence")
+        people = set()
+    else:
+        people = verify_authority(doc, raw, signatures, trust)
     require(keys.isdisjoint(people), "approval and device keys overlap")
     if ACTIONS[doc["purpose"]] != "cancel":
         check_evidence(doc, trust)
         check_policies(doc, trust)
-        check_material(doc, trust, at, people)
+        check_material(doc, trust, at, people, conn)
     return doc
 
 
-def check_material(doc, trust, now, people):
+def check_material(doc, trust, now, people, conn):
     from datetime import timedelta
     from importlib.util import spec_from_file_location, module_from_spec
     from cryptography import x509
@@ -147,7 +154,17 @@ def check_material(doc, trust, now, people):
 
     raw = get("plan.json")
     require(digest(raw) == doc["planDigest"], "issuance plan differs")
-    plan = gate.verify_founding(raw, get("plan-signatures.json"), trust, now)
+    signatures = get("plan-signatures.json")
+    plan = gate.verify_founding(raw, signatures, trust, now)
+    if plan["approvalMode"] == "single-operator" and conn is not None:
+        from node_authority import verify_document_use
+        verify_document_use(conn,plan,raw,"leaf-issuance")
+        receipt = parse(signatures)["receipt"]
+        proof, = conn.execute("""SELECT request_id::text,operator_person_id::text,decided_at,used_at
+            FROM inv.single_use_proof(%s,'document',%s)""",
+            (doc["tenant"],"leaf-issuance/"+plan["operation"])).fetchall()
+        require(proof == (receipt["requestId"],receipt["operatorPersonId"],utc(receipt["decidedAt"]),
+                          utc(receipt["usedAt"])), "issuance decision differs")
     require(all(plan[k] == doc[k] for k in ("operation","tenant","epoch","caDigest","signerSpki","renewal"))
             and plan["control"]["spki"] == doc["controlSpki"]
             and doc["controlCertificate"] not in plan["use01b"]["leaves"], "control plan differs")
