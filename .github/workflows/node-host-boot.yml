@@ -78,6 +78,9 @@ jobs:
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
           parent="/var/lib/sv-five-fleet-${{ github.run_id }}-${{ github.run_attempt }}"
+          mkdir "$RUNNER_TEMP/bind-image"
+          cp "$RUNNER_TEMP/inv-node" "$RUNNER_TEMP/bind-image/"
+          printf 'FROM scratch\nCOPY inv-node /inv-node\nENTRYPOINT ["/inv-node"]\n' | docker build --network=none --pull=false -t sv-bind-check:trial -f - "$RUNNER_TEMP/bind-image"
           sudo --preserve-env=PATH env SV_ISOLATION_FIXTURE=github-hosted "$(command -v python)" -B -m pytest \
             --noconftest -q --tb=short --junitxml=/tmp/start-isolation.xml "$parent/product/tests/node_start_isolation.py"
       - name: Run bootstrap-only or all eight stages

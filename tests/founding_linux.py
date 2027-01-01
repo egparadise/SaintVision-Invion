@@ -282,11 +282,6 @@ class Linux:
         r.put(target,canonical(dict(slot=slot,address=self.hosts[slot],port=port,image=self.node_image,command=cmd)))
         cid=tool("node_host_container","--founding-first","--plan",target).decode()
         assert len(cid)==64
-        wanted={"/config":(str(path),False),"/state":(str(state),True),"/var/run/docker.sock":("/var/run/docker.sock",True)}
-        for m in json.loads(docker("inspect","--format","{{json .Mounts}}",cid)):
-            name=m["Destination"]
-            source,writable=wanted[name]
-            print("INITIAL_BIND",slot,name,m["Type"]=="bind",m["Source"]==source,m["RW"] is writable,repr(m["Propagation"]),flush=True)
         for directory, content in (
             ("transition-approval", {name:(TRUST/name).read_bytes() for name in ("operator.pub","operator.spki-sha256")}),
         ):
