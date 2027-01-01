@@ -22,12 +22,12 @@
       }
     },
     {
-      "targetId": "s11-st-actual-pitr-archive-failure-v0",
+      "targetId": "s11-st-actual-pitr-archive-failure-v1",
       "axis": "actual-pitr-rpo-rto-retention",
       "sourceDocument": {
-        "commit": "3363ab77e7fc4ccf3be140466a053a973b0b65a4",
-        "path": "docs/vault/30_Development/S11_ST_storage_failure_target_v0.md",
-        "blob": "421d4d3a6e39720e74bc6fd832f30e8b45f8680a"
+        "commit": "3c2d08b92523b2f04bd18ab922a94fce6a50de28",
+        "path": "docs/vault/30_Development/S11_ST_storage_failure_target_v1.md",
+        "blob": "c0ec25e53445afd9c1f472b500e8163fd8287e15"
       },
       "criteria": {
         "consecutiveWeeklyRestoreSmokeWeeks": {"operator": "gte", "value": 2},
@@ -49,6 +49,7 @@
         "topology": "physical",
         "failureDomain": "separate",
         "archiveKind": "operational",
+        "faultArchiveKind": "operational-copy",
         "sameHost": false,
         "faultInjection": "controlled-v1"
       }
@@ -104,12 +105,12 @@
       }
     },
     {
-      "targetId": "s11-ac11-composite-long-soak-v0",
+      "targetId": "s11-ac11-composite-long-soak-v1",
       "axis": "long-soak",
       "sourceDocument": {
-        "commit": "938ad3eb1c1664890c714f6ec86f409b7dab65b9",
-        "path": "docs/vault/30_Development/S11_AC11_composite_long_soak_target_v0.md",
-        "blob": "0bf74f90557a237b50ebdf571ed9e3dac89ea23b"
+        "commit": "3c2d08b92523b2f04bd18ab922a94fce6a50de28",
+        "path": "docs/vault/30_Development/S11_AC11_composite_long_soak_target_v1.md",
+        "blob": "936f859b9145ef9b23c1b6f066b8b05cd376884c"
       },
       "criteria": {
         "windowSeconds": {"operator": "gte", "value": 86400},
@@ -171,7 +172,8 @@
         "timedPopulation": "cp-independent-ubuntu-four",
         "observer": "external-monotonic-v1",
         "faultInjection": "controlled-v1",
-        "windowClass": "physical-24h"
+        "windowClass": "physical-24h",
+        "caseWindowPolicy": "separate-preregistered-v1"
       }
     },
     {
