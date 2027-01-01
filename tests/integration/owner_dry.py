@@ -41,7 +41,13 @@ def test_owner(monkeypatch,tmp_path):
                 mark("audit",c.execute("""SELECT count(*) FROM public.audit_events WHERE tenant_id=%s AND action='project.created'
                     AND detail->>'projectId'=%s AND detail->>'singleOperatorApprovalGranted'='true'""",(j.tenant_id,j.project_id)).fetchone()[0]==1)
             mark("single")
-            walk(j)
+            try:walk(j)
+            except Exception as trouble:
+                for frame in traceback.extract_tb(trouble.__traceback__):
+                    if frame.filename.endswith("owner_dry.py"):mark("walk_"+str(frame.lineno),False)
+                for sign in ("timeout","response body","closed","selector","strict mode","javascript","certificate","protocol error","target page","waiting for","locator","not found","expect","visible","disabled","intercept"):
+                    if sign in str(trouble).lower():mark("saw_"+sign.replace(" ","_"))
+                raise
         mark("end")
     except Exception as exc:
         for f in traceback.extract_tb(exc.__traceback__):
@@ -195,6 +201,22 @@ def walk(j):
                 status=c.execute("SELECT status FROM inv.nodes WHERE tenant_id=%s AND node_id=%s",(j.tenant_id,j.node_id)).fetchone()[0]
                 mark(action+"_db",status=={"drain":"draining","quarantine":"quarantined"}[action])
                 assert d[action+"_db"]
+    def lose_next(suffix):
+        # The native browser still sends the unchanged request. Discard just one completed reply.
+        p.evaluate("""suffix => {
+          const original = window.fetch;
+          window.fetch = async (...args) => {
+            const url = new URL(args[0].url || args[0], location.href);
+            if (url.pathname.endsWith(suffix) && args[1]?.method === 'POST') {
+              window.fetch = original;
+              const reply = await original(...args);
+              await reply.arrayBuffer();
+              window.lastDroppedStatus = reply.status;
+              throw new TypeError('Test lost reply');
+            }
+            return original(...args);
+          };
+        }""",suffix)
     if variant=="node":
         for op,label in (("drain","비우기 적용됨"),("quarantine","격리됨")):
             t("containment-operation").select_option(op)
@@ -202,18 +224,24 @@ def walk(j):
             if op=="quarantine":
                 t("quarantine-interval").select_option("stop-not-confirmed")
             if op=="drain":
-                def drop_response(route):
-                    real=route.fetch()
-                    mark("real_decision",real.status==200)
-                    route.abort()
-                p.route("**/containment-approvals/*/decision",drop_response,times=1)
                 # Lose the first decision response and stop just the first application request in transit.
-                def disconnect(route):
-                    mark("automatic_after_decision_loss",route.request.method=="POST")
-                    route.abort()
-                p.route("**/nodes/*/drain",disconnect,times=1)
+                p.evaluate("""() => {
+                  const send=window.fetch;
+                  let interrupted=false;
+                  window.fetch=async (...args) => {
+                    if (!interrupted && String(args[0]).endsWith('/drain') && args[1]?.method==='POST') {
+                      interrupted=true;
+                      window.drainInterrupted=true;
+                      throw new TypeError('Test interrupted before send');
+                    }
+                    return send(...args);
+                  };
+                }""")
+                lose_next("/decision")
                 t("containment-propose").click()
                 t("containment-stop-failed").wait_for()
+                mark("real_decision",p.evaluate("window.lastDroppedStatus===200"))
+                mark("automatic_after_decision_loss",p.evaluate("window.drainInterrupted===true"))
                 mark("explained",bool(t("containment-stop-failed-reason").inner_text().removeprefix("이유:").strip()))
                 mark("uncertain",t("containment-stop-failed").get_attribute("data-uncertain")=="true")
                 retry=t("containment-stop-retry")
@@ -241,37 +269,30 @@ def walk(j):
         with p.expect_response(lambda r:r.url.endswith("/kill-switch") and r.request.method=="POST") as reply:
             b("비상 정지 바로 적용").click()
         p.unroute(guard,advance)
-        mark("changed_version",reply.value.status==409 and reply.value.json().get("code")=="GRAPH-0003")
         title=t("containment-stop-failed-title")
         expect(title).to_have_text("차단되지 않았습니다")
+        mark("changed_version",d.get("http_409_graph_0003"))
         mark("rejection_clear","차단됨" not in t("containment-status").inner_text() and bool(t("containment-stop-failed-reason").inner_text().removeprefix("이유:").strip()))
         assert initial==state("denied") and not d["denied_blocked_db"]
         retry=t("containment-stop-retry")
         expect(retry).to_have_text("다시 시도")
-        def lose(route):
-            if route.request.method!="POST":
-                route.continue_()
-                return
-            real=route.fetch()
-            mark("applied_then_lost",real.status==202)
-            route.abort()
-        p.route(guard,lose)
+        lose_next("/kill-switch")
         retry.click()
         expect(t("containment-stop-failed")).to_have_attribute("data-uncertain","true")
         mark("unknown",title.inner_text() in ("차단됐는지 확인하지 못했습니다","이번 요청이 적용됐는지 확인하지 못했습니다"))
-        p.unroute(guard,lose)
+        mark("applied_then_lost",p.evaluate("window.lastDroppedStatus===202"))
         assert state("lost")==initial+1 and d["lost_blocked_db"]
         retry.click()
         expect(t("containment-status")).to_contain_text("차단됨",timeout=15000)
         assert state("replayed")==initial+1 and d["replayed_blocked_db"]
         confirm_once("kill")
         # An uncertain second stop resolved by the five-second poll must not swallow a later, new stop.
-        p.route(guard,lose)
+        lose_next("/kill-switch")
         with p.expect_response(lambda r:r.url.endswith("/containment-approvals") and r.request.method=="POST") as requested:
             t("containment-propose").click()
         old=requested.value.json()["approvalId"]
         expect(t("containment-stop-failed")).to_have_attribute("data-uncertain","true")
-        p.unroute(guard,lose)
+        assert p.evaluate("window.lastDroppedStatus===202")
         expect(t("containment-status")).to_contain_text("차단됨",timeout=17000)
         expect(t("containment-stop-retry")).to_have_count(0)
         mark("poll_confirmed",state("polled")==initial+2)
