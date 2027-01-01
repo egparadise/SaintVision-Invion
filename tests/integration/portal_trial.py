@@ -49,15 +49,25 @@ def via_gateway(app,port,idp):
                     with socket.create_connection(("127.0.0.1",port),timeout=1):break
                 except OSError:time.sleep(.1)
             import http.client
+            normal=next((root/"assets").glob("*.js"))
+            source_map=next((root/"assets").glob("*.map"),None)
+            if source_map is None:
+                source_map=root/"assets"/"trial.map"
+                source_map.write_bytes(b"test")
+            assert source_map.is_file() and source_map.stat().st_size > 0
+            asset="/"+normal.relative_to(root).as_posix()
+            hidden="/"+source_map.relative_to(root).as_posix()
             for ip,url,code in [("127.0.0.1","/",200),("127.0.0.1","/callback",200),
                 ("127.0.0.1","/approval-callback",200),("127.0.0.1","/auth-config.js",200),
-                ("127.0.0.2","/",403),("127.0.0.2","/v1/anything",403),("127.0.0.1","/assets/test.map",404)]:
+                ("127.0.0.2","/",403),("127.0.0.2","/v1/anything",403),("127.0.0.1",asset,200),("127.0.0.1",hidden,404)]:
                 c=http.client.HTTPSConnection("portal.test",port,context=ssl.create_default_context(cafile=idp.ca),
                                              source_address=(ip,0),timeout=5)
                 c.request("GET",url,headers={"X-Forwarded-For":"127.0.0.1"})
                 r=c.getresponse()
                 assert r.status==code
-                if code==200:
+                if url==asset:
+                    assert r.read()==normal.read_bytes()
+                elif code==200:
                     assert "no-store" in r.getheader("Cache-Control")
                     assert r.read()==(root/("auth-config.js" if url.endswith(".js") else "index.html")).read_bytes()
                 c.close()

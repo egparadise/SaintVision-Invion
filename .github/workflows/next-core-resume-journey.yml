@@ -166,6 +166,7 @@ jobs:
           INV_LOGIN_SECRET_VALUES: ${{ runner.temp }}/login-secret-values
         run: |
           install -m 600 /dev/null "$INV_LOGIN_SECRET_VALUES"
+          python -m pytest -q --tb=short tests/core/test_configured_server_example.py
           rc=0
           python -m pytest -q -s --tb=no "$TESTS" >/dev/null 2>&1 || rc=$?
           python - <<'PY'

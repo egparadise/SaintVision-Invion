@@ -843,7 +843,7 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
         grant_op("requester", "can_approve")
         grant_op("approver1", "can_approve", str(uuid4()))
         grant_op("approver2", "can_approve", str(uuid4()))
-        record_cli("03_operator_grants", "tools/provision_operator_grants.py", {"granted": 7 if fresh else 6})
+        record_cli("03_operator_grants", "tools/provision_operator_grants.py", {"granted": 8 if fresh else 7})
 
         # CLI 4: Upload limits + initial upload maintenance
         ul_chk = json.loads(run_cli(
@@ -921,6 +921,8 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
         if idp:
             idp.add_return_address(app)
         from portal_trial import via_gateway
+        if not idp:
+            mount_prod_spa(app)
 
         db_kernel = Database(runtime_dsn, recovery_epoch=epoch_id)
         tls_client = NodeTLSClient(**{k: str(v) for k, v in client_files.items()})
@@ -967,7 +969,7 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
         worker_thread.start()
 
         try:
-            with (via_gateway(app, port, idp) as activate,
+            with (via_gateway(app, port, idp) if idp else served_prod_app(app, port) as activate,
                   nullcontext() if idp else multi_actor_synthetic_idp(jwt_fix, origin) as idp_for):
                 with sync_playwright() as p:
                     browser = p.chromium.launch(
@@ -986,6 +988,8 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
                         pages[actor] = page
 
                     def login_actor(actor: str, page):
+                        if not idp:
+                            page.add_init_script(f"window.__SAINTVISION_CONFIG__ = {json.dumps(idp_for(actor))};")
                         page.goto(origin + "/", wait_until="domcontentloaded")
                         btn = page.get_by_role("button", name="조직 계정으로 로그인")
                         expect(btn).to_be_visible(timeout=15_000)
@@ -3358,6 +3362,8 @@ def test_unlabeled_image_refuses_checkpoint_run_on_screen(monkeypatch, tmp_path)
                         contexts[actor], pages[actor] = ctx, page
 
                     def login_actor(actor: str, page):
+                        if not idp:
+                            page.add_init_script(f"window.__SAINTVISION_CONFIG__ = {json.dumps(idp_for(actor))};")
                         cfg = idp_for(actor)
                         page.add_init_script(f"window.__SAINTVISION_CONFIG__ = {json.dumps(cfg)};")
                         page.goto(origin + "/", wait_until="domcontentloaded")
