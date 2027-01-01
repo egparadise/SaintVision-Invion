@@ -54,6 +54,10 @@ def test_packaged_operator_commands(tmp_path):
     assert manifest["files"]["tools/lan_pilot.py"] == RESULT
     env = dict(os.environ, PYTHONPATH=str(ROOT / "services/control-plane/src"))
     for name, args, option in (
+        ("lan_pilot", ["--state", "unused", "request-leaf-renewal"], "--requester"),
+        ("lan_pilot", ["--state", "unused", "import-leaf-renewal"], "--response"),
+        ("node_offline_renewal", ["confirm"], "--owner-key"),
+        ("node_offline_renewal", ["sign"], "--ca-key"),
         ("lan_pilot", ["--state", "unused", "prepare-authorized-batch"], "--bridge-kind"),
         ("lan_pilot", ["--state", "unused", "authorize-renewal-departure"], "--previous-archive"),
         ("node_first_record_command", ["insert"], "--confirm"),
@@ -79,6 +83,8 @@ def test_packaged_operator_commands(tmp_path):
 
 # Every packaged program with its own entry point. A new one must be added here on purpose.
 STARTS_WITH_HELP = {
+    "deploy/lan/node_authority.py", "tools/node_authority.py",
+    "tools/node_offline_renewal.py",
     "deploy/lan/node_contribution_enrollment.py", "deploy/lan/node_contribution_approval.py",
     "deploy/lan/provision_node_execution.py",
     "tools/lan_pilot.py", "tools/node_first_record_command.py", "tools/node_fleet_handover.py",
