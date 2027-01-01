@@ -25,11 +25,13 @@ s=s[:i]+'''    from termtest import shell,run
                     env=env,check=True,capture_output=True)
     try:
         c=shell()
-        run(c,245,Path.cwd(),tmp_path)
+        private=Path.cwd().parent/"synthetic-trial"
+        private.mkdir(mode=0o700)
+        run(c,245,Path.cwd(),private)
         for w in workers:
             NodeObservation(a.e.db,a.client).poll(w.node)
         run(c,4093,a.e.project,a.body["modelId"],"synthetic-test-only",token,confirm=a.body["modelId"])
-        dst,=tmp_path.glob("model.*/registration.json")
+        dst,=private.glob("model.*/registration.json")
         result=json.loads(dst.read_text())
         assert result["verified"] and result["nodeIds"]==sorted(w.e.node for w in workers)
         assert a.e.runs.get(a.e.tenant,result["sourceRunId"])["state"]=="succeeded"

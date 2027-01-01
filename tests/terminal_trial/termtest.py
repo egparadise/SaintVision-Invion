@@ -21,7 +21,9 @@ def run(c,n,*args,rc=0,word=None,dsn=None,confirm=None):
     print('start',n,flush=True)
     c.send('\033[200~'+line.rstrip('\n')+'\033[201~\r')
     if confirm:
-        c.expect(r'번호 ([0-9]{4}): ')
+        if c.expect([r'번호 ([0-9]{4}): ',prompt]):
+            print('terminal stopped before confirmation',n,flush=True)
+            raise AssertionError(n)
         c.sendline(confirm+' '+c.match.group(1))
     if dsn:
         c.expect_exact('DSN(화면에 나오지 않음): ')
