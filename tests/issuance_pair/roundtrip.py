@@ -309,7 +309,9 @@ sys.settrace(trace)
             pin.rename(regular/"first.sha256")
         put(pin,info["currentSHA256"].encode())
         wire("renew-"+turn,request=raw.decode(),digest=info["requestHash"],pin=info["currentSHA256"],chain=chain.decode())
-        approval=wire("proof-"+turn)["proof"].encode()
+        packet=wire("proof-"+turn)
+        approval=packet["proof"].encode()
+        assert e._sha(approval)==packet["digest"]
         put(work/"approval.json",approval)
         ok(turn+" signed approval")
         def hashes(name,expected):
@@ -331,6 +333,7 @@ sys.settrace(trace)
             out=child.before
             child.close()
             assert child.exitstatus==0 and "Renewal sign complete" in out
+            assert e._sha((work/"response.json").read_bytes()) in out
         if turn=="one":
             sign(True)
             assert not (work/"response.json").exists()
@@ -353,7 +356,9 @@ sys.settrace(trace)
                 pin.rename(regular/"first.sha256")
             assert pin.read_text()==info["currentSHA256"]
             wire("renew-"+turn,request=raw.decode(),digest=info["requestHash"],pin=info["currentSHA256"],chain=chain.decode())
-            approval=wire("proof-"+turn)["proof"].encode()
+            packet=wire("proof-"+turn)
+            approval=packet["proof"].encode()
+            assert e._sha(approval)==packet["digest"]
             put(work/"approval.json",approval)
             ok(turn+" signed approval")
 
@@ -369,7 +374,7 @@ sys.settrace(trace)
         bundle=work/"batch"
         with tx() as c:
             for slot,n in ids.items():
-                cert=x509.load_pem_x509_certificate((bundle/n/"node-cert.pem").read_bytes())
+                cert=x509.load_pem_x509_certificate((bundle/"nodes"/n/"node-cert.pem").read_bytes())
                 provision_channel(c,NodePrincipal(tenant,n),epoch=epoch,endpoint=doc["members"][slot]["endpoint"],
                                   certificate_der=cert.public_bytes(Encoding.DER),expected_version=version)
         for server in servers.values():
@@ -386,8 +391,8 @@ sys.settrace(trace)
         if version==1:
             doc["controlCertificate"]=fingerprint(x509.load_pem_x509_certificate((state/"control-cert.pem").read_bytes()))
             for slot,n in ids.items():
-                leaves[slot]=x509.load_pem_x509_certificate((bundle/n/"node-cert.pem").read_bytes())
-                policy=(bundle/n/"peer-policy-final.json").read_bytes()
+                leaves[slot]=x509.load_pem_x509_certificate((bundle/"nodes"/n/"node-cert.pem").read_bytes())
+                policy=(bundle/"nodes"/n/"peer-policy-final.json").read_bytes()
                 doc["members"][slot].update(policy=e._sha(policy),leaf=fingerprint(leaves[slot]))
                 servers[slot]=listener(slot)
                 start(slot)

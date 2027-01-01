@@ -89,6 +89,8 @@ def windows():
             if value is not None:
                 time.sleep(.35)
                 proc.write(value+"\r")
+        if name=="confirm":
+            assert "Renewal confirm complete. SHA256" in seen and sha((work/"approval.json").read_bytes()) in seen
         if name in ("installation","control","transfer"): assert "True" in seen
         assert not reject and proc.wait()==0
         ok(name)
@@ -147,7 +149,7 @@ def windows():
         (work/"approval.json").rename(work/"saved.json")
         run("confirm",reject=True)
         assert not (work/"approval.json").exists()
-        wire("proof-"+turn,proof=proof.decode())
+        wire("proof-"+turn,proof=proof.decode(),digest=sha(proof))
     ok("windows complete")
 
 def linux():
