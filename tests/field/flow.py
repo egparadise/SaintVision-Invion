@@ -168,6 +168,12 @@ class Flow:
         if not again:
             self.paste("with a blank left", "NB-56a", dump(None), 2, "채우지 않은 값")
             assert not (base / "backup").exists()
+        else:
+            # The written withdrawal is only NOLOGIN, no password and no session. The login's own
+            # CONNECT right from its issue is still on the database, and the backup tool stops on it.
+            self.paste("second round, CONNECT right left", "NB-56a", dump(), 2, f'Unlisted roles: ["sv_cutover_login_{self.oid}"]')
+            assert not (base / "backup").exists()
+            self.connect("REVOKE", "FROM")
         pin = last_json(self.paste("second round" if again else "", "NB-56a", dump(), 0, "백업할 서비스: source",
                                    limit=300))["transferSha256"]
         self.steady("NB-56a", services)
@@ -202,6 +208,10 @@ class Flow:
         installed.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         write(installed, digest.encode())
         return dict(report=report, dump=base / "backup/snapshot.dump", sha=sha)
+
+    def connect(self, action, side):
+        self.sql(sql.SQL(f"{action} CONNECT ON DATABASE {{}} {side} {{}}").format(
+            sql.Identifier(self.info["dbname"]), sql.Identifier(f"sv_cutover_login_{self.oid}")))
 
     # -- WAL position and the two preparations -------------------------------------------------
     def quiet(self):
@@ -245,7 +255,7 @@ class Flow:
             second = self.quiet()
             good = kept and first == second and first[1] == 0
             note("ok  " if good else "info", "wal-position", label, f"try={attempt} archived={kept}",
-                 f"unchanged={first == second} others={first[1]} seconds={time.monotonic() - began:.0f}")
+                 f"start={start} target={target} last={row}", f"unchanged={first == second} others={first[1]} seconds={time.monotonic() - began:.0f}")
             if good:
                 return
         note("FAIL wal-position", label)
@@ -307,6 +317,7 @@ class Flow:
         # Restart as written: a new backup, a new restore, a new pin, a new login, the same preparation.
         self.proof = self.independent("PGSERVICE\n")
         use(self.proof)
+        self.connect("GRANT", "TO")
         self.sql(sql.SQL("ALTER ROLE {} LOGIN PASSWORD {} VALID UNTIL {}").format(
             ident, sql.Literal(verifier), sql.Literal(self.sql("SELECT (now()+interval '15 minutes')::text")[0])))
         self.prepare("second round")

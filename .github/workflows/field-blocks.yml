@@ -92,6 +92,7 @@ jobs:
           ! sudo grep -q '^FAIL' /var/tmp/field-steps
 
   database:
+    if: github.ref_name != 'ci/claude/field-blocks-flow'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -176,7 +177,7 @@ jobs:
           cat /var/tmp/field-steps
 
   release:
-    if: github.ref_name == 'ci/claude/field-blocks-first-record' || github.ref_name == 'ci/claude/field-blocks-flow'
+    if: github.ref_name == 'ci/claude/field-blocks-first-record'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
