@@ -81,7 +81,7 @@ others() { # 다른 계정에 적용되는 값. 앞뒤가 같아야 한다
     echo "== $u $a"; sshd -T -f "$1" -C "user=$u,host=$a,addr=$a" || return 1; done; done; }
 reload() { # 다시 읽게만 한다. 열린 접속은 끊기지 않는다
   sshd -t || return 1
-  ! systemctl is-active --quiet ssh.service || systemctl reload ssh.service
+  if systemctl is-active --quiet ssh.service; then systemctl reload ssh.service || return 1; fi
   systemctl is-active --quiet ssh.service || systemctl is-active --quiet ssh.socket
 }
 blob() { local type key rest

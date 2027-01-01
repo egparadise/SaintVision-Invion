@@ -320,13 +320,17 @@ ThreadingHTTPServer(('0.0.0.0', {port}), H).serve_forever()"""], stdout=subproce
     check("접근을 줄여도 통로는 그대로", code == 0 and "SCREEN OPEN" in out and "RENEWAL ONLY" in out and page(18081) == "PAGE8080", out)
     root("cp -p /root/sv-relay.before /etc/sudoers.d/sv-relay")      # the later part of this trial uses a founding command
 
+    # the service stays active and only its reload fails
+    broken = "printf '#!/bin/sh\\n[ \"$1\" != reload ] || exit 1\\nexec /usr/bin/systemctl \"$@\"\\n' > /usr/sbin/systemctl; chmod 755 /usr/sbin/systemctl"
+    mended = "rm /usr/sbin/systemctl"
     values = lambda: root(f"for u in owner root sv-relay sv-read; do sshd -T -C user=$u,host={HERE},addr={HERE}; done").stdout
     was = values()
-    root(f"sed 's/^reload() {{/reload() {{ return 1/' /root/whole > {tool}")
+    root(broken)
+    check("서비스는 켜져 있고 다시 읽기만 실패하는 대역", root("systemctl is-active ssh.service; /usr/sbin/systemctl reload ssh.service; echo $?").stdout.split() == ["active", "1"])
     for again in ("처음", "다시"):
         code, out = owner(SC + "remove")
         check("회수의 끝에서 sshd가 다시 읽지 못하면 끝났다고 하지 않음: " + again, code and "REMOVED" not in out and root(f"ls {made}").stdout and not root("ls /etc/ssh/sshd_config.d/*sv-screen* 2>/dev/null").stdout, out)
-    root(f"cp /root/whole {tool}")
+    root(mended)
     code, out = owner(SC + "remove")
     check("회수하면 열린 통로도 끊김", code == 0 and "SCREEN REMOVED" in out and p.wait(20) is not None, out)
     check("회수 뒤 거절", "Permission denied" in end(way(*good)))
@@ -352,8 +356,9 @@ ThreadingHTTPServer(('0.0.0.0', {port}), H).serve_forever()"""], stdout=subproce
     said = [owner(SC + "remove"), owner(SC + f"add {HERE} {D}/screen.pub")]
     check("전부터 있던 같은 이름의 계정은 그대로 둠", all(code and "기록이" in out for code, out in said) and root("cat /home/sv-screen/mine").stdout == "mine\n" and not root(f"ls {live} 2>/dev/null").stdout, said)
     root("deluser --quiet sv-screen; rm -r /home/sv-screen")
-    root(f"sed 's/^  reload() /x/; s/^reload() {{/reload() {{ return 1/' {tool} > /root/noreload; cp /root/noreload {tool}")
+    root(broken)
     code, out = owner(SC + f"add {HERE} {D}/screen.pub")
+    root(mended)
     check("새로 놓다 실패하면 되돌림", code and "방금 놓은" in out and not root(f"ls {live} {made} 2>/dev/null").stdout and sh("id sv-screen").returncode, out)
     # cut off right after the account was made, before its number is on record: nobody can tell whose it is
     root(f"cp /root/whole {tool}; sed -i 's/^    record \"$(id -u .*/    exit 9; fi/' {tool}")
@@ -369,9 +374,9 @@ ThreadingHTTPServer(('0.0.0.0', {port}), H).serve_forever()"""], stdout=subproce
     for again in ("끊긴 데서 이어 등록", "같은 등록은 그대로"):
         code, out = owner(SC + f"add {HERE} {D}/screen.pub")
         check(again, code == 0 and "SCREEN CLOSED" in out, out)
-    root(f"cp /root/noreload {tool}")
+    root(broken)
     code, out = owner(SC + f"add {HERE} {D}/screen.pub")
-    root(f"cp /root/whole {tool}")
+    root(mended)
     check("전부터 있던 설정은 다시 읽기에 실패해도 지우지 않음", code and "그대로 두었습니다" in out and root(f"ls {live}").stdout and "SCREEN CLOSED" in owner(SC + "check")[1], out)
     code, out = owner(SC + f"add 10.9.9.9 {D}/screen.pub")
     check("다른 주소로 바꾸지 않음", code and "이미 등록되어" in out, out)
