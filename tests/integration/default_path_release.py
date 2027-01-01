@@ -1,11 +1,13 @@
+import os
 from pathlib import Path
 
 HERE = Path(__file__).parent
 ANCHOR = "                            assert pin_http == 200, pin_r.value.text()\n"
 PRESS = '''
-dp = contexts["requester"].new_page()
+actor = "RELEASE_ACTOR"
+dp = contexts[actor].new_page()
 dp.set_default_timeout(25_000)
-login_actor("requester", dp)
+login_actor(actor, dp)
 dp.get_by_role("button", name="Web Desktop").click()
 dp.get_by_test_id("desktop-dock-tile-model-studio").click()
 dp.get_by_test_id("workbench-tab-registry").click()
@@ -13,9 +15,26 @@ dp.get_by_test_id("vf-cl-03-model-id-input").fill(model_id)
 with dp.expect_response(lambda r: r.url.endswith(f"/models/{model_id}/versions/1.0.0/commitment")) as observed:
     dp.get_by_test_id("vf-cl-03-version-input").fill("1.0.0")
 print("COMMITMENT", observed.value.status, flush=True)
-assert observed.value.status == 200
-expect(dp.get_by_test_id("release-license-input")).to_have_value("Apache-2.0")
-expect(dp.get_by_test_id("release-classification-select")).to_have_value("internal")
+license_input = dp.get_by_test_id("release-license-input")
+classification = dp.get_by_test_id("release-classification-select")
+release = dp.get_by_test_id("release-model-btn")
+if actor == "requester":
+    assert observed.value.status == 200
+    expect(license_input).to_have_value("Apache-2.0")
+    expect(license_input).not_to_be_editable()
+    expect(classification).to_have_value("internal")
+    expect(classification).to_be_disabled()
+else:
+    assert observed.value.status == 403
+    expect(license_input).to_be_editable()
+    expect(license_input).to_have_value("")
+    expect(classification).to_be_enabled()
+    expect(classification).to_have_value("")
+    expect(release).to_be_disabled()
+    license_input.fill("Apache-2.0")
+    expect(release).to_be_disabled()
+    classification.select_option("internal")
+expect(release).to_be_enabled()
 with dp.expect_response(lambda r: r.url.endswith("/release") and r.request.method == "POST") as default_release:
     dp.get_by_test_id("release-model-btn").click()
 answer = default_release.value
@@ -44,7 +63,11 @@ source = (HERE / "test_next_core_resume_journey.py").read_text(encoding="utf-8")
 # The creator is the project owner. Provision this disposable project via the CLI.
 grant = '                            ("requester", "request"),'
 assert source.count(grant) == 1
-source = source.replace(grant, '                            ("requester", "request-and-approve"),')
+actor = os.environ["RELEASE_ACTOR"]
+assert actor in {"approver1", "requester"}
+PRESS = PRESS.replace("RELEASE_ACTOR", actor)
+if actor == "requester":
+    source = source.replace(grant, '                            ("requester", "request-and-approve"),')
 def indent(text):
     return "".join((" " * 28 + line if line else "") + "\n" for line in text.strip("\n").split("\n"))
 

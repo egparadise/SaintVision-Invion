@@ -10,7 +10,11 @@ permissions:
 
 jobs:
   default-release:
-    name: Owner release from confirmed declaration
+    name: Workbench release ${{ matrix.actor }}
+    strategy:
+      fail-fast: false
+      matrix:
+        actor: [approver1, requester]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
@@ -147,7 +151,7 @@ jobs:
       - name: Press the workbench release form as opened and verify storage defaults
         run: |
           set -euo pipefail
-          python tests/integration/default_path_release.py
+          RELEASE_ACTOR=${{ matrix.actor }} python tests/integration/default_path_release.py
           python -m pytest -q -ra -s --strict-markers -o faulthandler_timeout=500 \
             tests/integration/default_path_release_journey.py::test_final_ui_full_journey_official_cli \
             --junitxml=.work/next-core-resume-journey/journey.xml
