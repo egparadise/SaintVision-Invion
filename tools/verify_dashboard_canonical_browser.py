@@ -29,19 +29,23 @@ def main():
     usage = {node: json.loads((INPUT / f'resource-usage-{node}.json').read_text()) for node in ids}
     mode = dict(health='healthy', resources='healthy')
     requests, errors, failures, http_errors = [], [], [], []
+    fixture_lock = threading.Lock()
 
     class Fixture(BaseHTTPRequestHandler):
         def do_GET(self):
-            requests.append(dict(path=self.path, health=mode['health'], resources=mode['resources']))
+            with fixture_lock:
+                sequence = len(requests) + 1
+                health = mode['health']
+                requests.append(dict(path=self.path, health=health, resources=mode['resources']))
             status, mime = 200, 'application/json'
             if self.path == '/healthz':
                 assert not self.headers.get('Authorization') and not self.headers.get('Cookie'), 'Health credentials leaked'
                 value = dict(status='ok', version='isolated-replay')
-                if mode['health'] == 'html':
+                if health == 'html':
                     mime, value = 'text/html', '<html>fallback</html>'
-                elif mode['health'] == 'text':
+                elif health == 'text':
                     mime, value = 'text/plain', 'OK'
-                elif mode['health'] == 'error':
+                elif health == 'error':
                     status, value = 503, dict(status='unavailable')
             elif self.path.endswith('/nodes'):
                 value = nodes
@@ -58,6 +62,9 @@ def main():
                 status, value = 404, dict(detail='unserved isolated path')
             body = (json.dumps(value) if mime == 'application/json' else value).encode()
             self.send_response(status)
+            if self.path == '/healthz':
+                self.send_header('X-Replay-Sequence', str(sequence))
+                self.send_header('X-Replay-Health', health)
             self.send_header('Content-Type', mime)
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
@@ -141,14 +148,33 @@ def main():
                     expect(page.get_by_test_id(f'node-item-{ids[0]}')).to_contain_text('자원 조회 실패', timeout=7000)
                     expect(page.get_by_test_id(f'node-cpu-{ids[0]}')).to_contain_text('이전 제공 500m')
                     expect(page.get_by_test_id('shared-total-cpu')).to_contain_text('제공 1000m')
+                    def check_health(value, label):
+                        before = None
+                        deadline = time.monotonic() + 7
+                        with page.expect_response(
+                            lambda r: before is not None and r.url == origin + '/gateway-healthz'
+                            and r.request.method == 'GET'
+                            and r.headers.get('x-replay-health') == value
+                            and int(r.headers['x-replay-sequence']) > before,
+                            timeout=7000,
+                        ) as poll:
+                            with fixture_lock:
+                                before = len(requests)
+                                mode['health'] = value
+                        response = poll.value
+                        assert response.finished() is None
+                        assert response.status == (503 if value == 'error' else 200)
+                        assert any(row['path'] == '/healthz' and row['health'] == value for row in requests[before:])
+                        remaining = (deadline - time.monotonic()) * 1000
+                        assert remaining > 0, f'Late health response for {value}'
+                        expect(gateway).to_contain_text(label, timeout=remaining)
+
+                    # Return to a good reading between faults so stale error text cannot pass.
                     for value in ['html', 'text', 'error']:
-                        mode['health'] = value
-                        expect(gateway).to_contain_text('비정상 응답', timeout=7000)
-                        # Ensure each distinct proxy response has actually been consumed.
-                        page.wait_for_timeout(5100)
-                        assert any(row['path'] == '/healthz' and row['health'] == value for row in requests)
-                    mode.update(health='healthy', resources='healthy')
-                    expect(gateway).to_contain_text('ms', timeout=7000)
+                        check_health(value, '비정상 응답')
+                        if value == 'error':
+                            mode['resources'] = 'healthy'
+                        check_health('healthy', 'ms')
                     expect(page.get_by_test_id('shared-total-memory')).to_contain_text('제공 192 MiB', timeout=7000)
                     assert not errors and not failures, (errors, failures)
                     assert all(row['status'] == 503 and ('/gateway-healthz' in row['url'] or f'/{ids[0]}/resource-usage' in row['url']) for row in http_errors), http_errors
