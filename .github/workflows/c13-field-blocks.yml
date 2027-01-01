@@ -1,0 +1,39 @@
+name: Candidate command transcript
+on:
+  push:
+    branches: ['ci/codex/c13-field-blocks']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  isolated:
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [keys, capture, fetch, inspect, db, files, windows]
+    runs-on: ${{ matrix.lane == 'windows' && 'windows-2022' || 'ubuntu-24.04' }}
+    timeout-minutes: 25
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: suite
+          persist-credentials: false
+          sparse-checkout: tests/c13blocks
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+          ref: 17d75f6a6254f92a21f70d2dc54fefe45b324167
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - if: matrix.lane != 'windows' && matrix.lane != 'fetch'
+        run: python -m pip install -q -r candidate/requirements-core.txt pexpect pytest
+      - if: matrix.lane == 'fetch'
+        run: python -m pip install -q cryptography pexpect
+      - working-directory: candidate
+        env:
+          GH_TOKEN: ${{ matrix.lane == 'fetch' && github.token || '' }}
+        run: python -B ../suite/tests/c13blocks/exercise.py ${{ matrix.lane }}
