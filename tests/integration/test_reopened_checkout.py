@@ -66,9 +66,9 @@ def test_reopened_checkout(a):
 
         def let_go():
             route, got = held.pop()
-            page.unroute("**/checkouts/*/files", keep)
             with page.expect_response(files(method)):
                 route.fulfill(response=got)
+            page.unroute("**/checkouts/*/files", keep)
             free()
         return let_go
 
@@ -77,6 +77,14 @@ def test_reopened_checkout(a):
         page.locator('button[type="submit"]:enabled', has_text="체크아웃 열기").wait_for(timeout=45_000)
         page.wait_for_function("() => !document.querySelector('[data-testid=\"workspace-buffer\"]').readOnly")
         page.get_by_role("button", name="파일 저장", exact=True).wait_for()
+
+    def ends():
+        """Whether the waiting ends although no answer comes."""
+        try:
+            free()
+            return True
+        except Exception:
+            return False
 
     def keys(text):
         page.locator(BUFFER).focus()
@@ -133,11 +141,11 @@ def test_reopened_checkout(a):
         must("opened after the save", now, status == 409 and now["screen"] == "base 3\n# mine# more" and now["conflict"] and now["server"] == "theirs 3\n")
     # 4. An answer that never comes ends by itself after half a minute, for a read and for a save that was stored.
     reopen(); keys("# mine"); let_go = hold("GET")
-    opening.click(); a.until(lambda: held); free(); now = dict(state(), says=page.get_by_test_id("workspace-open-error").all_inner_texts())
-    must("a read without an answer", now, now["screen"] == now["server"] + "# mine" and now["says"] and now["save can be pressed"])
-    let_go(); let_go = hold("POST"); page.locator(SAVE).click(); a.until(lambda: held); free()
-    now = dict(state(), says=page.get_by_test_id("editor-save-error-banner").all_inner_texts())
-    must("a save without an answer", now, now["screen"] == now["server"] and "저장됐는지 확인하지 못했습니다" in "".join(now["says"]))
+    opening.click(); a.until(lambda: held); ended = ends(); now = dict(state(), ended=ended, says=page.get_by_test_id("workspace-open-error").all_inner_texts())
+    must("a read without an answer", now, ended and now["screen"] == now["server"] + "# mine" and now["says"] and now["save can be pressed"])
+    let_go(); let_go = hold("POST"); page.locator(SAVE).click(); a.until(lambda: held); ended = ends()
+    now = dict(state(), ended=ended, says=page.get_by_test_id("editor-save-error-banner").all_inner_texts())
+    must("a save without an answer", now, ended and now["screen"] == now["server"] and "저장됐는지 확인하지 못했습니다" in "".join(now["says"]))
     let_go(); open_again(); now = state()
     must("opened after a save without an answer", now, now["screen"] == now["server"] and not now["conflict"] and not now["save can be pressed"])
     # 5. A person who goes on typing (real keys) while the answer comes in, over and over.
