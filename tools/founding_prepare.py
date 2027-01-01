@@ -55,7 +55,12 @@ def read(path, limit=65536):
 
 def folder(path):
     secure(path.parent)
-    path.mkdir(mode=0o700)
+    # On Windows Python special-cases 0700 with a new DACL. Inherit the
+    # verified PC5 parent ACL instead, then check the child before any write.
+    if os.name == "nt":
+        path.mkdir()
+    else:
+        path.mkdir(mode=0o700)
     return secure(path)
 
 
