@@ -1018,6 +1018,10 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
                         if fresh:
                             clear_initial_stop(control)
 
+                        from single_operator_db import enable_single
+                        with _orig_psycopg_connect(owner_dsn) as fixture:
+                            person=fixture.execute("SELECT person_id FROM inv.operator_grants WHERE tenant_id=%s AND subject_id=%s",(tenant_id,subject("requester"))).fetchone()[0]
+                            enable_single(fixture,tenant_id,subject("requester"),person)
                         # Create project in UI
                         req_page.get_by_role("button", name="+ 새 프로젝트").click()
                         modal = req_page.locator("[role='dialog'], form").last
@@ -1055,7 +1059,7 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
                             assert resp.status_code == 200, f"Member add {actor} failed: {resp.status_code} {resp.text}"
 
                         grants = (
-                            ("requester", "request"),
+                            ("requester", "request-and-approve"),
                             ("approver1", "approve"),
                             ("approver2", "approve"),
                             *(() if viewer or idp else (("removed_req", "request"),)),

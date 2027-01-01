@@ -36,10 +36,10 @@ def test_owner(monkeypatch,tmp_path):
                     JOIN inv.business_subjects b USING(tenant_id,subject_id) WHERE b.user_id=%s AND b.tenant_id=%s""",
                     (j.user_ids[ACTOR],j.tenant_id)).fetchone()
                 scope=c.execute("SELECT can_request,can_approve FROM inv.project_grants WHERE tenant_id=%s AND project_id=%s AND subject_id=%s",(j.tenant_id,j.project_id,subject)).fetchone()
-                mark("initial_request_only",scope==(True,False))
-                enable_single(c,j.tenant_id,subject,person)
-                # Only the disposable fixture's owner is prepared for both duties.
-                assert c.execute("UPDATE inv.project_grants SET can_approve=true WHERE tenant_id=%s AND project_id=%s AND subject_id=%s AND enabled AND can_request",(j.tenant_id,j.project_id,subject)).rowcount==1
+                mark("creator_both",scope==(True,True))
+                assert d["creator_both"]
+                mark("audit",c.execute("""SELECT count(*) FROM public.audit_events WHERE tenant_id=%s AND action='project.created'
+                    AND detail->>'projectId'=%s AND detail->>'singleOperatorApprovalGranted'='true'""",(j.tenant_id,j.project_id)).fetchone()[0]==1)
             mark("single")
             walk(j)
         mark("end")
