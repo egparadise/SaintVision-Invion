@@ -4,11 +4,13 @@ import { ApprovalItem } from '@/contracts/types';
 import { RiskBadge } from '@/shared/ui/RiskBadge';
 import { Button } from '@/shared/ui/Button';
 import { useModalA11y } from '@/shared/ui/useModalA11y';
+import { useApprovalModeUnread } from '@/shared/api/approvalMode';
 import { checkServerClock, doubtServerClock, serverNow } from '@/shared/api/serverClock';
 import { useServerClock } from './useServerClock';
 import { getApprovalStatusConfig } from './ApprovalCenter';
 import { SINGLE_OPERATOR_LABEL, singleOperatorFacts } from '@/shared/api/singleOperator';
 import { runTarget } from '@/features/auth/approvalLogin';
+import { ApprovalModeHold } from './ApprovalModeNotice';
 import { SingleDecision, SingleOperatorApproval } from './SingleOperatorApproval';
 
 /** A timer this late means that the page or the PC stood still. */
@@ -97,7 +99,9 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
   const isSelfApprovalBlocked = (isWaitingSecondApproval && isFirstApprover) || isRequester;
 
   const reviewed = Boolean(currentUserId && reviewedAction && reviewedAction.actionDigest === approval.actionDigest && approval.riskLevel && approval.command);
+  const modeUnread = useApprovalModeUnread();
   const canApprove =
+    !modeUnread &&
     !single &&
     trusted &&
     !isExpired &&
@@ -362,6 +366,7 @@ export const ApprovalDetail: React.FC<ApprovalDetailProps> = ({
           )}
         </div>
 
+        {!single && approval.status === 'pending' && <ApprovalModeHold />}
         {/* Action Buttons */}
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px' }}>
           <Button

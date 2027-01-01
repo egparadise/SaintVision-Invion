@@ -7,7 +7,7 @@ import {
   enqueueModelRun, fetchModelRunStatus, modelRunRefusal, prepareAgainText, type ModelRunRefusal, type ModelRunStatus,
 } from '@/shared/api/modelRuns';
 import { SingleDecision } from '@/features/approvals/SingleOperatorApproval';
-import { useSingleOperatorMode } from '@/shared/api/approvalMode';
+import { useApprovalModeUnread, useSingleOperatorMode } from '@/shared/api/approvalMode';
 import { SINGLE_OPERATOR_LABEL, singleOperatorFacts } from '@/shared/api/singleOperator';
 import { ModelRunRefusalNotice } from './ModelRunRefusalNotice';
 
@@ -70,6 +70,7 @@ export const ModelRunProgress: React.FC<Props> = ({
   const approval = status?.approval ?? null;
   const single = approval ? singleOperatorFacts(approval) : null;
   const singleMode = useSingleOperatorMode();
+  const modeUnread = useApprovalModeUnread();
   const votes = approval?.approvedBy?.length ?? (approval?.status === 'approved' ? 2 : 0);
   const past = (instant?: string | null) => !!instant && Date.parse(instant) <= serverNow();
   const waiting = state === 'awaiting_approval';
@@ -119,7 +120,7 @@ export const ModelRunProgress: React.FC<Props> = ({
       {waiting && cannotStart && <p role="status" data-testid="model-run-cannot-start">{cannotStart}</p>}
       {refusal && !ended && <ModelRunRefusalNotice refusal={refusal} />}
       {cancelError && <p role="alert">{cancelError}</p>}
-      {state === 'failed' && <p>저절로 다시 실행되지 않습니다. 재시도하려면 새로 준비하고 {singleMode ? '운영자의 승인을' : '두 사람의 승인을'} 다시 받아야 합니다.</p>}
+      {state === 'failed' && <p>저절로 다시 실행되지 않습니다. 재시도하려면 새로 준비하고 {singleMode ? '운영자의 승인을' : modeUnread ? '승인을' : '두 사람의 승인을'} 다시 받아야 합니다.</p>}
       {state === 'cancelled' && retry && <p data-testid="model-run-cancelled-repeat">앞의 실패한 실행은 다시 재시도할 수 없습니다. 더 실행하려면 AI Model Studio의 ‘저장된 모델의 새 실행’으로 준비하세요.</p>}
       <div className="model-run-actions">
         {waiting && (
