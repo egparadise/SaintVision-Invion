@@ -184,6 +184,9 @@ def journal_floor(binding, *, with_identity=False):
         journal = os.open("journal", os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=state)
         try:
             owner = os.fstat(journal)
+            if "journalObject" in binding:
+                from node_fixed_files import verify_directory
+                verify_directory(journal,binding,"journal")
             require(owner.st_uid == 1000 and stat.S_IMODE(owner.st_mode) == 0o700, "unsafe serving journal")
             try:
                 raw, info = checked_file(journal, ".peer-policy")
