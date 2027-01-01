@@ -57,7 +57,7 @@ def check_environment(conn, doc, trust, *, fresh):
         FROM sv_transition.approved_kill(%s,%s)""",(doc["tenant"],doc["epoch"])).fetchall()
     require(list(row[:2]) == doc["kill"] and (not fresh or row[2:] == lock_mode(conn,doc["tenant"])),
             "approved kill differs")
-    check_window(conn, load_window(trust, doc["tenant"], doc["epoch"]))
+    check_window(conn, load_window(trust, doc["tenant"], doc["epoch"], conn))
     return list(row[:2])
 
 
