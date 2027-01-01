@@ -38,6 +38,11 @@ jobs:
           sudo install -d -m 700 /root/founding-bin
           sudo docker cp "$cid:/inv-node" /root/founding-bin/inv-node
           docker rm "$cid"
+          for opt in "" ",bind-propagation=rprivate"; do
+            test_cid=$(docker create --mount "type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock$opt" founding-node:trial)
+            docker inspect --format 'CREATED {{json .Mounts}}' "$test_cid"
+            docker rm "$test_cid"
+          done
           docker network create founding
           docker run --name saintvision-minio --network founding -d "$minio" server /data
           export POSTGRES_PASSWORD=$(openssl rand -hex 20)
