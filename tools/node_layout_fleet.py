@@ -40,7 +40,8 @@ def check(q, docs):
     common = dict(identity, generation=1, expires=q["expires"], configSource=config.as_posix(),
                   stateSource=(config / "state").as_posix())
     extra = layout.volume_binding(config.as_posix())
-    require(set(docs) == {"layout", "host"} and set(b) == host.FIELDS | set(extra)
+    host.check_binding(b)
+    require(set(docs) == {"layout", "host"}
             and all(str(UUID(q[k])) == q[k] for k in ("tenant", "epoch"))
             and datetime.strptime(q["expires"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
             > datetime.now(timezone.utc), "invalid scope or expiry")
