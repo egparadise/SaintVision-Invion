@@ -8583,6 +8583,14 @@
    "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
   },
   {
+   "test": "tests\\.core\\.test_transition_definer_profile::test_the_profile_without_the_renewal_extension_matches_its_pin\\[True\\]",
+   "reason": "전환 정책이 바뀌면 갱신 확장이 없는 백업의 기준값도 함께 바뀌어야 백업 확인과 복원이 거절되지 않습니다."
+  },
+  {
+   "test": "tests\\.core\\.test_transition_definer_profile::test_the_profile_without_the_renewal_extension_matches_its_pin\\[False\\]",
+   "reason": "전환 정책이 바뀌면 갱신 확장이 없는 백업의 기준값도 함께 바뀌어야 백업 확인과 복원이 거절되지 않습니다."
+  },
+  {
    "test": "tests\\.integration\\.test_approval_login_postgres::test_login_measurement_isolated_in_default_mode",
    "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
   },
