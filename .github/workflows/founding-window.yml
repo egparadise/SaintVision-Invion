@@ -68,7 +68,8 @@ jobs:
           tar xf "$RUNNER_TEMP/n.tar" -C "$RUNNER_TEMP/n"
           docker buildx build --load --build-context renewal="$RUNNER_TEMP/n" -f deploy/Dockerfile.pc5-manager -t layout-manager:trial .
           export LAYOUT_USER=$(id -un)
-          sudo install -d -m 700 /root/layout-trial /opt/saintvision /run/sshd
+          sudo install -d -m 700 /root/layout-trial
+          sudo install -d -m 755 /opt/saintvision /run/sshd
           sudo ssh-keygen -q -t ed25519 -N '' -f /root/layout-trial/id
           sudo ssh-keygen -q -t ed25519 -N '' -f /root/layout-trial/host
           sudo awk '{print "trial "$1" "$2}' /root/layout-trial/host.pub | sudo tee /root/layout-trial/known >/dev/null
