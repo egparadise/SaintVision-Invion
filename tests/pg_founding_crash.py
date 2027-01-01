@@ -63,6 +63,7 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
         ) and not path.is_symlink()
         return path
 
+    real_secure = approval.secure
     monkeypatch.setattr(approval, "secure", fixture_path)
     import node_founding_approval
 
@@ -579,6 +580,7 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
         )
         assert report["approval"] == ("CONSUMED" if recovery.single else "TWO_SIGNATURES")
         if initial:
+            monkeypatch.setattr(approval, "secure", real_secure)
             import first_founding_real
             first_founding_real.run(recovery.linux,doc)
             print("S14_TIMING_ONLY", flush=True)

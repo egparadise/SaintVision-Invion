@@ -20,6 +20,21 @@ def setup(linux, cycle):
     r = linux.r
     home = r.tmp/"pc5"
     base = Path("/root/relay")
+    assert secure.__name__=="secure"
+    # Print remote stack locations, never the SSH configuration or private data.
+    import re
+    import subprocess
+    run=s14.run
+    def diagnostic(*a,**kw):
+        try:
+            return run(*a,**kw)
+        except subprocess.CalledProcessError as exc:
+            print("endpoint exit",exc.returncode,re.findall(rb'File ".*?/([a-z_]+.py)", line ([0-9]+)',exc.stderr))
+            for line in exc.stderr.splitlines():
+                if re.fullmatch(rb"refused [A-Za-z]+|STOP [A-Za-z]+.*",line):
+                    print(line.split()[:2])
+            raise ValueError("remote endpoint failed") from None
+    s14.run=diagnostic
     known = base/"known"
     r.put(known, b"trial "+(base/"server.pub").read_bytes())
     site = dict(host="127.0.0.1", user="root", port=22444, alias="trial", knownHosts=str(known), identity=str(base/"client"))
