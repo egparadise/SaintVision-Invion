@@ -226,7 +226,9 @@ else: print("measured by hand")
 
     # Keep the hidden reason of a refusal: the product ends with SystemExit, which is recorded without touching its files.
     import site
-    (Path(site.getsitepackages()[0]) / "sitecustomize.py").write_text('''import builtins, sys
+    packages = Path(site.getsitepackages()[0])  # the system has its own sitecustomize, which comes first: use a .pth line
+    (packages / "field_endings.pth").write_text("import field_endings\n")
+    (packages / "field_endings.py").write_text('''import builtins, sys
 class Ended(SystemExit):
     def __init__(self, *args):
         error = sys.exc_info()[1]
@@ -271,7 +273,7 @@ print("files", sorted(x.name for x in root.iterdir()))
                 try:
                     note("FACT second attempt", first(command, gate, frame, key) or "running")
                 except Exception as again:
-                    note("FACT second attempt", type(again).__name__, str(again), endings.read_text()[-700:])
+                    note("FACT second attempt", type(again).__name__, str(again), endings.read_text()[-900:] if endings.exists() else "none")
                 note("FACT by hand", got.stdout.decode()[-1800:], got.stderr.decode()[-600:])
                 raise
     with patch.object(fleet, "launch", launch), patch.object(fleet, "call", call), patch.object(fleet, "unlock", return_value=self.r.operator), patch.object(builtins, "input", return_value="START FIVE"), redirect_stdout(shown):

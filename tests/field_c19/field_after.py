@@ -84,15 +84,15 @@ def configure(self, path):
     r, home = self.r, self.field["work"] / "config"
     home.mkdir(mode=0o700)
 
-    def tls(root):
-        return dict(ca_file=root + "/ca.pem", certificate_file=root + "/control-cert.pem", key_file=root + "/control-key.pem")
+    def tls(root, tag=""):  # one folder feeds both volumes, so the two configurations use different file names
+        return dict(ca_file=f"{root}/{tag}ca.pem", certificate_file=f"{root}/{tag}control-cert.pem", key_file=f"{root}/{tag}control-key.pem")
     old = "nod_" + "0" * 26
     config = dict(identity=dict(tenant_id=r.tenant, issuer=r.jwt.issuer, audience=r.jwt.audience, client_ids=["synthetic-web"], jwks_file=API + "/jwks.json"),
                   allowedOrigins=["https://web.invalid"], approvalLogin=dict(portalOrigin="https://web.invalid", receiptKeyFile=API + "/product.pem"),
                   workspace=dict(workingRoot=BASE + "working", nodeId=old, resources=dict(cpu="old", memory="old"), profile=dict(version="old"),
                                  policyVersion="policy-v1", signingKeyFile=API + "/signer.pem", tls=tls(API), gitRepositories=[], destinations=[],
                                  snapshotObjectRoot=BASE + "objects", restoreRoot=BASE + "restore"))
-    worker = dict(tenantId=r.tenant, tls=tls(WORK), outputRoot=BASE + "objects",
+    worker = dict(tenantId=r.tenant, tls=tls(WORK, "worker-"), outputRoot=BASE + "objects",
                   renewal=dict(keyFiles=[WORK + "/renewal.pem"], policyVersions=["policy-v1"], profileVersions=["training:renewable:2"]))
     for name, data in (("api.json", canonical(config)), ("worker.json", canonical(worker)), ("jwks.json", r.jwt.path.read_bytes()),
                        ("product.pem", private_pem(r.product)), ("renewal.pem", private_pem(Ed25519PrivateKey.generate()))):
