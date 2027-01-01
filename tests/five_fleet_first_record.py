@@ -185,48 +185,53 @@ def admit(request, initial):
 
 
 def independent_restore(request, initial):
-    '''Exercise an independent full PG archive in an isolated hosted database.'''
-    from uuid import uuid4
-    from psycopg.conninfo import make_conninfo
+    import shell_trial as shell
     from node_transition_approval import TRUST
+    import shutil
 
-    home = Path(request["workspace"])/"operator/independent"
+    home = Path(request["workspace"]) / "operator/independent"
     home.mkdir(mode=0o700)
-    dsn = request["database"]["dsn"]
-    info = conninfo_to_dict(dsn)
-    service = os.environ.get("TRANSITION_FIXTURE_POSTGRES_CONTAINER") or ("sv5h-"+request["runId"]+"-pg")
-    target = "restore_" + uuid4().hex
-    cmd = ["docker","exec","-i","-e","PGPASSWORD",service]
-    env = dict(os.environ,PGPASSWORD=info["password"])
-    query = "SELECT tenant_id,node_id,status,recovery_epoch FROM inv.nodes ORDER BY tenant_id,node_id"
-    with psycopg.connect(dsn,autocommit=True) as admin:
+    raw = (initial / "approval.json").read_bytes()
+    operation = json.loads(raw)["operation"]
+    info = conninfo_to_dict(request["database"]["dsn"])
+    with psycopg.connect(request["database"]["dsn"]) as admin:
         oid, system = admin.execute("SELECT oid,(pg_control_system()).system_identifier::text FROM pg_database WHERE datname=current_database()").fetchone()
-        rows = admin.execute(query).fetchall()
-        archive=home/"baseline.dump"
-        with os.fdopen(os.open(archive,os.O_RDWR|os.O_CREAT|os.O_EXCL,0o600),"w+b") as stream:
-            subprocess.run([*cmd,"pg_dump","-U","postgres","-Fc",info["dbname"]],stdin=subprocess.DEVNULL,
-                           stdout=stream,env=env,check=True)
-            os.fsync(stream.fileno())
-            stream.seek(0)
-            import hashlib
-            sha=hashlib.file_digest(stream,"sha256").hexdigest()
-            stream.seek(0)
-            admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(target)))
-            try:
-                subprocess.run([*cmd,"pg_restore","-U","postgres","--exit-on-error","-d",target],
-                               stdin=stream,env=env,check=True)
-                with psycopg.connect(make_conninfo(dsn,dbname=target)) as restored:
-                    if not rows or restored.execute(query).fetchall()!=rows:
-                        raise ValueError("independent restore inventory differs")
-                    if restored.execute("SELECT count(*) FROM sv_transition.first_records").fetchone()!=(0,):
-                        raise ValueError("unexpected first record")
-            finally:
-                admin.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(target)))
-    raw=(initial/"approval.json").read_bytes()
-    operation=json.loads(raw)["operation"]
-    body=json.dumps(dict(purpose="pc3-independent-restore/v1",operation=operation,
-                         approvalSHA256=digest(raw),backupSHA256=sha,restoreResult="verified",
-                         databaseOid=oid,systemIdentifier=system),sort_keys=True).encode()
-    private_write(home/"backup.sha256",sha.encode())
-    private_write(home/"verified.json",body)
-    private_write(TRUST/"restore-verifications"/(operation+".sha256"),digest(body).encode())
+        (operator,) = admin.execute("SELECT ledger_operator FROM sv_transition.installation_authority WHERE singleton").fetchone()
+        assert admin.execute("SELECT count(*) FROM sv_transition.first_records").fetchone() == (0,)
+        assert admin.execute("SELECT count(*) FROM inv.nodes").fetchone()[0] > 0
+    config, password = home / "source.conf", home / "pass"
+    assert all("\n" not in v and "\r" not in v for v in info.values())
+    private_write(config, ("[journey]\n" + "".join(f"{k}={v}\n" for k,v in info.items() if k != "password")).encode())
+    escaped = info["password"].replace("\\","\\\\").replace(":","\\:")
+    private_write(password, ("*:*:*:*:" + escaped + "\n").encode())
+    shell.bind(REPO=shell.ROOT, SHA="04b23ba96e4b470b083bfb93eb7657da70e1c413", CHECKOUT=shell.ROOT.parent / "verified",
+               PRIVATE=home, TMP=home, SERVICE="journey", CONFIG=config, PASSFILE=password,
+               APPROVAL=initial / "approval.json", SIGNATURE=initial / "approval.sig", PY=sys.executable)
+    writer = "fixture_writer_" + request["runId"]
+    assert shell.execute("initial_backup", snapshot=home / "negative", operator=operator, probe_role=writer) is None
+    assert not (home / "negative").exists()
+    with psycopg.connect(request["database"]["dsn"]) as conn:
+        assert conn.execute("SELECT login FROM public.fixture_writer_sample").fetchall() == [(writer,)]
+        conn.execute(sql.SQL("REVOKE INSERT ON public.fixture_writer_sample FROM {}").format(sql.Identifier(writer)))
+    shell.restore_precheck("precheck_first", request["database"]["dsn"], home, system, oid)
+    saved = shell.execute("initial_backup", snapshot=home / "snapshot", operator=operator)
+    assert saved["pinConfirmed"] is False
+    shutil.copytree(home / "snapshot", home / "copy")
+    report = home / "verified.json"
+    result = shell.execute("initial_restore", copy=home / "copy", image=os.environ["RESTORE_IMAGE"],
+                           REPORT=report, operator=operator, transfer=saved["transferSha256"],
+                           environment={k:v for k,v in os.environ.items() if not k.startswith("PG")})
+    assert result["manifestSha256"] == saved["transferSha256"] and result["network"] == "none"
+    assert all(result[k] is True for k in ("pinConfirmed", "rebind", "contentMatched", "rowCountsMatched",
+                                          "sequencesMatched", "ownerAclMatched", "removed"))
+    archive = home / "baseline.dump"
+    shutil.copyfile(home / "snapshot/snapshot.dump", archive)
+    archive.chmod(0o600)
+    sha = digest(archive.read_bytes())
+    assert result["archiveSha256"] == sha
+    body = report.read_bytes()
+    assert json.loads(body) == dict(purpose="pc3-independent-restore/v1", operation=operation,
+                                    approvalSHA256=digest(raw), backupSHA256=sha, restoreResult="verified",
+                                    databaseOid=oid, systemIdentifier=system)
+    private_write(home / "backup.sha256", sha.encode())
+    private_write(TRUST / "restore-verifications" / (operation + ".sha256"), digest(body).encode())
