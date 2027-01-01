@@ -12,7 +12,6 @@ import re
 
 WARNING = "곧 만료됩니다"
 NOT_IN_ORDER = "01:01 without the warning, 01:00 and 00:59 with it were not seen one after another"
-REDRAW_MS = 50  # The screen draws 5 ms after a second has passed; the rest is for the drawing itself.
 WATCH = """(() => {
   const state = window.approvalClock = { seen: [], answers: [] };
   const send = window.fetch;
@@ -59,19 +58,21 @@ def clock_changes(answers):
 def follows(one, other, changes, deadline):
     """Whether the second row is the next one the screen had to show.
 
-    It is the next second, or the digits between were jumped over: the clock was put forward between the two rows,
-    and by the clock of the first row its own digits would still stand when the second was drawn. So no digit was
-    passed in the ordinary way, and the change alone took the screen over them. That the second row is right by the
-    new clock is judged with every other row.
+    It is the next second, or every digit between was jumped over: it lies strictly between the digits just before
+    and just after one change of the clock, and no clock in use between the two rows counted through it. A digit
+    that was due even for a millisecond is missing. Nothing is allowed for drawing.
     """
     (left, _, at), (then, _, drawn) = one, other
     if left is None or then is None or then >= left:
         return False
-    if then == left - 1:
-        return True
-    old = [change for change in changes if change[0] <= at][-1:]
-    new = [change for change in changes if at < change[0] <= drawn][-1:]
-    return bool(old and new) and new[0][1] > old[0][1] and deadline - old[0][1] - drawn >= left * 1000 - REDRAW_MS
+    clocks = [change for change in changes if change[0] <= at][-1:]
+    clocks += [change for change in changes if at < change[0] <= drawn]
+    starts = [at] + [change[0] for change in clocks[1:]]
+    # The digits each clock started and ended with.
+    counted = [[int((deadline - clock[1] - moment) // 1000) for moment in (start, end)]
+               for clock, start, end in zip(clocks, starts, starts[1:] + [drawn])]
+    return all(any(before[1] > digits > after[0] for before, after in zip(counted, counted[1:]))
+               and not any(first >= digits >= last for first, last in counted) for digits in range(then + 1, left))
 
 
 def crosses_the_minute(rows, changes, deadline):

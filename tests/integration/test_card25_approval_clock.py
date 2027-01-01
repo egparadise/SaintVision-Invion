@@ -101,6 +101,8 @@ def test_digits_the_clock_was_put_forward_over_are_not_missed(rows, change):
     ([(27_001, 61, 0), (28_001, 60, 1), (30_001, 58, 1)], (28_700, 29)),
     # A change of 1900 ms, when 00:59 had been due for 112 ms already.
     ([(27_001, 61, 0), (28_001, 60, 1), (29_114, 57, 1)], (29_100, 31)),
+    # The same when it had been due for 38 ms only: a late drawing is no reason.
+    ([(27_005, 61, 0), (28_005, 60, 1), (29_045, 57, 1)], (29_025, 31)),
     # A change of 1113 ms explains 00:58 and not 00:57.
     ([(27_001, 61, 0), (28_001, 60, 1), (29_888, 57, 1)], (28_887, 30)),
     # A change of 1600 ms that came before the two rows.
@@ -111,6 +113,26 @@ def test_digits_the_clock_was_put_forward_over_are_not_missed(rows, change):
 def test_missing_digits_without_a_change_of_that_size_are_a_problem(rows, change):
     """Every row is right by the clock of its moment, so only the order is at fault."""
     assert [one[0] for one in problems(*minute(rows, change))] == [NOT_IN_ORDER]
+
+
+def test_digits_the_new_clock_still_had_to_show_are_missed():
+    """Put forward at 27900 ms from 61.600 to 60.487 seconds: 01:00 and its warning were due for 487 ms."""
+    seen, answers, deadline = minute([(27_505, 61, 0), (28_410, 59, 1)], (27_887, 29))
+    assert [one[0] for one in problems(seen, answers, deadline + timedelta(milliseconds=500))] == [NOT_IN_ORDER]
+
+
+def test_each_of_several_changes_is_judged_by_itself():
+    """From 62.487 to 60.987 seconds and 100 ms later from 60.887 to 58.987: 01:00 was due between the two."""
+    seen, answers, deadline = minute([(26_001, 62, 0), (26_614, 58, 1)], (26_500, 28))
+    answers += minute([], (26_600, 30))[1][1:]
+    assert [one[0] for one in problems(seen, answers, deadline)] == [NOT_IN_ORDER]
+
+
+def test_digits_due_again_after_a_jump_are_missed():
+    """Jumped over from 60.100 to 58.987 seconds, then put back by the screen's own question to 59.987."""
+    seen, answers, deadline = minute([(27_001, 61, 0), (28_001, 60, 1), (29_951, 58, 1)], (28_887, 30))
+    answers += minute([], (28_930, 29), asks=True)[1][1:]
+    assert [one[0] for one in problems(seen, answers, deadline)] == [NOT_IN_ORDER]
 
 
 @pytest.mark.parametrize("rows, change, asks", [
