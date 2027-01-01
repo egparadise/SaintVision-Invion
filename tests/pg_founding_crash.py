@@ -264,6 +264,8 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
             recovery.handover = handover(recovery, recovery.linux)
             recovery.linux.seed(doc)
             db.close()
+            from receipt_trial import receipt
+            receipt(recovery.handover,"S4")
             runtime = recovery.handover.install()
             with psycopg.connect(recovery.owner, autocommit=True) as installer:
                 recovery.logins = node_writer_evidence.logins(installer)

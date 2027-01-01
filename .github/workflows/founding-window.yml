@@ -48,10 +48,12 @@ jobs:
           sudo docker cp "$cid:/inv-node" /root/founding-bin/inv-node
           docker rm "$cid"
           docker network create founding
-          docker run --name saintvision-minio --network founding -d "$minio" server /data
+          export MINIO_ROOT_USER=storage_test MINIO_ROOT_PASSWORD=$(openssl rand -hex 24)
+          echo "::add-mask::$MINIO_ROOT_PASSWORD"
+          docker run --name saintvision-minio --network founding -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD -v handover-store:/data -d "$minio" server /data
           export POSTGRES_PASSWORD=$(openssl rand -hex 20)
           echo "::add-mask::$POSTGRES_PASSWORD"
-          docker run --name saintvision-postgres --network founding -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD postgres:16
+          docker run --name saintvision-postgres --network founding -v handover-db:/var/lib/postgresql/data -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD postgres:16
           for n in {1..60}; do
             if docker exec saintvision-postgres pg_isready -h 127.0.0.1 -U postgres; then break; fi
             sleep 1
@@ -88,6 +90,9 @@ jobs:
           for label in "incomplete rejected" "other-epoch rejected" "prior-S8 rejected" "S11 restored, compared, removed"; do
             test "$(grep -Fc "NB137A $label" "$RUNNER_TEMP/founding.log")" = 1
           done
+          test "$(grep -Fc STALE_S4_RECEIPT_REFUSED "$RUNNER_TEMP/founding.log")" = 1
+          test "$(grep -Fc S12_RECEIPT_ACCEPTED "$RUNNER_TEMP/founding.log")" = 1
+          test "$(grep -Fc MINIO_RESTORE_OK "$RUNNER_TEMP/founding.log")" = 2
           test "$(grep -Fc COLD_RESTORE_OK "$RUNNER_TEMP/founding.log")" = 1
           for mark in "OVERLAP_SECONDS_OK 1 14400" "OVERLAP_SECONDS_OK 2 21600" OVERLAP_14400_REJECTED_NO_CHANGE S3_SECOND_RENEWAL_RETIRED_OK RENEWAL_LOGIN_LIFECYCLE_OK; do
             test "$(grep -Fc "$mark" "$RUNNER_TEMP/founding.log")" = 1
