@@ -121,6 +121,22 @@ it('forgets an unfinished login in the portal, loaded again or brought back from
   show(true); expect(sessionStorage.getItem(APPROVAL_STORAGE_KEY)).toBeNull();
 });
 
+it('opens the portal and stops only the approval login when the browser blocks storage', async () => {
+  const blocked = vi.spyOn(globalThis, 'sessionStorage', 'get').mockImplementation(() => { throw new DOMException('denied', 'SecurityError'); });
+  try {
+    expect(() => dropUnfinishedApprovalLogin()).not.toThrow();
+    const failed = vi.fn();
+    window.addEventListener('error', failed);
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+    window.removeEventListener('error', failed);
+    expect(failed).not.toHaveBeenCalled();
+    await expect(start()).rejects.toThrow('저장소를 막아');
+    window.history.replaceState({}, '', '/approval-callback?code=one&state=two');
+    expect(() => takeApprovalLogin()).toThrow('저장소를 막아');
+    expect(window.location.search).toBe('');
+  } finally { blocked.mockRestore(); }
+});
+
 it('keeps the one-use code of the approval login out of the service worker', () => {
   const source = readFileSync(resolve(__dirname, '../public/sw.js'), 'utf8');
   const listeners: Record<string, (event: unknown) => void> = {};
