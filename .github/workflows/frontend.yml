@@ -85,6 +85,21 @@ jobs:
         working-directory: apps/web
         run: npm run test -- --reporter=verbose
 
+      # Once more, for a file that names them: the release requires each of these by name.
+      - name: Record the web tests the release names
+        working-directory: apps/web
+        run: >-
+          npm run test -- tests/editor-late-answer.test.tsx --reporter=verbose --reporter=junit
+          --outputFile.junit=../../artifacts/named-web-tests/named-web-tests.xml
+
+      - name: Upload the named web tests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: saintvision-named-web-tests
+          path: artifacts/named-web-tests/
+          retention-days: 14
+
       - name: Check generated discovery contract type
         working-directory: apps/web
         run: npm run contracts:check
