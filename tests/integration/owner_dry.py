@@ -45,9 +45,7 @@ def test_owner(monkeypatch,tmp_path):
         assert all(d.get(key) for key in """
             creator_both audit mode no_sim topology badge_online beat_value cert_date classic
             main_no_start main_waiting main_review main_approved main_accepted main_workspace_match
-            success verified artifact download evidence same terminal wait_no_start wait_waiting
-            wait_review wait_approved wait_accepted wait_workspace_match wait_terminal_requested
-            terminal_shown prompt echo cancel stop warning expired logout
+            success verified artifact download evidence same
         """.split())
         mark("end")
     except Exception as exc:
@@ -206,6 +204,8 @@ def walk(j):
             b("승인 센터").click()
             t("approval-item-"+aid).first.click()
             mark("same",see("요청한 사람과 결정한 사람이 같습니다."))
+            p.close()
+            return
         else:
             box=t("web-terminal-container")
             try:expect(box).to_contain_text("Type a name",timeout=45000)

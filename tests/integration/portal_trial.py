@@ -37,9 +37,17 @@ def via_gateway(app,port,idp):
             s=re.sub(r"server_name [^;]+;","server_name portal.test;",s)
             s=s.replace("/usr/share/nginx/portal-assets",str(root)).replace("/dev/stdout",str(work/"access.log"))
             base=(source/"nginx.conf").read_text().split("    include /etc/nginx/conf.d/")[0]
-            base=base.replace("http {","http {\n"+"".join(f"{name}_temp_path {work}/{name};\n" for name in ("client_body","proxy","fastcgi","uwsgi","scgi")))
+            base=base.replace("http {","http {\naccess_log off;\n"+"".join(f"{name}_temp_path {work}/{name};\n" for name in ("client_body","proxy","fastcgi","uwsgi","scgi")))
             (work/"nginx.conf").write_text("pid "+str(work/"nginx.pid")+";\nerror_log "+str(work/"error.log")+";\n"+base+s+"\n}\n")
-            nginx=subprocess.Popen(["nginx","-p",str(work),"-c",str(work/"nginx.conf"),"-g","daemon off;"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            args=["nginx","-e","stderr","-p",str(work),"-c",str(work/"nginx.conf")]
+            dry=subprocess.run([*args,"-t"],capture_output=True)
+            if dry.returncode:
+                errors=dry.stderr.decode(errors="ignore")
+                for idx,text in enumerate(["Permission denied","duplicate","unknown","unexpected","invalid","not found","failed","could not","certificate"]):
+                    if text in errors:
+                        raise type("NginxCheck"+str(idx),(Exception,),{})()
+                raise ValueError("gateway")
+            nginx=subprocess.Popen(["nginx","-e","stderr","-p",str(work),"-c",str(work/"nginx.conf"),"-g","daemon off;"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             def stop():
                 nginx.terminate()
                 nginx.wait(timeout=8)
