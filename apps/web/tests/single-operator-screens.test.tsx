@@ -389,6 +389,9 @@ describe('requests of one operator in the portal', () => {
     expect(assign).toHaveBeenCalledTimes(1);
     expect(String(assign.mock.calls[0][0])).toContain('client_id=sv-approval');
     expect(sent('POST', decisionUrl)).toHaveLength(0);
+    expect((q('single-approval-login') as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true })); });
+    expect((q('single-approval-login') as HTMLButtonElement).disabled).toBe(false);
     assign.mockRestore();
   });
   it('does not go to the login with a value of another request', async () => {

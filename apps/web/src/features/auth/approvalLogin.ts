@@ -95,6 +95,15 @@ export async function goToApprovalLogin(...args: Parameters<typeof approvalLogin
 
 export const isApprovalCallback = () => window.location.pathname === APPROVAL_CALLBACK_PATH;
 
+/**
+ * For every other page: whoever is back in the portal without finishing the login gave it up, so its verifier goes.
+ * The back button may also bring the portal back from memory, without loading it again.
+ */
+export function dropUnfinishedApprovalLogin(): void {
+  sessionStorage.removeItem(APPROVAL_STORAGE_KEY);
+  window.addEventListener('pageshow', (event) => { if (event.persisted) sessionStorage.removeItem(APPROVAL_STORAGE_KEY); });
+}
+
 const AGAIN = '포털로 돌아가 승인 로그인을 처음부터 다시 하세요.';
 
 /** Says nothing about the request: it may well have been approved on this page before. */
