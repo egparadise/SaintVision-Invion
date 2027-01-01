@@ -265,6 +265,10 @@ def exercise(db,runtime,keys,plan,kill,k,trust,cmd,wire,password,ok):
     put(tmp/"revocations",b"[]")
     for slot,n in ids.items():
         put(tmp/"workers"/(n+".pem"),private_pem(keys[slot]))
+    from recovery import once,canon
+    prior=backup.snapshot(1,op,"0"*64)
+    anchor=tmp/"independent-receipts"
+    anchor.mkdir()
     regular=trust/"issuance/regular"/tenant
     put(regular/"ca.pem",chain)
     pilot_env=dict(os.environ,PYTHONPATH=str(src))
@@ -275,6 +279,7 @@ def exercise(db,runtime,keys,plan,kill,k,trust,cmd,wire,password,ok):
     put(trust/"operator.spki-sha256",spki(operator.public_key()).encode())
     old_request=None
     for turn,version in (("one",1),("two",2)):
+        once(anchor/(str(version)+".pending"),canon(dict(tenant=tenant,epoch=epoch,seq=version+1)))
         work=tmp/turn
         work.mkdir()
         args=dict(State=str(state),Work=str(work),Rev=str(tmp/"revocations"),
@@ -387,6 +392,19 @@ def exercise(db,runtime,keys,plan,kill,k,trust,cmd,wire,password,ok):
             assert c.execute("SELECT count(*) FROM sv_transition.closed_node_steps WHERE operation=%s AND channel_version=%s",(op,version+1)).fetchone()==(5,)
         ok(turn+" closed all five channel "+str(version+1))
         if version==1:
+            remote=wire("pc5-head")["head"]
+            head=backup.snapshot(2,info["operation"],prior["ledger"])
+            assert remote["role"]=="pc5" and head["role"]=="pc2"
+            for field in ("tenant","epoch","operation","seq"):
+                assert remote[field]==head[field]
+            assert json.loads(approval)["confirmation"]["requestHash"]==e._sha(raw)
+            receipt=dict(status="closed",pc2=head,pc5=remote,request=e._sha(raw),approval=e._sha(approval),result=e._sha(response))
+            once(anchor/"1.closed",canon(receipt))
+            receipt=json.loads((anchor/"1.closed").read_bytes())
+            wire("pc3-head",receipt=receipt)
+            backup.restore(prior,head,receipt)
+            assert (regular/("issue-"+info["operation"]+".result")).read_bytes()==response
+            ok("pc2 result preserved")
             doc["controlCertificate"]=fingerprint(x509.load_pem_x509_certificate((state/"control-cert.pem").read_bytes()))
             for slot,n in ids.items():
                 leaves[slot]=x509.load_pem_x509_certificate((bundle/"nodes"/n/"node-cert.pem").read_bytes())

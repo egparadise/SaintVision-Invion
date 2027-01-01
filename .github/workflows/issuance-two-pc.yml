@@ -1,7 +1,7 @@
 name: Disposable issuance pair
 on:
   push:
-    branches: [ci/codex/renewal-two-pc]
+    branches: [ci/codex/owner-recovery-pair]
 permissions:
   contents: read
   actions: read

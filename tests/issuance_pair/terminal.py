@@ -97,6 +97,8 @@ def windows():
     run("winFolders")
     for name,role in [("bootstrap","bootstrap"),("transferKey","transfer")]:
         run(name,("New passphrase:",password[role]),("Confirm:",password[role]))
+    from recovery import Trial
+    backup=Trial("pc5",tenant,json.loads(setup["grant"])["epoch"],pub.parent,pub,password,ok)
     put(book/"installation.json",setup["grant"])
     planhash=sha(setup["grant"].encode())
     run("pins",("SHA256:",planhash),("SHA256:",(pub/"bootstrap.spki-sha256").read_text()))
@@ -130,6 +132,7 @@ def windows():
     run("transfer",("SHA256:",sha(result["plan"].encode())),("Key passphrase:",password["transfer"]))
     wire("transfer",signatures=(ex/"plan-signatures.json").read_text())
     regular=pub/"regular"/tenant
+    prior=backup.snapshot(1,json.loads(result["plan"])["operation"],"0"*64)
     for turn in ("one","fresh","two"):
         work=ex/turn
         package=wire("renew-"+turn)
@@ -150,6 +153,14 @@ def windows():
         run("confirm",reject=True)
         assert not (work/"approval.json").exists()
         wire("proof-"+turn,proof=proof.decode(),digest=sha(proof))
+        if turn=="fresh":
+            head=backup.snapshot(2,json.loads(proof)["confirmation"]["operation"],prior["ledger"])
+            wire("pc5-head",head=head)
+            receipt=wire("pc3-head")["receipt"]
+            backup.restore(prior,head,receipt)
+            run("confirm",reject=True)
+            assert not (work/"approval.json").exists()
+            ok("pc5 restored replay refused")
     ok("windows complete")
 
 def linux():
@@ -226,6 +237,8 @@ def linux():
     assert "FOLDERS OK" in run("folders")
     for role in ("root","issuer"):
         assert role+" KEY OK" in run(role+"Key",role)
+    from recovery import Trial
+    rr.backup=Trial("pc2",tenant,epoch,k,pub,password,ok)
     db=psycopg.connect(dsn,autocommit=True)
     runtime=rr.install(db,ok)
     db.execute("INSERT INTO inv.control_epoch(epoch) VALUES(%s) ON CONFLICT(singleton) DO UPDATE SET epoch=excluded.epoch",(epoch,))
