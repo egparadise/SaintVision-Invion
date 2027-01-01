@@ -3,12 +3,14 @@
 #   check  <접속할 PC의 주소>             읽기만 한다
 #   create <node1~node4> <접속할 PC의 주소> 조회 계정과 중계 계정을 만든다
 #   cut                                   에이전트의 옛 열쇠를 빼고, 이 계정에 열린 SSH를 보여 준 뒤 닫는다
-#   limit                                 창설을 마친 뒤 중계 계정에 정기 갱신만 남긴다
-#   open <묶음 해시>                      이번 갱신의 묶음 하나를 4시간 동안만 연다
+#   limit                                 창설을 마친 뒤 중계 계정에 정기 갱신만 남기고, 확인서를 검사할 공개 자료를 고정한다
+#   open <묶음 해시>                      놓아둔 계획과 갱신 확인서가 서로 맞을 때만 이번 갱신을 연다
+#   pause <묶음 해시>                     중단할 때 닫고 계획과 확인서를 함께 치운다
 #   restore                               옛 열쇠를 되살린다. 서명 키나 노드 키를 만들기 전까지만
 #   remove                                create로 만든 것을 지운다
 #   quiet                                 키를 열기 전에 다른 접속이 없는지 본다. 읽기만 한다
 # 같은 폴더에 SHA256SUMS의 파일과 agent-old.pub, agent-read.pub, relay.pub이 있어야 한다. owner.pub과 issue.pub은 있을 때만 쓴다.
+# limit에는 bootstrap.pub, bootstrap.spki-sha256, ca.pem, scope.json이 더 있어야 한다. 모두 공개 자료다.
 set -euo pipefail; umask 077
 PATH=/usr/sbin:/usr/bin:/sbin:/bin; LC_ALL=C; export PATH LC_ALL
 SRC="$(cd -P -- "$(dirname -- "$0")" && pwd)"; F="$HOME/.ssh/authorized_keys"; B=/root/sv-access-backup
@@ -68,13 +70,14 @@ create() {
   case "$slot" in node2|node3) i="$(blob issue.pub)";; esac
   [ "$(printf '%s\n' "$r" "$a" "$(blob agent-old.pub)" ${o:+"$o"} ${i:+"$i"} | sort | uniq -d)" = '' ] || die '서로 다른 열쇠여야 합니다'
   for u in sv-read sv-relay sv-issue; do ! id "$u" >/dev/null 2>&1 || die "$u 계정이 이미 있습니다"; done
-  for u in /usr/local/bin/sv-read-gate /usr/local/bin/sv-relay-gate /usr/local/sbin/sv-read-docker /usr/local/sbin/sv-renewal-window /etc/sudoers.d/sv-read /etc/sudoers.d/sv-relay /etc/sudoers.d/sv-issue /home/sv-read /home/sv-relay /home/sv-issue; do
+  for u in /usr/local/bin/sv-read-gate /usr/local/bin/sv-relay-gate /usr/local/sbin/sv-read-docker /usr/local/sbin/sv-renewal-window /usr/local/sbin/sv-renewal-approval /etc/saintvision/sv-approval /etc/sudoers.d/sv-read /etc/sudoers.d/sv-relay /etc/sudoers.d/sv-issue /home/sv-read /home/sv-relay /home/sv-issue; do
     sudo test ! -e "$u" || die "이미 있습니다: $u"; done
   sudo visudo -cf "$SRC/sudoers-sv-read" >/dev/null; sudo visudo -cf "$SRC/$rules" >/dev/null
   [ -z "$i" ] || sudo visudo -cf "$SRC/sudoers-sv-issue-$slot" >/dev/null
   trap 'echo "중단: 도중에 멈췄습니다. bash sv-access.sh remove 로 정리하세요" >&2' ERR
   sudo install -o root -g root -m 0755 "$SRC/sv-read-gate" "$SRC/sv-relay-gate" /usr/local/bin/
   sudo install -o root -g root -m 0755 "$SRC/sv-read-docker" "$SRC/sv-renewal-window" /usr/local/sbin/
+  sudo install -o root -g root -m 0644 "$SRC/sv-renewal-approval" /usr/local/sbin/
   account sv-read /usr/local/bin/sv-read-gate "$a" "$addr"
   account sv-relay "/usr/local/bin/sv-relay-gate $slot" "$r" "$addr"
   sudo install -o root -g root -m 0440 "$SRC/sudoers-sv-read" /etc/sudoers.d/sv-read
@@ -133,24 +136,44 @@ close_sessions() { # 이 계정의 접속만, 보여 주고 확인받은 번호�
   die '열쇠는 뺐지만 이 계정의 SSH 접속이 남았습니다'
 }
 
+slot_here() {
+  slot="$(sudo sed -n 's/.*sv-relay-gate \(node[1-4]\)".*/\1/p' /home/sv-relay/.ssh/authorized_keys)"; [[ $slot =~ ^node[1-4]$ ]] || die '이 장비의 자리를 읽지 못했습니다'
+}
 limit() {
-  console; bundle; sudo -v; sudo test -f /etc/sudoers.d/sv-relay || die '중계 계정이 없습니다'
+  local f slot pin word T=/etc/saintvision/sv-approval
+  console; bundle; sudo -v; sudo test -f /etc/sudoers.d/sv-relay || die '중계 계정이 없습니다'; slot_here
+  for f in bootstrap.pub bootstrap.spki-sha256 ca.pem scope.json; do [ -f "$SRC/$f" ] && [ ! -L "$SRC/$f" ] || die "$f가 없습니다"; done
+  ! grep -lq 'PRIVATE KEY' "$SRC"/{bootstrap.pub,bootstrap.spki-sha256,ca.pem,scope.json} || die '개인키가 들어 있습니다. 공개 자료만 가져오세요'
+  pin="$(openssl pkey -pubin -in "$SRC/bootstrap.pub" -outform DER | sha256sum | cut -c1-64)"
+  [ "$pin" = "$(tr -d '[:space:]' < "$SRC/bootstrap.spki-sha256")" ] || die '첫 설치 공개키와 그 해시가 다릅니다'
   sudo visudo -cf "$SRC/sudoers-sv-relay-renewal" >/dev/null
+  echo "첫 설치 공개키: $pin"; echo "CA 파일:        $(sha256sum < "$SRC/ca.pem" | cut -c1-64)"; echo "대상 파일:      $(sha256sum < "$SRC/scope.json" | cut -c1-64)"
+  read -r -p '서명 장비 화면의 세 값과 같으면 SAME 을 적으세요: ' word; [ "$word" = SAME ] || die '바꾸지 않았습니다'
+  sudo install -d -o root -g root -m 0755 "$T" "$T/issuance"
+  sudo install -o root -g root -m 0444 "$SRC/bootstrap.pub" "$SRC/bootstrap.spki-sha256" "$T/issuance/"
+  sudo install -o root -g root -m 0444 "$SRC/ca.pem" "$SRC/scope.json" "$T/"
+  printf '%s' "$slot" | sudo tee "$T/slot" >/dev/null; sudo chmod 0444 "$T/slot"
   sudo install -o root -g root -m 0440 "$SRC/sudoers-sv-relay-renewal" /etc/sudoers.d/sv-relay
   sudo visudo -c >/dev/null; echo 'RENEWAL ONLY'
 }
 
-open_window() { # 사용자가 이 장비에서 승인하는 범위는 묶음 하나, 시간은 4시간이다
-  local batch="$1" R=/etc/saintvision/renewal-relay W=/etc/saintvision/sv-renewal-window slot other t
+open_window() { # 승인은 서명 장비의 갱신 확인서가 한다. 여기서는 놓아둔 것이 그 확인서와 맞는지만 본다
+  local batch="$1" R=/etc/saintvision/renewal-relay W=/etc/saintvision/sv-renewal-window AR=/var/lib/sv-renewal-archive slot other out operation got until moved=0
   [[ $batch =~ ^[0-9a-f]{64}$ ]] || die '묶음 해시는 소문자 64자리입니다'
   sudo -v; sudo cmp -s "$SRC/sudoers-sv-relay-renewal" /etc/sudoers.d/sv-relay || die '창설을 마친 뒤의 limit을 아직 하지 않았습니다'
-  slot="$(sudo sed -n 's/.*sv-relay-gate \(node[1-4]\)".*/\1/p' /home/sv-relay/.ssh/authorized_keys)"; [[ $slot =~ ^node[1-4]$ ]] || die '이 장비의 자리를 읽지 못했습니다'
+  slot_here
   other="$(sudo find "$R" -mindepth 1 -maxdepth 1 ! -name "$batch" -print)" || die '계획 폴더를 읽지 못했습니다'
   [ -z "$other" ] || die "지난 갱신의 계획이 남아 있습니다. 열지 않았습니다: $other"
+  sudo test ! -e "$AR/$batch" || die '이미 끝난 갱신입니다'
   sudo test ! -e "$W" || [ "$(sudo cut -d' ' -f1 "$W")" = "$batch" ] || die '다른 묶음이 열려 있습니다'
-  for t in install finalize; do sudo test -f "$R/$batch/$t/$slot/worker/plan.json" || die "이 묶음의 $t 계획이 없습니다"; done
-  sudo sh -c 'umask 077; t=$(mktemp /etc/saintvision/.window.XXXXXX); printf "%s %s %s\n" "$1" "$(($(date +%s)+14400))" "$2" >"$t"; chmod 0400 "$t"; mv -f "$t" "$3"' sh "$batch" "$slot" "$W"
-  echo "OPEN $slot, $(date -d "@$(sudo cut -d' ' -f2 "$W")" '+%H:%M')까지"
+  if sudo test ! -e "$R/$batch" && sudo test -d "$AR/paused/$batch"; then sudo mv -- "$AR/paused/$batch" "$R/$batch"; moved=1; fi
+  if ! out="$(sudo /usr/bin/env -i PATH=/usr/bin:/bin PYTHONPATH=/opt/saintvision/repo/tools:/opt/saintvision/repo /opt/saintvision/venv/bin/python -B /usr/local/sbin/sv-renewal-approval open "$batch")"; then
+    [ "$moved" = 0 ] || sudo mv -- "$R/$batch" "$AR/paused/$batch"; die '계획과 갱신 확인서가 맞지 않습니다. 열지 않았습니다'; fi
+  read -r got operation until <<<"$out"
+  [ "$got" = "$slot" ] && [[ $operation =~ ^[0-9a-f-]{36}$ && $until =~ ^[0-9]{10}$ ]] || die '확인 결과를 읽지 못했습니다'
+  sudo test ! -e "$AR/finished/$operation" || die '이 확인서의 갱신은 이미 끝났습니다'
+  sudo sh -c 'umask 077; t=$(mktemp /etc/saintvision/.window.XXXXXX); printf "%s %s %s\n" "$1" "$2" "$3" >"$t"; chmod 0400 "$t"; mv -f "$t" "$4"' sh "$batch" "$slot" "$operation" "$W"
+  echo "OPEN $slot, 마감 기한 $(date -d "@$until" '+%H:%M')"
 }
 
 restore() {
@@ -171,7 +194,8 @@ remove() {
   for u in sv-read sv-relay sv-issue; do
     sudo pkill -KILL -u "$u" 2>/dev/null || true
     if id "$u" >/dev/null 2>&1; then sudo deluser --quiet "$u"; sudo rm -rf -- "/home/$u"; fi; done
-  sudo rm -f -- /usr/local/bin/sv-read-gate /usr/local/bin/sv-relay-gate /usr/local/sbin/sv-read-docker /usr/local/sbin/sv-renewal-window /etc/saintvision/sv-renewal-window
+  sudo rm -f -- /usr/local/bin/sv-read-gate /usr/local/bin/sv-relay-gate /usr/local/sbin/sv-read-docker /usr/local/sbin/sv-renewal-window /usr/local/sbin/sv-renewal-approval /etc/saintvision/sv-renewal-window
+  sudo rm -rf -- /etc/saintvision/sv-approval
   echo 'REMOVED. 이 계정의 열쇠 목록은 바꾸지 않았습니다'
 }
 
@@ -192,6 +216,7 @@ quiet() {
 
 case "${1-}:$#" in
   check:2) check "$2" ;; create:3) create "$2" "$3" ;; cut:1) cut_old ;; limit:1) limit ;; open:2) open_window "$2" ;;
+  pause:2) sudo /usr/local/sbin/sv-renewal-window pause "$2" ;;
   restore:1) restore ;; remove:1) remove ;; quiet:1) quiet ;;
-  *) sed -n '2,12p' "$0" >&2; exit 64 ;;
+  *) sed -n '2,14p' "$0" >&2; exit 64 ;;
 esac

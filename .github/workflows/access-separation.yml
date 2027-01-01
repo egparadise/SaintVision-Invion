@@ -4,6 +4,9 @@ on:
     branches: [ci/claude/access-separation]
 permissions:
   contents: read
+concurrency:
+  group: access-separation
+  cancel-in-progress: true
 jobs:
   ssh:
     strategy:
@@ -16,5 +19,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: a36a4b95e20368e4bfbb6698d0e36768acee0d0e
+          path: product
           persist-credentials: false
       - run: bash test.sh ${{ matrix.slot }}

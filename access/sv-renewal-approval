@@ -1,0 +1,129 @@
+"""Root only. Prove that the one owner confirmation covers this exact batch, node and time.
+
+usage: sv-renewal-approval open BATCH | (worker|issue|begin|check) SLOT BATCH ACTION NODE
+Everything is read from root-owned files. Nothing is written. Any doubt is a refusal.
+The product verifies the same mapping once, when the controller assembles the batch
+(node_renewal_exchange.match_batch). This repeats it on each receiving host.
+"""
+from datetime import timedelta
+import json
+from pathlib import Path
+import re
+import sys
+
+from cryptography import x509
+from node_bootstrap_issuance import read
+from node_issuance_authority import parse
+from node_offline_renewal import (ONE, PURPOSE, canonical, check_result, digest, fingerprint, now, pem,
+                                  require, utc, validate, verify_approval)
+
+HOME = Path("/etc/saintvision/sv-approval")      # fixed once by the owner: bootstrap key, CA, scope.json, slot
+PLANS = Path("/etc/saintvision/renewal-relay")
+SLOTS = ["node1", "node2", "node3", "node4", "node5"]
+
+
+def approved(batch):
+    """Signature, request, issued leaves and batch. Returns what every node must match."""
+    folder = PLANS / batch / "approval"
+    raw, response, proof, manifest_raw = (read(folder / name) for name in
+                                          ("request.json", "response.json", "confirmation.json", "batch.json"))
+    require(digest(manifest_raw) == batch, "batch differs")
+    scope = parse(read(HOME / "scope.json"))
+    require(set(scope) == {"tenant", "epoch", "nodes"} and sorted(scope["nodes"]) == SLOTS, "wrong local scope")
+    scope["slot"] = read(HOME / "slot").decode("ascii")
+    ca = read(HOME / "ca.pem")
+    answer = parse(response)
+    # The product checks a response while the request is live. Use the issuing moment that the
+    # CA signed into the leaf, so that a later finalize is not refused for the request lifetime.
+    leaf = x509.load_pem_x509_certificate(answer["leaves"]["CP"].encode("ascii"))
+    issued = leaf.not_valid_before_utc + timedelta(minutes=5)
+    b, issuer, current = validate(raw, ca, issued)
+    require(b["approvalMode"] == ONE, "only one person approval is supported here")
+    verify_approval(HOME, b, raw, proof, current, issuer)
+    require(utc(parse(proof)["confirmation"]["confirmedAt"]) <= issued + timedelta(seconds=1) and issued <= now(),
+            "issued before confirmation")
+    _, leaves = check_result(raw, response, ca, issued)
+    require(b["tenant"] == scope["tenant"] and b["epoch"] == scope["epoch"]
+            and set(b["nodes"]) == set(scope["nodes"].values()), "another organization, epoch or roster")
+    m = json.loads(manifest_raw)
+    created, end = utc(m["createdAt"]), utc(m["overlapExpiresAt"])
+    require(m["batchId"] == digest(canonical([PURPOSE, digest(raw), digest(response)]))[:32]
+            and m["tenantId"] == b["tenant"] and m["recoveryEpoch"] == b["epoch"] and m["caBundleSHA256"] == b["caDigest"]
+            and m["currentControlCertificateSHA256"] == fingerprint(current["CP"])
+            and m["nextControlCertificateSHA256"] == fingerprint(leaves["CP"])
+            and issued <= created < utc(b["expires"]) and end - created == timedelta(seconds=b["overlapSeconds"]),
+            "batch belongs to another request")
+    rows = {row["nodeId"]: row for row in m["nodes"]}
+    require(len(rows) == len(m["nodes"]) and set(rows) == set(b["nodes"]), "batch roster differs")
+    for node, row in rows.items():
+        require(row["nextNodeCertificateSHA256"] == fingerprint(leaves[node])
+                and row["currentChannelVersion"] == b["nodes"][node]["channel"]
+                and row["targetChannelVersion"] == row["currentChannelVersion"] + 1, "batch node differs")
+    return scope, b, current, leaves, m, rows, created, end
+
+
+def match(proof, batch, role, slot, action, node):
+    """One placed plan against the approved request and the issued leaves."""
+    scope, b, current, leaves, m, rows, _, _ = proof
+    require(scope["nodes"][slot] == node and (role == "worker") <= (slot == scope["slot"]), "wrong slot")
+    plan = json.loads(read(PLANS / batch / action / slot / ("worker" if role == "worker" else "issue") / "plan.json"))
+    require(plan["node"] == node, "plan node differs")
+    if role == "worker":
+        require(digest(read(Path(plan["renewal-batch"]))) == batch, "plan batch differs")
+        folder = Path(plan["bundle"])
+        raw = read(folder / "rotation.json")
+        require(read(folder / "node-cert.pem") == pem(leaves[node]) and read(folder / "control-cert.pem") == pem(leaves["CP"]),
+                "bundle certificate differs")
+    else:
+        require(plan["tenant"] == b["tenant"] and plan["epoch"] == b["epoch"], "plan scope differs")
+        raw = read(Path(plan["proposal"]))
+        cert = x509.load_pem_x509_certificate(read(Path(plan["node-cert"])))
+        require(fingerprint(cert) == fingerprint((current if action == "install" else leaves)[node]), "plan certificate differs")
+    p, want = json.loads(raw), b["nodes"][node]
+    require(digest(raw) == rows[node]["proposalDigest"] and p["rotationId"] == m["batchId"] and p["nodeId"] == node
+            and p["tenantId"] == b["tenant"] and p["recoveryEpoch"] == b["epoch"] and p["nodeIP"] == want["address"]
+            and p["currentChannelVersion"] == want["channel"] and p["currentPeerPolicyVersion"] == want["policyVersion"]
+            and p["currentPeerPolicySHA256"] == want["policy"]
+            and p["currentNodeCertificateSHA256"] == fingerprint(current[node])
+            and p["nextNodeCertificateSHA256"] == fingerprint(leaves[node])
+            and all(p[k] == m[k] for k in ("currentControlCertificateSHA256", "nextControlCertificateSHA256",
+                                           "caBundleSHA256", "overlapExpiresAt")), "node proposal differs")
+
+
+def in_time(proof, action):
+    """Install within the signed request lifetime, finalize within the signed overlap."""
+    b, created, end = proof[1], proof[6], proof[7]
+    limit = min(end, utc(b["expires"])) if action == "install" else end
+    require(created <= now() < limit, "approval expired")
+    return limit
+
+
+def main(role, *args):
+    if role == "open":
+        batch, = args
+        require(re.fullmatch("[0-9a-f]{64}", batch), "wrong batch")
+        proof = approved(batch)
+        in_time(proof, "install")
+        scope = proof[0]
+        for action in ("install", "finalize"):
+            match(proof, batch, "worker", scope["slot"], action, scope["nodes"][scope["slot"]])
+            for slot in SLOTS if scope["slot"] == "node3" else ():
+                match(proof, batch, "issue", slot, action, scope["nodes"][slot])
+        print(scope["slot"], proof[1]["operation"], int(proof[7].timestamp()))
+        return
+    slot, batch, action, node = args
+    require(role in ("worker", "issue", "begin", "check") and slot in SLOTS and re.fullmatch("[0-9a-f]{64}", batch)
+            and action in ("install", "finalize"), "unknown operation")
+    proof = approved(batch)
+    require(role == "worker" or proof[0]["slot"] == "node3", "controller only")
+    in_time(proof, action)
+    match(proof, batch, role, slot, action, node)
+
+
+if __name__ == "__main__":
+    try:
+        main(*sys.argv[1:])
+    except Exception as error:
+        # Only our own short reasons. Never file contents.
+        print("refused: approval:", str(error)[:60] if type(error) is ValueError else type(error).__name__, file=sys.stderr)
+        sys.exit(64)

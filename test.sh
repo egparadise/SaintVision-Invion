@@ -19,6 +19,9 @@ sudo chmod 600 $HOMEDIR/.ssh/authorized_keys; sudo chown -R owner:owner $HOMEDIR
 sudo mkdir -p /opt/saintvision
 for e in layout-endpoint layout-gate renewal-endpoint issuance-transfer-node2 issuance-transfer-node3; do
   printf '#!/bin/bash\necho "ENTRY %s uid=$(id -u) args=[$*]"; env | sort\n' $e | sudo tee /opt/saintvision/$e >/dev/null; done; sudo chmod 755 /opt/saintvision/*
+sudo cp -r product /opt/saintvision/repo; sudo chown -R root:root /opt/saintvision/repo; sudo chmod -R go-w /opt/saintvision/repo
+sudo python3 -m venv /opt/saintvision/venv; sudo /opt/saintvision/venv/bin/pip -q install 'cryptography==46.0.3' 'psycopg[binary]' || echo 'FAIL pip'
+FX=/tmp/fx; PYTHONPATH=product/tools:product/deploy/lan:product/services/control-plane/src:product/services/control-plane /opt/saintvision/venv/bin/python -B fixture.py $FX $SLOT || { echo 'FAIL fixture'; exit 1; }
 docker run -d --name saintvision-postgres -e POSTGRES_PASSWORD=TOPSECRET postgres:16 >/dev/null
 own(){ sudo -u owner -H env -u SSH_CONNECTION bash -c "cd; $1" 2>&1; }
 acc(){ own "bash $D/sv-access.sh $*"; }
@@ -114,34 +117,56 @@ echo 'owner ALL=(ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/zz-trial >/dev/nu
 echo '== 키가 생긴 뒤, 제한, 조용한지, 지우기'
 sudo mkdir -p /srv/saintvision-node/$SLOT/config; sudo touch /srv/saintvision-node/$SLOT/config/node-key.pem; now=$(AK)
 has '키가 있으면 restore 거절' "$(echo 'NO KEYS YET' | own "bash $D/sv-access.sh restore")" '이미 키가 있습니다'; is '열쇠 목록 그대로' "$(AK)" "$now"
-has limit "$(acc limit)" 'RENEWAL ONLY'; echo '== 갱신 창'
-P=/etc/saintvision/renewal-relay; W=/etc/saintvision/sv-renewal-window; O=$(printf 'b%.0s' {1..64}); go="$E worker $SLOT $H install $N"
-has '열기 전에는 거절' "$(r relay sv-relay "$go")" 'refused: closed'
-has '계획이 없으면 열지 않음' "$(acc open $H)" '중단'
-for a in install finalize; do for x in node1 node2 node3 node4 node5; do for q in worker issue; do [ $q = issue ] && [ $SLOT != node3 ] && continue; [ $q = worker ] && [ $x != $SLOT ] && continue
-  sudo install -d -m 700 $P/$H/$a/$x/$q; echo "{\"node\":\"$N\"}" | sudo tee $P/$H/$a/$x/$q/plan.json >/dev/null; done; done; done
-sudo mkdir -m 700 $P/$O; has '지난 계획이 있으면 열지 않음' "$(acc open $H)" '지난 갱신의 계획'; has '여전히 거절' "$(r relay sv-relay "$go")" 'refused: closed'; sudo rmdir $P/$O
+sudo cp $FX/trust/* $D/; sudo chown owner: $D/*
+acq(){ echo "$1" | own "bash $D/sv-access.sh ${*:2}"; }
+has '값을 확인하지 않으면 limit 안 함' "$(acq NO limit)" '바꾸지 않았습니다'; has '그동안 배치 명령은 그대로' "$(r relay sv-relay "$L")" ENTRY
+own "cp $D/ca.pem /tmp/ca.keep; echo '-----BEGIN PRIVATE KEY-----' >> $D/ca.pem" ; has '개인키가 섞이면 거절' "$(acq SAME limit)" '개인키가 들어 있습니다'; own "cp /tmp/ca.keep $D/ca.pem"
+has limit "$(acq SAME limit)" 'RENEWAL ONLY'; echo '== 갱신 창과 갱신 확인서'
+P=/etc/saintvision/renewal-relay; W=/etc/saintvision/sv-renewal-window; AR=/var/lib/sv-renewal-archive; sudo install -d -m 700 $P
+N=nod_$(printf "${SLOT#node}%.0s" {1..26})
+hash(){ awk -v c="$1" '$1==c{print $2}' $FX/cases.txt; }
+lay(){ H=$(hash $1); sudo cp -r $FX/plans/$1/$H $P/; sudo chown -R root:root $P; sudo chmod -R go-rwx $P; go="$E worker $SLOT $H install $N"; fin="$E worker $SLOT $H finalize $N"; }
+wipe(){ sudo find $P -mindepth 1 -delete; sudo rm -f $W; }
+force(){ printf '%s %s %s\n' $H $SLOT 00000000-0000-4000-8000-000000000000 | sudo tee $W >/dev/null; sudo chmod 400 $W; }   # 창이 잘못 열려 있더라도 확인서가 막는지 본다
+lay good; has '열기 전에는 거절' "$(r relay sv-relay "$go")" 'refused: closed'
+for c in no-confirmation no-result other-signer other-confirmation other-result other-tenant other-epoch two-person other-bundle other-leaf other-address other-channel other-policy other-batch-id longer-overlap missing-node late-batch all-over; do
+  wipe; lay $c; has "열지 않음: $c" "$(acc open $H)" '열지 않았습니다'; sudo test ! -e $W && pass "창 없음: $c" || fail "창이 생김: $c"
+  force; has "명령도 거절: $c" "$(r relay sv-relay "$go")" 'refused: approval'; has "마감도 거절: $c" "$(r relay sv-relay "$fin")" 'refused: approval'; done
+wipe; lay install-over; has '요청 기한이 지나면 열지 않음' "$(acc open $H)" '열지 않았습니다'; force
+has '요청 기한이 지나면 설치 거절' "$(r relay sv-relay "$go")" 'refused: approval: approval expired'; has '겹침 기한 안의 마감은 됨' "$(r relay sv-relay "$fin")" 'ENTRY renewal-endpoint'
+wipe; has '계획이 없으면 열지 않음' "$(acc open $(hash good))" '중단'
+lay next; lay good; has '지난 계획이 있으면 열지 않음' "$(acc open $H)" '지난 갱신의 계획'; has '여전히 거절' "$(r relay sv-relay "$go")" 'refused: closed'; sudo rm -r $P/$(hash next)
 has '열기' "$(acc open $H)" "OPEN $SLOT"
-o=$(r relay sv-relay "$go"); has '열린 묶음은 됨' "$o" "ENTRY renewal-endpoint uid=0 args=[worker $SLOT $H install $N]"; hasnt '갱신에 환경 없음' "$o" SSH_
-has '다른 묶음은 거절' "$(r relay sv-relay "$E worker $SLOT $O install $N")" 'refused: closed'
-if [ $SLOT = node3 ]; then for x in issue begin check; do has "$x" "$(r relay sv-relay "$E $x node5 $H install $N")" "args=[$x node5"; done; fi
-for c in "sv-finish $H x" "sv-finish" "sv-finish $H;id" "sv-finish ../$H" "$E finish $H"; do is "finish 거절: $c" "$(r relay sv-relay "$c")" refused; done
+t0=$(date +%s%N); o=$(r relay sv-relay "$go"); echo "     확인을 포함한 접속 $(( ($(date +%s%N)-t0)/1000000 ))ms"
+has '맞는 확인서는 됨' "$o" "ENTRY renewal-endpoint uid=0 args=[worker $SLOT $H install $N]"; hasnt '갱신에 환경 없음' "$o" SSH_; has '마감도 됨' "$(r relay sv-relay "$fin")" ENTRY
+has '다른 묶음은 거절' "$(r relay sv-relay "$E worker $SLOT $(hash next) install $N")" 'refused: closed'
+has '다른 노드는 거절' "$(r relay sv-relay "$E worker $SLOT $H install nod_$(printf '7%.0s' {1..26})")" 'refused: approval: wrong slot'
+if [ $SLOT = node3 ]; then n5=nod_$(printf '5%.0s' {1..26}); for x in issue begin check; do for a in install finalize; do has "$x $a" "$(r relay sv-relay "$E $x node5 $H $a $n5")" "args=[$x node5"; done; has "$x 다른 노드 거절" "$(r relay sv-relay "$E $x node4 $H install $n5")" 'refused: approval'; done; fi
+sudo mv $P/$H/approval/confirmation.json /tmp/cf; has '확인서를 빼면 바로 거절' "$(r relay sv-relay "$go")" 'refused: approval'; sudo mv /tmp/cf $P/$H/approval/confirmation.json
+sudo chmod 666 $P/$H/approval/confirmation.json; has '확인서를 누구나 고칠 수 있으면 거절' "$(r relay sv-relay "$go")" 'refused: approval'; sudo chmod 600 $P/$H/approval/confirmation.json
+sudo mv /etc/saintvision/sv-approval/issuance/bootstrap.pub /tmp/bp; has '고정한 공개키가 없으면 거절' "$(r relay sv-relay "$go")" 'refused: approval'; sudo mv /tmp/bp /etc/saintvision/sv-approval/issuance/bootstrap.pub
+sudo chmod 666 $W; has '창의 권한이 다르면 거절' "$(r relay sv-relay "$go")" 'refused: closed'; sudo chmod 400 $W
+for c in "sv-finish $H x" "sv-finish" "sv-finish $H;id" "sv-finish ../$H" "$E finish $H" "$E pause $H" "$E open $H"; do is "거절: $c" "$(r relay sv-relay "$c")" refused; done
 has '마감 전에는 치우지 않음' "$(r relay sv-relay "sv-finish $H")" unconfirmed; sudo test -d $P/$H && pass '계획 그대로' || fail '계획이 사라짐'
-sudo sed -i "s/ [0-9]\{10\} / $(( $(date +%s) - 1 )) /" $W; has '기한이 지나면 거절' "$(r relay sv-relay "$go")" 'refused: closed'
-sudo sed -i "s/ [0-9]\{10\} / $(( $(date +%s) + 99999 )) /" $W; has '4시간보다 긴 기한 거절' "$(r relay sv-relay "$go")" 'refused: closed'
-sudo chmod 666 $W; has '권한이 다르면 거절' "$(r relay sv-relay "$go")" 'refused: closed'; sudo chmod 400 $W; has '다시 열기' "$(acc open $H)" OPEN
+busy(){ sudo touch $P/$H/install/$SLOT/worker/lock; sudo flock $P/$H/install/$SLOT/worker/lock sleep 4 & sleep 1; }
+busy; has '도는 중이면 중단 정리도 기다림' "$(acc pause $H)" busy; wait %% 2>/dev/null
+has '중단' "$(acc pause $H)" paused; sudo test ! -e $P/$H && sudo test ! -e $W && sudo test -s $AR/paused/$H/approval/confirmation.json && pass '계획과 확인서를 함께 치움' || fail '중단 정리'; has '중단 뒤 거절' "$(r relay sv-relay "$go")" 'refused: closed'
+has '기한 안에는 다시 엶' "$(acc open $H)" "OPEN $SLOT"; has '다시 됨' "$(r relay sv-relay "$go")" ENTRY
 for a in install finalize; do echo x | sudo tee $P/$H/$a/$SLOT/worker/completed >/dev/null; done
 if [ $SLOT = node3 ]; then has '서버가 확인하지 못하면 치우지 않음' "$(r relay sv-relay "sv-finish $H")" unconfirmed; sudo cp /opt/saintvision/renewal-endpoint /tmp/keep; printf '#!/bin/bash\necho verified\n' | sudo tee /opt/saintvision/renewal-endpoint >/dev/null; fi
-sudo touch $P/$H/install/$SLOT/worker/lock; sudo flock $P/$H/install/$SLOT/worker/lock sleep 4 & sleep 1; has '도는 중이면 치우지 않음' "$(r relay sv-relay "sv-finish $H")" busy; sleep 4
+busy; has '도는 중이면 치우지 않음' "$(r relay sv-relay "sv-finish $H")" busy; wait %% 2>/dev/null
 is '마감 뒤 치움' "$(r relay sv-relay "sv-finish $H")" archived; is '되풀이해도 같음' "$(r relay sv-relay "sv-finish $H")" archived
-sudo test ! -e $P/$H && sudo test ! -e $W && sudo test -s /var/lib/sv-renewal-archive/$H/install/$SLOT/worker/plan.json && pass '보관됨' || fail '보관되지 않음'
-has '치운 뒤 거절' "$(r relay sv-relay "$go")" 'refused: closed'; [ ! -e /tmp/keep ] || sudo cp /tmp/keep /opt/saintvision/renewal-endpoint
-for a in "worker $SLOT $H install $N" "finish $H"; do sudo -u sv-read sudo -n /usr/local/sbin/sv-renewal-window $a >/dev/null 2>&1; [ $? != 0 ] && pass '조회 계정은 갱신 명령 불가' || fail '조회 계정이 갱신 명령 가능'; done
+sudo test ! -e $P/$H && sudo test ! -e $W && sudo test -s $AR/$H/approval/confirmation.json && pass '보관됨' || fail '보관되지 않음'
+sudo mv $AR/$H $P/; is '옮기다 끊겨도 이어서 치움' "$(r relay sv-relay "sv-finish $H")" archived
+has '치운 뒤 거절' "$(r relay sv-relay "$go")" 'refused: closed'; has '끝난 묶음은 다시 열지 않음' "$(acc open $H)" '이미 끝난 갱신'
+lay same-confirmation-again; has '끝난 확인서로 다른 묶음을 열지 않음' "$(acc open $H)" '이미 끝났습니다'; has '그 묶음도 거절' "$(r relay sv-relay "$go")" 'refused: closed'; wipe; [ ! -e /tmp/keep ] || sudo cp /tmp/keep /opt/saintvision/renewal-endpoint
+lay next; has '다음 갱신은 열림' "$(acc open $H)" "OPEN $SLOT"; has '다음 갱신은 됨' "$(r relay sv-relay "$go")" ENTRY
+for a in "worker $SLOT $H install $N" "finish $H" "pause $H"; do sudo -u sv-read sudo -n /usr/local/sbin/sv-renewal-window $a >/dev/null 2>&1; [ $? != 0 ] && pass '조회 계정은 갱신 명령 불가' || fail '조회 계정이 갱신 명령 가능'; done
 sudo -u sv-relay sudo -n /opt/saintvision/renewal-endpoint x >/dev/null 2>&1; [ $? != 0 ] && pass '제품 명령을 바로 부를 수 없음' || fail '제품 명령을 바로 부름'
 hasnt '배치 명령은 닫힘' "$(r relay sv-relay "$L")" ENTRY; hasnt '기동 관문은 닫힘' "$(r relay sv-relay "$G")" ENTRY
 sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer fwupd-refresh.timer apt-daily.service apt-daily-upgrade.service fwupd-refresh.service 2>/dev/null
 has 'quiet' "$(acc quiet)" 'QUIET OK'
-sudo mv /var/lib/sv-renewal-archive/$H $P/; acc open $H >/dev/null; printf '#!/bin/bash\nsleep 30\n' | sudo tee /opt/saintvision/renewal-endpoint >/dev/null
+printf '#!/bin/bash\nsleep 30\n' | sudo tee /opt/saintvision/renewal-endpoint >/dev/null
 hold(){ ssh -F none -i $K/$1 -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null $2@$A "$3" >/dev/null 2>&1 & }
 hold relay sv-relay "$E worker $SLOT $H install $N"; p1=$!; sleep 2; has '중계 하나는 허용' "$(acc quiet)" '중계 접속 1개'
 hold relay sv-relay "$E worker $SLOT $H install $N"; p2=$!; sleep 2; has '중계 둘은 거절' "$(acc quiet)" 'NOT QUIET'; kill $p1 $p2; sudo pkill -u sv-relay; sleep 1
