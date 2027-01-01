@@ -219,11 +219,16 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         compose(file, "up", "-d", "--no-build", "--pull", "never", "control-plane", "worker")
         for _ in range(60):
             try:
-                if call("GET", f"/v1/projects/{project}/storage/files", actors[0])[0] == 200:
+                seen = call("GET", f"/v1/projects/{project}/storage/files", actors[0])
+                if seen[0] == 200:
                     return
-            except OSError:
-                pass
+            except OSError as error:
+                seen = type(error).__name__
             time.sleep(1)
+        state = run("docker", "inspect", "--format", "{{.State.Status}} {{.RestartCount}} {{.State.ExitCode}}", "saintvision-control-plane")
+        log = subprocess.run(["docker", "logs", "--tail", "60", "saintvision-control-plane"], capture_output=True, text=True)
+        where = re.findall(r'File "[^"]*/([^"/]+)", line (\d+), in (\w+)|^([A-Za-z_.]*(?:Error|Exception)[^\n]{0,160})', log.stdout + log.stderr, re.M)[-6:]
+        note("SERVER", str(seen)[:300], state, where)
         raise AssertionError("the server did not answer")
 
     def call(method, path, who, body=None, key=None, kind="application/json"):
