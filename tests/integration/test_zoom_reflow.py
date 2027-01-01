@@ -50,6 +50,19 @@ SIZE = """() => ({window: [outerWidth, outerHeight], screen: [document.documentE
   header: Math.round(document.querySelector('header')?.getBoundingClientRect().height ?? 0)})"""
 FURTHEST = """() => [...document.querySelectorAll('body *')].map(el => [el.getBoundingClientRect().right + scrollX, el])
   .sort((a, b) => b[0] - a[0]).slice(0, 4).map(([right, el]) => [right, el.tagName, el.dataset.testid || el.innerText?.slice(0, 40)])"""
+# What makes the page itself wider than the screen: the innermost parts past the right edge that no box of their
+# own scrolls. Whether each belongs to a table is noted, since WCAG 1.4.10 lets a table need both directions.
+PAST_THE_EDGE = """() => { const w = document.documentElement.clientWidth;
+  const held = el => { for (let box = el.parentElement; box && box !== document.body; box = box.parentElement)
+    if (getComputedStyle(box).overflowX !== 'visible') return true; return false; };
+  const past = [...document.querySelectorAll('body *')].filter(el => { const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && r.right + scrollX > w + 1 && getComputedStyle(el).position !== 'fixed' && !held(el); });
+  const path = el => { const names = []; for (let box = el; box && names.length < 5; box = box.parentElement)
+    names.push(box.tagName.toLowerCase() + (box.dataset.testid ? '#' + box.dataset.testid : '') +
+      '{' + [getComputedStyle(box).display, getComputedStyle(box).flexWrap, box.style.minWidth || box.style.gridTemplateColumns || box.style.width].join(' ') + '}'); return names.join(' < '); };
+  return past.filter(el => !past.some(other => other !== el && el.contains(other))).slice(0, 25)
+    .map(el => ({right: Math.round(el.getBoundingClientRect().right + scrollX), table: !!el.closest('table, [role=table], [role=grid], pre, svg, canvas'),
+      text: (el.innerText || el.placeholder || '').trim().slice(0, 50), path: path(el)})); }"""
 # Every control on the screen that cannot be reached with the pointer, and text squeezed to a letter a line.
 SURVEY = "() => { const point = " + POINT + """;
   const shown = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el);
@@ -303,7 +316,7 @@ def test_survey(a):
             def look(name):
                 page.wait_for_timeout(1200)
                 started = time.monotonic()
-                found[name] = dict(page.evaluate(SIZE), **page.evaluate(SURVEY), seconds=round(time.monotonic() - started, 1))
+                found[name] = dict(page.evaluate(SIZE), **page.evaluate(SURVEY), past=page.evaluate(PAST_THE_EDGE), seconds=round(time.monotonic() - started, 1))
                 hands.picture(name)
 
             def go(selector):

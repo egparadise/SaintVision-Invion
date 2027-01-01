@@ -2,7 +2,7 @@ name: The portal at 400 percent zoom and at 390 pixels
 # Trial only. The same tests run on candidate 14 (before) and with the fix (after), where the web suite runs too.
 on:
   push:
-    branches: [ci/claude/zoom-reflow-before, ci/claude/zoom-reflow-after]
+    branches: [ci/claude/zoom-reflow-width]
 concurrency:
   group: zoom-reflow-${{ github.ref }}
   cancel-in-progress: false
@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [test_zoom_400, test_width_390, test_survey]
+        test: [test_survey]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
