@@ -127,9 +127,16 @@ def apply(action, read, update, backup, *, scope=None, approval_id=None):
         after = extend(before)
         target = before if action == "rollback" else after
         if normalized(observed) != normalized(target):
-            require(action != "check" and normalized(observed) == normalized(after if action == "rollback" else before))
+            payload = target
+            allowed = [normalized(after if action == "rollback" else before)]
+            if action == "rollback" and LOGOUT not in before["attributes"]:
+                # Keycloak 26.4.7 merges attributes. An empty value explicitly removes the key.
+                payload = dict(before, attributes={**before["attributes"], LOGOUT: ""})
+                # Recover only the exact partial restore left by the old omission-based request.
+                allowed.append(normalized(dict(before, attributes=after["attributes"])))
+            require(action != "check" and normalized(observed) in allowed)
             require(current() == (pid, aid, observed))
-            update("clients/" + pid, target)
+            update("clients/" + pid, payload)
         new_pid, new_aid, actual = current()
         require((pid, aid) == (new_pid, new_aid) and normalized(actual) == normalized(target))
         return saved["legacyWildcard"]
