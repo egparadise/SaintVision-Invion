@@ -11,7 +11,7 @@ import node_founding_approval as auth
 @pytest.fixture
 def grant(tmp_path, monkeypatch):
     people = keys(tmp_path,monkeypatch)
-    doc = dict(purpose=auth.PURPOSE, approvalMode="independent-two",operation=uid(),
+    doc = dict(purpose=auth.PURPOSE, approvalMode="independent-two",approvalModeVersion=0,operation=uid(),
                tenant=uid(),epoch=uid(),requester=next(iter(people)),predecessor=None,
                legacy=[dict(id=node(7),node=h("row"),channel=None,audit=h("audit"))],
                serverIP="192.0.2.2",kill=[1,uid()],renewal={},

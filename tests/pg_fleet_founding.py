@@ -172,7 +172,7 @@ def test_found_disposable(tmp_path, monkeypatch):
                 VALUES(%s,%s,%s,%s,%s,'approve',%s)""",(tenant,kill,str(i),uid(),str(i),h(i)))
         db.execute("SET TIME ZONE 'UTC'")
         before = pins(snapshot(db,tenant))
-        doc = dict(purpose=PURPOSE,approvalMode="independent-two",operation=op,tenant=tenant,epoch=epoch,
+        doc = dict(purpose=PURPOSE,approvalMode="independent-two",approvalModeVersion=0,operation=op,tenant=tenant,epoch=epoch,
                    requester=next(iter(people)),expires=(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat(),
                    predecessor=None,kill=[1,kill],legacy=before,renewal={},serverIP="192.0.2.5",
                    members={f"node{i}":member(i) for i in range(1,6)},

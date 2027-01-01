@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy/lan"))
 
 from node_transition_approval import HEX, NODE, digest, require, secure, unique
+from node_authority import verify_authority
 from node_requester_identity import verify_request
 from node_overlap_authorization import verify_votes, uuid_text
 
@@ -30,7 +31,7 @@ def parse(raw):
     return doc
 
 
-def verify_authority(doc, raw, signatures, trust):
+def verify_independent(doc, raw, signatures, trust):
     """Return DER SPKI pins of all authenticated people, never caller-provided pins."""
     require(doc == parse(raw) and canonical(doc) == raw, "approval bytes differ")
     purpose = doc["purpose"]
@@ -49,7 +50,7 @@ def verify_authority(doc, raw, signatures, trust):
 
 FIELDS = set("""purpose operation tenant epoch requester expires predecessor kill searchDigest
 provenanceDigest backupDigest restoreReceiptDigest legacy serverIP controlExecutable planDigest
-caDigest controlCertificate controlSpki signerSpki renewal members approvalMode""".split())
+caDigest controlCertificate controlSpki signerSpki renewal members approvalMode approvalModeVersion""".split())
 
 
 def validate(doc, now):
