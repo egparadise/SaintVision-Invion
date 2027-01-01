@@ -594,7 +594,8 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   // Every read of the start goes through here. Only the last one, and only for the Run still shown, changes the screen.
   const readStart = async (): Promise<{ value?: WorkspaceStartView; error?: unknown; latest: boolean }> => {
     const runId = activeRunId!;
-    const request = ++startRead.current;
+    // A request about a Run that is no longer shown must not take the turn of the read for the Run that is.
+    const request = shownRunId.current === runId ? ++startRead.current : null;
     const latest = () => request === startRead.current && shownRunId.current === runId;
     try {
       const value = await fetchWorkspaceStart(selectedProjectId, runId);
