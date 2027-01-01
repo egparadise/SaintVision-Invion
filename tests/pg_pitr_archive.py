@@ -601,3 +601,120 @@ def test_the_loss_when_the_database_disk_is_gone(place):
          rowsWritten=len(last), rowsRecovered=kept[1], unpackAndRecoverSeconds=round(time.monotonic() - began, 1))
     assert 0 <= lost <= on_site_evidence.TARGET_RPO_SECONDS
     docker("rm", "-f", name)
+
+
+UNIT = "sv-pitr-offsite.service"
+
+
+def far_side():
+    """The folder on the recovery PC that the installed service connects. Only the loss job has that service."""
+    return Path(re.search(r"(?m)^FAR=[^:]+:(.+)$", Path("/etc/saintvision/pitr-offsite.env").read_text())[1])
+
+
+def connected(mount):
+    """The installed service is up and both sides show the same new file."""
+    run("sudo", "systemctl", "start", UNIT)
+    sign, there = mount / f"sign-{uuid4().hex}", far_side()
+
+    def same():
+        if not os.path.ismount(mount):
+            return False
+        sign.touch()
+        return (there / sign.name).exists()
+
+    def quietly():
+        with contextlib.suppress(OSError):
+            return same()
+    wait("the off-site folder is connected", quietly)
+    sign.unlink()
+
+
+def cut(mount, how):
+    """Returns when the path names a plain folder of this PC again."""
+    run("sudo", "systemctl", *(["stop"] if how == "stop" else ["kill", "-s", "KILL"]), UNIT)
+    until = time.monotonic() + 60
+    while time.monotonic() < until:  # without a pause: the service connects again by itself
+        with contextlib.suppress(OSError):
+            os.stat(mount)
+            if not os.path.ismount(mount):
+                return
+    raise AssertionError("the connection did not go down")
+
+
+def under(mount, tmp_path):
+    """What lies on this PC's own disk below the connection point, whether something is connected over it or not."""
+    view = tmp_path / "view"
+    view.mkdir(exist_ok=True)
+    run("sudo", "mount", "--bind", "/", view)
+    try:
+        return sorted(str(p.relative_to(view / mount.relative_to("/"))) for p in (view / mount.relative_to("/")).rglob("*"))
+    finally:
+        run("sudo", "umount", view)
+
+
+@pytest.fixture
+def remote(request, tmp_path):
+    """A site that sends over the installed connection: into the connection point itself, or into a folder below it."""
+    mount = Path(os.environ["PITR_OFFSITE"])
+    connected(mount)
+    before = {p.name for p in far_side().iterdir()}
+    offsite = mount if request.param[1] == "itself" else mount / "cut"
+    offsite.mkdir(exist_ok=True)
+    (offsite / tool.OFFSITE_MARK).touch()  # as a site that was set up before offsite-init refused the connection point
+    for name in ("wal", "bases"):
+        (tmp_path / name).mkdir(mode=0o700)
+    run("age-keygen", "-o", tmp_path / "key")
+    (tmp_path / "pitr.json").write_text(json.dumps({
+        "container": "none", "archive": str(tmp_path / "wal"), "backups": str(tmp_path / "bases"), "offsite": str(offsite),
+        "recipient": run("age-keygen", "-y", tmp_path / "key").stdout.strip(), "minFreeGiB": 1, "keepDays": 7}))
+    site = tool.Site(tmp_path / "pitr.json")
+    for n in range(1, 7):
+        (site.archive / f"{1:08X}{0:08X}{n:08X}").write_bytes(os.urandom(1 << 20))
+    clean = under(mount, tmp_path)
+    yield site, mount, request.param[0], lambda: [name for name in under(mount, tmp_path) if name not in clean]
+    connected(mount)
+    for path in far_side().iterdir():
+        if path.name not in before:
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+
+
+@pytest.mark.parametrize("remote", [(how, where) for where in ("itself", "below") for how in ("stop", "kill")], indirect=True, ids="-".join)
+def test_a_connection_loss_between_two_files_writes_nothing_on_this_pc(remote, monkeypatch):
+    site, mount, how, written_here = remote
+    there = far_side() / site.offsite.relative_to(mount)
+
+    class BeforeTheThird:
+        """In the place of the name pattern: ``send`` asks it once per file, right before it opens that file."""
+        asked = 0
+
+        def fullmatch(self, name, real=tool.WANTED):
+            self.asked += 1
+            if self.asked == 3:
+                cut(mount, how)
+            return real.fullmatch(name)
+    with monkeypatch.context() as patched:
+        patched.setattr(tool, "WANTED", BeforeTheThird())
+        with pytest.raises(tool.Refused, match="could not be written"):
+            tool.send(site)
+    connected(mount)
+    assert written_here() == []
+    assert len(list(there.glob("*.gz.age"))) == 2
+    assert tool.send(site) == 4  # what did not arrive, and only that
+    assert len(list(there.glob("*.gz.age"))) == 6 and list(there.glob("*.tmp")) == []
+
+
+@pytest.mark.parametrize("remote", [("stop", "itself")], indirect=True, ids="-".join)
+def test_prune_after_a_connection_loss_says_so_and_can_be_finished(remote, monkeypatch):
+    site, mount, how, _ = remote
+    edge = f"{1:08X}{0:08X}{4:08X}"
+    assert tool.send(site) == 6
+    monkeypatch.setattr(tool.Site, "server", lambda site: {"segment": 1 << 20})
+    monkeypatch.setattr(tool, "keep_from", lambda *_: edge)
+    with monkeypatch.context() as patched:
+        patched.setattr(tool, "record_gaps", lambda *_: cut(mount, how))  # the list is made, nothing is removed yet
+        with pytest.raises(tool.Refused, match="run prune again"):
+            tool.prune(site, apply=True)
+    connected(mount)
+    assert (site.archive / tool.PRUNING).is_file() and len(list(far_side().glob("0*.gz.age"))) == 6
+    assert tool.prune(site, apply=True)["deleteOffSite"] == 3
+    assert not (site.archive / tool.PRUNING).exists() and min(p.name for p in far_side().glob("0*.gz.age"))[:24] == edge

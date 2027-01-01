@@ -23,7 +23,7 @@ Commands (all read ``--config``, a JSON file; docs/pitr-operations.md):
   status    alarms; exit 0 none, 1 alarm, 2 could not be read
   prune     WAL no kept base backup needs; ``--apply`` deletes it (WAL only, never a base backup)
   disable   remove the settings; ``--restart`` also restarts the database
-  offsite-init   mark the mounted off-site folder once, so an unmounted one is refused
+  offsite-init   mark the off-site folder once; it must lie below the connection point, not be it
 
 On the recovery PC, without a config:
 
@@ -48,6 +48,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -329,12 +330,17 @@ def flush_folder(path: Path) -> None:
         return
     descriptor = os.open(path, os.O_RDONLY)
     try:
+        flush_handle(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def flush_handle(descriptor: int) -> None:
+    try:
         os.fsync(descriptor)
     except OSError as error:
         if error.errno not in (errno.EINVAL, errno.ENOTSUP, errno.ENOSYS):  # some network file systems cannot flush a folder
             raise
-    finally:
-        os.close(descriptor)
 
 
 def digest(path: Path) -> str:
@@ -382,42 +388,99 @@ def keep(site: Site, name: str, segment: int, closed: int) -> None:
     site.shell('cd "$1/sv_wal_spool" && set -- "$2" "$3" $(sha256sum < "$2") && [ "$3" = "$2" ] && rm "$1" && sync .', site.data(), name, value)
 
 
-def offsite_ready(site: Site) -> Path:
-    path = folder(str(site.offsite), "offsite", private=False)
-    need((path / OFFSITE_MARK).is_file(), "the off-site folder is not mounted, or offsite-init was never run")
-    need(path.stat().st_dev != site.archive.stat().st_dev, "the off-site folder is on the same disk as the archive")
-    need(shutil.which("age"), "age is not installed")
-    return path
+class Away:
+    """One folder, opened once. Every later look, write, rename and removal goes through that handle.
+
+    A path is looked up anew each time. When a connection is lost, the same path names a plain folder of this PC, and a
+    write there succeeds. The handle stays with the folder it was opened on, so a lost connection is an error instead."""
+
+    def __init__(self, path: Path):
+        self.handle = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        os.close(self.handle)
+
+    def device(self) -> int:
+        return os.fstat(self.handle).st_dev
+
+    def names(self) -> set[str]:
+        return set(os.listdir(self.handle))
+
+    def holds(self, name: str) -> bool:
+        try:
+            return stat.S_ISREG(os.stat(name, dir_fd=self.handle, follow_symlinks=False).st_mode)
+        except FileNotFoundError:
+            return False
+
+    def open(self, name: str, mode: str):
+        kind = {"rb": os.O_RDONLY, "wb": os.O_WRONLY | os.O_CREAT | os.O_TRUNC}[mode]
+        return os.fdopen(os.open(name, kind | os.O_NOFOLLOW | os.O_CLOEXEC, 0o666, dir_fd=self.handle), mode)
+
+    def rename(self, old: str, new: str) -> None:
+        os.replace(old, new, src_dir_fd=self.handle, dst_dir_fd=self.handle)
+
+    def remove(self, name: str) -> None:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(name, dir_fd=self.handle)
+
+
+@contextlib.contextmanager
+def offsite_folder(site: Site, *, marked: bool = True):
+    """The off-site folder, judged through the handle that is then used. The mark is what tells it from an unmounted one."""
+    try:
+        away = Away(folder(str(site.offsite), "offsite", private=False))
+    except OSError:
+        raise Refused("the off-site folder cannot be opened") from None
+    with away:
+        try:
+            need(not marked or away.holds(OFFSITE_MARK), "the off-site folder is not mounted, or offsite-init was never run")
+            need(away.device() != site.archive.stat().st_dev, "the off-site folder is on the same disk as the archive")
+        except OSError:
+            raise Refused("the off-site folder cannot be read") from None
+        need(shutil.which("age"), "age is not installed")
+        yield away
+
+
+def offsite_ready(site: Site) -> None:
+    with offsite_folder(site):
+        pass
 
 
 def send(site: Site) -> int:
-    """Encrypt what the archive holds and the off-site folder does not. Safe to repeat."""
-    target, sent = offsite_ready(site), 0
-    there = {entry.name for entry in os.scandir(target)}
-    for source in sorted(site.archive.iterdir()):
-        name = source.name + ".gz.age"
-        if not WANTED.fullmatch(source.name) or name in there:
-            continue
-        partial = target / (name + ".tmp")
+    """Encrypt what the archive holds and the off-site folder does not. Safe to repeat. Counts what is there at the end."""
+    sent = set()
+    with offsite_folder(site) as away:
         try:
-            with partial.open("wb") as out:
-                age = subprocess.Popen(["age", "-r", site.recipient], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-                packed, _ = age.communicate(gzip.compress(source.read_bytes(), 6, mtime=0), timeout=300)
-                need(age.returncode == 0 and packed, "encryption failed")
-                out.write(packed)
-                out.flush()
-                os.fsync(out.fileno())
-            need(digest(partial) == hashlib.sha256(packed).hexdigest(), "the off-site copy reads back differently")
-            partial.replace(target / name)
-            sent += 1
+            there = away.names()
+            for source in sorted(site.archive.iterdir()):
+                name = source.name + ".gz.age"
+                if not WANTED.fullmatch(source.name) or name in there:
+                    continue
+                partial = name + ".tmp"
+                try:
+                    with away.open(partial, "wb") as out:
+                        age = subprocess.Popen(["age", "-r", site.recipient], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                        packed, _ = age.communicate(gzip.compress(source.read_bytes(), 6, mtime=0), timeout=300)
+                        need(age.returncode == 0 and packed, "encryption failed")
+                        out.write(packed)
+                        out.flush()
+                        os.fsync(out.fileno())
+                    with away.open(partial, "rb") as back:
+                        need(hashlib.file_digest(back, "sha256").digest() == hashlib.sha256(packed).digest(), "the off-site copy reads back differently")
+                    away.rename(partial, name)
+                    sent.add(name)
+                finally:
+                    with contextlib.suppress(OSError):
+                        away.remove(partial)
+            if sent:
+                flush_handle(away.handle)
+                need(sent <= away.names(), "a file that was sent is not in the off-site folder")
         except OSError:
             raise Refused("the off-site folder could not be written") from None
-        finally:
-            with contextlib.suppress(OSError):
-                partial.unlink(missing_ok=True)
-    if sent:
-        flush_folder(target)
-    return sent
+    return len(sent)
 
 
 def collect(site: Site) -> dict:
@@ -562,7 +625,8 @@ def status(site: Site) -> dict:
     unsent = None
     if site.offsite:
         try:
-            there = {entry.name for entry in os.scandir(offsite_ready(site))}
+            with offsite_folder(site) as away:
+                there = away.names()
             late = [time.time() - (site.archive / n).stat().st_mtime for n in names if WANTED.fullmatch(n) and n + ".gz.age" not in there]
             unsent = len(late)
             if late and max(late) > WARN_AGE:
@@ -594,7 +658,8 @@ def verify(site: Site, *, switch: bool) -> dict:
     moved = collect(site)
     need((site.archive / segment[:24]).is_file(), "the closed WAL file did not reach the archive")
     if site.offsite:
-        need((site.offsite / (segment[:24] + ".gz.age")).is_file(), "the closed WAL file did not reach the off-site folder")
+        with offsite_folder(site) as away:
+            need(away.holds(segment[:24] + ".gz.age"), "the closed WAL file did not reach the off-site folder")
     return {"verified": True, "segment": segment[:24], **moved}
 
 
@@ -700,7 +765,7 @@ def keep_from(kept: list, ends: dict[str, dt.datetime], days: int, at: dt.dateti
 
 def prune(site: Site, *, apply: bool) -> dict:
     """WAL that no moment of the kept days needs. Base backups, their labels and records are never touched here."""
-    with only_one(site):
+    with only_one(site), contextlib.ExitStack() as opened:
         kept = backups(site)
         edge, gone, old = keep_from(kept, backup_ends(site, kept), site.keep_days, now()), [], []
 
@@ -708,7 +773,9 @@ def prune(site: Site, *, apply: bool) -> dict:
             return edge and WANTED.fullmatch(name) and SEGMENT.fullmatch(name[:24]) and name[:8] == edge[:8] and name[:24] < edge
         gone = sorted(p.name for p in site.archive.iterdir() if needless(p.name))
         if edge and site.offsite:
-            old = sorted(p for p in offsite_ready(site).glob("*.gz.age") if needless(p.name[:-7]))
+            # What is removed below is removed from the very folder that was listed here.
+            away = opened.enter_context(offsite_folder(site))
+            old = sorted(name for name in away.names() if name.endswith(".gz.age") and needless(name[:-7]))
         pending = site.archive / PRUNING
         if apply:
             record_gaps(site, site.server()["segment"])  # before the files around a gap go
@@ -724,8 +791,13 @@ def prune(site: Site, *, apply: bool) -> dict:
                 partial.replace(pending)
                 flush_folder(site.archive)
             save()
-            for path in [*(site.archive / name for name in gone), *old]:  # oldest first: what is left stays unbroken
-                path.unlink(missing_ok=True)
+            for name in gone:  # oldest first: what is left stays unbroken
+                (site.archive / name).unlink(missing_ok=True)
+            try:
+                for name in old:
+                    away.remove(name)
+            except OSError:
+                raise Refused("the off-site folder was lost while it was pruned; run prune again") from None
             # What an earlier, interrupted run had listed can be kept by now: the record names only what is gone.
             listed["wal"] = [row for row in listed["wal"] if not (site.archive / row["name"]).exists()]
             save()
@@ -736,11 +808,18 @@ def prune(site: Site, *, apply: bool) -> dict:
 
 
 def offsite_init(site: Site) -> dict:
+    """The mark goes into a folder below the connection point: when the connection is down, that folder does not exist."""
     need(site.offsite is not None, "the configuration names no off-site folder")
-    path = folder(str(site.offsite), "offsite", private=False)
-    need(path.stat().st_dev != site.archive.stat().st_dev, "the off-site folder is on the same disk as the archive")
-    need((path / OFFSITE_MARK).exists() or not any(path.iterdir()), "the off-site folder is not empty")
-    (path / OFFSITE_MARK).touch(mode=0o600)
+    with offsite_folder(site, marked=False) as away:
+        need(not os.path.ismount(site.offsite), "the off-site folder is the connection point itself; use a folder below it")
+        need(away.device() != os.stat("/").st_dev, "the off-site folder is on this PC's system disk; is it connected?")
+        try:
+            names = away.names()
+            need(OFFSITE_MARK in names or not names, "the off-site folder is not empty")
+            with away.open(OFFSITE_MARK, "wb") as mark:
+                os.fchmod(mark.fileno(), 0o600)
+        except OSError:
+            raise Refused("the off-site folder could not be written") from None
     offsite_ready(site)
     return {"marked": True}
 
@@ -752,16 +831,18 @@ def unpack(source: Path, identity: Path, out: Path) -> dict:
     need(not out.exists(), "the output folder must not exist yet")
     out.mkdir(mode=0o700)
     count = 0
-    for path in sorted(source.glob("*.gz.age")):
-        name = path.name[:-7]
-        need(WANTED.fullmatch(name), "an unexpected file is in the encrypted folder")
-        done = subprocess.run(["age", "-d", "-i", str(identity), str(path)], capture_output=True, timeout=300)
-        need(done.returncode == 0, "a file could not be decrypted")
-        try:
-            (out / name).write_bytes(gzip.decompress(done.stdout))
-        except (OSError, EOFError):
-            raise Refused("a decrypted file is damaged or could not be written") from None
-        count += 1
+    with Away(source.resolve()) as encrypted:  # listed and read as one folder, also when it is a connected one
+        for path in sorted(name for name in encrypted.names() if name.endswith(".gz.age")):
+            name = path[:-7]
+            need(WANTED.fullmatch(name), "an unexpected file is in the encrypted folder")
+            with encrypted.open(path, "rb") as stream:
+                done = subprocess.run(["age", "-d", "-i", str(identity)], stdin=stream, capture_output=True, timeout=300)
+            need(done.returncode == 0, "a file could not be decrypted")
+            try:
+                (out / name).write_bytes(gzip.decompress(done.stdout))
+            except (OSError, EOFError):
+                raise Refused("a decrypted file is damaged or could not be written") from None
+            count += 1
     need(count, "the encrypted folder holds no WAL")
     names = {p.name for p in out.iterdir() if SEGMENT.fullmatch(p.name)}
     size = max(((out / name).stat().st_size for name in names), default=1)
