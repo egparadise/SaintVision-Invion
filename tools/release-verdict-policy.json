@@ -1719,7 +1719,10 @@
     },
     {
      "name": "pc4-restore",
-     "minimumPassed": 2
+     "minimumPassed": 3
+    },
+    {
+     "name": "founding-snapshot"
     }
    ],
    "junit": [
@@ -1753,9 +1756,10 @@
      "file": "pc4\\-restore\\.xml",
      "job": "pc4-restore",
      "artifact": "pc4-restore",
-     "minimumPassed": 2,
+     "minimumPassed": 3,
      "tests": {
       "tests.pg_pc3_restore": [
+       "test_case[0074]",
        "test_case[extended]",
        "test_case[no-ledger]"
       ]
@@ -9990,6 +9994,82 @@
   {
    "test": "tests\\.test_aggregate_ac11_evidence::test_v2_replay_requires_the_entire_source_tuple",
    "reason": "AC-11 현장 기록의 거절과 재현 조건을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_request\\[unknown\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_request\\[floor\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_request\\[duplicate\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_request\\[oversize\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_request\\[target\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_request\\[nonce\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_request\\[action\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_response\\[nonce\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_response\\[attempt\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_response\\[expiresAt\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_response\\[node\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_response\\[batch\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_response\\[publication\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_first_failure_stops_fleet",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_pinned_ssh",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc4_restore::test_founding_readiness\\[starting\\]",
+   "reason": "PC4의 별도 복원 도구가 원본을 바꾸지 않고 복사본만 정리해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc4_restore::test_founding_readiness\\[0\\.0\\.0\\.0\\|5432\\]",
+   "reason": "PC4의 별도 복원 도구가 원본을 바꾸지 않고 복사본만 정리해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc4_restore::test_founding_readiness\\[127\\.0\\.0\\.1\\|5433\\]",
+   "reason": "PC4의 별도 복원 도구가 원본을 바꾸지 않고 복사본만 정리해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc4_restore::test_founding_readiness\\[docker\\-error\\]",
+   "reason": "PC4의 별도 복원 도구가 원본을 바꾸지 않고 복사본만 정리해야 합니다"
   }
  ],
  "exceptions": [
