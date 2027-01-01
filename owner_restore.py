@@ -53,7 +53,22 @@ def release(t,name,sink):
     permit=parse(t.read(p/(name+".release")))
     require(permit["hash"]==name and 0<permit["expires"]-time.time()<=300,"no fresh local export")
     data=bulk(t,p/(name+".ledger"),name)
-    catalog.decode(data,permit["role"])
+    doc,_=catalog.decode(data,permit["role"])
+    # Same exchange lock as local closure and freeze. An older permit is not a current head.
+    import owner_recovery as ledger
+    state=t.secure(Path(t.read(t.TRUST/"layout-state").decode("utf8").strip()))
+    token=ledger.active(t,state)
+    raw=t.read(t.paths("import",token)[0])
+    folder=ledger.latest(t,raw,doc["sequence"],doc["tip"])
+    require(folder==t.TRUST/"issuance/recovery"/doc["tenant"] and
+            not os.path.lexists(folder/"key-change.stop"),"recovery disabled")
+    ledger.compare_local(t,folder,state)
+    import json
+    stem=str(doc["sequence"])
+    journal=json.loads(t.read(state/"leaf-rotation-batch.json"))
+    require(raw==t.read(folder/(stem+".request")) and journal["phase"]=="finalized"
+            and journal["batchId"]==parse(t.read(folder/(stem+".closed")))["batch"],"older publication")
+    require(0<permit["expires"]-time.time()<=300,"release expired")
     outgoing(t,sink,data)
 
 

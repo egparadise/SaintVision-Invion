@@ -285,6 +285,32 @@ def regular_test(owner,tenant,count):
             for f in list(folder.glob("1.*")):f.rename(state/f.name)
             fail(lambda:t.recovery.latest(t,req,seq,sha))
             for f in list(state.glob("1.*")):f.rename(folder/f.name)
+            def zero_release():
+                with patch.object(t,"TRUST",pc5),patch.object(t,"EX",pc5/"issuance/exchange"),t.connection("node3") as (reader,writer):
+                    t.send(writer,t.canonical(dict(mode="release",token=address)))
+                    assert reader.read()==b""
+            other_job=box/uid()
+            other_job.mkdir()
+            (other_job/"request.json").write_bytes(smaller)
+            (other_job/"response.json").write_bytes((box/job/"response.json").read_bytes())
+            old_batch=t.digest(t.canonical([r.PURPOSE,t.digest(smaller),t.digest((box/job/"response.json").read_bytes())]))[:32]
+            journal.write_bytes(t.canonical(dict(phase="finalized",batchId=old_batch)))
+            assert t.recovery.active(t,state)==other_job.name
+            t.recovery.compare_local(t,folder,state)
+            fail(zero_release)
+            journal.write_bytes(t.canonical(dict(phase="finalized",batchId=batch)))
+            print("different finalized exchange refused before any payload",flush=True)
+            with patch("sys.argv",["owner_custody.py","freeze-before-key-change",tenant,t.digest((folder/"origin.json").read_bytes())]),patch("builtins.input",return_value="FREEZE"),patch("sys.stdin.isatty",return_value=True):
+                owner_custody.main()
+            with patch("sys.argv",["owner_custody.py","audit",str(seq),sha,"pc2","9"*64,seal,t.digest(other)]),patch("builtins.input",return_value="EXPORT"),patch("sys.stdin.isatty",return_value=True):
+                fail(owner_custody.main)
+            def after_freeze():
+                with patch.object(t,"TRUST",pc5),patch.object(t,"EX",pc5/"issuance/exchange"),t.connection("node3") as (reader,writer):
+                    t.send(writer,t.canonical(dict(mode="release",token=address)))
+                    assert reader.read()==b""
+            assert t.parse((pub/"rescue"/(address+".release")).read_bytes())["expires"]>time.time()
+            fail(after_freeze)
+            print("FREEZE denied unexpired release with zero payload and denied new audit",flush=True)
             print("entire generation loss refused, local closure verified and approved recovery delivered once",flush=True)
         fail(lambda:t.recovery.latest(t,req,seq-1,sha))
         fail(lambda:t.recovery.start(t,job,req))
@@ -439,6 +465,7 @@ if __name__=="__main__":
             main()
     except BaseException as exc:
         import traceback
+        if isinstance(exc,subprocess.CalledProcessError):print("owner test",exc.returncode,[s for s in ["Permission denied","Connection refused","Connection reset","SyntaxError","ValueError","FileExistsError","Connection closed","Host key","NameError","FileNotFoundError"] if s.encode() in (exc.stderr or b"")])
         for frame in traceback.extract_tb(exc.__traceback__):
             print(Path(frame.filename).name,frame.lineno)
         sys.exit(type(exc).__name__)
