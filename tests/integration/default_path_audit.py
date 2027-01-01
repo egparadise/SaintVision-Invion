@@ -172,7 +172,15 @@ def test_default_values_reach_the_server(monkeypatch, tmp_path):
             max_timeout_seconds=120,
             allow_terminal=True,
             renewable=True,
+            # "matching" is how deploy/release/training-profile.example.json is filled in: the server
+            # offers no size the node refuses. "larger" leaves the code's own maximum.
+            **(
+                {"max_cpu_millis": 500, "max_memory_bytes": 128 * 1024**2}
+                if os.getenv("AUDIT_PROFILE", "matching") == "matching"
+                else {}
+            ),
         )
+        report["profile"] = os.getenv("AUDIT_PROFILE", "matching")
         stderr_log = node_dir / "inv-node-stderr.log"
         daemon_holder["proc"], node_endpoint = start_inv_node(
             listen_addr=node_listen,
@@ -956,9 +964,15 @@ def test_default_values_reach_the_server(monkeypatch, tmp_path):
                             while time.monotonic() < deadline:
                                 req_page.get_by_role("button", name="🔄 상태 새로고침").click()
                                 badge = req_page.get_by_test_id("studio-execution-status-badge").inner_text()
-                                if "SUCCEEDED" in badge:
+                                if "SUCCEEDED" in badge or "FAILED" in badge:
                                     break
                                 time.sleep(1.5)
+                            report["studioSentAsOpened"] = run1_reqs
+                            report["studioResult"] = api("GET", f"projects/{project_id}/runs/{run1_id}/result")
+                            report["nodeSaid"] = stderr_log.read_text(errors="replace")[-3000:]
+                            print("DEFAULT studio_start_as_opened", json.dumps(report["studioSentAsOpened"], ensure_ascii=False)[:600])
+                            print("RESULT", json.dumps(report["studioResult"], ensure_ascii=False)[:2500])
+                            print("NODE", report["nodeSaid"])
                             expect(req_page.get_by_test_id("studio-execution-status-badge")).to_contain_text(
                                 "SUCCEEDED", timeout=15_000
                             )

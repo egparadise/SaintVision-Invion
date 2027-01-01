@@ -10,10 +10,15 @@ permissions:
 
 jobs:
   default-forms:
-    name: Forms pressed as opened
+    name: Forms pressed as opened (${{ matrix.profile }} profile)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [matching, larger]
     env:
+      AUDIT_PROFILE: ${{ matrix.profile }}
       INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
       FABRIC_SCENARIO: success
       INV_BROWSER_TEST: '1'
@@ -149,7 +154,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: default-path-audit-success
+          name: default-path-audit-${{ matrix.profile }}
           path: .work/default-path-audit/
           include-hidden-files: true
           retention-days: 14
