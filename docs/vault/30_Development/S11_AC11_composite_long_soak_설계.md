@@ -15,6 +15,8 @@ tags: ["S11", "AC-11", "long-soak", "five-node", "evidence"]
 
 # S11 AC-11 composite long-soak 설계
 
+> 2027-01-02: 새 기준은 [[S11_AC11_composite_long_soak_target_v1]]이다. 계획한 고장은 24시간 관측과 겹치지 않는, 미리 승인된 별도 창에서 한다. 아래의 "한 24시간 물리 창" 설명은 v0의 기록이며 합격 숫자는 바뀌지 않았다.
+
 ## 0. 결정
 
 AC-11 `long-soak`은 storage-only 또는 hosted-only target이 아니다. 열·전원·NTP·스위치·WAN·실제 remote WS/PTY와 물리 storage soak를 **한 release SHA, 한 revision-fixed inventory, 한 24시간 물리 창**에서 결속하는 composite axis다. 결과를 보기 전 목표는 [[S11_AC11_composite_long_soak_target_v0]]에 고정했다.

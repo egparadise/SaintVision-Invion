@@ -697,8 +697,13 @@ def test_repository_registry_targets_match_current_tree_and_pitr_is_weekly_regis
     pitr = next(
         row
         for row in registry["targets"]
-        if row["targetId"] == "s11-st-actual-pitr-archive-failure-v0"
+        if row["targetId"] == "s11-st-actual-pitr-archive-failure-v1"
     )
+    assert pitr["requiredEnvironment"] == {
+        "topology": "physical", "failureDomain": "separate", "archiveKind": "operational",
+        "faultArchiveKind": "operational-copy", "sameHost": False, "faultInjection": "controlled-v1",
+    }
+    assert pitr["criteria"]["retentionDays"] == {"operator": "gte", "value": 35}
     assert pitr["criteria"]["consecutiveWeeklyRestoreSmokeWeeks"] == {
         "operator": "gte",
         "value": 2,

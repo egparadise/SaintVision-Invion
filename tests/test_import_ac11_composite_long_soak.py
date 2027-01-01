@@ -33,9 +33,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "a" * 40
 TREE = "b" * 40
 ARTIFACT = "c" * 64
-DOC_COMMIT = "938ad3eb1c1664890c714f6ec86f409b7dab65b9"
-DOC_PATH = "docs/vault/30_Development/S11_AC11_composite_long_soak_target_v0.md"
-DOC_BLOB = "0bf74f90557a237b50ebdf571ed9e3dac89ea23b"
+DOC_COMMIT = "3c2d08b92523b2f04bd18ab922a94fce6a50de28"
+DOC_PATH = "docs/vault/30_Development/S11_AC11_composite_long_soak_target_v1.md"
+DOC_BLOB = "936f859b9145ef9b23c1b6f066b8b05cd376884c"
 PATCH_PATH = (
     ROOT
     / "docs/vault/30_Development/Evidence/s11-ac11-composite-long-soak-target-patch-v1.json"
@@ -133,7 +133,7 @@ class FakeGit:
         if not registered:
             registry["targets"] = [
                 row for row in registry["targets"]
-                if row.get("targetId") != "s11-ac11-composite-long-soak-v0"
+                if row.get("targetId") != "s11-ac11-composite-long-soak-v1"
             ]
         self.registry = json.dumps(registry)
         self.document_blob = document_blob
@@ -335,8 +335,8 @@ def test_registry_blob_and_required_axis_are_repin_bound() -> None:
     blob = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
     assert blob == REGISTRY_BLOB
     registry = json.loads(raw)
-    assert sum(row.get("targetId") == "s11-ac11-composite-long-soak-v0" for row in registry["targets"]) == 1
-    assert REQUIRED_TARGET_BY_AXIS["long-soak"] == "s11-ac11-composite-long-soak-v0"
+    assert sum(row.get("targetId") == "s11-ac11-composite-long-soak-v1" for row in registry["targets"]) == 1
+    assert REQUIRED_TARGET_BY_AXIS["long-soak"] == "s11-ac11-composite-long-soak-v1"
 
 
 def test_patch_records_both_migration_source_document_repins() -> None:

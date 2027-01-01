@@ -1,12 +1,12 @@
 ---
 doc_id: "PREREG-AC11-EXTERNAL-OBSERVER-V1"
 title: "AC-11 외부 monotonic 관측자 24시간 창 사전 등록 (external-monotonic-v1, 비파괴)"
-version: "1.5.0"
+version: "1.6.0"
 status: "proposed"
 author: "Kimi"
 reviewer: "독립 검토 대기"
 audience: "agent"
-updated: "2026-12-30T13:52:00+09:00"
+updated: "2027-01-02T00:40:00+09:00"
 timezone: "Asia/Seoul"
 source_of_truth: "Git"
 base_sha: "7098e53ac89b9dcc7a51a6db82828caa09291de6"
@@ -26,8 +26,8 @@ tags: ["ac11", "long-soak", "external-observer", "preregistration", "adr-100"]
 - 하트비트는 표본마다 읽기 전용 조회기로 읽는다. 조회기는 쓰기를 하지 않으며 이 도구는 자격 증명을 만들지 않는다. `run --heartbeat-reader <private 파일>`을 주면 `api-service-account` 조회기를 쓴다. 관측 전용 IdP client 하나의 서비스 계정이 client-credentials 토큰을 받고, API는 그 주체에게 **한 프로젝트의 `GET /v1/projects/{project}/nodes` 하나만** 허용한다. 응답의 `heartbeatAuthenticated`가 참인 Node만 `authenticated=true`가 되고, `observedAt`(같은 조회의 DB 현재 시각)이 `sourceNow`가 된다. 옵션이 없으면 `unconfigured` 조회기라 모든 하트비트가 `UNVERIFIED`이고 최종 판정은 통과하지 않는다.
 - `heartbeatAuthenticated`는 `observation.accept`만 쓰는 `probe_started_at`과 짝을 이룬 하트비트(0–10초), 현재 복구 epoch, 활성·미만료·같은 epoch 채널, 현재 채널 버전의 `provision` 감사 시각 이후라는 조건을 모두 만족할 때만 참이다. 등록 기본값, 짝 없이 다시 쓴 값, 재등록·인증서 전환·폐기 전의 하트비트는 참이 되지 않는다.
 - 조회기 private 파일은 `tokenUrl`, `apiBaseUrl`(https만), `projectId`, `clientId`, `clientSecretFile`, `caFile`, `nodes`(5 alias → `nodeId`)만 가진다. client secret은 저장소 밖, 소유자만 읽는 파일(POSIX `0600`·본인 소유, Windows는 본인 프로필 아래)에서 토큰을 받을 때마다 읽고 보관하지 않는다. 토큰은 메모리에만 두며 표본·10분 기록·stdout·stderr에는 고정 오류 코드만 남는다. 토큰 갱신 실패·폐기·로그인 서버 재시작은 그 표본을 `UNVERIFIED`(`token_*`, `api_unauthorized` 등)로 남기고 다음 표본에서 다시 시도한다. **한계:** API가 토큰을 오프라인으로 검증하므로 client 비활성화나 secret 교체로 이미 발급된 토큰을 회수할 수 없고, 폐기된 토큰도 만료 때까지 유효하다. 이 기간은 API가 관측 토큰의 수명(`exp - iat`)을 300초 이하로 강제해 최대 300초로 묶이며, IdP 관측 client의 `access.token.lifespan`도 300으로 고정하고 검사기가 확인한다. API는 조회마다 토큰을 다시 검증하므로 만료된 토큰은 다음 조회에서 바로 거절된다. 전용 `service` actor_type은 마이그레이션이 필요해 후속 개선으로 남기고, 지금은 감사 기록에 `actor_type=system`, `actor_id=service:oidc:<hash>`로 남긴다.
-- 이 창 하나로 long-soak 축이 PASS가 되지 않는다. 열·전원·switch·WAN 고장 case, WS, storage/hosted reference가 별도로 필요하다. 이 창의 산출물은 `externalObserverReceipt`, 그 coverage와 10분 기록이다. 지금 physical importer는 report 하나에 14개 고장 case와 이 관측 창을 같은 시작·종료 시각으로 묶는다. 그래서 그런 report는 아래 규칙과 충돌하고 `MEASURED_PASS`가 될 수 없다(§7). 고장 case를 별도 창으로 등록하는 방식은 소유자 결정 뒤 새 revision으로 정한다.
-- **이 24시간 관측 창에는 계획된 고장(전원·switch·NTP·WAN 등)을 넣지 않는다.** 장비가 60초 이상 끊기거나 한 10분 구간에 비정상 표본이 3개를 넘으면 그 구간은 `UNHEALTHY`이고, 창 전체의 비정상 표본이 1%를 넘어도 창은 통과하지 않는다. 고장 구간을 판정에서 빼는 기능은 없다. 물리 고장 case를 이 창과 분리할지는 소유자 결정 대기이며, 같은 창에 넣기로 정해지면 시작 전 등록 방식으로 다시 정한다.
+- 이 창 하나로 long-soak 축이 PASS가 되지 않는다. 열·전원·switch·WAN 고장 case, WS, storage/hosted reference가 별도로 필요하다. 이 창의 산출물은 `externalObserverReceipt`, 그 coverage와 10분 기록이다. 지금 physical importer는 report 하나에 14개 고장 case와 이 관측 창을 같은 시작·종료 시각으로 묶는다. 그래서 그런 report는 아래 규칙과 충돌하고 `MEASURED_PASS`가 될 수 없다(§7). 고장 case는 [[S11_AC11_composite_long_soak_target_v1]]에 따라 별도 창에서 한다. importer가 그 창의 원본을 확인하게 될 때까지 통과 거부는 그대로다.
+- **이 24시간 관측 창에는 계획된 고장(전원·switch·NTP·WAN 등)을 넣지 않는다.** 장비가 60초 이상 끊기거나 한 10분 구간에 비정상 표본이 3개를 넘으면 그 구간은 `UNHEALTHY`이고, 창 전체의 비정상 표본이 1%를 넘어도 창은 통과하지 않는다. 고장 구간을 판정에서 빼는 기능은 없다. 물리 고장 case는 이 창과 겹치지 않는 별도 창에서 하기로 2027-01-02에 정했다.
 - 자기 관측 receipt는 진단 근거로 보존할 수 있지만 importer가 독립 외부 관측 evidence로 수용하지 않는다.
 
 ## 2. 고정 값
@@ -119,7 +119,7 @@ tags: ["ac11", "long-soak", "external-observer", "preregistration", "adr-100"]
 - `summarize --samples <samples.jsonl> --progress-log <S01-progress.jsonl>`은 header와 모든 표본의 type을 다시 검증하고 하나라도 어긋나면 거부한다(exit 2). 잘린 마지막 줄은 미완료(exit 3)다. samples 전체의 SHA-256이 요약의 `samplesSha256`이다. 종료 코드는 10분 기록 검증까지 거친 최종 판정이다.
 - receipt는 `{kind: external-monotonic-v1, inventoryRevision, coveragePpm, redacted: true, selfObserved, selfObservedTargetAlias, independentExternalObservation, samplesSha256, observerHostAlias}` 모양이다.
 - physical importer는 `--observer-samples <원본 samples.jsonl>`과 `--observer-progress-log <S01-progress.jsonl>`을 요구하고 원본에서 summary와 모든 10분 기록을 다시 계산한다. 기록 온전성이 `OK`가 아니거나 서비스 상태가 `HEALTHY`가 아니면 다른 criterion이 모두 통과해도 거부한다(`MEASURED_PASS` 불가). target registry에 이 기록용 criterion이 없으므로 이 경우를 `MEASURED_FAIL`로 쓰지 않는다. 다른 criterion이 이미 실패한 창은 그대로 `MEASURED_FAIL`이다. 두 상태는 envelope의 `externalObserverProgress`에 따로 남고, 같은 곳에 장비별 24시간 합계(`deviceTotals`), 구간·장비별 비정상 표본 수(`intervalAbnormalSamples`), 실패 구간과 이유, `unprovenOnTimeIntervals`, `windowReasons`, `recordSha256`도 남는다.
-- importer는 report의 14개 계획 고장 case가 이 관측 창과 같은 시작·종료 시각에 묶여 있으므로, 다른 criterion이 모두 통과하고 관측 창이 `HEALTHY`여도 `MEASURED_PASS`를 내지 않고 거부한다(§1: 이 창에는 계획된 고장을 넣지 않는다). criterion이 실패한 report는 `MEASURED_FAIL`로 가져온다. 고장 case를 별도 창으로 등록하는 소유자 결정이 나면 새 revision에서 이 규칙을 바꾼다. receipt의 모든 필드와 `samplesSha256`, 자기 관측 표시, 5+4+1 target topology, report 시작·종료 시각, inventory revision, coverage가 원본과 다르거나 원본이 없거나 게시 불가 창이면 거부한다.
+- importer는 report의 14개 계획 고장 case가 이 관측 창과 같은 시작·종료 시각에 묶여 있으므로, 다른 criterion이 모두 통과하고 관측 창이 `HEALTHY`여도 `MEASURED_PASS`를 내지 않고 거부한다(§1: 이 창에는 계획된 고장을 넣지 않는다). criterion이 실패한 report는 `MEASURED_FAIL`로 가져온다. 별도 창으로 나누기로 정했지만, importer가 그 창의 지정과 외부 관측 원본을 확인하기 전에는 이 거부를 풀지 않는다. receipt의 모든 필드와 `samplesSha256`, 자기 관측 표시, 5+4+1 target topology, report 시작·종료 시각, inventory revision, coverage가 원본과 다르거나 원본이 없거나 게시 불가 창이면 거부한다.
 - importer는 `selfObserved=false`, `selfObservedTargetAlias=null`, `independentExternalObservation=true`인 원본과 receipt만 독립 외부 관측으로 수용한다. 손으로 독립 외부 값으로 바꾼 receipt도 원본이 자기 관측이면 거부한다.
 - 저 coverage는 importer 입력 형식 오류가 아니라 기존 criterion대로 `MEASURED_FAIL`이다. reference-only dry-run은 physical samples 없이 `NOT_OBSERVED`를 유지한다.
 - 관측·요약 exit: 0 게시 가능+coverage 기준 충족+모든 10분 기록 제때+모든 구간 `HEALTHY`+창 단위 이유 없음(장비별 비정상 1% 이하, 마지막 경계 뒤 60초 이상 연속 없음), 1 게시 가능이지만 coverage나 서비스 상태 미달, 2 입력 거부, 3 미완료·조기 종료·중단(Ctrl-C 포함)·10분 기록 누락, 4 완료했지만 게시 불가다. `verify-progress`는 0 완료 창의 모든 구간 제때+`HEALTHY`, 1 기록은 온전하지만 서비스 상태가 `HEALTHY`가 아님, 2 잘못된 입력, 3 구간 누락·조기 종료·`STALLED`, 5 실행 중(지금까지만 확인)이다. 중단된 관측은 어느 명령에서도 0이 아니다. 자기 관측의 exit 0은 자기 관측 창의 기준 충족만 뜻하며 독립 외부 관측이나 AC-11 수용이 아니다.

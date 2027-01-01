@@ -29,9 +29,9 @@ RESULT = "ac11-aggregate-result.json"
 RECOVERY_TRIALS = None
 TARGETS = {**gate.REQUIRED_TARGET_BY_AXIS, LOAD: "s05-physical-five-node-ac05-v0"}
 FAULTS = {
-    "PITR-ARCHIVE-NONZERO/physical/operational": "WalArchiveFault",
-    "PITR-ARCHIVE-SILENT-EMPTY/physical/operational": "SilentArchiveLoss",
-    "PITR-RETENTION-INTERRUPTION/physical/operational": "RetentionInterruption",
+    "PITR-ARCHIVE-NONZERO/physical/operational-copy": "WalArchiveFault",
+    "PITR-ARCHIVE-SILENT-EMPTY/physical/operational-copy": "SilentArchiveLoss",
+    "PITR-RETENTION-INTERRUPTION/physical/operational-copy": "RetentionInterruption",
 }
 
 
