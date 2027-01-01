@@ -2694,8 +2694,16 @@
      "minimumPassed": 1
     },
     {
-     "name": "Zoom and Narrow Windows",
-     "minimumPassed": 3
+     "name": "Zoom 400 Percent",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Width 390",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Every Page Zoomed and Narrow",
+     "minimumPassed": 1
     },
     {
      "name": "Real Login Journey",
@@ -2996,14 +3004,34 @@
     },
     {
      "file": "journey\\.xml",
-     "minimumPassed": 3,
-     "artifact": "zoom-reflow",
-     "job": "Zoom and Narrow Windows",
+     "minimumPassed": 1,
+     "artifact": "zoom-400",
+     "job": "Zoom 400 Percent",
      "tests": {
       "tests.integration.test_zoom_reflow": [
-       "test_every_portal_page",
-       "test_width_390",
        "test_zoom_400"
+      ]
+     }
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "width-390",
+     "job": "Width 390",
+     "tests": {
+      "tests.integration.test_zoom_reflow": [
+       "test_width_390"
+      ]
+     }
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "every-page-narrow",
+     "job": "Every Page Zoomed and Narrow",
+     "tests": {
+      "tests.integration.test_zoom_reflow": [
+       "test_every_portal_page"
       ]
      }
     },
