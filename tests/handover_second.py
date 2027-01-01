@@ -147,6 +147,12 @@ def round_command(*args):
     return answer
 
 
+def field_environment():
+    tree = BASE/"repo"
+    roots = (tree/"tools",tree/"deploy/lan",tree/"services/control-plane/src",tree)
+    return dict(clean(),PYTHONPATH=os.pathsep.join(map(str,roots)))
+
+
 def journey(linux, cycle, doc):
     r = linux.r
     batch = sha(cycle.bundle/"batch.json")
@@ -163,8 +169,8 @@ def journey(linux, cycle, doc):
             assert pins == dict(re.findall(r"SCOPE (node[1-5]) ([0-9a-f]{64})",result))
             for slot in SLOTS:
                 renewal = authority(r.handover,batch,action,slot)
-                proc = sp.run([sys.executable,BASE/"renewal_step.py",action,batch,slot],
-                              stdin=sp.DEVNULL,capture_output=True,timeout=270,env=clean())
+                proc = sp.run([sys.executable,BASE/"repo/fieldtrial/renewal_step.py",action,batch,slot],
+                              stdin=sp.DEVNULL,capture_output=True,timeout=270,env=field_environment())
                 if proc.returncode or (slot+" verified").encode() not in proc.stdout:
                     raise RuntimeError("relay refused",action,slot,b"published" in proc.stdout,renewal.status()["phase"])
                 assert renewal.status()["phase"]=="verified"

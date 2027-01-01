@@ -29,7 +29,7 @@ jobs:
           path: access-trial
       - name: Prepare isolated relay
         run: |
-          echo '2787d9d101a86a42c78a4e0bd2e24adf0febf879d36c6542265a61a65b7fba4b  tests/site_renewal_step.py' | sha256sum -c
+          echo '098f804a0e4cd160fb4ab016b792eb84c91328346696094cdf60d42a03cc2512  tests/site_renewal_step.py' | sha256sum -c
           sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS env PATH="$PATH" bash tests/handover_relay_setup.sh init
       - name: Build deployment recipes and prepare isolated services
         run: |

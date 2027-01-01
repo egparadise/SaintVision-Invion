@@ -9,11 +9,10 @@ if [ "$1" = init ]; then
     install -Dm440 "$base/access/sudoers-sv-relay-renewal" /usr/local/share/sv-access/sudoers-sv-relay-renewal
     install -m755 "$base/access/sv-round" /usr/local/sbin/
     install -Dm600 access-trial/pc5/sv_round.py "$base/repo/fieldtrial/sv_round.py"
-    install -m600 tests/site_renewal_step.py "$base/renewal_step.py"
-    cp -r tools deploy services "$base/"
+    install -m600 tests/site_renewal_step.py "$base/repo/fieldtrial/renewal_step.py"
     cat > "$base/renewal-step" <<'END'
 #!/bin/sh
-exec /usr/bin/env -i PATH=/usr/bin:/bin /opt/saintvision/venv/bin/python -B /opt/saintvision/renewal_step.py "$@"
+exec /usr/bin/env -i PATH=/usr/bin:/bin PYTHONPATH=/opt/saintvision/repo/tools:/opt/saintvision/repo/deploy/lan:/opt/saintvision/repo/services/control-plane/src:/opt/saintvision/repo /opt/saintvision/venv/bin/python -B /opt/saintvision/repo/fieldtrial/renewal_step.py "$@"
 END
     chmod 755 "$base/renewal-step"
     touch /run/sv-round.lock

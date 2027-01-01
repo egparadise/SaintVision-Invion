@@ -10,7 +10,7 @@ import tempfile
 import time
 
 HOME = Path.home()/"SaintVisionIssuance"
-BASE = HOME/"product" if os.name=="nt" else Path("/opt/saintvision")
+BASE = Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(BASE/"tools"),str(BASE/"deploy/lan"),str(BASE),str(BASE/"services/control-plane/src")]
 import renewal_relay as relay
 from node_transition_approval import HEX, NODE, digest, require, secure
@@ -20,7 +20,7 @@ from node_fleet_preflight import utc
 ROOT=Path("/etc/saintvision/renewal-relay")
 TRUST=Path("/etc/saintvision/node-transition-approval")
 ENTRY="/opt/saintvision/renewal-step"
-NORMAL=BASE/"normal"
+NORMAL=Path("/opt/saintvision/normal")
 sys.path.extend([str(NORMAL/"tools"),str(NORMAL/"deploy/lan")])
 FILES={"install":"fleet-check.json","finalize":"commit-receipt.json"}
 
@@ -73,6 +73,10 @@ def manifest(raw,h,node):
     return m,rows
 
 
+class ExpiredPermit(ValueError):
+    pass
+
+
 def grant(raw,step,proposal,count,*,old=False):
     doc=relay.decode(raw)
     if step=="install":
@@ -83,7 +87,8 @@ def grant(raw,step,proposal,count,*,old=False):
                 and type(b["remaining"]) is int and 1<=b["remaining"]<=count and type(b["closure"]) is bool
                 and b["proposal"]==proposal and type(b["issued"]) in (float,int),"invalid permit")
         age=time.time()-b["issued"]
-        require(-2<=age<=60 or old,"expired grant")
+        if age>60 and not old:raise ExpiredPermit("expired grant")
+        require(-2<=age<=60 or old,"grant clock")
     else:
         require(doc["proposalDigest"]==proposal and doc["committed"] is True
                 and re.fullmatch("[0-9a-f]{128}",doc["controlSignature"]),"invalid commit")
@@ -377,10 +382,12 @@ def deliver(home,cfg,cmds,tail,rows,slots,install,close):
         for attempt in range(2):
             require(relay.approved_slots(cfg,h,step)==slots,"roster changed")
             raw=call(cmds,"node3","get",tail)
-            doc=grant(raw,step,rows[node],len(rows))
             try:
+                doc=grant(raw,step,rows[node],len(rows))
                 if slot=="node5":pc5(home,h,step,node,raw,rows)
                 else:require(call(cmds,slot,"put",tail,raw)==digest(raw).encode()+b"\n","receipt differs")
+            except ExpiredPermit:
+                continue
             except subprocess.CalledProcessError:
                 if step=="install" and time.time()>doc["body"]["issued"]+60:continue
                 raise
