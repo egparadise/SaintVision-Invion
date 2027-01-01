@@ -85,7 +85,7 @@ BLOCK = Path("prepare.ps1.txt").read_text("utf-8")
 def block(doc, answers=(), setup="-", timeout=400, **other):
     text = BLOCK
     for blank, value in {"<fieldtrial이 든 배포 사본 폴더의 절대 경로>": str(COPY), "<승인 기록에 적힌 채운 사전 등록 사본의 SHA-256 64자>": doc,
-                         "<python.org 설치 파일의 절대 경로. 관측용 Python이 이미 있으면 ->": str(setup)}.items():
+                         "<python.org 꾸러미 세 개가 든 폴더의 절대 경로. 관측용 Python이 이미 있으면 ->": str(setup)}.items():
         assert text.count(blank) == 1, blank
         text = text.replace(blank, value)
     for a, b in other.items():
