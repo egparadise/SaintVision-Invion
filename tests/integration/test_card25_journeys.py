@@ -319,8 +319,9 @@ def test_approvals_are_rejected_outdated_and_expire(monkeypatch, tmp_path):
         fresh = ctx.new_page()
         fresh.on("pageerror", lambda err: report["pageErrors"].append(type(err).__name__))
         login_actor("approver1", fresh)
-        fresh.get_by_role("button", name="승인 센터", exact=True).click()
+        # The screen opens the first request by itself, so its answer can come before the click on the request.
         with fresh.expect_response(lambda r: r.url.endswith("/"+aid+"/review")) as review:
+            fresh.get_by_role("button", name="승인 센터", exact=True).click()
             fresh.get_by_test_id("approval-item-"+aid).first.click()
         assert review.value.status == 200
         current = review.value.json()["approval"]
