@@ -1,0 +1,25 @@
+name: Disposable founding backup
+on:
+  push:
+    branches: [ci/codex/founding-backup-markers]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y age
+          python -m pip install pytest cryptography "psycopg[binary]"
+          sudo systemctl start postgresql
+          sudo -u postgres createuser --superuser root
+          sudo -u postgres createdb -O root backup_fixture
+          sudo env DISPOSABLE_FOUNDING=1 GITHUB_ACTIONS=true "$(which python)" -m pytest -q -s --tb=short tests/test_node_founding_backup.py
