@@ -108,7 +108,18 @@ def journey(tmp,mp,a):
         check("registered",True)
         logs=[]
         forbidden={token,*login.passwords.values()}
+        checks["private_referer"]=True
+        def request(req):
+            if re.search(r"[?&#](?:access_token|id_token|refresh_token|code)=",req.headers.get("referer","")):
+                checks["private_referer"]=False
         def response(r):
+            if r.url.endswith("/v1/operations/approval-mode"):
+                if r.status!=200:
+                    checks["mode_http_"+str(r.status)]=True
+            for path,name in (("/callback?","portal_headers"),("/approval-callback?","approval_headers")):
+                if r.url.startswith(login.origin+path):
+                    headers=r.headers
+                    checks[name]=checks.get(name,True) and (headers.get("referrer-policy","").split(",")[-1].strip()=="no-referrer" and "no-store" in headers.get("cache-control",""))
             if r.url.endswith("/protocol/openid-connect/token") and r.ok:
                 data=r.json()
                 forbidden.update(data[k] for k in ("access_token","refresh_token","id_token") if data.get(k))
@@ -123,6 +134,8 @@ def journey(tmp,mp,a):
                 checks["database_present"]=True
             for file in (tmp/"access",tmp/"errors"):
                 if file.exists():visible.append(file.read_text())
+            if any(re.search(r"[?&#](?:code|id_token|access_token|refresh_token)=",s) for s in visible):
+                return False
             return not any(value in s for s in visible for value in forbidden) and not re.search(r'eyJ[\w-]+\.eyJ[\w-]+\.'," ".join(visible))
         def enter():
             ctx=browser.new_context(viewport={"width":1550,"height":980},accept_downloads=True)
@@ -130,6 +143,7 @@ def journey(tmp,mp,a):
             p.on("console",lambda m:logs.append(m.text))
             p.on("pageerror",lambda err:logs.append(str(err)))
             p.on("response",response)
+            p.on("request",request)
             p.goto(login.origin+"/")
             p.get_by_role("button",name="조직 계정으로 로그인").click()
             login.sign_in(p,ACTOR)
@@ -141,12 +155,15 @@ def journey(tmp,mp,a):
             panel=p.get_by_test_id("approval-mode-panel")
             p.wait_for_timeout(1800)
             if not panel.is_visible():
+                checks["login_visible"]=p.get_by_role("button",name="조직 계정으로 로그인").is_visible()
                 checks["tab_reselected"]=True
                 tab.click()
             expect(panel).to_be_visible()
             if panel.get_attribute("data-mode")=="unknown":
                 checks["reread_needed"]=True
                 p.get_by_test_id("approval-mode-read").click()
+                p.wait_for_timeout(1500)
+                checks["reread_recovered"]=panel.get_attribute("data-mode")=="single-operator"
             expect(panel).to_have_attribute("data-mode","single-operator",timeout=15000)
             p.get_by_test_id("single-document-id").fill(doc)
             p.get_by_test_id("single-document-open").click()
