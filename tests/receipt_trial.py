@@ -77,6 +77,12 @@ def receipt(h,phase):
     assert hashes=={f:sha(d/f) for f in ("set.json","control.dump","minio.tar","objects.tar","working.tar","restore.tar")}
     assert "RELEASE_RECEIPT_OK "+phase in execute("finish",d,phase,sha(d/"set.json"),sha(copy))
     if phase=="S4":
+        path=d/"receipt.json"
+        check=sp.run(["bash","-euc",GATE],capture_output=True,
+                     env=dict(env,RECEIPT=str(path),RECEIPT_SHA=sha(path),
+                              NB193=str(SCRIPT),NB193_SHA=sha(SCRIPT),PYTHON_BIN=sys.executable))
+        assert check.returncode==3 and b"S12 only" in check.stderr and b"PC3 refused" not in check.stderr
+        print("FRESH_S4_WRONG_STAGE_REFUSED",flush=True)
         for name in WRITERS[:2]:
             run("docker","rm",name)
         run("docker","restart",m["Id"])

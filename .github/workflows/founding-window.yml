@@ -90,6 +90,8 @@ jobs:
           for label in "incomplete rejected" "other-epoch rejected" "prior-S8 rejected" "S11 restored, compared, removed"; do
             test "$(grep -Fc "NB137A $label" "$RUNNER_TEMP/founding.log")" = 1
           done
+          test "$(grep -Fc ACTIVE_WRITER_REFUSED "$RUNNER_TEMP/founding.log")" = 1
+          test "$(grep -Fc FRESH_S4_WRONG_STAGE_REFUSED "$RUNNER_TEMP/founding.log")" = 1
           test "$(grep -Fc STALE_S4_RECEIPT_REFUSED "$RUNNER_TEMP/founding.log")" = 1
           test "$(grep -Fc S12_RECEIPT_ACCEPTED "$RUNNER_TEMP/founding.log")" = 1
           test "$(grep -Fc MINIO_RESTORE_OK "$RUNNER_TEMP/founding.log")" = 2
