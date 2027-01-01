@@ -38,6 +38,10 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age
           python -m pip install . ./services/control-plane pytest httpx uvicorn
+      - name: Check isolated local SSH service
+        run: |
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS env PATH="$PATH" bash tests/four_live_setup.sh init
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS env PATH="$PATH" bash tests/four_live_setup.sh smoke
       - name: Build deployment recipes and prepare isolated services
         run: |
           set -euo pipefail
@@ -93,13 +97,12 @@ jobs:
             docker buildx build --load --build-context renewal="$RUNNER_TEMP/n" -f deploy/Dockerfile.pc5-manager -t layout-manager:trial .
           fi
           mkdir -p dist
-          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS env PATH="$PATH" bash tests/four_live_setup.sh init
           trap 'sudo chown -R "$(id -u):$(id -g)" dist' EXIT
           sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS,INV_TEST_ADMIN_DSN,INV_INITIAL_WINDOW,INV_FOUR_RELAY,INV_PENDING,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH \
             env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals \
             --junitxml="$PWD/dist/five-node-founding-${{ matrix.case }}.xml" tests/pg_founding_restricted.py > "$RUNNER_TEMP/founding.log" 2>&1 || {
               grep -E '(^FOUNDING_DRY FOUR_|^FOUR_|[.]py:[0-9]+:|^[a-zA-Z_/]+[.]py:[0-9]+: in |^E +[a-zA-Z_.]+Error:$|^worker-error|^worker-frame|^fleet-child|^FAILED |^STOP |^open refusal class)' "$RUNNER_TEMP/founding.log" | cut -c1-106 | tail -40
-              sudo grep -hE '(^FOUR_SETUP|^refused:|^sshd:|^mount:|^sudo:|^bash:|^fatal:|^unshare:|^중단:)' /root/four/*.log | cut -c1-100 || true
+              sudo find /root/four -maxdepth 1 -name "*.log" -exec grep -hE '(^FOUR_SETUP|^refused:|^sshd:|^mount:|^sudo:|^bash:|^fatal:|^unshare:|^중단:)' {} + | cut -c1-100 || true
               exit 1
             }
           grep -E '^FOUNDING_DRY FOUR_|^FOUR_|^.*passed in' "$RUNNER_TEMP/founding.log" | cut -c1-110

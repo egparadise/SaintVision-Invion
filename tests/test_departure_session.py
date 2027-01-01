@@ -75,3 +75,14 @@ def test_withdrawal_refused_under_membership_lock(session, monkeypatch, persiste
         departure.authorize(SimpleNamespace(execute=execute),None,None,state,None,(None,None,None),
                             None,None,apply=True,persisted=persisted,exceptional=True)
     assert calls == ["locked","withdrawn"]
+
+
+@pytest.mark.parametrize("record", [(), (1,)])
+def test_any_stale_generation_row_blocks_closure(session, record):
+    import node_renewal_unknown as work
+    def execute(query, params):
+        assert query.count("recovery_epoch IS DISTINCT FROM") == 2
+        assert params == ("tenant", ["run"], "tenant", ["run"])
+        return SimpleNamespace(fetchone=lambda:record)
+    with pytest.raises(ValueError):
+        work._rows(SimpleNamespace(execute=execute),"tenant","node",["run"],False)

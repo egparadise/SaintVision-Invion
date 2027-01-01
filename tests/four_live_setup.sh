@@ -33,6 +33,32 @@ END
     chmod 755 "$D/renewal-endpoint"
     exit 0
 fi
+if [ "$1" = smoke ]; then
+    mkdir -p /etc/saintvision/node-transition-approval
+    openssl genpkey -algorithm ED25519 | openssl pkey -pubout > "$D/access/bootstrap.pub"
+    openssl pkey -pubin -in "$D/access/bootstrap.pub" -outform DER | sha256sum | cut -c1-64 > "$D/access/bootstrap.spki-sha256"
+    cp "$D/access/bootstrap.pub" "$D/access/ca.pem"
+    echo '{}' > "$D/access/scope.json"
+    chmod 644 "$D/access"/{bootstrap.pub,bootstrap.spki-sha256,ca.pem,scope.json}
+    unshare --mount --propagation private bash "$0" node1 24000 > "$lab/smoke.log" 2>&1 &
+    server=$!
+    trap 'kill "$server" 2>/dev/null || true' EXIT
+    for _ in {1..100}; do
+        if test -s "$lab/node1/sshd.pid"; then
+            echo FOUR_SETUP_SMOKE_OK
+            kill "$server"
+            wait "$server" || true
+            mv "$lab/node1" "$lab/smoke-node1"
+            rmdir /etc/saintvision/node-transition-approval
+            exit 0
+        fi
+        kill -0 "$server" 2>/dev/null || break
+        sleep .1
+    done
+    grep -E '^FOUR_SETUP|^중단:|^mount:|^unshare:|^sudo:|^bash:|^sshd:|^fatal:' "$lab/smoke.log" || true
+    sed -E 's/[a-zA-Z0-9+\/=]{30,}/FILTERED/g' "$lab/smoke.log" | tail -8
+    exit 1
+fi
 slot=$1
 dir=$lab/$slot
 mkdir -p "$dir/archive" "$dir/keys" "$dir/settings/node-transition-approval"
