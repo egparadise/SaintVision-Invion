@@ -34,11 +34,12 @@ def main():
     parser.add_argument("action", choices=("before","after","ready"))
     parser.add_argument("--image", required=True)
     parser.add_argument("--proof")
+    parser.add_argument("--port",type=int)
     args = parser.parse_args()
     require(re.fullmatch("sha256:[a-f0-9]{64}", args.image), "approved manager image ID required")
     def docker(*args):
         return subprocess.run([*engine(), *args], capture_output=True, check=True, timeout=45,
-                              stdin=subprocess.DEVNULL).stdout.decode("ascii").strip()
+                              stdin=subprocess.DEVNULL).stdout.decode("utf8").strip()
     def version():
         values = docker("version","--format","{{.Client.Version}} {{.Server.Version}} {{.Server.APIVersion}}").split()
         require(len(values)==3 and min(int(v.split(".")[0]) for v in values[:2]) >= 26
@@ -47,7 +48,7 @@ def main():
     ready = args.action == "ready"
     if ready:
         import pc5_ready as gate
-        backend = gate.prepare(docker)
+        backend = gate.prepare(docker,args.port)
     versions = version()
     if not ready:
         print("Docker client, server, API", *versions)

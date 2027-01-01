@@ -1,5 +1,8 @@
 """Interactive Desktop gate. The operator, never this process, restarts Desktop."""
+import hashlib
 import json
+import re
+from pathlib import PurePosixPath
 import os
 from pathlib import Path
 import subprocess
@@ -7,7 +10,7 @@ import time
 from datetime import datetime, timezone
 
 from node_transition_approval import HEX, require
-from pc5_manager import SOCKET
+from pc5_manager import BASE, SOCKET, VOLUME
 
 
 def updates(path):
@@ -64,22 +67,60 @@ def settings():
     updates(Path(os.environ["APPDATA"])/"Docker/settings-store.json")
 
 
-def prepare(docker):
+def inventory(docker, port, exclude=None, show=False):
+    require(type(port) is int and 1 <= port <= 65535, "approved node port required")
+    require(VOLUME not in docker("volume","ls","-q").splitlines(), "node volume already exists")
+    result = {}
+    for cid in docker("ps", "-aq", "--no-trunc").split():
+        if cid == exclude:
+            continue
+        require(HEX.fullmatch(cid) and cid not in result, "ambiguous container")
+        doc, = json.loads(docker("inspect", "--type=container", cid))
+        name = doc["Name"]
+        require(doc["Id"] == cid and re.fullmatch(r"/[a-zA-Z0-9_.-]+", name)
+                and not name.lower().startswith(("/saintvision-nod_", "/sv-pc5-")), "node name collision")
+        host, state = doc["HostConfig"], doc["State"]
+        policy = host["RestartPolicy"]["Name"]
+        status = state["Status"]
+        require(not state["Paused"] and not state["Restarting"] and not state["Dead"]
+                and ((status=="running" and state["Running"] is True and policy=="always")
+                     or (status in ("created","exited") and state["Running"] is False and policy in ("no",""))),
+                "existing workload cannot safely resume")
+        require(host["NetworkMode"] != "host" and not host["Privileged"] and not host.get("PublishAllPorts"),
+                "cannot establish port or socket isolation")
+        for bindings in (host["PortBindings"], doc["NetworkSettings"]["Ports"]):
+            for entries in (bindings or {}).values():
+                for entry in entries or ():
+                    value = entry["HostPort"]
+                    require(value.isdecimal() and 1 <= int(value) <= 65535 and int(value)!=port, "port collision")
+        for mount in doc["Mounts"]:
+            source = PurePosixPath(mount["Source"])
+            require(mount["Type"] != "npipe" and mount.get("Name") != VOLUME
+                    and "docker.sock" not in str(mount).lower() and "docker_engine" not in str(mount).lower()
+                    and source not in PurePosixPath(SOCKET).parents and source not in PurePosixPath("/run/docker.sock").parents
+                    and source not in PurePosixPath(BASE).parents and PurePosixPath(BASE) not in (source,*source.parents),
+                    "reserved volume or socket")
+        # Keep only the digest in process memory. Never echo configuration or environment values.
+        stable = [name, doc["Image"], doc["Config"], host, doc["Mounts"], status]
+        result[cid] = hashlib.sha256(json.dumps(stable,sort_keys=True).encode()).digest()
+        if show:
+            print(name, status, policy, flush=True)
+    return result
+
+
+def prepare(docker, port):
     settings()
     before = desktop()
     require(before, "Desktop backend required")
-    require(not docker("ps", "-aq", "--filter", "status=running") and
-            not docker("ps", "-aq", "--filter", "status=paused") and
-            not docker("ps", "-aq", "--filter", "status=restarting"), "existing workloads must be idle")
-    for cid in docker("ps", "-aq", "--no-trunc").split():
-        require(HEX.fullmatch(cid) and docker("inspect", "--type=container", "--format",
-                "{{.HostConfig.RestartPolicy.Name}}", cid) in ("no", ""), "existing restart policy")
-    require(input("Confirm updates are OFF. Type RESTART to begin the manual Desktop restart: ") == "RESTART",
+    existing = inventory(docker,port,show=True)
+    require(input("Updates OFF and temporary interruption of listed running containers accepted? Type RESTART: ") == "RESTART",
             "restart not confirmed")
-    return before
+    return before, existing, port
 
 
-def restart(docker, image, label, token, before):
+def restart(docker, image, label, token, baseline):
+    before, existing, port = baseline
+    require(inventory(docker,port) == existing, "workloads changed before restart")
     cid = docker("run", "-d", "--pull=never", "--restart=no", "--network=none", "--read-only",
                  "--security-opt=no-new-privileges", "--cap-drop=ALL", "--label", label+"="+token,
                  "--entrypoint", "/usr/local/bin/python", image, "-I", "-B", "-c", "import time;time.sleep(1800)")
@@ -109,5 +150,6 @@ def restart(docker, image, label, token, before):
     up = datetime.now(timezone.utc).isoformat(timespec="seconds")
     settings()
     require(state("exited") == started, "probe restarted")
+    require(inventory(docker,port,cid) == existing, "existing workloads did not return unchanged")
     require(docker("rm", cid) == cid, "probe cleanup failed")
     return down, up

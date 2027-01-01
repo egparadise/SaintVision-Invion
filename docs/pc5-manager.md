@@ -28,14 +28,14 @@ PC5에 승인한 이미지를 적재하고 독립적으로 확인한 sha256: 이
 
 Docker Desktop 자동 업데이트를 끄고 창설부터 24시간 관측 완료까지 유지한다. [Docker Engine 26.0](https://docs.docker.com/engine/release-notes/26.0/) 이상과 CLI 26.0 이상, API 1.45 이상이 필요하다. 시험은 승인한 관리 이미지와 무작위 이름의 일회용 볼륨만 쓴다.
 
-1. 기존 작업을 중단하지 않도록 실행 중이거나 자동으로 다시 시작할 컨테이너가 없는 준비일에 한다. 정지된 컨테이너도 재시작 정책이 no 또는 미지정이어야 한다. always, unless-stopped, on-failure 등이 하나라도 있으면 시험 전에 중단한다. 기존 컨테이너를 삭제하거나 정책을 바꾸지 말고 소유자와 별도로 결정한다. Desktop 설정에서 업데이트 확인과 자동 다운로드, 구성 요소 자동 업데이트를 모두 끈다. 도구는 Windows의 [설정 파일](https://docs.docker.com/desktop/settings-and-maintenance/settings/)을 재시작 전후에 읽는다. 값이 없거나 관리 정책 파일이 있으면 중단한다.
-2. Orca 밖의 Windows PowerShell에서 승인된 저장소 폴더로 이동하고 아래 한 줄을 실행한다. 승인한 관리 이미지 ID를 넣는다.
+1. 정지된 컨테이너는 재시작 정책이 no 또는 미지정이어야 한다. 정지된 always가 있으면 중단하고 소유자와 별도로 결정한다. 실행 중인 컨테이너는 always이며 재시작 동안 잠시 중단해도 되는 경우에만 허용한다. 노드 이름, 볼륨, 승인 외부 포트나 Docker 소켓과 겹치면 중단한다. 기존 컨테이너 설정과 볼륨은 변경하지 않는다. Desktop 설정에서 업데이트 확인과 자동 다운로드, 구성 요소 자동 업데이트를 모두 끈다. 도구는 Windows의 [설정 파일](https://docs.docker.com/desktop/settings-and-maintenance/settings/)을 재시작 전후에 읽는다. 값이 없거나 관리 정책 파일이 있으면 중단한다.
+2. Orca 밖의 Windows PowerShell에서 승인된 저장소 폴더로 이동하고 아래 한 줄을 실행한다. 승인한 관리 이미지 ID와 node5가 사용할 외부 포트를 각각 `$manager`와 `$port`에 넣는다.
 
 ```powershell
-python -B tools/pc5_volume_check.py ready --image $manager
+python -B tools/pc5_volume_check.py ready --image $manager --port $port
 ```
 
-3. 설정을 확인하고 `RESTART`를 입력한다. 종료 안내가 나오면 사용자가 직접 Desktop을 완전히 종료한다. 시작 안내가 나온 뒤에만 직접 다시 켠다. 도구가 Desktop을 조작하지 않는다. 각 단계에서 최대 5분 기다린다.
+3. 화면에 나온 기존 컨테이너의 이름과 상태를 확인하고 실행 중인 항목의 일시 중단에 동의할 때만 `RESTART`를 입력한다. 종료 안내가 나오면 사용자가 직접 Desktop을 완전히 종료한다. 시작 안내가 나온 뒤에만 직접 다시 켠다. 도구가 Desktop을 조작하지 않는다. 각 단계에서 최대 5분 기다린다.
 4. 마지막 한 줄이 `PC5_READY_OK`로 시작할 때만 S3로 간다. 종료와 복귀 관측 시각은 UTC다. 버전과 소켓 그룹, UID 1000의 소켓 접근, 시험용 컨테이너의 재기동 여부, 볼륨과 표식의 소유자·권한·읽기 전용 연결·내용 해시를 대조한다. 소켓은 그룹 조회와 고정된 GET /_ping 검사에서만 연결한다. 읽기 전용 마운트도 데몬 제어 권한이 있으므로 승인된 관리 이미지로만 검사한다.
 5. 성공하면 방금 만든 시험 컨테이너와 볼륨만 제거한다. 중단되면 남은 시험 자료를 임의로 삭제하지 말고 보고한다. 기존 before와 after 결과만으로 창설하지 않는다. 실제 업데이트 전후에도 각각 다시 확인한다.
 
