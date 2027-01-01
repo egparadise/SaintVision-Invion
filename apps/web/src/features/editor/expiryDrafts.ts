@@ -59,7 +59,7 @@ export function hasSuspendedEdits() { return locked; }
 export async function mayEdit(project: string, provisional?: string) {
   const value = await apiClient<{projectId: string; canRequest: boolean}>(
     `/v1/projects/${encodeURIComponent(project)}/permission`,
-    { signal: AbortSignal.timeout(10_000), ...(provisional && {headers: {Authorization: `Bearer ${provisional}`}}) }
+    { method: 'GET', signal: AbortSignal.timeout(10_000), ...(provisional && {headers: {Authorization: `Bearer ${provisional}`}}) }
   );
   if (value.projectId !== project || typeof value.canRequest !== 'boolean') throw new Error('권한 응답을 확인하지 못했습니다.');
   return value.canRequest;
