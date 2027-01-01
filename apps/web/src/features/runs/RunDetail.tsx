@@ -614,13 +614,13 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       )}
 
       {/* Top Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+      <div className="run-detail-wrap" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
+        <div className="run-detail-wrap" style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
           <Button variant="ghost" size="sm" onClick={onBack}>
             ← 목록으로
           </Button>
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <div className="run-detail-wrap" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <h2 style={{ fontSize: '1.25rem', fontWeight: 600 }}>
                 Run 상세: <code>{run.id}</code>
               </h2>
@@ -710,7 +710,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: '8px' }}>
+        <div className="run-detail-wrap" style={{ display: 'flex', gap: '8px' }}>
           {run.state === 'recovering' && (
             <Button variant="primary" size="md" onClick={handlePrepareResume} disabled={isPreparingResume}>
               {isPreparingResume ? '준비 중...' : '🚀 재개 Step 승인 준비 (ADR-044)'}
@@ -1130,6 +1130,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
 
       {/* 5 Tabs */}
       <div
+        className="run-detail-wrap"
         style={{
           display: 'flex',
           gap: '8px',
@@ -1609,7 +1610,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               border: '1px solid var(--color-border-subtle)',
               marginBottom: '24px',
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(200px, 100%), 1fr))',
               gap: '16px',
             }}
           >
