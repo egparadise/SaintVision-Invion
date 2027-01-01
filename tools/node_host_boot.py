@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -28,6 +29,9 @@ FIRST = "saintvision/founding-first-start/v1"
 
 
 def confirm_first(root, binding, admitted_at=None):
+    from node_fixed_host import check_binding
+    require("journalObject" in binding, "durable founding markers required")
+    check_binding(binding)
     require(not any(os.path.lexists(root/n) for n in (
         "initial-created-start.json", "initial-created-start.done", "initial.json", "initial.sig",
         "created-start.json", "created-start.sig")), "mixed initial history")
@@ -68,6 +72,25 @@ def pin(root, previous, *, admitted_at=None):
     now = datetime.now(timezone.utc)
     require(leaf.not_valid_before_utc <= now < leaf.not_valid_after_utc, "node certificate outside validity")
     policy = read(binding, "peer-policy.json")
+    if "journalObject" in binding:
+        from node_fixed_files import checked_file, directory, verify_directory
+        with directory(binding,"state") as fd:
+            journal = os.open("journal",os.O_RDONLY|os.O_NOFOLLOW|os.O_DIRECTORY,dir_fd=fd)
+            try:
+                verify_directory(journal,binding,"journal")
+                identity, info = checked_file(journal,"identity.json")
+                require(info.st_uid==1000 and stat.S_IMODE(info.st_mode)==0o600 and
+                        json.loads(identity,object_pairs_hook=unique)==dict(
+                            Tenant=binding["tenant"],Node=binding["node"],Epoch=binding["epoch"]),
+                        "journal identity differs")
+            finally:
+                os.close(journal)
+        actual = json.loads(policy,object_pairs_hook=unique)
+        uri = f'spiffe://saintvision.ai/tenant/{binding["tenant"]}/node/{binding["node"]}/epoch/{binding["epoch"]}'
+        require((actual["tenantId"],actual["nodeId"],actual["recoveryEpoch"])==
+                (binding["tenant"],binding["node"],binding["epoch"]) and
+                leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+                .get_values_for_type(x509.UniformResourceIdentifier)==[uri], "boot identity differs")
     require(journal_floor(binding) == expected_floor(policy), "current journal floor required")
     return dict(tenant=binding["tenant"], epoch=binding["epoch"], node=binding["node"],
                 container=cid, previous=previous, layout=binding["layout"],

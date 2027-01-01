@@ -29,6 +29,7 @@ def test_closed_founding(monkeypatch):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, PrivateFormat, NoEncryption
     import node_fixed_host
+    import node_signed_layout
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir="/root") as location:
         root = Path(location)
@@ -47,23 +48,43 @@ def test_closed_founding(monkeypatch):
         doc = dict(purpose="saintvision/node-fleet-founding/v1", tenant=str(uuid.uuid4()),
                    epoch=str(uuid.uuid4()), operation=str(uuid.uuid4()), members={}, planDigest="a"*64,
                    renewal=dict(controlExpiry=end, nodeExpiries=dict.fromkeys(b.SLOTS,end)))
+        signer=Ed25519PrivateKey.generate()
+        public=signer.public_key()
+        pin=b.digest(public.public_bytes(Encoding.DER,PublicFormat.SubjectPublicKeyInfo))
+        (cfg/"operator.pub").write_bytes(public.public_bytes(Encoding.PEM,PublicFormat.SubjectPublicKeyInfo))
+        (cfg/"operator.spki-sha256").write_text(pin)
         hosts = {}
         for index, slot in enumerate(b.SLOTS, 1):
             key = Ed25519PrivateKey.generate()
             cert = (x509.CertificateBuilder().issuer_name(x509.Name([])).subject_name(x509.Name([]))
                     .public_key(key.public_key()).serial_number(index).not_valid_before(now)
                     .not_valid_after(now+timedelta(hours=24)).sign(key,None))
-            source = root/slot
-            (source/"state").mkdir(parents=True)
+            worker = root/slot
+            worker.mkdir()
+            source = root/(slot+"-config")
+            (source/"state/journal").mkdir(parents=True)
+            for directory in (source/"state",source/"state/journal"):
+                os.chown(directory,1000,1000)
+            objects=node_fixed_host.founding_objects(source,create=True)
             (source/"node-cert.pem").write_bytes(cert.public_bytes(Encoding.PEM))
             (source/"node-key.pem").write_bytes(key.private_bytes(Encoding.PEM,PrivateFormat.PKCS8,NoEncryption()))
             os.chown(source/"node-key.pem",1000,1000)
             (source/"state/peer-policy.json").write_bytes(slot.encode())
             node = "nod_"+str(index)*26
             doc["members"][slot] = dict(id=node, leaf=b.digest(cert.public_bytes(Encoding.DER)),
-                                        policy=b.digest(slot.encode()), layout=dict(policyDirectory="/state"))
-            hosts[source] = dict(tenant=doc["tenant"],epoch=doc["epoch"],node=node,
-                                 configSource=str(source),stateSource=str(source/"state"))
+                                        policy=b.digest(slot.encode()), executable="e"*64, layout=dict(policyDirectory="/state"))
+            common=dict(tenant=doc["tenant"],epoch=doc["epoch"],node=node,expires=end,generation=1,
+                        configSource=str(source),stateSource=str(source/"state"))
+            layout=dict(common,purpose=node_signed_layout.PURPOSE)
+            host=hosts[worker]=dict(common,purpose=node_fixed_host.PURPOSE,container="f"*64,workerRoot=str(worker),
+                configObject=objects[0],stateObject=objects[1],journalObject=objects[2],
+                executable="e"*64,layout=b.digest(b.canonical(layout)))
+            (source/"transition-layout").mkdir()
+            for data,folder,stem in ((host,worker,"fixed-host"),(layout,source/"transition-layout","layout")):
+                payload=b.canonical(data)
+                (folder/(stem+".json")).write_bytes(payload)
+                (folder/(stem+".sig")).write_bytes(signer.sign(data["purpose"].encode()+b"\0"+payload))
+            node_fixed_host.check_sources(host)
         monkeypatch.setattr(node_fixed_host,"inspect_target",lambda path:(hosts[path],None))
         service = root/"service"
         service.write_text("[fixture]\ndbname=backup_fixture\nuser=root\n")
@@ -99,16 +120,67 @@ def test_closed_founding(monkeypatch):
                     files[name]=b.receive(dest,name,spool)
                     assert b"PRIVATE KEY" not in (dest/name).read_bytes()
         print("11 age ciphertexts")
+        import io
+        import shutil
+        from cryptography.exceptions import InvalidSignature
+        worker=root/"node1"
+        host=hosts[worker]
+        source=Path(host["configSource"])
+        restored=root/"restored"
+        shutil.copytree(source,restored)
+        for d in (restored/"state",restored/"state/journal"):
+            os.chown(d,1000,1000)
+        source.rename(root/"original")
+        restored.rename(source)
+        with pytest.raises(ValueError, match="changed founding storage"):
+            node_fixed_host.check_sources(host)
+        source.rename(restored)
+        (root/"original").rename(source)
+        node_fixed_host.check_sources(host)
+        print("new inodes with identical marker bytes rejected")
+        # Exercise the actual tar reader independently of the live container inspection.
+        def collect(slot,role):
+            worker=root/slot
+            host=hosts[worker]
+            stream=io.BytesIO()
+            b.archive(Path(host[role+"Source"]),role,stream,worker,host)
+            stream.seek(0)
+            return b.inspect_tar(stream,doc["members"][slot],role)
+        evidence={m["id"]+"-"+role+".tar":collect(slot,role)
+                  for slot,m in doc["members"].items() for role in b.ROLES}
+        b.verify_objects(doc,evidence,cfg)
+        for role,member in [("config",b.MARKER),("state",b.MARKER),("state","journal/"+b.MARKER),
+                            *(("config",k) for k in b.BINDING+b.LAYOUT)]:
+            name=doc["members"]["node1"]["id"]+"-"+role+".tar"
+            def path(slot):
+                if member in b.BINDING:
+                    return root/slot/Path(member).name
+                return Path(hosts[root/slot][role+"Source"])/member
+            original=path("node1")
+            saved=original.read_bytes()
+            mode=original.stat().st_mode & 0o777
+            original.rename(root/"retained")
+            with pytest.raises((ValueError,FileNotFoundError)):
+                collect("node1",role)
+            for replacement in (bytes([saved[0]^1])+saved[1:],path("node2").read_bytes()):
+                original.write_bytes(replacement)
+                original.chmod(mode)
+                with pytest.raises((ValueError,InvalidSignature)):
+                    b.verify_objects(doc,{**evidence,name:collect("node1",role)},cfg)
+            original.unlink()
+            (root/"retained").rename(original)
+            node_fixed_host.check_sources(host)
+        print("missing, changed and cross-node markers, host and layout signatures rejected")
         bad = dict(files)
         bad.pop(b.DB)
         with pytest.raises(ValueError):
-            b.draft(dest,identity,doc,bad,expires)
+            b.draft(dest,identity,doc,bad,expires,cfg)
         one, two = sorted(k for k in files if k.endswith("config.tar"))[:2]
         original=(dest/one).read_bytes()
         for content in ((dest/two).read_bytes(),original[:-1]):
             (dest/one).write_bytes(content)
             with pytest.raises(ValueError):
-                b.draft(dest,identity,doc,{**files,one:b.digest(content)},expires)
+                b.draft(dest,identity,doc,{**files,one:b.digest(content)},expires,cfg)
             assert not (dest/"backup.json").exists()
         (dest/one).write_bytes(original)
         pid=os.fork()
@@ -119,18 +191,13 @@ def test_closed_founding(monkeypatch):
                         if entry.name=="node-key.pem" and b"PRIVATE KEY" in tar.extractfile(entry).read():
                             os.kill(os.getpid(),signal.SIGKILL)
             b.inspect_tar=cut
-            b.draft(dest,identity,doc,files,expires)
+            b.draft(dest,identity,doc,files,expires,cfg)
             os._exit(2)
         assert os.waitstatus_to_exitcode(os.waitpid(pid,0)[1])==-signal.SIGKILL
         assert {p.name for p in dest.iterdir()} == set(files)
         assert all(b"PRIVATE KEY" not in p.read_bytes() for p in dest.iterdir())
         print("SIGKILL after plaintext in memory: only ciphertext remains")
-        data=b.draft(dest,identity,doc,files,expires)
-        signer=Ed25519PrivateKey.generate()
-        public=signer.public_key()
-        pin=b.digest(public.public_bytes(Encoding.DER,PublicFormat.SubjectPublicKeyInfo))
-        (cfg/"operator.pub").write_bytes(public.public_bytes(Encoding.PEM,PublicFormat.SubjectPublicKeyInfo))
-        (cfg/"operator.spki-sha256").write_text(pin)
+        data=b.draft(dest,identity,doc,files,expires,cfg)
         with pytest.raises(ValueError):
             relay.sign(data,doc,Ed25519PrivateKey.generate(),pin,expires)
         signature=relay.sign(data,doc,signer,pin,expires)

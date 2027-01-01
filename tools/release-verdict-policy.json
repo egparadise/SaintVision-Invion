@@ -3520,6 +3520,27 @@
      }
     },
     {
+     "file": "pc5\\-renewal\\.xml",
+     "job": "founding-backup",
+     "artifact": "lane-only-founding-backup",
+     "minimumPassed": 11,
+     "tests": {
+      "tests.test_pc5_renewal": [
+       "test_exact_inbox[issuer-key.pem]",
+       "test_exact_inbox[node-key.pem]",
+       "test_exact_inbox[node4.json]",
+       "test_exact_inbox[scope.json]",
+       "test_exact_inbox[unexpected]",
+       "test_export_interrupted",
+       "test_install_expired_during_copy",
+       "test_lost_first_result_checks_active_archive_and_consumption",
+       "test_no_missing_volume_creation",
+       "test_no_socket_on_transfer",
+       "test_round_scope"
+      ]
+     }
+    },
+    {
      "file": "five\\-node\\-founding\\-initial\\-two\\-renewals\\.xml",
      "job": "five-node-founding (initial-two-renewals)",
      "artifact": "lane-only-five-node-founding-initial-two-renewals",
@@ -5287,7 +5308,7 @@
     },
     {
      "file": "start\\-isolation\\.xml",
-     "minimumPassed": 7,
+     "minimumPassed": 8,
      "job": "boot",
      "artifact": "node-boot-junit",
      "tests": {
@@ -5295,6 +5316,7 @@
        "test_busy_cannot_claim_stopped",
        "test_expired_while_waiting_never_starts[initial]",
        "test_expired_while_waiting_never_starts[renewal]",
+       "test_founding_and_replacement_projection",
        "test_serialized_start[contain-isolate]",
        "test_serialized_start[contain-retire]",
        "test_serialized_start[start-isolate]",
@@ -5835,6 +5857,10 @@
   {
    "test": "tests\\.node_start_isolation::test_expired_while_waiting_never_starts\\[renewal\\]",
    "reason": "격리·퇴역과 시작의 순서, 잠금 경합과 대기 중 승인 만료를 확인합니다."
+  },
+  {
+   "test": "tests\\.node_start_isolation::test_founding_and_replacement_projection",
+   "reason": "실제 Docker로 만든 창설과 교체 컨테이너의 폴더 연결이 서명 검사기가 요구하는 rprivate인지 확인합니다."
   },
   {
    "test": "tests\\.test_card150_current::test_remote_recipe_stays_pinned_without_claiming_a_remote_build",
@@ -8557,6 +8583,14 @@
    "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
   },
   {
+   "test": "tests\\.core\\.test_transition_definer_profile::test_the_profile_without_the_renewal_extension_matches_its_pin\\[True\\]",
+   "reason": "전환 정책이 바뀌면 갱신 확장이 없는 백업의 기준값도 함께 바뀌어야 백업 확인과 복원이 거절되지 않습니다."
+  },
+  {
+   "test": "tests\\.core\\.test_transition_definer_profile::test_the_profile_without_the_renewal_extension_matches_its_pin\\[False\\]",
+   "reason": "전환 정책이 바뀌면 갱신 확장이 없는 백업의 기준값도 함께 바뀌어야 백업 확인과 복원이 거절되지 않습니다."
+  },
+  {
    "test": "tests\\.integration\\.test_approval_login_postgres::test_login_measurement_isolated_in_default_mode",
    "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
   },
@@ -10529,6 +10563,10 @@
    "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
   },
   {
+   "test": "tests\\.test_node_layout_fleet::test_refuse_before_signing\\[propagation\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
    "test": "tests\\.test_node_layout_fleet::test_five_recheck_before_sign\\[False\\]",
    "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
   },
@@ -10563,6 +10601,82 @@
   {
    "test": "tests\\.test_node_layout_fleet::test_no_mixed_or_missing_completion",
    "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[Name\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[Source\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[Driver\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[ReadOnly\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[NoCopy\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[Subpath\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[Options\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[linux\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_volume_only_for_pc5\\[signature\\]",
+   "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_signed_renewal_context\\[node1\\]",
+   "reason": "서명할 때와 갱신할 때가 같은 배치 검사를 써서, PC5의 볼륨 배치도 첫 갱신에서 받아들여야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_signed_renewal_context\\[node2\\]",
+   "reason": "서명할 때와 갱신할 때가 같은 배치 검사를 써서, PC5의 볼륨 배치도 첫 갱신에서 받아들여야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_signed_renewal_context\\[node3\\]",
+   "reason": "서명할 때와 갱신할 때가 같은 배치 검사를 써서, PC5의 볼륨 배치도 첫 갱신에서 받아들여야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_signed_renewal_context\\[node4\\]",
+   "reason": "서명할 때와 갱신할 때가 같은 배치 검사를 써서, PC5의 볼륨 배치도 첫 갱신에서 받아들여야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_signed_renewal_context\\[node5\\]",
+   "reason": "서명할 때와 갱신할 때가 같은 배치 검사를 써서, PC5의 볼륨 배치도 첫 갱신에서 받아들여야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_durable_source_set\\[node1\\]",
+   "reason": "새 창설은 바뀔 수 있는 디스크 장치 번호 대신 세 폴더의 표식을 모두 서명하고 대조해야 재부팅 뒤에도 같은 노드로 기동합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_durable_source_set\\[node2\\]",
+   "reason": "새 창설은 바뀔 수 있는 디스크 장치 번호 대신 세 폴더의 표식을 모두 서명하고 대조해야 재부팅 뒤에도 같은 노드로 기동합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_durable_source_set\\[node3\\]",
+   "reason": "새 창설은 바뀔 수 있는 디스크 장치 번호 대신 세 폴더의 표식을 모두 서명하고 대조해야 재부팅 뒤에도 같은 노드로 기동합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_durable_source_set\\[node4\\]",
+   "reason": "새 창설은 바뀔 수 있는 디스크 장치 번호 대신 세 폴더의 표식을 모두 서명하고 대조해야 재부팅 뒤에도 같은 노드로 기동합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_durable_source_set\\[node5\\]",
+   "reason": "새 창설은 바뀔 수 있는 디스크 장치 번호 대신 세 폴더의 표식을 모두 서명하고 대조해야 재부팅 뒤에도 같은 노드로 기동합니다."
   },
   {
    "test": "tests\\.test_founding_execution::test_release_image_missing_is_not_a_manual_override",
@@ -10619,6 +10733,58 @@
   {
    "test": "tests\\.test_pc5_material::test_offline_import_command",
    "reason": "PC5는 확인된 창설 자료만 들여오고 생성 계획을 마지막에 게시해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_material::test_independent_operator_pin",
+   "reason": "PC5의 확인 공개키와 백업 수신자는 따로 받은 지문과 같을 때만 반입해야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_material::test_successor_backup_uses_final_pin_and_slot",
+   "reason": "PC5의 확인 공개키와 백업 수신자는 따로 받은 지문과 같을 때만 반입해야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_renewal::test_exact_inbox\\[node\\-key\\.pem\\]",
+   "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_renewal::test_exact_inbox\\[issuer\\-key\\.pem\\]",
+   "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_renewal::test_exact_inbox\\[node4\\.json\\]",
+   "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_renewal::test_exact_inbox\\[scope\\.json\\]",
+   "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_renewal::test_exact_inbox\\[unexpected\\]",
+   "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_renewal::test_round_scope",
+   "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_renewal::test_install_expired_during_copy",
+   "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_renewal::test_no_socket_on_transfer",
+   "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_renewal::test_no_missing_volume_creation",
+   "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_renewal::test_export_interrupted",
+   "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_renewal::test_lost_first_result_checks_active_archive_and_consumption",
+   "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
   }
  ],
  "exceptions": [

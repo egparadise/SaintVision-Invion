@@ -22,6 +22,10 @@ TRUST_NAME = "node-transition-approval"
 
 def inputs(path, limits, protect):
     names = FILES | ({"limits.json"} if limits != "-" else set())
+    return collect(path, names, protect)
+
+
+def collect(path, names, protect):
     require({p.name for p in protect(path).iterdir()} == names, "unexpected input files")
     files = {}
     for name in names:
@@ -109,7 +113,6 @@ def verify(path, expected, uid, mode):
 
 def install(home, files, plan):
     import fcntl
-    import ctypes
     from node_transition_approval import secure
     config = home / "config"
     state = config / "state"
@@ -129,7 +132,7 @@ def install(home, files, plan):
         items = [(config / "client-ca.pem", files["ca.pem"], 0, 0o444),
                  (config / "node-cert.pem", files["node-cert.pem"], 0, 0o444),
                  (config / "launch-signer.pub", files["signer.pub"], 0, 0o444),
-                 (state / "peer-policy.json", files["peer-policy.json"], 1000, 0o600)]
+                 (state / "peer-policy.json", files["peer-policy.json"], 0, 0o444)]
         if "limits.json" in files:
             items.append((config / "limits.json", files["limits.json"], 0, 0o444))
         else:
@@ -137,36 +140,92 @@ def install(home, files, plan):
         items += [(config / "node-key.pem", files["node-key.pem"], 1000, 0o400),
                   (trust / "create-founding.json", plan, 0, 0o600)]
         # The plan is the commit marker. No creation can see it before all files verify.
-        for item in items:
-            if os.path.lexists(item[0]):
-                verify(*item)
-            else:
-                require(not os.path.lexists(items[-1][0]), "incomplete committed material")
-        for path, raw, uid, mode in items:
-            if not os.path.lexists(path):
-                with tempfile.NamedTemporaryFile(dir=home, delete=False) as out:
-                    temp = Path(out.name)
-                    out.write(raw)
-                    out.flush()
-                    os.fchmod(out.fileno(), mode)
-                    os.fchown(out.fileno(), uid, 1000 if uid else 0)
-                    os.fsync(out.fileno())
-                try:
-                    # Same Linux volume. Publish exactly once, including across process loss.
-                    result = ctypes.CDLL(None, use_errno=True).renameat2(
-                        -100, os.fsencode(temp), -100, os.fsencode(path), 1)
-                    require(result == 0, "exclusive publication failed")
-                finally:
-                    temp.unlink(missing_ok=True)
-                fd = os.open(path.parent, os.O_DIRECTORY)
-                try:
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
-            verify(path, raw, uid, mode)
+        publish(home, items)
+
+
+def publish(home, items):
+    import ctypes
+    for item in items:
+        if os.path.lexists(item[0]):
+            verify(*item)
+        else:
+            require(not os.path.lexists(items[-1][0]), "incomplete committed material")
+    for path, raw, uid, mode in items:
+        if not os.path.lexists(path):
+            with tempfile.NamedTemporaryFile(dir=home, delete=False) as out:
+                temp = Path(out.name)
+                out.write(raw)
+                out.flush()
+                os.fchmod(out.fileno(), mode)
+                os.fchown(out.fileno(), uid, 1000 if uid else 0)
+                os.fsync(out.fileno())
+            try:
+                # Same Linux volume. Publish exactly once, including across process loss.
+                result = ctypes.CDLL(None, use_errno=True).renameat2(
+                    -100, os.fsencode(temp), -100, os.fsencode(path), 1)
+                require(result == 0, "exclusive publication failed")
+            finally:
+                temp.unlink(missing_ok=True)
+            fd = os.open(path.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        verify(path, raw, uid, mode)
 
 
 def receive(home, *args):
     require(os.statvfs(SOURCE).f_flag & os.ST_RDONLY, "read-only source required")
     files = inputs(Path(SOURCE), args[-1], lambda path: path)
     install(home, files, check(files, *args))
+
+
+def public_files(source, protect, action, pin, node, recipient):
+    require(HEX.fullmatch(pin) and NODE.fullmatch(node), "independent pin required")
+    if action == "trust-operator":
+        raw = collect(source, {"operator.pub"}, protect)["operator.pub"]
+        key = ser.load_pem_public_key(raw)
+        require(isinstance(key, Ed25519PublicKey) and spki(key) == pin and recipient == "-"
+                and raw.replace(b"\r\n", b"\n") == key.public_bytes(ser.Encoding.PEM, ser.PublicFormat.SubjectPublicKeyInfo),
+                "operator pin differs")
+        return {"operator.pub": raw, "operator.spki-sha256": pin.encode()}
+    require(action == "backup-setup" and re.fullmatch("age1[a-z0-9]{58}", recipient), "backup recipient")
+    raw = collect(source, {"founding.json"}, protect)["founding.json"]
+    doc = json.loads(raw, object_pairs_hook=unique)
+    require(digest(raw) == pin and doc["purpose"] in (
+            "saintvision/node-fleet-founding/v1", "saintvision/node-fleet-founding/v1/succeed")
+            and doc["members"]["node5"]["id"] == node and b"PRIVATE KEY" not in raw, "founding differs")
+    from pc5_manager import BASE
+    return {"founding.json": raw, "founding-backup.json": canonical(dict(
+        slot="node5", approvalSHA256=pin, recipient=recipient, workerRoot=BASE + "/worker",
+        approval="/etc/saintvision/node-transition-approval/founding.json"))}
+
+
+def receive_public(home, action, *args):
+    import fcntl
+    from node_transition_approval import secure
+    require(os.statvfs(SOURCE).f_flag & os.ST_RDONLY, "read-only source required")
+    files = public_files(Path(SOURCE), lambda path: path, action, *args)
+    trust = secure(home / "etc" / TRUST_NAME)
+    with (secure(home) / "import.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        publish(home, [(trust / name, raw, 0, 0o600) for name, raw in files.items()])
+
+
+def provision(cfg, home, action, args):
+    import argparse
+    import subprocess
+    from pc5_manager import manager, PREFIX
+    from renewal_relay import protected
+    parser = argparse.ArgumentParser()
+    operator = action == "trust-operator"
+    parser.add_argument("--pin" if operator else "--sha256", dest="pin", required=True)
+    if not operator:
+        parser.add_argument("--recipient", required=True)
+    opts = parser.parse_args(args)
+    source = home / ("operator-node5" if operator else "backup-node5")
+    values = [opts.pin, cfg["nodes"]["node5"], "-" if operator else opts.recipient]
+    public_files(source, protected, action, *values)
+    subprocess.run([*manager(cfg, setup=True, source=source), PREFIX + action, *values],
+                   stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=True)
+    print("PC5", action, "verified")

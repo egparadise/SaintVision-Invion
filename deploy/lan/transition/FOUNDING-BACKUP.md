@@ -5,7 +5,7 @@
 ## 한 번 준비할 것
 
 - Linux 각 장비에 승인된 도구와 Python, cryptography, age를 설치한다. PC3은 psycopg와 서버 버전에 맞는 pg_dump, PC4는 같은 버전 이상 pg_restore가 필요하다. PC3의 로컬 PostgreSQL 서비스 이름 하나로 창설 마감과 채널을 읽고 같은 스냅샷으로 전체 DB를 덤프할 수 있어야 한다. 접속 파일과 암호는 PC3에 둔다. 읽기 권한이나 행 보안 때문에 전체 덤프가 안 되면 진행하지 않는다.
-- PC5는 기존 `SaintVisionIssuance/relay.json`의 node1~4 호스트 키 고정 SSH 설정과 node5의 지정된 Linux 배포판, 기존 `writer-operator`의 암호화된 operator.pk8과 공개키·지문을 쓴다. PC4의 `operator.pub`와 `operator.spki-sha256`도 그 키와 일치시킨다. **서명 키를 만들지 않는다.** 정지 중계의 64KiB 메시지 채널로 백업을 보내지 않는다.
+- PC5는 기존 `SaintVisionIssuance/relay.json`의 node1~4 호스트 키 고정 SSH 설정과 node5의 고정된 managerImage를 사용하는 PC5 관리 이미지 경로(renewal_relay.routes → pc5_manager.manager), 기존 `writer-operator`의 암호화된 operator.pk8과 공개키·지문을 쓴다. PC4의 `operator.pub`와 `operator.spki-sha256`도 그 키와 일치시킨다. **서명 키를 만들지 않는다.** 정지 중계의 64KiB 메시지 채널로 백업을 보내지 않는다.
 - root 소유이고 다른 사용자가 쓸 수 없는 도구 트리에서 `/opt/saintvision/founding-backup-endpoint`를 아래 고정 실행 파일로 설치한다. 경로는 현장 설치 경로에 맞춘다. 기존 정지 중계 권한만으로 이 명령을 실행할 수 없다면 관리자가 이 고정 명령만 허용할 때까지 중단한다. 일반 셸·임의 Python 실행 권한을 부여하지 않는다. 새 공유 폴더나 DB 포트는 필요 없다.
 
 ```sh
@@ -50,6 +50,14 @@ if ($LASTEXITCODE -ne 0) { throw 'STOP' }
 각 노드는 config에서 state를 제외하고 두 묶음을 각각 PC4 수신자로 바로 암호화한다. PC3은 DB도 파이프로 암호화한다. PC5에는 암호문만 통과한다. PC4가 11개 모두 age 인증, tar 전체 읽기와 노드 키·인증서·정책 대조, DB의 pg_restore 전체 SQL 출력 읽기(/dev/null)를 마친 뒤 목록이 나온다. **운영 DB에 복원하거나 복구된 서비스가 기동하는 시험까지 한 것은 아니다.**
 
 조직, 세대, operation(최종 창설 작업 번호), previousBatch(그 창설 원문의 planDigest), 장비 다섯 대, 만료, 파일 11개를 대조한다. 맞으면 표시된 목록 해시를 다시 입력하고 기존 운영자 키 암호를 입력한다. PC4가 check_cutover로 재검증한 뒤 `Verified and pinned`와 같은 해시를 확인한다. PC4의 폴더에는 확장자가 .tar 또는 .dump인 **암호문** 11개와 backup.json, backup.sig가 남는다. 신뢰 폴더의 `first-release-inventories/<작업 번호>.sha256`에는 backup.json의 해시가 남는다. 첫 마감까지 이동·덮어쓰기·권한 변경을 하지 않는다.
+
+## 표식이 있는 새 창설의 백업과 복원
+
+PC4에는 이 판의 node_fixed_host와 node_signed_layout도 필요하다. 백업할 때 원래 노드는 서명된 배치와 실제 폴더를 전후로 검사한다. config 묶음은 최상위 .sv-founding-id, transition-layout/layout.json과 layout.sig 및 별도 .sv-host-evidence/fixed-host.json과 fixed-host.sig를 담는다. 마지막 두 파일은 workerRoot에서 가져온 증거이므로 config에 그대로 설치하지 않는다. state 묶음은 최상위와 journal 아래의 .sv-founding-id를 보존한다. 세 표식은 각각 root:root 0400인 32바이트 파일이다.
+
+PC4는 목록을 만들거나 재개할 때 메모리에서 두 배치 서명과 조직·세대·장비·실행 파일·경로·배치 해시 및 세 표식의 SHA256을 대조한다. 누락, 다른 장비의 값, 서명이나 권한 불일치가 있으면 서명 단계로 가지 않는다. 이 확인은 백업 시점의 원본을 입증한다. 과거 배치에 표식을 임의로 추가하거나 기존 서명을 고치지 않는다.
+
+**디스크를 잃은 뒤에는 복원 사본으로 기동하지 않는다.** 정상 재부팅으로 세 폴더와 표식 파일의 inode 및 표식 내용이 유지되면 기존 식별 검사를 통과할 수 있다. 새 디스크에 같은 내용을 풀어 inode가 바뀌면 node_fixed_host.check_sources가 거절한다. 배정을 보류하고 암호문, 서명과 원장을 그대로 보관한다. node_fixed_relocation.verify_relocation은 증거 검사 함수이며 이 판에는 이를 호출해 새 위치를 승인하는 운영 명령이 없다. 이미 완료한 창설은 node_founding_enroll.recover_committed로 재게시할 수 없다. 새 위치를 승인할 절차가 마련되기 전에는 기존 장비로 재등록하거나 새 창설을 임의로 실행하지 않는다.
 
 ## 끊겼을 때
 

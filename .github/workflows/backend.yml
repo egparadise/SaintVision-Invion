@@ -310,6 +310,12 @@ jobs:
               # and supplement 1 in supplement-screen.yml.
               'Explicit browser test opt-in required': 12,
               'Browser lane with a disposable object store required': 4,
+              # The two owner and permission cases need real NTFS and run in lane-only-tests.yml (windows-files).
+              # The closed founding backup needs root and its own PostgreSQL and runs there too (founding-backup).
+              'native NTFS owner and DACL test': 2,
+              'dedicated disposable postgres and root required': 1,
+              # The expired PC5 install needs root and runs in the same job (pc5-renewal.xml).
+              'Linux-only inode and lock checks': 1,
           })
           from tools.browser_checks.opt_in_skips import require_browser_skips
           require_browser_skips(root, "backend")

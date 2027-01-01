@@ -23,12 +23,22 @@ def host(config, state):
     info=journal.lstat()
     require(stat.S_ISDIR(info.st_mode) and info.st_uid==1000 and stat.S_IMODE(info.st_mode)==0o700,
             "private Linux journal ownership or mode differs")
+    from node_fixed_files import MARKER
+    from node_fixed_host import founding_objects
+    if any(os.path.lexists(d/MARKER) for d in (config,state,journal)):
+        c,s,j = founding_objects(config)
+        return dict(boot=boot,config=c,state=s,journal=j)
     return dict(boot=boot,config=config_id,state=state_id,journal=[info.st_dev,info.st_ino])
 
 
 def compare(before,after):
     require(set(before)==set(after)=={"boot","config","state","journal"} and before["boot"]!=after["boot"],
             "distinct Linux boots required")
+    from node_fixed_host import check_objects
+    for record in (before,after):
+        objects = [record[k] for k in ("config","state","journal")]
+        if any(type(o) is dict for o in objects):
+            check_objects(objects)
     require(all(before[k]==after[k] for k in ("config","state","journal")),
             "storage identity changed; use signed relocation before enrollment")
 

@@ -9,7 +9,7 @@ import stat
 
 from node_fixed_backup import signed_document
 from node_fixed_files import NAMES, read, publish, directory, PublicationPending, stable_read
-from node_fixed_host import PURPOSE, FIELDS, inspect_target, observe
+from node_fixed_host import PURPOSE, check_binding, inspect_target, observe
 from node_signed_layout import PURPOSE as LAYOUT
 from node_transition_approval import TRUST, digest, require, secure, unique
 
@@ -55,7 +55,8 @@ def verify_context(value,node,tenant,epoch,at):
             "signed fixed context required")
     host = signed_document(value["host"].encode(),bytes.fromhex(value["hostSignature"]),PURPOSE,TRUST,at=at)
     layout = signed_document(value["layout"].encode(),bytes.fromhex(value["layoutSignature"]),LAYOUT,TRUST,at=at)
-    require(set(host)==FIELDS and host["layout"]==digest(value["layout"].encode()) and
+    check_binding(host)
+    require(host["layout"]==digest(value["layout"].encode()) and
             all(doc["node"]==node and doc["tenant"]==tenant and doc["epoch"]==epoch for doc in (host,layout))
             and all(host[k]==layout[k] for k in ("generation","configSource","stateSource")),
             "signed fixed host and node binding differ")
@@ -183,6 +184,9 @@ def journal_floor(binding, *, with_identity=False):
         journal = os.open("journal", os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=state)
         try:
             owner = os.fstat(journal)
+            if "journalObject" in binding:
+                from node_fixed_files import verify_directory
+                verify_directory(journal,binding,"journal")
             require(owner.st_uid == 1000 and stat.S_IMODE(owner.st_mode) == 0o700, "unsafe serving journal")
             try:
                 raw, info = checked_file(journal, ".peer-policy")

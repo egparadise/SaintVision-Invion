@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
 from uuid import uuid4
 
@@ -153,6 +154,7 @@ def gate_ready(self):
 def fifth(self, pin):
     """The PC5 import and creation with the product functions; Windows itself is not here."""
     import tarfile
+    from lan_pki import private_pem
     import pc5_material as material
     source = self.field["work"] / "node5"
     raw = (self.field["work"] / "bundles/node5.tar").read_bytes()

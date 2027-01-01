@@ -121,6 +121,44 @@ def plans(ids, state, bundle, founding, checked):
     return batch
 
 
+def layouts():
+    """Real age, synthetic node folders. Only the two signed files may reach the disk."""
+    import io
+    import tarfile
+    backups, identity = PRIVATE / "backups", PRIVATE / "age/identity"
+    for p in (backups, identity.parent):
+        p.mkdir(mode=0o700)
+    run("age-keygen", "-o", str(identity))
+    to, nodes = run("age-keygen", "-y", str(identity)), ["nod_" + str(i) * 26 for i in range(1, 6)]
+    put(backups / "backup.json", "{}")
+
+    def one(node, inside):
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode="w|") as tar:
+            for name, data in (("node-key.pem", b"SYNTHETIC-KEY"), ("transition-layout/layout.json", canon(dict(node=inside))), ("transition-layout/layout.sig", b"s" * 64)):
+                entry = tarfile.TarInfo(name)
+                entry.size, entry.uid, entry.mode = len(data), 1000, 0o644
+                tar.addfile(entry, io.BytesIO(data))
+        (backups / (node + "-config.tar")).unlink(missing_ok=True)
+        subprocess.run(["age", "-r", to, "-o", str(backups / (node + "-config.tar"))], input=raw.getvalue(), check=True)
+    for node in nodes:
+        one(node, node)
+    out = PRIVATE / "layouts"
+    values = {"첫 갱신 전 백업 폴더": backups, "PC4의 age 복구 신원 절대 경로": identity, "새로 만들 보호 폴더의 절대 경로": out}
+    with Site() as t:
+        t.ok("NB-176", values, "LAYOUTS_READY")
+        found = sorted(str(p.relative_to(out)) for p in out.rglob("*") if p.is_file())
+        assert found == sorted(f"{n}/layout.{x}" for n in nodes for x in ("json", "sig")), found
+        assert all((p.stat().st_uid, p.stat().st_mode & 0o077) == (0, 0) for p in out.rglob("*"))
+        t.no("second time", "NB-176", values, "아직 없는", 2)
+        one(nodes[4], nodes[0])
+        t.no("another node's layout", "NB-176", {**values, "새로 만들 보호 폴더의 절대 경로": PRIVATE / "layouts2"}, "다른 노드의 배치", 1)
+        run("age-keygen", "-o", str(PRIVATE / "age/other"))
+        t.no("another identity", "NB-176", {**values, "PC4의 age 복구 신원 절대 경로": PRIVATE / "age/other", "새로 만들 보호 폴더의 절대 경로": PRIVATE / "layouts3"})
+        (backups / (nodes[0] + "-config.tar")).unlink()
+        t.no("four nodes", "NB-176", {**values, "새로 만들 보호 폴더의 절대 경로": PRIVATE / "layouts4"}, "다섯 개가 아닙니다", 2)
+
+
 def server():
     """The clock of the field PCs is not UTC; expiry-time is read in local time."""
     run("ln", "-sf", "/usr/share/zoneinfo/Asia/Seoul", "/etc/localtime")
@@ -309,5 +347,6 @@ if __name__ == "__main__":
     with where():
         ids, state, bundle, commits, founding, checked = fixture()
         batch = plans(ids, state, bundle, founding, checked)
+        layouts()
         server()
         access(state, bundle, commits, batch)

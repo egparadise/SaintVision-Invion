@@ -24,13 +24,21 @@ docker image inspect sv-pc5-manager:local --format '{{.Id}}'
 
 PC5에 승인한 이미지를 적재하고 독립적으로 확인한 sha256: 이미지 ID를 [고정 중계 설정](renewal-relay.md)의 managerImage에 넣는다. generation은 승인한 양의 정수다. previous에는 창설 시 JSON null을 명시하고 교체 시 이전 컨테이너 ID 64자리를 넣는다. 필드 누락이나 문자열 null은 허용되지 않는다. PC5의 Docker CLI는 Program Files 아래 Docker Desktop 프로그램과 로컬 Linux 엔진 전용 파이프를 사용한다. 관리 이미지는 실행할 때 자동으로 내려받지 않는다.
 
-최초 한 번만 로컬 엔진에 볼륨을 만든다.
+## 창설 전 필수 보존 시험
+
+Docker Desktop 자동 업데이트를 끄고 창설부터 24시간 관측 완료까지 유지한다. [Docker Engine 26.0](https://docs.docker.com/engine/release-notes/26.0/) 이상과 CLI 26.0 이상, API 1.45 이상이 필요하다. 시험은 승인한 관리 이미지와 무작위 이름의 일회용 볼륨만 쓴다.
+
+1. PC5 Windows에서 `python tools/pc5_volume_check.py before --image MANAGER_IMAGE`를 실행한다. 출력된 after 명령을 보관한다.
+2. Docker Desktop을 완전히 종료하고 다시 켠 뒤 출력된 after 명령을 그대로 실행한다. 실제 업데이트가 예정된 경우에만 업데이트 전후에도 반복한다.
+3. 이름과 드라이버, 하위 경로, UID와 GID 1000, 권한 0400, 읽기 전용 연결과 파일 해시가 같아야 시험 볼륨을 제거하고 성공한다. 실패하거나 확인하지 못하면 창설 금지다.
+
+[Docker 관리 볼륨](https://docs.docker.com/engine/storage/volumes/)은 컨테이너와 독립적으로 유지된다. 임의의 VM 폴더는 쓰지 않는다. 현장 시험을 통과하고 최초 창설할 때만 로컬 엔진에 다음 볼륨을 만든다. 누락 시 복구 목적으로 다시 만들지 않는다.
 
 ```powershell
 docker.exe --host=npipe:////./pipe/dockerDesktopLinuxEngine volume create --driver local sv-pc5-fixed
 ```
 
-Linux VM 안의 /var/lib/docker/volumes/sv-pc5-fixed/_data를 같은 절대 경로로 연결한다. 다른 경로, 드라이버, 외부 저장소 옵션은 거절한다. 이 아래 config는 0:1000 0750, config/state와 그 안의 journal은 1000:1000 0700, worker와 etc는 0:0 0700이다. 관리 컨테이너에서 etc를 /etc/saintvision으로도 연결한다. 실제 노드는 config를 읽기 전용, config/state를 쓰기 가능한 bind로 연결한다. Windows 폴더를 상태 경로로 쓰지 않는다. 관리 컨테이너는 종료 후 삭제되고 볼륨은 남는다. Desktop 초기화, 볼륨 삭제 또는 별도 엔진 전환은 복귀 절차가 아니다.
+Linux VM 안의 /var/lib/docker/volumes/sv-pc5-fixed/_data를 같은 절대 경로로 연결한다. 다른 경로, 드라이버, 외부 저장소 옵션은 거절한다. 이 아래 config는 0:1000 0750, config/state와 그 안의 journal은 1000:1000 0700, worker와 etc는 0:0 0700이다. 관리 컨테이너에서 etc를 /etc/saintvision으로도 연결한다. 실제 PC5 노드는 같은 볼륨의 config를 /config에 읽기 전용으로, config/state를 /state에 쓰기 가능하게 volume-subpath와 volume-nocopy로 연결한다. Windows 폴더를 상태 경로로 쓰지 않는다. 관리 컨테이너는 종료 후 삭제되고 볼륨은 남는다. Desktop 초기화, 볼륨 삭제 또는 별도 엔진 전환은 복귀 절차가 아니다.
 
 ## 최초 창설 순서
 
@@ -56,14 +64,31 @@ python tools/pc5_manager.py create-founding
 
 파일을 다시 읽어 소유자와 권한, 내용이 모두 일치할 때만 신뢰 폴더에 create-founding.json을 마지막으로 게시한다. 중단 시 같은 입력으로 다시 실행한다. 기존 파일이 다르거나 이미 저널이 사용 중이면 중단한다. 생성 명령은 빈 worker가 필요하고 created에서 끝난다. 기존 노드 교체용 create와 initial을 창설에 쓰지 않는다.
 
-3. 다섯 자리의 생성이 끝나면 기존 운영자 공개키 및 독립 핀을 신뢰 폴더에 설치하고 PC3 창설 상태 확인을 준비한다. PC5에서 배치 담당의 최초 기동 명령을 실행한다.
+3. 다섯 자리의 생성이 끝나면 보호된 SaintVisionIssuance/operator-node5에 기존 operator.pub 한 개만 둔다. 키 생성 때 따로 기록한 SPKI SHA-256을 사용해 `python tools/pc5_manager.py trust-operator --pin HEX`를 실행한다. 그 자리에서 공개키를 해시한 값을 입력하지 않는다. 기존 키나 핀이 다르면 교체하지 않는다. PC3 창설 상태 확인을 준비한다. PC5에서 배치 담당의 최초 기동 명령을 실행한다.
 
 ```powershell
 python tools/node_layout_fleet.py --first --founding FILE --sha256 FOUNDING_SHA --image NODE_IMAGE --expires UTC_Z
 ```
 
-4. 그 뒤 설치·마감은 기존 패키지 인자를 유지하여 `python tools/pc5_manager.py worker install` 또는 `worker finalize`를 사용한다. --worker-root는 위 VM 경로 아래 worker이며 자료 경로도 Linux 경로다. 둘째 이후에는 [정지 허가 중계](renewal-relay.md)를 사용한다. node5의 worker 계획은 이미지 안의 /opt/saintvision/worker/worker_leaf_rotation.py를 지정한다. PC3에서 발급한 범위와 설치 영수증 반영 및 verify가 별도로 필요하다.
+## 갱신 자료와 결과
+
+BATCH는 승인한 batch.json 원문 SHA-256이다. 매번 새 SaintVisionIssuance/renewal-node5/BATCH 아래 다음 폴더들을 준비한다. 다음 명령은 PC5에서 해당 자료가 도착할 때마다 한 단계씩 실행한다.
+
+| 폴더 | 정확한 입력 | 명령 |
+|---|---|---|
+| inspect-install | batch.json, rotation.json, ca.pem, node-cert.pem, control-cert.pem, previous-node-cert.pem, peer-policy-overlap.json, peer-policy-final.json, previous-peer-policy.json, peer-floor-observation.json | `python tools/pc5_manager.py renew inspect-install BATCH --nonce HEX` |
+| install | PC3의 fleet-check.json | `python tools/pc5_manager.py renew install BATCH` |
+| finalize | commit-receipt.json, 첫 회만 first-release.json과 first-release.sig | `python tools/pc5_manager.py renew finalize BATCH` |
+| 추가 입력 없음 | 마감 완료 뒤 | `python tools/pc5_manager.py renew attest-finalized BATCH` |
+
+검사 결과 results/inspect-install-HEX.json을 PC3에 전달해 설치 허가를 받고, results/install.json을 PC3에 반영한 뒤에만 마감한다. 첫 회에는 마감 전 PC4 승인과 PC5 서명을 마친다. results/finalize.json과 results/attest-finalized.json도 같은 회차 아래에 있다. 설치 허가 60초와 첫 마감 허가 최대 5분은 발급 시각 기준이다. 만료되면 재발급하고 같은 단계 폴더의 허가 자료를 교체해 다시 실행한다.
+
+첫 마감이 완료됐지만 결과를 저장하기 전에 PC5가 끊기면 같은 회차에서 `python tools/pc5_manager.py renew export-finalize BATCH`를 실행한다. 완료 표시와 허가 소비 기록, 원문과 보관 해시, 현재 마감 장부가 모두 같을 때만 결과를 복구한다. 마감이나 정지를 반복하지 않는다.
+
+둘째 회부터는 install과 finalize 각각에 해당 PC3의 scope.json도 둔다. 이때 두 명령은 자료를 준비하고 멈춘다. 각 단계에서 [정지 허가 중계](renewal-relay.md)를 실행하고, 중계 중 PC3에 영수증을 반영할 때 `python tools/pc5_manager.py renew export-install BATCH` 또는 `python tools/pc5_manager.py renew export-finalize BATCH`로 해당 공개 결과만 가져온다. 전달 중단 기록이 남았으면 먼저 상태를 조사한다.
 
 ## Docker 제어 권한
 
-prepare와 import-node5는 소켓을 받지 않는다. 배치 측정·생성·시작·마감·재기동·상태 및 암호화 백업의 전후 신원 대조는 Docker inspect, exec, start, stop 등이 필요해서 소켓을 받는다. 이 권한은 데몬 전체에 영향을 줄 수 있다. 승인한 이미지와 고정 경로만 사용한다. 소켓 GID가 0이거나 동일 절대 경로의 bind, 볼륨 하위 경로 마운트, Linux 파일 소유권이 지원되지 않으면 중단한다. 실제 Desktop 설정은 현장에서 확인해야 한다.
+prepare, import-node5, trust-operator, backup-setup, 갱신 반입 및 중계 결과 반출은 소켓을 받지 않는다. 배치 측정·생성·시작·마감·재기동·상태 및 암호화 백업의 전후 신원 대조는 Docker inspect, exec, start, stop 등이 필요해서 소켓을 받는다. 이 권한은 데몬 전체에 영향을 줄 수 있다. 승인한 이미지와 고정 경로만 사용한다. 소켓 GID가 0이거나 볼륨 하위 경로 마운트, Linux 파일 소유권이 지원되지 않으면 중단한다. 실제 Desktop 설정은 현장에서 확인해야 한다.
+
+첫 갱신 전에는 SaintVisionIssuance/backup-node5에 승인된 founding.json만 넣는다. 원문 승인 해시와 백업 담당의 독립 확인된 공개 수신자로 python tools/pc5_manager.py backup-setup --sha256 HEX --recipient AGE 를 실행한다. 복구용 개인 키는 받지 않는다.

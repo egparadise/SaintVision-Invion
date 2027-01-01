@@ -141,6 +141,7 @@ from pathlib import Path
 with open({str(log)!r}, "a") as out: out.write(json.dumps(sys.argv[1:]) + "\\n")
 if sys.argv[1] == "renew":
     out = Path.home() / "SaintVisionIssuance/renewal-node5" / sys.argv[3] / "results"
+    sys.argv[2] = sys.argv[2].removeprefix("export-")
     out.mkdir(exist_ok=True)
     (out / (sys.argv[2] + ("-" + sys.argv[5] if len(sys.argv) > 5 else "") + ".json")).write_text("{{}}")
 """
@@ -182,16 +183,40 @@ if sys.argv[1] == "renew":
         good("NB-172", backup, "BACKUP_READY node5", ["backup-setup", "--sha256", sha, "--recipient", "age1" + "q" * 58])
 
     batch, nonce = "5" * 64, "6" * 64
-    (TRUST / "renewal-node5" / batch / "install").mkdir(parents=True)
-    renew = lambda step, n: {**at, "inspect-install, install, attest-finalized 가운데 하나": step, "승인한 batch.json의 SHA-256 64자": batch,
+    (TRUST / "renewal-node5" / batch / "finalize").mkdir(parents=True)
+    renew = lambda step, n: {**at, "inspect-install, finalize, export-finalize, attest-finalized 가운데 하나": step, "승인한 batch.json의 SHA-256 64자": batch,
                              "inspect-install일 때 PC3가 준 공통 nonce 64자. 다른 단계는 -": n}
     good("NB-173", renew("inspect-install", nonce), "PC5_RENEWAL_STEP_OK inspect-install", ["renew", "inspect-install", batch, "--nonce", nonce])
-    good("NB-173", renew("install", "-"), "PC5_RENEWAL_STEP_OK install", ["renew", "install", batch])
+    for step in ("finalize", "export-finalize"):
+        good("NB-173", renew(step, "-"), "PC5_RENEWAL_STEP_OK " + step, ["renew", step, batch])
     good("NB-173", renew("attest-finalized", "-"), "PC5_RENEWAL_STEP_OK attest-finalized", ["renew", "attest-finalized", batch])
-    for step, n in (("inspect-install", "-"), ("install", nonce), ("finalize", "-")):
+    for step, n in (("inspect-install", "-"), ("finalize", nonce), ("install", "-")):
         bad("NB-173", renew(step, n))
-    (TRUST / "renewal-node5" / batch / "install/scope.json").write_text("{}")
-    bad("NB-173", renew("install", "-"))
+    (TRUST / "renewal-node5" / batch / "finalize/scope.json").write_text("{}")
+    for step in ("finalize", "export-finalize"):
+        bad("NB-173", renew(step, "-"))
+    first(at, fake, batch)
+
+
+def first(at, fake, batch):
+    """The reviewed tool itself runs and stops at the missing Docker Desktop; nothing is sent."""
+    import shutil
+    copy = fake.parent / "deployed"
+    for name in ("tools", "deploy/lan", "contracts/proposed/fleet5-node-ca-r3"):
+        shutil.copytree(REPO / name, copy / name)
+    (copy / "fieldtrial").mkdir()
+    tool = copy / "fieldtrial/s14.py"
+    python, slot5 = {k: v for k, v in at.items() if k.startswith("승인된")}, "node1부터 node5 가운데 이번 한 자리"
+    common = {**python, "fieldtrial이 든 배포 사본 폴더의 절대 경로": copy, "따로 적어 둔 batch.json의 SHA-256 64자": batch}
+    install = {**common, slot5 + ". 설치": "node5"}
+    sign = {**common, slot5: "node5", "PC4 화면에서 읽은 이번 요청의 SHA-256 64자": "7" * 64}
+    for content, said in ((b"changed", "검토된 파일과"), ((REPO / "tests/field_c19/s14.py").read_bytes(), "STOP FileNotFoundError")):
+        tool.write_bytes(content)
+        for name, values in (("NB-139", install), ("NB-142b", sign)):
+            code, out = paste(name, values)
+            assert code and said in out and "usage" not in out, out[-1500:]
+    code, out = paste("NB-139", {**install, slot5 + ". 설치": "node6"})
+    assert code and "빈칸을 확인" in out, out[-800:]
 
 
 main()

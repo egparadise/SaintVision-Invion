@@ -11,6 +11,10 @@ import node_layout_endpoint as ep
 import node_layout_fleet as fleet
 
 
+def new_objects():
+    return [dict(inode=i,markerInode=i+10,markerSha256=str(i)*64) for i in range(1,4)]
+
+
 def fixture(sample, slot):
     doc, c, _, _ = sample
     c = deepcopy(c)
@@ -122,11 +126,11 @@ def test_virgin_created_only(sample):
     with pytest.raises(ValueError):
         ep.documents(q,c,998,[[1,2],[1,3]])
     q.update(operation=str(uuid4()),founding="b"*64,policy="a"*64)
-    docs=ep.documents(q,c,998,[[1,2],[1,3]])
+    docs=ep.documents(q,c,998,new_objects())
     fleet.check(q,docs)
     for key,bad in (("started","2027-01-01T00:00:00Z"),("restartCount",1),("status","exited"),("running",True)):
         with pytest.raises(ValueError):
-            ep.documents(q,dict(c,**{key:bad}),998,[[1,2],[1,3]])
+            ep.documents(q,dict(c,**{key:bad}),998,new_objects())
 
 
 @pytest.mark.parametrize("reason",["approval","plan","receipt","stopped","leaf"])
@@ -148,7 +152,7 @@ def test_after_challenge_expiry_no_start(sample,monkeypatch,reason,tmp_path):
     assert end==now+timedelta(seconds=1)
     q,c=fixture(sample,"node1")
     q.update(operation=str(uuid4()),founding="c"*64,policy=ep.digest(b"policy"))
-    docs=ep.documents(q,c,998,[[1,2],[1,3]])
+    docs=ep.documents(q,c,998,new_objects())
     grant=launch.first_grant(q,docs["host"])
     clock=[now]
     nonce="d"*64
@@ -185,7 +189,7 @@ def test_no_mixed_or_missing_completion(sample,tmp_path,monkeypatch):
     from node_first_launch import first_grant
     q,c=fixture(sample,"node1")
     q.update(operation=str(uuid4()),founding="b"*64,policy="c"*64)
-    binding=ep.documents(q,c,998,[[1,2],[1,3]])["host"]
+    binding=ep.documents(q,c,998,new_objects())["host"]
     raw=ep.canonical(first_grant(q,binding))
     monkeypatch.setattr(boot,"secure",lambda p:p)
     monkeypatch.setattr(boot,"signed_document",lambda data,*a,**kw:ep.decode(data))
@@ -195,6 +199,10 @@ def test_no_mixed_or_missing_completion(sample,tmp_path,monkeypatch):
         boot.confirm_first(tmp_path,binding)
     (tmp_path/"founding-start.done").write_bytes(raw)
     boot.confirm_first(tmp_path,binding)
+    legacy=dict(binding,configObject=[1,2],stateObject=[1,3])
+    del legacy["journalObject"]
+    with pytest.raises(ValueError,match="durable"):
+        boot.confirm_first(tmp_path,legacy)
     (tmp_path/"initial-created-start.done").write_bytes(raw)
     with pytest.raises(ValueError):
         boot.confirm_first(tmp_path,binding)
@@ -216,5 +224,63 @@ def test_volume_only_for_pc5(sample,field):
         c["HostConfig"]["Mounts"][1]["VolumeOptions"][field]="unexpected"
     else:
         c["Mounts"][0][field]="unexpected"
+    with pytest.raises(ValueError):
+        ep.documents(q,c,998,[[1,2],[1,3]])
+
+
+@pytest.mark.parametrize("slot",ep.SLOTS)
+def test_signed_renewal_context(sample,slot,monkeypatch,tmp_path):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives import serialization as ser
+    from datetime import datetime,timezone
+    import node_fixed_runtime as runtime
+    import node_fixed_backup as backup
+    key=Ed25519PrivateKey.generate()
+    pub=key.public_key()
+    fmt=ser.PublicFormat.SubjectPublicKeyInfo
+    (tmp_path/"operator.pub").write_bytes(pub.public_bytes(ser.Encoding.PEM,fmt))
+    (tmp_path/"operator.spki-sha256").write_text(ep.digest(pub.public_bytes(ser.Encoding.DER,fmt)),encoding="ascii")
+    monkeypatch.setattr(runtime,"TRUST",tmp_path)
+    monkeypatch.setattr(backup,"secure",lambda path:path)
+    q,c=fixture(sample,slot)
+    docs=ep.documents(q,c,998,[[1,2],[1,3]])
+    def verify(host):
+        value={}
+        for name,doc in (("host",host),("layout",docs["layout"])):
+            raw=ep.canonical(doc)
+            value[name]=raw.decode()
+            value[name+"Signature"]=key.sign(doc["purpose"].encode()+b"\0"+raw).hex()
+        return runtime.verify_context(value,q["node"],q["tenant"],q["epoch"],datetime.now(timezone.utc))
+    host=docs["host"]
+    assert verify(host)==(host,docs["layout"])
+    bad=deepcopy(host)
+    if slot=="node5":
+        del bad["volume"]
+        other=deepcopy(host)
+        other["volume"]["mounts"][0]["readOnly"]=1
+        with pytest.raises(ValueError):
+            verify(other)
+    else:
+        bad.update(ep.layout.volume_binding(ep.PC5.as_posix()+"/config"))
+    for invalid in (bad,dict(host,unexpected=True)):
+        with pytest.raises(ValueError):
+            verify(invalid)
+
+@pytest.mark.parametrize("slot",ep.SLOTS)
+def test_durable_source_set(sample,slot):
+    from uuid import uuid4
+    q,c=fixture(sample,slot)
+    q.update(operation=str(uuid4()),founding="b"*64,policy="c"*64)
+    docs=ep.documents(q,c,998,new_objects())
+    fleet.check(q,docs)
+    for key in ("journalObject","stateObject","configObject"):
+        for change in (None,[2,3],dict(new_objects()[0],markerInode=True)):
+            bad=deepcopy(docs)
+            if change is None:
+                del bad["host"][key]
+            else:
+                bad["host"][key]=change
+            with pytest.raises(ValueError):
+                fleet.check(q,bad)
     with pytest.raises(ValueError):
         ep.documents(q,c,998,[[1,2],[1,3]])
