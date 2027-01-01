@@ -195,6 +195,26 @@ def test_founding_and_replacement_projection(monkeypatch):
             assert all(m["BindOptions"]["Propagation"] == "rprivate" for m in entry["HostConfig"]["Mounts"])
             docs = ep.documents(q, entry, gid, ep.host.founding_objects(config))
             assert docs["host"]["container"] == ids[-1]
+            from node_fixed_files import MARKER
+            paths = [d/MARKER for d in (config,state,state/"journal")]
+            for i,path in enumerate(paths):
+                held = base/"held-marker"
+                path.rename(held)
+                with pytest.raises(FileNotFoundError):
+                    ep.host.check_sources(docs["host"])
+                assert not path.exists()
+                other = paths[(i+1)%3]
+                other.rename(path)
+                with pytest.raises(ValueError):
+                    ep.host.check_sources(docs["host"])
+                path.rename(other)
+                held.rename(path)
+                original = path.read_bytes()
+                path.write_bytes(bytes([original[0]^1])+original[1:])
+                with pytest.raises(ValueError):
+                    ep.host.check_sources(docs["host"])
+                path.write_bytes(original)
+                ep.host.check_sources(docs["host"])
     finally:
         for cid in reversed(ids):
             host.docker("rm", cid)
