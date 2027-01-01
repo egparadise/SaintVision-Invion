@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives import serialization as ser
 from node_transition_approval import TRUST, digest
 from node_founding_approval import canonical
 from five_fleet_regular_cycle import RegularCycle, checked_json, publish_json, retain_control_certificate
-from five_fleet_stop import publication
+from five_fleet_stop import publication, stop_login
 from package_normal_renewal import package
 import node_fixed_backup as backup
 import node_first_release_cli as cli
@@ -362,6 +362,7 @@ def run(linux, doc):
     for slot, node in linux.ids.items():
         csrs[node] = home / (slot + ".csr")
         r.put(csrs[node], linux.csrs[slot])
+    _, stop_dsn = stop_login(linux.state, r.owner)
     for number, label in enumerate(["five-renew", "five-rerenew"], 1):
         cycle = RegularCycle(
             pilot=normal / "tools/lan_pilot.py",
@@ -457,3 +458,13 @@ def run(linux, doc):
                 == [(i, 5) for i in range(1, number + 2)]
             )
         r.mark(label + " five finalized and retired")
+
+    stop_login(linux.state, r.owner, "revoke")
+    stop_login(linux.state, r.owner, "revoke")
+    stop_login(linux.state, r.owner, reject=True)
+    try:
+        with psycopg.connect(stop_dsn, connect_timeout=5):
+            raise AssertionError("retired connection accepted")
+    except psycopg.OperationalError:
+        pass
+    r.mark("RENEWAL_LOGIN_LIFECYCLE_OK")
