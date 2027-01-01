@@ -9,15 +9,8 @@ run-name: ${{ inputs.correlation_id || github.workflow }}
 # asserts exactly that -- and this bundle is not a landing gate. It is the collector being
 # run by CI instead of by a person, which is a thing to do on request, not on every landing.
 on:
-  workflow_dispatch:
-    inputs:
-      correlation_id:
-        description: 'Opaque id for a tool to bind this exact run; leave empty for a normal manual run'
-        required: false
-        default: ''
-  pull_request:
-    types: [opened, labeled, synchronize, reopened]
-
+  push:
+    branches: [ci/claude/c14-pull-survey]
 permissions:
   contents: read
 
@@ -39,6 +32,11 @@ jobs:
     outputs:
       sha: ${{ steps.find.outputs.sha }}
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -67,6 +65,11 @@ jobs:
           path: proof/vf-desktop-browser-ci.json
           if-no-files-found: error
           retention-days: 7
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END
 
   s12-acceptance-evidence:
     needs: web-smoke-proof
@@ -95,6 +98,11 @@ jobs:
       # The case hands the readiness and PITR tools the DSN of the database it prepared.
       OUT_DIR: evidence/s12-acceptance
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - name: Checkout the exact source head
         uses: actions/checkout@v4
         with:
@@ -261,6 +269,11 @@ jobs:
           if-no-files-found: error
           # The repository maximum: VF-CL-04 stays re-checkable only as long as this artifact.
           retention-days: 90
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END
 
   attest-vf-cl-ci-receipt:
     # PR code never receives an OIDC signing token.  Only an explicit workflow_dispatch
@@ -286,6 +299,11 @@ jobs:
       RECEIPT_DIR: .work/vf-cl-attestation
       RECEIPT_PATH: .work/vf-cl-attestation/VF-CL-04.json
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - name: Checkout the exact attested source head
         uses: actions/checkout@v4
         with:
@@ -346,6 +364,11 @@ jobs:
             ${{ env.RECEIPT_DIR }}/verification.json
           if-no-files-found: error
           retention-days: 30
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END
 
   # A fresh hosted VM per case. These tests restart Docker and exercise disk loss.
   pitr-archive:
@@ -365,6 +388,11 @@ jobs:
       PITR_LOSS_MINUTES: ${{ matrix.minutes }}
       PYTHONUTF8: '1'
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -443,3 +471,8 @@ jobs:
             dist/pitr-${{ matrix.name }}.xml
             dist/pitr-measured.jsonl
           if-no-files-found: error
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END

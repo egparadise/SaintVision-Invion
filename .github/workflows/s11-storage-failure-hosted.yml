@@ -1,10 +1,8 @@
 name: S11 Storage Failure Hosted Reference
 
 on:
-  workflow_dispatch:
-  pull_request:
-    types: [labeled, synchronize, reopened]
-
+  push:
+    branches: [ci/claude/c14-pull-survey]
 permissions:
   contents: read
 
@@ -48,6 +46,11 @@ jobs:
       INV_PART_WRITER_PROOF: /run/s11-proof/authority.json
       INV_OBJECT_STORE_REGION: us-east-1
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - name: Checkout exact PR head
         uses: actions/checkout@v4
         with:
@@ -183,3 +186,8 @@ jobs:
           path: evidence/
           if-no-files-found: warn
           retention-days: 30
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END

@@ -1,15 +1,8 @@
 name: S08 BuildKit Reference
 run-name: ${{ inputs.correlation_id || github.workflow }}
 on:
-  workflow_dispatch:
-    inputs:
-      correlation_id:
-        description: 'Opaque id used only to bind this exact manual run'
-        required: false
-        default: ''
-  pull_request:
-    types: [labeled]
-
+  push:
+    branches: [ci/claude/c14-pull-survey]
 permissions:
   contents: read
 
@@ -32,6 +25,11 @@ jobs:
       BUILDKIT_ROOTLESS_IMAGE: docker.io/moby/buildkit@sha256:cb5bb371545222c430528556acfdf424144b69897f5deaad391bd227187e90df
       INV_EVIDENCE_CODE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -121,3 +119,8 @@ jobs:
             dist/s08-buildkit-reference/buildkitd.log
             dist/s08-buildkit-reference/buildkit-version.txt
           retention-days: 30
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END

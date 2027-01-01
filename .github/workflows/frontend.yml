@@ -3,33 +3,8 @@ name: Frontend Build & Test
 # the workflow name. The value is used for the run's display name only.
 run-name: ${{ inputs.correlation_id || github.workflow }}
 on:
-  workflow_dispatch:
-    inputs:
-      correlation_id:
-        # Opaque id echoed into the run name, and read nowhere else, so a tool that
-        # dispatched this run can recognise it among runs other people dispatched at
-        # the same ref and commit (tools/post_landing_verify.py). The run list gives
-        # no link between a dispatch and the run it creates, and run ids and
-        # timestamps cannot tell two concurrent dispatches apart.
-        description: 'Opaque id for a tool to bind this exact run; leave empty for a normal manual run'
-        required: false
-        default: ''
   push:
-    branches:
-      - main
-      - integration/all-agents-unified
-  pull_request:
-    paths:
-      - 'apps/web/**'
-      - 'contracts/**'
-      - 'packages/contracts-ts/**'
-      - 'deploy/intranet/portal/**'
-      - 'tests/test_intranet_portal_deploy.py'
-      - 'tests/test_verify_five_node_browser_acceptance.py'
-      - 'tools/verify_five_node_browser_acceptance.py'
-      - 'tools/verify_vite_direct_launch.py'
-      - 'tools/verify_gateway_health_freshness.py'
-      - '.github/workflows/frontend.yml'
+    branches: [ci/claude/c14-pull-survey]
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   # Keep shared evidence branches ordered, but let a PR merge ref or a manually
@@ -42,6 +17,11 @@ jobs:
   frontend:
     runs-on: ubuntu-latest
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -144,11 +124,21 @@ jobs:
           name: saintvision-web-dist
           path: apps/web/dist
           retention-days: 14
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END
 
   portal-runtime-smoke:
     name: Portal Container Build & Hardened Runtime Smoke
     runs-on: ubuntu-latest
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -611,3 +601,8 @@ jobs:
         if: always()
         run: |
           bash deploy/intranet/portal/portal-down.sh || true
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END

@@ -1,9 +1,7 @@
 name: Long-run node
 on:
   push:
-    branches:
-      - agent/claude/final-release
-  workflow_dispatch:
+    branches: [ci/claude/c14-pull-survey]
 permissions:
   contents: read
 jobs:
@@ -14,6 +12,11 @@ jobs:
       run:
         working-directory: services/node-agent
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
@@ -40,6 +43,11 @@ jobs:
           result=$(docker wait barrier)
           docker logs barrier
           test "$result" = 0
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END
   docker:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -55,6 +63,11 @@ jobs:
       INV_RUN_NODE_TESTS: '1'
       INV_LIVE_RENEWAL: '1'
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
@@ -100,3 +113,8 @@ jobs:
           path: dist/live-renewal*.xml
           if-no-files-found: error
           retention-days: 30
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END

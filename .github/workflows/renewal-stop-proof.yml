@@ -1,9 +1,7 @@
 name: Renewal stop proof PG16
 on:
   push:
-    branches: [agent/claude/final-release]
-  # No other lane runs pg_renewal_stop.py and pg_overlap_idle_live.py; a release candidate runs this one.
-  workflow_dispatch:
+    branches: [ci/claude/c14-pull-survey]
 permissions:
   contents: read
 concurrency:
@@ -23,6 +21,11 @@ jobs:
     env:
       INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -62,11 +65,21 @@ jobs:
           INV_RUN_NODE_TESTS: "1"
           INV_LIVE_RENEWAL: "1"
         run: python -m pytest -v -s --tb=short tests/integration/test_overlap_idle_pg.py tests/integration/pg_overlap_idle_live.py
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END
 
   contribution-split:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -91,3 +104,8 @@ jobs:
           name: split-enrollment
           path: dist/split-*.xml
           if-no-files-found: error
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END

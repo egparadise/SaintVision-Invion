@@ -1,43 +1,19 @@
 name: Node Five Fleet Harness
 run-name: ${{ inputs.correlation_id || github.workflow }}
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/node-five-fleet-harness.yml'
-      - 'tools/node_five_fleet_harness.py'
-      - 'tests/test_node_five_fleet_harness.py'
-  workflow_dispatch:
-    inputs:
-      correlation_id:
-        description: Optional evidence correlation ID
-        required: false
-        type: string
-        default: ''
-      commands:
-        description: Repository-relative JSON argv contract required for full stages, not bootstrap-only
-        required: false
-        type: string
-        default: ''
-      long_cpu_acceptance:
-        description: Run the separate 22-second CPU acceptance with the fleet (pending long-job support)
-        type: boolean
-        default: false
-      run_fleet:
-        description: Run disposable PostgreSQL and five real Node containers
-        required: true
-        type: boolean
-        default: false
-      bootstrap_only:
-        description: Verify only bootstrap and report zero executed stages
-        required: true
-        type: boolean
-        default: false
+  push:
+    branches: [ci/claude/c14-pull-survey]
 permissions:
   contents: read
 jobs:
   contract:
     runs-on: ubuntu-latest
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -60,6 +36,11 @@ jobs:
           name: five-fleet-contract-${{ github.run_id }}
           path: ${{ runner.temp }}/contract.xml
           if-no-files-found: error
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END
 
   disposable-fleet:
     strategy:
@@ -69,6 +50,11 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.run_fleet
     runs-on: ubuntu-latest
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -169,3 +155,8 @@ jobs:
             ${{ runner.temp }}/work/public-results/cpu-result.json
           if-no-files-found: error
           retention-days: 14
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END

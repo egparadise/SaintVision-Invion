@@ -1,8 +1,7 @@
 name: Card150 synthetic LAN tools
 on:
-  workflow_dispatch:
   push:
-    branches: ['ci/card150/**']
+    branches: [ci/claude/c14-pull-survey]
 permissions:
   contents: read
 jobs:
@@ -10,6 +9,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -47,3 +51,8 @@ jobs:
             card150-synthetic.json
             card150.xml
           if-no-files-found: error
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END

@@ -1,8 +1,7 @@
 name: Post-overlap device recovery ledger
 on:
   push:
-    branches: [agent/claude/final-release]
-  workflow_dispatch:
+    branches: [ci/claude/c14-pull-survey]
 permissions:
   contents: read
 jobs:
@@ -21,6 +20,11 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
       - name: Prepare the signed withdrawal fixture
         env:
@@ -64,3 +68,8 @@ jobs:
             ${{ runner.temp }}/withdraw.xml
             ${{ runner.temp }}/overlap.xml
           if-no-files-found: error
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END

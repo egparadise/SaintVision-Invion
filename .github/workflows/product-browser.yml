@@ -4,10 +4,7 @@ name: Product browser journeys
 # reviewed blobs of that file (tools/aggregate_ac11_evidence.py).
 on:
   push:
-    branches:
-      - agent/claude/final-release
-      - trial/next-final-*
-  pull_request:
+    branches: [ci/claude/c14-pull-survey]
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -33,6 +30,11 @@ jobs:
           test_rejected_or_outdated_approval_cannot_be_used
           test_people_quarantine_a_node_and_release_it
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -61,6 +63,11 @@ jobs:
             .work/admin-containment-browser.png
           include-hidden-files: true
           retention-days: 14
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END
 
   user-files-browser:
     runs-on: ubuntu-24.04
@@ -88,6 +95,11 @@ jobs:
           test_file_over_the_server_limit_is_refused_without_a_request
           test_cancel_and_lost_permission_end_an_unfinished_upload
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
       - name: Fetch digest-locked CI images
         run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" "$MINIO_IMAGE"
@@ -163,6 +175,11 @@ jobs:
             .work/user-files-browser.png
           include-hidden-files: true
           retention-days: 14
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END
 
   long-run-browser:
     runs-on: ubuntu-24.04
@@ -186,6 +203,11 @@ jobs:
           test_actual_browser_shows_the_unknown_outcome_of_a_revoked_node[failed]
           test_actual_browser_shows_the_unknown_outcome_of_a_revoked_node[unrenewed]
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -213,6 +235,11 @@ jobs:
             .work/long-run-browser.xml
           include-hidden-files: true
           retention-days: 14
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END
 
   production-bundle-browser:
     runs-on: ubuntu-24.04
@@ -238,6 +265,11 @@ jobs:
           test_suite_creation_and_missing_conditions_before_the_buttons
           test_approval_expiry_warning_starts_at_60_seconds
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -271,6 +303,11 @@ jobs:
             .work/approval-expiry-*.png
           include-hidden-files: true
           retention-days: 14
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END
 
   workspace-resume-browser:
     # Two real executions fail at their own checkpoints; people prepare, approve and start each resume
@@ -293,6 +330,11 @@ jobs:
           test_two_resume_attempts
           test_a_succeeded_run_is_downloaded_edited_and_published_by_three_people
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -352,6 +394,11 @@ jobs:
             .work/workspace-resume-browser.xml
           include-hidden-files: true
           retention-days: 14
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END
 
   start-button-browser:
     # The start button, two people's approvals on screen, a real Node and its result. One response is
@@ -400,6 +447,11 @@ jobs:
           test_a_server_without_a_model_folder_offers_no_button[not_configured]
           test_a_person_who_may_only_view_is_told_about_permission_and_not_the_connection
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -464,3 +516,8 @@ jobs:
             .work/model-run-*.png
           include-hidden-files: true
           retention-days: 14
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END

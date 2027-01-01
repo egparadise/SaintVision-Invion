@@ -3,23 +3,8 @@ name: Portal Login Journey Harness
 # the workflow name. The value is used for the run's display name only.
 run-name: ${{ inputs.correlation_id || github.workflow }}
 on:
-  workflow_dispatch:
-    inputs:
-      correlation_id:
-        # Opaque id echoed into the run name, and read nowhere else, so a tool that
-        # dispatched this run can recognise it among runs other people dispatched at
-        # the same ref and commit (tools/post_landing_verify.py). The run list gives
-        # no link between a dispatch and the run it creates, and run ids and
-        # timestamps cannot tell two concurrent dispatches apart.
-        description: 'Opaque id for a tool to bind this exact run; leave empty for a normal manual run'
-        required: false
-        default: ''
   push:
-    branches:
-      - main
-      - integration/all-agents-unified
-      - 'agent/**'
-  pull_request:
+    branches: [ci/claude/c14-pull-survey]
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/integration/all-agents-unified' }}
@@ -31,6 +16,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -64,3 +54,8 @@ jobs:
           assert len(skips) == 0, f'Zero tests may be skipped: found {len(skips)} skipped tests'
           print(f'Verified all {len(testcases)} tests passed with 0 failures, 0 errors, 0 skips.')
           PY
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END

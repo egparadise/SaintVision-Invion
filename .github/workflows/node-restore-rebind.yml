@@ -1,23 +1,7 @@
 name: Restore transition role binding
 on:
   push:
-    branches: [agent/claude/final-release]
-  workflow_dispatch:
-  pull_request:
-    paths:
-      - tools/restore_roles.py
-      - tools/rehearse_independent_restore.py
-      - tests/pg_independent_restore_roles.py
-      - tools/pc3_restore.py
-      - tests/pg_pc3_restore.py
-      - tools/node_restore_rebind.py
-      - tools/node_first_record_install.py
-      - tools/install_transition_guards.py
-      - tools/check_transition_definer_profile.py
-      - tools/recovery_drill.py
-      - tools/transition-reader-baseline.json
-      - tests/pg_restore_rebind*.py
-      - tests/pg_restore_owner_roles.py
+    branches: [ci/claude/c14-pull-survey]
 permissions:
   contents: read
 jobs:
@@ -42,6 +26,11 @@ jobs:
         ports: ['55432:5432']
         options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
       - name: Fetch digest-locked CI images
         run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" postgres:16
@@ -65,6 +54,11 @@ jobs:
             "$client" --version | grep -E 'PostgreSQL[)] 16[.]'
           done
           python -m pytest --noconftest -q -rA --tb=short --durations=8 tests/${{ matrix.suite }}
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END
   # The installer, the profile audit and the backup guard changed as well.
   neighbours:
     runs-on: ubuntu-latest
@@ -78,6 +72,11 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -92,6 +91,11 @@ jobs:
           python tests/run_required_transition.py tests/pg_restore_guard.py tests/pg_first_record.py tests/pg_admission_succession.py
           python tests/run_required_transition.py tests/pg_transition_definer_profile.py tests/pg_definer_profile_selection.py
           python tests/run_required_transition.py tests/pg_transition_install.py
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END
 
   independent-restore:
     runs-on: ubuntu-24.04
@@ -101,6 +105,11 @@ jobs:
       matrix:
         revision: [0074_device_withdrawal, 0090_renewal_survivors]
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -138,3 +147,8 @@ jobs:
           name: pc3-restore-${{ matrix.revision }}
           path: ${{ runner.temp }}/pc3-restore.xml
           if-no-files-found: error
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END

@@ -1,9 +1,7 @@
 name: Supplement screen acceptance
 on:
   push:
-    branches: [agent/claude/final-release]
-  workflow_dispatch:
-
+    branches: [ci/claude/c14-pull-survey]
 concurrency:
   group: supplement-screen-${{ github.sha }}
   cancel-in-progress: false
@@ -34,6 +32,11 @@ jobs:
       INV_OBJECT_STORE_PREFIX: saintvision/product
       INV_PART_WRITER_PROOF: /run/user-files-proof/authority.json
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
       - name: Fetch digest-locked CI images
         run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" python@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd "$MINIO_IMAGE"
@@ -154,3 +157,8 @@ jobs:
           path: .work/supplement-screen/
           include-hidden-files: true
           retention-days: 14
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END

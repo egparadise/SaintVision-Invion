@@ -1,9 +1,7 @@
 name: PC3 first record window
 on:
   push:
-    branches: [agent/claude/final-release]
-  # No other lane runs pc3_capture_window.py; a release candidate runs this one.
-  workflow_dispatch:
+    branches: [ci/claude/c14-pull-survey]
 permissions:
   contents: read
 jobs:
@@ -18,6 +16,11 @@ jobs:
       PRODUCT: ${{ github.sha }}
       PREVIOUS: 1efea494f026e932360c35ae811b6423d874a2e7
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -63,3 +66,8 @@ jobs:
             }
           echo "Real PC3 service health and authenticated heartbeat require field confirmation. Expired fixtures stay blocked." >> "$GITHUB_STEP_SUMMARY"
           echo "$MUTATION admission checks passed on PostgreSQL 16" >> "$GITHUB_STEP_SUMMARY"
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END

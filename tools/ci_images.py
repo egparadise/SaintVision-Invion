@@ -55,6 +55,7 @@ def fetch(key, *, canonical=False):
     hub, mirror = references(key)
     for attempt, ref in enumerate((hub, hub, hub, mirror), 1):
         print(f"CI pull attempt={attempt} source={ref}", file=sys.stderr, flush=True)
+        with open("/tmp/tool-pulls", "a") as log: log.write(ref + "\n")
         try:
             proc = docker("pull", "--platform", "linux/amd64", ref)
         except subprocess.TimeoutExpired:

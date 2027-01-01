@@ -2,8 +2,7 @@ name: Lane-only tests
 # Run the five files outside normal pytest discovery.
 on:
   push:
-    branches: [agent/claude/final-release]
-  workflow_dispatch:
+    branches: [ci/claude/c14-pull-survey]
 permissions:
   contents: read
 concurrency:
@@ -26,6 +25,11 @@ jobs:
       INV_S07_EXECUTOR: github-actions
       PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration:.
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -50,6 +54,11 @@ jobs:
           name: lane-only-database
           path: dist
           if-no-files-found: error
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END
   user-files:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -72,6 +81,11 @@ jobs:
       INV_OBJECT_STORE_REGION: us-east-1
       PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration:.
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
       - name: Fetch digest-locked CI images
         run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" "$MINIO_IMAGE"
@@ -102,6 +116,11 @@ jobs:
           name: lane-only-user-files
           path: dist
           if-no-files-found: error
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END
   upload-tls:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -123,6 +142,11 @@ jobs:
       INV_UPLOAD_PROXY_IMAGE: nginx@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
       PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration:.
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
       - name: Fetch digest-locked CI images
         run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" "$MINIO_IMAGE"
@@ -241,3 +265,8 @@ jobs:
           name: lane-only-upload-tls
           path: dist/measure-upload-tls.xml
           if-no-files-found: error
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END

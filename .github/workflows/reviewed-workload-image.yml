@@ -3,9 +3,7 @@ name: Reviewed workload image
 # real Node: ordinary work, the web terminal, a savepoint and its approved resume. docs/workload-image.md
 on:
   push:
-    branches:
-      - agent/claude/final-release
-  workflow_dispatch:
+    branches: [ci/claude/c14-pull-survey]
 permissions:
   contents: read
 jobs:
@@ -18,6 +16,11 @@ jobs:
       GOARCH: amd64
       GOTOOLCHAIN: local
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -96,6 +99,11 @@ jobs:
           path: ${{ runner.temp }}/package-1/
           if-no-files-found: error
           retention-days: 14
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END
 
   real-node:
     name: real-node (${{ matrix.part }})
@@ -129,6 +137,11 @@ jobs:
       INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
       INV_RUN_NODE_TESTS: '1'
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -190,3 +203,8 @@ jobs:
           path: dist/workload-${{ matrix.part }}.xml
           if-no-files-found: error
           retention-days: 30
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END

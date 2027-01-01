@@ -1,11 +1,8 @@
 name: Role Release Synthetic Smoke
 
 on:
-  workflow_dispatch:
   push:
-    branches:
-      - agent/claude/final-release
-
+    branches: [ci/claude/c14-pull-survey]
 permissions:
   contents: read
 
@@ -33,6 +30,11 @@ jobs:
       ROLE_RELEASE_SOURCE_SHA: ${{ github.sha }}
       ROLE_RELEASE_SMOKE_REPORT: /tmp/role-release-smoke.json
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
@@ -144,9 +146,24 @@ jobs:
             /tmp/gateway-systemd.xml
             /tmp/pc3-observer.xml
           if-no-files-found: error
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END
   pc3-rollback:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Record every image download
+        working-directory: /tmp
+        run: |
+          nohup bash -c 'while true; do docker events --filter type=image --filter event=pull --format "{{.Time}} {{.Actor.ID}}"; sleep 0.2; done' > /tmp/seen-pulls 2>/dev/null &
+          touch /tmp/tool-pulls; chmod 666 /tmp/tool-pulls; sleep 1
       - uses: actions/checkout@v4
       - run: bash tests/pc3_image_smoke.sh
+      - name: Report image downloads
+        if: always()
+        working-directory: /tmp
+        run: |
+          sed 's/^/PULL-TOOL /' /tmp/tool-pulls; sed 's/^/PULL-SEEN /' /tmp/seen-pulls; echo PULL-END
