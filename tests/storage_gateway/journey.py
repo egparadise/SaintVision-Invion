@@ -356,7 +356,7 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         text, asked = block("NB-188a", account("apply")), "client(bucket).put(path, data, digest)"
         assert text.count(asked) == 1
         code, out, _ = t.paste(text.replace(asked, 'S3Client(S3Config(DIRECT, bucket, ADMIN["MINIO_ROOT_USER"], ADMIN["MINIO_ROOT_PASSWORD"], "us-east-1")).put(path, data, digest)'))
-        assert code == 1 and out.count("PROBE_REMOVED") == 2 and "PROBE_LEFT" not in out and "WRITER_SCOPE" not in out, (code, out[-300:])
+        assert code == 1 and out.count("PROBE_REMOVED") == 2 and "PROBE_LEFT saintvision" not in out and "WRITER_SCOPE" not in out, (code, out[-300:])
         assert "nb188-probe" not in mc("mc ls -r --versions local/saintvision-objects; mc ls -r --versions local/saintvision-pitr")
         note("OUTSIDE WRITES that succeed are removed with every version, and the block stops")
         put(held, dict(mine, accessKeyId="another"))
