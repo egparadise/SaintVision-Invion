@@ -339,6 +339,37 @@ def test_found_disposable(tmp_path, monkeypatch):
         with exclusive_file(marker):
             assert marker.exists()
 
+        import node_writer_evidence as evidence
+        # No password, no login attempt. A disposable member makes the cluster inventory explicit.
+        db.execute("CREATE ROLE evidence_fixture LOGIN NOINHERIT")
+        db.execute("GRANT inv_kernel TO evidence_fixture")
+        row = ["a"*64, "exited", 0, False, False, "2026-01-01T00:00:00Z",
+               "2026-01-01T00:00:01Z", 0, "unless-stopped"]
+        monkeypatch.setattr(evidence, "inventory", lambda _: {evidence.API:row, evidence.WORKER:row})
+        monkeypatch.setattr(evidence.window, "inspect_stopped", lambda _:row)
+        with psycopg.connect(dsn,user="founding_ops") as conn:
+            with pytest.raises(ValueError,match="database session exists"):
+                evidence.evidence(conn,tenant)
+    with psycopg.connect(dsn,user="founding_ops") as conn:
+        grant = evidence.evidence(conn,tenant)
+        assert grant["epoch"] == epoch and "evidence_fixture" in grant["logins"]
+        assert conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+        if int(conn.execute("SHOW max_prepared_transactions").fetchone()[0]) > 0:
+            spec = {key: grant[key] for key in ("writers", "logins")}
+            with psycopg.connect(dsn) as writer:
+                xid = writer.xid(17, uuid4().hex, "writer")
+                writer.tpc_begin(xid)
+                writer.execute("SELECT pg_current_xact_id()")
+                writer.tpc_prepare()
+                writer.close()  # Disconnect without committing the prepared transaction.
+            try:
+                with pytest.raises(ValueError, match="unsettled transaction"):
+                    evidence.window.check_window(conn, spec)
+            finally:
+                with psycopg.connect(dsn) as cleanup:
+                    cleanup.tpc_rollback(xid)
+            evidence.window.check_window(conn, spec)
+
 
 def test_single_consumption_and_receipt(tmp_path, monkeypatch, capsys):
     """A real local 0091 transaction and product receipt, synthetic identities and elapsed wait."""

@@ -17,7 +17,7 @@ FIELDS = ("Id", "State.Status", "State.Pid", "State.Running", "State.Restarting"
 PURPOSE = "saintvision/node-writer-maintenance-window/v1"
 
 
-def load_window(trust, tenant, epoch):
+def load_window(trust, tenant, epoch, founding_conn=None):
     from node_fixed_backup import signed_document
     from node_transition_approval import secure
     from uuid import UUID
@@ -30,6 +30,10 @@ def load_window(trust, tenant, epoch):
     grant = signed_document(raw, signature, PURPOSE, trust)
     require(set(grant) == {"purpose", "expires", "tenant", "epoch", "writers", "logins"}
             and (grant["tenant"], grant["epoch"]) == (tenant, epoch), "writer window scope differs")
+    if founding_conn is not None:
+        from node_writer_evidence import inventory, logins
+        require(grant["writers"] == inventory(epoch) and grant["logins"] == logins(founding_conn),
+                "installed writer set changed")
     return {field: grant[field] for field in ("writers", "logins")}
 
 
@@ -47,7 +51,7 @@ def inspect_stopped(name):
     return values
 
 
-def check_window(conn, spec):
+def validate_window(spec):
     require(isinstance(spec, dict) and set(spec) == {"writers", "logins"}, "writer inventory incomplete")
     writers, logins = spec["writers"], spec["logins"]
     require(isinstance(writers, dict) and writers and isinstance(logins, list) and logins
@@ -62,6 +66,14 @@ def check_window(conn, spec):
         times = [datetime.fromisoformat(value.replace("Z", "+00:00")) for value in (started, finished)]
         require(all(t.tzinfo is not None and t.year > 1 for t in times) and times[0] < times[1],
                 "writer stop timestamps unavailable")
+        require(isinstance(name,str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,126}", name),
+                "invalid writer name")
+
+
+def check_window(conn, spec):
+    validate_window(spec)
+    logins = spec["logins"]
+    for name, expected in spec["writers"].items():
         require(inspect_stopped(name) == expected, "writer restarted or was replaced; pause maintenance")
     # session_user is the actual login, unaffected by SET ROLE. Use the whole cluster:
     # a pooler in another database with the writer identity is also an unresolved path.
@@ -78,6 +90,8 @@ def check_window(conn, spec):
                           "(datname = current_database() OR usename::text=ANY(%s)))",
                           (logins,)).fetchone()
     require(active == (False,), "writer database session exists; pause maintenance")
+    require(conn.execute("SELECT NOT EXISTS (SELECT FROM pg_catalog.pg_prepared_xacts "
+                         "WHERE database=current_database())").fetchone() == (True,), "unsettled transaction")
 
 
 def approved_kill(conn, tenant, epoch):
