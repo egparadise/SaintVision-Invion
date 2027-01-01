@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "revision": "0090_renewal_survivors",
-  "referenceSource": "1e8baf045c5a554209aaef601ae4883b64da50a7",
+  "revision": "0091_single_operator_approval",
+  "referenceSource": "f1f292de4f76980ecc66221b342cdb92de545216",
   "scope": "Exact catalogue definitions and execute grants; runtime authorization tests remain required",
   "functions": {
     "inv.operator_quarantine_now()": {
@@ -164,11 +164,122 @@
       "kind": "tenant-bound"
     },
     "public.model_execution_confirmed(text)": {
-      "definitionSHA256": "5efd39420cb18caf4f1266e09536c12683a3eb1bdb73ff160f1156fb178550f2",
+      "definitionSHA256": "051eea9836897fb7234db69850a214df1487201ee959a013ddf7402654610cad",
       "executeRoles": [
         "inv_app"
       ],
       "kind": "tenant-bound"
+    },
+    "inv.consume_single(uuid, text, text, text)": {
+      "definitionSHA256": "c7bb19a70c4b24cf6ced1701dbd5a852ebf5e40a3ceec2a64bf7011516d91af4",
+      "executeRoles": [],
+      "kind": "single-operator-approval"
+    },
+    "inv.consume_single_document(uuid, text, uuid, text, text)": {
+      "definitionSHA256": "cb320a82249c1eafd2cb7d652501322bf3e991f4a58e259cbc101c977aed462e",
+      "executeRoles": [],
+      "kind": "single-operator-approval"
+    },
+    "inv.decide_single_request(uuid, uuid, text, text, text, text, text, timestamp with time zone, text[])": {
+      "definitionSHA256": "a9a16ed6dae8eb377be850a0fb1a687fec811b297d3a35f51172f2faa40c39b8",
+      "executeRoles": [
+        "inv_kernel"
+      ],
+      "kind": "single-operator-approval"
+    },
+    "inv.enforce_approval_mode()": {
+      "definitionSHA256": "0901d632674cdc13d106b566a0b79bf42edb127d8ef9a8205086af26313293e5",
+      "executeRoles": [],
+      "kind": "single-operator-approval"
+    },
+    "inv.finish_login_measurement(uuid, uuid, text, text, text, timestamp with time zone, text[])": {
+      "definitionSHA256": "a0bf1975ac947228a83b663e6bdf831fcecada19f68957de149feb72152eb48f",
+      "executeRoles": [
+        "inv_kernel"
+      ],
+      "kind": "single-operator-approval"
+    },
+    "inv.issue_single_challenge(uuid, uuid, text, text, text)": {
+      "definitionSHA256": "535a845cfdf74357af365826dde1a08a732d152a9670e020fb07bfdbe6ff89ce",
+      "executeRoles": [
+        "inv_kernel"
+      ],
+      "kind": "single-operator-approval"
+    },
+    "inv.lock_approval_mode(uuid)": {
+      "definitionSHA256": "23fd5d6ab657e9371c82c8f4b4c34c3ab3ae49d1f478b90967df663409d11cda",
+      "executeRoles": [
+        "inv_kernel"
+      ],
+      "kind": "single-operator-approval"
+    },
+    "inv.open_single_request(uuid, text, text)": {
+      "definitionSHA256": "0e02034f1fe92f779cbcfbcccbf1c47416c0c0fce93c6f605c3a0fc1e553dbbe",
+      "executeRoles": [
+        "inv_kernel"
+      ],
+      "kind": "single-operator-approval"
+    },
+    "inv.refuse_single_contribution()": {
+      "definitionSHA256": "9f33cedfcb1b7a1125a84dd81d38ba836184ee79128f2fb836817fabfda400f3",
+      "executeRoles": [],
+      "kind": "single-operator-approval"
+    },
+    "inv.refuse_single_deployment()": {
+      "definitionSHA256": "ad2f7a6bd9c892f553adc006eb2ff3cb2e7038cfb9a06f797074e94c656f5909",
+      "executeRoles": [],
+      "kind": "single-operator-approval"
+    },
+    "inv.refuse_single_vote()": {
+      "definitionSHA256": "a4c945c168fc7a3c7d18a615d2ba2b284ba8adce2ff8b67b87f8b9b0add29d07",
+      "executeRoles": [],
+      "kind": "single-operator-approval"
+    },
+    "inv.register_single_document(uuid, text, uuid, bytea)": {
+      "definitionSHA256": "33dc3cd5e99464c40fbd0ffc65bc78f3b5b70c85639ee3ef9241f1bde7d6e48f",
+      "executeRoles": [],
+      "kind": "single-operator-approval"
+    },
+    "inv.require_single_document_use()": {
+      "definitionSHA256": "833f23b057effc758c809e5b0b840adc232da043f5a5ee9ea086f83fa55249f6",
+      "executeRoles": [],
+      "kind": "single-operator-approval"
+    },
+    "inv.require_single_document_work()": {
+      "definitionSHA256": "7bfc31ba3584e5ff1673431b076f488f19412ab03e00d92d1f0e2488599816f6",
+      "executeRoles": [],
+      "kind": "single-operator-approval"
+    },
+    "inv.single_operator_permitted(uuid, text, text, text, text, uuid)": {
+      "definitionSHA256": "8886d7273512fb756cb2f2b1a12d916a07ca2225e5dd25f7c1ef6f7ccb74e97d",
+      "executeRoles": [],
+      "kind": "single-operator-approval"
+    },
+    "inv.single_use_proof(uuid, text, text)": {
+      "definitionSHA256": "7a0dd4a6d7d296b472fea8d089b7e5b2c528babd27a4ab27869616cbc1dd26eb",
+      "executeRoles": [
+        "inv_kernel"
+      ],
+      "kind": "single-operator-approval"
+    },
+    "inv.stamp_approval_mode()": {
+      "definitionSHA256": "10bb25215331d76de29417fcdc9b11a289c3d6423cd64d64b2a383cb4d6942a1",
+      "executeRoles": [],
+      "kind": "single-operator-approval"
+    },
+    "inv.start_login_measurement(uuid, text, text, text)": {
+      "definitionSHA256": "39ba730a56dc886ce67e16af5ef6a57afc59ccd26d9adfd8808874d72d4c8334",
+      "executeRoles": [
+        "inv_kernel"
+      ],
+      "kind": "single-operator-approval"
+    },
+    "inv.suggest_containment(uuid, uuid, text, text, text, text)": {
+      "definitionSHA256": "a334269a146bcc6ce6d9d9a25bd9b037024538a6350073a0b26bfd5eb3f5d94e",
+      "executeRoles": [
+        "inv_kernel"
+      ],
+      "kind": "single-operator-approval"
     }
   }
 }
