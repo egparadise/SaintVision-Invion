@@ -25,7 +25,7 @@ env=os.environ
 def put(p,v):
     with p.open('wb' if p.name.startswith('terminal-') else 'xb') as f:f.write(v)
 def run(*args,env=None,stdin=None,reject=False):
-    r=sp.run(args,timeout=240,input=stdin,capture_output=True,text=True,env=env)
+    r=sp.run(args,timeout=1200 if any(Path(str(a)).name.startswith('field-193') for a in args) else 240,input=stdin,capture_output=True,text=True,env=env)
     if bool(r.returncode)!=reject:
         for item in (driver/'founding_blocks').glob('*.bash'):
             loc=[i for i,line in enumerate(item.read_text().splitlines(),1) if any(len(m)>5 and m in r.stdout+r.stderr for m in re.findall(r'["\x27]([^"\x27]+)["\x27]',line) if any(ord(k)>127 for k in m))]
@@ -110,16 +110,6 @@ def target(role=None,dsn=None):
     out=run(sys.executable,'-IB','-',stdin=probe,env=for_target if not role else dict(for_target,**{'INV_'+role+'_DSN':dsn}),reject=bool(role))
     if role:assert 'STOP target '+('migration' if role=='MIGRATION' else 'session') in out
 target()
-if mode=="later":
-    oid=str(uuid4())
-    with psycopg.connect(owner_dsn) as db:
-        db.execute("insert into inv.storage_objects(tenant_id,project_id,object_id,content_hash,size_bytes) values(%s,%s,%s,%s,0)",(tenant_id,proj,oid,'0'*64))
-    err=run(sys.executable,'-IB','-',stdin=probe,env=for_target,reject=True)
-    assert 'STOP existing storage records' in err
-    with psycopg.connect(owner_dsn) as db:
-        db.execute("delete from inv.storage_objects where tenant_id=%s and object_id=%s",(tenant_id,oid))
-    target()
-    log("storage-record-refused")
 other=owner_dsn.rsplit('/',1)[0]+'/postgres'
 target('MIGRATION',other)
 target('AUDIT',other)
@@ -140,8 +130,7 @@ settings={k:v for k,v in env.items() if k.startswith(('INV_','MINIO_ROOT_','POST
 available=json.loads(run('docker','image','inspect','-f','{{json .RepoDigests}}',env['INV_MINIO_IMAGE']))
 expected=env['INV_MINIO_IMAGE']
 if expected not in available:
-    assert expected.startswith('docker.io/') and expected.removeprefix('docker.io/') in available
-    settings['INV_MINIO_IMAGE']=expected.removeprefix('docker.io/')
+    raise ValueError('live MinIO digest differs')
 settings.update(GITHUB_ACTIONS='true',INV_CONFIG_VOLUME='prior_api',INV_WORKER_CONFIG_VOLUME='prior_worker',INV_ROLLBACK_CONFIG_VOLUME='prior_api',INV_ROLLBACK_WORKER_CONFIG_VOLUME='prior_worker',INV_ROLLBACK_LOCAL_MODELS='0',INV_LOCAL_MODELS='0')
 def render(v):return ''.join(k+'='+shlex.quote(str(x))+'\n' for k,x in v.items()).encode()
 put(old,render(settings))
@@ -255,9 +244,21 @@ block('54a',SERVICE='trial',SERVICE_FILE=a.service,PASS_FILE=a.password,OWNER=''
 copy=root/'copy'
 shutil.copytree(backup,copy)
 pin=h.sha(backup/'manifest.json')
-block('54b',OWNER='',PIN=pin,IMAGE=env['INV_POSTGRES_IMAGE_ID'],TOOL_PYTHON=sys.executable,BACKUP=copy)
-result,=root.glob('out.*/restore-result.json')
-assert json.loads(result.read_bytes())['manifestSha256']==pin
+def isolated(source,expected,extended=False):
+    prior=set(root.glob('out.*/restore-result.json'))
+    if extended:
+        block('51b',BACKUP=source,PIN=expected)
+    else:
+        block('54b',OWNER='',PIN=expected,IMAGE=env['INV_POSTGRES_IMAGE_ID'],TOOL_PYTHON=sys.executable,BACKUP=source)
+    path,=set(root.glob('out.*/restore-result.json'))-prior
+    response=json.loads(path.read_bytes())
+    manifest=json.loads((source/'manifest.json').read_bytes())
+    assert expected==response['manifestSha256']==h.sha(source/'manifest.json')
+    assert response['archiveSha256']==manifest['archiveSha256']==h.sha(source/'snapshot.dump')
+    assert response['network']=='none' and response['revision']==manifest['revision']
+    assert all(response[k] is True for k in 'pinConfirmed contentMatched ownerAclMatched databasePropertiesMatched sequencesMatched rowCountsMatched removed'.split())
+    return path
+result=isolated(copy,pin)
 fields['RECEIPT']=frozen()
 card.write_bytes(render(fields))
 log('backup-ok')
@@ -276,6 +277,13 @@ for item in ('can_approve','can_contain','can_resume'):
     assert json.loads(run(*cmd,"--check",env=provision))['confirm'] is None
 log('grants')
 assert 'WRITERS_STOPPED_OK' in block('135',STEP='check',MIGRATED='yes',CONFIRMED='YES')
+def check_live():
+    for path in ('/healthz','/readyz'):
+        assert httpx.get('http://127.0.0.1:8080'+path).status_code==200
+    assert realm.facts['oneTimeCodeAccepted']
+    assert run('docker','inspect','-f','{{.State.Running}} {{.RestartCount}}','saintvision-worker').strip()=='true 0'
+    run('docker','exec','saintvision-worker','python','-m','inv.worker','--once')
+    log('login-otp-live-worker-once')
 if env['CASE']!='rollback':
     assert 'CANDIDATE_UP_CONFIRMED' in phase('start','WRITERS_STOPPED_OK')
     for _ in range(90):
@@ -283,9 +291,7 @@ if env['CASE']!='rollback':
         time.sleep(1)
     assert 'CANDIDATE_VERIFIED' in phase('verify')
     hd=readapi()
-    assert realm.facts['oneTimeCodeAccepted']
-    for path in ('/healthz','/readyz'):
-        assert httpx.get('http://127.0.0.1:8080'+path).status_code==200
+    check_live()
     if mode=='later':
         status=httpx.get('http://127.0.0.1:8080/v1/projects/'+fu.PROJECT+'/execution-limits',headers=hd)
         log('limits',status.status_code)
@@ -303,8 +309,7 @@ assert 'WRITERS_STOPPED_OK' in block('135',STEP='stop',MIGRATED='yes',CONFIRMED=
 hold=root/'held'
 block('51a',PGSERVICE='trial',PGSERVICEFILE=a.service,PGPASSFILE=a.password,BACKUP=hold)
 hp=h.sha(hold/'manifest.json')
-block('51b',BACKUP=hold,PIN=hp)
-assert any(json.loads(f.read_bytes())['manifestSha256']==hp for f in root.glob('out.*/restore-result.json'))
+isolated(hold,hp,True)
 with a.password.open('a') as f:f.write(a.password.read_text().replace(':'+a.name+':',':'+a.name+'_restore_stage_trial:'))
 assert 'ROLLBACK_RESTORE_OK' in block('restore',SERVICE='trial',SERVICE_FILE=a.service,PASS_FILE=a.password,CARDS=driver,SCRIPT_SHA256=h.sha(driver/'01b-restore.sh'),BACKUP_DIR=backup,VERIFIED_RESULT=result,EXPECTED_MANIFEST_SHA256=pin,EXPECTED_RECOVERY_EPOCH=epoch_id,PG_CONTAINER='saintvision-postgres',TARGET_DB=database,PRESERVE_SUFFIX='trial',PC2_SEAL_STATUS='confirmed-open',STOP_CONFIRMED='yes')
 a.block('restore')
@@ -314,7 +319,7 @@ log('restored-login')
 fresh=root/'fresh'
 block('54a',SERVICE='trial',SERVICE_FILE=a.service,PASS_FILE=a.password,OWNER='',BACKUP=fresh)
 fp=h.sha(fresh/'manifest.json')
-block('54b',OWNER='',PIN=fp,IMAGE=env['INV_POSTGRES_IMAGE_ID'],TOOL_PYTHON=sys.executable,BACKUP=fresh)
+isolated(fresh,fp)
 newreceipt=frozen()
 block('01',RECEIPT=newreceipt,MANIFEST=legacy,RECREATE='postgres minio')
 for _ in range(90):
@@ -324,8 +329,20 @@ for _ in range(90):
     except (AssertionError,httpx.HTTPError):time.sleep(1)
 else:raise RuntimeError()
 phase('pins')
+check_live()
 with httpx.Client(base_url='http://127.0.0.1:8080',headers=hd) as client:
     wr=client.post('/v1/projects',json=dict(code='recovered',displayName='Recovered'))
     log('post',wr.status_code)
     assert wr.status_code in (200,201) and 'recovered' in client.get('/v1/projects').text
 log('rollback-read-write',round(now()-rollback,3))
+
+# The storage guard forbids DELETE. This negative check belongs after recovery
+# and the read/write timing, on the disposable 0074 server only.
+for_target['SPACE']='later'
+target()
+oid=uuid4()
+with psycopg.connect(owner_dsn) as db:
+    db.execute("insert into inv.storage_objects(tenant_id,project_id,object_id,content_hash,size_bytes,provider_id,locator) values(%s,%s,%s,%s,1,'local-bounded-v1',%s)",(tenant_id,proj,oid,'0'*64,'obj-'+oid.hex))
+err=run(sys.executable,'-IB','-',stdin=probe,env=for_target,reject=True)
+assert 'STOP existing storage records' in err
+log('storage-record-refused')

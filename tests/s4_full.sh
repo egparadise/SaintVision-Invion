@@ -22,6 +22,14 @@ s=Path('tests/release_journey.sh').read_text().replace('private=$(mktemp -d)','p
 s=s.replace('python -u tests/release_journey.py "$@"','python -u "$DRIVER/s4_full.py"')
 s=s.replace('set -euo pipefail','set -Eeuo pipefail\ntrap \'echo "0.0 setup-line $LINENO" >&3\' ERR')
 s=s.replace('UPDATE inv.tenant_controls SET kill_switch=true','UPDATE inv.tenant_controls SET kill_switch=false')
+s=s.replace('export SAINTVISION_DEV_CERT_DIR=', '''if [[ $INV_MINIO_IMAGE == docker.io/* ]]; then
+  digests=$(docker image inspect --format '{{json .RepoDigests}}' "$INV_MINIO_IMAGE")
+  if ! jq -e --arg pin "$INV_MINIO_IMAGE" 'index($pin)!=null' <<< "$digests" >/dev/null; then
+    INV_MINIO_IMAGE=${INV_MINIO_IMAGE#docker.io/}
+    jq -e --arg pin "$INV_MINIO_IMAGE" 'index($pin)!=null' <<< "$digests" >/dev/null
+  fi
+fi
+export SAINTVISION_DEV_CERT_DIR=''')
 Path('/root/launch').write_text(s)
 PY
 bash /root/launch full 3>&1 >/root/local-output 2>&1
