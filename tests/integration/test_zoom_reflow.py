@@ -78,8 +78,11 @@ SURVEY = "() => { const point = " + POINT + """;
     el.innerText?.trim().length >= 6).map(el => { const range = document.createRange(); range.selectNodeContents(el);
       const lines = new Set([...range.getClientRects()].map(r => Math.round(r.top))).size;
       return [el.innerText.trim().slice(0, 40), el.innerText.trim().length / lines]; }).filter(([, each]) => each < 2).slice(0, 20);
+  // Tables wider than the box that scrolls them: allowed, and named.
+  const wideTables = [...document.querySelectorAll('main table')].filter(shown).map(el => [el.querySelector('th')?.innerText || '', el.scrollWidth,
+    el.parentElement.clientWidth]).filter(([, wide, box]) => wide > box);
   scrollTo(0, 0);
-  return {controls: controls.length, unreachable, squeezed}; }"""
+  return {controls: controls.length, unreachable, squeezed, wideTables}; }"""
 
 
 def magnified(a, folder, zoom):
