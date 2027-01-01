@@ -47,17 +47,28 @@ def config(home, origin, issuer):
 
 def previous(env):
     # Observe current mounts before stopping, and recheck the same source before migration.
-    data=json.loads(subprocess.check_output(["docker","inspect","--format","{{json .Mounts}}","saintvision-control-plane"],text=True))
-    volume,=[m["Name"] for m in data if m["Destination"]=="/run/saintvision" and m["Type"]=="volume"]
-    need(re.fullmatch(r"[a-z][a-z0-9_-]{2,90}",volume),"prior volume")
+    old=Path(env["OLD_ENV"])
+    need(old.is_file() and not old.is_symlink() and old.stat().st_uid==os.geteuid() and old.stat().st_mode&0o777==0o600,"old env")
+    text=old.read_text(encoding="utf8")
+    mounts=[]
+    for service,key,root in (("control-plane","INV_CONFIG_VOLUME","/run/saintvision"),("worker","INV_WORKER_CONFIG_VOLUME","/run/saintvision-worker")):
+        data=json.loads(subprocess.check_output(["docker","inspect","--format","{{json .Mounts}}","saintvision-"+service],text=True))
+        mounts.extend((service,m) for m in data)
+        declared,=re.findall(r"(?m)^(?:export )?"+key+r"=(['\"]?)([a-z][a-z0-9_-]{2,90})\1[ \t]*$",text)
+        need(len(re.findall(r"(?m)^\s*(?:export\s+)?"+key+"=",text))==1,"duplicate prior volume")
+        mount,=[m for m in data if m["Destination"]==root]
+        need(mount["Type"]=="volume" and mount["Name"]==declared[1],"prior volume "+service)
+        if service=="control-plane": volume=declared[1]
     code="import json,pathlib; p=pathlib.Path('/old/api.json'); assert not p.is_symlink(); a=json.loads(p.read_bytes()); assert isinstance(a,dict); print('keep' if 'workspace' in a else 'later')"
     actual=subprocess.check_output(["docker","run","--rm","--pull=never","--read-only","--network","none","--user","65532:65532","--mount","type=volume,source="+volume+",target=/old,readonly,volume-nocopy","--entrypoint","python",env["CONTROL_PLANE_ID"],"-IBc",code],text=True,timeout=30).strip()
     need(actual==env["SPACE"] and actual in ("keep","later"),"S0 workspace")
     if actual=="later":
-        for m in data:
-            target=m["Destination"]
-            if target.startswith("/var/lib/saintvision/"):
-                need(m["Type"]=="bind" and m["Source"]==target and target.split("/")[-1] in ("working","objects","restore"),"unknown storage")
+        for service,m in mounts:
+            target=Path(m["Destination"])
+            base=Path("/var/lib/saintvision")
+            if target.is_relative_to(base) or base.is_relative_to(target):
+                names=("objects",) if service=="worker" else ("working","objects","restore")
+                need(m["Type"]=="bind" and m["Source"]==str(target) and target.parent==base and target.name in names,"unknown storage")
         for k in ("working","objects","restore"):
             path=Path("/var/lib/saintvision")/k
             need(not path.is_symlink() and not path.parent.is_symlink() and (not os.path.lexists(path) or (path.is_dir() and not any(path.iterdir()))),"existing workspace data")

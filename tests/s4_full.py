@@ -67,9 +67,18 @@ ns=dict(vars(fu),realm=realm)
 exec(setup,ns)
 log('old-build')
 def prev(*args,**kwargs):
+    if args[:2]==('docker','compose'):
+        override=root/'prior-images.json'
+        services=json.loads(override.read_bytes())
+        for service,trees in [('worker',['objects']),('control-plane',['working','objects','restore'] if env['CASE']!='later' else [])]:
+            services['services'][service]['volumes']=[dict(type='bind',source='/var/lib/saintvision/'+tree,target='/var/lib/saintvision/'+tree) for tree in trees]
+        override.write_text(json.dumps(services))
     log('old-step',Path(args[0]).name,len(args))
     r=sp.run(args,**kwargs,capture_output=True,text=True,timeout=260)
     if r.returncode:
+        for service in ('control-plane','worker'):
+            logs=sp.run(['docker','logs','--tail','80','saintvision-'+service],capture_output=True,text=True)
+            log(service,re.findall(r'[A-Za-z]+Error|line [0-9]+|unhealthy|Permission denied|DomainError|[A-Z]{3,5}-[0-9]{4}',logs.stderr+logs.stdout)[-14:])
         log('old-failure',re.findall(r'[A-Za-z]+Error|line [0-9]+|unhealthy|Permission denied|address already in use',r.stderr)[-10:])
         raise RuntimeError()
 ns['run']=prev
@@ -101,6 +110,16 @@ def target(role=None,dsn=None):
     out=run(sys.executable,'-IB','-',stdin=probe,env=for_target if not role else dict(for_target,**{'INV_'+role+'_DSN':dsn}),reject=bool(role))
     if role:assert 'STOP target '+('migration' if role=='MIGRATION' else 'session') in out
 target()
+if mode=="later":
+    oid=str(uuid4())
+    with psycopg.connect(owner_dsn) as db:
+        db.execute("insert into inv.storage_objects(tenant_id,project_id,object_id,content_hash,size_bytes) values(%s,%s,%s,%s,0)",(tenant_id,proj,oid,'0'*64))
+    err=run(sys.executable,'-IB','-',stdin=probe,env=for_target,reject=True)
+    assert 'STOP existing storage records' in err
+    with psycopg.connect(owner_dsn) as db:
+        db.execute("delete from inv.storage_objects where tenant_id=%s and object_id=%s",(tenant_id,oid))
+    target()
+    log("storage-record-refused")
 other=owner_dsn.rsplit('/',1)[0]+'/postgres'
 target('MIGRATION',other)
 target('AUDIT',other)
@@ -174,6 +193,12 @@ put(card,render(dict(fields,SPACE='keep' if mode=='later' else 'later')))
 assert 'STOP 01b S0 workspace' in phase('pins',reject=True)
 card.write_bytes(render(fields))
 phase('pins')
+for field in ['INV_CONFIG_VOLUME','INV_WORKER_CONFIG_VOLUME']:
+    altered=root/field
+    put(altered,render(dict(settings,**{field:'another_volume'})))
+    card.write_bytes(render(dict(fields,OLD_ENV=altered)))
+    assert 'STOP 01b prior volume' in phase('pins',reject=True)
+card.write_bytes(render(fields))
 if mode=='later':
     marker=Path('/var/lib/saintvision/objects/test-marker')
     put(marker,b'x')
