@@ -2,7 +2,7 @@ name: Save conflict, old and new test over and over
 # Trial only. The product is the same in every job; only the test differs.
 on:
   push:
-    branches: [ci/claude/save-conflict-repeat]
+    branches: [ci/claude/save-conflict-repeat2]
 concurrency:
   group: save-conflict-${{ github.ref }}
   cancel-in-progress: false
@@ -18,12 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: old 1, artifact: old-1, tests: 'tests/integration/test_trial_conflict_old.py::test_save_conflict', times: 5}
-          - {name: old 2, artifact: old-2, tests: 'tests/integration/test_trial_conflict_old.py::test_save_conflict', times: 5}
-          - {name: order 1, artifact: order-1, tests: 'tests/integration/test_trial_conflict_order.py::test_save_conflict', times: 5}
-          - {name: new 1, artifact: new-1, tests: 'tests/integration/test_expiry_warning.py::test_save_conflict', times: 5}
-          - {name: new 2, artifact: new-2, tests: 'tests/integration/test_expiry_warning.py::test_save_conflict', times: 5}
-          - {name: controls, artifact: controls, tests: 'tests/integration/test_trial_conflict_controls.py', times: 1}
+          - {name: repeat, artifact: repeat, tests: 'tests/integration/test_trial_conflict_repeat.py::test_repeat', times: 1}
     services:
       postgres:
         image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
