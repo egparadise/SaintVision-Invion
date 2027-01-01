@@ -5,7 +5,7 @@ import { useModalA11y } from '@/shared/ui/useModalA11y';
 import { apiClient } from '@/shared/api/client';
 import { nodeReportText, shownNodeStatus } from '@/shared/api/nodeObservation';
 import {
-  approvalMismatchReason, CONTAINMENT_SUCCESS_STATUS, controlPath, isValidContainmentResult, isValidContainmentView,
+  approvalMismatchReason, fetchContainmentApproval, CONTAINMENT_SUCCESS_STATUS, controlPath, isValidContainmentResult, isValidContainmentView,
   isValidUuid, serverReason,
   type ContainmentApproval, type ContainmentOperation, type ControlResult, type ControlView,
 } from '@/shared/api/containment';
@@ -39,7 +39,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
   const [preset, setPreset] = useState<ContainmentPreset | null>(null);
   const [lastResult, setLastResult] = useState<ControlResult | null>(null);
   // Approvals this screen has read: a mismatched target, reason or version is refused before sending.
-  const knownApprovals = useRef<Map<string, ContainmentApproval>>(new Map());
+  const [knownApprovals, setKnownApprovals] = useState(() => new Map<string, ContainmentApproval>());
   const [drainError, setDrainError] = useState<string | null>(null);
   const [drainReasonCode, setDrainReasonCode] = useState<'maintenance' | 'incident' | 'operator_request'>('maintenance');
   const [drainApprovalId, setDrainApprovalId] = useState<string>('');
@@ -64,7 +64,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
   const killSwitchStale = killSwitchRead.at !== null && clock - killSwitchRead.at > KILL_SWITCH_MAX_AGE_MS;
   const backendKillSwitch: BackendKillSwitchState = killSwitchStale && killSwitchRead.state.status !== 'error'
     ? { status: 'error', message: '최근 상태를 읽지 못함' } : killSwitchRead.state;
-  const [killSwitchReasonCode, setKillSwitchReasonCode] = useState<'maintenance' | 'incident' | 'operator_request'>('operator_request');
+  const [manualReason, setManualReason] = useState<ContainmentInput['reasonCode'] | ''>('');
   const [killSwitchApprovalId, setKillSwitchApprovalId] = useState<string>('');
   const [killSwitchError, setKillSwitchError] = useState<string | null>(null);
   const [killSwitchLoading, setKillSwitchLoading] = useState(false);
@@ -126,13 +126,26 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
 
   const knownMismatch = (approvalId: string, operation: ContainmentOperation, nodeId: string | null,
     expectedVersion: number, reasonCode: ContainmentInput['reasonCode']) => {
-    const known = knownApprovals.current.get(approvalId.toLowerCase());
+    const known = knownApprovals.get(approvalId.toLowerCase());
     return known ? approvalMismatchReason(known, { operation, nodeId, expectedVersion, reasonCode }) : null;
   };
 
   const rememberApproval = useCallback((approval: ContainmentApproval) => {
-    knownApprovals.current.set(approval.approvalId.toLowerCase(), approval);
+    setKnownApprovals((previous) => new Map(previous).set(approval.approvalId.toLowerCase(), approval));
   }, []);
+
+  const knownStop = knownApprovals.get(killSwitchApprovalId.toLowerCase());
+  const approvedReason = knownStop?.nodeId === null ? knownStop.reasonCode : undefined;
+  const killSwitchReasonCode = manualReason || approvedReason;
+  useEffect(() => {
+    // A pasted ID may come from another console. Manual execution never waits for this read.
+    if (knownStop || !isValidUuid(killSwitchApprovalId)) return;
+    let active = true;
+    fetchContainmentApproval(killSwitchApprovalId).then((approval) => {
+      if (active) rememberApproval(approval);
+    }).catch(() => { /* The operator can still enter the approved reason. */ });
+    return () => { active = false; };
+  }, [killSwitchApprovalId, knownStop, rememberApproval]);
 
   const applyControl = (control: ControlView) => {
     if (control.nodeId === null) {
@@ -422,6 +435,10 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
       return;
     }
 
+    if (!killSwitchReasonCode) {
+      setKillSwitchError('승인 요청에 적힌 사유를 선택하세요.');
+      return;
+    }
     const isCurrentlyActive = backendKillSwitch.status === 'active';
     const targetAction: 'kill' | 'clear' = isCurrentlyActive ? 'clear' : 'kill';
     const endpoint = isCurrentlyActive ? '/v1/operations/kill-switch/clear' : '/v1/operations/kill-switch';
@@ -594,8 +611,9 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
               <select
                 data-testid="kill-switch-reason-select"
                 value={killSwitchReasonCode}
+                disabled={Boolean(approvedReason && !manualReason)}
                 onChange={(e) => {
-                  setKillSwitchReasonCode(e.target.value as any);
+                  setManualReason(e.target.value as typeof manualReason);
                   setKillSwitchIdempotencyKey(generateIdempotencyKey('killswitch'));
                 }}
                 style={{
@@ -607,6 +625,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
                   fontSize: '11px',
                 }}
               >
+                <option value="">승인 사유 선택</option>
                 <option value="operator_request">operator_request</option>
                 <option value="incident">incident</option>
                 <option value="maintenance">maintenance</option>
@@ -619,6 +638,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
                 type="text"
                 value={killSwitchApprovalId}
                 onChange={(e) => {
+                  if (isValidUuid(killSwitchApprovalId) || knownApprovals.has(e.target.value.toLowerCase())) setManualReason('');
                   setKillSwitchApprovalId(e.target.value);
                   setKillSwitchError(null);
                   setKillSwitchIdempotencyKey(generateIdempotencyKey('killswitch'));
@@ -989,7 +1009,7 @@ export const AdminSecurityConsole: React.FC<AdminSecurityConsoleProps> = ({ node
             >
               <div>
                 <span style={{ color: 'var(--color-text-secondary)' }}>비상 정지 사유 (reasonCode): </span>
-                <span style={{ fontFamily: 'monospace', color: 'var(--color-brand-hover)' }}>{killSwitchReasonCode}</span>
+                <span style={{ fontFamily: 'monospace', color: 'var(--color-brand-hover)' }}>{killSwitchReasonCode || '상단에서 승인 사유를 선택하세요'}</span>
               </div>
               <div>
                 <span style={{ color: 'var(--color-text-secondary)' }}>승인 식별자 (approvalId): </span>

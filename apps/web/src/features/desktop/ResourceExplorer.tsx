@@ -240,10 +240,14 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   const [isLoadingStorage, setIsLoadingStorage] = useState(false);
   const [storageError, setStorageError] = useState<string | null>(null);
   const [storageMessage, setStorageMessage] = useState<string | null>(null);
-  const [newContribPath, setNewContribPath] = useState('C:\\SaintVision\\StorageData');
+  const [newContribPath, setNewContribPath] = useState('');
   const [newContribNode, setNewContribNode] = useState(nodes[0]?.id || '');
   const [newContribMode, setNewContribMode] = useState<'read_write' | 'read_only'>('read_write');
-  const [newContribCapacityGB, setNewContribCapacityGB] = useState(500);
+  const [newContribCapacityGB, setNewContribCapacityGB] = useState('');
+  const contributionNode = nodes.find((node) => node.id === (newContribNode || nodes[0]?.id));
+  const pathExample = contributionNode?.os === 'linux' ? '예: /srv/storage'
+    : contributionNode?.os === 'windows' ? '예: C:\\SaintVision\\StorageData' : '선택한 노드의 절대 경로';
+  const canRegister = Boolean(contributionNode && newContribPath.trim());
   const contribIdempotencyKeyRef = useRef<string | null>(null);
 
   // Storage Observation State (StorageObservationView)
@@ -314,10 +318,11 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   const poolMembers = shownCapacity
     ? [...new Set([...(shownCapacity.nodes ?? []).map((n) => n.nodeId), ...Object.keys(excludedMembers)])]
     : [];
-  const [placementReq, setPlacementReq] = useState({ cpuMillicores: 2000, ramBytes: 4 * 1024 ** 3, gpuDevices: 1 });
+  const [placementReq, setPlacementReq] = useState({ cpuMillicores: 0, ramBytes: 0, gpuDevices: 0 });
   const [planRunId, setPlanRunId] = useState('');
-  const [planStrategy, setPlanStrategy] = useState<'single_node' | 'data_parallel' | 'sharded'>('sharded');
-  const [planShardCount, setPlanShardCount] = useState(2);
+  const [planStrategy, setPlanStrategy] = useState<'single_node' | 'data_parallel' | 'sharded'>('single_node');
+  const [distributedCount, setDistributedCount] = useState(2);
+  const planShardCount = planStrategy === 'single_node' ? 1 : distributedCount;
   // The server goes on with a request after the pool is changed, so what it answers is kept under the
   // pool it was asked for and shown only while that pool is chosen.
   type PoolAnswer = { preview?: PlacementPreviewResponse; plan?: DistributedPlanResponse; message?: string };
@@ -655,9 +660,9 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   // ---------------------------------------------------------------------------
 
   const handleRegisterContribution = async () => {
-    const targetNodeId = newContribNode || nodes[0]?.id;
-    if (!targetNodeId) {
-      setStorageMessage('❌ 스토리지 기여 등록 실패: 등록할 유효한 대상 노드가 없습니다. (위조 노드 합성 차단)');
+    const targetNodeId = contributionNode?.id;
+    if (!targetNodeId || !canRegister) {
+      setStorageMessage('❌ 스토리지 기여 등록 실패: 대상 노드와 실제 폴더 경로를 확인하세요.');
       return;
     }
     try {
@@ -670,7 +675,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
           nodeId: targetNodeId,
           declaredPath: newContribPath,
           mode: newContribMode,
-          capacityBytes: newContribCapacityGB * 1024 ** 3,
+          capacityBytes: newContribCapacityGB === '' ? null : Number(newContribCapacityGB) * 1024 ** 3,
           availableBytes: null,
         },
         idempotencyKey
@@ -730,7 +735,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
         shardCpuMillicores: placementReq.cpuMillicores,
         shardRamBytes: placementReq.ramBytes,
         shardGpuDevices: placementReq.gpuDevices,
-        splittableDeclared: true,
+        splittableDeclared: planShardCount > 1,
       });
       addPoolAnswer(selectedPoolId, { plan: res });
       setPoolMessage(`✔ 분산 배치 계획 수립 완료 (${res.planId})`);
@@ -1567,18 +1572,20 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
               <div style={{ minWidth: 0 }}>
                 <label style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)' }}>대상 물리 노드</label>
                 {(() => {
-                  const sel = nodes.find((n) => n.id === newContribNode);
+                  const sel = contributionNode;
                   const selectedLabel = sel ? `${sel.hostname} (${sel.id})` : '';
                   return (
                     <>
                       <select
                         className="sv-select-clipped"
-                        value={newContribNode}
+                        value={contributionNode?.id ?? ''}
                         data-testid="storage-node-select"
                         title={selectedLabel || undefined}
                         onChange={(e) => {
                           contribIdempotencyKeyRef.current = null;
                           setNewContribNode(e.target.value);
+                        setNewContribPath('');
+                        setNewContribCapacityGB('');
                         }}
                         style={{ width: '100%', minWidth: 0, maxWidth: '100%', padding: '6px 26px 6px 8px', borderRadius: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', fontSize: '0.75rem', boxSizing: 'border-box' }}
                       >
@@ -1602,10 +1609,11 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
               </div>
 
               <div style={{ minWidth: 0 }}>
-                <label style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)' }}>기여 경로 (Declared Path)</label>
+                <label style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)' }}>선택한 노드에서 제공할 실제 폴더의 절대 경로</label>
                 <input
                   type="text"
                   value={newContribPath}
+                  placeholder={pathExample}
                   data-testid="storage-path-input"
                   onChange={(e) => {
                     contribIdempotencyKeyRef.current = null;
@@ -1632,14 +1640,14 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
               </div>
 
               <div>
-                <label style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)' }}>용량 (GB)</label>
+                <label style={{ fontSize: '0.6875rem', color: 'var(--color-text-muted)' }}>제공 용량 (GiB, 모르면 비워 두세요)</label>
                 <input
                   type="number"
                   data-testid="storage-capacity-input"
                   value={newContribCapacityGB}
                   onChange={(e) => {
                     contribIdempotencyKeyRef.current = null;
-                    setNewContribCapacityGB(Number(e.target.value));
+                    setNewContribCapacityGB(e.target.value);
                   }}
                   style={{ width: '100%', padding: '6px', borderRadius: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', fontSize: '0.75rem' }}
                 />
@@ -1650,8 +1658,8 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
               type="button"
               data-testid="register-contribution-btn"
               onClick={handleRegisterContribution}
-              disabled={nodes.length === 0}
-              aria-disabled={nodes.length === 0}
+              disabled={!canRegister}
+              aria-disabled={!canRegister}
               aria-describedby={nodes.length === 0 ? 'storage-no-nodes-notice' : undefined}
               title={nodes.length === 0 ? '등록 가능한 온라인 노드가 없습니다 (운영자 조치 필요).' : '기여 등록 제출'}
               style={{
@@ -2338,7 +2346,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
             {/* Preview Box */}
             <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)', minWidth: 0 }}>
               <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '0 0 10px 0', overflowWrap: 'anywhere' }}>
-                🔍 배치 미리보기 (GET /v1/pools/{poolIdShown}/placement-preview)
+                🔍 배치 미리보기 · 0은 최소 요구량 없음 (GET /v1/pools/{poolIdShown}/placement-preview)
               </h3>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 96px), 1fr))', gap: '6px', fontSize: '0.75rem' }}>
                 <div>
@@ -2423,7 +2431,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                     onChange={(e) => setPlanStrategy(e.target.value as any)}
                     style={{ width: '100%', padding: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', borderRadius: '4px' }}
                   >
-                    <option value="sharded">분산 샤딩 (sharded - 권장)</option>
+                    <option value="sharded">분산 샤딩 (sharded)</option>
                     <option value="data_parallel">데이터 병렬 (data_parallel)</option>
                     <option value="single_node">단일 노드 (single_node)</option>
                   </select>
@@ -2433,7 +2441,9 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                   <input
                     type="number"
                     value={planShardCount}
-                    onChange={(e) => setPlanShardCount(Number(e.target.value))}
+                    disabled={planStrategy === 'single_node'}
+                    min={1}
+                    onChange={(e) => setDistributedCount(Number(e.target.value))}
                     style={{ width: '100%', padding: '4px', backgroundColor: 'var(--color-bg-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-primary)', borderRadius: '4px' }}
                   />
                 </div>
