@@ -4,7 +4,7 @@ from email.utils import format_datetime
 
 import pytest
 
-from card25_approval_clock import WARNING, problems
+from card25_approval_clock import NOT_IN_ORDER, WARNING, problems
 
 START = datetime(2027, 1, 1, tzinfo=timezone.utc)
 DEADLINE = START + timedelta(seconds=90)
@@ -64,3 +64,76 @@ def test_a_date_just_behind_the_screens_time_does_not_move_it(seconds, right):
     seen = [dict(at=26_001 + 1000 * i, text=f"{left // 60:02d}:{left % 60:02d}", words=WARNING if left <= 60 else "")
             for i, left in enumerate(seconds)]
     assert (problems(seen, answers, DEADLINE) == []) is right
+
+
+def minute(rows, change=None, asks=False):
+    """Rows of (milliseconds, seconds left, warning or not), and the server's answers.
+
+    The first answer sets the clock so that 01:01 stands from 27001 and 01:00 from 28001. The change, sent at the
+    first number with the Date of the second, puts it forward by 1000 * Date - sent.
+    """
+    sent = [(0, 0, True)] + ([(*change, asks)] if change else [])
+    answers = [dict(sent=at, answered=at + 13 if at else 20, asksTime=own,
+                    date=format_datetime(START + timedelta(seconds=date), usegmt=True)) for at, date, own in sent]
+    return [dict(at=at, text=f"{left // 60:02d}:{left % 60:02d}", words=WARNING if warned else "")
+            for at, left, warned in rows], answers, DEADLINE
+
+
+@pytest.mark.parametrize("rows, change", [
+    # Put forward by 1113 ms while 01:00 stood for its last 100 ms: 00:59 was never due. Seen in run 53152577063.
+    ([(27_001, 61, 0), (28_001, 60, 1), (28_913, 58, 1), (29_888, 57, 1)], (28_887, 30)),
+    # By 1600 ms, and drawn only when the screen looked again at the end of its second.
+    ([(27_001, 61, 0), (28_001, 60, 1), (29_006, 58, 1), (29_401, 57, 1)], (28_400, 30)),
+    # Over 01:00: the warning comes with the first digits after it.
+    ([(27_001, 61, 0), (27_913, 59, 1), (28_901, 58, 1)], (27_900, 29)),
+    # Over 01:01.
+    ([(26_001, 62, 0), (26_913, 60, 1), (27_901, 59, 1)], (26_900, 28)),
+])
+def test_digits_the_clock_was_put_forward_over_are_not_missed(rows, change):
+    assert problems(*minute(rows, change)) == []
+    assert NOT_IN_ORDER in [one[0] for one in problems(*minute(rows))]  # the same rows without the change
+
+
+@pytest.mark.parametrize("rows, change", [
+    # No change: 00:59 was due for a whole second.
+    ([(27_001, 61, 0), (28_001, 60, 1), (30_001, 58, 1)], None),
+    # A Date that was not ahead, so the clock was not put forward.
+    ([(27_001, 61, 0), (28_001, 60, 1), (30_001, 58, 1)], (28_700, 29)),
+    # A change of 1900 ms, when 00:59 had been due for 112 ms already.
+    ([(27_001, 61, 0), (28_001, 60, 1), (29_114, 57, 1)], (29_100, 31)),
+    # A change of 1113 ms explains 00:58 and not 00:57.
+    ([(27_001, 61, 0), (28_001, 60, 1), (29_888, 57, 1)], (28_887, 30)),
+    # A change of 1600 ms that came before the two rows.
+    ([(25_401, 61, 0), (26_401, 60, 1), (28_401, 58, 1)], (20_400, 22)),
+    # A change of 1113 ms that came after them.
+    ([(27_001, 61, 0), (28_001, 60, 1), (30_001, 58, 1)], (30_887, 32)),
+])
+def test_missing_digits_without_a_change_of_that_size_are_a_problem(rows, change):
+    """Every row is right by the clock of its moment, so only the order is at fault."""
+    assert [one[0] for one in problems(*minute(rows, change))] == [NOT_IN_ORDER]
+
+
+@pytest.mark.parametrize("rows, change, asks", [
+    ([(27_001, 61, 0), (28_001, 60, 1), (28_200, 61, 0), (28_400, 60, 1), (29_001, 59, 1)], None, False),
+    # The screen asks for the time and is put back by 1900 ms: right by its clock, and still no last minute in order.
+    ([(27_001, 61, 0), (28_001, 60, 1), (28_913, 61, 0), (28_950, 59, 1)], (28_900, 27), True),
+])
+def test_time_that_grows_is_a_problem(rows, change, asks):
+    assert problems(*minute(rows, change, asks))
+
+
+def test_a_change_of_the_clock_does_not_excuse_time_that_grows():
+    rows = [(27_001, 61, 0), (28_001, 60, 1), (28_913, 61, 1), (28_950, 60, 1), (28_980, 59, 1)]
+    assert NOT_IN_ORDER in [one[0] for one in problems(*minute(rows, (28_887, 30)))]
+
+
+@pytest.mark.parametrize("rows", [
+    [(27_001, 61, 1), (28_001, 60, 1), (28_913, 58, 1), (29_888, 57, 1)],  # early
+    [(27_001, 61, 0), (28_001, 60, 0), (28_913, 58, 1), (29_888, 57, 1)],  # late
+    [(27_001, 61, 0), (28_001, 60, 0), (28_300, 60, 1), (28_913, 58, 1)],  # late within the second
+    [(27_001, 61, 0), (28_001, 60, 1), (28_913, 58, 0), (29_888, 57, 0)],  # gone again
+    [(27_001, 61, 0), (28_001, 60, 0), (28_913, 58, 0), (29_888, 57, 0)],  # never
+])
+def test_a_change_of_the_clock_excuses_no_wrong_warning(rows):
+    found = [one[0] for one in problems(*minute(rows, (28_887, 30)))]
+    assert NOT_IN_ORDER in found and "the warning does not belong to the time shown" in found

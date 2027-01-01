@@ -5,11 +5,14 @@ server with its Date and when the request was sent and answered, all on the page
 problems() works the time left out again from those Dates and the deadline, by the rule of the screen: the end of
 the Date's second, counted from the sending, and put forward when a later Date is ahead. What it allows is only
 what was observed: the round trip of the answer in use. The clock of the test runner plays no part.
+Digits may be missing at the last minute only where the screen put its clock forward over them; see follows().
 """
 from email.utils import parsedate_to_datetime
 import re
 
 WARNING = "곧 만료됩니다"
+NOT_IN_ORDER = "01:01 without the warning, 01:00 and 00:59 with it were not seen one after another"
+REDRAW_MS = 50  # The screen draws 5 ms after a second has passed; the rest is for the drawing itself.
 WATCH = """(() => {
   const state = window.approvalClock = { seen: [], answers: [] };
   const send = window.fetch;
@@ -53,16 +56,43 @@ def clock_changes(answers):
     return changes
 
 
+def follows(one, other, changes, deadline):
+    """Whether the second row is the next one the screen had to show.
+
+    It is the next second, or the digits between were jumped over: the clock was put forward between the two rows,
+    and by the clock of the first row its own digits would still stand when the second was drawn. So no digit was
+    passed in the ordinary way, and the change alone took the screen over them. That the second row is right by the
+    new clock is judged with every other row.
+    """
+    (left, _, at), (then, _, drawn) = one, other
+    if left is None or then is None or then >= left:
+        return False
+    if then == left - 1:
+        return True
+    old = [change for change in changes if change[0] <= at][-1:]
+    new = [change for change in changes if at < change[0] <= drawn][-1:]
+    return bool(old and new) and new[0][1] > old[0][1] and deadline - old[0][1] - drawn >= left * 1000 - REDRAW_MS
+
+
+def crosses_the_minute(rows, changes, deadline):
+    """Whether 01:01 without the warning, then 01:00 and 00:59 with it, came one after another from the first row."""
+    if len(rows) < 2 or None in (rows[0][0], rows[1][0]) or not rows[0][0] >= 61 > rows[1][0] or rows[0][1]:
+        return False
+    for one, other in zip(rows, rows[1:]):
+        if not follows(one, other, changes, deadline) or other[1] != WARNING:
+            return False
+        if other[0] <= 59:
+            return True
+    return False
+
+
 def problems(seen, answers, expires):
     """What is wrong with the last minute on the screen; nothing when the list is empty."""
     wrong, deadline = [], expires.timestamp() * 1000
     rows = [(seconds(row["text"]), row["words"], row["at"]) for row in seen]
     running = [row for row in rows if row[0] is not None]
-    shown = [(left, words) for left, words, _ in rows]
-    boundary = [(61, ""), (60, WARNING), (59, WARNING)]
-    if not any(shown[i:i + 3] == boundary for i in range(len(shown))):
-        wrong.append(["01:01 without the warning, 01:00 and 00:59 with it were not seen one after another",
-                      [row for row in shown if row[0] is None or 57 <= row[0] <= 63]])
+    if not any(crosses_the_minute(rows[i:], clock_changes(answers), deadline) for i in range(len(rows))):
+        wrong.append([NOT_IN_ORDER, [[left, words] for left, words, _ in rows if left is None or 57 <= left <= 63]])
     wrong += [["the warning does not belong to the time shown", left, words] for left, words, _ in running
               if words != (WARNING if left <= 60 else "")]
     changes, clock, before = clock_changes(answers), None, None
