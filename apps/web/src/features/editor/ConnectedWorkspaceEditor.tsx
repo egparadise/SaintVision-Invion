@@ -6,6 +6,7 @@ import { MonacoWorkspaceEditor } from './MonacoWorkspaceEditor';
 import { currentResumption, createWorkspaceResumeOperation, restoreWorkspaceCheckout } from '@/shared/api/workspaceResume';
 import { ResumeAlreadyPreparedError, workspaceProblem } from '@/shared/api/workspaceProblem';
 import { ApiError } from '@/shared/api/client';
+import { within } from '@/shared/api/within';
 import { GitReview } from './GitReview';
 import { Button } from '@/shared/ui/Button';
 
@@ -48,11 +49,13 @@ function EditorSession({projectId, workspaceId, runId = ''}: Props) {
   const [checkout, setCheckout] = useState('');
   const [loaded, setLoaded] = useState<{run: string; view: WorkspaceEditView; attempt?: number}>();
   const [proposed, setProposed] = useState<RemoteGitView>();
+  // A read and a save of the same files never run at once: each waits until the other has ended.
   const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const open = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (busy) return;
+    if (busy || saving) return;
     setBusy(true);
     setError('');
     try {
@@ -60,10 +63,10 @@ function EditorSession({projectId, workspaceId, runId = ''}: Props) {
       let checkoutId = checkout.trim();
       let attempt = loaded?.run === id && loaded.view.checkoutId === checkoutId ? loaded.attempt : undefined;
       if (!checkoutId) {
-        ({checkoutId,attempt} = await openCurrentCheckout(projectId,id,workspaceId));
+        ({checkoutId,attempt} = await within(openCurrentCheckout(projectId,id,workspaceId), 60));
         setCheckout(checkoutId);
       }
-      const view = await fetchWorkspaceEditView(projectId,id,checkoutId);
+      const view = await within(fetchWorkspaceEditView(projectId,id,checkoutId), 30);
       if (workspaceId && view.snapshot.workspaceId !== workspaceId) throw new Error('workspace');
       setLoaded({run:id,view,attempt});
     } catch (reason) {
@@ -74,7 +77,9 @@ function EditorSession({projectId, workspaceId, runId = ''}: Props) {
     <form onSubmit={open}>
       <label>실행 번호 <input required value={run} disabled={busy} onChange={e => setRun(e.target.value)} /></label>
       <label>체크아웃 번호 <input placeholder="비우면 현재 차수에서 복원" value={checkout} disabled={busy} onChange={e => setCheckout(e.target.value)} /></label>
-      <Button type="submit" size="sm" variant="secondary" disabled={busy || !projectId || !run.trim()}>{checkout.trim() ? '체크아웃 열기' : '현재 차수의 파일 열기'}</Button>
+      <Button type="submit" size="sm" variant="secondary" disabled={busy || saving || !projectId || !run.trim()}>{checkout.trim() ? '체크아웃 열기' : '현재 차수의 파일 열기'}</Button>
+      <span role="status" data-testid="workspace-waits">{saving ? ' 저장하는 동안에는 다시 열 수 없습니다. 잠시 기다리세요.'
+        : busy && loaded ? ' 서버의 파일을 읽는 동안에는 고치거나 저장할 수 없습니다. 잠시 기다리세요.' : ''}</span>
     </form>
     {error && <p role="alert" data-testid="workspace-open-error">{error}</p>}
     {loaded?.attempt && <p role="status" data-testid="workspace-origin">
@@ -84,6 +89,6 @@ function EditorSession({projectId, workspaceId, runId = ''}: Props) {
     {loaded && <MonacoWorkspaceEditor key={loaded.run + loaded.view.checkoutId}
       projectId={projectId} workspaceId={loaded.view.snapshot.workspaceId} runId={loaded.run}
       checkoutId={loaded.view.checkoutId} initialView={loaded.view} currentRevision={loaded.view.revision}
-      currentSha256={loaded.view.sha256} onProposed={setProposed}/>}
+      currentSha256={loaded.view.sha256} onProposed={setProposed} reading={busy} onSaving={setSaving}/>}
   </div>;
 }
