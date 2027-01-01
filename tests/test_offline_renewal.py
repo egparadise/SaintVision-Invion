@@ -199,3 +199,90 @@ def test_independent_two(sample):
         evidence["approvals"][person] = voter.sign(r.PURPOSE.encode()+b"/approve\0"+raw).hex()
     result = r.authorize(trust, raw, r.canonical(evidence), "issuer")
     assert len(r.check_result(raw, result, ca, r.now())[1]) == 6
+
+
+@pytest.mark.parametrize("missing", [2, 5])
+def test_relay_approved_renewal_after_closed_departure(sample, monkeypatch, missing):
+    """Real CP, operator and issuer signatures. Only DB and transport are simulated."""
+    from types import SimpleNamespace
+    import renewal_roster as roster
+    import renewal_relay as relay
+    import node_authority as mode
+    import node_renewal_survivors as history
+    import pc5_manager
+
+    trust, b, _, _, ca, cp, home = sample
+    monkeypatch.setattr(roster, "TRUST", trust)
+    monkeypatch.setattr(roster, "secure", lambda p: p)
+    (trust/"ca.pem").write_bytes(ca)
+    owner = public(trust/"issuance", "bootstrap")
+    ids = dict(zip(relay.SLOTS, b["nodes"]))
+    cfg = dict(nodes=ids, hosts={s:s for s in relay.SLOTS[:-1]}, managerImage="test")
+    removed = ids[f"node{missing}"]
+    state = dict(tenantId=b["tenant"], epoch=b["epoch"])
+    records = {}
+    pilot = SimpleNamespace(configured_nodes=lambda st: [
+        dict(nodeId=n, credentialRevoked=n in records) for n in ids.values()])
+    monkeypatch.setattr(history, "history", lambda *a: records)
+    monkeypatch.setattr(history, "validate_inventory", lambda *a: set(ids.values())-set(records))
+    monkeypatch.setattr(mode, "lock_mode", lambda *a: (r.ONE, 1))
+    monkeypatch.setattr(relay, "ssh", lambda site: [site])
+    monkeypatch.setattr(pc5_manager, "manager", lambda cfg: ["manager"])
+    monkeypatch.setattr(relay, "phase", lambda cmds, role, *a: b"verified" if role=="check" else b"restarting")
+    for count in (5, 4):
+        if count == 4:
+            del b["nodes"][removed]
+            records[removed] = ({}, "sha", None)
+            b["operation"] = str(uuid4())
+            if missing == 5:
+                monkeypatch.setattr(pc5_manager, "manager", lambda cfg: pytest.fail("retired manager"))
+        for row in b["nodes"].values():
+            row["policy"] = r.digest(b"policy")
+        raw = packet(b, cp)
+        ack = r.confirmation(b, raw, r.now().replace(microsecond=0))
+        proof = r.canonical(dict(confirmation=ack, signature=r.sign(r.CONFIRM, ack, owner)))
+        (home/"current.sha256").write_text(r.inventory(b))
+        response = r.authorize(trust, raw, proof, "issuer")
+        _, _, old = r.validate(raw, ca, r.now())
+        _, leaves = r.check_result(raw, response, ca, r.now())
+        folder = trust/"issuance"/"exchange"/str(uuid4())
+        folder.mkdir(parents=True)
+        (trust/("renewal-"+b["operation"]+".request")).write_bytes(raw)
+        for filename, data in zip(("request", "approval", "response"), (raw, proof, response)):
+            (folder/(filename+".json")).write_bytes(data)
+        t = r.now().replace(microsecond=0)
+        manifest = dict(batchId=r.digest(r.canonical([r.PURPOSE, r.digest(raw), r.digest(response)]))[:32],
+                        nodes=[dict(nodeId=n) for n in b["nodes"]], tenantId=b["tenant"], recoveryEpoch=b["epoch"],
+                        currentControlCertificateSHA256=r.fingerprint(old["CP"]), createdAt=r.stamp(t),
+                        overlapExpiresAt=r.stamp(t+timedelta(seconds=b["overlapSeconds"])))
+        bundles = {n: (b"", dict(currentPeerPolicyVersion=1, currentChannelVersion=1,
+                                currentNodeCertificateSHA256=r.fingerprint(old[n])),
+                       {"ca.pem":ca, "previous-peer-policy.json":b"policy", "control-cert.pem":r.pem(leaves["CP"]),
+                        "node-cert.pem":r.pem(leaves[n])}) for n in b["nodes"]}
+        approved = roster.verify_packet(trust, manifest, bundles)
+        (folder/"approval.json").write_bytes(r.canonical(dict(r.parse(proof), signature="wrong")))
+        with pytest.raises((ValueError, InvalidSignature)):
+            roster.verify_packet(trust, manifest, bundles)
+        (folder/"approval.json").write_bytes(proof)
+        args = (None, pilot, trust, state, manifest, bundles, approved)
+        if count == 4:
+            with pytest.raises(ValueError, match="unfinished"):
+                roster.membership(*args)
+            records[removed] = ({}, "sha", b"closed")
+        active, closed = roster.membership(*args)
+        assert len(active)==count
+        if count == 5:
+            continue  # first renewal has its own release path
+        batch = r.digest(r.canonical(manifest))
+        def query(cmd, **kw):
+            assert cmd[:3] == ["node3", "roster", batch]
+            return SimpleNamespace(stdout=relay.canonical(dict(batch=batch, action=cmd[-1], active=active, closed=closed)))
+        monkeypatch.setattr(relay.subprocess, "run", query)
+        visits = []
+        monkeypatch.setattr(relay, "transfer", lambda cmds, slot, node, batch, action: visits.append((action,node)))
+        for action in ("install", "finalize"):
+            relay.run(cfg, batch, action)
+        assert visits == [(act,n) for act in ("install", "finalize") for n in active]
+        closed.clear()
+        with pytest.raises(ValueError, match="unconfirmed"):
+            relay.run(cfg, batch, "install")

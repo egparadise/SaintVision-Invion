@@ -61,7 +61,8 @@ def test_first_failure_stops_fleet(monkeypatch):
         calls.append(slot)
         if slot == "node2":
             raise TimeoutError()
-    monkeypatch.setattr(relay, "routes", lambda cfg: {})
+    monkeypatch.setattr(relay, "approved_slots", lambda *args: relay.SLOTS)
+    monkeypatch.setattr(relay, "routes", lambda *args: {})
     monkeypatch.setattr(relay, "transfer", transfer)
     monkeypatch.setattr(relay, "phase", lambda cmds, role, *a: b"verified" if role == "check" else b"restarting")
     with pytest.raises(TimeoutError):

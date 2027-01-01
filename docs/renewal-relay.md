@@ -24,6 +24,18 @@ knownHosts는 같은 보호 영역에 이미 독립 확인한 alias ssh-ed25519 
 exec /usr/bin/env -i PATH=/usr/bin:/bin PYTHONPATH=/opt/saintvision/repo:/opt/saintvision/repo/services/control-plane/src /opt/saintvision/venv/bin/python /opt/saintvision/repo/tools/renewal_endpoint.py "$@"
 ```
 
+## PC3에서 갱신 대상 확인
+
+PC3의 고정 실행기에는 같은 판의 renewal_roster.py와 build_normal_renewal_pilot.py를 함께 설치한다. 기존 layout-state가 가리키는 운영 상태 폴더와 별도로, 정상 갱신 패키지를 풀어 검증한 root 소유 폴더의 절대 경로를 한 번 고정한다. NORMAL은 그 폴더다. 기존 값이 있으면 덮어쓰지 않고 중단한다.
+
+```sh
+sudo python3 -c 'import pathlib,sys,os; os.umask(0o077); p=pathlib.Path(sys.argv[1]).resolve(strict=True); (p/"tools/lan_pilot.py").stat(); pathlib.Path("/etc/saintvision/node-transition-approval/renewal-package").open("x").write(str(p)+"\n")' "$NORMAL"
+```
+
+PC3에 발급 중계로 받은 issuance/exchange/작업UUID의 request.json, approval.json, response.json과 기존 상태의 원본 요청을 마감까지 유지한다. 매 자리 직전 PC3는 쓰기 잠금 아래 운영 배치와 저널, 요청과 승인 서명, 발급 결과, DB의 이탈 마감과 활성 명단을 다시 확인한다. PC5는 고정 SSH로 받은 명단과 배치 해시 및 단계를 확인한다. 확인은 20초 정지 요청을 만들기 전에 끝난다.
+
+relay.json의 다섯 자리 대응표를 유지한다. 승인 원문에서 제외된 자리에 마감된 이탈 또는 검증된 영구 철회 기록이 없으면 중단한다. PC5 노드가 빠져도 PC5에서 같은 두 명령을 실행하며 관리 컨테이너는 호출하지 않는다. PC3의 제어 역할은 계속 필요하다. 응답이 없는 활성 노드를 건너뛰지 않는다.
+
 ## 배치별 현장 준비와 순서
 
 각 자리의 /etc/saintvision/renewal-relay/BATCH/install/node1/worker 등에서 자리, 단계, 배치를 실제 값으로 바꾼다. PC3에는 각 자리의 worker 대신 issue를 준비하며 node3은 두 폴더 모두 필요하다. root 소유 0700 폴더에 다음 두 파일을 0600으로 둔다.
@@ -31,7 +43,7 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin PYTHONPATH=/opt/saintvision/repo:/opt/sa
 * scope.json은 기존 provision_renewal_scope.py --apply --receipt의 공개 결과다. 두 쪽에 같은 원문을 쓴다.
 * plan.json은 로컬에만 두는 객체다. 공통 node는 승인한 nod_ 식별자다. worker에는 worker(패키지의 worker_leaf_rotation.py), worker-root, bundle(해당 노드 폴더), renewal-batch(batch.json), 설치 시 fleet-check 또는 마감 시 commit-receipt의 절대 경로를 둔다. issue에는 tenant와 epoch UUID, dsn-file, control-key, control-cert, ca, node-cert(설치는 previous-node-cert.pem, 마감은 node-cert.pem), proposal(rotation.json)의 PC3 내부 경로를 둔다. 경로나 비밀 파일을 다른 PC로 보내지 않는다.
 
-설치 전 각 노드의 기존 검사와 허가 준비를 마친다. PC5는 매 자리마다 PC3의 status와 필요한 hold를 먼저 실행한다. 노드는 원래 패키지로 실행하고 PC3는 기존 issue로 서명한다. PC5는 요청과 허가의 원문만 전달하며 TTL은 20초다. worker completed는 노드 명령 종료만 뜻한다. 해당 자리 worker/delivering에 기록된 하위 폴더의 receipt가 노드 표준 출력이다. 설치 때 기존 stage-leaf-rotation-batch로 설치 영수증을 반영하고 매번 기존 PC3 verify의 새 관측과 확인 절차를 수행한다. 별도 관측과 영수증은 이 중계로 전송하지 않는다. PC5는 15분을 기준으로 PC3 verified를 기다리며 마지막 5초 대기와 상태 조회(제한 130초)만큼 더 걸릴 수 있다. PC3에서 verified를 확인한 뒤에만 다음 자리로 간다. 다섯 설치 확인 뒤에만 기존 commit을 진행하고 마감 중계를 실행한다. 마감 증명과 retire는 기존 순서를 유지한다.
+설치 전 각 노드의 기존 검사와 허가 준비를 마친다. PC5는 매 자리마다 PC3의 status와 필요한 hold를 먼저 실행한다. 노드는 원래 패키지로 실행하고 PC3는 기존 issue로 서명한다. PC5는 요청과 허가의 원문만 전달하며 TTL은 20초다. worker completed는 노드 명령 종료만 뜻한다. 해당 자리 worker/delivering에 기록된 하위 폴더의 receipt가 노드 표준 출력이다. 설치 때 기존 stage-leaf-rotation-batch로 설치 영수증을 반영하고 매번 기존 PC3 verify의 새 관측과 확인 절차를 수행한다. 별도 관측과 영수증은 이 중계로 전송하지 않는다. PC5는 15분을 기준으로 PC3 verified를 기다리며 마지막 5초 대기와 상태 조회(제한 130초)만큼 더 걸릴 수 있다. PC3에서 verified를 확인한 뒤에만 다음 자리로 간다. 승인된 모든 자리의 설치 확인 뒤에만 기존 commit을 진행하고 마감 중계를 실행한다. 마감 증명과 retire는 기존 순서를 유지한다.
 
 오류가 나면 마지막 pending 자리에서 멈춘다. PC3 status와 노드 기록을 조사한다. 허가 전달 전 끊겼다면 미사용 허가 만료를 PC3에서 확인하고 출력된 같은 명령을 실행한다. 새 일회용 폴더와 nonce를 사용하며 이전 응답은 재사용하지 않는다. 전달 후 completed가 있으면 재실행 시 노드 명령을 반복하지 않는다. delivering만 있으면 정지가 일어났을 수 있으므로 해당 기록을 지우지 말고 기존 중단 복구와 독립 verify를 수행한다. 이미 verified인 자리는 PC3에서 재확인하고 건너뛴다. 대기 시간은 서명 기한을 늘리지 않는다.
 
