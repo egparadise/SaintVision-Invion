@@ -5,6 +5,7 @@ on:
     branches:
       - ci/claude/field-blocks-first-record
       - ci/claude/field-blocks-db
+      - ci/claude/field-blocks-return
 permissions:
   contents: read
 env:
@@ -13,6 +14,7 @@ env:
 jobs:
   fleet:
     name: fleet (${{ matrix.case }})
+    if: github.ref_name != 'ci/claude/field-blocks-return'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -82,6 +84,7 @@ jobs:
           ! sudo grep -q '^FAIL' /var/tmp/field-steps
 
   database:
+    if: github.ref_name != 'ci/claude/field-blocks-return'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -164,3 +167,55 @@ jobs:
             python3 -m pytest -v -ra --tb=short test_field_image.py \
             || { result=$?; cat /var/tmp/field-steps || true; exit "$result"; }
           cat /var/tmp/field-steps
+
+  release:
+    if: github.ref_name != 'ci/claude/field-blocks-db'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      REHEARSE_RETRY: '0'
+      PRODUCT: 17d75f6a6254f92a21f70d2dc54fefe45b324167
+      PRIOR: 72af3e4257462a98f6af2e7c55ddae05adbcefed
+      MINIO_IMAGE: docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
+      PYTHONPATH: .:src:services/control-plane/src:tools:tests:tests/integration
+      FIELD: ${{ github.workspace }}/branch/tests/field
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 17d75f6a6254f92a21f70d2dc54fefe45b324167
+          fetch-depth: 0
+          persist-credentials: false
+      - name: A separate clean candidate folder owned by root
+        run: |
+          test "$(git rev-parse HEAD)" = "$PRODUCT"
+          sudo mkdir -p /opt/field
+          sudo cp -R "$GITHUB_WORKSPACE" /opt/field/candidate
+          sudo chown -R root:root /opt/field
+      - uses: actions/checkout@v4
+        with:
+          path: branch
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Images, packages, earlier sources and the permanent Python
+        run: |
+          set -euo pipefail
+          python tools/ci_images.py postgres:16-alpine python:3.12-slim pgvector/pgvector:pg16 "$MINIO_IMAGE" & images=$!
+          python -m pip install -q -r requirements-backend.txt -r requirements-test.txt playwright==1.62.0 & packages=$!
+          git worktree add -q --detach "$RUNNER_TEMP/old74" 31e466c45ef7c79658b5448b1c03844f0084b49a
+          git worktree add -q --detach "$RUNNER_TEMP/restore" "$PRODUCT"
+          git fetch -q origin caaf7b692bd828b22bc2f09a146ae7d32dbb3616
+          git show caaf7b692bd828b22bc2f09a146ae7d32dbb3616:tests/rollback-01b1-restore.sh > "$RUNNER_TEMP/rollback-01b1-restore.sh"
+          sudo "$(command -v python)" -m venv /opt/saintvision/venv
+          wait "$images"
+          wait "$packages"
+      - name: Paste both blocks inside one upgrade and return
+        run: |
+          set -euo pipefail
+          export PATH="/usr/lib/postgresql/16/bin:$PATH" INV_PYTHON_NODE_IMAGE="sha256:$(printf '%064d' 1)"
+          mkdir -p apps/web/dist
+          python "$FIELD/release.py" overlay
+          bash tests/release_journey.sh failed-upgrade || { result=$?; sudo cat /var/tmp/field-steps || true; exit "$result"; }
+          sudo cat /var/tmp/field-steps
+          test "$(sudo grep -Ec '^(recover|rollback) PASS$' /var/tmp/field-steps)" = 2
