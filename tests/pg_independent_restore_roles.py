@@ -1,5 +1,6 @@
 """CI only. No host database or saved credentials are used."""
 
+from datetime import datetime, timezone
 import hashlib, os, secrets, subprocess, sys, tempfile, time
 from pathlib import Path
 from uuid import uuid4
@@ -96,6 +97,7 @@ def run(revision, directory):
                 archive,
                 dict(
                     scope="local-pilot-database-snapshot",
+                    createdAt=datetime.now(timezone.utc).isoformat(),
                     sourceHeads=[revision],
                     columns=columns,
                     sourceInventory=before,
@@ -104,6 +106,27 @@ def run(revision, directory):
                 ),
             )
         pin = hashlib.sha256(archive).hexdigest()
+        if os.environ.get("PC4_TOOLS"):
+            import shutil
+            import json
+            copy = directory.parent / "pc4-copy"
+            out = directory.parent / "verified"
+            original = "/root/synthetic/isolated"
+            shutil.copytree(directory, copy)
+            manifest = hashlib.sha256((copy / "manifest.json").read_bytes()).hexdigest()
+            command = [sys.executable, "-I", "tools/pc4_founding_restore.py", "--copy", str(copy),
+                       "--original", original, "--pin", manifest, "--archive", pin, "--out", str(out),
+                       "--tools", os.environ["PC4_TOOLS"], "--postgres", os.environ["RESTORE_IMAGE"]]
+            subprocess.run(command, check=True)
+            result = (out / "result.json").read_bytes()
+            assert json.loads((out / "witness.json").read_bytes()) == dict(
+                backup=original, manifest=manifest, archive=pin, result=hashlib.sha256(result).hexdigest())
+            assert json.loads(result)["status"] == "passed"
+            for f in ("manifest.json", "snapshot.dump"):
+                (copy / f).unlink()
+            copy.rmdir()
+            assert not copy.exists() and (directory / "snapshot.dump").read_bytes() == archive
+            print("S3 verified_restore and copy cleanup PASS", flush=True)
         try:
             report = rehearse(directory, pin, target)
         except RehearsalFailure as exc:
