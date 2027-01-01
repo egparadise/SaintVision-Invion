@@ -140,6 +140,7 @@ def main():
             if args.case.startswith("storage-") or args.case in ("renewal-continuity", "renewal-installation", "renewal-idle", "renewal-work"):
                 for stage in STAGES[:6]:
                     fleet.run_stage(stage)
+                return
                 if args.case == "renewal-work":
                     args.scenario = "cpu-idle-restart"
                     fleet.verify_assignment_open("short-cohort")

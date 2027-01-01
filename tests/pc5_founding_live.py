@@ -57,10 +57,6 @@ assert (home / "config/node-key.pem").stat().st_mode & 0o777 == 0o400
 assert not any((home / "worker").iterdir())
 print("verified import, denied extra keys, mismatch and conflict, resumed prefix, identical retry", flush=True)
 
-probe = sp.run(["docker","create","--mount",f"type=bind,src={home}/config,dst=/config,readonly,bind-propagation=rprivate",args[2]],capture_output=True)
-print("explicit rprivate",probe.returncode,probe.stderr.decode()[:350],flush=True)
-if not probe.returncode:
-    print(sp.check_output(["docker","inspect","--format","{{(index .Mounts 0).Propagation}}",probe.stdout.strip()]))
 cmd = m.manager(cfg)
 cid = sp.check_output([*cmd, m.PREFIX+"create-founding"], text=True).strip()
 assert len(cid) == 64
@@ -110,6 +106,13 @@ print("actual Go node cold start, signed observation and first completion", flus
 
 sp.run(["docker","stop",cid], check=True, stdout=sp.DEVNULL)
 start = [*cmd, m.MANUAL, "start", node, "1", "--founding-without-predecessor"]
+lost=home/"etc"/"offline-lost"
+(home/"worker").rename(lost)
+(home/"worker").mkdir()
+assert sp.run(start, capture_output=True).returncode
+(home/"worker").rmdir()
+lost.rename(home/"worker")
+print("refused return with empty worker state",flush=True)
 block = home/"worker/boot-isolated"
 block.touch()
 assert sp.run(start, capture_output=True).returncode

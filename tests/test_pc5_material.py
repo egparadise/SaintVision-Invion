@@ -98,3 +98,19 @@ def test_independent_operator_pin(tmp_path):
     (tmp_path/"operator.pub").write_bytes(raw + raw)
     with pytest.raises(ValueError):
         check(pin)
+
+
+def test_successor_backup_uses_final_pin_and_slot(tmp_path):
+    import json
+    files, args = fixture()
+    approval = json.loads(files["founding.json"])
+    approval.update(purpose="saintvision/node-fleet-founding/v1/succeed")
+    raw = material.canonical(approval)
+    (tmp_path/"founding.json").write_bytes(raw)
+    def check(pin, node):
+        return material.public_files(tmp_path, lambda p:p, "backup-setup", pin, node, "age1"+"a"*58)
+    assert check(material.digest(raw), args[0])["founding.json"] == raw
+    with pytest.raises(ValueError):
+        check(args[1], args[0])
+    with pytest.raises(ValueError):
+        check(material.digest(raw), "nod_"+"4"*26)

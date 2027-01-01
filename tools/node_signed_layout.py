@@ -18,6 +18,43 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
+PC5_VOLUME = "sv-pc5-fixed"
+PC5_ROOT = "/var/lib/docker/volumes/" + PC5_VOLUME + "/_data"
+
+
+def volume_binding(config):
+    if str(config) != PC5_ROOT + "/config":
+        return {}
+    return {"volume": dict(name=PC5_VOLUME, driver="local", options={}, scope="local",
+                           mountpoint=PC5_ROOT, noCopy=True, mounts=[
+                               dict(target="/config", subpath="config", readOnly=True),
+                               dict(target="/state", subpath="config/state", readOnly=False)])}
+
+
+def check_volume():
+    from node_host_container import docker
+    v, = json.loads(docker("volume","inspect",PC5_VOLUME), object_pairs_hook=unique)
+    require(v["Name"] == PC5_VOLUME and v["Driver"] == "local" and v["Scope"] == "local"
+            and v["Options"] in (None,{}) and v["Mountpoint"] == PC5_ROOT, "wrong PC5 volume")
+
+
+def check_volume_mount(mount, host, name):
+    root = PC5_ROOT
+    sub = "config" if name == "/config" else "config/state"
+    ro = name == "/config"
+    specs = [m for m in host["Mounts"] if m["Target"] == name]
+    require(len(specs)==1 and len(host["Mounts"])==3 and not host["Binds"], "mount count")
+    spec, = specs
+    require(set(spec) <= {"Source","Target","Type","ReadOnly","VolumeOptions"}
+            and spec["Type"] == "volume" and spec["Source"] == PC5_VOLUME
+            and spec.get("ReadOnly",False) is ro and canonical(spec["VolumeOptions"]) ==
+            canonical({"Subpath":sub,"NoCopy":True}), "volume options")
+    require(mount["Type"] == "volume" and mount["Name"] == PC5_VOLUME
+            and mount["Driver"] == "local" and mount["Source"] == root
+            and mount.get("Subpath",sub) == sub and mount["RW"] is (not ro)
+            and mount.get("Propagation","") == "", "volume mount")
+
+
 def source_path(text):
     path = PurePosixPath(text)
     require(path.is_absolute() and len(path.parts) >= 3 and str(path) == text
@@ -193,10 +230,15 @@ def check_projection(raw, *, node, tenant, epoch, generation, container, socket_
         wanted[socket["target"]] = (socket["source"], True)
     require(len(mounts) == len(wanted) and {m["Destination"] for m in mounts} == set(wanted),
             "exact signed mount set required")
+    pc5 = volume_binding(config_source)
+    if pc5:
+        require("storage" not in layout and socket is not None, "fixed PC5 mounts only")
     for mount in mounts:
         name = mount["Destination"]
+        if pc5 and name in ("/config","/state"):
+            check_volume_mount(mount, host, name)
+            continue
         source, writable = wanted[name]
-        print("mount-check", name, mount["Type"], mount["Source"] == source, mount["RW"] is writable, mount["Propagation"], file=__import__("sys").stderr,flush=True)
         require(mount["Type"] == "bind" and mount["Source"] == source and mount["RW"] is writable
                 and mount["Propagation"] == "rprivate", "signed bind mount differs")
     # Only its digest leaves the operator's protected approval directory.
@@ -263,6 +305,8 @@ def inspect_projection(container_id):
             "effective node command differs")
     # Mount order is not an identity property. Preserve every mount field and
     # every entry; validate() rejects duplicate or unexpected destinations.
+    if any(m.get("Name") == PC5_VOLUME for m in entry["Mounts"]):
+        check_volume()
     entry["Mounts"].sort(key=lambda mount: mount["Destination"])
     socket_gid = None
     if any(m["Destination"] == "/var/run/docker.sock" for m in entry["Mounts"]):

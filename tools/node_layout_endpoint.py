@@ -92,7 +92,7 @@ def documents(q, entry, gid, objects):
     layout.check_projection(canonical(doc), **identity, generation=1, container=entry, socket_gid=gid)
     fixed = dict(common, purpose=host.PURPOSE, workerRoot=root.as_posix(), container=entry["Id"],
                  layout=digest(canonical(doc)), configObject=objects[0], stateObject=objects[1],
-                 executable=q["executable"])
+                 executable=q["executable"], **layout.volume_binding(config.as_posix()))
     return dict(layout=doc, host=fixed)
 
 

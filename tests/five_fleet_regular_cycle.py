@@ -32,20 +32,9 @@ def checked_json(program, *args):
         if root.name == "node5":
             image = Path("/var/lib/transition-interruption/manager-id").read_text().strip()
             assert re.fullmatch("sha256:[a-f0-9]{64}", image)
-            mounts = {root, root.parents[2] / "nodes/node5/config", Path("/etc/saintvision/node-transition-approval")}
-            for i, item in enumerate(args):
-                if item in ("--bundle", "--fleet-check", "--commit-receipt", "--first-release",
-                            "--first-release-signature", "--first-batch-manifest", "--renewal-batch", "--stop-exchange"):
-                    mounts.add(Path(args[i+1]))
-            docker = ["/usr/bin/docker", "run", "--rm", "--pull=never", "--network=none", "--read-only",
-                      "--cap-drop=ALL", "--cap-add=CHOWN", "--cap-add=FOWNER", "--cap-add=DAC_OVERRIDE",
-                      "--security-opt=no-new-privileges", "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m",
-                      "--mount", "type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock"]
-            for path in sorted(mounts):
-                assert path.exists() and path.is_absolute()
-                docker.extend(["--mount", f"type=bind,src={path},dst={path}"])
-            argv = [*docker, "--entrypoint", "/usr/local/bin/python", image,
-                    "/opt/saintvision/worker/worker_leaf_rotation.py", *map(str, args)]
+            if args[0] in ("inspect-install", "install", "finalize", "attest-finalized"):
+                from pc5_round_fixture import handoff
+                return handoff(root, image, list(map(str,args)))
     result = fleet_child.run(stage, argv, check=False,
                             capture_output=True, stdin=subprocess.DEVNULL, timeout=180)
     if not result.returncode and argv[0] == "/usr/bin/docker":

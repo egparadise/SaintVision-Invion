@@ -106,7 +106,6 @@ jobs:
           docker image inspect node:fixture --format '{{.Id}}' > /tmp/node-id
           sudo env PATH="$PATH" PYTHONPATH=tools python tests/pc5_founding_live.py
   fleet:
-    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -139,7 +138,9 @@ jobs:
           BOUNDARY: renewal-continuity
         run: |
           parent="/var/lib/transition-interruption"
+          docker volume create sv-pc5-fixed
           sudo install -d -o root -g root -m 0755 "$parent/product"
+          python tests/pc5_round_fixture.py
           python tools/package_normal_renewal.py --repository . --output /tmp/renewal.tar
           mkdir /tmp/package
           tar -xf /tmp/renewal.tar -C /tmp/package
