@@ -28,6 +28,7 @@ def command(*args, env=None):
     if proc.returncode:
         import re
         if str(args[1]) in ("tests/begin_rollback.py","tools/pc3_restore.py"):
+            print("Check location",re.findall(rb"[a-z_]+:[0-9]+",proc.stderr))
             print("Check stage",re.findall(rb"[A-Za-z]+(?:Error|Refused)|role plan|data mismatch|role mismatch|security inventory|profile mismatch|operator|archive pin|epoch mismatch|restore failed|PG16 tools",proc.stderr))
         raise RuntimeError(
             (
@@ -142,7 +143,18 @@ class Linux:
             "founding-api:trial",
             env=env,
         )
-        if not self.initial:
+        if self.initial:
+            with httpx.Client(base_url="http://127.0.0.1:8080",trust_env=False,timeout=2) as api:
+                for _ in range(100):
+                    try:
+                        if api.get("/healthz").json().get("version"):
+                            break
+                    except httpx.TransportError:
+                        pass
+                    time.sleep(.2)
+                else:
+                    raise RuntimeError("normal API failed startup")
+        else:
             docker("stop", "saintvision-control-plane")
         for name in ("saintvision-worker", "saintvision-observer"):
             docker(
