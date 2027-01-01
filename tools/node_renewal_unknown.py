@@ -50,6 +50,12 @@ def _scope(cur, tenant, node, lock):
                        ORDER BY resource_id FOR UPDATE NOWAIT""",
             (tenant, node),
         ).fetchall()
+    # Never close historical work under the current recovery authority.
+    _require(not cur.execute("""
+        SELECT FROM inv.tool_claims WHERE tenant_id=%s AND node_id=%s AND recovery_epoch IS DISTINCT FROM %s
+        UNION ALL SELECT FROM inv.resource_leases l JOIN inv.resources r USING(tenant_id,resource_id)
+        WHERE l.tenant_id=%s AND r.node_id=%s AND l.recovery_epoch IS DISTINCT FROM %s
+        AND l.released_at IS NULL LIMIT 1""", (tenant,node,row[1],tenant,node,row[1])).fetchone())
     return [tenant, node, *row]
 
 
