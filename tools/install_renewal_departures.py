@@ -130,7 +130,7 @@ def ready(conn):
             == (3,), "incomplete departure guards")
     require(conn.execute("""SELECT encode(sha256(convert_to(pg_get_functiondef(
         'sv_transition.check_withdrawal_clear(uuid,bigint)'::regprocedure),'UTF8')),'hex')""").fetchone()
-        == ("e841dcd25ce235b8b76be0a0a40e1eadd6f6dc28d87e6da67648e6df7f63bad5",),
+        == ("93382135b42ce2672ccf70beec923c1ee79bccfe7ec478ef81342f351e351452",),
         "missing or mismatched renewal transition extension 0090")
     require(conn.execute("""SELECT encode(sha256(convert_to(pg_get_functiondef(
         'sv_transition.overlap_attempt_fence()'::regprocedure),'UTF8')),'hex')""").fetchone()
