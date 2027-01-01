@@ -56,12 +56,13 @@ def register(copy, pin_sha):
     return sha(doc)
 
 
-def block(copy, pin_sha, do, window=None, tool_sha=None, doc_sha=None):
+def block(copy, pin_sha, do, window=None, tool_sha=None, doc_sha=None, keys=60):
     """The owner's pasted block, in Windows PowerShell 5.1, with only the blanks filled in."""
     values = {"<check, start, after 중 하나>": do, "<NB-201이 낸 Python의 절대 경로>": NEW,
               "<fieldtrial이 든 배포 사본 폴더의 절대 경로>": str(copy),
               "<승인 기록에 적힌 채운 사전 등록 사본의 SHA-256 64자>": doc_sha or register(copy, pin_sha),
               sha(TOOL): tool_sha or sha(TOOL)}
+    values["<start에서만. NB-202의 LOGIN_KEYS_CHECKED 뒤의 시각. 예: 2027-01-31T05:00:00Z>"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - keys)) if isinstance(keys, int) else keys
     if window:
         values["<after에서만. start가 알려 준 창 번호 32자>"] = window
     text = BLOCK
@@ -231,6 +232,9 @@ ok("블록 등록 값 해시 다름", code != 0 and "STARTED" not in out, out)
 ok("블록 거절 뒤 새 요청 없음", not (ROOT / "request.json").exists())
 code, out = block(fixture, H2, "start", doc_sha="0" * 64)
 ok("블록 사전 등록 사본 해시 다름", code != 0 and "사본이 승인된 것과 다릅니다" in out and not (ROOT / "request.json").exists(), out)
+for name, keys in (("한 시간 넘게 지남", 3700), ("앞선 시각", -600), ("빈칸", "<빈칸>"), ("모양이 다름", "2027-01-31 05:00")):
+    code, out = block(fixture, H2, "start", keys=keys)
+    ok("블록 로그인 공개키 확인: " + name, code != 0 and "NB-202" in out and not (ROOT / "request.json").exists(), out)
 code, out = block(fixture, "없음", "start")
 ok("사본에 등록 값 해시가 없음", code != 0 and "해시가 없습니다" in out and not (ROOT / "request.json").exists(), out)
 code, out = block(fixture, H2, "start")
