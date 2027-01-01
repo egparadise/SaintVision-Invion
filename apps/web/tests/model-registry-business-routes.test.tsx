@@ -130,6 +130,15 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
     input.dispatchEvent(new Event('change', { bubbles: true }));
   };
 
+  async function enterReleaseDeclaration() {
+    await act(async () => {
+      setInputValue(container.querySelector<HTMLInputElement>('#input-release-license')!, 'Apache-2.0');
+      const classification = container.querySelector<HTMLSelectElement>('#select-release-classification')!;
+      classification.value = 'internal';
+      classification.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+
   // 1. Lineage Query Success Path & Honest Dynamic Rendering (Claude G1, G5)
   it('queries real GET /lineage route and honestly renders dynamic trace cards with NOT_OBSERVED for unobserved metrics', async () => {
     let capturedUrl = '';
@@ -1493,6 +1502,7 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
     });
 
     // 1. Release button must be enabled and pending banner must be absent
+    await enterReleaseDeclaration();
     const releaseBtn = container.querySelector('[data-testid="btn-release-model"]') as HTMLButtonElement;
     expect(releaseBtn).not.toBeNull();
     expect(releaseBtn.disabled).toBe(false);
@@ -1579,6 +1589,7 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
       releaseTabBtn?.click();
     });
 
+    await enterReleaseDeclaration();
     const releaseBtn = container.querySelector('[data-testid="btn-release-model"]') as HTMLButtonElement;
 
     // First attempt fails
@@ -1664,6 +1675,7 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
       releaseTabBtn?.click();
     });
 
+    await enterReleaseDeclaration();
     const releaseBtn = container.querySelector('[data-testid="btn-release-model"]') as HTMLButtonElement;
     await act(async () => {
       releaseBtn.click();
@@ -1730,6 +1742,7 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
       releaseTabBtn?.click();
     });
 
+    await enterReleaseDeclaration();
     const releaseBtn = container.querySelector('[data-testid="btn-release-model"]') as HTMLButtonElement;
     expect(releaseBtn.disabled).toBe(true);
     expect(container.textContent).toContain('승인 권한(canApprove)이 필요한 작업입니다.');
@@ -1800,6 +1813,7 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
       releaseTabBtn?.click();
     });
 
+    await enterReleaseDeclaration();
     const releaseBtn = container.querySelector('[data-testid="btn-release-model"]') as HTMLButtonElement;
     expect(releaseBtn.disabled).toBe(false);
 
