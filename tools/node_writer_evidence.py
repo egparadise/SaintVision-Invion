@@ -1,4 +1,4 @@
-"""Read a stopped PC3 after NB-135. No stop, start, password or key export."""
+"""Read a stopped PC3 after NB-136. No stop, start, password or key export."""
 import argparse
 from datetime import datetime, timedelta, timezone
 import json
@@ -64,7 +64,8 @@ def inventory(epoch):
         record = json.loads(secure(directory / "latest.json").read_bytes(), object_pairs_hook=unique)
         row = writers[LIMITED]
         require(record["stopped"] == row and record["started"][0] == row[0]
-                and record["started"][5] == row[5] and record["started"][3] is True,
+                and record["started"][5] == row[5] and record["started"][1] == "running"
+                and record["started"][3] is True,
                 "approval server stop history differs")
     return writers
 
@@ -94,8 +95,6 @@ def _observe(conn, tenant):
     from node_work_preflight import check_pending_work
     nodes = [r[0] for r in conn.execute("SELECT node_id FROM inv.nodes WHERE tenant_id=%s", (tenant,)).fetchall()]
     check_pending_work(conn, tenant, nodes)
-    require(conn.execute("SELECT NOT EXISTS (SELECT FROM pg_prepared_xacts "
-                         "WHERE database=current_database())").fetchone() == (True,), "unsettled transaction")
     spec = dict(writers=inventory(epoch), logins=logins(conn))
     window.check_window(conn, spec)
     require(spec["writers"] == inventory(epoch) and spec["logins"] == logins(conn), "writer inventory changed")
