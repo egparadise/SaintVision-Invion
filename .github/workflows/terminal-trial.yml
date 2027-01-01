@@ -7,7 +7,11 @@ permissions:
 jobs:
   trial:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [previous, current]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,19 +27,28 @@ jobs:
           ref: 2b65ec462edd6e873c2f11258b97f03a0f97dbc9
           path: reference
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: caaf7b692bd828b22bc2f09a146ae7d32dbb3616
+          path: prior
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - working-directory: product
         run: |
           set -euo pipefail
-          python ../suite/tests/terminal_trial/assemble.py
+          if [[ "${{ matrix.mode }}" == previous ]]; then
+            cp ../prior/tests/rollback-01b1-*.sh "$RUNNER_TEMP/"
+          else
+            python ../suite/tests/terminal_trial/assemble.py
+          fi
           python -m pip install -q pexpect -r requirements-test.txt
-          python tools/ci_images.py postgres:16
+          python tools/ci_images.py postgres:16 docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           export PYTHONDONTWRITEBYTECODE=1 INV_ENV=test
           export PYTHONPATH="$PWD:$PWD/src:$PWD/tools:$PWD/services/control-plane/src:$PWD/tests"
-          python -u ../suite/tests/terminal_trial/return_trial.py 2>"$RUNNER_TEMP/error" || {
+          python -u ../suite/tests/terminal_trial/${{ matrix.mode }}.py 2>"$RUNNER_TEMP/error" || {
             grep -E 'File .*\.py", line [0-9]+|^[A-Za-z.]+Error:' "$RUNNER_TEMP/error" | sed -E 's/.*\/([^/]+\.py)", line ([0-9]+).*/\1 \2/;s/Error:.*/Error/' | tail -12 || true
             exit 1
           }
