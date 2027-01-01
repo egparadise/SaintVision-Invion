@@ -38,9 +38,9 @@ function SingleDocuments({ actor }: { actor: string | null }) {
   const facts = view && singleOperatorFacts(view);
   return <section aria-label="운영 문서 승인" data-testid="single-documents">
     <h4>운영 문서 승인</h4>
-    <p>노드 창설이나 인증서 발급처럼 도구로 등록한 문서를 원문으로 확인하고 승인합니다. 여기서 문서를 등록하거나 고칠 수는 없습니다.</p>
+    <p>노드 창설이나 인증서 발급처럼 도구로 등록한 문서를 원문으로 확인하고 승인합니다. 여기서 문서를 등록하거나 고칠 수는 없습니다. 도구가 등록할 때 보여 준 documentId를 넣으세요. requestId가 아닙니다.</p>
     <form className="single-approval-actions" onSubmit={(event) => { event.preventDefault(); setView(null); void perform(() => fetchSingleDocument(id.trim())); }}>
-      <label>문서 번호 <input data-testid="single-document-id" value={id} disabled={busy} autoComplete="off" spellCheck={false}
+      <label>문서 번호 (documentId) <input data-testid="single-document-id" value={id} disabled={busy} autoComplete="off" spellCheck={false}
         onChange={(event) => setId(event.target.value)} /></label>
       <Button type="submit" size="sm" variant="secondary" data-testid="single-document-open" disabled={!actor || busy || !isValidUuid(id.trim())}>문서 열기</Button>
     </form>

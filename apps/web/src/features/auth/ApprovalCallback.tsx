@@ -7,7 +7,7 @@ import { ResumeChanges } from '@/features/approvals/ResumeChanges';
 import { clockText, minutesText, singleFailure, useSecondTick } from '@/features/approvals/SingleOperatorApproval';
 import { GitProposal } from '@/features/editor/GitReview';
 import {
-  approveConfirmed, ChangedRequestError, finishLoginCheck, readConfirmation, type Confirmation, type ConfirmationContent,
+  approveConfirmed, ChangedRequestError, finishLoginCheck, readAsApproved, readConfirmation, type Confirmation, type ConfirmationContent,
 } from '@/shared/api/approvalConfirmation';
 import { ApiError, generateTraceId } from '@/shared/api/client';
 import { onServerClockChange, requireServerTime, serverClockDoubt, serverNow } from '@/shared/api/serverClock';
@@ -145,7 +145,12 @@ export function ApprovalCallback() {
       if (gone.current) return;
       seen.current = shown;
       const decision = shown.facts.operatorDecision?.decision;
-      if (decision === 'approve') {
+      if (decision === 'approve' && !readAsApproved(tx.current, shown)) {
+        const reason = '서버가 준 결정과 요청의 상태가 서로 맞지 않습니다. 포털에서 요청의 상태를 확인하세요.';
+        if (!sent) { stop(reason, 'over'); return; }
+        unconfirmed(null);
+        setProblem(reason);
+      } else if (decision === 'approve') {
         token.current = null;
         setPhase({ name: 'done', shown });
       } else if (decision) stop('이 요청은 이미 거절됐습니다.');

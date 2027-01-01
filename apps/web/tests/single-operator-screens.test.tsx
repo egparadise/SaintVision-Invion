@@ -211,6 +211,17 @@ describe('the page after the approval login', () => {
     expect(q('approval-confirm')?.dataset.phase).toBe('unconfirmed');
   });
 
+  it.each([['after a lost answer', true], ['before anything was sent', false]])('does not take a decision for an approval when the request is refused, %s', async (_name, send) => {
+    const target = runTarget(await item());
+    const odd = { body: review({ status: 'rejected', operatorDecision: decision() }) };
+    answers[`GET ${reviewUrl}`] = send ? [{ body: review() }, odd] : odd;
+    answers[`POST ${decisionUrl}`] = { fail: true };
+    await comeBack(target);
+    if (send) { await click(q('approval-confirm-approve')); await click(q('approval-confirm-reread')); }
+    expect(q('approval-confirm')?.dataset.phase).toBe(send ? 'unconfirmed' : 'over');
+    expect(text()).toContain('서로 맞지 않습니다'); expect(q('approval-confirm-approve')).toBeNull();
+  });
+
   it.each([['another digest', { contentDigest: 'e'.repeat(64) }], ['another request', { approvalId: requestId }], ['a pending state', { status: 'pending' }]])(
     'does not call a release approved when the answer has %s', async (_name, over) => {
       const url = `/v1/operations/containment-approvals/${uuid}`;

@@ -123,6 +123,11 @@ export async function approveConfirmed(tx: ApprovalTransaction, shown: Confirmat
   if (!isApproved(target, answer, tx, shown.digest)) throw new Error('승인 응답을 확인하지 못했습니다.');
 }
 
+/** The same test for what was read: a decision that the state of the request contradicts is no approval. */
+export function readAsApproved(tx: ApprovalTransaction, shown: Confirmation): boolean {
+  return isApproved(tx.target as Decidable, row(shown.content), tx, shown.digest);
+}
+
 /** Only the same thing with the same content, approved. An answer about anything else leaves the outcome open. */
 function isApproved(target: Decidable, answer: unknown, tx: ApprovalTransaction, digest: string): boolean {
   const facts = singleOperatorFacts(answer as object);
