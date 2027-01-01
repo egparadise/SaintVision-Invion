@@ -41,8 +41,9 @@ def test_owner(monkeypatch,tmp_path):
         mark("end")
     except Exception as exc:
         for f in traceback.extract_tb(exc.__traceback__):
-            if "/tests/" in f.filename:
+            if "/tests/" in f.filename or "/src/inv/" in f.filename:
                 mark(Path(f.filename).stem.lower()+"_"+str(f.lineno),False)
+        if getattr(exc,"sqlstate",None):mark("sql_"+exc.sqlstate.lower(),False)
         mark("error_"+type(exc).__name__.lower(),False)
         raise
     finally:
@@ -71,7 +72,7 @@ def walk(j):
         if p.locator("#password").is_visible():login.sign_in(p,ACTOR)
         b("로그아웃").wait_for()
         if tag!="entry":mark(tag+"_project_retained",t("project-selector").input_value()==j.project_id)
-        t("project-selector").select_option(j.project_id)
+        if t("project-selector").input_value()!=j.project_id:t("project-selector").select_option(j.project_id)
         mark(tag+"_portal")
     p.add_init_script(login.config)
     p.goto(j.origin+"/")
@@ -161,6 +162,7 @@ def walk(j):
             mark("success",see("SUCCEEDED"))
             mark("verified",see("산출물 검증 완료"))
             runs(rid)
+            p.get_by_text("3. 산출물 (Artifacts)",exact=True).click()
             mark("artifact",see("3. 산출물 (Artifacts)") and see("outputs/result.txt"))
             with p.expect_download() as dl:b("📥 다운로드").click()
             mark("download",dl.value.path().read_bytes()==b"OK")
