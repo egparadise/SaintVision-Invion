@@ -17,7 +17,7 @@
       "resume_guard_privileges.sql": "b8683eb46200050f631d575ed5bd44dd3eca7f52f3a1a01eebcea304594071cc",
       "0090_renewal_departures.sql": "25172b54c6f141d230da6755a67f269341b956c4a8336f78c9f0d41df72185bb",
       "fleet_founding.sql": "c74b010c8e3ddf1854d75019c63a491ba525114872eb5d50c3826cd95ddb8c67",
-      "approval_target.sql": "42342eb500e366b64cae54d0e92d1414a8f8937b2077eade1aeadc63ca79ad7c"
+      "approval_target.sql": "8c9df58026c2ae080830df225e17bd38c613d419e78a48d136aa69ac424c0b9b"
     }
   },
   "installationMarker": {
@@ -639,7 +639,7 @@
       "kind": "founding-target-proof",
       "owner": "foundingTargetReader",
       "group": null,
-      "definitionSHA256": "07352b067fe7cd67aff861bd558b5c8d660601d11f31a0441ee7ca3f21ee7cf0",
+      "definitionSHA256": "ab68a630063c0ed9fb6690fcd00b3d11b83ea62a6b610027c9572037172bd397",
       "config": [
         "search_path=pg_catalog, pg_temp"
       ],
@@ -657,7 +657,7 @@
           "grantable": false
         }
       ],
-      "definerReason": "The product login learns only whether the record it is asked to approve a successor of is the single current founding record of its own tenant and epoch, without reading the ledger. Reads only; it takes the founding scope lock without waiting and answers false when the lock is held."
+      "definerReason": "The product login learns only whether the record it is asked to approve a successor of is the single current founding record of its own tenant and epoch, without reading the ledger. Reads only; it shares the founding scope lock with other readers and answers false immediately when a writer holds it."
     }
   },
   "callees": {
