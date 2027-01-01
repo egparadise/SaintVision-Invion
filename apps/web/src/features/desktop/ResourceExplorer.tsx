@@ -2347,7 +2347,7 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
             {/* Preview Box */}
             <div style={{ padding: '16px', backgroundColor: 'var(--color-bg-surface)', borderRadius: '8px', border: '1px solid var(--color-border-subtle)', minWidth: 0 }}>
               <h3 style={{ fontSize: '0.875rem', fontWeight: 600, margin: '0 0 10px 0', overflowWrap: 'anywhere' }}>
-                🔍 배치 미리보기 · 0은 최소 요구량 없음 (GET /v1/pools/{poolIdShown}/placement-preview)
+                🔍 배치 미리보기 (GET /v1/pools/{poolIdShown}/placement-preview) · 0은 최소 요구량 없음
               </h3>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 96px), 1fr))', gap: '6px', fontSize: '0.75rem' }}>
                 <div>
