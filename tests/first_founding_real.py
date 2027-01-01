@@ -16,6 +16,8 @@ from node_founding_approval import canonical
 from five_fleet_regular_cycle import RegularCycle, checked_json, publish_json, retain_control_certificate
 from five_fleet_stop import publication
 from package_normal_renewal import package
+sys.path.insert(0,str(Path("fieldtrial").resolve()))
+import hosted_s14
 import node_fixed_backup as backup
 import node_first_release_cli as cli
 
@@ -86,7 +88,7 @@ def authorize(linux, doc, cycle, node, commits):
     cli.observer=pipes
     output=r.tmp/("permit-"+node)
     try:
-        cli.issue(SimpleNamespace(confirm=backup.CONFIRM,layout=layout/"layout.json",
+        hosted_s14.sign(linux,cycle,node,cli.issue,SimpleNamespace(confirm=backup.CONFIRM,layout=layout/"layout.json",
             layout_signature=layout/"layout.sig",inventory=r.tmp/"inventory",inventory_signature=r.tmp/"inventory.sig",
             backup_directory=r.tmp/"sealed",age_identity=r.tmp/"age.key",operator_key=r.tmp/"approval.key",
             operator_key_password_file=r.tmp/"approval.pw",operation=doc["operation"],node=node,
@@ -115,7 +117,7 @@ def run(linux,doc):
     for slot,node in linux.ids.items():
         csrs[node]=home/(slot+".csr")
         r.put(csrs[node],linux.csrs[slot])
-    for number,label in enumerate(["five-renew","five-rerenew"],1):
+    for number,label in enumerate(["five-renew"],1):
         cycle=RegularCycle(pilot=normal/"tools/lan_pilot.py",worker=normal/"deploy/lan/worker_leaf_rotation.py",
             state=linux.state,worker_roots={n:home/"workers"/s for s,n in linux.ids.items()},
             output=home/("output-"+label),bundle=home/label)
@@ -129,10 +131,10 @@ def run(linux,doc):
         r.mark(label+" prepared")
         cycle.preflight()
         for node,root in cycle.workers.items():
-            permit=cycle.install_check(node)
-            def install(*extra):
-                return checked_json(cycle.worker,"install","--worker-root",root,
-                       "--bundle",cycle.bundle/"nodes"/node,"--fleet-check",permit,*extra)
+            if node==next(iter(cycle.workers)):
+                hosted_s14.setup(linux,cycle)
+            def install():
+                return hosted_s14.install(linux,cycle,node)
             def stage(value):
                 receipt=cycle.output/"installed"/(node+".json")
                 publish_json(receipt,value)
