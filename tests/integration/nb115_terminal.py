@@ -64,7 +64,7 @@ def execute(child, root, mode, run_id=None):
     prompt = child.expect([r"번호 ([0-9]{4}): ",re.escape(PROMPT)])
     if prompt==0:
         child.sendline(run_id + " " + child.match.group(1))
-        if mode=="kill":
+        if mode in ("kill","ctrl-c"):
             # Only interrupt after all creations are committed, before policy processing.
             for _ in range(1800):
                 if (out/"summary.json").exists():
@@ -82,7 +82,10 @@ def execute(child, root, mode, run_id=None):
             processes=[pr for pr in psutil.Process(child.pid).children(recursive=True)
                        if "tools/run_five_node_release_load.py" in pr.cmdline() and "--screen-drafts" in pr.cmdline()]
             assert len(processes)==1
-            processes[0].send_signal(signal.SIGKILL)
+            if mode=="kill":
+                processes[0].send_signal(signal.SIGKILL)
+            else:
+                child.sendcontrol("c")
         child.expect_exact(PROMPT,timeout=310)
     elapsed = time.monotonic()-started
     output = child.before
@@ -102,6 +105,10 @@ def execute(child, root, mode, run_id=None):
         kind=diagnostic.get("failureClass")
         if kind in {"ManifestError","ValueError","ApprovalError","ConnectorError","FileNotFoundError","PermissionError","KeyError","RuntimeError","TypeError","AttributeError","NotNullViolation","UniqueViolation","UndefinedTable","UndefinedColumn","InvalidTextRepresentation","ContractError"}:
             print("TEST ONLY refusal",kind,flush=True)
+    if mode=="ctrl-c":
+        assert rc==3 and "초안 정리: 끝남" in output and "끝까지 관측하지 못했습니다" in output
+        assert diagnostic["cleanup"]["status"]=="CLEANED" and diagnostic["status"]=="UNMEASURED"
+        return
     if mode!="normal":
         if mode in ("empty","invalid","repeat"):
             assert rc==2 and prompt==1
@@ -380,9 +387,11 @@ def sample(a, nodes, jobs, path, containers, terminal):
         execute(terminal,path,"clean-expired",rid)
         verify("draft")
         issue()
+        (folder/"release.dsn").unlink()
         for action in ("clean","again"):
             execute(terminal,path,action,rid)
             verify("cancelled")
+        put(folder/"release.dsn",a.e.owner)
         contracts=REPO/"services/control-plane/src/inv/contracts.py"
         original=contracts.stat().st_mode
         try:
@@ -393,6 +402,15 @@ def sample(a, nodes, jobs, path, containers, terminal):
         folder.rename(path/"test-only-interrupted")
         folder.mkdir(mode=0o700)
         for file in (path/"test-only-interrupted").iterdir():
+            if file.is_file() and file.name not in ("summary.json","operator.json"):
+                shutil.copy2(file,folder/file.name)
+        rid=new()
+        issue()
+        execute(terminal,path,"ctrl-c",rid)
+        verify("cancelled")
+        folder.rename(path/"test-only-ctrl-c")
+        folder.mkdir(mode=0o700)
+        for file in (path/"test-only-ctrl-c").iterdir():
             if file.is_file() and file.name not in ("summary.json","operator.json"):
                 shutil.copy2(file,folder/file.name)
         rid=new()
