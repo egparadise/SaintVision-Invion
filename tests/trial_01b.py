@@ -1,0 +1,122 @@
+import sys, os, subprocess as sp, inspect, tempfile, json, time, traceback
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+import pg_founding_handover as h
+from psycopg.conninfo import make_conninfo
+import psycopg, pc3_restore as pc
+from pg_full_schema import upgrade
+
+start = time.monotonic()
+def log(*items):
+    with open(os.environ["METRICS"],"a") as f: print(round(time.monotonic()-start,2),*items,file=f)
+
+def run(*args, env=None, reject=False):
+    p=sp.run(args,env=env,capture_output=True,text=True)
+    if reject:
+        assert p.returncode
+        return
+    if p.returncode:
+        import re
+        log('failed',Path(args[0]).name,p.returncode,re.findall(r'Stopped: \w+ \w+:\d+|ERROR:  \w+|stage mismatch|inventory mismatch|line \d+|[+]+ test\b',p.stderr)[-4:])
+        if args[0]=='bash':
+            lines=[x for x in p.stderr.splitlines() if x.startswith('+ ')]
+            log('last commands', [x.split()[1][:12] for x in lines[-9:] if len(x.split())>1 and x.split()[1] in ['test','docker','printf','jq','grep','exit','echo','case','cleanup_stage']])
+        raise RuntimeError()
+    return p.stdout
+
+def put(path,data):
+    with path.open('xb') as f: f.write(data)
+
+def main(root):
+    assert os.environ['RUNNER_ENVIRONMENT']=='github-hosted' and os.getuid()==0
+    os.umask(0o077)
+    # Reuse the existing disposable fixture setup and interactive terminal driver.
+    src=inspect.getsource(h.test_read_only_to_founding_first_renewal)
+    setup=src[src.index('    dsn ='):src.index('        exercise(')]
+    import textwrap
+    env=dict(vars(h))
+    exec(textwrap.dedent(setup),env)
+    db=env['installer']
+    tenant,epoch=str(uuid4()),env['epoch']
+    with psycopg.connect(db) as c:
+        c.execute("INSERT INTO inv.tenants VALUES(%s,'fixture')",(tenant,))
+        for n in '123':
+            c.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch) VALUES(%s,%s,'offline',%s)",(tenant,'nod_'+n*26,epoch))
+    state=root/'state'
+    state.mkdir()
+    live=state/'admin.dsn'
+    put(live,(env['reader']+'\n').encode())
+    src=inspect.getsource(h.Handover.block).replace('else "none",\n            SERVICE=', 'else self.after if step=="restore" else "none",\n            SERVICE=').replace('if installer else []','if installer or step=="restore" else []').replace('{"install":','{"restore":"ADMIN_DSN_RESTORED","install":')
+    exec(textwrap.dedent(src),env)
+    class Driver(h.Handover):
+        block=env['block']
+    a=Driver(SimpleNamespace(tmp=root,tenant=tenant,epoch=epoch,owner=db,put=put),SimpleNamespace(dsn=live))
+    image=run('docker','inspect','--format','{{.Image}}',os.environ['TRIAL_CONTAINER']).strip()
+    pg=dict(os.environ,PGSERVICE='trial',PGSERVICEFILE=str(a.service),PGPASSFILE=str(a.password))
+    old='0074_device_withdrawal'
+    def backup(tag,rev,*opts):
+        loc=root/tag
+        cmd=[sys.executable,'tools/pc3_restore.py']
+        b=json.loads(run(*cmd,'backup','--directory',loc,'--revision',rev,*opts,env=pg))
+        pin=b['transferSha256']
+        assert pin==h.sha(loc/'manifest.json')
+        log(tag,'backup')
+        out=run(*cmd,'restore','--directory',loc,'--image',image,'--manifest-sha256',pin,*opts)
+        result=json.loads(out)
+        assert result['contentMatched'] and result['pinConfirmed'] and result['removed']
+        put(root/(tag+'.json'),out.encode())
+        log(tag,'verified')
+        return pin
+    log('fixture')
+    pin=backup('original',old)
+    opts=dict(pg,PG_CONTAINER=os.environ['TRIAL_CONTAINER'],TARGET_DB=a.name,BACKUP_DIR=str(root/'original'),VERIFIED_RESULT=str(root/'original.json'),EXPECTED_MANIFEST_SHA256=pin,EXPECTED_RECOVERY_EPOCH=epoch,REPO=os.getcwd(),PYTHON_BIN=sys.executable,STOP_CONFIRMED='yes',PC2_SEAL_STATUS='confirmed-open',PRESERVE_SUFFIX='trial')
+    def check(rev):
+        with psycopg.connect(db) as c:
+            assert c.execute('select version_num from public.alembic_version').fetchall()==[(rev,)]
+            assert c.execute('select count(*) from inv.nodes').fetchone()==(3,)
+            if rev==old:
+                m=json.loads((root/'original'/'manifest.json').read_bytes())
+                assert pc.inventory(c)==m['inventory'] and pc.content_digest(c,m['inventory'])==m['contentSha256']
+                assert pc.operational_settings(c)==m['operational'] and pc.db_acl(c)==m['databaseACL']
+    check(old)
+    cmd=['bash','-x','tests/01b-restore.sh']
+    run(*cmd,env=dict(opts,PC2_SEAL_STATUS='closed'),reject=True)
+    check(old)
+    log('pre-migration abort and closed gate')
+    if os.environ['CASE']=='base':
+        upgrade(db,h.HEAD)
+        check(h.HEAD)
+        log('upgrade')
+        backup('base',h.HEAD,'--expect-renewal','no-ledger')
+    else:
+        a.install()
+        check(h.HEAD)
+        log('installed and switched')
+        backup('extended',h.HEAD,'--expect-renewal','extended','--ledger-owner',a.role)
+        a.block('restore')
+        assert h.sha(live)==a.before
+        a.block('read')
+        log('login restored')
+    run(*cmd,env=dict(opts,EXPECTED_RECOVERY_EPOCH=str(uuid4())),reject=True)
+    check(h.HEAD)
+    log('wrong epoch rejected after staging')
+    assert 'ROLLBACK_RESTORE_OK' in run(*cmd,env=opts)
+    check(old)
+    a.block('read')
+    log('rollback')
+    assert 'ROLLBACK_SWAPBACK_OK' in run('bash','tests/01b-swapback.sh',env=dict(opts,PRESERVE_DB=a.name+'_preserved_trial',ORIG_CONNLIMIT='-1'))
+    check(h.HEAD)
+    log('swapback')
+    assert 'ROLLBACK_RESTORE_OK' in run(*cmd,env=opts)
+    check(old)
+    log('second rollback')
+    upgrade(db,h.HEAD)
+    check(h.HEAD)
+    log('re-upgrade')
+try:
+    with tempfile.TemporaryDirectory(dir='/root') as root: main(Path(root))
+except BaseException as exc:
+    log(type(exc).__name__,[(Path(f.filename).name,f.lineno) for f in traceback.extract_tb(exc.__traceback__)[-6:]])
+    raise
+

@@ -1,0 +1,41 @@
+name: 0091 synthetic upgrade
+on:
+  push:
+    branches: [ci/codex/01b-0091]
+permissions:
+  contents: read
+jobs:
+  rehearsal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        pending: [base, extended]
+    services:
+      db:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432/tcp']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -r requirements-test.txt pexpect
+      - name: Disposable offline fleet and database
+        env:
+          INV_TEST_ADMIN_DSN: host=127.0.0.1 port=${{ job.services.db.ports[5432] }} user=postgres password=fixture dbname=postgres
+          CASE: ${{ matrix.pending }}
+          TRIAL_CONTAINER: ${{ job.services.db.id }}
+          PYTHONPATH: .:tests:tests/integration:tools:src:services/control-plane/src:deploy/lan
+        run: |
+          set -eu
+          umask 077
+          export METRICS="$RUNNER_TEMP/steps"
+          trap 'sudo cat "$METRICS" || true' EXIT
+          sudo -E env PATH="/usr/lib/postgresql/16/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD" "$(which python)" tests/trial_01b.py >"$RUNNER_TEMP/internal" 2>&1
