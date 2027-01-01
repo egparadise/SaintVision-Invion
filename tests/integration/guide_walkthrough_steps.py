@@ -614,7 +614,7 @@ def _walk(k: Walk, w):
         def not_allowed():
             k.press(app2, "Git 제안 적용", 20)
         k.step("05-4 적용 권한 없음", app2, "승인자가 적용을 눌러 봄", not_allowed,
-               ["이 계정에는 이 Git 작업을 할 권한이 없습니다. 제안과 적용에는 Git 권한이, 승인에는 승인 권한이 필요합니다."])
+               ["제안한 사람만 원격에 적용할 수 있습니다."])
 
         def apply():
             k.press(req, "Git 제안 열기")
@@ -1086,8 +1086,8 @@ def _walk(k: Walk, w):
 
     def save_while_locked():
         w.login_actor("requester", other)
-        open_run(other, w.run7)
-        k.press(other, "편집기에서 열기")
+        k.press(other, "개발 에디터 (S06)")
+        other.get_by_label("실행 번호").fill(w.run7)
         checkout = other.get_by_label("체크아웃 번호")
         k.press(other, "현재 차수의 파일 열기")
         time.sleep(2)

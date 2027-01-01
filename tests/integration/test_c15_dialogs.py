@@ -205,7 +205,11 @@ def test_editor_and_git(a):
                 hands.press("editor to apply", '[data-testid="header-tab-editor"]', 'label:has-text("Git 제안 번호") input')
                 hands.press("number to apply", 'label:has-text("Git 제안 번호") input', typed=operation)
                 hands.press("open to apply", 'button:has-text("Git 제안 열기")', '[data-testid="git-id"]')
-                hands.press("apply", 'button:has-text("Git 제안 적용")', '[data-testid="git-result"]')
+                OnlyTheHostIsReplaced.published.clear()  # the stand-in answers for one publication at a time
+                hands.press("apply", 'button:has-text("Git 제안 적용")')
+                page.wait_for_timeout(3000)
+                look.note("after applying", page.get_by_test_id("workspace-git-operation").inner_text()[-500:])
+                page.get_by_test_id("git-result").wait_for()
                 hands.picture("git-applied")
             for actor in ("approver1", "approver2"):
                 look.part("git " + actor, lambda: vote(actor))

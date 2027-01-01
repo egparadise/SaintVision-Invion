@@ -364,7 +364,9 @@ jobs:
         if: always()
         with:
           name: ${{ matrix.test }}
-          path: .work/card25-records/
+          path: |
+            .work/card25-records/
+            .work/next-core-resume-journey/
           if-no-files-found: error
           include-hidden-files: true
           retention-days: 90
