@@ -133,7 +133,8 @@ class ApprovedHttpAdapter:
                  approval_path: Path, approval_public_key: Path,
                  token_provider: Callable[[], str | dict[str, Any]],
                  timeout: float = 5.0, retry_delay: float = 0.05,
-                 clock: Callable[[], datetime] | None = None):
+                 clock: Callable[[], datetime] | None = None, cleanup_only: bool = False):
+        self.cleanup_only = cleanup_only
         self.base_url = _origin(base_url)
         self.project_id = project_id
         self.tenant_id = tenant_id
@@ -186,7 +187,8 @@ class ApprovedHttpAdapter:
         if value.get("tenantId") != self.tenant_id or not isinstance(approved_by, str) or not approved_by.strip():
             raise ApprovalError("approval tenant or owner differs")
         now = self.clock()
-        if not _time(value.get("approvedAt")) <= now < _time(value.get("expiresAt")):
+        start, end = _time(value.get("approvedAt")), _time(value.get("expiresAt"))
+        if not (start <= now and start < end and (self.cleanup_only or now < end)):
             raise ApprovalError("approval is expired or not yet valid")
         allowed = value.get("allowedBaseUrls")
         if not isinstance(allowed, list) or not allowed:
@@ -197,9 +199,11 @@ class ApprovedHttpAdapter:
         return value
 
     def _approval_for_operation(self, operation: str) -> None:
+        if self.cleanup_only and operation not in {"session", "run", "cancel"}:
+            raise ApprovalError("cleanup only")
         if self.clock() < self.expires_at:
             return
-        if operation not in {"create_run", "prepare_model_retry", "prepare_model_run"}:
+        if operation not in {"create_run", "prepare_model_retry", "prepare_model_run", "screen_create", "screen_prepare"}:
             self.stats["postExpiryRecoveryOperations"].append(operation)
             return
         self.stats["approvalExpiryBlocks"] += 1
@@ -248,7 +252,7 @@ class ApprovedHttpAdapter:
         if method == "POST" and (not isinstance(idempotency_key, str) or not idempotency_key.strip()):
             raise ConnectorError("every POST requires a stable Idempotency-Key")
         payload = None if body is None else json.dumps(body, separators=(",", ":")).encode()
-        max_attempts = 1 if operation == "prepare_model_run" else 3
+        max_attempts = 1 if operation in {"prepare_model_run", "screen_create", "screen_prepare"} else 3
         refreshed = False
         for attempt in range(max_attempts):
             self._approval_for_operation(operation)
@@ -326,6 +330,17 @@ class ApprovedHttpAdapter:
 
     def disable_redirects(self):
         self.open_request = request.build_opener(_NoRedirect()).open
+
+    def session(self):
+        return self._request("GET", "/v1/session", "session")
+
+    def screen_create(self, key):
+        return self._request("POST", f"/v1/projects/{self.project_id}/runs",
+                             "screen_create", body={}, idempotency_key=key)
+
+    def screen_prepare(self, rid, body, key):
+        return self._request("POST", f"/v1/projects/{self.project_id}/runs/{rid}/start/prepare",
+                             "screen_prepare", body=body, idempotency_key=key)
 
     def prepare_model_run(self, payload: dict[str, Any], *, idempotency_key: str) -> dict[str, Any]:
         return self._request("POST", f"/v1/projects/{self.project_id}/model-runs/prepare",
