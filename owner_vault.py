@@ -121,7 +121,7 @@ def store(t,role,name):
     print(role,tenant,name,flush=True)
     require(input("Compare with the owner screen and enter STORE: ")=="STORE","cancelled")
     cmd=owner_connection(t,role)
-    remote="umask 077 && test ! -L \"$HOME/sv-recovery\" && cd -P \"$HOME/sv-recovery\" && test \"$(stat -c %a:%u .)\" = \"700:$(id -u)\" && test ! -e "+role+"-"+name+".box && test ! -L "+role+"-"+name+".box && set -C && cat > "+role+"-"+name+".box && sha256sum "+role+"-"+name+".box"
+    remote=owner_program(role,name,"store")
     out=subprocess.run([*cmd,remote],input=raw,capture_output=True,timeout=180,check=True)
     require(out.stdout==f"{name}  {role}-{name}.box\n".encode(),"remote hash mismatch")
     print("Stored",role,name)
@@ -144,7 +144,38 @@ def owner_connection(t,role):
 def retrieve(t,role,name):
     require(HEX.fullmatch(name) and role in ("pc2","pc5"),"bad recovery selection")
     cmd=owner_connection(t,role)
-    remote='test ! -L "$HOME/sv-recovery" && cd -P "$HOME/sv-recovery" && test "$(stat -c %a:%u .)" = "700:$(id -u)" && f='+role+'-'+name+'.box && test -f "$f" && test ! -L "$f" && test "$(stat -c %h:%a:%u "$f")" = "1:600:$(id -u)" && head -c 65537 "$f"'
+    remote=owner_program(role,name,"read")
     out=subprocess.run([*cmd,remote],stdin=subprocess.DEVNULL,capture_output=True,timeout=180,check=True)
     require(digest(out.stdout)==name,"wrong stored envelope")
     return out.stdout
+
+def owner_program(role,name,action):
+    import shlex
+    require(role in ("pc2","pc5") and HEX.fullmatch(name) and action in ("store","read"),"bad selection")
+    # Executed by the ordinary account using the installed system Python.
+    script = """import os,sys,stat,hashlib
+from pathlib import Path
+folder=Path.home()/"sv-recovery"
+d=os.open(folder,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+s=os.fstat(d)
+if s.st_uid!=os.getuid() or stat.S_IMODE(s.st_mode)!=0o700: raise ValueError()
+name=sys.argv[1]
+write=sys.argv[2]=="store"
+if write:
+    data=sys.stdin.buffer.read(65537)
+    if not 0<len(data)<=65536 or hashlib.sha256(data).hexdigest()!=name[4:-4]:raise ValueError()
+    with os.fdopen(os.open(name,os.O_EXCL|os.O_WRONLY|os.O_CREAT|os.O_NOFOLLOW,0o600,dir_fd=d),"wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.fsync(d)
+with os.fdopen(os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=d),"rb") as f:
+    s=os.fstat(f.fileno())
+    if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1 or s.st_uid!=os.getuid() or stat.S_IMODE(s.st_mode)!=0o600:raise ValueError()
+    data=f.read(65537)
+h=hashlib.sha256(data).hexdigest()
+if not 0<len(data)<=65536 or h!=name[4:-4]:raise ValueError()
+if write:print(h+"  "+name)
+else:sys.stdout.buffer.write(data)
+"""
+    return "/usr/bin/python3 -I -c "+shlex.quote(script)+" "+role+"-"+name+".box "+action

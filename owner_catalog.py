@@ -77,11 +77,9 @@ def collect(t,raw,seq,expected,role,plan_sha):
     data[prefix+"ca.pem"]=ca
     for number in range(1,seq+1):
         req,proof,response=[t.read(folder/(str(number)+"."+ext)) for ext in ("request","approval","response")]
-        at=x509.load_pem_x509_certificate(parse(response)["leaves"]["CP"].encode()).not_valid_before_utc+timedelta(minutes=5)
-        b,issuer,current=t.regular.validate(req,ca,at)
+        b=parse(req)["request"]
         require(b["tenant"]==tenant and b["epoch"]==origin["epoch"],"wrong issuance scope")
-        t.regular.verify_approval(t.TRUST,b,req,proof,current,issuer)
-        t.regular.check_result(req,response,ca,at)
+        issuer=ledger.verify_history(t,req,proof,response,ca)
         files=ledger.records(req,proof,response,issuer)[0 if role=="pc2" else 1]
         ready=parse(t.read(folder/(str(number)+".ready")))
         require(ready["ledger"][role]==ledger.image(files),"ledger image differs")

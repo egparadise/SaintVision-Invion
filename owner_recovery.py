@@ -19,6 +19,8 @@ def records(raw, proof, result, issuer):
     confirm = "confirm-" + operation
     pc2 = {issue:record, issue+".result":result,
            issue+".done":canonical(dict(record=digest(record),response=digest(result)))}
+    if result==b"spent":
+        pc2={issue:record}
     for serial in body["serials"].values():
         pc2["serial-"+pin(issuer.public_key())+"-"+serial] = record
     pc5 = {confirm:canonical(parse(proof)["confirmation"]), confirm+".ack":proof}
@@ -61,17 +63,19 @@ def scope(t, raw):
 def chain(t, folder, previous):
     names = {p.name for p in folder.iterdir()}-{"origin.json"}
     n = 1
-    while str(n)+".closed" in names:
+    while str(n)+".closed" in names or str(n)+".spent" in names or str(n)+".historical" in names:
         stem = str(n)
         pending = t.read(folder/(stem+".pending"))
         staged = t.read(folder/(stem+".ready"))
-        receipt = t.read(folder/(stem+".closed"))
+        terminal="spent" if stem+".spent" in names else ("historical" if stem+".historical" in names else "closed")
+        receipt = t.read(folder/(stem+"."+terminal))
+        require((terminal=="spent")== (t.read(folder/(stem+".response"))==b"spent"),"wrong terminal record")
         request = parse(pending)
         require(request["previous"]==previous and request["sequence"]==n and
                 parse(staged)["pending"]==digest(pending) and parse(receipt)["ready"]==digest(staged)
                 and parse(receipt)["sequence"]==n, "archive chain mismatch")
         check_stage(t,folder,n,request,parse(staged))
-        names -= {stem+"."+ext for ext in ("pending","ready","closed","request","approval","response")}
+        names -= {stem+"."+ext for ext in ("pending","ready",terminal,"request","approval","response")}
         previous = digest(receipt)
         n += 1
     require(names <= {str(n)+"."+ext for ext in ("pending","ready","request","approval","response")}
@@ -157,6 +161,29 @@ def active(t,state):
     require(len(found)==1,"ambiguous or missing retired exchange")
     return found[0]
 
+def originals(t,state):
+    import re
+    actual={}
+    for path in state.glob("renewal-*.request"):
+        raw=t.read(path)
+        operation=parse(raw)["request"]["operation"]
+        uuid_text(operation)
+        require(path.name=="renewal-"+operation+".request","wrong operation filename")
+        actual[operation]=digest(raw)
+    seen=set()
+    for home in t.secure(t.EX).iterdir():
+        if not re.fullmatch("[0-9a-f-]{36}",home.name):continue
+        p=t.paths("request",home.name)[0]
+        marker=p.parent/"recovery-pending.json"
+        if not os.path.lexists(marker):continue
+        raw=t.read(p)
+        op=parse(raw)["request"]["operation"]
+        require(op not in seen and actual.get(op)==digest(raw) and
+                t.read(marker)==canonical(dict(operation=op,request=digest(raw))),"orphan or different pending request")
+        seen.add(op)
+    return actual
+
+
 def compare_local(t,folder,state):
     """The product writes a second copy before publication, independent of the transfer account."""
     records={}
@@ -165,6 +192,113 @@ def compare_local(t,folder,state):
         uuid_text(row["operation"])
         require(row["operation"] not in records,"duplicate operation")
         records[row["operation"]]=row["request"]
-    actual={p.name:digest(t.read(p)) for p in state.glob("renewal-*.request")}
-    require(actual=={"renewal-"+op+".request":sha for op,sha in records.items()},
+    require(originals(t,state)==records,
             "local CP request missing or additional pending operation")
+
+
+def note(t,token,raw):
+    """Local CP original is already durable. A lost side record cannot authorize recovery."""
+    req=parse(raw)["request"]
+    where=t.paths("request",token)[0].parent
+    t.save(where/"recovery-pending.json",canonical(dict(operation=req["operation"],request=digest(raw))))
+    folder,b,seed=scope(t,raw)
+    n,_,names=chain(t,folder,seed)
+    state=t.secure(Path(t.read(t.TRUST/"layout-state").decode("utf8").strip()))
+    history=[parse(t.read(folder/(str(i)+".pending"))) for i in range(1,n)]
+    wanted={row["operation"]:row["request"] for row in history}
+    wanted[req["operation"]]=digest(raw)
+    bad=bool(names) or len(wanted)!=n or originals(t,state)!=wanted
+    return b"HOLD" if bad else b"NOTED"
+
+
+def verify_history(t,raw,proof,result,ca):
+    from datetime import timedelta
+    from cryptography import x509
+    b=parse(raw)["request"]
+    at=t.regular.utc(b["created"]) if result==b"spent" else (
+        x509.load_pem_x509_certificate(parse(result)["leaves"]["CP"].encode()).not_valid_before_utc+timedelta(minutes=5))
+    b,issuer,current=t.regular.validate(raw,ca,at)
+    require(b["approvalMode"]==t.regular.ONE,"unexpected mode")
+    t.regular.verify_approval(t.TRUST,b,raw,proof,current,issuer)
+    if result!=b"spent":
+        t.regular.check_result(raw,result,ca,at)
+    return issuer
+
+
+def live(t,raw,proof,result,role):
+    b=parse(raw)["request"]
+    uuid_text(b["tenant"])
+    where=t.TRUST/"issuance/regular"/b["tenant"]
+    issuer=verify_history(t,raw,proof,result,t.read(where/"ca.pem"))
+    if result==b"spent" and role=="node2":
+        for ext in (".result",".done"):
+            require(not os.path.lexists(where/("issue-"+b["operation"]+ext)),"existing result or partial write")
+    return evidence(t,raw,proof,result,issuer,role)
+
+
+def archive(t,token,raw,proof,result,record,*,local=False,current=None):
+    source=t.paths("request",token)[0]
+    b=parse(raw)["request"]
+    state=t.secure(Path(t.read(t.TRUST/"layout-state").decode("utf8").strip()))
+    uuid_text(b["operation"])
+    require(t.read(state/("renewal-"+b["operation"]+".request"))==raw==t.read(source),"wrong CP history")
+    issuer=verify_history(t,raw,proof,result,t.read(t.TRUST/"issuance/renewal-ca.pem"))
+    require(record==evidence(t,raw,proof,result,issuer,None),"wrong archived record")
+    if result!=b"spent":
+        require(t.read(source.parent/"approval.json")==proof and t.read(source.parent/"response.json")==result,
+                "import files missing")
+    else:
+        require(not os.path.lexists(source.parent/"response.json"),"completed request")
+    if not local:
+        t.save(source.parent/"backup-proof.json",proof)
+        t.save(source.parent/"backup-ledger.json",record)
+        return
+    require(current is not None,"local finalization required")
+    stage(t,token,raw,proof,result,record)
+    if token!=current:
+        folder,_,initial=scope(t,raw)
+        n,_,_=chain(t,folder,initial)
+        ready=t.read(folder/(str(n)+".ready"))
+        t.save(folder/(str(n)+(".spent" if result==b"spent" else ".historical")),canonical(dict(sequence=n,ready=digest(ready),operation=b["operation"])))
+
+
+def missing(t,token,raw):
+    folder,b,seed=scope(t,raw)
+    seq,_,names=chain(t,folder,seed)
+    known={parse(t.read(folder/(str(i)+".pending")))["operation"] for i in range(1,seq)}
+    state=t.secure(Path(t.read(t.TRUST/"layout-state").decode("utf8").strip()))
+    actual=originals(t,state)
+    for i in range(1,seq):
+        row=parse(t.read(folder/(str(i)+".pending")))
+        require(actual.get(row["operation"])==row["request"],"closed source differs")
+    wanted={sha for op,sha in actual.items() if op not in known}
+    jobs={}
+    for home in t.secure(t.EX).iterdir():
+        import re
+        if not re.fullmatch("[0-9a-f-]{36}",home.name): continue
+        file=t.paths("request",home.name)[0]
+        if not file.exists():continue
+        sha=digest(t.read(file))
+        if sha in wanted:
+            require(sha not in jobs,"ambiguous operation")
+            jobs[sha]=home.name
+    require(set(jobs)==wanted and len(jobs)<=64,"missing CP attempts")
+    order=sorted(jobs.values(),key=lambda s:(s==token,s))
+    if names:
+        first=parse(t.read(folder/(str(seq)+".pending")))["token"]
+        order.remove(first)
+        order.insert(0,first)
+    return order
+
+def finalize(t,state,token):
+    require(active(t,state)==token,"current retirement required")
+    raw=t.read(t.paths("request",token)[0])
+    folder,_,_=scope(t,raw)
+    for job in missing(t,token,raw):
+        source,approval,result=t.paths("import",job)
+        proof=t.read(source.parent/"backup-proof.json")
+        record=t.read(source.parent/"backup-ledger.json")
+        response=t.read(result) if os.path.lexists(result) else b"spent"
+        archive(t,job,t.read(source),proof,response,record,local=True,current=token)
+    compare_local(t,folder,state)
+    return retired(t,token,state)
