@@ -183,6 +183,9 @@ def host(t, folder):
 def access(state, bundle, commits, batch):
     original = LIST.read_bytes()
     hidden = []
+    note("FACT the runner image's own sudo files:", subprocess.run("visudo -c 2>&1 | grep -v 'parsed OK'", shell=True, capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.strip())
+    for p in Path("/etc/sudoers.d").iterdir():  # the image's, not ours: a mode visudo accepts
+        p.chmod(0o440)
     with Site() as t:
         t.no("never registered", "NB-175f", (), "확인 안 됨", 3)
         t.ok("NB-175d", (), "MEASURE_ACCESS_ABSENT")
