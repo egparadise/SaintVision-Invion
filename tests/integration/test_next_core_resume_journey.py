@@ -2052,7 +2052,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             app1_page.get_by_test_id("input-model-id").fill(model_id)
                             app1_page.get_by_test_id("input-register-version").fill("1.0.0")
                             app1_page.get_by_test_id("input-register-sha256").fill(uploaded_sha)
-                            app1_page.get_by_test_id("input-register-bytesize").fill(str(uploaded_size))
+                            expect(app1_page.get_by_test_id("input-register-bytesize")).to_have_value(str(uploaded_size))
                             without_run_cb_visible = app1_page.get_by_test_id("register-without-run").is_visible()
                             without_run_btn_disabled = app1_page.get_by_test_id("btn-register-version").is_disabled()
                             assert without_run_cb_visible and without_run_btn_disabled, (
