@@ -114,6 +114,9 @@ def test_suite_creation_and_missing_conditions_before_the_buttons(studio_busines
         page.get_by_test_id('tab-pin').click()
         page.get_by_test_id('tab-release').click()
         expect(missing).to_contain_text('저장 모델이 확정되지')
+        # Both inputs are complete, so the missing evidence must keep release disabled.
+        page.get_by_test_id('input-release-license').fill('Apache-2.0')
+        page.get_by_test_id('select-release-classification').select_option('internal')
         expect(page.get_by_test_id('btn-release-model')).to_be_disabled()
         page.screenshot(path='.work/model-evaluation-release.png', full_page=True)
         page.get_by_test_id('tab-deploy').click()
