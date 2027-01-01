@@ -56,7 +56,11 @@ def founding(raw, want_db=None):
         if any(c.execute("SELECT rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls FROM pg_roles WHERE rolname=current_user").fetchone()): stop("계정의 권한이 너무 큽니다")
         try: c.execute("SELECT 1 FROM sv_transition.operations LIMIT 0")
         except errors.InsufficientPrivilege: stop("창설 기록을 읽지 못합니다")
-        if c.execute("SELECT has_table_privilege(current_user,'sv_transition.operations','DELETE')").fetchone()[0]: stop("창설 기록을 지울 수 있는 계정입니다")
+        c.execute("SELECT 1 FROM inv.node_channels LIMIT 0")
+        stats, register, erase, change = c.execute("""SELECT pg_has_role(current_user,'pg_read_all_stats','USAGE'), has_function_privilege(current_user,'inv.register_single_document(uuid,text,uuid,bytea)','EXECUTE'),
+            has_table_privilege(current_user,'sv_transition.operations','DELETE'), has_table_privilege(current_user,'sv_transition.fleet_foundings','UPDATE')""").fetchone()
+        if not stats or not register: stop("창설에 필요한 권한이 모자랍니다: " + ("접속 조회" if not stats else "문서 등록"))
+        if erase or change: stop("창설 기록을 지우거나 고칠 수 있는 계정입니다")
         try: c.execute("DELETE FROM sv_transition.operations WHERE false")
         except errors.InsufficientPrivilege: pass
         else: stop("금지된 명령이 거절되지 않았습니다")

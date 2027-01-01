@@ -178,7 +178,8 @@ class Handover:
             for stmt in operator_rights(self.role):
                 db.execute(stmt)
             query, expected = operator_check(self.role)
-            assert db.execute(query).fetchall() == expected
+            if db.execute(query).fetchall() != expected:
+                raise RuntimeError("S4 documented role check differs")
         subprocess.run(
             [
                 sys.executable,
