@@ -54,6 +54,21 @@ def documented(step, answers=None, **values):
                         "InvalidSignature","KeyError","TypeError","ImportError","OperationalError","OSError"):
                 if tag.encode() in result.stderr:
                     ok(tag)
+            if os.name=="nt":
+                from node_bootstrap_windows import secure, CHECK
+                for path in [values["node"],*(values["node"]).rglob("*")]:
+                    if not path.exists():
+                        ok("before state creation")
+                        continue
+                    ok("checking "+path.name)
+                    try:
+                        secure(path)
+                    except ValueError:
+                        reason=subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",CHECK],
+                                     env=dict(os.environ,SV_CHECK_PATH=str(path)),capture_output=True)
+                        for tag in ("untrusted ACL","owner","unsupported ACL","reparse point","null ACL","local NTFS required"):
+                            if tag.encode() in reason.stderr: ok(tag)
+                        raise
             raise RuntimeError("documented command stopped")
         out = result.stdout.decode()
     assert "Next:" in out
@@ -69,6 +84,11 @@ def node(root, index, argv, local=None):
     layout = root/(slot+".argv")
     layout.write_bytes(argv)
     state = root/slot
+    if os.name=="nt":
+        from node_bootstrap_windows import secure
+        for path in (binary,layout,local/"bootstrap.pub",local/"transfer.pub"):
+            secure(path)
+        ok("Windows node inputs ACL verified")
     pin = documented("node", slot=slot, ip="192.0.2."+str(index), argv=layout, port=18443, binary=binary,
                      node=state, **({"local":local} if local else {}))
     secret = state/"node-key.pem"

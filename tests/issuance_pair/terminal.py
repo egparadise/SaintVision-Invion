@@ -230,18 +230,6 @@ def linux():
     for name in ("control-key.pem","signer-key.pem"):
         stat=(state/name).stat()
         assert stat.st_uid==0 and not stat.st_mode & 0o077
-    answers={}
-    for i in range(1,6):
-        if i==5:
-            files=wire("pc5")["files"]
-            code=wire("review")["code"]
-        else:
-            files,code=node(rootdir,i,argv,{2:k,3:state/"public"}.get(i))
-        answers["node"+str(i)]=code
-        for name,data in files.items():
-            assert Path(name).name==name and name not in (".","..")
-            put(public/name,data)
-    put(public/"signer.pub",(state/"signer.pub").read_bytes())
     put(state/"admin.dsn",dsn)
     original=rootdir/"originals"
     retired_key,retired_ca=lan_pki.ca_pair()
@@ -261,6 +249,18 @@ def linux():
     evidence=rootdir/"evidence"
     documented("evidence",search=rootdir/"search.md",reviewed=sha(search),originals=original,
                witness=rootdir/"witness",E=evidence)
+    answers={}
+    for i in range(1,6):
+        if i==5:
+            files=wire("pc5")["files"]
+            code=wire("review")["code"]
+        else:
+            files,code=node(rootdir,i,argv,{2:k,3:state/"public"}.get(i))
+        answers["node"+str(i)]=code
+        for name,data in files.items():
+            assert Path(name).name==name and name not in (".","..")
+            put(public/name,data)
+    put(public/"signer.pub",(state/"signer.pub").read_bytes())
     common=dict(P=public,D=state/"admin.dsn",E=evidence)
     documented("installation",installation=rootdir/"installation",answers=answers,**common)
     grant=(rootdir/"installation/installation.json").read_text()
