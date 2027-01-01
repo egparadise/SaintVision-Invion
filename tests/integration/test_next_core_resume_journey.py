@@ -1055,7 +1055,7 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
                             assert resp.status_code == 200, f"Member add {actor} failed: {resp.status_code} {resp.text}"
 
                         grants = (
-                            ("requester", "request-and-approve"),
+                            ("requester", "request"),
                             ("approver1", "approve"),
                             ("approver2", "approve"),
                             *(() if viewer or idp else (("removed_req", "request"),)),

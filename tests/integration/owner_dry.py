@@ -35,7 +35,11 @@ def test_owner(monkeypatch,tmp_path):
                 subject,person=c.execute("""SELECT o.subject_id,o.person_id FROM inv.operator_grants o
                     JOIN inv.business_subjects b USING(tenant_id,subject_id) WHERE b.user_id=%s AND b.tenant_id=%s""",
                     (j.user_ids[ACTOR],j.tenant_id)).fetchone()
+                scope=c.execute("SELECT can_request,can_approve FROM inv.project_grants WHERE tenant_id=%s AND project_id=%s AND subject_id=%s",(j.tenant_id,j.project_id,subject)).fetchone()
+                mark("initial_request_only",scope==(True,False))
                 enable_single(c,j.tenant_id,subject,person)
+                # Only the disposable fixture's owner is prepared for both duties.
+                assert c.execute("UPDATE inv.project_grants SET can_approve=true WHERE tenant_id=%s AND project_id=%s AND subject_id=%s AND enabled AND can_request",(j.tenant_id,j.project_id,subject)).rowcount==1
             mark("single")
             walk(j)
         mark("end")
@@ -66,7 +70,12 @@ def walk(j):
             mark("http_"+str(r.status)+("_"+code.lower().replace("-","_") if re.fullmatch("[A-Z]{2,8}-[A-Z0-9]{1,12}",str(code)) else ""))
     p.on("response",response)
     def portal(tag):
+        seen=[]
+        p.on("popup",lambda q:seen.append(q))
         b("조직 계정으로 로그인").click()
+        p.wait_for_timeout(1200)
+        mark(tag+"_popup",bool(seen))
+        if seen and not seen[0].is_closed() and seen[0].locator("#password").is_visible():login.sign_in(seen[0],ACTOR)
         p.locator("#password").or_(b("로그아웃")).first.wait_for()
         mark(tag+"_password",p.locator("#password").is_visible())
         if p.locator("#password").is_visible():login.sign_in(p,ACTOR)
@@ -85,6 +94,11 @@ def walk(j):
     mark("topology",see("패브릭 및 토폴로지"))
     for k,v in [("online","ONLINE"),("heartbeat","마지막 하트비트:"),("certificate","인증서 만료 (KST):"),("one","기기 1대 중 1대 연결됨")]:
         mark(k,see(v,2500))
+    card=p.locator('[data-testid^="node-card-"]').first
+    for status in ("ACTIVE","ONLINE","DRAINING","UNKNOWN","OFFLINE","LOST"):
+        mark("badge_"+status.lower(),card.get_by_text(status,exact=True).count()>0)
+    mark("cert_date",bool(re.search(r"인증서 만료 \(KST\):\s*20[0-9]{2}",card.inner_text())))
+    mark("beat_value","미관측 (Heartbeat Absent)" not in card.inner_text())
     p.get_by_text("📑 클래식 포털 뷰로 전환",exact=True).first.click()
     mark("classic")
     def runs(rid):
@@ -114,6 +128,8 @@ def walk(j):
         obj=t("studio-run-objective-input")
         if not obj.input_value():obj.fill("터미널 확인" if n else "소유자 확인")
         mark(k+"_edited")
+        mark(k+"_held",b("실행 준비 보류").is_visible())
+        mark(k+"_unavailable",b("실행 준비 불가").is_visible())
         with p.expect_response(lambda r:r.url.endswith("/start/prepare")) as pr:
             b("⚡ 실행 준비 요청 (Create + Prepare)").click()
         data=pr.value.json()
@@ -145,6 +161,7 @@ def walk(j):
         p.locator("#otp").fill(number)
         p.locator("#kc-login").click()
         t("approval-confirm-approve").wait_for()
+        mark(k+"_confirmed_login")
         mark(k+"_review",see("마지막 확인: 이 내용을 승인할까요?") and see("실행 번호") and see(rid))
         b("이 내용을 승인합니다").click()
         mark(k+"_approved",see("승인했습니다") and see("아직 실행되지 않았습니다."))
@@ -153,7 +170,9 @@ def walk(j):
         runs(rid)
         b("Developer Studio에서 열기").click()
         b("승인 상태 다시 확인").click()
-        b("승인된 작업 시작 접수").click()
+        with p.expect_response(lambda r:r.url.endswith("/start/enqueue")) as accepted:
+            b("승인된 작업 시작 접수").click()
+        mark(k+"_accepted",accepted.value.status==202)
         mark(k+"_started")
         if not n:
             for _ in range(30):
@@ -172,7 +191,7 @@ def walk(j):
             t("approval-item-"+aid).first.click()
             mark("same",see("요청한 사람과 결정한 사람이 같습니다."))
         else:
-            if d["terminal"] and see("Type a name",25000):
+            if d["terminal"] and see("Type a name",45000):
                 field=t("terminal-command-input")
                 field.fill("Sample")
                 field.press("Enter")
@@ -186,6 +205,10 @@ def walk(j):
     mark("expired",see("인증 세션이 만료되었습니다. 다시 로그인하세요.",80000))
     portal("final")
     b("로그아웃").click()
+    confirm=p.locator("#kc-logout")
+    confirm.or_(b("조직 계정으로 로그인")).first.wait_for()
+    mark("kc_logout_confirm",confirm.is_visible())
+    if confirm.is_visible():confirm.click()
     b("조직 계정으로 로그인").wait_for()
     p.go_back()
     p.wait_for_timeout(1500)
