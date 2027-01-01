@@ -1,0 +1,43 @@
+name: Disposable Linux offline issuance ownership
+on:
+  push:
+    branches:
+      - ci/codex/issuance-ownership-7f2d83c9
+permissions:
+  contents: read
+jobs:
+  ownership:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Require an unchanged product and a disposable runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$(git rev-parse HEAD^)" = 7f2d83c9cec2364bf7c80acee92c93b04d93b313
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/issuance-ownership.yml
+          sudo -n true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pytest cryptography==50.0.1
+      - name: Require exactly one pass, never a skip
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pytest --noconftest -q -rs --tb=short --junitxml=ownership.xml tests/test_offline_issuance_commands.py::test_command_rejects_nonroot_trust_file
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          cases = ET.parse("ownership.xml").findall(".//testcase")
+          if len(cases) != 1 or cases[0].get("name") != "test_command_rejects_nonroot_trust_file" or any(
+              cases[0].find(tag) is not None for tag in ("skipped", "failure", "error")
+          ):
+              raise SystemExit("Expected exactly one passing ownership test")
+          print("Offline issuance ownership: 1 passed, 0 skipped")
+          PY
