@@ -1,0 +1,162 @@
+name: Field blocks pasted for the first time
+# Test branch only. The product is the frozen candidate; this branch adds tests, never product code.
+on:
+  push:
+    branches:
+      - ci/claude/field-blocks-first-record
+permissions:
+  contents: read
+env:
+  FIELD_SHA: 17d75f6a
+  PREVIOUS: 1efea494f026e932360c35ae811b6423d874a2e7
+jobs:
+  fleet:
+    name: fleet (${{ matrix.case }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [first-record, activate, undo, settle]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+          cache-dependency-path: services/node-agent/go.sum
+      - name: Fetch digest-locked CI images
+        run: python3 tools/ci_images.py postgres:16 alpine:3.21 python:3.12-bookworm golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0
+      - name: Prepare the candidate, its tools and both Node binaries
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age openssh-server python3-venv
+          parent=/var/lib/transition-interruption
+          sudo install -d -o root -g root -m 0755 "$parent"
+          for tree in product tools; do
+            sudo install -d -o root -g root -m 0755 "$parent/$tree"
+            sudo cp -R "$GITHUB_WORKSPACE/." "$parent/$tree/"
+            sudo git -C "$parent/$tree" checkout -q --detach "$FIELD_SHA"
+            sudo chmod -R go-w "$parent/$tree"
+          done
+          sudo git -C "$parent/product" worktree add --detach "$parent/previous" "$PREVIOUS"
+          sudo cp -R tests/field "$parent/field"
+          sudo /usr/bin/python3 -m venv --copies /opt/saintvision/venv
+          cp -R "$parent/product" "$RUNNER_TEMP/build"
+          (cd "$RUNNER_TEMP/build" && sudo /opt/saintvision/venv/bin/python -m pip install -q . ./services/control-plane pytest)
+          (cd "$RUNNER_TEMP/build/services/node-agent" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/current-node" ./cmd/inv-node)
+          git worktree add --detach "$RUNNER_TEMP/previous" "$PREVIOUS"
+          (cd "$RUNNER_TEMP/previous/services/node-agent" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/old-node" ./cmd/inv-node)
+          echo "FULL_SHA=$(sudo git -C "$parent/product" rev-parse HEAD)" >> "$GITHUB_ENV"
+      - name: Paste the blocks
+        env:
+          CASE: ${{ matrix.case }}
+        run: |
+          set -euo pipefail
+          parent=/var/lib/transition-interruption product=$parent/product field=$parent/field
+          case "$CASE" in
+            first-record) program=(first_record.py --root "$product");;
+            settle) program=(settle.py --case overlap-publication);;
+            *) program=(enroll.py --case storage-write-after);;
+          esac
+          python=/opt/saintvision/venv/bin/python
+          sudo --preserve-env=RUNNER_ENVIRONMENT unshare --mount --propagation private env \
+            PATH="/opt/saintvision/venv/bin:$PATH" GITHUB_ACTIONS=true FIELD_CASE="$CASE" FIELD_SHA="$FULL_SHA" \
+            FIELD_TOOLS="$parent/tools" FIELD_PRODUCT="$product" TRANSITION_HARNESS_DIR="$product/tools" \
+            TRANSITION_OPERATING_CHECKOUT="$parent/previous" PYTHONDONTWRITEBYTECODE=1 \
+            PYTHONPATH="$field:$product/tests:$product/tools:$product/deploy/lan" \
+            "$python" "$field/${program[0]}" "${program[@]:1}" --work "$parent/work" \
+            --node-binary "$RUNNER_TEMP/current-node" --old-node-binary "$RUNNER_TEMP/old-node" \
+            > "$RUNNER_TEMP/private.log" 2>&1 || {
+              result=$?
+              sudo cat /var/tmp/field-steps || true
+              python3 tests/transition_failure_location.py "$RUNNER_TEMP/private.log"
+              exit "$result"
+            }
+          sudo cat /var/tmp/field-steps
+          sudo grep -Eq '^(first-record|activate|undo|settle) PASS$' /var/tmp/field-steps
+          ! sudo grep -q '^FAIL' /var/tmp/field-steps
+
+  database:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 tools/ci_images.py postgres:16
+      - name: Prepare the candidate
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends python3-venv postgresql-client-16
+          git worktree add --detach "$HOME/product" "$FIELD_SHA"
+          cp tests/field/test_field_db_blocks.py "$HOME/product/tests/integration/"
+          sudo install -d -o "$USER" -m 0755 /opt/saintvision
+          python3 -m venv --copies /opt/saintvision/venv
+          /opt/saintvision/venv/bin/python -m pip install -q -r "$HOME/product/requirements-test.txt"
+          sudo install -d -o root -m 0755 /etc/saintvision
+          sudo install -d -o "$USER" -m 0700 /etc/saintvision/upload
+      - name: Paste the blocks
+        run: |
+          set -euo pipefail
+          field="$GITHUB_WORKSPACE/tests/field"
+          cd "$HOME/product"
+          export PATH="/opt/saintvision/venv/bin:$PATH" PYTHONPATH="$field" FIELD_SHA="$(git rev-parse HEAD)"
+          python -m pytest -v -ra --tb=short -p no:cacheprovider --junitxml="$RUNNER_TEMP/db.xml" \
+            tests/integration/test_field_db_blocks.py || { result=$?; cat /var/tmp/field-steps || true; exit "$result"; }
+          cat /var/tmp/field-steps
+          python - "$RUNNER_TEMP/db.xml" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          cases = ET.parse(sys.argv[1]).findall(".//testcase")
+          assert len(cases) == 7 and not any(c.find("skipped") is not None for c in cases), len(cases)
+          PY
+
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CGO_ENABLED: 0
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 tools/ci_images.py python@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.6'
+          cache-dependency-path: services/node-agent/go.sum
+      - name: Build the reviewed image as its own workflow does
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/product" "$FIELD_SHA"
+          cd "$RUNNER_TEMP/product"
+          sha="$(git rev-parse HEAD)" context="$RUNNER_TEMP/context"
+          cp -r deploy/workload "$context"
+          (cd services/node-agent && go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$context/inv-supervisor" ./cmd/inv-supervisor)
+          docker build --no-cache --network=none -t workload-build:1 "$context"
+          python3 tools/package_workload_candidate.py workload-build:1 "$context/inv-supervisor" "$sha" "$RUNNER_TEMP/package"
+          echo "FULL_SHA=$sha" >> "$GITHUB_ENV"
+      - name: Paste the block
+        run: |
+          set -euo pipefail
+          python3 -m pip install -q --break-system-packages pytest
+          FIELD_SHA="$FULL_SHA" FIELD_PACKAGE="$RUNNER_TEMP/package" PYTHONPATH=tests/field \
+            python3 -m pytest -v -ra --tb=short --rootdir=tests/field -c /dev/null tests/field/test_field_image.py \
+            || { result=$?; cat /var/tmp/field-steps || true; exit "$result"; }
+          cat /var/tmp/field-steps
