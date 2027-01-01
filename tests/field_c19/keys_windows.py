@@ -44,7 +44,7 @@ def paste(name, values, answers=()):
         except EOFError:
             break
         if left and got.count("password: ") > len(answers) - len(left):
-            child.write(left.pop(0) + "\r\n")
+            child.write(left.pop(0) + "\r")  # Enter; a second character would answer the next prompt
     child.wait()
     for secret in answers:
         assert secret not in got
