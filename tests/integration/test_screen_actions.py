@@ -1596,6 +1596,7 @@ def test_cancel_overlap_and_capacity(monkeypatch, tmp_path):
                             record_check("card25_stop_observations", "PASS", dict(run=run, pending=pending, confirmed=confirmed,
                                          evidenceConfirmationMet=confirmed["explicitConfirmation"]))
                             cancel_page.close()
+                            detail(run)
                             finished(run, "cancel", "cancelled")
 
                             a = launch("alpha", 60)

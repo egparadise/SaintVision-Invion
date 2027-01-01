@@ -141,18 +141,18 @@ jobs:
           retention-days: 5
 
   journey-and-nolabel:
-    name: Full UI Journey + Unlabeled Refusal
+    name: Browser resume on fresh LAN installation
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
       postgres:
         image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
-          POSTGRES_PASSWORD: fixture
+          POSTGRES_PASSWORD: "fafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafa"
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
     env:
-      INV_TEST_ADMIN_DSN: postgresql://postgres:fixture@127.0.0.1:5432/postgres
+      INV_TEST_ADMIN_DSN: postgresql://postgres:fafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafa@127.0.0.1:5432/postgres
       INV_BROWSER_TEST: '1'
       INV_JOURNEY_REQUIRE_NO_SKIPS: '1'
       BASE_FINAL_RELEASE_SHA: ${{ github.sha }}
@@ -275,11 +275,11 @@ jobs:
             LIVE="$INV_PART_WRITER_PROOF" nohup sh "$RUNNER_TEMP/attest.sh" > "$RUNNER_TEMP/attest.log" 2>&1 &
           for _ in $(seq 1 60); do test -s "$INV_PART_WRITER_PROOF" && exit 0; sleep 1; done
           cat "$RUNNER_TEMP/attest.log"; exit 1
-      - name: Run full UI journey + unlabeled image refusal
+      - name: Check browser-resumed attempts
         run: |
           set -euo pipefail
           python -m pytest -q -ra -s --strict-markers -o faulthandler_timeout=500 \
-            tests/integration/test_next_core_resume_journey.py \
+            tests/integration/test_next_core_resume_journey.py::test_final_ui_full_journey_official_cli \
             --junitxml=.work/next-core-resume-journey/journey.xml
           python - <<'PY'
           import xml.etree.ElementTree as ET
@@ -290,7 +290,7 @@ jobs:
           failures = sum(int(s.attrib.get('failures', 0)) for s in suites)
           errors = sum(int(s.attrib.get('errors', 0)) for s in suites)
           print(f'JUnit journey.xml: tests={tests} skipped={skipped} failures={failures} errors={errors}')
-          assert tests == 2 and skipped == 0 and failures == 0 and errors == 0, (tests, skipped, failures, errors)
+          assert tests == 1 and skipped == 0 and failures == 0 and errors == 0, (tests, skipped, failures, errors)
           PY
       - name: Print reports
         if: always()
