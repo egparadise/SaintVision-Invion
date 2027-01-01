@@ -198,6 +198,10 @@ jobs:
           for key,value in d.items():
               assert re.fullmatch('[a-z0-9_]{1,70}',key) and type(value) is bool
               print(key,str(value).lower())
+          failpath=pathlib.Path(os.environ["RUNNER_TEMP"])/"lifecycle-error"
+          if failpath.exists():
+              print("failure_step",failpath.read_text())
+              raise AssertionError()
           assert d.get('end')
           PY
           exit "$rc"
