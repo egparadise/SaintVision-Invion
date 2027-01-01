@@ -53,6 +53,11 @@ def block(name, expected, code, *, before="", export="", python=HOME / "venv/bin
         user("sh", "-c", before)
     found = user("bash", "--noprofile", "--norc", stdin=(here / "terminal.sh").read_text("utf-8") + export + "\n" + text, ok=False)
     lines = found.stdout.splitlines()
+    if expected != "GATE" and lines[:1] == ["UNKNOWN unconfirmed 0"]:
+        # The gate hides its reason on purpose. Show once which of its steps said no; the paths are this runner's own.
+        traced = text.replace("if ! (\n", "set -x\nif ! (\n").replace(") >/dev/null 2>&1; then", ") >/dev/null; then")
+        seen = user("bash", "--noprofile", "--norc", stdin=(here / "terminal.sh").read_text("utf-8") + traced, ok=False)
+        print("gate trace", name, "umask", user("sh", "-c", "umask").stdout.strip(), "\n".join(["", *seen.stderr.splitlines()[-25:]]), flush=True)
     want = ([] if expected == "GATE" else ["NB-122 extended"]) + ["UNKNOWN unconfirmed 0" if expected == "GATE" else expected, f"종료 코드 {code}"]
     good = lines == want and found.returncode == code
     done.append(good)
@@ -72,7 +77,7 @@ def main():
     archive = subprocess.Popen(["git", "-C", str(ROOT), "archive", "HEAD"], stdout=subprocess.PIPE)
     subprocess.run(["sudo", "-u", USER, "tar", "-x", "-C", str(TOOLS)], stdin=archive.stdout, check=True)
     assert archive.wait() == 0
-    user("/usr/bin/python3.12", "-m", "venv", HOME / "venv")
+    user("sh", "-c", f"umask 022; /usr/bin/python3.12 -m venv {HOME}/venv")
     wheels = subprocess.run(["sudo", "-u", USER, "-H", str(HOME / "venv/bin/pip"), "install", "-q", str(TOOLS), str(TOOLS / "services/control-plane")],
                             cwd="/", capture_output=True, text=True)
     assert not wheels.returncode, wheels.stderr[-800:]
