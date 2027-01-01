@@ -88,6 +88,10 @@ def trial():
             unchanged()
         def verify():
             doc=folder/'stage/pc5.json'
+            print("access read",run("runuser","-u","www-data","--","test","-r","/usr/share/nginx/portal-assets/index.html")==b"")
+            for idx,(name,digest) in enumerate(json.loads(doc.read_bytes())["files"].items()):
+                status,data=fetch("field","/"+name)
+                print("probe",idx,status,sha(data)==digest,flush=True)
             portal_pc5.verify(doc,sha(doc.read_bytes()),str(ca))
             assert fetch("portal","/",("127.0.0.1",0))[0]==403
         return act,verify
@@ -119,6 +123,9 @@ def trial():
 try:
     trial()
 except Exception as exc:
+    if Path("/var/log/nginx/error.log").is_file():
+        log=Path("/var/log/nginx/error.log").read_text(errors="replace")
+        print("file denied", "Permission denied" in log, "missing", "No such file" in log)
     print(type(exc).__name__,[(Path(f.filename).name,f.lineno) for f in traceback.extract_tb(exc.__traceback__)])
     if isinstance(exc,st.gate.ApplyError):
         print(str(exc).split(":")[0])
