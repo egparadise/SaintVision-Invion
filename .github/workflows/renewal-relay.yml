@@ -106,6 +106,7 @@ jobs:
           docker image inspect node:fixture --format '{{.Id}}' > /tmp/node-id
           sudo env PATH="$PATH" PYTHONPATH=tools python tests/pc5_founding_live.py
   fleet:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

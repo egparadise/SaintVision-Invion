@@ -196,6 +196,7 @@ def check_projection(raw, *, node, tenant, epoch, generation, container, socket_
     for mount in mounts:
         name = mount["Destination"]
         source, writable = wanted[name]
+        print("mount-check", name, mount["Type"], mount["Source"] == source, mount["RW"] is writable, mount["Propagation"], file=__import__("sys").stderr,flush=True)
         require(mount["Type"] == "bind" and mount["Source"] == source and mount["RW"] is writable
                 and mount["Propagation"] == "rprivate", "signed bind mount differs")
     # Only its digest leaves the operator's protected approval directory.
