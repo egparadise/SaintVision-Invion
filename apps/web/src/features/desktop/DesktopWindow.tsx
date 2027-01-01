@@ -129,7 +129,7 @@ export const DesktopWindowComponent: React.FC<DesktopWindowProps> = ({
               width: `${size.width}px`,
               height: `${size.height}px`,
               maxWidth: 'calc(100vw - 32px)',
-              maxHeight: 'calc(100vh - 120px)',
+              maxHeight: 'calc(100vh - 120px - var(--expiry-bar))',
               zIndex,
               display: 'flex',
               flexDirection: 'column',
