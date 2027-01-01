@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from '@/app/App';
 import './index.css';
+import { isDraftReturn } from '@/features/auth/session';
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {
@@ -10,7 +11,7 @@ if (!rootElement) {
 
 ReactDOM.createRoot(rootElement).render(
   <React.StrictMode>
-    <App />
+    {isDraftReturn() ? <p>원래 탭에서 로그인을 확인하고 있습니다.</p> : <App />}
   </React.StrictMode>
 );
 

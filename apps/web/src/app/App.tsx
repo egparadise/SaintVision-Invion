@@ -28,6 +28,8 @@ import { RunDetail } from '@/features/runs/RunDetail';
 import { EvidenceViewer } from '@/features/evidence/EvidenceViewer';
 import { ApprovalCenter } from '@/features/approvals/ApprovalCenter';
 import { RunTerminal } from '@/features/terminal/RunTerminal';
+import { loginIdentity } from '@/features/auth/Login';
+import { forgetEdits, suspendEdits } from '@/features/editor/expiryDrafts';
 import { clearDrafts } from '@/features/editor/editorDrafts';
 import { Login } from '@/features/auth/Login';
 import { clearSessionExpiration, onTokenExpired, performLogout } from '@/features/auth/session';
@@ -139,6 +141,22 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
   useEffect(() => { studioScopeRef.current = studioScope; }, [studioScope]);
   // Before any effect of a child reads what this browser kept for the account.
   React.useLayoutEffect(() => setSessionOwner(currentUser), [currentUser]);
+  const [expiring, setExpiring] = useState(false);
+  const signedInAs = React.useRef<string | null>(null);
+  React.useLayoutEffect(() => {
+    signedInAs.current = currentUser ? loginIdentity(currentUser) : null;
+    setExpiring(false);
+  }, [currentUser]);
+  useEffect(() => {
+    const warn = () => setExpiring(true);
+    window.addEventListener('session-expiring', warn);
+    window.addEventListener('pagehide', forgetEdits);
+    return () => {
+      window.removeEventListener('session-expiring', warn);
+      window.removeEventListener('pagehide', forgetEdits);
+    };
+  }, []);
+  const warning = expiring && <p role="alert" data-testid="session-expiring">로그인이 1분 안에 끝납니다. 편집을 저장하세요. 만료 뒤에는 이 탭에서 같은 계정으로 다시 로그인하세요.</p>;
   const editorOwner = React.useRef<string | null>(null);
   React.useEffect(() => {
     if (!currentUser) return;
@@ -290,6 +308,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
 
   useEffect(() => {
     onUnauthorized((problem) => {
+      forgetEdits();
       resetAuthenticatedState(`[${problem.code}] ${problem.detail}`);
     });
     return () => onUnauthorized(null);
@@ -297,6 +316,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
 
   useEffect(() => {
     const unsubscribe = onTokenExpired((reason) => {
+      suspendEdits(signedInAs.current);
       resetAuthenticatedState(reason);
     });
     return () => unsubscribe();
@@ -975,6 +995,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
 
   if (desktop && currentUser && projectId) return (
     <>
+      {warning}
       {globalErrorBanner}
       <DesktopShell
         key={`${currentUser.tenantId}:${currentUser.id}:${projectId}`} projectId={projectId}
@@ -994,6 +1015,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
 
   return (
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
+      {warning}
       {globalErrorBanner}
       <Header
         onSwitchToDesktop={currentUser && projectId ? () => {
@@ -1019,6 +1041,7 @@ export const App: React.FC<AppProps> = ({ allowDevSimulation }) => {
         }}
         currentUser={currentUser}
         onLogout={() => {
+          forgetEdits();
           performLogout({ redirectIdp: true, postLogoutRedirectUri: window.location.origin });
           resetAuthenticatedState(null);
         }}
