@@ -35,6 +35,8 @@ def handoff(root, image, args):
     if step=="inspect-install":
         (station/"relay.json").write_text(json.dumps(dict(managerImage=image,generation=1,nodes=dict(node5=bundle.name))))
         command("prepare")
+        # Existing fleet is past founding. Mirror only the empty directory created by import-node5.
+        Path("/var/lib/docker/volumes/sv-pc5-fixed/_data/etc/node-transition-approval").mkdir(mode=0o700,exist_ok=True)
         trust=station/"node-transition-approval"
         operator=station/"operator-node5"
         operator.mkdir(exist_ok=True)
