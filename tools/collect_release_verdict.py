@@ -79,8 +79,9 @@ SHA_FIELDS = ("sourceHeadSha", "codeSha", "sourceSHA", "releaseSha", "sourceComm
 # These name another object on purpose: the tree, the reviewed design document, or the integration
 # commit that the evidence was started from.
 OTHER_OBJECTS = re.compile(r"tree|blob|(^|\.)targetRef\.|(^|\.)provenance\.integration_?sha$", re.I)
-# Commits that the Git case of the disconnect test makes in its own test repository. Whole paths only.
-TEST_REPOSITORY_COMMITS = ("cases.70s.git.published.commit", "cases.70s.git.history.server.commit")
+# Commits that the Git case of the disconnect test makes in its own test repository. The keys one by one:
+# a single key that holds dots is another place.
+TEST_REPOSITORY_COMMITS = (("cases", "70s", "git", "published", "commit"), ("cases", "70s", "git", "history", "server", "commit"))
 NAMES_A_COMMIT = re.compile(r"(sha|commit|revision)$", re.I)
 COUNT = re.compile(r"(\d+) (passed|failed|skipped|errors?|xfailed|xpassed|deselected)\b")
 SUBTESTS = re.compile(r"(\d+) subtests (failed|skipped)\b")
@@ -459,13 +460,14 @@ def field(document, path: str):
     return document
 
 
-def other_commits(document, sha: str, path: str = "") -> set[str]:
-    """Where a report names a commit that is not this one."""
+def other_commits(document, sha: str, keys: tuple[str, ...] = ()) -> set[str]:
+    """Where a report names a commit that is not this one. Positions in lists are left out."""
     if isinstance(document, dict):
-        return {found for key, value in document.items() for found in other_commits(value, sha, f"{path}.{key}" if path else key)}
+        return {found for key, value in document.items() for found in other_commits(value, sha, (*keys, key))}
     if isinstance(document, list):
-        return {found for value in document for found in other_commits(value, sha, path)}
-    named = isinstance(document, str) and NAMES_A_COMMIT.search(path) and not OTHER_OBJECTS.search(path) and path not in TEST_REPOSITORY_COMMITS
+        return {found for value in document for found in other_commits(value, sha, keys)}
+    path = ".".join(keys)
+    named = isinstance(document, str) and NAMES_A_COMMIT.search(path) and not OTHER_OBJECTS.search(path) and keys not in TEST_REPOSITORY_COMMITS
     # A field of the known list must hold this SHA, whatever else it holds.
     return {path} if named and document != sha and (path in SHA_FIELDS or re.fullmatch(r"[0-9a-f]{40}", document)) else set()
 

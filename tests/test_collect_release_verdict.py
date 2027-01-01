@@ -432,6 +432,22 @@ def test_a_place_like_those_of_the_git_case_is_still_read_as_the_release(saved, 
         ("report", f"the report belongs to another SHA: {path}")]
 
 
+@pytest.mark.parametrize("keys", [
+    ["cases.70s.git.published.commit"], ["cases.70s.git.history.server.commit"],
+    ["cases", "70s.git", "published", "commit"], ["cases.70s", "git", "published", "commit"],
+    ["cases", "70s", "git", "published.commit"], ["cases", "70s", "git.history", "server", "commit"],
+    ["cases", "70s", "git", "history.server", "commit"], ["cases", "70s", "git", "history", "server.commit"]])
+def test_a_key_that_holds_dots_is_not_a_place_of_the_git_case(saved, keys):
+    document = git_case()
+    place = document
+    for key in keys[:-1]:
+        place = place.setdefault(key, {})
+    place[keys[-1]] = "b" * 40
+    saved.put(1, "report.json", document)
+    assert [(p["kind"], p["detail"]) for p in saved.judge()["problems"]] == [
+        ("report", f"the report belongs to another SHA: {'.'.join(keys)}")]
+
+
 def test_files_of_an_earlier_attempt_or_outside_the_record_are_not_read(saved):
     saved.runs[0].update(attempt=2, artifacts=[])
     assert ("report", "suite.yml / report") in saved.problems()
