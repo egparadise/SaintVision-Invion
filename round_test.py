@@ -142,9 +142,16 @@ check("서명과 체인과 이력", code == 0 and "CARRIED 4" in out and at("nod
 make("node3", "plan-full", "plan.json", "legacy.json", "use01b.json")
 make("node2", "plan-full", *(r + ".pem" for r in ("CP", "node1", "node2", "node3", "node4", "node5")))
 make("node3", "bundles", *(s + ".tar" for s in ("node1", "node2", "node4", "node5")))
+make("node3", "limits", *(s + ".json" for s in ("node1", "node2", "node3", "node4", "node5")))
+make("node4", "limits", "node4.json")
+code, out = pc5("carry")
+check("다른 한도 파일이 먼저 있으면 아무것도 옮기지 않음", code and "서로 다름: limits/node4.json" in out and "CARRIED" not in out and not at("node1", f"ls {E}/bundles 2>/dev/null"), out)
+at("node4", f"rm -r {E}/limits")
 at("node2", "umask 077; mkdir -p /etc/saintvision/node-transition-approval/issuance/bootstrap/trial; echo sealed > /etc/saintvision/node-transition-approval/issuance/bootstrap/trial/closure.json")
 code, out = pc5("carry")
-check("본 계획, 인증서, 봉인, 노드 묶음", code == 0 and "CARRIED 17" in out and at("node3", f"cat {E}/closure/closure.json") == "sealed" and at("node1", f"ls {E}/bundles") == "node1.tar" and at("node4", f"ls {E}/bundles") == "node4.tar", out)
+check("본 계획, 인증서, 봉인, 노드 묶음", code == 0 and "CARRIED 21" in out and at("node3", f"cat {E}/closure/closure.json") == "sealed" and at("node1", f"ls {E}/bundles") == "node1.tar" and at("node4", f"ls {E}/bundles") == "node4.tar", out)
+check("한도 파일은 자기 것만, node3의 것은 그대로", all(at(s, f"ls {E}/limits; cat {E}/limits/{s}.json") == f"{s}.json\nnode3 limits {s}.json" for s in ("node1", "node2", "node4"))
+      and [p.name for p in (pc / "limits").iterdir()] == ["node5.json"] and (pc / "limits/node5.json").read_text() == "node3 limits node5.json\n" and len(at("node3", f"ls {E}/limits").split()) == 5)
 at("node2", f"echo other > {E}/plan-full/legacy.json")
 make("node2", "plan-temporary", "CP.pem")
 code, out = pc5("carry")
@@ -159,7 +166,7 @@ at("node2", f"rm {E}/plan-temporary/CP.pem")
 code, out = pc5("carry")
 check("고친 뒤 이어 감", code == 0 and "CARRIED 1" in out, out)
 for slot, words in (("node1", ("handover-store", "plan-full", "plan.json")), ("node3", ("handover-store", "plan-full", "plan.json")), ("node2", ("handover-send", "plan-full", "plan.json")),
-                    ("node3", ("handover-send", "plan-full", "../x.json")), ("node3", ("handover-send", "other", "plan.json")), ("node1", ("handover-store", "bundles", "node2.tar"))):
+                    ("node3", ("handover-send", "plan-full", "../x.json")), ("node3", ("handover-send", "other", "plan.json")), ("node1", ("handover-store", "bundles", "node2.tar")), ("node3", ("handover-send", "limits", "node3.json")), ("node1", ("handover-store", "limits", "node2.json"))):
     check("표에 없는 것은 거절: " + slot + " " + " ".join(words), "refused" in raw(slot, *words, data=dict(files={words[2]: "eA=="})) or "거절" in raw(slot, *words, data={}))
 
 # before the seal

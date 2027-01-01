@@ -68,6 +68,7 @@ FLOW = {
     "history-full": {"history.json": ("node2", ["node3"])},
     "plan-full": {**PLAN, **{role + ".pem": ("node2", ["node3"]) for role in ("CP", "node1", "node2", "node3", "node4", "node5")}},
     "bundles": {slot + ".tar": ("node3", [slot]) for slot in ("node1", "node2", "node4", "node5")},
+    "limits": {slot + ".json": ("node3", [slot]) for slot in ("node1", "node2", "node4", "node5")},
 }
 PAPERS = {"request.json", "response.json", "confirmation.json", "batch.json"}
 EXTRA = {"node2": ["root.pub", "root.spki-sha256", "issuer.pub", "issuer.spki-sha256"],
