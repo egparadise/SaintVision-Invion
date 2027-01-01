@@ -13,10 +13,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Portal through first download
-            local: '0'
-            artifact: real-login
-            tests: tests/integration/owner_dry.py::test_owner
           - name: Local portal over SSH
             local: '1'
             artifact: local-login
@@ -175,8 +171,15 @@ jobs:
           umask 077
           mkdir -p ~/.ssh
           ssh-keygen -t ed25519 -q -N '' -f "$RUNNER_TEMP/local-id"
-          printf 'from="127.0.0.1",restrict,port-forwarding,command="/bin/false" %s\n' "$(cat "$RUNNER_TEMP/local-id.pub")" >> ~/.ssh/authorized_keys
-          printf '127.0.0.1 %s\n' "$(cat /etc/ssh/ssh_host_ed25519_key.pub)" > "$RUNNER_TEMP/local-hosts"
+          sudo install -d -m700 /etc/saintvision/sv-approval
+          echo node3 | sudo tee /etc/saintvision/sv-approval/slot >/dev/null
+          sudo install -m755 tests/integration/sv-screen /usr/local/sbin/sv-screen
+          sudo install -m600 "$RUNNER_TEMP/local-id.pub" /root/screen.pub
+          sudo sv-screen add 127.0.0.1 /root/screen.pub > "$RUNNER_TEMP/installed"
+          grep -q 'SCREEN CLOSED' "$RUNNER_TEMP/installed"
+          sudo sv-screen on > "$RUNNER_TEMP/opened"
+          grep -q 'SCREEN OPEN' "$RUNNER_TEMP/opened"
+          printf 'sv-screen-pc3 %s\n' "$(cat /etc/ssh/ssh_host_ed25519_key.pub)" > "$RUNNER_TEMP/local-hosts"
           echo "TRIAL_ID=$RUNNER_TEMP/local-id" >> "$GITHUB_ENV"
           echo "TRIAL_HOSTS=$RUNNER_TEMP/local-hosts" >> "$GITHUB_ENV"
       - name: Run the screen journey
@@ -201,6 +204,11 @@ jobs:
           if failpath.exists():
               print("failure_step",failpath.read_text())
               raise AssertionError()
-          assert d.get('end')
+          assert all(d.get(k) for k in 'end registered wrong_return_rejected loop_only s6_login s6_center s6_logout s6_verified restarted restored'.split())
           PY
           exit "$rc"
+      - name: Verify shutdown and removal
+        if: always()
+        run: |
+          sudo sv-screen off | grep -q 'SCREEN CLOSED'
+          sudo sv-screen remove | grep -q 'SCREEN REMOVED'

@@ -22,9 +22,84 @@ class Login(RealLogin):
         os.environ.update(REALM=REALM,ORIGIN=self.origin,OWNER_ID=self.subject(ACTOR),PRIVATE=str(private),
             IDP_ID=self._command("docker","inspect","--format","{{.Id}}","sv-idp").decode().strip(),
             REALM_ID=json.loads(self._kc("get","realms/"+REALM,"--fields","id"))["id"],IMPACT_ACCEPTED="yes")
+        from s2_loopback import apply, OLD, get_client, PORTAL
+        from urllib.parse import urlencode
+        import httpx
+        def read(path,*args):
+            return json.loads(self._kc("get",path,"-r",REALM,*args))
+        def update(path,record):
+            self._kc("update",path,"-r",REALM,"-n","-f","-",record=record)
+        old=get_client(read,PORTAL)
+        update("clients/"+old["id"],dict(redirectUris=[OLD+"/*"],webOrigins=[OLD]))
+        backup=self.folder/"separate"
+        backup.mkdir(mode=0o700)
+        self.s2=lambda action:apply(action,read,update,backup/"old.json")
+        self.s2("preflight")
         for step in ("inspect","open","assign","close","flow","password","otp","client","enable"):
             invoke(step)
             mark("installed_"+step)
+            if step=="client":
+                self.s2("register")
+                self.s2("check")
+                mark("registered")
+        self.s2("check")
+        for cid in ("sv-portal","sv-approval"):
+            r=httpx.get(self.issuer+"/protocol/openid-connect/auth",params=dict(client_id=cid,
+                 redirect_uri=self.origin+"/not-registered",response_type="code",scope="openid",state="demo",
+                 code_challenge="a"*43,code_challenge_method="S256"))
+            assert r.status_code==400 and "redirect_uri" in r.text
+        mark("wrong_return_rejected")
+
+    def restarted(self):
+        mark("restarted")
+
+    def measure(self):
+        mark("loop_only")
+        p=self.browser.new_page(viewport={"width":1520,"height":980})
+        p.set_default_timeout(25000)
+        def b(text):return p.get_by_role("button",name=text).first
+        def login():
+            p.goto(self.origin+"/")
+            b("조직 계정으로 로그인").click()
+            self.sign_in(p,ACTOR)
+            b("로그아웃").wait_for()
+        login()
+        mark("s6_login")
+        b("승인 센터").click()
+        p.get_by_role("heading",name="거버넌스 승인 센터 (S04-FE)",exact=True).first.wait_for()
+        mark("s6_center")
+        b("로그아웃").click()
+        p.wait_for_url("**/protocol/openid-connect/logout**")
+        p.locator("#kc-logout, form input[type=submit], form button[type=submit]").first.click()
+        b("조직 계정으로 로그인").wait_for()
+        assert p.url.rstrip("/")==self.origin
+        mark("s6_logout")
+        login()
+        b("보안·감사 (S08)").click()
+        p.get_by_test_id("login-check-start").click()
+        mark("s6_measure_started")
+        login=self
+        p.locator("#password").wait_for()
+        p.wait_for_timeout(1200)
+        user=p.locator("#username")
+        if user.is_visible() and user.is_editable():
+            user.fill("ci."+ACTOR)
+        p.locator("#password").fill(login.passwords[ACTOR])
+        p.locator("#kc-login").click()
+        p.locator("#otp").wait_for()
+        import hmac
+        while int(time.time()//30)==login.ticks[ACTOR] or time.time()%30>25:
+            p.wait_for_timeout(500)
+        tick=login.ticks[ACTOR]=int(time.time()//30)
+        mac=hmac.digest(login.seeds[ACTOR],tick.to_bytes(8,"big"),"sha1")
+        pos=mac[-1]&15
+        number=f"{(int.from_bytes(mac[pos:pos+4],'big')&0x7fffffff)%1000000:06d}"
+        p.locator("#otp").fill(number)
+        p.locator("#kc-login").click()
+        expect(p.get_by_test_id("login-check-result")).to_have_attribute("data-passed","true",timeout=25000)
+        expect(p.locator("body")).to_contain_text("결과 해시")
+        mark("s6_verified")
+        p.close()
 
 def test_owner(monkeypatch,tmp_path):
     mark("start")
@@ -42,6 +117,8 @@ def test_owner(monkeypatch,tmp_path):
                     AND detail->>'projectId'=%s AND detail->>'singleOperatorApprovalGranted'='true'""",(j.tenant_id,j.project_id)).fetchone()[0]==1)
             mark("single")
             walk(j)
+            j.idp.s2('rollback')
+            mark('restored')
         assert all(d.get(key) for key in """
             creator_both audit mode no_sim topology badge_online beat_value cert_date classic
             main_no_start main_waiting main_review main_approved main_accepted main_workspace_match

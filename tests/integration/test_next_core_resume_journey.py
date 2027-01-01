@@ -710,7 +710,7 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
         # =====================================================================
         # STRICTLY OFFICIAL OPERATOR CLIs ONLY FROM HERE ONWARD (ZERO DIRECT SQL!)
         # =====================================================================
-        port = free_port()
+        port = 18443 if login else free_port()
         origin = f"http://127.0.0.1:{port}"
         realm = tmp_path / "realm"
         realm.mkdir(mode=0o700)
@@ -920,6 +920,15 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
         app = create_app()
         if idp:
             idp.add_return_address(app)
+            full = api_config_path.read_bytes()
+            before = json.loads(full)
+            del before["workspace"]
+            before["userUploads"] = False
+            api_config_path.write_text(json.dumps(before))
+            try:
+                idp.before_workspace = create_app()
+            finally:
+                api_config_path.write_bytes(full)
         from portal_trial import via_gateway
         if not idp:
             mount_prod_spa(app)
