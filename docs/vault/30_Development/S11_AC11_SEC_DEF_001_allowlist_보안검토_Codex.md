@@ -1,10 +1,10 @@
 ---
 doc_id: "S11-AC11-SEC-DEF-001-ALLOWLIST-REVIEW-CODEX"
 title: "AC-11 SEC-DEF-001 SECURITY DEFINER allowlist 보안 검토"
-version: "1.2.0"
+version: "1.3.0"
 status: "review"
 author: "Codex"
-updated: "2026-10-03T17:46:10+09:00"
+updated: "2027-01-02T02:07:08+09:00"
 source_of_truth: "Git"
 base_sha: "1d2d52890ca29f902f37fc8c403c34aea04cda5b"
 reviewer: "Claude"
@@ -155,3 +155,33 @@ superuser, BYPASSRLS, 상속이 꺼져 있고 소속 관계와 소유한 표가 
 5. exact-head hosted security lane에서 `SEC-DEF-001` canonical verdict가 더 이상
    `INVALID_RUN`이 아님을 확인한다. RLS는 빈 audit 표면 `NOT_OBSERVED`일 수 있으며 이를
    PASS로 올리지 않는다.
+
+## 0091의 승인 방식과 사용 증명
+
+0091_single_operator_approval의 기본 함수 정책에서 기존 24개 서명과 그 실행 역할을 유지한다. 기존 public.model_execution_confirmed(text)는 단독 방식일 때 해당 승인과 명령에 연결된 승인 결정 및 사용 증명을 확인한다. 두 사람 방식의 서로 다른 투표자 수 검사는 유지한다.
+
+아래 역할은 기본 정책의 executeRoles 값이다. 별도 부여 없음은 일반 역할에 추가 실행권을 주지 않는 내부 호출 또는 트리거다. inv_kernel은 인증된 제어 요청에서 호출하는 역할이다. 전환 원장 전용 함수는 별도 정책으로 검사한다.
+
+| 추가 서명 | 실행 역할 | 필요한 이유 |
+| --- | --- | --- |
+| `inv.consume_single(uuid, text, text, text)` | 별도 부여 없음 | 승인된 요청의 대상과 실제 사용 번호를 연결해 한 번만 소비한다. |
+| `inv.consume_single_document(uuid, text, uuid, text, text)` | 별도 부여 없음 | 등록 문서의 목적·작업 번호·원문 해시를 대조한 뒤 소비한다. |
+| `inv.decide_single_request(uuid, uuid, text, text, text, text, text, timestamp with time zone, text[])` | inv_kernel | 확인값과 재로그인 증거, 대기 시간과 현재 권한을 대조한 뒤 결정을 기록한다. |
+| `inv.enforce_approval_mode()` | 별도 부여 없음 | 상태 변경 때 승인 방식과 그 방식의 결정·사용 조건을 적용한다. |
+| `inv.finish_login_measurement(uuid, uuid, text, text, text, timestamp with time zone, text[])` | inv_kernel | 발급한 측정과 새 로그인 시각·인증 수단을 대조해 측정을 끝낸다. |
+| `inv.issue_single_challenge(uuid, uuid, text, text, text)` | inv_kernel | 대기 시간이 지난 요청에 지정 운영자용 확인값을 연결한다. |
+| `inv.lock_approval_mode(uuid)` | inv_kernel | 해당 조직의 방식 행을 공유 잠금하고 이력과 버전을 대조한다. |
+| `inv.open_single_request(uuid, text, text)` | inv_kernel | 등록된 작업에 대해 지정 운영자의 승인 대기 요청을 만든다. |
+| `inv.refuse_single_contribution()` | 별도 부여 없음 | 단독 방식에서 제공 폴더의 새 등록과 활성화를 막는다. |
+| `inv.refuse_single_deployment()` | 별도 부여 없음 | 단독 방식으로 모델 배포에 표를 넣는 경로를 막는다. |
+| `inv.refuse_single_vote()` | 별도 부여 없음 | 단독 요청을 두 사람 투표 경로에서 처리하지 못하게 한다. |
+| `inv.register_single_document(uuid, text, uuid, bytea)` | 별도 부여 없음 | 조직·목적·작업 번호에 승인 대상 원문과 해시를 묶는다. |
+| `inv.require_single_document_use()` | 별도 부여 없음 | 작업 행을 넣을 때 같은 거래에서 일치하는 문서를 소비했는지 확인한다. |
+| `inv.require_single_document_work()` | 별도 부여 없음 | 소비된 문서에 실제 작업 행이 없으면 거래를 거절한다. |
+| `inv.single_operator_permitted(uuid, text, text, text, text, uuid)` | 별도 부여 없음 | 현재 사용자와 조직·프로젝트 권한을 작업 종류별로 확인한다. |
+| `inv.single_use_proof(uuid, text, text)` | inv_kernel | 대상에 해당하는 결정, 사용 번호와 원문 해시를 대조할 증거를 읽는다. |
+| `inv.stamp_approval_mode()` | 별도 부여 없음 | 요청 생성 시 조직의 방식과 버전을 기록한다. |
+| `inv.start_login_measurement(uuid, text, text, text)` | inv_kernel | 방식 전환 전 로그인 측정의 사용자·클라이언트와 일회성 확인값을 고정한다. |
+| `inv.suggest_containment(uuid, uuid, text, text, text, text)` | inv_kernel | 제어 제안을 기록해 실제 제어 명령과 구분한다. |
+
+v2 검토 원본의 서명을 정렬하고 `python tools/write_ac11_security_allowlist.py`로 생성한 뒤 `--check`로 대조한다. 함수 정책과 검사기의 Git blob, 허용 목록의 Git blob과 정규화 SHA-256, 서명 수를 같이 고정한다. 브라우저 검증과 RLS 예외는 바꾸지 않는다. 0090 영수증은 원본 커밋에 당시 검사기·함수 정책·허용 목록·표 목록이 함께 있을 때만 재판정한다.

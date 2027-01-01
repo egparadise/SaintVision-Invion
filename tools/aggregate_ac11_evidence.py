@@ -42,12 +42,15 @@ DEFAULT_ALLOWLIST = (
 TARGET_REGISTRY_PATH = "docs/vault/30_Development/Evidence/s11-ac11-target-registry-v0.json"
 TARGET_REGISTRY_BLOB = "517116d5829f399014ea4fa7e5a5d5376cd6e220"
 V1_ALLOWLIST_BLOB = "273a1a876880e928a5a9fd3761e1805378fe3ece"
-ALLOWLIST_BLOB = "843535354af9571d0dd477dcdbb0681f5fc5d637"
-ALLOWLIST_CANONICAL_SHA256 = "222e709eb1d84ae85dd02826467960da9fd6240cb7223dacf35aa84e97dd428a"
+V2_0090_BLOB = "843535354af9571d0dd477dcdbb0681f5fc5d637"
+V2_0090_DIGEST = "222e709eb1d84ae85dd02826467960da9fd6240cb7223dacf35aa84e97dd428a"
+ALLOWLIST_BLOB = "fb7a8886f6eade9f0e7208ac50a93b9eddbbb5b7"
+ALLOWLIST_CANONICAL_SHA256 = "28cd96d592b3b85d6bc1092070b41e0e32a82697637fca76a47839b39f5ee5c8"
 # Each source policy pins exactly one Desktop Browser workflow. Keep historical
 # policies independently reproducible when a release includes older receipts.
 REVIEWED_POLICY_DIGESTS = {
     ALLOWLIST_BLOB: ALLOWLIST_CANONICAL_SHA256,
+    V2_0090_BLOB: V2_0090_DIGEST,
     "5a2480e7a29eaa73c4376101b0a78d4fbf471f38": "77be5141d2dbd9d161e02541f873698d99eb4cb251b24d489e87a7deedd88ba5",
     "a0701ce8c8bea806bec310b2119f990b7faf2742": "8a86599441da17b9b2f5a47cdd91f47d515cd9684c96ace4d3fe4b34cb79b508",
     "19f6ddc51c1a6b575ac3965e6f6264a3b4f6633f": "874ac8b39291a5996ae77ac73edf027ec164074f0bbf7772140039d5beb60209",
@@ -60,7 +63,8 @@ REVIEWED_POLICY_DIGESTS = {
 }
 # Each count belongs to one reviewed policy; every policy before 0077 lists exactly 15 functions.
 DEFINER_SIGNATURES = {
-    ALLOWLIST_CANONICAL_SHA256: 24,
+    ALLOWLIST_CANONICAL_SHA256: 43,
+    V2_0090_DIGEST: 24,
     "77be5141d2dbd9d161e02541f873698d99eb4cb251b24d489e87a7deedd88ba5": 24,
     "d59ccd67d3650244497ad033107466b757e81930b6ce8e36d0e3f08b0aac2c03": 23,
     "26ca9750bd02108e8cd89fdda84fce9d89d00abcf191407a7dc4ae6ba070d7fc": 22,
@@ -115,9 +119,13 @@ KNOWN_OPERATORS = {"lt", "lte", "eq", "gte", "gt"}
 SCAN_FRESHNESS = timedelta(days=30)
 PIN_RE = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?==([^\s;]+)$")
 
-DEFINER_FILES = [
+V2_0090_DEFINER_FILES = [
     {"path": "tools/check_definer_functions.py", "blob": "512ccbc92182db888c8cad1f0b9ec55aa73840c1"},
     {"path": "tools/definer-policy.json", "blob": "5c2063dda55e4886df220510d27e360ff61ffdaa"},
+]
+DEFINER_FILES = [
+    {"path": "tools/check_definer_functions.py", "blob": "87dfb1d0452f004417c41d7be4b0ac4a34864cbd"},
+    {"path": "tools/definer-policy.json", "blob": "81860948d1fb07d5e3b89f8643cd339838972add"},
 ]
 RLS_FILES = [
     {"path": "tools/collect_rls_evidence.py", "blob": "68622d3435d06c50252b9333125848c0aaa85620"},
@@ -557,8 +565,10 @@ def _migration_reversible_tail(git: GitReader, source: str) -> tuple[str, int]:
     return head, tail
 
 
-def evaluate_definer(report: dict[str, Any], allowlist: dict[str, Any]) -> Verdict:
-    if _files(report.get("toolFiles")) != _files(DEFINER_FILES):
+def evaluate_definer(report: dict[str, Any], allowlist: dict[str, Any], *, replay_0090: bool = False) -> Verdict:
+    if replay_0090 != (_policy_digest(allowlist) == V2_0090_DIGEST):
+        return Verdict.INVALID_RUN
+    if _files(report.get("toolFiles")) != _files(V2_0090_DEFINER_FILES if replay_0090 else DEFINER_FILES):
         return Verdict.INVALID_RUN
     exit_code = report.get("exitCode")
     if exit_code == 2:
@@ -751,6 +761,7 @@ RLS_REPORT_KEYS = frozenset({
 #: that adds or removes a table in ``inv``/``public`` makes this stale: regenerate with
 #: ``tools/collect_rls_evidence.py --disposable`` and repin the blob in the same reviewed change.
 RLS_CENSUS_REPO_PATH = "tools/rls-table-census.json"
+V2_0090_CENSUS_BLOB = "c608dc5a44d3adb96fdef171e273d3f617ef1457"
 RLS_CENSUS_BLOB = "1441994aed3883f898ccb1f7e8c4851e0f0a0de6"
 #: Tables that must appear in the measured set, derived from the pinned readable-key scope (the
 #: reviewed allowlist's own tables are anchored separately, because ``baselineAccepted`` has to
@@ -1048,8 +1059,12 @@ def rls_table_census() -> frozenset[str] | None:
         raw = path.read_bytes()
     except OSError:
         return None
+    return _pinned_census(raw, RLS_CENSUS_BLOB)
+
+
+def _pinned_census(raw: bytes, expected_blob: str) -> frozenset[str] | None:
     blob = hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest()
-    if blob != RLS_CENSUS_BLOB:
+    if blob != expected_blob:
         return None
     try:
         document = json.loads(raw.decode("utf-8"))
@@ -1082,7 +1097,7 @@ def _rls_validator():
     return jsonschema.Draft202012Validator(rls_report_schema())
 
 
-def rls_report_shape(report: Any) -> str | None:
+def rls_report_shape(report: Any, *, census_0090: bytes | None = None) -> str | None:
     """The exact shape the RLS evaluator requires, or the first reason it is refused.
 
     Two halves, because neither alone is enough:
@@ -1120,7 +1135,8 @@ def rls_report_shape(report: Any) -> str | None:
         return "measuredRoles must name exactly the measured population"
 
     # The population a verdict covers comes from the reviewed census, not from the report.
-    reviewed = rls_table_census()
+    reviewed = (rls_table_census() if census_0090 is None
+                else _pinned_census(census_0090, V2_0090_CENSUS_BLOB))
     if reviewed is None:
         return f"{RLS_CENSUS_REPO_PATH} is missing, unpinned or inconsistent with itself"
     census = report["table_census"]
@@ -1283,7 +1299,10 @@ def _rls_recomputation(
     return violations, unmeasured
 
 
-def evaluate_rls(report: dict[str, Any], allowlist: dict[str, Any], now: datetime) -> Verdict:
+def evaluate_rls(report: dict[str, Any], allowlist: dict[str, Any], now: datetime,
+                 *, census_0090: bytes | None = None) -> Verdict:
+    if (census_0090 is not None) != (_policy_digest(allowlist) == V2_0090_DIGEST):
+        return Verdict.INVALID_RUN
     if _files(report.get("toolFiles")) != _files(RLS_FILES):
         return Verdict.INVALID_RUN
     baseline = report.get("baselineAccepted")
@@ -1376,7 +1395,7 @@ def evaluate_rls(report: dict[str, Any], allowlist: dict[str, Any], now: datetim
                 # calls itself a pass is inconsistent with its own observation.
                 identity_mismatches.append((role_name, table_name))
     # Shape first, numbers second: nothing below may read a field this did not check.
-    if rls_report_shape(report) is not None:
+    if rls_report_shape(report, census_0090=census_0090) is not None:
         return Verdict.INVALID_RUN
     # 0067 removes the dormant cross-tenant audit reader rather than extending its temporary
     # E3/E4/E5 disposition.  The role is cluster-scoped and therefore retained, so the verdict
@@ -1899,6 +1918,7 @@ def _security_observations(
     envelope: dict[str, Any], allowlist: dict[str, Any], now: datetime, git: GitReader, source: str
 ) -> Verdict:
     reports = envelope.get("observations")
+    census_0090 = None
     workflow_blob = git.blob(source, ".github/workflows/desktop-browser.yml")
     if workflow_blob == "bb5708a803e6e8ceed2252a34fd895ace61fd0fe":
         policy_path = HISTORICAL_ALLOWLIST_REPO_PATH
@@ -1908,7 +1928,24 @@ def _security_observations(
         policy_blob = V1_ALLOWLIST_BLOB
     elif workflow_blob == "c233e90dd7739374768e5ed8d20c27affd9b1356":
         policy_path = ALLOWLIST_REPO_PATH
-        policy_blob = ALLOWLIST_BLOB
+        # Both v2 releases used the same browser workflow. Select the complete
+        # source tuple before accepting even a partial envelope.
+        policy_blob = git.blob(source, policy_path)
+        if policy_blob == V2_0090_BLOB:
+            files = V2_0090_DEFINER_FILES
+            if git.blob(source, RLS_CENSUS_REPO_PATH) != V2_0090_CENSUS_BLOB:
+                return Verdict.INVALID_RUN
+            census_0090 = (git.show(source, RLS_CENSUS_REPO_PATH).rstrip("\n") + "\n").encode()
+            if _pinned_census(census_0090, V2_0090_CENSUS_BLOB) is None:
+                return Verdict.INVALID_RUN
+        elif policy_blob == ALLOWLIST_BLOB:
+            files = DEFINER_FILES
+            if git.blob(source, RLS_CENSUS_REPO_PATH) != RLS_CENSUS_BLOB:
+                return Verdict.INVALID_RUN
+        else:
+            return Verdict.INVALID_RUN
+        if any(git.blob(source, row["path"]) != row["blob"] for row in files):
+            return Verdict.INVALID_RUN
     else:
         return Verdict.INVALID_RUN
     if git.blob(source, policy_path) != policy_blob:
@@ -1959,8 +1996,8 @@ def _security_observations(
     except (json.JSONDecodeError, TypeError, ValueError):
         return Verdict.INVALID_RUN
     verdicts = [
-        evaluate_definer(by_id["SEC-DEF-001"], allowlist),
-        evaluate_rls(by_id["SEC-RLS-001"], allowlist, now),
+        evaluate_definer(by_id["SEC-DEF-001"], allowlist, replay_0090=census_0090 is not None),
+        evaluate_rls(by_id["SEC-RLS-001"], allowlist, now, census_0090=census_0090),
         evaluate_vf(by_id["SEC-VF-001"], allowlist),
         evaluate_security_scan(by_id["SEC-SCAN-001"], scan_allowlist, now, git, source),
     ]
