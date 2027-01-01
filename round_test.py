@@ -197,6 +197,23 @@ code, out = pc5("round", B, answers=[(r"PLACE 를 적으세요: ", "PLACE")])
 check("사용자가 중단한 것은 서명 장비에서 다시 열지 못함", code and "node1 place" in out and "paused by the owner" in out, out)
 check("그 PC에서는 계속 거절", "ENTRY" not in ssh("node1", f"sudo -n /opt/saintvision/s14-install node1 {B} {ids['nodes']['node1']}"))
 check("그 PC의 본체에서는 다시 엶", "OPEN node1" in at("node1", f"cd; bash access/sv-access.sh open {B}", "owner"))
+# The owner's stop against a placement from the signing host, at many different moments.
+import threading, time
+seen = []
+for turn_ in range(16):
+    answer = {}
+    def put_(): answer["place"] = place("node1")
+    def stop_(): answer["pause"] = at("node1", f"cd; bash access/sv-access.sh pause {B}", "owner")
+    both = [threading.Thread(target=put_), threading.Thread(target=stop_)]
+    first_, later = both if turn_ % 2 else both[::-1]
+    first_.start(); time.sleep(turn_ // 2 * 0.12); later.start()
+    for one in both: one.join()
+    left = at("node1", f"ls /etc/saintvision/sv-renewal-window /etc/saintvision/renewal-relay/{B} /etc/saintvision/s14/{B} 2>/dev/null; true").strip()
+    seen.append(("paused" in answer["pause"], left == "", "paused by the owner" in place("node1"), "open" in answer["place"]))
+    again = at("node1", f"cd; bash access/sv-access.sh open {B}", "owner")
+    if "OPEN node1" not in again: seen.append(again)
+check("동시에 놓아도 중단한 창은 닫힌 채로 남음", len(seen) == 16 and all(a and b and c for a, b, c, _ in seen), seen)
+print("     놓기가 먼저 끝난 횟수", sum(row[3] for row in seen if len(row) == 4), "/ 16", flush=True)
 for s in LINUX:
     at(s, f"echo x > /etc/saintvision/s14/{B}/{s}/install/installed.json; echo x > /srv/saintvision-node/{s}/worker/first-fixed-finalized.json")
     check(f"{s} 마감 뒤 치움", "archived" in ssh(s, "sv-finish " + B))

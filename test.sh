@@ -17,7 +17,7 @@ sudo install -d -m 700 $HOMEDIR/.ssh; { printf '# note\n'; cat $K/other.pub $K/a
 sudo chmod 600 $HOMEDIR/.ssh/authorized_keys; sudo chown -R owner:owner $HOMEDIR
 # 받는 쪽 대역: 받은 인자와 환경을 그대로 보여 준다
 sudo mkdir -p /opt/saintvision
-for e in layout-endpoint layout-gate renewal-endpoint s12-observe s12-close first-release-endpoint founding-backup-endpoint s14-check s14-install issuance-transfer-node2 issuance-transfer-node3; do
+for e in layout-endpoint layout-gate renewal-endpoint s12-observe s12-close first-release-endpoint founding-backup-endpoint renewal-step s14-check s14-install issuance-transfer-node2 issuance-transfer-node3; do
   printf '#!/bin/bash\necho "ENTRY %s uid=$(id -u) args=[$*]"; env | sort\n' $e | sudo tee /opt/saintvision/$e >/dev/null; done; sudo chmod 755 /opt/saintvision/*
 sudo cp -r product /opt/saintvision/repo; sudo chown -R root:root /opt/saintvision/repo; sudo chmod -R go-w /opt/saintvision/repo
 sudo python3 -m venv /opt/saintvision/venv; sudo /opt/saintvision/venv/bin/pip -q install 'cryptography==46.0.3' 'psycopg[binary]' || echo 'FAIL pip'
@@ -167,6 +167,16 @@ sudo mv $P/$H/approval/confirmation.json /tmp/cf; has '확인서를 빼면 바�
 sudo chmod 666 $P/$H/approval/confirmation.json; has '확인서를 누구나 고칠 수 있으면 거절' "$(r relay sv-relay "$go")" 'refused: approval'; sudo chmod 600 $P/$H/approval/confirmation.json
 sudo mv /etc/saintvision/sv-approval/issuance/bootstrap.pub /tmp/bp; has '고정한 공개키가 없으면 거절' "$(r relay sv-relay "$go")" 'refused: approval'; sudo mv /tmp/bp /etc/saintvision/sv-approval/issuance/bootstrap.pub
 sudo chmod 666 $W; has '창의 권한이 다르면 거절' "$(r relay sv-relay "$go")" 'refused: closed'; sudo chmod 400 $W
+T='sudo -n /opt/saintvision/renewal-step'
+for a in install finalize; do has "허가 파일 놓기 $a" "$(r relay sv-relay "$T put $SLOT $H $a $N")" "ENTRY renewal-step uid=0 args=[put $SLOT $H $a $N]"; done
+has '다른 노드의 허가 파일은 거절' "$(r relay sv-relay "$T put $SLOT $H install nod_$(printf '7%.0s' {1..26})")" 'refused: approval'
+has '다른 묶음의 허가 파일은 거절' "$(r relay sv-relay "$T put $SLOT $(hash next) install $N")" 'refused: closed'
+if [ $SLOT = node3 ]; then has '제어 서버에서 허가 파일 읽기' "$(r relay sv-relay "$T get $SLOT $H install $N")" "ENTRY renewal-step uid=0 args=[get $SLOT $H install $N]"; else is '제어 서버가 아니면 읽기 거절' "$(r relay sv-relay "$T get $SLOT $H install $N")" refused; fi
+for c in "$T put node5 $H install $N" "$T get node5 $H install $N" "$T put $SLOT $H install $N x" "$T put $SLOT $H begin $N" "$T put $SLOT $H install $N;id" "$T"; do is "거절: $c" "$(r relay sv-relay "$c")" refused; done
+held(){ sudo flock /run/sv-round.lock sleep $1 & sleep 1; }
+held 4; has '놓는 중이면 기다렸다가 중단함' "$(acc pause $H)" paused; wait %% 2>/dev/null; has '중단 뒤 허가 파일도 거절' "$(r relay sv-relay "$T put $SLOT $H install $N")" 'refused: closed'
+held 4; has '여는 것도 기다렸다가 함' "$(acc open $H)" "OPEN $SLOT"; wait %% 2>/dev/null
+held 26; o="$(acc pause $H)"; has '중단하지 못하면 사용자에게 알림' "$o" '아직 중단되지 않았습니다'; hasnt '중단했다고 하지 않음' "$o" paused; sudo test -e $W && pass '창은 그대로' || fail '창이 사라짐'; wait %% 2>/dev/null
 for c in "sv-finish $H x" "sv-finish" "sv-finish $H;id" "sv-finish ../$H" "$E finish $H" "$E pause $H" "$E open $H"; do is "거절: $c" "$(r relay sv-relay "$c")" refused; done
 has '마감 전에는 치우지 않음' "$(r relay sv-relay "sv-finish $H")" unconfirmed; sudo test -d $P/$H && pass '계획 그대로' || fail '계획이 사라짐'
 busy(){ sudo touch $P/$H/install/$SLOT/worker/lock; sudo flock $P/$H/install/$SLOT/worker/lock sleep 4 & sleep 1; }

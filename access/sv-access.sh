@@ -178,26 +178,34 @@ limit() {
   sudo visudo -c >/dev/null; echo 'RENEWAL ONLY'
 }
 
+open_locked() { # root로, 잠금을 쥔 채 돈다
+  local batch="$1" slot="$2" R=/etc/saintvision/renewal-relay S=/etc/saintvision/s14 W=/etc/saintvision/sv-renewal-window AR=/var/lib/sv-renewal-archive other out operation got until moved=0
+  other="$(find "$R" -mindepth 1 -maxdepth 1 ! -name "$batch" -print)" || die '계획 폴더를 읽지 못했습니다'
+  other="$other$(sh -c '[ ! -d "$1" ] || find "$1" -mindepth 1 -maxdepth 1 ! -name "$2" -print' sh "$S" "$batch")"
+  [ -z "$other" ] || die "지난 갱신의 계획이 남아 있습니다. 열지 않았습니다: $other"
+  test ! -e "$AR/$batch" || die '이미 끝난 갱신입니다'
+  test ! -e "$W" || [ "$(cut -d' ' -f1 "$W")" = "$batch" ] || die '다른 묶음이 열려 있습니다'
+  if test ! -e "$R/$batch" && test -d "$AR/paused/$batch"; then mv -- "$AR/paused/$batch" "$R/$batch"; moved=1
+    ! test -d "$R/$batch/first" || mv -- "$R/$batch/first" "$S/$batch"; fi
+  if ! out="$(/usr/bin/env -i PATH=/usr/bin:/bin PYTHONPATH=/opt/saintvision/repo/tools:/opt/saintvision/repo/deploy/lan /opt/saintvision/venv/bin/python -B /usr/local/sbin/sv-renewal-approval open "$batch")"; then
+    [ "$moved" = 0 ] || ! test -d "$S/$batch" || mv -- "$S/$batch" "$R/$batch/first"
+    [ "$moved" = 0 ] || mv -- "$R/$batch" "$AR/paused/$batch"; die '계획과 갱신 확인서가 맞지 않습니다. 열지 않았습니다'; fi
+  read -r got operation until <<<"$out"
+  [ "$got" = "$slot" ] && [[ $operation =~ ^[0-9a-f-]{36}$ && $until =~ ^[0-9]{10}$ ]] || die '확인 결과를 읽지 못했습니다'
+  test ! -e "$AR/finished/$operation" || die '이 확인서의 갱신은 이미 끝났습니다'
+  sh -c 'umask 077; t=$(mktemp /etc/saintvision/.window.XXXXXX); printf "%s %s %s\n" "$1" "$2" "$3" >"$t"; chmod 0400 "$t"; mv -f "$t" "$4"' sh "$batch" "$slot" "$operation" "$W"
+  echo "OPEN $slot, 마감 기한 $(date -d "@$until" '+%H:%M')"
+}
+
 open_window() { # 승인은 서명 장비의 갱신 확인서가 한다. 여기서는 놓아둔 것이 그 확인서와 맞는지만 본다
-  local batch="$1" R=/etc/saintvision/renewal-relay S=/etc/saintvision/s14 W=/etc/saintvision/sv-renewal-window AR=/var/lib/sv-renewal-archive slot other out operation got until moved=0
+  local batch="$1" slot code=0
   [[ $batch =~ ^[0-9a-f]{64}$ ]] || die '묶음 해시는 소문자 64자리입니다'
   sudo -v; sudo cmp -s "$SRC/sudoers-sv-relay-renewal" /etc/sudoers.d/sv-relay || die '창설을 마친 뒤의 limit을 아직 하지 않았습니다'
   slot_here
-  other="$(sudo find "$R" -mindepth 1 -maxdepth 1 ! -name "$batch" -print)" || die '계획 폴더를 읽지 못했습니다'
-  other="$other$(sudo sh -c '[ ! -d "$1" ] || find "$1" -mindepth 1 -maxdepth 1 ! -name "$2" -print' sh "$S" "$batch")"
-  [ -z "$other" ] || die "지난 갱신의 계획이 남아 있습니다. 열지 않았습니다: $other"
-  sudo test ! -e "$AR/$batch" || die '이미 끝난 갱신입니다'
-  sudo test ! -e "$W" || [ "$(sudo cut -d' ' -f1 "$W")" = "$batch" ] || die '다른 묶음이 열려 있습니다'
-  if sudo test ! -e "$R/$batch" && sudo test -d "$AR/paused/$batch"; then sudo mv -- "$AR/paused/$batch" "$R/$batch"; moved=1
-    ! sudo test -d "$R/$batch/first" || sudo mv -- "$R/$batch/first" "$S/$batch"; fi
-  if ! out="$(sudo /usr/bin/env -i PATH=/usr/bin:/bin PYTHONPATH=/opt/saintvision/repo/tools:/opt/saintvision/repo/deploy/lan /opt/saintvision/venv/bin/python -B /usr/local/sbin/sv-renewal-approval open "$batch")"; then
-    [ "$moved" = 0 ] || ! sudo test -d "$S/$batch" || sudo mv -- "$S/$batch" "$R/$batch/first"
-    [ "$moved" = 0 ] || sudo mv -- "$R/$batch" "$AR/paused/$batch"; die '계획과 갱신 확인서가 맞지 않습니다. 열지 않았습니다'; fi
-  read -r got operation until <<<"$out"
-  [ "$got" = "$slot" ] && [[ $operation =~ ^[0-9a-f-]{36}$ && $until =~ ^[0-9]{10}$ ]] || die '확인 결과를 읽지 못했습니다'
-  sudo test ! -e "$AR/finished/$operation" || die '이 확인서의 갱신은 이미 끝났습니다'
-  sudo sh -c 'umask 077; t=$(mktemp /etc/saintvision/.window.XXXXXX); printf "%s %s %s\n" "$1" "$2" "$3" >"$t"; chmod 0400 "$t"; mv -f "$t" "$4"' sh "$batch" "$slot" "$operation" "$W"
-  echo "OPEN $slot, 마감 기한 $(date -d "@$until" '+%H:%M')"
+  # sv-round place와 중단, 마감이 쓰는 것과 같은 잠금. 확인부터 창을 낼 때까지 다른 것이 끼어들지 않는다
+  sudo bash -c "set -euf; umask 077; exec 9>>/run/sv-round.lock; flock -w 20 9 || exit 75; $(declare -f die open_locked); open_locked \"\$@\"" sh "$batch" "$slot" || code=$?
+  [ "$code" != 75 ] || die '다른 작업이 끝나지 않아 열지 않았습니다. 잠시 뒤 같은 명령을 다시 하세요'
+  return "$code"
 }
 
 restore() {
@@ -294,7 +302,7 @@ undo() {
 
 case "${1-}:$#" in
   check:2) check "$2" ;; create:3) create "$2" "$3" ;; cut:1) cut_old ;; limit:1) limit ;; open:2) open_window "$2" ;;
-  pause:2) sudo /usr/local/sbin/sv-renewal-window pause "$2" ;;
+  pause:2) sudo /usr/local/sbin/sv-renewal-window pause "$2" || die '아직 중단되지 않았습니다. 창이 열려 있을 수 있습니다. 잠시 뒤 같은 명령을 다시 하세요' ;;
   setup:3) setup "$2" "$3" ;; undo:1) undo ;;
   restore:1) restore ;; remove:1) remove ;; quiet:1) bundle; exec sudo bash "$SRC/sv-keytime.sh" check ;;
   *) sed -n '2,17p' "$0" >&2; exit 64 ;;

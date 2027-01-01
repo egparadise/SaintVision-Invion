@@ -4,6 +4,7 @@
 #   worker|issue|begin|check <자리> <묶음> <install|finalize> <노드>
 #   roster <묶음> <install|finalize>   node3만. 승인된 명단과 마감된 이탈을 읽는다
 #   s14-check|s14-install <자리> <묶음> <노드>     첫 갱신의 설치. 같은 확인서를 확인한다
+#   step-get|step-put <자리> <묶음> <install|finalize> <노드>   설치 허가 또는 마감 기록 파일 하나. get은 node3만, put은 자기 자리만
 #   first-release <fetch|return> <요청 해시>   node4의 첫 마감 허가를 나른다. 받는 쪽 제품이 운영자 서명을 확인하므로 확인서는 보지 않는다
 #   finish <묶음>   마감이 확인된 계획과 확인서를 보관 폴더로 옮기고 닫는다. 확인되지 않으면 아무것도 옮기지 않는다
 #   pause <묶음>    중단할 때 창을 닫고 계획과 확인서를 함께 치운다. 기한 안에는 sv-access.sh open으로 다시 놓을 수 있다
@@ -16,9 +17,13 @@ if [ "${1-}" = first-release ]; then
   [ "$#" = 3 ] && [[ $2 =~ ^(fetch|return)$ && $3 =~ ^[0-9a-f]{64}$ ]] && [ "$(cat /etc/saintvision/sv-approval/slot)" = node4 ] || no
   exec /opt/saintvision/first-release-endpoint "$2" "$3"
 fi
-if [[ ${1-} =~ ^(finish|pause)$ ]] && [ "$#" = 2 ]; then batch="$2"; elif [ "$#" = 3 ] && [ "$1" = roster ]; then batch="$2"; elif [ "$#" = 5 ] && [[ $1 =~ ^(worker|issue|begin|check)$ ]]; then batch="$3"; elif [ "$#" = 4 ] && [[ $1 =~ ^s14-(check|install)$ ]]; then batch="$3"; else no; fi
+if [[ ${1-} =~ ^(finish|pause)$ ]] && [ "$#" = 2 ]; then batch="$2"; elif [ "$#" = 3 ] && [ "$1" = roster ]; then batch="$2"; elif [ "$#" = 5 ] && [[ $1 =~ ^(worker|issue|begin|check|step-get|step-put)$ ]]; then batch="$3"; elif [ "$#" = 4 ] && [[ $1 =~ ^s14-(check|install)$ ]]; then batch="$3"; else no; fi
 [[ $batch =~ ^[0-9a-f]{64}$ ]] || no
 D="$R/$batch"
+# sv-round place, 본체의 open과 같은 잠금. 중단·마감 확인부터 창을 내거나 치울 때까지 하나씩만 한다
+if [[ $1 =~ ^(finish|pause|step-get|step-put)$ ]]; then
+  exec 9>>/run/sv-round.lock; flock -w 20 9 || no "busy, $1 not done"
+fi
 if [ "$1" = finish ] && [ ! -e "$W" ] && [ ! -e "$D" ] && [ -d "$AR/$batch" ]; then echo archived; exit 0; fi
 # 마감 기록까지 남기고 끊겼으면 남은 옮기기만 이어서 한다
 if [ "$1" = finish ] && [ ! -e "$W" ] && [ -d "$D" ] && [ ! -L "$D" ] && [ ! -e "$AR/$batch" ] && grep -rqx -- "$batch" "$AR/finished" 2>/dev/null; then [ ! -d "$S/$batch" ] || mv -- "$S/$batch" "$D/first"; mv -- "$D" "$AR/$batch"; sync; echo archived; exit 0; fi
@@ -28,6 +33,10 @@ read -r open slot operation rest < "$W" || true
 approval() { /usr/bin/env -i PATH=/usr/bin:/bin PYTHONPATH=/opt/saintvision/repo/tools:/opt/saintvision/repo/deploy/lan \
   /opt/saintvision/venv/bin/python -B /usr/local/sbin/sv-renewal-approval "$@" </dev/null; }
 if [ "$#" -ge 3 ]; then
+  case "$1" in
+    step-get) shift; approval issue "$@" || exit 64; exec /opt/saintvision/renewal-step get "$@" ;;
+    step-put) shift; approval worker "$@" || exit 64; exec /opt/saintvision/renewal-step put "$@" ;;
+  esac
   approval "$@" || exit 64
   case "$1" in s14-*) entry="/opt/saintvision/$1"; shift; exec "$entry" "$@";; esac
   exec "$E" "$@"
