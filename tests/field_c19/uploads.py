@@ -195,10 +195,10 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         return (NOW + datetime.timedelta(days=days)).astimezone(KST).strftime("%Y-%m-%dT%H:%M+09:00")
 
     def values(step, tag="on", **change):
-        row = dict(env=now, source=source, end=until(3))
+        row = dict(env=now, source=source, end=until(3), bundle=bundle)
         row.update(change)
         return {"check, on, off 가운데 하나": step, "지금 서버를 켤 때 쓴 환경 파일의 절대 경로": row["env"], "승인된 backend 이미지의 sha256: ID": image,
-                "24시간 관측과 S17이 모두 끝나는 예정 시각. 예 2027-01-31T18:00+09:00": row["end"], "기존 신뢰 루트와 저장소 관문의 공개 CA를 합친 파일의 절대 경로": bundle,
+                "24시간 관측과 S17이 모두 끝나는 예정 시각. 예 2027-01-31T18:00+09:00": row["end"], "기존 신뢰 루트와 저장소 관문의 공개 CA를 합친 파일의 절대 경로": row["bundle"],
                 "지금 서버의 설정 폴더. 마지막 NB-154의 DIR": row["source"], "새로 만들 설정 폴더의 절대 경로": box / tag, "새로 만들 환경 파일의 절대 경로": box / (tag + ".env"),
                 "새 API 설정 볼륨 이름": tag + "-api", "새 worker 설정 볼륨 이름": tag + "-worker", "실행용 접속 문자열 파일의 절대 경로": dsn}
 
@@ -213,7 +213,11 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         return out
     with Site(pc3=True, hide=[root[1], writer[1], conninfo_to_dict(kernel_dsn)["password"]]) as t:
         t.no("uploads still off", "NB-186", (), "UPLOADS_OFF", 3)
-        t.no("no proxy and no prepared account", "NB-185a", values("check"), "GAP NB-188의 결과")
+        out = t.no("no proxy and no prepared account", "NB-185a", values("check"), "GAP NB-188의 결과")
+        assert "GAP 저장소 관문 storage.sv.internal:9444에" in out
+        out = t.no("no trust file yet", "NB-185a", values("check", bundle=box / "not-yet.pem"), "GAP 신뢰 루트 파일이 아직 없음")
+        assert "GAP NB-188의 결과" in out and "UPLOAD_NOW off" in out
+        t.no("no trust file when turning on", "NB-185a", values("on", bundle=box / "not-yet.pem"))
         gateway(3)
         for name, rows in (("tls.env", gateway_env), ("audit.env", audit)):
             put(SHARED / name, "".join(f"{k}={v}\n" for k, v in rows.items()).encode())

@@ -284,7 +284,7 @@ def stores(t, box, values, containers, sql, full, worker, old, prepare, envs):
     objects = Path(BASE + "objects")
     objects.mkdir(parents=True, exist_ok=True)
     out = t.ok("NB-184", values("check"), "STORE_CASE 2")
-    assert "전용 쓰기 계정의 접속 파일이 없음" in out and unmet in out
+    assert "전용 쓰기 계정의 접속 파일이 없음" in out and "STORE=local STORE_PENDING" in out and unmet not in out
     t.no("the store without an account", "NB-184", values("check", store="start"), "GAP STORE가 지금 상태와 다름. 적을 값: local")
     for label, change, words in (("no bucket", {}, "버킷 saintvision-objects가 없음"), ("another secret", dict(key_file=put(box / "wrong-store.json", dict(writer, secretAccessKey="another"))), "저장소를 읽지 못함"),
                                  ("another form", dict(key_file=put(box / "odd-store.json", dict(writer, region="x"))), "접속 파일의 형식이 다름")):
@@ -294,12 +294,12 @@ def stores(t, box, values, containers, sql, full, worker, old, prepare, envs):
     start = dict(store="start", key_file=key)
     sql("INSERT INTO inv.storage_objects VALUES ('local-bounded-v1','deleted'),('s3-compatible-v1','ready')")
     out = t.ok("NB-184", values("check", **start), "STORE_CASE 2")
-    assert "S4에서 저장소로 시작함" in out and "STORE=start" in out and unmet not in out
+    assert "S4에서 저장소로 시작함" in out and "STORE=start" in out and "STORE_PENDING" not in out and unmet not in out
     t.no("the folder kept although the store works", "NB-184", values("check", key_file=key), "적을 값: start")
     # One result anywhere is the third case, also when it appears between S0 and S4.
     sql("INSERT INTO inv.storage_objects VALUES ('local-bounded-v1','ready')")
     out = t.no("a recorded result", "NB-184", values("make", "first", **start), "적을 값: local")
-    assert "STORE_CASE 3 로컬 폴더에 결과가 있음. DB 1 파일 0" in out and unmet in out and not (box / "first").exists()
+    assert "STORE_CASE 3 로컬 폴더에 결과가 있음. DB 1 파일 0" in out and unmet in out and "STORE_PENDING" not in out and not (box / "first").exists()
     t.ok("NB-184", values("check", key_file=key), "STORE_CASE 3")
     sql("DELETE FROM inv.storage_objects WHERE provider_id='local-bounded-v1' AND state='ready'")
     left = put(objects / ("obj-" + "a" * 32), b"result")
