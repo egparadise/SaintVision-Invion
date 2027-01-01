@@ -43,7 +43,35 @@ LATER = {
     "public.hold_contribution_identity()",
     "public.link_observed_node(uuid, text)",
     "public.reduce_project_authority()",
+    # 0091
+    "inv.change_approval_mode(uuid, text, bigint, uuid, text, text, uuid, text, text, bytea, text, text, text)",
+    "inv.close_admission(uuid, text, text)",
+    "inv.consume_single(uuid, text, text, text)",
+    "inv.consume_single_document(uuid, text, uuid, text, text)",
+    "inv.decide_single_request(uuid, uuid, text, text, text, text, text, timestamp with time zone, text[])",
+    "inv.enforce_approval_mode()",
+    "inv.finish_login_measurement(uuid, uuid, text, text, text, timestamp with time zone, text[])",
+    "inv.guard_single_closure()",
+    "inv.issue_single_challenge(uuid, uuid, text, text, text)",
+    "inv.lock_approval_mode(uuid)",
+    "inv.open_single_request(uuid, text, text)",
+    "inv.record_bootstrap_closure(uuid, text, text, text)",
+    "inv.refuse_single_contribution()",
+    "inv.refuse_single_deployment()",
+    "inv.refuse_single_vote()",
+    "inv.register_single_document(uuid, text, uuid, bytea)",
+    "inv.require_approval_tenant(uuid)",
+    "inv.require_single_document_use()",
+    "inv.require_single_document_work()",
+    "inv.single_operator_permitted(uuid, text, text, text, text, uuid)",
+    "inv.single_record_immutable()",
+    "inv.single_use_proof(uuid, text, text)",
+    "inv.stamp_approval_mode()",
+    "inv.start_login_measurement(uuid, text, text, text)",
+    "inv.suggest_containment(uuid, uuid, text, text, text, text)",
 }
+# Two functions from before 0079 whose text 0091 replaces. Going back must return the earlier text.
+REPLACED = {"inv.guard_approval_request()", "inv.guard_business_binding()"}
 FIXED = "search_path=pg_catalog, pg_temp"
 PROBLEM = "search_path_not_fixed"
 
@@ -122,7 +150,8 @@ def test_an_existing_database_is_fixed_and_nothing_else_changes(upgraded):
     assert not_fixed(after) == set()
     assert any(definer for definer, *_rest in after.values())
     assert set(after) - set(before) == LATER
-    assert without_path(until_here(after)) == without_path(before)
+    assert {name for name, found in without_path(until_here(after)).items()
+            if found != without_path(before)[name]} == REPLACED
     assert problems(dsn) == {}
     assert public_temporary(dsn) is False
 
@@ -134,11 +163,14 @@ def test_a_new_database_ends_in_the_same_state(upgraded):
         assert public_temporary(dsn) is False
 
 
-def test_downgrade_keeps_the_fixed_path_and_the_upgrade_repeats():
+def test_downgrade_keeps_the_fixed_path_and_the_upgrade_repeats(upgraded):
     with disposable("head") as dsn:
         head = catalogue(dsn)
         migrate(dsn, "downgrade", BEFORE)
-        assert catalogue(dsn) == until_here(head)
+        lowered = catalogue(dsn)
+        assert {name: found for name, found in lowered.items() if name not in REPLACED} == {
+            name: found for name, found in until_here(head).items() if name not in REPLACED}
+        assert without_path(lowered) == without_path(upgraded[1])
         assert public_temporary(dsn) is False
         upgrade(dsn)
         assert catalogue(dsn) == head and problems(dsn) == {}
