@@ -19,8 +19,9 @@ from test_node_runtime import node_runtime
 from tools import prepare_server_config as config
 
 # An answer the observer received just before the Node stopped can still be stored after it.
-# The product refuses it 10 seconds after the probe was issued. Up to four statements follow
-# that check (probe, Node, snapshot, commit), each limited to 2 seconds.
+# This is how long the test allows for that, not a limit the product promises: the product
+# refuses an answer 10 seconds after the probe was issued, and up to four statements of at most
+# 2 seconds each follow that check. Scheduling between them is not counted.
 LATEST_STORE = 10 + 4 * 2
 
 
@@ -109,15 +110,19 @@ def test_release_observer(node_runtime, postgres, tmp_path, monkeypatch):
             pytest.fail("observer failed to reach " + target + " " + str(seen))
 
         def settle(stopped):
-            """The last heartbeat of a stopped Node, once no earlier answer can still replace it."""
-            *_, stamp, _ = sample()
-            quiet, late = time.monotonic(), 0
+            """The last heartbeat of a stopped Node, once an earlier answer is no longer expected."""
+            def online():
+                state, reported, stamp, age = sample()
+                assert "offline" not in (state, reported) and age < 45
+                return stamp
+
+            stamp, quiet, late = online(), time.monotonic(), 0
             while time.monotonic() - quiet <= LATEST_STORE:
                 time.sleep(.15)
-                current = sample()[2]
+                current = online()
                 if current != stamp:
                     late += 1
-                    assert late == 1 and time.monotonic() - stopped <= LATEST_STORE
+                    assert current > stamp and late == 1 and time.monotonic() - stopped <= LATEST_STORE
                     stamp, quiet = current, time.monotonic()
             return stamp
 
@@ -134,7 +139,7 @@ def test_release_observer(node_runtime, postgres, tmp_path, monkeypatch):
             settled = settle(time.monotonic())
             began = time.monotonic()
             _, _, stamp, age = sample()
-            # Still before the 45-second line, so an early offline is seen and fails below.
+            # Still before the 45-second line. An offline state until here has already failed.
             assert stamp == settled and age < 45
             offline = wait_for("offline", 60, age + time.monotonic() - began, stamp)
             assert min(offline.values()) >= 45

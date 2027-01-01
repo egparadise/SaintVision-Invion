@@ -3,10 +3,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import socket
 import ssl
@@ -155,14 +155,43 @@ def portal_candidate(destination: Path, live: Path) -> Path:
 CERTS = None
 
 
-def start_containers(compose, project):
-    """Start once. A failure names what Compose said, the containers and who listens on 443."""
-    def ask(*command):
+# Only these phrases, the names this test chose, states, numbers and addresses are ever reported.
+# What Compose and Docker wrote is not: it can carry a header, a signed address or a path.
+COMPOSE_ERRORS = (
+    "toomanyrequests", "Too Many Requests", "500 Internal Server Error", "502 Bad Gateway",
+    "503 Service Unavailable", "504 Gateway Timeout", "TLS handshake timeout", "i/o timeout",
+    "connection refused", "connection reset", "no such host", "unexpected EOF", "x509", "unauthorized", "denied",
+    "context deadline exceeded", "context canceled", "manifest unknown", "No such image",
+    "failed to resolve reference", "failed to copy", "failed to extract", "digest mismatch",
+    "address already in use", "port is already allocated", "failed programming external connectivity",
+    "is already in use by container", "network with name", "address pools", "mounts denied", "OCI runtime",
+    "no space left on device", "Cannot connect to the Docker daemon",
+)
+STATES = {"created", "running", "paused", "restarting", "removing", "exited", "dead"}
+
+
+def start_containers(compose, names):
+    """Start once. A failure names the kind of error, the containers' states and who listens on 443."""
+    def ask(read, *command):
         try:
             answer = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=10)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            return type(error).__name__
-        return (answer.stdout + answer.stderr).strip() or "none"
+        except subprocess.TimeoutExpired:
+            return "unknown (timeout)"
+        except OSError:
+            return "unknown (not started)"
+        if answer.returncode:
+            return f"unknown (exit {answer.returncode})"
+        return ", ".join(read(line) for line in answer.stdout.splitlines()) or "none"
+
+    def container(line):
+        name, _, state = line.partition(" ")
+        return f"{name if name in names else 'another container'} {state if state in STATES else 'unknown'}"
+
+    def listener(line):
+        try:
+            return str(ipaddress.ip_address(line.split()[3].rpartition(":")[0].split("%")[0].strip("[]")))
+        except (IndexError, ValueError):
+            return "any address" if line.split()[3:4] == ["*:443"] else "unknown address"
 
     try:
         done = subprocess.run([*compose, "up", "-d"], capture_output=True, text=True, errors="replace", timeout=90)
@@ -173,16 +202,16 @@ def start_containers(compose, project):
         outcome = "no answer in 90 seconds"
         said = "".join(part.decode(errors="replace") if isinstance(part, bytes) else part or ""
                        for part in (error.stdout, error.stderr))
-    # Only names and states are read, never a container's environment. A download address can
-    # carry a signed query, so queries are left out.
-    said = re.sub(r"\?[^\s\"']+", "?...", said).strip()[-4000:]
-    raise RuntimeError("\n".join((
-        f"docker compose up: {outcome}", said,
-        "containers:", ask("docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project}",
-                           "--format", "{{.Names}} {{.State}} {{.Status}}"),
-        "port 443 listeners:", ask("ss", "-H", "-lnt", "sport = :443"),
-        "port 443 containers:", ask("docker", "ps", "--filter", "publish=443", "--format", "{{.Names}} {{.Ports}}"),
-    )))
+    kinds = [phrase for phrase in COMPOSE_ERRORS if phrase.lower() in said.lower()]
+    # "from None": the original exception would carry the text that is withheld here.
+    raise RuntimeError("; ".join((
+        f"docker compose up: {outcome}",
+        "errors: " + (", ".join(kinds) or "not in the list"),
+        "containers: " + ask(container, "docker", "ps", "-a", "--format", "{{.Names}} {{.State}}"),
+        "port 443 listeners: " + ask(listener, "ss", "-H", "-lnt", "sport = :443"),
+        "port 443 containers: " + ask(container, "docker", "ps", "--filter", "publish=443",
+                                      "--format", "{{.Names}} {{.State}}"),
+    ))) from None
 
 
 def test_role_gateway_real_uvicorn_nginx_signed_tokens_and_release_tools(api, tmp_path: Path, monkeypatch) -> None:
@@ -250,7 +279,7 @@ def test_role_gateway_real_uvicorn_nginx_signed_tokens_and_release_tools(api, tm
     compose = ["docker", "compose", "-p", "synthetic-role-release", "-f", str(manifest_path)]
     live.start()
     try:
-        start_containers(compose, "synthetic-role-release")
+        start_containers(compose, {container, *inventory.values()})
         deadline = time.monotonic() + 20
         while True:
             try:
