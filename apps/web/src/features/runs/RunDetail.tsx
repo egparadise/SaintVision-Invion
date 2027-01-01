@@ -502,7 +502,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         const read = await readStopReceipt(run.projectId, run.id);
         if (runIdentity.current !== identity) return;
         if (read.error !== undefined) {
-          if (hideIfDenied(read)) return;
+          hideIfDenied(read);
           setSelectedReceipt(null);
           setActionNotice({ type: 'error', message: `물리 정지 영수증(NodeStopReceipt) 조회 실패: ${read.error}` });
           return;
