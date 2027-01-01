@@ -24,9 +24,28 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -q -r requirements-test.txt
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.6'
+          cache: false
+      - &node
+        name: Build Node and isolated synthetic workload image
+        working-directory: services/node-agent
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.work/node-image"
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/dist/inv-node" ./cmd/inv-node
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/dist/inv-discover" ./cmd/inv-discover
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/.work/node-image/probe" ./tests/probe
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/.work/node-image/inv-supervisor" ./cmd/inv-supervisor
+          cp tests/probe/Dockerfile "$GITHUB_WORKSPACE/.work/node-image/Dockerfile"
+          python "$GITHUB_WORKSPACE/tools/prepare_git_probe.py" "$GITHUB_WORKSPACE/.work/node-image"
+          docker build --network=none --pull=false -t "inv-node-test:$GITHUB_SHA" "$GITHUB_WORKSPACE/.work/node-image"
+          echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-node-test:$GITHUB_SHA")" >> "$GITHUB_ENV"
+          echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node" >> "$GITHUB_ENV"
+          echo "INV_RUN_NODE_TESTS=1" >> "$GITHUB_ENV"
       - run: |
           python -m pytest -q -s --tb=short tests/integration/member_queue_trial.py \
             tests/integration/test_business_start_real_pg.py tests/integration/test_project_authority.py \
             tests/integration/test_operator_quarantine.py tests/integration/test_approvals.py \
             tests/integration/test_control_api.py tests/integration/test_dispatch_queue.py \
-            tests/integration/test_containment.py -k 'not queued_containment and not running_kill and not real_stop'
+            tests/integration/test_containment.py --junitxml=dist/queue.xml
