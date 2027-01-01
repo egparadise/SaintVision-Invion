@@ -1020,8 +1020,10 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
 
                         from single_operator_db import enable_single
                         with _orig_psycopg_connect(owner_dsn) as fixture:
-                            person=fixture.execute("SELECT person_id FROM inv.operator_grants WHERE tenant_id=%s AND subject_id=%s",(tenant_id,subject("requester"))).fetchone()[0]
-                            enable_single(fixture,tenant_id,subject("requester"),person)
+                            operator,person=fixture.execute("""SELECT o.subject_id,o.person_id FROM inv.operator_grants o
+                                JOIN inv.business_subjects b USING(tenant_id,subject_id)
+                                WHERE b.tenant_id=%s AND b.user_id=%s""",(tenant_id,user_ids["requester"])).fetchone()
+                            enable_single(fixture,tenant_id,operator,person)
                         # Create project in UI
                         req_page.get_by_role("button", name="+ 새 프로젝트").click()
                         modal = req_page.locator("[role='dialog'], form").last
