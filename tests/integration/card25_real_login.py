@@ -63,6 +63,10 @@ class RealLogin:
     # ---- nothing secret is kept
 
     def secret(self, value: str) -> str:
+        """Remember a value before it is used, also for the search that comes after the test has ended."""
+        if value not in self.secrets:
+            with open(os.environ["INV_LOGIN_SECRET_VALUES"], "a", encoding="utf-8") as kept:
+                kept.write(json.dumps(value) + "\n")
         self.secrets.add(value)
         return value
 

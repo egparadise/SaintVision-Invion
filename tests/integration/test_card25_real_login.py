@@ -1,7 +1,9 @@
 """The release journey's first run with nothing synthetic in the login: a real Keycloak realm behind verified TLS,
 passwords, one-time codes, two approvals, a real Node, an expired session and a real logout.
 
-A failure prints one cleaned line and no traceback, because a traceback would print what was typed.
+A failure prints one cleaned line and no traceback, because a traceback would print what was typed. Whether it
+passed or failed, the workflow searches every file and the output of this test before it publishes any of it
+(tools/browser_checks/publish_searched.py).
 """
 from pathlib import Path
 import re
@@ -13,23 +15,12 @@ import pytest
 from test_card25_journeys import compare
 from test_next_core_resume_journey import (
     DEMO_PROGRAM,
-    OUT_DIR,
     first_run_ends,
     official_journey,
     pytestmark as journey_marks,
 )
 
 pytestmark = [*journey_marks]  # the same runner, tools and services as the release journey
-
-
-def leaks(folder: Path, values) -> list[str]:
-    """Files below the folder that hold one of the values or anything that looks like a token."""
-    found = []
-    for file in sorted(path for path in folder.rglob("*") if path.is_file()):
-        content = file.read_bytes()
-        if re.search(rb"eyJ[\w-]{8,}\.", content) or any(value.encode() in content for value in values):
-            found.append(file.name)
-    return found
 
 
 def test_real_login_journey(monkeypatch, tmp_path):
@@ -53,16 +44,7 @@ def test_real_login_journey(monkeypatch, tmp_path):
     if problem:
         pytest.fail(problem, pytrace=False)
 
-    # What the workflow uploads holds no password, seed or token; the same search does find one that is there.
-    values = made[0].secrets
-    assert len(values) > 20
-    assert leaks(OUT_DIR, values) == []
-    planted = tmp_path / "planted"
-    planted.mkdir()
-    (planted / "password.txt").write_text("x" + made[0].passwords["requester"] + "x")
-    (planted / "token.txt").write_text(made[0].tokens["requester"][1])
-    (planted / "clean.txt").write_text(made[0].clean("x" + made[0].passwords["requester"] + "x"))
-    assert leaks(planted, values) == ["password.txt", "token.txt"]
+    assert len(made[0].secrets) > 20  # the workflow searches everything for these before it is published
 
 
 def _journey(j, idp):
