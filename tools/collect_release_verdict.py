@@ -30,6 +30,12 @@ SHA (``--on-site``). Without that bundle they are open.
   the archive GitHub names. After "re-run failed jobs" the other jobs' artifacts are therefore
   missing: re-run all jobs instead.
 * The skipped tests in the logs of a run must be the ones its JUnit files name.
+* A run holds exactly the number of report and JUnit files that an entry names, each in the folder where its
+  job writes it. What Core copies into its joined evidence has entries of its own.
+* Every JUnit file must have one entry in the policy and hold exactly the tests, with their parameters, that
+  the entry names for that artifact (``tests``). Where a job gets its case from its settings, the test writes
+  the case down and the entry names it (``properties``). A whole suite is compared with what another suite
+  collected (``collectedBy``). Two results that changed places are therefore two differences.
 * Every report in the policy must state one of its passing values. UNMEASURED, NOT_OBSERVED and
   every other value is not a pass. A report that names a verdict and is not in the policy fails.
 * Every test file of this SHA must appear in a JUnit file or belong to a lane that proves it.
@@ -273,6 +279,37 @@ def cases(path: Path) -> list[tuple[str, str]]:
              next((tag for tag in ("error", "failure", "skipped") if case.find(tag) is not None), "passed")) for case in found]
 
 
+def properties(path: Path) -> dict[str, set[str]]:
+    """What the tests wrote down about the case they ran: name -> values."""
+    found: dict[str, set[str]] = defaultdict(set)
+    for item in ET.parse(path).iter("property"):
+        found[item.get("name", "")].add(item.get("value", ""))
+    return dict(found)
+
+
+def dotted(path: str) -> str:
+    return path.removesuffix(".py").replace("/", ".")
+
+
+def owner(name: str, modules: set[str]) -> str:
+    """The test file, as a module, that holds this test; its classes are cut off."""
+    at = name.split("::")[0]
+    while at and at not in modules:
+        at = at.rpartition(".")[0]
+    return at
+
+
+def content_problems(path: Path, wanted: dict, expected: Counter) -> list[str]:
+    """How this JUnit file differs from the one that exactly this job has to write."""
+    found = Counter(name for name, _ in cases(path))
+    problems = [f"{len(names)} tests {text}: {', '.join(sorted(names)[:3])}" for text, names in (
+        ("of this job are not in it", list(expected - found)),
+        ("in it are not this job's, or repeated", list(found - expected))) if names]
+    recorded = properties(path)
+    return problems + [f"it records {name}={sorted(recorded.get(name, []))}, not {value}"
+                       for name, value in wanted.get("properties", {}).items() if recorded.get(name) != {value}]
+
+
 def identity(node: str) -> str:
     """The name pytest writes into JUnit for a collected test."""
     address, bracket, parameters = node.partition("[")
@@ -299,6 +336,8 @@ def split_problems(wanted: dict, files: list[tuple[str, Path]]) -> tuple[list[st
         found = cases(results[0])
         if not found:
             problems.append(f"{part}: no test ran")
+        if wanted.get("recorded") and properties(results[0]).get(wanted["recorded"]) != {part.removeprefix(wanted["part"])}:
+            problems.append(f"{part}: its JUnit file was written by another part")
         ran += found
     if any(other != collections[0] for other in collections):
         problems.append("the parts collected different tests")
@@ -623,7 +662,22 @@ def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None, aga
             raise
         except Exception:
             raise Unreadable("AC-11 field verification refused") from None
+
+    def matching(wanted: dict, sources: set, kind: str, subject: str) -> list[tuple[int, str, Path]]:
+        """(run, artifact, file) of one entry. Each run holds exactly ``count`` of them, each at its own place."""
+        found = [(run, artifact, path) for run in sorted(sources) for artifact, path in files[run]
+                 if re.fullmatch(wanted["file"], path.name) and re.fullmatch(wanted.get("artifact", ".*"), artifact)]
+        for run, number in sorted(Counter(run for run, _, _ in found).items()):
+            if number != wanted.get("count", 1):
+                differs(kind, subject, f"run {run} holds {number} of them, exactly {wanted.get('count', 1)} allowed", "wrong number")
+        for run, artifact, path in found:
+            place = path.relative_to(folder / "artifacts" / str(run) / artifact).parent.as_posix()
+            if place != wanted.get("folder", "."):
+                differs(kind, subject, f"{artifact}/{place}/{path.name} is not where its job writes it", "wrong place")
+        return found
+
     outcomes: dict[str, dict[str, list]] = {key: defaultdict(list) for key in ("passed", "failed", "skipped")}
+    contents: dict[tuple, list[dict]] = defaultdict(list)  # (run, artifact, file) -> what the policy says it holds
     reports, junit_rows, handed_over, acceptance, lane_only, copies = [], [], [], [], set(), set()
     for entry in policy["runs"]:
         mine = {run["id"] for run, job in chosen.values() if run["workflow"] == entry["workflow"]}
@@ -632,9 +686,8 @@ def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None, aga
         for wanted in entry.get("reports", []):
             # A report of one matrix case comes from the run chosen for that case, not from an older one.
             sources = mine if "job" not in wanted else {by_job.get(f"{entry['workflow']} / {wanted['job']}")} - {None}
-            matches = [path for run in sorted(sources) for artifact, path in files[run]
-                       if re.fullmatch(wanted["file"], path.name) and re.fullmatch(wanted.get("artifact", ".*"), artifact)]
             subject = f"{entry['workflow']} / {wanted['title']}"
+            matches = [path for _run, _artifact, path in matching(wanted, sources, "report", subject)]
             documents = []
             if len(matches) < wanted.get("count", 1):
                 differs("report", subject, f"{len(matches)} of {wanted.get('count', 1)} reports", "missing")
@@ -696,8 +749,10 @@ def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None, aga
         for wanted in entry.get("junit", []):
             subject = f"{entry['workflow']} / {wanted['file']}"
             sources = mine if "job" not in wanted else {by_job.get(f"{entry['workflow']} / {wanted['job']}")} - {None}
-            matches = [path for run in sorted(sources) for artifact, path in files[run]
-                       if re.fullmatch(wanted["file"], path.name) and re.fullmatch(wanted.get("artifact", ".*"), artifact)]
+            named = matching(wanted, sources, "count", subject)
+            matches = [path for _run, _artifact, path in named]
+            for one in named:
+                contents[one].append(wanted)
             if len(matches) < wanted.get("count", 1):
                 differs("count", subject, f"{len(matches)} of {wanted.get('count', 1)} JUnit files", "missing")
             for path in matches:
@@ -721,6 +776,42 @@ def judge(sha: str, folder: Path, policy: dict, on_site: Path | None = None, aga
                     continue
                 if isinstance(document, dict) and "verdict" in document:
                     differs("unlisted", f"{entry['workflow']} / {path.name}", f"states {document['verdict']} and is not in the policy")
+    # ---- each JUnit file must hold exactly the tests of the job that wrote it
+    parts = {run: entry["split"] for entry in policy["runs"] if "split" in entry
+             for run in {run["id"] for run, _ in chosen.values() if run["workflow"] == entry["workflow"]}}
+    listed_tests = Counter({f"{where}::{name}" for entry in policy["runs"] for wanted in entry.get("junit", [])
+                            for where, names in wanted.get("tests", {}).items() for name in names})
+    for run in sorted(chosen_runs):
+        workflow, suite = chosen_runs[run]["workflow"], parts.get(run)
+        for artifact, path in files[run]:
+            if path.suffix != ".xml" or (suite and (artifact == suite["joined"] or artifact.startswith(suite["part"]))
+                                         and path == folder / "artifacts" / str(run) / artifact / suite["junit"]):
+                continue  # a part, or the parts joined: split_problems() compared them with the collection
+            subject = f"{workflow} / {artifact.replace(sha, 'SHA')} / {path.name}"
+            rules = contents.get((run, artifact, path), [])
+            if not rules and any("job" in row and re.fullmatch(row["file"], path.name) and re.fullmatch(row.get("artifact", ".*"), artifact)
+                                 for entry in policy["runs"] if entry["workflow"] == workflow for row in entry.get("junit", [])):
+                continue  # its job ran again in a newer run, and that result is compared
+            if len(rules) != 1:
+                differs("unlisted", subject, f"{len(rules)} entries of the policy say which tests it holds, one is required")
+                continue
+            wanted, rule = rules[0], rules[0].get("collectedBy")
+            if rule is None:
+                expected = Counter(f"{where}::{name}" for where, names in wanted["tests"].items() for name in names)
+            else:
+                # A whole suite: every test file of this SHA, except those left to others, as the other suite collected it.
+                away = {dotted(name) for name, _ in handed_over} | {dotted(name) for name in rule["without"]}
+                modules = {dotted(name) for name in saved["testFiles"]}
+                collected = Counter(identity(node) for other, split in parts.items() if chosen_runs[other]["workflow"] == rule["workflow"]
+                                    for name, listing in files[other] if name == f"{split['part']}0" and listing.name == split["collection"]
+                                    for node in json.loads(listing.read_text(encoding="utf-8")))
+                there = {owner(name, modules) for name in collected}
+                collected += Counter({name: 1 for name in listed_tests if owner(name, modules) not in there})
+                expected = Counter({name: count for name, count in collected.items() if owner(name, modules) in modules - away})
+                if unknown := modules - away - {owner(name, modules) for name in expected}:
+                    differs("content", subject, f"nothing says which tests these files hold: {', '.join(sorted(unknown)[:5])}")
+            for detail in content_problems(path, wanted, expected):
+                differs("content", subject, detail)
     if "onSite" in policy:
         document, absent = on_site_bundle(on_site, policy["onSite"], sha)
         held = unconfirmed(document, again) if document else set()

@@ -15,13 +15,18 @@ disconnection without accidental timing passes:
 
 Records exact disconnect duration and periodic DB state transitions (timeline) in
 `.work/next-core-resume-journey/disconnect-matrix-report.json`.
+
+Card 25: starts from an empty database with the official LAN installation (`tools/lan_pilot.py init`
+and `enroll`) and the two-person clearing of the initial stop. The harness writes no business row; its
+later SQL is audited and must only read. INV_CARD25_SCENARIO adds `locks`, `leaver` or `git`.
 """
 
 from __future__ import annotations
 
 import base64
+from contextlib import ExitStack
 from dataclasses import asdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -31,6 +36,7 @@ import sys
 from threading import Event, Lock, Thread
 import time
 import traceback
+from types import SimpleNamespace
 from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -38,24 +44,32 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 import httpx
 import psycopg
 from psycopg import sql
-from psycopg.conninfo import conninfo_to_dict
 import pytest
-from sqlalchemy.engine import URL
 
 from inv.db import Database
 from inv.dispatch import DeliveryWorker
 from inv.ids import new_id
 from inv.long_runs import RenewalWorker
-from inv.node_channels import node_uri, provision_channel
 from inv.node_transport import NodeDelivery, NodeTLSClient
 from inv.object_store import LocalObjects
 from inv.sandbox import SandboxProfile
 from inv.sessions import RenewalAuthority
 from inv.snapshots import SnapshotStore
-from inv.tooling import NodePrincipal
 from inv.workspace_files import decode_snapshot
 from jwt_support import jwt_fixture
-from pki_support import authority, credentials, issue
+from official_install import (
+    clear_initial_stop,
+    extract_run_id,
+    free_port,
+    lan_database,
+    lan_install,
+    mount_prod_spa,
+    multi_actor_synthetic_idp,
+    operations,
+    run_cli,
+    served_prod_app,
+    start_inv_node,
+)
 from saintvision.ids import new_id as business_id
 from saintvision.server import create_app
 
@@ -63,16 +77,10 @@ from test_next_core_resume_journey import (
     CHECKPOINT_PROGRAM,
     OUT_DIR,
     SHOT_DIR,
+    _AuditedConnection,
     _open_run_detail_and_wait_shards,
     _record_worker_exception,
     _scan_page_alerts,
-    extract_run_id,
-    free_port,
-    mount_prod_spa,
-    multi_actor_synthetic_idp,
-    run_cli,
-    served_prod_app,
-    start_inv_node,
 )
 
 
@@ -156,6 +164,41 @@ def _verify_short_reconnect(url, headers, node_id, previous, owner_dsn, case):
     raise AssertionError("No fresh heartbeat after 30s disconnect")
 
 
+def _watch_starts(node_id: str, path: Path) -> subprocess.Popen:
+    """Write down every process start of this Node from the container engine itself, by the command it ran for."""
+    with path.open("w") as out:
+        return subprocess.Popen(
+            ["docker", "events", "--since", str(int(time.time())), "--filter", "type=container", "--filter", "event=start",
+             "--filter", "label=ai.saintvision.node=" + node_id,
+             "--format", '{{index .Actor.Attributes "ai.saintvision.command"}}'], stdout=out)
+
+
+def _ran_once_per_attempt(watch, path: Path, url: str, token: str, attempts: int, *, succeeded=True) -> dict:
+    """Going on and resuming are both right after a cut. Running the same work twice is not.
+
+    The server's list must hold exactly these attempts, and the engine must have started one process for each.
+    """
+    answer = httpx.get(url, headers={"Authorization": "Bearer " + token}, timeout=15)
+    assert answer.status_code == 200, answer.text
+    rows = answer.json()["attempts"]
+    assert [row["attemptNumber"] for row in rows] == list(range(1, attempts + 1)), rows
+    assert not succeeded or [row["exitCode"] == 0 for row in rows] == [False] * (attempts - 1) + [True], rows
+    time.sleep(1)
+    assert watch.poll() is None, "the watch on the container engine ended early"
+    watch.terminate()
+    watch.wait(timeout=10)
+    started, commands = path.read_text().split(), [row["commandId"] for row in rows]
+    assert len(set(commands)) == attempts, commands
+
+    def same(seen):
+        assert seen == commands, {"started": seen, "attempts": commands}
+
+    same(started)
+    with pytest.raises(AssertionError):
+        same(started + started[-1:])  # the same command started a second time
+    return {"attempts": attempts, "processStarts": len(started), "rejectsSecondStart": True}
+
+
 def _sample_db_state(owner_dsn: str, node_id: str, run_id: str, elapsed_s: float) -> dict:
     with psycopg.connect(owner_dsn) as conn:
         node_status = conn.execute(
@@ -202,9 +245,12 @@ def _sample_db_state(owner_dsn: str, node_id: str, run_id: str, elapsed_s: float
     os.environ.get("INV_RUN_RESUME_DISCONNECT_MATRIX") != "1",
     reason="Set INV_RUN_RESUME_DISCONNECT_MATRIX=1 to run 30s / 70s / 300s disconnect resume matrix",
 )
-def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record_testsuite_property):
     """Run real-node SIGKILL disconnect & resume checks for 30s, 70s, and/or 300s (5 minutes)."""
     from playwright.sync_api import expect, sync_playwright
+
+    import card25_git_host
+    import card25_resume_lock_git as card25
 
     assert os.environ.get("INV_TEST_ADMIN_DSN"), "INV_TEST_ADMIN_DSN required"
     assert os.environ.get("INV_NODE_BINARY"), "INV_NODE_BINARY required"
@@ -219,6 +265,10 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
     if only_dur:
         durations = [d for d in durations if str(d["disconnectSeconds"]) == only_dur]
         assert durations, f"Unknown INV_DISCONNECT_ONLY_DURATION={only_dur!r}"
+    scenario = os.environ.get("INV_CARD25_SCENARIO", "")
+    assert scenario in {"", "locks", "leaver", "git"}, scenario
+    assert not scenario or [d["disconnectSeconds"] for d in durations] == [70], "the 70s case always recovers"
+    record_testsuite_property("case", "+".join(d["label"] for d in durations) + (scenario and "-" + scenario))
 
     SHOT_DIR.mkdir(parents=True, exist_ok=True)
     report_lock = Lock()
@@ -235,7 +285,12 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
         "unexpectedAlerts": [],
         "expectedAlertsObserved": [],
         "informationalAlertsObserved": [],
+        "scenario": scenario,
+        "installation": "tools/lan_pilot.py init + enroll on an empty database",
+        "sqlAudit": {"readOnlyObservationCount": 0, "readOnlySamples": [], "unexpectedWriteSql": [],
+                     "teardownStatementCount": 0},
     }
+    sql_teardown = {"active": False}
 
     def add_finding(step: str, kind: str, summary: str, detail: str = ""):
         with report_lock:
@@ -263,58 +318,22 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
         except Exception as exc:
             return f"screenshot_error:{exc}"
 
-    admin_base_dsn = os.environ["INV_TEST_ADMIN_DSN"]
-    admin_info = conninfo_to_dict(admin_base_dsn)
-    db_name = f"ui_disc_{uuid4().hex[:12]}"
-    runtime_role = f"inv_dc_rt_{uuid4().hex[:10]}"
-    runtime_pass = secrets.token_hex(12)
-    biz_role = f"inv_dc_bz_{uuid4().hex[:10]}"
-    biz_pass = secrets.token_hex(12)
-
-    owner_dsn = URL.create(
-        "postgresql",
-        username=admin_info["user"],
-        password=admin_info.get("password"),
-        host=admin_info["host"],
-        port=int(admin_info.get("port", 5432)),
-        database=db_name,
-    ).render_as_string(hide_password=False)
-    owner_alembic_dsn = owner_dsn.replace("postgresql://", "postgresql+psycopg://", 1)
-    runtime_dsn = URL.create(
-        "postgresql",
-        username=runtime_role,
-        password=runtime_pass,
-        host=admin_info["host"],
-        port=int(admin_info.get("port", 5432)),
-        database=db_name,
-    ).render_as_string(hide_password=False)
-    biz_dsn = URL.create(
-        "postgresql+psycopg",
-        username=biz_role,
-        password=biz_pass,
-        host=admin_info["host"],
-        port=int(admin_info.get("port", 5432)),
-        database=db_name,
-    ).render_as_string(hide_password=False)
+    database = lan_database("matrix")
+    admin_base_dsn, db_name = database.admin_dsn, database.name
+    runtime_role, biz_role = database.runtime_role, database.biz_role
+    owner_dsn, runtime_dsn, biz_dsn = database.owner_dsn, database.runtime_dsn, database.biz_dsn
 
     daemon_holder: dict[str, subprocess.Popen[str] | None] = {"proc": None}
 
     try:
-        with psycopg.connect(admin_base_dsn, autocommit=True) as conn:
-            conn.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(db_name)))
-
-        alembic_env = {"INV_MIGRATION_DSN": owner_alembic_dsn, "INV_DATABASE_URL": owner_alembic_dsn}
-        run_cli(["-m", "alembic", "upgrade", "0074_device_withdrawal"], env_extra=alembic_env, timeout=180)
-
-        tenant_id = str(uuid4())
-        epoch_id = str(uuid4())
-        node_id = new_id("nod")
-        cpu_res_id = new_id("res")
-        mem_res_id = new_id("res")
+        alembic_env = database.alembic_env
+        lan = lan_install(tmp_path, database)
+        tenant_id, epoch_id, node_id = lan.tenant, lan.epoch, lan.node
+        server_files, client_files = lan.server_files, lan.client_files
+        peer_policy, node_listen = lan.peer_policy, lan.listen
+        cpu_res_id, mem_res_id = new_id("res"), new_id("res")
         issuer = f"https://synthetic-idp.invalid/{tenant_id}"
 
-        node_port = free_port()
-        node_listen = f"127.0.0.1:{node_port}"
         node_dir = tmp_path / "node_disc"
         node_dir.mkdir(mode=0o700)
         state_dir = node_dir / "state"
@@ -323,27 +342,6 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
         renewal_key = Ed25519PrivateKey.generate()
         pub_key_file = node_dir / "public.key"
         pub_key_file.write_bytes(signing_key.public_key().public_bytes_raw())
-
-        ca = authority()
-        node_principal = NodePrincipal(tenant_id, node_id)
-        server_cert = issue(ca, node_uri(node_principal, epoch_id), server=True)
-        control_uri = f"spiffe://saintvision.ai/tenant/{tenant_id}/control-plane/epoch/{epoch_id}"
-        control_cert = issue(ca, control_uri)
-        server_files = credentials(node_dir, ca, server_cert, prefix="server")
-        client_files = credentials(node_dir, ca, control_cert, prefix="control")
-        peer_policy = node_dir / "peer-policy.json"
-        peer_policy.write_text(
-            json.dumps({
-                "version": 1,
-                "tenantId": tenant_id,
-                "nodeId": node_id,
-                "recoveryEpoch": epoch_id,
-                "expiresAt": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(),
-                "clientFingerprints": [control_cert.fingerprint],
-            }),
-            encoding="utf-8",
-        )
-        peer_policy.chmod(0o600)
 
         limits_doc = {
             "protocols": [1, 2],
@@ -395,37 +393,20 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
             stderr_log=stderr_log,
         )
 
-        with psycopg.connect(owner_dsn, autocommit=True) as conn:
-            conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOBYPASSRLS IN ROLE inv_kernel").format(
-                sql.Identifier(runtime_role), sql.Literal(runtime_pass)))
-            conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOBYPASSRLS IN ROLE inv_app").format(
-                sql.Identifier(biz_role), sql.Literal(biz_pass)))
-            conn.execute(
-                "INSERT INTO inv.control_epoch(singleton,epoch) VALUES(true,%s) "
-                "ON CONFLICT(singleton) DO UPDATE SET epoch=excluded.epoch",
-                (epoch_id,),
-            )
-            conn.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,'disc-pilot','Disconnect Pilot Tenant')", (tenant_id,))
-            conn.execute("INSERT INTO inv.tenants(tenant_id,name) VALUES(%s,'disc-pilot')", (tenant_id,))
-            conn.execute(
-                "INSERT INTO public.nodes(tenant_id,node_id,hostname,os_type,os_version,agent_version,status,heartbeat_sequence,version) "
-                "VALUES(%s,%s,'pc3-disc-node','linux','24.04','0.1.0','active',0,1)",
-                (tenant_id, node_id),
-            )
-            conn.execute(
-                "INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch,clock_skew_seconds) VALUES(%s,%s,'offline',%s,0)",
-                (tenant_id, node_id, epoch_id),
-            )
-            provision_channel(
-                conn,
-                node_principal,
-                epoch=epoch_id,
-                endpoint=node_endpoint,
-                certificate_der=server_cert.der,
-                expected_version=0,
-            )
-
+        roles = json.loads(run_cli(["tools/check_migration_roles.py"], env_extra=alembic_env).stdout)
+        assert roles["ready"] is True, roles
         run_cli(["-m", "alembic", "upgrade", "head"], env_extra=alembic_env, timeout=180)
+
+        # From here the harness may only read: every statement it sends itself is counted and judged.
+        plain_connect = psycopg.connect
+
+        def audited_connect(conninfo="", *args, **kwargs):
+            conn = plain_connect(conninfo, *args, **kwargs)
+            if conninfo in (owner_dsn, admin_base_dsn):
+                return _AuditedConnection(conn, report["sqlAudit"], report_lock, sql_teardown)
+            return conn
+
+        monkeypatch.setattr(psycopg, "connect", audited_connect)
 
         port = free_port()
         origin = f"http://127.0.0.1:{port}"
@@ -447,8 +428,7 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
         for field in ("images", "executables"):
             profile_dict[field] = sorted(profile_dict[field])
         api_config_path = tmp_path / "api_dc.json"
-        api_config_path.write_text(
-            json.dumps({
+        api_config = {
                 "identity": {
                     "tenant_id": tenant_id,
                     "issuer": jwt_fix.issuer,
@@ -471,10 +451,9 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                     "restoreRoot": str(restore_root),
                     "gitRepositories": [],
                 },
-            }),
-            encoding="utf-8",
-        )
-        api_config_path.chmod(0o600)
+        }
+        api_config_path.touch(mode=0o600)
+        api_config_path.write_text(json.dumps(api_config), encoding="utf-8")
         observer_cfg_path = tmp_path / "observer_dc.json"
         observer_cfg_path.write_text(
             json.dumps({"tenantId": tenant_id, "tls": {k: str(v) for k, v in client_files.items()}}),
@@ -494,7 +473,7 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
             "INV_BUSINESS_DSN": biz_dsn,
         }
 
-        actors = ("requester", "approver1", "approver2")
+        actors = ("requester", "approver1", "approver2", "member")
         user_ids = {actor: business_id("user") for actor in actors}
         for actor in actors:
             run_cli(
@@ -506,6 +485,9 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
         for actor, perm, pid in (
             ("requester", "users.manage", None),
             ("requester", "resources.manage", None),
+            ("requester", "can_contain", str(uuid4())),
+            ("requester", "can_resume", None),
+            ("requester", "can_git", None),
             ("approver1", "can_approve", str(uuid4())),
             ("approver2", "can_approve", str(uuid4())),
         ):
@@ -516,8 +498,6 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
             run_cli([*base, "--apply", "--confirm", chk["confirm"], "--reason", f"Official CLI grant {perm}"], env_extra=op_env)
 
         run_cli(["-m", "inv.observer_worker", "--once"], env_extra=op_env)
-        lk = json.loads(run_cli(["tools/link_business_node.py", "--tenant", tenant_id, "--node", node_id], env_extra=op_env).stdout)
-        run_cli(["tools/link_business_node.py", "--tenant", tenant_id, "--node", node_id, "--confirm", lk["confirmation"]], env_extra=op_env)
         ne_base = [
             "tools/provision_node_execution.py",
             "--tenant", tenant_id, "--node", node_id,
@@ -573,11 +553,17 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
         worker_thread.start()
 
         try:
-            with served_prod_app(app, port), multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
+            with ExitStack() as git_stack, ExitStack() as serving, \
+                    multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
+                serving.enter_context(served_prod_app(app, port))
                 with sync_playwright() as p:
                     browser = p.chromium.launch(headless=True)
                     contexts, pages = {}, {}
-                    for actor in actors:
+
+                    def fresh_page(actor):
+                        """A new browser session: nothing that an earlier page kept is left."""
+                        if actor in contexts:
+                            contexts[actor].close()
                         ctx = browser.new_context(viewport={"width": 1520, "height": 980})
                         page = ctx.new_page()
                         page.set_default_timeout(25_000)
@@ -588,9 +574,15 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                         page.goto(origin + "/", wait_until="domcontentloaded")
                         page.get_by_role("button", name="조직 계정으로 로그인").click()
                         expect(page.get_by_role("button", name="로그아웃")).to_be_visible(timeout=20_000)
+                        return page
 
+                    for actor in actors[:3]:
+                        fresh_page(actor)
                     req_page, app1_page, app2_page = pages["requester"], pages["approver1"], pages["approver2"]
                     try:
+                        # The new installation starts stopped; two people approve clearing it.
+                        clear_initial_stop(operations(origin, jwt_fix.token))
+
                         req_page.get_by_role("button", name="+ 새 프로젝트").click()
                         modal = req_page.locator("[role='dialog'], form").last
                         inputs = modal.locator("input[type='text'], input:not([type])")
@@ -600,8 +592,35 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                             req_page.get_by_role("button", name="프로젝트 생성", exact=True).click()
                         assert cp.value.status == 201, cp.value.text()
                         project_id = cp.value.json()["projectId"]
+                        c = SimpleNamespace(
+                            owner_dsn=owner_dsn, origin=origin, token=jwt_fix.token, subject=jwt_fix.subject, pages=pages,
+                            shots=SHOT_DIR, project=project_id, users=user_ids, fresh_page=fresh_page)
+                        if scenario == "git":
+                            # The operator names the repository of this project in the settings file and restarts the server.
+                            c.repository, c.branch, c.git_root = "owner/repo", "test/synthetic", tmp_path / "git"
+                            c.git_root.mkdir()
+                            _, c.git_base = card25_git_host.create_remote(
+                                c.git_root, c.repository, c.branch, {"README.md": "before the first publication\n"})
+                            address = git_stack.enter_context(
+                                card25_git_host.daemon(c.git_root, OUT_DIR / "git-daemon.log"))
+                            c.git_url = f"{address}/{c.repository}.git"
+                            token = secrets.token_hex(32)
+                            token_file = tmp_path / "git-token"
+                            token_file.touch(mode=0o600)
+                            token_file.write_text(token)
+                            c.front = card25_git_host.Front(c.git_root, c.git_url, c.repository, token)
+                            tls_dir = Path(os.environ["CARD25_GIT_TLS"])
+                            git_stack.enter_context(card25_git_host.serve(c.front, tls_dir / "host.crt", tls_dir / "host.key"))
+                            api_config["workspace"]["gitRepositories"] = [{
+                                "alias": "sample", "projectId": project_id, "repository": c.repository,
+                                "branch": c.branch, "tokenFile": str(token_file)}]
+                            api_config_path.write_text(json.dumps(api_config), encoding="utf-8")
+                            serving.close()
+                            app = create_app()
+                            mount_prod_spa(app)
+                            serving.enter_context(served_prod_app(app, port))
 
-                        for actor, role_code in (("approver1", "approver"), ("approver2", "approver")):
+                        def add_member(actor, role_code):
                             r = httpx.put(
                                 f"{origin}/v1/projects/{project_id}/members/{user_ids[actor]}",
                                 json={"roleCode": role_code},
@@ -609,13 +628,36 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                 timeout=15,
                             )
                             assert r.status_code == 200, r.text
-                        for actor, grant in (("requester", "request"), ("approver1", "approve"), ("approver2", "approve")):
+
+                        def join(actor, role_code="operator", grant="request"):
+                            add_member(actor, role_code)
+                            provision(actor, grant)
+
+                        def rejoin(actor):
+                            """Leaving turned the grant off; the operator's role tool turns an existing one on again."""
+                            add_member(actor, "operator")
+                            role = ["tools/provision_project_role.py", "--tenant", tenant_id, "--project", project_id,
+                                    "--user-id", user_ids[actor], "--role", "operator"]
+                            found = json.loads(run_cli([*role, "--check"], env_extra=op_env).stdout)
+                            assert found["confirm"], found
+                            done = json.loads(run_cli([*role, "--apply", "--confirm", found["confirm"],
+                                                       "--reason", "Joined again"], env_extra=op_env).stdout)
+                            assert done["applied"] is True, done
+
+                        def provision(actor, grant):
                             run_cli(
                                 ["tools/provision_account.py", "--tenant", tenant_id, "--project", project_id,
                                  "--user", user_ids[actor], "--issuer", jwt_fix.issuer, "--sub", actor,
                                  "--grant", grant, "--apply", "--reason", f"Official CLI matrix {grant}"],
                                 env_extra=op_env,
                             )
+
+                        c.rejoin = rejoin
+                        provision("requester", "request")
+                        for actor in ("approver1", "approver2"):
+                            join(actor, "approver", "approve")
+                        if scenario in {"locks", "leaver", "git"}:
+                            join("member")
                         pe_base = [
                             "tools/provision_project_execution.py", "--tenant", tenant_id, "--project", project_id,
                             "--assign-node", node_id, "--quota-bytes", str(128 * 1024 * 1024),
@@ -654,6 +696,8 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                 login_btn.first.click()
                                 expect(page.get_by_role("button", name="로그아웃")).to_be_visible(timeout=20_000)
 
+                        c.login = ensure_logged_in
+
                         def approve_two(approval_id: str, *, expect_diff: bool = False):
                             for idx, ap_p in enumerate((app1_page, app2_page), 1):
                                 ensure_logged_in(ap_p)
@@ -681,6 +725,7 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                             disc_sec = spec["disconnectSeconds"]
                             sample_int = spec["sampleInterval"]
                             timeline: list[dict] = []
+                            starts = None
                             case_rec: dict = {"label": label, "targetDisconnectSeconds": disc_sec, "timeline": timeline}
                             try:
                                 assert observer_process.poll() is None
@@ -718,6 +763,14 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                 run_id = extract_run_id(pr.value, pj)
                                 appr_id = pj["approval"]["approvalId"]
                                 case_rec["runId"] = run_id
+
+                                starts_log = tmp_path / f"starts_{label}.txt"
+                                starts = _watch_starts(node_id, starts_log)
+
+                                def ran_once(count, **options):
+                                    return _ran_once_per_attempt(
+                                        starts, starts_log, f"{origin}/v1/projects/{project_id}/runs/{run_id}/attempts",
+                                        jwt_fix.token("requester"), count, **options)
 
                                 approve_two(appr_id)
                                 req_page.get_by_role("button", name="승인 상태 다시 확인", exact=True).click()
@@ -823,8 +876,16 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                     _open_run_detail_and_wait_shards(req_page, run_id)
                                     expect(req_page.get_by_test_id("run-detail-status-badge")).to_contain_text("SUCCEEDED", timeout=15_000)
                                     case_rec["finalShot"] = take_shot(req_page, f"disc_{label}_succeeded.png")
+                                    case_rec["executions"] = ran_once(1)
                                     ok = stayed_running and actual_disc >= disc_sec
                                     case_rec["status"] = "PASS" if ok else "FAIL"
+                                elif post_state == "recovering" and scenario == "leaver":
+                                    card25.open_run(c, req_page, run_id)
+                                    expect(req_page.get_by_test_id("run-detail-status-badge")).to_contain_text("RECOVERING")
+                                    case_rec["leaver"] = card25.holder_leaves(c, run_id)
+                                    case_rec["executions"] = ran_once(1, succeeded=False)
+                                    case_rec["outcome"] = "holder_left_and_another_member_cancelled"
+                                    case_rec["status"] = "PASS" if stayed_running and saw_offline else "FAIL"
                                 elif post_state == "recovering":
                                     req_page.get_by_role("button", name="Runs 실행", exact=True).click()
                                     time.sleep(0.8)
@@ -856,6 +917,10 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                     time.sleep(0.8)
                                     req_page.get_by_text(run_id).first.click()
                                     expect(req_page.get_by_test_id("resume-prepare")).to_be_enabled(timeout=15_000)
+                                    if scenario == "locks":
+                                        # The resumed attempt stays up long enough to look at the lock while it runs.
+                                        case_rec["unboundLock"] = card25.unbound_lock(
+                                            c, run_id, "\nimport time as held\nheld.sleep(25)\n")
 
                                     with req_page.expect_response(lambda r: r.url.endswith(f"/v1/runs/{run_id}/bindings") and r.request.method == "POST") as rp:
                                         req_page.get_by_test_id("resume-prepare").click()
@@ -863,7 +928,11 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                     bind_json = rp.value.json()
                                     res_binding_id = bind_json["bindingId"]
                                     res_appr_id = bind_json["approval"]["approvalId"]
+                                    if scenario == "locks":
+                                        case_rec["boundLock"] = [card25.bound_lock(c, run_id, res_binding_id, "pending")]
                                     approve_two(res_appr_id, expect_diff=True)
+                                    if scenario == "locks":
+                                        case_rec["boundLock"].append(card25.bound_lock(c, run_id, res_binding_id, "approved"))
 
                                     ensure_logged_in(req_page)
                                     req_page.get_by_role("button", name="Runs 실행", exact=True).click()
@@ -878,6 +947,8 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                     assert re_q.value.url.endswith(f"/v1/bindings/{res_binding_id}/enqueue"), re_q.value.url
                                     assert re_q.value.status == 202, re_q.value.text()
 
+                                    if scenario == "locks":
+                                        case_rec["boundLock"].append(card25.bound_lock(c, run_id, res_binding_id, "running"))
                                     a2_dl = time.monotonic() + 60.0
                                     a2_state, a2_attempt = "scheduled", 1
                                     while time.monotonic() < a2_dl:
@@ -917,6 +988,7 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                     case_rec["attempt2Files"] = files2
                                     case_rec["attempt2Leases"] = rem_leases
                                     case_rec["attempt2Locks"] = rem_locks
+                                    case_rec["executions"] = ran_once(2)
                                     case_rec["outcome"] = "recovered_and_resumed_succeeded"
                                     ok = (
                                         actual_disc >= disc_sec
@@ -931,6 +1003,10 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                                         and rem_leases == 0
                                         and rem_locks == 0
                                     )
+                                    if ok and scenario == "locks":
+                                        case_rec["settledLock"] = card25.settled_lock(c, run_id, res_binding_id)
+                                    if ok and scenario == "git":
+                                        case_rec["git"] = card25.publications(c, run_id)
                                     case_rec["status"] = "PASS" if ok else "FAIL"
                                     if not ok:
                                         report["findings"].append({
@@ -951,13 +1027,20 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                             except Exception as exc:
                                 node_down.clear()
                                 case_rec["status"] = "FAIL"
-                                case_rec["error"] = traceback.format_exc()[-800:]
+                                case_rec["error"] = traceback.format_exc()[-3000:]
+                                for actor, page in pages.items():
+                                    try:
+                                        page.screenshot(path=str(SHOT_DIR / f"failed_{label}_{actor}.png"), full_page=True)
+                                    except Exception:
+                                        pass
                                 report["findings"].append({
                                     "step": f"disconnect_{label}",
                                     "kind": "TEST_OR_RUNTIME_EXCEPTION",
                                     "summary": f"{label} 끊김 검증 예외",
                                     "detail": str(exc),
                                 })
+                            if starts is not None and starts.poll() is None:
+                                starts.kill()
                             report["cases"][label] = case_rec
                     finally:
                         for ctx in contexts.values():
@@ -984,9 +1067,11 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                 and not report["pageErrors"]
                 and not report["workerErrors"]
                 and not report["unexpectedAlerts"]
+                and not report["sqlAudit"]["unexpectedWriteSql"]
             )
             else "FAIL"
         )
+        assert not report["sqlAudit"]["unexpectedWriteSql"], report["sqlAudit"]
         assert not report["pageErrors"], report["pageErrors"]
         assert not report["workerErrors"], report["workerErrors"]
         assert not report["unexpectedAlerts"], report["unexpectedAlerts"]
@@ -1004,6 +1089,7 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.communicate(timeout=5)
+        sql_teardown["active"] = True
         with psycopg.connect(admin_base_dsn, autocommit=True) as conn:
             conn.execute(
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=%s AND pid<>pg_backend_pid()",

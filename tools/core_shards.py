@@ -11,7 +11,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 import pytest
-from _pytest.junitxml import bin_xml_escape, mangle_test_address
+from _pytest.junitxml import bin_xml_escape, mangle_test_address, xml_key
 
 COUNT = 4
 SECOND = "CORE_SECOND_COLLECTION"
@@ -74,6 +74,8 @@ def pytest_collection_modifyitems(config, items):
     require_fixed_names(ids, collect_again(config))
     plan = assign(ids)
     Path("dist/collection.json").write_text(json.dumps(ids), encoding="utf8")
+    if report := config.stash.get(xml_key, None):
+        report.add_global_property("part", str(index))  # the release verdict compares it with the artifact
     items[:] = [item for item, owner in zip(items, plan, strict=True) if owner == index]
     return result
 
